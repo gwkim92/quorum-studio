@@ -124,9 +124,16 @@ function roomSummary(room) {
   };
 }
 
+// 클라이언트로 보내는 방 데이터입니다. 이 방에서 계속 허용한 MCP 도구(mcpAllowed)는 서버 메모리에만 있어
+// 보낼 때만 붙이고 store의 room 객체에는 넣지 않습니다(rooms.json에 저장되지 않습니다).
+function clientRoom(room) {
+  const allowed = collaboration?.mcpAllowed(room.id) || [];
+  return allowed.length ? { ...room, mcpAllowed: allowed } : room;
+}
+
 const publishedSummaries = new Map();
 function broadcast(room) {
-  const event = 'event: room\ndata: ' + JSON.stringify(room) + '\n\n';
+  const event = 'event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n';
   const summary = JSON.stringify(roomSummary(room));
   const changed = publishedSummaries.get(room.id) !== summary;
   if (changed) publishedSummaries.set(room.id, summary);
@@ -289,7 +296,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|settings|approve-plan|dismiss-plan|retry-task|mcp-permission|reset-session|git-info|diff|delete|files|restore-file|attachments)(?:\/([a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|attachments)(?:\/([a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -308,7 +315,7 @@ server.on('request', async (req, res) => {
       fileStream.pipe(res);
       return;
     }
-    if (req.method === 'GET' && !action) return json(res, 200, room);
+    if (req.method === 'GET' && !action) return json(res, 200, clientRoom(room));
     if (req.method === 'GET' && action === 'git-info') {
       return json(res, 200, await gitProjectInfo(room.workspace));
     }
@@ -325,7 +332,7 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'GET' && action === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
-      res.write('event: room\ndata: ' + JSON.stringify(room) + '\n\n');
+      res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
       res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
       const stream = { res, roomId: room.id };
       streams.add(stream);
@@ -410,7 +417,7 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'dismiss-plan') {
       const { planId } = await body(req);
       collaboration.dismissPlan(room, planId);
-      return json(res, 200, room);
+      return json(res, 200, clientRoom(room));
     }
     if (req.method === 'POST' && action === 'retry-task') {
       const { taskId } = await body(req);
@@ -418,11 +425,28 @@ server.on('request', async (req, res) => {
       await checkWorktree(room, room.tasks.find(item => item.id === taskId)?.worktree);
       return json(res, 202, { runId: collaboration.retryTask(room, taskId) });
     }
+    if (req.method === 'POST' && action === 'retry-message') {
+      const { messageId } = await body(req);
+      const target = collaboration.retryTarget(room, messageId);
+      await checkWorkspace(room);
+      await checkWorktree(room, target.run.worktree);
+      return json(res, 202, { runId: collaboration.retryMessage(room, messageId, { attachmentDir: join(attachmentsRoot, room.id) }) });
+    }
     if (req.method === 'POST' && action === 'mcp-permission') {
-      const { id, allow } = await body(req);
-      if (typeof id !== 'string' || typeof allow !== 'boolean') throw errorWith(400, 'MCP 승인 요청을 확인하세요.');
-      collaboration.decideMcpPermission(room, id, allow);
+      const { id, allow, remember } = await body(req);
+      if (typeof id !== 'string' || typeof allow !== 'boolean' || (remember !== undefined && typeof remember !== 'boolean')) {
+        throw errorWith(400, 'MCP 승인 요청을 확인하세요.');
+      }
+      collaboration.decideMcpPermission(room, id, allow, remember === true);
       return json(res, 200, { decided: true });
+    }
+    if (req.method === 'POST' && action === 'mcp-allowed') {
+      const { agent, server, tool } = await body(req);
+      if (!agentIds.includes(agent) || typeof server !== 'string' || !server || typeof tool !== 'string' || !tool) {
+        throw errorWith(400, '해제할 도구를 확인하세요.');
+      }
+      collaboration.forgetMcpAllowed(room, { agent, server, tool });
+      return json(res, 200, clientRoom(room));
     }
     if (req.method === 'POST' && action === 'settings') {
       if (room.demo) throw errorWith(400, '실제 채팅방에서 프로젝트 설정을 변경하세요.');
@@ -465,7 +489,7 @@ server.on('request', async (req, res) => {
         preferredModels,
         allowTestShell: input.allowTestShell,
       });
-      return json(res, 200, room);
+      return json(res, 200, clientRoom(room));
     }
     if (req.method === 'POST' && action === 'restore-file') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 파일을 되돌릴 수 있습니다.');
@@ -485,7 +509,7 @@ server.on('request', async (req, res) => {
       const { agent, taskId } = await body(req);
       if (taskId !== undefined && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 확인하세요.');
       if (!taskId && agent !== 'all' && !agentIds.includes(agent)) throw errorWith(400, '초기화할 참여자나 작업 세션을 선택하세요.');
-      return json(res, 200, collaboration.resetSession(room, { agent, taskId }));
+      return json(res, 200, clientRoom(collaboration.resetSession(room, { agent, taskId })));
     }
     if (req.method === 'POST' && action === 'stop') {
       return json(res, 200, { stopped: collaboration.stop(room) });

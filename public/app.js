@@ -616,13 +616,116 @@ function dayKey(at) {
   return Number.isFinite(d.getTime()) ? `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` : '';
 }
 
-function renderFeed(element, entries, scroll, force = false, latestId, showDates = false) {
+// 실패 종류(entry.failure.kind)별 한 줄 원인과 다음 행동입니다. 기존 오류 본문은 그대로 두고 아래에 덧붙입니다.
+// retry: 다시 시도 버튼이 보일 때의 안내, rest: 버튼이 없을 때의 안내입니다.
+const failureNotes = {
+  timeout: { label: '제한 시간 초과', retry: '다시 시도하면 같은 세션에서 이어서 진행합니다.', rest: '' },
+  approval: { label: '승인 받지 못함', retry: '필요한 도구·앱 권한을 확인한 뒤 다시 시도하세요.', rest: '필요한 도구·앱 권한을 확인하세요.' },
+  connection: { label: '연결 문제', retry: '연결 · 사용량에서 CLI 상태를 확인한 뒤 다시 시도하세요.', rest: '연결 · 사용량에서 CLI 상태를 확인하세요.' },
+  session: {
+    label: '세션 문제',
+    retry: '팀 탭에서 이 참여자의 세션 초기화를 누른 뒤 다시 시도하세요.', rest: '팀 탭에서 이 참여자의 세션 초기화를 누른 뒤 메시지를 다시 보내세요.',
+    taskRetry: '이 작업의 세션 초기화를 누른 뒤 다시 시도하세요.', taskRest: '이 작업의 세션 초기화를 누른 뒤 다시 지시하세요.',
+  },
+  empty: { label: '빈 응답', retry: '다시 시도하면 같은 요청을 다시 보냅니다.', rest: '' },
+  stopped: { label: '중단됨', retry: '필요하면 같은 요청으로 다시 시도하세요.', rest: '' },
+  unknown: { label: '원인 미확인', retry: '위 내용을 확인한 뒤 다시 시도하세요.', rest: '위 내용을 확인하세요.' },
+};
+let messageRetrying = false;
+
+function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
+  if (entry.pending || entry.failure?.retryable !== true || !agentIds.includes(entry.author) || index < lastUserIndex) return false;
+  const taskId = feedTaskId || entry.taskId;
+  if (!taskId) return true;
+  const task = taskById(taskId);
+  return Boolean(task && retryable.has(task.status) && (room.demo || room.workspace));
+}
+
+function renderFailure(item, entry, retryOpen, feedTaskId) {
+  const note = !entry.pending && failureNotes[entry.failure?.kind];
+  let box = item.querySelector('.message-failure');
+  if (!note) {
+    if (box) box.hidden = true;
+    return;
+  }
+  if (!box) {
+    box = node('div', 'message-failure');
+    const line = node('p', 'message-failure-line');
+    line.append(node('span', 'message-failure-kind'), node('span', 'message-failure-text'));
+    const error = node('p', 'form-error message-failure-error');
+    error.setAttribute('role', 'alert');
+    const retryButton = button('secondary message-retry', '다시 시도', () => {
+      const taskId = feedTaskId || entry.taskId;
+      if (taskId) retryActiveTask(taskId, error);
+      else retryFailedMessage(entry.id, error);
+    });
+    box.append(line, retryButton, error);
+    item.querySelector('.message-body').after(box);
+  }
+  box.hidden = false;
+  const inTask = Boolean(feedTaskId || entry.taskId);
+  const action = retryOpen ? (inTask && note.taskRetry) || note.retry : (inTask && note.taskRest) || note.rest;
+  statusText(box.querySelector('.message-failure-kind'), note.label);
+  const text = box.querySelector('.message-failure-text');
+  statusText(text, action);
+  text.hidden = !action;
+  const retryButton = box.querySelector('.message-retry');
+  retryButton.hidden = !retryOpen;
+  retryButton.disabled = running() || sending || awaitingRun() || taskRetrying || messageRetrying;
+}
+
+// 답변 대기 중인 가장 최근 질문 메시지에서만 빠른 답변 후보를 보여 줍니다.
+function activeQuestionId(feedTaskId) {
+  if (feedTaskId || !room?.run?.awaitingReply || running()) return undefined;
+  return room.messages.findLast(item => Array.isArray(item.questions) && item.questions.length)?.id;
+}
+
+function fillAnswer(question, answer) {
+  if (!room || running() || sending) return;
+  if (composerTaskId) selectTarget('');
+  const input = $('draft');
+  const prefix = question + ' → ';
+  const line = prefix + answer;
+  const lines = input.value ? input.value.split('\n') : [];
+  let index = lines.findIndex(value => value.startsWith(prefix));
+  if (index < 0) index = lines.length && !lines.at(-1).trim() ? lines.length - 1 : lines.length;
+  lines[index] = line;
+  input.value = lines.join('\n');
+  keepDraft(draftScope(room.id, composerTaskId), input.value);
+  clearContinuation();
+  togglePanel(null);
+  const end = lines.slice(0, index + 1).join('\n').length;
+  input.focus();
+  input.setSelectionRange(end, end);
+}
+
+async function retryFailedMessage(messageId, errorEl) {
+  if (!room || messageRetrying || running() || sending || awaitingRun()) return;
+  const roomId = room.id;
+  messageRetrying = true;
+  errorEl.textContent = '';
+  render();
+  try {
+    const { runId } = await api(route(roomId) + '/retry-message', { messageId });
+    if (room?.id === roomId && room.run?.id !== runId) acceptedRun = { id: runId, roomId, at: new Date().toISOString() };
+  } catch (error) {
+    errorEl.textContent = error.message;
+  } finally {
+    messageRetrying = false;
+    if (room?.id === roomId) render();
+  }
+}
+
+function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId) {
   const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   const cached = new Map([...element.children].filter(child => child.dataset.id).map(child => [child.dataset.id, child]));
   const keep = new Set();
   const keepDividers = new Set();
   let previousDay = '';
-  for (const entry of entries) {
+  const lastUserIndex = entries.findLastIndex(item => item.author === 'user');
+  const questionTarget = activeQuestionId(feedTaskId);
+  const answering = sending || running() || awaitingRun();
+  for (const [entryIndex, entry] of entries.entries()) {
     keep.add(entry.id);
     let item = cached.get(entry.id);
     if (!item) {
@@ -676,6 +779,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     }
     body.classList.toggle('error', Boolean(entry.error));
     body.classList.toggle('pending', Boolean(entry.pending));
+    renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId);
     const attachmentsEl = item.querySelector('.message-attachments');
     if (attachmentsEl) {
       const attachList = Array.isArray(entry.attachments) ? entry.attachments : [];
@@ -730,15 +834,36 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     statusText(reviewers, names.length ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
     const questions = item.querySelector('.message-questions');
     const list = Array.isArray(entry.questions) ? entry.questions : [];
-    const questionKey = JSON.stringify(list);
+    const choices = entry.id === questionTarget && Array.isArray(entry.questionOptions)
+      ? list.map((_, index) => (Array.isArray(entry.questionOptions[index]) ? entry.questionOptions[index] : []).filter(option => typeof option === 'string' && option))
+      : [];
+    const questionKey = JSON.stringify([list, choices]);
     if (questions.dataset.list !== questionKey) {
       questions.dataset.list = questionKey;
       questions.hidden = !list.length;
+      const focused = questions.contains(document.activeElement) ? document.activeElement.dataset.choice : '';
       const options = node('ol');
-      options.append(...list.map(text => node('li', '', text)));
-      if (list.length) questions.replaceChildren(node('strong', '', '확인할 내용'), options);
-      else questions.replaceChildren();
+      options.append(...list.map((text, index) => {
+        if (!choices[index]?.length) return node('li', '', text);
+        const li = node('li', 'question-item');
+        const group = node('div', 'question-options');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', '빠른 답변 후보');
+        group.append(...choices[index].map((option, choiceIndex) => {
+          const pick = button('question-option', option, () => fillAnswer(text, option));
+          pick.dataset.choice = index + ':' + choiceIndex;
+          return pick;
+        }));
+        li.append(node('span', 'question-text', text), group);
+        return li;
+      }));
+      if (list.length) {
+        questions.replaceChildren(node('strong', '', '확인할 내용'), options);
+        if (choices.some(item => item.length)) questions.append(node('p', 'question-hint', '후보를 누르면 입력창에 답이 채워집니다. 확인한 뒤 보내세요.'));
+      } else questions.replaceChildren();
+      if (focused) questions.querySelector('[data-choice="' + CSS.escape(focused) + '"]')?.focus();
     }
+    for (const pick of questions.querySelectorAll('.question-option')) pick.disabled = answering;
   }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const divider of element.querySelectorAll('.feed-day-divider')) if (!keepDividers.has(divider)) divider.remove();
@@ -976,11 +1101,11 @@ function renderMcpPermissions(container, taskId) {
     error.setAttribute('role', 'alert');
     info.append(error);
     const actions = node('div', 'mcp-permission-actions');
-    async function decide(allow) {
+    async function decide(allow, remember = false) {
       for (const control of actions.children) control.disabled = true;
       error.textContent = '';
       try {
-        await api(route(roomId) + '/mcp-permission', { id: request.id, allow });
+        await api(route(roomId) + '/mcp-permission', remember ? { id: request.id, allow, remember } : { id: request.id, allow });
         if (room?.id === roomId && stream?.readyState !== EventSource.OPEN) {
           const latest = await api(route(roomId));
           if (room?.id === roomId) {
@@ -993,10 +1118,59 @@ function renderMcpPermissions(container, taskId) {
         for (const control of actions.children) control.disabled = false;
       }
     }
-    actions.append(button('secondary', '거절', () => decide(false)), button('primary', '한 번 허용', () => decide(true)));
+    actions.append(button('secondary', '거절', () => decide(false)));
+    // 컴퓨터 사용(앱 승인)은 기억하지 않으므로 계속 허용 버튼을 두지 않습니다.
+    if (request.kind !== 'computer') {
+      const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
+      remember.title = '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 같은 도구 실행을 묻지 않습니다.';
+      actions.append(remember);
+    }
+    actions.append(button('primary', '이번만 허용', () => decide(true)));
     card.append(info, actions);
     return card;
   }));
+}
+
+function renderMcpAllowed() {
+  const section = $('mcp-allowed-section');
+  const list = $('mcp-allowed-list');
+  const allowed = Array.isArray(room?.mcpAllowed) ? room.mcpAllowed : [];
+  section.hidden = !allowed.length;
+  statusText($('mcp-allowed-count'), String(allowed.length));
+  const roomId = room?.id;
+  const signature = JSON.stringify([roomId, allowed]);
+  if (list.dataset.signature === signature) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : '';
+  list.dataset.signature = signature;
+  $('mcp-allowed-error').textContent = '';
+  list.replaceChildren(...allowed.map(item => {
+    const li = node('li', 'mcp-allowed-item');
+    const info = node('div', 'mcp-allowed-info');
+    const agent = people[item.agent]?.name || '참여자';
+    info.append(node('span', 'mcp-allowed-agent', agent), node('code', 'mcp-tool-name', item.server + ' / ' + item.tool));
+    const key = JSON.stringify([item.agent, item.server, item.tool]);
+    const release = button('member-reset', '허용 해제', async () => {
+      release.disabled = true;
+      $('mcp-allowed-error').textContent = '';
+      try {
+        const updated = await api(route(roomId) + '/mcp-allowed', { agent: item.agent, server: item.server, tool: item.tool });
+        if (room?.id === roomId) {
+          room = updated;
+          render();
+        }
+      } catch (failure) {
+        $('mcp-allowed-error').textContent = failure.message;
+        release.disabled = false;
+      }
+    });
+    release.dataset.key = key;
+    release.setAttribute('aria-label', `${agent}의 ${item.server} / ${item.tool} 계속 허용 해제`);
+    li.append(info, release);
+    return li;
+  }));
+  // 해제한 항목 대신 남은 항목으로, 목록이 비면 로스터의 첫 참여자로 초점을 옮깁니다.
+  if (focused) (list.querySelector('[data-key="' + CSS.escape(focused) + '"]') || list.querySelector('button')
+    || $('members').querySelector('button:not(:disabled)'))?.focus();
 }
 
 function renderComputerOption(id, eligible, active) {
@@ -1126,7 +1300,7 @@ function renderSplitTask(force = false) {
   setActivityAge($('split-task-age'), activity);
   const pane = $('split-task-messages');
   const last = lastTaskMessage(task);
-  renderFeed(pane, task.messages, pane, force, last?.id, false);
+  renderFeed(pane, task.messages, pane, force, last?.id, false, task.id);
   if (!task.messages.length) {
     const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
     empty.dataset.id = 'empty-split-task';
@@ -1177,7 +1351,7 @@ function renderTask(force = false) {
   const last = lastTaskMessage(task);
   $('task-latest-bar').hidden = !last;
   if (last) statusText($('task-latest-summary'), senderName(last) + ' · ' + runDate(last.at));
-  renderFeed(pane, task.messages, pane, force, last?.id);
+  renderFeed(pane, task.messages, pane, force, last?.id, false, task.id);
   if (!task.messages.length) {
     const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
     empty.dataset.id = 'empty-task';
@@ -1774,6 +1948,7 @@ function render(force = false) {
   renderPlan();
   renderBrief();
   renderMcpPermissions('room-mcp-permissions');
+  renderMcpAllowed();
   renderComposer();
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
   if ($('run-dialog').open) renderRunTaskStates();
