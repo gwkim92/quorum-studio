@@ -1,0 +1,2771 @@
+import { renderMarkdown } from './markdown.js';
+import { renderDiff } from './diff.js';
+
+const $ = id => document.getElementById(id);
+const people = {
+  anti: { name: '안티', product: 'Antigravity', mark: '✦' },
+  claude: { name: '클로', product: 'Claude Code', mark: '✳' },
+  codex: { name: '코덱', product: 'Codex', mark: '✺' },
+  user: { name: '나', mark: '나' },
+};
+const agentIds = ['anti', 'claude', 'codex'];
+const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', stopped: '중단됨', unverified: '확인 필요' };
+const modeNames = { discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업' };
+const activityPhases = {
+  inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
+  'team-assign': '업무 배정', work: '하위 작업', summary: '결과 정리', conclude: '결론',
+};
+const finishedActivity = new Set(['done', 'failed', 'stopped']);
+const retryable = new Set(['error', 'stopped', 'unverified']);
+const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
+const shortDate = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
+const localRoom = 'hablyu:last-room';
+const themeKey = 'hablyu:theme';
+const notifyKey = 'hablyu:notify';
+const sidebarKey = 'quorum:sidebar-collapsed';
+const themeOrder = ['system', 'light', 'dark'];
+const draftKey = id => 'hablyu:draft:' + id;
+const pageParams = new URLSearchParams(location.search);
+const staticPreview = pageParams.get('preview') === '1';
+const runSearchDialog = $('run-search-dialog');
+const runSearchQuery = $('run-search-query');
+const runSearchResults = $('run-search-results');
+
+let rooms = [];
+let room;
+let gitInfo = null;
+let composerTaskId = '';
+let studioTab = 'team';
+let taskFilter = 'all';
+let splitTaskId = '';
+let selectedRunId = '';
+let selectedDiffPath = '';
+let sessionTaskId;
+let sessionRunStatus;
+let taskReturnFocus;
+let links = [];
+let checking = true;
+let stream;
+let switched = 0;
+let sending = false;
+let acceptedRun;
+let planViewId;
+let planSaving = false;
+let taskRetrying = false;
+let composerError = '';
+let pendingAttachments = [];
+let uploadingAttachment = false;
+let mentionState = null;
+let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
+let previousStage;
+let noticedTeamQuestion;
+let runSearchTimer;
+let runSearchRevision = 0;
+let runSearchComposing = false;
+let runSearchOpener;
+let searchFocusIndex = -1;
+let storageState;
+let storageBusy = false;
+let storageOpener;
+let notifyEnabled = (() => { try { return localStorage.getItem(notifyKey) === 'on'; } catch { return false; } })();
+const drafts = new Map();
+
+function savedTheme() {
+  try {
+    const value = localStorage.getItem(themeKey);
+    return themeOrder.includes(value) ? value : 'system';
+  } catch { return 'system'; }
+}
+
+function applyTheme(mode = savedTheme()) {
+  document.documentElement.dataset.theme = mode;
+  for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
+    const active = btn.dataset.themeChoice === mode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+applyTheme();
+
+try {
+  if (localStorage.getItem(sidebarKey) === '1' && window.innerWidth > 620) {
+    document.body.classList.add('sidebar-collapsed');
+  }
+} catch {}
+
+function keepDraft(id, text) {
+  drafts.set(id, text);
+  try {
+    if (text) localStorage.setItem(draftKey(id), text);
+    else localStorage.removeItem(draftKey(id));
+  } catch {}
+}
+
+function savedDraft(id) {
+  if (drafts.has(id)) return drafts.get(id);
+  try { return localStorage.getItem(draftKey(id)) || ''; } catch { return ''; }
+}
+
+function node(tag, klass, text) {
+  const item = document.createElement(tag);
+  if (klass) item.className = klass;
+  if (text !== undefined) item.textContent = text;
+  return item;
+}
+
+function button(klass, text, action) {
+  const item = node('button', klass, text);
+  item.type = 'button';
+  item.addEventListener('click', action);
+  return item;
+}
+
+function avatar(id, small = false) {
+  const icon = node('span', 'avatar ' + id + (small ? ' small' : ''), people[id].mark);
+  icon.setAttribute('aria-hidden', 'true');
+  return icon;
+}
+
+function statusText(element, value) {
+  if (element && element.textContent !== value) element.textContent = value;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text || '');
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text || '';
+    area.setAttribute('readonly', '');
+    area.className = 'sr-only';
+    document.body.append(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    area.remove();
+    return ok;
+  }
+}
+
+async function api(path, data) {
+  const response = await fetch(path, data === undefined ? undefined : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, continuation: result.continuation });
+  return result;
+}
+
+const route = (id = room?.id) => '/api/rooms/' + encodeURIComponent(id);
+const running = () => ['running', 'stopping'].includes(room?.run?.status);
+const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !== room?.run?.id;
+const byId = (items, id) => items.find(item => item.id === id);
+const draftScope = (roomId, taskId) => taskId ? roomId + ':' + taskId : roomId;
+const taskById = id => byId(room?.tasks || [], id);
+const lastTaskMessage = task => task.messages.findLast(item => !item.pending && item.author !== 'system' && item.text?.trim());
+const senderName = item => people[item.author]?.name || '시스템';
+const pathBase = p => String(p || '').split('/').filter(Boolean).at(-1) || p;
+
+function modelText(model) {
+  if (!model?.id) return room?.demo ? '모델 호출 없음' : '모델 기록 없음';
+  const source = { default: 'CLI 기본 모델', selected: '선택 모델', reported: '응답 기록', recorded: '세션 기록' }[model.basis];
+  return source ? model.id + ' · ' + source : model.id;
+}
+
+function roomModel(id) {
+  if (!room || room.demo) return null;
+  return room.models?.[id] || null;
+}
+
+function enabledAgentIds(targetRoom = room) {
+  if (!targetRoom || targetRoom.demo) return agentIds;
+  if (!Array.isArray(targetRoom.enabledAgents) || !targetRoom.enabledAgents.length) return agentIds;
+  const active = targetRoom.enabledAgents.filter(id => agentIds.includes(id));
+  return active.length ? active : agentIds;
+}
+
+async function saveRoomSettings(patch) {
+  if (!room || room.demo || running() || sending) return;
+  const id = room.id;
+  try {
+    composerError = '';
+    const updated = await api(route(id) + '/settings', {
+      name: room.name,
+      notes: room.notes || '',
+      coordinator: room.coordinator || 'codex',
+      ...patch,
+    });
+    if (room?.id === id) {
+      room = updated;
+      render();
+    }
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  }
+}
+
+function openImageModal(src, title) {
+  const dialog = $('image-dialog');
+  const img = $('image-dialog-img');
+  if (!dialog || !img || !src) return;
+  img.src = src;
+  img.alt = title || '첨부 이미지 미리보기';
+  statusText($('image-dialog-title'), title || '첨부 이미지');
+  if (!dialog.open) dialog.showModal();
+}
+
+function renderAttachmentsStrip() {
+  const strip = $('composer-attachments');
+  const draft = $('draft');
+  if (!strip) return;
+  const show = Boolean(room && !room.demo && !composerTaskId && pendingAttachments.length);
+  strip.hidden = !show;
+  if (draft) draft.required = !show;
+  if (!show) {
+    strip.replaceChildren();
+    return;
+  }
+  strip.replaceChildren(...pendingAttachments.map((att, index) => {
+    const chip = node('div', 'attachment-chip');
+    const preview = button('attachment-thumb', undefined, () => openImageModal(att.url, att.name));
+    preview.setAttribute('aria-label', att.name + ' 크게 보기');
+    const img = document.createElement('img');
+    img.src = att.url;
+    img.alt = att.name;
+    preview.append(img);
+    const label = node('span', 'attachment-name', att.name);
+    label.title = att.name;
+    const removeBtn = button('attachment-remove', '×', () => {
+      pendingAttachments = pendingAttachments.filter((_, i) => i !== index);
+      renderAttachmentsStrip();
+      renderComposer();
+    });
+    removeBtn.setAttribute('aria-label', att.name + ' 첨부 제거');
+    chip.append(preview, label, removeBtn);
+    return chip;
+  }));
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error || new Error('파일을 읽지 못했습니다.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadImageFiles(fileList) {
+  if (!room || room.demo || running() || sending || composerTaskId) return;
+  const files = [...(fileList || [])].filter(f => f && f.type && f.type.startsWith('image/'));
+  if (!files.length) return;
+  const roomId = room.id;
+  uploadingAttachment = true;
+  composerError = '';
+  renderComposer();
+  try {
+    for (const file of files) {
+      if (pendingAttachments.length >= 4) {
+        composerError = '이미지는 한 번에 최대 4개까지 첨부할 수 있습니다.';
+        break;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        composerError = `${file.name || '이미지'} 크기가 6MB를 초과합니다.`;
+        continue;
+      }
+      const dataBase64 = await fileToBase64(file);
+      const uploaded = await api(route(roomId) + '/attachments', {
+        name: file.name || 'screenshot.png',
+        mimeType: file.type,
+        dataBase64,
+      });
+      if (room?.id === roomId) {
+        pendingAttachments.push({
+          file: uploaded.file,
+          name: uploaded.name || file.name || 'image.png',
+          mimeType: uploaded.mimeType || file.type,
+          url: uploaded.url,
+        });
+      }
+    }
+  } catch (error) {
+    composerError = error.message;
+  } finally {
+    uploadingAttachment = false;
+    renderAttachmentsStrip();
+    renderComposer();
+  }
+}
+
+function hideMentionPopover() {
+  mentionState = null;
+  const pop = $('mention-popover');
+  if (pop) {
+    pop.hidden = true;
+    pop.replaceChildren();
+  }
+}
+
+function applyMentionSelection(index) {
+  if (!mentionState || !mentionState.items[index]) return false;
+  const item = mentionState.items[index];
+  const draft = $('draft');
+  const value = draft.value;
+  const before = value.slice(0, mentionState.start);
+  const after = value.slice(mentionState.end);
+  const inserted = item.value + ' ';
+  draft.value = before + inserted + after;
+  const nextPos = before.length + inserted.length;
+  if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
+  hideMentionPopover();
+  draft.focus();
+  draft.setSelectionRange(nextPos, nextPos);
+  return true;
+}
+
+function renderMentionPopover() {
+  const pop = $('mention-popover');
+  if (!pop || !mentionState || !mentionState.items.length) {
+    if (pop) {
+      pop.hidden = true;
+      pop.replaceChildren();
+    }
+    return;
+  }
+  pop.hidden = false;
+  pop.replaceChildren(...mentionState.items.map((item, idx) => {
+    const active = idx === mentionState.activeIndex;
+    const option = button('mention-option' + (active ? ' is-active' : ''), undefined, () => applyMentionSelection(idx));
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', String(active));
+    if (item.kind === 'agent') {
+      const mark = node('span', 'tiny-mark ' + item.id, people[item.id].mark);
+      mark.setAttribute('aria-hidden', 'true');
+      option.append(mark, node('span', 'mention-option-kind', '에이전트'), node('span', 'mention-option-path', item.value));
+    } else {
+      option.append(node('span', 'mention-option-kind', '파일'), node('span', 'mention-option-path', item.label));
+    }
+    return option;
+  }));
+}
+
+async function refreshMentionPopover() {
+  const draft = $('draft');
+  if (!draft || !room || composerTaskId) {
+    hideMentionPopover();
+    return;
+  }
+  const pos = draft.selectionStart ?? draft.value.length;
+  const headText = draft.value.slice(0, pos);
+  const match = headText.match(/(?:^|\s)(@([^\s@]*))$/);
+  if (!match) {
+    hideMentionPopover();
+    return;
+  }
+  const token = match[1];
+  const query = match[2] || '';
+  const start = pos - token.length;
+  const end = pos;
+  const qLower = query.toLowerCase();
+
+  const activeIds = enabledAgentIds();
+  const agentItems = activeIds
+    .filter(id => !qLower || people[id].name.toLowerCase().includes(qLower) || id.includes(qLower) || people[id].product.toLowerCase().includes(qLower))
+    .map(id => ({ kind: 'agent', id, value: '@' + people[id].name, label: '@' + people[id].name, meta: people[id].product }));
+
+  let fileItems = [];
+  if (!room.demo && room.workspace) {
+    const now = Date.now();
+    const roomId = room.id;
+    let files = fileListCache.roomId === roomId && now - fileListCache.fetchedAt < 5000 ? fileListCache.files : null;
+    if (!files) {
+      try {
+        const res = await api(route(roomId) + '/files' + (query ? '?q=' + encodeURIComponent(query) : ''));
+        if (room?.id !== roomId) return;
+        files = res.files || [];
+        if (!query) fileListCache = { roomId, files, fetchedAt: Date.now() };
+      } catch {
+        files = [];
+      }
+    } else if (query) {
+      files = files.filter(f => f.toLowerCase().includes(qLower));
+    }
+    fileItems = files.slice(0, 10).map(f => ({ kind: 'file', value: '@' + f, label: f, meta: '파일' }));
+  }
+
+  const currentPos = draft.selectionStart ?? draft.value.length;
+  if (draft.value.slice(0, currentPos) !== headText) return;
+  const items = [...agentItems, ...fileItems].slice(0, 12);
+  if (!items.length) {
+    hideMentionPopover();
+    return;
+  }
+  mentionState = { start, end, query, items, activeIndex: 0 };
+  renderMentionPopover();
+}
+
+function formatTokens(value) {
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value >= 1_000_000) return (value / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (value >= 1000) return (value / 1000).toFixed(value >= 100_000 ? 0 : 1).replace(/\.0$/, '') + 'K';
+  return String(value);
+}
+
+function contextSummary(ctx) {
+  if (!ctx || !Number.isFinite(ctx.limit) || ctx.limit <= 0) return null;
+  const hasUsed = Number.isFinite(ctx.used) && ctx.used >= 0;
+  const percent = hasUsed ? Math.min(100, Math.round((ctx.used / ctx.limit) * 1000) / 10) : null;
+  const level = percent === null ? 'normal' : percent >= 90 ? 'high' : percent >= 75 ? 'warn' : 'normal';
+  const text = hasUsed
+    ? `${formatTokens(ctx.used)} / ${formatTokens(ctx.limit)} (${Math.round(percent)}%)`
+    : `한도 ${formatTokens(ctx.limit)}`;
+  const scopeLabel = { window: '전체 창', input: '입력 기준', last: '최근 턴' }[ctx.scope] || '컨텍스트';
+  const title = `${scopeLabel} · ${text}` + (ctx.maxOutput ? ` · 최대 출력 ${formatTokens(ctx.maxOutput)}` : '');
+  return { text, percent, level, title };
+}
+
+function renderRoomModels() {
+  const bar = $('telemetry-bar');
+  const list = $('room-models');
+  const show = Boolean(room && !room.demo);
+  bar.hidden = !show;
+  $('room-coordinator-wrap').hidden = !show;
+  if (!show) return;
+
+  const coord = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
+  const coordSelect = $('room-coordinator-select');
+  if (coordSelect.value !== coord) coordSelect.value = coord;
+  coordSelect.disabled = running() || sending;
+
+  const models = agentIds.map(id => roomModel(id) || byId(links, id)?.defaultModel);
+  const contexts = agentIds.map(id => room.contexts?.[id] || null);
+  const signature = JSON.stringify([models, contexts]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...agentIds.map((id, index) => {
+    const item = node('li', 'room-model ' + id);
+    const value = models[index];
+    const ctx = contextSummary(contexts[index]);
+    const dot = node('span', 'room-model-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    item.append(dot, node('strong', '', people[id].name), node('span', '', value?.id || '모델 기록 없음'));
+    if (value?.basis === 'default') item.append(node('small', '', '기본'));
+    if (ctx) {
+      const badge = node('span', 'room-model-ctx is-' + ctx.level, ctx.percent !== null ? `${Math.round(ctx.percent)}%` : formatTokens(contexts[index].limit));
+      badge.title = ctx.title;
+      item.append(badge);
+    }
+    item.title = [modelText(value), ctx?.title].filter(Boolean).join(' · ');
+    return item;
+  }));
+}
+
+function renderEngineStrip() {
+  for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
+    const id = pill.dataset.engine;
+    const link = byId(links, id);
+    pill.classList.toggle('is-ok', Boolean(link?.installed && link.loggedIn === true));
+    pill.classList.toggle('is-warn', Boolean(link && (!link.installed || link.loggedIn === false)));
+    pill.title = `${people[id].product} · ${connectionLabel(id)}`;
+  }
+}
+
+function togglePanel(panel) {
+  const show = panel && !document.body.classList.contains('show-' + panel);
+  document.body.classList.toggle('show-rooms', show && panel === 'rooms');
+  document.body.classList.toggle('show-inspector', show && panel === 'inspector');
+  $('toggle-rooms').setAttribute('aria-expanded', String(Boolean(show && panel === 'rooms')));
+  $('toggle-inspector').setAttribute('aria-expanded', String(Boolean(show && panel === 'inspector')));
+  $('close-panels').hidden = !show;
+}
+
+function setStudioTab(tab) {
+  studioTab = tab;
+  for (const btn of document.querySelectorAll('.studio-tab')) {
+    const active = btn.dataset.studioTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  $('studio-pane-team').hidden = tab !== 'team';
+  $('studio-pane-tasks').hidden = tab !== 'tasks';
+  $('studio-pane-history').hidden = tab !== 'history';
+}
+
+function renderRooms() {
+  const list = $('rooms');
+  const previousFocus = list.contains(document.activeElement) && document.activeElement.dataset.roomId;
+  list.replaceChildren(...rooms.map(value => {
+    const link = button('room-link', undefined, () => selectRoom(value.id));
+    link.dataset.roomId = value.id;
+    const hash = node('span', 'room-hash', '#');
+    hash.setAttribute('aria-hidden', 'true');
+    const info = node('span', 'room-info');
+    info.append(node('span', 'room-name', value.name));
+    if (value.workspace) info.append(node('span', 'room-sub', pathBase(value.workspace)));
+    link.append(hash, info);
+    if (['running', 'stopping'].includes(value.status)) link.append(node('span', 'room-activity', '진행 중'));
+    else if (value.pendingPlan) link.append(node('span', 'room-activity', '계획 대기'));
+    else if (value.demo) link.append(node('span', 'room-demo', '데모'));
+    if (room?.id === value.id) link.setAttribute('aria-current', 'page');
+    return link;
+  }));
+  if (previousFocus) list.querySelector('[data-room-id="' + CSS.escape(previousFocus) + '"]')?.focus();
+}
+
+function updateRoomSummary(summary) {
+  const index = rooms.findIndex(item => item.id === summary.id);
+  if (index === -1) rooms.unshift(summary);
+  else if (JSON.stringify(rooms[index]) === JSON.stringify(summary)) return;
+  else rooms[index] = summary;
+  renderRooms();
+}
+
+function messageNode(item, enableActions = false) {
+  if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
+  const person = people[item.author] || people.user;
+  const article = node('article', 'message ' + item.author);
+  const content = node('div', 'message-content');
+  const head = node('header', 'message-head');
+  const time = node('time', 'message-time', clock.format(new Date(item.at)));
+  time.dateTime = item.at;
+  head.append(node('span', 'message-author', person.name));
+  if (person.product) head.append(node('span', 'message-product', item.coordinator ? person.product + ' · 진행자' : person.product));
+  if (person.product) {
+    const model = node('span', 'message-model');
+    model.hidden = !item.model && Boolean(room?.demo);
+    head.append(model);
+  }
+  head.append(time);
+  const activity = node('span', 'message-activity');
+  activity.hidden = true;
+  head.append(activity);
+  if (item.computerUse) head.append(node('span', 'message-route', '컴퓨터 사용 요청'));
+
+  if (enableActions) {
+    const actions = node('div', 'message-actions');
+    const copyBtn = button('msg-action-btn', '복사', async () => {
+      const text = article.querySelector('.message-body')?.dataset.text || item.text || '';
+      if (!text || !(await copyText(text))) return;
+      copyBtn.textContent = '복사됨 ✓';
+      setTimeout(() => { copyBtn.textContent = '복사'; }, 1400);
+    });
+    const quoteBtn = button('msg-action-btn', '인용', () => {
+      const text = (article.querySelector('.message-body')?.dataset.text || item.text || '').trim();
+      if (!text) return;
+      const firstLine = text.split('\n').find(l => l.trim()) || text;
+      const snippetLine = firstLine.length > 140 ? firstLine.slice(0, 140) + '…' : firstLine;
+      const draft = $('draft');
+      const prefix = `> ${people[item.author]?.name || '메시지'}: ${snippetLine}\n\n`;
+      draft.value = prefix + draft.value;
+      if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
+      draft.focus();
+      draft.setSelectionRange(draft.value.length, draft.value.length);
+    });
+    actions.append(copyBtn, quoteBtn);
+    if (agentIds.includes(item.author)) {
+      actions.append(button('msg-action-btn', '@' + person.name, () => mention(item.author)));
+    }
+    head.append(actions);
+  }
+
+  const body = node('div', 'message-body');
+  const attachments = node('div', 'message-attachments');
+  const trace = document.createElement('details');
+  trace.className = 'message-trace';
+  const traceSummary = node('summary', 'message-trace-summary');
+  const traceList = node('ul', 'trace-list');
+  trace.append(traceSummary, traceList);
+  const reviewers = node('p', 'message-reviewers');
+  const questions = node('div', 'message-questions');
+  attachments.hidden = trace.hidden = reviewers.hidden = questions.hidden = true;
+  content.append(head, body, attachments, trace, reviewers, questions);
+  article.append(avatar(item.author), content);
+  if (item.taskId) {
+    const task = taskById(item.taskId);
+    const link = button('message-task', '스플릿 보기', () => openTaskSplit(item.taskId));
+    if (task) {
+      const title = node('span', 'message-route', task.title);
+      title.title = task.title;
+      head.append(title);
+      link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
+    }
+    content.append(link, button('message-task', '이어서 지시', () => selectTarget(item.taskId, true)));
+  }
+  return article;
+}
+
+function dayKey(at) {
+  const d = new Date(at);
+  return Number.isFinite(d.getTime()) ? `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` : '';
+}
+
+function renderFeed(element, entries, scroll, force = false, latestId, showDates = false) {
+  const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  const cached = new Map([...element.children].filter(child => child.dataset.id).map(child => [child.dataset.id, child]));
+  const keep = new Set();
+  const keepDividers = new Set();
+  let previousDay = '';
+  for (const entry of entries) {
+    keep.add(entry.id);
+    let item = cached.get(entry.id);
+    if (!item) {
+      item = messageNode(entry, showDates);
+      item.dataset.id = entry.id;
+      element.append(item);
+    }
+    if (showDates) {
+      const dk = dayKey(entry.at);
+      if (dk && dk !== previousDay) {
+        previousDay = dk;
+        const existing = item.previousElementSibling;
+        if (existing?.classList.contains('feed-day-divider') && existing.dataset.day === dk) {
+          keepDividers.add(existing);
+        } else {
+          const divider = node('div', 'day-divider feed-day-divider');
+          divider.dataset.day = dk;
+          divider.append(node('span', '', dateLabel.format(new Date(entry.at))));
+          item.before(divider);
+          keepDividers.add(divider);
+        }
+      }
+    }
+    const body = item.querySelector('.message-body');
+    if (!body) continue;
+    const latest = entry.id === latestId;
+    let label = item.querySelector('.message-latest');
+    if (latest && !label) {
+      label = node('span', 'message-latest', '마지막 메시지');
+      item.querySelector('.message-head').append(label);
+    } else if (!latest) label?.remove();
+    item.classList.toggle('latest-message', latest);
+    const model = item.querySelector('.message-model');
+    if (model) {
+      model.hidden = !entry.model && Boolean(room?.demo);
+      if (!model.hidden) {
+        statusText(model, modelText(entry.model));
+        model.title = entry.model?.label || entry.model?.id || '';
+      }
+    }
+    const signal = room?.run?.progress?.[entry.author];
+    const activity = entry.pending && running() && signal?.messageId === entry.id ? activityFor(entry.author, entry.taskId) : undefined;
+    const activityBadge = item.querySelector('.message-activity');
+    activityBadge.hidden = !activity;
+    statusText(activityBadge, activity?.label || '');
+    const text = entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
+    body.hidden = !text;
+    if (body.dataset.text !== text) {
+      renderMarkdown(body, text);
+      body.dataset.text = text;
+    }
+    body.classList.toggle('error', Boolean(entry.error));
+    body.classList.toggle('pending', Boolean(entry.pending));
+    const attachmentsEl = item.querySelector('.message-attachments');
+    if (attachmentsEl) {
+      const attachList = Array.isArray(entry.attachments) ? entry.attachments : [];
+      const attachKey = JSON.stringify(attachList);
+      if (attachmentsEl.dataset.list !== attachKey) {
+        attachmentsEl.dataset.list = attachKey;
+        attachmentsEl.hidden = !attachList.length;
+        attachmentsEl.replaceChildren(...attachList.map(att => {
+          const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
+          const btn = button('message-attachment-btn', undefined, () => openImageModal(url, att.name));
+          btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
+          const img = document.createElement('img');
+          img.className = 'message-attachment-img';
+          img.src = url;
+          img.alt = att.name || '첨부 이미지';
+          img.loading = 'lazy';
+          btn.append(img);
+          return btn;
+        }));
+      }
+    }
+    const traceEl = item.querySelector('.message-trace');
+    if (traceEl) {
+      const traceListData = Array.isArray(entry.trace) ? entry.trace : [];
+      const traceKey = JSON.stringify(traceListData);
+      if (traceEl.dataset.list !== traceKey) {
+        traceEl.dataset.list = traceKey;
+        traceEl.hidden = !traceListData.length;
+        const summary = traceEl.querySelector('.message-trace-summary');
+        const listEl = traceEl.querySelector('.trace-list');
+        if (summary) statusText(summary, `도구 실행 타임라인 · ${traceListData.length}단계`);
+        if (listEl) {
+          listEl.replaceChildren(...traceListData.map(ev => {
+            const li = node('li', 'trace-item');
+            const dot = node('span', 'trace-dot');
+            dot.setAttribute('aria-hidden', 'true');
+            const label = node('span', 'trace-label', ev.label || '');
+            li.append(dot, label);
+            if (ev.detail) {
+              const detail = node('span', 'trace-detail', ev.detail);
+              detail.title = ev.detail;
+              li.append(detail);
+            }
+            return li;
+          }));
+        }
+      }
+    }
+    const reviewers = item.querySelector('.message-reviewers');
+    const names = Array.isArray(entry.reviewedBy) ? entry.reviewedBy.map(id => people[id]?.name).filter(Boolean) : [];
+    reviewers.hidden = !names.length;
+    statusText(reviewers, names.length ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
+    const questions = item.querySelector('.message-questions');
+    const list = Array.isArray(entry.questions) ? entry.questions : [];
+    const questionKey = JSON.stringify(list);
+    if (questions.dataset.list !== questionKey) {
+      questions.dataset.list = questionKey;
+      questions.hidden = !list.length;
+      const options = node('ol');
+      options.append(...list.map(text => node('li', '', text)));
+      if (list.length) questions.replaceChildren(node('strong', '', '확인할 내용'), options);
+      else questions.replaceChildren();
+    }
+  }
+  for (const [id, item] of cached) if (!keep.has(id)) item.remove();
+  for (const divider of element.querySelectorAll('.feed-day-divider')) if (!keepDividers.has(divider)) divider.remove();
+  if (tail) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function connectionLabel(id) {
+  const link = byId(links, id);
+  if (!link) return checking ? '확인 중' : '확인 실패';
+  if (!link.installed) return '설치 필요';
+  if (link.loggedIn === false) return '로그인 필요';
+  if (link.loggedIn === true) return '연결됨';
+  return '응답 확인 필요';
+}
+
+function renderMembers() {
+  const list = $('members');
+  const isRunning = running();
+  const states = agentIds.map(id => {
+    const state = isRunning ? activityFor(id)?.label : '';
+    return state || (room?.demo ? '데모' : connectionLabel(id));
+  });
+  const enabled = enabledAgentIds();
+  const preferred = (!room?.demo && room?.preferredModels) || {};
+  const countBadge = document.querySelector('#studio-pane-team .members-section .count');
+  if (countBadge) statusText(countBadge, room && !room.demo ? `${enabled.length}/${agentIds.length}` : String(agentIds.length));
+  const models = agentIds.map(id => roomModel(id) || (!room?.demo && byId(links, id)?.defaultModel));
+  const contexts = agentIds.map(id => (!room?.demo ? room?.contexts?.[id] : null) || null);
+  const sessions = agentIds.map(id => Boolean(!room?.demo && room?.sessions?.[id]));
+  const signature = JSON.stringify([states, models, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...agentIds.map((id, index) => {
+      const person = people[id];
+      const activeMember = enabled.includes(id);
+      const state = activeMember ? states[index] : '비활성';
+      const row = button('member', undefined, () => {
+        if (activeMember) mention(id);
+      });
+      row.disabled = !activeMember;
+      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index])].join(', '));
+      const info = node('span', 'member-info');
+      info.append(node('span', 'member-name', person.name), node('span', 'member-product', person.product));
+      const model = node('span', 'member-model', modelText(models[index]));
+      model.title = model.textContent;
+      info.append(model);
+      const inactive = !activeMember || /실패|필요|중단/.test(state);
+      const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
+      const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
+      label.append(node('span', 'state-dot'), document.createTextNode(state === '하위 에이전트 작업 중' ? '하위 작업 중' : state));
+      row.append(avatar(id, true), info, label);
+      const li = node('li', 'member-card' + (activeMember ? '' : ' is-disabled'));
+      const headRow = node('div', 'member-head-row');
+      headRow.append(row);
+      if (!room?.demo) {
+        const toggleLabel = node('label', 'member-toggle-label');
+        toggleLabel.title = person.name + ' 참여 켜기/끄기';
+        const toggleInput = document.createElement('input');
+        toggleInput.type = 'checkbox';
+        toggleInput.className = 'member-toggle';
+        toggleInput.checked = activeMember;
+        toggleInput.disabled = isRunning || sending || (activeMember && enabled.length <= 1);
+        toggleInput.setAttribute('aria-label', person.name + ' 참여 활성화');
+        toggleInput.addEventListener('change', () => {
+          const next = toggleInput.checked
+            ? agentIds.filter(a => a === id || enabled.includes(a))
+            : enabled.filter(a => a !== id);
+          if (next.length) saveRoomSettings({ enabledAgents: next });
+        });
+        toggleLabel.append(toggleInput);
+        headRow.append(toggleLabel);
+      }
+      li.append(headRow);
+
+      if (!room?.demo) {
+        const modelForm = node('form', 'member-model-row');
+        const modelLabel = node('label', '', '모델');
+        const modelInput = document.createElement('input');
+        modelInput.type = 'text';
+        modelInput.className = 'member-model-input';
+        modelInput.setAttribute('list', 'model-presets');
+        modelInput.maxLength = 80;
+        modelInput.placeholder = '기본 모델 (자동)';
+        modelInput.value = preferred[id] || '';
+        modelInput.disabled = isRunning || sending;
+        modelInput.setAttribute('aria-label', person.name + ' 우선 모델');
+        const applyBtn = node('button', 'member-reset', '적용');
+        applyBtn.type = 'submit';
+        applyBtn.disabled = isRunning || sending;
+        modelForm.addEventListener('submit', event => {
+          event.preventDefault();
+          saveRoomSettings({ preferredModels: { ...(room.preferredModels || {}), [id]: modelInput.value.trim() } });
+        });
+        modelForm.append(modelLabel, modelInput, applyBtn);
+        li.append(modelForm);
+      }
+
+      const ctx = contextSummary(contexts[index]);
+      if (ctx || sessions[index]) {
+        const extras = node('div', 'member-extras');
+        if (ctx) {
+          const ctxWrap = node('div', 'member-context is-' + ctx.level);
+          ctxWrap.title = ctx.title;
+          ctxWrap.append(node('span', 'member-context-text', '컨텍스트 ' + ctx.text));
+          if (ctx.percent !== null) {
+            const meter = node('meter', 'context-meter');
+            meter.min = 0;
+            meter.max = 100;
+            meter.low = 75;
+            meter.high = 90;
+            meter.optimum = 20;
+            meter.value = ctx.percent;
+            meter.setAttribute('aria-label', `${person.name} 컨텍스트 사용률`);
+            ctxWrap.append(meter);
+          }
+          extras.append(ctxWrap);
+        }
+        if (sessions[index]) {
+          const resetBtn = button('member-reset', '세션 초기화', () => resetSession({ agent: id }));
+          resetBtn.disabled = isRunning || sending;
+          resetBtn.setAttribute('aria-label', person.name + ' 공용 CLI 세션 초기화');
+          extras.append(resetBtn);
+        }
+        li.append(extras);
+      }
+      return li;
+    }));
+  }
+
+  const shellWrap = $('team-shell-wrap');
+  const shellInput = $('team-allow-shell');
+  if (shellWrap && shellInput) {
+    shellWrap.hidden = !room || room.demo || !room.workspace || !enabled.includes('claude');
+    shellInput.checked = Boolean(room?.allowTestShell);
+    shellInput.disabled = isRunning || sending;
+  }
+
+  const notesEl = $('studio-notes-preview');
+  if (notesEl) {
+    statusText(notesEl, room?.demo ? '데모 방에서는 규칙 편집을 지원하지 않습니다.' : room?.notes || '프로젝트 규칙이 아직 없습니다.');
+  }
+  const inlineSettingsBtn = $('open-settings-inline');
+  if (inlineSettingsBtn) inlineSettingsBtn.hidden = !room || room.demo;
+}
+
+function renderTasks() {
+  const tasks = room?.tasks || [];
+  $('task-count').textContent = String(tasks.length);
+  const filtered = tasks.filter(task => {
+    if (taskFilter === 'active') return ['queued', 'running', 'error', 'stopped', 'unverified'].includes(task.status);
+    if (taskFilter === 'done') return task.status === 'done';
+    return true;
+  });
+  $('tasks-empty').hidden = filtered.length > 0;
+  statusText($('tasks-empty'), tasks.length && !filtered.length ? '선택한 필터에 맞는 작업이 없습니다.' : '작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.');
+
+  const active = running() && (room.run.mode !== 'discuss' || room.run.taskIds?.length);
+  $('execution-progress').hidden = !active;
+  if (active) {
+    const ids = room.run.taskIds || [];
+    const processed = tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
+    $('execution-stage').textContent = room.run.stage;
+    $('execution-count').textContent = ids.length ? processed + '/' + ids.length + '개' : '';
+    const bar = $('execution-bar');
+    bar.hidden = !ids.length;
+    if (ids.length) {
+      bar.max = ids.length;
+      bar.value = processed;
+    }
+  }
+
+  for (const pill of document.querySelectorAll('#task-filters .filter-pill')) {
+    pill.classList.toggle('is-active', pill.dataset.taskFilter === taskFilter);
+  }
+
+  const list = $('tasks');
+  const recent = filtered.map(task => ({ task, last: lastTaskMessage(task) }))
+    .sort((a, b) => (b.last?.at || b.task.createdAt || '').localeCompare(a.last?.at || a.task.createdAt || ''));
+  const signature = JSON.stringify([taskFilter, splitTaskId, recent.map(({ task, last }) => [task.id, task.status, task.model, last?.id, last?.text])]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.taskId
+    ? { id: document.activeElement.dataset.taskId, role: document.activeElement.classList.contains('task-followup') ? 'task-followup' : 'task-card' } : null;
+  list.replaceChildren(...recent.map(({ task, last }) => {
+    const row = button('task-card', undefined, () => openTaskSplit(task.id));
+    row.dataset.taskId = task.id;
+    const mark = node('span', 'task-mark' + (retryable.has(task.status) ? ' needs-review' : ''), task.status === 'done' ? '✓' : retryable.has(task.status) ? '!' : '↳');
+    mark.setAttribute('aria-hidden', 'true');
+    const info = node('span');
+    info.append(node('span', 'task-title', task.title), node('span', 'task-meta', people[task.agent].name + ' · ' + taskStates[task.status]));
+    const model = node('span', 'task-model', modelText(task.model));
+    model.title = model.textContent;
+    info.append(model);
+    if (last) {
+      info.append(node('span', 'task-preview-meta', '마지막 · ' + senderName(last) + ' · ' + runDate(last.at)),
+        node('span', 'task-preview', last.text.replace(/\s+/gu, ' ').slice(0, 160)));
+    }
+    const arrow = node('span', 'task-arrow', '›');
+    arrow.setAttribute('aria-hidden', 'true');
+    row.append(mark, info, arrow);
+    const li = node('li', 'task-item' + (splitTaskId === task.id ? ' is-selected' : ''));
+    const followup = button('task-followup', '이어서 지시', () => selectTarget(task.id, true));
+    followup.dataset.taskId = task.id;
+    followup.setAttribute('aria-label', task.title + ' 이어서 지시');
+    li.append(row, followup);
+    return li;
+  }));
+  if (focused) list.querySelector('.' + focused.role + '[data-task-id="' + CSS.escape(focused.id) + '"]')?.focus({ preventScroll: true });
+}
+
+function renderMcpPermissions(container, taskId) {
+  const area = $(container);
+  const requests = running() ? (room.run.mcpPermissions || []).filter(request => !taskId || request.taskId === taskId) : [];
+  area.hidden = requests.length === 0;
+  const signature = requests.map(request => request.id).join();
+  if (area.dataset.signature === signature) return;
+  area.dataset.signature = signature;
+  const roomId = room?.id;
+  area.replaceChildren(...requests.map(request => {
+    const card = node('div', 'mcp-permission');
+    const info = node('div');
+    const agent = people[request.agent]?.name || '참여자';
+    const task = taskById(request.taskId);
+    const titleRow = node('div', 'mcp-permission-title-row');
+    titleRow.append(node('span', 'mcp-badge', '승인 필요'));
+    if (request.kind === 'computer') {
+      titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
+      info.append(titleRow, node('code', 'mcp-tool-name', request.tool));
+    } else {
+      titleRow.append(node('strong', '', agent + '의 MCP 실행 요청'));
+      info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));
+    }
+    if (!taskId && task) info.append(node('p', 'field-hint', task.title));
+    const error = node('p', 'form-error');
+    error.setAttribute('role', 'alert');
+    info.append(error);
+    const actions = node('div', 'mcp-permission-actions');
+    async function decide(allow) {
+      for (const control of actions.children) control.disabled = true;
+      error.textContent = '';
+      try {
+        await api(route(roomId) + '/mcp-permission', { id: request.id, allow });
+        if (room?.id === roomId && stream?.readyState !== EventSource.OPEN) {
+          const latest = await api(route(roomId));
+          if (room?.id === roomId) {
+            room = latest;
+            render();
+          }
+        }
+      } catch (failure) {
+        error.textContent = failure.message;
+        for (const control of actions.children) control.disabled = false;
+      }
+    }
+    actions.append(button('secondary', '거절', () => decide(false)), button('primary', '한 번 허용', () => decide(true)));
+    card.append(info, actions);
+    return card;
+  }));
+}
+
+function renderComputerOption(id, eligible, active) {
+  const input = $(id);
+  const label = $(id + '-label');
+  const available = Boolean(byId(links, 'codex')?.computerUse);
+  const needsApproval = active && room.run.mcpPermissions?.some(request => request.kind === 'computer');
+  label.hidden = !eligible && !active;
+  label.classList.toggle('active', active);
+  label.title = available ? '' : checking ? '코덱 연결을 확인하는 중입니다.' : 'Codex 앱에서 컴퓨터 사용을 설정하세요.';
+  input.hidden = active;
+  if (!eligible || !available) input.checked = false;
+  input.disabled = !eligible || !available || active || sending;
+  statusText($(id + '-text'), needsApproval ? '앱 승인 대기' : active ? '컴퓨터 사용 중' : '컴퓨터 사용');
+  return !active && input.checked;
+}
+
+function elapsedLabel(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  if (seconds < 60) return seconds + '초';
+  if (seconds < 3600) return Math.floor(seconds / 60) + '분 ' + seconds % 60 + '초';
+  return Math.floor(seconds / 3600) + '시간 ' + Math.floor(seconds % 3600 / 60) + '분';
+}
+
+function activityFor(id, taskId) {
+  const run = room.run;
+  if (!run) return undefined;
+  const permission = run.mcpPermissions?.find(item => item.agent === id && (taskId === undefined || item.taskId === taskId));
+  if (permission) return { label: permission.kind === 'computer' ? '앱 승인 대기' : '도구 승인 대기' };
+  const activity = run.progress?.[id];
+  if (activity && (taskId === undefined || activity.taskId === taskId)) return activity;
+  if (taskId === undefined && run.agents?.[id]) return { label: run.agents[id] };
+}
+
+function setActivityAge(element, activity) {
+  const queued = activity?.kind === 'queued';
+  const timestamp = queued ? activity.since : activity?.updatedAt;
+  element.hidden = !timestamp || finishedActivity.has(activity.kind);
+  element.dataset.timestamp = element.hidden ? '' : timestamp;
+  element.dataset.age = queued ? 'queued' : 'signal';
+}
+
+function renderProgressTimes() {
+  const now = Date.now();
+  for (const element of document.querySelectorAll('[data-age][data-timestamp]:not([hidden])')) {
+    const timestamp = Date.parse(element.dataset.timestamp);
+    if (!Number.isFinite(timestamp)) {
+      statusText(element, '');
+      continue;
+    }
+    const elapsed = elapsedLabel(now - timestamp);
+    const labels = { run: '경과 ' + elapsed, queued: elapsed + '째', signal: '최근 신호 ' + elapsed + ' 전' };
+    statusText(element, labels[element.dataset.age]);
+  }
+}
+
+function renderLiveProgress() {
+  const panel = $('room-progress');
+  const list = $('run-live-agents');
+  const run = running() ? room.run : undefined;
+  const accepted = awaitingRun();
+  panel.hidden = !room || (!run && !sending && !accepted);
+  if (panel.hidden) return;
+  statusText($('run-live-stage'), run?.stage || (accepted ? '요청 접수 · 실행 상태 확인 중' : '요청 보내는 중'));
+  const duration = $('run-live-elapsed');
+  duration.dataset.age = 'run';
+  duration.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
+  const activities = run ? agentIds.flatMap(id => {
+    const activity = activityFor(id);
+    return activity ? [[id, activity]] : [];
+  }) : [];
+  const signature = JSON.stringify(activities);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...activities.map(([id, activity]) => {
+      const row = node('li', 'run-live-agent');
+      const status = node('span', 'run-live-activity');
+      const phase = activityPhases[activity.phase];
+      if (phase) status.append(node('span', 'run-live-phase', phase + ' · '));
+      status.append(activity.label);
+      const age = node('span', 'run-live-age');
+      setActivityAge(age, activity);
+      row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
+      return row;
+    }));
+  }
+  renderProgressTimes();
+}
+
+setInterval(renderProgressTimes, 1000);
+
+function renderSplitTask(force = false) {
+  const task = splitTaskId ? taskById(splitTaskId) : null;
+  const showSplit = Boolean(task);
+  $('tasks-list-view').hidden = showSplit;
+  $('split-task-view').hidden = !showSplit;
+  if (!task) return;
+  renderMcpPermissions('split-task-mcp-permissions', task.id);
+  statusText($('split-task-title'), task.title);
+  statusText($('split-task-meta'), people[task.agent].name + ' · ' + (taskStates[task.status] || task.status) +
+    (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : ''));
+  statusText($('split-task-model'), modelText(task.model));
+  const taskCtx = contextSummary(task.context);
+  const ctxEl = $('split-task-context');
+  ctxEl.hidden = !taskCtx;
+  if (taskCtx) {
+    ctxEl.className = 'field-hint session-context is-' + taskCtx.level;
+    statusText(ctxEl, '컨텍스트 · ' + taskCtx.text);
+    ctxEl.title = taskCtx.title;
+  }
+  $('split-reset-session').hidden = Boolean(room.demo || !task.session);
+  $('split-reset-session').disabled = running() || sending || taskRetrying;
+  $('split-task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
+  $('split-retry-task').disabled = taskRetrying || sending || running();
+  $('split-task-write-label').hidden = !room.demo && !room.workspace;
+  const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
+  renderComputerOption('split-task-computer-use', !room.demo && task.agent === 'codex' && !$('split-task-write').checked,
+    Boolean(thisTaskRunning && room.run.computerUse));
+  $('split-task-send').disabled = sending || running() || awaitingRun();
+  $('split-task-stop').hidden = !thisTaskRunning;
+  $('split-task-stop').disabled = room.run?.status === 'stopping';
+  const activity = thisTaskRunning ? activityFor(task.agent, task.id) : undefined;
+  statusText($('split-task-status'), running()
+    ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
+    : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
+    : sending ? '요청 보내는 중' : '');
+  setActivityAge($('split-task-age'), activity);
+  const pane = $('split-task-messages');
+  const last = lastTaskMessage(task);
+  renderFeed(pane, task.messages, pane, force, last?.id, false);
+  if (!task.messages.length) {
+    const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
+    empty.dataset.id = 'empty-split-task';
+    pane.append(empty);
+  }
+}
+
+function renderTask(force = false) {
+  renderSplitTask(force);
+  if (!$('task-dialog').open && !force) return;
+  const task = taskById(sessionTaskId);
+  if (!task) return;
+  renderMcpPermissions('task-mcp-permissions', task.id);
+  $('task-dialog-title').textContent = task.title;
+  $('task-dialog-meta').textContent = people[task.agent].name + ' · ' + taskStateLabel(task.status, sessionRunStatus) +
+    (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : '');
+  statusText($('task-dialog-model'), modelText(task.model));
+  const taskCtx = contextSummary(task.context);
+  const ctxEl = $('task-dialog-context');
+  ctxEl.hidden = !taskCtx;
+  if (taskCtx) {
+    ctxEl.className = 'field-hint session-context is-' + taskCtx.level;
+    statusText(ctxEl, '컨텍스트 · ' + taskCtx.text);
+    ctxEl.title = taskCtx.title;
+  }
+  $('reset-task-session').hidden = Boolean(room.demo || !task.session);
+  $('reset-task-session').disabled = running() || sending || taskRetrying;
+  $('task-dialog-meta').title = task.worktree || room.workspace;
+  statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
+  $('task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
+  $('retry-task').disabled = taskRetrying || sending || running();
+  $('task-write-label').hidden = !room.demo && !room.workspace;
+  const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
+  const computer = renderComputerOption('task-computer-use', !room.demo && task.agent === 'codex' && !$('task-write').checked,
+    Boolean(thisTaskRunning && room.run.computerUse));
+  $('task-send').disabled = sending || running() || awaitingRun();
+  $('task-stop').hidden = !thisTaskRunning;
+  $('task-stop').disabled = room.run?.status === 'stopping';
+  const activity = thisTaskRunning ? activityFor(task.agent, task.id) : undefined;
+  statusText($('task-send-status'), running()
+    ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
+    : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
+    : sending ? '요청 보내는 중'
+    : computer ? '코덱이 이번 후속 지시에서 컴퓨터를 사용합니다.' : '');
+  setActivityAge($('task-live-age'), activity);
+  renderProgressTimes();
+  const pane = $('task-messages');
+  const last = lastTaskMessage(task);
+  $('task-latest-bar').hidden = !last;
+  if (last) statusText($('task-latest-summary'), senderName(last) + ' · ' + runDate(last.at));
+  renderFeed(pane, task.messages, pane, force, last?.id);
+  if (!task.messages.length) {
+    const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
+    empty.dataset.id = 'empty-task';
+    pane.append(empty);
+  }
+}
+
+function renderTargets(task) {
+  const select = $('target-task');
+  const tasks = room?.tasks || [];
+  const signature = JSON.stringify(tasks.map(({ id, title }) => [id, title]));
+  if (select.dataset.signature !== signature) {
+    select.dataset.signature = signature;
+    const shared = node('option', '', '공용 채팅');
+    shared.value = '';
+    const existing = node('optgroup');
+    existing.label = '기존 작업';
+    existing.append(...tasks.toReversed().map(item => {
+      const option = node('option', '', people[item.agent].name + ' · ' + item.title);
+      option.value = item.id;
+      return option;
+    }));
+    select.replaceChildren(shared, existing);
+  }
+  select.value = task?.id || '';
+  $('composer-target').hidden = !tasks.length;
+  $('open-target-task').hidden = !task;
+  $('clear-target-task').hidden = !task;
+  $('mentions').hidden = Boolean(task);
+  $('draft').placeholder = task ? people[task.agent].name + '에게 이어갈 내용을 입력하세요' : '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈';
+}
+
+function renderWorktrees(modeValue, task) {
+  const picker = $('worktree-picker');
+  const select = $('worktree-select');
+  const worktrees = gitInfo?.worktrees || [];
+  const eligible = Boolean(room && !room.demo && !task && modeValue === 'team' && worktrees.length > 1);
+  picker.hidden = !eligible;
+  if (!eligible) return;
+  const sig = JSON.stringify(worktrees.map(w => [w.path, w.branch]));
+  if (select.dataset.signature !== sig) {
+    select.dataset.signature = sig;
+    const def = node('option', '', '기본 프로젝트 (' + (gitInfo.branch || pathBase(room.workspace)) + ')');
+    def.value = '';
+    const extras = worktrees.filter(w => !w.main).map(w => {
+      const label = (w.branch ? w.branch + ' · ' : '') + pathBase(w.path);
+      const opt = node('option', '', label);
+      opt.value = w.path;
+      return opt;
+    });
+    select.replaceChildren(def, ...extras);
+  }
+}
+
+function renderComposer() {
+  const task = taskById(composerTaskId);
+  renderTargets(task);
+  renderAttachmentsStrip();
+  const activeAgents = enabledAgentIds();
+  for (const chip of $('mentions').querySelectorAll('.mention-chip[data-agent]')) {
+    const enabled = activeAgents.includes(chip.dataset.agent);
+    chip.disabled = !enabled;
+    chip.classList.toggle('is-disabled', !enabled);
+  }
+  const attachBtn = $('attach-image-btn');
+  if (attachBtn) {
+    attachBtn.hidden = Boolean(task || room?.demo);
+    attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
+    statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '+ 이미지');
+  }
+  $('send').disabled = !room || sending || running() || awaitingRun() || uploadingAttachment;
+  $('stop').hidden = !running();
+  $('stop').disabled = room?.run?.status === 'stopping';
+  const mode = $('mode');
+  const needsWorkspace = Boolean(room && !room.demo && !room.workspace);
+  const waitingForTeamAnswer = room?.run?.mode === 'team' && room.run.awaitingReply ? room.run.id : undefined;
+  if (waitingForTeamAnswer && waitingForTeamAnswer !== noticedTeamQuestion && !task && !needsWorkspace && mode.value === 'discuss') {
+    mode.value = 'team';
+  }
+  noticedTeamQuestion = waitingForTeamAnswer;
+  mode.querySelector('[value="plan"]').disabled = Boolean(task) || needsWorkspace || room?.plan?.status === 'pending';
+  mode.querySelector('[value="team"]').disabled = Boolean(task) || needsWorkspace;
+  const workOption = mode.querySelector('[value="work"]');
+  workOption.disabled = needsWorkspace;
+  statusText(workOption, task ? '작업 이어가기' : '새 작업');
+  if (mode.selectedOptions[0]?.disabled) mode.value = 'discuss';
+
+  for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
+    const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
+    btn.disabled = Boolean(opt?.disabled);
+    btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
+    if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
+  }
+
+  renderWorktrees(mode.value, task);
+
+  const computerActive = Boolean(running() && room.run.computerUse);
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && ['discuss', 'team'].includes(mode.value) && (!task || task.agent === 'codex')),
+    computerActive);
+  const hints = {
+    discuss: task ? '기존 작업 세션에서 파일 수정 없이 답합니다.'
+      : '진행자가 답하고 필요한 참여자를 부릅니다.',
+    team: waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.',
+    plan: '역할과 작업 범위를 정한 뒤 검토를 기다립니다.',
+    work: task ? '기존 작업 세션에서 파일을 수정할 수 있습니다.' : '담당자마다 새 작업 세션을 시작합니다.',
+  };
+  $('mode-hint').textContent = computerActive ? '' : computer
+    ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
+    : hints[mode.value];
+  const stage = room?.run?.stage;
+  const pendingApproval = running() && room?.run?.mcpPermissions?.length;
+  const titleStage = pendingApproval ? '승인 필요 · ' + (room?.name || 'Quorum') : stage;
+  $('compose-status').classList.toggle('error', Boolean(composerError || ['partial', 'error'].includes(room?.run?.status)));
+  statusText($('compose-status'), composerError || (!running() && !awaitingRun() && !sending ? stage || '' : ''));
+  renderLiveProgress();
+  if (titleStage !== previousStage) {
+    previousStage = titleStage;
+    if (pendingApproval) document.title = '승인 필요 · ' + (room?.name || '') + ' · Quorum';
+    else if (running()) document.title = 'Quorum · ' + stage;
+    else document.title = room ? room.name + ' · Quorum' : 'Quorum · Multi-Agent Studio';
+  }
+}
+
+function renderPlan() {
+  const plan = room?.plan;
+  const pending = plan?.status === 'pending';
+  $('plan-banner').hidden = !pending;
+  if (pending) $('plan-banner-detail').textContent = '하위 작업 ' + plan.tasks.length + '개를 확인하고 실행할 항목을 고르세요.';
+  if (!$('plan-dialog').open) return;
+  const stale = plan?.id !== planViewId || !pending;
+  if (stale && !planSaving) {
+    $('plan-error').textContent = '다른 창에서 이 계획을 처리했습니다. 현재 계획을 다시 확인하세요.';
+  }
+  const selected = $('plan-tasks').querySelectorAll('input:checked').length;
+  $('dismiss-plan').disabled = stale || planSaving || running();
+  $('approve-plan').disabled = stale || planSaving || running() || selected === 0;
+  $('approve-plan').textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
+}
+
+function showPlan() {
+  const plan = room?.plan;
+  if (plan?.status !== 'pending') return;
+  planViewId = plan.id;
+  $('plan-workspace').textContent = room.demo ? '협업 예시 · 데모' : room.workspace;
+  $('plan-hint').textContent = room.demo
+    ? '실행할 항목을 선택하고 필요한 지시를 다듬어 보세요.'
+    : '선택한 작업은 승인한 지시로 프로젝트 파일을 수정할 수 있습니다.';
+  $('plan-error').textContent = '';
+  $('plan-tasks').replaceChildren(...plan.tasks.map(task => {
+    const item = node('li', 'plan-item');
+    item.dataset.planTask = task.id;
+    const pick = node('label', 'plan-pick');
+    const checkbox = node('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = true;
+    pick.append(checkbox, node('strong', 'plan-task-title', task.title), node('span', 'plan-agent', people[task.agent].name));
+    const instruction = node('textarea', 'plan-instruction');
+    instruction.rows = 2;
+    instruction.maxLength = 2000;
+    instruction.value = task.instruction;
+    instruction.setAttribute('aria-label', task.title + ' 작업 지시');
+    checkbox.addEventListener('change', () => {
+      instruction.disabled = !checkbox.checked;
+      renderPlan();
+    });
+    item.append(pick, instruction);
+    return item;
+  }));
+  $('plan-dialog').showModal();
+  renderPlan();
+}
+
+function runLabel(run) {
+  if (run.planId) return '계획 검토';
+  if (run.awaitingReply) return '사용자 답변 대기';
+  if (run.status === 'done') return '완료';
+  if (run.status === 'stopped') return '중단됨';
+  return '확인 필요';
+}
+
+function runDate(startedAt) {
+  const time = Date.parse(startedAt);
+  return Number.isFinite(time) ? shortDate.format(time) : '';
+}
+
+function taskStateLabel(status, pastStatus) {
+  const current = taskStates[status] || status;
+  if (!pastStatus || pastStatus === status) return current;
+  return '실행 당시 ' + (taskStates[pastStatus] || pastStatus) + ' · 현재 ' + current;
+}
+
+async function loadFileDiff(run, filePath, targetViewer, listEl) {
+  selectedDiffPath = filePath;
+  for (const btn of listEl.querySelectorAll('.change-file-btn')) {
+    btn.classList.toggle('is-active', btn.dataset.path === filePath);
+  }
+  targetViewer.hidden = false;
+  targetViewer.replaceChildren(node('p', 'diff-empty field-hint', 'Diff를 불러오는 중…'));
+  const params = new URLSearchParams({ path: filePath });
+  if (run.worktree) params.set('worktree', run.worktree);
+  const canRestore = Boolean(room && !room.demo && room.workspace && !running() && !sending);
+  const onRestore = canRestore ? async () => {
+    if (!window.confirm(`'${filePath}' 파일을 Git HEAD 상태로 되돌릴까요? 수정한 내용이 사라집니다.`)) return;
+    await api(route() + '/restore-file', { path: filePath, worktree: run.worktree || undefined });
+    await loadFileDiff(run, filePath, targetViewer, listEl);
+    fetchGitInfo(room.id);
+  } : undefined;
+  try {
+    const result = await api(route() + '/diff?' + params);
+    renderDiff(targetViewer, result, { onRestore });
+  } catch {
+    renderDiff(targetViewer, { path: filePath, kind: 'unavailable', content: '', truncated: false });
+  }
+}
+
+function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
+  tasksEl.replaceChildren(...(run.taskIds || []).map(id => {
+    const task = byId(room.tasks || [], id);
+    if (!task) return node('p', 'field-hint', '작업 세션 기록을 찾을 수 없습니다.');
+    const pastStatus = byId(run.taskResults || [], id)?.status;
+    const row = button('run-task-link', undefined, event => {
+      if (isModal) showTask(id, event.currentTarget, pastStatus);
+      else openTaskSplit(id);
+    });
+    row.dataset.taskId = id;
+    if (pastStatus) row.dataset.pastStatus = pastStatus;
+    row.append(node('span', '', task.title), node('small', '', people[task.agent].name + ' · ' + taskStateLabel(task.status, pastStatus)));
+    return row;
+  }));
+
+  const changes = run.changes;
+  changesSection.hidden = !['work', 'team'].includes(run.mode);
+  const details = {
+    'not-git': '이 폴더에는 Git 저장소가 없어 파일 변화를 비교하지 못했습니다.',
+    'head-changed': '실행 중 기준 커밋이 바뀌어 작업 트리를 비교하지 못했습니다.',
+    'too-many': '변경된 파일이 많아 이번 비교 한도를 넘었습니다. 프로젝트에서 Git 상태를 확인하세요.',
+    'unavailable': 'Git 상태를 읽지 못했습니다. 프로젝트에서 Git 상태를 확인하세요.',
+  };
+  let detail = room.demo ? '데모는 실제 프로젝트를 수정하지 않습니다.' : changes?.kind === 'git'
+    ? `실행 전후 Git 상태를 비교했습니다. 기존 변경 파일 ${changes.preexisting}개.`
+    : details[changes?.kind] || '실행 전후 파일 상태 기록이 없습니다.';
+  if (changes?.kind === 'git' && changes.metadataOnly) detail += ' 일부 파일은 크기·시각 비교.';
+  if (changes?.kind === 'git' && !changes.files.length) detail += ' 이번에 달라진 파일이 없습니다.';
+  if (run.worktree) detail += ' 작업 사본 · ' + run.worktree;
+  detailEl.textContent = detail;
+  viewerEl.hidden = true;
+  viewerEl.replaceChildren();
+  const files = changes?.files || [];
+  listEl.replaceChildren(...files.map(file => {
+    const li = node('li');
+    const label = !file.after ? '변경 해소' : file.after === '??' && !file.before ? '새 파일' : '변경';
+    if (!room.demo && room.workspace && file.after) {
+      const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
+      btn.dataset.path = file.path;
+      btn.append(node('code', '', file.path), node('span', '', label));
+      li.append(btn);
+    } else {
+      li.append(node('code', '', file.path), node('span', '', label));
+    }
+    return li;
+  }));
+}
+
+function renderStudioRunDetail() {
+  const detail = $('studio-run-detail');
+  const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
+  detail.hidden = !run;
+  if (!run) return;
+  const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
+  const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
+  statusText($('studio-run-meta'), [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · '));
+  statusText($('studio-run-request'), run.request || '');
+  renderRunDetailBlock(run, {
+    tasksEl: $('studio-run-tasks'),
+    changesSection: $('studio-run-changes'),
+    detailEl: $('studio-changes-detail'),
+    listEl: $('studio-changes-list'),
+    viewerEl: $('studio-diff-viewer'),
+    isModal: false,
+  });
+}
+
+function renderHistory() {
+  const history = (room?.history || []).slice(-24);
+  const countEl = $('history-count');
+  countEl.hidden = !history.length;
+  countEl.textContent = String(history.length);
+  $('history-empty').hidden = history.length > 0;
+  if (selectedRunId && !byId(history, selectedRunId)) selectedRunId = '';
+  const list = $('history');
+  const signature = JSON.stringify([selectedRunId, history.map(run => run.id)]);
+  if (signature !== list.dataset.signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...history.toReversed().map(run => {
+      const item = node('li');
+      const row = button('history-card' + (selectedRunId === run.id ? ' is-selected' : ''), undefined, () => {
+        selectedRunId = run.id;
+        renderHistory();
+        renderStudioRunDetail();
+      });
+      const line = node('span', 'history-main');
+      line.append(node('strong', 'history-request', run.request || modeNames[run.mode]),
+        node('span', 'history-status', runLabel(run)));
+      const changes = run.changes?.kind === 'git' ? '변경 ' + run.changes.files.length + '개' : '';
+      row.append(line, node('span', 'history-meta', [runDate(run.startedAt), changes].filter(Boolean).join(' · ')));
+      item.append(row);
+      return item;
+    }));
+  }
+  renderStudioRunDetail();
+}
+
+function renderRunTaskStates() {
+  for (const row of $('run-tasks').children) {
+    if (!row.dataset.taskId) continue;
+    const task = byId(room.tasks || [], row.dataset.taskId);
+    row.disabled = !task;
+    statusText(row.lastElementChild, task
+      ? people[task.agent].name + ' · ' + taskStateLabel(task.status, row.dataset.pastStatus)
+      : '작업 세션 기록을 찾을 수 없습니다.');
+  }
+}
+
+function showRun(run) {
+  selectedRunId = run.id;
+  const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
+  const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
+  $('run-dialog-meta').textContent = [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · ');
+  $('run-request').textContent = run.request || '';
+  renderRunDetailBlock(run, {
+    tasksEl: $('run-tasks'),
+    changesSection: $('run-changes'),
+    detailEl: $('changes-detail'),
+    listEl: $('changes-list'),
+    viewerEl: $('run-diff-viewer'),
+    isModal: true,
+  });
+  $('run-dialog').showModal();
+}
+
+function setRunSearchStatus(message, error = false) {
+  const status = $('run-search-status');
+  status.classList.toggle('error', error);
+  statusText(status, message);
+}
+
+function runSearchIsCurrent(revision) {
+  return runSearchDialog.open && revision === runSearchRevision;
+}
+
+function updateSearchFocus() {
+  const buttons = [...runSearchResults.querySelectorAll('button.run-search-result')];
+  buttons.forEach((btn, idx) => {
+    const active = idx === searchFocusIndex;
+    btn.classList.toggle('is-focused', active);
+    if (active) btn.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function renderSearchGroup(title, items) {
+  if (!items.length) return null;
+  const group = node('section', 'search-group');
+  group.append(node('h3', 'search-group-title', title));
+  const list = node('div', 'search-group-list');
+  list.append(...items);
+  group.append(list);
+  return group;
+}
+
+async function searchRuns(query, revision) {
+  try {
+    const data = await api('/api/search?' + new URLSearchParams({ q: query }));
+    if (!runSearchIsCurrent(revision)) return;
+    searchFocusIndex = -1;
+
+    const roomItems = (data.rooms || []).map(item => {
+      const row = button('run-search-result', undefined, async () => {
+        if (await selectRoom(item.id, { searchRevision: revision })) runSearchDialog.close();
+      });
+      row.append(node('span', 'run-search-result-title', '# ' + item.name),
+        node('span', 'run-search-result-meta', item.workspace || (item.demo ? '협업 예시 · 데모' : '폴더 미지정')));
+      return row;
+    });
+
+    const runItems = (data.runs || []).map(result => {
+      const row = button('run-search-result', undefined, () => {
+        setRunSearchStatus('실행 기록을 여는 중입니다…');
+        selectRoom(result.roomId, { runId: result.runId, searchRevision: revision });
+      });
+      const mode = modeNames[result.mode];
+      const title = result.request || mode || '실행 기록';
+      const meta = [result.roomName, mode, runLabel(result), runDate(result.startedAt)].filter(Boolean).join(' · ');
+      row.append(node('span', 'run-search-result-title', title), node('span', 'run-search-result-meta', meta));
+      if (result.matchedPaths.length) {
+        const paths = node('span', 'run-search-result-paths');
+        paths.append(...result.matchedPaths.map(path => node('code', '', path)));
+        row.append(paths);
+      }
+      return row;
+    });
+
+    const msgItems = (data.messages || []).map(msg => {
+      const row = button('run-search-result', undefined, async () => {
+        if (await selectRoom(msg.roomId, { searchRevision: revision })) runSearchDialog.close();
+      });
+      const who = people[msg.author]?.name || '참여자';
+      row.append(node('span', 'run-search-result-title', msg.text),
+        node('span', 'run-search-result-meta', [msg.roomName, who, runDate(msg.at)].filter(Boolean).join(' · ')));
+      return row;
+    });
+
+    const groups = [
+      renderSearchGroup('채팅방', roomItems),
+      renderSearchGroup('실행 · 변경 파일', runItems),
+      renderSearchGroup('대화 메시지', msgItems),
+    ].filter(Boolean);
+
+    runSearchResults.replaceChildren(...groups);
+    const total = roomItems.length + runItems.length + msgItems.length;
+    setRunSearchStatus(total ? `검색 결과 ${total}건` : '일치하는 결과가 없습니다.');
+  } catch {
+    if (runSearchIsCurrent(revision)) setRunSearchStatus('검색하지 못했습니다. 검색어를 다시 입력하세요.', true);
+  }
+}
+
+function queueRunSearch() {
+  const revision = ++runSearchRevision;
+  clearTimeout(runSearchTimer);
+  runSearchResults.replaceChildren();
+  searchFocusIndex = -1;
+  const query = runSearchQuery.value.trim();
+  if (!query) {
+    setRunSearchStatus('검색어를 입력하세요.');
+    return;
+  }
+  setRunSearchStatus('검색 중…');
+  runSearchTimer = setTimeout(() => searchRuns(query, revision), 200);
+}
+
+function showRunSearch() {
+  if (document.querySelector('dialog[open]')) return;
+  runSearchOpener = document.activeElement;
+  runSearchDialog.showModal();
+  runSearchQuery.focus();
+  queueRunSearch();
+}
+
+function roomFeedEntries() {
+  const entries = room.messages;
+  if (!running() || room.run.taskIds?.length !== 1) return entries;
+  const task = taskById(room.run.taskIds[0]);
+  const reply = task?.messages.at(-1);
+  const request = task?.messages.at(-2);
+  if (!reply?.pending || request?.author !== 'user' || !byId(entries, request.id)) return entries;
+  return [...entries, { ...reply, taskId: task.id }];
+}
+
+function render(force = false) {
+  if (!room) return;
+  const scroll = $('scroll');
+  const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+  $('room-title').textContent = room.name;
+  $('demo-tag').hidden = !room.demo;
+  $('open-settings').hidden = room.demo;
+  const branchPill = $('git-branch-pill');
+  branchPill.hidden = !(gitInfo?.isGit && gitInfo.branch);
+  if (!branchPill.hidden) statusText(branchPill, '⎇ ' + gitInfo.branch);
+  const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
+  $('workspace-detail').textContent = detail;
+  $('workspace-detail').title = room.workspace || '';
+  const entries = roomFeedEntries();
+  $('empty-state').hidden = entries.length > 0;
+  $('day-divider').hidden = true;
+  renderRoomModels();
+  renderMembers();
+  renderTasks();
+  renderHistory();
+  renderPlan();
+  renderMcpPermissions('room-mcp-permissions');
+  renderComposer();
+  renderFeed($('messages'), entries, scroll, follow, undefined, true);
+  if ($('run-dialog').open) renderRunTaskStates();
+  renderTask();
+}
+
+function applyRoomDelta(delta) {
+  if (!room || !room.run || !delta) return;
+  if (delta.agent && delta.progress) {
+    (room.run.progress ??= {})[delta.agent] = delta.progress;
+  }
+  if (delta.agent && delta.agentLabel) {
+    (room.run.agents ??= {})[delta.agent] = delta.agentLabel;
+  }
+  if (delta.type === 'context' && delta.context) {
+    const task = delta.taskId ? taskById(delta.taskId) : null;
+    if (task) task.context = delta.context;
+    else (room.contexts ??= {})[delta.agent] = delta.context;
+    (room.run.contexts ??= {})[delta.agent] = delta.context;
+    const channel = task ? task.messages : room.messages;
+    const msg = byId(channel, delta.messageId);
+    if (msg) msg.context = delta.context;
+    renderRoomModels();
+    renderMembers();
+    renderTask();
+    return;
+  }
+  if (delta.type === 'stream' && delta.messageId) {
+    const task = delta.taskId ? taskById(delta.taskId) : null;
+    const channel = task ? task.messages : room.messages;
+    const msg = byId(channel, delta.messageId);
+    if (msg) msg.text = delta.text;
+    const scroll = $('scroll');
+    const entries = roomFeedEntries();
+    renderFeed($('messages'), entries, scroll, false, undefined, true);
+    renderLiveProgress();
+    renderMembers();
+    renderTask();
+    return;
+  }
+  if (delta.type === 'trace' && delta.trace && delta.messageId) {
+    const task = delta.taskId ? taskById(delta.taskId) : null;
+    const channel = task ? task.messages : room.messages;
+    const msg = byId(channel, delta.messageId);
+    if (msg) {
+      msg.trace = Array.isArray(delta.trace) ? delta.trace : [...(msg.trace || []), delta.trace];
+    }
+    const scroll = $('scroll');
+    const entries = roomFeedEntries();
+    renderFeed($('messages'), entries, scroll, false, undefined, true);
+    renderTask();
+    return;
+  }
+  if (delta.type === 'activity') {
+    renderLiveProgress();
+    renderMembers();
+    const scroll = $('scroll');
+    const entries = roomFeedEntries();
+    renderFeed($('messages'), entries, scroll, false, undefined, true);
+    renderTask();
+  }
+}
+
+function sendDesktopNotification(title, body) {
+  if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
+  try {
+    const notice = new Notification(title, { body, tag: 'quorum-status' });
+    notice.onclick = () => { window.focus(); notice.close(); };
+  } catch {}
+}
+
+function maybeNotify(previous, next) {
+  if (!previous || previous.id !== next.id) return;
+  const oldPerms = new Set((previous.run?.mcpPermissions || []).map(item => item.id));
+  const freshPerm = (next.run?.mcpPermissions || []).find(item => !oldPerms.has(item.id));
+  if (freshPerm) {
+    sendDesktopNotification('Quorum · 승인 요청', `${next.name}: ${freshPerm.tool || freshPerm.server} 승인을 기다리고 있습니다.`);
+    return;
+  }
+  const wasRunning = ['running', 'stopping'].includes(previous.run?.status);
+  const nowRunning = ['running', 'stopping'].includes(next.run?.status);
+  if (previous.run?.id === next.run?.id && wasRunning && !nowRunning) {
+    sendDesktopNotification(`Quorum · ${next.name}`, next.run.stage || '요청이 끝났습니다.');
+    return;
+  }
+  if (next.run?.awaitingReply && !previous.run?.awaitingReply) {
+    sendDesktopNotification(`Quorum · ${next.name}`, '진행자가 사용자 답변을 기다리고 있습니다.');
+  }
+}
+
+function connectRoom(id) {
+  const connection = new EventSource(route(id) + '/events');
+  stream = connection;
+  connection.addEventListener('room', event => {
+    if (stream !== connection) return;
+    if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
+    const nextRoom = JSON.parse(event.data);
+    maybeNotify(room, nextRoom);
+    room = nextRoom;
+    if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
+    render();
+  });
+  connection.addEventListener('room-delta', event => {
+    if (stream === connection) applyRoomDelta(JSON.parse(event.data));
+  });
+  connection.addEventListener('room-summary', event => {
+    if (stream === connection) updateRoomSummary(JSON.parse(event.data));
+  });
+  connection.addEventListener('room-deleted', event => {
+    if (stream !== connection) return;
+    const { id: deletedId } = JSON.parse(event.data);
+    rooms = rooms.filter(item => item.id !== deletedId);
+    renderRooms();
+    if (room?.id === deletedId && rooms[0]) selectRoom(rooms[0].id);
+  });
+  connection.addEventListener('storage', event => {
+    if (stream === connection) setStorageState(JSON.parse(event.data));
+  });
+  connection.onerror = () => {
+    if (stream !== connection) return;
+    composerError = '채팅 연결을 복구하는 중입니다…';
+    renderComposer();
+  };
+}
+
+async function fetchGitInfo(id) {
+  if (!room || room.id !== id || room.demo || !room.workspace) {
+    gitInfo = null;
+    render();
+    return;
+  }
+  try {
+    const info = await api(route(id) + '/git-info');
+    if (room?.id === id) {
+      gitInfo = info;
+      render();
+    }
+  } catch {
+    if (room?.id === id) gitInfo = null;
+  }
+}
+
+async function selectRoom(id, { runId, searchRevision } = {}) {
+  const transition = ++switched;
+  const fromSearch = searchRevision !== undefined;
+  const current = () => transition === switched && (!fromSearch || runSearchIsCurrent(searchRevision));
+  try {
+    const selected = await api(route(id));
+    if (!current()) return false;
+    const run = runId && byId(selected.history || [], runId);
+    const missingRun = '이 실행 기록을 찾을 수 없습니다.';
+    if (fromSearch && !run) {
+      setRunSearchStatus(missingRun, true);
+      return false;
+    }
+
+    const switchingRoom = room?.id !== id;
+    if (switchingRoom) {
+      if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
+      stream?.close();
+      stream = undefined;
+      try { localStorage.setItem(localRoom, id); } catch {}
+      composerTaskId = '';
+      splitTaskId = '';
+      selectedRunId = '';
+      selectedDiffPath = '';
+      pendingAttachments = [];
+      fileListCache = { roomId: '', files: [], fetchedAt: 0 };
+      hideMentionPopover();
+      renderAttachmentsStrip();
+      gitInfo = null;
+      $('worktree-select').dataset.signature = '';
+      $('computer-use').checked = false;
+      clearContinuation();
+      $('draft').value = savedDraft(id);
+      $('mode').value = 'discuss';
+      previousStage = undefined;
+      noticedTeamQuestion = undefined;
+      togglePanel(null);
+      if ($('task-dialog').open) $('task-dialog').close();
+      for (const dialog of ['plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
+    }
+    room = selected;
+    if (acceptedRun?.roomId === id) acceptedRun = undefined;
+    composerError = runId && !run ? missingRun : '';
+    renderRooms();
+    render(switchingRoom);
+    if (switchingRoom && !staticPreview) {
+      connectRoom(id);
+      fetchGitInfo(id);
+    }
+    if (fromSearch) {
+      runSearchDialog.close();
+      const desktop = $('open-run-search');
+      (window.getComputedStyle(desktop).visibility === 'hidden' || $('open-run-search-mobile').getClientRects().length
+        ? $('open-run-search-mobile') : desktop).focus();
+    }
+    if (run) showRun(run);
+    return true;
+  } catch (error) {
+    if (!current()) return false;
+    if (fromSearch) {
+      setRunSearchStatus(error.status === 404 ? '이 실행의 채팅방을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
+    } else {
+      composerError = error.message;
+      renderComposer();
+    }
+    return false;
+  }
+}
+
+function mention(id) {
+  if (composerTaskId) selectTarget('');
+  const token = '@' + people[id].name;
+  const input = $('draft');
+  if (!input.value.split(/\s+/).includes(token)) {
+    input.value = input.value.trimEnd() + (input.value.trim() ? ' ' : '') + token + ' ';
+    if (room) keepDraft(room.id, input.value);
+  }
+  togglePanel(null);
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function selectTarget(id, focus = false) {
+  if (!room || (id && !taskById(id))) return;
+  if (composerTaskId !== id) {
+    const input = $('draft');
+    keepDraft(draftScope(room.id, composerTaskId), input.value);
+    composerTaskId = id;
+    $('computer-use').checked = false;
+    clearContinuation();
+    input.value = savedDraft(draftScope(room.id, id));
+    $('mode').value = 'discuss';
+    composerError = '';
+    renderComposer();
+  }
+  if (focus) {
+    togglePanel(null);
+    $('draft').focus();
+  }
+}
+
+function openTaskSplit(id) {
+  const task = taskById(id);
+  if (!task) return;
+  splitTaskId = id;
+  $('split-task-draft').value = savedDraft(draftScope(room.id, id));
+  $('split-task-write').checked = false;
+  $('split-task-computer-use').checked = false;
+  $('split-task-error').textContent = '';
+  setStudioTab('tasks');
+  if (window.innerWidth <= 880 && !document.body.classList.contains('show-inspector')) {
+    togglePanel('inspector');
+  }
+  renderTasks();
+  renderSplitTask(true);
+}
+
+function showTask(id, trigger, pastStatus) {
+  if (!taskById(id)) return;
+  sessionTaskId = id;
+  sessionRunStatus = pastStatus;
+  taskReturnFocus = trigger;
+  $('task-draft').value = savedDraft(draftScope(room.id, id));
+  $('task-write').checked = false;
+  $('task-computer-use').checked = false;
+  $('task-error').textContent = '';
+  $('task-dialog').showModal();
+  renderTask(true);
+}
+
+$('task-dialog').addEventListener('close', () => {
+  if ($('task-dialog').open) return;
+  const card = $('tasks').querySelector('.task-card[data-task-id="' + CSS.escape(sessionTaskId || '') + '"]');
+  const target = taskReturnFocus?.isConnected ? taskReturnFocus : card;
+  if (document.querySelector('dialog[open]')) return;
+  if (target?.getClientRects().length) target.focus();
+  else $('draft').focus();
+});
+
+$('task-jump-latest').onclick = () => {
+  const item = $('task-messages').querySelector('.latest-message');
+  if (!item) return;
+  item.tabIndex = -1;
+  item.focus({ preventScroll: true });
+  item.scrollIntoView({ block: 'start', inline: 'nearest' });
+};
+
+function clearContinuation() {
+  $('continuation-choice').hidden = true;
+  $('continuation-choices').replaceChildren();
+}
+
+function askContinuation(error, text) {
+  const panel = $('continuation-choice');
+  const list = $('continuation-choices');
+  const { taskIds, mode } = error.continuation;
+  const input = $('draft');
+  const tasks = taskIds.map(taskById).filter(Boolean);
+  $('continuation-question').textContent = error.message;
+  list.replaceChildren(...tasks.map(task => {
+    const choice = button('secondary continuation-task', undefined, () => {
+      if (input.value.trim() !== text || composerTaskId || sending || running()) return;
+      input.focus();
+      sendMessage({ textarea: input, mode, taskId: task.id });
+    });
+    choice.append(node('span', 'continuation-agent', people[task.agent].name), node('span', '', task.title));
+    return choice;
+  }));
+  panel.hidden = false;
+  panel.focus({ preventScroll: true });
+}
+
+async function sendMessage({ textarea, mode, taskId }) {
+  if (!room || sending || running() || awaitingRun()) return;
+  const roomId = room.id;
+  const inRoom = textarea === $('draft');
+  const inSplit = textarea === $('split-task-draft');
+  const sourceTask = inRoom ? composerTaskId : taskId;
+  const scope = draftScope(roomId, sourceTask);
+  const computerId = inRoom ? 'computer-use' : inSplit ? 'split-task-computer-use' : 'task-computer-use';
+  const errorId = inRoom ? null : inSplit ? 'split-task-error' : 'task-error';
+  const computerOption = $(computerId);
+  const computerUse = computerOption.checked && !computerOption.disabled;
+  const worktreeOption = inRoom && !taskId && mode === 'team' && !$('worktree-picker').hidden
+    ? $('worktree-select').value || undefined : undefined;
+  const content = textarea.value.trim();
+  const outgoingAttachments = inRoom && !taskId && pendingAttachments.length
+    ? pendingAttachments.map(({ file, name, mimeType }) => ({ file, name, mimeType }))
+    : undefined;
+  if (!content && !outgoingAttachments?.length) return;
+  if (inRoom) {
+    clearContinuation();
+    hideMentionPopover();
+  }
+  composerError = '';
+  $('task-error').textContent = '';
+  $('split-task-error').textContent = '';
+  sending = true;
+  renderComposer();
+  renderTask();
+  try {
+    const { runId } = await api(route(roomId) + '/message', {
+      text: content || '첨부 이미지를 확인해 주세요.',
+      mode,
+      taskId,
+      computerUse,
+      worktree: worktreeOption,
+      attachments: outgoingAttachments,
+      fromRoom: taskId && inRoom ? true : undefined,
+    });
+    if (outgoingAttachments && room?.id === roomId) {
+      pendingAttachments = [];
+      renderAttachmentsStrip();
+    }
+    if (savedDraft(scope).trim() === content) keepDraft(scope, '');
+    if (room.id === roomId) {
+      if (computerUse) computerOption.checked = false;
+      if (composerTaskId === (sourceTask || '') && $('draft').value.trim() === content) $('draft').value = '';
+      if (inRoom && !taskId && !composerTaskId && ['work', 'team'].includes(mode) && $('mode').value === mode) $('mode').value = 'discuss';
+      if ($('task-dialog').open && sessionTaskId === taskId && $('task-draft').value.trim() === content) $('task-draft').value = '';
+      if (splitTaskId === taskId && $('split-task-draft').value.trim() === content) $('split-task-draft').value = '';
+      if (room.run?.id !== runId) {
+        acceptedRun = { id: runId, roomId, taskId, at: new Date().toISOString() };
+        renderComposer();
+        renderTask();
+        const before = room;
+        const latest = await api(route(roomId)).catch(() => null);
+        if (latest?.run?.id === runId && room === before) {
+          room = latest;
+          acceptedRun = undefined;
+        }
+      }
+      render(room.id === roomId);
+    }
+  } catch (error) {
+    if (room.id === roomId) {
+      if (inRoom && composerTaskId === (sourceTask || '') && textarea.value.trim() === content) {
+        if (error.continuation) askContinuation(error, content);
+        else composerError = error.message;
+      }
+      if (errorId && (inSplit ? splitTaskId === taskId : sessionTaskId === taskId)) $(errorId).textContent = error.message;
+    }
+  } finally {
+    sending = false;
+    renderComposer();
+    renderTask();
+  }
+}
+
+async function stopMessage() {
+  if (!running()) return;
+  try {
+    await api(route() + '/stop', {});
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  }
+}
+
+function renderQuota(link, person) {
+  const panels = node('div', 'quota-panels');
+  const quotas = link?.quota || [];
+  const periods = [...new Set(['5시간', '주간', ...quotas.map(item => item.period)])];
+  for (const period of periods) {
+    const section = node('section', 'quota');
+    section.append(node('h3', 'quota-title', period));
+    const matches = quotas.filter(item => item.period === period);
+    if (!matches.length) {
+      const state = checking ? '확인 중' : !link?.installed ? '연결 확인 필요'
+        : link.loggedIn === false ? '로그인 필요' : quotas.length ? '제공된 값 없음' : '조회할 수 없음';
+      section.append(node('p', 'field-hint quota-empty', state));
+    } else {
+      const items = node('ul', 'quota-list');
+      for (const quota of matches) {
+        const row = node('li');
+        const info = node('div', 'quota-line');
+        if (quota.label) info.append(node('span', '', quota.label));
+        const state = quota.disabled ? '사용 불가' : quantity.format(quota.remaining) + '% 남음';
+        info.append(node('strong', '', state));
+        row.append(info);
+        if (!quota.disabled) {
+          const meter = node('meter', 'quota-meter');
+          meter.min = 0;
+          meter.max = 100;
+          meter.value = quota.remaining;
+          meter.setAttribute('aria-label', [person.name, quota.label, period, '남은 이용량'].filter(Boolean).join(' '));
+          row.append(meter);
+        }
+        if (quota.resetAt) row.append(node('span', 'quota-reset', '갱신 ' + shortDate.format(new Date(quota.resetAt))));
+        items.append(row);
+      }
+      section.append(items);
+    }
+    panels.append(section);
+  }
+  return panels;
+}
+
+function renderConnections() {
+  const list = $('connection-list');
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.agent));
+  list.replaceChildren(...agentIds.map(id => {
+    const person = people[id];
+    const link = byId(links, id);
+    const li = node('li', 'connection-row');
+    const bar = node('div', 'connection-lead');
+    const name = node('strong', 'member-name', person.name + ' · ' + person.product);
+    bar.append(avatar(id, true), name, node('span', 'field-hint', connectionLabel(id)));
+    li.append(bar, renderQuota(link, person));
+    if (link?.loggedIn) {
+      const account = link.account;
+      if (account) {
+        const fields = node('dl', 'connection-fields');
+        const details = [
+          ['연결 방식', account.method],
+          ['계정', account.email || (account.identityUnavailable ? 'CLI에서 계정 식별 정보를 제공하지 않습니다.' : '')],
+          ['워크스페이스', account.workspace],
+          ['플랜', { pro: 'Pro', prolite: 'Pro Lite', plus: 'Plus', team: 'Team', business: 'Business' }[account.plan] || account.plan],
+          ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
+          ['CLI 기본 모델', link.defaultModel?.id],
+        ];
+        for (const [label, value] of details) {
+          if (!value) continue;
+          const field = node('div');
+          field.append(node('dt', '', label), node('dd', '', value));
+          fields.append(field);
+        }
+        if (fields.children.length) {
+          const detailsEl = node('details', 'connection-details');
+          detailsEl.dataset.agent = id;
+          detailsEl.open = expanded.has(id);
+          detailsEl.append(node('summary', '', '계정·모델 정보'), fields);
+          li.append(detailsEl);
+        }
+      } else if ($('connection-dialog').open && !checking) {
+        li.append(node('p', 'field-hint connection-missing', '계정 정보를 확인하지 못했습니다. 연결을 다시 확인하세요.'));
+      }
+    }
+    if (!link?.loggedIn && link?.installed) {
+      const commands = { claude: 'claude auth login', codex: 'codex login', anti: './.tools/agy acp --login' };
+      li.append(node('code', '', commands[id]));
+    }
+    if (link && !link.installed) {
+      const hrefs = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://learn.chatgpt.com/docs/cli', anti: 'https://antigravity.google/docs/cli/acp' };
+      const help = node('a', 'field-hint', person.product + ' 설치 안내');
+      help.href = hrefs[id];
+      help.target = '_blank';
+      help.rel = 'noreferrer';
+      li.append(help);
+    }
+    return li;
+  }));
+}
+
+let connectionRequest = 0;
+async function refreshConnections(refresh = false, details = false) {
+  const request = ++connectionRequest;
+  checking = true;
+  $('refresh-connections').disabled = true;
+  statusText($('connection-status'), '계정 사용량을 불러오는 중입니다…');
+  try {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', 'yes');
+    if (details) params.set('details', 'yes');
+    const result = await api('/api/connections?' + params);
+    if (request === connectionRequest) {
+      links = result;
+      statusText($('connection-status'), '');
+    }
+  } catch {
+    if (request === connectionRequest) statusText($('connection-status'), '계정 사용량을 불러오지 못했습니다. 새로고침을 눌러 다시 확인하세요.');
+  } finally {
+    if (request === connectionRequest) {
+      checking = false;
+      $('refresh-connections').disabled = false;
+      renderEngineStrip();
+      renderConnections();
+      renderRoomModels();
+      renderMembers();
+      renderComposer();
+      renderTask();
+    }
+  }
+}
+
+function storageWarnings(state) {
+  const warnings = [];
+  if (state.saveError) warnings.push({ title: '저장 실패', detail: state.saveError, error: true });
+  else if (state.health === 'error') warnings.push({ title: '저장 실패', detail: '현재 저장 상태를 확인하세요.', error: true });
+  if (state.recoveredAt) warnings.push({
+    title: '백업에서 복구됨',
+    detail: state.recoveredBackupAt ? runDate(state.recoveredBackupAt) + '에 만든 백업을 복구했습니다.' : '정상 백업을 열었습니다.',
+  });
+  if (state.backupError) warnings.push({ title: '백업 생성 실패', detail: state.backupError, error: true });
+  return warnings;
+}
+
+function storageSize(bytes) {
+  if (bytes >= 1024 * 1024) return quantity.format(bytes / (1024 * 1024)) + ' MiB';
+  return quantity.format(bytes / 1024) + ' KiB';
+}
+
+function setStorageState(state) {
+  storageState = state;
+  const warnings = storageWarnings(state);
+  const warning = warnings[0];
+  const banner = $('storage-banner');
+  banner.hidden = !warning;
+  banner.classList.toggle('is-error', Boolean(warning?.error));
+  const badge = $('storage-sidebar-badge');
+  badge.hidden = !warning;
+  badge.classList.toggle('is-error', Boolean(warning?.error));
+  badge.classList.toggle('is-recovered', Boolean(warning && !warning.error));
+  statusText(badge, warning ? '확인 필요' : '');
+  statusText($('storage-banner-title'), warning?.title || '');
+  statusText($('storage-banner-detail'), warning?.detail || '');
+
+  const alerts = $('storage-alerts');
+  alerts.hidden = !warnings.length;
+  alerts.replaceChildren(...warnings.map(item => {
+    const alert = node('div', 'storage-alert' + (item.error ? ' is-error' : ''));
+    alert.append(node('strong', '', item.title), node('p', '', item.detail));
+    return alert;
+  }));
+  const health = $('storage-health');
+  const labels = { ok: '정상', recovered: '복구됨', error: '저장 실패' };
+  statusText(health, labels[state.health] || '확인 필요');
+  health.className = 'tag storage-health is-' + (Object.hasOwn(labels, state.health) ? state.health : 'unknown');
+  const backups = state.backups || [];
+  $('storage-meta').replaceChildren(...[
+    ['마지막 저장', runDate(state.lastSavedAt) || '기록 없음'],
+    ['마지막 백업', runDate(backups[0]?.createdAt) || '기록 없음'],
+  ].map(([label, value]) => {
+    const field = node('div');
+    field.append(node('dt', '', label), node('dd', '', value));
+    return field;
+  }));
+  statusText($('storage-backup-count'), String(backups.length));
+  $('storage-backups-empty').hidden = backups.length > 0;
+  $('storage-backups').replaceChildren(...backups.map(backup => {
+    const item = node('li', 'storage-backup-item');
+    const link = node('a', 'message-task', '내려받기');
+    link.href = '/api/storage/backups/' + encodeURIComponent(backup.name);
+    link.download = backup.name;
+    link.setAttribute('aria-label', runDate(backup.createdAt) + ' 백업 내려받기');
+    item.append(node('strong', '', runDate(backup.createdAt)), node('span', 'storage-backup-meta', storageSize(backup.bytes)), link);
+    return item;
+  }));
+}
+
+async function refreshStorage(create = false) {
+  if (storageBusy) return;
+  storageBusy = true;
+  $('refresh-storage').disabled = $('create-backup').disabled = true;
+  statusText($('storage-status'), create ? '백업을 만드는 중입니다…' : '');
+  statusText($('storage-error'), '');
+  try {
+    const previous = storageState?.backups?.[0]?.name;
+    const state = await (create ? api('/api/storage/backup', {}) : api('/api/storage'));
+    setStorageState(state);
+    statusText($('storage-status'), create
+      ? state.backups[0]?.name === previous ? '현재 저장본과 같은 백업이 있습니다.' : '백업을 만들었습니다.'
+      : '');
+  } catch (error) {
+    statusText($('storage-status'), '');
+    statusText($('storage-error'), error.message || '데이터 상태를 불러오지 못했습니다.');
+  } finally {
+    storageBusy = false;
+    $('refresh-storage').disabled = $('create-backup').disabled = false;
+  }
+}
+
+function showStorage(event) {
+  storageOpener = event.currentTarget;
+  $('storage-dialog').showModal();
+  togglePanel(null);
+  refreshStorage();
+}
+
+$('open-storage').onclick = showStorage;
+$('open-storage-banner').onclick = showStorage;
+$('refresh-storage').onclick = () => refreshStorage();
+$('create-backup').onclick = () => refreshStorage(true);
+$('storage-dialog').addEventListener('close', () => {
+  const opener = storageOpener?.getClientRects().length ? storageOpener : $('toggle-rooms');
+  opener.focus();
+});
+
+$('mentions').replaceChildren(...agentIds.map(id => {
+  const item = button('mention-chip', undefined, () => mention(id));
+  item.dataset.agent = id;
+  const mark = node('span', 'tiny-mark ' + id, people[id].mark);
+  mark.setAttribute('aria-hidden', 'true');
+  item.append(mark, document.createTextNode('@' + people[id].name));
+  return item;
+}));
+
+$('collapse-sidebar').onclick = () => {
+  document.body.classList.add('sidebar-collapsed');
+  try { localStorage.setItem(sidebarKey, '1'); } catch {}
+};
+
+$('toggle-rooms').onclick = () => {
+  if (window.innerWidth > 620 && document.body.classList.contains('sidebar-collapsed')) {
+    document.body.classList.remove('sidebar-collapsed');
+    try { localStorage.setItem(sidebarKey, '0'); } catch {}
+    return;
+  }
+  togglePanel('rooms');
+};
+$('toggle-inspector').onclick = () => togglePanel('inspector');
+$('close-panels').onclick = () => togglePanel(null);
+$('open-run-search').onclick = showRunSearch;
+$('open-run-search-mobile').onclick = showRunSearch;
+
+for (const tabBtn of document.querySelectorAll('.studio-tab')) {
+  tabBtn.addEventListener('click', () => setStudioTab(tabBtn.dataset.studioTab));
+}
+for (const filterBtn of document.querySelectorAll('#task-filters .filter-pill')) {
+  filterBtn.addEventListener('click', () => {
+    taskFilter = filterBtn.dataset.taskFilter;
+    renderTasks();
+  });
+}
+$('split-task-back').onclick = () => {
+  splitTaskId = '';
+  renderTasks();
+  renderSplitTask();
+};
+$('split-task-popout').onclick = event => showTask(splitTaskId, event.currentTarget);
+$('split-reset-session').onclick = () => resetSession({ taskId: splitTaskId });
+$('studio-run-popout').onclick = () => {
+  const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
+  if (run) showRun(run);
+};
+
+for (const segBtn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
+  segBtn.addEventListener('click', () => {
+    if (segBtn.disabled) return;
+    $('mode').value = segBtn.dataset.mode;
+    clearContinuation();
+    renderComposer();
+  });
+}
+
+$('room-coordinator-select').onchange = async event => {
+  if (!room || room.demo) return;
+  const id = room.id;
+  const coordinator = event.currentTarget.value;
+  try {
+    const updated = await api(route(id) + '/settings', { name: room.name, notes: room.notes || '', coordinator });
+    if (room?.id === id) {
+      room = updated;
+      render();
+    }
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  }
+};
+
+runSearchQuery.addEventListener('input', event => {
+  if (!event.isComposing && !runSearchComposing) queueRunSearch();
+});
+runSearchQuery.addEventListener('compositionstart', () => {
+  runSearchComposing = true;
+  clearTimeout(runSearchTimer);
+  runSearchRevision++;
+  runSearchResults.replaceChildren();
+});
+runSearchQuery.addEventListener('compositionend', () => {
+  runSearchComposing = false;
+  if (runSearchDialog.open) queueRunSearch();
+});
+runSearchQuery.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing && !runSearchComposing) {
+    event.preventDefault();
+    runSearchDialog.close();
+    return;
+  }
+  const buttons = [...runSearchResults.querySelectorAll('button.run-search-result')];
+  if (!buttons.length || event.isComposing) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    searchFocusIndex = (searchFocusIndex + 1) % buttons.length;
+    updateSearchFocus();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    searchFocusIndex = searchFocusIndex <= 0 ? buttons.length - 1 : searchFocusIndex - 1;
+    updateSearchFocus();
+  } else if (event.key === 'Enter' && searchFocusIndex >= 0 && buttons[searchFocusIndex]) {
+    event.preventDefault();
+    buttons[searchFocusIndex].click();
+  }
+});
+runSearchDialog.addEventListener('close', () => {
+  clearTimeout(runSearchTimer);
+  runSearchRevision++;
+  runSearchComposing = false;
+  searchFocusIndex = -1;
+  if (!document.querySelector('dialog[open]') && runSearchOpener?.getClientRects().length) runSearchOpener.focus();
+});
+
+document.addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+      event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229 &&
+      !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    showRunSearch();
+    return;
+  }
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+    const panel = document.body.classList.contains('show-inspector') ? 'inspector'
+      : document.body.classList.contains('show-rooms') ? 'rooms' : null;
+    if (panel) {
+      togglePanel(null);
+      $('toggle-' + panel).focus();
+    }
+  }
+});
+
+document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
+$('open-create').onclick = () => {
+  $('create-error').textContent = '';
+  $('create-dialog').showModal();
+};
+function showUsage() {
+  $('connection-dialog').showModal();
+  refreshConnections(false, true);
+  renderConnections();
+}
+$('open-connections').onclick = showUsage;
+$('sidebar-engines').onclick = showUsage;
+$('open-usage').onclick = showUsage;
+$('refresh-connections').onclick = () => refreshConnections(true, true);
+$('open-plan').onclick = showPlan;
+
+function openSettingsModal() {
+  if (!room || room.demo) return;
+  const form = $('settings-form');
+  const fields = form.elements;
+  const editable = room.messages.length === 0 && room.tasks.length === 0 && !room.plan;
+  fields.name.value = room.name;
+  fields.workspace.value = room.workspace;
+  fields.workspace.disabled = !editable;
+  fields.coordinator.value = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
+  fields.notes.value = room.notes || '';
+  if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
+  $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.' : '다른 프로젝트를 연결하려면 새 채팅방을 만드세요.';
+  $('settings-error').textContent = '';
+  $('delete-room').disabled = running() || sending;
+  $('settings-dialog').showModal();
+}
+$('open-settings').onclick = openSettingsModal;
+$('open-settings-inline').onclick = openSettingsModal;
+
+$('delete-room').onclick = async () => {
+  if (!room || room.demo || running() || sending) return;
+  if (!window.confirm(`'${room.name}' 채팅방과 대화 기록을 삭제할까요? 프로젝트 폴더의 파일은 삭제되지 않습니다.`)) return;
+  const id = room.id;
+  $('delete-room').disabled = true;
+  $('settings-error').textContent = '';
+  try {
+    await api(route(id) + '/delete', {});
+    rooms = rooms.filter(item => item.id !== id);
+    $('settings-dialog').close();
+    renderRooms();
+    if (rooms[0]) await selectRoom(rooms[0].id);
+  } catch (error) {
+    $('settings-error').textContent = error.message;
+  } finally {
+    $('delete-room').disabled = false;
+  }
+};
+
+$('settings-form').onsubmit = async event => {
+  event.preventDefault();
+  const id = room.id;
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = true;
+  $('settings-error').textContent = '';
+  try {
+    const payload = Object.fromEntries(new FormData(form));
+    if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
+    const updated = await api(route(id) + '/settings', payload);
+    if (room.id === id) {
+      room = updated;
+      updateRoomSummary({
+        id, name: room.name, workspace: room.workspace, demo: false,
+        coordinator: room.coordinator || 'codex',
+        status: room.run?.status, pendingPlan: room.plan?.status === 'pending',
+      });
+      $('settings-dialog').close();
+      render();
+    }
+  } catch (error) {
+    $('settings-error').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+async function savePlan(action, tasks) {
+  if (planSaving || running() || room.plan?.id !== planViewId || room.plan.status !== 'pending') return;
+  const id = room.id;
+  planSaving = true;
+  $('plan-error').textContent = '';
+  renderPlan();
+  try {
+    const updated = await api(route(id) + '/' + action, { planId: planViewId, tasks });
+    if (room.id !== id) return;
+    if (action === 'dismiss-plan') room = updated;
+    $('plan-dialog').close();
+    $('draft').focus();
+    render();
+  } catch (error) {
+    $('plan-error').textContent = error.message;
+  } finally {
+    planSaving = false;
+    renderPlan();
+  }
+}
+
+$('dismiss-plan').onclick = () => savePlan('dismiss-plan');
+$('plan-form').onsubmit = event => {
+  event.preventDefault();
+  const selected = [...$('plan-tasks').children].filter(item => item.querySelector('input').checked);
+  const firstEmpty = selected.find(item => !item.querySelector('textarea').value.trim());
+  if (firstEmpty) {
+    $('plan-error').textContent = '선택한 작업의 지시를 입력하세요.';
+    firstEmpty.querySelector('textarea').focus();
+    return;
+  }
+  savePlan('approve-plan', selected.map(item => ({ id: item.dataset.planTask, instruction: item.querySelector('textarea').value })));
+};
+
+async function retryActiveTask(taskId, errorEl) {
+  if (taskRetrying || running() || !taskId) return;
+  taskRetrying = true;
+  errorEl.textContent = '';
+  renderTask();
+  try {
+    await api(route() + '/retry-task', { taskId });
+  } catch (error) {
+    errorEl.textContent = error.message;
+  } finally {
+    taskRetrying = false;
+    renderTask();
+  }
+}
+
+$('retry-task').onclick = () => retryActiveTask(sessionTaskId, $('task-error'));
+$('split-retry-task').onclick = () => retryActiveTask(splitTaskId, $('split-task-error'));
+
+$('create-form').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = true;
+  $('create-error').textContent = '';
+  try {
+    const selected = await api('/api/rooms', Object.fromEntries(new FormData(form)));
+    updateRoomSummary({
+      id: selected.id, name: selected.name, workspace: selected.workspace, demo: false,
+      coordinator: selected.coordinator || 'codex', pendingPlan: false,
+    });
+    form.reset();
+    $('create-dialog').close();
+    await selectRoom(selected.id);
+    $('draft').focus();
+  } catch (error) {
+    $('create-error').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+$('mode').onchange = () => {
+  clearContinuation();
+  renderComposer();
+};
+$('computer-use').onchange = () => renderComposer();
+$('task-computer-use').onchange = $('task-write').onchange = () => renderTask();
+$('split-task-computer-use').onchange = $('split-task-write').onchange = () => renderSplitTask();
+$('target-task').onchange = event => selectTarget(event.currentTarget.value);
+$('open-target-task').onclick = () => openTaskSplit(composerTaskId);
+$('clear-target-task').onclick = () => selectTarget('', true);
+$('stop').onclick = stopMessage;
+$('task-stop').onclick = stopMessage;
+$('split-task-stop').onclick = stopMessage;
+
+$('composer').onsubmit = event => {
+  event.preventDefault();
+  sendMessage({ textarea: $('draft'), mode: $('mode').value, taskId: composerTaskId || undefined });
+};
+$('task-form').onsubmit = event => {
+  event.preventDefault();
+  sendMessage({ textarea: $('task-draft'), mode: $('task-write').checked ? 'work' : 'discuss', taskId: sessionTaskId });
+};
+$('split-task-form').onsubmit = event => {
+  event.preventDefault();
+  sendMessage({ textarea: $('split-task-draft'), mode: $('split-task-write').checked ? 'work' : 'discuss', taskId: splitTaskId });
+};
+
+async function resetSession({ agent, taskId }) {
+  if (!room || room.demo || running() || sending) return;
+  const label = taskId ? '이 작업의 CLI 세션을' : agent === 'all' ? '모든 참여자의 공용 CLI 세션을' : `${people[agent].name}의 공용 CLI 세션을`;
+  if (!window.confirm(`${label} 초기화할까요? 다음 요청부터 새 CLI 세션으로 시작합니다.`)) return;
+  const roomId = room.id;
+  try {
+    const updated = await api(route(roomId) + '/reset-session', taskId ? { taskId } : { agent });
+    if (room?.id === roomId) {
+      room = updated;
+      render();
+    }
+  } catch (error) {
+    if (room?.id === roomId) {
+      if (taskId && $('task-dialog').open) $('task-error').textContent = error.message;
+      else if (taskId && splitTaskId === taskId) $('split-task-error').textContent = error.message;
+      else {
+        composerError = error.message;
+        renderComposer();
+      }
+    }
+  }
+}
+
+function renderNotifyButton() {
+  const buttonEl = $('toggle-notify');
+  if (!buttonEl) return;
+  const supported = typeof Notification === 'function';
+  buttonEl.hidden = !supported;
+  if (!supported) return;
+  const active = notifyEnabled && Notification.permission === 'granted';
+  buttonEl.setAttribute('aria-pressed', String(active));
+  buttonEl.classList.toggle('is-active', active);
+  statusText(buttonEl, active ? '알림 켬' : '알림');
+  buttonEl.title = active ? '백그라운드 완료·승인 알림이 켜져 있습니다.' : '백그라운드 완료·승인 알림 켜기';
+}
+
+for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
+  btn.addEventListener('click', () => {
+    const next = btn.dataset.themeChoice;
+    if (!themeOrder.includes(next)) return;
+    try { localStorage.setItem(themeKey, next); } catch {}
+    applyTheme(next);
+  });
+}
+
+$('toggle-notify').onclick = async () => {
+  if (typeof Notification !== 'function') return;
+  if (Notification.permission === 'denied') {
+    composerError = '브라우저 설정에서 알림 권한이 차단되어 있습니다.';
+    renderComposer();
+    return;
+  }
+  const active = notifyEnabled && Notification.permission === 'granted';
+  if (active) {
+    notifyEnabled = false;
+    try { localStorage.setItem(notifyKey, 'off'); } catch {}
+    renderNotifyButton();
+    return;
+  }
+  const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  notifyEnabled = permission === 'granted';
+  try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
+  renderNotifyButton();
+};
+
+$('reset-task-session').onclick = () => resetSession({ taskId: sessionTaskId });
+
+$('team-allow-shell')?.addEventListener('change', event => {
+  saveRoomSettings({ allowTestShell: Boolean(event.currentTarget.checked) });
+});
+
+$('attach-image-btn')?.addEventListener('click', () => {
+  if (!room || room.demo || running() || sending || uploadingAttachment) return;
+  $('attach-file-input')?.click();
+});
+
+$('attach-file-input')?.addEventListener('change', event => {
+  const input = event.currentTarget;
+  if (input.files?.length) uploadImageFiles(input.files);
+  input.value = '';
+});
+
+$('draft').addEventListener('paste', event => {
+  if (!room || room.demo || composerTaskId) return;
+  const items = [...(event.clipboardData?.items || [])];
+  const files = items.filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+  const direct = files.length ? files : [...(event.clipboardData?.files || [])].filter(f => f.type?.startsWith('image/'));
+  if (!direct.length) return;
+  event.preventDefault();
+  uploadImageFiles(direct);
+});
+
+for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form']]) {
+  $(textareaId).addEventListener('keydown', event => {
+    if (textareaId === 'draft' && mentionState && !$('mention-popover').hidden && !event.isComposing && event.keyCode !== 229) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        mentionState.activeIndex = (mentionState.activeIndex + 1) % mentionState.items.length;
+        renderMentionPopover();
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        mentionState.activeIndex = (mentionState.activeIndex - 1 + mentionState.items.length) % mentionState.items.length;
+        renderMentionPopover();
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        applyMentionSelection(mentionState.activeIndex);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        hideMentionPopover();
+        return;
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      $(formId).requestSubmit();
+    }
+  });
+}
+
+$('draft').addEventListener('input', () => {
+  clearContinuation();
+  if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
+  refreshMentionPopover();
+});
+$('draft').addEventListener('blur', () => {
+  setTimeout(() => {
+    if (document.activeElement?.closest('#mention-popover')) return;
+    hideMentionPopover();
+  }, 120);
+});
+$('task-draft').addEventListener('input', () => {
+  if (!room || !taskById(sessionTaskId)) return;
+  const value = $('task-draft').value;
+  keepDraft(draftScope(room.id, sessionTaskId), value);
+  if (composerTaskId === sessionTaskId) $('draft').value = value;
+  if (splitTaskId === sessionTaskId) $('split-task-draft').value = value;
+});
+$('split-task-draft').addEventListener('input', () => {
+  if (!room || !taskById(splitTaskId)) return;
+  const value = $('split-task-draft').value;
+  keepDraft(draftScope(room.id, splitTaskId), value);
+  if (composerTaskId === splitTaskId) $('draft').value = value;
+  if (sessionTaskId === splitTaskId) $('task-draft').value = value;
+});
+
+renderNotifyButton();
+refreshConnections();
+refreshStorage();
+try {
+  rooms = await api('/api/rooms');
+  renderRooms();
+  let persisted;
+  try { persisted = localStorage.getItem(localRoom); } catch {}
+  const linkedId = pageParams.get('room');
+  const linkedRoom = linkedId && byId(rooms, linkedId);
+  const selected = linkedRoom || byId(rooms, persisted) || rooms[0];
+  if (selected) await selectRoom(selected.id, { runId: linkedRoom ? pageParams.get('run') : undefined });
+  if (linkedId && !linkedRoom) {
+    composerError = '링크의 채팅방을 찾을 수 없습니다.';
+    renderComposer();
+  }
+} catch (error) {
+  checking = false;
+  $('workspace-detail').textContent = '채팅방을 불러오지 못했습니다. 페이지를 새로고침하세요.';
+  composerError = error.message;
+  renderComposer();
+}

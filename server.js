@@ -1,0 +1,531 @@
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { lock, release } from './lib/lock.js';
+import { open, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { join, isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
+import { openStore } from './lib/store.js';
+import { agentIds } from './lib/agents.js';
+import { modelInfo } from './lib/model-info.js';
+import { canSetWorkspace, createCollaboration } from './lib/collaboration.js';
+import { connections, runProvider } from './lib/providers.js';
+import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
+import { resolveContinuation } from './lib/task-continuation.js';
+import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+const publicDir = join(root, 'public');
+const dataDir = resolve(process.env.HABLYU_DATA_DIR || process.env.QUORUM_DATA_DIR || join(root, '.data'));
+const emptyWorkspace = join(dataDir, 'conversation');
+const attachmentsRoot = join(dataDir, 'attachments');
+const port = Number(process.env.PORT || 4387);
+await mkdir(emptyWorkspace, { recursive: true, mode: 0o700 });
+await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
+
+const server = createServer();
+let store;
+let collaboration;
+let shuttingDown = false;
+const streams = new Set();
+const staticFiles = new Map([
+  ['/', [join(publicDir, 'index.html'), 'text/html; charset=utf-8']],
+  ['/favicon.svg', [join(publicDir, 'favicon.svg'), 'image/svg+xml; charset=utf-8']],
+  ['/app.js', [join(publicDir, 'app.js'), 'text/javascript; charset=utf-8']],
+  ['/diff.js', [join(publicDir, 'diff.js'), 'text/javascript; charset=utf-8']],
+  ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],
+  ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
+  ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
+]);
+
+const errorWith = (status, message) => Object.assign(Error(message), { status });
+
+function security(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+}
+
+function json(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+}
+
+function backupDownload(res, name, snapshot) {
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-disposition': 'attachment; filename="' + name + '"',
+  });
+  res.end(snapshot);
+}
+
+const imageTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+const imageMimeFromExt = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+const attachmentFilePattern = /^[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)$/iu;
+
+function validImageBuffer(buf, mimeType) {
+  if (buf.length < 12 || buf.length > 6 * 1024 * 1024) return false;
+  if (mimeType === 'image/png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (mimeType === 'image/jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (mimeType === 'image/gif') return buf.subarray(0, 4).toString('ascii') === 'GIF8';
+  if (mimeType === 'image/webp') return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
+
+async function body(req, maxBytes = 48000) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) throw errorWith(415, 'JSON 요청이 필요합니다.');
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw errorWith(413, '요청이 너무 큽니다.');
+    chunks.push(chunk);
+  }
+  let parsed;
+  try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw errorWith(400, '요청 형식을 확인하세요.'); }
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw errorWith(400, '요청 형식을 확인하세요.');
+  return parsed;
+}
+
+function within(parent, child) {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
+}
+
+async function workspacePath(input) {
+  if (input === undefined || input === '') return '';
+  if (typeof input !== 'string' || input.length > 2500) throw errorWith(400, '프로젝트 경로를 확인하세요.');
+  const path = input.trim().replace(/^~(?=\/)/, homedir());
+  if (!isAbsolute(path)) throw errorWith(400, '프로젝트 폴더의 전체 경로를 입력하세요.');
+  let actual;
+  try {
+    actual = await realpath(path);
+    if (!(await stat(actual)).isDirectory()) throw Error();
+  } catch { throw errorWith(400, '프로젝트 폴더를 찾지 못했습니다. 경로를 확인하세요.'); }
+  if (within(actual, homedir()) || within(actual, root) || within(root, actual) || within(actual, dataDir) || within(dataDir, actual)) {
+    throw errorWith(400, '프로젝트 전용 폴더를 지정하세요. 홈·합류 앱·채팅 데이터 폴더는 사용할 수 없습니다.');
+  }
+  return actual;
+}
+
+function roomSummary(room) {
+  const { id, name, workspace, demo } = room;
+  return {
+    id, name, workspace, demo,
+    coordinator: agentIds.includes(room.coordinator) ? room.coordinator : 'codex',
+    status: room.run?.status,
+    pendingPlan: room.plan?.status === 'pending',
+  };
+}
+
+const publishedSummaries = new Map();
+function broadcast(room) {
+  const event = 'event: room\ndata: ' + JSON.stringify(room) + '\n\n';
+  const summary = JSON.stringify(roomSummary(room));
+  const changed = publishedSummaries.get(room.id) !== summary;
+  if (changed) publishedSummaries.set(room.id, summary);
+  for (const stream of streams) {
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else {
+      if (stream.roomId === room.id) stream.res.write(event);
+      if (changed) stream.res.write('event: room-summary\ndata: ' + summary + '\n\n');
+    }
+  }
+}
+
+function broadcastDelta(roomId, payload) {
+  const event = 'event: room-delta\ndata: ' + JSON.stringify(payload) + '\n\n';
+  for (const stream of streams) {
+    if (stream.roomId !== roomId) continue;
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else stream.res.write(event);
+  }
+}
+
+function broadcastRoomDeleted(id) {
+  publishedSummaries.delete(id);
+  const event = 'event: room-deleted\ndata: ' + JSON.stringify({ id }) + '\n\n';
+  for (const stream of streams) {
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else stream.res.write(event);
+  }
+}
+
+function broadcastStorage(state) {
+  const event = 'event: storage\ndata: ' + JSON.stringify(state) + '\n\n';
+  for (const stream of streams) {
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else stream.res.write(event);
+  }
+}
+
+function roomName(input) {
+  const name = typeof input === 'string' && input.trim();
+  if (!name || name.length > 48) throw errorWith(400, '방 이름을 1자 이상, 48자 이하로 입력하세요.');
+  return name;
+}
+
+async function checkWorkspace(room) {
+  if (room.workspace && await workspacePath(room.workspace) !== room.workspace) {
+    throw errorWith(409, '프로젝트 폴더의 실제 경로가 바뀌었습니다. 새 경로로 방을 만들어 주세요.');
+  }
+}
+
+async function checkWorktree(room, input) {
+  if (input === undefined) return;
+  const path = await workspacePath(input);
+  if (!path || room.demo || !room.workspace || !await isRegisteredWorktree(room.workspace, path)) {
+    throw errorWith(400, '이 방의 Git 프로젝트에 등록된 작업 사본을 지정하세요.');
+  }
+  return path;
+}
+
+const connectionCache = new Map();
+function checkConnections(refresh, details) {
+  let cached = connectionCache.get(details);
+  if (!cached || refresh || Date.now() - cached.at > 60000) {
+    cached = { at: Date.now(), value: connections(emptyWorkspace, details) };
+    connectionCache.set(details, cached);
+  }
+  return cached.value;
+}
+
+server.on('request', async (req, res) => {
+  security(res);
+  try {
+    const currentPort = server.address().port;
+    const host = req.headers.host;
+    if (host !== `127.0.0.1:${currentPort}` && host !== `localhost:${currentPort}`) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
+    if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && req.headers.origin !== `http://${host}`)) {
+      throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
+    }
+    if (!['GET', 'POST'].includes(req.method)) throw errorWith(405, '지원하지 않는 요청입니다.');
+    if (req.method === 'POST' && req.headers.origin !== `http://${host}`) throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
+    if (shuttingDown || !store) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+
+    const url = new URL(req.url, `http://${host}`);
+    const staticFile = staticFiles.get(url.pathname);
+    if (req.method === 'GET' && staticFile) {
+      const [path, type] = staticFile;
+      const file = await open(path);
+      res.writeHead(200, { 'content-type': type });
+      const fileStream = file.createReadStream();
+      fileStream.on('error', () => res.destroy());
+      res.on('close', () => fileStream.destroy());
+      fileStream.pipe(res);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/connections') {
+      return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes'));
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/storage') {
+      return json(res, 200, store.status());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/storage/backup') {
+      await body(req);
+      store.createBackup();
+      return json(res, 200, store.status());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/storage/export') {
+      const date = new Date().toISOString().replace(/[:.]/gu, '-');
+      backupDownload(res, 'hablyu-backup-' + date + '.json', store.exportBackup());
+      return;
+    }
+    const backupFile = /^\/api\/storage\/backups\/([a-z0-9.-]+\.json)$/iu.exec(url.pathname);
+    if (req.method === 'GET' && backupFile) {
+      backupDownload(res, backupFile[1], store.downloadBackup(backupFile[1]));
+      return;
+    }
+
+    if (url.pathname === '/api/runs/search') {
+      if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+      return json(res, 200, searchRuns(store.data.rooms, url.searchParams.get('q')));
+    }
+
+    if (url.pathname === '/api/search') {
+      if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+      const q = url.searchParams.get('q') || '';
+      const query = searchQuery(q);
+      const matchedRooms = query
+        ? store.data.rooms.filter(item => (item.name || '').normalize('NFC').toLowerCase().includes(query)
+          || (item.workspace || '').normalize('NFC').toLowerCase().includes(query)).map(roomSummary).slice(0, 12)
+        : [];
+      return json(res, 200, {
+        rooms: matchedRooms,
+        runs: searchRuns(store.data.rooms, q).results,
+        messages: searchMessages(store.data.rooms, q).results,
+      });
+    }
+
+    if (url.pathname === '/api/rooms') {
+      if (req.method === 'GET') return json(res, 200, store.data.rooms.map(roomSummary));
+      const input = await body(req);
+      if (input.coordinator !== undefined && !agentIds.includes(input.coordinator)) throw errorWith(400, '진행자 에이전트를 확인하세요.');
+      const room = {
+        id: randomUUID(), name: roomName(input.name), workspace: await workspacePath(input.workspace), demo: false,
+        ...(input.coordinator && { coordinator: input.coordinator }),
+        notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+      };
+      store.data.rooms.unshift(room);
+      try { store.save(); }
+      catch (error) {
+        store.data.rooms.shift();
+        throw error;
+      }
+      broadcast(room);
+      return json(res, 201, room);
+    }
+
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|settings|approve-plan|dismiss-plan|retry-task|mcp-permission|reset-session|git-info|diff|delete|files|restore-file|attachments)(?:\/([a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    const room = store.data.rooms.find(item => item.id === route[1]);
+    if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
+    const action = route[2];
+    const attachmentFile = route[3];
+    if (attachmentFile) {
+      if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
+      const ext = attachmentFile.split('.').at(-1).toLowerCase();
+      const mime = imageMimeFromExt[ext];
+      const file = await open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
+      if (!file || !mime) throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
+      res.writeHead(200, { 'content-type': mime });
+      const fileStream = file.createReadStream();
+      fileStream.on('error', () => res.destroy());
+      res.on('close', () => fileStream.destroy());
+      fileStream.pipe(res);
+      return;
+    }
+    if (req.method === 'GET' && !action) return json(res, 200, room);
+    if (req.method === 'GET' && action === 'git-info') {
+      return json(res, 200, await gitProjectInfo(room.workspace));
+    }
+    if (req.method === 'GET' && action === 'files') {
+      if (room.demo || !room.workspace) return json(res, 200, { files: [] });
+      return json(res, 200, { files: await listProjectFiles(room.workspace, url.searchParams.get('q') || '') });
+    }
+    if (req.method === 'GET' && action === 'diff') {
+      const pathParam = url.searchParams.get('path') || '';
+      const wtParam = url.searchParams.get('worktree') || undefined;
+      const targetDir = wtParam ? await checkWorktree(room, wtParam) : room.workspace;
+      if (room.demo || !targetDir) return json(res, 200, { path: pathParam, kind: 'unavailable', content: '', truncated: false });
+      return json(res, 200, await gitFileDiff(targetDir, pathParam));
+    }
+    if (req.method === 'GET' && action === 'events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
+      res.write('event: room\ndata: ' + JSON.stringify(room) + '\n\n');
+      res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
+      const stream = { res, roomId: room.id };
+      streams.add(stream);
+      const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+      res.on('close', () => { streams.delete(stream); clearInterval(ping); });
+      return;
+    }
+
+    if (req.method === 'POST' && action === 'attachments') {
+      const { name, mimeType, dataBase64 } = await body(req, 9 * 1024 * 1024);
+      const ext = imageTypes[mimeType];
+      if (!ext || typeof dataBase64 !== 'string' || !dataBase64) throw errorWith(400, '지원하는 이미지 형식(PNG, JPEG, WebP, GIF)만 첨부할 수 있습니다.');
+      const buffer = Buffer.from(dataBase64, 'base64');
+      if (!validImageBuffer(buffer, mimeType)) throw errorWith(400, '유효하지 않거나 6MB를 초과하는 이미지입니다.');
+      const dir = join(attachmentsRoot, room.id);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const fileName = `${randomUUID()}.${ext}`;
+      await writeFile(join(dir, fileName), buffer, { mode: 0o600 });
+      const cleanName = typeof name === 'string' && name.trim() ? name.replace(/[\u0000-\u001f\u007f/\\]/gu, '').trim().slice(0, 120) : fileName;
+      return json(res, 201, {
+        file: fileName,
+        name: cleanName || fileName,
+        mimeType,
+        bytes: buffer.length,
+        url: `/api/rooms/${encodeURIComponent(room.id)}/attachments/${fileName}`,
+      });
+    }
+
+    if (req.method === 'POST' && action === 'message') {
+      const { text, mode, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
+      if (!['discuss', 'plan', 'work', 'team'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
+      if (fromRoom !== undefined && (typeof fromRoom !== 'boolean' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
+      if (computerUse !== undefined && typeof computerUse !== 'boolean') throw errorWith(400, '컴퓨터 사용 선택을 확인하세요.');
+      if (worktree !== undefined && (mode !== 'team' || taskId)) throw errorWith(400, '작업 사본을 지정하려면 공용 채팅에서 협업 작업을 선택하세요.');
+      let resolvedAttachments;
+      let attachmentDir;
+      if (attachments !== undefined) {
+        if (!Array.isArray(attachments) || attachments.length > 4) throw errorWith(400, '이미지는 최대 4개까지 첨부할 수 있습니다.');
+        resolvedAttachments = [];
+        attachmentDir = join(attachmentsRoot, room.id);
+        for (const item of attachments) {
+          if (!item || typeof item !== 'object' || !attachmentFilePattern.test(item.file || '') || !imageTypes[item.mimeType]) {
+            throw errorWith(400, '첨부 이미지 정보를 확인하세요.');
+          }
+          const fullPath = join(attachmentDir, item.file);
+          const info = await stat(fullPath).catch(() => null);
+          if (!info?.isFile()) throw errorWith(400, '첨부 이미지를 찾지 못했습니다. 다시 올려 주세요.');
+          resolvedAttachments.push({
+            file: item.file,
+            name: typeof item.name === 'string' ? item.name.slice(0, 120) : item.file,
+            mimeType: item.mimeType,
+            url: `/api/rooms/${encodeURIComponent(room.id)}/attachments/${item.file}`,
+            path: fullPath,
+          });
+        }
+      }
+      await checkWorkspace(room);
+      const followup = !computerUse && !taskId && mode === 'discuss' ? resolveContinuation(room, text) : null;
+      if (followup) {
+        if (followup.ambiguous) {
+          const error = followup.taskIds.length ? '어떤 작업을 이어갈까요?' : '이어갈 작업 세션을 찾지 못했습니다.';
+          return json(res, 409, { error, continuation: { taskIds: followup.taskIds, mode: followup.mode } });
+        }
+        const [target] = followup.taskIds;
+        await checkWorktree(room, room.tasks.find(item => item.id === target)?.worktree);
+        return json(res, 202, { runId: collaboration.start(room, { text, mode: followup.mode, taskId: target, fromRoom: true, attachments: resolvedAttachments, attachmentDir }) });
+      }
+      const resumingTeam = mode === 'team' && room.run?.mode === 'team' && room.run.awaitingReply;
+      const savedWorktree = taskId ? room.tasks.find(item => item.id === taskId)?.worktree : resumingTeam ? room.run.team?.worktree : undefined;
+      const checkout = await checkWorktree(room, worktree === undefined ? savedWorktree : worktree);
+      if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
+        throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
+      }
+      return json(res, 202, { runId: collaboration.start(room, { text, mode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir }) });
+    }
+    if (req.method === 'POST' && action === 'approve-plan') {
+      const input = await body(req);
+      await checkWorkspace(room);
+      return json(res, 202, { runId: collaboration.approvePlan(room, input) });
+    }
+    if (req.method === 'POST' && action === 'dismiss-plan') {
+      const { planId } = await body(req);
+      collaboration.dismissPlan(room, planId);
+      return json(res, 200, room);
+    }
+    if (req.method === 'POST' && action === 'retry-task') {
+      const { taskId } = await body(req);
+      await checkWorkspace(room);
+      await checkWorktree(room, room.tasks.find(item => item.id === taskId)?.worktree);
+      return json(res, 202, { runId: collaboration.retryTask(room, taskId) });
+    }
+    if (req.method === 'POST' && action === 'mcp-permission') {
+      const { id, allow } = await body(req);
+      if (typeof id !== 'string' || typeof allow !== 'boolean') throw errorWith(400, 'MCP 승인 요청을 확인하세요.');
+      collaboration.decideMcpPermission(room, id, allow);
+      return json(res, 200, { decided: true });
+    }
+    if (req.method === 'POST' && action === 'settings') {
+      if (room.demo) throw errorWith(400, '실제 채팅방에서 프로젝트 설정을 변경하세요.');
+      const input = await body(req);
+      const name = roomName(input.name);
+      if (typeof input.notes !== 'string' || input.notes.length > 4000) throw errorWith(400, '프로젝트 규칙을 4,000자 이하로 입력하세요.');
+      if (input.coordinator !== undefined && !agentIds.includes(input.coordinator)) throw errorWith(400, '진행자 에이전트를 확인하세요.');
+      if (input.enabledAgents !== undefined) {
+        if (!Array.isArray(input.enabledAgents) || !input.enabledAgents.some(id => agentIds.includes(id))
+          || input.enabledAgents.some(id => !agentIds.includes(id))) {
+          throw errorWith(400, '최소 한 명 이상의 참여자를 활성화하세요.');
+        }
+      }
+      let preferredModels;
+      if (input.preferredModels !== undefined) {
+        if (!input.preferredModels || Array.isArray(input.preferredModels) || typeof input.preferredModels !== 'object') {
+          throw errorWith(400, '모델 설정 형식을 확인하세요.');
+        }
+        preferredModels = {};
+        for (const id of agentIds) {
+          const val = input.preferredModels[id];
+          if (val === undefined || val === '') continue;
+          if (!modelInfo(val, 'selected')) throw errorWith(400, '유효하지 않은 모델 이름입니다.');
+          preferredModels[id] = val;
+        }
+      }
+      if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
+        throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
+      }
+      if (input.workspace !== undefined && input.workspace !== room.workspace && !canSetWorkspace(room)) {
+        throw errorWith(409, '새 채팅방에 다른 프로젝트 폴더를 지정하세요.');
+      }
+      const workspace = input.workspace !== undefined && canSetWorkspace(room) ? await workspacePath(input.workspace) : room.workspace;
+      collaboration.saveSettings(room, {
+        name,
+        workspace,
+        notes: input.notes.trim(),
+        coordinator: input.coordinator,
+        enabledAgents: input.enabledAgents,
+        preferredModels,
+        allowTestShell: input.allowTestShell,
+      });
+      return json(res, 200, room);
+    }
+    if (req.method === 'POST' && action === 'restore-file') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 파일을 되돌릴 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 파일을 되돌리세요.');
+      const { path: filePath, worktree } = await body(req);
+      const targetDir = worktree ? await checkWorktree(room, worktree) : room.workspace;
+      return json(res, 200, await gitRestoreFile(targetDir, filePath));
+    }
+    if (req.method === 'POST' && action === 'delete') {
+      await body(req);
+      const deleted = collaboration.deleteRoom(room);
+      await rm(join(attachmentsRoot, room.id), { recursive: true, force: true }).catch(() => {});
+      broadcastRoomDeleted(room.id);
+      return json(res, 200, deleted);
+    }
+    if (req.method === 'POST' && action === 'reset-session') {
+      const { agent, taskId } = await body(req);
+      if (taskId !== undefined && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 확인하세요.');
+      if (!taskId && agent !== 'all' && !agentIds.includes(agent)) throw errorWith(400, '초기화할 참여자나 작업 세션을 선택하세요.');
+      return json(res, 200, collaboration.resetSession(room, { agent, taskId }));
+    }
+    if (req.method === 'POST' && action === 'stop') {
+      return json(res, 200, { stopped: collaboration.stop(room) });
+    }
+    throw errorWith(405, '지원하지 않는 요청입니다.');
+  } catch (error) {
+    if (res.headersSent) return res.end();
+    if (!error.status) console.error('Request:', error.code || error.name);
+    json(res, error.status || 500, { error: error.status ? error.message : '요청을 처리하지 못했습니다.' });
+  }
+});
+
+server.on('error', error => {
+  console.error(error.code === 'EADDRINUSE' ? '이 포트를 사용하는 앱이 있습니다.' : error.message);
+  process.exitCode = 1;
+});
+
+const lockFile = join(dataDir, 'server.lock');
+server.listen(port, '127.0.0.1', async () => {
+  try {
+    await lock(lockFile);
+    store = openStore(dataDir, { onState: broadcastStorage });
+    collaboration = createCollaboration({ store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta });
+    console.log('Quorum  http://127.0.0.1:' + server.address().port);
+  } catch (error) {
+    await release(lockFile);
+    console.error(error.message);
+    server.close(() => { process.exitCode = 1; });
+  }
+});
+
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const stopped = collaboration?.stopAll();
+  for (const stream of streams) stream.res.end();
+  server.closeIdleConnections?.();
+  const force = setTimeout(() => {
+    server.closeAllConnections?.();
+    release(lockFile).finally(() => process.exit(0));
+  }, 5000);
+  force.unref();
+  server.close(async () => {
+    clearTimeout(force);
+    await stopped;
+    await release(lockFile);
+    process.exit(0);
+  });
+}
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);

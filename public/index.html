@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1117">
+  <title>Quorum · Multi-Agent Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <div class="layout" id="app-layout">
+    <aside class="sidebar" id="room-sidebar" aria-label="워크스페이스 탐색">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M16 7 L24 22 L8 22 Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="16" cy="7" r="2.7" fill="#5b9bff"/>
+              <circle cx="24" cy="22" r="2.7" fill="#f2935c"/>
+              <circle cx="8" cy="22" r="2.7" fill="#a48bfa"/>
+              <circle cx="16" cy="17" r="2.1" fill="#2dd4a0"/>
+            </svg>
+          </span>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <span class="brand-name">Quorum</span>
+              <span class="brand-badge">STUDIO</span>
+            </div>
+            <span class="brand-subtitle">Multi-Agent Workspace</span>
+          </div>
+        </div>
+        <button type="button" class="icon-button sidebar-collapse-btn" id="collapse-sidebar" aria-label="사이드바 접기" title="사이드바 접기">«</button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button type="button" id="open-create" class="new-room"><span aria-hidden="true">+</span> 새 채팅방</button>
+        <button type="button" id="open-run-search" class="sidebar-search">
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span>통합 검색 · 이동</span>
+          <kbd class="shortcut-kbd" aria-hidden="true">⌘K</kbd>
+        </button>
+      </div>
+
+      <div class="rooms-header">워크스페이스</div>
+      <nav id="rooms" aria-label="방 선택"></nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="sidebar-engines" class="sidebar-engines" aria-label="에이전트 연결 및 사용량 열기">
+          <span class="engine-dots" id="engine-dots">
+            <span class="engine-pill" data-engine="anti"><i class="engine-dot"></i>안티</span>
+            <span class="engine-pill" data-engine="claude"><i class="engine-dot"></i>클로</span>
+            <span class="engine-pill" data-engine="codex"><i class="engine-dot"></i>코덱</span>
+          </span>
+          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button type="button" id="open-connections" class="sidebar-settings">
+          <span class="settings-icon" aria-hidden="true">⚙</span>
+          <span>연결 · 사용량</span>
+          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button type="button" id="open-storage" class="sidebar-settings">
+          <svg class="settings-icon storage-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><ellipse cx="10" cy="5.5" rx="6" ry="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M4 5.5v9c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5v-9" stroke="currentColor" stroke-width="1.6"/><path d="M4 10c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>데이터 백업</span>
+          <span id="storage-sidebar-badge" class="sidebar-badge" hidden></span>
+          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="theme-switcher" id="theme-switcher" role="group" aria-label="화면 테마 선택">
+          <button type="button" class="theme-opt" data-theme-choice="system">시스템</button>
+          <button type="button" class="theme-opt" data-theme-choice="light">라이트</button>
+          <button type="button" class="theme-opt" data-theme-choice="dark">다크</button>
+        </div>
+        <div class="local-note"><span aria-hidden="true"></span> 로컬 Mac 런타임 활성</div>
+      </div>
+    </aside>
+
+    <main class="workspace" aria-labelledby="room-title">
+      <header class="workspace-header">
+        <button type="button" class="icon-button sidebar-open-btn" id="toggle-rooms" aria-label="사이드바 열기" aria-expanded="false" aria-controls="room-sidebar">☰</button>
+        <div class="workspace-title">
+          <div class="title-line">
+            <h1 id="room-title">Quorum</h1>
+            <span id="demo-tag" class="tag tag-demo" hidden>데모</span>
+            <span id="git-branch-pill" class="git-branch-pill" hidden></span>
+          </div>
+          <div id="workspace-detail" class="workspace-detail">채팅방을 불러오는 중입니다.</div>
+        </div>
+        <div class="workspace-actions">
+          <button type="button" class="quiet-button usage-button" id="open-usage">사용량</button>
+          <button type="button" class="quiet-button notify-button" id="toggle-notify" aria-pressed="false" hidden>알림</button>
+          <button type="button" class="icon-button mobile-only" id="open-run-search-mobile" aria-label="통합 검색" title="통합 검색"><svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <button type="button" class="quiet-button" id="open-settings" hidden>설정</button>
+          <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="스튜디오 패널" aria-expanded="false" aria-controls="inspector">▤</button>
+        </div>
+      </header>
+
+      <div class="telemetry-bar" id="telemetry-bar" hidden>
+        <ul id="room-models" class="room-models" aria-label="이 채팅방의 모델과 컨텍스트"></ul>
+        <label class="coordinator-chip" id="room-coordinator-wrap" hidden>
+          <span>진행자</span>
+          <select id="room-coordinator-select" aria-label="방 기본 진행자 선택">
+            <option value="codex">코덱</option>
+            <option value="claude">클로</option>
+            <option value="anti">안티</option>
+          </select>
+        </label>
+      </div>
+
+      <section id="storage-banner" class="storage-banner" aria-labelledby="storage-banner-title" aria-live="polite" hidden>
+        <div class="storage-banner-main">
+          <span class="storage-symbol" aria-hidden="true">!</span>
+          <div><h2 id="storage-banner-title"></h2><p id="storage-banner-detail"></p></div>
+        </div>
+        <button class="secondary" type="button" id="open-storage-banner">데이터 관리</button>
+      </section>
+      <section id="plan-banner" class="plan-banner" aria-labelledby="plan-banner-title" hidden>
+        <div class="plan-banner-main">
+          <span class="plan-symbol" aria-hidden="true">≡</span>
+          <div><h2 id="plan-banner-title">작업 계획이 준비됐습니다</h2><p id="plan-banner-detail"></p></div>
+        </div>
+        <button class="primary" type="button" id="open-plan">계획 검토</button>
+      </section>
+
+      <div class="conversation-scroll" id="scroll">
+        <div class="conversation-inner">
+          <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
+          <div id="messages" class="messages" aria-label="채팅 메시지"></div>
+          <div id="empty-state" class="empty-state" hidden>
+            <span aria-hidden="true" class="empty-mark">◈</span>
+            <h2>어떤 문제를 함께 해결할까요?</h2>
+            <p>질문이나 목표를 입력하면 진행자가 검토하고, 필요 시 안티·클로·코덱을 호출해 함께 작업합니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-area">
+        <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
+        <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
+          <div class="run-live-heading">
+            <strong id="run-live-stage" role="status"></strong>
+            <span id="run-live-elapsed"></span>
+          </div>
+          <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
+        </section>
+
+        <form id="composer" class="composer">
+          <section id="continuation-choice" class="continuation-choice" aria-labelledby="continuation-question" tabindex="-1" hidden>
+            <p id="continuation-question" role="status"></p>
+            <div id="continuation-choices"></div>
+          </section>
+
+          <div id="composer-target" class="composer-target" hidden>
+            <label for="target-task">보낼 대상</label>
+            <select id="target-task" aria-describedby="mode-hint"></select>
+            <button type="button" id="open-target-task" class="quiet-button" hidden>스플릿 보기</button>
+            <button type="button" id="clear-target-task" class="quiet-button" hidden>공용으로</button>
+          </div>
+
+          <div id="worktree-picker" class="worktree-picker" hidden>
+            <label for="worktree-select">Git 작업 사본</label>
+            <select id="worktree-select"></select>
+          </div>
+
+          <div id="composer-attachments" class="attachment-strip" aria-label="첨부 이미지" hidden></div>
+          <div id="mention-popover" class="mention-popover" role="listbox" aria-label="참여자 및 파일 추천" hidden></div>
+          <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+
+          <label for="draft" class="sr-only">메시지</label>
+          <textarea id="draft" rows="2" maxlength="9000" placeholder="메시지를 입력하거나 @이름 · @파일경로, 이미지 ⌘V 붙여넣기" required></textarea>
+
+          <div class="composer-toolbar">
+            <div class="composer-left-tools">
+              <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
+              <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="이미지 첨부 (또는 입력창에 ⌘V 붙여넣기)">+ 이미지</button>
+              <div class="mode-segment" id="mode-segment" role="group" aria-label="실행 모드 선택">
+                <button type="button" class="mode-seg-btn is-active" data-mode="discuss">논의</button>
+                <button type="button" class="mode-seg-btn" data-mode="team">협업</button>
+                <button type="button" class="mode-seg-btn" data-mode="plan">계획</button>
+                <button type="button" class="mode-seg-btn" data-mode="work">작업</button>
+              </div>
+            </div>
+            <div class="send-controls">
+              <label class="computer-option" id="computer-use-label" hidden><input id="computer-use" type="checkbox" aria-describedby="mode-hint"><span id="computer-use-text">컴퓨터 사용</span></label>
+              <label class="sr-only" for="mode">요청 방식</label>
+              <select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="discuss">논의</option><option value="team">협업 작업</option><option value="plan">계획 검토</option><option value="work">새 작업</option></select>
+              <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><span aria-hidden="true">↑</span></button>
+              <button id="stop" class="secondary stop" type="button" hidden>중단</button>
+            </div>
+          </div>
+        </form>
+        <div class="composer-meta">
+          <span id="mode-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span>
+          <span id="compose-status" class="status-line" role="status"></span>
+        </div>
+      </div>
+    </main>
+
+    <aside id="inspector" class="inspector" aria-label="스튜디오 패널">
+      <div class="studio-tabs" role="tablist" aria-label="스튜디오 패널 탭">
+        <button type="button" role="tab" class="studio-tab is-active" data-studio-tab="team" aria-selected="true">팀</button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="tasks" aria-selected="false">작업 <span class="tab-count" id="task-count">0</span></button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false">기록 · Diff <span class="tab-count" id="history-count" hidden>0</span></button>
+      </div>
+
+      <div class="studio-pane" id="studio-pane-team">
+        <section class="members-section" aria-labelledby="members-title">
+          <header class="section-header"><h2 id="members-title">에이전트 로스터</h2><span class="count">3</span></header>
+          <ul id="members" class="member-list"></ul>
+        </section>
+        <section class="studio-room-meta" id="studio-room-meta">
+          <header class="section-header"><h2>워크스페이스 규칙 · 권한</h2><button type="button" class="quiet-button" id="open-settings-inline" hidden>편집</button></header>
+          <label class="checkbox-field team-shell-toggle" id="team-shell-wrap" hidden><input id="team-allow-shell" type="checkbox"> 작업 시 클로 테스트 명령 실행 허용</label>
+          <p id="studio-notes-preview" class="field-hint studio-notes-preview">프로젝트 규칙이 아직 없습니다.</p>
+        </section>
+        <datalist id="model-presets">
+          <option value="gpt-5.4"></option>
+          <option value="gpt-5.3-codex"></option>
+          <option value="claude-sonnet-4-6"></option>
+          <option value="claude-opus-4-6"></option>
+          <option value="gemini-4-neon-high"></option>
+          <option value="gemini-4-carbon-high"></option>
+        </datalist>
+      </div>
+
+      <div class="studio-pane" id="studio-pane-tasks" hidden>
+        <div id="tasks-list-view" class="tasks-list-view">
+          <div class="task-filters" id="task-filters" role="group" aria-label="작업 상태 필터">
+            <button type="button" class="filter-pill is-active" data-task-filter="all">전체</button>
+            <button type="button" class="filter-pill" data-task-filter="active">진행·확인</button>
+            <button type="button" class="filter-pill" data-task-filter="done">완료</button>
+          </div>
+          <div id="execution-progress" class="execution-progress" hidden>
+            <div><span id="execution-stage"></span><span id="execution-count"></span></div>
+            <progress id="execution-bar" aria-label="하위 작업 진행률" hidden></progress>
+          </div>
+          <ul id="tasks" class="task-list"></ul>
+          <p id="tasks-empty" class="task-empty">작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.</p>
+        </div>
+
+        <div id="split-task-view" class="split-task-view" hidden>
+          <div class="split-task-head">
+            <button type="button" class="quiet-button" id="split-task-back">← 목록</button>
+            <div class="split-task-head-actions">
+              <button type="button" class="quiet-button session-reset-btn" id="split-reset-session" hidden>초기화</button>
+              <button type="button" class="quiet-button" id="split-task-popout" title="큰 창으로 열기">크게 보기 ⤢</button>
+            </div>
+          </div>
+          <div class="split-task-meta-box">
+            <h3 id="split-task-title">작업</h3>
+            <p id="split-task-meta" class="field-hint"></p>
+            <p id="split-task-model" class="field-hint session-model"></p>
+            <p id="split-task-context" class="field-hint session-context" hidden></p>
+          </div>
+          <div id="split-task-messages" class="split-task-messages" aria-label="스플릿 작업 대화"></div>
+          <div class="task-recovery split-task-recovery" id="split-task-recovery" hidden>
+            <p>원래 지시로 남은 작업을 이어서 진행합니다.</p>
+            <button type="button" class="secondary" id="split-retry-task">다시 실행</button>
+          </div>
+          <form id="split-task-form" class="split-task-form">
+            <div id="split-task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
+            <label for="split-task-draft" class="sr-only">스플릿 후속 지시</label>
+            <textarea id="split-task-draft" rows="2" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
+            <p class="form-error" id="split-task-error" role="alert"></p>
+            <div class="split-task-actions">
+              <label class="checkbox-field" id="split-task-write-label"><input id="split-task-write" type="checkbox"> 파일 수정</label>
+              <label class="computer-option" id="split-task-computer-use-label" hidden><input id="split-task-computer-use" type="checkbox"><span id="split-task-computer-use-text">컴퓨터 사용</span></label>
+              <button type="button" id="split-task-stop" class="secondary stop" hidden>중단</button>
+              <button type="submit" id="split-task-send" class="primary">보내기</button>
+            </div>
+            <div class="task-live">
+              <p id="split-task-status" class="field-hint" role="status"></p>
+              <span id="split-task-age" class="field-hint" hidden></span>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="studio-pane" id="studio-pane-history" hidden>
+        <section class="history-section" aria-labelledby="history-title" id="history-section">
+          <header class="section-header"><h2 id="history-title">최근 실행</h2></header>
+          <ul id="history" class="history-list"></ul>
+          <p id="history-empty" class="task-empty">저장된 작업·계획 실행 기록이 아직 없습니다.</p>
+        </section>
+        <section class="studio-run-detail" id="studio-run-detail" hidden>
+          <div class="studio-run-detail-head">
+            <h3 id="studio-run-title">실행 상세</h3>
+            <button type="button" class="quiet-button" id="studio-run-popout">상세 창 ⤢</button>
+          </div>
+          <p id="studio-run-meta" class="field-hint"></p>
+          <p id="studio-run-request" class="studio-run-request"></p>
+          <div id="studio-run-tasks" class="run-tasks"></div>
+          <div class="changes-section" id="studio-run-changes" hidden>
+            <h4>달라진 파일 (클릭하여 Diff 보기)</h4>
+            <p id="studio-changes-detail" class="field-hint"></p>
+            <ul id="studio-changes-list" class="changes-list"></ul>
+          </div>
+          <div id="studio-diff-viewer" class="diff-viewer" hidden></div>
+        </section>
+      </div>
+    </aside>
+    <button type="button" class="scrim" id="close-panels" aria-label="사이드바 닫기" hidden></button>
+  </div>
+
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <div class="dialog-header"><h2 id="create-title">새 채팅방</h2><button type="button" class="icon-button" data-close="create-dialog" aria-label="닫기">×</button></div>
+    <form id="create-form" class="dialog-content">
+      <label class="field">방 이름<input name="name" type="text" maxlength="48" required autofocus placeholder="예: 결제 기능 개선"></label>
+      <label class="field">프로젝트 폴더 <span class="optional">선택</span><input name="workspace" type="text" maxlength="2500" spellcheck="false" placeholder="예: ~/projects/checkout"></label>
+      <label class="field">기본 진행자
+        <select name="coordinator">
+          <option value="codex">코덱 (Codex)</option>
+          <option value="claude">클로 (Claude Code)</option>
+          <option value="anti">안티 (Antigravity)</option>
+        </select>
+      </label>
+      <p class="field-hint">실제 방의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
+      <p class="form-error" id="create-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">채팅방 만들기</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-header"><h2 id="settings-title">워크스페이스 설정</h2><button type="button" class="icon-button" data-close="settings-dialog" aria-label="닫기">×</button></div>
+    <form id="settings-form" class="dialog-content">
+      <label class="field">방 이름<input name="name" maxlength="48" required autofocus></label>
+      <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" placeholder="예: ~/projects/checkout"></label>
+      <p class="field-hint setting-path-hint" id="settings-path-hint"></p>
+      <label class="field">기본 진행자
+        <select name="coordinator" id="settings-coordinator">
+          <option value="codex">코덱 (Codex)</option>
+          <option value="claude">클로 (Claude Code)</option>
+          <option value="anti">안티 (Antigravity)</option>
+        </select>
+      </label>
+      <label class="field">프로젝트 규칙
+        <textarea name="notes" rows="4" maxlength="4000" placeholder="예: 기존 API는 유지하고, 수정 후 관련 테스트를 실행하세요."></textarea>
+      </label>
+      <label class="checkbox-field settings-shell-toggle"><input name="allowTestShell" id="settings-allow-shell" type="checkbox"> 작업 시 클로 테스트 명령 실행 허용</label>
+      <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>
+      <p class="form-error" id="settings-error" role="alert"></p>
+      <div class="dialog-actions settings-actions">
+        <button type="button" class="secondary stop" id="delete-room">채팅방 삭제</button>
+        <button type="button" class="secondary" data-close="settings-dialog">취소</button>
+        <button type="submit" class="primary">설정 저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <div class="dialog-header">
+      <h2 id="connection-title">에이전트 연결 · 사용량</h2>
+      <button type="button" class="secondary" id="refresh-connections">새로고침</button>
+      <button type="button" class="icon-button" data-close="connection-dialog" aria-label="닫기">×</button>
+    </div>
+    <div class="dialog-content">
+      <p id="connection-status" role="status" class="field-hint"></p>
+      <ul id="connection-list" class="connection-list"></ul>
+    </div>
+  </dialog>
+
+  <dialog id="task-dialog" class="task-dialog" aria-labelledby="task-dialog-title">
+    <div class="dialog-header">
+      <div><h2 id="task-dialog-title">작업 세션</h2><div id="task-dialog-meta" class="field-hint"></div><div id="task-dialog-model" class="field-hint session-model"></div><div id="task-dialog-context" class="field-hint session-context" hidden></div></div>
+      <div class="dialog-header-actions">
+        <button type="button" class="quiet-button session-reset-btn" id="reset-task-session" hidden>세션 초기화</button>
+        <button type="button" class="icon-button" data-close="task-dialog" aria-label="닫기">×</button>
+      </div>
+    </div>
+    <div class="task-latest-bar" id="task-latest-bar" hidden>
+      <p id="task-latest-summary" class="field-hint"></p>
+      <button type="button" id="task-jump-latest" class="quiet-button">마지막 메시지로</button>
+    </div>
+    <div id="task-messages" class="task-messages" aria-label="작업 세션 메시지"></div>
+    <div class="task-recovery" id="task-recovery" hidden>
+      <p>원래 지시로 남은 작업을 이어서 진행합니다.</p>
+      <button type="button" class="secondary" id="retry-task">작업 다시 실행</button>
+    </div>
+    <form id="task-form" class="dialog-content task-form">
+      <div id="task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
+      <label id="task-draft-label" class="task-draft-label" for="task-draft">후속 지시</label>
+      <textarea id="task-draft" rows="2" maxlength="9000" placeholder="앞 작업에서 이어갈 내용을 입력하세요" aria-describedby="task-send-status" required></textarea>
+      <p class="form-error" id="task-error" role="alert"></p>
+      <div class="dialog-actions">
+        <label class="checkbox-field" id="task-write-label"><input id="task-write" type="checkbox"> 파일 수정 허용</label>
+        <label class="computer-option" id="task-computer-use-label" hidden><input id="task-computer-use" type="checkbox" aria-describedby="task-send-status"><span id="task-computer-use-text">컴퓨터 사용</span></label>
+        <button type="button" id="task-stop" class="secondary stop" hidden>중단</button>
+        <button type="submit" id="task-send" class="primary">후속 지시 보내기</button>
+      </div>
+      <div class="task-live">
+        <p id="task-send-status" class="field-hint" role="status"></p>
+        <span id="task-live-age" class="field-hint" hidden></span>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="plan-dialog" class="work-dialog" aria-labelledby="plan-title">
+    <div class="dialog-header">
+      <div><h2 id="plan-title">작업 계획 검토</h2><p class="field-hint path-wrap" id="plan-workspace"></p></div>
+      <button type="button" class="icon-button" data-close="plan-dialog" aria-label="닫기">×</button>
+    </div>
+    <form id="plan-form" class="dialog-content">
+      <p class="field-hint" id="plan-hint"></p>
+      <ul id="plan-tasks" class="plan-list"></ul>
+      <p class="form-error" id="plan-error" role="alert"></p>
+      <div class="dialog-actions plan-actions">
+        <button type="button" class="quiet-button" id="dismiss-plan">계획 취소</button>
+        <button type="button" class="secondary" data-close="plan-dialog">나중에</button>
+        <button type="submit" class="primary" id="approve-plan">선택한 작업 실행</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="run-dialog" class="work-dialog" aria-labelledby="run-dialog-title">
+    <div class="dialog-header">
+      <div><h2 id="run-dialog-title">실행 기록</h2><p class="field-hint" id="run-dialog-meta"></p></div>
+      <button type="button" class="icon-button" data-close="run-dialog" aria-label="닫기">×</button>
+    </div>
+    <div class="dialog-content run-content">
+      <p id="run-request" class="run-request"></p>
+      <div id="run-tasks" class="run-tasks"></div>
+      <section class="changes-section" id="run-changes" aria-labelledby="changes-title" hidden>
+        <h3 id="changes-title">실행 중 달라진 파일</h3>
+        <p id="changes-detail" class="field-hint"></p>
+        <ul id="changes-list" class="changes-list"></ul>
+        <div id="run-diff-viewer" class="diff-viewer" hidden></div>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="run-search-dialog" class="work-dialog run-search-dialog" aria-labelledby="run-search-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="run-search-title">커맨드 팔레트 · 통합 검색</h2>
+        <p class="field-hint">채팅방, 실행 이력, 변경 파일, 대화 내용을 한 번에 찾습니다.</p>
+      </div>
+      <button type="button" class="icon-button" data-close="run-search-dialog" aria-label="닫기">×</button>
+    </div>
+    <div class="dialog-content run-search-content">
+      <div class="run-search-controls">
+        <label class="field run-search-field" for="run-search-query">
+          검색어
+          <input type="search" id="run-search-query" maxlength="120" autocomplete="off" spellcheck="false" placeholder="방 이름, 실행 요청, 변경 파일 경로, 메시지 본문" autofocus>
+        </label>
+        <p id="run-search-status" class="field-hint run-search-status" role="status"></p>
+      </div>
+      <div id="run-search-results" class="run-search-results" aria-label="통합 검색 결과"></div>
+      <div class="dialog-actions run-search-actions">
+        <span class="field-hint search-kbd-hint">↑↓ 이동 · Enter 열기 · Esc 닫기</span>
+        <button type="button" class="secondary" data-close="run-search-dialog">닫기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="storage-dialog" class="work-dialog storage-dialog" aria-labelledby="storage-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="storage-title">데이터 백업 · 무결성</h2>
+        <p class="field-hint">대화 기록 저장 상태와 자동 백업을 확인합니다.</p>
+      </div>
+      <div class="storage-header-actions">
+        <button type="button" class="secondary" id="refresh-storage">새로고침</button>
+        <button type="button" class="icon-button" data-close="storage-dialog" aria-label="닫기">×</button>
+      </div>
+    </div>
+    <div class="dialog-content storage-content">
+      <div id="storage-alerts" class="storage-alerts" aria-live="polite" hidden></div>
+      <section class="storage-summary" aria-labelledby="storage-summary-title">
+        <div class="storage-summary-head">
+          <h3 id="storage-summary-title">저장 상태</h3>
+          <span id="storage-health" class="tag storage-health">확인 중</span>
+        </div>
+        <dl id="storage-meta" class="connection-fields storage-meta"></dl>
+        <div class="storage-tools">
+          <button type="button" class="primary" id="create-backup">지금 백업</button>
+          <a class="secondary storage-export" id="export-storage" href="/api/storage/export" download>현재 저장본 내려받기</a>
+        </div>
+        <p id="storage-status" class="field-hint storage-status" role="status"></p>
+        <p id="storage-error" class="form-error" role="alert"></p>
+      </section>
+      <section class="storage-backups-section" aria-labelledby="storage-backups-title">
+        <div class="section-header storage-backups-header">
+          <h3 id="storage-backups-title">백업 목록</h3>
+          <span class="count" id="storage-backup-count">0</span>
+        </div>
+        <ul id="storage-backups" class="storage-backups" aria-label="저장된 백업 목록"></ul>
+        <p id="storage-backups-empty" class="field-hint storage-empty" hidden>아직 생성된 백업이 없습니다.</p>
+      </section>
+      <div class="dialog-actions storage-actions">
+        <button type="button" class="secondary" data-close="storage-dialog">닫기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="image-dialog" class="image-dialog" aria-labelledby="image-dialog-title">
+    <div class="dialog-header">
+      <h2 id="image-dialog-title">첨부 이미지</h2>
+      <button type="button" class="icon-button" data-close="image-dialog" aria-label="닫기">×</button>
+    </div>
+    <div class="dialog-content image-dialog-content">
+      <img id="image-dialog-img" alt="첨부 이미지 미리보기">
+    </div>
+  </dialog>
+</body>
+</html>
