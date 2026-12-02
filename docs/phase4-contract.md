@@ -59,9 +59,11 @@
 - `entry.failure` (선택): `{ kind: 'timeout' | 'approval' | 'connection' | 'session' | 'empty' | 'stopped' | 'unknown', retryable: boolean }`. `entry.error`와 기존 오류 문구는 지금처럼 유지한다. 예전 메시지에는 이 필드가 없고, 그때는 지금처럼 그린다.
   - `timeout` 제한 시간 초과, `approval` 도구·앱 승인을 받지 못함, `connection` CLI 실행·로그인·한도·네트워크 문제, `session` 저장된 세션을 이어가지 못함, `empty` 빈 응답, `stopped` 사용자가 중단, `unknown` 그 밖.
   - `retryable`은 실패 시 `true`로 두고, 다시 시도를 시작하면 그 메시지의 값을 `false`로 바꾼다.
+  - 하위 작업을 만든 실행의 공용 채팅 실패는 `retryable: false`다(통째로 다시 돌리면 하위 작업이 겹친다). 그 경우는 `retry-task`를 쓴다.
+  - 앱 재시작으로 끊긴 응답은 `kind: 'stopped'`로 남기고 같은 규칙으로 다시 시도할 수 있다.
 - `POST /api/rooms/:id/retry-message` `{ messageId }`: 공용 채팅에서 실패한 에이전트 메시지가 속한 요청을 같은 실행 방식·같은 대상·같은 세션으로 다시 진행한다. 사용자 메시지를 새로 만들지 않는다. 실행 중이거나, 그 메시지 뒤에 새 사용자 메시지가 있거나, `retryable`이 아니면 409로 거절한다. 하위 작업 대화의 실패는 기존 `retry-task`를 쓴다.
 - `entry.questionOptions` (선택): `string[][]`. `entry.questions[i]`의 빠른 답변 후보, 질문당 3개 이하, 각 40자 이하. 서버가 자른다. `entry.questions`는 문자열 배열 그대로 둔다. 후보를 누르면 입력창에 답을 채우고, 보내는 것은 사용자가 한다(바로 보내지 않는다).
-- MCP 승인 기억: 서버 메모리에만 둔다(재시작하면 사라지고 `rooms.json`에 쓰지 않는다). 키는 방·에이전트·서버·도구가 모두 같을 때만 일치한다. 컴퓨터 사용(`cua_repl`, 앱 승인)은 기억하지 않고 `이 방에서 계속 허용` 버튼도 보이지 않는다.
+- MCP 승인 기억: 서버 메모리에만 둔다(재시작하면 사라지고 `rooms.json`에 쓰지 않는다). 키는 방·에이전트·서버·도구가 모두 같을 때만 일치한다. 도구는 provider가 준 실제 도구 이름(`toolId`)으로만 구분한다. 표시용 제목으로 대체하지 않으며, `toolId`가 없는 요청은 기억할 수 없다(`rememberable`이 없으면 버튼을 숨긴다). 컴퓨터 사용(`cua_repl`, 앱 승인)은 기억하지 않고 `이 방에서 계속 허용` 버튼도 보이지 않는다.
   - `POST /api/rooms/:id/mcp-permission` `{ id, allow, remember? }`: `allow: true`와 함께 `remember: true`를 보내면 기억한다.
   - 클라이언트로 보내는 방 데이터에 `mcpAllowed: [{ agent, server, tool }]`를 붙인다(저장하지 않는다).
   - `POST /api/rooms/:id/mcp-allowed` `{ agent, server, tool }`: 기억한 승인 하나를 해제한다. 방을 지우면 그 방의 기억도 지운다.
@@ -71,9 +73,15 @@
 
 ### 4단계
 
-- `entry.runId` (선택): 새로 만드는 메시지에 실행 id를 남긴다. 없는 예전 메시지는 지금처럼 그린다.
-- 참여자 의견 접기: 진행자 결론이 있는 실행에서 참여자 의견을 `<details class="message-opinions">` 안에 접는다. 요약 문구는 `참여자 의견 N건`.
-- 프로젝트 폴더 나중에 붙이기: `room.workspace`가 비어 있는 방에만 허용한다. 이미 폴더가 있는 방은 지금처럼 바꿀 수 없다. 붙이기 전의 session ID는 지우지 않고 `room.previousSessions`에 옮겨 둔다. 화면에서 "에이전트가 새 세션으로 시작합니다"를 미리 알리고 확인을 받는다.
+- `entry.runId` (선택): 실행 중 새로 만드는 메시지(사용자·에이전트·시스템)에 그 실행의 id를 남긴다. 없는 예전 메시지는 지금처럼 그린다.
+- 참여자 의견 접기: 공용 채팅에서 같은 `runId`의 진행자 결론(오류 없는 마지막 진행자 메시지)이 있으면, 그 실행에서 진행자가 아닌 참여자가 낸 의견 메시지를 결론 앞의 `<details class="message-opinions">` 안에 모은다.
+  - 요약 문구는 `참여자 의견 N건`. 실패한 의견이 있으면 `· 실패 M건`을 덧붙인다.
+  - 실행이 진행 중일 때는 펼쳐 두고, 결론이 나온 실행은 기본으로 접는다. 사용자가 직접 펼치거나 접은 상태는 그 화면에서 유지한다(저장하지 않는다).
+  - 한 명을 직접 부른 답(진행자 결론이 없는 실행), 하위 작업 결과 메시지, `runId`가 없는 예전 메시지는 접지 않는다.
+  - 검색·인용·`마지막 메시지로`처럼 특정 메시지로 이동하는 기능이 접힌 메시지를 가리키면 펼친 뒤 이동한다.
+- 프로젝트 폴더 나중에 붙이기: `room.workspace`가 비어 있고 데모가 아니며 실행 중이 아닌 방에만 허용한다. 이미 폴더가 있는 방은 지금처럼 첫 메시지 뒤에는 바꿀 수 없다.
+  - 붙일 때 그때까지의 `room.sessions`를 지우지 않고 `room.previousSessions`(선택, 배열)에 `{ at, workspace: '', sessions }`로 옮긴 뒤 `room.sessions`를 비운다. 방 메시지와 `room.brief`는 그대로 둔다.
+  - 화면에서 "에이전트가 새 세션으로 시작합니다"를 미리 알리고 확인을 받는다. 확인 전에는 저장하지 않는다.
 
 ## 미리보기
 
@@ -109,6 +117,7 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010` | `ee8efa4` | 1단계 세션(앱 관리) | `036995f`가 `main`에 합쳐짐. 사용자 확인 뒤 앱의 보관 도구로 정리 |
 | 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `ee8efa4` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업이 남아 있어 보존. 사용자 확인 뒤 정리 |
 | 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9` | `24f316d` | 2단계 하위 에이전트 | `603e3ee`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
+| 3 | `.claude/worktrees/agent-a67375c57f3390a7e` | `worktree-agent-a67375c57f3390a7e` | `334ef16` | 3단계 하위 에이전트 | `5d62d90`이 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
 
 ## 진행 기록
 
@@ -116,3 +125,5 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 - 2단계로 넘기는 작은 손질: 통합 검색의 "실행 · 변경 파일" 결과 제목(`.run-search-result-title`)은 아직 300자 요청문이 굵은 글씨 덩어리로 나온다. 메시지 조각처럼 보통 굵기 3줄로 줄인다.
 - 2단계: `068a3d3`, `603e3ee`를 `main`에 합치고 라이브를 재시작했다. 테스트 87/87. 빈 임시 데이터의 새 방에서 코덱·클로·안티 진행자에게 한 건씩 실제로 보내 `brief`가 저장되는 것을 확인했다. 기존 방은 다음 실행부터 보드가 채워진다.
 - 2단계에서 확인하지 못한 것: 실제 `승인 필요` 배지 흐름, 재시작으로 끊긴 실행이 보드에 반영되는지.
+- 3단계: `d805305`, `5d62d90`을 `main`에 합치고 라이브를 재시작했다. 테스트 105/105. 미리보기에서 빠른 답변 채움, 연결 실패 안내와 `다시 시도`를 다크·라이트로 확인했다. 승인 카드와 `계속 허용한 도구` 목록은 MCP 요청만 보내는 가짜 CLI로 확인했다(모델 호출 없음).
+- 3단계에서 확인하지 못한 것: 실제 CLI의 MCP 승인 요청으로 `계속 허용`이 동작하는지, 컴퓨터 사용 승인 카드, `timeout`·`session`·`approval` 실패의 실제 화면, 실제 모델이 `questionOptions`를 내는 품질.
