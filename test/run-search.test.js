@@ -82,3 +82,16 @@ test('searchMessages는 여러 방의 일반 대화 메시지를 최신순으로
   const { results } = searchMessages(data, '웹훅');
   assert.deepEqual(results.map(item => [item.roomId, item.messageId]), [['r2', 'm4'], ['r1', 'm1']]);
 });
+
+test('searchMessages 조각은 마크다운 기호를 걷어내고 일치한 위치를 포함한다', () => {
+  const long = '**앞부분** 설명입니다. '.repeat(40) + '`결제` **웹훅**을 [검증](file:///a/(b)/c.ts#L1)했습니다. ' + '뒷부분 '.repeat(80);
+  const data = [{
+    id: 'r1', name: '알파',
+    messages: [{ id: 'm1', author: 'codex', text: long, at: '2026-12-01T10:00:00.000Z' }],
+  }];
+  const [result] = searchMessages(data, '웹훅'.normalize('NFD')).results;
+  assert.ok(result.text.includes('결제 웹훅을 검증했습니다.'), result.text);
+  assert.doesNotMatch(result.text, /\*\*|`|\]\(/u);
+  assert.ok(result.text.startsWith('…') && result.text.endsWith('…'));
+  assert.ok(Array.from(result.text).length <= MAX_REQUEST);
+});

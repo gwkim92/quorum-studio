@@ -34,6 +34,7 @@ const staticFiles = new Map([
   ['/app.js', [join(publicDir, 'app.js'), 'text/javascript; charset=utf-8']],
   ['/diff.js', [join(publicDir, 'diff.js'), 'text/javascript; charset=utf-8']],
   ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],
+  ['/markdown-text.js', [join(publicDir, 'markdown-text.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
 ]);
@@ -199,7 +200,12 @@ server.on('request', async (req, res) => {
     const currentPort = server.address().port;
     const host = req.headers.host;
     if (host !== `127.0.0.1:${currentPort}` && host !== `localhost:${currentPort}`) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
-    if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && req.headers.origin !== `http://${host}`)) {
+    // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
+    // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
+    const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
+    const openApp = req.method === 'GET' && /^\/(?:\?[^#]*)?$/u.test(req.url)
+      && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+    if ((crossSite && !openApp) || (req.headers.origin && req.headers.origin !== `http://${host}`)) {
       throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
     }
     if (!['GET', 'POST'].includes(req.method)) throw errorWith(405, '지원하지 않는 요청입니다.');

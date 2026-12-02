@@ -288,7 +288,10 @@
             <button type="button" class="quiet-button" id="studio-run-popout">상세 창 ⤢</button>
           </div>
           <p id="studio-run-meta" class="field-hint"></p>
-          <p id="studio-run-request" class="studio-run-request"></p>
+          <div class="request-text">
+            <p id="studio-run-request" class="studio-run-request is-clamped"></p>
+            <button type="button" class="text-toggle" id="studio-run-request-toggle" aria-controls="studio-run-request" aria-expanded="false" hidden>더 보기</button>
+          </div>
           <div id="studio-run-tasks" class="run-tasks"></div>
           <div class="changes-section" id="studio-run-changes" hidden>
             <h4>달라진 파일 (클릭하여 Diff 보기)</h4>
@@ -417,7 +420,10 @@
       <button type="button" class="icon-button" data-close="run-dialog" aria-label="닫기">×</button>
     </div>
     <div class="dialog-content run-content">
-      <p id="run-request" class="run-request"></p>
+      <div class="request-text">
+        <p id="run-request" class="run-request is-clamped"></p>
+        <button type="button" class="text-toggle" id="run-request-toggle" aria-controls="run-request" aria-expanded="false" hidden>더 보기</button>
+      </div>
       <div id="run-tasks" class="run-tasks"></div>
       <section class="changes-section" id="run-changes" aria-labelledby="changes-title" hidden>
         <h3 id="changes-title">실행 중 달라진 파일</h3>

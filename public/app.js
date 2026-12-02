@@ -1,5 +1,6 @@
 import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './diff.js';
+import { highlightParts } from './markdown-text.js';
 
 const $ = id => document.getElementById(id);
 const people = {
@@ -1377,12 +1378,26 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
     await loadFileDiff(run, filePath, targetViewer, listEl);
     fetchGitInfo(room.id);
   } : undefined;
+  const onExpand = targetViewer.id === 'studio-diff-viewer' ? () => {
+    showRun(run);
+    loadFileDiff(run, filePath, $('run-diff-viewer'), $('changes-list'));
+  } : undefined;
   try {
     const result = await api(route() + '/diff?' + params);
-    renderDiff(targetViewer, result, { onRestore });
+    renderDiff(targetViewer, result, { onRestore, onExpand });
   } catch {
     renderDiff(targetViewer, { path: filePath, kind: 'unavailable', content: '', truncated: false });
   }
+}
+
+// 좁은 패널에서 경로가 글자 중간이 아니라 / 뒤에서 줄바꿈되게 합니다.
+function pathCode(path) {
+  const code = node('code');
+  path.split('/').forEach((part, index, parts) => {
+    code.append(index < parts.length - 1 ? part + '/' : part);
+    if (index < parts.length - 1) code.append(document.createElement('wbr'));
+  });
+  return code;
 }
 
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
@@ -1424,13 +1439,40 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     if (!room.demo && room.workspace && file.after) {
       const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
       btn.dataset.path = file.path;
-      btn.append(node('code', '', file.path), node('span', '', label));
+      btn.append(pathCode(file.path), node('span', '', label));
       li.append(btn);
     } else {
-      li.append(node('code', '', file.path), node('span', '', label));
+      li.append(pathCode(file.path), node('span', '', label));
     }
     return li;
   }));
+}
+
+function syncRequestToggle(textEl, toggleEl) {
+  const collapsed = textEl.classList.contains('is-clamped');
+  toggleEl.hidden = collapsed && textEl.scrollHeight <= textEl.clientHeight + 1;
+}
+
+function setRequestText(textEl, toggleEl, value) {
+  if (textEl.textContent !== value) {
+    textEl.textContent = value;
+    textEl.classList.add('is-clamped');
+    toggleEl.textContent = '더 보기';
+    toggleEl.setAttribute('aria-expanded', 'false');
+  }
+  syncRequestToggle(textEl, toggleEl);
+}
+
+for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-toggle'], ['run-request', 'run-request-toggle']]) {
+  const textEl = $(textId);
+  const toggleEl = $(toggleId);
+  toggleEl.addEventListener('click', () => {
+    const expanded = !textEl.classList.toggle('is-clamped');
+    toggleEl.textContent = expanded ? '접기' : '더 보기';
+    toggleEl.setAttribute('aria-expanded', String(expanded));
+    syncRequestToggle(textEl, toggleEl);
+  });
+  new ResizeObserver(() => syncRequestToggle(textEl, toggleEl)).observe(textEl);
 }
 
 function renderStudioRunDetail() {
@@ -1441,7 +1483,7 @@ function renderStudioRunDetail() {
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
   statusText($('studio-run-meta'), [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · '));
-  statusText($('studio-run-request'), run.request || '');
+  setRequestText($('studio-run-request'), $('studio-run-request-toggle'), run.request || '');
   renderRunDetailBlock(run, {
     tasksEl: $('studio-run-tasks'),
     changesSection: $('studio-run-changes'),
@@ -1498,7 +1540,7 @@ function showRun(run) {
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
   $('run-dialog-meta').textContent = [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · ');
-  $('run-request').textContent = run.request || '';
+  setRequestText($('run-request'), $('run-request-toggle'), run.request || '');
   renderRunDetailBlock(run, {
     tasksEl: $('run-tasks'),
     changesSection: $('run-changes'),
@@ -1529,6 +1571,12 @@ function updateSearchFocus() {
   });
 }
 
+function highlighted(tag, klass, text, query) {
+  const item = node(tag, klass);
+  item.append(...highlightParts(text, query).map(part => (part.hit ? node('mark', 'search-hit', part.text) : document.createTextNode(part.text))));
+  return item;
+}
+
 function renderSearchGroup(title, items) {
   if (!items.length) return null;
   const group = node('section', 'search-group');
@@ -1549,8 +1597,11 @@ async function searchRuns(query, revision) {
       const row = button('run-search-result', undefined, async () => {
         if (await selectRoom(item.id, { searchRevision: revision })) runSearchDialog.close();
       });
-      row.append(node('span', 'run-search-result-title', '# ' + item.name),
-        node('span', 'run-search-result-meta', item.workspace || (item.demo ? '협업 예시 · 데모' : '폴더 미지정')));
+      const title = highlighted('span', 'run-search-result-title', item.name, query);
+      title.prepend('# ');
+      row.append(title,
+        item.workspace ? highlighted('span', 'run-search-result-meta', item.workspace, query)
+          : node('span', 'run-search-result-meta', item.demo ? '협업 예시 · 데모' : '폴더 미지정'));
       return row;
     });
 
@@ -1562,10 +1613,10 @@ async function searchRuns(query, revision) {
       const mode = modeNames[result.mode];
       const title = result.request || mode || '실행 기록';
       const meta = [result.roomName, mode, runLabel(result), runDate(result.startedAt)].filter(Boolean).join(' · ');
-      row.append(node('span', 'run-search-result-title', title), node('span', 'run-search-result-meta', meta));
+      row.append(highlighted('span', 'run-search-result-title', title, query), node('span', 'run-search-result-meta', meta));
       if (result.matchedPaths.length) {
         const paths = node('span', 'run-search-result-paths');
-        paths.append(...result.matchedPaths.map(path => node('code', '', path)));
+        paths.append(...result.matchedPaths.map(path => highlighted('code', '', path, query)));
         row.append(paths);
       }
       return row;
@@ -1576,7 +1627,7 @@ async function searchRuns(query, revision) {
         if (await selectRoom(msg.roomId, { searchRevision: revision })) runSearchDialog.close();
       });
       const who = people[msg.author]?.name || '참여자';
-      row.append(node('span', 'run-search-result-title', msg.text),
+      row.append(highlighted('span', 'run-search-result-snippet', msg.text, query),
         node('span', 'run-search-result-meta', [msg.roomName, who, runDate(msg.at)].filter(Boolean).join(' · ')));
       return row;
     });

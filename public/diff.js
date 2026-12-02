@@ -5,7 +5,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function renderDiff(container, result, { onRestore } = {}) {
+export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   if (!container) return;
   if (!result) {
     container.replaceChildren();
@@ -14,7 +14,13 @@ export function renderDiff(container, result, { onRestore } = {}) {
 
   const head = el('div', 'diff-header');
   const titleWrap = el('div', 'diff-title-wrap');
-  titleWrap.append(el('code', 'diff-path', result.path || '파일'));
+  const fullPath = result.path || '파일';
+  const slash = fullPath.lastIndexOf('/') + 1;
+  const pathEl = el('code', 'diff-path');
+  pathEl.title = fullPath;
+  if (slash > 0) pathEl.append(el('span', 'diff-dir', fullPath.slice(0, slash)));
+  pathEl.append(el('span', 'diff-name', fullPath.slice(slash)));
+  titleWrap.append(pathEl);
 
   const kindMessages = {
     denied: '보안 정책에 따라 .env 계열 파일의 Diff는 표시하지 않습니다.',
@@ -71,6 +77,13 @@ export function renderDiff(container, result, { onRestore } = {}) {
 
   const right = el('div', 'diff-header-actions');
   right.append(stats, copyBtn);
+  if (typeof onExpand === 'function') {
+    const expandBtn = el('button', 'code-copy diff-expand', '크게 보기 ⤢');
+    expandBtn.type = 'button';
+    expandBtn.title = '실행 기록 창에서 이 Diff를 넓게 봅니다';
+    expandBtn.addEventListener('click', () => onExpand(result.path));
+    right.append(expandBtn);
+  }
   if (result.kind === 'diff' && typeof onRestore === 'function') {
     const restoreBtn = el('button', 'diff-restore-btn', '되돌리기');
     restoreBtn.type = 'button';

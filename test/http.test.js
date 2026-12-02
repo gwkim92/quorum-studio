@@ -43,7 +43,7 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(await page.text(), /새 채팅방/);
-  for (const path of ['/markdown.js', '/markdown-it.js', '/diff.js', '/favicon.svg']) {
+  for (const path of ['/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/favicon.svg']) {
     const script = await fetch(base + path);
     assert.equal(script.status, 200);
     assert.ok((await script.text()).length > 0);
@@ -148,4 +148,81 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   });
   assert.equal(delRes.status, 200);
   assert.equal((await fetch(base + '/api/rooms/' + gitRoom.id)).status, 404);
+});
+
+test('외부 링크의 최상위 문서 이동만 앱 화면을 열고 API·POST·iframe·Origin 검사는 그대로 막는다', async t => {
+  const { request } = await import('node:http');
+  const data = await mkdtemp(join(tmpdir(), 'hablyu-http-cross-'));
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT: '0', HABLYU_DATA_DIR: data },
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exit;
+    await rm(data, { recursive: true, force: true });
+  });
+  const [output] = await once(child.stdout, 'data');
+  const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
+  const send = (method, path, headers, body) => new Promise((resolve, reject) => {
+    const req = request(base + path, { method, headers }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const navigate = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-user': '?1' };
+
+  const room = await fetch(base + '/api/rooms', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ name: '외부 진입 확인용' }),
+  }).then(res => res.json());
+
+  for (const path of ['/', '/?room=' + room.id]) {
+    const page = await send('GET', path, navigate);
+    assert.equal(page.status, 200, path);
+    assert.match(page.headers['content-type'], /text\/html/u);
+    assert.match(page.text, /새 채팅방/u);
+    assert.doesNotMatch(page.text, /외부 진입 확인용/u, '앱 화면에 방 데이터가 들어가지 않는다');
+    assert.equal(page.headers['x-frame-options'], 'DENY');
+    assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/u);
+  }
+
+  const blocked = [
+    ['GET', '/api/rooms', navigate],
+    ['GET', '/api/rooms/' + room.id, navigate],
+    ['GET', '/api/search?q=' + encodeURIComponent('외부'), navigate],
+    ['GET', '/api/storage/export', navigate],
+    ['GET', '/app.js', navigate],
+    ['GET', '//', navigate],
+    ['GET', '/', { ...navigate, 'sec-fetch-dest': 'iframe' }],
+    ['GET', '/', { ...navigate, 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script' }],
+    ['GET', '/', { ...navigate, 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }],
+    ['GET', '/', { ...navigate, origin: 'https://outside.example' }],
+    ['GET', '/', { origin: 'https://outside.example' }],
+  ];
+  for (const [method, path, headers] of blocked) {
+    const res = await send(method, path, headers);
+    assert.equal(res.status, 403, method + ' ' + path + ' ' + JSON.stringify(headers));
+    assert.doesNotMatch(res.text, /외부 진입 확인용/u);
+  }
+
+  const before = await fetch(base + '/api/rooms').then(res => res.json());
+  const json = { 'content-type': 'application/json' };
+  for (const [path, headers] of [
+    ['/api/rooms', { ...navigate, ...json }],
+    ['/api/rooms', { ...navigate, ...json, origin: 'https://outside.example' }],
+    ['/api/rooms', { ...navigate, ...json, origin: 'null' }],
+    ['/api/rooms/' + room.id + '/message', { ...navigate, ...json, origin: base }],
+    ['/', { ...navigate, ...json, origin: base }],
+  ]) {
+    const res = await send('POST', path, headers, JSON.stringify({ name: '외부 생성', text: '외부 메시지', mode: 'discuss' }));
+    assert.equal(res.status, 403, 'POST ' + path + ' ' + JSON.stringify(headers));
+  }
+  const after = await fetch(base + '/api/rooms').then(res => res.json());
+  assert.deepEqual(after, before, 'cross-site POST는 방을 만들거나 바꾸지 않는다');
+
+  const sameOrigin = await send('GET', '/', { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' });
+  assert.equal(sameOrigin.status, 200);
 });

@@ -1,6 +1,7 @@
 import MarkdownIt from './markdown-it.js';
+import { configureMarkdown } from './markdown-text.js';
 
-const markdown = new MarkdownIt({ html: false, breaks: true });
+const markdown = configureMarkdown(new MarkdownIt({ html: false, breaks: true }));
 
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
   markdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children, options, env));
@@ -23,13 +24,6 @@ export function renderMarkdown(container, text) {
     if (/^https?:\/\//i.test(href)) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-    } else if (/^\/(?!\/)/.test(href)) {
-      const reference = document.createElement('span');
-      reference.className = 'markdown-file';
-      reference.title = href;
-      try { reference.title = decodeURIComponent(href); } catch {}
-      reference.append(...link.childNodes);
-      link.replaceWith(reference);
     } else {
       link.replaceWith(...link.childNodes);
     }
