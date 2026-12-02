@@ -56,10 +56,17 @@
 
 ### 3단계
 
-- `entry.failure` (선택): `{ kind: 'timeout' | 'approval' | 'connection' | 'session' | 'empty' | 'stopped' | 'unknown', retryable: boolean }`. `entry.error`는 지금처럼 유지한다.
-- `POST /api/rooms/:id/retry-message` `{ messageId }`: 실패한 공용 채팅 턴을 같은 대상·같은 세션으로 다시 보낸다. 하위 작업은 기존 `retry-task`를 쓴다.
-- `entry.questionOptions` (선택): `string[][]`. `entry.questions[i]`의 빠른 답변 후보, 질문당 3개 이하, 각 40자 이하. `entry.questions`는 문자열 배열 그대로 둔다.
-- MCP 승인 기억: 서버 메모리에만 둔다(재시작하면 사라진다). 키는 방·에이전트·서버·도구가 모두 같을 때만 일치한다. 컴퓨터 사용(`cua_repl`)은 기억하지 않는다. 팀 패널에서 목록을 보고 해제할 수 있어야 한다.
+- `entry.failure` (선택): `{ kind: 'timeout' | 'approval' | 'connection' | 'session' | 'empty' | 'stopped' | 'unknown', retryable: boolean }`. `entry.error`와 기존 오류 문구는 지금처럼 유지한다. 예전 메시지에는 이 필드가 없고, 그때는 지금처럼 그린다.
+  - `timeout` 제한 시간 초과, `approval` 도구·앱 승인을 받지 못함, `connection` CLI 실행·로그인·한도·네트워크 문제, `session` 저장된 세션을 이어가지 못함, `empty` 빈 응답, `stopped` 사용자가 중단, `unknown` 그 밖.
+  - `retryable`은 실패 시 `true`로 두고, 다시 시도를 시작하면 그 메시지의 값을 `false`로 바꾼다.
+- `POST /api/rooms/:id/retry-message` `{ messageId }`: 공용 채팅에서 실패한 에이전트 메시지가 속한 요청을 같은 실행 방식·같은 대상·같은 세션으로 다시 진행한다. 사용자 메시지를 새로 만들지 않는다. 실행 중이거나, 그 메시지 뒤에 새 사용자 메시지가 있거나, `retryable`이 아니면 409로 거절한다. 하위 작업 대화의 실패는 기존 `retry-task`를 쓴다.
+- `entry.questionOptions` (선택): `string[][]`. `entry.questions[i]`의 빠른 답변 후보, 질문당 3개 이하, 각 40자 이하. 서버가 자른다. `entry.questions`는 문자열 배열 그대로 둔다. 후보를 누르면 입력창에 답을 채우고, 보내는 것은 사용자가 한다(바로 보내지 않는다).
+- MCP 승인 기억: 서버 메모리에만 둔다(재시작하면 사라지고 `rooms.json`에 쓰지 않는다). 키는 방·에이전트·서버·도구가 모두 같을 때만 일치한다. 컴퓨터 사용(`cua_repl`, 앱 승인)은 기억하지 않고 `이 방에서 계속 허용` 버튼도 보이지 않는다.
+  - `POST /api/rooms/:id/mcp-permission` `{ id, allow, remember? }`: `allow: true`와 함께 `remember: true`를 보내면 기억한다.
+  - 클라이언트로 보내는 방 데이터에 `mcpAllowed: [{ agent, server, tool }]`를 붙인다(저장하지 않는다).
+  - `POST /api/rooms/:id/mcp-allowed` `{ agent, server, tool }`: 기억한 승인 하나를 해제한다. 방을 지우면 그 방의 기억도 지운다.
+  - 기억으로 자동 허용한 호출은 그 턴의 진행 기록에 남긴다.
+  - 팀 패널에서 목록을 보고 해제할 수 있어야 한다.
 - 버튼 문구: `다시 시도`, `이번만 허용`, `이 방에서 계속 허용`, `거절`.
 
 ### 4단계
