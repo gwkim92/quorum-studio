@@ -47,6 +47,8 @@
 ### 2단계
 
 - `room.brief` (선택): `{ goal: string, done: string[], next: string[], blocked: string[], updatedAt: ISO 문자열, runId: string }`. 문자열은 각 200자 이하, 배열은 각 5개 이하. 서버가 길이를 자른다.
+- `room.brief.goalAuto` (선택): 서버가 대화에서 추정해 넣은 `goal`이면 `true`. 모델이 `goal`을 내면 그 값으로 바꾸고 이 표시를 지운다. 추정 후보는 멘션을 뺀 12자 이상인 요청만 쓴다(`lib/room-brief.js`의 `goalMinLength`).
+- 방 상태 관련 순수 함수는 `lib/room-brief.js`에 둔다. 테스트는 `test/room-brief.test.js`.
 - `roomSummary(room).attention` (선택): `'approval' | 'reply' | 'failed'` 중 하나. 우선순위는 `approval` > `reply` > `failed`. 진행 중·계획 대기 표시는 기존 방식 그대로 두고, 진행 중일 때는 `approval`만 함께 표시한다.
 - 화면: 채팅 상단 `#room-brief` 섹션(클래스 `room-brief`). 사이드바 배지 클래스 `room-attention is-approval|is-reply|is-failed`.
 - 배지 문구: `승인 필요`, `답변 대기`, `실패`.
@@ -99,8 +101,11 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 기준 | `/Users/woody/Documents/ChatGPT/채팅방` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
 | 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010` | `ee8efa4` | 1단계 세션(앱 관리) | `036995f`가 `main`에 합쳐짐. 사용자 확인 뒤 앱의 보관 도구로 정리 |
 | 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `ee8efa4` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업이 남아 있어 보존. 사용자 확인 뒤 정리 |
+| 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9` | `24f316d` | 2단계 하위 에이전트 | `603e3ee`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
 
 ## 진행 기록
 
 - 1단계: `036995f`를 `main`에 합치고 라이브를 재시작했다. 테스트 72/72.
 - 2단계로 넘기는 작은 손질: 통합 검색의 "실행 · 변경 파일" 결과 제목(`.run-search-result-title`)은 아직 300자 요청문이 굵은 글씨 덩어리로 나온다. 메시지 조각처럼 보통 굵기 3줄로 줄인다.
+- 2단계: `068a3d3`, `603e3ee`를 `main`에 합치고 라이브를 재시작했다. 테스트 87/87. 빈 임시 데이터의 새 방에서 코덱·클로·안티 진행자에게 한 건씩 실제로 보내 `brief`가 저장되는 것을 확인했다. 기존 방은 다음 실행부터 보드가 채워진다.
+- 2단계에서 확인하지 못한 것: 실제 `승인 필요` 배지 흐름, 재시작으로 끊긴 실행이 보드에 반영되는지.
