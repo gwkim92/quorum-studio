@@ -1,0 +1,99 @@
+# Phase 4 공용 기준
+
+네 단계가 함께 쓰는 이름·값·규칙이다. 이 파일은 총괄 세션만 고친다. 단계 담당 세션은 읽기만 하고, 바꿔야 할 것이 있으면 최종 보고에 적는다.
+
+## 근거
+
+실제 방 3개(사용자 메시지 20건, 에이전트 메시지 53건)와 라이브 화면에서 확인한 문제다.
+
+- 사용자 메시지 20건 중 7건이 "내가 뭐시켰지?", "결론이 뭐야?", "다시 해봐" 같은 상태 확인·재시도였다.
+- 실패 메시지에 원인 구분과 재시도 버튼이 없다.
+- 사이드바는 `진행 중`·`계획 대기`만 표시한다. 답변 대기와 실패는 보이지 않는다.
+- `[이름](file:///…)` 링크가 원문 그대로 보인다(53건 중 9건). `**"…"**가`처럼 닫는 `**` 앞이 문장부호이고 뒤가 한글이면 굵게 처리되지 않는다(4건).
+- 2133px 화면에서 대화 폭은 724px 고정이고 Diff는 약 340px 패널에 들어간다.
+
+## 단계와 파일 범위
+
+| 단계 | 내용 | 주로 고치는 파일 |
+| --- | --- | --- |
+| 1 | 읽기 품질 버그 | `public/markdown.js`, `public/app.js`(검색 결과·실행 상세), `public/styles.css`, `server.js`(외부 진입) |
+| 2 | 방 상태 보드 | `lib/collaboration.js`, `server.js`(`roomSummary`), `public/index.html`, `public/app.js`, `public/styles.css` |
+| 3 | 막힘 복구 | `lib/providers.js`, `lib/collaboration.js`, `server.js`, `public/*` |
+| 4 | 논의 소음 줄이기 | `lib/collaboration.js`, `server.js`, `public/*` |
+
+단계는 순서대로 한 번에 하나씩 진행한다. 각 단계는 앞 단계가 `main`에 합쳐진 뒤 그 위에서 시작한다.
+
+## 모든 단계의 규칙
+
+- 새 의존성을 추가하지 않는다. Node 22 이상, ESM, 빌드 단계 없음.
+- CSP를 지킨다. 인라인 `<script>`, 인라인 `style=""`, `setAttribute('style', …)`를 쓰지 않는다. 스타일은 클래스로 준다.
+- DOM은 기존 `node()`·`button()`·`statusText()` 도우미로 만든다. 사용자·에이전트 텍스트를 `innerHTML`에 넣지 않는다.
+- `.data/` 아래의 라이브 데이터, 백업, provider session ID를 읽거나 고치지 않는다. 예외는 아래 "미리보기"의 읽기 전용 복사 한 가지다.
+- 저장 형식은 뒤로 호환한다. 새 필드는 모두 선택 항목이고, 기존 `rooms.json`은 변환 없이 그대로 열려야 한다. 기존 필드의 형식을 바꾸지 않는다.
+- 추가 모델 호출을 만들지 않는다. 새 정보가 필요하면 기존 턴의 구조화 출력에 선택 필드를 더한다.
+- 화면 문구는 한국어, `~합니다`체, 다음 행동이 드러나게 쓴다. 기존 화면의 용어(진행자, 참여자, 작업, 논의, 협업)를 그대로 쓴다.
+- 색·간격·글자 크기는 `public/styles.css`의 기존 토큰(`--…` 변수)을 쓴다. 새 색 값을 직접 넣지 않는다. 다크·라이트 두 테마에서 모두 확인한다.
+- 커밋 메시지와 작성자 정보에 AI 관련 문구를 넣지 않는다. `git config`를 바꾸지 않는다. 푸시하지 않는다.
+
+## 새 이름
+
+### 1단계
+
+- 파일 참조: 기존 `.markdown-file` span을 쓴다. `file://` 링크, `</절대 경로>` 링크, `/절대경로` 링크가 모두 같은 모양이 된다. 이동 가능한 `<a href="file:…">`는 만들지 않는다.
+- 순수 텍스트 처리 함수는 DOM 없이 테스트할 수 있게 `public/markdown-text.js`에 둔다. 테스트는 `test/markdown-text.test.js`.
+- 검색 결과 강조: `<mark class="search-hit">`.
+- 외부 진입: `GET /` 최상위 문서 이동(`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`)만 cross-site여도 앱 화면을 내려준다. `/api/*`와 `POST`의 출처 검사는 그대로 둔다.
+
+### 2단계
+
+- `room.brief` (선택): `{ goal: string, done: string[], next: string[], blocked: string[], updatedAt: ISO 문자열, runId: string }`. 문자열은 각 200자 이하, 배열은 각 5개 이하. 서버가 길이를 자른다.
+- `roomSummary(room).attention` (선택): `'approval' | 'reply' | 'failed'` 중 하나. 우선순위는 `approval` > `reply` > `failed`. 진행 중·계획 대기 표시는 기존 방식 그대로 두고, 진행 중일 때는 `approval`만 함께 표시한다.
+- 화면: 채팅 상단 `#room-brief` 섹션(클래스 `room-brief`). 사이드바 배지 클래스 `room-attention is-approval|is-reply|is-failed`.
+- 배지 문구: `승인 필요`, `답변 대기`, `실패`.
+- 보드 항목 이름: `시킨 일`, `끝난 것`, `다음 할 일`, `막힌 것`.
+
+### 3단계
+
+- `entry.failure` (선택): `{ kind: 'timeout' | 'approval' | 'connection' | 'session' | 'empty' | 'stopped' | 'unknown', retryable: boolean }`. `entry.error`는 지금처럼 유지한다.
+- `POST /api/rooms/:id/retry-message` `{ messageId }`: 실패한 공용 채팅 턴을 같은 대상·같은 세션으로 다시 보낸다. 하위 작업은 기존 `retry-task`를 쓴다.
+- `entry.questionOptions` (선택): `string[][]`. `entry.questions[i]`의 빠른 답변 후보, 질문당 3개 이하, 각 40자 이하. `entry.questions`는 문자열 배열 그대로 둔다.
+- MCP 승인 기억: 서버 메모리에만 둔다(재시작하면 사라진다). 키는 방·에이전트·서버·도구가 모두 같을 때만 일치한다. 컴퓨터 사용(`cua_repl`)은 기억하지 않는다. 팀 패널에서 목록을 보고 해제할 수 있어야 한다.
+- 버튼 문구: `다시 시도`, `이번만 허용`, `이 방에서 계속 허용`, `거절`.
+
+### 4단계
+
+- `entry.runId` (선택): 새로 만드는 메시지에 실행 id를 남긴다. 없는 예전 메시지는 지금처럼 그린다.
+- 참여자 의견 접기: 진행자 결론이 있는 실행에서 참여자 의견을 `<details class="message-opinions">` 안에 접는다. 요약 문구는 `참여자 의견 N건`.
+- 프로젝트 폴더 나중에 붙이기: `room.workspace`가 비어 있는 방에만 허용한다. 이미 폴더가 있는 방은 지금처럼 바꿀 수 없다. 붙이기 전의 session ID는 지우지 않고 `room.previousSessions`에 옮겨 둔다. 화면에서 "에이전트가 새 세션으로 시작합니다"를 미리 알리고 확인을 받는다.
+
+## 미리보기
+
+담당 세션은 자기 작업 사본에서 별도 포트로 띄워 화면을 확인한다. 라이브(`127.0.0.1:4387`)는 건드리지 않는다.
+
+```sh
+PREVIEW_DATA="$(mktemp -d)"
+cp "/Users/woody/Documents/ChatGPT/채팅방/.data/rooms.json" "$PREVIEW_DATA/rooms.json"
+env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
+  CLAUDE_BIN=/nonexistent/claude CODEX_BIN=/nonexistent/codex AGY_BIN=/nonexistent/agy \
+  node server.js
+```
+
+- 세 `*_BIN`을 없는 경로로 두는 것은 필수다. 미리보기에서 실제 방에 메시지를 보내도 실제 CLI 세션이 호출되지 않게 막는다.
+- 실행 흐름은 모델 호출이 없는 `협업 예시` 방과 테스트의 가짜 provider로 확인한다.
+- 확인이 끝나면 미리보기 프로세스를 끈다.
+
+## 완료 기준 (단계마다)
+
+1. `env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$(mktemp -d)" PORT=0 npm test`가 전부 통과하고, 단계에서 추가한 동작마다 테스트가 있다. 기존 60개는 지우거나 약하게 바꾸지 않는다.
+2. 미리보기에서 바뀐 화면을 1440px과 2133px 폭, 다크·라이트 두 테마로 스크린샷을 찍어 확인한다. 레이아웃을 건드렸으면 390px 폭도 확인한다.
+3. 브라우저 콘솔에 새 오류와 CSP 위반이 없다.
+4. 작업 사본의 자기 브랜치에 커밋한다. `main`에 합치는 것과 라이브 재시작은 총괄 세션이 한다.
+5. 최종 보고에 바꾼 파일, 테스트 수, 확인한 화면, 확인하지 못한 것, 이 기준에서 벗어난 선택과 이유를 적는다.
+
+검토에서 같은 문제를 세 번 고쳐도 나아지지 않으면 멈추고 남은 문제를 보고한다.
+
+## 작업 사본 기록
+
+| 단계 | 경로 | 브랜치 | 기준 커밋 | 담당 세션 | 정리 조건 |
+| --- | --- | --- | --- | --- | --- |
+| 기준 | `/Users/woody/Documents/ChatGPT/채팅방` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
