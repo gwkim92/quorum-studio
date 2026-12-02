@@ -357,6 +357,18 @@
       </label>
       <label class="checkbox-field settings-shell-toggle"><input name="allowTestShell" id="settings-allow-shell" type="checkbox"> 작업 시 클로 테스트 명령 실행 허용</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>
+      <section class="settings-confirm" id="settings-attach-confirm" aria-labelledby="settings-attach-title" hidden>
+        <h3 id="settings-attach-title">에이전트가 새 세션으로 시작합니다</h3>
+        <ul class="settings-confirm-list" id="settings-attach-list">
+          <li>대화 기록과 방 상태 보드는 그대로 남습니다.</li>
+          <li>에이전트는 이전 대화 세션을 이어받지 않고, 이 폴더에서 새 세션으로 시작합니다.</li>
+          <li>폴더를 붙인 뒤에는 다른 폴더로 바꿀 수 없습니다.</li>
+        </ul>
+        <div class="dialog-actions">
+          <button type="button" class="secondary" id="settings-attach-back">돌아가기</button>
+          <button type="button" class="primary" id="settings-attach-save" aria-describedby="settings-attach-title settings-attach-list">폴더 붙이고 저장</button>
+        </div>
+      </section>
       <p class="form-error" id="settings-error" role="alert"></p>
       <div class="dialog-actions settings-actions">
         <button type="button" class="secondary stop" id="delete-room">채팅방 삭제</button>

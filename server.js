@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo } from './lib/model-info.js';
-import { canSetWorkspace, createCollaboration } from './lib/collaboration.js';
+import { canAttachWorkspace, canSetWorkspace, createCollaboration } from './lib/collaboration.js';
 import { roomAttention } from './lib/room-brief.js';
 import { connections, runProvider } from './lib/providers.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
@@ -36,6 +36,7 @@ const staticFiles = new Map([
   ['/diff.js', [join(publicDir, 'diff.js'), 'text/javascript; charset=utf-8']],
   ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-text.js', [join(publicDir, 'markdown-text.js'), 'text/javascript; charset=utf-8']],
+  ['/feed-groups.js', [join(publicDir, 'feed-groups.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
 ]);
@@ -476,10 +477,21 @@ server.on('request', async (req, res) => {
       if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
         throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
       }
-      if (input.workspace !== undefined && input.workspace !== room.workspace && !canSetWorkspace(room)) {
+      if (input.confirmNewSessions !== undefined && typeof input.confirmNewSessions !== 'boolean') {
+        throw errorWith(400, '새 세션 확인 값을 확인하세요.');
+      }
+      // 폴더 없는 방에는 대화를 시작한 뒤에도 폴더를 한 번 붙일 수 있습니다(데모 제외, 실행 중 제외).
+      // 이때는 에이전트가 새 세션으로 시작하므로 confirmNewSessions: true가 있어야 저장합니다.
+      const changing = input.workspace !== undefined && input.workspace !== room.workspace;
+      const attaching = changing && !canSetWorkspace(room) && canAttachWorkspace(room) && input.workspace !== '';
+      if (changing && !canSetWorkspace(room) && !attaching) {
         throw errorWith(409, '새 채팅방에 다른 프로젝트 폴더를 지정하세요.');
       }
-      const workspace = input.workspace !== undefined && canSetWorkspace(room) ? await workspacePath(input.workspace) : room.workspace;
+      if (attaching && collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 폴더를 붙이세요.');
+      if (attaching && input.confirmNewSessions !== true) {
+        throw errorWith(409, '폴더를 붙이면 에이전트가 새 세션으로 시작합니다. 확인한 뒤 다시 저장하세요.');
+      }
+      const workspace = input.workspace !== undefined && (canSetWorkspace(room) || attaching) ? await workspacePath(input.workspace) : room.workspace;
       collaboration.saveSettings(room, {
         name,
         workspace,
@@ -488,6 +500,7 @@ server.on('request', async (req, res) => {
         enabledAgents: input.enabledAgents,
         preferredModels,
         allowTestShell: input.allowTestShell,
+        confirmNewSessions: input.confirmNewSessions === true,
       });
       return json(res, 200, clientRoom(room));
     }

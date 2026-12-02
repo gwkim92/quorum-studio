@@ -126,7 +126,9 @@ test('the coordinator asks a specific follow-up only when needed and reuses the 
   assert.match(calls[3].prompt, /키보드 사례를 다시 확인/);
   assert.match(calls[4].prompt, /키보드 사례까지 확인/);
   assert(calls.every(call => !call.writable));
-  assert.deepEqual(room.messages.map(item => item.author), ['user', 'codex', 'codex']);
+  // 4단계: 진행자에게 전달한 의견도 공용 채팅에 의견 메시지(opinion)로 남고, 화면이 결론 앞에 접는다.
+  assert.deepEqual(room.messages.map(item => [item.author, Boolean(item.opinion)]),
+    [['user', false], ['codex', false], ['anti', true], ['anti', true], ['codex', false]]);
   assert.equal(room.messages.at(-1).text, '결론은 키보드 테스트 추가입니다.');
   assert.equal(room.run.stage, '논의 정리 완료');
 });
@@ -160,7 +162,8 @@ test('the coordinator asks one consolidated set of questions and receives the fo
   app.start(room, { text: '@클로 @안티 배포 검증 범위를 논의해 줘', mode: 'discuss' });
   await until(() => room.run.status === 'done');
   assert.equal(room.run.stage, '사용자 답변 대기');
-  assert.deepEqual(room.messages.map(item => item.author), ['user', 'claude']);
+  assert.deepEqual(room.messages.map(item => [item.author, Boolean(item.opinion)]), [['user', false], ['anti', true], ['claude', false]]);
+  assert.equal(room.messages[1].questions, undefined, '의견 메시지는 질문 카드를 만들지 않는다');
   assert.deepEqual(room.messages.at(-1).questions, ['대상은 운영인가요?']);
   assert.deepEqual(room.messages.at(-1).reviewedBy, ['anti']);
   assert.match(calls[1].prompt, /대상은 운영인가요\?/);

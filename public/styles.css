@@ -929,6 +929,54 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .question-option:disabled { opacity: .5; }
 .question-hint { margin-top: 7px; color: var(--muted); font-size: 12px; }
 
+/* 참여자 의견 묶음: 진행자 결론 앞에 모읍니다. 결론보다 덜 눈에 띄지만 눌러서 펼칠 수 있게 보입니다. */
+.message-opinions { display: grid; }
+.message-opinions-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100% - 43px);
+  min-height: 28px;
+  margin-inline-start: 43px;
+  padding: 3px 12px 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.4;
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.message-opinions-summary::-webkit-details-marker { display: none; }
+.message-opinions-summary::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateX(-1px) rotate(-45deg);
+  transition: transform .15s ease;
+}
+.message-opinions[open] > .message-opinions-summary::before { transform: translateY(-2px) rotate(45deg); }
+.message-opinions-summary:hover { background: var(--surface-hover); color: var(--ink); }
+.message-opinions-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.message-opinions.has-failure > .message-opinions-summary { border-color: var(--red-border); }
+.message-opinions-list {
+  display: grid;
+  gap: 22px;
+  margin: 12px 0 0 14px;
+  padding: 4px 0 4px 14px;
+  border-inline-start: 2px solid var(--line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-opinions-summary::before { transition: none; }
+}
+
 /* 실패 원인과 다시 시도 */
 .message-failure {
   display: flex;
@@ -1561,6 +1609,10 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .form-error:empty { display: none; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .settings-actions .stop { margin-right: auto; }
+.settings-confirm { margin: 2px 0 8px; padding: 12px 14px; border: 1px solid var(--amber-border); border-radius: 10px; background: var(--amber-wash); }
+.settings-confirm h3 { margin: 0 0 6px; color: var(--ink); font-size: 13.5px; font-weight: 700; }
+.settings-confirm-list { display: grid; gap: 3px; margin: 0; padding-inline-start: 18px; list-style: disc outside; color: var(--body); font-size: 12.5px; line-height: 1.55; word-break: keep-all; }
+.settings-confirm .dialog-actions { margin-top: 12px; }
 .setting-path-hint { margin: -7px 0 12px; }
 
 /* Connections & Quota */
@@ -1783,6 +1835,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .messages { gap: 18px; }
   .message { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; max-width: 100%; }
   .message:not(.user)::after { left: 12px; top: 34px; }
+  .message-opinions-summary { margin-inline-start: 36px; max-width: calc(100% - 36px); }
+  .message-opinions-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
   .message.user { display: flex; justify-content: flex-end; max-width: 86%; }
   .avatar { width: 26px; height: 26px; font-size: 12px; border-radius: 7px; }
   .message-head { padding: 1px 0 4px; }

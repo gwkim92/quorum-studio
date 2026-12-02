@@ -184,7 +184,9 @@ test('retry-message는 같은 요청·실행 방식·세션으로 다시 진행�
   await until(() => room.run.status === 'done');
   assert.equal(room.run.mode, 'discuss');
   assert.equal(room.messages.filter(item => item.author === 'user').length, users, '사용자 메시지는 늘지 않는다');
-  assert.equal(room.messages.at(-2).author, 'system');
+  // 4단계: 다시 시도 안내 뒤에 이번 실행의 의견 메시지가 오고 결론이 마지막이다.
+  assert.equal(room.messages.at(-3).author, 'system');
+  assert.equal(room.messages.at(-2).opinion, true);
   assert.equal(room.messages.at(-1).text, '결론입니다.');
   assert.deepEqual(calls.map(({ agent, stage }) => [agent, stage]), [['claude', 'consult'], ['codex', 'coordinate']]);
   assert.equal(calls[0].session, 'session-claude', '저장된 같은 세션을 쓴다');

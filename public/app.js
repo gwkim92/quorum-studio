@@ -1,6 +1,7 @@
 import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
+import { opinionGroups, opinionSummary } from './feed-groups.js';
 
 const $ = id => document.getElementById(id);
 const people = {
@@ -716,12 +717,66 @@ async function retryFailedMessage(messageId, errorEl) {
   }
 }
 
+// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다(실행 id → 펼침 여부). 이 화면 세션에서만 기억하고 저장하지 않습니다.
+const opinionOpen = new Map();
+
+function opinionGroupNode(runId) {
+  const group = document.createElement('details');
+  group.className = 'message-opinions';
+  group.dataset.run = runId;
+  const summary = node('summary', 'message-opinions-summary');
+  summary.append(node('span', 'message-opinions-label'));
+  group.append(summary, node('div', 'message-opinions-list'));
+  // 화면이 바꾼 상태(data-want)와 다를 때만 사용자가 직접 연 것으로 보고 기억합니다.
+  group.addEventListener('toggle', () => {
+    if (group.open === (group.dataset.want === 'open')) return;
+    group.dataset.want = group.open ? 'open' : 'closed';
+    opinionOpen.set(runId, group.open);
+  });
+  return group;
+}
+
+function setOpinionOpen(group, open) {
+  group.dataset.want = open ? 'open' : 'closed';
+  if (group.open !== open) group.open = open;
+}
+
+// 메시지로 이동합니다. 접힌 참여자 의견 묶음 안에 있으면 먼저 펼칩니다(펼친 상태는 이 화면에서 유지합니다).
+function revealMessage(container, id) {
+  const item = id && container.querySelector('[data-id="' + CSS.escape(id) + '"]');
+  if (!item) return false;
+  const group = item.closest('.message-opinions');
+  if (group && !group.open) {
+    opinionOpen.set(group.dataset.run, true);
+    setOpinionOpen(group, true);
+  }
+  item.tabIndex = -1;
+  item.focus({ preventScroll: true });
+  item.scrollIntoView({ block: 'start', inline: 'nearest' });
+  return true;
+}
+
+// 화면 맨 위에 걸친 최상위 요소와 그 위치입니다. 의견 묶음이 접힐 때 읽던 자리를 지키는 데 씁니다.
+function feedAnchor(element, scroll) {
+  const top = scroll.getBoundingClientRect().top;
+  for (const child of element.children) {
+    const rect = child.getBoundingClientRect();
+    if (rect.height && rect.bottom > top) return { node: child, offset: rect.top - top };
+  }
+  return null;
+}
+
 function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId) {
   const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-  const cached = new Map([...element.children].filter(child => child.dataset.id).map(child => [child.dataset.id, child]));
+  const cached = new Map([...element.querySelectorAll(':scope > [data-id], :scope > .message-opinions > .message-opinions-list > [data-id]')]
+    .map(child => [child.dataset.id, child]));
+  const cachedGroups = new Map([...element.querySelectorAll(':scope > .message-opinions')].map(group => [group.dataset.run, group]));
+  // 펼친 의견 묶음이 있으면 바꾸기 전에 읽던 자리를 기억해 둡니다(묶음이 접혀도 화면이 튀지 않게).
+  const anchor = !tail && element.querySelector(':scope > .message-opinions[open]') ? feedAnchor(element, scroll) : null;
   const keep = new Set();
   const keepDividers = new Set();
-  let previousDay = '';
+  const keepGroups = new Set();
+  const items = [];
   const lastUserIndex = entries.findLastIndex(item => item.author === 'user');
   const questionTarget = activeQuestionId(feedTaskId);
   const answering = sending || running() || awaitingRun();
@@ -731,24 +786,8 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     if (!item) {
       item = messageNode(entry, showDates);
       item.dataset.id = entry.id;
-      element.append(item);
     }
-    if (showDates) {
-      const dk = dayKey(entry.at);
-      if (dk && dk !== previousDay) {
-        previousDay = dk;
-        const existing = item.previousElementSibling;
-        if (existing?.classList.contains('feed-day-divider') && existing.dataset.day === dk) {
-          keepDividers.add(existing);
-        } else {
-          const divider = node('div', 'day-divider feed-day-divider');
-          divider.dataset.day = dk;
-          divider.append(node('span', '', dateLabel.format(new Date(entry.at))));
-          item.before(divider);
-          keepDividers.add(divider);
-        }
-      }
-    }
+    items[entryIndex] = item;
     const body = item.querySelector('.message-body');
     if (!body) continue;
     const latest = entry.id === latestId;
@@ -865,9 +904,81 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     }
     for (const pick of questions.querySelectorAll('.question-option')) pick.disabled = answering;
   }
+
+  // 그릴 순서를 정합니다. 공용 채팅은 같은 실행의 참여자 의견을 진행자 결론 앞의 묶음으로 모으고,
+  // 하위 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
+  const layout = feedTaskId
+    ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
+    : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
+  const dividerPool = new Map();
+  for (const divider of element.querySelectorAll('.feed-day-divider')) {
+    if (!dividerPool.has(divider.dataset.day)) dividerPool.set(divider.dataset.day, []);
+    dividerPool.get(divider.dataset.day).push(divider);
+  }
+  const place = (parent, child, previous) => {
+    const expected = previous ? previous.nextSibling : parent.firstChild;
+    if (expected !== child) parent.insertBefore(child, expected);
+    return child;
+  };
+  let previousDay = '';
+  const placeDivider = (parent, entry, previous) => {
+    if (!showDates) return previous;
+    const dk = dayKey(entry.at);
+    if (!dk || dk === previousDay) return previous;
+    previousDay = dk;
+    let divider = dividerPool.get(dk)?.shift();
+    if (!divider) {
+      divider = node('div', 'day-divider feed-day-divider');
+      divider.dataset.day = dk;
+      divider.append(node('span', '', dateLabel.format(new Date(entry.at))));
+    }
+    keepDividers.add(divider);
+    return place(parent, divider, previous);
+  };
+  const collapsing = [];
+  let previous = null;
+  for (const [unitIndex, unit] of layout.units.entries()) {
+    if (unit.kind === 'entry') {
+      previous = placeDivider(element, entries[unit.index], previous);
+      previous = place(element, items[unit.index], previous);
+      continue;
+    }
+    const existing = cachedGroups.get(unit.runId);
+    const group = existing || opinionGroupNode(unit.runId);
+    keepGroups.add(group);
+    previous = placeDivider(element, entries[unit.indexes[0]], previous);
+    previous = place(element, group, previous);
+    const list = group.querySelector('.message-opinions-list');
+    let inner = null;
+    unit.indexes.forEach((index, order) => {
+      if (order) inner = placeDivider(list, entries[index], inner);
+      inner = place(list, items[index], inner);
+    });
+    statusText(group.querySelector('.message-opinions-label'), opinionSummary(unit, author => people[author]?.name));
+    group.classList.toggle('has-failure', unit.failed > 0);
+    const open = opinionOpen.get(unit.runId) ?? unit.defaultOpen;
+    if (existing && existing.open && !open) {
+      const next = layout.units[unitIndex + 1];
+      collapsing.push({ group, freshConclusion: Boolean(next?.kind === 'entry' && !cached.has(entries[next.index].id)) });
+    }
+    setOpinionOpen(group, open);
+  }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
+  for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
   for (const divider of element.querySelectorAll('.feed-day-divider')) if (!keepDividers.has(divider)) divider.remove();
-  if (tail) scroll.scrollTop = scroll.scrollHeight;
+  if (tail) {
+    // 맨 아래를 따라가던 중 결론이 새로 도착하며 의견이 접히면, 접힌 줄과 결론의 시작이 보이는 곳에서 멈춥니다.
+    const fresh = collapsing.find(item => item.freshConclusion);
+    const bottom = scroll.scrollHeight - scroll.clientHeight;
+    if (fresh) {
+      const top = fresh.group.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop - 12;
+      scroll.scrollTop = Math.min(bottom, Math.max(0, top));
+    } else scroll.scrollTop = scroll.scrollHeight;
+  } else if (collapsing.length && anchor?.node.isConnected && anchor.node.getClientRects().length) {
+    // 읽던 자리를 지킵니다. 읽던 의견 묶음이 접혔으면 접힌 줄이 화면 맨 위에 오게 합니다.
+    const offset = collapsing.some(item => item.group === anchor.node) ? Math.max(0, anchor.offset) : anchor.offset;
+    scroll.scrollTop += anchor.node.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset;
+  }
 }
 
 function connectionLabel(id) {
@@ -1871,7 +1982,7 @@ async function searchRuns(query, revision) {
 
     const msgItems = (data.messages || []).map(msg => {
       const row = button('run-search-result', undefined, async () => {
-        if (await selectRoom(msg.roomId, { searchRevision: revision })) runSearchDialog.close();
+        if (await selectRoom(msg.roomId, { searchRevision: revision, messageId: msg.messageId })) runSearchDialog.close();
       });
       const who = people[msg.author]?.name || '참여자';
       row.append(highlighted('span', 'run-search-result-snippet', msg.text, query),
@@ -2091,7 +2202,7 @@ async function fetchGitInfo(id) {
   }
 }
 
-async function selectRoom(id, { runId, searchRevision } = {}) {
+async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
   const transition = ++switched;
   const fromSearch = searchRevision !== undefined;
   const current = () => transition === switched && (!fromSearch || runSearchIsCurrent(searchRevision));
@@ -2100,7 +2211,8 @@ async function selectRoom(id, { runId, searchRevision } = {}) {
     if (!current()) return false;
     const run = runId && byId(selected.history || [], runId);
     const missingRun = '이 실행 기록을 찾을 수 없습니다.';
-    if (fromSearch && !run) {
+    // 실행 기록 결과(runId)에서만 기록이 없을 때 멈춥니다. 방·메시지 결과는 방을 엽니다.
+    if (fromSearch && runId && !run) {
       setRunSearchStatus(missingRun, true);
       return false;
     }
@@ -2147,6 +2259,8 @@ async function selectRoom(id, { runId, searchRevision } = {}) {
         ? $('open-run-search-mobile') : desktop).focus();
     }
     if (run) showRun(run);
+    // 검색한 메시지로 이동합니다. 접힌 참여자 의견 안이면 펼친 뒤 이동합니다.
+    else if (messageId) revealMessage($('messages'), messageId);
     return true;
   } catch (error) {
     if (!current()) return false;
@@ -2232,10 +2346,7 @@ $('task-dialog').addEventListener('close', () => {
 
 $('task-jump-latest').onclick = () => {
   const item = $('task-messages').querySelector('.latest-message');
-  if (!item) return;
-  item.tabIndex = -1;
-  item.focus({ preventScroll: true });
-  item.scrollIntoView({ block: 'start', inline: 'nearest' });
+  if (item) revealMessage($('task-messages'), item.dataset.id);
 };
 
 function clearContinuation() {
@@ -2728,18 +2839,42 @@ $('open-usage').onclick = showUsage;
 $('refresh-connections').onclick = () => refreshConnections(true, true);
 $('open-plan').onclick = showPlan;
 
+// 대화를 시작했지만 폴더가 없는 방입니다. 폴더를 한 번 붙일 수 있고, 붙이면 에이전트가 새 세션으로 시작합니다.
+const attachableRoom = () => Boolean(room && !room.demo && !room.workspace && (room.messages.length || room.tasks.length || room.plan));
+
+function showAttachConfirm(show) {
+  $('settings-attach-confirm').hidden = !show;
+  document.querySelector('#settings-form .settings-actions').hidden = show;
+  for (const field of $('settings-form').elements) {
+    if (field.closest('#settings-attach-confirm') || field.matches('.settings-actions button')) continue;
+    if (show) {
+      field.dataset.lockedByConfirm = field.disabled ? '' : 'yes';
+      field.disabled = true;
+    } else if (field.dataset.lockedByConfirm === 'yes') {
+      field.disabled = false;
+      delete field.dataset.lockedByConfirm;
+    }
+  }
+}
+
 function openSettingsModal() {
   if (!room || room.demo) return;
   const form = $('settings-form');
   const fields = form.elements;
+  showAttachConfirm(false);
   const editable = room.messages.length === 0 && room.tasks.length === 0 && !room.plan;
+  const attachable = attachableRoom();
+  const busy = running() || sending;
   fields.name.value = room.name;
   fields.workspace.value = room.workspace;
-  fields.workspace.disabled = !editable;
+  fields.workspace.disabled = !editable && (!attachable || busy);
   fields.coordinator.value = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
   fields.notes.value = room.notes || '';
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
-  $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.' : '다른 프로젝트를 연결하려면 새 채팅방을 만드세요.';
+  $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
+    : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
+      : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
+    : '다른 프로젝트를 연결하려면 새 채팅방을 만드세요.';
   $('settings-error').textContent = '';
   $('delete-room').disabled = running() || sending;
   $('settings-dialog').showModal();
@@ -2766,16 +2901,14 @@ $('delete-room').onclick = async () => {
   }
 };
 
-$('settings-form').onsubmit = async event => {
-  event.preventDefault();
+let settingsPayload;
+
+async function saveSettingsForm(payload, submit) {
   const id = room.id;
-  const form = event.currentTarget;
-  const submit = form.querySelector('[type=submit]');
+  const attaching = Boolean(payload.confirmNewSessions);
   submit.disabled = true;
   $('settings-error').textContent = '';
   try {
-    const payload = Object.fromEntries(new FormData(form));
-    if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
     const updated = await api(route(id) + '/settings', payload);
     if (room.id === id) {
       room = updated;
@@ -2784,15 +2917,52 @@ $('settings-form').onsubmit = async event => {
         coordinator: room.coordinator || 'codex',
         status: room.run?.status, pendingPlan: room.plan?.status === 'pending',
       });
+      showAttachConfirm(false);
       $('settings-dialog').close();
       render();
+      if (attaching) fetchGitInfo(id);
     }
   } catch (error) {
+    if (attaching) {
+      showAttachConfirm(false);
+      $('settings-form').elements.workspace.focus();
+    }
     $('settings-error').textContent = error.message;
   } finally {
     submit.disabled = false;
   }
+}
+
+$('settings-form').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = Object.fromEntries(new FormData(form));
+  if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
+  // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
+  if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
+    settingsPayload = { ...payload, confirmNewSessions: true };
+    $('settings-error').textContent = '';
+    showAttachConfirm(true);
+    $('settings-attach-save').focus();
+    return;
+  }
+  saveSettingsForm(payload, form.querySelector('[type=submit]'));
 };
+$('settings-attach-back').onclick = () => {
+  settingsPayload = undefined;
+  showAttachConfirm(false);
+  $('settings-form').elements.workspace.focus();
+};
+$('settings-attach-save').onclick = event => {
+  if (!settingsPayload) return;
+  const payload = settingsPayload;
+  settingsPayload = undefined;
+  saveSettingsForm(payload, event.currentTarget);
+};
+$('settings-dialog').addEventListener('close', () => {
+  settingsPayload = undefined;
+  showAttachConfirm(false);
+});
 
 async function savePlan(action, tasks) {
   if (planSaving || running() || room.plan?.id !== planViewId || room.plan.status !== 'pending') return;
