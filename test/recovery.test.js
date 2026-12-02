@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { openStore } from '../lib/store.js';
 import { createCollaboration, parsePlan, questionSet } from '../lib/collaboration.js';
-import { failureKind, runProvider } from '../lib/providers.js';
+import { antigravityMcpCall, codexMcpPermission, failureKind, runProvider } from '../lib/providers.js';
 
 async function until(check) {
   for (let i = 0; i < 150; i++) {
@@ -331,7 +331,7 @@ test('계속 허용한 MCP 도구는 방·에이전트·서버·도구가 모두
   const args = await sandbox(t);
   const room = liveRoom(args.store, 'mcp-memory');
   const other = liveRoom(args.store, 'mcp-other');
-  let request = { kind: 'mcp', server: 'figma', tool: 'get_file' };
+  let request = { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_file' };
   const decisions = [];
   const published = [];
   const app = createCollaboration({ ...args, publish(current) { published.push(current.id); }, async provider(agent, options) {
@@ -341,6 +341,8 @@ test('계속 허용한 MCP 도구는 방·에이전트·서버·도구가 모두
 
   app.start(room, { text: '@안티 피그마 확인', mode: 'discuss' });
   await until(() => room.run.mcpPermissions?.length === 1);
+  assert.equal(room.run.mcpPermissions[0].rememberable, true);
+  assert.equal(room.run.mcpPermissions[0].tool, '파일 읽기', '카드에는 표시용 이름을 그대로 보낸다');
   assert.throws(() => app.decideMcpPermission(room, room.run.mcpPermissions[0].id, false, true), error => error.status === 400);
   app.decideMcpPermission(room, room.run.mcpPermissions[0].id, true, true);
   await until(() => room.run.status === 'done');
@@ -357,10 +359,11 @@ test('계속 허용한 MCP 도구는 방·에이전트·서버·도구가 모두
 
   // 넷 중 하나라도 다르면 다시 묻는다.
   for (const [target, text, next] of [
-    [room, '@클로 확인', { kind: 'mcp', server: 'figma', tool: 'get_file' }],
-    [room, '@안티 확인', { kind: 'mcp', server: 'figma2', tool: 'get_file' }],
-    [room, '@안티 확인', { kind: 'mcp', server: 'figma', tool: 'get_node' }],
-    [other, '@안티 확인', { kind: 'mcp', server: 'figma', tool: 'get_file' }],
+    [room, '@클로 확인', { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_file' }],
+    [room, '@안티 확인', { kind: 'mcp', server: 'figma2', tool: '파일 읽기', toolId: 'get_file' }],
+    // 표시 이름이 같아도 식별자가 다르면 다른 도구다.
+    [room, '@안티 확인', { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_node' }],
+    [other, '@안티 확인', { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_file' }],
   ]) {
     request = next;
     app.start(target, { text, mode: 'discuss' });
@@ -381,7 +384,7 @@ test('계속 허용한 MCP 도구는 방·에이전트·서버·도구가 모두
   app.forgetMcpAllowed(room, { agent: 'anti', server: 'figma', tool: 'get_file' });
   assert.deepEqual(published, [room.id], '해제하면 화면에 알린다');
   assert.deepEqual(app.mcpAllowed(room.id), []);
-  request = { kind: 'mcp', server: 'figma', tool: 'get_file' };
+  request = { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_file' };
   app.start(room, { text: '@안티 해제 뒤 확인', mode: 'discuss' });
   await until(() => room.run.mcpPermissions?.length === 1);
   app.decideMcpPermission(room, room.run.mcpPermissions[0].id, true);
@@ -405,7 +408,7 @@ test('컴퓨터 사용 승인은 기억하지 않고 방을 지우면 그 방의
   await until(() => room.run.status === 'done');
   assert.deepEqual(app.mcpAllowed(room.id), []);
 
-  request = { kind: 'mcp', server: 'rea', tool: 'list' };
+  request = { kind: 'mcp', server: 'rea', tool: 'list', toolId: 'list' };
   app.start(room, { text: '@코덱 도구 확인', mode: 'discuss' });
   await until(() => room.run.mcpPermissions?.length === 1);
   app.decideMcpPermission(room, room.run.mcpPermissions[0].id, true, true);
@@ -415,7 +418,108 @@ test('컴퓨터 사용 승인은 기억하지 않고 방을 지우면 그 방의
   assert.deepEqual(app.mcpAllowed(room.id), []);
 });
 
+test('도구 식별자(toolId)가 없는 MCP 요청은 기억할 수 없고 같은 표시 이름이 기억돼 있어도 다시 묻는다', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'mcp-no-id');
+  let request = { kind: 'mcp', server: 'figma', tool: 'MCP 도구', toolId: 'MCP 도구' };
+  const decisions = [];
+  const app = createCollaboration({ ...args, publish() {}, async provider(agent, options) {
+    decisions.push(await options.onMcpPermission(request, options.signal));
+    return '확인했습니다.';
+  } });
+  // 식별자가 우연히 기본 문구와 같은 도구를 먼저 계속 허용해 둔다.
+  app.start(room, { text: '@안티 확인', mode: 'discuss' });
+  await until(() => room.run.mcpPermissions?.length === 1);
+  app.decideMcpPermission(room, room.run.mcpPermissions[0].id, true, true);
+  await until(() => room.run.status === 'done');
+  assert.deepEqual(app.mcpAllowed(room.id), [{ agent: 'anti', server: 'figma', tool: 'MCP 도구' }]);
+
+  for (const next of [
+    { kind: 'mcp', server: 'figma', tool: 'MCP 도구' },
+    { kind: 'mcp', server: 'figma', tool: 'MCP 도구', toolId: '   ' },
+    { server: 'figma', tool: 'MCP 도구', toolId: 7 },
+  ]) {
+    request = next;
+    app.start(room, { text: '@안티 다시 확인', mode: 'discuss' });
+    await until(() => room.run.mcpPermissions?.length === 1);
+    const [pending] = room.run.mcpPermissions;
+    assert.equal(pending.rememberable, undefined, '계속 허용 버튼을 보이지 않는다');
+    assert.equal(pending.toolId, undefined);
+    assert.throws(() => app.decideMcpPermission(room, pending.id, true, true), error => error.status === 400);
+    app.decideMcpPermission(room, pending.id, true);
+    await until(() => room.run.status === 'done');
+  }
+  assert.deepEqual(decisions, [true, true, true, true]);
+  assert.equal(app.mcpAllowed(room.id).length, 1, '이름 없는 요청은 기억에 더해지지 않는다');
+  assert.ok(!room.messages.at(-1).trace?.some(item => item.label === '계속 허용한 도구 실행'), '자동 허용하지 않는다');
+});
+
+test('코덱·안티 승인 요청은 실제 도구 이름이 있을 때만 toolId를 싣는다', () => {
+  const base = { threadId: 't', serverName: 'figma', mode: 'form' };
+  const meta = extra => ({ ...base, _meta: { codex_approval_kind: 'mcp_tool_call', ...extra } });
+  assert.deepEqual(codexMcpPermission(meta({ tool_name: ' get_file ', tool_title: '파일 읽기' }), 't'),
+    { kind: 'mcp', server: 'figma', tool: '파일 읽기', toolId: 'get_file' });
+  assert.deepEqual(codexMcpPermission(meta({ tool_title: '파일 읽기' }), 't'), { kind: 'mcp', server: 'figma', tool: '파일 읽기' });
+  assert.deepEqual(codexMcpPermission({ ...meta({}), message: '도구를 실행할까요?' }, 't'), { kind: 'mcp', server: 'figma', tool: '도구를 실행할까요?' });
+  assert.deepEqual(codexMcpPermission(meta({}), 't'), { kind: 'mcp', server: 'figma', tool: 'MCP 도구' });
+  assert.equal(codexMcpPermission(meta({ tool_name: '  ' }), 't').toolId, undefined);
+  assert.equal(codexMcpPermission(meta({ tool_name: 42 }), 't').toolId, undefined);
+  assert.equal(codexMcpPermission(meta({ tool_name: 'x'.repeat(121) }), 't').toolId, undefined, '잘라 쓰지 않는다');
+  assert.equal(codexMcpPermission(meta({ tool_name: 'x'.repeat(120) }), 't').toolId, 'x'.repeat(120));
+  assert.deepEqual(antigravityMcpCall({ kind: 'other', title: 'Run mcp_figma_get_file' }, [{ name: 'figma' }]),
+    { server: 'figma', tool: 'get_file', toolId: 'get_file' });
+});
+
 // ── D. 재시작으로 끊긴 실행 ─────────────────────────────────────────
+
+test('재시작으로 끊긴 응답에 stopped failure를 붙이고 공용 채팅에서 다시 시도할 수 있다', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hablyu-restart-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = '2026-11-01T00:00:00.000Z';
+  const later = '2026-11-01T00:00:05.000Z';
+  const rooms = [{
+    id: 'shared', name: '공용', workspace: '', sessions: { codex: 'session-codex' }, tasks: [],
+    messages: [
+      { id: 'u', author: 'user', text: '배포 순서를 정리해 줘', at },
+      { id: 'p', author: 'codex', text: '', partialText: '정리하던 중', pending: true, at: later },
+    ],
+    run: { id: 'run-shared', status: 'running', mode: 'discuss', stage: '답변 받는 중', agents: {}, startedAt: at },
+  }, {
+    id: 'tasks', name: '작업', workspace: '', sessions: {},
+    tasks: [{ id: 'task-1', title: '작업', status: 'running', messages: [
+      { id: 'tp', author: 'claude', text: '', pending: true, taskId: 'task-1', at: later },
+    ] }],
+    messages: [
+      { id: 'u2', author: 'user', text: '나눠서 진행해 줘', at },
+      { id: 'p2', author: 'codex', text: '', pending: true, at: later },
+    ],
+    run: { id: 'run-tasks', status: 'running', mode: 'team', stage: '작업 중', agents: {}, startedAt: at, taskIds: ['task-1'] },
+  }];
+  writeFileSync(join(dir, 'rooms.json'), JSON.stringify({ rooms }));
+  const store = openStore(dir);
+  const [shared, withTasks] = store.data.rooms;
+  const stopped = shared.messages.find(item => item.id === 'p');
+  assert.equal(stopped.pending, false);
+  assert.equal(stopped.error, true);
+  assert.equal(stopped.text, '정리하던 중\n\n앱이 재시작되어 응답이 중단됐습니다.', '문구와 기존 필드는 그대로');
+  assert.deepEqual(stopped.failure, { kind: 'stopped', retryable: true });
+  assert.deepEqual(withTasks.messages.find(item => item.id === 'p2').failure, { kind: 'stopped', retryable: false }, '하위 작업이 있던 실행은 공용 채팅에서 다시 시도하지 않는다');
+  assert.deepEqual(withTasks.tasks[0].messages[0].failure, { kind: 'stopped', retryable: true });
+
+  const calls = [];
+  const app = createCollaboration({ store, emptyWorkspace: dir, publish() {}, async provider(agent, options) {
+    calls.push({ agent, session: options.session });
+    return JSON.stringify({ message: '다시 정리했습니다.', questions: [], questionOptions: [], consultations: [] });
+  } });
+  assert.throws(() => app.retryMessage(withTasks, 'p2'), error => error.status === 409);
+  app.retryMessage(shared, 'p');
+  assert.equal(stopped.failure.retryable, false);
+  await until(() => shared.run.status === 'done');
+  assert.equal(shared.run.mode, 'discuss');
+  assert.deepEqual(calls, [{ agent: 'codex', session: 'session-codex' }]);
+  assert.equal(shared.messages.filter(item => item.author === 'user').length, 1);
+  assert.equal(shared.messages.at(-1).text, '다시 정리했습니다.');
+});
 
 test('재시작으로 끊긴 실행은 방 상태 보드의 막힌 것에 중단 사실을 남긴다', t => {
   const dir = mkdtempSync(join(tmpdir(), 'hablyu-restart-brief-'));
@@ -488,4 +592,42 @@ test('HTTP retry-message·mcp-allowed·mcp-permission은 입력을 검사하고 
   assert.equal(room.messages.filter(item => item.author === 'user').length, 2, '사용자 메시지는 늘지 않는다');
   assert.equal(room.mcpAllowed, undefined);
   assert.equal((await post('retry-message', { messageId: 'f2' })).status, 409);
+});
+
+test('HTTP: 재시작으로 끊긴 공용 채팅 응답은 서버를 다시 연 뒤 retry-message로 202를 받는다', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'hablyu-restart-http-'));
+  const demo = {
+    id: 'demo', name: '협업 예시', workspace: '', demo: true, sessions: {}, tasks: [], history: [],
+    messages: [
+      { id: 'u1', author: 'user', text: '카드 이동 기능 점검을 다시 시작해 줘', at: '2026-11-01T00:00:00.000Z' },
+      { id: 'p1', author: 'codex', text: '', pending: true, at: '2026-11-01T00:00:01.000Z' },
+    ],
+    run: { id: 'run-1', mode: 'discuss', status: 'running', stage: '답변 받는 중', startedAt: '2026-11-01T00:00:00.000Z', agents: {} },
+  };
+  await writeFile(join(data, 'rooms.json'), JSON.stringify({ rooms: [demo] }));
+  const child = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: '0', HABLYU_DATA_DIR: data } });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exit;
+    await rm(data, { recursive: true, force: true });
+  });
+  const [output] = await once(child.stdout, 'data');
+  const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
+  const before = await fetch(base + '/api/rooms/demo').then(res => res.json());
+  assert.deepEqual(before.messages.find(item => item.id === 'p1').failure, { kind: 'stopped', retryable: true });
+  const accepted = await fetch(base + '/api/rooms/demo/retry-message', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ messageId: 'p1' }),
+  });
+  assert.equal(accepted.status, 202);
+  const { runId } = await accepted.json();
+  let room;
+  for (let i = 0; i < 100; i++) {
+    room = await fetch(base + '/api/rooms/demo').then(res => res.json());
+    if (room.run.id === runId && room.run.status === 'done') break;
+    await wait(50);
+  }
+  assert.equal(room.run.status, 'done');
+  assert.equal(room.messages.find(item => item.id === 'p1').failure.retryable, false);
+  assert.equal(room.messages.filter(item => item.author === 'user').length, 1, '사용자 메시지는 늘지 않는다');
 });

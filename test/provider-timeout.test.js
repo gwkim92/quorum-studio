@@ -204,7 +204,7 @@ test('codex enables loopback network access and routes non-computer MCP approval
   const parsed = JSON.parse(output);
   assert(parsed.argv.includes('permissions.hablyu_local.network={enabled=true,allow_local_binding=true,domains={"localhost"="allow","127.0.0.1"="allow"}}'));
   assert.deepEqual(parsed.threadApproval, { granular: { mcp_elicitations: true, rules: false, sandbox_approval: false } });
-  assert.deepEqual(requests, [{ kind: 'mcp', server: 'rea', tool: 'list_browser_targets' }]);
+  assert.deepEqual(requests, [{ kind: 'mcp', server: 'rea', tool: 'list_browser_targets', toolId: 'list_browser_targets' }]);
   assert.deepEqual(parsed.decisions['9001'], { action: 'accept', content: {} });
   assert.deepEqual(parsed.decisions['9002'], { action: 'decline' });
 });

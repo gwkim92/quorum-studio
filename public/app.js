@@ -1119,8 +1119,8 @@ function renderMcpPermissions(container, taskId) {
       }
     }
     actions.append(button('secondary', '거절', () => decide(false)));
-    // 컴퓨터 사용(앱 승인)은 기억하지 않으므로 계속 허용 버튼을 두지 않습니다.
-    if (request.kind !== 'computer') {
+    // 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보입니다. 컴퓨터 사용과 이름 없는 도구는 이번만 허용합니다.
+    if (request.rememberable === true && request.kind !== 'computer') {
       const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
       remember.title = '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 같은 도구 실행을 묻지 않습니다.';
       actions.append(remember);
