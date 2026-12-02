@@ -43,6 +43,28 @@ test('진행 중인 실행은 결론 전에도 첫 의견 자리에 펼친 묶�
   assert.equal(done.groups.get('r1').defaultOpen, false, '실행이 끝나면 접는다');
 });
 
+test('계획·작업 모드: 첫 의견(propose)은 배정 메시지 앞에 모으고, 배정이 끝나면 실행이 이어져도 접는다', () => {
+  // 서버는 propose 메시지에 opinion, assign 메시지에 coordinator를 남깁니다. 배정 뒤 하위 작업 결과는 taskId가 붙어 묶음 밖에 남습니다.
+  const entries = [
+    user('u', 'w1'), opinion('pa', 'anti', 'w1'), opinion('pc', 'claude', 'w1'), opinion('pd', 'codex', 'w1'),
+    lead('assign', 'w1', { pending: true }),
+  ];
+  const assigning = opinionGroups(entries, { activeRunId: 'w1' });
+  assert.deepEqual(shape(assigning, entries), ['u', ['group', 'w1', ['pa', 'pc', 'pd']], 'assign']);
+  assert.equal(assigning.groups.get('w1').defaultOpen, true, '배정을 쓰는 중에는 펼친다');
+
+  const working = [...entries.slice(0, -1), lead('assign', 'w1'), { id: 't', author: 'claude', text: '결과', runId: 'w1', taskId: 't1' }];
+  const afterAssign = opinionGroups(working, { activeRunId: 'w1' });
+  assert.deepEqual(shape(afterAssign, working), ['u', ['group', 'w1', ['pa', 'pc', 'pd']], 'assign', 't']);
+  assert.equal(afterAssign.groups.get('w1').running, true);
+  assert.equal(afterAssign.groups.get('w1').defaultOpen, false, '배정이 끝나면 하위 작업이 진행 중이어도 접는다');
+
+  const failedAssign = [...entries.slice(0, -1), lead('assign', 'w1', { error: true })];
+  assert.deepEqual(shape(opinionGroups(failedAssign), failedAssign), ['u', 'pa', 'pc', 'pd', 'assign'], '배정이 실패하면 묶지 않는다');
+  const onlyProposals = entries.slice(0, -1);
+  assert.deepEqual(shape(opinionGroups(onlyProposals), onlyProposals), ['u', 'pa', 'pc', 'pd'], '첫 의견만 있고 끝난 실행은 묶지 않는다');
+});
+
 test('결론 없이 끝난 실행(직접 부른 답, 실패한 결론, 중단)은 접지 않는다', () => {
   const direct = [user('u', 'r1'), { id: 'd', author: 'claude', text: '직접 답', runId: 'r1' }];
   assert.deepEqual(shape(opinionGroups(direct), direct), ['u', 'd']);

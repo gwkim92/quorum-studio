@@ -10,6 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { openStore } from '../lib/store.js';
 import { canAttachWorkspace, createCollaboration } from '../lib/collaboration.js';
+import { opinionGroups } from '../public/feed-groups.js';
 
 async function until(check) {
   for (let i = 0; i < 150; i++) {
@@ -155,6 +156,7 @@ test('의견 메시지는 끝난 뒤에만 공용 채팅에 남고, 다음 턴�
   const opinion = room.messages.find(item => item.opinion);
   assert.equal(opinion.text, '클로가 확인한 의견');
   assert.equal(opinion.pending, false);
+  assert.equal(opinion.relayed, true, '숨은 의견 턴에서 온 의견은 relayed로 구분한다');
   assert(!JSON.stringify(room.messages).includes('작성 중인 비공개 의견'));
 
   prompts.length = 0;
@@ -187,6 +189,93 @@ test('협업 작업의 참여자 의견도 배정 결론 앞의 의견 메시지
   assert.deepEqual(room.messages.map(item => [item.author === 'user' ? 'user' : item.opinion ? 'opinion' : item.coordinator ? 'lead' : 'other']),
     [['user'], ['opinion'], ['opinion'], ['lead']]);
   assert.deepEqual(room.messages.filter(item => item.opinion).map(item => item.author).sort(), ['anti', 'claude']);
+});
+
+test('계획 모드에서 여러 명을 부르면 첫 의견(propose)은 처음부터 보이는 의견 메시지이고, 배정 메시지가 결론이 되며, 다음 턴 문맥에 남는다', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'plan-opinions');
+  const prompts = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = createCollaboration({ ...args, publish() {}, async provider(agent, options) {
+    prompts.push({ agent, stage: options.stage, prompt: options.prompt });
+    if (options.stage === 'propose') {
+      options.onText(agent + ' 작성 중');
+      await gate;
+      return agent + ' 첫 의견입니다.';
+    }
+    if (options.stage === 'assign') {
+      return JSON.stringify({ message: '셋이 나눠 맡습니다.', tasks: [{ agent: 'claude', title: '문서', instruction: '문서 보완' }] });
+    }
+    return JSON.stringify({ message: '한 줄 정리입니다.', questions: [], questionOptions: [], consultations: [] });
+  } });
+  const runId = app.start(room, { text: '@안티 @클로 @코덱 문서 보완 계획을 세워 줘', mode: 'plan' });
+  await until(() => room.messages.filter(item => item.opinion && item.pending).length === 3);
+  const streaming = room.messages.filter(item => item.opinion);
+  assert(streaming.every(item => item.runId === runId && item.relayed === undefined), '진행 중에도 공용 채팅에 보이는 의견 메시지다');
+  assert.equal(opinionGroups(room.messages, { activeRunId: runId }).groups.get(runId).defaultOpen, true, '진행 중에는 펼친다');
+  release();
+  await until(() => room.run.status === 'done');
+
+  assert(room.messages.every(item => item.runId === runId));
+  assert.deepEqual(room.messages.map(item => [item.author === 'user' ? 'user' : item.opinion ? 'opinion' : item.coordinator ? 'lead' : 'other']),
+    [['user'], ['opinion'], ['opinion'], ['opinion'], ['lead']]);
+  assert.deepEqual(room.messages.filter(item => item.opinion).map(item => item.author).sort(), ['anti', 'claude', 'codex']);
+  assert.equal(room.messages.at(-1).text, '셋이 나눠 맡습니다.');
+  const layout = opinionGroups(room.messages);
+  assert.deepEqual(layout.units.map(unit => unit.kind === 'group' ? 'group' : room.messages[unit.index].author),
+    ['user', 'group', room.messages.at(-1).author], '첫 의견은 배정 메시지 바로 앞에 접힌다');
+  assert.equal(layout.groups.get(runId).defaultOpen, false);
+
+  prompts.length = 0;
+  app.start(room, { text: '@코덱 한 줄로 정리해 줘', mode: 'discuss' });
+  await until(() => room.run.status === 'done');
+  const context = prompts[0].prompt.split('\n').find(line => line.startsWith('관련 직전 대화'));
+  assert.match(context, /"speaker":"안티","message":"anti 첫 의견입니다\."/,'처음부터 공개된 첫 의견은 지금처럼 다음 턴 문맥에 들어간다');
+  assert.match(context, /셋이 나눠 맡습니다/);
+});
+
+test('작업 모드에서 배정이 끝나면 하위 작업이 진행 중이어도 첫 의견을 접고, 배정이 실패하면 묶지 않는다', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'work-opinions');
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let failAssign = false;
+  const app = createCollaboration({ ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }), async provider(agent, options) {
+    if (options.stage === 'propose') {
+      if (failAssign && agent === 'anti') throw kindError('connection', '로그인이 필요합니다.');
+      return agent + ' 첫 의견';
+    }
+    if (options.stage === 'assign') {
+      if (failAssign) throw kindError('empty', '빈 응답');
+      return JSON.stringify({ message: '클로가 맡습니다.', tasks: [{ agent: 'claude', title: '문서', instruction: '문서 보완' }] });
+    }
+    await gate;
+    return '완료했습니다.\nHABLYU_RESULT done';
+  } });
+  const runId = app.start(room, { text: '@안티 @클로 @코덱 문서를 보완해 줘', mode: 'work' });
+  await until(() => room.tasks[0]?.status === 'running');
+  const lead = room.messages.find(item => item.coordinator);
+  assert.equal(lead.pending, false);
+  assert.equal(room.run.status, 'running');
+  const midRun = opinionGroups(room.messages, { activeRunId: runId }).groups.get(runId);
+  assert.equal(midRun.total, 3);
+  assert.equal(midRun.defaultOpen, false, '배정이 나오면 실행이 이어져도 접는다');
+  release();
+  await until(() => room.run.status === 'done');
+  assert.equal(opinionGroups(room.messages).groups.get(runId).defaultOpen, false);
+
+  failAssign = true;
+  const failedRun = app.start(room, { text: '@안티 @클로 @코덱 표도 고쳐 줘', mode: 'work' });
+  await until(() => room.run.id === failedRun && room.run.status !== 'running');
+  const fromFailed = room.messages.filter(item => item.runId === failedRun);
+  const failedLead = fromFailed.find(item => item.coordinator);
+  assert.equal(failedLead.error, true);
+  assert.equal(fromFailed.filter(item => item.opinion).length, 3);
+  assert.equal(opinionGroups(room.messages).groups.has(failedRun), false, '배정이 실패하면 첫 의견을 접지 않는다');
+  const failedProposal = fromFailed.find(item => item.opinion && item.error);
+  assert.equal(failedProposal.author, 'anti');
+  assert.equal(failedProposal.failure.retryable, true, '하위 작업을 만들지 않은 실행의 첫 의견 실패는 3단계처럼 다시 시도할 수 있다');
 });
 
 // ── C. 프로젝트 폴더 나중에 붙이기 ──────────────────────────────────

@@ -1,11 +1,14 @@
 // 공용 채팅에서 참여자 의견을 진행자 결론 앞에 모으는 판단입니다. DOM 없이 쓰며 브라우저(app.js)와 테스트가 함께 씁니다.
 //
-// 의견 메시지: 서버가 opinion: true로 남긴 참여자 메시지(진행자에게만 전달한 의견 턴의 결과)입니다.
+// 의견 메시지: 서버가 opinion: true로 남긴 참여자 메시지입니다. 논의·협업 모드에서 진행자에게만 전달한 의견 턴의 결과와
+//   계획·작업 모드에서 여러 명을 불렀을 때의 첫 의견(propose)이 여기에 해당합니다.
 //   runId가 있어야 하고, 하위 작업 결과(taskId)·진행자 메시지(coordinator)·사용자·시스템 메시지는 의견이 아닙니다.
 // 진행자 결론: 같은 runId에서 마지막 의견보다 뒤에 있는, 오류 없는 마지막 진행자 메시지(coordinator: true)입니다.
+//   계획·작업 모드에서는 담당 배정(assign) 메시지가 결론입니다.
 //   진행자가 의견을 받기 전에 남긴 중간 메시지는 결론이 아니며 접지 않습니다.
 // 묶음 규칙
-//   - 결론이 있으면 그 실행의 의견을 결론 바로 앞에 모읍니다. 실행이 끝났으면 기본으로 접고, 진행 중이면 펼칩니다.
+//   - 결론이 있으면 그 실행의 의견을 결론 바로 앞에 모읍니다. 결론이 다 쓰였으면 기본으로 접고,
+//     실행이 진행 중이고 결론을 아직 쓰는 중이면 펼칩니다(작업 모드처럼 배정 뒤에도 실행이 이어지면 배정이 끝날 때 접힙니다).
 //   - 결론이 아직 없고 실행이 진행 중이면 첫 의견 자리에 펼친 묶음으로 모읍니다(결론이 오면 그대로 접힙니다).
 //   - 결론 없이 끝난 실행, runId가 없는 예전 메시지는 묶지 않고 그대로 둡니다.
 
@@ -45,7 +48,7 @@ export function opinionGroups(entries, { activeRunId } = {}) {
     const group = {
       kind: 'group', runId, indexes,
       concluded: conclusion !== -1, running,
-      defaultOpen: running || conclusion === -1,
+      defaultOpen: conclusion === -1 || (running && list[conclusion].pending === true),
       total: indexes.length,
       failed: indexes.filter(index => list[index].error === true).length,
       authors,
