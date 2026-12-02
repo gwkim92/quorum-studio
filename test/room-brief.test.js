@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { openStore } from '../lib/store.js';
 import { createCollaboration, extractStreamingPreview } from '../lib/collaboration.js';
 import {
-  briefSchema, isFollowup, mergeBrief, normalizeBrief, pickGoal, roomAttention, settleBrief, storedBrief, takeBriefTag, withBrief,
+  briefInstructions, briefSchema, goalMinLength, isFollowup, mergeBrief, normalizeBrief, pickGoal, roomAttention, settleBrief, storedBrief,
+  takeBriefTag, withBrief,
 } from '../lib/room-brief.js';
 
 async function until(check) {
@@ -71,7 +72,7 @@ test('settleBrief adds failure, waiting questions and finished tasks without a m
     failure: { agent: '코덱', reason: '실행 파일이 없습니다. 연결 설정에서 설치 방법을 확인하세요.\n자세한 로그' },
   });
   assert.deepEqual(failed, {
-    goal: '배포 전 점검', done: [], next: [], updatedAt: 'n1', runId: 'r1',
+    goal: '배포 전 점검', goalAuto: true, done: [], next: [], updatedAt: 'n1', runId: 'r1',
     blocked: ['응답 실패 · 코덱: 실행 파일이 없습니다. 연결 설정에서 설치 방법을 확인하세요.'],
   });
   const waiting = settleBrief(failed, { runId: 'r2', now: 'n2', status: 'done', questions: ['어느 화면부터 볼까요?'] });
@@ -235,4 +236,74 @@ test('rooms saved before the board open unchanged and keep loading without a bri
   assert.equal(storedBrief(legacy.brief), null);
   assert.equal(roomAttention(legacy), 'failed');
   assert.equal(await readFile(join(directory, 'rooms.json'), 'utf8'), saved, 'opening does not rewrite old rooms');
+});
+
+test('a server-guessed goal (goalAuto) yields to the model goal even on a follow-up, other goals stay fixed', () => {
+  const guessed = { goal: '카드 이동 기능 배포 전 점검', goalAuto: true, done: [], next: [], blocked: [], updatedAt: 'x', runId: 'a' };
+  const replaced = mergeBrief(guessed, { goal: '카드 이동 기능을 배포 전에 셋이 점검', done: ['범위 정리'] }, { runId: 'b', now: 't', keepGoal: true });
+  assert.equal(replaced.goal, '카드 이동 기능을 배포 전에 셋이 점검');
+  assert.equal('goalAuto' in replaced, false);
+  const blank = mergeBrief(guessed, { goal: '', next: ['확인'] }, { runId: 'c', keepGoal: true });
+  assert.equal(blank.goal, '카드 이동 기능 배포 전 점검');
+  assert.equal(blank.goalAuto, true);
+  const confirmed = { ...guessed, goalAuto: undefined };
+  assert.equal(mergeBrief(confirmed, { goal: '다른 일' }, { runId: 'd', keepGoal: true }).goal, '카드 이동 기능 배포 전 점검');
+  assert.equal('goalAuto' in mergeBrief(confirmed, { goal: '' }, { runId: 'e', keepGoal: true }), false);
+  assert.equal(storedBrief({ goal: '목표', goalAuto: 'yes' }).goalAuto, undefined, 'only a literal true counts');
+  assert.equal(storedBrief({ goal: '목표' }).goalAuto, undefined, 'old data without the flag is a confirmed goal');
+  const settled = settleBrief(undefined, { runId: 'f', fallbackGoal: '결제 화면 오류를 고쳐 주세요', status: 'done' });
+  assert.equal(settled.goalAuto, true);
+  assert.equal(settleBrief(replaced, { runId: 'g', fallbackGoal: '다른 추정값입니다만 길어요', status: 'error' }).goalAuto, undefined);
+});
+
+test('pickGoal skips candidates shorter than goalMinLength after removing mentions', () => {
+  assert.equal(goalMinLength, 12);
+  assert.equal(pickGoal(['너가 연결해', '@코덱 해봐', 'Chrome 연결 포트로 로그인 화면을 확인해 줘']), 'Chrome 연결 포트로 로그인 화면을 확인해 줘');
+  assert.equal(pickGoal(['@클로 @코덱 짧은 요청', '너가 연결해']), '');
+  assert.equal(pickGoal(['@코덱 결제 화면 오류를 고쳐 줘']), '결제 화면 오류를 고쳐 줘');
+});
+
+test('briefInstructions asks to rewrite the goal only when it is a guessed value', () => {
+  const note = /앱이 추정한 임시 값/;
+  assert.match(briefInstructions({ goal: '추정한 목표입니다 길게', goalAuto: true, done: [], next: [], blocked: [] }), note);
+  assert.doesNotMatch(briefInstructions({ goal: '확정된 목표입니다 길게', done: [], next: [], blocked: [] }), note);
+  assert.doesNotMatch(briefInstructions(undefined), note);
+});
+
+test('a room without a brief answering a waiting question takes the coordinator goal instead of the guess', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'brief-auto', '');
+  room.messages.push({ id: 'u1', author: 'user', text: '로그인 화면에서 Chrome 연결이 안 되는 원인을 찾아 줘', at: '2026-01-01T00:00:00.000Z' });
+  room.messages.push({ id: 'c1', author: 'codex', text: '어느 포트를 쓰나요?', questions: ['어느 포트를 쓰나요?'], at: '2026-01-01T00:00:01.000Z' });
+  room.run = { id: 'old', status: 'done', mode: 'discuss', coordinator: 'codex', awaitingReply: true, agents: {} };
+  const prompts = [];
+  const app = createCollaboration({ ...args, publish() {}, async provider(agent, options) {
+    prompts.push(options.prompt);
+    return JSON.stringify({
+      message: '연결했습니다.', questions: [], consultations: [],
+      brief: { goal: 'Chrome 연결 포트로 로그인 화면 오류 원인 찾기', done: ['포트 확인'], next: [], blocked: [] },
+    });
+  } });
+  app.start(room, { text: '너가 연결해', mode: 'discuss' });
+  assert.equal(room.brief.goal, '로그인 화면에서 Chrome 연결이 안 되는 원인을 찾아 줘');
+  assert.equal(room.brief.goalAuto, true);
+  await until(() => room.run.status === 'done' && room.run.endedAt);
+  assert.match(prompts[0], /앱이 추정한 임시 값/);
+  assert.equal(room.brief.goal, 'Chrome 연결 포트로 로그인 화면 오류 원인 찾기');
+  assert.equal('goalAuto' in room.brief, false);
+});
+
+test('goalAuto survives saving and reopening the store', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'quorum-brief-auto-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const first = openStore(directory);
+  first.data.rooms.push({
+    id: 'auto', name: '추정 방', workspace: '', demo: false, sessions: {}, tasks: [], messages: [], run: null,
+    brief: { goal: '로그인 화면 오류 원인 찾기', goalAuto: true, done: [], next: [], blocked: [], updatedAt: '2026-01-01T00:00:00.000Z', runId: 'r' },
+  });
+  first.save();
+  const reopened = openStore(directory).data.rooms.find(item => item.id === 'auto');
+  assert.equal(reopened.brief.goalAuto, true);
+  assert.equal(storedBrief(reopened.brief).goalAuto, true);
+  assert.equal(settleBrief(reopened.brief, { runId: 's', status: 'error', failure: { agent: '코덱', reason: '시간 초과' } }).goalAuto, true);
 });
