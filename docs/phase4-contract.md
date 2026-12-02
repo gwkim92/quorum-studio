@@ -97,3 +97,10 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 단계 | 경로 | 브랜치 | 기준 커밋 | 담당 세션 | 정리 조건 |
 | --- | --- | --- | --- | --- | --- |
 | 기준 | `/Users/woody/Documents/ChatGPT/채팅방` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
+| 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010` | `ee8efa4` | 1단계 세션(앱 관리) | `036995f`가 `main`에 합쳐짐. 사용자 확인 뒤 앱의 보관 도구로 정리 |
+| 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `ee8efa4` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업이 남아 있어 보존. 사용자 확인 뒤 정리 |
+
+## 진행 기록
+
+- 1단계: `036995f`를 `main`에 합치고 라이브를 재시작했다. 테스트 72/72.
+- 2단계로 넘기는 작은 손질: 통합 검색의 "실행 · 변경 파일" 결과 제목(`.run-search-result-title`)은 아직 300자 요청문이 굵은 글씨 덩어리로 나온다. 메시지 조각처럼 보통 굵기 3줄로 줄인다.
