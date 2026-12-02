@@ -9,6 +9,7 @@ import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo } from './lib/model-info.js';
 import { canSetWorkspace, createCollaboration } from './lib/collaboration.js';
+import { roomAttention } from './lib/room-brief.js';
 import { connections, runProvider } from './lib/providers.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
@@ -119,6 +120,7 @@ function roomSummary(room) {
     coordinator: agentIds.includes(room.coordinator) ? room.coordinator : 'codex',
     status: room.run?.status,
     pendingPlan: room.plan?.status === 'pending',
+    attention: roomAttention(room),
   };
 }
 

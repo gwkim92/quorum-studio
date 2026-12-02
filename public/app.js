@@ -18,6 +18,7 @@ const activityPhases = {
 };
 const finishedActivity = new Set(['done', 'failed', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified']);
+const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
 const shortDate = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -513,9 +514,15 @@ function renderRooms() {
     info.append(node('span', 'room-name', value.name));
     if (value.workspace) info.append(node('span', 'room-sub', pathBase(value.workspace)));
     link.append(hash, info);
-    if (['running', 'stopping'].includes(value.status)) link.append(node('span', 'room-activity', '진행 중'));
-    else if (value.pendingPlan) link.append(node('span', 'room-activity', '계획 대기'));
-    else if (value.demo) link.append(node('span', 'room-demo', '데모'));
+    const attention = attentionLabels[value.attention];
+    if (['running', 'stopping'].includes(value.status)) {
+      link.append(node('span', 'room-activity', '진행 중'));
+      if (value.attention === 'approval') link.append(node('span', 'room-attention is-approval', attention));
+    } else {
+      if (value.pendingPlan) link.append(node('span', 'room-activity', '계획 대기'));
+      if (attention) link.append(node('span', 'room-attention is-' + value.attention, attention));
+      if (value.demo && !value.pendingPlan && !attention) link.append(node('span', 'room-demo', '데모'));
+    }
     if (room?.id === value.id) link.setAttribute('aria-current', 'page');
     return link;
   }));
@@ -1310,6 +1317,72 @@ function renderPlan() {
   $('approve-plan').textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
 }
 
+const briefOpenKey = id => 'quorum:brief-open:' + id;
+const briefGroups = [['done', '끝난 것'], ['next', '다음 할 일'], ['blocked', '막힌 것']];
+
+function briefOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const line = item => (typeof item === 'string' ? item.trim() : '');
+  const list = items => (Array.isArray(items) ? items.map(line).filter(Boolean).slice(0, 5) : []);
+  const brief = { goal: line(value.goal), done: list(value.done), next: list(value.next), blocked: list(value.blocked), updatedAt: value.updatedAt };
+  return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
+}
+
+function briefOpen(id) {
+  try { return localStorage.getItem(briefOpenKey(id)) === '1'; } catch { return false; }
+}
+
+function labeled(klass, label, text) {
+  const item = node('span', klass);
+  item.append(node('span', 'room-brief-label', label), node('span', 'room-brief-text', text));
+  return item;
+}
+
+function renderBrief() {
+  const brief = briefOf(room?.brief);
+  const section = $('room-brief');
+  section.hidden = !brief;
+  if (!brief) return;
+  const open = briefOpen(room.id);
+  const toggle = $('room-brief-toggle');
+  toggle.setAttribute('aria-expanded', String(open));
+  statusText($('room-brief-action'), open ? '접기' : '펼치기');
+  section.classList.toggle('is-open', open);
+  const goal = $('room-brief-goal');
+  goal.hidden = !brief.goal;
+  goal.replaceChildren(...(brief.goal ? labeled('room-brief-pair', '시킨 일', brief.goal).childNodes : []));
+  const urgent = brief.blocked.length ? ['막힌 것', brief.blocked[0], 'is-blocked'] : brief.next.length ? ['다음 할 일', brief.next[0], 'is-next']
+    : !brief.goal && brief.done.length ? ['끝난 것', brief.done.at(-1), 'is-done'] : null;
+  const urgentNode = $('room-brief-urgent');
+  urgentNode.hidden = !urgent || open;
+  urgentNode.className = 'room-brief-urgent' + (urgent ? ' ' + urgent[2] : '');
+  urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent[0], urgent[1]).childNodes : []));
+  const body = $('room-brief-body');
+  body.hidden = !open;
+  if (!open) return body.replaceChildren();
+  const groups = briefGroups.filter(([key]) => brief[key].length).map(([key, label]) => {
+    const group = node('section', 'room-brief-group is-' + key);
+    const list = node('ul', 'room-brief-list');
+    list.append(...brief[key].map(item => node('li', '', item)));
+    group.append(node('h3', 'room-brief-heading', label), list);
+    return group;
+  });
+  const updated = Number.isFinite(Date.parse(brief.updatedAt)) ? node('p', 'room-brief-time', '마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt))) : null;
+  const grid = node('div', 'room-brief-groups');
+  grid.append(...groups);
+  body.replaceChildren(...(groups.length ? [grid] : []), ...(updated ? [updated] : []));
+}
+
+$('room-brief-toggle').addEventListener('click', () => {
+  if (!room) return;
+  const next = !briefOpen(room.id);
+  try {
+    if (next) localStorage.setItem(briefOpenKey(room.id), '1');
+    else localStorage.removeItem(briefOpenKey(room.id));
+  } catch {}
+  renderBrief();
+});
+
 function showPlan() {
   const plan = room?.plan;
   if (plan?.status !== 'pending') return;
@@ -1613,7 +1686,7 @@ async function searchRuns(query, revision) {
       const mode = modeNames[result.mode];
       const title = result.request || mode || '실행 기록';
       const meta = [result.roomName, mode, runLabel(result), runDate(result.startedAt)].filter(Boolean).join(' · ');
-      row.append(highlighted('span', 'run-search-result-title', title, query), node('span', 'run-search-result-meta', meta));
+      row.append(highlighted('span', 'run-search-result-snippet', title, query), node('span', 'run-search-result-meta', meta));
       if (result.matchedPaths.length) {
         const paths = node('span', 'run-search-result-paths');
         paths.append(...result.matchedPaths.map(path => highlighted('code', '', path, query)));
@@ -1699,6 +1772,7 @@ function render(force = false) {
   renderTasks();
   renderHistory();
   renderPlan();
+  renderBrief();
   renderMcpPermissions('room-mcp-permissions');
   renderComposer();
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
