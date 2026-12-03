@@ -523,3 +523,148 @@ test('안전장치: 별도 작업 사본에 있는 작업 세션은 판단 턴�
   assert(prompt.includes('"id":"t1"'));
   assert.equal(autoOffer({ ...ctx, tasks: [tasks[0]] }).available.includes('resume'), false);
 });
+
+// 판단 턴이 onText로 부분 글을 보내는 동안 대화를 확인하고, 신호를 받으면 최종 답을 돌려주는 provider입니다.
+function streaming(args, chunks, final) {
+  const calls = [];
+  const published = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = createCollaboration({
+    ...args, snapshot: async () => ({ kind: 'not-git' }),
+    publish(room) { published.push(room.messages.map(item => ({ id: item.id, text: item.text, pending: Boolean(item.pending) }))); },
+    async provider(agent, options) {
+      calls.push({ agent, ...options });
+      if (options.stage === 'decide') {
+        for (const chunk of chunks) {
+          options.onText(chunk);
+          await wait(210);
+        }
+        await gate;
+        if (final instanceof Error) throw final;
+        return final;
+      }
+      if (options.stage === 'coordinate') return JSON.stringify({ message: '규칙 경로 답입니다.', questions: [], consultations: [] });
+      return options.writable ? '완료\nHABLYU_RESULT done' : '답';
+    },
+  });
+  return { app, calls, published, release };
+}
+
+test('판단 턴의 진행자 message는 쓰이는 대로 보류 중 메시지로 보이고, 성공하면 한 번만 남는다', async t => {
+  const args = await sandbox(t);
+  // 구조화 출력(부분 JSON)
+  const room = makeRoom(args.store, 'stream-json');
+  const json = streaming(args, ['{"action":"answer","message":"토큰을', '{"action":"answer","message":"토큰을 갱신하는 함수입니다'],
+    decision({ action: 'answer', message: '토큰을 갱신하는 함수입니다.' }));
+  json.app.start(room, { text: '이 함수 뭐야?', mode: 'auto', requestedMode: 'auto' });
+  await until(() => room.messages.some(item => item.pending && item.text === '토큰을'));
+  const live = room.messages.find(item => item.pending);
+  assert.equal(live.author, 'codex');
+  assert.equal(live.coordinator, true);
+  await until(() => live.text === '토큰을 갱신하는 함수입니다');
+  assert(!json.published.flat().some(item => /[{}"]|action/u.test(item.text)), 'JSON 조각이 보이지 않는다');
+  json.release();
+  await until(settled(room));
+  const replies = room.messages.filter(item => item.author === 'codex');
+  assert.equal(replies.length, 1, '진행자 메시지는 한 번만');
+  assert.equal(replies[0].id, live.id);
+  assert.equal(replies[0].text, '토큰을 갱신하는 함수입니다.');
+  assert.equal(replies[0].pending, false);
+  assert.equal(json.calls.length, 1, 'answer는 호출 1번');
+
+  // 구조화 출력이 없는 CLI(본문 + HABLYU_DECISION 줄)
+  const plain = makeRoom(args.store, 'stream-plain');
+  const tagged = streaming(args, ['클로에게 맡깁니다.\nHAB', '클로에게 맡깁니다.\nHABLYU_DECISION {"action":"wo'],
+    '클로에게 맡깁니다.\nHABLYU_DECISION {"action":"work","tasks":[{"agent":"claude","title":"문구","instruction":"홈 문구"}]}');
+  tagged.app.start(plain, { text: '홈 문구 고쳐', mode: 'auto', requestedMode: 'auto' });
+  await until(() => plain.messages.some(item => item.pending && item.author === 'codex' && item.text === '클로에게 맡깁니다.'));
+  await wait(300);
+  assert(!tagged.published.flat().some(item => item.text.includes('HAB')), '태그 줄과 그 앞부분이 보이지 않는다');
+  tagged.release();
+  await until(settled(plain));
+  assert.deepEqual(tagged.calls.map(call => call.stage), ['decide', 'work'], '작업은 의견·배정 턴 없이');
+  assert.equal(plain.messages.filter(item => item.author === 'codex' && item.coordinator).length, 1);
+  assert.equal(plain.messages.find(item => item.coordinator).text, '클로에게 맡깁니다.');
+});
+
+test('결정을 쓰지 못하면 보여 주던 판단 메시지를 지우고(화면 갱신 포함) 규칙 경로로 이어간다', async t => {
+  const args = await sandbox(t);
+  const cases = [
+    ['unreadable', '그냥 답하는 글', '이거 왜 이래?'],
+    ['invalid', decision({ action: 'dance', message: '춤춥니다' }), '이거 왜 이래?'],
+    ['failed', Object.assign(Error('연결이 끊겼습니다.'), { kind: 'connection' }), '이거 왜 이래?'],
+  ];
+  for (const [kind, final, text] of cases) {
+    const room = makeRoom(args.store, 'withdraw-' + kind);
+    const run = streaming(args, ['{"action":"answer","message":"보여 주던 판단'], final);
+    run.app.start(room, { text, mode: 'auto', requestedMode: 'auto' });
+    await until(() => room.messages.some(item => item.pending && item.text === '보여 주던 판단'), kind);
+    const shown = room.messages.find(item => item.pending && item.author === 'codex');
+    run.release();
+    await until(settled(room));
+    assert.equal(room.run.autoFallback, kind);
+    assert(!room.messages.some(item => item.id === shown.id), kind + ': 대화에서 지운다');
+    assert(!room.messages.some(item => item.failure?.retryable), kind + ': 다시 시도 대상이 없다');
+    assert(!room.messages.some(item => item.text.includes('연결이 끊겼습니다')), kind);
+    const withdrawn = run.published.findIndex((list, index) => index > 0 && run.published[index - 1].some(item => item.id === shown.id) && !list.some(item => item.id === shown.id));
+    assert(withdrawn > 0, kind + ': 지운 뒤 전체 갱신을 보낸다');
+    assert.equal(room.messages.filter(item => item.author === 'codex').at(-1).text, '규칙 경로 답입니다.', kind);
+  }
+
+  // 폴더 없음 안내로 끝날 때도 지운다.
+  const bare = makeRoom(args.store, 'withdraw-bare', { workspace: '' });
+  const folder = streaming(args, ['{"action":"work","message":"고치겠습니다'], decision({ action: 'work', message: '고치겠습니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] }));
+  folder.app.start(bare, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
+  await until(() => bare.messages.some(item => item.pending));
+  folder.release();
+  await until(settled(bare));
+  assert.deepEqual(bare.messages.map(item => [item.author, item.text]), [['user', '고쳐줘'], ['system', folderNotice]]);
+});
+
+test('프로젝트 사용 중 안내로 끝날 때도 판단 메시지를 지운다', async t => {
+  const args = await sandbox(t);
+  const other = makeRoom(args.store, 'held-a', { workspace: '/example/held' });
+  const room = makeRoom(args.store, 'held-b', { workspace: '/example/held' });
+  let hold;
+  const held = new Promise(resolve => { hold = resolve; });
+  const app = createCollaboration({
+    ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
+    async provider(agent, options) {
+      if (options.request === '오래') { await held; return '답'; }
+      if (options.stage === 'decide') return decision({ action: 'work', message: '고치겠습니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] });
+      return '답';
+    },
+  });
+  app.start(other, { text: '오래', mode: 'discuss' });
+  app.start(room, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
+  await until(settled(room));
+  assert.deepEqual(room.messages.map(item => [item.author, item.text]), [['user', '고쳐줘'], ['system', busyNotice]]);
+  hold();
+  await until(settled(other));
+});
+
+test('판단 턴을 중단하면 다른 턴처럼 쓰던 글과 중단 표시를 남긴다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store, 'stop-stream');
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const app = createCollaboration({
+    ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
+    provider(agent, options) {
+      options.onText('{"action":"answer","message":"쓰던 답');
+      started();
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+    },
+  });
+  app.start(room, { text: '이거 뭐야?', mode: 'auto', requestedMode: 'auto' });
+  await ready;
+  app.stop(room);
+  await until(settled(room));
+  const entry = room.messages.find(item => item.author === 'codex');
+  assert.equal(room.run.status, 'stopped');
+  assert.equal(entry.interrupted, true);
+  assert.equal(entry.text, '쓰던 답\n\n요청을 중단했습니다.');
+  assert.equal(entry.failure.kind, 'stopped');
+  assert.equal(entry.error, false);
+});
