@@ -1705,6 +1705,9 @@ function renderWorktrees(modeValue, task) {
 
 // 폴더 없는 방에서 협업·계획·작업이 꺼진 이유입니다(모드 안내와 꺼진 모드 버튼의 title에 씁니다).
 const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다.';
+// 작업을 보낼 대상으로 고른 때 협업·계획이 꺼진 이유입니다(꺼진 모드 버튼의 title). 390px에서는 그 버튼이 화면에서 빠지고
+// 화면 읽기 프로그램에만 남으므로, 꺼짐과 함께 이 설명이 읽힙니다(5차 D).
+const taskModeHint = '작업 세션에 보낼 때는 쓸 수 없습니다. 공용으로 바꾸면 고를 수 있습니다.';
 
 function renderComposer() {
   const task = taskById(composerTaskId);
@@ -1743,7 +1746,7 @@ function renderComposer() {
   for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
     const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
     btn.disabled = Boolean(opt?.disabled);
-    btn.title = needsWorkspace && btn.disabled ? folderHint : '';
+    btn.title = !btn.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
     btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
     if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
   }

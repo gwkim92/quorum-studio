@@ -186,7 +186,7 @@ test('S1: 폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼(�
   assert.match(app, /const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다\.';/);
   assert.match(app, /: needsWorkspace \? folderHint : hints\[mode\.value\];/);
   assert.match(app, /\$\('set-folder'\)\.hidden = \$\('mode-hint'\)\.textContent !== folderHint;/);
-  assert.match(app, /btn\.title = needsWorkspace && btn\.disabled \? folderHint : '';/);
+  assert.match(app, /btn\.title = !btn\.disabled \? '' : needsWorkspace \? folderHint : /);
   const open = app.slice(app.indexOf("$('set-folder').onclick"), app.indexOf('};', app.indexOf("$('set-folder').onclick")));
   assert.match(open, /openSettingsModal\(\);/);
   assert.match(open, /field\.focus\(\)/, '설정을 열면 폴더 칸으로 바로 간다');

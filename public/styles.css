@@ -1718,7 +1718,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 /* 실행 중에는 중단 버튼이 보내기 자리를 대신합니다(보내기는 실행 중 늘 꺼져 있습니다). 좁은 도구 줄이 넘치지 않게 합니다(4차 D). */
 .composer:has(#stop:not([hidden])) #send { display: none; }
 
-.composer-meta { min-height: 22px; padding: 6px 2px 0; display: flex; gap: 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
+/* 입력 아래 안내 줄(5차 D): 글자가 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 10px + 입력란 5px)에서 시작합니다. */
+.composer-meta { min-height: 22px; padding: 6px 16px 0; display: flex; gap: 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
 .status-line { color: var(--accent-ink); text-align: right; }
 .status-line.error { color: var(--red); }
 
@@ -2327,6 +2328,11 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   /* 세 팝오버 목록(4차 D)은 좁은 화면에서 아래쪽 목록으로 열립니다. 목록과 항목의 모양은 위 "팝오버 목록 공통 모양"을 쓰고, 글자만 키웁니다. */
   .message-actions:popover-open, .header-more:popover-open, .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px; }
   .message-actions::backdrop, .header-more::backdrop, .composer-tools::backdrop { background: rgba(7, 10, 15, 0.42); }
+  /* 다크 테마의 목록 가림막(5차 D)은 창 가림막과 같은 값으로 올려 목록과 뒤 화면을 나눕니다. 라이트 테마는 위 값 그대로입니다. */
+  :root[data-theme="dark"] :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
+  @media (prefers-color-scheme: dark) {
+    :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
+  }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { font-size: 15px; }
   .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
@@ -2348,6 +2354,15 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target { flex: 1 1 100%; }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target .select-chevron { flex: 1 1 auto; }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target select { flex: 1 1 auto; width: 100%; max-width: none; }
+  /* 작업을 대상으로 고른 때(5차 D): 고를 수 없는 모드 칸(협업·계획)은 자리에서 빼고 화면 읽기 프로그램에만 남깁니다(꺼짐과 이유 title이 그대로 읽힙니다).
+     남은 칸(논의·이어가기)은 56px 이상·좌우 10px로 넓힙니다. 세 줄 사이와 위아래 여백을 줄이고, 보내기(44px)와 모드 묶음 테두리(1px)는
+     줄 밖으로 내어 둘째 줄 높이를 다른 칸과 같은 40px로 둡니다. 그래서 입력 상자가 4차(136px)보다 12px 낮습니다. */
+  .composer:has(#clear-target-task:not([hidden])) { padding-block: 4px; }
+  .composer .composer-toolbar:has(#clear-target-task:not([hidden])) { gap: 4px 3px; padding-top: 0; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .mode-seg-btn { min-width: 56px; padding-inline: 10px; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .mode-seg-btn:disabled { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .primary.send { margin-block: -2px; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .mode-segment { margin-block: -1px; }
   .composer-toolbar .composer-tools-trigger { width: var(--touch-h-sub); height: var(--touch-h-sub); font-size: 22px; }
   .send-controls { gap: 4px; }
   /* 모드 칸 하나는 44px 이상(4차 D)입니다. 칸 사이 틈을 없애 390px에서도 보낼 대상 자리를 남깁니다. */
@@ -2357,6 +2372,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
      폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼을 그대로 보입니다(S1). */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .mode-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .composer-meta:not(:has(#set-folder:not([hidden]))):has(#compose-status:empty) { min-height: 0; padding: 0; }
+  /* 안내 줄 글자(5차 D)는 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 6px + 입력란 5px)에서 시작하고 끝납니다. */
+  .composer-meta { padding-inline: 12px; }
   .primary.send { width: var(--touch-h); height: var(--touch-h); }
   .plan-banner, .storage-banner { margin: 8px 12px 0; padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
   /* 상태 보드(G2): 접힌 줄은 한 항목만 한 줄 전체 폭으로 보입니다(막힌 것 > 다음 할 일 > 시킨 일). 가린 시킨 일은 화면 읽기 프로그램이 읽습니다. */

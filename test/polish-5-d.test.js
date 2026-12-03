@@ -41,3 +41,44 @@ test('5D: 아이콘이 붙은 조용한 버튼은 테두리가 투명하고 16px
   assert.match(svg, /stroke: currentColor;/);
   assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 테두리를 덮는다');
 });
+
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const targeted = '.composer-toolbar:has(#clear-target-task:not([hidden]))';
+
+test('5D: 작업을 대상으로 고르면 좁은 화면에서 고를 수 없는 모드 칸은 자리를 비우되 화면 읽기 프로그램에는 이유와 함께 남는다', () => {
+  const gone = rule(narrowCss, targeted + ' .mode-seg-btn:disabled');
+  assert.match(gone, /position: absolute; width: 1px; height: 1px;/);
+  assert.match(gone, /clip-path: inset\(50%\);/, 'display: none이 아니라 화면에서만 뺀다');
+  assert.doesNotMatch(gone, /display: none|visibility: hidden/);
+  assert.match(rule(narrowCss, targeted + ' .mode-seg-btn'), /min-width: 56px; padding-inline: 10px;/);
+  assert.doesNotMatch(css.slice(0, css.indexOf('@media (max-width: 620px)')), /mode-seg-btn:disabled \{ position: absolute/, '넓은 화면의 모드 칸 배치는 그대로다');
+  assert.match(app, /const taskModeHint = '[^']+';/);
+  assert.match(app, /btn\.title = !btn\.disabled \? '' : needsWorkspace \? folderHint : task \? taskModeHint : '';/, '꺼진 칸의 title이 이유를 전한다');
+  assert.match(app, /btn\.disabled = Boolean\(opt\?\.disabled\);/, '꺼짐은 계속 disabled로 전한다');
+});
+
+test('5D: 작업을 대상으로 고른 입력 영역은 세 줄 틈과 여백을 줄이고 둘째 줄을 40px로 둔다', () => {
+  assert.match(narrowCss, /\.composer:has\(#clear-target-task:not\(\[hidden\]\)\) \{ padding-block: 4px; \}/);
+  assert.match(narrowCss, /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ gap: 4px 3px; padding-top: 0; \}/);
+  assert.match(rule(narrowCss, targeted + ' .primary.send'), /margin-block: -2px;/, '보내기는 44px 그대로 두고 줄 밖으로 2px씩 낸다');
+  assert.match(rule(narrowCss, targeted + ' .mode-segment'), /margin-block: -1px;/);
+  assert.match(narrowCss, /\.composer-target button \{ min-height: var\(--touch-h-sub\); \}/, '스플릿 보기·공용으로는 40px 조용한 버튼');
+});
+
+test('5D: 좁은 화면 세 목록의 가림막은 다크 테마에서 창 가림막과 같은 값이고 라이트는 그대로다', () => {
+  assert.match(narrowCss, /\.message-actions::backdrop, \.header-more::backdrop, \.composer-tools::backdrop \{ background: rgba\(7, 10, 15, 0\.42\); \}/);
+  assert.match(narrowCss, /:root\[data-theme="dark"\] :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(narrowCss, /@media \(prefers-color-scheme: dark\) \{\n\s+:root:is\(\[data-theme="system"\], :not\(\[data-theme\]\)\) :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(css, /dialog::backdrop \{ background: rgba\(7, 10, 15, 0\.56\);/, '창 가림막과 같은 값');
+});
+
+test('5D: 입력 아래 안내 줄 글자는 입력란 글자와 같은 세로줄 안에 있다', () => {
+  assert.match(rule(css, '.composer-meta'), /padding: 6px 16px 0;/, '넓은 화면: 테두리 1 + 여백 10 + 입력란 5');
+  assert.match(narrowCss, /\n  \.composer-meta \{ padding-inline: 12px; \}/, '620px 이하: 테두리 1 + 여백 6 + 입력란 5');
+  assert.match(rule(css, '.composer-meta'), /color: var\(--muted\);/);
+});
+
+test('5D: + 목록의 에이전트 아이콘은 흐리게 하지 않고 에이전트 색 그대로다', () => {
+  for (const id of ['anti', 'claude', 'codex']) assert.match(css, new RegExp('\\.tiny-mark\\.' + id + ' \\{ color: var\\(--' + id + '\\); \\}'));
+  assert.doesNotMatch(css, /\.tiny-mark[^{]*\{[^}]*opacity/, '아이콘에 불투명도를 낮추는 규칙이 없다');
+});
