@@ -16,30 +16,42 @@ const block = (source, head) => {
 };
 const narrowCss = block(css, '@media (max-width: 620px)');
 
-test('5D: 조용한 버튼은 투명 배경에 쉬는 상태 테두리, 28px, 좌우 9px, 모서리 6px, 12.5px·640 글자다', () => {
+test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·모서리 6px·12.5px·640 글자다', () => {
   const base = rule(css, '.quiet-button');
   assert.match(base, /min-height: var\(--control-h\);/);
   assert.match(base, /padding: 0 9px;/);
-  assert.match(base, /border: 1px solid var\(--line\);/, '쉬는 상태에도 테두리가 보여 라벨과 구분된다');
+  assert.match(base, /border: 1px solid transparent;/, '테두리 두께는 남겨 높이를 지키고 색만 투명');
+  assert.match(base, /background: var\(--quiet-fill\);/, '쉬는 상태 배경으로 라벨과 구분');
   assert.match(base, /border-radius: 6px;/);
-  assert.match(base, /background: transparent;/);
   assert.match(base, /font-size: 12\.5px;/);
   assert.match(base, /font-weight: 640;/);
-  assert.match(rule(css, '.quiet-button:hover:not(:disabled)'), /background: var\(--surface-hover\); border-color: var\(--line-strong\);/);
+  const hover = rule(css, '.quiet-button:hover:not(:disabled)');
+  assert.match(hover, /background: var\(--surface-hover\);/);
+  assert.match(hover, /color: var\(--ink\);/);
+  assert.doesNotMatch(hover, /border/, '올려도 테두리는 투명 그대로');
   assert.doesNotMatch(css, /\.quiet-button \{[^}]*min-height: 30px/, '옛 30px 높이는 남지 않는다');
   assert.match(narrowCss, /\.workspace :is\(\.quiet-button,[^)]*\)[^{]*\{ min-height: var\(--touch-h-sub\); \}/, '620px 이하에서는 지금처럼 40px');
+  assert.match(css, /--quiet-fill: rgba\(15, 15, 20, 0\.05\);/, '토큰은 :root에 있는 값을 쓴다');
 });
 
-test('5D: 아이콘이 붙은 조용한 버튼은 테두리가 투명하고 16px 아이콘과 글자를 5px 간격으로 가운데에 놓는다', () => {
+test('5D2: 아이콘이 붙은 조용한 버튼은 쉬는 상태 배경도 투명하고 16px 아이콘과 글자를 5px 간격으로 가운데에 놓는다', () => {
   const icon = rule(css, '.quiet-button.has-icon');
   assert.match(icon, /display: inline-flex;/);
   assert.match(icon, /align-items: center;/);
   assert.match(icon, /gap: 5px;/);
-  assert.match(icon, /border-color: transparent;/);
+  assert.match(icon, /background: transparent;/);
+  assert.doesNotMatch(icon, /border/, '테두리는 기본 규칙대로 투명');
   const svg = rule(css, '.quiet-button.has-icon svg');
   assert.match(svg, /width: 16px; height: 16px;/);
   assert.match(svg, /stroke: currentColor;/);
-  assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 테두리를 덮는다');
+  assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 배경을 덮는다');
+});
+
+test('5D2: 켜진 상태(알림 켜짐, 복사됨)만 강조 테두리를 보이고 기본 규칙보다 뒤에 있다', () => {
+  const notify = css.match(/\n\.notify-button\.is-active, \.notify-button\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] || '';
+  assert.match(notify, /border-color: var\(--accent-border\);/);
+  assert.ok(css.indexOf(notify) > css.indexOf('.quiet-button.has-icon {'), '알림 켜짐이 아이콘 규칙 뒤');
+  assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
 });
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
