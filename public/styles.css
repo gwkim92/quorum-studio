@@ -668,7 +668,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .quiet-button.has-icon { display: inline-flex; align-items: center; gap: 5px; border-color: transparent; }
 .quiet-button.has-icon svg { flex: none; width: 16px; height: 16px; stroke: currentColor; }
 .quiet-button:disabled, .secondary:disabled { opacity: .5; }
-.notify-button.is-active { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
+/* 켜진 알림은 마우스를 올려도 강조색을 유지합니다(조용한 버튼의 올림 규칙보다 우선). */
+.notify-button.is-active, .notify-button.is-active:hover:not(:disabled) { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
 
 /* Telemetry & Coordinator Strip
    넓은 상단 바에서는 이 띠(.telemetry-bar)가 자리를 차지하지 않고(display: contents) 에이전트 목록은 둘째 줄,
@@ -737,11 +738,9 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 /* 상단 바 도구 버튼은 보조 버튼 높이(28px)로 맞춰 첫 줄을 낮게 둡니다. */
 .workspace-actions .quiet-button { min-height: var(--control-h); padding-block: 3px; }
-/* 사용량·알림·설정(5차 B): 아이콘이 붙은 조용한 버튼입니다. 버튼 자체의 모양(.quiet-button.has-icon)은 입력 영역(D)의 공통 규칙이 정하고,
-   여기서는 상단 바 안에서 아이콘과 글자를 한 줄 가운데에 맞추는 것만 둡니다. ⋯ 목록이 열린 때(620px 이하)는 목록 공통 규칙(D)을 따릅니다. */
-.header-more:not(:popover-open) > .quiet-button.has-icon { display: inline-flex; align-items: center; gap: 5px; }
-.header-more:not(:popover-open) > .quiet-button.has-icon[hidden] { display: none; }
-.workspace-actions .quiet-button.has-icon > svg { flex: none; width: 16px; height: 16px; }
+/* 사용량·알림·설정(5차 B): 아이콘이 붙은 조용한 버튼입니다. 모양·정렬은 공통 규칙(.quiet-button.has-icon)이 정하고, ⋯ 목록이 열린 때(620px 이하)는 목록 공통 규칙을 따릅니다.
+   공통 규칙의 display가 hidden 속성을 이기므로, 알림·설정이 숨겨진 때(알림 미지원, 데모 방)는 여기서 다시 숨깁니다. 좁은 상단 바의 글자 숨김은 아래 컨테이너 쿼리에 있습니다. */
+.workspace-actions .quiet-button.has-icon[hidden] { display: none; }
 /* 같은 줄의 ▤(패널) 버튼도 28px로 맞춥니다. 620px 이하는 터치 규칙(40px)이 이깁니다. */
 .workspace-actions .inspector-toggle { width: var(--control-h); height: var(--control-h); }
 @container workspace-head (max-width: 699px) {
@@ -2448,6 +2447,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .member-more-summary { width: var(--touch-h-sub); }
   .member-head-row { padding-right: var(--touch-h-sub); }
   dialog .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
+  /* 연결 · 사용량 창 머리(5차 B): 새로고침(보조 버튼)도 닫기(×)와 같은 40px입니다. */
+  #connection-dialog .dialog-header .secondary { min-height: var(--touch-h-sub); }
   .attachment-remove { min-width: var(--touch-h-sub); }
   .run-search-dialog, .storage-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); }
   .dialog-header { padding: 11px 14px 11px 16px; }
