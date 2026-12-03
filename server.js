@@ -235,6 +235,14 @@ function checkConnections(refresh, details) {
   return cached.value;
 }
 
+// 코덱 연결 정보의 computerUse입니다. 진행자·배정이 고른 컴퓨터 사용을 켤지 정할 때 씁니다.
+// 연결 확인은 몇 초 걸리므로 이미 확인한 값이 있으면(오래됐어도) 그 값을 씁니다. 화면이 시작할 때 연결을 확인합니다.
+async function codexComputerReady() {
+  const cached = connectionCache.get(false) || connectionCache.get(true);
+  const list = await (cached?.value ?? checkConnections(false, false)).catch(() => []);
+  return list.find(item => item.id === 'codex')?.computerUse === true;
+}
+
 function accountsChanged() {
   connectionCache.clear();
 }
@@ -487,7 +495,7 @@ server.on('request', async (req, res) => {
       // 판단 전이라 접수 응답의 mode는 'auto'이고, 실제 방식은 실행 상태(run.mode)로 알립니다.
       const mentions = typeof text === 'string' && !taskId ? recipients(text) : [];
       if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
-        const runId = collaboration.start(room, { text, mode: 'auto', requestedMode: 'auto', attachments: resolvedAttachments, attachmentDir });
+        const runId = collaboration.start(room, { text, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       if (auto) {
@@ -649,7 +657,7 @@ server.listen(port, '127.0.0.1', async () => {
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent), captures,
+      account: agent => accounts.runtime(agent), captures, computerReady: codexComputerReady,
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
