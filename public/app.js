@@ -631,7 +631,7 @@ function messageNode(item, enableActions = false) {
   const attachments = node('div', 'message-attachments');
   const trace = document.createElement('details');
   trace.className = 'message-trace';
-  const traceSummary = node('summary', 'message-trace-summary');
+  const traceSummary = node('summary', 'message-trace-summary disclosure');
   const traceList = node('ul', 'trace-list');
   trace.append(traceSummary, traceList);
   const reviewers = node('p', 'message-reviewers');
@@ -1035,6 +1035,9 @@ function connectionLabel(id) {
   return '응답 확인 필요';
 }
 
+// 펼친 로스터 카드(에이전트 id)입니다. 이 화면에서만 기억하고 저장하지 않습니다.
+const memberOpen = new Set();
+
 function renderMembers() {
   const list = $('members');
   const isRunning = running();
@@ -1052,6 +1055,8 @@ function renderMembers() {
   const signature = JSON.stringify([states, models, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
+    // 다시 그려도 펼친 카드와 초점(펼침 줄)은 그대로 둡니다.
+    const focusedMore = list.contains(document.activeElement) && document.activeElement.closest('.member-more') ? document.activeElement.closest('.member-card')?.dataset.agent : '';
     list.replaceChildren(...agentIds.map((id, index) => {
       const person = people[id];
       const activeMember = enabled.includes(id);
@@ -1061,17 +1066,17 @@ function renderMembers() {
       });
       row.disabled = !activeMember;
       row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index])].join(', '));
+      row.title = person.product + ' · ' + modelText(models[index]);
+      // 접힌 줄은 이름과 모델 이름만 한 줄로 보입니다. 제품 이름과 모델 출처는 펼친 내용에 있습니다.
       const info = node('span', 'member-info');
-      info.append(node('span', 'member-name', person.name), node('span', 'member-product', person.product));
-      const model = node('span', 'member-model', modelText(models[index]));
-      model.title = model.textContent;
-      info.append(model);
+      info.append(node('span', 'member-name', person.name), node('span', 'member-model', models[index]?.id || modelText(models[index])));
       const inactive = !activeMember || /실패|필요|중단/.test(state);
       const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
       const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
       label.append(node('span', 'state-dot'), document.createTextNode(state === '하위 에이전트 작업 중' ? '하위 작업 중' : state));
       row.append(avatar(id, true), info, label);
       const li = node('li', 'member-card' + (activeMember ? '' : ' is-disabled'));
+      li.dataset.agent = id;
       const headRow = node('div', 'member-head-row');
       headRow.append(row);
       if (!room?.demo) {
@@ -1093,6 +1098,20 @@ function renderMembers() {
         headRow.append(toggleLabel);
       }
       li.append(headRow);
+      // 모델 입력·컨텍스트 막대·세션 초기화는 접어 두고, 카드 오른쪽 꺾쇠(summary)로 펼칩니다.
+      const more = document.createElement('details');
+      more.className = 'member-more';
+      more.open = memberOpen.has(id);
+      more.addEventListener('toggle', () => {
+        if (more.open) memberOpen.add(id);
+        else memberOpen.delete(id);
+      });
+      const moreSummary = node('summary', 'member-more-summary disclosure');
+      moreSummary.setAttribute('aria-label', person.name + ' 모델 · 컨텍스트 보기');
+      moreSummary.title = person.name + ' 모델 · 컨텍스트';
+      const moreBody = node('div', 'member-more-body');
+      moreBody.append(node('p', 'member-detail', person.product + ' · ' + modelText(models[index])));
+      more.append(moreSummary, moreBody);
 
       if (!room?.demo) {
         const modelForm = node('form', 'member-model-row');
@@ -1114,7 +1133,7 @@ function renderMembers() {
           saveRoomSettings({ preferredModels: { ...(room.preferredModels || {}), [id]: modelInput.value.trim() } });
         });
         modelForm.append(modelLabel, modelInput, applyBtn);
-        li.append(modelForm);
+        moreBody.append(modelForm);
       }
 
       const ctx = contextSummary(contexts[index]);
@@ -1143,10 +1162,12 @@ function renderMembers() {
           resetBtn.setAttribute('aria-label', person.name + ' 공용 CLI 세션 초기화');
           extras.append(resetBtn);
         }
-        li.append(extras);
+        moreBody.append(extras);
       }
+      li.append(more);
       return li;
     }));
+    if (focusedMore) list.querySelector('.member-card[data-agent="' + CSS.escape(focusedMore) + '"] .member-more-summary')?.focus();
   }
 
   const shellWrap = $('team-shell-wrap');
@@ -1157,10 +1178,9 @@ function renderMembers() {
     shellInput.disabled = isRunning || sending;
   }
 
-  const notesEl = $('studio-notes-preview');
-  if (notesEl) {
-    statusText(notesEl, room?.demo ? '데모 방에서는 규칙 편집을 지원하지 않습니다.' : room?.notes || '프로젝트 규칙이 아직 없습니다.');
-  }
+  // 규칙 본문은 4줄까지만 보이고 '더 보기'로 펼칩니다(실행 요청 글과 같은 방식).
+  setRequestText($('studio-notes-preview'), $('studio-notes-toggle'),
+    room?.demo ? '데모 방에서는 규칙 편집을 지원하지 않습니다.' : room?.notes || '프로젝트 규칙이 아직 없습니다.');
   const inlineSettingsBtn = $('open-settings-inline');
   if (inlineSettingsBtn) inlineSettingsBtn.hidden = !room || room.demo;
 }
@@ -1809,10 +1829,14 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
 
 // 좁은 패널에서 경로가 글자 중간이 아니라 / 뒤에서 줄바꿈되게 합니다.
 function pathCode(path) {
-  const code = node('code');
+  // 경로 조각마다 줄바꿈을 막고(-, . 에서도 끊기지 않게) 조각 사이 / 뒤에만 줄바꿈 자리를 둡니다.
+  // 한 조각이 패널보다 길면 그 조각만 말줄임표로 줄이고, 전체 경로는 title로 봅니다.
+  const code = node('code', 'path-code');
+  code.title = path;
   path.split('/').forEach((part, index, parts) => {
-    code.append(index < parts.length - 1 ? part + '/' : part);
-    if (index < parts.length - 1) code.append(document.createElement('wbr'));
+    const last = index === parts.length - 1;
+    code.append(node('span', 'path-seg' + (last ? ' is-name' : ''), last ? part : part + '/'));
+    if (!last) code.append(document.createElement('wbr'));
   });
   return code;
 }
@@ -1856,6 +1880,7 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     if (!room.demo && room.workspace && file.after) {
       const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
       btn.dataset.path = file.path;
+      btn.title = file.path + ' · ' + label;
       btn.append(pathCode(file.path), node('span', '', label));
       li.append(btn);
     } else {
@@ -1880,7 +1905,7 @@ function setRequestText(textEl, toggleEl, value) {
   syncRequestToggle(textEl, toggleEl);
 }
 
-for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-toggle'], ['run-request', 'run-request-toggle']]) {
+for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-toggle'], ['run-request', 'run-request-toggle'], ['studio-notes-preview', 'studio-notes-toggle']]) {
   const textEl = $(textId);
   const toggleEl = $(toggleId);
   toggleEl.addEventListener('click', () => {
@@ -2594,7 +2619,7 @@ function renderConnections() {
           const detailsEl = node('details', 'connection-details');
           detailsEl.dataset.agent = id;
           detailsEl.open = expanded.has(id);
-          detailsEl.append(node('summary', '', '계정·모델 정보'), fields);
+          detailsEl.append(node('summary', 'disclosure', '계정·모델 정보'), fields);
           li.append(detailsEl);
         }
       } else if ($('connection-dialog').open && !checking) {
