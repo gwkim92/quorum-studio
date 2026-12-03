@@ -10,6 +10,7 @@
   --surface: #f8f8f9;
   --surface-2: #f1f1f3;
   --surface-hover: #e8e8ec;
+  --quiet-fill: rgba(15, 15, 20, 0.05);   /* 조용한 버튼의 쉬는 상태 배경(5차 보정). 어떤 면 위에서도 한 단계 진하게 보입니다 */
   --surface-code: #f6f6f8;
   --surface-code-head: #ededf0;
   --header-bg: rgba(255, 255, 255, 0.86);
@@ -79,6 +80,7 @@
   --control-h: 28px;    /* 넓은 화면의 보조 버튼·칩 최소 높이 */
   --touch-h: 44px;      /* 620px 이하 주 동작 버튼 최소 높이 */
   --touch-h-sub: 40px;  /* 620px 이하 보조 버튼·모드 칸 최소 높이 */
+  --head-h: 56px;       /* 넓은 화면에서 가운데 상단 바와 오른쪽 패널 탭 줄의 높이(5차 보정). 두 구분선이 한 줄로 이어집니다 */
 }
 
 :root[data-theme="dark"] {
@@ -89,6 +91,7 @@
   --surface: #161619;
   --surface-2: #1e1e22;
   --surface-hover: #27272c;
+  --quiet-fill: rgba(255, 255, 255, 0.06);
   --surface-code: #0c0c0e;
   --surface-code-head: #16161a;
   --header-bg: rgba(17, 17, 19, 0.85);
@@ -162,6 +165,7 @@
     --surface: #161619;
     --surface-2: #1e1e22;
     --surface-hover: #27272c;
+    --quiet-fill: rgba(255, 255, 255, 0.06);
     --surface-code: #0c0c0e;
     --surface-code-head: #16161a;
     --header-bg: rgba(17, 17, 19, 0.85);
