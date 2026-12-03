@@ -445,10 +445,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   transition: background .12s ease, border-color .12s ease;
 }
 .room-link:hover { background: var(--sidebar-hover); }
+/* 선택된 방은 배경·테두리·왼쪽 막대로 구분하고 글자 굵기는 바꾸지 않습니다(4차 B). 굵게 하면 영문 제목이 더 넓어져 선택 안 된 때보다 짧게 잘립니다. */
 .room-link[aria-current="page"] {
   background: var(--sidebar-active);
   border-color: var(--line-strong);
-  font-weight: 680;
   box-shadow: var(--shadow-sm);
 }
 .room-link[aria-current="page"]::before {
