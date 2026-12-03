@@ -1035,6 +1035,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   opacity: 0;
 }
 .message-actions-title, .message-menu-trigger { display: none; }
+/* 에이전트 메시지의 동작 묶음은 머리 줄 흐름에서 빼어 메시지 오른쪽 위(메시지 사이 틈)에 띄웁니다. 흐름에 두면 보이지 않는
+   묶음(과제 결과는 스플릿 보기·이어서 지시까지 약 260px)이 822px 같은 폭에서 둘째 줄로 내려가 머리 줄과 과제 제목 사이가
+   다른 메시지의 두 배가 됩니다. 620px 이하에서는 아래 @media가 숨기고 ⋯ 목록으로 엽니다. */
+.message:not(.user) .message-actions:not(:popover-open) { position: absolute; top: -20px; right: 0; margin: 0; border-radius: 8px; background: var(--paper); }
 .message:hover .message-actions,
 .message:focus-within .message-actions { opacity: 1; }
 .msg-action-btn {
@@ -1367,13 +1371,40 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .run-live-agent.is-task:not(.is-running) .run-live-title { max-width: none; }
 .run-live-agent.is-task:not(.is-running) .run-live-doing { flex: none; }
 .run-live-target { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* 대상이 있는 활동: 폭이 모자라면 대상(파일 이름·명령)만 끝에서 말줄임하고(최소 2.5em), 활동 낱말('수정 후 생각 중')은 줄이지 않습니다.
+   620px 이하의 도는 과제 줄은 하는 일이 둘째 줄 전체를 쓰므로 활동 낱말이 늘 다 보입니다. */
+.run-live-doing.has-target { display: flex; }
+.run-live-doing.has-target > .run-live-target { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+.run-live-doing.has-target > .run-live-words { flex: none; white-space: pre; }
+/* 620px 이하에서 머리줄로 올린 마지막 활동 시각('전체 23초 · 활동 0초 전'). 머리줄 칸 사이(10px)를 ' · ' 간격으로 좁힙니다. */
+.run-live-signal { margin-inline-start: -6px; }
+.run-live-signal::before { content: "· "; }
 .run-live-agent.is-done :is(.run-live-title, .run-live-doing) { color: var(--muted); }
 .run-live-agent:is(.is-failed, .is-unverified) .run-live-doing { color: var(--red); }
 .run-live-agent:is(.is-queued, .is-stopped, .is-skipped) .run-live-doing { color: var(--muted); }
-/* 지금 도는 줄이 한눈에 보이게: 도는 줄은 이름 앞에 상태 점(.state-dot과 같은 6px 강조색), 대기 과제 이름은 굵기 400 보조 색입니다. */
+/* 지금 도는 줄이 한눈에 보이게: 도는 줄은 이름 앞에 상태 점(.state-dot과 같은 6px 강조색), 대기 과제 이름은 굵기 400 보조 색입니다.
+   과제 줄은 모두 이름 앞에 상태 표시를 둡니다: 대기 속 빈 원, 완료 체크, 실패 ×(위험 색), 중단·시작 전 중단 네모. 카드·결과 배지와 같은 모양입니다. */
 .run-live-agent.is-queued .run-live-title { font-weight: 400; color: var(--muted); }
-.run-live-agent.is-running > .run-live-agent-name { display: inline-flex; align-items: center; gap: 4px; }
-.run-live-agent.is-running > .run-live-agent-name::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.run-live-agent:is(.is-running, .is-task) > .run-live-agent-name { display: inline-flex; align-items: center; gap: 4px; }
+.run-live-agent:is(.is-running, .is-task) > .run-live-agent-name::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.run-live-agent.is-running > .run-live-agent-name::before { background: var(--accent); }
+/* 상태 표시 모양(배지 점과 상태 상자 줄 공용). 체크는 체크 상자(input[type=checkbox])의 체크, ×는 닫기 아이콘과 같은 모양입니다. 새 색은 없습니다. */
+:is(.message-activity[data-state="done"], .run-live-agent.is-done > .run-live-agent-name)::before {
+  width: 8px; height: 8px; border-radius: 0; clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+:is(.message-activity[data-state="failed"], .run-live-agent.is-failed > .run-live-agent-name)::before {
+  width: 8px; height: 8px; border-radius: 0;
+  background: linear-gradient(45deg, transparent 38%, var(--red) 38% 62%, transparent 62%), linear-gradient(-45deg, transparent 38%, var(--red) 38% 62%, transparent 62%);
+}
+:is(.message-activity[data-state="queued"], .run-live-agent.is-queued > .run-live-agent-name)::before {
+  box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid var(--muted); background: transparent;
+}
+:is(.message-activity:is([data-state="stopped"], [data-state="skipped"]), .run-live-agent:is(.is-stopped, .is-skipped) > .run-live-agent-name)::before {
+  width: 6px; height: 6px; border-radius: 1px;
+}
+/* 끝난 배지(.is-idle)는 보조 색이지만, 실패는 본문 오류 글과 같은 위험 색입니다(.is-idle보다 앞서도록 둘 다 씁니다).
+   회색 바탕(--surface-2) 위 빨강은 라이트에서 4.46:1이라, 바탕은 종이 색에 빨간 테두리(기존 --red-border)로 둡니다(5.03:1). */
+.message-activity.is-idle[data-state="failed"] { color: var(--red); background: var(--paper); border-color: var(--red-border); }
 .run-live-more { display: block; color: var(--muted); }
 
 /* 대화의 진행 중 과제 카드: 메시지 모양(아바타·머리 줄·작업 라벨·스플릿 보기)을 그대로 쓰고,
@@ -1798,6 +1829,9 @@ input[type="checkbox"][role="switch"]:disabled,
 .status-line:not(:empty)::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .status-line.error { color: var(--red); }
 .status-line.error::before { background: currentColor; }
+/* 과제 요약('과제 2개 완료 · 1개 실패'): 실패 조각과 앞의 점만 위험 색입니다. */
+.status-line .status-failure { color: var(--red); }
+.status-line.has-failure::before { background: var(--red); }
 
 .continuation-choice { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-wash); font-size: 13px; }
 #continuation-question { margin-bottom: 6px; font-weight: 700; color: var(--ink); }
@@ -2486,16 +2520,14 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .messages { gap: 18px; }
   .live-tasks { margin-top: 18px; }
   /* 390px의 가운데 칸(약 200px)에는 과제 제목과 파일 이름·활동이 한 줄에 들어가지 않습니다. 도는 과제 줄만 두 줄로 두어
-     첫 줄은 제목, 둘째 줄은 지금 하는 일(대상 먼저)과 마지막 활동 시각입니다. 나머지 줄은 한 줄 그대로입니다. */
+     첫 줄은 제목, 둘째 줄은 지금 하는 일(대상 먼저, 마지막 활동 시각은 머리줄)입니다. 나머지 줄은 한 줄 그대로입니다. */
   .run-live-agent.is-task.is-running .run-live-activity { flex-wrap: wrap; }
   .run-live-agent.is-task.is-running .run-live-title { flex: 1 1 100%; max-width: none; }
   .run-live-agent.is-task.is-running .run-live-activity > .run-live-phase { display: none; }
   /* 기준 폭 1px: 0이면 제목 줄 끝에 폭 0으로 붙어 사라지므로, 제목(100%) 다음 줄로 넘어가 시각 앞 남은 폭을 다 씁니다. */
   .run-live-agent.is-task.is-running .run-live-doing { flex: 1 1 1px; }
-  /* 마지막 활동 시각은 오른쪽 칸 대신 지금 하는 일 뒤에 붙습니다(app.js placeAge). 참여자 줄은 한 줄에 안 들어가면 다음 줄 오른쪽으로 내려갑니다. */
+  /* 마지막 활동 시각은 줄 대신 머리줄 오른쪽에 둡니다(app.js placeAge). 줄의 오른쪽 칸은 없고, 하는 일이 줄 폭을 다 씁니다. */
   .run-live-agent { grid-template-columns: 46px minmax(0, 1fr); }
-  .run-live-agent:not(.is-task) .run-live-activity { flex-wrap: wrap; }
-  .run-live-activity > .run-live-age { flex: none; margin-left: auto; padding-left: 8px; }
   .live-task-preview { max-height: calc(2.9em + 14px); }
   /* 대기 카드는 머리 줄 한 줄입니다. 과제 제목은 화면 읽기 프로그램용으로 남기고, 빈 활동 상자와 버튼은 두지 않습니다. */
   .live-task.is-queued .message-task-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

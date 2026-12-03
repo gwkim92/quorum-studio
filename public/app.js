@@ -212,6 +212,18 @@ function statusText(element, value) {
   if (element && element.textContent !== value) element.textContent = value;
 }
 
+// 조각(글자, 실패 조각은 위험 색)을 ' · '로 이어 넣습니다. 같으면 다시 넣지 않습니다.
+function renderStatusParts(element, parts) {
+  const list = parts.filter(part => part.text);
+  const key = JSON.stringify(list);
+  if (element.dataset.parts === key) return;
+  element.dataset.parts = key;
+  element.replaceChildren(...list.flatMap((part, index) => {
+    const piece = part.error ? node('span', 'status-failure', part.text) : document.createTextNode(part.text);
+    return index ? [' · ', piece] : [piece];
+  }));
+}
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text || '');
@@ -1028,6 +1040,9 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     activityBadge.hidden = !activity && !result;
     statusText(activityBadge, activity?.label || result?.badge || '');
     activityBadge.classList.toggle('is-idle', Boolean(result));
+    // 끝난 상태는 글자 말고 모양으로도 나눕니다(완료 체크, 실패 × 위험 색, 중단 네모). styles.css [data-state].
+    if (result) activityBadge.dataset.state = result.state;
+    else delete activityBadge.dataset.state;
     const taskOrder = item.querySelector('.message-task-order');
     if (taskOrder) {
       statusText(taskOrder, result?.order || '');
@@ -1634,24 +1649,28 @@ function renderProgressTimes() {
       continue;
     }
     const elapsed = elapsedLabel(now - timestamp);
-    // run: 요청 전체(상태 상자 머리줄), task: 이 과제를 시작한 뒤(카드), signal: 담당자의 마지막 활동 뒤(상태 상자 줄).
-    const labels = { run: '전체 ' + elapsed, queued: elapsed + '째', task: elapsed + '째', signal: '마지막 활동 ' + elapsed + ' 전' };
+    // run: 요청 전체(상태 상자 머리줄), task: 이 과제를 시작한 뒤(카드), signal: 담당자의 마지막 활동 뒤(상태 상자 줄),
+    // signal-head: 620px 이하에서 머리줄로 올린 가장 최근 활동 시각.
+    const labels = { run: '전체 ' + elapsed, queued: elapsed + '째', task: elapsed + '째', signal: '마지막 활동 ' + elapsed + ' 전', 'signal-head': '활동 ' + elapsed + ' 전' };
     statusText(element, labels[element.dataset.age]);
   }
 }
 
 // 지금 하는 일(활동 + 대상)을 한 칸에 넣습니다. 대상(파일 이름·명령)은 textContent로만 넣고 전체는 title로 봅니다.
 // 순서는 layout-rules.js activityText와 같습니다: '파일 수정 중 page.tsx' 또는 'page.tsx 수정 후 생각 중'.
+// 폭이 모자라면 대상(파일 이름·명령)만 말줄임하고 활동 낱말('수정 후 생각 중')은 늘 다 보입니다(.has-target).
+// 활동 낱말이 지금 상태를 말하므로, 잘려서 '수정 …'처럼 다른 뜻으로 읽히지 않게 합니다.
 function appendActivity(element, parts) {
   if (!parts) return;
   if (!parts.target) {
     element.append(parts.label);
     return;
   }
+  element.classList.add('has-target');
   const target = node('span', 'run-live-target', parts.target.text);
   if (parts.target.title !== parts.target.text) target.title = parts.target.title;
-  if (parts.after) element.append(target, ' ' + parts.after + ' ' + parts.label);
-  else element.append(parts.label + ' ', target);
+  if (parts.after) element.append(target, node('span', 'run-live-words', ' ' + parts.after + ' ' + parts.label));
+  else element.append(node('span', 'run-live-words', parts.label + ' '), target);
 }
 
 // 이번 실행에서 과제를 맡은 담당자의 턴 메시지(하위 세션)와 공용 대화의 결과 메시지입니다.
@@ -1716,6 +1735,14 @@ function renderLiveProgress() {
     return [{ id, activity }];
   }) : [];
   const rows = [...shown.indexes.map(index => taskRows[index]), ...agentRows];
+  // 620px 이하: 보이는 줄 가운데 가장 최근 활동 시각을 머리줄 '· 활동 0초 전'으로 보입니다.
+  const signals = rows.map(item => item.task ? item.row.signal && item.progress?.updatedAt
+    : !finishedActivity.has(item.activity.kind) && item.activity.kind !== 'queued' && item.activity.updatedAt).filter(Boolean);
+  const latest = signals.reduce((last, at) => Date.parse(at) > Date.parse(last || 0) ? at : last, '');
+  const signal = $('run-live-signal');
+  signal.hidden = !narrowScreen.matches || !latest;
+  signal.dataset.age = 'signal-head';
+  signal.dataset.timestamp = signal.hidden ? '' : latest;
   const signature = JSON.stringify([rows.map(item => [item.id, item.task?.id, item.row, item.progress?.updatedAt, item.activity]), shown.hidden, narrowScreen.matches]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
@@ -1726,11 +1753,10 @@ function renderLiveProgress() {
   renderProgressTimes();
 }
 
-// 마지막 활동 시각('마지막 활동 3초 전')은 넓은 화면에서 줄 오른쪽 칸, 620px 이하에서는 지금 하는 일 뒤에 붙습니다
-// (한 줄에 안 들어가면 다음 줄 오른쪽으로 내려갑니다). 문구는 모든 폭에서 같습니다.
-function placeAge(row, status, age) {
-  if (narrowScreen.matches) status.append(age);
-  else row.append(age);
+// 마지막 활동 시각('마지막 활동 3초 전')은 넓은 화면에서 줄 오른쪽 칸입니다. 620px 이하에서는 줄에 두지 않고
+// 머리줄 오른쪽 '전체 23초 · 활동 0초 전'으로 올려, 줄 전체 폭을 지금 하는 일에 줍니다(renderLiveProgress).
+function placeAge(row, age) {
+  if (!narrowScreen.matches) row.append(age);
 }
 
 function agentLiveRow(id, activity) {
@@ -1746,7 +1772,7 @@ function agentLiveRow(id, activity) {
   setActivityAge(age, activity);
   row.title = people[id].name + ' · ' + (phase ? phase + ' · ' : '') + activityText(parts) + (parts.target ? '\n' + parts.target.title : '');
   row.append(node('span', 'run-live-agent-name', people[id].name), status);
-  placeAge(row, status, age);
+  placeAge(row, age);
   return row;
 }
 
@@ -1765,7 +1791,7 @@ function taskLiveRow({ id, task, progress, row: data }) {
   row.title = [people[id].name, data.title, now].filter(Boolean).join(' · ') + (data.activity?.target ? '\n' + data.activity.target.title : '');
   row.dataset.taskId = task.id;
   row.append(node('span', 'run-live-agent-name', people[id].name), status);
-  placeAge(row, status, age);
+  placeAge(row, age);
   return row;
 }
 
@@ -1788,7 +1814,7 @@ function liveTaskNode(task) {
   const box = node('div', 'live-task-box');
   const trace = node('ul', 'trace-list live-task-trace');
   trace.setAttribute('aria-label', '최근 활동');
-  // 쓰는 중인 글: '작성 중' 꼬리표 뒤에 글의 끝부분(지금 쓰는 곳)을 넓은 화면 1줄, 620px 이하 2줄에 맞춰 보입니다.
+  // 쓰는 중인 글: '지금까지 쓴 글' 머리말 뒤에 글의 끝부분(지금 쓰는 곳)을 넓은 화면 1줄, 620px 이하 2줄에 맞춰 보입니다.
   const preview = node('p', 'live-task-preview');
   preview.append(node('span', 'live-task-writing'), ' ', node('span', 'live-task-preview-text'));
   box.append(trace, preview);
@@ -1837,6 +1863,9 @@ function renderLiveTasks(follow = false) {
     const state = item.querySelector('.live-task-state');
     statusText(state, card.badge);
     state.classList.toggle('is-idle', !card.active);
+    // 대기는 속 빈 원, 완료는 체크, 실패는 × 위험 색, 중단은 네모입니다(진행 중은 기존 점).
+    if (card.active) delete state.dataset.state;
+    else state.dataset.state = card.state;
     const age = item.querySelector('.live-task-age');
     // 카드의 시간은 이 과제를 시작한 뒤 흐른 시간('7초째')입니다. 상태 상자 머리줄의 '경과'(요청 전체)와 이름을 나눕니다.
     age.hidden = !card.active || !entry?.at;
@@ -1859,7 +1888,8 @@ function renderLiveTasks(follow = false) {
       return li;
     }));
     const preview = item.querySelector('.live-task-preview');
-    statusText(preview.querySelector('.live-task-writing'), card.active ? '작성 중' : '쓰다 멈춘 글');
+    // 머리말은 상태가 아니라 이름입니다(상태 낱말은 카드에 배지 하나뿐).
+    statusText(preview.querySelector('.live-task-writing'), card.active ? '지금까지 쓴 글' : '멈추기 전까지 쓴 글');
     preview.dataset.text = card.preview;
     preview.hidden = !card.preview;
     item.querySelector('.live-task-box').hidden = trace.hidden && preview.hidden;
@@ -2131,7 +2161,9 @@ function renderComposer() {
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   const status = composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
   $('compose-status').classList.toggle('error', Boolean(composerError || status.error));
-  statusText($('compose-status'), composerError || status.text);
+  // 과제 요약('과제 2개 완료 · 1개 실패')은 실패 조각만 위험 색이고, 앞의 점도 위험 색입니다.
+  $('compose-status').classList.toggle('has-failure', !composerError && Boolean(status.failed));
+  renderStatusParts($('compose-status'), composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }]);
   renderLiveProgress();
   // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
   const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage });
