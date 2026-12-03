@@ -43,6 +43,12 @@ const staticFiles = new Map([
   ['/layout-rules.js', [join(publicDir, 'layout-rules.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
+  ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
+  ['/icons/icon.svg', [join(publicDir, 'icons', 'icon.svg'), 'image/svg+xml; charset=utf-8']],
+  ['/icons/icon-192.png', [join(publicDir, 'icons', 'icon-192.png'), 'image/png']],
+  ['/icons/icon-512.png', [join(publicDir, 'icons', 'icon-512.png'), 'image/png']],
+  ['/icons/icon-maskable-512.png', [join(publicDir, 'icons', 'icon-maskable-512.png'), 'image/png']],
+  ['/icons/apple-touch-icon.png', [join(publicDir, 'icons', 'apple-touch-icon.png'), 'image/png']],
 ]);
 
 const errorWith = (status, message) => Object.assign(Error(message), { status });
