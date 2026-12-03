@@ -35,9 +35,9 @@ const people = {
 };
 const agentIds = ['anti', 'claude', 'codex'];
 const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', stopped: '중단됨', unverified: '확인 필요' };
-const modeNames = { discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업' };
+const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
-const runModeName = run => (run?.requestedMode === 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
+const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
   inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
   'team-assign': '업무 배정', work: '하위 작업', summary: '결과 정리', conclude: '결론',
@@ -1409,7 +1409,7 @@ function renderTasks() {
   $('tasks-empty').hidden = filtered.length > 0;
   statusText($('tasks-empty'), tasks.length && !filtered.length ? '선택한 필터에 맞는 작업이 없습니다.' : '작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.');
 
-  const active = running() && (room.run.mode !== 'discuss' || room.run.taskIds?.length);
+  const active = running() && (!['discuss', 'auto'].includes(room.run.mode) || room.run.taskIds?.length);
   $('execution-progress').hidden = !active;
   if (active) {
     const ids = room.run.taskIds || [];
@@ -1870,7 +1870,7 @@ function renderComposer() {
     computerActive);
   const hints = {
     auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
-      : waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '보낸 내용에 맞춰 논의·계획·작업 방식을 고릅니다.',
+      : waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.',
     discuss: task ? '기존 작업 세션에서 파일 수정 없이 답합니다.'
       : '진행자가 답하고 필요한 참여자를 부릅니다.',
     team: waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.',
