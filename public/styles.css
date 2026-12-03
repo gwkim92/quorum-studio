@@ -1606,6 +1606,16 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])):is(:hover, :focus-visible),
 .header-more:popover-open > button:where(:not([hidden])):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
+/* 모드 시트(자동 방식)는 위 공통 모양과 같은 값을 씁니다(공통 규칙의 선택자 목록은 기존 테스트가 고정해 따로 둡니다).
+   행은 이름과 한 줄 설명 두 줄이라 높이 44px 이상으로 늘어나고, 설명은 줄을 바꿉니다. */
+.mode-menu:popover-open { display: grid; align-content: start; gap: 2px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); opacity: 1; }
+.mode-menu:popover-open > .mode-menu-item {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px;
+  width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 6px 12px; border: 0; border-radius: 9px;
+  background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 560; line-height: 1.3; text-align: left; white-space: normal; box-shadow: none;
+}
+.mode-menu:popover-open > .mode-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
+.mode-menu:popover-open > .mode-menu-item[aria-checked="true"] { background: var(--surface-2); }
 /* 상단 ⋯ 목록은 항목에 아이콘 칸이 없으므로, 통합 검색의 돋보기를 빼서 모든 글자를 같은 세로줄(왼쪽 12px)에서 시작합니다. */
 .header-more:popover-open > button > svg { display: none; }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .msg-action-btn):disabled,
@@ -1688,6 +1698,15 @@ input[type="checkbox"][role="switch"]:disabled,
 .mode-seg-btn:hover:not(:disabled) { color: var(--ink); }
 .mode-seg-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 640; box-shadow: var(--shadow-sm); }
 .mode-seg-btn:disabled { opacity: .4; }
+/* 접은 모드 버튼과 아래 시트(자동 방식): 620px 이하 공용 대상에서만 보입니다(아래 @media). 넓은 화면은 모드 칸 다섯 개 그대로입니다. */
+.mode-menu-wrap, .mode-menu-title { display: none; }
+.mode-menu:not(:popover-open) { display: none; }
+.mode-menu-trigger { display: inline-flex; align-items: center; gap: 4px; }
+.mode-menu-trigger svg { flex: none; color: var(--muted); }
+.mode-menu-name { font-weight: 640; }
+.mode-menu-hint { color: var(--muted); font-size: 12.5px; font-weight: 450; white-space: normal; }
+.mode-menu-item[aria-checked="true"] .mode-menu-name::after { content: " ✓"; color: var(--accent-ink); }
+.mode-menu-item:disabled { opacity: .5; }
 
 .computer-option { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-h); padding-inline: 7px; color: var(--body); font-size: 12px; white-space: nowrap; border-radius: 7px; border: 1px solid transparent; }
 .computer-option:has(input:checked) { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
@@ -2453,9 +2472,18 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   @media (prefers-color-scheme: dark) {
     :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
+  /* 모드 시트(자동 방식)도 세 목록과 같은 자리·가림막으로 아래쪽에 엽니다. */
+  .mode-menu:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px; }
+  .mode-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
+  :root[data-theme="dark"] .mode-menu::backdrop { background: rgba(7, 10, 15, 0.56); }
+  @media (prefers-color-scheme: dark) {
+    :root:is([data-theme="system"], :not([data-theme])) .mode-menu::backdrop { background: rgba(7, 10, 15, 0.56); }
+  }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { font-size: 15px; }
-  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
+  .mode-menu:popover-open > .mode-menu-item { font-size: 15px; }
+  .mode-menu:popover-open > .mode-menu-item .mode-menu-hint { font-size: 13px; }
+  .message-actions-title, .mode-menu-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
   .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
   .message-head > :is(.message-product, .message-model, .message-route, .message-activity, .message-latest) { order: 2; }
@@ -2485,6 +2513,11 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   /* 모드 칸 하나는 44px 이상(4차 D)입니다. 칸 사이 틈을 없애 390px에서도 보낼 대상 자리를 남깁니다. */
   .mode-segment { padding: 0; gap: 0; }
   .mode-seg-btn { min-height: var(--touch-h-sub); min-width: 44px; padding-inline: 4px; font-size: 13px; }
+  /* 공용 채팅으로 보낼 때(자동 방식): 모드 칸 다섯 개(220px)가 보낼 대상 자리를 빼앗지 않게, 지금 방식을 보여 주는 버튼 하나로 접고 아래 시트에서 고릅니다.
+     작업 세션을 대상으로 고른 때는 둘째 줄에 칸이 들어가므로 칸 그대로 둡니다. */
+  .composer-toolbar:not(:has(#clear-target-task:not([hidden]))) .mode-menu-wrap { display: inline-flex; }
+  .composer-toolbar:not(:has(#clear-target-task:not([hidden]))) #mode-segment { display: none; }
+  .mode-menu-trigger { padding-inline: 10px 8px; }
   /* 입력 아래 줄(4차 D): 모드 안내 문구는 화면에서 빼고(화면 읽기 프로그램 설명으로는 남김), 상태 글이 있을 때만 줄을 둡니다.
      폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼을 그대로 보입니다(S1). */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .mode-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

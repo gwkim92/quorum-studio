@@ -201,6 +201,18 @@
               </div>
             </div>
             <div class="send-controls">
+              <!-- 620px 이하에서 공용 채팅으로 보낼 때는 모드 칸 다섯 개 대신 지금 방식을 보여 주는 버튼 하나를 두고, 누르면 아래 시트에서 고릅니다(자동 방식). -->
+              <div class="mode-segment mode-menu-wrap">
+                <button type="button" id="mode-menu-trigger" class="mode-menu-trigger mode-seg-btn is-active" popovertarget="mode-menu" aria-haspopup="menu" aria-expanded="false" aria-label="실행 방식: 자동"><span id="mode-menu-current">자동</span><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg></button>
+              </div>
+              <div id="mode-menu" class="mode-menu" popover role="menu" aria-label="실행 방식">
+                <p class="mode-menu-title" aria-hidden="true">실행 방식</p>
+                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="true" data-mode="auto"><span class="mode-menu-name">자동</span><span class="mode-menu-hint">보낸 내용에 맞춰 논의·계획·작업 방식을 고릅니다.</span></button>
+                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="discuss"><span class="mode-menu-name">논의</span><span class="mode-menu-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span></button>
+                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="team"><span class="mode-menu-name">협업</span><span class="mode-menu-hint">세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.</span></button>
+                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="plan"><span class="mode-menu-name">계획</span><span class="mode-menu-hint">역할과 작업 범위를 정한 뒤 검토를 기다립니다.</span></button>
+                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="work"><span class="mode-menu-name">작업</span><span class="mode-menu-hint">담당자마다 새 작업 세션을 시작합니다.</span></button>
+              </div>
               <div class="mode-segment" id="mode-segment" role="group" aria-label="실행 모드 선택">
                 <button type="button" class="mode-seg-btn is-active" data-mode="auto" aria-pressed="true">자동</button>
                 <button type="button" class="mode-seg-btn" data-mode="discuss" aria-pressed="false">논의</button>

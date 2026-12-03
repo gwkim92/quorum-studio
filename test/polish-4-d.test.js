@@ -24,7 +24,8 @@ const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf(
 test('D: 도구 줄에는 보낼 대상, +, 모드 4칸, 보내기(실행 중에는 중단)만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
   const outside = toolbar.replace(tools, '');
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
-  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'mode', 'send', 'stop'],
+  // 자동 방식: 620px 이하 공용 대상에서 모드 칸을 접는 버튼(mode-menu-trigger)이 모드 칸 앞에 더해졌습니다. 시트 항목에는 id가 없습니다.
+  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'mode-menu-trigger', 'mode', 'send', 'stop'],
     '스플릿 보기·공용으로는 작업을 골랐을 때만, mode 선택은 화면 읽기 프로그램용(sr-only), 중단은 실행 중에만 보인다');
   // 자동 방식(자동 · 논의 · 협업 · 계획 · 작업)이 생겨 4칸에서 5칸이 됐습니다.
   assert.equal([...outside.matchAll(/class="mode-seg-btn/g)].length, 5);

@@ -1852,6 +1852,17 @@ function renderComposer() {
     if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
   }
 
+  // 좁은 화면의 접은 모드 버튼과 아래 시트(자동 방식): 칸과 같은 선택·꺼짐을 따릅니다. 시트 설명은 아래 hints의 공용 문구입니다.
+  const shortNames = { auto: '자동', discuss: '논의', team: '협업', plan: '계획', work: task ? '이어가기' : '작업' };
+  statusText($('mode-menu-current'), shortNames[mode.value]);
+  $('mode-menu-trigger').setAttribute('aria-label', '실행 방식: ' + shortNames[mode.value]);
+  for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
+    const opt = mode.querySelector(`[value="${item.dataset.mode}"]`);
+    item.disabled = Boolean(opt?.disabled);
+    item.title = !item.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
+    item.setAttribute('aria-checked', String(mode.value === item.dataset.mode));
+  }
+
   renderWorktrees(mode.value, task);
 
   const computerActive = Boolean(running() && room.run.computerUse);
@@ -1866,6 +1877,7 @@ function renderComposer() {
     plan: '역할과 작업 범위를 정한 뒤 검토를 기다립니다.',
     work: task ? '기존 작업 세션에서 파일을 수정할 수 있습니다.' : '담당자마다 새 작업 세션을 시작합니다.',
   };
+  for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) statusText(item.querySelector('.mode-menu-hint'), hints[item.dataset.mode]);
   $('mode-hint').textContent = computerActive ? '' : computer
     ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
@@ -3492,6 +3504,39 @@ $('studio-run-popout').onclick = () => {
   const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
   if (run) showRun(run);
 };
+
+// 좁은 화면의 모드 시트(자동 방식): 열면 지금 방식에 초점을 두고, 위아래 화살표·Home·End로 옮기며, 고르거나 Esc로 닫으면 버튼으로 초점을 돌립니다.
+const modeMenuItems = () => [...$('mode-menu').querySelectorAll('.mode-menu-item')].filter(item => !item.disabled);
+$('mode-menu').addEventListener('toggle', event => {
+  const open = event.newState === 'open';
+  $('mode-menu-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    const items = modeMenuItems();
+    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
+  } else if (document.activeElement === document.body || $('mode-menu').contains(document.activeElement)) {
+    $('mode-menu-trigger').focus();
+  }
+});
+$('mode-menu').addEventListener('keydown', event => {
+  const items = modeMenuItems();
+  const index = items.indexOf(document.activeElement);
+  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+  if (next === undefined || !items.length) return;
+  event.preventDefault();
+  items[(next + items.length) % items.length].focus();
+});
+for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
+  item.addEventListener('click', () => {
+    if (item.disabled) return;
+    $('mode').value = item.dataset.mode;
+    clearContinuation();
+    renderComposer();
+    $('mode-menu').hidePopover();
+    $('mode-menu-trigger').focus();
+  });
+}
+// 넓은 화면으로 바뀌면 접은 버튼이 사라지므로 열린 시트도 닫습니다.
+narrowScreen.addEventListener('change', () => { if (!narrowScreen.matches && $('mode-menu').matches(':popover-open')) $('mode-menu').hidePopover(); });
 
 for (const segBtn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
   segBtn.addEventListener('click', () => {

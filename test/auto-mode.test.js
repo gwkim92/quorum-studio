@@ -361,3 +361,23 @@ test('화면: 자동 칸이 맨 앞이고 기본 선택이며, 방을 바꾸거�
   assert.match(app, /if \(mode\.selectedOptions\[0\]\?\.disabled\) mode\.value = 'auto';/);
   assert.match(app, /btn\.setAttribute\('aria-pressed', String\(mode\.value === btn\.dataset\.mode\)\);/);
 });
+
+test('회귀 방지: 620px 이하 공용 대상에서는 모드 칸 다섯 개를 버튼 하나로 접어 보낼 대상 자리를 지킨다', async () => {
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
+  const shared = '.composer-toolbar:not(:has(#clear-target-task:not([hidden])))';
+  // 다섯 칸(44px × 5)이 그대로 보이면 390px에서 '공용 채팅' 선택이 36px로 줄어 글자가 잘렸습니다(main 77px).
+  assert(narrow.includes(shared + ' #mode-segment { display: none; }'), '좁은 화면 공용 대상에서는 모드 칸 묶음을 숨긴다');
+  assert(narrow.includes(shared + ' .mode-menu-wrap { display: inline-flex; }'), '대신 접은 버튼 하나를 보인다');
+  assert.match(css.slice(0, css.indexOf('@media (max-width: 620px)')), /\.mode-menu-wrap, \.mode-menu-title \{ display: none; \}/, '넓은 화면은 다섯 칸 그대로');
+  assert.doesNotMatch(narrow, /:has\(#clear-target-task:not\(\[hidden\]\)\) #mode-segment \{ display: none/, '작업 세션 대상에서는 칸을 그대로 둔다');
+  assert.match(html, /<button type="button" id="mode-menu-trigger" class="mode-menu-trigger mode-seg-btn is-active" popovertarget="mode-menu" aria-haspopup="menu" aria-expanded="false" aria-label="실행 방식: 자동">/);
+  assert.match(html, /<div id="mode-menu" class="mode-menu" popover role="menu" aria-label="실행 방식">/);
+  const items = [...html.matchAll(/class="mode-menu-item" role="menuitemradio" aria-checked="(true|false)" data-mode="([a-z]+)"/g)].map(m => [m[2], m[1]]);
+  assert.deepEqual(items, [['auto', 'true'], ['discuss', 'false'], ['team', 'false'], ['plan', 'false'], ['work', 'false']]);
+  assert.match(narrow, /\.mode-menu:popover-open \{ position: fixed; inset: auto 10px calc\(10px \+ env\(safe-area-inset-bottom, 0px\)\);/, '입력 도구 목록과 같은 아래 시트');
+  assert.match(app, /\$\('mode-menu-trigger'\)\.setAttribute\('aria-expanded', String\(open\)\);/);
+  assert.match(app, /\$\('mode-menu'\)\.hidePopover\(\);\n    \$\('mode-menu-trigger'\)\.focus\(\);/, '고르면 닫고 버튼으로 초점을 돌린다');
+});
