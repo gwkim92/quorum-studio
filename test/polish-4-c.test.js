@@ -36,7 +36,8 @@ test('C: 실행 요청문은 접힌 상태에서 한 줄이고 더 보기는 같
 test('C: Diff 머리는 파일 이름이 첫 줄 전체 폭이고 버튼은 다음 줄, 되돌리기는 줄 끝이다', () => {
   assert.match(rule(css, '.diff-header'), /display: grid; grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(rule(css, '.diff-restore-btn'), /margin-left: auto;/);
-  assert.match(rule(css, '.diff-header .code-copy'), /border-color: transparent; background: transparent;/, 'Diff 복사·크게 보기는 테두리 없는 버튼');
+  // 5차 C: Diff 복사·크게 보기는 테두리 없는 코드 복사 버튼에서 조용한 버튼으로 바뀌었다(test/polish-5-c.test.js).
+  assert.match(rule(css, '.diff-header-actions :is(.quiet-button, .diff-restore-btn)'), /min-height: var\(--control-h\);/);
   assert.match(diff, /head\.append\(titleWrap, right\);/);
 });
 

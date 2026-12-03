@@ -1348,9 +1348,21 @@ function renderTasks() {
     mark.setAttribute('aria-hidden', 'true');
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
-    const meta = node('span', 'task-meta', [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · '));
+    // 메타(5C)는 항목마다 앞에 구분점을 붙여 줄바꿈 단위로 묶습니다. 줄 처음에 오는 구분점은 styles.css가 왼쪽 밖으로 밀어 가립니다.
+    // 그래서 두 줄로 넘어가도 줄 끝이나 줄 처음에 구분점만 남지 않습니다.
+    const parts = [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ').split(' · ');
     const when = runDate(last?.at || task.createdAt);
-    if (when) meta.append(' · ', node('span', 'task-time', when));
+    const meta = node('span', 'task-meta');
+    const items = node('span', 'task-meta-items');
+    const metaItem = content => {
+      const item = node('span', 'task-meta-item');
+      item.append(node('span', 'task-meta-sep', '·'), content);
+      return item;
+    };
+    items.append(...parts.map(part => metaItem(node('span', 'task-meta-text', part))));
+    if (when) items.append(metaItem(node('span', 'task-time', when)));
+    meta.append(items);
+    meta.title = [...parts, when].filter(Boolean).join(' · ');
     info.append(node('span', 'task-title', task.title), meta);
     if (last) {
       const who = senderName(last);
@@ -1360,7 +1372,7 @@ function renderTasks() {
     }
     row.append(mark, info);
     const li = node('li', 'task-item' + (splitTaskId === task.id ? ' is-selected' : ''));
-    const followup = button('task-followup', '이어서 지시', () => selectTarget(task.id, true));
+    const followup = button('quiet-button task-followup', '이어서 지시', () => selectTarget(task.id, true));
     followup.dataset.taskId = task.id;
     followup.setAttribute('aria-label', task.title + ' 이어서 지시');
     li.append(row, followup);
@@ -2609,6 +2621,7 @@ function openTaskSplit(id) {
   if (!task) return;
   splitTaskId = id;
   $('split-task-draft').value = savedDraft(draftScope(room.id, id));
+  fitDraft($('split-task-draft'));
   $('split-task-write').checked = false;
   $('split-task-computer-use').checked = false;
   $('split-task-error').textContent = '';
@@ -3842,6 +3855,8 @@ $('task-draft').addEventListener('input', () => {
   if (splitTaskId === sessionTaskId) $('split-task-draft').value = value;
 });
 $('split-task-draft').addEventListener('input', () => {
+  // 스플릿 보기 입력칸(5C)도 본문 입력 상자와 같은 방식(field-sizing, 모르면 rows)으로 내용만큼 늘어납니다. 상한 6줄은 styles.css가 정합니다.
+  fitDraft($('split-task-draft'));
   if (!room || !taskById(splitTaskId)) return;
   const value = $('split-task-draft').value;
   keepDraft(draftScope(room.id, splitTaskId), value);
