@@ -16,6 +16,7 @@ import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
 import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
+import { createCaptureService } from './lib/screen-capture.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -30,6 +31,7 @@ const server = createServer();
 let store;
 let collaboration;
 let accounts;
+let captures;
 let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
@@ -250,6 +252,11 @@ server.on('request', async (req, res) => {
     const currentPort = server.address().port;
     const host = req.headers.host;
     if (host !== `127.0.0.1:${currentPort}` && host !== `localhost:${currentPort}`) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
+    // 에이전트 MCP 프로세스의 화면 캡처 요청입니다. 브라우저 요청은 받지 않고, 턴마다 발급한 토큰으로만 엽니다.
+    if (req.url === '/api/capture') {
+      if (shuttingDown || !captures) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await captures.handle(req, res);
+    }
     // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
     // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
     const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
@@ -636,9 +643,11 @@ server.listen(port, '127.0.0.1', async () => {
     await lock(lockFile);
     store = openStore(dataDir, { onState: broadcastStorage });
     accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
+    captures = createCaptureService({ dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture` });
+    captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent),
+      account: agent => accounts.runtime(agent), captures,
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {

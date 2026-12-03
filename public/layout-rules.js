@@ -137,7 +137,7 @@ const fileKinds = new Set(['reading', 'editing']);
 // 지금 활동이 대상과 다른 활동으로 바뀌었을 때(예: 파일 수정 뒤 생각 중) 대상 뒤에 붙이는 말입니다.
 const afterWords = {
   reading: '확인 후', editing: '수정 후', executing: '실행 후', searching: '검색 후',
-  tool: '사용 후', computer: '사용 후', delegate: '맡긴 뒤',
+  tool: '사용 후', computer: '사용 후', capture: '캡처 후', delegate: '맡긴 뒤',
 };
 
 // 서버는 활동 대상을 80자에서 표시 없이 자릅니다(lib/collaboration.js addTrace). 80자를 꽉 채운 값은 잘린 것으로 보고 끝에 '…'를 붙입니다.
