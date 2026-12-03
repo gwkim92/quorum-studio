@@ -645,7 +645,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 /* 사용량·알림·검색·설정 묶음: 넓은 화면에서는 popover 기본 모양을 지우고 그대로 늘어놓습니다. */
 .header-more { position: static; inset: auto; display: flex; align-items: center; gap: 4px; width: auto; height: auto; margin: 0; padding: 0; overflow: visible; border: 0; background: transparent; color: inherit; }
-.header-more-trigger { display: none; }
+.icon-button.header-more-trigger { display: none; }
 .search-mobile { align-items: center; gap: 8px; }
 
 /* 조용한 버튼(5차 보정 공용 값, D): 테두리는 투명하고 쉬는 상태에도 옅은 배경(--quiet-fill)이 있어 글자 라벨과 구분됩니다.
@@ -2502,7 +2502,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-body { left: 6px; right: 6px; }
   /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
   .workspace-actions { gap: 2px; }
-  .header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
+  .icon-button.header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
   .header-more:not(:popover-open) { display: none; }
   .header-more .search-mobile { display: flex; }
   /* ⋯ 목록 맨 앞의 에이전트 줄(4차 B): 에이전트마다 한 줄(모델·컨텍스트 사용률)과 진행자 선택을 두고, 아래 도구 버튼과 선으로 나눕니다.

@@ -91,3 +91,19 @@ test('리뉴얼: 이전 시도 접힘 알약은 점선 대신 실선 알약이�
   assert.doesNotMatch(app, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText/);
   assert.doesNotMatch(diff, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText/);
 });
+
+test('리뉴얼 회귀: 넓은 화면의 상단 바 더 보기(⋯) 버튼은 .icon-button 규칙에 밀리지 않고 숨는다', () => {
+  // .icon-button { display: inline-grid } 가 같은 우선순위의 .header-more-trigger { display: none } 뒤에 있으면 넓은 화면에서도 버튼이 보인다.
+  const narrowStart = css.indexOf('@media (max-width: 620px)');
+  const narrowCss = css.slice(narrowStart, css.indexOf('\n}\n', narrowStart));
+  const iconAt = css.indexOf('\n.icon-button {');
+  assert.notEqual(iconAt, -1, '.icon-button 기본 규칙이 있어야 한다');
+  assert.match(rule(css, '\n.icon-button'), /display: inline-grid;/);
+  const hide = /\n([^\s{}][^{}]*header-more-trigger[^{}]*) \{ display: none; \}/u.exec(css);
+  assert.ok(hide, '미디어 쿼리 밖에 더 보기 버튼을 숨기는 규칙이 있어야 한다');
+  const classes = selector => (selector.match(/\.[\w-]+/gu) || []).length;
+  assert.ok(classes(hide[1]) > 1 || hide.index > iconAt, `숨김 규칙(${hide[1]})이 .icon-button보다 우선해야 한다`);
+  const show = /\n {2}([^{}]*header-more-trigger[^{}]*) \{ display: inline-grid;/u.exec(narrowCss);
+  assert.ok(show, '좁은 화면에서는 더 보기 버튼을 다시 보인다');
+  assert.ok(classes(show[1]) >= classes(hide[1]), '좁은 화면 규칙이 넓은 화면 숨김 규칙보다 약하지 않다');
+});
