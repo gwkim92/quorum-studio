@@ -37,7 +37,7 @@ test('C: Diff 머리는 파일 이름이 첫 줄 전체 폭이고 버튼은 다�
   assert.match(rule(css, '.diff-header'), /display: grid; grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(rule(css, '.diff-restore-btn'), /margin-left: auto;/);
   // 5차 C: Diff 복사·크게 보기는 테두리 없는 코드 복사 버튼에서 조용한 버튼으로 바뀌었다(test/polish-5-c.test.js).
-  assert.match(rule(css, '.diff-header-actions :is(.quiet-button, .diff-restore-btn)'), /min-height: var\(--control-h\);/);
+  assert.match(rule(css, '.diff-restore-btn'), /min-height: var\(--control-h\);/);
   assert.match(diff, /head\.append\(titleWrap, right\);/);
 });
 

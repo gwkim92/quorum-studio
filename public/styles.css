@@ -1887,14 +1887,10 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .split-task-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .split-task-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
 .split-task-head-actions { display: flex; align-items: center; gap: 4px; }
-/* ← 목록(5C)은 아이콘이 붙은 조용한 버튼입니다. 공용 값과 같은 배치(inline-flex, 간격 5px)를 이 줄 안에서도 써서 아이콘 때문에 버튼이 높아지지 않게 합니다. */
-.split-task-head .quiet-button.has-icon { display: inline-flex; align-items: center; gap: 5px; }
-.split-task-head .has-icon svg { flex: none; }
 .split-task-meta-box { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .split-task-meta-box h3 { font-size: 13.5px; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; margin-bottom: 3px; }
 .split-task-messages { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 14px; padding: 14px; background: var(--paper); scrollbar-color: var(--line-strong) transparent; }
 .split-task-messages .message { grid-template-columns: 24px minmax(0, 1fr); gap: 9px; max-width: 100%; }
-.split-task-messages .message:not(.user)::after { left: 11px; top: 32px; }
 .split-task-messages .message.user { display: flex; justify-content: flex-end; max-width: 88%; }
 .split-task-messages .avatar { width: 24px; height: 24px; font-size: 12px; border-radius: 6px; }
 .split-task-messages .message-head { padding: 0 0 4px; min-height: 20px; }
@@ -1968,9 +1964,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   font-size: var(--text-min);
   font-weight: 680;
 }
-/* Diff 도구 줄(5C): Diff 복사·크게 보기는 조용한 버튼(.quiet-button 기본 규칙은 D의 것), 되돌리기는 위험 색 그대로 두고
-   한 줄 안에서 높이를 같게 맞춥니다(620px 이하는 아래 .inspector·#run-dialog 규칙이 둘 다 40px로 올립니다). */
-.diff-header-actions :is(.quiet-button, .diff-restore-btn) { min-height: var(--control-h); padding-block: 0; }
+/* Diff 도구 줄(5C): Diff 복사·크게 보기는 조용한 버튼(기본 규칙 28px), 되돌리기는 위험 색 그대로 두고 같은 28px입니다
+   (620px 이하는 아래 .inspector·#run-dialog 규칙이 둘 다 40px로 올립니다). 복사된 동안만 강조색입니다. */
 .diff-header-actions .quiet-button.copied { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
 .diff-restore-btn:hover { filter: brightness(0.95); }
 /* 패널의 Diff 본문(C)은 창 높이에서 위 요소 몫(약 300px)을 뺀 만큼 보입니다(1440×900에서 600px). */
@@ -2448,6 +2443,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message-trace summary { padding-block: 11px; }
   /* 오른쪽 패널·실행 기록 창(G3): 누를 수 있는 것은 모두 40px 이상입니다. */
   .inspector :is(button, select, summary, .checkbox-field, .computer-option, input:not([type="checkbox"])), #run-dialog :is(button, summary) { min-height: var(--touch-h-sub); }
+  /* 작업 세션 창(5C): 세션 초기화·마지막 메시지로(조용한 버튼)와 작업 다시 실행·중단(보조 버튼)도 터치 높이 40px 이상입니다. */
+  #task-dialog :is(.quiet-button, .secondary) { min-height: var(--touch-h-sub); }
   .member-card { --member-row-h: var(--touch-h-sub); }
   .member-more-summary { width: var(--touch-h-sub); }
   .member-head-row { padding-right: var(--touch-h-sub); }
