@@ -91,6 +91,13 @@ test('capture size, wait and page options stay within the fixed limits', () => {
   assert.throws(() => captureOptions(null), error => error.status === 400);
 });
 
+test('capture limit errors use the right particle for each field', () => {
+  const message = input => { try { captureOptions({ url: 'http://localhost/', ...input }); } catch (error) { return error.message; } };
+  assert.equal(message({ width: 3000 }), '너비(width)는 320~2560 사이 정수로 입력하세요.');
+  assert.equal(message({ height: 100 }), '높이(height)는 320~2000 사이 정수로 입력하세요.');
+  assert.equal(message({ waitMs: 20000 }), '대기 시간(waitMs)은 0~10000 사이 정수로 입력하세요.');
+});
+
 test('a turn token works only while the turn is open and saves the PNG under the data folder', async t => {
   const host = await captureHost(t);
   const seen = [];
