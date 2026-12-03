@@ -872,7 +872,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   margin: 10px 0 6px;
 }
 .day-divider::before, .day-divider::after { content: ""; height: 1px; background: var(--line); flex: 1; }
-.messages { display: grid; gap: 22px; }
+/* 열은 칸 폭을 넘지 않습니다(minmax(0, 1fr)). 그렇지 않으면 긴 과제 제목(한 줄 말줄임) 하나가 대화 열 전체를 화면 밖으로 넓힙니다. */
+.messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
 
 /* Editorial Thread (Agents) & Sleek Bubble (User) */
 .message {
@@ -1355,8 +1356,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .run-live-agent { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: baseline; gap: 6px; padding-block: 2px; font-size: var(--text-min); }
 .run-live-agent-name { font-weight: 700; color: var(--ink); }
 .run-live-phase { color: var(--muted); }
-/* 진행 중 과제(상태 상자): 머리줄의 '과제 2/3'은 단계 바로 옆, 경과 시간은 오른쪽 끝입니다.
-   줄마다 [담당][과제 제목 · 지금 하는 일][최근 신호] 한 줄이고, 좁으면 제목부터 줄이고 하는 일도 말줄임합니다. 전체는 줄의 title로 봅니다. */
+/* 진행 중 과제(상태 상자): 머리줄의 '과제 2/3'은 단계 바로 옆, 전체 시간('전체 1분 3초')은 오른쪽 끝입니다.
+   줄마다 [담당][과제 제목 · 지금 하는 일][마지막 활동 시각] 한 줄이고, 좁으면 제목부터 줄이고 하는 일도 말줄임합니다. 전체는 줄의 title로 봅니다. */
 .run-live-count { margin-right: auto; }
 .run-live-activity { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; }
 .run-live-title { flex: 0 1 auto; min-width: 3em; max-width: 55%; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 650; }
@@ -1366,9 +1367,13 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .run-live-agent.is-task:not(.is-running) .run-live-title { max-width: none; }
 .run-live-agent.is-task:not(.is-running) .run-live-doing { flex: none; }
 .run-live-target { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.run-live-agent.is-done .run-live-doing { color: var(--accent-ink); }
+.run-live-agent.is-done :is(.run-live-title, .run-live-doing) { color: var(--muted); }
 .run-live-agent:is(.is-failed, .is-unverified) .run-live-doing { color: var(--red); }
 .run-live-agent:is(.is-queued, .is-stopped, .is-skipped) .run-live-doing { color: var(--muted); }
+/* 지금 도는 줄이 한눈에 보이게: 도는 줄은 이름 앞에 상태 점(.state-dot과 같은 6px 강조색), 대기 과제 이름은 굵기 400 보조 색입니다. */
+.run-live-agent.is-queued .run-live-title { font-weight: 400; color: var(--muted); }
+.run-live-agent.is-running > .run-live-agent-name { display: inline-flex; align-items: center; gap: 4px; }
+.run-live-agent.is-running > .run-live-agent-name::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .run-live-more { display: block; color: var(--muted); }
 
 /* 대화의 진행 중 과제 카드: 메시지 모양(아바타·머리 줄·작업 라벨·스플릿 보기)을 그대로 쓰고,
@@ -1376,14 +1381,14 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .live-tasks { margin-top: 22px; }
 .live-task-box { margin: 2px 0 0; border-radius: 9px; background: var(--surface-2); }
 .live-task-box { min-width: 0; }
-.live-task-box > .trace-list { max-height: none; overflow: visible; }
+/* 열이 상자 폭을 넘지 않아야 긴 명령 줄이 상자 오른쪽 끝에서 '…'로 끝납니다(열 폭이 정해지지 않으면 줄 전체 길이로 넓어집니다). */
+.live-task-box > .trace-list { grid-template-columns: minmax(0, 1fr); max-height: none; overflow: visible; }
 .live-task-trace > .trace-item { min-width: 0; }
 .live-task-trace .trace-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .live-task-trace .trace-label { font-weight: 620; color: var(--muted); }
 .live-task-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  /* 몇 줄을 보일지는 app.js fitPreview가 폭을 재어 정합니다(넓은 화면 1줄, 620px 이하 2줄). 높이 상한은 잴 수 없을 때의 안전장치입니다. */
+  max-height: calc(1.45em + 14px);
   overflow: hidden;
   padding: 7px 10px;
   color: var(--muted);
@@ -1391,6 +1396,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.live-task-writing { font-weight: 620; }
 .live-task-trace:not([hidden]) + .live-task-preview { border-top: 1px solid var(--line); }
 .message-activity.is-idle { background: var(--surface-2); border-color: transparent; color: var(--muted); }
 .message-activity.is-idle::before { animation: none; }
@@ -1787,7 +1793,7 @@ input[type="checkbox"][role="switch"]:disabled,
 /* 입력 아래 안내 줄(5차 D): 글자가 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 10px + 입력란 5px)에서 시작합니다. */
 .composer-meta { min-height: 22px; padding: 6px 16px 0; display: flex; gap: 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
 /* 입력 아래 상태 글(5차 보정 D): 눌러지지 않으므로 글자는 본문 색이고, 앞의 6px 강조색 점으로 상태임을 알립니다. 오류는 글자와 점 모두 빨강입니다. */
-.status-line { color: var(--body); text-align: right; }
+.status-line { margin-left: auto; color: var(--body); text-align: right; }
 .status-line:not(:empty) { display: inline-flex; align-items: baseline; gap: 6px; }
 .status-line:not(:empty)::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .status-line.error { color: var(--red); }
@@ -2480,11 +2486,20 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .messages { gap: 18px; }
   .live-tasks { margin-top: 18px; }
   /* 390px의 가운데 칸(약 200px)에는 과제 제목과 파일 이름·활동이 한 줄에 들어가지 않습니다. 도는 과제 줄만 두 줄로 두어
-     첫 줄은 제목, 둘째 줄은 지금 하는 일(대상 먼저)입니다. 나머지 줄은 한 줄 그대로입니다. */
-  .run-live-agent.is-running .run-live-activity { flex-wrap: wrap; }
-  .run-live-agent.is-running .run-live-title { flex: 1 1 100%; max-width: none; }
-  .run-live-agent.is-running .run-live-activity > .run-live-phase { display: none; }
-  .run-live-agent.is-running .run-live-doing { flex: 1 1 100%; }
+     첫 줄은 제목, 둘째 줄은 지금 하는 일(대상 먼저)과 마지막 활동 시각입니다. 나머지 줄은 한 줄 그대로입니다. */
+  .run-live-agent.is-task.is-running .run-live-activity { flex-wrap: wrap; }
+  .run-live-agent.is-task.is-running .run-live-title { flex: 1 1 100%; max-width: none; }
+  .run-live-agent.is-task.is-running .run-live-activity > .run-live-phase { display: none; }
+  /* 기준 폭 1px: 0이면 제목 줄 끝에 폭 0으로 붙어 사라지므로, 제목(100%) 다음 줄로 넘어가 시각 앞 남은 폭을 다 씁니다. */
+  .run-live-agent.is-task.is-running .run-live-doing { flex: 1 1 1px; }
+  /* 마지막 활동 시각은 오른쪽 칸 대신 지금 하는 일 뒤에 붙습니다(app.js placeAge). 참여자 줄은 한 줄에 안 들어가면 다음 줄 오른쪽으로 내려갑니다. */
+  .run-live-agent { grid-template-columns: 46px minmax(0, 1fr); }
+  .run-live-agent:not(.is-task) .run-live-activity { flex-wrap: wrap; }
+  .run-live-activity > .run-live-age { flex: none; margin-left: auto; padding-left: 8px; }
+  .live-task-preview { max-height: calc(2.9em + 14px); }
+  /* 대기 카드는 머리 줄 한 줄입니다. 과제 제목은 화면 읽기 프로그램용으로 남기고, 빈 활동 상자와 버튼은 두지 않습니다. */
+  .live-task.is-queued .message-task-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .live-task.is-queued :is(.live-task-box, .message-task) { display: none; }
   /* 에이전트 메시지(4차 A): 아바타는 이름 줄 안 20px, 본문은 들여쓰지 않고 열 폭을 다 씁니다. 세로선은 두지 않습니다. */
   .message { max-width: 100%; }
   .message:not(.user) { display: block; }
@@ -2533,7 +2548,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message-actions-title, .mode-menu-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
   .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
-  .message-head > :is(.message-product, .message-model, .message-route, .message-activity, .message-latest) { order: 2; }
+  /* 상태 배지는 넓은 화면과 같이 이름 바로 뒤 첫 줄에 둡니다(이름 · 과제 n/3 · 배지 · 시각). */
+  .message-head > :is(.message-product, .message-model, .message-route, .message-latest) { order: 2; }
   .composer-area { padding: 6px 12px 9px; }
   /* 입력 영역(C1): 입력란, [보낼 대상][+][모드][전송] 한 줄의 2단으로 100px 안에 둡니다. 작업을 고르면 대상이 한 줄을 차지합니다. 16px 글자는 iOS의 입력 확대를 막습니다. */
   .composer { padding: 6px; border-radius: 14px; }

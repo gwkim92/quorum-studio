@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  activityParts, activityTarget, activityText, previewTail, runTasks, taskCard, taskCount, taskRow, taskState, visibleTaskRows,
+  activityParts, activityTarget, activityText, composeStage, fitTail, liveStageText, previewText, resultBadge, runTasks, taskCard,
+  taskCount, taskRow, taskState, visibleTaskRows,
 } from '../public/layout-rules.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
@@ -22,6 +23,10 @@ test('활동 대상: 파일은 이름만 보이고 전체 경로는 title, 명�
   assert.equal(activityTarget('src/components/', 'reading').text, 'components');
   assert.equal(activityTarget('  ', 'editing'), null);
   assert.equal(activityTarget(undefined, 'editing'), null);
+  // 서버가 80자에서 자른 명령은 끝에 …를 붙여 잘렸음을 보인다.
+  const long = 'npm test -- --test-name-pattern="live progress shows task rows and cards in order"'.slice(0, 80);
+  assert.equal(activityTarget(long, 'executing').text, long + '…');
+  assert.equal(activityTarget('npm test', 'executing').text, 'npm test');
 });
 
 test('지금 하는 일: 같은 활동이면 [활동 대상], 활동이 바뀌었으면 [대상 ~후 활동], 끝난 활동에는 대상을 붙이지 않는다', () => {
@@ -83,10 +88,13 @@ test('상태 상자의 과제 줄: 진행 중은 지금 하는 일, 대기는 �
   const other = taskRow({ task: running, order: 1, progress: { ...progress, taskId: 'another' } });
   assert.equal(activityText(other.activity), '진행 중');
   assert.equal(other.signal, false);
+  // 대기 과제: 바로 다음이면 '다음 차례', 그 뒤는 머리줄 '과제 3/3'과 같은 번호.
+  assert.deepEqual(pick(taskRow({ task: task('queued'), order: 2, next: true })), { state: 'queued', status: '다음 차례', note: '' });
   assert.deepEqual(pick(taskRow({ task: task('queued'), order: 3 })), { state: 'queued', status: '3번째 차례', note: '' });
-  assert.deepEqual(pick(taskRow({ task: task('done'), order: 1, duration: '2분 13초' })), { state: 'done', status: '완료 2분 13초', note: '' });
-  assert.deepEqual(pick(taskRow({ task: task('error'), order: 2, duration: '40초' })), { state: 'failed', status: '실패 40초', note: '' });
-  assert.deepEqual(pick(taskRow({ task: task('stopped'), order: 2, duration: '5초' })), { state: 'stopped', status: '중단됨 5초', note: '' });
+  assert.deepEqual(pick(taskRow({ task: task('done'), order: 1, duration: '2분 13초' })), { state: 'done', status: '2분 13초 만에 완료', note: '' });
+  assert.deepEqual(pick(taskRow({ task: task('error'), order: 2, duration: '40초' })), { state: 'failed', status: '40초 만에 실패', note: '' });
+  assert.deepEqual(pick(taskRow({ task: task('stopped'), order: 2, duration: '5초' })), { state: 'stopped', status: '5초 만에 중단', note: '' });
+  assert.equal(taskRow({ task: task('unverified'), order: 2, duration: '9초' }).status, '9초 만에 끝남 · 확인 필요');
   assert.equal(taskRow({ task: task('done'), order: 1 }).status, '완료', '걸린 시간을 모르면 상태만');
   assert.deepEqual(pick(taskRow({ task: task('stopped', { attempts: 0 }), order: 3 })), { state: 'skipped', status: '시작 전 중단', note: '' });
 });
@@ -98,19 +106,56 @@ test('상태 상자 줄이 많으면 끝난 과제부터 빼고, 그래도 많�
   assert.deepEqual(visibleTaskRows(['running', 'queued', 'queued', 'queued', 'queued', 'queued']), { indexes: [0, 1, 2, 3], hidden: 2 });
 });
 
-test('쓰는 중인 글은 끝부분만 남기고 앞을 줄인다', () => {
-  assert.equal(previewTail('  짧은\n글  '), '짧은 글');
-  const long = '가'.repeat(100) + '나'.repeat(100);
-  const tail = previewTail(long, 50);
-  assert.equal(tail.length, 50);
-  assert(tail.startsWith('…') && tail.endsWith('나'));
-  assert.equal(previewTail(undefined), '');
+test('쓰는 중인 글은 칸에 들어가는 끝부분만 보이고, 넘칠 때만 단어 경계에서 자르고 …를 붙인다', () => {
+  assert.equal(previewText('  짧은\n글  '), '짧은 글');
+  assert.equal(previewText(undefined), '');
+  // 아주 긴 글은 끝쪽만(단어 경계에서) 남긴다.
+  const words = Array.from({ length: 300 }, (_, index) => '단어' + index).join(' ');
+  const kept = previewText(words, 100);
+  assert(kept.length <= 100 && kept.endsWith('단어299') && kept.startsWith('단어'));
+
+  // 칸 폭은 화면이 잰다. 여기서는 글자 수로 흉내 낸다.
+  const within = max => text => text.length <= max;
+  assert.equal(fitTail('짧은 글', within(20)), '짧은 글', '들어가면 그대로, …도 없다');
+  const fitted = fitTail('진행 상태 갱신 테스트를 보강하고 결과를 정리하는 중입니다', within(20));
+  assert.equal(fitted, '…보강하고 결과를 정리하는 중입니다');
+  assert(fitted.length <= 20);
+  // 단어 중간에서 끊지 않는다: … 뒤는 원래 글의 단어 시작이다.
+  assert(' 진행 상태 갱신 테스트를 보강하고 결과를 정리하는 중입니다'.includes(' ' + fitted.slice(1)));
+  // 마지막 단어 하나도 안 들어가면 그 단어를 글자 단위로 자른다.
+  assert.equal(fitTail('npm test -- --test-name-pattern=진행상태갱신', within(10)), '…' + '--test-name-pattern=진행상태갱신'.slice(-9));
+  assert.equal(fitTail('', within(5)), '');
+});
+
+test('결과 메시지 표시: 과제 차례와 상태 · 걸린 시간, 실행 기록이 없으면 상태만', () => {
+  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '과제 1/3', badge: '완료 · 15초' });
+  assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '과제 3/3', badge: '실패 · 40초' });
+  assert.equal(resultBadge({ entry: { error: true }, task: { status: 'unverified' }, order: 2, total: 3 }).badge, '확인 필요');
+  assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } }, order: 2, total: 3, duration: '5초' }).badge, '중단 · 5초');
+  // 예전 기록(실행을 찾지 못함)과 과제 하나뿐인 실행에는 차례를 쓰지 않는다.
+  assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료' });
+  assert.equal(resultBadge({ entry: {}, order: 1, total: 1, duration: '3초' }).order, '');
+});
+
+test('입력창 아래 표시는 끝난 실행의 과제 수를 적고, 상태 상자 머리줄은 화면에 보이는 말로 쓴다', () => {
+  const tasks = ['done', 'done', 'done'].map(status => ({ status }));
+  assert.deepEqual(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }), { text: '과제 3개 완료', error: false });
+  assert.deepEqual(composeStage({ run: { status: 'partial', stage: '작업 일부 완료' }, tasks: [...tasks.slice(0, 2), { status: 'error' }] }),
+    { text: '과제 3개 중 2개 완료', error: true });
+  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료', requestedMode: 'auto', mode: 'work' }, tasks }).text, '자동 · 작업 · 과제 3개 완료');
+  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' } }).text, '작업 완료', '과제가 없으면 그대로');
+  assert.equal(liveStageText('하위 세션에서 작업 중'), '나눠서 작업 중');
+  assert.equal(liveStageText('하위 세션 준비 중'), '작업 준비 중');
+  assert.equal(liveStageText('하위 세션 응답 중'), '작업 대화에서 답하는 중');
+  assert.equal(liveStageText('진행자가 판단 중'), '진행자가 판단 중');
+  assert.equal(liveStageText(undefined), '');
 });
 
 test('과제 카드는 대기 → 진행 중 → (결과 메시지로 바뀜) 순서로 바뀌고, 시작 못 한 과제는 시작 전 중단으로 남는다', () => {
   const trace = [1, 2, 3, 4, 5].map(n => ({ kind: n === 5 ? 'editing' : 'reading', label: n % 2 ? '파일 확인 중' : '파일 확인', detail: '/repo/f' + n + '.js', at: '2026-12-03T01:00:0' + n + '.000Z' }));
-  const queued = taskCard({ task: task('queued'), order: 2, total: 3, live: true });
-  assert.deepEqual([queued.state, queued.badge, queued.order, queued.active, queued.trace.length, queued.preview], ['queued', '대기 · 2번째 차례', '2/3', false, 0, '']);
+  const queued = taskCard({ task: task('queued'), order: 2, total: 3, next: true, live: true });
+  assert.deepEqual([queued.state, queued.badge, queued.order, queued.active, queued.trace.length, queued.preview], ['queued', '대기 · 다음 차례', '2/3', false, 0, '']);
+  assert.equal(taskCard({ task: task('queued'), order: 3, total: 3, live: true }).badge, '대기 · 3번째 차례');
 
   const running = task('running');
   const progress = { kind: 'executing', label: '명령 실행 중', taskId: running.id };
@@ -150,9 +195,20 @@ test('화면 구조: 상태 상자 머리줄의 과제 수, 대화 아래 과제
   // 경로·명령은 textContent로만 넣는다.
   const block = app.slice(app.indexOf('function appendActivity'), app.indexOf('function renderLiveTasks'));
   assert.doesNotMatch(block, /innerHTML|insertAdjacentHTML/);
-  // 줄은 한 줄로 말줄임한다. 390px에서는 도는 과제 줄만 두 줄(제목 / 지금 하는 일)이다.
+  // 줄은 한 줄로 말줄임한다. 390px에서는 도는 과제 줄만 두 줄(제목 / 지금 하는 일 · 마지막 활동 시각)이다.
   assert.match(css, /\.run-live-activity \{ display: flex; min-width: 0; overflow: hidden; white-space: nowrap; \}/);
-  assert.match(css, /\.run-live-agent\.is-running \.run-live-activity \{ flex-wrap: wrap; \}/);
+  assert.match(css, /\.run-live-agent\.is-task\.is-running \.run-live-activity \{ flex-wrap: wrap; \}/);
+  // 시간 문구는 모든 폭에서 같다: 머리줄 '전체 N초', 줄 '마지막 활동 N초 전', 카드 'N초째'. 줄인 문구는 없다.
+  assert.match(app, /run: '전체 ' \+ elapsed/);
+  assert.match(app, /signal: '마지막 활동 ' \+ elapsed \+ ' 전'/);
+  assert.doesNotMatch(app, /signal-short|최근 신호/);
+  // 배지는 모든 폭에서 이름 묶음 바로 뒤, 시각 앞이다(좁은 화면에서도 둘째 줄로 보내지 않는다).
+  assert.match(app, /head\.append\(activity, time\)/);
+  assert.doesNotMatch(css, /\.message-head > :is\([^)]*\.message-activity[^)]*\) \{ order: 2; \}/);
+  // 대기 카드에는 스플릿 보기가 없고, 620px 이하에서는 머리 줄 한 줄이다.
+  assert.match(css, /\.live-task\.is-queued :is\(\.live-task-box, \.message-task\) \{ display: none; \}/);
+  // 입력창 아래 상태 글은 모든 폭에서 오른쪽이다.
+  assert.match(css, /\.status-line \{ margin-left: auto;/);
   // 실시간 갱신은 200ms 간격으로 모아 그린다.
   assert.match(app, /Math\.max\(0, 200 - \(performance\.now\(\) - liveRenderAt\)\)/);
 });
