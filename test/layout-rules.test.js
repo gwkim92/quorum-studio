@@ -93,3 +93,40 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
     '좁은 화면에서 가린 시킨 일은 화면 읽기 프로그램에는 남는다');
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
+
+test('채팅 열·상단 바·사이드바의 글자는 12px 이상이고, 보조 글자 색은 대비 4.5:1 이상인 값이다', () => {
+  const main = css.slice(0, css.indexOf('/* Right Context Studio Panel'));
+  const small = [...main.matchAll(/([^{}\n]+)\{[^}]*font-size: (\d+(?:\.\d+)?)px/g)].filter(match => Number(match[2]) < 12).map(match => match[1].trim());
+  assert.deepEqual(small, [], '12px 미만 글자 크기가 없다');
+  assert.match(css.slice(0, css.indexOf(':root[data-theme="dark"]')), /--muted: #65656e;/);
+  assert.equal(css.match(/--muted: #9a9aa6;/g)?.length, 2, '다크(직접 선택·시스템) 두 곳 모두 바꾼다');
+  assert.equal(css.match(/--sidebar-muted: #9a9aa6;/g)?.length, 2);
+  assert.match(css, /textarea::placeholder, input::placeholder \{ color: var\(--muted\); opacity: 1; \}/);
+});
+
+test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) 뒤의 목록으로 모으고 키보드로도 연다', () => {
+  assert.match(app, /actions\.popover = 'auto';/);
+  assert.match(app, /menu\.setAttribute\('popovertarget', actions\.id\);/, '버튼과 목록을 popovertarget으로 잇는다(키보드·화면 읽기 프로그램에서 펼침 상태가 전달된다)');
+  assert.match(app, /menu\.setAttribute\('aria-label', sheetName \+ ' 동작 열기'\);/);
+  assert.match(narrowCss, /\.message-actions:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(narrowCss, /\.message-menu-trigger \{ display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/);
+  assert.match(rule(css, '.message-actions-title, .message-menu-trigger'), /display: none;/, '넓은 화면에서는 ⋯ 버튼 없이 마우스를 올리면 버튼이 보인다');
+  assert.match(narrowCss, /\.message-head:has\(> \.message-product\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '역할 라벨은 이름 다음 줄에 둔다');
+});
+
+test('좁은 화면의 상단 바는 사용량·알림·검색·설정을 더 보기 목록으로 모으고, 스튜디오 패널 버튼은 밖에 둔다', () => {
+  const more = html.slice(html.indexOf('<div id="header-more"'), html.indexOf('</div>', html.indexOf('<div id="header-more"')));
+  assert.match(more, /popover/);
+  for (const id of ['open-usage', 'toggle-notify', 'open-run-search-mobile', 'open-settings']) assert.match(more, new RegExp('id="' + id + '"'));
+  assert.doesNotMatch(more, /toggle-inspector/);
+  assert.match(html, /id="header-more-trigger" popovertarget="header-more" aria-label="[^"]+"/);
+  assert.match(narrowCss, /\.header-more:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(rule(css, '.header-more-trigger'), /display: none;/);
+});
+
+test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40px 이상이다', () => {
+  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.room-link[^)]*\.theme-opt\) \{ min-height: var\(--touch-h-sub\); \}/);
+  assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
+  assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
+  assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\);/);
+});

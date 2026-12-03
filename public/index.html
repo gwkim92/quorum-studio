@@ -87,10 +87,14 @@
           <div id="workspace-detail" class="workspace-detail">채팅방을 불러오는 중입니다.</div>
         </div>
         <div class="workspace-actions">
-          <button type="button" class="quiet-button usage-button" id="open-usage">사용량</button>
-          <button type="button" class="quiet-button notify-button" id="toggle-notify" aria-pressed="false" hidden>알림</button>
-          <button type="button" class="icon-button mobile-only" id="open-run-search-mobile" aria-label="통합 검색" title="통합 검색"><svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-          <button type="button" class="quiet-button" id="open-settings" hidden>설정</button>
+          <!-- 620px 이하에서는 방 제목 자리를 넓히려고 사용량·알림·검색·설정을 '더 보기' 버튼 뒤의 목록(popover)으로 모읍니다. -->
+          <button type="button" class="icon-button header-more-trigger" id="header-more-trigger" popovertarget="header-more" aria-label="더 보기: 사용량 · 알림 · 통합 검색 · 설정"><span aria-hidden="true">⋯</span></button>
+          <div id="header-more" class="header-more" popover role="group" aria-label="방 도구">
+            <button type="button" class="quiet-button usage-button" id="open-usage">사용량</button>
+            <button type="button" class="quiet-button notify-button" id="toggle-notify" aria-pressed="false" hidden>알림</button>
+            <button type="button" class="quiet-button mobile-only search-mobile" id="open-run-search-mobile"><svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>통합 검색</span></button>
+            <button type="button" class="quiet-button" id="open-settings" hidden>설정</button>
+          </div>
           <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="스튜디오 패널" aria-expanded="false" aria-controls="inspector">▤</button>
         </div>
       </header>

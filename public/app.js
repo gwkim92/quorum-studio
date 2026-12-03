@@ -18,6 +18,9 @@ function fitDraft(textarea = $('draft')) {
   textarea.rows = draftRows({ scrollHeight: textarea.scrollHeight, lineHeight: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) });
 }
 
+// 메시지마다 붙는 동작 목록(popover)의 id 번호입니다.
+let messageActionSeq = 0;
+
 // 좁은 화면에서 멘션·이미지·컴퓨터 사용을 모은 목록이 열려 있으면 닫습니다.
 function closeComposerTools() {
   const tools = $('composer-tools');
@@ -578,11 +581,20 @@ function messageNode(item, enableActions = false) {
   if (item.computerUse) head.append(node('span', 'message-route', '컴퓨터 사용 요청'));
 
   if (enableActions) {
+    // 넓은 화면에서는 메시지에 마우스를 올리거나 초점이 가면 버튼이 그대로 보입니다.
+    // 620px 이하에서는 같은 버튼 묶음이 메시지당 버튼 하나(⋯) 뒤의 아래쪽 목록(popover)이 됩니다.
     const actions = node('div', 'message-actions');
+    const sheetName = item.author === 'user' ? '내 메시지' : person.name + ' 메시지';
+    actions.id = 'message-actions-' + (++messageActionSeq);
+    actions.popover = 'auto';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', sheetName + ' 동작');
+    const closeActions = () => { if (actions.matches(':popover-open')) actions.hidePopover(); };
     const copyBtn = button('msg-action-btn', '복사', async () => {
       const text = article.querySelector('.message-body')?.dataset.text || item.text || '';
       if (!text || !(await copyText(text))) return;
       copyBtn.textContent = '복사됨 ✓';
+      setTimeout(closeActions, 900);
       setTimeout(() => { copyBtn.textContent = '복사'; }, 1400);
     });
     const quoteBtn = button('msg-action-btn', '인용', () => {
@@ -595,14 +607,24 @@ function messageNode(item, enableActions = false) {
       draft.value = prefix + draft.value;
       if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
       fitDraft(draft);
+      closeActions();
       draft.focus();
       draft.setSelectionRange(draft.value.length, draft.value.length);
     });
-    actions.append(copyBtn, quoteBtn);
+    actions.append(node('p', 'message-actions-title', sheetName), copyBtn, quoteBtn);
     if (agentIds.includes(item.author)) {
-      actions.append(button('msg-action-btn', '@' + person.name, () => mention(item.author)));
+      actions.append(button('msg-action-btn', '@' + person.name, () => {
+        closeActions();
+        mention(item.author);
+      }));
     }
-    head.append(actions);
+    const menu = node('button', 'message-menu-trigger');
+    menu.type = 'button';
+    menu.setAttribute('popovertarget', actions.id);
+    menu.setAttribute('aria-label', sheetName + ' 동작 열기');
+    menu.append(node('span', '', '⋯'));
+    menu.firstChild.setAttribute('aria-hidden', 'true');
+    head.append(menu, actions);
   }
 
   const body = node('div', 'message-body');
@@ -2290,9 +2312,10 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
     }
     if (fromSearch) {
       runSearchDialog.close();
+      // 좁은 화면의 검색 버튼은 '더 보기' 목록 안에 있으므로, 목록이 닫혀 있으면 '더 보기' 버튼으로 초점을 돌립니다.
       const desktop = $('open-run-search');
-      (window.getComputedStyle(desktop).visibility === 'hidden' || $('open-run-search-mobile').getClientRects().length
-        ? $('open-run-search-mobile') : desktop).focus();
+      const mobile = $('open-run-search-mobile').getClientRects().length ? $('open-run-search-mobile') : $('header-more-trigger');
+      (window.getComputedStyle(desktop).visibility === 'hidden' || narrowScreen.matches ? mobile : desktop).focus();
     }
     if (run) showRun(run);
     // 검색한 메시지로 이동합니다. 접힌 참여자 의견 안이면 펼친 뒤 이동합니다.
@@ -3257,10 +3280,14 @@ $('split-task-draft').addEventListener('input', () => {
   if (sessionTaskId === splitTaskId) $('task-draft').value = value;
 });
 
-// 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록이 열려 있으면 닫습니다.
+// 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록(입력 도구·메시지 동작·더 보기)이 열려 있으면 닫습니다.
 narrowScreen.addEventListener('change', () => {
-  closeComposerTools();
+  for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
   renderComposer();
+});
+// 좁은 화면의 '더 보기' 목록에서 항목을 누르면 목록을 닫고 원래 동작(창 열기 등)을 이어갑니다.
+$('header-more').addEventListener('click', event => {
+  if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();
 });
 
 renderNotifyButton();
