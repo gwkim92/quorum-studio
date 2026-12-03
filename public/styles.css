@@ -445,10 +445,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   transition: background .12s ease, border-color .12s ease;
 }
 .room-link:hover { background: var(--sidebar-hover); }
+/* 선택된 방은 배경·테두리·왼쪽 막대로 구분하고 글자 굵기는 바꾸지 않습니다(4차 B). 굵게 하면 영문 제목이 더 넓어져 선택 안 된 때보다 짧게 잘립니다. */
 .room-link[aria-current="page"] {
   background: var(--sidebar-active);
   border-color: var(--line-strong);
-  font-weight: 680;
   box-shadow: var(--shadow-sm);
 }
 .room-link[aria-current="page"]::before {
@@ -716,13 +716,15 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   font-size: var(--text-min);
   color: var(--muted);
 }
+/* 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron)가 그립니다. 그 오른쪽 여백을 덮어쓰지 않도록 padding은 위·아래·왼쪽만 줍니다. */
 .coordinator-chip select {
   border: 0;
-  background: transparent;
+  background-color: transparent;
   color: var(--ink);
   font-weight: 700;
   font-size: var(--text-min);
-  padding: 1px 2px;
+  padding-block: 1px;
+  padding-left: 2px;
 }
 /* 상단 바 도구 버튼은 보조 버튼 높이(28px)로 맞춰 첫 줄을 낮게 둡니다. */
 .workspace-actions .quiet-button { min-height: var(--control-h); padding-block: 3px; }
@@ -765,6 +767,18 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
    접힌 보드는 대화 스크롤 영역 밖에서 한 줄(40px + 선 1px)을 차지하는 띠입니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
    펼친 내용은 대화 위에 겹쳐 열리는 불투명한 목록이라 대화의 스크롤 위치를 바꾸지 않고, 화면 높이의 40% 안에서 스크롤합니다. */
 .room-brief { position: relative; z-index: 1; flex: none; border-bottom: 1px solid var(--line); background: var(--paper); word-break: keep-all; }
+/* 접힌 보드 아래 16px에서 대화가 배경색으로 흐려져 글자가 경계에서 날카롭게 잘리지 않습니다(4차 B). 선 바로 밑 3px은 배경색 그대로 두어
+   글자가 선에 맞닿아 보이지 않게 합니다. 띠는 누르는 동작을 막지 않고, 펼친 목록(.room-brief-body)이 그 위에 그려집니다. */
+.room-brief::before {
+  content: "";
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  right: 0;
+  height: 16px;
+  background: linear-gradient(to bottom, var(--paper) 3px, transparent);
+  pointer-events: none;
+}
 .room-brief-bar { position: relative; max-width: var(--conversation-max, 780px); margin: 0 auto; padding: 0 28px; }
 .room-brief-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--touch-h-sub); padding: 6px 0; border: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.45; text-align: left; }
 .room-brief-toggle:hover .room-brief-text { color: var(--ink); }
@@ -786,8 +800,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   top: calc(100% + 1px);
   left: 16px;
   right: 16px;
-  display: grid;
-  gap: 10px;
+  display: block;
   max-height: calc(40dvh - 42px);
   overflow: auto;
   padding: 10px 12px 12px;
@@ -795,11 +808,25 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border-top: 0;
   border-radius: 0 0 12px 12px;
   background: var(--surface);
-  /* 대화 위에 떠 있는 층임을 보이도록 큰 그림자를 씁니다(B1). */
-  box-shadow: var(--shadow-lg);
+  /* 대화 위에 떠 있는 층임을 보이도록 큰 그림자를 씁니다(B1). 라이트 테마에서도 경계 바로 아래가 구분되도록 가까운 그림자를 겹칩니다(4차 B). */
+  box-shadow: var(--shadow-md), var(--shadow-lg);
   overscroll-behavior: contain;
   scrollbar-color: var(--line-strong) transparent;
 }
+/* 넘치면 아래 끝 24px에서 글자가 보드 배경색으로 흐려집니다(4차 B). 더 읽을 것이 남았을 때만(app.js syncBriefFade의 .has-more) 보이고,
+   끝까지 내리면 사라집니다. 스크롤 영역 아래 끝에 붙어 있고(sticky, 아래 안쪽 여백 12px만큼 내림) 누르는 동작을 막지 않습니다. */
+.room-brief-body::after {
+  content: "";
+  position: sticky; bottom: -12px;
+  display: block;
+  height: 24px;
+  margin: -24px -12px 0;
+  background: linear-gradient(to bottom, transparent, var(--surface));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.room-brief-body.has-more::after { opacity: 1; }
 .room-brief-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; }
 .room-brief-group.is-goal { grid-column: 1 / -1; }
 .room-brief-heading { margin-bottom: 3px; font-size: 12px; font-weight: 700; color: var(--muted); }
@@ -810,7 +837,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .room-brief-list li::marker { color: var(--muted); }
 .room-brief-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
-  .room-brief-action { transition: none; }
+  .room-brief-action, .room-brief-body::after { transition: none; }
 }
 
 /* Editorial Conversation Stream */
@@ -2197,8 +2224,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .workspace-head > .workspace-title { margin-right: 6px; }
   .title-line h1 { font-size: 15.5px; }
   .git-branch-pill { display: none; }
-  /* 에이전트 줄(H1): 390px에서도 [에이전트 셋 … 진행자] 한 줄입니다. 진행자 선택은 누르는 영역만 40px로 넓힙니다. */
-  .workspace-head { row-gap: 4px; }
+  /* 에이전트 줄(4차 B): 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다(app.js placeTelemetry). 상단 바는 ☰·제목·⋯·▤ 한 줄입니다. */
+  .workspace-head { row-gap: 0; }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
   /* 에이전트 메시지(4차 A): 아바타는 이름 줄 안 20px, 본문은 들여쓰지 않고 열 폭을 다 씁니다. 세로선은 두지 않습니다. */
@@ -2263,20 +2290,27 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-toggle { gap: 8px; }
   .room-brief.has-urgent .room-brief-goal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .room-brief-goal, .room-brief-urgent { flex: 1 1 auto; }
-  /* 좁은 화면에서는 펼친 보드(접힌 줄 포함)가 화면 높이의 32% 안에 들도록 줄입니다(B1). */
-  .room-brief-body { left: 6px; right: 6px; max-height: calc(32dvh - 44px); }
+  /* 펼친 보드(접힌 줄 포함)는 넓은 화면과 같이 화면 높이의 40% 안에 듭니다(4차 B 목표 45% 이하, G2 40% 이하). */
+  .room-brief-body { left: 6px; right: 6px; }
   /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
   .workspace-actions { gap: 2px; }
   .header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
   .header-more:not(:popover-open) { display: none; }
   .header-more .search-mobile { display: flex; }
+  /* ⋯ 목록 맨 앞의 에이전트 줄(4차 B): 에이전트마다 한 줄(모델·컨텍스트 사용률)과 진행자 선택을 두고, 아래 도구 버튼과 선으로 나눕니다.
+     상단 바 컨테이너 쿼리(699px·519px 이하)가 목록 안에도 걸리므로 여기서 다시 맞춥니다. */
+  .header-more .telemetry-bar { display: grid; grid-area: auto; justify-content: normal; gap: 2px; margin: 0 0 4px; padding: 0 4px 8px; border-bottom: 1px solid var(--line); }
+  .header-more .room-models { display: grid; grid-area: auto; gap: 0; overflow: visible; }
+  .header-more .room-model { gap: 7px; min-height: 30px; font-size: 13px; line-height: 20px; }
+  .header-more .room-model-id { position: static; width: auto; height: auto; clip-path: none; }
+  .header-more .room-model-ctx { margin-left: auto; font-size: 13px; }
+  .header-more .coordinator-chip { grid-area: auto; justify-content: space-between; gap: 12px; margin: 0; min-height: var(--touch-h); padding: 0; border: 0; background: transparent; color: var(--body); font-size: 13px; font-weight: 650; }
+  .header-more .coordinator-chip select { min-height: var(--touch-h-sub); padding-left: 12px; border: 1px solid var(--line-strong); border-radius: 10px; background-color: var(--surface-2); font-size: 14px; }
   /* 터치 영역(G5): 주 동작은 44px, 그 밖에 누를 수 있는 것은 40px 이상입니다. */
   .workspace :is(.quiet-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .room-link, .sidebar-engines, .sidebar-settings, .theme-opt) { min-height: var(--touch-h-sub); }
   .workspace .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   .workspace .primary, .new-room { min-height: var(--touch-h); }
   .worktree-picker select, .message-opinions-summary { min-height: var(--touch-h-sub); }
-  /* 진행자 선택은 칩 모양(약 26px)을 그대로 두고, 누르는 영역만 위아래로 넓혀 40px로 둡니다. */
-  .coordinator-chip select { min-height: var(--touch-h-sub); margin-block: -8px; }
   .message-trace summary { padding-block: 11px; }
   /* 오른쪽 패널·실행 기록 창(G3): 누를 수 있는 것은 모두 40px 이상입니다. */
   .inspector :is(button, select, summary, .checkbox-field, .computer-option, input:not([type="checkbox"])), #run-dialog :is(button, summary) { min-height: var(--touch-h-sub); }

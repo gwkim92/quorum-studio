@@ -3,7 +3,7 @@ import { pathNode, renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
-import { briefUrgent, composeStage, draftPlaceholder, draftRows, shortPath } from './layout-rules.js';
+import { briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, shortPath } from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -497,6 +497,19 @@ function renderRoomModels() {
     return item;
   }));
 }
+
+// 620px 이하(4차 B): 에이전트 줄(에이전트별 모델·사용률, 진행자 선택)을 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다.
+// 넓은 화면에서는 상단 바 둘째 줄(원래 자리)로 되돌립니다. 같은 요소를 옮기므로 id·이벤트·선택 값이 그대로 유지됩니다.
+function placeTelemetry() {
+  const bar = $('telemetry-bar');
+  if (narrowScreen.matches) {
+    if (bar.parentElement !== $('header-more')) $('header-more').prepend(bar);
+  } else if (bar.parentElement === $('header-more')) {
+    document.querySelector('.workspace-head').append(bar);
+  }
+}
+placeTelemetry();
+narrowScreen.addEventListener('change', placeTelemetry);
 
 function renderEngineStrip() {
   for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
@@ -1776,7 +1789,8 @@ function renderPlan() {
 }
 
 const briefOpenKey = id => 'quorum:brief-open:' + id;
-const briefGroups = [['done', '끝난 것'], ['next', '다음 할 일'], ['blocked', '막힌 것']];
+// 펼친 보드 묶음 순서(4차 B): 시킨 일 → 막힌 것 → 다음 할 일 → 끝난 것. 시킨 일은 renderBrief가 맨 앞에 둡니다.
+const briefGroups = [['blocked', '막힌 것'], ['next', '다음 할 일'], ['done', '끝난 것']];
 
 function briefOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -1789,6 +1803,22 @@ function briefOf(value) {
 function briefOpen(id) {
   try { return localStorage.getItem(briefOpenKey(id)) === '1'; } catch { return false; }
 }
+
+// 대화에 실패 안내가 보이는 참여자 메시지의 이름과 안내 문장입니다. 메시지 쪽(renderFailure)과 같은 규칙으로 안내를 고릅니다.
+function briefFailures() {
+  return (room?.messages || []).filter(entry => agentIds.includes(entry.author) && !entry.pending && (entry.error || entry.failure)).map(entry => ({
+    name: people[entry.author].name,
+    notice: (failureNotes[entry.failure?.kind] ? splitFailureText(entry).notice : '') || (entry.error ? entry.text || '' : ''),
+  }));
+}
+
+// 펼친 보드가 넘쳐 아래에 더 읽을 것이 남았을 때만 아래 끝 흐림 띠(::after)를 보입니다. 끝까지 내리면 지웁니다.
+function syncBriefFade() {
+  const body = $('room-brief-body');
+  body.classList.toggle('has-more', body.scrollHeight - body.clientHeight - body.scrollTop > 2);
+}
+$('room-brief-body').addEventListener('scroll', syncBriefFade, { passive: true });
+new ResizeObserver(syncBriefFade).observe($('room-brief-body'));
 
 function labeled(klass, label, text) {
   const item = node('span', klass);
@@ -1812,7 +1842,10 @@ function renderBrief() {
   const urgentNode = $('room-brief-urgent');
   urgentNode.hidden = !urgent || open;
   urgentNode.className = 'room-brief-urgent' + (urgent ? ' ' + urgent.kind : '');
-  urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent.label, urgent.text).childNodes : []));
+  // 막힌 것이 대화의 실패 안내와 같은 문장이면 접힌 줄에는 '코덱 응답 실패'처럼 줄여 적고(4차 B), 원문은 title과 펼친 보드에서 봅니다.
+  const blocked = urgent?.kind === 'is-blocked' ? briefBlockedText(urgent.text, briefFailures()) : null;
+  urgentNode.title = blocked?.short ? urgent.text : '';
+  urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent.label, blocked?.short ? blocked.text : urgent.text).childNodes : []));
   // 좁은 화면에서 접힌 보드는 급한 항목이 있으면 그것만 보이고 시킨 일은 화면 읽기 프로그램용으로만 남깁니다(CSS).
   section.classList.toggle('has-urgent', Boolean(urgent && !open && brief.goal));
   // 펼친 동안 접힌 줄은 같은 높이로 '방 상태 · 마지막 갱신'만 보이고, 내용은 아래 목록에 한 번만 보입니다.
@@ -1836,6 +1869,7 @@ function renderBrief() {
   const grid = node('div', 'room-brief-groups');
   grid.append(...groups);
   body.replaceChildren(grid);
+  syncBriefFade();
 }
 
 function setBriefOpen(open) {

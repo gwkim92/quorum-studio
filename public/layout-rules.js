@@ -29,6 +29,31 @@ export function briefUrgent(brief) {
   return null;
 }
 
+// 접힌 보드의 '막힌 것' 문구(4차 B)입니다. 같은 화면의 메시지 실패 안내와 같은 문장이면 '코덱 응답 실패'처럼 짧은 요약만 남깁니다.
+// failures: [{ name, notice }] — 실패 안내가 보이는 메시지의 참여자 이름과 안내 문장입니다.
+// 서버가 남기는 '응답 실패 · 이름: 원인'·'요청 실패 · 원인'과 모델이 쓴 '이름: 원인'을 봅니다. 서버는 오류의 첫 줄만
+// 빈칸을 줄여 200자까지 남기므로(lib/room-brief.js failureLine) 안내도 첫 줄을 같은 방식으로 견주고, 잘린 문장(…)은 앞부분으로 견줍니다.
+// 돌려주는 short가 false면 text는 원문 그대로입니다. 펼친 보드에는 원문을 둡니다.
+const squash = value => String(value || '').replace(/\s+/gu, ' ').trim();
+export function briefBlockedText(line, failures = []) {
+  const text = squash(line);
+  const keep = { text, short: false };
+  const rest = text.replace(/^(?:응답 실패|요청 실패) · /u, '');
+  const match = rest.match(/^(?:([^\s:·][^:·]{0,19}): )?(.+)$/u);
+  if (!match) return keep;
+  const [, name = '', cause] = match;
+  const same = (notice, value) => notice === value || Boolean(value.endsWith('…') && notice.startsWith(value.slice(0, -1).trimEnd()));
+  let who = '';
+  const failure = failures.find(item => {
+    const notice = squash(String(item?.notice || '').split('\n').find(part => part.trim()) || '');
+    if (!notice) return false;
+    // 안내 문장 자체에 ':'가 있으면 '이름: 원인'으로 나누지 않은 전체와도 견줍니다.
+    if (same(notice, rest)) return Boolean((who = item.name));
+    return Boolean(name && item.name === name && same(notice, cause) && (who = name));
+  });
+  return failure && who ? { text: who + ' 응답 실패', short: true } : keep;
+}
+
 // 상단 바의 폴더 표시(H1)입니다. 마지막 두 단계만 남기고, 줄였으면 앞에 '…/'를 붙입니다. 전체 경로는 title로 봅니다.
 export function shortPath(path) {
   const value = String(path || '');
