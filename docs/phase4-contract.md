@@ -139,6 +139,7 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 안티그래비티 프런트 작업 | `.claude/worktrees/anti-frontend` | `feature/anti-frontend` | `63a5cf8`(5차 기준 문서 커밋). 풀 리뉴얼 `733b93f`를 `main`에 넘긴 뒤 `main`에 `d3e9f98`, `4823bdf`가 더 들어갔으므로 다음 작업 전에 `git merge main`이 필요 | 사용자가 안티그래비티로 직접 진행(총괄이 `git worktree add`로 만듦) | 사용자가 작업을 끝내고 `main` 반영 여부를 정한 뒤, 커밋하지 않은 파일이 없을 때 사용자 확인을 받아 `git worktree remove`로 정리. 복구는 브랜치 `feature/anti-frontend`로 한다 |
 | 앱 설치·상단 바 수정 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/pwa-manifest-84ff18` | `733b93f` | 매니페스트 세션(앱 관리) | `d3e9f98`, `4823bdf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 | 자동 방식 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-mode-353a49` | `3c63aea` | 자동 모드 세션(앱 관리) | `844df91`, `429cf75`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 자동 방식 2(진행자 판단) | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-coordinator-bc3c4e` | `f575ac2` | 진행자 판단 세션(앱 관리) | 2026-12-03 시작. 자동 방식을 규칙 대신 진행자의 판단 턴으로 바꾼다. 총괄이 검토해 통과하면 `main`에 합치고, 사용자 확인 뒤 앱 도구로 세션을 보관한다. 브랜치는 남긴다 |
 | 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba` | `a7e4f23` | 계정 전환 세션(앱 관리) | `117e09a`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 
 ## 진행 기록
