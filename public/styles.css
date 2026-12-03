@@ -1850,7 +1850,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .member-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--text-min); font-weight: 660; white-space: nowrap; }
 .state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .member-state.active .state-dot { animation: pulse 1.2s ease-in-out infinite; }
-.member-state.inactive { color: var(--amber); }
+/* 경고 상태 글자(5C2)는 라이트 테마에서도 4.5:1을 넘게 --amber에 --ink를 섞습니다. 연결 · 사용량 창(.connection-state)과 같은 값이고, 점은 --amber 그대로입니다. */
+.member-state.inactive { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 .member-state.inactive .state-dot { background: var(--amber); }
 
 .member-extras { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px 37px; background: transparent; }

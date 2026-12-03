@@ -207,3 +207,8 @@ test('5C 통합: 기본 규칙과 같은 중복·그리지 않는 규칙을 지�
   const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
   assert.match(narrow, /#task-dialog :is\(\.quiet-button, \.secondary\) \{ min-height: var\(--touch-h-sub\); \}/);
 });
+
+test('5C2: 팀 탭 경고 상태 글자는 연결 창과 같은 섞은 주황이고, 점은 --amber 그대로다', () => {
+  assert.match(css, /\.member-state\.inactive \{ color: color-mix\(in srgb, var\(--amber\) 78%, var\(--ink\)\); \}/);
+  assert.match(css, /\.member-state\.inactive \.state-dot \{ background: var\(--amber\); \}/);
+});
