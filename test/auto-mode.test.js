@@ -336,10 +336,21 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
     assert.equal(current.run.autoFallback, 'failed', text);
     assert.equal(current.messages.filter(item => item.author === 'user' && item.runId === accepted.runId).length, 1, '사용자 메시지는 한 번만 남는다');
   }
-  // 대상을 직접 정한 경우(@이름 한 명, 컴퓨터 사용)는 판단 턴 없이 규칙으로 정하고 접수 응답에 실제 모드를 준다.
+  // 컴퓨터 사용을 켠 자동 메시지도 판단 턴으로 접수한다. 판단 턴이 실패하면 규칙(computer-use)으로 이어간다.
+  {
+    const response = await send({ text: '화면 확인해줘', mode: 'auto', computerUse: true });
+    assert.equal(response.status, 202);
+    const accepted = await response.json();
+    assert.equal(accepted.mode, 'auto');
+    const current = await settle();
+    assert.equal(current.run.mode, 'discuss');
+    assert.equal(current.run.computerUse, true);
+    assert.equal(current.run.autoReason, 'computer-use');
+    assert.equal(current.run.autoFallback, 'failed');
+  }
+  // 대상을 직접 정한 경우(@이름 한 명)는 판단 턴 없이 규칙으로 정하고 접수 응답에 실제 모드를 준다.
   for (const [body, mode, reason] of [
     [{ text: '@클로 가이드 수정해', mode: 'auto' }, 'work', 'directive'],
-    [{ text: '화면 확인해줘', mode: 'auto', computerUse: true }, 'discuss', 'computer-use'],
   ]) {
     const response = await send(body);
     assert.equal(response.status, 202, body.text);

@@ -685,7 +685,8 @@ function messageNode(item, enableActions = false) {
     model.hidden = !item.model?.id;
     head.append(model);
   }
-  if (item.computerUse) head.append(node('span', 'message-route', '컴퓨터 사용 요청'));
+  // 사용자 메시지는 '컴퓨터 사용 요청', 코덱이 컴퓨터 사용으로 답하거나 과제를 한 메시지는 '컴퓨터 사용'입니다.
+  if (item.computerUse) head.append(node('span', 'message-route', item.author === 'user' ? '컴퓨터 사용 요청' : '컴퓨터 사용'));
 
   if (enableActions) {
     // 넓은 화면에서는 메시지에 마우스를 올리거나 초점이 가면 버튼이 그대로 보입니다.
@@ -1809,6 +1810,8 @@ function liveTaskNode(task) {
     node('span', 'message-activity live-task-state'),
     node('span', 'message-time live-task-age'),
   );
+  // 코덱이 컴퓨터 사용으로 하는 과제는 결과 메시지와 같은 자리에 '컴퓨터 사용'을 둡니다(과제를 만들 때 정해져 바뀌지 않습니다).
+  if (task.computerUse) head.append(node('span', 'message-route', '컴퓨터 사용'));
   const label = node('p', 'message-task-label', task.title);
   label.title = task.title;
   const box = node('div', 'live-task-box');
@@ -1986,6 +1989,7 @@ function renderTask(force = false) {
   renderMcpPermissions('task-mcp-permissions', task.id);
   $('task-dialog-title').textContent = task.title;
   $('task-dialog-meta').textContent = people[task.agent].name + ' · ' + taskStateLabel(task.status, sessionRunStatus) +
+    (task.computerUse ? ' · 컴퓨터 사용' : '') +
     (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : '');
   statusText($('task-dialog-model'), modelText(task.model));
   $('task-dialog-model').hidden = !modelText(task.model);
@@ -2140,7 +2144,9 @@ function renderComposer() {
   renderWorktrees(mode.value, task);
 
   const computerActive = Boolean(running() && room.run.computerUse);
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && ['auto', 'discuss', 'team'].includes(mode.value) && (!task || task.agent === 'codex')),
+  // 작업은 공용 채팅에서만(코덱 과제에 컴퓨터 사용을 켭니다). 작업 세션 대상은 코덱 세션의 논의·자동에서만 켭니다.
+  const computerModes = task ? ['auto', 'discuss'] : ['auto', 'discuss', 'team', 'work'];
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && computerModes.includes(mode.value) && (!task || task.agent === 'codex')),
     computerActive);
   const hints = {
     auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
@@ -2153,7 +2159,8 @@ function renderComposer() {
   };
   for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) statusText(item.querySelector('.mode-menu-hint'), hints[item.dataset.mode]);
   $('mode-hint').textContent = computerActive ? '' : computer
-    ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
+    ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.'
+      : mode.value === 'work' ? '코덱이 맡은 과제에서 컴퓨터를 사용합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
   // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
   $('set-folder').hidden = $('mode-hint').textContent !== folderHint;
@@ -2306,7 +2313,8 @@ function showPlan() {
     const checkbox = node('input');
     checkbox.type = 'checkbox';
     checkbox.checked = true;
-    pick.append(checkbox, node('strong', 'plan-task-title', task.title), node('span', 'plan-agent', people[task.agent].name));
+    pick.append(checkbox, node('strong', 'plan-task-title', task.title),
+      node('span', 'plan-agent', people[task.agent].name + (task.computerUse ? ' · 컴퓨터 사용' : '')));
     const instruction = node('textarea', 'plan-instruction');
     instruction.rows = 2;
     instruction.maxLength = 2000;

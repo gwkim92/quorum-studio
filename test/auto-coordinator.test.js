@@ -457,12 +457,12 @@ test('판단 턴 중에도 중단을 즉시 듣는다', async t => {
   assert.equal(room.history, undefined);
 });
 
-test('규칙 유지: 작업 세션 대상, @이름 한 명, 컴퓨터 사용, 예시 방, 답 대기는 판단 턴을 쓰지 않는다', () => {
+test('규칙 유지: 작업 세션 대상, @이름 한 명, 예시 방, 답 대기는 판단 턴을 쓰지 않는다(컴퓨터 사용은 판단 턴)', () => {
   assert.equal(usesCoordinator({ run: null }, {}), true);
   assert.equal(usesCoordinator({ run: null }, { mentioned: ['claude', 'codex'] }), true, '여러 명 지목은 판단 턴(그 사람들 안에서)');
   assert.equal(usesCoordinator({ run: null }, { taskId: 't1' }), false);
   assert.equal(usesCoordinator({ run: null }, { mentioned: ['claude'] }), false);
-  assert.equal(usesCoordinator({ run: null }, { computerUse: true }), false);
+  assert.equal(usesCoordinator({ run: null }, { computerUse: true }), true, '컴퓨터 사용을 켠 메시지도 진행자가 판단한다');
   assert.equal(usesCoordinator({ demo: true, run: null }, {}), false);
   assert.equal(usesCoordinator({ run: { mode: 'team', awaitingReply: true } }, {}), false);
   assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true } }, {}), false);

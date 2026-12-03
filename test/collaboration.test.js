@@ -188,7 +188,8 @@ test('computer use is scoped to one Codex discussion turn and the identified app
     return decision ? '계산기 화면을 확인했습니다.' : '앱 사용을 거절했습니다.';
   } });
   assert.throws(() => app.start(room, { text: '@안티 앱 확인', mode: 'discuss', computerUse: true }), /코덱에게/);
-  assert.throws(() => app.start(room, { text: '앱 및 파일 수정', mode: 'work', computerUse: true }), /논의 메시지/);
+  assert.throws(() => app.start(room, { text: '@클로 앱 및 파일 수정', mode: 'work', computerUse: true }), /코덱에게/);
+  assert.throws(() => app.start(room, { text: '앱 수정 계획', mode: 'plan', computerUse: true }), /코덱에게/);
   app.start(room, { text: '계산기 앱 화면을 확인해 줘', mode: 'discuss', computerUse: true });
   await until(() => room.run.mcpPermissions?.length === 1);
   const [approval] = room.run.mcpPermissions;
