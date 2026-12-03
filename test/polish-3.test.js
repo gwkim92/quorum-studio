@@ -83,3 +83,16 @@ test('C1: 대상 선택이 있으면 더 넓은 폭부터 + 버튼 뒤로 모으
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
   assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);
 });
+
+test('B1: 펼친 보드는 큰 그림자로 떠 있고, 좁은 화면에서는 화면 높이의 32% 안에 든다', () => {
+  assert.match(rule(css, '.room-brief-body'), /box-shadow: var\(--shadow-lg\);/);
+  assert.match(narrowCss(), /\.room-brief-body \{ left: 6px; right: 6px; max-height: calc\(32dvh - 44px\); \}/);
+});
+
+test('B1: 입력 영역 바로 위 24px 띠에서 대화가 배경색으로 흐려지고, 띠는 클릭을 막지 않는다', () => {
+  assert.match(rule(css, '.composer-area'), /position: relative;/);
+  const fade = rule(css, '.composer-area::before');
+  assert.match(fade, /bottom: 100%; height: 24px;/);
+  assert.match(fade, /background: linear-gradient\(to bottom, transparent, var\(--paper\)\);/, '대화 배경(--paper)과 같은 색으로 흐린다');
+  assert.match(fade, /pointer-events: none;/);
+});

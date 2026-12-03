@@ -789,7 +789,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border-top: 0;
   border-radius: 0 0 12px 12px;
   background: var(--surface);
-  box-shadow: var(--shadow-md);
+  /* 대화 위에 떠 있는 층임을 보이도록 큰 그림자를 씁니다(B1). */
+  box-shadow: var(--shadow-lg);
   overscroll-behavior: contain;
   scrollbar-color: var(--line-strong) transparent;
 }
@@ -1272,7 +1273,9 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .empty-state p { font-size: 13.5px; color: var(--muted); line-height: 1.55; max-width: 440px; margin: 0 auto; }
 
 /* Pro Command Composer Dock */
-.composer-area { flex: none; width: 100%; max-width: calc(var(--conversation-max, 780px) + 10px); margin: 0 auto; padding: 6px 24px 12px; }
+.composer-area { position: relative; flex: none; width: 100%; max-width: calc(var(--conversation-max, 780px) + 10px); margin: 0 auto; padding: 6px 24px 12px; }
+/* 입력 영역 바로 위 24px 띠에서 대화 글자가 배경색으로 흐려지며 사라집니다(B1). 띠는 클릭을 막지 않습니다. */
+.composer-area::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 24px; background: linear-gradient(to bottom, transparent, var(--paper)); pointer-events: none; }
 .run-live {
   margin-bottom: 8px;
   padding: 8px 12px;
@@ -2147,7 +2150,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-toggle { gap: 8px; }
   .room-brief.has-urgent .room-brief-goal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .room-brief-goal, .room-brief-urgent { flex: 1 1 auto; }
-  .room-brief-body { left: 6px; right: 6px; }
+  /* 좁은 화면에서는 펼친 보드(접힌 줄 포함)가 화면 높이의 32% 안에 들도록 줄입니다(B1). */
+  .room-brief-body { left: 6px; right: 6px; max-height: calc(32dvh - 44px); }
   /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
   .workspace-actions { gap: 2px; }
   .header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
