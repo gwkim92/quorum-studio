@@ -729,6 +729,23 @@ function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
   return Boolean(task && retryable.has(task.status) && (room.demo || room.workspace));
 }
 
+// 실패 표시 아이콘(원 안 느낌표, 14px)입니다(5차 A). 실패 종류 글자는 --ink로 두어 대비를 지키고, 빨간색은 이 아이콘과
+// 상자 배경이 맡습니다. 색을 구분하지 못해도 모양으로 실패를 읽고, 화면 읽기 프로그램은 앞의 '실패:' 글을 읽습니다.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function failureIcon() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const part = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    svg.append(el);
+  };
+  for (const [key, value] of Object.entries({ class: 'message-failure-icon', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' })) svg.setAttribute(key, value);
+  part('circle', { cx: '8', cy: '8', r: '6.25', stroke: 'currentColor', 'stroke-width': '1.5' });
+  part('path', { d: 'M8 4.75v3.6', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' });
+  part('circle', { cx: '8', cy: '11.1', r: '0.95', fill: 'currentColor' });
+  return svg;
+}
+
 // 실패 안내 상자는 메시지마다 하나입니다. 오류·중단 문구(notice)를 본문 대신 상자 첫 줄에 두고,
 // 사용자가 멈춘 응답(interrupted, 오류 아님)은 빨간색 대신 중립 색(.is-stopped)으로 보입니다.
 function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
@@ -741,7 +758,7 @@ function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
   if (!box) {
     box = node('div', 'message-failure');
     const line = node('p', 'message-failure-line');
-    line.append(node('span', 'message-failure-kind'), node('span', 'message-failure-notice'), node('span', 'message-failure-text'));
+    line.append(failureIcon(), node('span', 'sr-only message-failure-sr', '실패: '), node('span', 'message-failure-kind'), node('span', 'message-failure-notice'), node('span', 'message-failure-text'));
     const error = node('p', 'form-error message-failure-error');
     error.setAttribute('role', 'alert');
     const retryButton = button('secondary message-retry', '다시 시도', () => {
