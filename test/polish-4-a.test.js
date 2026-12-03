@@ -84,3 +84,53 @@ test('A: 잘못된 입력에도 멈추지 않는다', () => {
   assert.deepEqual(headMeta(undefined), []);
   assert.deepEqual(headMeta([null, { author: 'codex' }]), [false, true]);
 });
+
+test('A: 머리 줄은 이름·진행자 표시·시각만 늘 보이고, 숨긴 도구 이름·모델은 이름의 title과 읽기 글로 닿는다', () => {
+  const node = app.slice(app.indexOf('function messageNode('), app.indexOf('function dayKey('));
+  assert.match(node, /node\('span', 'message-role', '진행자'\)/, '진행자 표시는 이름 옆 짧은 표시');
+  assert.match(node, /node\('span', 'message-product', person\.product\)/, '도구 이름 칸에 진행자를 붙이지 않는다');
+  const feed = app.slice(app.indexOf('function renderFeed('), app.indexOf('function connectionLabel('));
+  assert.match(feed, /const metaShown = headMeta\(entries, \{ grouped \}\);/);
+  assert.match(feed, /product\.classList\.toggle\('sr-only', !showMeta\);/, '숨길 때도 화면 읽기 프로그램은 읽는다');
+  assert.match(feed, /model\.classList\.toggle\('sr-only', !showMeta\);/);
+  assert.match(feed, /author\.title = \[people\[entry\.author\]\?\.product, entry\.model\?\.id \? modelText\(entry\.model\) : ''\]\.filter\(Boolean\)\.join\(' · '\);/);
+  assert.match(narrowCss(), /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '좁은 화면에서 칩이 보일 때만 둘째 줄로 내린다');
+});
+
+test('A: 작업 라벨은 모든 폭에서 머리 줄 아래 왼쪽 한 자리다', () => {
+  const node = app.slice(app.indexOf('function messageNode('), app.indexOf('function dayKey('));
+  assert.match(node, /const label = node\('p', 'message-task-label', task\.title\);/);
+  assert.match(node, /head\.after\(label\);/);
+  assert.doesNotMatch(node, /node\('span', 'message-route', task\.title\)/, '머리 줄 안에 두지 않는다');
+  assert.match(rule(css, '.message-task-label'), /white-space: nowrap;/);
+  assert.doesNotMatch(narrowCss(), /\.message-task-label \{[^}]*order/, '좁은 화면에서도 자리를 옮기지 않는다');
+});
+
+test('A: 상태 한 줄(중단됨·도구 실행 타임라인)은 테두리 없이 배경만 두고 폭을 내용에 맞춘다', () => {
+  const failure = rule(css, '.message-failure');
+  assert.match(failure, /width: fit-content;/);
+  assert.match(failure, /border: 0;/);
+  const trace = rule(css, '.message-trace');
+  assert.match(trace, /width: fit-content;/);
+  assert.match(trace, /border: 0;/);
+  assert.match(rule(css, '.message-trace[open]'), /width: auto;/, '펼친 타임라인은 예외');
+  assert.doesNotMatch(css, /\.message-retries-list \.message-failure \{[^}]*border-color/, '이전 시도 안의 상자도 테두리를 다시 두지 않는다');
+});
+
+test('A: 사용자 말풍선은 본문만 감싸고 시각은 말풍선 밖에 둔다', () => {
+  assert.doesNotMatch(rule(css, '.message.user .message-content'), /background/, '머리 줄(시각)을 품은 칸은 말풍선이 아니다');
+  const bubble = rule(css, '.message.user .message-body');
+  assert.match(bubble, /background: var\(--user-bg\);/);
+  assert.match(bubble, /border-radius: 18px 18px 4px 18px;/);
+  assert.match(rule(css, '.message.user .message-head'), /grid-column: 1;/, '시각은 말풍선 왼쪽 칸');
+});
+
+test('A: 620px 이하에서 아바타는 이름 줄 안 20px이고 본문은 들여쓰지 않는다', () => {
+  const narrow = narrowCss();
+  assert.match(narrow, /\.message:not\(\.user\) \{ display: block;/);
+  assert.match(narrow, /\.message:not\(\.user\) > \.avatar \{ position: absolute;[^}]*width: 20px; height: 20px;/);
+  assert.match(narrow, /\.message:not\(\.user\) \.message-head \{ padding-inline-start: 28px; \}/);
+  assert.match(narrow, /\.message:not\(\.user\)::after \{ display: none; \}/);
+  assert.match(narrow, /\.message-opinions-summary \{ margin-inline-start: 0;/);
+  assert.match(narrow, /\.message-retries-summary \{ margin-inline-start: 0;/);
+});

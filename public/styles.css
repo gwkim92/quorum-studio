@@ -880,24 +880,35 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   --speaker-line: var(--codex-line);
 }
 
-/* User Chat: Right-Aligned Monochrome Studio Bubble */
+/* User Chat: Right-Aligned Monochrome Studio Bubble
+   말풍선은 본문만 감싸고, 시각(머리 줄)은 말풍선 밖 왼쪽 아래에 둡니다(4차 A). 첨부 이미지는 말풍선 아래 오른쪽입니다. */
 .message.user {
   display: flex;
   justify-content: flex-end;
   margin-inline-start: auto;
   width: fit-content;
-  max-width: min(76%, 560px);
+  max-width: min(80%, 620px);
 }
 .message.user .avatar,
 .message.user .message-author { display: none; }
 .message.user .message-content {
+  display: grid;
+  grid-template-columns: auto minmax(0, auto);
+  justify-content: end;
+  align-items: end;
+  column-gap: 8px;
+}
+.message.user .message-content > :not(.message-head) { grid-column: 2; }
+.message.user .message-head { grid-column: 1; grid-row: 1; position: relative; padding: 0 0 2px; min-height: 0; justify-content: flex-end; gap: 6px; }
+.message.user .message-body {
+  justify-self: end;
   background: var(--user-bg);
   border: 1px solid var(--user-border);
   border-radius: 18px 18px 4px 18px;
   padding: 10px 15px 11px;
 }
-.message.user .message-head { padding: 0 0 3px; min-height: 0; justify-content: flex-end; gap: 6px; }
-.message.user .message-actions { margin-left: 0; margin-right: auto; }
+/* 넓은 화면의 동작 버튼은 시각 왼쪽 빈자리에 겹쳐 띄워, 말풍선 폭을 줄이지 않습니다. */
+.message.user .message-actions:not(:popover-open) { position: absolute; inset: auto 100% 0 auto; margin: 0 4px 0 0; white-space: nowrap; }
 
 .avatar {
   width: 30px;
@@ -940,6 +951,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   letter-spacing: -.01em;
 }
 .message-product { color: var(--muted); font-size: var(--text-min); font-weight: 560; }
+/* 진행자 표시는 이름 옆 짧은 글자입니다(4차 A). */
+.message-role { color: var(--muted); font-size: var(--text-min); font-weight: 620; }
+/* 작업 라벨: 모든 폭에서 머리 줄 바로 아래 왼쪽 한 자리, 한 줄로 줄입니다(전체 제목은 title). */
+.message-task-label { max-width: 100%; margin: -2px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-min); }
 .message-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--text-min); }
 .message-model {
   border-radius: 5px;
@@ -1017,22 +1032,27 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
+/* 상태 한 줄(도구 실행 타임라인·중단됨·실패 안내)은 테두리 없이 배경만 두고 폭을 내용에 맞춥니다(4차 A). 펼친 타임라인은 본문 폭입니다. */
 .message-trace {
+  width: fit-content;
+  max-width: 100%;
   margin: 10px 0 2px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 9px;
-  background: var(--surface);
+  background: var(--surface-2);
   font-size: 12px;
 }
+.message-trace[open] { width: auto; }
 .message-trace summary {
   cursor: pointer;
-  padding: 6px 10px;
+  padding: 5px 10px;
   color: var(--muted);
   font-weight: 620;
   display: flex;
   align-items: center;
   gap: 8px;
 }
+.message-trace summary:hover { color: var(--ink); }
 .message-trace[open] summary { border-bottom: 1px solid var(--line); color: var(--ink); }
 .trace-list { display: grid; gap: 4px; padding: 7px 10px; max-height: 180px; overflow: auto; }
 .trace-item { display: flex; align-items: baseline; gap: 7px; font-size: var(--text-min); line-height: 1.45; }
@@ -1122,9 +1142,11 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
+  width: fit-content;
+  max-width: 100%;
   margin: 8px 0 2px;
   padding: 7px 10px;
-  border: 1px solid var(--red-border);
+  border: 0;
   border-radius: 9px;
   background: var(--red-wash);
   font-size: 12.5px;
@@ -1138,7 +1160,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .message-failure-notice { color: var(--ink); }
 .message-failure-notice:not([hidden]) + .message-failure-text { flex-basis: 100%; color: var(--muted); }
 /* 사용자가 멈춘 응답은 실패가 아니므로 빨간색 대신 중립 색으로 보입니다. */
-.message-failure.is-stopped { border-color: var(--line-strong); background: var(--surface-2); }
+.message-failure.is-stopped { background: var(--surface-2); }
 .message-failure.is-stopped .message-failure-kind { color: var(--muted); }
 
 /* 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접고, 펼치면 원래 메시지를 그대로 보입니다(G4). */
@@ -1170,7 +1192,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 /* 이미 지나간 시도의 실패 상자는 경보 색을 빼고 중립 상자로 둡니다. 실패 종류 이름만 빨간색으로 남깁니다. */
 .message-retries-list > .system-message.is-repeat { display: none; }
-.message-retries-list .message-failure { border-color: var(--line-strong); background: var(--surface-2); }
+.message-retries-list .message-failure { background: var(--surface-2); }
 
 .message-body :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, pre, hr) { margin: 0; }
 .message-body > * + *, .message-body blockquote > * + *, .message-body li > p + p { margin-block-start: .6em; }
@@ -1767,7 +1789,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .split-task-messages .avatar { width: 24px; height: 24px; font-size: 12px; border-radius: 6px; }
 .split-task-messages .message-head { padding: 0 0 4px; min-height: 20px; }
 .split-task-messages .message-body { font-size: 13px; padding: 0; }
-.split-task-messages .message.user .message-content { padding: 8px 12px 9px; }
+.split-task-messages .message.user .message-body { padding: 8px 12px 9px; }
 .split-task-recovery { margin: 8px 12px 0; }
 .split-task-form { flex: none; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--surface); display: grid; gap: 7px; }
 .split-task-form textarea {
@@ -1920,7 +1942,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .task-dialog .dialog-header { flex: none; }
 .task-latest-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; padding: 4px 16px 4px 20px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
 .task-messages { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 14px; padding: 16px 20px; background: var(--paper); scrollbar-color: var(--line-strong) transparent; }
-.task-messages .latest-message .message-content { border-color: var(--accent-border); }
+.task-messages .latest-message.user .message-body { border-color: var(--accent-border); }
 .task-recovery { display: flex; align-items: center; justify-content: space-between; margin: 10px 20px 0; gap: 8px; padding: 8px 11px; border: 1px solid var(--amber-border); border-radius: 8px; background: var(--amber-wash); }
 .task-recovery p { font-size: 12px; color: var(--amber); font-weight: 620; }
 .task-recovery button { flex: none; }
@@ -2118,17 +2140,22 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .workspace-head { row-gap: 4px; }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
-  .message { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; max-width: 100%; }
-  .message:not(.user)::after { left: 12px; top: 34px; }
-  .message-opinions-summary { margin-inline-start: 36px; max-width: calc(100% - 36px); }
+  /* 에이전트 메시지(4차 A): 아바타는 이름 줄 안 20px, 본문은 들여쓰지 않고 열 폭을 다 씁니다. 세로선은 두지 않습니다. */
+  .message { max-width: 100%; }
+  .message:not(.user) { display: block; }
+  .message:not(.user) > .avatar { position: absolute; top: 3px; left: 0; width: 20px; height: 20px; font-size: 12px; border-radius: 6px; margin: 0; }
+  .message:not(.user) .message-head { padding-inline-start: 28px; }
+  .message:not(.user)::after { display: none; }
+  .message-opinions-summary { margin-inline-start: 0; max-width: 100%; }
   .message-opinions-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
-  .message-retries-summary { margin-inline-start: 36px; max-width: calc(100% - 36px); min-height: var(--touch-h-sub); }
+  .message-retries-summary { margin-inline-start: 0; max-width: 100%; min-height: var(--touch-h-sub); }
   .message-retries-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
-  .message.user { display: flex; justify-content: flex-end; max-width: 86%; }
+  .message.user { display: flex; justify-content: flex-end; max-width: 100%; }
+  .message.user .message-content { column-gap: 4px; }
   .avatar { width: 26px; height: 26px; font-size: 12px; border-radius: 7px; }
   .message-head { padding: 1px 0 4px; }
   .message-body { padding: 0; }
-  .message.user .message-content { padding: 9px 13px 10px; }
+  .message.user .message-body { padding: 9px 13px 10px; }
   /* 메시지 동작(G5): 메시지마다 ⋯ 버튼 하나(터치 44px)만 두고, 복사·인용·@이름은 아래쪽 목록에서 누릅니다. */
   .message-head { row-gap: 2px; }
   .message-menu-trigger { display: inline-grid; place-items: center; flex: none; width: var(--touch-h); height: var(--touch-h); margin: -11px -10px -11px auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; }
@@ -2139,8 +2166,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message-actions::backdrop, .header-more::backdrop { background: rgba(7, 10, 15, 0.42); }
   .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   .message-actions:popover-open .msg-action-btn, .header-more:popover-open > button:not([hidden]) { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--touch-h-sub); padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); font-size: 15px; font-weight: 640; }
-  /* 역할 라벨(G5): 이름 다음 줄 같은 자리에 둡니다. 이름·시간·⋯ 버튼이 첫 줄, 제품·모델이 둘째 줄입니다. */
-  .message-head:has(> .message-product)::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+  /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
+  .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
   .message-head > :is(.message-product, .message-model, .message-route, .message-activity, .message-latest) { order: 2; }
   .composer-area { padding: 6px 12px 9px; }
   /* 입력 영역(C1): 입력란, [보낼 대상][+ 묶음][모드][전송] 한 줄의 2단으로 100px 안에 둡니다. 작업을 고르면 대상이 한 줄을 차지합니다. 16px 글자는 iOS의 입력 확대를 막습니다. */

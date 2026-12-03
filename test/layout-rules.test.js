@@ -111,7 +111,7 @@ test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) �
   assert.match(narrowCss, /\.message-actions:not\(:popover-open\) \{ display: none; \}/);
   assert.match(narrowCss, /\.message-menu-trigger \{ display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/);
   assert.match(rule(css, '.message-actions-title, .message-menu-trigger'), /display: none;/, '넓은 화면에서는 ⋯ 버튼 없이 마우스를 올리면 버튼이 보인다');
-  assert.match(narrowCss, /\.message-head:has\(> \.message-product\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '역할 라벨은 이름 다음 줄에 둔다');
+  assert.match(narrowCss, /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '도구 이름·모델 칩은 보일 때만 이름 다음 줄에 둔다(4차 A)');
 });
 
 test('좁은 화면의 상단 바는 사용량·알림·검색·설정을 더 보기 목록으로 모으고, 스튜디오 패널 버튼은 밖에 둔다', () => {

@@ -1,7 +1,7 @@
 import { renderMarkdown } from './markdown.js';
 import { pathNode, renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
-import { opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
+import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
 import { briefUrgent, composeStage, draftPlaceholder, draftRows, shortPath } from './layout-rules.js';
 
@@ -597,8 +597,11 @@ function messageNode(item, enableActions = false) {
   const time = node('time', 'message-time', clock.format(new Date(item.at)));
   time.dateTime = item.at;
   head.append(node('span', 'message-author', person.name));
-  if (person.product) head.append(node('span', 'message-product', item.coordinator ? person.product + ' · 진행자' : person.product));
+  // 머리 줄에 늘 보이는 것은 이름·진행자 표시·시각입니다(4차 A). 도구 이름과 모델 칩은 renderFeed가 headMeta로
+  // 바뀌었을 때만 보이고, 그 밖에는 화면 읽기 프로그램용 글(sr-only)과 이름의 title로 남깁니다.
+  if (item.coordinator && person.product) head.append(node('span', 'message-role', '진행자'));
   if (person.product) {
+    head.append(node('span', 'message-product', person.product));
     const model = node('span', 'message-model');
     model.hidden = !item.model?.id;
     head.append(model);
@@ -680,9 +683,10 @@ function messageNode(item, enableActions = false) {
     const task = taskById(item.taskId);
     const link = button('message-task task-pair', '스플릿 보기', () => openTaskSplit(item.taskId));
     if (task) {
-      const title = node('span', 'message-route', task.title);
-      title.title = task.title;
-      head.append(title);
+      // 작업 라벨은 모든 폭에서 머리 줄 바로 아래 왼쪽 한 자리입니다(4차 A).
+      const label = node('p', 'message-task-label', task.title);
+      label.title = task.title;
+      head.after(label);
       link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
     }
     content.append(link, button('message-task task-pair', '이어서 지시', () => selectTarget(item.taskId, true)));
@@ -890,7 +894,11 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
     : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
   // 공용 채팅에서 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접습니다(의견 묶음에 든 메시지는 그대로 둡니다).
-  const units = feedTaskId ? layout.units : withRetryGroups(layout.units, retryGroups(entries, { skip: layout.groupOf }));
+  const retry = feedTaskId ? null : retryGroups(entries, { skip: layout.groupOf });
+  const units = feedTaskId ? layout.units : withRetryGroups(layout.units, retry);
+  // 도구 이름·모델 칩은 그 에이전트의 바로 앞 메시지와 달라졌을 때만 보입니다. 접는 묶음에 든 메시지는 묶음 밖의 앞 메시지로 세지 않습니다.
+  const grouped = new Set([...(layout.groupOf?.keys() || []), ...(retry?.groupOf.keys() || [])]);
+  const metaShown = headMeta(entries, { grouped });
   // 작업 카드의 스플릿 보기·이어서 지시는 가장 최근 작업 카드에만 늘 보입니다.
   const latestTaskIndex = feedTaskId ? -1 : entries.findLastIndex(entry => entry.taskId && entry.author !== 'system');
   // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 참여자' 줄은 숨깁니다.
@@ -913,6 +921,9 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     } else if (!latest) label?.remove();
     item.classList.toggle('latest-message', latest);
     item.classList.toggle('is-latest-task', entryIndex === latestTaskIndex);
+    const showMeta = metaShown[entryIndex];
+    const product = item.querySelector('.message-product');
+    if (product) product.classList.toggle('sr-only', !showMeta);
     const model = item.querySelector('.message-model');
     if (model) {
       model.hidden = !entry.model?.id;
@@ -920,6 +931,11 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
         statusText(model, modelText(entry.model));
         model.title = entry.model?.label || entry.model?.id || '';
       }
+      model.classList.toggle('sr-only', !showMeta);
+    }
+    const author = item.querySelector('.message-author');
+    if (author && people[entry.author]?.product) {
+      author.title = [people[entry.author]?.product, entry.model?.id ? modelText(entry.model) : ''].filter(Boolean).join(' · ');
     }
     const signal = room?.run?.progress?.[entry.author];
     const activity = entry.pending && running() && signal?.messageId === entry.id ? activityFor(entry.author, entry.taskId) : undefined;
