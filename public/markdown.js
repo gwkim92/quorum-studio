@@ -1,5 +1,5 @@
 import MarkdownIt from './markdown-it.js';
-import { configureMarkdown } from './markdown-text.js';
+import { configureMarkdown, pathBreakParts } from './markdown-text.js';
 
 const markdown = configureMarkdown(new MarkdownIt({ html: false, breaks: true }));
 
@@ -42,7 +42,7 @@ export function renderMarkdown(container, text) {
     label.textContent = lang;
     const copyButton = document.createElement('button');
     copyButton.type = 'button';
-    copyButton.className = 'code-copy';
+    copyButton.className = 'code-copy quiet-button';
     copyButton.textContent = '복사';
     let timer;
     copyButton.addEventListener('click', async () => {
@@ -73,6 +73,19 @@ export function renderMarkdown(container, text) {
     header.append(label, copyButton);
     pre.replaceWith(block);
     block.append(header, pre);
+  }
+
+  // 코드 칩·파일 참조(파일 경로 등)는 '/', '-', '.', '_' 뒤에서만 줄이 바뀌도록 그 자리에 <wbr>을 넣습니다(5차 A).
+  // 복사는 원문(data-copy)을 쓰고, <wbr>은 글자가 아니라서 화면에서 골라 복사해도 원문과 같습니다.
+  for (const chip of fragment.content.querySelectorAll(':is(code, .markdown-file):not(pre code)')) {
+    const walker = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) texts.push(text);
+    for (const text of texts) {
+      const parts = pathBreakParts(text.data);
+      if (parts.length < 2) continue;
+      text.replaceWith(...parts.flatMap((part, index) => (index ? [document.createElement('wbr'), part] : [part])));
+    }
   }
 
   for (const table of fragment.content.querySelectorAll('table')) {

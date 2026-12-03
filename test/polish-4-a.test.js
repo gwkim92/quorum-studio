@@ -131,7 +131,7 @@ test('A: 620px 이하에서 아바타는 이름 줄 안 20px이고 본문은 들
   assert.match(narrow, /\.message:not\(\.user\) \{ display: block;/);
   assert.match(narrow, /\.message:not\(\.user\) > \.avatar \{ position: absolute;[^}]*width: 20px; height: 20px;/);
   assert.match(narrow, /\.message:not\(\.user\) \.message-author \{ margin-inline-start: 28px; \}/, '아바타 자리는 이름 앞에만 두고, 둘째 줄(도구 이름·모델)은 본문 왼쪽 끝에서 시작한다');
-  assert.match(narrow, /\.message:not\(\.user\)::after \{ display: none; \}/);
+  assert.doesNotMatch(css, /\n *\.message:not\(\.user\)::after \{/, '세로선은 메시지마다 긋지 않는다(5차 A)');
   assert.match(narrow, /\.message-opinions-summary \{ margin-inline-start: 0;/);
   assert.match(narrow, /\.message-retries-summary \{ margin-inline-start: 0;/);
 });

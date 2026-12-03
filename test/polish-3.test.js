@@ -175,9 +175,8 @@ test('S1: 좁은 사이드바에서는 로고 부제와 배지를 숨기고, 규
 });
 
 test('S1: 한 줄 에이전트 메시지에는 세로선 토막을 두지 않고, 메시지 동작은 다 보이거나 다 숨는다', () => {
-  assert.match(app, /target\.classList\.toggle\('is-short', oneLine && target\.getBoundingClientRect\(\)\.bottom - rect\.bottom < 12\);/);
-  assert.match(app, /if \(item\.author !== 'user'\) shortMessages\?\.observe\(article\);/);
-  assert.match(css, /\.message\.is-short::after \{ display: none; \}/);
+  // 5차 A: 메시지마다 긋던 세로선을 없앴으므로 한 줄 메시지의 토막도 생기지 않는다.
+  assert.doesNotMatch(css, /\n *\.message:not\(\.user\)::after \{/);
   assert.doesNotMatch(rule(css, '.message-actions'), /transition/, '서서히 나타나는 중간 상태가 없다');
 });
 
