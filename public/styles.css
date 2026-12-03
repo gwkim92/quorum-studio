@@ -1468,7 +1468,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   flex: 0 1 auto;
   min-width: 6em;
   max-width: 220px;
-  height: var(--control-h);
+  height: 32px;
   padding: 0 4px 0 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1513,7 +1513,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   font-size: 12.5px;
   text-overflow: ellipsis;
 }
-.composer-target button { flex: none; min-height: var(--control-h); padding-block: 3px; white-space: nowrap; }
+/* 넓은 화면 도구 줄(5차 D): 한 줄에 나란히 놓인 조작 요소(보낼 대상, 스플릿 보기·공용으로, +, 모드 묶음)의 바깥 높이를 보내기와 같은 32px로 맞춥니다.
+   스플릿 보기·공용으로는 조용한 버튼이지만 이 줄에서만 28px 대신 32px입니다. 620px 이하는 아래 터치 높이(40px)가 이깁니다. */
+.composer-target button { flex: none; min-height: 32px; padding-block: 3px; white-space: nowrap; }
 
 /* 도구 줄은 늘 한 줄입니다(4차 D). 자리가 모자라면 보낼 대상 선택이 먼저 줄어들어 작업 이름을 말줄임합니다.
    620px 이하에서 작업을 고른 때만 대상 줄과 모드·보내기 줄로 나눕니다(아래 @media). */
@@ -1657,7 +1659,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .mode-segment {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
+  padding: 1px;
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--line);

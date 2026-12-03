@@ -71,7 +71,7 @@ test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상
   assert.match(toolbar, /<select id="target-task" title="보낼 대상"/);
   const select = rule(css, '.composer-target select');
   assert.match(select, /field-sizing: content;/);
-  assert.match(select, /height: var\(--control-h\);/, '넓은 화면에서 28px(32px 이하)');
+  assert.match(select, /height: 32px;/, '넓은 화면에서 32px(5차 D: 같은 줄의 +·모드 묶음·보내기와 같은 높이)');
   assert.match(narrowCss(), /\.composer-target select \{ height: var\(--touch-h-sub\);/, '620px 이하에서 40px');
 });
 

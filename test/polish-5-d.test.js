@@ -82,3 +82,14 @@ test('5D: + 목록의 에이전트 아이콘은 흐리게 하지 않고 에이�
   for (const id of ['anti', 'claude', 'codex']) assert.match(css, new RegExp('\\.tiny-mark\\.' + id + ' \\{ color: var\\(--' + id + '\\); \\}'));
   assert.doesNotMatch(css, /\.tiny-mark[^{]*\{[^}]*opacity/, '아이콘에 불투명도를 낮추는 규칙이 없다');
 });
+
+test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으로·+·모드 묶음은 보내기와 같은 32px 바깥 높이다', () => {
+  assert.match(rule(css, '.composer-target select'), /height: 32px;/);
+  assert.match(rule(css, '.composer-target button'), /min-height: 32px;/);
+  assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /width: 32px; height: 32px;/);
+  const seg = rule(css, '.mode-segment');
+  assert.match(seg, /padding: 1px;/, '모드 칸 28px + 여백 1px×2 + 테두리 1px×2 = 32px');
+  assert.match(seg, /border: 1px solid var\(--line\);/);
+  assert.match(rule(css, '.mode-seg-btn'), /min-height: var\(--control-h\);/, '모드 칸 자체는 28px 그대로');
+  assert.match(rule(css, '.primary.send'), /width: 32px; height: 32px;/);
+});
