@@ -124,15 +124,15 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9` | `24f316d` | 2단계 하위 에이전트 | `603e3ee`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
 | 3 | `.claude/worktrees/agent-a67375c57f3390a7e` | `worktree-agent-a67375c57f3390a7e` | `334ef16` | 3단계 하위 에이전트 | `5d62d90`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
 | 4 | `.claude/worktrees/agent-adb56a1e84c5ad337` | `worktree-agent-adb56a1e84c5ad337` | `334b27c` | 4단계 하위 에이전트 | `87efdf2`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 마무리 | `.claude/worktrees/agent-ac80d3445e2132db3` | `worktree-agent-ac80d3445e2132db3` | `264f0c7` | 마무리 수정 하위 에이전트 | `9ba4e87`이 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
-| 화면 마감 1차 | `.claude/worktrees/agent-abf2d17b1b9722197` | `worktree-agent-abf2d17b1b9722197` | `b7c141e` | Phase 5 1차 하위 에이전트 | `f604ecf`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
-| 화면 마감 2차 | `.claude/worktrees/agent-a5d00f6450473063b` | `worktree-agent-a5d00f6450473063b` | `f604ecf` | Phase 5 2차 하위 에이전트 | `95cc3f9`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
-| 화면 마감 3차 | `.claude/worktrees/agent-a86e6e1377ce551fa` | `worktree-agent-a86e6e1377ce551fa` | `48d6880` | Phase 5 3차 하위 에이전트 | `4baa1bf`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 정리 |
-| 화면 마감 4차 A | `.claude/worktrees/p4-step1-reading-60f010` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5-a-message-59c5f2` | `5f7928a` | 4차 A 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 앱 도구로 세션 보관 |
-| 화면 마감 4차 B | `.claude/worktrees/p5-b-header-674ea3` | `feature/p5-b-header-674ea3` | `5f7928a` | 4차 B 세션(앱 관리) | `b61598f`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 앱 도구로 세션 보관 |
-| 화면 마감 4차 C | `.claude/worktrees/p5-c-panel-3a57c5` | `feature/p5-c-panel-3a57c5` | `5f7928a` | 4차 C 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 앱 도구로 세션 보관 |
-| 화면 마감 4차 D | `.claude/worktrees/p5-d-composer-71d708` | `feature/p5-d-composer-71d708` | `5f7928a` | 4차 D 세션(앱 관리) | `a7e4f23`이 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 앱 도구로 세션 보관 |
-| 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba` | `a7e4f23` | 계정 전환 세션(앱 관리) | `117e09a`가 `main`에 합쳐짐. 커밋하지 않은 변경 없음. 사용자 확인 뒤 앱 도구로 세션 보관 |
+| 마무리 | `.claude/worktrees/agent-ac80d3445e2132db3` | `worktree-agent-ac80d3445e2132db3` | `264f0c7` | 마무리 수정 하위 에이전트 | `9ba4e87`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 1차 | `.claude/worktrees/agent-abf2d17b1b9722197` | `worktree-agent-abf2d17b1b9722197` | `b7c141e` | Phase 5 1차 하위 에이전트 | `f604ecf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 2차 | `.claude/worktrees/agent-a5d00f6450473063b` | `worktree-agent-a5d00f6450473063b` | `f604ecf` | Phase 5 2차 하위 에이전트 | `95cc3f9`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 3차 | `.claude/worktrees/agent-a86e6e1377ce551fa` | `worktree-agent-a86e6e1377ce551fa` | `48d6880` | Phase 5 3차 하위 에이전트 | `4baa1bf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 4차 A | `.claude/worktrees/p4-step1-reading-60f010` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5-a-message-59c5f2` | `5f7928a` | 4차 A 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 B | `.claude/worktrees/p5-b-header-674ea3` | `feature/p5-b-header-674ea3` | `5f7928a` | 4차 B 세션(앱 관리) | `b61598f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 C | `.claude/worktrees/p5-c-panel-3a57c5` | `feature/p5-c-panel-3a57c5` | `5f7928a` | 4차 C 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 D | `.claude/worktrees/p5-d-composer-71d708` | `feature/p5-d-composer-71d708` | `5f7928a` | 4차 D 세션(앱 관리) | `a7e4f23`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba` | `a7e4f23` | 계정 전환 세션(앱 관리) | `117e09a`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 
 ## 진행 기록
 
