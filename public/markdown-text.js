@@ -178,3 +178,20 @@ export function snippetAround(text, query, size = 300) {
   const end = start + budget;
   return (start > 0 ? '…' : '') + chars.slice(start, end).join('') + (end < chars.length ? '…' : '');
 }
+
+// 코드 칩(파일 경로 등)을 줄바꿈해도 되는 자리에서 나눈 조각들을 돌려줍니다(5차 A).
+// '/', '-', '.', '_' 바로 뒤가 줄바꿈 자리이고, 화면은 조각 사이에 <wbr>을 넣어 글자 중간에서 끊기지 않게 합니다.
+// 구분자가 맨 끝에 있으면 뒤에 빈 조각을 만들지 않습니다. 조각을 이으면 원문과 같습니다.
+const PATH_BREAK = /[/._-]/u;
+export function pathBreakParts(text) {
+  const source = String(text ?? '');
+  const parts = [];
+  let start = 0;
+  for (let at = 0; at < source.length - 1; at++) {
+    if (!PATH_BREAK.test(source[at]) || PATH_BREAK.test(source[at + 1])) continue;
+    parts.push(source.slice(start, at + 1));
+    start = at + 1;
+  }
+  if (start < source.length || !parts.length) parts.push(source.slice(start));
+  return parts;
+}

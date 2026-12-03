@@ -873,19 +873,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   --speaker: var(--ink);
   --speaker-wash: var(--surface-2);
   --speaker-border: var(--line);
-  --speaker-line: var(--line);
 }
-.message:not(.user)::after {
-  content: "";
-  position: absolute;
-  left: 14px;
-  top: 38px;
-  bottom: 2px;
-  width: 1.5px;
-  border-radius: 2px;
-  background: var(--speaker-line);
-  pointer-events: none;
-}
+/* 아바타 아래 세로선(5차 A): 메시지마다 긋지 않습니다. 세로선은 펼친 '이전 시도'·'참여자 의견' 묶음의 왼쪽 선 하나뿐입니다(모든 폭). */
 .message-content {
   min-width: 0;
   border: 0;
@@ -898,19 +887,16 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   --speaker: var(--anti);
   --speaker-wash: var(--anti-wash);
   --speaker-border: var(--anti-border);
-  --speaker-line: var(--anti-line);
 }
 .message.claude {
   --speaker: var(--claude);
   --speaker-wash: var(--claude-wash);
   --speaker-border: var(--claude-border);
-  --speaker-line: var(--claude-line);
 }
 .message.codex {
   --speaker: var(--codex);
   --speaker-wash: var(--codex-wash);
   --speaker-border: var(--codex-border);
-  --speaker-line: var(--codex-line);
 }
 
 /* User Chat: Right-Aligned Monochrome Studio Bubble
@@ -1034,8 +1020,6 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   opacity: 0;
 }
 .message-actions-title, .message-menu-trigger { display: none; }
-/* 한 줄 메시지에는 세로선 토막을 두지 않습니다(app.js가 is-short를 붙입니다, S1). */
-.message.is-short::after { display: none; }
 .message:hover .message-actions,
 .message:focus-within .message-actions { opacity: 1; }
 .msg-action-btn {
@@ -1049,7 +1033,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .msg-action-btn:hover { background: var(--surface-2); border-color: var(--line); color: var(--ink); }
 
-.message-body { color: var(--body); font-size: 14.5px; line-height: 1.7; padding: 0; overflow-wrap: anywhere; word-break: keep-all; }
+.message-body { color: var(--body); font-size: 14.5px; line-height: 1.7; padding: 0; overflow-wrap: anywhere; word-break: keep-all; text-wrap: pretty; }
 .message-body:empty { display: none; }
 .message.user .message-body { color: var(--ink); font-weight: 460; font-size: 14.5px; line-height: 1.62; }
 .message-reviewers { padding: 8px 0 0; color: var(--muted); font-size: 12px; }
@@ -1282,6 +1266,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .markdown-table { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .markdown-table table { width: 100%; border-collapse: collapse; font-size: .92em; }
 .markdown-table :is(th, td) { min-width: 6em; padding: .44em .68em; text-align: start; vertical-align: top; }
+/* 표 칸은 글자 중간 끊기(anywhere)를 최소 폭 계산에 넣지 않습니다(5차 A). 코드 칩(파일 경로)은 <wbr> 자리('/', '-', '.', '_' 뒤)에서만
+   줄이 바뀌고, 그래도 열 폭이 모자라면 표가 자기 안에서 가로로 스크롤합니다(문서 전체는 넘치지 않음). */
+.markdown-table :is(th, td) { overflow-wrap: break-word; }
+.markdown-table :is(code, .markdown-file) { overflow-wrap: normal; word-break: normal; }
 .markdown-table th { background: var(--surface-2); border-block-end: 1px solid var(--line); font-weight: 700; }
 .markdown-table :is(th + th, td + td) { border-inline-start: 1px solid var(--line); }
 .markdown-table tr + tr { border-block-start: 1px solid var(--line); }
@@ -1302,20 +1290,15 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .system-message.error { color: var(--red); background: var(--red-wash); font-weight: 600; }
 
+/* 작업 카드의 스플릿 보기·이어서 지시는 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). 여기서는 자리와,
+   쉬는 상태에도 버튼으로 보이는 테두리(공용 값과 같은 1px --line)만 정합니다. */
 .message-task {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
   margin: 10px 6px 0 0;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 560;
+  border-color: var(--line);
 }
-.message-task:hover { background: var(--surface-hover); }
 .message-task + .message-task { margin-left: 0; }
 /* 작업 카드의 스플릿 보기·이어서 지시(G4): 가장 최근 작업 카드에만 아래에 늘 보이고, 이전 카드는 메시지 동작 묶음
    (넓은 화면은 마우스 올림·초점, 620px 이하는 ⋯ 목록)에서 누릅니다. 최근 카드의 동작 묶음에는 같은 버튼을 두지 않습니다. */
@@ -2308,13 +2291,15 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message:not(.user) { display: block; }
   .message:not(.user) > .avatar { position: absolute; top: 3px; left: 0; width: 20px; height: 20px; font-size: 12px; border-radius: 6px; margin: 0; }
   .message:not(.user) .message-author { margin-inline-start: 28px; }
-  .message:not(.user)::after { display: none; }
   .message-opinions-summary { margin-inline-start: 0; max-width: 100%; }
   .message-opinions-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
   .message-retries-summary { margin-inline-start: 0; max-width: 100%; min-height: var(--touch-h-sub); }
   .message-retries-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
-  .message.user { display: flex; justify-content: flex-end; max-width: 100%; }
-  .message.user .message-content { column-gap: 4px; }
+  /* 사용자 말풍선(5차 A): 대화 폭의 92%까지 넓히고, 시각은 말풍선 아래 오른쪽입니다. ⋯는 쉬는 상태에서 숨기고
+     말풍선을 누르거나(.is-revealed) 키보드 초점이 가면 보입니다. 숨겨도 탭 순서·화면 읽기 프로그램에는 남습니다. */
+  .message.user { display: flex; justify-content: flex-end; max-width: 92%; }
+  .message.user .message-content { display: flex; flex-direction: column; align-items: flex-end; row-gap: 3px; }
+  .message.user .message-head { order: 1; padding: 0; }
   .avatar { width: 26px; height: 26px; font-size: 12px; border-radius: 7px; }
   .message-head { padding: 1px 0 4px; }
   .message-body { padding: 0; }
@@ -2323,7 +2308,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message-head { row-gap: 2px; }
   .message-menu-trigger { display: inline-grid; place-items: center; flex: none; width: var(--touch-h); height: var(--touch-h); margin: -11px -10px -11px auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; }
   .message-menu-trigger:hover, .message-menu-trigger:focus-visible { color: var(--ink); background: var(--surface-hover); }
-  .message.user .message-menu-trigger { order: -1; margin: -11px auto -11px -10px; }
+  .message.user .message-menu-trigger { order: -1; margin: -14px 0 -14px -10px; opacity: 0; pointer-events: none; }
+  .message.user:is(.is-revealed, :focus-within) .message-menu-trigger { opacity: 1; pointer-events: auto; }
   .message-actions:not(:popover-open) { display: none; }
   /* 세 팝오버 목록(4차 D)은 좁은 화면에서 아래쪽 목록으로 열립니다. 목록과 항목의 모양은 위 "팝오버 목록 공통 모양"을 쓰고, 글자만 키웁니다. */
   .message-actions:popover-open, .header-more:popover-open, .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px; }

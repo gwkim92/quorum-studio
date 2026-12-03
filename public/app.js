@@ -577,22 +577,22 @@ function updateRoomSummary(summary) {
   renderRooms();
 }
 
-// 본문이 한 줄뿐이고 그 아래에 다른 내용이 없는 에이전트 메시지는 아바타 아래 세로선을 숨깁니다(S1).
-// 선이 몇 px짜리 토막으로만 남기 때문입니다. 메시지 크기가 바뀔 때마다(스트리밍·폭 변경) 다시 판단합니다.
-const shortMessages = typeof ResizeObserver === 'function' ? new ResizeObserver(records => {
-  for (const { target } of records) {
-    const body = target.querySelector('.message-body');
-    const rect = body && !body.hidden ? body.getBoundingClientRect() : null;
-    const oneLine = Boolean(rect?.height) && rect.height < parseFloat(getComputedStyle(body).lineHeight) * 1.5;
-    target.classList.toggle('is-short', oneLine && target.getBoundingClientRect().bottom - rect.bottom < 12);
+// 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
+// 누른 말풍선에 is-revealed를 붙이고, 그 메시지 밖을 누르면 뗍니다. 버튼은 늘 탭 순서·화면 읽기 프로그램에 남습니다.
+function revealUserActions(article) {
+  for (const other of document.querySelectorAll('.message.user.is-revealed')) if (other !== article) other.classList.remove('is-revealed');
+  article.classList.add('is-revealed');
+}
+document.addEventListener('click', event => {
+  for (const article of document.querySelectorAll('.message.user.is-revealed')) {
+    if (!article.contains(event.target)) article.classList.remove('is-revealed');
   }
-}) : null;
+});
 
 function messageNode(item, enableActions = false) {
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
   const article = node('article', 'message ' + item.author);
-  if (item.author !== 'user') shortMessages?.observe(article);
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
   const time = node('time', 'message-time', clock.format(new Date(item.at)));
@@ -670,6 +670,8 @@ function messageNode(item, enableActions = false) {
   }
 
   const body = node('div', 'message-body');
+  // 글자를 고르는 중이면(선택 영역이 있으면) 동작 버튼을 띄우지 않습니다.
+  if (enableActions && item.author === 'user') body.addEventListener('click', () => { if (!String(getSelection?.() || '')) revealUserActions(article); });
   const attachments = node('div', 'message-attachments');
   const trace = document.createElement('details');
   trace.className = 'message-trace';
@@ -683,7 +685,8 @@ function messageNode(item, enableActions = false) {
   article.append(avatar(item.author), content);
   if (item.taskId) {
     const task = taskById(item.taskId);
-    const link = button('message-task task-pair', '스플릿 보기', () => openTaskSplit(item.taskId));
+    // 메시지 안 글자 버튼은 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). .message-task는 자리만 정합니다.
+    const link = button('message-task task-pair quiet-button', '스플릿 보기', () => openTaskSplit(item.taskId));
     if (task) {
       // 작업 라벨은 모든 폭에서 머리 줄 바로 아래 왼쪽 한 자리입니다(4차 A).
       const label = node('p', 'message-task-label', task.title);
@@ -691,7 +694,7 @@ function messageNode(item, enableActions = false) {
       head.after(label);
       link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
     }
-    content.append(link, button('message-task task-pair', '이어서 지시', () => selectTarget(item.taskId, true)));
+    content.append(link, button('message-task task-pair quiet-button', '이어서 지시', () => selectTarget(item.taskId, true)));
   }
   return article;
 }
