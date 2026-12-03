@@ -1267,6 +1267,12 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   /* 표·목록처럼 글자가 작아진 곳에서도 12px(--text-min) 밑으로 내려가지 않습니다. */
   font-size: max(var(--text-min), .88em);
 }
+.message-body .markdown-file[role="button"] { cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
+.message-body .markdown-file[role="button"]:hover { background: var(--surface-2); border-color: var(--line-strong); }
+.message-body .markdown-file[role="button"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.message-body .markdown-file-path { color: var(--muted); }
+.message-body .markdown-file.copied { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
+.message-body .markdown-file.copied::after { content: " · 복사됨"; font-weight: 620; }
 .message-body a { color: var(--accent-ink); text-underline-offset: .16em; }
 
 /* Code Block */

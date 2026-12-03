@@ -278,6 +278,19 @@ server.on('request', async (req, res) => {
     if (shuttingDown || !store) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
 
     const url = new URL(req.url, `http://${host}`);
+    const captureImage = /^\/api\/captures\/([\w-]{1,90})\/(capture-\d{2}\.png)$/u.exec(url.pathname);
+    if (captureImage) {
+      if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!captures) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
+      const file = await open(join(captures.root, captureImage[1], captureImage[2])).catch(() => null);
+      if (!file) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
+      res.writeHead(200, { 'content-type': 'image/png' });
+      const fileStream = file.createReadStream();
+      fileStream.on('error', () => res.destroy());
+      res.on('close', () => fileStream.destroy());
+      fileStream.pipe(res);
+      return;
+    }
     const staticFile = staticFiles.get(url.pathname);
     if (req.method === 'GET' && staticFile) {
       const [path, type] = staticFile;

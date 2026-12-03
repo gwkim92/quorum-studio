@@ -195,3 +195,22 @@ export function pathBreakParts(text) {
   if (start < source.length || !parts.length) parts.push(source.slice(start));
   return parts;
 }
+
+// 모호한 파일 링크 레이블('[홈](.../page.tsx:24)') 뒤에 붙일 짧은 파일명/경로를 돌려줍니다.
+export function fileRefSuffix(title, label) {
+  const full = String(title ?? '').trim().replace(/\/+$/u, '');
+  const text = String(label ?? '').trim();
+  if (!full || !text || /[/.:]/u.test(text)) return '';
+  const segments = full.split('/').filter(Boolean);
+  const base = segments.at(-1) || '';
+  if (!base) return '';
+  const match = /^(.+?)(:\d+(?:-\d+)?)$/u.exec(base);
+  const file = match ? match[1] : base;
+  const line = match ? match[2] : '';
+  if (file.toLowerCase() === text.toLowerCase()) return line;
+  if (/^(?:page|layout|route|index|mod|main)\.[^.]+$/iu.test(file) && segments.length >= 2) {
+    const parent = segments.at(-2);
+    if (parent && !parent.startsWith('(') && parent.length <= 32) return `${parent}/${base}`;
+  }
+  return base;
+}

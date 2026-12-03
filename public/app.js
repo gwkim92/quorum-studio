@@ -1072,6 +1072,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
         attachmentsEl.replaceChildren(...attachList.map(att => {
           const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
           const btn = button('message-attachment-btn', undefined, () => openImageModal(url, att.name));
+          btn.title = att.name || '첨부 이미지';
           btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
           const img = document.createElement('img');
           img.className = 'message-attachment-img';
