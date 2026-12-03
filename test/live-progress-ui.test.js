@@ -128,20 +128,32 @@ test('쓰는 중인 글은 칸에 들어가는 끝부분만 보이고, 넘칠 �
 });
 
 test('결과 메시지 표시: 과제 차례와 상태 · 걸린 시간, 실행 기록이 없으면 상태만', () => {
-  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '과제 1/3', badge: '완료 · 15초' });
-  assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '과제 3/3', badge: '실패 · 40초' });
+  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '과제 1/3', badge: '완료 · 15초', state: 'done' });
+  assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '과제 3/3', badge: '실패 · 40초', state: 'failed' });
+  assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } } }).state, 'stopped');
   assert.equal(resultBadge({ entry: { error: true }, task: { status: 'unverified' }, order: 2, total: 3 }).badge, '확인 필요');
   assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } }, order: 2, total: 3, duration: '5초' }).badge, '중단 · 5초');
   // 예전 기록(실행을 찾지 못함)과 과제 하나뿐인 실행에는 차례를 쓰지 않는다.
-  assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료' });
+  assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료', state: 'done' });
   assert.equal(resultBadge({ entry: {}, order: 1, total: 1, duration: '3초' }).order, '');
 });
 
 test('입력창 아래 표시는 끝난 실행의 과제 수를 적고, 상태 상자 머리줄은 화면에 보이는 말로 쓴다', () => {
   const tasks = ['done', 'done', 'done'].map(status => ({ status }));
-  assert.deepEqual(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }), { text: '과제 3개 완료', error: false });
-  assert.deepEqual(composeStage({ run: { status: 'partial', stage: '작업 일부 완료' }, tasks: [...tasks.slice(0, 2), { status: 'error' }] }),
-    { text: '과제 3개 중 2개 완료', error: true });
+  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }).text, '과제 3개 완료');
+  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }).failed, false);
+  // 실패·중단으로 끝나도 같은 자리에 요약을 남긴다. 실패가 대화에 이미 있어도 비우지 않는다(과제가 있는 실행).
+  const failedRun = { id: 'r', status: 'partial', stage: '작업 일부 완료' };
+  const failure = composeStage({ run: failedRun, entries: [{ runId: 'r', error: true }], tasks: [...tasks.slice(0, 2), { status: 'error' }] });
+  assert.equal(failure.text, '과제 2개 완료 · 1개 실패');
+  assert.equal(failure.failed, true);
+  assert.deepEqual(failure.parts.filter(part => part.error).map(part => part.text), ['1개 실패'], '실패 조각만 위험 색');
+  const stopped = composeStage({ run: { id: 'r', status: 'stopped', stage: '중단됨' }, entries: [{ runId: 'r', interrupted: true }],
+    tasks: [{ status: 'stopped' }, { status: 'stopped' }, { status: 'queued' }] });
+  assert.equal(stopped.text, '과제 0개 완료 · 중단함');
+  assert.equal(stopped.failed, false);
+  // 과제가 없는 실행은 예전 규칙 그대로(실패가 대화에 있으면 비운다).
+  assert.equal(composeStage({ run: failedRun, entries: [{ runId: 'r', error: true }] }).text, '');
   assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료', requestedMode: 'auto', mode: 'work' }, tasks }).text, '자동 · 작업 · 과제 3개 완료');
   assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' } }).text, '작업 완료', '과제가 없으면 그대로');
   assert.equal(liveStageText('하위 세션에서 작업 중'), '나눠서 작업 중');
@@ -207,6 +219,22 @@ test('화면 구조: 상태 상자 머리줄의 과제 수, 대화 아래 과제
   assert.doesNotMatch(css, /\.message-head > :is\([^)]*\.message-activity[^)]*\) \{ order: 2; \}/);
   // 대기 카드에는 스플릿 보기가 없고, 620px 이하에서는 머리 줄 한 줄이다.
   assert.match(css, /\.live-task\.is-queued :is\(\.live-task-box, \.message-task\) \{ display: none; \}/);
+  // 620px 이하에서 마지막 활동 시각은 머리줄('전체 23초 · 활동 0초 전')로 올리고, 줄에는 두지 않는다.
+  assert.match(html, /<span id="run-live-elapsed"><\/span>\s*<span id="run-live-signal" class="run-live-signal" hidden><\/span>/);
+  assert.match(app, /'signal-head': '활동 ' \+ elapsed \+ ' 전'/);
+  assert.match(app, /function placeAge\(row, age\) \{\n  if \(!narrowScreen\.matches\) row\.append\(age\);/);
+  // 폭이 모자라면 대상(파일 이름·명령)만 말줄임하고 활동 낱말은 늘 다 보인다(줄여서 '수정 …'이 되지 않게).
+  assert.match(css, /\.run-live-doing\.has-target > \.run-live-target \{ flex: 0 1 auto; min-width: 2\.5em; overflow: hidden; text-overflow: ellipsis; \}/);
+  assert.match(css, /\.run-live-doing\.has-target > \.run-live-words \{ flex: none; white-space: pre; \}/);
+  assert.match(css, /\.run-live-doing\.has-target \{ display: flex; \}/);
+  // 카드의 상태 낱말은 배지 하나뿐: 미리보기 머리말은 이름이다.
+  assert.match(app, /'지금까지 쓴 글'/);
+  assert.doesNotMatch(app, /'작성 중'/);
+  // 끝난 상태는 모양으로도 나뉜다(완료 체크, 실패 × 위험 색, 대기 속 빈 원, 중단 네모). 새 색 값 없이 기존 토큰만 쓴다.
+  for (const state of ['done', 'failed', 'queued', 'stopped']) assert(css.includes('[data-state="' + state + '"]'), state);
+  assert.match(css, /\.message-activity\.is-idle\[data-state="failed"\] \{ color: var\(--red\); background: var\(--paper\);/);
+  // 넓은 화면의 메시지 동작 묶음은 머리 줄 흐름 밖(오른쪽 위)에 띄워, 보이지 않는 묶음이 머리 줄을 두 줄로 만들지 않는다.
+  assert.match(css, /\.message:not\(\.user\) \.message-actions:not\(:popover-open\) \{ position: absolute; top: -20px; right: 0;/);
   // 입력창 아래 상태 글은 모든 폭에서 오른쪽이다.
   assert.match(css, /\.status-line \{ margin-left: auto;/);
   // 실시간 갱신은 200ms 간격으로 모아 그린다.

@@ -80,6 +80,7 @@ const endedBadly = new Set(['partial', 'error', 'stopped']);
 // 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업으로 진행 중').
 const autoModes = { discuss: ['논의', '논의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
 // tasks: 이번 실행이 나눈 과제(runTasks). 있으면 끝난 뒤의 단계 대신 '과제 3개 완료'처럼 대상을 적습니다.
+// 과제 요약은 parts(조각 목록, 실패 조각은 error)로도 돌려주어 화면이 실패 부분만 위험 색으로 칠합니다.
 export function composeStage({ run, entries = [], busy = false, tasks = [] } = {}) {
   const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
   if (busy) {
@@ -90,14 +91,24 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     return auto && live ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
   }
   if (!run?.stage) return { text: '', error: false };
+  // 과제를 나눈 실행은 성공·실패·중단 모두 같은 자리에 요약을 남깁니다('과제 2개 완료 · 1개 실패', '과제 0개 완료 · 중단함').
+  // 실패가 대화에 이미 보인다고 비우던 아래 규칙은 과제가 없는 실행에만 씁니다.
+  if (tasks.length) {
+    const count = status => tasks.filter(task => task?.status === status).length;
+    const parts = [];
+    if (auto) parts.push({ text: '자동 · ' + auto[0] });
+    parts.push({ text: '과제 ' + count('done') + '개 완료' });
+    if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
+    if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
+    if (run.status === 'stopped') parts.push({ text: '중단함' });
+    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), parts };
+  }
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
     && (entry.failure || entry.error === true || entry.interrupted === true))) {
     // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.
     return { text: auto ? '자동 · ' + auto[0] : '', error: false };
   }
-  // 과제를 나눈 실행은 끝난 단계 대신 몇 개를 마쳤는지 적습니다('과제 3개 완료', '과제 3개 중 2개 완료').
-  const done = tasks.filter(task => task?.status === 'done').length;
-  const stage = tasks.length ? '과제 ' + tasks.length + '개' + (done === tasks.length ? '' : ' 중 ' + done + '개') + ' 완료' : run.stage;
+  const stage = run.stage;
   // 끝난 자동 실행은 단계 앞에 고른 방식을 붙입니다. 단계에 이미 방식 이름이 있으면('논의 정리 완료') 되풀이하지 않습니다.
   const text = !auto ? stage : stage.includes(auto[0]) ? '자동 · ' + stage : '자동 · ' + auto[0] + ' · ' + stage;
   return { text, error: run.status === 'partial' || run.status === 'error' };
@@ -281,12 +292,14 @@ export function fitTail(text, fits) {
   return '…' + last.slice(cut);
 }
 
-// 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초' }.
+// 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 과제(없을 수 있음), order·total: 그 실행에서의 과제 차례(모르면 0), duration: 걸린 시간 글자.
 export function resultBadge({ entry, task, order = 0, total = 0, duration = '' }) {
-  const status = entry?.failure?.kind === 'stopped' || entry?.interrupted ? '중단'
-    : entry?.error ? (task?.status === 'unverified' ? '확인 필요' : '실패') : '완료';
-  return { order: order && total > 1 ? '과제 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status };
+  const state = entry?.failure?.kind === 'stopped' || entry?.interrupted ? 'stopped'
+    : entry?.error ? (task?.status === 'unverified' ? 'unverified' : 'failed') : 'done';
+  const status = { stopped: '중단', unverified: '확인 필요', failed: '실패', done: '완료' }[state];
+  // state는 배지 모양(완료 체크·실패 ×·중단 네모)을 고르는 데 씁니다.
+  return { order: order && total > 1 ? '과제 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }
 
 // 대화의 진행 중 과제 카드입니다. 결과 메시지가 이미 올라왔으면 카드는 없고(null) 그 자리를 결과 메시지가 대신합니다.
