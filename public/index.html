@@ -77,7 +77,8 @@
 
     <main class="workspace" aria-labelledby="room-title">
       <!-- 상단 고정 영역(H1): 첫 줄은 방 제목·브랜치·폴더(마지막 두 단계)와 진행자·도구, 둘째 줄은 에이전트별 모델과 컨텍스트입니다.
-           상단 바 폭이 좁으면(컨테이너 쿼리) 폴더는 제목 아래로, 진행자는 에이전트 줄 끝으로 내려갑니다. -->
+           상단 바 폭이 좁으면(컨테이너 쿼리) 폴더는 제목 아래로, 진행자는 에이전트 줄 끝으로 내려갑니다.
+           620px 이하에서는 에이전트 줄(#telemetry-bar)을 app.js placeTelemetry()가 '더 보기' 목록 맨 앞으로 옮깁니다(4차 B). -->
       <header class="workspace-header">
         <div class="workspace-head">
           <button type="button" class="icon-button sidebar-open-btn" id="toggle-rooms" aria-label="사이드바 열기" aria-expanded="false" aria-controls="room-sidebar">☰</button>
@@ -90,8 +91,8 @@
             </div>
           </div>
           <div class="workspace-actions">
-            <!-- 620px 이하에서는 방 제목 자리를 넓히려고 사용량·알림·검색·설정을 '더 보기' 버튼 뒤의 목록(popover)으로 모읍니다. -->
-            <button type="button" class="icon-button header-more-trigger" id="header-more-trigger" popovertarget="header-more" aria-label="더 보기: 사용량 · 알림 · 통합 검색 · 설정"><span aria-hidden="true">⋯</span></button>
+            <!-- 620px 이하에서는 방 제목 자리를 넓히려고 에이전트 줄·사용량·알림·검색·설정을 '더 보기' 버튼 뒤의 목록(popover)으로 모읍니다. -->
+            <button type="button" class="icon-button header-more-trigger" id="header-more-trigger" popovertarget="header-more" aria-label="더 보기: 에이전트 · 진행자 · 사용량 · 알림 · 통합 검색 · 설정"><span aria-hidden="true">⋯</span></button>
             <div id="header-more" class="header-more" popover role="group" aria-label="방 도구">
               <button type="button" class="quiet-button usage-button" id="open-usage">사용량</button>
               <button type="button" class="quiet-button notify-button" id="toggle-notify" aria-pressed="false" hidden>알림</button>
@@ -102,7 +103,8 @@
           </div>
           <div class="telemetry-bar" id="telemetry-bar" hidden>
             <ul id="room-models" class="room-models" aria-label="이 채팅방의 모델과 컨텍스트"></ul>
-            <label class="coordinator-chip" id="room-coordinator-wrap" hidden>
+            <!-- 진행자 선택의 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron: select를 마지막 자식으로 둔 감싸는 요소)를 씁니다. -->
+            <label class="coordinator-chip select-chevron" id="room-coordinator-wrap" hidden>
               <span>진행자</span>
               <select id="room-coordinator-select" aria-label="방 기본 진행자 선택">
                 <option value="codex">코덱</option>

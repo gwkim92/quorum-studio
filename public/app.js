@@ -510,6 +510,19 @@ function renderRoomModels() {
   }));
 }
 
+// 620px 이하(4차 B): 에이전트 줄(에이전트별 모델·사용률, 진행자 선택)을 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다.
+// 넓은 화면에서는 상단 바 둘째 줄(원래 자리)로 되돌립니다. 같은 요소를 옮기므로 id·이벤트·선택 값이 그대로 유지됩니다.
+function placeTelemetry() {
+  const bar = $('telemetry-bar');
+  if (narrowScreen.matches) {
+    if (bar.parentElement !== $('header-more')) $('header-more').prepend(bar);
+  } else if (bar.parentElement === $('header-more')) {
+    document.querySelector('.workspace-head').append(bar);
+  }
+}
+placeTelemetry();
+narrowScreen.addEventListener('change', placeTelemetry);
+
 function renderEngineStrip() {
   for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
     const id = pill.dataset.engine;

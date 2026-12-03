@@ -716,13 +716,15 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   font-size: var(--text-min);
   color: var(--muted);
 }
+/* 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron)가 그립니다. 그 오른쪽 여백을 덮어쓰지 않도록 padding은 위·아래·왼쪽만 줍니다. */
 .coordinator-chip select {
   border: 0;
-  background: transparent;
+  background-color: transparent;
   color: var(--ink);
   font-weight: 700;
   font-size: var(--text-min);
-  padding: 1px 2px;
+  padding-block: 1px;
+  padding-left: 2px;
 }
 /* 상단 바 도구 버튼은 보조 버튼 높이(28px)로 맞춰 첫 줄을 낮게 둡니다. */
 .workspace-actions .quiet-button { min-height: var(--control-h); padding-block: 3px; }
@@ -2139,8 +2141,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .workspace-head > .workspace-title { margin-right: 6px; }
   .title-line h1 { font-size: 15.5px; }
   .git-branch-pill { display: none; }
-  /* 에이전트 줄(H1): 390px에서도 [에이전트 셋 … 진행자] 한 줄입니다. 진행자 선택은 누르는 영역만 40px로 넓힙니다. */
-  .workspace-head { row-gap: 4px; }
+  /* 에이전트 줄(4차 B): 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다(app.js placeTelemetry). 상단 바는 ☰·제목·⋯·▤ 한 줄입니다. */
+  .workspace-head { row-gap: 0; }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
   .message { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; max-width: 100%; }
@@ -2202,13 +2204,20 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
   .header-more:not(:popover-open) { display: none; }
   .header-more .search-mobile { display: flex; }
+  /* ⋯ 목록 맨 앞의 에이전트 줄(4차 B): 에이전트마다 한 줄(모델·컨텍스트 사용률)과 진행자 선택을 두고, 아래 도구 버튼과 선으로 나눕니다.
+     상단 바 컨테이너 쿼리(699px·519px 이하)가 목록 안에도 걸리므로 여기서 다시 맞춥니다. */
+  .header-more .telemetry-bar { display: grid; grid-area: auto; justify-content: normal; gap: 2px; margin: 0 0 4px; padding: 0 4px 8px; border-bottom: 1px solid var(--line); }
+  .header-more .room-models { display: grid; grid-area: auto; gap: 0; overflow: visible; }
+  .header-more .room-model { gap: 7px; min-height: 30px; font-size: 13px; line-height: 20px; }
+  .header-more .room-model-id { position: static; width: auto; height: auto; clip-path: none; }
+  .header-more .room-model-ctx { margin-left: auto; font-size: 13px; }
+  .header-more .coordinator-chip { grid-area: auto; justify-content: space-between; gap: 12px; margin: 0; min-height: var(--touch-h); padding: 0; border: 0; background: transparent; color: var(--body); font-size: 13px; font-weight: 650; }
+  .header-more .coordinator-chip select { min-height: var(--touch-h-sub); padding-left: 12px; border: 1px solid var(--line-strong); border-radius: 10px; background-color: var(--surface-2); font-size: 14px; }
   /* 터치 영역(G5): 주 동작은 44px, 그 밖에 누를 수 있는 것은 40px 이상입니다. */
   .workspace :is(.quiet-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .room-link, .sidebar-engines, .sidebar-settings, .theme-opt) { min-height: var(--touch-h-sub); }
   .workspace .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   .workspace .primary, .new-room { min-height: var(--touch-h); }
   .worktree-picker select, .message-opinions-summary { min-height: var(--touch-h-sub); }
-  /* 진행자 선택은 칩 모양(약 26px)을 그대로 두고, 누르는 영역만 위아래로 넓혀 40px로 둡니다. */
-  .coordinator-chip select { min-height: var(--touch-h-sub); margin-block: -8px; }
   .message-trace summary { padding-block: 11px; }
   /* 오른쪽 패널·실행 기록 창(G3): 누를 수 있는 것은 모두 40px 이상입니다. */
   .inspector :is(button, select, summary, .checkbox-field, .computer-option, input:not([type="checkbox"])), #run-dialog :is(button, summary) { min-height: var(--touch-h-sub); }

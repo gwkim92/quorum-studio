@@ -60,6 +60,26 @@ test('B: 펼친 보드의 묶음 순서는 시킨 일 → 막힌 것 → 다음 
   assert.ok(render.indexOf('goalGroup.concat(briefGroups') > 0, '시킨 일이 첫 묶음');
 });
 
+test('B: 620px 이하에서 에이전트 줄은 ⋯ 목록 맨 앞으로 옮기고, 넓은 화면에서는 상단 바로 되돌린다', () => {
+  assert.match(app, /function placeTelemetry\(\) \{[\s\S]*?narrowScreen\.matches[\s\S]*?\$\('header-more'\)\.prepend\(bar\)[\s\S]*?document\.querySelector\('\.workspace-head'\)\.append\(bar\)/);
+  assert.match(app, /narrowScreen\.addEventListener\('change', placeTelemetry\);/);
+  const narrow = narrowCss();
+  assert.match(narrow, /\.header-more \.telemetry-bar \{ display: grid;/, '목록 안에서는 세로로 둔다');
+  assert.match(narrow, /\.header-more \.room-models \{ display: grid;/);
+  assert.match(narrow, /\.header-more \.room-model-id \{ position: static; width: auto; height: auto; clip-path: none; \}/, '목록 안에서는 모델 이름을 다시 보인다');
+  assert.match(narrow, /\.header-more \.coordinator-chip select \{[^}]*min-height: var\(--touch-h-sub\);/, '진행자 선택은 40px 이상');
+  assert.doesNotMatch(narrow, /margin-block: -8px/, '상단 바에서 쓰던 음수 여백은 없앤다');
+  assert.match(narrow, /\.workspace-head \{ row-gap: 0; \}/, '빈 에이전트 줄이 높이를 차지하지 않는다');
+  assert.match(html, /aria-label="더 보기: 에이전트 · 진행자 · 사용량 · 알림 · 통합 검색 · 설정"/);
+});
+
+test('B: 진행자 선택은 공통 꺾쇠 클래스(.select-chevron)를 select를 마지막 자식으로 둔 감싸는 요소에 붙인다', () => {
+  const chip = html.slice(html.indexOf('<label class="coordinator-chip'), html.indexOf('</label>', html.indexOf('<label class="coordinator-chip')));
+  assert.match(chip, /^<label class="coordinator-chip select-chevron" id="room-coordinator-wrap" hidden>/);
+  assert.match(chip, /<select id="room-coordinator-select" aria-label="방 기본 진행자 선택">[\s\S]*<\/select>\s*$/, 'select가 마지막 자식');
+  assert.doesNotMatch(rule(css, '.coordinator-chip select'), /background:|padding:/, '공통 꺾쇠의 오른쪽 여백·배경을 덮어쓰지 않는다');
+});
+
 test('B: 접힌 보드 아래 16px 흐림 띠는 대화 배경색에서 투명으로 흐리고 누르는 동작을 막지 않는다', () => {
   const fade = rule(css, '.room-brief::before');
   assert.match(fade, /top: calc\(100% \+ 1px\);/, '보드 아래 선 바로 밑에서 시작한다');
