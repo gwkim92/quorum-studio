@@ -3,7 +3,10 @@ import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.j
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
-import { briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, shortPath } from './layout-rules.js';
+import {
+  activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, runTasks, shortPath,
+  taskCard, taskCount, taskRow, visibleTaskRows,
+} from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -1617,9 +1620,41 @@ function renderProgressTimes() {
       continue;
     }
     const elapsed = elapsedLabel(now - timestamp);
-    const labels = { run: '경과 ' + elapsed, queued: elapsed + '째', signal: '최근 신호 ' + elapsed + ' 전' };
+    const labels = { run: '경과 ' + elapsed, queued: elapsed + '째', signal: '최근 신호 ' + elapsed + ' 전', 'signal-short': elapsed + ' 전' };
     statusText(element, labels[element.dataset.age]);
   }
+}
+
+// 지금 하는 일(활동 + 대상)을 한 칸에 넣습니다. 대상(파일 이름·명령)은 textContent로만 넣고 전체는 title로 봅니다.
+// 순서는 layout-rules.js activityText와 같습니다: '파일 수정 중 page.tsx' 또는 'page.tsx 수정 후 생각 중'.
+function appendActivity(element, parts) {
+  if (!parts) return;
+  if (!parts.target) {
+    element.append(parts.label);
+    return;
+  }
+  const target = node('span', 'run-live-target', parts.target.text);
+  if (parts.target.title !== parts.target.text) target.title = parts.target.title;
+  if (parts.after) element.append(target, ' ' + parts.after + ' ' + parts.label);
+  else element.append(parts.label + ' ', target);
+}
+
+// 이번 실행에서 과제를 맡은 담당자의 턴 메시지(하위 세션)와 공용 대화의 결과 메시지입니다.
+const taskTurn = (task, run) => task.messages?.findLast(item => item.author === task.agent && item.runId === run.id);
+const taskResult = (task, run) => room.messages.find(item => item.taskId === task.id && item.runId === run.id && !item.pending);
+
+// 끝난 과제의 걸린 시간(담당 턴 시작 → 결과 메시지)입니다. 모르면 빈 글자입니다.
+function taskDuration(task, run) {
+  const started = Date.parse(taskTurn(task, run)?.at);
+  const ended = Date.parse(taskResult(task, run)?.at);
+  return Number.isFinite(started) && Number.isFinite(ended) ? elapsedLabel(ended - started) : '';
+}
+
+// 과제 담당자의 진행 상태입니다. 승인 대기면 그 안내를 지금 하는 일로 씁니다.
+function taskProgress(task) {
+  const activity = activityFor(task.agent, task.id);
+  if (activity && !activity.kind) return { label: activity.label, kind: 'approval', taskId: task.id };
+  return activity;
 }
 
 function renderLiveProgress() {
@@ -1633,26 +1668,167 @@ function renderLiveProgress() {
   const duration = $('run-live-elapsed');
   duration.dataset.age = 'run';
   duration.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
-  const activities = run ? agentIds.flatMap(id => {
+  // 과제를 나눈 실행이면 과제마다 한 줄(담당 · 과제 제목 · 지금 하는 일)이고, 머리줄에 '과제 2/3'을 둡니다.
+  const tasks = run ? runTasks(run, room.tasks) : [];
+  const count = $('run-live-count');
+  statusText(count, taskCount(tasks));
+  count.hidden = !count.textContent;
+  const taskRows = tasks.map((task, index) => {
+    const progress = taskProgress(task);
+    return { id: task.agent, task, progress, row: taskRow({ task, order: index + 1, progress, duration: taskDuration(task, run) }) };
+  });
+  const shown = visibleTaskRows(taskRows.map(item => item.row.state));
+  // 과제와 상관없는 활동(진행자 판단·결과 정리·논의 답변)은 참여자 줄로 둡니다. 과제가 있으면 끝났거나 대기 중인 참여자 줄은 뺍니다.
+  const taskIds = new Set(tasks.map(task => task.id));
+  const agentRows = run ? agentIds.flatMap(id => {
     const activity = activityFor(id);
-    return activity ? [[id, activity]] : [];
+    if (!activity) return [];
+    if (tasks.length && (taskIds.has(run.progress?.[id]?.taskId) || finishedActivity.has(activity.kind) || activity.kind === 'queued')) return [];
+    return [{ id, activity }];
   }) : [];
-  const signature = JSON.stringify(activities);
+  const rows = [...shown.indexes.map(index => taskRows[index]), ...agentRows];
+  const signature = JSON.stringify([rows.map(item => [item.id, item.task?.id, item.row, item.progress?.updatedAt, item.activity]), shown.hidden, narrowScreen.matches]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
-    list.replaceChildren(...activities.map(([id, activity]) => {
-      const row = node('li', 'run-live-agent');
-      const status = node('span', 'run-live-activity');
-      const phase = activityPhases[activity.phase];
-      if (phase) status.append(node('span', 'run-live-phase', phase + ' · '));
-      status.append(activity.label);
-      const age = node('span', 'run-live-age');
-      setActivityAge(age, activity);
-      row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
-      return row;
-    }));
+    const items = rows.map(item => item.task ? taskLiveRow(item) : agentLiveRow(item.id, item.activity));
+    if (shown.hidden) items.push(node('li', 'run-live-agent run-live-more', '끝난 과제 ' + shown.hidden + '개는 작업 탭에 있습니다'));
+    list.replaceChildren(...items);
   }
   renderProgressTimes();
+}
+
+function agentLiveRow(id, activity) {
+  const row = node('li', 'run-live-agent');
+  const status = node('span', 'run-live-activity');
+  const doing = node('span', 'run-live-doing');
+  const phase = activityPhases[activity.phase];
+  if (phase) doing.append(node('span', 'run-live-phase', phase + ' · '));
+  const parts = activityParts(activity) || { label: activity.label, target: null, after: '' };
+  appendActivity(doing, parts);
+  status.append(doing);
+  const age = node('span', 'run-live-age');
+  setActivityAge(age, activity);
+  row.title = people[id].name + ' · ' + (phase ? phase + ' · ' : '') + activityText(parts) + (parts.target ? '\n' + parts.target.title : '');
+  row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
+  return row;
+}
+
+function taskLiveRow({ id, task, progress, row: data }) {
+  const row = node('li', 'run-live-agent is-task is-' + data.state);
+  const status = node('span', 'run-live-activity');
+  const title = node('span', 'run-live-title', data.title);
+  const doing = node('span', 'run-live-doing');
+  if (data.activity) appendActivity(doing, data.activity);
+  else doing.append(data.status);
+  status.append(title, node('span', 'run-live-phase', ' · '), doing);
+  const age = node('span', 'run-live-age');
+  if (data.signal) {
+    setActivityAge(age, progress);
+    // 620px 이하에서는 과제 줄의 최근 신호를 '2초 전'으로 줄여 지금 하는 일에 폭을 줍니다(전체는 줄의 title).
+    if (narrowScreen.matches && age.dataset.age === 'signal') age.dataset.age = 'signal-short';
+  } else {
+    age.hidden = !data.note;
+    age.textContent = data.note;
+  }
+  const now = data.activity ? activityText(data.activity) : data.status;
+  row.title = [people[id].name, data.title, now, data.note].filter(Boolean).join(' · ') + (data.activity?.target ? '\n' + data.activity.target.title : '');
+  row.dataset.taskId = task.id;
+  row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
+  return row;
+}
+
+// 대화의 진행 중 과제 카드입니다. 진행자가 과제를 나누면 과제마다 대화 맨 아래에 카드가 생기고,
+// 과제가 끝나 결과 메시지가 올라오면 카드는 사라지고 그 자리에 결과 메시지가 옵니다(같은 내용을 두 번 보이지 않습니다).
+// 실행이 끝났는데 시작하지 못한 과제는 '시작 전 중단' 카드로 남습니다. 모두 room 데이터에서 다시 그리므로 새로고침해도 같습니다.
+function liveTaskNode(task) {
+  const article = node('article', 'message live-task ' + task.agent);
+  article.dataset.taskId = task.id;
+  const content = node('div', 'message-content');
+  const head = node('div', 'message-head');
+  head.append(
+    node('strong', 'message-author', people[task.agent].name),
+    node('span', 'message-role live-task-order'),
+    node('span', 'message-activity live-task-state'),
+    node('span', 'message-time live-task-age'),
+  );
+  const label = node('p', 'message-task-label', task.title);
+  label.title = task.title;
+  const box = node('div', 'live-task-box');
+  const trace = node('ul', 'trace-list live-task-trace');
+  trace.setAttribute('aria-label', '최근 활동');
+  const preview = node('p', 'live-task-preview');
+  box.append(trace, preview);
+  const link = button('message-task quiet-button', '스플릿 보기', () => openTaskSplit(task.id));
+  link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
+  content.append(head, label, box, link);
+  article.append(avatar(task.agent), content);
+  return article;
+}
+
+function renderLiveTasks(follow = false) {
+  const area = $('live-tasks');
+  const scroll = $('scroll');
+  const before = area.offsetHeight;
+  const run = room?.run;
+  const live = running();
+  const tasks = run ? runTasks(run, room.tasks) : [];
+  const cards = tasks.map((task, index) => {
+    const entry = taskTurn(task, run);
+    const card = taskCard({
+      task, order: index + 1, total: tasks.length, live, progress: live ? taskProgress(task) : undefined,
+      entry, resulted: Boolean(taskResult(task, run)),
+    });
+    return card && { task, card, entry };
+  }).filter(Boolean);
+  const cached = new Map([...area.children].map(child => [child.dataset.taskId, child]));
+  let previous = null;
+  for (const { task, card, entry } of cards) {
+    const item = cached.get(task.id) || liveTaskNode(task);
+    cached.delete(task.id);
+    const expected = previous ? previous.nextSibling : area.firstChild;
+    if (expected !== item) area.insertBefore(item, expected);
+    previous = item;
+    const signature = JSON.stringify([card, entry?.at]);
+    if (item.dataset.signature === signature) continue;
+    item.dataset.signature = signature;
+    item.classList.toggle('is-active', card.active);
+    const order = item.querySelector('.live-task-order');
+    statusText(order, card.order ? '과제 ' + card.order : '');
+    order.hidden = !card.order;
+    const state = item.querySelector('.live-task-state');
+    statusText(state, card.badge);
+    state.classList.toggle('is-idle', !card.active);
+    const age = item.querySelector('.live-task-age');
+    age.hidden = !card.active || !entry?.at;
+    age.dataset.age = 'run';
+    age.dataset.timestamp = age.hidden ? '' : entry.at;
+    const trace = item.querySelector('.live-task-trace');
+    trace.hidden = !card.trace.length;
+    trace.replaceChildren(...card.trace.map(line => {
+      const li = node('li', 'trace-item');
+      const dot = node('span', 'trace-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      li.append(dot, node('span', 'trace-label', line.label));
+      if (line.target) {
+        const detail = node('span', 'trace-detail', line.target.text);
+        detail.title = line.target.title;
+        li.append(detail);
+      }
+      const at = Date.parse(line.at);
+      if (Number.isFinite(at)) li.title = clock.format(new Date(at));
+      return li;
+    }));
+    const preview = item.querySelector('.live-task-preview');
+    statusText(preview, card.preview);
+    preview.hidden = !card.preview;
+    item.querySelector('.live-task-box').hidden = trace.hidden && preview.hidden;
+  }
+  for (const [, item] of cached) item.remove();
+  area.hidden = !cards.length;
+  renderProgressTimes();
+  // 맨 아래를 따라가던 중이면 카드 높이가 바뀐 만큼 다시 맨 아래로 갑니다. 위로 올려 읽던 중이면 그대로 둡니다
+  // (카드는 대화 맨 아래에만 있으므로 읽던 자리 위쪽 내용은 바뀌지 않습니다).
+  if (follow && area.offsetHeight !== before) scroll.scrollTop = scroll.scrollHeight;
 }
 
 setInterval(renderProgressTimes, 1000);
@@ -2490,6 +2666,7 @@ function render(force = false) {
   renderMcpAllowed();
   renderComposer();
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
+  renderLiveTasks(follow);
   if ($('run-dialog').open) renderRunTaskStates();
   renderTask();
 }
@@ -2520,12 +2697,7 @@ function applyRoomDelta(delta) {
     const channel = task ? task.messages : room.messages;
     const msg = byId(channel, delta.messageId);
     if (msg) msg.text = delta.text;
-    const scroll = $('scroll');
-    const entries = roomFeedEntries();
-    renderFeed($('messages'), entries, scroll, false, undefined, true);
-    renderLiveProgress();
-    renderMembers();
-    renderTask();
+    scheduleLiveRender();
     return;
   }
   if (delta.type === 'trace' && delta.trace && delta.messageId) {
@@ -2535,20 +2707,39 @@ function applyRoomDelta(delta) {
     if (msg) {
       msg.trace = Array.isArray(delta.trace) ? delta.trace : [...(msg.trace || []), delta.trace];
     }
-    const scroll = $('scroll');
-    const entries = roomFeedEntries();
-    renderFeed($('messages'), entries, scroll, false, undefined, true);
-    renderTask();
+    scheduleLiveRender();
     return;
   }
-  if (delta.type === 'activity') {
+  if (delta.type === 'activity') scheduleLiveRender();
+}
+
+// 실시간 갱신(방 전체·글 흐름·활동·도구 기록)은 받은 즉시 데이터에 반영하고, 화면은 200ms에 한 번까지만 다시 그립니다
+// (초당 5회 이하, 바뀐 뒤 늦어도 200ms 안에 보입니다). 쉬고 있었으면 바로 그립니다.
+// 방 전체 갱신이 끼어 있으면 전체(render)를, 아니면 진행 표시에 필요한 부분만 다시 그립니다.
+let liveRenderTimer = 0;
+let liveRenderAt = -Infinity;
+let liveRenderFull = false;
+function scheduleLiveRender(full = false) {
+  liveRenderFull ||= full;
+  if (liveRenderTimer) return;
+  liveRenderTimer = setTimeout(() => {
+    liveRenderTimer = 0;
+    liveRenderAt = performance.now();
+    const whole = liveRenderFull;
+    liveRenderFull = false;
+    if (!room) return;
+    if (whole) {
+      render();
+      return;
+    }
+    const scroll = $('scroll');
+    const follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    renderFeed($('messages'), roomFeedEntries(), scroll, false, undefined, true);
+    renderLiveTasks(follow);
     renderLiveProgress();
     renderMembers();
-    const scroll = $('scroll');
-    const entries = roomFeedEntries();
-    renderFeed($('messages'), entries, scroll, false, undefined, true);
     renderTask();
-  }
+  }, Math.max(0, 200 - (performance.now() - liveRenderAt)));
 }
 
 function sendDesktopNotification(title, body) {
@@ -2588,7 +2779,7 @@ function connectRoom(id) {
     maybeNotify(room, nextRoom);
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
-    render();
+    scheduleLiveRender(true);
   });
   connection.addEventListener('room-delta', event => {
     if (stream === connection) applyRoomDelta(JSON.parse(event.data));
