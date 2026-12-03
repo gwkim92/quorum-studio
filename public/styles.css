@@ -1600,6 +1600,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])):is(:hover, :focus-visible),
 .header-more:popover-open > button:where(:not([hidden])):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
+/* 상단 ⋯ 목록은 항목에 아이콘 칸이 없으므로, 통합 검색의 돋보기를 빼서 모든 글자를 같은 세로줄(왼쪽 12px)에서 시작합니다. */
+.header-more:popover-open > button > svg { display: none; }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .msg-action-btn):disabled,
 .composer-tools:popover-open .computer-option:has(input:disabled) { color: var(--muted); background: transparent; }
 .composer-tools:popover-open .mention-chip .tiny-mark { display: inline-grid; place-items: center; width: 16px; margin: 0; }

@@ -89,6 +89,7 @@ test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 �
   assert.match(list, /background: var\(--surface\);/);
   assert.doesNotMatch(narrowCss, /\.msg-action-btn, \.header-more:popover-open > button:not\(\[hidden\]\) \{[^}]*border: 1px solid/, '좁은 화면에서 항목마다 테두리를 두던 규칙이 없다');
   assert.match(narrowCss, /\.message-actions:popover-open, \.header-more:popover-open, \.composer-tools:popover-open \{ position: fixed;/, '좁은 화면에서는 세 목록 모두 아래쪽 목록');
+  assert.match(css, /\.header-more:popover-open > button > svg \{ display: none; \}/, '상단 ⋯ 목록 글자는 모두 같은 자리에서 시작한다(통합 검색 돋보기 제외)');
 });
 
 test('D: 620px 이하에서 모드 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 아래 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
