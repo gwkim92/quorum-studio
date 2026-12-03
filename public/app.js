@@ -1,9 +1,9 @@
 import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
-import { opinionGroups, opinionSummary } from './feed-groups.js';
+import { opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
-import { briefUrgent, draftPlaceholder, draftRows } from './layout-rules.js';
+import { briefUrgent, composeStage, draftPlaceholder, draftRows } from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -591,14 +591,14 @@ function messageNode(item, enableActions = false) {
     actions.setAttribute('aria-label', sheetName + ' 동작');
     const closeActions = () => { if (actions.matches(':popover-open')) actions.hidePopover(); };
     const copyBtn = button('msg-action-btn', '복사', async () => {
-      const text = article.querySelector('.message-body')?.dataset.text || item.text || '';
+      const text = article.querySelector('.message-body')?.dataset.copy || item.text || '';
       if (!text || !(await copyText(text))) return;
       copyBtn.textContent = '복사됨 ✓';
       setTimeout(closeActions, 900);
       setTimeout(() => { copyBtn.textContent = '복사'; }, 1400);
     });
     const quoteBtn = button('msg-action-btn', '인용', () => {
-      const text = (article.querySelector('.message-body')?.dataset.text || item.text || '').trim();
+      const text = (article.querySelector('.message-body')?.dataset.copy || item.text || '').trim();
       if (!text) return;
       const firstLine = text.split('\n').find(l => l.trim()) || text;
       const snippetLine = firstLine.length > 140 ? firstLine.slice(0, 140) + '…' : firstLine;
@@ -617,6 +617,14 @@ function messageNode(item, enableActions = false) {
         closeActions();
         mention(item.author);
       }));
+    }
+    // 작업 카드의 '스플릿 보기'·'이어서 지시'는 가장 최근 작업 카드에만 늘 보이고(.is-latest-task),
+    // 이전 카드에서는 이 동작 묶음(넓은 화면은 마우스 올림·초점, 좁은 화면은 ⋯ 목록)에서 누릅니다.
+    if (item.taskId) {
+      actions.append(
+        button('msg-action-btn task-pair', '스플릿 보기', () => { closeActions(); openTaskSplit(item.taskId); }),
+        button('msg-action-btn task-pair', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
+      );
     }
     const menu = node('button', 'message-menu-trigger');
     menu.type = 'button';
@@ -641,14 +649,14 @@ function messageNode(item, enableActions = false) {
   article.append(avatar(item.author), content);
   if (item.taskId) {
     const task = taskById(item.taskId);
-    const link = button('message-task', '스플릿 보기', () => openTaskSplit(item.taskId));
+    const link = button('message-task task-pair', '스플릿 보기', () => openTaskSplit(item.taskId));
     if (task) {
       const title = node('span', 'message-route', task.title);
       title.title = task.title;
       head.append(title);
       link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
     }
-    content.append(link, button('message-task', '이어서 지시', () => selectTarget(item.taskId, true)));
+    content.append(link, button('message-task task-pair', '이어서 지시', () => selectTarget(item.taskId, true)));
   }
   return article;
 }
@@ -683,7 +691,9 @@ function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
   return Boolean(task && retryable.has(task.status) && (room.demo || room.workspace));
 }
 
-function renderFailure(item, entry, retryOpen, feedTaskId) {
+// 실패 안내 상자는 메시지마다 하나입니다. 오류·중단 문구(notice)를 본문 대신 상자 첫 줄에 두고,
+// 사용자가 멈춘 응답(interrupted, 오류 아님)은 빨간색 대신 중립 색(.is-stopped)으로 보입니다.
+function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
   const note = !entry.pending && failureNotes[entry.failure?.kind];
   let box = item.querySelector('.message-failure');
   if (!note) {
@@ -693,7 +703,7 @@ function renderFailure(item, entry, retryOpen, feedTaskId) {
   if (!box) {
     box = node('div', 'message-failure');
     const line = node('p', 'message-failure-line');
-    line.append(node('span', 'message-failure-kind'), node('span', 'message-failure-text'));
+    line.append(node('span', 'message-failure-kind'), node('span', 'message-failure-notice'), node('span', 'message-failure-text'));
     const error = node('p', 'form-error message-failure-error');
     error.setAttribute('role', 'alert');
     const retryButton = button('secondary message-retry', '다시 시도', () => {
@@ -705,6 +715,10 @@ function renderFailure(item, entry, retryOpen, feedTaskId) {
     item.querySelector('.message-body').after(box);
   }
   box.hidden = false;
+  box.classList.toggle('is-stopped', entry.interrupted === true && entry.error !== true);
+  const noticeEl = box.querySelector('.message-failure-notice');
+  statusText(noticeEl, notice);
+  noticeEl.hidden = !notice;
   const inTask = Boolean(feedTaskId || entry.taskId);
   const action = retryOpen ? (inTask && note.taskRetry) || note.retry : (inTask && note.taskRest) || note.rest;
   statusText(box.querySelector('.message-failure-kind'), note.label);
@@ -778,6 +792,19 @@ function opinionGroupNode(runId) {
   return group;
 }
 
+// 사용자가 펼친 '이전 시도' 묶음입니다(묶음 key → 펼침 여부). 기본은 접힘이고, 이 화면 세션에서만 기억하고 저장하지 않습니다.
+const retriesOpen = new Map();
+
+function retriesNode(key) {
+  const group = document.createElement('details');
+  group.className = 'message-retries';
+  group.dataset.key = key;
+  group.open = retriesOpen.get(key) === true;
+  group.append(node('summary', 'message-retries-summary disclosure'), node('div', 'message-retries-list'));
+  group.addEventListener('toggle', () => retriesOpen.set(key, group.open));
+  return group;
+}
+
 function setOpinionOpen(group, open) {
   group.dataset.want = open ? 'open' : 'closed';
   if (group.open !== open) group.open = open;
@@ -791,6 +818,11 @@ function revealMessage(container, id) {
   if (group && !group.open) {
     opinionOpen.set(group.dataset.run, true);
     setOpinionOpen(group, true);
+  }
+  const retries = item.closest('.message-retries');
+  if (retries && !retries.open) {
+    retriesOpen.set(retries.dataset.key, true);
+    retries.open = true;
   }
   item.tabIndex = -1;
   item.focus({ preventScroll: true });
@@ -810,9 +842,10 @@ function feedAnchor(element, scroll) {
 
 function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId) {
   const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-  const cached = new Map([...element.querySelectorAll(':scope > [data-id], :scope > .message-opinions > .message-opinions-list > [data-id]')]
+  const cached = new Map([...element.querySelectorAll(':scope > [data-id], :scope > .message-opinions > .message-opinions-list > [data-id], :scope > .message-retries > .message-retries-list > [data-id]')]
     .map(child => [child.dataset.id, child]));
   const cachedGroups = new Map([...element.querySelectorAll(':scope > .message-opinions')].map(group => [group.dataset.run, group]));
+  const cachedRetries = new Map([...element.querySelectorAll(':scope > .message-retries')].map(group => [group.dataset.key, group]));
   // 펼친 의견 묶음이 있으면 바꾸기 전에 읽던 자리를 기억해 둡니다(묶음이 접혀도 화면이 튀지 않게).
   const anchor = !tail && element.querySelector(':scope > .message-opinions[open]') ? feedAnchor(element, scroll) : null;
   const keep = new Set();
@@ -827,6 +860,10 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   const layout = feedTaskId
     ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
     : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
+  // 공용 채팅에서 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접습니다(의견 묶음에 든 메시지는 그대로 둡니다).
+  const units = feedTaskId ? layout.units : withRetryGroups(layout.units, retryGroups(entries, { skip: layout.groupOf }));
+  // 작업 카드의 스플릿 보기·이어서 지시는 가장 최근 작업 카드에만 늘 보입니다.
+  const latestTaskIndex = feedTaskId ? -1 : entries.findLastIndex(entry => entry.taskId && entry.author !== 'system');
   // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 참여자' 줄은 숨깁니다.
   const groupedConclusions = new Set(layout.units.filter(unit => unit.kind === 'group' && unit.conclusion >= 0).map(unit => unit.conclusion));
   for (const [entryIndex, entry] of entries.entries()) {
@@ -846,6 +883,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       item.querySelector('.message-head').append(label);
     } else if (!latest) label?.remove();
     item.classList.toggle('latest-message', latest);
+    item.classList.toggle('is-latest-task', entryIndex === latestTaskIndex);
     const model = item.querySelector('.message-model');
     if (model) {
       model.hidden = !entry.model && Boolean(room?.demo);
@@ -859,15 +897,19 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     const activityBadge = item.querySelector('.message-activity');
     activityBadge.hidden = !activity;
     statusText(activityBadge, activity?.label || '');
-    const text = entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
+    // 실패한 응답은 받은 내용만 본문에 두고, 오류·중단 문구는 실패 안내 상자 안에 한 번만 보입니다.
+    const failure = !entry.pending && failureNotes[entry.failure?.kind] ? splitFailureText(entry) : null;
+    const notice = failure?.notice || '';
+    const text = notice ? failure.body : entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
     body.hidden = !text;
     if (body.dataset.text !== text) {
       renderMarkdown(body, text);
       body.dataset.text = text;
     }
-    body.classList.toggle('error', Boolean(entry.error));
+    body.dataset.copy = entry.text || '';
+    body.classList.toggle('error', Boolean(entry.error) && !notice);
     body.classList.toggle('pending', Boolean(entry.pending));
-    renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId);
+    renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
     const attachmentsEl = item.querySelector('.message-attachments');
     if (attachmentsEl) {
       const attachList = Array.isArray(entry.attachments) ? entry.attachments : [];
@@ -982,10 +1024,26 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   };
   const collapsing = [];
   let previous = null;
-  for (const [unitIndex, unit] of layout.units.entries()) {
+  const keepRetries = new Set();
+  for (const [unitIndex, unit] of units.entries()) {
     if (unit.kind === 'entry') {
       previous = placeDivider(element, entries[unit.index], previous);
       previous = place(element, items[unit.index], previous);
+      continue;
+    }
+    if (unit.kind === 'retries') {
+      const group = cachedRetries.get(unit.key) || retriesNode(unit.key);
+      keepRetries.add(group);
+      previous = placeDivider(element, entries[unit.indexes[0]], previous);
+      previous = place(element, group, previous);
+      const list = group.querySelector('.message-retries-list');
+      let inner = null;
+      unit.indexes.forEach((index, order) => {
+        if (order) inner = placeDivider(list, entries[index], inner);
+        inner = place(list, items[index], inner);
+      });
+      statusText(group.querySelector('.message-retries-summary'), retrySummary(unit));
+      group.classList.toggle('is-stopped', unit.stopped);
       continue;
     }
     const existing = cachedGroups.get(unit.runId);
@@ -1003,13 +1061,14 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     group.classList.toggle('has-failure', unit.failed > 0);
     const open = opinionOpen.get(unit.runId) ?? unit.defaultOpen;
     if (existing && existing.open && !open) {
-      const next = layout.units[unitIndex + 1];
+      const next = units[unitIndex + 1];
       collapsing.push({ group, freshConclusion: Boolean(next?.kind === 'entry' && !cached.has(entries[next.index].id)) });
     }
     setOpinionOpen(group, open);
   }
   for (const [id, item] of cached) if (!keep.has(id)) item.remove();
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
+  for (const [, group] of cachedRetries) if (!keepRetries.has(group)) group.remove();
   for (const divider of element.querySelectorAll('.feed-day-divider')) if (!keepDividers.has(divider)) divider.remove();
   if (tail) {
     // 맨 아래를 따라가던 중 결론이 새로 도착하며 의견이 접히면, 접힌 줄과 결론의 시작이 보이는 곳에서 멈춥니다.
@@ -1640,8 +1699,9 @@ function renderComposer() {
     : hints[mode.value];
   const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
-  $('compose-status').classList.toggle('error', Boolean(composerError || ['partial', 'error'].includes(room?.run?.status)));
-  statusText($('compose-status'), composerError || (!running() && !awaitingRun() && !sending ? stage || '' : ''));
+  const status = composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending });
+  $('compose-status').classList.toggle('error', Boolean(composerError || status.error));
+  statusText($('compose-status'), composerError || status.text);
   renderLiveProgress();
   // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
   const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage });

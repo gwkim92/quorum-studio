@@ -1,7 +1,10 @@
 // Phase 4 4단계: 공용 채팅의 참여자 의견을 진행자 결론 앞에 모으는 순수 판단.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { opinionGroups, opinionSummary } from '../public/feed-groups.js';
+import {
+  opinionGroups, opinionSummary, retryGroups, retryNoteText, retrySummary, splitFailureText, withRetryGroups,
+} from '../public/feed-groups.js';
 
 const names = { anti: '안티', claude: '클로', codex: '코덱' };
 const nameOf = author => names[author];
@@ -125,4 +128,66 @@ test('형식을 읽지 못한 진행자 메시지(unparsed)는 결론이 아니�
   const old = opinionGroups(legacy);
   assert.deepEqual(shape(old, legacy), ['u', ['group', 'w1', ['pa', 'pc']], 'assign', 's']);
   assert.equal(old.groups.get('w1').conclusion, 3, '묶음은 연결된 결론의 index를 알려 준다');
+});
+
+// Phase 5 G4: 이미 다시 시도한 실패를 한 줄로 접는 판단과 실패 글 나누기.
+const fail = (id, extra = {}) => ({ id, author: 'codex', text: '실패', error: true, failure: { kind: 'timeout', retryable: false }, ...extra });
+const stop = (id, extra = {}) => ({ id, author: 'claude', text: '받은 내용\n\n요청을 중단했습니다.', interrupted: true, failure: { kind: 'stopped', retryable: false }, ...extra });
+const retry = id => ({ id, author: 'system', text: retryNoteText });
+const reply = id => ({ id, author: 'codex', text: '답변' });
+const unitShape = (units, entries) => units.map(unit => (unit.kind === 'retries'
+  ? ['retries', unit.attempts, unit.indexes.map(index => entries[index].id)]
+  : unit.kind === 'group' ? ['group', unit.runId] : entries[unit.index].id));
+const entryUnits = entries => entries.map((_, index) => ({ kind: 'entry', index }));
+
+test('다시 시도 알림 앞의 실패와 그 알림을 한 줄로 접고, 마지막 시도의 결과는 접지 않는다', () => {
+  const entries = [user('u1'), fail('f1'), retry('s1'), reply('ok'), user('u2'), fail('f2'), retry('s2'), fail('f3'), retry('s3'), fail('f4', { failure: { kind: 'timeout', retryable: true } })];
+  const result = retryGroups(entries);
+  assert.equal(result.groups.length, 2);
+  assert.deepEqual(unitShape(withRetryGroups(entryUnits(entries), result), entries), [
+    'u1', ['retries', 1, ['f1', 's1']], 'ok',
+    'u2', ['retries', 2, ['f2', 's2', 'f3', 's3']], 'f4',
+  ]);
+  assert.equal(retrySummary(result.groups[0]), '이전 시도 1건 실패');
+  assert.equal(retrySummary(result.groups[1]), '이전 시도 2건 실패');
+  assert.equal(result.groups[1].key, 'retry:f2', '묶음 key는 처음 접힌 메시지 id로 정해 다시 그려도 같다');
+});
+
+test('다시 시도하지 않은 실패, 성공한 응답, 사용자 메시지 뒤의 다른 요청은 접지 않는다', () => {
+  const entries = [user('u1'), reply('a'), fail('f1'), user('u2'), retry('s-late'), reply('b')];
+  const result = retryGroups(entries);
+  assert.equal(result.groups.length, 0, '사용자 메시지가 구간을 나누므로 앞 요청의 실패는 다음 요청의 다시 시도 알림과 묶이지 않는다');
+  assert.equal(withRetryGroups(entryUnits(entries), result).length, entries.length);
+
+  const mixed = [user('u'), reply('ok-opinion'), fail('f'), retry('s'), reply('end')];
+  assert.deepEqual(unitShape(withRetryGroups(entryUnits(mixed), retryGroups(mixed)), mixed), ['u', 'ok-opinion', ['retries', 1, ['f', 's']], 'end']);
+  assert.equal(retryGroups([]).groups.length, 0);
+  assert.equal(retryGroups(undefined).groups.length, 0);
+  assert.equal(retryGroups([user('u'), { ...fail('p'), pending: true }, retry('s')]).groups.length, 0, '아직 답하는 중인 메시지는 실패가 아니다');
+});
+
+test('사용자가 멈춘 응답만 다시 시도했으면 중단으로 적고, 의견 묶음에 든 메시지는 건드리지 않는다', () => {
+  const stopped = [user('u'), stop('st'), retry('s'), reply('end')];
+  const group = retryGroups(stopped).groups[0];
+  assert.equal(group.stopped, true);
+  assert.equal(retrySummary(group), '이전 시도 1건 중단');
+
+  const entries = [user('u', 'r1'), opinion('op', 'anti', 'r1', { error: true, failure: { kind: 'timeout', retryable: false } }), fail('lead-fail', { runId: 'r1' }), retry('s'), lead('end', 'r2')];
+  const result = retryGroups(entries, { skip: new Map([[1, 'r1']]) });
+  assert.deepEqual(result.groups[0].indexes.map(index => entries[index].id), ['lead-fail', 's'], '의견 묶음에 든 실패 의견은 이전 시도 묶음으로 옮기지 않는다');
+  assert.deepEqual(retryGroups(entries).groups[0].indexes.map(index => entries[index].id), ['op', 'lead-fail', 's'], '묶음이 없는 실패 의견은 함께 접는다');
+});
+
+test('실패한 응답의 글은 받은 내용(본문)과 오류·중단 문구(안내)로 나눈다', () => {
+  assert.deepEqual(splitFailureText(fail('a', { text: '테스트 12건 중 8건\n\n- 항목\n\n응답 제한 시간(10분)을 넘겼습니다.' })),
+    { body: '테스트 12건 중 8건\n\n- 항목', notice: '응답 제한 시간(10분)을 넘겼습니다.' });
+  assert.deepEqual(splitFailureText(fail('b', { text: 'Codex CLI를 실행하지 못했습니다.' })), { body: '', notice: 'Codex CLI를 실행하지 못했습니다.' });
+  assert.deepEqual(splitFailureText(stop('c')), { body: '받은 내용', notice: '요청을 중단했습니다.' });
+  assert.deepEqual(splitFailureText(reply('d')), { body: '답변', notice: '' }, '실패가 아니면 글 전체가 본문');
+  assert.deepEqual(splitFailureText({ ...fail('e'), pending: true, text: '쓰는 중\n\n둘째 문단' }), { body: '쓰는 중\n\n둘째 문단', notice: '' });
+});
+
+test('다시 시도 알림 문구는 서버가 남기는 문구와 같다', () => {
+  const server = readFileSync(new URL('../lib/collaboration.js', import.meta.url), 'utf8');
+  assert.ok(server.includes(`note('system', '${retryNoteText}')`), 'lib/collaboration.js의 다시 시도 알림 문구가 바뀌면 화면의 묶음 판단도 함께 고쳐야 한다');
 });

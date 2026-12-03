@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { briefUrgent, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+import { briefUrgent, composeStage, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -129,4 +129,18 @@ test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40
   assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
   assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
   assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\);/);
+});
+
+test('입력 영역 아래 상태 줄은 대화에 이미 보이는 실패·중단을 다시 적지 않는다(G4)', () => {
+  const failed = { id: 'r1', status: 'error', stage: '응답 실패' };
+  const entries = [{ id: 'u', author: 'user', runId: 'r1' }, { id: 'a', author: 'codex', runId: 'r1', error: true, failure: { kind: 'timeout', retryable: true } }];
+  assert.deepEqual(composeStage({ run: failed, entries }), { text: '', error: false });
+  assert.deepEqual(composeStage({ run: { ...failed, status: 'partial', stage: '일부 응답 실패' }, entries }), { text: '', error: false });
+  assert.deepEqual(composeStage({ run: { id: 'r1', status: 'stopped', stage: '중단됨' }, entries: [{ id: 'a', author: 'claude', runId: 'r1', interrupted: true, failure: { kind: 'stopped' } }] }), { text: '', error: false });
+  assert.deepEqual(composeStage({ run: { id: 'r1', status: 'error', stage: '요청 처리 실패' }, entries: [{ id: 's', author: 'system', runId: 'r1', error: true }] }), { text: '', error: false });
+  // 대화에서 그 실행의 실패를 찾지 못하면 지금처럼 단계를 보인다.
+  assert.deepEqual(composeStage({ run: failed, entries: [{ id: 'old', author: 'codex', runId: 'r0', error: true, failure: {} }] }), { text: '응답 실패', error: true });
+  assert.deepEqual(composeStage({ run: { id: 'r2', status: 'done', stage: '완료' }, entries }), { text: '완료', error: false });
+  assert.deepEqual(composeStage({ run: failed, entries, busy: true }), { text: '', error: false }, '진행 중에는 비운다');
+  assert.deepEqual(composeStage({}), { text: '', error: false });
 });

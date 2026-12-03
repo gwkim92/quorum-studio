@@ -1101,6 +1101,40 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .message-failure-kind { flex: none; color: var(--red); font-weight: 700; }
 .message-retry { flex: none; min-height: 28px; padding: 3px 11px; font-size: 12.5px; }
 .message-failure-error { flex-basis: 100%; margin-top: 0; }
+/* 실패 안내는 메시지당 하나(G4): 오류 문구를 상자 첫 줄에 두고, 다음 행동 안내는 그 아래 보조 글자로 둡니다. */
+.message-failure-notice { color: var(--ink); }
+.message-failure-notice:not([hidden]) + .message-failure-text { flex-basis: 100%; color: var(--muted); }
+/* 사용자가 멈춘 응답은 실패가 아니므로 빨간색 대신 중립 색으로 보입니다. */
+.message-failure.is-stopped { border-color: var(--line-strong); background: var(--surface-2); }
+.message-failure.is-stopped .message-failure-kind { color: var(--muted); }
+
+/* 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접고, 펼치면 원래 메시지를 그대로 보입니다(G4). */
+.message-retries { display: grid; }
+.message-retries-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100% - 43px);
+  min-height: 28px;
+  margin-inline-start: 43px;
+  padding: 3px 12px 3px 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+.message-retries-summary:hover { background: var(--surface-hover); color: var(--ink); }
+.message-retries-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.message-retries-list {
+  display: grid;
+  gap: 22px;
+  margin: 12px 0 0 14px;
+  padding: 4px 0 4px 14px;
+  border-inline-start: 2px solid var(--line);
+}
 
 .message-body :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, pre, hr) { margin: 0; }
 .message-body > * + *, .message-body blockquote > * + *, .message-body li > p + p { margin-block-start: .6em; }
@@ -1189,6 +1223,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .message-task:hover { background: var(--surface-hover); }
 .message-task + .message-task { margin-left: 0; }
+/* 작업 카드의 스플릿 보기·이어서 지시(G4): 가장 최근 작업 카드에만 아래에 늘 보이고, 이전 카드는 메시지 동작 묶음
+   (넓은 화면은 마우스 올림·초점, 620px 이하는 ⋯ 목록)에서 누릅니다. 최근 카드의 동작 묶음에는 같은 버튼을 두지 않습니다. */
+.message:not(.is-latest-task):has(.msg-action-btn.task-pair) > .message-content > .message-task.task-pair,
+.message.is-latest-task .msg-action-btn.task-pair { display: none; }
 
 .empty-state { text-align: center; padding: 68px 14px 24px; }
 .empty-mark {
@@ -1984,6 +2022,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message:not(.user)::after { left: 12px; top: 34px; }
   .message-opinions-summary { margin-inline-start: 36px; max-width: calc(100% - 36px); }
   .message-opinions-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
+  .message-retries-summary { margin-inline-start: 36px; max-width: calc(100% - 36px); min-height: var(--touch-h-sub); }
+  .message-retries-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
   .message.user { display: flex; justify-content: flex-end; max-width: 86%; }
   .avatar { width: 26px; height: 26px; font-size: 12px; border-radius: 7px; }
   .message-head { padding: 1px 0 4px; }

@@ -28,3 +28,17 @@ export function briefUrgent(brief) {
   if (!brief.goal && brief.done?.length) return { label: '끝난 것', text: brief.done.at(-1), kind: 'is-done' };
   return null;
 }
+
+// 입력 영역 아래 상태 줄에 보일 실행 단계입니다. 진행 중이면 비웁니다(진행 상황은 다른 곳에서 보입니다).
+// 실패·일부 실패·중단으로 끝난 실행은 대화에 그 실행의 실패 안내(실패한 응답·중단된 응답·오류 알림)가 이미 있으면
+// 같은 내용을 다시 적지 않으려고 비웁니다. 대화에서 찾지 못하면 지금처럼 단계를 보입니다.
+// 돌려주는 error는 상태 줄을 빨간색으로 보일지입니다.
+const endedBadly = new Set(['partial', 'error', 'stopped']);
+export function composeStage({ run, entries = [], busy = false } = {}) {
+  if (busy || !run?.stage) return { text: '', error: false };
+  if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
+    && (entry.failure || entry.error === true || entry.interrupted === true))) {
+    return { text: '', error: false };
+  }
+  return { text: run.stage, error: run.status === 'partial' || run.status === 'error' };
+}

@@ -69,6 +69,100 @@ export function opinionGroups(entries, { activeRunId } = {}) {
   return { units, groups, groupOf: grouped };
 }
 
+// ---------------------------------------------------------------------------------------------
+// 다시 시도한 실패를 한 줄로 접는 판단입니다.
+//
+// 서버는 실패한 응답을 다시 시도할 때 공용 채팅에 아래 문구의 시스템 메시지를 남기고 같은 요청을 새 실행으로 다시 돌립니다
+// (lib/collaboration.js). 별도의 '무엇을 다시 시도했는지' 필드는 저장하지 않으므로 이 문구로 알아봅니다.
+export const retryNoteText = '실패한 응답을 같은 요청으로 다시 시도합니다.';
+
+const isRetryNote = entry => Boolean(entry && entry.author === 'system' && entry.text === retryNoteText);
+
+// 실패한 응답: 실패 종류(failure)가 있고 오류(error) 또는 사용자 중단(interrupted)으로 끝난 참여자 메시지입니다.
+const isFailedReply = entry => Boolean(entry && entry.failure && (entry.error === true || entry.interrupted === true)
+  && !entry.pending && entry.author !== 'user' && entry.author !== 'system');
+
+// 묶음 규칙
+//   - 사용자 메시지와 다시 시도 알림이 구간을 나눕니다. 다시 시도 알림 바로 앞 구간의 실패한 응답은 '이미 다시 시도한 실패'입니다.
+//   - 한 사용자 요청 안에서 이미 다시 시도한 실패와 그 다시 시도 알림을 하나의 접힌 묶음으로 모읍니다.
+//     묶음은 처음 접힌 항목 자리에 둡니다. 마지막 시도의 결과(성공이든 실패든)는 접지 않습니다.
+//   - 성공한 응답은 다시 시도한 구간에 있어도 접지 않습니다.
+//   - skip(index → true)인 항목(참여자 의견 묶음에 들어간 메시지 등)은 건드리지 않습니다.
+// 돌려주는 groups는 { key, indexes, attempts, stopped, anchor }의 배열이고 groupOf는 index → key입니다.
+//   attempts는 접은 시도 수(다시 시도 알림 수), stopped는 접은 실패가 모두 사용자 중단이면 true입니다.
+export function retryGroups(entries, { skip } = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  const skipped = index => Boolean(skip && (typeof skip.has === 'function' ? skip.has(index) : skip[index]));
+  const groups = [];
+  const groupOf = new Map();
+  let group = null;
+  let segment = [];
+  const flush = () => {
+    if (group?.indexes.length && group.attempts) {
+      group.indexes.sort((a, b) => a - b);
+      group.anchor = group.indexes[0];
+      group.key = 'retry:' + (list[group.anchor]?.id ?? group.anchor);
+      group.stopped = group.indexes.every(index => isRetryNote(list[index]) || list[index].interrupted === true && list[index].error !== true);
+      for (const index of group.indexes) groupOf.set(index, group.key);
+      groups.push(group);
+    }
+    group = null;
+  };
+  list.forEach((entry, index) => {
+    if (entry?.author === 'user') {
+      flush();
+      segment = [];
+      return;
+    }
+    if (isRetryNote(entry)) {
+      const failed = segment.filter(item => isFailedReply(list[item]) && !skipped(item));
+      if (failed.length) {
+        group ??= { indexes: [], attempts: 0 };
+        group.indexes.push(...failed, index);
+        group.attempts += 1;
+      }
+      segment = [];
+      return;
+    }
+    segment.push(index);
+  });
+  flush();
+  return { groups, groupOf };
+}
+
+// 그릴 순서(units)에 다시 시도 묶음을 끼웁니다. 묶음에 든 항목은 각자 자리에서 빼고 묶음 자리(anchor)에 한 번만 둡니다.
+// 돌려주는 묶음 단위는 { kind: 'retries', key, indexes, attempts, stopped }입니다.
+export function withRetryGroups(units, retry) {
+  if (!retry?.groups.length) return units;
+  const byAnchor = new Map(retry.groups.map(group => [group.anchor, group]));
+  const out = [];
+  for (const unit of units) {
+    if (unit.kind !== 'entry' || !retry.groupOf.has(unit.index)) {
+      out.push(unit);
+      continue;
+    }
+    const group = byAnchor.get(unit.index);
+    if (group) out.push({ kind: 'retries', key: group.key, indexes: group.indexes, attempts: group.attempts, stopped: group.stopped });
+  }
+  return out;
+}
+
+// 접힌 다시 시도 묶음의 문구입니다.
+export function retrySummary(group) {
+  return `이전 시도 ${group.attempts}건 ${group.stopped ? '중단' : '실패'}`;
+}
+
+// 실패한 응답의 글을 본문(실패 전까지 받은 내용)과 안내(오류·중단 문구)로 나눕니다.
+// 서버는 실패하면 받은 내용 뒤에 빈 줄 하나를 두고 오류 문구를 붙이고(받은 내용이 없으면 오류 문구만),
+// 사용자가 멈추면 받은 내용 뒤에 '요청을 중단했습니다.'를 붙입니다. 실패가 아니면 글 전체가 본문입니다.
+export function splitFailureText(entry) {
+  const text = typeof entry?.text === 'string' ? entry.text : '';
+  if (!isFailedReply(entry) || !text) return { body: text, notice: '' };
+  const cut = text.lastIndexOf('\n\n');
+  if (cut === -1) return { body: '', notice: text.trim() };
+  return { body: text.slice(0, cut).trimEnd(), notice: text.slice(cut + 2).trim() };
+}
+
 // 접힌 줄의 문구입니다. nameOf(author)는 화면 이름을 돌려줍니다. 기본 문구 뒤에 참여자 이름을 덧붙입니다.
 export function opinionSummary(group, nameOf = author => author) {
   const parts = [`참여자 의견 ${group.total}건`];
