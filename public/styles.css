@@ -1805,6 +1805,10 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .studio-run-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .studio-run-detail-head h3 { font-size: 13px; font-weight: 750; }
 .studio-run-request { font-size: 12.5px; line-height: 1.5; font-weight: 450; color: var(--body); overflow-wrap: anywhere; }
+/* 실행 요청문(C)은 접힌 상태에서 한 줄만 보이고, '더 보기'는 같은 줄 오른쪽에 둡니다. */
+.request-text .is-clamped:is(.studio-run-request, .run-request) { -webkit-line-clamp: 1; }
+.request-text:has(> .is-clamped:is(.studio-run-request, .run-request)) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+.request-text:has(> .is-clamped:is(.studio-run-request, .run-request)) > .text-toggle { margin-left: 0; }
 
 /* Unified Diff Viewer */
 .diff-viewer { min-width: 0; max-width: 100%; margin-top: 6px; border: 1px solid var(--line-strong); border-radius: 9px; overflow: hidden; background: var(--surface-code); }
@@ -1830,11 +1834,18 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 .diff-header .code-copy { min-height: var(--control-h); padding-inline: 8px; }
 .diff-restore-btn:hover { filter: brightness(0.95); }
+/* 패널의 Diff 본문(C)은 창 높이에서 위 요소 몫(약 300px)을 뺀 만큼 보입니다(1440×900에서 600px). */
+#studio-diff-viewer .diff-lines { max-height: max(240px, calc(100dvh - 300px)); }
 .diff-lines { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; max-height: 320px; overflow: auto; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); line-height: 1.5; scrollbar-color: var(--line-strong) transparent; }
 /* 가로로 넘치면 오른쪽 끝 28px을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다(diff.js가 has-more-right를 붙입니다). */
 .diff-scroll { position: relative; min-width: 0; }
 .diff-scroll::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 28px; background: linear-gradient(to right, transparent, var(--surface-code)); pointer-events: none; opacity: 0; }
 .diff-scroll.has-more-right::after { opacity: 1; }
+/* 아래로 더 있는 Diff는 아래 끝 24px을 흐립니다(C). 스크롤 영역(패널 탭 칸·실행 기록 창)에 걸려 잘릴 때도 같은 흐림 띠로 끝납니다. */
+.diff-scroll::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: linear-gradient(to bottom, transparent, var(--surface-code)); pointer-events: none; opacity: 0; z-index: 1; }
+.diff-scroll.has-more-below::before { opacity: 1; }
+#studio-pane-history.has-more-below::after { content: ""; position: sticky; bottom: 0; flex: none; height: 24px; margin-top: -24px; background: linear-gradient(to bottom, transparent, var(--surface)); pointer-events: none; }
+#run-dialog.has-more-below::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 24px; border-radius: 0 0 14px 14px; background: linear-gradient(to bottom, transparent, var(--surface)); pointer-events: none; }
 .diff-line { padding: 0 10px; white-space: pre; tab-size: 4; }
 .diff-line.is-add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
 .diff-line.is-del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
@@ -2007,8 +2018,15 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 #run-dialog .diff-lines { max-height: min(56dvh, 640px); }
 .run-tasks { display: grid; gap: 5px; }
 .run-tasks:empty { display: none; }
-.run-task-link { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 7px 9px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 7px; color: var(--ink); text-align: left; font-size: 12.5px; }
-.run-task-link:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+/* 하위 작업(C)은 '하위 작업 N개 · 완료 N' 한 줄로 접고, 펼치면 구분선으로 나눈 줄 목록입니다. */
+.run-tasks-summary { display: flex; align-items: center; gap: 8px; min-height: var(--control-h); min-width: 0; border-radius: 6px; padding: 2px 6px 2px 2px; color: var(--body); font-size: 12.5px; font-weight: 620; }
+.run-tasks-summary:hover { color: var(--ink); background: var(--surface-hover); }
+.run-tasks-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.run-tasks-summary-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-tasks-list { display: grid; margin-top: 2px; }
+.run-tasks-list > * + * { border-top: 1px solid var(--line); }
+.run-task-link { display: flex; gap: 10px; align-items: center; justify-content: space-between; width: 100%; padding: 7px 6px 7px 15px; background: transparent; border: 0; border-radius: 0; color: var(--ink); text-align: left; font-size: 12.5px; }
+.run-task-link:hover { background: var(--surface-hover); }
 .run-task-link small { flex: none; color: var(--muted); font-size: var(--text-min); }
 .changes-section { border-top: 1px solid var(--line); padding-top: 10px; }
 .changes-section h3, .changes-section h4 { font-size: 13px; margin: 0 0 4px; }
