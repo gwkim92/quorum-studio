@@ -765,6 +765,18 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
    접힌 보드는 대화 스크롤 영역 밖에서 한 줄(40px + 선 1px)을 차지하는 띠입니다. 글자 줄은 대화 열과 같은 폭에 맞춥니다.
    펼친 내용은 대화 위에 겹쳐 열리는 불투명한 목록이라 대화의 스크롤 위치를 바꾸지 않고, 화면 높이의 40% 안에서 스크롤합니다. */
 .room-brief { position: relative; z-index: 1; flex: none; border-bottom: 1px solid var(--line); background: var(--paper); word-break: keep-all; }
+/* 접힌 보드 아래 16px에서 대화가 배경색으로 흐려져 글자가 경계에서 날카롭게 잘리지 않습니다(4차 B). 선 바로 밑 3px은 배경색 그대로 두어
+   글자가 선에 맞닿아 보이지 않게 합니다. 띠는 누르는 동작을 막지 않고, 펼친 목록(.room-brief-body)이 그 위에 그려집니다. */
+.room-brief::before {
+  content: "";
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  right: 0;
+  height: 16px;
+  background: linear-gradient(to bottom, var(--paper) 3px, transparent);
+  pointer-events: none;
+}
 .room-brief-bar { position: relative; max-width: var(--conversation-max, 780px); margin: 0 auto; padding: 0 28px; }
 .room-brief-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: var(--touch-h-sub); padding: 6px 0; border: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.45; text-align: left; }
 .room-brief-toggle:hover .room-brief-text { color: var(--ink); }
@@ -786,8 +798,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   top: calc(100% + 1px);
   left: 16px;
   right: 16px;
-  display: grid;
-  gap: 10px;
+  display: block;
   max-height: calc(40dvh - 42px);
   overflow: auto;
   padding: 10px 12px 12px;
@@ -795,11 +806,25 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border-top: 0;
   border-radius: 0 0 12px 12px;
   background: var(--surface);
-  /* 대화 위에 떠 있는 층임을 보이도록 큰 그림자를 씁니다(B1). */
-  box-shadow: var(--shadow-lg);
+  /* 대화 위에 떠 있는 층임을 보이도록 큰 그림자를 씁니다(B1). 라이트 테마에서도 경계 바로 아래가 구분되도록 가까운 그림자를 겹칩니다(4차 B). */
+  box-shadow: var(--shadow-md), var(--shadow-lg);
   overscroll-behavior: contain;
   scrollbar-color: var(--line-strong) transparent;
 }
+/* 넘치면 아래 끝 24px에서 글자가 보드 배경색으로 흐려집니다(4차 B). 더 읽을 것이 남았을 때만(app.js syncBriefFade의 .has-more) 보이고,
+   끝까지 내리면 사라집니다. 스크롤 영역 아래 끝에 붙어 있고(sticky, 아래 안쪽 여백 12px만큼 내림) 누르는 동작을 막지 않습니다. */
+.room-brief-body::after {
+  content: "";
+  position: sticky; bottom: -12px;
+  display: block;
+  height: 24px;
+  margin: -24px -12px 0;
+  background: linear-gradient(to bottom, transparent, var(--surface));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.room-brief-body.has-more::after { opacity: 1; }
 .room-brief-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; }
 .room-brief-group.is-goal { grid-column: 1 / -1; }
 .room-brief-heading { margin-bottom: 3px; font-size: 12px; font-weight: 700; color: var(--muted); }
@@ -810,7 +835,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .room-brief-list li::marker { color: var(--muted); }
 .room-brief-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
-  .room-brief-action { transition: none; }
+  .room-brief-action, .room-brief-body::after { transition: none; }
 }
 
 /* Editorial Conversation Stream */
@@ -2170,8 +2195,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-toggle { gap: 8px; }
   .room-brief.has-urgent .room-brief-goal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .room-brief-goal, .room-brief-urgent { flex: 1 1 auto; }
-  /* 좁은 화면에서는 펼친 보드(접힌 줄 포함)가 화면 높이의 32% 안에 들도록 줄입니다(B1). */
-  .room-brief-body { left: 6px; right: 6px; max-height: calc(32dvh - 44px); }
+  /* 펼친 보드(접힌 줄 포함)는 넓은 화면과 같이 화면 높이의 40% 안에 듭니다(4차 B 목표 45% 이하, G2 40% 이하). */
+  .room-brief-body { left: 6px; right: 6px; }
   /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
   .workspace-actions { gap: 2px; }
   .header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }

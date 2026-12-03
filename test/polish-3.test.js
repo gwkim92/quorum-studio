@@ -85,9 +85,10 @@ test('C1: 대상 선택이 있으면 더 넓은 폭부터 + 버튼 뒤로 모으
   assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);
 });
 
-test('B1: 펼친 보드는 큰 그림자로 떠 있고, 좁은 화면에서는 화면 높이의 32% 안에 든다', () => {
-  assert.match(rule(css, '.room-brief-body'), /box-shadow: var\(--shadow-lg\);/);
-  assert.match(narrowCss(), /\.room-brief-body \{ left: 6px; right: 6px; max-height: calc\(32dvh - 44px\); \}/);
+// 4차 B가 390px 상한을 32%에서 45% 이하로 바꿨고(넓은 화면과 같은 40%), 라이트 테마용 가까운 그림자를 겹쳤다(test/polish-4-b.test.js).
+test('B1: 펼친 보드는 큰 그림자로 떠 있고, 좁은 화면에서는 넓은 화면과 같은 높이 상한을 쓴다', () => {
+  assert.match(rule(css, '.room-brief-body'), /box-shadow: var\(--shadow-md\), var\(--shadow-lg\);/);
+  assert.match(narrowCss(), /\.room-brief-body \{ left: 6px; right: 6px; \}/);
 });
 
 test('B1: 입력 영역 바로 위 24px 띠에서 대화가 배경색으로 흐려지고, 띠는 클릭을 막지 않는다', () => {
