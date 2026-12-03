@@ -56,19 +56,21 @@ test('5B: 알림 버튼은 켜고 끌 때 아이콘을 지우지 않고 글자 �
   assert.match(body, /setAttribute\('aria-label', label\)/);
   assert.match(body, /setAttribute\('aria-pressed', String\(active\)\)/, '켜진 상태는 aria-pressed');
   assert.match(body, /classList\.toggle\('is-active', active\)/, '켜진 상태는 .is-active(강조색)');
-  assert.match(rule(css, '.notify-button.is-active'), /color: var\(--accent-ink\)/);
+  const active = css.match(/\n\.notify-button\.is-active, \.notify-button\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] || '';
+  assert.match(active, /color: var\(--accent-ink\)/, '켜진 상태는 마우스를 올려도 강조색');
 });
 
 test('5B: 상단 바 안에서만 아이콘·글자를 한 줄에 맞추고, 좁은 상단 바에서는 글자를 숨긴다', () => {
-  assert.match(rule(css, '.header-more:not(:popover-open) > .quiet-button.has-icon'), /display: inline-flex;[^}]*align-items: center;[^}]*gap: 5px/);
-  assert.match(rule(css, '.header-more:not(:popover-open) > .quiet-button.has-icon[hidden]'), /display: none/, 'hidden 속성을 이긴다');
+  assert.match(rule(css, '.quiet-button.has-icon'), /display: inline-flex;[^}]*align-items: center;[^}]*gap: 5px/, '아이콘·글자 정렬은 공통 규칙(D)');
+  assert.match(rule(css, '.workspace-actions .quiet-button.has-icon[hidden]'), /display: none/, 'hidden 속성을 이긴다(⋯ 목록 안팎 모두)');
+  assert.doesNotMatch(css, /\.header-more:not\(:popover-open\) > \.quiet-button\.has-icon \{/, '공통 규칙과 같은 값을 상단 바에서 되풀이하지 않는다');
   assert.match(rule(css, '.workspace-actions .quiet-button'), /min-height: var\(--control-h\)/, '28px');
   assert.match(rule(css, '.workspace-actions .inspector-toggle'), /height: var\(--control-h\)/, '같은 줄의 ▤도 28px');
   const narrowHead = block(css, '@container workspace-head (max-width: 519px)');
   assert.match(narrowHead, /\.header-more:not\(:popover-open\) \.quiet-label \{[^}]*clip-path: inset\(50%\)/, '좁은 상단 바: 글자는 화면에서만 숨김');
   assert.match(css, /\.header-more:popover-open > button > svg \{ display: none; \}/, '⋯ 목록 안에서는 아이콘을 빼서 글자 시작을 맞춘다(4차)');
-  // 조용한 버튼의 기본 규칙(D)은 건드리지 않는다.
-  assert.doesNotMatch(css, /\n\.quiet-button\.has-icon \{/, '기본 has-icon 규칙은 D가 만든다');
+  // 조용한 버튼의 기본 규칙(D)은 한 번만 있다(B가 따로 만들지 않는다).
+  assert.equal(css.match(/\n\.quiet-button\.has-icon \{/g)?.length, 1, '기본 has-icon 규칙은 한 곳');
 });
 
 test('5B: 연결 · 사용량 창은 창 → 에이전트 묶음 두 겹만 테두리 상자다', () => {
@@ -94,6 +96,7 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
   assert.doesNotMatch(css, /\.account-actions \.secondary, \.account-form-actions button, \.account-add \{ min-height: 30px/, '공용 값에 없는 30px 덮어쓰기 없음');
   assert.match(rule(css, '.account-box .quiet-button'), /min-height: var\(--control-h\)/);
   assert.match(block(css, '@media (max-width: 620px) {\n  .account-box'), /\.account-box :is\(\.quiet-button, \.secondary, \.primary\) \{ min-height: var\(--touch-h-sub\)/);
+  assert.match(css, /#connection-dialog \.dialog-header \.secondary \{ min-height: var\(--touch-h-sub\); \}/, '620px 이하 창 머리의 새로고침은 닫기와 같은 40px');
   assert.doesNotMatch(rule(css, '.account-confirm'), /line-height/, '확인 상자의 줄 간격이 버튼 높이를 바꾸지 않는다');
 });
 
