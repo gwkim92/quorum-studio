@@ -98,3 +98,143 @@ export function composeStage({ run, entries = [], busy = false } = {}) {
   const text = !auto ? run.stage : run.stage.includes(auto[0]) ? '자동 · ' + run.stage : '자동 · ' + auto[0] + ' · ' + run.stage;
   return { text, error: run.status === 'partial' || run.status === 'error' };
 }
+
+// ── 진행 중 과제 표시(상태 상자의 줄과 대화의 과제 카드) ──
+// 서버의 run.progress[agent]에는 마지막 도구 대상(detail, detailKind)이 실립니다. 아래 함수는 그 값을 화면 글자로 바꿉니다.
+// 파일 경로·명령은 화면에서 textContent로만 넣습니다(HTML로 해석하지 않습니다).
+
+// 끝난 활동입니다. 이 활동에는 대상을 붙이지 않습니다.
+const endedKinds = new Set(['done', 'failed', 'stopped']);
+// 대상이 파일 경로인 활동입니다. 화면에는 파일 이름만 보이고 전체 경로는 title로 봅니다.
+const fileKinds = new Set(['reading', 'editing']);
+// 지금 활동이 대상과 다른 활동으로 바뀌었을 때(예: 파일 수정 뒤 생각 중) 대상 뒤에 붙이는 말입니다.
+const afterWords = {
+  reading: '확인 후', editing: '수정 후', executing: '실행 후', searching: '검색 후',
+  tool: '사용 후', computer: '사용 후', delegate: '맡긴 뒤',
+};
+
+// 활동 대상(파일 경로·명령·검색어)을 화면용 짧은 글자와 전체 글자(title)로 나눕니다. 없으면 null입니다.
+export function activityTarget(detail, kind) {
+  const full = String(detail || '').replace(/\s+/gu, ' ').trim();
+  if (!full) return null;
+  if (fileKinds.has(kind) && !full.includes(' ')) {
+    const name = full.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop();
+    if (name) return { text: name, title: full };
+  }
+  return { text: full, title: full };
+}
+
+// 지금 하는 일: { label: '파일 수정 중', target: { text, title } | null, after: '' | '수정 후' }.
+// 활동이 대상의 활동과 같으면 '파일 수정 중 page.tsx', 다르면 'page.tsx 수정 후 생각 중'으로 씁니다
+// (좁은 화면에서 뒤쪽이 잘려도 대상이 먼저 보이게 대상을 앞에 둡니다).
+export function activityParts(progress) {
+  if (!progress?.label) return null;
+  const parts = { label: progress.label, target: null, after: '' };
+  if (endedKinds.has(progress.kind) || progress.kind === 'queued') return parts;
+  const target = activityTarget(progress.detail, progress.detailKind);
+  if (!target) return parts;
+  parts.target = target;
+  if (progress.detailKind !== progress.kind) parts.after = afterWords[progress.detailKind] || '사용 후';
+  return parts;
+}
+
+// 화면 읽기 프로그램과 테스트에서 쓰는 한 줄 글자입니다.
+export function activityText(parts) {
+  if (!parts) return '';
+  if (!parts.target) return parts.label;
+  return parts.after ? parts.target.text + ' ' + parts.after + ' ' + parts.label : parts.label + ' ' + parts.target.text;
+}
+
+// 이번 실행이 나눈 과제만 순서대로 고릅니다. 하위 세션에 이어서 지시한 실행(이미 있던 과제)은 빼고,
+// 실행을 시작한 뒤 만든 과제만 봅니다(서버 addTask가 실행 안에서 과제를 만듭니다).
+export function runTasks(run, tasks = []) {
+  if (!run?.taskIds?.length) return [];
+  const startedAt = run.startedAt || '';
+  return run.taskIds.map(id => tasks.find(task => task?.id === id))
+    .filter(task => task && (!startedAt || String(task.createdAt || '') >= startedAt));
+}
+
+// 과제의 화면 상태입니다. 실행이 끝났는데 시작하지 못한 과제(대기 중이거나 시도 없이 중단됨)는 'skipped'입니다.
+export function taskState(task, live = true) {
+  const status = task?.status;
+  if (status === 'queued') return live ? 'queued' : 'skipped';
+  if (status === 'stopped' && !task.attempts) return 'skipped';
+  if (status === 'running') return live ? 'running' : 'stopped';
+  if (status === 'error') return 'failed';
+  return ['done', 'stopped', 'unverified'].includes(status) ? status : 'queued';
+}
+
+export const taskStateLabels = Object.freeze({
+  queued: '대기', running: '진행 중', done: '완료', failed: '실패', unverified: '확인 필요', stopped: '중단됨', skipped: '시작 전 중단',
+});
+
+// 머리줄의 전체 진행입니다. 과제가 둘 이상일 때만 '과제 2/3'을 돌려줍니다.
+// 도는 과제가 있으면 그 차례, 없으면 시작한 과제 수(처음에는 1)입니다.
+export function taskCount(list = []) {
+  if (list.length < 2) return '';
+  const running = list.findIndex(task => task.status === 'running');
+  const started = list.filter(task => task.status !== 'queued').length;
+  const current = running >= 0 ? running + 1 : Math.min(list.length, Math.max(1, started));
+  return '과제 ' + current + '/' + list.length;
+}
+
+// 상태 상자의 과제 한 줄입니다. 가운데 칸은 [제목] · [지금 하는 일 또는 상태(끝난 과제는 '완료 15초'처럼 걸린 시간까지)],
+// 오른쪽 칸은 진행 중일 때의 최근 신호뿐입니다.
+// order: 1부터 센 과제 차례, progress: 그 담당자의 run.progress(이 과제의 것일 때만 씁니다), duration: 끝난 과제의 걸린 시간 글자.
+export function taskRow({ task, order, progress, live = true, duration = '' }) {
+  const state = taskState(task, live);
+  const row = { title: String(task?.title || ''), state, status: taskStateLabels[state], activity: null, note: '', signal: false };
+  if (state === 'running') {
+    const own = progress && progress.taskId === task.id ? progress : null;
+    row.activity = activityParts(own) || { label: taskStateLabels.running, target: null, after: '' };
+    row.signal = Boolean(own);
+  } else if (state === 'queued') row.status = order + '번째 차례';
+  else if (state !== 'skipped' && duration) row.status += ' ' + duration;
+  return row;
+}
+
+// 상태 상자에 보일 과제 줄입니다. max를 넘으면 끝난 과제부터(앞에서부터) 빼고, 그래도 넘으면 뒤쪽 대기 과제를 뺍니다.
+// 돌려주는 hidden은 뺀 과제 수입니다.
+export function visibleTaskRows(states = [], max = 4) {
+  const keep = states.map((_, index) => index);
+  const finished = new Set(['done', 'failed', 'unverified', 'stopped', 'skipped']);
+  while (keep.length > max) {
+    const at = keep.findIndex(index => finished.has(states[index]));
+    keep.splice(at >= 0 ? at : keep.length - 1, 1);
+  }
+  return { indexes: keep, hidden: states.length - keep.length };
+}
+
+// 담당자가 쓰고 있는 글의 끝부분입니다. 빈칸을 한 칸으로 줄이고, 길면 앞을 자르고 '…'를 붙입니다.
+export function previewTail(text, max = 140) {
+  const flat = String(text || '').replace(/\s+/gu, ' ').trim();
+  if (flat.length <= max) return flat;
+  return '…' + flat.slice(flat.length - max + 1).trimStart();
+}
+
+// 대화의 진행 중 과제 카드입니다. 결과 메시지가 이미 올라왔으면 카드는 없고(null) 그 자리를 결과 메시지가 대신합니다.
+// entry: 이 실행에서 그 과제의 담당 턴 메시지(진행 중이면 pending), resulted: 공용 대화에 결과 메시지가 있는지.
+export function taskCard({ task, order, total, live = true, progress, entry, resulted = false, traceLines = 4 }) {
+  if (!task || resulted) return null;
+  const state = taskState(task, live);
+  const card = {
+    state, title: String(task.title || ''), order: total > 1 ? order + '/' + total : '',
+    badge: taskStateLabels[state], trace: [], preview: '', active: state === 'running',
+    // 시작하지 않은 과제의 하위 세션은 비어 있으므로 스플릿 보기를 두지 않습니다.
+    openable: state !== 'queued' && state !== 'skipped',
+  };
+  if (state === 'queued') card.badge = '대기 · ' + order + '번째 차례';
+  if (state === 'running') {
+    const own = progress && progress.taskId === task.id ? progress : null;
+    card.badge = own?.label && !endedKinds.has(own.kind) && own.kind !== 'queued' ? own.label : taskStateLabels.running;
+  }
+  const trace = Array.isArray(entry?.trace) ? entry.trace : [];
+  // 지난 활동은 '파일 수정'처럼 '중' 없이 씁니다(provider마다 '파일 수정 중'·'파일 수정'으로 달라서 맞춥니다). 지금 하는 일은 배지 하나로만 보입니다.
+  card.trace = trace.slice(-traceLines).map(item => ({
+    label: String(item?.label || '').replace(/\s*중$/u, ''),
+    target: activityTarget(item?.detail, item?.kind),
+    at: String(item?.at || ''),
+  })).filter(item => item.label);
+  if (state === 'running' || state === 'stopped' || state === 'failed') card.preview = previewTail(entry?.text);
+  return card;
+}

@@ -147,6 +147,7 @@
         <div class="conversation-inner">
           <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
           <div id="messages" class="messages" aria-label="채팅 메시지"></div>
+          <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
           <div id="empty-state" class="empty-state" hidden>
             <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
             <h2>어떤 문제를 함께 해결할까요?</h2>
@@ -160,6 +161,7 @@
         <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
           <div class="run-live-heading">
             <strong id="run-live-stage" role="status"></strong>
+            <span id="run-live-count" class="run-live-count" hidden></span>
             <span id="run-live-elapsed"></span>
           </div>
           <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
