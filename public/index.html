@@ -177,21 +177,25 @@
           <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 
           <label for="draft" class="sr-only">메시지</label>
-          <textarea id="draft" rows="2" maxlength="9000" placeholder="메시지를 입력하거나 @이름 · @파일경로, 이미지 ⌘V 붙여넣기" required></textarea>
+          <textarea id="draft" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
 
           <div class="composer-toolbar">
             <div class="composer-left-tools">
-              <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
-              <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="이미지 첨부 (또는 입력창에 ⌘V 붙여넣기)">+ 이미지</button>
+              <!-- 620px 이하에서는 멘션·이미지·컴퓨터 사용을 이 버튼 뒤로 모읍니다. 넓은 화면에서는 버튼을 숨기고 목록을 그대로 펼쳐 둡니다. -->
+              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용 열기"><span aria-hidden="true">+</span></button>
+              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용">
+                <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
+                <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="이미지 첨부 (또는 입력창에 ⌘V 붙여넣기)">+ 이미지</button>
+                <label class="computer-option" id="computer-use-label" hidden><input id="computer-use" type="checkbox" aria-describedby="mode-hint"><span id="computer-use-text">컴퓨터 사용</span></label>
+              </div>
+            </div>
+            <div class="send-controls">
               <div class="mode-segment" id="mode-segment" role="group" aria-label="실행 모드 선택">
                 <button type="button" class="mode-seg-btn is-active" data-mode="discuss">논의</button>
                 <button type="button" class="mode-seg-btn" data-mode="team">협업</button>
                 <button type="button" class="mode-seg-btn" data-mode="plan">계획</button>
                 <button type="button" class="mode-seg-btn" data-mode="work">작업</button>
               </div>
-            </div>
-            <div class="send-controls">
-              <label class="computer-option" id="computer-use-label" hidden><input id="computer-use" type="checkbox" aria-describedby="mode-hint"><span id="computer-use-text">컴퓨터 사용</span></label>
               <label class="sr-only" for="mode">요청 방식</label>
               <select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="discuss">논의</option><option value="team">협업 작업</option><option value="plan">계획 검토</option><option value="work">새 작업</option></select>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><span aria-hidden="true">↑</span></button>

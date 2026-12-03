@@ -73,6 +73,12 @@
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.18), 0 6px 18px rgba(15, 23, 42, 0.07);
+
+  /* 화면 마감 공용 값(docs/phase5-polish.md). 새로 쓰는 글자 크기·버튼 높이는 여기서 읽습니다. */
+  --text-min: 12px;     /* 화면에 보이는 글자의 최소 크기 */
+  --control-h: 28px;    /* 넓은 화면의 보조 버튼·칩 최소 높이 */
+  --touch-h: 44px;      /* 620px 이하 주 동작 버튼 최소 높이 */
+  --touch-h-sub: 40px;  /* 620px 이하 보조 버튼·모드 칸 최소 높이 */
 }
 
 :root[data-theme="dark"] {
@@ -1123,7 +1129,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 
 .composer {
   position: relative;
-  padding: 10px 12px 9px;
+  padding: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: 16px;
@@ -1189,16 +1195,20 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .mention-option-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer:focus-within { border-color: var(--muted); }
+/* 입력란은 1줄에서 시작해 내용만큼 8줄까지 늘어난 뒤 안쪽에서 스크롤합니다(손잡이 없음).
+   field-sizing을 모르는 브라우저는 app.js의 fitDraft()가 rows 속성으로 같은 높이를 맞춥니다. */
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 52px;
-  max-height: 170px;
-  padding: 4px 5px;
+  min-height: calc(1lh + 6px);
+  max-height: calc(8lh + 6px);
+  padding: 3px 5px;
   background: none;
   border: 0;
   outline: none;
-  resize: vertical;
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
   color: var(--ink);
   font-size: 14px;
   line-height: 1.5;
@@ -1212,8 +1222,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .78; }
   gap: 6px;
   width: auto;
   max-width: 100%;
-  margin-bottom: 5px;
-  padding: 2px 6px 2px 9px;
+  min-height: 26px;
+  margin-bottom: 4px;
+  padding: 0 6px 0 9px;
   border-bottom: 0;
   border-radius: 8px;
   background: var(--surface-2);
@@ -1261,14 +1272,34 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .78; }
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  padding-top: 5px;
-  gap: 8px;
+  padding-top: 2px;
+  gap: 6px 8px;
   border-top: 0;
-  margin-top: 2px;
 }
-.composer-left-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.mention-chips, .send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.send-controls { justify-content: flex-end; flex-shrink: 0; margin-left: auto; }
+.composer-left-tools { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 6px; }
+.mention-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+/* 모드 칸과 전송 버튼은 한 덩어리로 묶어 어느 폭에서도 같은 줄에 둡니다. */
+.send-controls { display: flex; flex: none; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; }
+
+/* 멘션·이미지·컴퓨터 사용 묶음: 넓은 화면에서는 그대로 펼쳐 두고(popover 기본 모양을 지웁니다),
+   620px 이하에서는 + 버튼으로 여는 아래쪽 목록이 됩니다. */
+.composer-tools-trigger { display: none; }
+.composer-tools {
+  position: static;
+  inset: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
 
 .mention-chip {
   background: transparent;
@@ -1278,7 +1309,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .78; }
   font-size: 12px;
   font-weight: 600;
   padding: 3px 7px;
-  min-height: 28px;
+  min-height: var(--control-h);
   white-space: nowrap;
 }
 .mention-chip:hover { background: var(--surface-2); color: var(--ink); border-color: var(--line); }
@@ -1304,14 +1335,14 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .78; }
   padding: 3px 9px;
   font-size: 12px;
   font-weight: 640;
-  min-height: 26px;
+  min-height: var(--control-h);
   white-space: nowrap;
 }
 .mode-seg-btn:hover:not(:disabled) { color: var(--ink); }
 .mode-seg-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 720; box-shadow: var(--shadow-sm); }
 .mode-seg-btn:disabled { opacity: .4; }
 
-.computer-option { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding-inline: 7px; color: var(--body); font-size: 12px; white-space: nowrap; border-radius: 7px; border: 1px solid transparent; }
+.computer-option { display: inline-flex; align-items: center; gap: 5px; min-height: var(--control-h); padding-inline: 7px; color: var(--body); font-size: 12px; white-space: nowrap; border-radius: 7px; border: 1px solid transparent; }
 .computer-option input { accent-color: var(--accent); }
 .computer-option:has(input:checked) { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
 .computer-option:has(input:disabled) { color: var(--muted); }
@@ -1330,7 +1361,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .78; }
 }
 .primary:hover:not(:disabled) { opacity: 0.88; }
 .primary:disabled { opacity: .45; }
-.primary.send { width: 32px; height: 32px; padding: 0; border-radius: 999px; font-family: system-ui, sans-serif; font-size: 18px; line-height: 1; }
+.primary.send { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 999px; font-family: system-ui, sans-serif; font-size: 18px; line-height: 1; }
 
 .secondary {
   color: var(--ink);
@@ -1844,6 +1875,23 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message.user .message-content { padding: 9px 13px 10px; }
   .message-actions { opacity: 1; }
   .composer-area { padding: 6px 12px 9px; }
+  /* 입력 영역(G1): 보낼 대상 한 줄, 입력란, [+ 묶음][모드][전송] 한 줄로 136px 안에 둡니다. 16px 글자는 iOS의 입력 확대를 막습니다. */
+  .composer { padding: 6px; border-radius: 14px; }
+  .composer textarea { font-size: 16px; }
+  .composer-target { display: flex; width: 100%; min-height: 0; margin-bottom: 2px; padding: 0 0 0 9px; }
+  .composer-target select { flex: 1; max-width: none; min-height: var(--touch-h-sub); }
+  .composer-toolbar { flex-wrap: nowrap; padding-top: 2px; }
+  .composer-tools-trigger { display: inline-grid; place-items: center; width: var(--touch-h-sub); height: var(--touch-h-sub); border-color: var(--line-strong); font-size: 22px; font-weight: 400; color: var(--body); }
+  .composer:has(#computer-use:checked) .composer-tools-trigger { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
+  .composer-tools:not(:popover-open) { display: none; }
+  .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); }
+  .composer-tools::backdrop { background: rgba(7, 10, 15, 0.42); }
+  .composer-tools .mention-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .composer-tools :is(.mention-chip, .computer-option) { justify-content: center; min-height: var(--touch-h-sub); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 14px; }
+  .send-controls { gap: 4px; }
+  .mode-segment { padding: 0; }
+  .mode-seg-btn { min-height: var(--touch-h-sub); padding-inline: 9px; font-size: 13px; }
+  .primary.send { width: var(--touch-h); height: var(--touch-h); }
   .plan-banner, .storage-banner { margin: 8px 12px 0; padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
   .room-brief { width: calc(100% - 24px); margin-top: 8px; }
   .room-brief-goal { flex: 0 1 35%; }

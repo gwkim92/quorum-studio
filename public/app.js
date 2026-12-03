@@ -3,8 +3,26 @@ import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { opinionGroups, opinionSummary } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
+import { draftPlaceholder, draftRows } from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
+// 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
+const narrowScreen = matchMedia('(max-width: 620px)');
+const fieldSizing = CSS.supports('field-sizing', 'content');
+
+// 입력란 높이: CSS field-sizing으로 1~8줄 사이에서 내용에 맞춥니다. 지원하지 않는 브라우저에서는 rows 속성으로 맞춥니다.
+function fitDraft(textarea = $('draft')) {
+  if (fieldSizing || !textarea) return;
+  textarea.rows = 1;
+  const style = getComputedStyle(textarea);
+  textarea.rows = draftRows({ scrollHeight: textarea.scrollHeight, lineHeight: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) });
+}
+
+// 좁은 화면에서 멘션·이미지·컴퓨터 사용을 모은 목록이 열려 있으면 닫습니다.
+function closeComposerTools() {
+  const tools = $('composer-tools');
+  if (tools?.matches(':popover-open')) tools.hidePopover();
+}
 const people = {
   anti: { name: '안티', product: 'Antigravity', mark: '✦' },
   claude: { name: '클로', product: 'Claude Code', mark: '✳' },
@@ -576,6 +594,7 @@ function messageNode(item, enableActions = false) {
       const prefix = `> ${people[item.author]?.name || '메시지'}: ${snippetLine}\n\n`;
       draft.value = prefix + draft.value;
       if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
+      fitDraft(draft);
       draft.focus();
       draft.setSelectionRange(draft.value.length, draft.value.length);
     });
@@ -693,6 +712,7 @@ function fillAnswer(question, answer) {
   lines[index] = line;
   input.value = lines.join('\n');
   keepDraft(draftScope(room.id, composerTaskId), input.value);
+  fitDraft(input);
   clearContinuation();
   togglePanel(null);
   const end = lines.slice(0, index + 1).join('\n').length;
@@ -1495,7 +1515,7 @@ function renderTargets(task) {
   $('open-target-task').hidden = !task;
   $('clear-target-task').hidden = !task;
   $('mentions').hidden = Boolean(task);
-  $('draft').placeholder = task ? people[task.agent].name + '에게 이어갈 내용을 입력하세요' : '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈';
+  $('draft').placeholder = draftPlaceholder({ agentName: task ? people[task.agent].name : '', narrow: narrowScreen.matches });
 }
 
 function renderWorktrees(modeValue, task) {
@@ -1524,6 +1544,7 @@ function renderComposer() {
   const task = taskById(composerTaskId);
   renderTargets(task);
   renderAttachmentsStrip();
+  fitDraft();
   const activeAgents = enabledAgentIds();
   for (const chip of $('mentions').querySelectorAll('.mention-chip[data-agent]')) {
     const enabled = activeAgents.includes(chip.dataset.agent);
@@ -2281,6 +2302,8 @@ function mention(id) {
     if (room) keepDraft(room.id, input.value);
   }
   togglePanel(null);
+  closeComposerTools();
+  fitDraft(input);
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 }
@@ -3136,6 +3159,7 @@ $('team-allow-shell')?.addEventListener('change', event => {
 });
 
 $('attach-image-btn')?.addEventListener('click', () => {
+  closeComposerTools();
   if (!room || room.demo || running() || sending || uploadingAttachment) return;
   $('attach-file-input')?.click();
 });
@@ -3190,6 +3214,7 @@ for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-
 }
 
 $('draft').addEventListener('input', () => {
+  fitDraft();
   clearContinuation();
   if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
   refreshMentionPopover();
@@ -3213,6 +3238,12 @@ $('split-task-draft').addEventListener('input', () => {
   keepDraft(draftScope(room.id, splitTaskId), value);
   if (composerTaskId === splitTaskId) $('draft').value = value;
   if (sessionTaskId === splitTaskId) $('task-draft').value = value;
+});
+
+// 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록이 열려 있으면 닫습니다.
+narrowScreen.addEventListener('change', () => {
+  closeComposerTools();
+  renderComposer();
 });
 
 renderNotifyButton();

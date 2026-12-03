@@ -1,0 +1,70 @@
+// 화면 마감(Phase 5)의 배치 규칙: 순수 함수와 CSS·HTML 구조를 DOM 없이 확인한다.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const narrowCss = (() => {
+  const start = css.indexOf('@media (max-width: 620px)');
+  return css.slice(start, css.indexOf('\n}\n', start));
+})();
+const rule = (source, selector) => {
+  const at = source.indexOf(selector + ' {');
+  assert.notEqual(at, -1, selector + ' 규칙이 있어야 한다');
+  return source.slice(at, source.indexOf('}', at));
+};
+
+test('입력란 줄 수는 1줄에서 8줄 사이로 내용에 맞춘다', () => {
+  assert.equal(draftMaxRows, 8);
+  assert.equal(draftRows({ scrollHeight: 27, lineHeight: 21, padding: 6 }), 1, '빈 입력은 1줄');
+  assert.equal(draftRows({ scrollHeight: 69, lineHeight: 21, padding: 6 }), 3);
+  assert.equal(draftRows({ scrollHeight: 21 * 20 + 6, lineHeight: 21, padding: 6 }), 8, '8줄을 넘으면 8줄에서 멈추고 안쪽에서 스크롤한다');
+  assert.equal(draftRows({ scrollHeight: 0, lineHeight: 21, padding: 6 }), 1);
+  assert.equal(draftRows({ scrollHeight: 100, lineHeight: 0 }), 1, '줄 높이를 모르면 1줄');
+});
+
+test('입력란 안내 문구는 좁은 화면에서 키 안내를 빼서 한 줄로 둔다', () => {
+  assert.equal(draftPlaceholder({}), '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈');
+  assert.equal(draftPlaceholder({ narrow: true }), '메시지를 입력하거나 @이름으로 부르세요');
+  assert.equal(draftPlaceholder({ agentName: '클로', narrow: true }), '클로에게 이어갈 내용을 입력하세요');
+  assert.ok(draftPlaceholder({ narrow: true }).length <= 22, '390px 입력란(약 340px, 16px 글자)에 한 줄로 들어간다');
+});
+
+test('입력란은 손잡이 없이 내용만큼 늘어나고 8줄에서 멈춘다', () => {
+  const textarea = rule(css, '.composer textarea');
+  assert.match(textarea, /resize: none;/);
+  assert.match(textarea, /field-sizing: content;/);
+  assert.match(textarea, /min-height: calc\(1lh \+ 6px\);/);
+  assert.match(textarea, /max-height: calc\(8lh \+ 6px\);/);
+  assert.match(textarea, /overflow-y: auto;/);
+  assert.match(html, /<textarea id="draft" rows="1"/);
+});
+
+test('공용 값 토큰이 :root에 있다', () => {
+  const root = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')));
+  for (const [name, value] of [['--text-min', '12px'], ['--control-h', '28px'], ['--touch-h', '44px'], ['--touch-h-sub', '40px']]) {
+    assert.match(root, new RegExp(name + ': ' + value + ';'));
+  }
+});
+
+test('전송 버튼은 모드 칸과 한 묶음이고, 좁은 화면에서는 멘션·이미지·컴퓨터 사용을 + 버튼 뒤로 모은다', () => {
+  const send = html.slice(html.indexOf('<div class="send-controls">'), html.indexOf('</form>', html.indexOf('<div class="send-controls">')));
+  assert.match(send, /id="mode-segment"[\s\S]*id="send"/, '모드 칸과 전송 버튼이 같은 묶음에 있다');
+  assert.match(rule(css, '.send-controls'), /flex-wrap: nowrap;/);
+  const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<div class="send-controls">'));
+  assert.match(tools, /popover/);
+  for (const id of ['mentions', 'attach-image-btn', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'));
+  assert.match(html, /<button type="button" id="composer-tools-trigger"[^>]*popovertarget="composer-tools"[^>]*aria-label="[^"]+"/);
+  assert.match(rule(css, '.composer-tools-trigger'), /display: none;/, '넓은 화면에서는 + 버튼을 숨기고 목록을 펼쳐 둔다');
+  assert.match(narrowCss, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(narrowCss, /\.composer-tools-trigger \{ display: inline-grid;/);
+  assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
+});
+
+test('화면 스크립트는 인라인 style을 쓰지 않는다(CSP style-src self)', () => {
+  assert.doesNotMatch(app, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|style=/);
+  assert.doesNotMatch(html, /\sstyle="/);
+});
