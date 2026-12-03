@@ -89,6 +89,7 @@ test('A: 머리 줄은 이름·진행자 표시·시각만 늘 보이고, 숨긴
   const node = app.slice(app.indexOf('function messageNode('), app.indexOf('function dayKey('));
   assert.match(node, /node\('span', 'message-role', '진행자'\)/, '진행자 표시는 이름 옆 짧은 표시');
   assert.match(node, /node\('span', 'message-product', person\.product\)/, '도구 이름 칸에 진행자를 붙이지 않는다');
+  assert.ok(node.indexOf('head.append(time);') < node.indexOf("node('span', 'message-product'"), '시각은 이름·진행자 바로 뒤, 칩보다 앞이다');
   const feed = app.slice(app.indexOf('function renderFeed('), app.indexOf('function connectionLabel('));
   assert.match(feed, /const metaShown = headMeta\(entries, \{ grouped \}\);/);
   assert.match(feed, /product\.classList\.toggle\('sr-only', !showMeta\);/, '숨길 때도 화면 읽기 프로그램은 읽는다');
@@ -129,7 +130,7 @@ test('A: 620px 이하에서 아바타는 이름 줄 안 20px이고 본문은 들
   const narrow = narrowCss();
   assert.match(narrow, /\.message:not\(\.user\) \{ display: block;/);
   assert.match(narrow, /\.message:not\(\.user\) > \.avatar \{ position: absolute;[^}]*width: 20px; height: 20px;/);
-  assert.match(narrow, /\.message:not\(\.user\) \.message-head \{ padding-inline-start: 28px; \}/);
+  assert.match(narrow, /\.message:not\(\.user\) \.message-author \{ margin-inline-start: 28px; \}/, '아바타 자리는 이름 앞에만 두고, 둘째 줄(도구 이름·모델)은 본문 왼쪽 끝에서 시작한다');
   assert.match(narrow, /\.message:not\(\.user\)::after \{ display: none; \}/);
   assert.match(narrow, /\.message-opinions-summary \{ margin-inline-start: 0;/);
   assert.match(narrow, /\.message-retries-summary \{ margin-inline-start: 0;/);

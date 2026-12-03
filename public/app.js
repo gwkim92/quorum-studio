@@ -599,14 +599,15 @@ function messageNode(item, enableActions = false) {
   head.append(node('span', 'message-author', person.name));
   // 머리 줄에 늘 보이는 것은 이름·진행자 표시·시각입니다(4차 A). 도구 이름과 모델 칩은 renderFeed가 headMeta로
   // 바뀌었을 때만 보이고, 그 밖에는 화면 읽기 프로그램용 글(sr-only)과 이름의 title로 남깁니다.
+  // 시각은 이름·진행자 바로 뒤 같은 자리에 두어, 칩이 있든 없든 위아래로 훑을 때 시각 자리가 흔들리지 않게 합니다.
   if (item.coordinator && person.product) head.append(node('span', 'message-role', '진행자'));
+  head.append(time);
   if (person.product) {
     head.append(node('span', 'message-product', person.product));
     const model = node('span', 'message-model');
     model.hidden = !item.model?.id;
     head.append(model);
   }
-  head.append(time);
   const activity = node('span', 'message-activity');
   activity.hidden = true;
   head.append(activity);
@@ -927,9 +928,10 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     const model = item.querySelector('.message-model');
     if (model) {
       model.hidden = !entry.model?.id;
+      // 칩에는 모델 이름만 둡니다. 출처(응답 기록·선택 모델 등)는 칩의 title과 이름의 title로 봅니다.
       if (!model.hidden) {
-        statusText(model, modelText(entry.model));
-        model.title = entry.model?.label || entry.model?.id || '';
+        statusText(model, entry.model.id);
+        model.title = entry.model.label || modelText(entry.model);
       }
       model.classList.toggle('sr-only', !showMeta);
     }

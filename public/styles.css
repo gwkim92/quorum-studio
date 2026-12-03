@@ -1138,8 +1138,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 
 /* 실패 원인과 다시 시도 */
 .message-failure {
-  display: flex;
-  flex-wrap: wrap;
+  /* 안내 글과 다시 시도 버튼은 한 줄, 다시 시도 오류는 다음 줄입니다. 칸 폭은 글 길이에 맞춥니다(4차 A). */
+  display: grid;
+  grid-auto-flow: column;
+  justify-content: start;
   align-items: center;
   gap: 6px 10px;
   width: fit-content;
@@ -1152,13 +1154,13 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   font-size: 12.5px;
   line-height: 1.5;
 }
-.message-failure-line { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--body); word-break: keep-all; overflow-wrap: anywhere; }
-.message-failure-kind { flex: none; color: var(--red); font-weight: 700; }
+.message-failure-line { flex: 0 1 auto; min-width: 0; color: var(--body); word-break: keep-all; overflow-wrap: anywhere; }
+.message-failure-kind { margin-inline-end: 8px; color: var(--red); font-weight: 700; }
 .message-retry { flex: none; min-height: 28px; padding: 3px 11px; font-size: 12.5px; }
-.message-failure-error { flex-basis: 100%; margin-top: 0; }
+.message-failure-error { grid-column: 1 / span 2; grid-row: 2; margin-top: 0; }
 /* 실패 안내는 메시지당 하나(G4): 오류 문구를 상자 첫 줄에 두고, 다음 행동 안내는 그 아래 보조 글자로 둡니다. */
 .message-failure-notice { color: var(--ink); }
-.message-failure-notice:not([hidden]) + .message-failure-text { flex-basis: 100%; color: var(--muted); }
+.message-failure-notice:not([hidden]) + .message-failure-text { display: block; margin-top: 2px; color: var(--muted); }
 /* 사용자가 멈춘 응답은 실패가 아니므로 빨간색 대신 중립 색으로 보입니다. */
 .message-failure.is-stopped { background: var(--surface-2); }
 .message-failure.is-stopped .message-failure-kind { color: var(--muted); }
@@ -1262,10 +1264,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   margin: 0 auto;
   border-radius: 999px;
   background: var(--surface-2);
-  border: 1px solid var(--line);
+  border: 0;
   max-width: 90%;
 }
-.system-message.error { color: var(--red); background: var(--red-wash); border-color: var(--red-border); font-weight: 600; }
+.system-message.error { color: var(--red); background: var(--red-wash); font-weight: 600; }
 
 .message-task {
   display: inline-flex;
@@ -1273,12 +1275,12 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   gap: 5px;
   padding: 4px 9px;
   margin: 10px 6px 0 0;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--surface);
   color: var(--ink);
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 560;
 }
 .message-task:hover { background: var(--surface-hover); }
 .message-task + .message-task { margin-left: 0; }
@@ -2144,7 +2146,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message { max-width: 100%; }
   .message:not(.user) { display: block; }
   .message:not(.user) > .avatar { position: absolute; top: 3px; left: 0; width: 20px; height: 20px; font-size: 12px; border-radius: 6px; margin: 0; }
-  .message:not(.user) .message-head { padding-inline-start: 28px; }
+  .message:not(.user) .message-author { margin-inline-start: 28px; }
   .message:not(.user)::after { display: none; }
   .message-opinions-summary { margin-inline-start: 0; max-width: 100%; }
   .message-opinions-list { gap: 18px; margin-inline-start: 0; padding-inline-start: 10px; }
