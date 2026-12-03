@@ -171,3 +171,39 @@ export function opinionSummary(group, nameOf = author => author) {
   if (names.length) parts.push(names.join(', '));
   return parts.join(' · ');
 }
+
+// ---------------------------------------------------------------------------------------------
+// 메시지 머리 줄에 도구 이름(Codex 등)과 모델 칩을 보일지 정합니다(4차 A). 화면에 늘 보이는 것은 이름·진행자 표시·시각이고,
+// 도구 이름·모델은 그 에이전트의 바로 앞 메시지와 달라졌을 때(그 방에서 처음 나올 때 포함)만 보입니다.
+// 숨긴 때에도 app.js가 이름의 title과 화면 읽기 프로그램용 글로 남깁니다.
+//
+// 판단 규칙(돌려주는 배열의 i번째가 entries[i]의 표시 여부입니다)
+//   - 사용자·시스템 메시지는 false입니다.
+//   - 그 에이전트가 처음 나오면 true입니다.
+//   - 모델이 있는 메시지는 그 에이전트의 앞 메시지들 가운데 마지막으로 알려진 모델 이름(model.id)과 다르면 true입니다.
+//     모델 출처(basis: 응답 기록·선택 모델 등)만 다른 것은 바뀐 것으로 보지 않습니다.
+//   - 모델이 없는 메시지(실패·예전 기록 등)는 모델을 모르는 것으로 보고, 처음 나올 때만 true입니다. 비교 기준도 바꾸지 않습니다.
+//   - grouped(index → 묶음에 든 메시지)는 접을 수 있는 묶음(참여자 의견·이전 시도)에 든 메시지입니다.
+//     묶음 밖 메시지는 묶음 안 메시지를 '앞 메시지'로 세지 않습니다(묶음이 접혀 있으면 보이지 않기 때문입니다).
+//     묶음 안 메시지는 묶음 안팎의 앞 메시지 모두와 견줍니다.
+export function headMeta(entries, { grouped } = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  const inGroup = index => Boolean(grouped && (typeof grouped.has === 'function' ? grouped.has(index) : grouped[index]));
+  const all = new Map();
+  const outside = new Map();
+  const note = (seen, author, id) => {
+    const last = seen.get(author);
+    seen.set(author, { model: id || last?.model || '' });
+  };
+  return list.map((entry, index) => {
+    const author = entry?.author;
+    if (!author || author === 'user' || author === 'system') return false;
+    const id = typeof entry.model?.id === 'string' ? entry.model.id : '';
+    const folded = inGroup(index);
+    const last = (folded ? all : outside).get(author);
+    const show = !last || Boolean(id && id !== last.model);
+    note(all, author, id);
+    if (!folded) note(outside, author, id);
+    return show;
+  });
+}

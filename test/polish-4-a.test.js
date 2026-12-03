@@ -1,0 +1,86 @@
+// 화면 마감 4차 A(메시지): 머리 줄의 도구 이름·모델 칩 숨김 판단(순수 함수)과 메시지 배치 규칙을 DOM 없이 확인한다.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { headMeta } from '../public/feed-groups.js';
+
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const rule = (source, selector) => {
+  const at = source.indexOf(selector + ' {');
+  assert.notEqual(at, -1, selector + ' 규칙이 있어야 한다');
+  return source.slice(at, source.indexOf('}', at));
+};
+const block = (source, head) => {
+  const at = source.indexOf(head);
+  assert.notEqual(at, -1, head + ' 묶음이 있어야 한다');
+  return source.slice(at, source.indexOf('\n}\n', at));
+};
+const narrowCss = () => block(css, '@media (max-width: 620px)');
+const model = id => ({ id, basis: 'reported' });
+
+test('A: 도구 이름·모델 칩은 그 에이전트가 처음 나올 때와 모델이 바뀔 때만 보인다', () => {
+  const entries = [
+    { author: 'user', text: '비교해 줘' },
+    { author: 'codex', model: model('gpt-5.4') },
+    { author: 'codex', model: model('gpt-5.4') },
+    { author: 'claude', model: model('claude-opus-4-6') },
+    { author: 'user', text: '나눠서 고쳐 줘' },
+    { author: 'codex', model: model('gpt-5.5') },
+    { author: 'claude', model: model('claude-opus-4-6') },
+    { author: 'codex', model: model('gpt-5.5') },
+    { author: 'anti' },
+    { author: 'system', text: '알림' },
+  ];
+  assert.deepEqual(headMeta(entries), [false, true, false, true, false, true, false, false, true, false]);
+});
+
+test('A: 모델을 모르는 메시지는 비교에 쓰지 않고, 처음 알게 된 모델은 보인다', () => {
+  const entries = [
+    { author: 'codex' },
+    { author: 'codex', error: true },
+    { author: 'codex', model: model('gpt-5.4') },
+    { author: 'codex' },
+    { author: 'codex', model: model('gpt-5.4') },
+  ];
+  // 처음(모델 없음) → 보임, 모델 없는 실패 → 숨김, 처음 알게 된 gpt-5.4 → 보임, 모델 없음 → 숨김, 같은 gpt-5.4 → 숨김
+  assert.deepEqual(headMeta(entries), [true, false, true, false, false]);
+});
+
+test('A: 모델 이름이 같으면 출처(응답 기록·선택 모델)가 달라도 바뀐 것으로 보지 않는다', () => {
+  const entries = [
+    { author: 'claude', model: { id: 'claude-opus-4-6', basis: 'selected' } },
+    { author: 'claude', model: { id: 'claude-opus-4-6', basis: 'reported' } },
+  ];
+  assert.deepEqual(headMeta(entries), [true, false]);
+});
+
+test('A: 접힌 묶음에 든 메시지는 묶음 밖 메시지의 바로 앞으로 세지 않는다', () => {
+  const entries = [
+    { author: 'user' },
+    { author: 'codex', model: model('gpt-5.4'), error: true },
+    { author: 'system' },
+    { author: 'codex', model: model('gpt-5.4') },
+    { author: 'claude', model: model('claude-opus-4-6') },
+    { author: 'claude', model: model('claude-opus-4-6') },
+    { author: 'codex', model: model('gpt-5.4') },
+  ];
+  // 1·2(이전 시도)와 4(참여자 의견)가 묶음 안입니다.
+  const grouped = new Map([[1, 'retry:a'], [2, 'retry:a'], [4, 'run-o']]);
+  // 묶음 밖 코덱(3)은 묶음 안 코덱(1)을 앞 메시지로 세지 않아 보이고, 묶음 안 1도 처음이라 보인다.
+  // 묶음 안 클로(4)는 처음이라 보이고, 묶음 밖 클로(5)도 묶음 밖에서는 처음이라 보인다.
+  assert.deepEqual(headMeta(entries, { grouped }), [false, true, false, true, true, true, false]);
+  // 묶음 안 메시지는 앞의 모든 메시지와 견준다: 묶음 밖에서 이미 본 같은 모델이면 숨긴다.
+  const later = [
+    { author: 'codex', model: model('gpt-5.4') },
+    { author: 'codex', model: model('gpt-5.4'), opinion: true },
+    { author: 'codex', model: model('gpt-5.5'), opinion: true },
+  ];
+  assert.deepEqual(headMeta(later, { grouped: new Set([1, 2]) }), [true, false, true]);
+  assert.deepEqual(headMeta(later, { grouped: { 1: true, 2: true } }), [true, false, true]);
+});
+
+test('A: 잘못된 입력에도 멈추지 않는다', () => {
+  assert.deepEqual(headMeta(undefined), []);
+  assert.deepEqual(headMeta([null, { author: 'codex' }]), [false, true]);
+});
