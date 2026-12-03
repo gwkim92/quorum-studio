@@ -202,13 +202,14 @@
             </div>
             <div class="send-controls">
               <div class="mode-segment" id="mode-segment" role="group" aria-label="실행 모드 선택">
-                <button type="button" class="mode-seg-btn is-active" data-mode="discuss">논의</button>
-                <button type="button" class="mode-seg-btn" data-mode="team">협업</button>
-                <button type="button" class="mode-seg-btn" data-mode="plan">계획</button>
-                <button type="button" class="mode-seg-btn" data-mode="work">작업</button>
+                <button type="button" class="mode-seg-btn is-active" data-mode="auto" aria-pressed="true">자동</button>
+                <button type="button" class="mode-seg-btn" data-mode="discuss" aria-pressed="false">논의</button>
+                <button type="button" class="mode-seg-btn" data-mode="team" aria-pressed="false">협업</button>
+                <button type="button" class="mode-seg-btn" data-mode="plan" aria-pressed="false">계획</button>
+                <button type="button" class="mode-seg-btn" data-mode="work" aria-pressed="false">작업</button>
               </div>
               <label class="sr-only" for="mode">요청 방식</label>
-              <select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="discuss">논의</option><option value="team">협업 작업</option><option value="plan">계획 검토</option><option value="work">새 작업</option></select>
+              <select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="auto" selected>자동</option><option value="discuss">논의</option><option value="team">협업 작업</option><option value="plan">계획 검토</option><option value="work">새 작업</option></select>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
               <button id="stop" class="secondary stop" type="button" hidden>중단</button>
             </div>
@@ -216,7 +217,7 @@
         </form>
         <div class="composer-meta">
           <!-- 폴더 없는 방(S1)에서는 모드 안내 자리에 꺼진 모드의 이유를 적고, 바로 옆 버튼으로 설정을 엽니다. -->
-          <span class="mode-hint-line"><span id="mode-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <span class="mode-hint-line"><span id="mode-hint">보낸 내용에 맞춰 논의·계획·작업 방식을 고릅니다.</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
       </div>

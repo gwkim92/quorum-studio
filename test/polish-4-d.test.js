@@ -26,7 +26,8 @@ test('D: 도구 줄에는 보낼 대상, +, 모드 4칸, 보내기(실행 중에
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
   assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'mode', 'send', 'stop'],
     '스플릿 보기·공용으로는 작업을 골랐을 때만, mode 선택은 화면 읽기 프로그램용(sr-only), 중단은 실행 중에만 보인다');
-  assert.equal([...outside.matchAll(/class="mode-seg-btn/g)].length, 4);
+  // 자동 방식(자동 · 논의 · 협업 · 계획 · 작업)이 생겨 4칸에서 5칸이 됐습니다.
+  assert.equal([...outside.matchAll(/class="mode-seg-btn/g)].length, 5);
   for (const id of ['mentions', 'attach-image-btn', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
   assert.match(tools, /^<div id="composer-tools" class="composer-tools" popover aria-label="[^"]+"/);
   assert.match(html, /<button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용 열기">/,

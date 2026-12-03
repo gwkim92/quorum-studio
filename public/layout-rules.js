@@ -77,11 +77,21 @@ export function splitPath(path) {
 // 같은 내용을 다시 적지 않으려고 비웁니다. 대화에서 찾지 못하면 지금처럼 단계를 보입니다.
 // 돌려주는 error는 상태 줄을 빨간색으로 보일지입니다.
 const endedBadly = new Set(['partial', 'error', 'stopped']);
+// 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업으로 진행 중').
+const autoModes = { discuss: ['논의', '논의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
 export function composeStage({ run, entries = [], busy = false } = {}) {
-  if (busy || !run?.stage) return { text: '', error: false };
+  const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
+  if (busy) {
+    // 진행 중에는 단계 대신 자동이 고른 방식만 알립니다. 보내는 중(아직 새 실행이 오기 전)에는 이전 실행을 쓰지 않습니다.
+    return auto && ['running', 'stopping'].includes(run.status) ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
+  }
+  if (!run?.stage) return { text: '', error: false };
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
     && (entry.failure || entry.error === true || entry.interrupted === true))) {
-    return { text: '', error: false };
+    // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.
+    return { text: auto ? '자동 · ' + auto[0] : '', error: false };
   }
-  return { text: run.stage, error: run.status === 'partial' || run.status === 'error' };
+  // 끝난 자동 실행은 단계 앞에 고른 방식을 붙입니다. 단계에 이미 방식 이름이 있으면('논의 정리 완료') 되풀이하지 않습니다.
+  const text = !auto ? run.stage : run.stage.includes(auto[0]) ? '자동 · ' + run.stage : '자동 · ' + auto[0] + ' · ' + run.stage;
+  return { text, error: run.status === 'partial' || run.status === 'error' };
 }

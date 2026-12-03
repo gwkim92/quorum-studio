@@ -36,6 +36,8 @@ const people = {
 const agentIds = ['anti', 'claude', 'codex'];
 const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', stopped: '중단됨', unverified: '확인 필요' };
 const modeNames = { discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업' };
+// 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
+const runModeName = run => (run?.requestedMode === 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
   inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
   'team-assign': '업무 배정', work: '하위 작업', summary: '결과 정리', conclude: '결론',
@@ -1839,22 +1841,25 @@ function renderComposer() {
   const workOption = mode.querySelector('[value="work"]');
   workOption.disabled = needsWorkspace;
   statusText(workOption, task ? '작업 이어가기' : '새 작업');
-  if (mode.selectedOptions[0]?.disabled) mode.value = 'discuss';
+  if (mode.selectedOptions[0]?.disabled) mode.value = 'auto';
 
   for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
     const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
     btn.disabled = Boolean(opt?.disabled);
     btn.title = !btn.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
     btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
+    btn.setAttribute('aria-pressed', String(mode.value === btn.dataset.mode));
     if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
   }
 
   renderWorktrees(mode.value, task);
 
   const computerActive = Boolean(running() && room.run.computerUse);
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && ['discuss', 'team'].includes(mode.value) && (!task || task.agent === 'codex')),
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && ['auto', 'discuss', 'team'].includes(mode.value) && (!task || task.agent === 'codex')),
     computerActive);
   const hints = {
+    auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
+      : waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '보낸 내용에 맞춰 논의·계획·작업 방식을 고릅니다.',
     discuss: task ? '기존 작업 세션에서 파일 수정 없이 답합니다.'
       : '진행자가 답하고 필요한 참여자를 부릅니다.',
     team: waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.',
@@ -2240,7 +2245,7 @@ function renderStudioRunDetail() {
   if (!run) return;
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
-  statusText($('studio-run-meta'), [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · '));
+  statusText($('studio-run-meta'), [runModeName(run), runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · '));
   setRequestText($('studio-run-request'), $('studio-run-request-toggle'), run.request || '');
   renderRunDetailBlock(run, {
     tasksEl: $('studio-run-tasks'),
@@ -2300,7 +2305,7 @@ function showRun(run) {
   selectedRunId = run.id;
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
-  $('run-dialog-meta').textContent = [modeNames[run.mode], runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · ');
+  $('run-dialog-meta').textContent = [runModeName(run), runLabel(run), runDate(run.startedAt), elapsed].filter(Boolean).join(' · ');
   setRequestText($('run-request'), $('run-request-toggle'), run.request || '');
   renderRunDetailBlock(run, {
     tasksEl: $('run-tasks'),
@@ -2647,7 +2652,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       $('computer-use').checked = false;
       clearContinuation();
       $('draft').value = savedDraft(id);
-      $('mode').value = 'discuss';
+      $('mode').value = 'auto';
       noticedTeamQuestion = undefined;
       togglePanel(null);
       if ($('task-dialog').open) $('task-dialog').close();
@@ -2709,7 +2714,7 @@ function selectTarget(id, focus = false) {
     $('computer-use').checked = false;
     clearContinuation();
     input.value = savedDraft(draftScope(room.id, id));
-    $('mode').value = 'discuss';
+    $('mode').value = 'auto';
     composerError = '';
     renderComposer();
   }
@@ -2835,7 +2840,7 @@ async function sendMessage({ textarea, mode, taskId }) {
     if (room.id === roomId) {
       if (computerUse) computerOption.checked = false;
       if (composerTaskId === (sourceTask || '') && $('draft').value.trim() === content) $('draft').value = '';
-      if (inRoom && !taskId && !composerTaskId && ['work', 'team'].includes(mode) && $('mode').value === mode) $('mode').value = 'discuss';
+      if (inRoom && !taskId && !composerTaskId && ['work', 'team'].includes(mode) && $('mode').value === mode) $('mode').value = 'auto';
       if ($('task-dialog').open && sessionTaskId === taskId && $('task-draft').value.trim() === content) $('task-draft').value = '';
       if (splitTaskId === taskId && $('split-task-draft').value.trim() === content) $('split-task-draft').value = '';
       if (room.run?.id !== runId) {

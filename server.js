@@ -8,7 +8,8 @@ import { homedir } from 'node:os';
 import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo } from './lib/model-info.js';
-import { canAttachWorkspace, canSetWorkspace, createCollaboration } from './lib/collaboration.js';
+import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
+import { resolveAutoMode } from './lib/auto-mode.js';
 import { roomAttention } from './lib/room-brief.js';
 import { connections, loginStatus, runProvider } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
@@ -432,7 +433,7 @@ server.on('request', async (req, res) => {
 
     if (req.method === 'POST' && action === 'message') {
       const { text, mode, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
-      if (!['discuss', 'plan', 'work', 'team'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      if (!['auto', 'discuss', 'plan', 'work', 'team'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
       if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
       if (fromRoom !== undefined && (typeof fromRoom !== 'boolean' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
       if (computerUse !== undefined && typeof computerUse !== 'boolean') throw errorWith(400, '컴퓨터 사용 선택을 확인하세요.');
@@ -460,7 +461,10 @@ server.on('request', async (req, res) => {
         }
       }
       await checkWorkspace(room);
-      const followup = !computerUse && !taskId && mode === 'discuss' ? resolveContinuation(room, text) : null;
+      const auto = mode === 'auto';
+      // 자동도 논의와 똑같이 "이어서/계속" 이어가기를 먼저 봅니다.
+      const followup = !computerUse && !taskId && (mode === 'discuss' || auto) ? resolveContinuation(room, text) : null;
+      const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
       if (followup) {
         if (followup.ambiguous) {
           const error = followup.taskIds.length ? '어떤 작업을 이어갈까요?' : '이어갈 작업 세션을 찾지 못했습니다.';
@@ -468,15 +472,26 @@ server.on('request', async (req, res) => {
         }
         const [target] = followup.taskIds;
         await checkWorktree(room, room.tasks.find(item => item.id === target)?.worktree);
-        return json(res, 202, { runId: collaboration.start(room, { text, mode: followup.mode, taskId: target, fromRoom: true, attachments: resolvedAttachments, attachmentDir }) });
+        const runId = collaboration.start(room, { text, mode: followup.mode, taskId: target, fromRoom: true, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+        return json(res, 202, { runId, mode: followup.mode, ...(auto && { requestedMode: 'auto' }) });
       }
-      const resumingTeam = mode === 'team' && room.run?.mode === 'team' && room.run.awaitingReply;
+      let actualMode = mode;
+      if (auto) {
+        const picked = resolveAutoMode(room, text, {
+          mentioned: typeof text === 'string' && !taskId ? recipients(text) : [], taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
+        });
+        actualMode = picked.mode;
+        autoInfo.autoReason = picked.reason;
+        if (picked.carry) autoInfo.carry = true;
+      }
+      const resumingTeam = actualMode === 'team' && room.run?.mode === 'team' && room.run.awaitingReply;
       const savedWorktree = taskId ? room.tasks.find(item => item.id === taskId)?.worktree : resumingTeam ? room.run.team?.worktree : undefined;
       const checkout = await checkWorktree(room, worktree === undefined ? savedWorktree : worktree);
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      return json(res, 202, { runId: collaboration.start(room, { text, mode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir }) });
+      const runId = collaboration.start(room, { text, mode: actualMode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      return json(res, 202, { runId, mode: actualMode, ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {
       const input = await body(req);
