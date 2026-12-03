@@ -1692,8 +1692,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .member-info { min-width: 0; display: flex; align-items: baseline; gap: 7px; flex: 1; }
 .member-name { flex: none; font-size: 13px; font-weight: 740; white-space: nowrap; }
 .member-info .member-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.member-model, .task-model, .session-model { color: var(--muted); font-size: var(--text-min); overflow-wrap: anywhere; }
-.task-model { display: block; margin-top: 2px; }
+.member-model, .session-model { color: var(--muted); font-size: var(--text-min); overflow-wrap: anywhere; }
 .session-model { margin-top: 2px; }
 .session-context { margin-top: 2px; font-variant-numeric: tabular-nums; font-size: var(--text-min); }
 .session-context.is-warn { color: var(--amber); }
@@ -1728,20 +1727,21 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .execution-progress progress::-webkit-progress-bar { background: var(--surface-2); }
 .execution-progress progress::-webkit-progress-value { background: var(--accent); }
 
-.task-item { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: 3px; }
+/* 작업 카드(T1): [상태 아이콘 | 제목 · 메타 한 줄 · 마지막 메시지 한 줄] 오른쪽 위에 이어서 지시. 끝난 카드는 96px 안입니다.
+   상태 아이콘(18px)은 제목 첫 줄(18px)과 같은 높이에 맞춥니다. */
+.task-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: 3px; }
 .task-item.is-selected { border-color: var(--accent-border); }
-.task-card { display: grid; grid-template-columns: 22px minmax(0, 1fr) 12px; gap: 8px; align-items: center; width: 100%; border: 0; border-radius: 7px; padding: 7px; background: transparent; text-align: left; color: var(--ink); }
+.task-card { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; min-width: 0; border: 0; border-radius: 7px; padding: 6px 7px; background: transparent; text-align: left; color: var(--ink); }
 .task-card:hover { background: var(--surface-hover); }
-.task-mark { display: grid; place-items: center; height: 22px; border-radius: 6px; background: var(--accent-wash); color: var(--accent-ink); font-size: 13px; font-family: system-ui, sans-serif; }
+.task-mark { display: grid; place-items: center; height: 18px; border-radius: 5px; background: var(--accent-wash); color: var(--accent-ink); font-size: 12px; font-family: system-ui, sans-serif; }
 .task-mark.needs-review { background: var(--amber-wash); color: var(--amber); }
-.task-title { display: block; font-size: 12.5px; font-weight: 720; line-height: 1.35; overflow-wrap: anywhere; word-break: keep-all; }
-.task-meta { display: block; font-size: var(--text-min); color: var(--muted); margin-top: 2px; }
-.task-arrow { color: var(--muted); text-align: right; }
+.task-info { display: block; min-width: 0; }
+.task-title { display: block; font-size: 12.5px; font-weight: 720; line-height: 18px; overflow-wrap: anywhere; word-break: keep-all; }
+.task-meta { display: block; margin-top: 1px; color: var(--muted); font-size: var(--text-min); font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
+.task-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .task-empty { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
-.task-preview-meta, .task-preview { display: block; color: var(--muted); font-size: var(--text-min); line-height: 1.4; overflow-wrap: anywhere; }
-.task-preview-meta { margin-top: 4px; font-weight: 660; }
-.task-preview { display: -webkit-box; margin-top: 2px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.task-followup { margin: 2px 0 2px 4px; min-height: var(--control-h); padding: 2px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--accent-ink); font-size: var(--text-min); font-weight: 700; }
+.task-preview { display: block; margin-top: 2px; overflow: hidden; color: var(--body); font-size: var(--text-min); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.task-followup { margin: 2px 2px 0 0; min-height: var(--control-h); padding: 2px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--accent-ink); font-size: var(--text-min); font-weight: 700; white-space: nowrap; }
 .task-followup:hover { background: var(--accent-wash); }
 
 /* Inline Split Thread View inside Right Studio Panel */

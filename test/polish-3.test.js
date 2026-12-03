@@ -96,3 +96,16 @@ test('B1: 입력 영역 바로 위 24px 띠에서 대화가 배경색으로 흐�
   assert.match(fade, /background: linear-gradient\(to bottom, transparent, var\(--paper\)\);/, '대화 배경(--paper)과 같은 색으로 흐린다');
   assert.match(fade, /pointer-events: none;/);
 });
+
+test('T1: 작업 카드는 제목·메타 한 줄·마지막 메시지 한 줄이고, 상태 아이콘은 제목 첫 줄 높이에 맞춘다', () => {
+  const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
+  assert.doesNotMatch(render, /task-arrow|task-preview-meta|'마지막 · '/, '화살표와 따로 된 마지막 줄을 없앤다');
+  assert.match(render, /node\('span', 'task-time', when\)/, '시각은 메타 줄 안의 보조 글자다');
+  assert.match(render, /\[people\[task\.agent\]\.name, taskStates\[task\.status\], modelText\(task\.model\)\]\.filter\(Boolean\)\.join\(' · '\)/);
+  assert.match(rule(css, '.task-card'), /grid-template-columns: 18px minmax\(0, 1fr\);[^}]*align-items: start;/);
+  assert.match(rule(css, '.task-mark'), /height: 18px;/);
+  assert.match(rule(css, '.task-title'), /line-height: 18px;/, '아이콘 높이와 제목 첫 줄 높이가 같다');
+  assert.match(rule(css, '.task-meta'), /color: var\(--muted\);[^}]*font-weight: 400;/);
+  assert.match(rule(css, '.task-preview'), /text-overflow: ellipsis; white-space: nowrap;/, '마지막 메시지는 한 줄');
+  assert.match(rule(css, '.task-item'), /grid-template-columns: minmax\(0, 1fr\) auto;/, '이어서 지시는 카드 오른쪽 위');
+});

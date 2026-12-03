@@ -1306,20 +1306,19 @@ function renderTasks() {
     row.dataset.taskId = task.id;
     const mark = node('span', 'task-mark' + (retryable.has(task.status) ? ' needs-review' : ''), task.status === 'done' ? '✓' : retryable.has(task.status) ? '!' : '↳');
     mark.setAttribute('aria-hidden', 'true');
-    const info = node('span');
-    info.append(node('span', 'task-title', task.title), node('span', 'task-meta', people[task.agent].name + ' · ' + taskStates[task.status]));
-    if (modelText(task.model)) {
-      const model = node('span', 'task-model', modelText(task.model));
-      model.title = model.textContent;
-      info.append(model);
-    }
+    // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
+    const info = node('span', 'task-info');
+    const meta = node('span', 'task-meta', [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · '));
+    const when = runDate(last?.at || task.createdAt);
+    if (when) meta.append(' · ', node('span', 'task-time', when));
+    info.append(node('span', 'task-title', task.title), meta);
     if (last) {
-      info.append(node('span', 'task-preview-meta', '마지막 · ' + senderName(last) + ' · ' + runDate(last.at)),
-        node('span', 'task-preview', last.text.replace(/\s+/gu, ' ').slice(0, 160)));
+      const who = senderName(last);
+      const preview = node('span', 'task-preview', (who === people[task.agent].name ? '' : who + ': ') + last.text.replace(/\s+/gu, ' ').slice(0, 160));
+      preview.title = who + ' · ' + runDate(last.at);
+      info.append(preview);
     }
-    const arrow = node('span', 'task-arrow', '›');
-    arrow.setAttribute('aria-hidden', 'true');
-    row.append(mark, info, arrow);
+    row.append(mark, info);
     const li = node('li', 'task-item' + (splitTaskId === task.id ? ' is-selected' : ''));
     const followup = button('task-followup', '이어서 지시', () => selectTarget(task.id, true));
     followup.dataset.taskId = task.id;
