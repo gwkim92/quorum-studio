@@ -105,3 +105,29 @@ test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으
   assert.match(rule(css, '.mode-seg-btn'), /min-height: var\(--control-h\);/, '모드 칸 자체는 28px 그대로');
   assert.match(rule(css, '.primary.send'), /width: 32px; height: 32px;/);
 });
+
+test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사용이 켜졌을 때만 강조 테두리다', () => {
+  const plus = rule(css, '.composer-toolbar .composer-tools-trigger');
+  assert.match(plus, /border-color: transparent;/);
+  assert.match(plus, /background: var\(--quiet-fill\);/);
+  assert.match(rule(css, '.composer-toolbar .composer-tools-trigger:hover'), /background: var\(--surface-hover\);/);
+  assert.match(css, /\.composer:has\(#computer-use:checked, #computer-use-label\.active\) \.composer-tools-trigger \{ border-color: var\(--accent-border\);/);
+});
+
+test('5D2: 620px 이하 작업 대상 입력 영역의 둘째 줄은 모드 묶음을 왼쪽에, 보내기를 오른쪽 끝에 둔다', () => {
+  const row = rule(narrowCss, targeted + ' .send-controls');
+  assert.match(row, /flex: 1 1 auto;/);
+  assert.match(row, /justify-content: space-between;/);
+  assert.match(row, /margin-left: 0;/);
+  assert.doesNotMatch(css.slice(0, css.indexOf('@media (max-width: 620px)')), /:has\(#clear-target-task:not\(\[hidden\]\)\) \.send-controls/, '넓은 화면 도구 줄은 그대로');
+});
+
+test('5D2: 입력 아래 상태 글은 본문 색이고 앞에 6px 강조색 점이 붙으며, 오류는 글자와 점 모두 빨강이다', () => {
+  assert.match(rule(css, '.status-line'), /color: var\(--body\);/);
+  const dot = rule(css, '.status-line:not(:empty)::before');
+  assert.match(dot, /width: 6px; height: 6px;/);
+  assert.match(dot, /border-radius: 50%;/);
+  assert.match(dot, /background: var\(--accent\);/);
+  assert.match(rule(css, '.status-line.error'), /color: var\(--red\);/);
+  assert.match(rule(css, '.status-line.error::before'), /background: currentColor;/);
+});
