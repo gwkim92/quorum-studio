@@ -278,7 +278,7 @@
 
         <div id="split-task-view" class="split-task-view" hidden>
           <div class="split-task-head">
-            <button type="button" class="quiet-button" id="split-task-back">← 목록</button>
+            <button type="button" class="quiet-button has-icon" id="split-task-back"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 8H3.5M7.5 4 3.5 8l4 4"/></svg>목록</button>
             <div class="split-task-head-actions">
               <button type="button" class="quiet-button session-reset-btn" id="split-reset-session" hidden>초기화</button>
               <button type="button" class="quiet-button" id="split-task-popout" title="큰 창으로 열기">크게 보기 ⤢</button>
@@ -298,7 +298,7 @@
           <form id="split-task-form" class="split-task-form">
             <div id="split-task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
             <label for="split-task-draft" class="sr-only">스플릿 후속 지시</label>
-            <textarea id="split-task-draft" rows="2" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
+            <textarea id="split-task-draft" rows="1" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
             <p class="form-error" id="split-task-error" role="alert"></p>
             <div class="split-task-actions">
               <label class="checkbox-field" id="split-task-write-label"><input id="split-task-write" type="checkbox"> 파일 수정</label>

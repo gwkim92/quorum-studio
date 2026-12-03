@@ -29,6 +29,50 @@ export function diffDisplayLines(content) {
   return { lines, added, removed };
 }
 
+// 구간 머리 '@@ -a,b +c,d @@ 문맥'을 읽습니다(5C). ',b'·',d'가 없으면 1줄입니다. 읽지 못하면 null입니다.
+export function parseHunkHeader(line) {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(String(line || ''));
+  if (!match) return null;
+  return {
+    oldStart: Number(match[1]), oldCount: match[2] === undefined ? 1 : Number(match[2]),
+    newStart: Number(match[3]), newCount: match[4] === undefined ? 1 : Number(match[4]),
+    context: match[5].trim(),
+  };
+}
+
+const lineSpan = (start, count) => (count === 1 ? start + '행' : start + '–' + (start + count - 1) + '행');
+
+// 구간 머리를 읽을 수 있는 말로 바꿉니다(5C): '1–48행 → 1–49행', 새 파일은 '1–3행 추가', 지운 파일은 '1–4행 삭제'.
+// 머리 뒤에 Git이 붙인 문맥(함수 이름 등)이 있으면 ' · ' 뒤에 둡니다. 읽지 못하면 원문을 그대로 돌려줍니다.
+export function hunkLabel(line) {
+  const hunk = parseHunkHeader(line);
+  if (!hunk || (!hunk.oldCount && !hunk.newCount)) return String(line || '');
+  const range = !hunk.oldCount ? lineSpan(hunk.newStart, hunk.newCount) + ' 추가'
+    : !hunk.newCount ? lineSpan(hunk.oldStart, hunk.oldCount) + ' 삭제'
+      : lineSpan(hunk.oldStart, hunk.oldCount) + ' → ' + lineSpan(hunk.newStart, hunk.newCount);
+  return hunk.context ? range + ' · ' + hunk.context : range;
+}
+
+// diffDisplayLines의 줄마다 옛 줄 번호(oldNo)·새 줄 번호(newNo)를 매깁니다(5C). 번호는 구간 머리에서 다시 시작합니다.
+// 추가 줄은 옛 번호가, 삭제 줄은 새 번호가 비고(null), 구간 머리·'\ No newline at end of file'·첫 구간 앞 줄은 둘 다 빕니다.
+// 구간 머리에는 읽을 수 있는 말(label)을 붙입니다. 원문 글자(text)는 바꾸지 않습니다.
+export function numberDiffLines(lines) {
+  let oldNo = null;
+  let newNo = null;
+  return lines.map(line => {
+    if (line.kind === 'is-hunk') {
+      const hunk = parseHunkHeader(line.text);
+      oldNo = hunk ? hunk.oldStart : null;
+      newNo = hunk ? hunk.newStart : null;
+      return { ...line, oldNo: null, newNo: null, label: hunkLabel(line.text) };
+    }
+    if (line.kind === 'is-meta' || oldNo === null) return { ...line, oldNo: null, newNo: null };
+    if (line.kind === 'is-add') return { ...line, oldNo: null, newNo: newNo++ };
+    if (line.kind === 'is-del') return { ...line, oldNo: oldNo++, newNo: null };
+    return { ...line, oldNo: oldNo++, newNo: newNo++ };
+  });
+}
+
 // 실행 상세의 하위 작업 한 줄 요약(C)입니다. 작업마다 상태 이름을 받아 '하위 작업 N개 · 완료 N · 확인 필요 N'으로 셉니다.
 // 상태는 처음 나온 순서대로 적습니다.
 export function runTasksSummaryText(labels) {
@@ -99,7 +143,8 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   if (result.kind === 'new') stats.append(el('span', 'diff-badge is-new', '새 파일'));
   stats.append(el('span', 'diff-stat is-add', '+' + added), el('span', 'diff-stat is-del', '-' + removed));
 
-  const copyBtn = el('button', 'code-copy diff-copy', 'Diff 복사');
+  // Diff 도구 줄의 버튼은 모두 조용한 버튼 한 단계입니다(5C). 되돌리기는 위험 동작이라 색만 다르고 높이는 같습니다.
+  const copyBtn = el('button', 'quiet-button diff-copy', 'Diff 복사');
   copyBtn.type = 'button';
   let timer;
   copyBtn.addEventListener('click', async () => {
@@ -130,7 +175,7 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   const right = el('div', 'diff-header-actions');
   right.append(stats, copyBtn);
   if (typeof onExpand === 'function') {
-    const expandBtn = el('button', 'code-copy diff-expand', '크게 보기 ⤢');
+    const expandBtn = el('button', 'quiet-button diff-expand', '크게 보기 ⤢');
     expandBtn.type = 'button';
     expandBtn.title = '실행 기록 창에서 이 Diff를 넓게 봅니다';
     expandBtn.addEventListener('click', () => onExpand(result.path));
@@ -145,9 +190,33 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   }
   head.append(titleWrap, right);
 
-  const body = el('div', 'diff-lines');
+  // 줄마다 [옛 번호][새 번호][+/- 기호][내용] 칸입니다(5C). 번호 칸 폭은 가장 큰 번호의 자릿수(2~6)에 맞춥니다.
+  // 번호·기호 칸은 선택·복사되지 않고(styles.css), Diff 복사는 위처럼 원문(result.content)을 그대로 넘깁니다.
+  const numbered = numberDiffLines(lines);
+  const widest = Math.max(0, ...numbered.map(line => Math.max(line.oldNo || 0, line.newNo || 0)));
+  const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(2, String(widest).length)));
   const fragment = document.createDocumentFragment();
-  for (const { kind, text } of lines) fragment.append(el('div', 'diff-line ' + kind, text === '' ? ' ' : text));
+  for (const { kind, text, oldNo, newNo, label } of numbered) {
+    const row = el('div', 'diff-line ' + kind);
+    let sign = '';
+    let content = text;
+    if (kind === 'is-hunk') {
+      content = label;
+      row.title = text;
+    } else if (kind === 'is-meta') {
+      content = text === '\\ No newline at end of file' ? '파일 끝 줄바꿈 없음' : text.replace(/^\\\s*/u, '');
+      row.title = text;
+    } else if (kind !== 'is-ctx' || text.startsWith(' ')) {
+      sign = text.slice(0, 1).trim();
+      content = text.slice(1);
+    }
+    const oldCell = el('span', 'diff-no is-old', oldNo === null ? '' : String(oldNo));
+    const newCell = el('span', 'diff-no is-new', newNo === null ? '' : String(newNo));
+    oldCell.setAttribute('aria-hidden', 'true');
+    newCell.setAttribute('aria-hidden', 'true');
+    row.append(oldCell, newCell, el('span', 'diff-sign', sign), el('span', 'diff-text', content === '' ? ' ' : content));
+    fragment.append(row);
+  }
   body.append(fragment);
   const frame = el('div', 'diff-scroll');
   frame.append(body);
