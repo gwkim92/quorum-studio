@@ -53,18 +53,18 @@
             <span class="engine-pill" data-engine="claude"><i class="engine-dot"></i>클로</span>
             <span class="engine-pill" data-engine="codex"><i class="engine-dot"></i>코덱</span>
           </span>
-          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+          <span class="sidebar-arrow" aria-hidden="true">›</span>
         </button>
         <button type="button" id="open-connections" class="sidebar-settings">
           <span class="settings-icon" aria-hidden="true">⚙</span>
           <span>연결 · 사용량</span>
-          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+          <span class="sidebar-arrow" aria-hidden="true">›</span>
         </button>
         <button type="button" id="open-storage" class="sidebar-settings">
           <svg class="settings-icon storage-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><ellipse cx="10" cy="5.5" rx="6" ry="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M4 5.5v9c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5v-9" stroke="currentColor" stroke-width="1.6"/><path d="M4 10c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5" stroke="currentColor" stroke-width="1.6"/></svg>
           <span>데이터 백업</span>
           <span id="storage-sidebar-badge" class="sidebar-badge" hidden></span>
-          <span class="sidebar-arrow" aria-hidden="true">↗</span>
+          <span class="sidebar-arrow" aria-hidden="true">›</span>
         </button>
         <div class="theme-switcher" id="theme-switcher" role="group" aria-label="화면 테마 선택">
           <button type="button" class="theme-opt" data-theme-choice="system">시스템</button>
@@ -95,10 +95,10 @@
                  사용량·알림·설정은 아이콘이 붙은 조용한 버튼(5차 B)이고, 상단 바가 좁으면 글자(.quiet-label)를 숨겨 아이콘만 남깁니다. 이름은 aria-label로 유지합니다. -->
             <button type="button" class="icon-button header-more-trigger" id="header-more-trigger" popovertarget="header-more" aria-label="더 보기: 에이전트 · 진행자 · 사용량 · 알림 · 통합 검색 · 설정"><span aria-hidden="true">⋯</span></button>
             <div id="header-more" class="header-more" popover role="group" aria-label="방 도구">
-              <button type="button" class="quiet-button has-icon usage-button" id="open-usage" aria-label="사용량"><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5v-4M8 13.5v-11M13 13.5v-7"/></svg><span class="quiet-label">사용량</span></button>
-              <button type="button" class="quiet-button has-icon notify-button" id="toggle-notify" aria-pressed="false" aria-label="알림" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1.25 1.25H2.75z"/><path d="M6.5 14.25a1.6 1.6 0 0 0 3 0"/></svg><span class="quiet-label">알림</span></button>
+              <button type="button" class="quiet-button has-icon usage-button" id="open-usage" aria-label="사용량" title="사용량"><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5v-4M8 13.5v-11M13 13.5v-7"/></svg><span class="quiet-label">사용량</span></button>
+              <button type="button" class="quiet-button has-icon notify-button" id="toggle-notify" aria-pressed="false" aria-label="알림" title="알림" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1.25 1.25H2.75z"/><path d="M6.5 14.25a1.6 1.6 0 0 0 3 0"/></svg><span class="quiet-label">알림</span></button>
               <button type="button" class="quiet-button mobile-only search-mobile" id="open-run-search-mobile"><svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.8"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>통합 검색</span></button>
-              <button type="button" class="quiet-button has-icon" id="open-settings" aria-label="설정" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h1.75M7.75 4.5h5.75M2.5 11.5h5.75M11.75 11.5h1.75"/><circle cx="6" cy="4.5" r="1.75"/><circle cx="10" cy="11.5" r="1.75"/></svg><span class="quiet-label">설정</span></button>
+              <button type="button" class="quiet-button has-icon" id="open-settings" aria-label="설정" title="설정" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h1.75M7.75 4.5h5.75M2.5 11.5h5.75M11.75 11.5h1.75"/><circle cx="6" cy="4.5" r="1.75"/><circle cx="10" cy="11.5" r="1.75"/></svg><span class="quiet-label">설정</span></button>
             </div>
             <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="스튜디오 패널" aria-expanded="false" aria-controls="inspector">▤</button>
           </div>
