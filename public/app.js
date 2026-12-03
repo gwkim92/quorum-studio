@@ -2033,6 +2033,8 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
     const label = !file.after ? '변경 해소' : file.after === '??' && !file.before ? '새 파일' : '변경';
+    // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
+    li.className = 'is-label-' + label.length;
     if (!room.demo && room.workspace && file.after) {
       const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
       btn.dataset.path = file.path;
