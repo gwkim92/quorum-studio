@@ -21,23 +21,11 @@ function fitDraft(textarea = $('draft')) {
 // 메시지마다 붙는 동작 목록(popover)의 id 번호입니다.
 let messageActionSeq = 0;
 
-// 좁은 화면에서 멘션·이미지·컴퓨터 사용을 모은 목록이 열려 있으면 닫습니다.
+// + 버튼 뒤에 모은 입력 도구 목록(멘션·이미지·컴퓨터 사용)이 열려 있으면 닫습니다.
+// 4차(D)부터 모든 폭에서 + 버튼 뒤에 두므로, 입력 상자 폭에 따라 펼치고 접던 확인은 없앴습니다.
 function closeComposerTools() {
   const tools = $('composer-tools');
   if (tools?.matches(':popover-open')) tools.hidePopover();
-}
-
-// 621px 이상에서도 입력 영역이 좁으면(오른쪽 패널을 연 경우 등, 진행 중이면 조금 더 넓을 때부터) CSS 컨테이너 쿼리가
-// 입력 도구를 + 버튼 뒤로 모읍니다. + 버튼이 나타나거나 사라지면 열려 있던 입력 도구 목록을 닫습니다.
-// 입력 영역 크기가 바뀔 때(ResizeObserver)와 입력 영역을 다시 그릴 때(진행 시작·끝) 확인합니다.
-let composerCompact = null;
-function syncComposerCompact() {
-  const trigger = $('composer-tools-trigger');
-  if (!trigger) return;
-  const compact = getComputedStyle(trigger).display !== 'none';
-  if (compact === composerCompact) return;
-  if (composerCompact !== null) closeComposerTools();
-  composerCompact = compact;
 }
 const people = {
   anti: { name: '안티', product: 'Antigravity', mark: '✦' },
@@ -1716,11 +1704,10 @@ function renderComposer() {
   if (attachBtn) {
     attachBtn.hidden = Boolean(task || room?.demo);
     attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
-    statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '+ 이미지');
+    statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지 첨부');
   }
   $('send').disabled = !room || sending || running() || awaitingRun() || uploadingAttachment;
   $('stop').hidden = !running();
-  syncComposerCompact();
   $('stop').disabled = room?.run?.status === 'stopping';
   const mode = $('mode');
   const needsWorkspace = Boolean(room && !room.demo && !room.workspace);
@@ -3431,7 +3418,6 @@ narrowScreen.addEventListener('change', () => {
   for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
   renderComposer();
 });
-new ResizeObserver(syncComposerCompact).observe($('composer'));
 // 좁은 화면의 '더 보기' 목록에서 항목을 누르면 목록을 닫고 원래 동작(창 열기 등)을 이어갑니다.
 $('header-more').addEventListener('click', event => {
   if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();

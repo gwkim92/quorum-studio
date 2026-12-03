@@ -75,10 +75,8 @@ test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상
   assert.match(narrowCss(), /\.composer-target select \{ height: var\(--touch-h-sub\);/, '620px 이하에서 40px');
 });
 
-test('C1: 대상 선택이 있으면 더 넓은 폭부터 + 버튼 뒤로 모으고, 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
-  const wide = block(css, '@container composer (max-width: 640px)');
-  assert.match(wide, /\.composer:has\(#composer-target:not\(\[hidden\]\)\) \.composer-tools-trigger \{ display: inline-grid; \}/);
-  assert.match(wide, /\.composer:has\(#composer-target:not\(\[hidden\]\)\) \.composer-toolbar \{ flex-wrap: nowrap; \}/);
+test('C1: 대상 선택이 있어도 도구 줄은 한 줄이고(4차 D: + 버튼은 늘 보임), 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
+  assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
   assert.match(css, /\.composer-left-tools:not\(:has\(#mentions:not\(\[hidden\]\), #attach-image-btn:not\(\[hidden\]\), #computer-use-label:not\(\[hidden\]\)\)\) \{ display: none; \}/, '+ 묶음이 비면 + 버튼째 숨긴다');
   assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap; \}/);
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);

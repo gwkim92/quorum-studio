@@ -50,7 +50,7 @@ test('공용 값 토큰이 :root에 있다', () => {
   }
 });
 
-test('전송 버튼은 모드 칸과 한 묶음이고, 좁은 화면에서는 멘션·이미지·컴퓨터 사용을 + 버튼 뒤로 모은다', () => {
+test('전송 버튼은 모드 칸과 한 묶음이고, 멘션·이미지·컴퓨터 사용은 모든 폭에서 + 버튼 뒤로 모은다(4차 D)', () => {
   const send = html.slice(html.indexOf('<div class="send-controls">'), html.indexOf('</form>', html.indexOf('<div class="send-controls">')));
   assert.match(send, /id="mode-segment"[\s\S]*id="send"/, '모드 칸과 전송 버튼이 같은 묶음에 있다');
   assert.match(rule(css, '.send-controls'), /flex-wrap: nowrap;/);
@@ -58,9 +58,9 @@ test('전송 버튼은 모드 칸과 한 묶음이고, 좁은 화면에서는 �
   assert.match(tools, /popover/);
   for (const id of ['mentions', 'attach-image-btn', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'));
   assert.match(html, /<button type="button" id="composer-tools-trigger"[^>]*popovertarget="composer-tools"[^>]*aria-label="[^"]+"/);
-  assert.match(rule(css, '.composer-tools-trigger'), /display: none;/, '넓은 화면에서는 + 버튼을 숨기고 목록을 펼쳐 둔다');
-  assert.match(narrowCss, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
-  assert.match(narrowCss, /\.composer-tools-trigger \{ display: inline-grid;/);
+  assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
+  assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/, '목록은 + 버튼으로 열 때만 보인다');
+  assert.match(narrowCss, /\.composer-toolbar \.composer-tools-trigger \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\);/);
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\); \}/);
 });
 
@@ -131,16 +131,11 @@ test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40
   assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\);/);
 });
 
-test('입력 영역이 좁으면 화면 폭과 상관없이 입력 도구를 + 버튼 뒤로 모아 도구 막대를 한 줄로 둔다(보완)', () => {
-  assert.match(css, /\.composer \{ container: composer \/ inline-size;/);
-  const idle = css.slice(css.indexOf('@container composer (max-width: 590px)'), css.indexOf('@container composer (max-width: 660px)'));
-  assert.match(idle, /\.composer-tools-trigger \{ display: inline-grid; \}/);
-  assert.match(idle, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
-  assert.match(idle, /\.composer-toolbar \{ flex-wrap: nowrap; \}/);
-  const runningAt = css.indexOf('@container composer (max-width: 660px)');
-  const running = css.slice(runningAt, css.indexOf('\n}\n', runningAt));
-  assert.match(running, /\.composer:has\(#stop:not\(\[hidden\]\)\) \.composer-tools-trigger \{ display: inline-grid; \}/, '진행 중(중단 버튼)에는 더 넓은 폭부터 모은다');
-  assert.match(app, /new ResizeObserver\(syncComposerCompact\)\.observe\(\$\('composer'\)\)/, '+ 버튼이 나타나거나 사라지면 열린 목록을 닫는다');
+test('입력 도구는 화면 폭과 상관없이 + 버튼 뒤에 있고 도구 막대는 늘 한 줄이다(보완 → 4차 D)', () => {
+  assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
+  assert.doesNotMatch(css, /@container composer/, '입력 상자 폭에 따라 펼치고 접는 규칙이 없다');
+  assert.doesNotMatch(app, /syncComposerCompact/, '+ 버튼이 늘 보이므로 폭 변화로 목록을 닫는 확인이 필요 없다');
+  assert.match(css, /\.composer:has\(#stop:not\(\[hidden\]\)\) #send \{ display: none; \}/, '진행 중에는 중단 버튼이 보내기 자리를 대신해 줄이 넘치지 않는다');
 });
 
 test('대화 본문의 인라인 코드·파일 이름은 표·목록 안에서도 12px 밑으로 작아지지 않는다(보완)', () => {
