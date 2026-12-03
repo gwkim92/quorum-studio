@@ -286,7 +286,7 @@ test('한 명만 지목한 자동 작업은 배정 턴이 없어 직전 논의 �
   assert(calls[0].prompt.includes(safety));
 });
 
-test('메시지 API는 auto를 실제 모드로 바꿔 실행 기록에 남기고, 잘못된 모드는 400이다', async t => {
+test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없으면 규칙 대체 경로), 대상을 직접 정한 경우는 규칙, 잘못된 모드는 400이다', async t => {
   const data = await mkdtemp(join(tmpdir(), 'quorum-auto-http-'));
   const workspace = await mkdtemp(join(tmpdir(), 'quorum-auto-ws-'));
   const child = spawn(process.execPath, ['server.js'], {
@@ -319,19 +319,41 @@ test('메시지 API는 auto를 실제 모드로 바꿔 실행 기록에 남기�
   for (const mode of ['automatic', '', undefined, 'AUTO']) {
     assert.equal((await send({ text: '진행해', mode })).status, 400, String(mode));
   }
+  // CLI를 막아 판단 턴이 실패하므로 규칙 결과로 이어서 진행하고, 대체 경로를 탔다는 표시(autoFallback)를 남긴다.
+  // 접수 응답은 판단 전이라 mode가 'auto'다.
   const expected = [['진행해', 'team', 'directive'], ['이거 왜 이래?', 'discuss', 'question'], ['계획 세워줘', 'plan', 'plan-cue']];
   for (const [text, mode, reason] of expected) {
     const response = await send({ text, mode: 'auto' });
     assert.equal(response.status, 202, text);
     const accepted = await response.json();
-    assert.equal(accepted.mode, mode, text);
+    assert.equal(accepted.mode, 'auto', text);
     assert.equal(accepted.requestedMode, 'auto');
     const current = await settle();
     assert.equal(current.run.id, accepted.runId);
     assert.equal(current.run.mode, mode, text);
     assert.equal(current.run.requestedMode, 'auto');
     assert.equal(current.run.autoReason, reason);
+    assert.equal(current.run.autoFallback, 'failed', text);
+    assert.equal(current.messages.filter(item => item.author === 'user' && item.runId === accepted.runId).length, 1, '사용자 메시지는 한 번만 남는다');
   }
+  // 대상을 직접 정한 경우(@이름 한 명, 컴퓨터 사용)는 판단 턴 없이 규칙으로 정하고 접수 응답에 실제 모드를 준다.
+  for (const [body, mode, reason] of [
+    [{ text: '@클로 가이드 수정해', mode: 'auto' }, 'work', 'directive'],
+    [{ text: '화면 확인해줘', mode: 'auto', computerUse: true }, 'discuss', 'computer-use'],
+  ]) {
+    const response = await send(body);
+    assert.equal(response.status, 202, body.text);
+    const accepted = await response.json();
+    assert.equal(accepted.mode, mode, body.text);
+    const current = await settle();
+    assert.equal(current.run.mode, mode);
+    assert.equal(current.run.autoReason, reason);
+    assert.equal(current.run.autoFallback, undefined);
+  }
+  // 예시 방도 규칙 그대로다.
+  const demo = await post('/api/rooms/demo/message', { text: '진행해', mode: 'auto' });
+  assert.equal(demo.status, 202);
+  assert.equal((await demo.json()).mode, 'team');
   const direct = await send({ text: '진행해', mode: 'discuss' });
   assert.equal(direct.status, 202);
   const directBody = await direct.json();
@@ -340,11 +362,19 @@ test('메시지 API는 auto를 실제 모드로 바꿔 실행 기록에 남기�
   const current = await settle();
   assert.equal(current.run.requestedMode, undefined, '직접 고른 모드는 그대로');
 
-  // 폴더 없는 방에서 자동이 쓰기 모드를 고르면 지금과 같은 오류가 난다.
+  // 폴더 없는 방에서도 판단 턴은 읽기 전용이라 접수한다. 쓰기 방식으로 이어지면 실행하지 않고 지금과 같은 안내를 남긴다.
   const bare = await post('/api/rooms', { name: '폴더 없음' }).then(r => r.json());
   const refused = await post('/api/rooms/' + bare.id + '/message', { text: '진행해', mode: 'auto' });
-  assert.equal(refused.status, 400);
-  assert.match((await refused.json()).error, /프로젝트 폴더를 지정한 뒤 작업을 요청하세요/u);
+  assert.equal(refused.status, 202);
+  let bareRoom;
+  for (let i = 0; i < 200; i++) {
+    bareRoom = await fetch(base + '/api/rooms/' + bare.id).then(r => r.json());
+    if (bareRoom.run && !['running', 'stopping'].includes(bareRoom.run.status)) break;
+    await wait(50);
+  }
+  assert.equal(bareRoom.messages.at(-1).author, 'system');
+  assert.equal(bareRoom.messages.at(-1).text, '프로젝트 폴더를 지정한 뒤 작업을 요청하세요.');
+  assert.equal(bareRoom.tasks.length, 0);
 });
 
 test('화면: 자동 칸이 맨 앞이고 기본 선택이며, 방을 바꾸거나 대상을 고르면 자동으로 돌아간다', async () => {
@@ -355,7 +385,7 @@ test('화면: 자동 칸이 맨 앞이고 기본 선택이며, 방을 바꾸거�
   assert.deepEqual(buttons, ['auto', 'discuss', 'team', 'plan', 'work']);
   assert.match(segment, /<button type="button" class="mode-seg-btn is-active" data-mode="auto" aria-pressed="true">자동<\/button>/);
   assert.match(html, /<select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="auto" selected>자동<\/option>/);
-  assert.match(html, /<span id="mode-hint">보낸 내용에 맞춰 논의·계획·작업 방식을 고릅니다\.<\/span>/);
+  assert.match(html, /<span id="mode-hint">진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다\.<\/span>/);
   assert.doesNotMatch(app, /\$\('mode'\)\.value = 'discuss'/, '기본값으로 되돌리는 곳은 모두 자동');
   assert.equal([...app.matchAll(/\$\('mode'\)\.value = 'auto'/g)].length, 3);
   assert.match(app, /if \(mode\.selectedOptions\[0\]\?\.disabled\) mode\.value = 'auto';/);

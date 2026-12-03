@@ -9,7 +9,7 @@ import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
-import { resolveAutoMode } from './lib/auto-mode.js';
+import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention } from './lib/room-brief.js';
 import { connections, loginStatus, runProvider } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
@@ -476,9 +476,16 @@ server.on('request', async (req, res) => {
         return json(res, 202, { runId, mode: followup.mode, ...(auto && { requestedMode: 'auto' }) });
       }
       let actualMode = mode;
+      // 자동 방식은 진행자가 메시지를 읽고 할 일을 정합니다(collaboration의 판단 턴). 사용자가 대상을 직접 정한 경우는 규칙을 씁니다(usesCoordinator).
+      // 판단 전이라 접수 응답의 mode는 'auto'이고, 실제 방식은 실행 상태(run.mode)로 알립니다.
+      const mentions = typeof text === 'string' && !taskId ? recipients(text) : [];
+      if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
+        const runId = collaboration.start(room, { text, mode: 'auto', requestedMode: 'auto', attachments: resolvedAttachments, attachmentDir });
+        return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
+      }
       if (auto) {
         const picked = resolveAutoMode(room, text, {
-          mentioned: typeof text === 'string' && !taskId ? recipients(text) : [], taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
+          mentioned: mentions, taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
         });
         actualMode = picked.mode;
         autoInfo.autoReason = picked.reason;

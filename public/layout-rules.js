@@ -83,7 +83,10 @@ export function composeStage({ run, entries = [], busy = false } = {}) {
   const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
   if (busy) {
     // 진행 중에는 단계 대신 자동이 고른 방식만 알립니다. 보내는 중(아직 새 실행이 오기 전)에는 이전 실행을 쓰지 않습니다.
-    return auto && ['running', 'stopping'].includes(run.status) ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
+    // 진행자가 아직 할 일을 정하는 중이면(mode 'auto') 판단 중임을 알립니다.
+    const live = ['running', 'stopping'].includes(run?.status);
+    if (live && run.requestedMode === 'auto' && run.mode === 'auto') return { text: '자동 · 진행자가 판단 중', error: false };
+    return auto && live ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
   }
   if (!run?.stage) return { text: '', error: false };
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
