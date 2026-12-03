@@ -2380,6 +2380,7 @@ function render(force = false) {
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
   $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
+  $('workspace-detail').classList.toggle('is-path', Boolean(room.workspace && !room.demo));
   const entries = roomFeedEntries();
   $('empty-state').hidden = entries.length > 0;
   $('day-divider').hidden = true;
@@ -3919,6 +3920,7 @@ try {
 } catch (error) {
   checking = false;
   $('workspace-detail').textContent = '채팅방을 불러오지 못했습니다. 페이지를 새로고침하세요.';
+  $('workspace-detail').classList.remove('is-path');
   composerError = error.message;
   renderComposer();
 }

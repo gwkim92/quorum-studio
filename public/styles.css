@@ -630,7 +630,9 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다. */
+/* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다.
+   그래도 자리가 모자라면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남습니다(5차 B). 폴더일 때만(.is-path, 체험 안내·오류 문장은 그대로) 줄이는 방향을 오른쪽→왼쪽(rtl)으로 두고,
+   앞뒤에 보이지 않는 왼쪽→오른쪽 표시(LRM)를 붙여 '…/'·마침표 같은 기호가 반대쪽 끝으로 옮겨 가지 않게 합니다. */
 .workspace-detail {
   flex: 0 1 auto;
   min-width: 0;
@@ -641,6 +643,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.workspace-detail.is-path { direction: rtl; text-align: left; }
+.workspace-detail.is-path::before, .workspace-detail.is-path::after { content: "\200E"; }
 .title-line h1 { flex: 0 1 auto; }
 .title-line .tag, .title-line .git-branch-pill { align-self: center; }
 .workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
@@ -741,8 +745,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 /* 사용량·알림·설정(5차 B): 아이콘이 붙은 조용한 버튼입니다. 모양·정렬은 공통 규칙(.quiet-button.has-icon)이 정하고, ⋯ 목록이 열린 때(620px 이하)는 목록 공통 규칙을 따릅니다.
    공통 규칙의 display가 hidden 속성을 이기므로, 알림·설정이 숨겨진 때(알림 미지원, 데모 방)는 여기서 다시 숨깁니다. 좁은 상단 바의 글자 숨김은 아래 컨테이너 쿼리에 있습니다. */
 .workspace-actions .quiet-button.has-icon[hidden] { display: none; }
-/* 같은 줄의 ▤(패널) 버튼도 28px로 맞춥니다. 620px 이하는 터치 규칙(40px)이 이깁니다. */
-.workspace-actions .inspector-toggle { width: var(--control-h); height: var(--control-h); }
+/* 같은 줄의 ▤(패널)·☰(사이드바를 접은 때) 버튼도 28px로 맞춥니다. 620px 이하는 터치 규칙(40px)이 이깁니다. */
+.workspace-actions .inspector-toggle, .workspace-head > .sidebar-open-btn { width: var(--control-h); height: var(--control-h); }
 @container workspace-head (max-width: 699px) {
   .title-line { flex-wrap: wrap; }
   .workspace-detail { flex-basis: 100%; }
@@ -750,10 +754,14 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   .telemetry-bar .coordinator-chip { margin-right: 0; min-height: 0; }
 }
 @container workspace-head (max-width: 519px) {
-  /* 상단 바가 좁으면 사용량·알림·설정은 아이콘만 남깁니다(글자는 화면 읽기 프로그램에 남고 이름은 aria-label). 열린 ⋯ 목록 안은 그대로 글자를 보입니다. */
-  .header-more:not(:popover-open) .quiet-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .room-models { gap: 0 10px; }
   .room-model-id { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* 상단 바 자리가 모자라면 사용량·알림·설정은 아이콘만 남깁니다(글자는 화면 읽기 프로그램에 남고 이름은 aria-label). 열린 ⋯ 목록 안은 그대로 글자를 보입니다.
+   519px 이하, 그리고 폴더 경로가 제목과 같은 첫 줄에 놓이는 700~959px(1440px 화면에서 사이드바·패널이 모두 열린 때 776px)에서 숨겨 경로와 방 제목 자리를 먼저 지킵니다(5차 B).
+   520~699px에서는 경로가 제목 아래 줄로 내려가므로 글자를 보입니다. */
+@container workspace-head (max-width: 519px) or ((min-width: 700px) and (max-width: 959px)) {
+  .header-more:not(:popover-open) .quiet-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* Banners */

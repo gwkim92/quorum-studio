@@ -65,12 +65,21 @@ test('5B: 상단 바 안에서만 아이콘·글자를 한 줄에 맞추고, 좁
   assert.match(rule(css, '.workspace-actions .quiet-button.has-icon[hidden]'), /display: none/, 'hidden 속성을 이긴다(⋯ 목록 안팎 모두)');
   assert.doesNotMatch(css, /\.header-more:not\(:popover-open\) > \.quiet-button\.has-icon \{/, '공통 규칙과 같은 값을 상단 바에서 되풀이하지 않는다');
   assert.match(rule(css, '.workspace-actions .quiet-button'), /min-height: var\(--control-h\)/, '28px');
-  assert.match(rule(css, '.workspace-actions .inspector-toggle'), /height: var\(--control-h\)/, '같은 줄의 ▤도 28px');
-  const narrowHead = block(css, '@container workspace-head (max-width: 519px)');
-  assert.match(narrowHead, /\.header-more:not\(:popover-open\) \.quiet-label \{[^}]*clip-path: inset\(50%\)/, '좁은 상단 바: 글자는 화면에서만 숨김');
+  assert.match(rule(css, '.workspace-actions .inspector-toggle, .workspace-head > .sidebar-open-btn'), /height: var\(--control-h\)/, '같은 줄의 ▤·☰도 28px');
+  // 좁은 상단 바(519px 이하)와, 오른쪽 패널이 붙어 첫 줄이 빠듯한 700~959px에서는 글자를 화면에서만 숨겨 경로·제목 자리를 지킨다.
+  const tightHead = block(css, '@container workspace-head (max-width: 519px) or ((min-width: 700px) and (max-width: 959px))');
+  assert.match(tightHead, /\.header-more:not\(:popover-open\) \.quiet-label \{[^}]*clip-path: inset\(50%\)/, '빠듯한 상단 바: 글자는 화면에서만 숨김');
   assert.match(css, /\.header-more:popover-open > button > svg \{ display: none; \}/, '⋯ 목록 안에서는 아이콘을 빼서 글자 시작을 맞춘다(4차)');
   // 조용한 버튼의 기본 규칙(D)은 한 번만 있다(B가 따로 만들지 않는다).
   assert.equal(css.match(/\n\.quiet-button\.has-icon \{/g)?.length, 1, '기본 has-icon 규칙은 한 곳');
+});
+
+test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남는다', () => {
+  assert.match(rule(css, '.workspace-detail.is-path'), /direction: rtl;[^}]*text-align: left/, '줄이는 방향만 바꾼다');
+  assert.match(css, /\n\.workspace-detail\.is-path::before, \.workspace-detail\.is-path::after \{ content: "\\200E"; \}/, "'…/' 기호가 반대쪽으로 옮겨 가지 않게 LRM");
+  assert.doesNotMatch(rule(css, '.workspace-detail'), /direction/, '체험 안내·오류 문장은 뒤쪽에서 줄인다');
+  assert.match(app, /\$\('workspace-detail'\)\.classList\.toggle\('is-path', Boolean\(room\.workspace && !room\.demo\)\)/);
+  assert.match(app, /새로고침하세요\.';\n  \$\('workspace-detail'\)\.classList\.remove\('is-path'\)/, '오류 문장으로 바꿀 때 폴더 표시를 끈다');
 });
 
 test('5B: 연결 · 사용량 창은 창 → 에이전트 묶음 두 겹만 테두리 상자다', () => {
