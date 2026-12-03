@@ -3,7 +3,7 @@ import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
-import { briefUrgent, composeStage, draftPlaceholder, draftRows } from './layout-rules.js';
+import { briefUrgent, composeStage, draftPlaceholder, draftRows, shortPath } from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -207,8 +207,9 @@ const lastTaskMessage = task => task.messages.findLast(item => !item.pending && 
 const senderName = item => people[item.author]?.name || '시스템';
 const pathBase = p => String(p || '').split('/').filter(Boolean).at(-1) || p;
 
+// 모델 정보가 없으면 빈 글자를 돌려줍니다(H1). 실제 방에서는 모델 기록 없음 같은 자리 표시 문구를 어디에도 두지 않습니다.
 function modelText(model) {
-  if (!model?.id) return room?.demo ? '모델 호출 없음' : '모델 기록 없음';
+  if (!model?.id) return room?.demo ? '모델 호출 없음' : '';
   const source = { default: 'CLI 기본 모델', selected: '선택 모델', reported: '응답 기록', recorded: '세션 기록' }[model.basis];
   return source ? model.id + ' · ' + source : model.id;
 }
@@ -494,14 +495,17 @@ function renderRoomModels() {
     const ctx = contextSummary(contexts[index]);
     const dot = node('span', 'room-model-dot');
     dot.setAttribute('aria-hidden', 'true');
-    item.append(dot, node('strong', '', people[id].name), node('span', '', value?.id || '모델 기록 없음'));
-    if (value?.basis === 'default') item.append(node('small', '', '기본'));
+    item.append(dot, node('strong', '', people[id].name));
+    if (value?.id) item.append(node('span', 'room-model-id', value.id));
+    if (value?.id && value.basis === 'default') item.append(node('small', '', '기본'));
     if (ctx) {
-      const badge = node('span', 'room-model-ctx is-' + ctx.level, ctx.percent !== null ? `${Math.round(ctx.percent)}%` : formatTokens(contexts[index].limit));
-      badge.title = ctx.title;
+      // 퍼센트 칩은 컨텍스트 사용률입니다. 화면 읽기 프로그램은 '컨텍스트 사용'을 함께 읽고, 마우스를 올리면 토큰 수가 보입니다.
+      const badge = node('span', 'room-model-ctx is-' + ctx.level);
+      badge.append(node('span', 'sr-only', '컨텍스트 사용 '), ctx.percent !== null ? `${Math.round(ctx.percent)}%` : formatTokens(contexts[index].limit));
+      badge.title = '컨텍스트 사용률 · ' + ctx.title;
       item.append(badge);
     }
-    item.title = [modelText(value), ctx?.title].filter(Boolean).join(' · ');
+    item.title = [people[id].name, modelText(value), ctx && '컨텍스트 ' + ctx.title].filter(Boolean).join(' · ');
     return item;
   }));
 }
@@ -584,7 +588,7 @@ function messageNode(item, enableActions = false) {
   if (person.product) head.append(node('span', 'message-product', item.coordinator ? person.product + ' · 진행자' : person.product));
   if (person.product) {
     const model = node('span', 'message-model');
-    model.hidden = !item.model && Boolean(room?.demo);
+    model.hidden = !item.model?.id;
     head.append(model);
   }
   head.append(time);
@@ -899,7 +903,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     item.classList.toggle('is-latest-task', entryIndex === latestTaskIndex);
     const model = item.querySelector('.message-model');
     if (model) {
-      model.hidden = !entry.model && Boolean(room?.demo);
+      model.hidden = !entry.model?.id;
       if (!model.hidden) {
         statusText(model, modelText(entry.model));
         model.title = entry.model?.label || entry.model?.id || '';
@@ -1137,11 +1141,13 @@ function renderMembers() {
         if (activeMember) mention(id);
       });
       row.disabled = !activeMember;
-      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index])].join(', '));
-      row.title = person.product + ' · ' + modelText(models[index]);
+      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index])].filter(Boolean).join(', '));
+      row.title = [person.product, modelText(models[index])].filter(Boolean).join(' · ');
       // 접힌 줄은 이름과 모델 이름만 한 줄로 보입니다. 제품 이름과 모델 출처는 펼친 내용에 있습니다.
       const info = node('span', 'member-info');
-      info.append(node('span', 'member-name', person.name), node('span', 'member-model', models[index]?.id || modelText(models[index])));
+      info.append(node('span', 'member-name', person.name));
+      const memberModel = models[index]?.id || modelText(models[index]);
+      if (memberModel) info.append(node('span', 'member-model', memberModel));
       const inactive = !activeMember || /실패|필요|중단/.test(state);
       const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
       const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
@@ -1182,7 +1188,7 @@ function renderMembers() {
       moreSummary.setAttribute('aria-label', person.name + ' 모델 · 컨텍스트 보기');
       moreSummary.title = person.name + ' 모델 · 컨텍스트';
       const moreBody = node('div', 'member-more-body');
-      moreBody.append(node('p', 'member-detail', person.product + ' · ' + modelText(models[index])));
+      moreBody.append(node('p', 'member-detail', [person.product, modelText(models[index])].filter(Boolean).join(' · ')));
       more.append(moreSummary, moreBody);
 
       if (!room?.demo) {
@@ -1302,9 +1308,11 @@ function renderTasks() {
     mark.setAttribute('aria-hidden', 'true');
     const info = node('span');
     info.append(node('span', 'task-title', task.title), node('span', 'task-meta', people[task.agent].name + ' · ' + taskStates[task.status]));
-    const model = node('span', 'task-model', modelText(task.model));
-    model.title = model.textContent;
-    info.append(model);
+    if (modelText(task.model)) {
+      const model = node('span', 'task-model', modelText(task.model));
+      model.title = model.textContent;
+      info.append(model);
+    }
     if (last) {
       info.append(node('span', 'task-preview-meta', '마지막 · ' + senderName(last) + ' · ' + runDate(last.at)),
         node('span', 'task-preview', last.text.replace(/\s+/gu, ' ').slice(0, 160)));
@@ -1521,6 +1529,7 @@ function renderSplitTask(force = false) {
   statusText($('split-task-meta'), people[task.agent].name + ' · ' + (taskStates[task.status] || task.status) +
     (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : ''));
   statusText($('split-task-model'), modelText(task.model));
+  $('split-task-model').hidden = !modelText(task.model);
   const taskCtx = contextSummary(task.context);
   const ctxEl = $('split-task-context');
   ctxEl.hidden = !taskCtx;
@@ -1566,6 +1575,7 @@ function renderTask(force = false) {
   $('task-dialog-meta').textContent = people[task.agent].name + ' · ' + taskStateLabel(task.status, sessionRunStatus) +
     (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : '');
   statusText($('task-dialog-model'), modelText(task.model));
+  $('task-dialog-model').hidden = !modelText(task.model);
   const taskCtx = contextSummary(task.context);
   const ctxEl = $('task-dialog-context');
   ctxEl.hidden = !taskCtx;
@@ -2205,7 +2215,7 @@ function render(force = false) {
   branchPill.hidden = !(gitInfo?.isGit && gitInfo.branch);
   if (!branchPill.hidden) statusText(branchPill, '⎇ ' + gitInfo.branch);
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
-  $('workspace-detail').textContent = detail;
+  $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
   const entries = roomFeedEntries();
   $('empty-state').hidden = entries.length > 0;

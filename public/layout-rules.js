@@ -29,6 +29,13 @@ export function briefUrgent(brief) {
   return null;
 }
 
+// 상단 바의 폴더 표시(H1)입니다. 마지막 두 단계만 남기고, 줄였으면 앞에 '…/'를 붙입니다. 전체 경로는 title로 봅니다.
+export function shortPath(path) {
+  const value = String(path || '');
+  const parts = value.split('/').filter(Boolean);
+  return parts.length <= 2 ? value : '…/' + parts.slice(-2).join('/');
+}
+
 // 입력 영역 아래 상태 줄에 보일 실행 단계입니다. 진행 중이면 비웁니다(진행 상황은 다른 곳에서 보입니다).
 // 실패·일부 실패·중단으로 끝난 실행은 대화에 그 실행의 실패 안내(실패한 응답·중단된 응답·오류 알림)가 이미 있으면
 // 같은 내용을 다시 적지 않으려고 비웁니다. 대화에서 찾지 못하면 지금처럼 단계를 보입니다.

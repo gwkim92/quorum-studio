@@ -572,19 +572,31 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 
 /* Center Main Workspace */
 .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--paper); }
+/* 상단 고정 영역(H1): 상단 바 하나에 두 줄을 둡니다. 첫 줄은 제목·브랜치·폴더(마지막 두 단계)와 진행자·도구,
+   둘째 줄은 에이전트별 모델과 컨텍스트입니다. 접힌 상태 보드(41px)와 합쳐 넓은 화면에서 100px 안에 둡니다.
+   상단 바가 좁으면(699px 이하) 폴더는 제목 아래 줄로, 진행자는 에이전트 줄 끝으로 내려갑니다. */
 .workspace-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 22px;
+  flex: none;
+  container: workspace-head / inline-size;
+  padding: 4px 22px 5px;
   border-bottom: 1px solid var(--line);
-  min-height: 54px;
   background: var(--header-bg);
   backdrop-filter: blur(12px);
 }
+.workspace-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "menu title coord actions" "team team team team";
+  align-items: center;
+  row-gap: 1px;
+  min-height: 28px;
+}
+.workspace-head > .sidebar-open-btn { grid-area: menu; margin-right: 6px; }
+.workspace-head > .workspace-title { grid-area: title; margin-right: 10px; }
+.workspace-head > .workspace-actions { grid-area: actions; }
 .sidebar-open-btn { display: none; }
-.workspace-title { min-width: 0; flex: 1; }
-.title-line { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.workspace-title { min-width: 0; }
+.title-line { display: flex; align-items: baseline; gap: 0 8px; flex-wrap: nowrap; min-width: 0; }
 .title-line h1 {
   min-width: 0;
   overflow: hidden;
@@ -611,15 +623,19 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다. */
 .workspace-detail {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-min);
   line-height: 1.35;
-  margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.title-line h1 { flex: 0 1 auto; }
+.title-line .tag, .title-line .git-branch-pill { align-self: center; }
 .workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 /* 사용량·알림·검색·설정 묶음: 넓은 화면에서는 popover 기본 모양을 지우고 그대로 늘어놓습니다. */
 .header-more { position: static; inset: auto; display: flex; align-items: center; gap: 4px; width: auto; height: auto; margin: 0; padding: 0; overflow: visible; border: 0; background: transparent; color: inherit; }
@@ -641,35 +657,29 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .quiet-button:disabled, .secondary:disabled { opacity: .5; }
 .notify-button.is-active { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
 
-/* Telemetry & Coordinator Strip */
-.telemetry-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 22px;
-  border-bottom: 1px solid var(--line);
-  background: transparent;
-}
-.room-models { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+/* Telemetry & Coordinator Strip
+   넓은 상단 바에서는 이 띠(.telemetry-bar)가 자리를 차지하지 않고(display: contents) 에이전트 목록은 둘째 줄,
+   진행자 선택은 첫 줄 도구 앞에 놓입니다. 좁은 상단 바에서는 둘째 줄에 [에이전트 … 진행자] 한 줄로 둡니다. */
+.telemetry-bar { display: contents; }
+.room-models { grid-area: team; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 14px; min-width: 0; overflow: hidden; }
 .room-model {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
-  padding: 2px 4px;
-  border-radius: 6px;
-  border: 0;
-  background: transparent;
+  padding: 0;
   color: var(--muted);
   font-size: var(--text-min);
+  line-height: 18px;
+  white-space: nowrap;
 }
 .room-model-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--muted); }
 .room-model.anti .room-model-dot { background: var(--anti); }
 .room-model.claude .room-model-dot { background: var(--claude); }
 .room-model.codex .room-model-dot { background: var(--codex); }
-.room-model span { overflow-wrap: anywhere; }
+/* 모델 이름은 자리가 모자라면 말줄임표로 줄고, 상단 바가 아주 좁으면 화면에서 빼고 화면 읽기 프로그램에만 남깁니다. */
+.room-model-id { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .room-model strong, .room-model small { flex: none; }
 .room-model strong { color: var(--body); font-weight: 620; }
 .room-model small { font-size: var(--text-min); color: var(--muted); }
@@ -687,10 +697,12 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .room-model-ctx.is-high { background: var(--red-wash); color: var(--red); }
 
 .coordinator-chip {
+  grid-area: coord;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  margin-right: 8px;
   padding: 2px 6px 2px 9px;
   border-radius: 7px;
   border: 1px solid var(--line);
@@ -705,6 +717,18 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   font-weight: 700;
   font-size: var(--text-min);
   padding: 1px 2px;
+}
+/* 상단 바 도구 버튼은 보조 버튼 높이(28px)로 맞춰 첫 줄을 낮게 둡니다. */
+.workspace-actions .quiet-button { min-height: var(--control-h); padding-block: 3px; }
+@container workspace-head (max-width: 699px) {
+  .title-line { flex-wrap: wrap; }
+  .workspace-detail { flex-basis: 100%; }
+  .telemetry-bar { grid-area: team; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+  .telemetry-bar .coordinator-chip { margin-right: 0; }
+}
+@container workspace-head (max-width: 519px) {
+  .room-models { gap: 0 10px; }
+  .room-model-id { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 /* Banners */
@@ -2035,7 +2059,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 @media (max-width: 1180px) {
   .layout { grid-template-columns: 224px minmax(0, 1fr) 316px; }
   body.sidebar-collapsed .layout { grid-template-columns: 0 minmax(0, 1fr) 316px; }
-  .workspace-header, .telemetry-bar { padding-inline: 16px; }
+  .workspace-header { padding-inline: 16px; }
   .conversation-inner, .composer-area { padding-inline: 16px; }
   .plan-banner, .storage-banner { margin-inline: 16px; }
   .room-brief-bar { padding-inline: 16px; }
@@ -2056,10 +2080,12 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .show-rooms .sidebar { display: flex; }
   .sidebar-open-btn, .mobile-only { display: inline-block; }
   .sidebar-collapse-btn { display: none; }
-  .workspace-header { min-height: 52px; padding: 8px 12px; gap: 6px; }
+  .workspace-header { padding: 6px 12px; }
+  .workspace-head > .workspace-title { margin-right: 6px; }
   .title-line h1 { font-size: 15.5px; }
   .git-branch-pill { display: none; }
-  .telemetry-bar { padding: 6px 12px; flex-wrap: wrap; }
+  /* 에이전트 줄(H1): 390px에서도 [에이전트 셋 … 진행자] 한 줄입니다. 진행자 선택은 누르는 영역만 40px로 넓힙니다. */
+  .workspace-head { row-gap: 4px; }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
   .message { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; max-width: 100%; }
