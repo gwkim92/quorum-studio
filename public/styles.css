@@ -2053,6 +2053,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .account-current { color: var(--ink); font-weight: 700; }
 .account-email { color: var(--body); font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
 .account-unsupported { margin-top: 4px; }
+.account-override { margin-top: 4px; color: var(--amber); }
 .account-manage { margin-top: 6px; font-size: 12.5px; }
 .account-manage > summary { cursor: pointer; display: flex; align-items: center; gap: 7px; color: var(--accent-ink); font-size: 12px; font-weight: 650; }
 .account-list { display: grid; gap: 6px; margin: 8px 0; }

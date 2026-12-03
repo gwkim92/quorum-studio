@@ -2811,11 +2811,17 @@ function focusKey(element, key) {
 // 받침에 맞춘 목적격 조사입니다(클로를, 코덱을).
 const withObject = name => name + (/[가-힣]$/u.test(name) && (name.at(-1).charCodeAt(0) - 0xac00) % 28 ? '을' : '를');
 
-function profileStatus(profile) {
+// loggedIn: true·false는 확인 결과, null은 확인을 시도했지만 실패, 없으면 아직 확인 전입니다.
+function profileStatus(profile, link) {
+  if (link?.installed === false) return ['unknown', 'CLI 설치 필요'];
   if (profile.loggedIn === true) return ['ok', '로그인됨'];
   if (profile.loggedIn === false) return ['warn', '로그인 필요'];
-  return ['unknown', checking ? '확인 중' : '로그인 확인 못 함'];
+  if (profile.loggedIn === null && !checking) return ['unknown', '로그인 확인 못 함'];
+  return ['unknown', '확인 중'];
 }
+
+// 받침에 맞춘 주격 조사입니다(…KEY가, …TOKEN이).
+const variableSubject = names => names.join(', ') + (/TOKEN$/u.test(names.at(-1)) ? '이' : '가');
 
 async function accountAction(id, path, data, done) {
   const ui = accountState(id);
@@ -2958,6 +2964,10 @@ function renderAccount(id, link) {
   const email = link?.loggedIn ? link.account?.email : '';
   if (email) head.append(node('span', 'account-email', email));
   box.append(head);
+  const overrides = link?.accountSwitch?.overrides || [];
+  if (overrides.length) {
+    box.append(node('p', 'field-hint account-override', `환경 변수 ${variableSubject(overrides)} 설정돼 있어 계정을 바꿔도 같은 로그인을 씁니다.`));
+  }
   if (!profiles.length) return box;
 
   const manage = node('details', 'account-manage');
@@ -2986,7 +2996,7 @@ function renderAccount(id, link) {
       }));
     } else {
       const name = node('span', 'account-name', profile.name);
-      const [tone, text] = profileStatus(profile);
+      const [tone, text] = profileStatus(profile, link);
       line.append(name, node('span', 'account-status is-' + tone, text));
       if (profile.active) line.append(node('span', 'account-using', '사용 중'));
       item.append(line);
@@ -3026,7 +3036,9 @@ function renderAccount(id, link) {
       if (!profile.default) {
         item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
       }
-      if (profile.loggedIn === false && link.installed) item.append(loginHelp(id, profile));
+      // 기본이 아닌 계정은 로그인됨이 확인된 경우만 빼고 처음부터 로그인 명령을 보입니다.
+      const needsLogin = profile.default ? profile.loggedIn === false : profile.loggedIn !== true;
+      if (needsLogin && link.installed !== false) item.append(loginHelp(id, profile));
     }
     if (ui.mode === 'login:' + profile.id) {
       const confirm = node('div', 'account-confirm');
@@ -3072,6 +3084,7 @@ function renderAccount(id, link) {
         textField('계정 이름', { key: 'add-name-' + id, value: ui.name, maxLength: 32, required: true, placeholder: '예: 회사', onInput: value => { ui.name = value; } }),
         textField('설정 폴더', { key: 'add-dir-' + id, value: ui.dir, maxLength: 1024, optional: true, placeholder: '비워 두면 앱이 새 폴더를 만듭니다', onInput: value => { ui.dir = value; } }),
         node('p', 'field-hint', '이미 로그인해 둔 설정 폴더가 있으면 전체 경로를 입력하세요. 홈 폴더 안의 폴더만 쓸 수 있습니다.'),
+        node('p', 'field-hint', '앱이 만드는 새 폴더는 비어 있어 기본 계정의 개인 설정·MCP 서버·플러그인이 따라오지 않습니다.'),
       ],
       onSubmit: () => {
         const name = ui.name.trim();

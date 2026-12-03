@@ -374,9 +374,17 @@ test('attaching a folder later moves profile sessions into the previous-session 
   assert.deepEqual(room.previousSessions.at(-1).accountSessions, { claude: { work: 'work-1' } });
 });
 
+const authVariables = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY'];
+// 시험 서버에는 실행한 사람의 인증 변수를 넘기지 않고, 시험이 지정한 가짜 값만 넘깁니다.
+function serverEnv(extra) {
+  const env = { ...process.env };
+  for (const name of authVariables) delete env[name];
+  return { ...env, ...extra };
+}
+
 async function startServer(t, data, extraEnv) {
   const child = spawn(process.execPath, ['server.js'], {
-    env: { ...process.env, PORT: '0', HABLYU_DATA_DIR: data, QUORUM_DATA_DIR: data, ...extraEnv },
+    env: serverEnv({ PORT: '0', HABLYU_DATA_DIR: data, QUORUM_DATA_DIR: data, ...extraEnv }),
   });
   const exit = once(child, 'exit');
   let stopped = false;
@@ -435,14 +443,21 @@ test('account API validates input, refuses changes while the agent runs and feed
 
   const created = await post('/api/accounts/claude/profiles', { name: '회사' });
   assert.equal(created.status, 201);
-  const { profile } = await created.json();
+  const createdBody = await created.json();
+  const { profile } = createdBody;
+  const createdView = createdBody.accounts.claude.profiles.find(item => item.id === profile.id);
+  assert.equal(createdView.loginCommand, `CLAUDE_CONFIG_DIR='${profile.dir}' claude auth login`, 'the login command is known right after adding');
+  assert.equal('loggedIn' in createdView, false, 'login state is unknown, not failed, until it is checked');
+  const quick = (await (await fetch(base + '/api/connections')).json()).find(item => item.id === 'claude');
+  assert.equal('loggedIn' in quick.profiles.find(item => item.id === profile.id), false, 'inactive profiles are not checked without details');
+  assert.deepEqual(quick.accountSwitch.overrides, [], 'no auth variable is set for this server');
   assert.equal(profile.dir, join(data, 'accounts', 'claude', profile.id));
 
   const before = await (await fetch(base + '/api/connections?details=yes')).json();
   const claudeBefore = before.find(item => item.id === 'claude');
   assert.equal(claudeBefore.loggedIn, false, 'default profile has no config dir in the fake');
   assert.deepEqual(claudeBefore.profile, { id: 'default', name: '기본' });
-  assert.deepEqual(claudeBefore.accountSwitch, { supported: true });
+  assert.deepEqual(claudeBefore.accountSwitch, { supported: true, overrides: [] });
   assert.equal(claudeBefore.profiles.find(item => item.id === profile.id).loggedIn, true, 'inactive profile is checked with its own folder');
   assert.equal(before.find(item => item.id === 'anti').accountSwitch.supported, false);
 
@@ -487,4 +502,32 @@ test('account API validates input, refuses changes while the agent runs and feed
   const recovered = await (await fetch(third.base + '/api/accounts')).json();
   assert.equal(recovered.claude.active, 'default');
   assert(readdirSync(data).some(name => name.startsWith('accounts-broken-')));
+});
+
+test('auth variables that override a stored login are reported by name only', async t => {
+  const box = await accountsSandbox(t);
+  const secret = 'dummy-value-not-a-key';
+  const accounts = openAccounts({
+    dataDir: box.dataDir, appRoot: box.appRoot, home: box.home, onWarning() {},
+    env: { ANTHROPIC_API_KEY: secret, CLAUDE_CODE_OAUTH_TOKEN: '  ', CODEX_API_KEY: secret, OPENAI_API_KEY: secret },
+  });
+  const view = accounts.list();
+  assert.deepEqual(view.claude.overrides, ['ANTHROPIC_API_KEY'], 'blank values do not count');
+  assert.deepEqual(view.codex.overrides, [], 'codex variables are not documented to override a stored login');
+  assert(!JSON.stringify(view).includes(secret));
+
+  const dir = await temp(t, 'quorum-account-override-');
+  const data = join(dir, 'data');
+  await mkdir(data);
+  const { base } = await startServer(t, data, {
+    CLAUDE_BIN: join(dir, 'missing-claude'), CODEX_BIN: join(dir, 'missing-codex'), AGY_BIN: join(dir, 'missing-agy'),
+    ANTHROPIC_API_KEY: secret, CLAUDE_CODE_OAUTH_TOKEN: secret,
+  });
+  const listText = await (await fetch(base + '/api/accounts')).text();
+  const connectionText = await (await fetch(base + '/api/connections?details=yes')).text();
+  for (const text of [listText, connectionText]) assert(!text.includes(secret), 'values never leave the server');
+  assert.deepEqual(JSON.parse(listText).claude.overrides, ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']);
+  const claude = JSON.parse(connectionText).find(item => item.id === 'claude');
+  assert.deepEqual(claude.accountSwitch.overrides, ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']);
+  assert.deepEqual(JSON.parse(connectionText).find(item => item.id === 'codex').accountSwitch.overrides, []);
 });

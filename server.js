@@ -204,7 +204,7 @@ async function withProfiles(list, details) {
   return Promise.all(list.map(async link => {
     const view = accounts.view(link.id);
     if (!view) return link;
-    const accountSwitch = view.supported ? { supported: true } : { supported: false, reason: view.reason };
+    const accountSwitch = view.supported ? { supported: true, overrides: view.overrides } : { supported: false, reason: view.reason };
     const profiles = await Promise.all(view.profiles.map(async (profile, index) => {
       const loggedIn = profile.active ? link.loggedIn
         : details && link.installed ? await loginStatus(link.id, view.env[index]).catch(() => null) : undefined;
