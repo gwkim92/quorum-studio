@@ -2046,6 +2046,38 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .connection-fields dd { color: var(--ink); margin: 0; overflow-wrap: anywhere; }
 .connection-missing { margin-top: 6px; }
 
+/* 계정 프로필(연결 · 사용량 창). docs/account-profiles.md */
+.account-box { margin-top: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.account-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; min-width: 0; }
+.account-label { color: var(--muted); font-size: 12px; font-weight: 700; }
+.account-current { color: var(--ink); font-weight: 700; }
+.account-email { color: var(--body); font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
+.account-unsupported { margin-top: 4px; }
+.account-manage { margin-top: 6px; font-size: 12.5px; }
+.account-manage > summary { cursor: pointer; display: flex; align-items: center; gap: 7px; color: var(--accent-ink); font-size: 12px; font-weight: 650; }
+.account-list { display: grid; gap: 6px; margin: 8px 0; }
+.account-item { display: grid; gap: 6px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); min-width: 0; }
+.account-item.is-active { border-color: var(--accent-border); background: var(--accent-wash); }
+.account-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.account-name { color: var(--ink); font-weight: 700; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.account-status { font-size: 12px; font-weight: 650; }
+.account-status.is-ok { color: var(--accent-ink); }
+.account-status.is-warn { color: var(--amber); }
+.account-status.is-unknown { color: var(--muted); }
+.account-using { margin-left: auto; padding: 1px 8px; border: 1px solid var(--accent-border); border-radius: 999px; color: var(--accent-ink); font-size: 12px; font-weight: 700; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.account-actions .secondary, .account-form-actions button, .account-add { min-height: 30px; padding: 4px 10px; font-size: 12.5px; }
+.account-path { overflow-wrap: anywhere; word-break: normal; }
+.account-login { display: grid; gap: 6px; }
+.connection-row .account-login code { margin: 0; }
+.account-confirm { display: grid; gap: 8px; padding: 8px 9px; border: 1px solid var(--amber-border); border-radius: 8px; background: var(--amber-wash); color: var(--ink); font-size: 12.5px; line-height: 1.5; }
+.account-form { display: grid; gap: 4px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.account-form .field { margin-bottom: 6px; font-size: 12.5px; }
+.account-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.account-message { margin-top: 6px; color: var(--accent-ink); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.account-message:empty { display: none; }
+.account-message:focus, .account-box .form-error:focus { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+
 /* Task Popout Dialog */
 .task-dialog { width: min(690px, calc(100vw - 28px)); height: min(740px, calc(100dvh - 36px)); }
 .task-dialog[open] { display: flex; flex-direction: column; }
@@ -2367,4 +2399,11 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 }
 @media (max-height: 540px) {
   .sidebar { overflow-y: auto; }
+}
+
+/* 계정 프로필: 좁은 화면에서 누르는 곳 40px 이상. 주 620px 규칙 블록보다 뒤에 둡니다. */
+@media (max-width: 620px) {
+  .account-actions .secondary, .account-form-actions button, .account-add { min-height: var(--touch-h-sub); padding: 6px 12px; font-size: 13px; }
+  .account-manage > summary { min-height: var(--touch-h-sub); }
+  .account-using { margin-left: 0; }
 }

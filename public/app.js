@@ -1138,13 +1138,17 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   }
 }
 
+// 세션 초기화는 모든 계정 프로필의 세션을 비우므로, 어느 프로필에든 세션이 있으면 버튼을 보입니다.
+const hasSharedSession = (item, id) => Boolean(item?.sessions?.[id] || Object.keys(item?.accountSessions?.[id] || {}).length);
+const hasTaskSession = task => Boolean(task?.session || Object.keys(task?.accountSessions || {}).length);
+
 function connectionLabel(id) {
   const link = byId(links, id);
   if (!link) return checking ? '확인 중' : '확인 실패';
   if (!link.installed) return '설치 필요';
   if (link.loggedIn === false) return '로그인 필요';
   if (link.loggedIn === true) return '연결됨';
-  return '응답 확인 필요';
+  return checking ? '확인 중' : '응답 확인 필요';
 }
 
 // 펼친 로스터 카드(에이전트 id)입니다. 이 화면에서만 기억하고 저장하지 않습니다.
@@ -1163,7 +1167,7 @@ function renderMembers() {
   if (countBadge) statusText(countBadge, room && !room.demo ? `${enabled.length}/${agentIds.length}` : String(agentIds.length));
   const models = agentIds.map(id => roomModel(id) || (!room?.demo && byId(links, id)?.defaultModel));
   const contexts = agentIds.map(id => (!room?.demo ? room?.contexts?.[id] : null) || null);
-  const sessions = agentIds.map(id => Boolean(!room?.demo && room?.sessions?.[id]));
+  const sessions = agentIds.map(id => Boolean(!room?.demo && hasSharedSession(room, id)));
   const signature = JSON.stringify([states, models, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
@@ -1573,7 +1577,7 @@ function renderSplitTask(force = false) {
     statusText(ctxEl, '컨텍스트 · ' + taskCtx.text);
     ctxEl.title = taskCtx.title;
   }
-  $('split-reset-session').hidden = Boolean(room.demo || !task.session);
+  $('split-reset-session').hidden = Boolean(room.demo || !hasTaskSession(task));
   $('split-reset-session').disabled = running() || sending || taskRetrying;
   $('split-task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
   $('split-retry-task').disabled = taskRetrying || sending || running();
@@ -1619,7 +1623,7 @@ function renderTask(force = false) {
     statusText(ctxEl, '컨텍스트 · ' + taskCtx.text);
     ctxEl.title = taskCtx.title;
   }
-  $('reset-task-session').hidden = Boolean(room.demo || !task.session);
+  $('reset-task-session').hidden = Boolean(room.demo || !hasTaskSession(task));
   $('reset-task-session').disabled = running() || sending || taskRetrying;
   $('task-dialog-meta').title = task.worktree || room.workspace;
   statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
@@ -2794,8 +2798,318 @@ function renderQuota(link, person) {
   return panels;
 }
 
+// 계정 프로필(연결 · 사용량 창)입니다. 다시 그려도 열린 양식과 입력 중인 값을 잃지 않게 에이전트별로 여기에 둡니다.
+const accountUi = {};
+const accountState = id => (accountUi[id] ??= { mode: '', name: '', dir: '', rename: '', message: '', error: '', busy: false, open: false });
+let accountFocus = '';
+
+function focusKey(element, key) {
+  element.dataset.focusKey = key;
+  return element;
+}
+
+// 받침에 맞춘 목적격 조사입니다(클로를, 코덱을).
+const withObject = name => name + (/[가-힣]$/u.test(name) && (name.at(-1).charCodeAt(0) - 0xac00) % 28 ? '을' : '를');
+
+function profileStatus(profile) {
+  if (profile.loggedIn === true) return ['ok', '로그인됨'];
+  if (profile.loggedIn === false) return ['warn', '로그인 필요'];
+  return ['unknown', checking ? '확인 중' : '로그인 확인 못 함'];
+}
+
+async function accountAction(id, path, data, done) {
+  const ui = accountState(id);
+  ui.busy = true;
+  ui.error = '';
+  ui.message = '';
+  renderConnections();
+  try {
+    const result = await api('/api/accounts/' + encodeURIComponent(id) + path, data);
+    done?.(result);
+    ui.busy = false;
+    applyAccountView(id, result.accounts?.[id]);
+    await refreshConnections(true, true);
+  } catch (error) {
+    ui.error = error.message;
+    accountFocus = 'error-' + id;
+  } finally {
+    ui.busy = false;
+    renderConnections();
+  }
+}
+
+// 변경 API가 돌려준 프로필 목록을 바로 반영합니다. 계정을 바꿨으면 새 연결 정보를 받을 때까지
+// 이전 계정의 이메일·사용량을 보이지 않습니다.
+function applyAccountView(id, view) {
+  const link = byId(links, id);
+  if (!link || !view?.profiles) return;
+  const known = new Map((link.profiles || []).map(profile => [profile.id, profile.loggedIn]));
+  const switched = link.profile?.id !== view.active;
+  link.profiles = view.profiles.map(profile => ({ ...profile, ...(known.has(profile.id) && { loggedIn: known.get(profile.id) }) }));
+  const current = link.profiles.find(profile => profile.active);
+  link.profile = current ? { id: current.id, name: current.name } : link.profile;
+  if (switched) {
+    link.loggedIn = current?.loggedIn ?? null;
+    delete link.account;
+    delete link.quota;
+  }
+  renderEngineStrip();
+  renderConnections();
+}
+
+function switchProfile(id, profile, force = false) {
+  const ui = accountState(id);
+  if (!force && profile.loggedIn === false) {
+    ui.mode = 'login:' + profile.id;
+    ui.message = '';
+    ui.error = '';
+    accountFocus = 'confirm-' + id + '-' + profile.id;
+    renderConnections();
+    return;
+  }
+  accountAction(id, '/activate', { profileId: profile.id }, () => {
+    ui.mode = '';
+    ui.message = `‘${profile.name}’ 계정으로 바꿨습니다. 이 계정에서 처음 이어가는 대화는 새 세션으로 시작하고, 원래 계정으로 돌아오면 이전 세션을 다시 씁니다.`;
+    accountFocus = 'message-' + id;
+  });
+}
+
+function accountForm(id, { label, submitText, fields, onSubmit }) {
+  const ui = accountState(id);
+  const form = node('form', 'account-form');
+  form.setAttribute('aria-label', label);
+  for (const field of fields) form.append(field);
+  const actions = node('div', 'account-form-actions');
+  const cancel = button('secondary', '취소', () => {
+    ui.mode = '';
+    ui.error = '';
+    accountFocus = 'manage-' + id;
+    renderConnections();
+  });
+  const submit = node('button', 'primary', submitText);
+  submit.type = 'submit';
+  submit.disabled = ui.busy;
+  actions.append(cancel, submit);
+  form.append(actions);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    onSubmit();
+  });
+  form.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel.click();
+  });
+  return form;
+}
+
+function textField(text, { key, value, maxLength, placeholder, optional, onInput, required }) {
+  const label = node('label', 'field');
+  label.append(text);
+  if (optional) label.append(node('span', 'optional', '선택'));
+  const input = node('input');
+  input.type = 'text';
+  input.value = value;
+  input.maxLength = maxLength;
+  input.spellcheck = false;
+  if (placeholder) input.placeholder = placeholder;
+  if (required) input.required = true;
+  input.addEventListener('input', () => onInput(input.value));
+  label.append(focusKey(input, key));
+  return label;
+}
+
+function loginHelp(id, profile) {
+  const person = people[id];
+  const box = node('div', 'account-login');
+  box.append(node('p', 'field-hint', '터미널에서 이 명령으로 로그인한 뒤 ‘상태 다시 확인’을 누르세요.'));
+  box.append(node('code', '', profile.loginCommand));
+  const actions = node('div', 'account-actions');
+  const copy = button('secondary', '명령 복사', async () => {
+    const ok = await copyText(profile.loginCommand);
+    statusText(copy, ok ? '복사함' : '복사 못 함');
+    setTimeout(() => statusText(copy, '명령 복사'), 1600);
+  });
+  copy.setAttribute('aria-label', `${person.name} ${profile.name} 계정 로그인 명령 복사`);
+  const recheck = button('secondary', '상태 다시 확인', () => refreshConnections(true, true));
+  recheck.setAttribute('aria-label', `${person.name} 계정 로그인 상태 다시 확인`);
+  recheck.disabled = checking;
+  actions.append(copy, recheck);
+  box.append(actions);
+  return box;
+}
+
+function renderAccount(id, link) {
+  const person = people[id];
+  const ui = accountState(id);
+  const box = node('section', 'account-box');
+  box.setAttribute('aria-label', person.name + ' 계정');
+  const head = node('div', 'account-head');
+  head.append(node('span', 'account-label', '계정'));
+  if (link?.accountSwitch && !link.accountSwitch.supported) {
+    head.append(node('strong', 'account-current', '기본'));
+    box.append(head, node('p', 'field-hint account-unsupported', '이 CLI는 계정 전환을 지원하지 않습니다. ' + link.accountSwitch.reason));
+    return box;
+  }
+  const profiles = link?.profiles || [];
+  const current = profiles.find(profile => profile.active);
+  head.append(node('strong', 'account-current', current?.name || '기본'));
+  const email = link?.loggedIn ? link.account?.email : '';
+  if (email) head.append(node('span', 'account-email', email));
+  box.append(head);
+  if (!profiles.length) return box;
+
+  const manage = node('details', 'account-manage');
+  manage.open = ui.open || Boolean(ui.mode || ui.message || ui.error);
+  manage.addEventListener('toggle', () => { ui.open = manage.open; });
+  const summary = focusKey(node('summary', 'disclosure', `계정 바꾸기·관리 (${profiles.length})`), 'manage-' + id);
+  manage.append(summary);
+
+  const list = node('ul', 'account-list');
+  list.setAttribute('aria-label', person.name + ' 계정 목록');
+  for (const profile of profiles) {
+    const item = node('li', 'account-item' + (profile.active ? ' is-active' : ''));
+    const line = node('div', 'account-line');
+    if (ui.mode === 'rename:' + profile.id) {
+      item.append(accountForm(id, {
+        label: `${person.name} ${profile.name} 계정 이름 바꾸기`,
+        submitText: '이름 저장',
+        fields: [textField('새 이름', {
+          key: 'rename-' + id, value: ui.rename, maxLength: 32, required: true, onInput: value => { ui.rename = value; },
+        })],
+        onSubmit: () => accountAction(id, '/profiles/' + encodeURIComponent(profile.id) + '/rename', { name: ui.rename }, () => {
+          ui.mode = '';
+          ui.message = `계정 이름을 ‘${ui.rename.trim()}’(으)로 바꿨습니다.`;
+          accountFocus = 'message-' + id;
+        }),
+      }));
+    } else {
+      const name = node('span', 'account-name', profile.name);
+      const [tone, text] = profileStatus(profile);
+      line.append(name, node('span', 'account-status is-' + tone, text));
+      if (profile.active) line.append(node('span', 'account-using', '사용 중'));
+      item.append(line);
+      const actions = node('div', 'account-actions');
+      if (!profile.active) {
+        const use = focusKey(button('secondary', '이 계정 쓰기', () => switchProfile(id, profile)), 'use-' + id + '-' + profile.id);
+        use.setAttribute('aria-label', `${withObject(person.name)} ${profile.name} 계정으로 바꾸기`);
+        use.disabled = ui.busy;
+        actions.append(use);
+      }
+      if (!profile.default) {
+        const rename = button('secondary', '이름 바꾸기', () => {
+          ui.mode = 'rename:' + profile.id;
+          ui.rename = profile.name;
+          ui.error = '';
+          ui.message = '';
+          accountFocus = 'rename-' + id;
+          renderConnections();
+        });
+        rename.setAttribute('aria-label', `${person.name} ${profile.name} 계정 이름 바꾸기`);
+        rename.disabled = ui.busy;
+        actions.append(rename);
+        if (!profile.active) {
+          const remove = button('secondary', '삭제', () => {
+            ui.mode = 'delete:' + profile.id;
+            ui.error = '';
+            ui.message = '';
+            accountFocus = 'confirm-' + id + '-' + profile.id;
+            renderConnections();
+          });
+          remove.setAttribute('aria-label', `${person.name} ${profile.name} 계정 삭제`);
+          remove.disabled = ui.busy;
+          actions.append(remove);
+        }
+      }
+      if (actions.children.length) item.append(actions);
+      if (!profile.default) {
+        item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
+      }
+      if (profile.loggedIn === false && link.installed) item.append(loginHelp(id, profile));
+    }
+    if (ui.mode === 'login:' + profile.id) {
+      const confirm = node('div', 'account-confirm');
+      confirm.setAttribute('role', 'group');
+      confirm.setAttribute('aria-label', `${profile.name} 계정 로그인 안내`);
+      confirm.append(node('p', '', `‘${profile.name}’ 계정은 아직 로그인하지 않았습니다. 위 명령으로 먼저 로그인하세요. 지금 바꾸면 로그인할 때까지 ${person.name}의 요청이 실패합니다.`));
+      const actions = node('div', 'account-actions');
+      actions.append(
+        focusKey(button('secondary', '취소', () => { ui.mode = ''; accountFocus = 'use-' + id + '-' + profile.id; renderConnections(); }), 'confirm-' + id + '-' + profile.id),
+        button('secondary', '그래도 바꾸기', () => switchProfile(id, profile, true)),
+      );
+      confirm.append(actions);
+      item.append(confirm);
+    }
+    if (ui.mode === 'delete:' + profile.id) {
+      const confirm = node('div', 'account-confirm');
+      confirm.setAttribute('role', 'group');
+      confirm.setAttribute('aria-label', `${profile.name} 계정 삭제 확인`);
+      confirm.append(node('p', '', `‘${profile.name}’ 계정을 목록에서 뺍니다. 설정 폴더와 그 안의 로그인 정보는 지우지 않습니다.`));
+      const actions = node('div', 'account-actions');
+      const remove = button('secondary stop', '목록에서 빼기', () => accountAction(id, '/profiles/' + encodeURIComponent(profile.id) + '/delete', {}, result => {
+        ui.mode = '';
+        ui.message = `‘${profile.name}’ 계정을 목록에서 뺐습니다. 설정 폴더는 그대로 있습니다: ${result.removed?.dir || profile.dir}`;
+        accountFocus = 'message-' + id;
+      }));
+      remove.disabled = ui.busy;
+      actions.append(
+        focusKey(button('secondary', '취소', () => { ui.mode = ''; accountFocus = 'manage-' + id; renderConnections(); }), 'confirm-' + id + '-' + profile.id),
+        remove,
+      );
+      confirm.append(actions);
+      item.append(confirm);
+    }
+    list.append(item);
+  }
+  manage.append(list);
+
+  if (ui.mode === 'add') {
+    manage.append(accountForm(id, {
+      label: person.name + ' 계정 추가',
+      submitText: '계정 추가',
+      fields: [
+        textField('계정 이름', { key: 'add-name-' + id, value: ui.name, maxLength: 32, required: true, placeholder: '예: 회사', onInput: value => { ui.name = value; } }),
+        textField('설정 폴더', { key: 'add-dir-' + id, value: ui.dir, maxLength: 1024, optional: true, placeholder: '비워 두면 앱이 새 폴더를 만듭니다', onInput: value => { ui.dir = value; } }),
+        node('p', 'field-hint', '이미 로그인해 둔 설정 폴더가 있으면 전체 경로를 입력하세요. 홈 폴더 안의 폴더만 쓸 수 있습니다.'),
+      ],
+      onSubmit: () => {
+        const name = ui.name.trim();
+        accountAction(id, '/profiles', { name: ui.name, ...(ui.dir.trim() && { dir: ui.dir.trim() }) }, () => {
+          ui.mode = '';
+          ui.name = '';
+          ui.dir = '';
+          ui.message = `‘${name}’ 계정을 추가했습니다. 목록의 명령으로 터미널에서 로그인한 뒤 계정을 바꾸세요.`;
+          accountFocus = 'message-' + id;
+        });
+      },
+    }));
+  } else {
+    const add = focusKey(button('secondary account-add', '계정 추가', () => {
+      ui.mode = 'add';
+      ui.error = '';
+      ui.message = '';
+      accountFocus = 'add-name-' + id;
+      renderConnections();
+    }), 'add-' + id);
+    add.setAttribute('aria-label', person.name + ' 계정 추가');
+    add.disabled = ui.busy;
+    manage.append(add);
+  }
+  const message = focusKey(node('p', 'account-message', ui.message), 'message-' + id);
+  message.setAttribute('role', 'status');
+  message.tabIndex = -1;
+  const error = focusKey(node('p', 'form-error', ui.error), 'error-' + id);
+  error.setAttribute('role', 'alert');
+  error.tabIndex = -1;
+  manage.append(message, error);
+  box.append(manage);
+  return box;
+}
+
 function renderConnections() {
   const list = $('connection-list');
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
   const expanded = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.agent));
   list.replaceChildren(...agentIds.map(id => {
     const person = people[id];
@@ -2804,14 +3118,14 @@ function renderConnections() {
     const bar = node('div', 'connection-lead');
     const name = node('strong', 'member-name', person.name + ' · ' + person.product);
     bar.append(avatar(id, true), name, node('span', 'field-hint', connectionLabel(id)));
-    li.append(bar, renderQuota(link, person));
+    li.append(bar, renderAccount(id, link), renderQuota(link, person));
     if (link?.loggedIn) {
       const account = link.account;
       if (account) {
         const fields = node('dl', 'connection-fields');
         const details = [
           ['연결 방식', account.method],
-          ['계정', account.email || (account.identityUnavailable ? 'CLI에서 계정 식별 정보를 제공하지 않습니다.' : '')],
+          ['계정', account.identityUnavailable ? 'CLI에서 계정 식별 정보를 제공하지 않습니다.' : ''],
           ['워크스페이스', account.workspace],
           ['플랜', { pro: 'Pro', prolite: 'Pro Lite', plus: 'Plus', team: 'Team', business: 'Business' }[account.plan] || account.plan],
           ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
@@ -2834,7 +3148,8 @@ function renderConnections() {
         li.append(node('p', 'field-hint connection-missing', '계정 정보를 확인하지 못했습니다. 연결을 다시 확인하세요.'));
       }
     }
-    if (!link?.loggedIn && link?.installed) {
+    // 계정 전환을 지원하는 CLI는 계정 목록에서 프로필별 로그인 명령을 안내합니다.
+    if (!link?.loggedIn && link?.installed && !link.accountSwitch?.supported) {
       const commands = { claude: 'claude auth login', codex: 'codex login', anti: './.tools/agy acp --login' };
       li.append(node('code', '', commands[id]));
     }
@@ -2848,6 +3163,9 @@ function renderConnections() {
     }
     return li;
   }));
+  const target = accountFocus || focused;
+  accountFocus = '';
+  if (target) list.querySelector(`[data-focus-key="${CSS.escape(target)}"]`)?.focus();
 }
 
 let connectionRequest = 0;

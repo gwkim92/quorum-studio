@@ -10,7 +10,8 @@ import { agentIds } from './lib/agents.js';
 import { modelInfo } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration } from './lib/collaboration.js';
 import { roomAttention } from './lib/room-brief.js';
-import { connections, runProvider } from './lib/providers.js';
+import { connections, loginStatus, runProvider } from './lib/providers.js';
+import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
 import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
@@ -27,6 +28,7 @@ await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
 const server = createServer();
 let store;
 let collaboration;
+let accounts;
 let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
@@ -197,14 +199,43 @@ async function checkWorktree(room, input) {
 }
 
 const connectionCache = new Map();
+// 연결 정보에 에이전트별 계정 프로필을 덧붙입니다. 비활성 프로필의 로그인 여부는 details일 때만 확인합니다.
+async function withProfiles(list, details) {
+  return Promise.all(list.map(async link => {
+    const view = accounts.view(link.id);
+    if (!view) return link;
+    const accountSwitch = view.supported ? { supported: true } : { supported: false, reason: view.reason };
+    const profiles = await Promise.all(view.profiles.map(async (profile, index) => {
+      const loggedIn = profile.active ? link.loggedIn
+        : details && link.installed ? await loginStatus(link.id, view.env[index]).catch(() => null) : undefined;
+      const { active, ...rest } = profile;
+      return { ...rest, active, ...(loggedIn !== undefined && { loggedIn }) };
+    }));
+    const current = profiles.find(profile => profile.active) || profiles[0];
+    return { ...link, accountSwitch, profile: current ? { id: current.id, name: current.name } : undefined, profiles };
+  }));
+}
+
 function checkConnections(refresh, details) {
   let cached = connectionCache.get(details);
   if (!cached || refresh || Date.now() - cached.at > 60000) {
-    cached = { at: Date.now(), value: connections(emptyWorkspace, details) };
+    cached = { at: Date.now(), value: connections(emptyWorkspace, details, accounts.envs()).then(list => withProfiles(list, details)) };
+    cached.value.catch(() => connectionCache.delete(details));
     connectionCache.set(details, cached);
   }
   return cached.value;
 }
+
+function accountsChanged() {
+  connectionCache.clear();
+}
+
+function checkAgentIdle(agent, action) {
+  if (collaboration.busyAgents().has(agent)) {
+    throw errorWith(409, `${agentSubjects[agent]} 실행 중이라 계정을 ${action}할 수 없습니다. 진행 중인 요청이 끝난 뒤 다시 시도하세요.`);
+  }
+}
+const agentSubjects = { anti: '안티가', claude: '클로가', codex: '코덱이' };
 
 server.on('request', async (req, res) => {
   security(res);
@@ -239,6 +270,35 @@ server.on('request', async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/connections') {
       return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes'));
+    }
+
+    const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
+    if (accountRoute) {
+      const [, agent, kind, profileId, change] = accountRoute;
+      if (!agent) {
+        if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+        return json(res, 200, accounts.list());
+      }
+      if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!agentIds.includes(agent)) throw errorWith(404, '에이전트를 찾을 수 없습니다.');
+      const input = await body(req);
+      if (!accountSupport[agent]?.supported) throw errorWith(400, '이 CLI는 계정 전환을 지원하지 않습니다. ' + accountSupport[agent].reason);
+      let result;
+      if (kind === 'activate' && !profileId) {
+        if (typeof input.profileId !== 'string') throw errorWith(400, '바꿀 계정을 선택하세요.');
+        checkAgentIdle(agent, '바꿀');
+        result = { profile: accounts.activate(agent, input.profileId) };
+      } else if (kind === 'profiles' && !profileId) {
+        if (input.dir !== undefined && input.dir !== null && typeof input.dir !== 'string') throw errorWith(400, '폴더 경로를 확인하세요.');
+        result = { profile: accounts.add(agent, { name: input.name, dir: input.dir }) };
+      } else if (kind === 'profiles' && change === 'rename') {
+        result = { profile: accounts.rename(agent, profileId, input.name) };
+      } else if (kind === 'profiles' && change === 'delete') {
+        checkAgentIdle(agent, '삭제');
+        result = { removed: accounts.remove(agent, profileId) };
+      } else throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+      accountsChanged();
+      return json(res, kind === 'profiles' && !profileId ? 201 : 200, { ...result, accounts: accounts.list() });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/storage') {
@@ -547,7 +607,11 @@ server.listen(port, '127.0.0.1', async () => {
   try {
     await lock(lockFile);
     store = openStore(dataDir, { onState: broadcastStorage });
-    collaboration = createCollaboration({ store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta });
+    accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
+    collaboration = createCollaboration({
+      store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
+      account: agent => accounts.runtime(agent),
+    });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
     await release(lockFile);
