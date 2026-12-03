@@ -29,6 +29,14 @@ export function diffDisplayLines(content) {
   return { lines, added, removed };
 }
 
+// 실행 상세의 하위 작업 한 줄 요약(C)입니다. 작업마다 상태 이름을 받아 '하위 작업 N개 · 완료 N · 확인 필요 N'으로 셉니다.
+// 상태는 처음 나온 순서대로 적습니다.
+export function runTasksSummaryText(labels) {
+  const counts = new Map();
+  for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
+  return ['하위 작업 ' + labels.length + '개', ...[...counts].map(([label, count]) => label + ' ' + count)].join(' · ');
+}
+
 // 파일 경로 표시(D1): [폴더/][이름][.확장자]를 한 줄에 두고, 모자라면 이름을 둘째 줄로 내립니다(두 줄 이내).
 // 폴더가 길면 앞쪽을 말줄임하고(마지막 폴더가 보이도록), 이름이 길면 이름 가운데 끝을 줄이되 확장자는 늘 보입니다.
 // 줄바꿈은 폴더 끝의 / 뒤에서만 일어납니다. 전체 경로는 title로 봅니다.
@@ -50,9 +58,12 @@ export function pathNode(path, className = '') {
   return code;
 }
 
-// 가로로 넘치는 Diff는 오른쪽 끝을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다.
+// 가로로 넘치는 Diff는 오른쪽 끝을, 아래로 더 있는 Diff는 아래 끝을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다.
 function watchOverflow(scroller, frame) {
-  const update = () => frame.classList.toggle('has-more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
+  const update = () => {
+    frame.classList.toggle('has-more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
+    frame.classList.toggle('has-more-below', scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1);
+  };
   scroller.addEventListener('scroll', update, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(update).observe(scroller);
   requestAnimationFrame(update);

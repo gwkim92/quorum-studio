@@ -151,7 +151,7 @@ test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀�
   const fade = rule(css, '.diff-scroll::after');
   assert.match(fade, /width: 28px; background: linear-gradient\(to right, transparent, var\(--surface-code\)\); pointer-events: none; opacity: 0;/);
   assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
-  assert.match(rule(css, '.diff-restore-btn'), /margin-left: 10px;/, '되돌리기는 다른 버튼과 16px(간격 6px + 10px) 떨어진다');
+  assert.match(rule(css, '.diff-restore-btn'), /margin-left: auto;/, '되돌리기는 줄 오른쪽 끝에 두어 다른 버튼과 16px 이상 떨어진다(4차 C)');
 });
 
 test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장자는 늘 보이고 두 줄 이내다', () => {
@@ -159,9 +159,9 @@ test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장�
   assert.deepEqual(splitPath('README'), { dir: '', stem: 'README', ext: '' });
   assert.deepEqual(splitPath('config/.env'), { dir: 'config/', stem: '.env', ext: '' }, '점으로 시작하는 이름은 확장자가 없다');
   assert.deepEqual(splitPath('a/b.'), { dir: 'a/', stem: 'b.', ext: '' });
-  assert.match(rule(css, '.path-code'), /display: flex; flex-wrap: wrap;/);
+  assert.match(rule(css, '.path-code'), /display: flex; flex-wrap: nowrap;/);
   assert.match(rule(css, '.path-dir'), /text-overflow: ellipsis; direction: rtl;/, '폴더는 앞쪽을 말줄임한다');
-  assert.match(rule(css, '.path-ext'), /flex: none;/, '확장자는 줄이지 않는다');
+  assert.doesNotMatch(css, /\.path-(stem|ext|name) \{[^}]*text-overflow/, '이름과 확장자는 줄이지 않는다(4차 C)');
   assert.match(app, /return pathNode\(path\);/, '변경 파일 목록도 Diff 머리와 같은 규칙을 쓴다');
   assert.match(html, /<h4>달라진 파일<\/h4>/);
   assert.doesNotMatch(html, /클릭하여 Diff 보기/);

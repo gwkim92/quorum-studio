@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { pathNode, renderDiff } from './diff.js';
+import { pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
@@ -1970,6 +1970,41 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
   } catch {
     renderDiff(targetViewer, { path: filePath, kind: 'unavailable', content: '', truncated: false });
   }
+  revealDiff(targetViewer, listEl);
+}
+
+// 파일을 고르면 Diff가 보이도록 감싼 스크롤 영역(패널 탭 칸, 실행 기록 창 본문)을 내립니다(C).
+// Diff 아래 끝이 보일 만큼만 내리되 '달라진 파일' 제목은 위쪽에 남깁니다. 그러면 Diff 본문이 스크롤 영역의
+// 절반도 안 보일 때는 방금 고른 파일 줄까지만 남기고 더 내립니다.
+function revealDiff(viewer, listEl) {
+  const scroller = viewer.closest('.studio-pane, .run-content');
+  if (!scroller || viewer.hidden) return;
+  const area = scroller.getBoundingClientRect();
+  const needed = viewer.getBoundingClientRect().bottom - area.bottom + 8;
+  const body = (viewer.querySelector('.diff-lines') || viewer).getBoundingClientRect();
+  const anchors = [listEl.closest('.changes-section'), listEl.querySelector('.change-file-btn.is-active')].filter(Boolean);
+  let delta = 0;
+  for (const anchor of anchors) {
+    delta = Math.min(anchor.getBoundingClientRect().top - area.top - 8, needed);
+    const shown = Math.min(body.bottom - delta, area.bottom) - Math.max(body.top - delta, area.top);
+    if (shown >= area.height / 2) break;
+  }
+  if (delta > 0) scroller.scrollTop += delta;
+  syncScrollFade(scroller);
+}
+
+// 스크롤 영역 아래에 내용이 더 있으면 아래 끝을 24px 흐립니다(C). 흐림 띠 모양은 styles.css의 has-more-below 규칙이 맡습니다.
+function syncScrollFade(scroller) {
+  const fadeHost = scroller.closest('dialog') || scroller;
+  fadeHost.classList.toggle('has-more-below', scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1);
+}
+
+function watchScrollFade(scroller) {
+  const update = () => syncScrollFade(scroller);
+  scroller.addEventListener('scroll', update, { passive: true });
+  const observer = new ResizeObserver(update);
+  observer.observe(scroller);
+  for (const child of scroller.children) observer.observe(child);
 }
 
 // 좁은 패널에서 경로가 글자 중간이 아니라 / 뒤에서 줄바꿈되게 합니다.
@@ -1978,8 +2013,19 @@ function pathCode(path) {
   return pathNode(path);
 }
 
+// 실행 상세의 하위 작업 목록은 '하위 작업 N개 · 완료 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
+// 다시 그려도 펼친 상태는 그대로 둡니다(목록 자리 id와 실행 id로 기억합니다).
+const runTasksOpen = new Set();
+
+function runTasksSummary(run) {
+  return runTasksSummaryText((run.taskIds || []).map(id => {
+    const task = byId(room.tasks || [], id);
+    return task ? taskStates[task.status] || task.status : '기록 없음';
+  }));
+}
+
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
-  tasksEl.replaceChildren(...(run.taskIds || []).map(id => {
+  const rows = (run.taskIds || []).map(id => {
     const task = byId(room.tasks || [], id);
     if (!task) return node('p', 'field-hint', '작업 세션 기록을 찾을 수 없습니다.');
     const pastStatus = byId(run.taskResults || [], id)?.status;
@@ -1991,7 +2037,24 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     if (pastStatus) row.dataset.pastStatus = pastStatus;
     row.append(node('span', '', task.title), node('small', '', people[task.agent].name + ' · ' + taskStateLabel(task.status, pastStatus)));
     return row;
-  }));
+  });
+  if (rows.length) {
+    const key = tasksEl.id + ':' + run.id;
+    const more = node('details', 'run-tasks-more');
+    more.open = runTasksOpen.has(key);
+    more.addEventListener('toggle', () => {
+      if (more.open) runTasksOpen.add(key);
+      else runTasksOpen.delete(key);
+    });
+    const list = node('div', 'run-tasks-list');
+    list.append(...rows);
+    const summary = node('summary', 'run-tasks-summary disclosure');
+    summary.append(node('span', 'run-tasks-summary-text', runTasksSummary(run)));
+    more.append(summary, list);
+    tasksEl.replaceChildren(more);
+  } else {
+    tasksEl.replaceChildren();
+  }
 
   const changes = run.changes;
   changesSection.hidden = !['work', 'team'].includes(run.mode);
@@ -2014,6 +2077,8 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
     const label = !file.after ? '변경 해소' : file.after === '??' && !file.before ? '새 파일' : '변경';
+    // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
+    li.className = 'is-label-' + label.length;
     if (!room.demo && room.workspace && file.after) {
       const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
       btn.dataset.path = file.path;
@@ -2029,7 +2094,7 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
 
 function syncRequestToggle(textEl, toggleEl) {
   const collapsed = textEl.classList.contains('is-clamped');
-  toggleEl.hidden = collapsed && textEl.scrollHeight <= textEl.clientHeight + 1;
+  toggleEl.hidden = collapsed && textEl.scrollHeight <= textEl.clientHeight + 1 && textEl.scrollWidth <= textEl.clientWidth + 1;
 }
 
 function setRequestText(textEl, toggleEl, value) {
@@ -2041,6 +2106,9 @@ function setRequestText(textEl, toggleEl, value) {
   }
   syncRequestToggle(textEl, toggleEl);
 }
+
+watchScrollFade($('studio-pane-history'));
+watchScrollFade(document.querySelector('#run-dialog .run-content'));
 
 for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-toggle'], ['run-request', 'run-request-toggle'], ['studio-notes-preview', 'studio-notes-toggle']]) {
   const textEl = $(textId);
@@ -2104,7 +2172,10 @@ function renderHistory() {
 }
 
 function renderRunTaskStates() {
-  for (const row of $('run-tasks').children) {
+  const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
+  const summary = $('run-tasks').querySelector('.run-tasks-summary-text');
+  if (run && summary) statusText(summary, runTasksSummary(run));
+  for (const row of $('run-tasks').querySelectorAll('.run-task-link')) {
     if (!row.dataset.taskId) continue;
     const task = byId(room.tasks || [], row.dataset.taskId);
     row.disabled = !task;
