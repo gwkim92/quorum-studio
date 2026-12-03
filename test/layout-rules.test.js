@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+import { briefUrgent, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -67,4 +67,29 @@ test('전송 버튼은 모드 칸과 한 묶음이고, 좁은 화면에서는 �
 test('화면 스크립트는 인라인 style을 쓰지 않는다(CSP style-src self)', () => {
   assert.doesNotMatch(app, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|style=/);
   assert.doesNotMatch(html, /\sstyle="/);
+});
+
+test('접힌 상태 보드의 급한 항목은 막힌 것 > 다음 할 일 순서이고, 시킨 일이 없을 때만 끝난 것을 보인다', () => {
+  const brief = { goal: '결제 화면 점검', done: ['테스트 통과'], next: ['문구 정리'], blocked: ['기준 미정'] };
+  assert.deepEqual(briefUrgent(brief), { label: '막힌 것', text: '기준 미정', kind: 'is-blocked' });
+  assert.equal(briefUrgent({ ...brief, blocked: [] }).label, '다음 할 일');
+  assert.equal(briefUrgent({ ...brief, blocked: [], next: [] }), null, '시킨 일이 있으면 끝난 것은 접힌 줄에 올리지 않는다');
+  assert.deepEqual(briefUrgent({ goal: '', done: ['하나', '둘'], next: [], blocked: [] }), { label: '끝난 것', text: '둘', kind: 'is-done' });
+  assert.equal(briefUrgent(null), null);
+});
+
+test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 위에 불투명하게 겹쳐 열려 40% 안에서 스크롤한다', () => {
+  const board = html.indexOf('<section id="room-brief"');
+  assert.ok(board > 0 && board < html.indexOf('id="scroll"'), '보드는 대화 스크롤 영역 앞(밖)에 있다');
+  assert.doesNotMatch(html.slice(html.indexOf('id="scroll"'), html.indexOf('class="composer-area"')), /room-brief/);
+  const body = rule(css, '.room-brief-body');
+  assert.match(body, /position: absolute;/);
+  assert.match(body, /max-height: calc\(40dvh - 42px\);/);
+  assert.match(body, /overflow: auto;/);
+  assert.match(body, /background: var\(--surface\);/);
+  assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--touch-h-sub\);/, '접힌 보드 높이는 40px + 선 1px');
+  assert.match(rule(css, '.room-brief-action'), /border-right: 1.5px solid[\s\S]*rotate\(-45deg\)/, '펼침 표시는 의견 묶음과 같은 꺾쇠');
+  assert.match(narrowCss, /\.room-brief\.has-urgent \.room-brief-goal \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/,
+    '좁은 화면에서 가린 시킨 일은 화면 읽기 프로그램에는 남는다');
+  assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });

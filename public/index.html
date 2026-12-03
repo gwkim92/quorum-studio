@@ -121,15 +121,19 @@
         </div>
         <button class="primary" type="button" id="open-plan">계획 검토</button>
       </section>
+      <!-- 상태 보드: 대화 스크롤 영역 밖에서 한 줄(약 40px)을 차지합니다. 펼친 내용은 대화 위에 겹쳐 열려 대화 위치를 바꾸지 않습니다. -->
       <section id="room-brief" class="room-brief" aria-label="방 상태 보드" hidden>
-        <button type="button" id="room-brief-toggle" class="room-brief-toggle" aria-expanded="false" aria-controls="room-brief-body">
-          <span class="room-brief-summary">
-            <span id="room-brief-goal" class="room-brief-goal"></span>
-            <span id="room-brief-urgent" class="room-brief-urgent" hidden></span>
-          </span>
-          <span id="room-brief-action" class="room-brief-action">펼치기</span>
-        </button>
-        <div id="room-brief-body" class="room-brief-body" hidden></div>
+        <div class="room-brief-bar">
+          <button type="button" id="room-brief-toggle" class="room-brief-toggle" aria-expanded="false" aria-controls="room-brief-body">
+            <span id="room-brief-action" class="room-brief-action" aria-hidden="true"></span>
+            <span class="room-brief-summary">
+              <span id="room-brief-goal" class="room-brief-goal"></span>
+              <span id="room-brief-urgent" class="room-brief-urgent" hidden></span>
+              <span id="room-brief-status" class="room-brief-status" hidden></span>
+            </span>
+          </button>
+          <div id="room-brief-body" class="room-brief-body" hidden></div>
+        </div>
       </section>
 
       <div class="conversation-scroll" id="scroll">

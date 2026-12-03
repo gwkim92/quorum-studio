@@ -17,3 +17,14 @@ export function draftPlaceholder({ agentName = '', narrow = false } = {}) {
   if (agentName) return agentName + '에게 이어갈 내용을 입력하세요';
   return narrow ? '메시지를 입력하거나 @이름으로 부르세요' : '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈';
 }
+
+// 접힌 상태 보드에 시킨 일과 함께 보일 급한 항목입니다. 우선순위는 막힌 것 > 다음 할 일이고,
+// 시킨 일이 없을 때만 마지막으로 끝난 것을 보입니다. 없으면 null입니다.
+// 620px 이하에서는 급한 항목(kind가 is-blocked·is-next)이 있으면 그것만, 없으면 시킨 일만 한 줄 전체 폭으로 보입니다.
+export function briefUrgent(brief) {
+  if (!brief) return null;
+  if (brief.blocked?.length) return { label: '막힌 것', text: brief.blocked[0], kind: 'is-blocked' };
+  if (brief.next?.length) return { label: '다음 할 일', text: brief.next[0], kind: 'is-next' };
+  if (!brief.goal && brief.done?.length) return { label: '끝난 것', text: brief.done.at(-1), kind: 'is-done' };
+  return null;
+}

@@ -3,7 +3,7 @@ import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { opinionGroups, opinionSummary } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
-import { draftPlaceholder, draftRows } from './layout-rules.js';
+import { briefUrgent, draftPlaceholder, draftRows } from './layout-rules.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -1651,41 +1651,58 @@ function renderBrief() {
   const open = briefOpen(room.id);
   const toggle = $('room-brief-toggle');
   toggle.setAttribute('aria-expanded', String(open));
-  statusText($('room-brief-action'), open ? '접기' : '펼치기');
   section.classList.toggle('is-open', open);
   const goal = $('room-brief-goal');
-  goal.hidden = !brief.goal;
+  goal.hidden = !brief.goal || open;
   goal.replaceChildren(...(brief.goal ? labeled('room-brief-pair', '시킨 일', brief.goal).childNodes : []));
-  const urgent = brief.blocked.length ? ['막힌 것', brief.blocked[0], 'is-blocked'] : brief.next.length ? ['다음 할 일', brief.next[0], 'is-next']
-    : !brief.goal && brief.done.length ? ['끝난 것', brief.done.at(-1), 'is-done'] : null;
+  const urgent = briefUrgent(brief);
   const urgentNode = $('room-brief-urgent');
   urgentNode.hidden = !urgent || open;
-  urgentNode.className = 'room-brief-urgent' + (urgent ? ' ' + urgent[2] : '');
-  urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent[0], urgent[1]).childNodes : []));
+  urgentNode.className = 'room-brief-urgent' + (urgent ? ' ' + urgent.kind : '');
+  urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent.label, urgent.text).childNodes : []));
+  // 좁은 화면에서 접힌 보드는 급한 항목이 있으면 그것만 보이고 시킨 일은 화면 읽기 프로그램용으로만 남깁니다(CSS).
+  section.classList.toggle('has-urgent', Boolean(urgent && !open && brief.goal));
+  // 펼친 동안 접힌 줄은 같은 높이로 '방 상태 · 마지막 갱신'만 보이고, 내용은 아래 목록에 한 번만 보입니다.
+  const updatedAt = Number.isFinite(Date.parse(brief.updatedAt)) ? ' · 마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt)) : '';
+  const status = $('room-brief-status');
+  status.hidden = !open;
+  statusText(status, open ? '방 상태' + updatedAt : '');
   const body = $('room-brief-body');
   body.hidden = !open;
   if (!open) return body.replaceChildren();
-  const groups = briefGroups.filter(([key]) => brief[key].length).map(([key, label]) => {
+  // 펼친 보드는 접힌 줄과 같은 높이를 유지하고, 시킨 일 전체 문장은 겹쳐 열리는 목록의 첫 묶음에 둡니다.
+  const goalGroup = brief.goal ? [node('section', 'room-brief-group is-goal')] : [];
+  goalGroup[0]?.append(node('h3', 'room-brief-heading', '시킨 일'), node('p', 'room-brief-goal-text', brief.goal));
+  const groups = goalGroup.concat(briefGroups.filter(([key]) => brief[key].length).map(([key, label]) => {
     const group = node('section', 'room-brief-group is-' + key);
     const list = node('ul', 'room-brief-list');
     list.append(...brief[key].map(item => node('li', '', item)));
     group.append(node('h3', 'room-brief-heading', label), list);
     return group;
-  });
-  const updated = Number.isFinite(Date.parse(brief.updatedAt)) ? node('p', 'room-brief-time', '마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt))) : null;
+  }));
   const grid = node('div', 'room-brief-groups');
   grid.append(...groups);
-  body.replaceChildren(...(groups.length ? [grid] : []), ...(updated ? [updated] : []));
+  body.replaceChildren(grid);
 }
 
-$('room-brief-toggle').addEventListener('click', () => {
+function setBriefOpen(open) {
   if (!room) return;
-  const next = !briefOpen(room.id);
   try {
-    if (next) localStorage.setItem(briefOpenKey(room.id), '1');
+    if (open) localStorage.setItem(briefOpenKey(room.id), '1');
     else localStorage.removeItem(briefOpenKey(room.id));
   } catch {}
   renderBrief();
+}
+
+$('room-brief-toggle').addEventListener('click', () => {
+  if (room) setBriefOpen(!briefOpen(room.id));
+});
+// 펼친 보드는 대화 위에 겹쳐 열리므로 Esc로도 닫고, 초점은 펼침 버튼으로 돌려 둡니다.
+$('room-brief').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !room || !briefOpen(room.id)) return;
+  event.preventDefault();
+  setBriefOpen(false);
+  $('room-brief-toggle').focus();
 });
 
 function showPlan() {
