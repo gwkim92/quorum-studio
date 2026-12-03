@@ -1067,12 +1067,14 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border: 1px solid var(--accent-border);
   border-radius: 9px;
   background: var(--accent-wash);
-  color: var(--accent-ink);
+  color: var(--body);
   font-size: 13px;
   line-height: 1.56;
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
+/* 확인할 내용 카드는 제목만 강조색이고, 질문 문장은 본문 색입니다(5차 보정 A). 선택지 버튼 모양은 그대로입니다. */
+.message-questions > strong { color: var(--accent-ink); }
 /* 상태 한 줄(도구 실행 타임라인·중단됨·실패 안내)은 테두리 없이 배경만 두고 폭을 내용에 맞춥니다(4차 A). 펼친 타임라인은 본문 폭입니다. */
 .message-trace {
   width: fit-content;
@@ -1278,17 +1280,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   font-size: var(--text-min);
 }
 .code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-weight: 600; }
-.code-copy {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--body);
-  border-radius: 5px;
-  padding: 2px 7px;
-  font-size: var(--text-min);
-  font-weight: 640;
-}
-.code-copy:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-.code-copy.copied { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
+/* 코드 블록 복사는 공용 조용한 버튼(.quiet-button)의 모양을 그대로 씁니다(5차 보정 A). 켜진 상태(복사됨)만 강조 테두리를 둡니다. */
+.code-copy.copied, .code-copy.copied:hover:not(:disabled) { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
 .code-block pre { overflow: auto; padding: 10px 12px; margin: 0; background: transparent; font-size: 12.5px; line-height: 1.56; }
 
 /* Tables */
@@ -1319,14 +1312,13 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .system-message.error { color: var(--red); background: var(--red-wash); font-weight: 600; }
 
-/* 작업 카드의 스플릿 보기·이어서 지시는 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). 여기서는 자리와,
-   쉬는 상태에도 버튼으로 보이는 테두리(공용 값과 같은 1px --line)만 정합니다. */
+/* 작업 카드의 스플릿 보기·이어서 지시는 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). 여기서는 자리만 정하고,
+   테두리·배경은 공용 규칙을 그대로 따릅니다(5차 보정 A). */
 .message-task {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin: 10px 6px 0 0;
-  border-color: var(--line);
 }
 .message-task + .message-task { margin-left: 0; }
 /* 작업 카드의 스플릿 보기·이어서 지시(G4): 가장 최근 작업 카드에만 아래에 늘 보이고, 이전 카드는 메시지 동작 묶음
