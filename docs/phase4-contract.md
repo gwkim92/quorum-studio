@@ -132,6 +132,7 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 | 화면 마감 4차 B | `.claude/worktrees/p5-b-header-674ea3` | `feature/p5-b-header-674ea3` | `5f7928a` | 4차 B 세션(앱 관리) | `b61598f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 | 화면 마감 4차 C | `.claude/worktrees/p5-c-panel-3a57c5` | `feature/p5-c-panel-3a57c5` | `5f7928a` | 4차 C 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 | 화면 마감 4차 D | `.claude/worktrees/p5-d-composer-71d708` | `feature/p5-d-composer-71d708` | `5f7928a` | 4차 D 세션(앱 관리) | `a7e4f23`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 안티그래비티 프런트 작업 | `.claude/worktrees/anti-frontend` | `feature/anti-frontend` | 5차 기준 문서 커밋(`main`) | 사용자가 안티그래비티로 직접 진행(총괄이 `git worktree add`로 만듦) | 사용자가 작업을 끝내고 `main` 반영 여부를 정한 뒤, 커밋하지 않은 파일이 없을 때 사용자 확인을 받아 `git worktree remove`로 정리. 복구는 브랜치 `feature/anti-frontend`로 한다 |
 | 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba` | `a7e4f23` | 계정 전환 세션(앱 관리) | `117e09a`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 
 ## 진행 기록
