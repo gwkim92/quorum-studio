@@ -1935,16 +1935,21 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
 }
 
 // 파일을 고르면 Diff가 보이도록 감싼 스크롤 영역(패널 탭 칸, 실행 기록 창 본문)을 내립니다(C).
-// Diff 아래 끝이 보일 만큼만 내리고, 방금 고른 파일 줄은 위쪽 끝에 남깁니다.
+// Diff 아래 끝이 보일 만큼만 내리되 '달라진 파일' 제목은 위쪽에 남깁니다. 그러면 Diff 본문이 스크롤 영역의
+// 절반도 안 보일 때는 방금 고른 파일 줄까지만 남기고 더 내립니다.
 function revealDiff(viewer, listEl) {
   const scroller = viewer.closest('.studio-pane, .run-content');
   if (!scroller || viewer.hidden) return;
   const area = scroller.getBoundingClientRect();
-  const box = viewer.getBoundingClientRect();
-  const picked = listEl.querySelector('.change-file-btn.is-active')?.getBoundingClientRect();
-  const keepTop = (picked ? picked.top : box.top) - area.top - 8;
-  const needed = box.bottom - area.bottom + 8;
-  const delta = Math.min(keepTop, needed);
+  const needed = viewer.getBoundingClientRect().bottom - area.bottom + 8;
+  const body = (viewer.querySelector('.diff-lines') || viewer).getBoundingClientRect();
+  const anchors = [listEl.closest('.changes-section'), listEl.querySelector('.change-file-btn.is-active')].filter(Boolean);
+  let delta = 0;
+  for (const anchor of anchors) {
+    delta = Math.min(anchor.getBoundingClientRect().top - area.top - 8, needed);
+    const shown = Math.min(body.bottom - delta, area.bottom) - Math.max(body.top - delta, area.top);
+    if (shown >= area.height / 2) break;
+  }
   if (delta > 0) scroller.scrollTop += delta;
   syncScrollFade(scroller);
 }

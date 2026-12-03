@@ -43,7 +43,8 @@ test('C: Diff 머리는 파일 이름이 첫 줄 전체 폭이고 버튼은 다�
 test('C: 파일을 고르면 Diff가 보이게 스크롤하고, 패널의 Diff 본문은 창 높이를 따라 커진다', () => {
   assert.match(app, /renderDiff\(targetViewer, \{ path: filePath, kind: 'unavailable', content: '', truncated: false \}\);\n  \}\n  revealDiff\(targetViewer, listEl\);/);
   assert.match(app, /const scroller = viewer\.closest\('\.studio-pane, \.run-content'\);/);
-  assert.match(app, /const delta = Math\.min\(keepTop, needed\);/, '고른 파일 줄은 위쪽 끝에 남긴다');
+  assert.match(app, /const anchors = \[listEl\.closest\('\.changes-section'\), listEl\.querySelector\('\.change-file-btn\.is-active'\)\]\.filter\(Boolean\);/, '달라진 파일 제목, 안 되면 고른 파일 줄을 위쪽에 남긴다');
+  assert.match(app, /if \(shown >= area\.height \/ 2\) break;/);
   assert.match(css, /#studio-diff-viewer \.diff-lines \{ max-height: max\(240px, calc\(100dvh - 300px\)\); \}/);
 });
 

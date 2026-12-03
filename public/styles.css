@@ -1813,11 +1813,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 /* Unified Diff Viewer */
 .diff-viewer { min-width: 0; max-width: 100%; margin-top: 6px; border: 1px solid var(--line-strong); border-radius: 9px; overflow: hidden; background: var(--surface-code); }
 /* Diff 머리(C): 파일 이름이 첫 줄 전체 폭을 쓰고, 변경 수와 버튼은 다음 줄에 둡니다. */
-.diff-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 10px; background: var(--surface-code-head); border-bottom: 1px solid var(--line); }
+.diff-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 8px; background: var(--surface-code-head); border-bottom: 1px solid var(--line); }
 .diff-title-wrap { min-width: 0; }
 .diff-path { font-size: var(--text-min); color: var(--ink); }
 .diff-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
-.diff-stats { margin-right: 4px; }
+/* 되돌리기 바로 앞 버튼과는 늘 16px 이상(간격 6px + 10px) 떨어집니다. 남는 폭은 되돌리기 왼쪽 여백(auto)이 가져갑니다. */
+.diff-header-actions > :has(+ .diff-restore-btn) { margin-right: 10px; }
 .diff-stats { display: inline-flex; align-items: center; gap: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); font-weight: 700; }
 .diff-stat.is-add { color: var(--diff-add-ink); }
 .diff-stat.is-del { color: var(--diff-del-ink); }
@@ -1834,7 +1835,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   font-size: var(--text-min);
   font-weight: 680;
 }
-.diff-header .code-copy { min-height: var(--control-h); padding-inline: 8px; border-color: transparent; background: transparent; }
+.diff-header .code-copy { min-height: var(--control-h); padding-inline: 6px; border-color: transparent; background: transparent; }
 .diff-header .code-copy:hover { background: var(--surface-hover); border-color: transparent; }
 .diff-header .code-copy.copied { background: var(--accent-wash); border-color: transparent; }
 .diff-restore-btn:hover { filter: brightness(0.95); }
