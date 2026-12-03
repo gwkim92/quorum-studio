@@ -1368,21 +1368,13 @@ function renderTasks() {
     mark.setAttribute('aria-hidden', 'true');
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
-    // 메타(5C)는 항목마다 앞에 구분점을 붙여 줄바꿈 단위로 묶습니다. 줄 처음에 오는 구분점은 styles.css가 왼쪽 밖으로 밀어 가립니다.
-    // 그래서 두 줄로 넘어가도 줄 끝이나 줄 처음에 구분점만 남지 않습니다.
-    const parts = [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ').split(' · ');
+    // 메타(5C2)는 [담당 · 상태 · 모델][·][시각] 한 줄입니다. 넘치면 styles.css가 앞 묶음만 말줄임하고 시각은 남깁니다. 전체는 title로 봅니다.
+    const metaText = [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
     const when = runDate(last?.at || task.createdAt);
     const meta = node('span', 'task-meta');
-    const items = node('span', 'task-meta-items');
-    const metaItem = content => {
-      const item = node('span', 'task-meta-item');
-      item.append(node('span', 'task-meta-sep', '·'), content);
-      return item;
-    };
-    items.append(...parts.map(part => metaItem(node('span', 'task-meta-text', part))));
-    if (when) items.append(metaItem(node('span', 'task-time', when)));
-    meta.append(items);
-    meta.title = [...parts, when].filter(Boolean).join(' · ');
+    meta.append(node('span', 'task-meta-text', metaText));
+    if (when) meta.append(node('span', 'task-meta-sep', '·'), node('span', 'task-time', when));
+    meta.title = [metaText, when].filter(Boolean).join(' · ');
     info.append(node('span', 'task-title', task.title), meta);
     if (last) {
       const who = senderName(last);
@@ -1391,7 +1383,8 @@ function renderTasks() {
       info.append(preview);
     }
     row.append(mark, info);
-    const li = node('li', 'task-item' + (splitTaskId === task.id ? ' is-selected' : ''));
+    // 확인이 필요한 줄(!: 실패·중단됨·확인 필요)은 넓은 화면에서도 이어서 지시를 늘 보입니다(5C2).
+    const li = node('li', 'task-item' + (retryable.has(task.status) ? ' needs-review' : '') + (splitTaskId === task.id ? ' is-selected' : ''));
     const followup = button('quiet-button task-followup', '이어서 지시', () => selectTarget(task.id, true));
     followup.dataset.taskId = task.id;
     followup.setAttribute('aria-label', task.title + ' 이어서 지시');

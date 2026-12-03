@@ -113,13 +113,70 @@ test('5C: 실행 상세 창에서는 달라진 파일 묶음 위 구분선을 �
   assert.match(rule(css, '#run-dialog .changes-section'), /border-top: 0;/);
 });
 
-test('5C: 작업 카드 메타는 항목마다 구분점을 앞에 붙이고, 줄 처음의 구분점은 잘라 가린다', () => {
+test('5C2: 작업 카드 메타는 한 줄 고정이고, 넘치면 담당·상태·모델 쪽만 말줄임하며 시각은 늘 보인다', () => {
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
-  assert.match(render, /node\('span', 'task-meta-sep', '·'\)/);
-  assert.match(render, /node\('span', 'task-time', when\)/);
-  assert.match(rule(css, '.task-meta'), /overflow: hidden;/);
-  assert.match(rule(css, '.task-meta-items'), /display: flex; flex-wrap: wrap; margin-left: -1\.1em;/);
-  assert.match(rule(css, '.task-meta-sep'), /width: 1\.1em;/);
+  assert.match(render, /node\('span', 'task-meta-text', metaText\)/);
+  assert.match(render, /node\('span', 'task-meta-sep', '·'\), node\('span', 'task-time', when\)/);
+  assert.match(render, /meta\.title = \[metaText, when\]\.filter\(Boolean\)\.join\(' · '\);/);
+  assert.doesNotMatch(render, /task-meta-items|task-meta-item'/, '줄바꿈용 묶음은 쓰지 않는다');
+  assert.doesNotMatch(css, /\.task-meta-items?\b/);
+  const meta = rule(css, '.task-meta');
+  assert.match(meta, /display: flex;/);
+  assert.match(meta, /white-space: nowrap;/);
+  assert.match(meta, /overflow: hidden;/);
+  assert.match(rule(css, '.task-meta-text'), /min-width: 0; overflow: hidden; text-overflow: ellipsis;/);
+  assert.match(rule(css, '.task-meta-sep'), /flex: none;/);
+  assert.match(rule(css, '.task-time'), /flex: none;/);
+});
+
+test('5C2: 이어서 지시는 621px 이상에서 올린 줄·초점 줄·확인 필요 줄에만 보이고(opacity), 620px 이하는 늘 보인다', () => {
+  const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
+  assert.match(render, /node\('li', 'task-item' \+ \(retryable\.has\(task\.status\) \? ' needs-review' : ''\)/);
+  const wide = css.slice(css.indexOf('@media (min-width: 621px) and (hover: hover)'));
+  assert.notEqual(css.indexOf('@media (min-width: 621px) and (hover: hover)'), -1);
+  assert.match(wide, /\.task-followup \{ opacity: 0;/);
+  assert.match(wide, /\.task-item:is\(:hover, :focus-within, \.needs-review\) \.task-followup \{ opacity: 1; \}/);
+  assert.doesNotMatch(wide.slice(0, wide.indexOf('\n}')), /task-followup[^}]*(display: none|visibility: hidden)/, '숨겨도 탭 순서에는 남는다');
+});
+
+test('5C2: 패널 탭 줄은 넓은 화면 상단 바와 같은 높이(--head-h)이다', () => {
+  assert.match(rule(css, '.studio-tabs'), /min-height: var\(--head-h\);/);
+  assert.match(rule(css, '.studio-tabs'), /align-content: center;/);
+});
+
+test('5C2: Diff 추가·삭제 줄 글자는 본문 색이고, 색은 줄 배경과 기호 칸에만 쓴다', () => {
+  assert.match(rule(css, '.diff-line.is-add'), /background: var\(--diff-add-bg\); color: var\(--body\);/);
+  assert.match(rule(css, '.diff-line.is-del'), /background: var\(--diff-del-bg\); color: var\(--body\);/);
+  assert.match(rule(css, '.diff-line.is-add .diff-sign'), /color: var\(--diff-add-ink\);/);
+  assert.match(rule(css, '.diff-line.is-del .diff-sign'), /color: var\(--diff-del-ink\);/);
+  assert.match(rule(css, '.diff-scroll::after'), /width: 24px;/, '오른쪽 흐림 띠는 24px');
+});
+
+test('5C2: 달라진 파일 목록은 [폴더 한 줄(앞쪽 말줄임)][파일 이름] 한 가지 방식이고 글자 시작이 같다', () => {
+  assert.match(rule(css, '.changes-list :is(li, .change-file-btn) > .path-code'), /display: block;/);
+  const dir = rule(css, '.changes-list .path-dir');
+  assert.match(dir, /display: block;/);
+  assert.match(dir, /width: calc\(100% - var\(--label-w\)\);/, 'round()를 모르는 브라우저용');
+  assert.match(dir, /width: calc\(round\(down, 100% - var\(--label-w\), 1ch\) \+ 0\.5px\);/, '폭을 글자 폭의 배수로 맞춰 말줄임표 앞 빈틈을 없앤다');
+  assert.match(rule(css, '.changes-list .path-name'), /max-width: none;/);
+  assert.match(css, /\.changes-list \.path-name:not\(:first-child\)::before \{ content: none; \}/);
+  assert.doesNotMatch(rule(css, '.changes-list .path-name'), /text-overflow/, '파일 이름은 말줄임하지 않는다');
+});
+
+test('5C2: 스플릿 보기 다시 실행 안내 상자는 입력칸과 좌우 끝이 같다(12px)', () => {
+  assert.match(css, /\.task-recovery\.split-task-recovery \{ margin: 8px 12px 0; \}/);
+  assert.match(rule(css, '.split-task-form'), /padding: 10px 12px;/);
+});
+
+test('5C2: 눌러지지 않는 강조색 글자는 --muted이고, C 선택자로 조용한 버튼에 테두리를 주지 않는다', () => {
+  assert.match(rule(css, '.message-latest'), /color: var\(--muted\);/);
+  assert.match(rule(css, '.member-state'), /color: var\(--muted\);/);
+  assert.match(rule(css, '.execution-progress div'), /color: var\(--muted\);/);
+  const zone = css.slice(css.indexOf('/* Right Context Studio Panel'), css.indexOf('/* Dialogs */'));
+  for (const [, selector, body] of zone.matchAll(/([^{}\n]*quiet-button[^{}\n]*)\{([^}]*)\}/g)) {
+    if (/\.copied|\.is-active/.test(selector)) continue;
+    assert.doesNotMatch(body, /border/, selector.trim() + '는 테두리를 바꾸지 않는다');
+  }
 });
 
 test('5C: 스플릿 보기 입력칸은 손잡이 없이 1줄에서 6줄까지 늘어난다(본문 입력 상자와 같은 방식)', () => {
