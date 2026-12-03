@@ -17,6 +17,7 @@ const block = (source, head) => {
   assert.notEqual(at, -1, head + ' 묶음이 있어야 한다');
   return source.slice(at, source.indexOf('\n}\n', at));
 };
+const narrowCss = () => block(css, '@media (max-width: 620px)');
 
 test('H1: 상단 바 폴더는 마지막 두 단계만 보이고, 줄였으면 앞에 …/를 붙인다', () => {
   assert.equal(shortPath('/Users/me/projects/checkout/web'), '…/checkout/web');
@@ -57,4 +58,28 @@ test('H1: 에이전트 줄과 진행자 선택은 상단 바 안에 있고, 좁�
   assert.match(rule(css, '.room-models'), /flex-wrap: nowrap;/, '에이전트 줄은 줄바꿈하지 않는다');
   const tiny = block(css, '@container workspace-head (max-width: 519px)');
   assert.match(tiny, /\.room-model-id \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); \}/, '아주 좁으면 모델 이름은 화면 읽기 프로그램에만 남긴다');
+});
+
+test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상자는 입력란과 도구 줄 2단이다', () => {
+  const form = html.slice(html.indexOf('<form id="composer"'), html.indexOf('</form>'));
+  const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
+  assert.ok(form.indexOf('id="draft"') < form.indexOf('<div class="composer-toolbar">'), '입력란 다음에 도구 줄이 온다');
+  assert.ok(toolbar.indexOf('id="composer-target"') < toolbar.indexOf('class="composer-left-tools"'), '대상 선택이 도구 줄 맨 앞에 있다');
+  for (const id of ['target-task', 'open-target-task', 'clear-target-task']) assert.match(toolbar, new RegExp('id="' + id + '"'), id + '는 도구 줄 안에서 그대로 쓴다');
+  assert.match(toolbar, /<label for="target-task" class="sr-only">보낼 대상<\/label>/, '이름표는 화면 읽기 프로그램에 남긴다');
+  assert.match(toolbar, /<select id="target-task" title="보낼 대상"/);
+  const select = rule(css, '.composer-target select');
+  assert.match(select, /field-sizing: content;/);
+  assert.match(select, /height: var\(--control-h\);/, '넓은 화면에서 28px(32px 이하)');
+  assert.match(narrowCss(), /\.composer-target select \{ height: var\(--touch-h-sub\);/, '620px 이하에서 40px');
+});
+
+test('C1: 대상 선택이 있으면 더 넓은 폭부터 + 버튼 뒤로 모으고, 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
+  const wide = block(css, '@container composer (max-width: 640px)');
+  assert.match(wide, /\.composer:has\(#composer-target:not\(\[hidden\]\)\) \.composer-tools-trigger \{ display: inline-grid; \}/);
+  assert.match(wide, /\.composer:has\(#composer-target:not\(\[hidden\]\)\) \.composer-toolbar \{ flex-wrap: nowrap; \}/);
+  assert.match(css, /\.composer-left-tools:not\(:has\(#mentions:not\(\[hidden\]\), #attach-image-btn:not\(\[hidden\]\), #computer-use-label:not\(\[hidden\]\)\)\) \{ display: none; \}/, '+ 묶음이 비면 + 버튼째 숨긴다');
+  assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap; \}/);
+  assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
+  assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);
 });

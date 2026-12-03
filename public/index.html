@@ -171,13 +171,6 @@
             <div id="continuation-choices"></div>
           </section>
 
-          <div id="composer-target" class="composer-target" hidden>
-            <label for="target-task">보낼 대상</label>
-            <select id="target-task" aria-describedby="mode-hint"></select>
-            <button type="button" id="open-target-task" class="quiet-button" hidden>스플릿 보기</button>
-            <button type="button" id="clear-target-task" class="quiet-button" hidden>공용으로</button>
-          </div>
-
           <div id="worktree-picker" class="worktree-picker" hidden>
             <label for="worktree-select">Git 작업 사본</label>
             <select id="worktree-select"></select>
@@ -191,6 +184,13 @@
           <textarea id="draft" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
 
           <div class="composer-toolbar">
+            <!-- 보낼 대상(C1): 도구 줄 맨 앞의 작은 선택입니다. 작업을 고르면 스플릿 보기·공용으로 버튼이 바로 옆에 붙습니다. -->
+            <div id="composer-target" class="composer-target" hidden>
+              <label for="target-task" class="sr-only">보낼 대상</label>
+              <select id="target-task" title="보낼 대상" aria-describedby="mode-hint"></select>
+              <button type="button" id="open-target-task" class="quiet-button" hidden>스플릿 보기</button>
+              <button type="button" id="clear-target-task" class="quiet-button" hidden>공용으로</button>
+            </div>
             <div class="composer-left-tools">
               <!-- 620px 이하에서는 멘션·이미지·컴퓨터 사용을 이 버튼 뒤로 모읍니다. 넓은 화면에서는 버튼을 숨기고 목록을 그대로 펼쳐 둡니다. -->
               <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용 열기"><span aria-hidden="true">+</span></button>
