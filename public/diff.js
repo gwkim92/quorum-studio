@@ -1,8 +1,61 @@
+import { splitPath } from './layout-rules.js';
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// 화면에 보일 Diff 줄입니다(D1). 파일마다 첫 @@ 앞의 머리 줄(diff --git, index, ---, +++, mode 등)은
+// 사람이 읽을 내용이 아니라서 빼고, 더한 줄·뺀 줄 수도 그 밖에서만 셉니다. Diff 복사·되돌리기는 원문(result.content)을 그대로 씁니다.
+export function diffDisplayLines(content) {
+  const lines = [];
+  let added = 0;
+  let removed = 0;
+  let inHeader = false;
+  for (const line of String(content || '').split('\n')) {
+    if (line.startsWith('diff --git ')) { inHeader = true; continue; }
+    if (line.startsWith('@@')) inHeader = false;
+    else if (inHeader || ((line.startsWith('--- ') || line.startsWith('+++ ')) && !lines.length)) continue;
+    let kind = 'is-ctx';
+    if (line.startsWith('@@')) kind = 'is-hunk';
+    else if (line.startsWith('+')) { kind = 'is-add'; added++; }
+    else if (line.startsWith('-')) { kind = 'is-del'; removed++; }
+    else if (line.startsWith('\\')) kind = 'is-meta';
+    lines.push({ kind, text: line });
+  }
+  while (lines.length && lines.at(-1).kind === 'is-ctx' && lines.at(-1).text === '') lines.pop();
+  return { lines, added, removed };
+}
+
+// 파일 경로 표시(D1): [폴더/][이름][.확장자]를 한 줄에 두고, 모자라면 이름을 둘째 줄로 내립니다(두 줄 이내).
+// 폴더가 길면 앞쪽을 말줄임하고(마지막 폴더가 보이도록), 이름이 길면 이름 가운데 끝을 줄이되 확장자는 늘 보입니다.
+// 줄바꿈은 폴더 끝의 / 뒤에서만 일어납니다. 전체 경로는 title로 봅니다.
+export function pathNode(path, className = '') {
+  const { dir, stem, ext } = splitPath(path);
+  const code = el('code', (className ? className + ' ' : '') + 'path-code');
+  code.title = path;
+  if (dir) {
+    const folder = el('span', 'path-dir');
+    const text = el('bdi', '', dir);
+    text.dir = 'ltr';
+    folder.append(text);
+    code.append(folder);
+  }
+  const name = el('span', 'path-name');
+  name.append(el('span', 'path-stem', stem));
+  if (ext) name.append(el('span', 'path-ext', ext));
+  code.append(name);
+  return code;
+}
+
+// 가로로 넘치는 Diff는 오른쪽 끝을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다.
+function watchOverflow(scroller, frame) {
+  const update = () => frame.classList.toggle('has-more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
+  scroller.addEventListener('scroll', update, { passive: true });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(update).observe(scroller);
+  requestAnimationFrame(update);
 }
 
 export function renderDiff(container, result, { onRestore, onExpand } = {}) {
@@ -14,13 +67,7 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
 
   const head = el('div', 'diff-header');
   const titleWrap = el('div', 'diff-title-wrap');
-  const fullPath = result.path || '파일';
-  const slash = fullPath.lastIndexOf('/') + 1;
-  const pathEl = el('code', 'diff-path');
-  pathEl.title = fullPath;
-  if (slash > 0) pathEl.append(el('span', 'diff-dir', fullPath.slice(0, slash)));
-  pathEl.append(el('span', 'diff-name', fullPath.slice(slash)));
-  titleWrap.append(pathEl);
+  titleWrap.append(pathNode(result.path || '파일', 'diff-path'));
 
   const kindMessages = {
     denied: '보안 정책에 따라 .env 계열 파일의 Diff는 표시하지 않습니다.',
@@ -35,13 +82,7 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
     return;
   }
 
-  const rawLines = String(result.content || '').split('\n');
-  let added = 0;
-  let removed = 0;
-  for (const line of rawLines) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++;
-    else if (line.startsWith('-') && !line.startsWith('---')) removed++;
-  }
+  const { lines, added, removed } = diffDisplayLines(result.content);
 
   const stats = el('div', 'diff-stats');
   if (result.kind === 'new') stats.append(el('span', 'diff-badge is-new', '새 파일'));
@@ -95,17 +136,13 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
 
   const body = el('div', 'diff-lines');
   const fragment = document.createDocumentFragment();
-  for (const line of rawLines) {
-    let cls = 'diff-line is-ctx';
-    if (line.startsWith('@@')) cls = 'diff-line is-hunk';
-    else if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ')) cls = 'diff-line is-meta';
-    else if (line.startsWith('+')) cls = 'diff-line is-add';
-    else if (line.startsWith('-')) cls = 'diff-line is-del';
-    fragment.append(el('div', cls, line === '' ? ' ' : line));
-  }
+  for (const { kind, text } of lines) fragment.append(el('div', 'diff-line ' + kind, text === '' ? ' ' : text));
   body.append(fragment);
+  const frame = el('div', 'diff-scroll');
+  frame.append(body);
+  watchOverflow(body, frame);
 
-  const children = [head, body];
+  const children = [head, frame];
   if (result.truncated) {
     children.push(el('p', 'field-hint diff-truncated', '파일이 커서 일부 내용만 표시했습니다.'));
   }

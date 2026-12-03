@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { shortPath } from '../public/layout-rules.js';
+import { shortPath, splitPath } from '../public/layout-rules.js';
+import { diffDisplayLines } from '../public/diff.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -108,4 +109,61 @@ test('T1: 작업 카드는 제목·메타 한 줄·마지막 메시지 한 줄�
   assert.match(rule(css, '.task-meta'), /color: var\(--muted\);[^}]*font-weight: 400;/);
   assert.match(rule(css, '.task-preview'), /text-overflow: ellipsis; white-space: nowrap;/, '마지막 메시지는 한 줄');
   assert.match(rule(css, '.task-item'), /grid-template-columns: minmax\(0, 1fr\) auto;/, '이어서 지시는 카드 오른쪽 위');
+});
+
+test('D1: Diff 화면은 파일 머리 줄(diff --git, index, ---, +++)을 빼고, 더한·뺀 줄 수도 그 밖에서만 센다', () => {
+  const raw = [
+    'diff --git a/src/app.js b/src/app.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.js',
+    '+++ b/src/app.js',
+    '@@ -1,3 +1,3 @@',
+    ' keep',
+    '-old',
+    '+new',
+    '--- 본문에서 지운 줄',
+    'diff --git a/b.txt b/b.txt',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/b.txt',
+    '@@ -0,0 +1 @@',
+    '+hello',
+    '\\ No newline at end of file',
+    '',
+  ].join('\n');
+  const { lines, added, removed } = diffDisplayLines(raw);
+  assert.deepEqual(lines.map(line => line.text), ['@@ -1,3 +1,3 @@', ' keep', '-old', '+new', '--- 본문에서 지운 줄', '@@ -0,0 +1 @@', '+hello', '\\ No newline at end of file']);
+  assert.deepEqual(lines.map(line => line.kind), ['is-hunk', 'is-ctx', 'is-del', 'is-add', 'is-del', 'is-hunk', 'is-add', 'is-meta']);
+  assert.equal(added, 2);
+  assert.equal(removed, 2, '@@ 뒤의 --- 로 시작하는 줄은 지운 줄로 센다');
+  assert.deepEqual(diffDisplayLines('--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b').lines.map(line => line.text), ['@@ -1 +1 @@', '-a', '+b'], 'diff --git 없는 형식도 머리를 뺀다');
+  assert.deepEqual(diffDisplayLines('').lines, []);
+});
+
+test('D1: Diff 복사·되돌리기는 화면 줄이 아니라 원문을 그대로 쓴다', () => {
+  const diff = readFileSync(new URL('../public/diff.js', import.meta.url), 'utf8');
+  assert.match(diff, /navigator\.clipboard\.writeText\(result\.content \|\| ''\)/);
+  assert.match(diff, /onRestore\(result\.path\)/);
+});
+
+test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀면 흐림을 없앤다', () => {
+  const diff = readFileSync(new URL('../public/diff.js', import.meta.url), 'utf8');
+  assert.match(diff, /frame\.classList\.toggle\('has-more-right', scroller\.scrollLeft \+ scroller\.clientWidth < scroller\.scrollWidth - 1\)/);
+  const fade = rule(css, '.diff-scroll::after');
+  assert.match(fade, /width: 28px; background: linear-gradient\(to right, transparent, var\(--surface-code\)\); pointer-events: none; opacity: 0;/);
+  assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
+  assert.match(rule(css, '.diff-restore-btn'), /margin-left: 10px;/, '되돌리기는 다른 버튼과 16px(간격 6px + 10px) 떨어진다');
+});
+
+test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장자는 늘 보이고 두 줄 이내다', () => {
+  assert.deepEqual(splitPath('src/features/a/expiry-normalizer.test.js'), { dir: 'src/features/a/', stem: 'expiry-normalizer.test', ext: '.js' });
+  assert.deepEqual(splitPath('README'), { dir: '', stem: 'README', ext: '' });
+  assert.deepEqual(splitPath('config/.env'), { dir: 'config/', stem: '.env', ext: '' }, '점으로 시작하는 이름은 확장자가 없다');
+  assert.deepEqual(splitPath('a/b.'), { dir: 'a/', stem: 'b.', ext: '' });
+  assert.match(rule(css, '.path-code'), /display: flex; flex-wrap: wrap;/);
+  assert.match(rule(css, '.path-dir'), /text-overflow: ellipsis; direction: rtl;/, '폴더는 앞쪽을 말줄임한다');
+  assert.match(rule(css, '.path-ext'), /flex: none;/, '확장자는 줄이지 않는다');
+  assert.match(app, /return pathNode\(path\);/, '변경 파일 목록도 Diff 머리와 같은 규칙을 쓴다');
+  assert.match(html, /<h4>달라진 파일<\/h4>/);
+  assert.doesNotMatch(html, /클릭하여 Diff 보기/);
 });

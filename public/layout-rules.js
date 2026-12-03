@@ -36,6 +36,17 @@ export function shortPath(path) {
   return parts.length <= 2 ? value : '…/' + parts.slice(-2).join('/');
 }
 
+// 파일 경로를 폴더·이름·확장자로 나눕니다(D1). 화면에서는 이름과 확장자를 늘 보이고 폴더만 줄입니다.
+// 점으로 시작하는 이름(.env 등)은 확장자 없이 이름 전체로 봅니다.
+export function splitPath(path) {
+  const value = String(path || '');
+  const slash = value.lastIndexOf('/') + 1;
+  const name = value.slice(slash);
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot) : '';
+  return { dir: value.slice(0, slash), stem: ext ? name.slice(0, dot) : name, ext };
+}
+
 // 입력 영역 아래 상태 줄에 보일 실행 단계입니다. 진행 중이면 비웁니다(진행 상황은 다른 곳에서 보입니다).
 // 실패·일부 실패·중단으로 끝난 실행은 대화에 그 실행의 실패 안내(실패한 응답·중단된 응답·오류 알림)가 이미 있으면
 // 같은 내용을 다시 적지 않으려고 비웁니다. 대화에서 찾지 못하면 지금처럼 단계를 보입니다.

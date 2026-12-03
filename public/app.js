@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { renderDiff } from './diff.js';
+import { pathNode, renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
@@ -1912,16 +1912,8 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
 
 // 좁은 패널에서 경로가 글자 중간이 아니라 / 뒤에서 줄바꿈되게 합니다.
 function pathCode(path) {
-  // 경로 조각마다 줄바꿈을 막고(-, . 에서도 끊기지 않게) 조각 사이 / 뒤에만 줄바꿈 자리를 둡니다.
-  // 한 조각이 패널보다 길면 그 조각만 말줄임표로 줄이고, 전체 경로는 title로 봅니다.
-  const code = node('code', 'path-code');
-  code.title = path;
-  path.split('/').forEach((part, index, parts) => {
-    const last = index === parts.length - 1;
-    code.append(node('span', 'path-seg' + (last ? ' is-name' : ''), last ? part : part + '/'));
-    if (!last) code.append(document.createElement('wbr'));
-  });
-  return code;
+  // 폴더는 앞쪽을 줄이고 이름·확장자는 늘 보이며, 두 줄 이내입니다(D1). 규칙은 Diff 머리의 경로와 같습니다(diff.js).
+  return pathNode(path);
 }
 
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
