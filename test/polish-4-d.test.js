@@ -49,7 +49,8 @@ test('D: 컴퓨터 사용은 이름 왼쪽, 켜짐·꺼짐 스위치 오른쪽�
   assert.match(track, /width: 30px;/);
   assert.match(track, /height: 18px;/);
   assert.match(track, /border-radius: 999px;/);
-  assert.match(track, /margin-left: auto;/, '스위치는 줄 오른쪽 끝');
+  // 풀 리뉴얼: 모든 [role="switch"] 스위치가 공통 30×18 규칙을 쓰고, margin-left: auto는 입력 도구 목록 안 스위치에만 둔다.
+  assert.match(css, /\.composer-tools \.computer-option input \{ margin-left: auto; \}/, '스위치는 줄 오른쪽 끝');
   assert.match(rule(css, '.composer-tools .computer-option input::before'), /clip-path: none;/, '체크 표시 대신 둥근 손잡이');
   assert.match(rule(css, '.composer-tools .computer-option input:checked::before'), /transform: translateX\(6px\);/);
   assert.match(app, /\$\('computer-use'\)\.onchange = \(\) => renderComposer\(\);/, '켜고 끄는 동작은 그대로');

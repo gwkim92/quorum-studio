@@ -46,7 +46,8 @@ test('C: 파일을 고르면 Diff가 보이게 스크롤하고, 패널의 Diff �
   assert.match(app, /const scroller = viewer\.closest\('\.studio-pane, \.run-content'\);/);
   assert.match(app, /const anchors = \[listEl\.closest\('\.changes-section'\), listEl\.querySelector\('\.change-file-btn\.is-active'\)\]\.filter\(Boolean\);/, '달라진 파일 제목, 안 되면 고른 파일 줄을 위쪽에 남긴다');
   assert.match(app, /if \(shown >= area\.height \/ 2\) break;/);
-  assert.match(css, /#studio-diff-viewer \.diff-lines \{ max-height: max\(240px, calc\(100dvh - 300px\)\); \}/);
+  // 풀 리뉴얼: 기록 · Diff 탭이 드릴다운으로 전환되어 Diff 뷰어 최대 높이를 더 넉넉히 확보한다.
+  assert.match(css, /#studio-diff-viewer \.diff-lines \{ max-height: max\(280px, calc\(100dvh - 240px\)\); \}/);
 });
 
 test('C: 아래 끝에 걸린 Diff는 24px 흐림 띠로 끝난다(Diff 안, 패널 탭 칸, 실행 기록 창)', () => {

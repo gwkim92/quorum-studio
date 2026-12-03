@@ -141,6 +141,55 @@ function node(tag, klass, text) {
   return item;
 }
 
+function svgIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const attrs = kind === 'ellipsis'
+    ? [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['fill', 'currentColor'], ['aria-hidden', 'true'], ['focusable', 'false']]
+    : [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true'], ['focusable', 'false']];
+  for (const [k, v] of attrs) svg.setAttribute(k, v);
+  if (kind === 'ellipsis') {
+    for (const cx of ['3.5', '8', '12.5']) {
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', cx);
+      c.setAttribute('cy', '8');
+      c.setAttribute('r', '1.2');
+      svg.append(c);
+    }
+    return svg;
+  }
+  if (kind === 'branch') {
+    for (const [cx, cy] of [['5', '3.5'], ['11', '5.5'], ['5', '12.5']]) {
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', cx);
+      c.setAttribute('cy', cy);
+      c.setAttribute('r', '1.5');
+      svg.append(c);
+    }
+    for (const d of ['M5 5v6', 'M11 7v1a2.5 2.5 0 0 1-2.5 2.5H5']) {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.append(p);
+    }
+    return svg;
+  }
+  const paths = {
+    close: ['m4 4 8 8', 'M12 4l-8 8'],
+  }[kind] || [];
+  for (const d of paths) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function openModal(dialog) {
+  if (!dialog || dialog.open) return;
+  dialog.showModal();
+  if (!dialog.querySelector('[autofocus]')) dialog.focus({ preventScroll: true });
+}
+
 function button(klass, text, action) {
   const item = node('button', klass, text);
   item.type = 'button';
@@ -242,7 +291,7 @@ function openImageModal(src, title) {
   img.src = src;
   img.alt = title || '첨부 이미지 미리보기';
   statusText($('image-dialog-title'), title || '첨부 이미지');
-  if (!dialog.open) dialog.showModal();
+  openModal(dialog);
 }
 
 function renderAttachmentsStrip() {
@@ -266,11 +315,12 @@ function renderAttachmentsStrip() {
     preview.append(img);
     const label = node('span', 'attachment-name', att.name);
     label.title = att.name;
-    const removeBtn = button('attachment-remove', '×', () => {
+    const removeBtn = button('attachment-remove', undefined, () => {
       pendingAttachments = pendingAttachments.filter((_, i) => i !== index);
       renderAttachmentsStrip();
       renderComposer();
     });
+    removeBtn.append(svgIcon('close'));
     removeBtn.setAttribute('aria-label', att.name + ' 첨부 제거');
     chip.append(preview, label, removeBtn);
     return chip;
@@ -664,8 +714,7 @@ function messageNode(item, enableActions = false) {
     menu.type = 'button';
     menu.setAttribute('popovertarget', actions.id);
     menu.setAttribute('aria-label', sheetName + ' 동작 열기');
-    menu.append(node('span', '', '⋯'));
-    menu.firstChild.setAttribute('aria-hidden', 'true');
+    menu.append(svgIcon('ellipsis'));
     head.append(menu, actions);
   }
 
@@ -1186,9 +1235,10 @@ function renderMembers() {
   const countBadge = document.querySelector('#studio-pane-team .members-section .count');
   if (countBadge) statusText(countBadge, room && !room.demo ? `${enabled.length}/${agentIds.length}` : String(agentIds.length));
   const models = agentIds.map(id => roomModel(id) || (!room?.demo && byId(links, id)?.defaultModel));
+  const activeProfiles = agentIds.map(id => (!room?.demo && byId(links, id)?.profile?.name) || '');
   const contexts = agentIds.map(id => (!room?.demo ? room?.contexts?.[id] : null) || null);
   const sessions = agentIds.map(id => Boolean(!room?.demo && hasSharedSession(room, id)));
-  const signature = JSON.stringify([states, models, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
+  const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     // 다시 그려도 펼친 카드와 초점(펼침 줄)은 그대로 둡니다.
@@ -1248,7 +1298,8 @@ function renderMembers() {
       moreSummary.setAttribute('aria-label', person.name + ' 모델 · 컨텍스트 보기');
       moreSummary.title = person.name + ' 모델 · 컨텍스트';
       const moreBody = node('div', 'member-more-body');
-      moreBody.append(node('p', 'member-detail', [person.product, modelText(models[index])].filter(Boolean).join(' · ')));
+      const profileNote = activeProfiles[index] && activeProfiles[index] !== '기본' ? '계정: ' + activeProfiles[index] : '';
+      moreBody.append(node('p', 'member-detail', [person.product, profileNote, modelText(models[index])].filter(Boolean).join(' · ')));
       more.append(moreSummary, moreBody);
 
       if (!room?.demo) {
@@ -1263,7 +1314,7 @@ function renderMembers() {
         modelInput.value = preferred[id] || '';
         modelInput.disabled = isRunning || sending;
         modelInput.setAttribute('aria-label', person.name + ' 우선 모델');
-        const applyBtn = node('button', 'member-reset', '적용');
+        const applyBtn = node('button', 'quiet-button member-reset', '적용');
         applyBtn.type = 'submit';
         applyBtn.disabled = isRunning || sending;
         modelForm.addEventListener('submit', event => {
@@ -1295,7 +1346,7 @@ function renderMembers() {
           extras.append(ctxWrap);
         }
         if (sessions[index]) {
-          const resetBtn = button('member-reset', '세션 초기화', () => resetSession({ agent: id }));
+          const resetBtn = button('quiet-button member-reset', '세션 초기화', () => resetSession({ agent: id }));
           resetBtn.disabled = isRunning || sending;
           resetBtn.setAttribute('aria-label', person.name + ' 공용 CLI 세션 초기화');
           extras.append(resetBtn);
@@ -1321,6 +1372,28 @@ function renderMembers() {
     room?.demo ? '데모 방에서는 규칙 편집을 지원하지 않습니다.' : room?.notes || '프로젝트 규칙이 아직 없습니다.');
   const inlineSettingsBtn = $('open-settings-inline');
   if (inlineSettingsBtn) inlineSettingsBtn.hidden = !room || room.demo;
+
+  const summaryEl = $('studio-workspace-summary');
+  const fieldsEl = $('studio-workspace-fields');
+  if (summaryEl && fieldsEl) {
+    summaryEl.hidden = !room;
+    if (room) {
+      const coordName = people[room.coordinator]?.name || '코덱';
+      const rows = [
+        ['기본 진행자', coordName],
+        ['방 유형', room.demo ? '체험 데모' : room.workspace ? shortPath(room.workspace) : '폴더 미지정', room.workspace || ''],
+        ...(gitInfo?.isGit && gitInfo.branch ? [['Git 브랜치', gitInfo.branch]] : []),
+        ['활성 참여자', enabled.map(id => people[id].name).join(' · ')],
+      ];
+      fieldsEl.replaceChildren(...rows.map(([term, value, full]) => {
+        const row = node('div');
+        const dd = node('dd', '', value);
+        if (full) dd.title = full;
+        row.append(node('dt', '', term), dd);
+        return row;
+      }));
+    }
+  }
 }
 
 function renderTasks() {
@@ -1953,7 +2026,7 @@ function showPlan() {
     item.append(pick, instruction);
     return item;
   }));
-  $('plan-dialog').showModal();
+  openModal($('plan-dialog'));
   renderPlan();
 }
 
@@ -2109,16 +2182,20 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
     const label = changeLabel(file);
+    const badgeClass = label === '새 파일' ? 'change-badge is-add'
+      : label === '삭제' ? 'change-badge is-del'
+      : label === '변경 해소' ? 'change-badge is-cleared'
+      : 'change-badge is-mod';
     // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
     li.className = 'is-label-' + label.length;
     if (!room.demo && room.workspace && file.after) {
       const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
       btn.dataset.path = file.path;
       btn.title = file.path + ' · ' + label;
-      btn.append(pathCode(file.path), node('span', '', label));
+      btn.append(pathCode(file.path), node('span', badgeClass, label));
       li.append(btn);
     } else {
-      li.append(pathCode(file.path), node('span', '', label));
+      li.append(pathCode(file.path), node('span', badgeClass, label));
     }
     return li;
   }));
@@ -2156,8 +2233,10 @@ for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-tog
 
 function renderStudioRunDetail() {
   const detail = $('studio-run-detail');
+  const section = $('history-section');
   const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
   detail.hidden = !run;
+  if (section) section.hidden = Boolean(run);
   if (!run) return;
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const elapsed = duration >= 0 ? '소요 ' + elapsedLabel(duration) : '';
@@ -2189,7 +2268,7 @@ function renderHistory() {
       const row = button('history-card' + (selectedRunId === run.id ? ' is-selected' : ''), undefined, () => {
         selectedRunId = run.id;
         renderHistory();
-        renderStudioRunDetail();
+        $('studio-pane-history').scrollTop = 0;
       });
       const line = node('span', 'history-main');
       line.append(node('strong', 'history-request', run.request || modeNames[run.mode]),
@@ -2231,7 +2310,7 @@ function showRun(run) {
     viewerEl: $('run-diff-viewer'),
     isModal: true,
   });
-  $('run-dialog').showModal();
+  openModal($('run-dialog'));
 }
 
 function setRunSearchStatus(message, error = false) {
@@ -2369,7 +2448,14 @@ function render(force = false) {
   $('open-settings').hidden = room.demo;
   const branchPill = $('git-branch-pill');
   branchPill.hidden = !(gitInfo?.isGit && gitInfo.branch);
-  if (!branchPill.hidden) statusText(branchPill, '⎇ ' + gitInfo.branch);
+  if (!branchPill.hidden) {
+    if (branchPill.dataset.branch !== gitInfo.branch) {
+      branchPill.dataset.branch = gitInfo.branch;
+      branchPill.replaceChildren(svgIcon('branch'), document.createTextNode(gitInfo.branch));
+    }
+  } else {
+    branchPill.dataset.branch = '';
+  }
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
   $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
@@ -2656,10 +2742,11 @@ function showTask(id, trigger, pastStatus) {
   sessionRunStatus = pastStatus;
   taskReturnFocus = trigger;
   $('task-draft').value = savedDraft(draftScope(room.id, id));
+  fitDraft($('task-draft'));
   $('task-write').checked = false;
   $('task-computer-use').checked = false;
   $('task-error').textContent = '';
-  $('task-dialog').showModal();
+  openModal($('task-dialog'));
   renderTask(true);
 }
 
@@ -3335,7 +3422,7 @@ async function refreshStorage(create = false) {
 
 function showStorage(event) {
   storageOpener = event.currentTarget;
-  $('storage-dialog').showModal();
+  openModal($('storage-dialog'));
   togglePanel(null);
   refreshStorage();
 }
@@ -3389,6 +3476,10 @@ $('split-task-back').onclick = () => {
   splitTaskId = '';
   renderTasks();
   renderSplitTask();
+};
+$('studio-run-back').onclick = () => {
+  selectedRunId = '';
+  renderHistory();
 };
 $('split-task-popout').onclick = event => showTask(splitTaskId, event.currentTarget);
 $('split-reset-session').onclick = () => resetSession({ taskId: splitTaskId });
@@ -3485,14 +3576,14 @@ document.addEventListener('keydown', event => {
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {
   $('create-error').textContent = '';
-  $('create-dialog').showModal();
+  openModal($('create-dialog'));
 };
 function showUsage() {
-  $('connection-dialog').showModal();
+  openModal($('connection-dialog'));
   refreshConnections(false, true);
   renderConnections();
 }
-$('open-connections').onclick = showUsage;
+if ($('open-connections')) $('open-connections').onclick = showUsage;
 $('sidebar-engines').onclick = showUsage;
 $('open-usage').onclick = showUsage;
 $('refresh-connections').onclick = () => refreshConnections(true, true);
@@ -3536,7 +3627,7 @@ function openSettingsModal() {
     : '다른 프로젝트를 연결하려면 새 채팅방을 만드세요.';
   $('settings-error').textContent = '';
   $('delete-room').disabled = running() || sending;
-  $('settings-dialog').showModal();
+  openModal($('settings-dialog'));
 }
 $('open-settings').onclick = openSettingsModal;
 $('open-settings-inline').onclick = openSettingsModal;
@@ -3872,6 +3963,7 @@ $('draft').addEventListener('blur', () => {
   }, 120);
 });
 $('task-draft').addEventListener('input', () => {
+  fitDraft($('task-draft'));
   if (!room || !taskById(sessionTaskId)) return;
   const value = $('task-draft').value;
   keepDraft(draftScope(room.id, sessionTaskId), value);

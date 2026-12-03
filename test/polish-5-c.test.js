@@ -95,7 +95,9 @@ test('5C: Diff 줄은 옛 번호·새 번호·기호·내용 칸이고, 번호�
 
 test('5C: Diff 도구 줄 버튼은 모두 조용한 버튼이고 되돌리기와 높이가 같다', () => {
   assert.match(diff, /el\('button', 'quiet-button diff-copy', 'Diff 복사'\)/);
-  assert.match(diff, /el\('button', 'quiet-button diff-expand', '크게 보기 ⤢'\)/);
+  // 풀 리뉴얼: 크게 보기 버튼도 ⤢ 기호 대신 .quiet-button.has-icon + 인라인 SVG 아이콘을 쓴다.
+  assert.match(diff, /el\('button', 'quiet-button has-icon diff-expand'\)/);
+  assert.match(diff, /popoutIcon\(\)/);
   assert.doesNotMatch(diff, /code-copy/, 'Diff 머리에는 코드 블록 복사 버튼 모양을 쓰지 않는다');
   assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\);/, '조용한 버튼 기본 높이(D)');
   assert.match(rule(css, '.diff-restore-btn'), /min-height: var\(--control-h\);/, '되돌리기도 같은 28px');
@@ -103,7 +105,8 @@ test('5C: Diff 도구 줄 버튼은 모두 조용한 버튼이고 되돌리기�
 });
 
 test('5C: 패널·스플릿 보기의 글자 버튼은 조용한 버튼이고 ← 목록은 아이콘 버튼이다', () => {
-  assert.match(html, /<button type="button" class="quiet-button has-icon" id="split-task-back"><svg [^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg>목록<\/button>/);
+  // 풀 리뉴얼: 목록 글자를 <span>목록</span>으로 감싸 아이콘 간격을 맞춘다.
+  assert.match(html, /<button type="button" class="quiet-button has-icon" id="split-task-back"><svg [^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg><span>목록<\/span><\/button>/);
   assert.doesNotMatch(html, /style="/, '인라인 style을 쓰지 않는다(CSP)');
   assert.match(app, /button\('quiet-button task-followup', '이어서 지시'/);
   assert.doesNotMatch(rule(css, '.task-followup'), /border|background|color/, '이어서 지시는 조용한 버튼 모양을 덮어쓰지 않는다');

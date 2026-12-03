@@ -7,6 +7,18 @@ function el(tag, className, text) {
   return node;
 }
 
+function popoutIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) {
+    svg.setAttribute(k, v);
+  }
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M9.5 2.75h3.75V6.5M13.25 2.75 7.75 8.25M7 3.5H4.25A1.5 1.5 0 0 0 2.75 5v6.75a1.5 1.5 0 0 0 1.5 1.5H11a1.5 1.5 0 0 0 1.5-1.5V9');
+  svg.append(path);
+  return svg;
+}
+
 // 화면에 보일 Diff 줄입니다(D1). 파일마다 첫 @@ 앞의 머리 줄(diff --git, index, ---, +++, mode 등)은
 // 사람이 읽을 내용이 아니라서 빼고, 더한 줄·뺀 줄 수도 그 밖에서만 셉니다. Diff 복사·되돌리기는 원문(result.content)을 그대로 씁니다.
 export function diffDisplayLines(content) {
@@ -185,9 +197,10 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   const right = el('div', 'diff-header-actions');
   right.append(stats, copyBtn);
   if (typeof onExpand === 'function') {
-    const expandBtn = el('button', 'quiet-button diff-expand', '크게 보기 ⤢');
+    const expandBtn = el('button', 'quiet-button has-icon diff-expand');
     expandBtn.type = 'button';
     expandBtn.title = '실행 기록 창에서 이 Diff를 넓게 봅니다';
+    expandBtn.append(el('span', '', '크게 보기'), popoutIcon());
     expandBtn.addEventListener('click', () => onExpand(result.path));
     right.append(expandBtn);
   }

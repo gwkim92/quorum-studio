@@ -24,7 +24,8 @@ test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이
   assert.match(base, /background: var\(--quiet-fill\);/, '쉬는 상태 배경으로 라벨과 구분');
   assert.match(base, /border-radius: 6px;/);
   assert.match(base, /font-size: 12\.5px;/);
-  assert.match(base, /font-weight: 640;/);
+  // 풀 리뉴얼: 12.5px 한글 뭉침을 없애기 위해 font-weight를 580으로 다듬었다.
+  assert.match(base, /font-weight: 580;/);
   const hover = rule(css, '.quiet-button:hover:not(:disabled)');
   assert.match(hover, /background: var\(--surface-hover\);/);
   assert.match(hover, /color: var\(--ink\);/);
@@ -69,11 +70,11 @@ test('5D: 작업을 대상으로 고르면 좁은 화면에서 고를 수 없는
   assert.match(app, /btn\.disabled = Boolean\(opt\?\.disabled\);/, '꺼짐은 계속 disabled로 전한다');
 });
 
-test('5D: 작업을 대상으로 고른 입력 영역은 세 줄 틈과 여백을 줄이고 둘째 줄을 40px로 둔다', () => {
-  assert.match(narrowCss, /\.composer:has\(#clear-target-task:not\(\[hidden\]\)\) \{ padding-block: 4px; \}/);
-  assert.match(narrowCss, /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ gap: 4px 3px; padding-top: 0; \}/);
-  assert.match(rule(narrowCss, targeted + ' .primary.send'), /margin-block: -2px;/, '보내기는 44px 그대로 두고 줄 밖으로 2px씩 낸다');
-  assert.match(rule(narrowCss, targeted + ' .mode-segment'), /margin-block: -1px;/);
+test('5D: 작업을 대상으로 고른 입력 영역은 음수 여백 없이 구분선과 여백으로 두 줄을 나눈다', () => {
+  // 풀 리뉴얼: 음수 여백(-2px/-1px)으로 두 줄이 몰리던 문제를 없애고 대상 줄 아래 구분선으로 분리했다.
+  assert.match(narrowCss, /\.composer:has\(#clear-target-task:not\(\[hidden\]\)\) \{ padding-block: 6px; \}/);
+  assert.match(narrowCss, /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap; gap: 6px 4px; padding-top: 4px; \}/);
+  assert.match(narrowCss, /\.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \.composer-target \{ flex: 1 1 100%; padding-bottom: 6px; border-bottom: 1px solid var\(--line\); \}/);
   assert.match(narrowCss, /\.composer-target button \{ min-height: var\(--touch-h-sub\); \}/, '스플릿 보기·공용으로는 40px 조용한 버튼');
 });
 

@@ -78,7 +78,8 @@ test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상
 test('C1: 대상 선택이 있어도 도구 줄은 한 줄이고(4차 D: + 버튼은 늘 보임), 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
   assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
   assert.match(css, /\.composer-left-tools:not\(:has\(#mentions:not\(\[hidden\]\), #attach-image-btn:not\(\[hidden\]\), #computer-use-label:not\(\[hidden\]\)\)\) \{ display: none; \}/, '+ 묶음이 비면 + 버튼째 숨긴다');
-  assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap; \}/);
+  // 풀 리뉴얼: 좁은 화면 작업 대상 도구 줄은 gap·padding-top을 함께 주므로 flex-wrap 선언만 확인한다.
+  assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap;/);
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
   assert.match(app, /\$\('clear-target-task'\)\.hidden = !task;/);
 });
