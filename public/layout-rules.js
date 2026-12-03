@@ -178,7 +178,8 @@ export function taskCount(list = []) {
   return '과제 ' + current + '/' + list.length;
 }
 
-// 상태 상자의 과제 한 줄입니다. 가운데 칸은 [제목] · [지금 하는 일 또는 상태], 오른쪽 칸은 최근 신호(진행 중) 또는 걸린 시간(끝남)입니다.
+// 상태 상자의 과제 한 줄입니다. 가운데 칸은 [제목] · [지금 하는 일 또는 상태(끝난 과제는 '완료 15초'처럼 걸린 시간까지)],
+// 오른쪽 칸은 진행 중일 때의 최근 신호뿐입니다.
 // order: 1부터 센 과제 차례, progress: 그 담당자의 run.progress(이 과제의 것일 때만 씁니다), duration: 끝난 과제의 걸린 시간 글자.
 export function taskRow({ task, order, progress, live = true, duration = '' }) {
   const state = taskState(task, live);
@@ -188,7 +189,7 @@ export function taskRow({ task, order, progress, live = true, duration = '' }) {
     row.activity = activityParts(own) || { label: taskStateLabels.running, target: null, after: '' };
     row.signal = Boolean(own);
   } else if (state === 'queued') row.status = order + '번째 차례';
-  else if (state !== 'skipped') row.note = duration;
+  else if (state !== 'skipped' && duration) row.status += ' ' + duration;
   return row;
 }
 
@@ -219,6 +220,8 @@ export function taskCard({ task, order, total, live = true, progress, entry, res
   const card = {
     state, title: String(task.title || ''), order: total > 1 ? order + '/' + total : '',
     badge: taskStateLabels[state], trace: [], preview: '', active: state === 'running',
+    // 시작하지 않은 과제의 하위 세션은 비어 있으므로 스플릿 보기를 두지 않습니다.
+    openable: state !== 'queued' && state !== 'skipped',
   };
   if (state === 'queued') card.badge = '대기 · ' + order + '번째 차례';
   if (state === 'running') {
@@ -226,8 +229,9 @@ export function taskCard({ task, order, total, live = true, progress, entry, res
     card.badge = own?.label && !endedKinds.has(own.kind) && own.kind !== 'queued' ? own.label : taskStateLabels.running;
   }
   const trace = Array.isArray(entry?.trace) ? entry.trace : [];
+  // 지난 활동은 '파일 수정'처럼 '중' 없이 씁니다(provider마다 '파일 수정 중'·'파일 수정'으로 달라서 맞춥니다). 지금 하는 일은 배지 하나로만 보입니다.
   card.trace = trace.slice(-traceLines).map(item => ({
-    label: String(item?.label || ''),
+    label: String(item?.label || '').replace(/\s*중$/u, ''),
     target: activityTarget(item?.detail, item?.kind),
     at: String(item?.at || ''),
   })).filter(item => item.label);

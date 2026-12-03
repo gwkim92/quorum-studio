@@ -1379,7 +1379,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .live-task-box > .trace-list { max-height: none; overflow: visible; }
 .live-task-trace > .trace-item { min-width: 0; }
 .live-task-trace .trace-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-.live-task-trace .trace-label { font-weight: 620; }
+.live-task-trace .trace-label { font-weight: 620; color: var(--muted); }
 .live-task-preview {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -1620,7 +1620,7 @@ function renderProgressTimes() {
       continue;
     }
     const elapsed = elapsedLabel(now - timestamp);
-    const labels = { run: '경과 ' + elapsed, queued: elapsed + '째', signal: '최근 신호 ' + elapsed + ' 전', 'signal-short': elapsed + ' 전' };
+    const labels = { run: '경과 ' + elapsed, queued: elapsed + '째', task: elapsed + '째', signal: '최근 신호 ' + elapsed + ' 전', 'signal-short': elapsed + ' 전' };
     statusText(element, labels[element.dataset.age]);
   }
 }
@@ -1708,6 +1708,7 @@ function agentLiveRow(id, activity) {
   status.append(doing);
   const age = node('span', 'run-live-age');
   setActivityAge(age, activity);
+  if (narrowScreen.matches && age.dataset.age === 'signal') age.dataset.age = 'signal-short';
   row.title = people[id].name + ' · ' + (phase ? phase + ' · ' : '') + activityText(parts) + (parts.target ? '\n' + parts.target.title : '');
   row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
   return row;
@@ -1724,14 +1725,11 @@ function taskLiveRow({ id, task, progress, row: data }) {
   const age = node('span', 'run-live-age');
   if (data.signal) {
     setActivityAge(age, progress);
-    // 620px 이하에서는 과제 줄의 최근 신호를 '2초 전'으로 줄여 지금 하는 일에 폭을 줍니다(전체는 줄의 title).
+    // 620px 이하에서는 최근 신호를 '2초 전'으로 줄여 지금 하는 일에 폭을 줍니다(참여자 줄도 같게, 전체는 줄의 title).
     if (narrowScreen.matches && age.dataset.age === 'signal') age.dataset.age = 'signal-short';
-  } else {
-    age.hidden = !data.note;
-    age.textContent = data.note;
-  }
+  } else age.hidden = true;
   const now = data.activity ? activityText(data.activity) : data.status;
-  row.title = [people[id].name, data.title, now, data.note].filter(Boolean).join(' · ') + (data.activity?.target ? '\n' + data.activity.target.title : '');
+  row.title = [people[id].name, data.title, now].filter(Boolean).join(' · ') + (data.activity?.target ? '\n' + data.activity.target.title : '');
   row.dataset.taskId = task.id;
   row.append(node('span', 'run-live-agent-name', people[id].name), status, age);
   return row;
@@ -1799,8 +1797,9 @@ function renderLiveTasks(follow = false) {
     statusText(state, card.badge);
     state.classList.toggle('is-idle', !card.active);
     const age = item.querySelector('.live-task-age');
+    // 카드의 시간은 이 과제를 시작한 뒤 흐른 시간('7초째')입니다. 상태 상자 머리줄의 '경과'(요청 전체)와 이름을 나눕니다.
     age.hidden = !card.active || !entry?.at;
-    age.dataset.age = 'run';
+    age.dataset.age = 'task';
     age.dataset.timestamp = age.hidden ? '' : entry.at;
     const trace = item.querySelector('.live-task-trace');
     trace.hidden = !card.trace.length;
@@ -1822,6 +1821,7 @@ function renderLiveTasks(follow = false) {
     statusText(preview, card.preview);
     preview.hidden = !card.preview;
     item.querySelector('.live-task-box').hidden = trace.hidden && preview.hidden;
+    item.querySelector('.message-task').hidden = !card.openable;
   }
   for (const [, item] of cached) item.remove();
   area.hidden = !cards.length;

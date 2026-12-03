@@ -84,9 +84,10 @@ test('상태 상자의 과제 줄: 진행 중은 지금 하는 일, 대기는 �
   assert.equal(activityText(other.activity), '진행 중');
   assert.equal(other.signal, false);
   assert.deepEqual(pick(taskRow({ task: task('queued'), order: 3 })), { state: 'queued', status: '3번째 차례', note: '' });
-  assert.deepEqual(pick(taskRow({ task: task('done'), order: 1, duration: '2분 13초' })), { state: 'done', status: '완료', note: '2분 13초' });
-  assert.deepEqual(pick(taskRow({ task: task('error'), order: 2, duration: '40초' })), { state: 'failed', status: '실패', note: '40초' });
-  assert.deepEqual(pick(taskRow({ task: task('stopped'), order: 2, duration: '5초' })), { state: 'stopped', status: '중단됨', note: '5초' });
+  assert.deepEqual(pick(taskRow({ task: task('done'), order: 1, duration: '2분 13초' })), { state: 'done', status: '완료 2분 13초', note: '' });
+  assert.deepEqual(pick(taskRow({ task: task('error'), order: 2, duration: '40초' })), { state: 'failed', status: '실패 40초', note: '' });
+  assert.deepEqual(pick(taskRow({ task: task('stopped'), order: 2, duration: '5초' })), { state: 'stopped', status: '중단됨 5초', note: '' });
+  assert.equal(taskRow({ task: task('done'), order: 1 }).status, '완료', '걸린 시간을 모르면 상태만');
   assert.deepEqual(pick(taskRow({ task: task('stopped', { attempts: 0 }), order: 3 })), { state: 'skipped', status: '시작 전 중단', note: '' });
 });
 const pick = ({ state, status, note }) => ({ state, status, note });
@@ -107,7 +108,7 @@ test('쓰는 중인 글은 끝부분만 남기고 앞을 줄인다', () => {
 });
 
 test('과제 카드는 대기 → 진행 중 → (결과 메시지로 바뀜) 순서로 바뀌고, 시작 못 한 과제는 시작 전 중단으로 남는다', () => {
-  const trace = [1, 2, 3, 4, 5].map(n => ({ kind: n === 5 ? 'editing' : 'reading', label: '파일 확인', detail: '/repo/f' + n + '.js', at: '2026-12-03T01:00:0' + n + '.000Z' }));
+  const trace = [1, 2, 3, 4, 5].map(n => ({ kind: n === 5 ? 'editing' : 'reading', label: n % 2 ? '파일 확인 중' : '파일 확인', detail: '/repo/f' + n + '.js', at: '2026-12-03T01:00:0' + n + '.000Z' }));
   const queued = taskCard({ task: task('queued'), order: 2, total: 3, live: true });
   assert.deepEqual([queued.state, queued.badge, queued.order, queued.active, queued.trace.length, queued.preview], ['queued', '대기 · 2번째 차례', '2/3', false, 0, '']);
 
@@ -120,6 +121,10 @@ test('과제 카드는 대기 → 진행 중 → (결과 메시지로 바뀜) �
   // 최근 활동은 마지막 네 줄을 시각 순(오래된 것부터)으로 둔다.
   assert.deepEqual(card.trace.map(item => item.target.text), ['f2.js', 'f3.js', 'f4.js', 'f5.js']);
   assert.equal(card.trace[0].target.title, '/repo/f2.js');
+  // 지난 활동은 provider와 상관없이 '중' 없이 쓴다.
+  assert.deepEqual([...new Set(card.trace.map(item => item.label))], ['파일 확인']);
+  assert.equal(card.openable, true);
+  assert.equal(queued.openable, false, '시작 전 과제는 스플릿 보기가 없다');
   assert.equal(card.preview, '결과를 쓰는 중입니다.');
   // 진행 상태를 아직 못 받았거나 다른 과제의 것이면 '진행 중'.
   assert.equal(taskCard({ task: running, order: 1, total: 3, progress: { ...progress, taskId: 'x' } }).badge, '진행 중');
@@ -131,7 +136,7 @@ test('과제 카드는 대기 → 진행 중 → (결과 메시지로 바뀜) �
   assert.equal(taskCard({ task: task('done'), order: 1, total: 3 }).badge, '완료');
 
   const skipped = taskCard({ task: task('stopped', { attempts: 0 }), order: 3, total: 3, live: false });
-  assert.deepEqual([skipped.state, skipped.badge, skipped.active], ['skipped', '시작 전 중단', false]);
+  assert.deepEqual([skipped.state, skipped.badge, skipped.active, skipped.openable], ['skipped', '시작 전 중단', false, false]);
   assert.equal(taskCard({ task: task('queued'), order: 3, total: 3, live: false }).badge, '시작 전 중단');
   assert.equal(taskCard({ task: task('running'), order: 1, total: 1 }).order, '', '과제 하나면 차례를 쓰지 않는다');
 });
