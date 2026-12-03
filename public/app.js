@@ -2932,13 +2932,13 @@ function loginHelp(id, profile) {
   box.append(node('p', 'field-hint', '터미널에서 이 명령으로 로그인한 뒤 ‘상태 다시 확인’을 누르세요.'));
   box.append(node('code', '', profile.loginCommand));
   const actions = node('div', 'account-actions');
-  const copy = button('secondary', '명령 복사', async () => {
+  const copy = button('quiet-button', '명령 복사', async () => {
     const ok = await copyText(profile.loginCommand);
     statusText(copy, ok ? '복사함' : '복사 못 함');
     setTimeout(() => statusText(copy, '명령 복사'), 1600);
   });
   copy.setAttribute('aria-label', `${person.name} ${profile.name} 계정 로그인 명령 복사`);
-  const recheck = button('secondary', '상태 다시 확인', () => refreshConnections(true, true));
+  const recheck = button('quiet-button', '상태 다시 확인', () => refreshConnections(true, true));
   recheck.setAttribute('aria-label', `${person.name} 계정 로그인 상태 다시 확인`);
   recheck.disabled = checking;
   actions.append(copy, recheck);
@@ -3002,13 +3002,13 @@ function renderAccount(id, link) {
       item.append(line);
       const actions = node('div', 'account-actions');
       if (!profile.active) {
-        const use = focusKey(button('secondary', '이 계정 쓰기', () => switchProfile(id, profile)), 'use-' + id + '-' + profile.id);
+        const use = focusKey(button('quiet-button', '이 계정 쓰기', () => switchProfile(id, profile)), 'use-' + id + '-' + profile.id);
         use.setAttribute('aria-label', `${withObject(person.name)} ${profile.name} 계정으로 바꾸기`);
         use.disabled = ui.busy;
         actions.append(use);
       }
       if (!profile.default) {
-        const rename = button('secondary', '이름 바꾸기', () => {
+        const rename = button('quiet-button', '이름 바꾸기', () => {
           ui.mode = 'rename:' + profile.id;
           ui.rename = profile.name;
           ui.error = '';
@@ -3020,7 +3020,7 @@ function renderAccount(id, link) {
         rename.disabled = ui.busy;
         actions.append(rename);
         if (!profile.active) {
-          const remove = button('secondary', '삭제', () => {
+          const remove = button('quiet-button', '삭제', () => {
             ui.mode = 'delete:' + profile.id;
             ui.error = '';
             ui.message = '';
@@ -3098,7 +3098,7 @@ function renderAccount(id, link) {
       },
     }));
   } else {
-    const add = focusKey(button('secondary account-add', '계정 추가', () => {
+    const add = focusKey(button('quiet-button account-add', '계정 추가', () => {
       ui.mode = 'add';
       ui.error = '';
       ui.message = '';
@@ -3728,7 +3728,10 @@ function renderNotifyButton() {
   const active = notifyEnabled && Notification.permission === 'granted';
   buttonEl.setAttribute('aria-pressed', String(active));
   buttonEl.classList.toggle('is-active', active);
-  statusText(buttonEl, active ? '알림 켬' : '알림');
+  // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 상단 바가 좁아 글자가 숨어도 이름은 aria-label로 남습니다(5차 B).
+  const label = active ? '알림 켬' : '알림';
+  statusText(buttonEl.querySelector('.quiet-label') || buttonEl, label);
+  buttonEl.setAttribute('aria-label', label);
   buttonEl.title = active ? '백그라운드 완료·승인 알림이 켜져 있습니다.' : '백그라운드 완료·승인 알림 켜기';
 }
 
