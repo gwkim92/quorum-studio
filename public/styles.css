@@ -362,6 +362,12 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border: 1px solid var(--line);
 }
 .brand-subtitle { display: block; margin-top: 2px; color: var(--sidebar-muted); font-size: var(--text-min); }
+/* 사이드바가 240px보다 좁으면(안쪽 폭 215px 미만: 좌우 여백 12px씩 + 선 1px) 부제와 STUDIO 배지를 숨깁니다(S1).
+   224px 사이드바(1000~1180px 화면)에서도 부제가 두 줄로 꺾이고, 부제를 숨기면 배지가 접기 버튼 밑으로 들어가기 때문입니다. */
+.sidebar { container: sidebar / inline-size; }
+@container sidebar (max-width: 214px) {
+  .brand-subtitle, .brand-badge { display: none; }
+}
 .sidebar-collapse-btn { font-size: 15px; width: 28px; height: 28px; color: var(--sidebar-muted); }
 
 .sidebar-actions { display: grid; gap: 6px; margin-bottom: 16px; }
@@ -976,10 +982,12 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  /* 다 보이거나 다 숨깁니다(S1). 서서히 바뀌는 중간의 반쯤 흐린 상태를 두지 않습니다. */
   opacity: 0;
-  transition: opacity .12s ease;
 }
 .message-actions-title, .message-menu-trigger { display: none; }
+/* 한 줄 메시지에는 세로선 토막을 두지 않습니다(app.js가 is-short를 붙입니다, S1). */
+.message.is-short::after { display: none; }
 .message:hover .message-actions,
 .message:focus-within .message-actions { opacity: 1; }
 .msg-action-btn {
@@ -1161,6 +1169,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border-inline-start: 2px solid var(--line);
 }
 /* 이미 지나간 시도의 실패 상자는 경보 색을 빼고 중립 상자로 둡니다. 실패 종류 이름만 빨간색으로 남깁니다. */
+.message-retries-list > .system-message.is-repeat { display: none; }
 .message-retries-list .message-failure { border-color: var(--line-strong); background: var(--surface-2); }
 
 .message-body :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, pre, hr) { margin: 0; }
@@ -1655,8 +1664,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .mcp-allowed-agent { font-size: 12px; font-weight: 700; color: var(--ink); }
 .mcp-allowed-info .mcp-tool-name { margin-top: 0; }
 .studio-notes-preview { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-/* 규칙 본문은 4줄까지만 보이고 '더 보기'로 펼칩니다. */
-.request-text .studio-notes-preview.is-clamped { -webkit-line-clamp: 4; }
+/* 규칙 본문은 4줄까지만 보이고 '더 보기'로 펼칩니다. 말줄임표(…)는 문장 끝 마침표와 겹쳐 '....'가 되므로 쓰지 않고(S1),
+   네 줄을 온전히 보인 뒤 자릅니다. 더 있다는 표시는 바로 아래 '더 보기'가 맡습니다. */
+.request-text .studio-notes-preview.is-clamped { display: block; -webkit-line-clamp: none; max-height: 4lh; overflow: hidden; }
 .section-header { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-bottom: 10px; }
 .section-header h2 { font-size: 13px; font-weight: 750; letter-spacing: -.01em; color: var(--ink); }
 .count { min-width: 20px; text-align: center; color: var(--body); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; font-size: var(--text-min); font-weight: 700; line-height: 1.5; padding: 0 5px; }
@@ -1987,6 +1997,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .request-text .is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .text-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control-h); border: 0; border-radius: 5px; padding: 2px 6px; margin-left: -6px; background: transparent; color: var(--accent-ink); font-size: 12px; font-weight: 600; }
 .text-toggle:hover { background: var(--accent-wash); }
+.mode-hint-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
+.set-folder { margin-block: -6px; }
 #run-dialog { width: min(960px, calc(100vw - 28px)); }
 #run-dialog .diff-lines { max-height: min(56dvh, 640px); }
 .run-tasks { display: grid; gap: 5px; }

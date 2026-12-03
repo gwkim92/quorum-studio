@@ -215,7 +215,8 @@
           </div>
         </form>
         <div class="composer-meta">
-          <span id="mode-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span>
+          <!-- 폴더 없는 방(S1)에서는 모드 안내 자리에 꺼진 모드의 이유를 적고, 바로 옆 버튼으로 설정을 엽니다. -->
+          <span class="mode-hint-line"><span id="mode-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
       </div>

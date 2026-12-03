@@ -167,3 +167,33 @@ test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장�
   assert.match(html, /<h4>달라진 파일<\/h4>/);
   assert.doesNotMatch(html, /클릭하여 Diff 보기/);
 });
+
+test('S1: 좁은 사이드바에서는 로고 부제와 배지를 숨기고, 규칙 4줄 자르기에 말줄임표를 쓰지 않는다', () => {
+  assert.match(css, /\n\.sidebar \{ container: sidebar \/ inline-size; \}/);
+  assert.match(block(css, '@container sidebar (max-width: 214px)'), /\.brand-subtitle, \.brand-badge \{ display: none; \}/);
+  const clamp = rule(css, '.request-text .studio-notes-preview.is-clamped');
+  assert.match(clamp, /-webkit-line-clamp: none; max-height: 4lh; overflow: hidden;/);
+});
+
+test('S1: 한 줄 에이전트 메시지에는 세로선 토막을 두지 않고, 메시지 동작은 다 보이거나 다 숨는다', () => {
+  assert.match(app, /target\.classList\.toggle\('is-short', oneLine && target\.getBoundingClientRect\(\)\.bottom - rect\.bottom < 12\);/);
+  assert.match(app, /if \(item\.author !== 'user'\) shortMessages\?\.observe\(article\);/);
+  assert.match(css, /\.message\.is-short::after \{ display: none; \}/);
+  assert.doesNotMatch(rule(css, '.message-actions'), /transition/, '서서히 나타나는 중간 상태가 없다');
+});
+
+test('S1: 폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼(설정 열기)을 보인다', () => {
+  assert.match(html, /<span id="mode-hint">[^<]*<\/span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정<\/button>/);
+  assert.match(app, /const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다\.';/);
+  assert.match(app, /: needsWorkspace \? folderHint : hints\[mode\.value\];/);
+  assert.match(app, /\$\('set-folder'\)\.hidden = \$\('mode-hint'\)\.textContent !== folderHint;/);
+  assert.match(app, /btn\.title = needsWorkspace && btn\.disabled \? folderHint : '';/);
+  const open = app.slice(app.indexOf("$('set-folder').onclick"), app.indexOf('};', app.indexOf("$('set-folder').onclick")));
+  assert.match(open, /openSettingsModal\(\);/);
+  assert.match(open, /field\.focus\(\)/, '설정을 열면 폴더 칸으로 바로 간다');
+});
+
+test('S1: 펼친 이전 시도 묶음에서 같은 시스템 안내는 한 번만 보인다', () => {
+  assert.match(app, /items\[index\]\.classList\.toggle\('is-repeat', seenNotes\.has\(entries\[index\]\.text\)\);/);
+  assert.match(css, /\.message-retries-list > \.system-message\.is-repeat \{ display: none; \}/);
+});

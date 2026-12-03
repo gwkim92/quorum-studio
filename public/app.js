@@ -576,10 +576,22 @@ function updateRoomSummary(summary) {
   renderRooms();
 }
 
+// 본문이 한 줄뿐이고 그 아래에 다른 내용이 없는 에이전트 메시지는 아바타 아래 세로선을 숨깁니다(S1).
+// 선이 몇 px짜리 토막으로만 남기 때문입니다. 메시지 크기가 바뀔 때마다(스트리밍·폭 변경) 다시 판단합니다.
+const shortMessages = typeof ResizeObserver === 'function' ? new ResizeObserver(records => {
+  for (const { target } of records) {
+    const body = target.querySelector('.message-body');
+    const rect = body && !body.hidden ? body.getBoundingClientRect() : null;
+    const oneLine = Boolean(rect?.height) && rect.height < parseFloat(getComputedStyle(body).lineHeight) * 1.5;
+    target.classList.toggle('is-short', oneLine && target.getBoundingClientRect().bottom - rect.bottom < 12);
+  }
+}) : null;
+
 function messageNode(item, enableActions = false) {
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
   const article = node('article', 'message ' + item.author);
+  if (item.author !== 'user') shortMessages?.observe(article);
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
   const time = node('time', 'message-time', clock.format(new Date(item.at)));
@@ -1055,9 +1067,14 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       previous = place(element, group, previous);
       const list = group.querySelector('.message-retries-list');
       let inner = null;
+      // 시도마다 붙는 같은 시스템 안내(다시 시도 알림 등)는 묶음 안에서 처음 한 번만 보입니다(S1).
+      const seenNotes = new Set();
       unit.indexes.forEach((index, order) => {
         if (order) inner = placeDivider(list, entries[index], inner);
         inner = place(list, items[index], inner);
+        if (entries[index].author !== 'system') return;
+        items[index].classList.toggle('is-repeat', seenNotes.has(entries[index].text));
+        seenNotes.add(entries[index].text);
       });
       statusText(group.querySelector('.message-retries-summary'), retrySummary(unit));
       group.classList.toggle('is-stopped', unit.stopped);
@@ -1663,6 +1680,9 @@ function renderWorktrees(modeValue, task) {
   }
 }
 
+// 폴더 없는 방에서 협업·계획·작업이 꺼진 이유입니다(모드 안내와 꺼진 모드 버튼의 title에 씁니다).
+const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다.';
+
 function renderComposer() {
   const task = taskById(composerTaskId);
   renderTargets(task);
@@ -1701,6 +1721,7 @@ function renderComposer() {
   for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
     const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
     btn.disabled = Boolean(opt?.disabled);
+    btn.title = needsWorkspace && btn.disabled ? folderHint : '';
     btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
     if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
   }
@@ -1719,7 +1740,9 @@ function renderComposer() {
   };
   $('mode-hint').textContent = computerActive ? '' : computer
     ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
-    : hints[mode.value];
+    : needsWorkspace ? folderHint : hints[mode.value];
+  // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
+  $('set-folder').hidden = $('mode-hint').textContent !== folderHint;
   const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   const status = composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending });
@@ -3042,6 +3065,11 @@ function openSettingsModal() {
 }
 $('open-settings').onclick = openSettingsModal;
 $('open-settings-inline').onclick = openSettingsModal;
+$('set-folder').onclick = () => {
+  openSettingsModal();
+  const field = $('settings-form').elements.workspace;
+  if ($('settings-dialog').open && !field.disabled) field.focus();
+};
 
 $('delete-room').onclick = async () => {
   if (!room || room.demo || running() || sending) return;
