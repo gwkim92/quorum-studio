@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { pathNode, renderDiff, runTasksSummaryText } from './diff.js';
+import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
@@ -2098,7 +2098,7 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
   const files = changes?.files || [];
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
-    const label = !file.after ? '변경 해소' : file.after === '??' && !file.before ? '새 파일' : '변경';
+    const label = changeLabel(file);
     // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
     li.className = 'is-label-' + label.length;
     if (!room.demo && room.workspace && file.after) {

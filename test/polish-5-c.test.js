@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { diffDisplayLines, hunkLabel, numberDiffLines, parseHunkHeader } from '../public/diff.js';
+import { changeLabel, diffDisplayLines, hunkLabel, numberDiffLines, parseHunkHeader } from '../public/diff.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -97,7 +97,8 @@ test('5C: Diff 도구 줄 버튼은 모두 조용한 버튼이고 되돌리기�
   assert.match(diff, /el\('button', 'quiet-button diff-copy', 'Diff 복사'\)/);
   assert.match(diff, /el\('button', 'quiet-button diff-expand', '크게 보기 ⤢'\)/);
   assert.doesNotMatch(diff, /code-copy/, 'Diff 머리에는 코드 블록 복사 버튼 모양을 쓰지 않는다');
-  assert.match(rule(css, '.diff-header-actions :is(.quiet-button, .diff-restore-btn)'), /min-height: var\(--control-h\);/);
+  assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\);/, '조용한 버튼 기본 높이(D)');
+  assert.match(rule(css, '.diff-restore-btn'), /min-height: var\(--control-h\);/, '되돌리기도 같은 28px');
   assert.doesNotMatch(css, /\n\.quiet-button \{[^}]*\}\n[\s\S]*\n\.quiet-button \{/, '조용한 버튼 기본 규칙은 하나뿐이고 C는 고치지 않는다');
 });
 
@@ -129,4 +130,23 @@ test('5C: 스플릿 보기 입력칸은 손잡이 없이 1줄에서 6줄까지 �
   assert.match(box, /max-height: calc\(6lh \+ 16px\);/);
   assert.match(html, /<textarea id="split-task-draft" rows="1"/);
   assert.match(app, /fitDraft\(\$\('split-task-draft'\)\);/, 'field-sizing을 모르는 브라우저는 본문과 같은 fitDraft로 맞춘다');
+});
+
+test('5C 통합: 달라진 파일 표시 이름은 실행 뒤 Git 상태 코드로 정한다(지운 파일은 삭제)', () => {
+  assert.equal(changeLabel({ before: '', after: ' D' }), '삭제');
+  assert.equal(changeLabel({ before: '', after: 'D ' }), '삭제');
+  assert.equal(changeLabel({ before: ' M', after: 'AD' }), '삭제');
+  assert.equal(changeLabel({ before: '', after: 'UD' }), '변경', '충돌 표시는 삭제로 보지 않는다');
+  assert.equal(changeLabel({ before: '', after: '??' }), '새 파일');
+  assert.equal(changeLabel({ before: '??', after: '??' }), '변경');
+  assert.equal(changeLabel({ before: '', after: ' M' }), '변경');
+  assert.equal(changeLabel({ before: ' M', after: '' }), '변경 해소');
+  assert.match(app, /const label = changeLabel\(file\);/);
+});
+
+test('5C 통합: 기본 규칙과 같은 중복·그리지 않는 규칙을 지우고, 작업 세션 창 버튼은 좁은 화면에서 40px이다', () => {
+  assert.doesNotMatch(css, /\.split-task-head \.quiet-button\.has-icon/, '아이콘 버튼 배치는 기본 규칙(.quiet-button.has-icon)을 쓴다');
+  assert.doesNotMatch(css, /\.split-task-messages \.message:not\(\.user\)::after/);
+  const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
+  assert.match(narrow, /#task-dialog :is\(\.quiet-button, \.secondary\) \{ min-height: var\(--touch-h-sub\); \}/);
 });
