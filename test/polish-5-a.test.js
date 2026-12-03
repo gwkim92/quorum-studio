@@ -107,3 +107,29 @@ test('5A 통합: 실패 종류 글자는 --ink이고, 빨간색은 꾸밈 아이
 test('5A 통합: 코드 블록 머리는 복사 버튼(조용한 버튼 28px)이 들어가도 위아래 여백 3px로 높이를 지킨다', () => {
   assert.match(rule(css, '.code-block-header'), /padding: 3px 8px 3px 11px;/);
 });
+
+// 5차 보정 A: 조용한 버튼은 쉬는 상태 테두리를 기본 규칙(D)이 정한다. A 선택자는 테두리·배경을 다시 주지 않는다.
+const rulesFor = (source, pattern) => [...source.matchAll(/(^|\n)([^{}\n@][^{}]*?) \{([^{}]*)\}/g)]
+  .filter(([, , selector]) => pattern.test(selector))
+  .map(([, , selector, body]) => ({ selector: selector.trim(), body }));
+
+test('5A2: 스플릿 보기·이어서 지시·코드 복사에 구역 선택자로 테두리·배경을 주지 않는다(켜진 상태 .copied는 예외)', () => {
+  const zone = rulesFor(css, /\.message-task(?!-)|\.code-copy/);
+  assert.ok(zone.length >= 2, '자리·켜진 상태 규칙은 남는다');
+  for (const { selector, body } of zone) {
+    if (/\.copied/.test(selector)) continue;
+    assert.doesNotMatch(body, /(^|;|\s)(border(-color|-width|-style)?|background(-color)?|box-shadow|outline):/, selector + '는 모양을 덮지 않는다');
+  }
+  assert.match(css, /\.code-copy\.copied, \.code-copy\.copied:hover:not\(:disabled\) \{ background: var\(--accent-wash\); border-color: var\(--accent-border\);/);
+  assert.match(rule(css, '.code-block-header'), /padding: 3px 8px 3px 11px;/, '머리 높이는 35px 안팎 그대로');
+});
+
+test('5A2: 확인할 내용 카드는 제목만 강조색이고 질문 문장은 본문 색(--body)이다', () => {
+  assert.match(rule(css, '.message-questions'), /color: var\(--body\);/);
+  assert.doesNotMatch(rule(css, '.message-questions'), /color: var\(--accent-ink\);/);
+  assert.match(css, /\n\.message-questions > strong \{ color: var\(--accent-ink\); \}/);
+  assert.match(app, /questions\.replaceChildren\(node\('strong', '', '확인할 내용'\), options\);/, '제목은 카드 바로 아래 strong');
+  const option = rule(css, '.question-option');
+  assert.match(option, /border: 1px solid var\(--accent-border\);/, '선택지 버튼 모양은 그대로');
+  assert.match(option, /color: var\(--accent-ink\);/);
+});
