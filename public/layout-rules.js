@@ -79,7 +79,8 @@ export function splitPath(path) {
 const endedBadly = new Set(['partial', 'error', 'stopped']);
 // 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업으로 진행 중').
 const autoModes = { discuss: ['논의', '논의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
-export function composeStage({ run, entries = [], busy = false } = {}) {
+// tasks: 이번 실행이 나눈 과제(runTasks). 있으면 끝난 뒤의 단계 대신 '과제 3개 완료'처럼 대상을 적습니다.
+export function composeStage({ run, entries = [], busy = false, tasks = [] } = {}) {
   const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
   if (busy) {
     // 진행 중에는 단계 대신 자동이 고른 방식만 알립니다. 보내는 중(아직 새 실행이 오기 전)에는 이전 실행을 쓰지 않습니다.
@@ -94,12 +95,27 @@ export function composeStage({ run, entries = [], busy = false } = {}) {
     // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.
     return { text: auto ? '자동 · ' + auto[0] : '', error: false };
   }
+  // 과제를 나눈 실행은 끝난 단계 대신 몇 개를 마쳤는지 적습니다('과제 3개 완료', '과제 3개 중 2개 완료').
+  const done = tasks.filter(task => task?.status === 'done').length;
+  const stage = tasks.length ? '과제 ' + tasks.length + '개' + (done === tasks.length ? '' : ' 중 ' + done + '개') + ' 완료' : run.stage;
   // 끝난 자동 실행은 단계 앞에 고른 방식을 붙입니다. 단계에 이미 방식 이름이 있으면('논의 정리 완료') 되풀이하지 않습니다.
-  const text = !auto ? run.stage : run.stage.includes(auto[0]) ? '자동 · ' + run.stage : '자동 · ' + auto[0] + ' · ' + run.stage;
+  const text = !auto ? stage : stage.includes(auto[0]) ? '자동 · ' + stage : '자동 · ' + auto[0] + ' · ' + stage;
   return { text, error: run.status === 'partial' || run.status === 'error' };
 }
 
 // ── 진행 중 과제 표시(상태 상자의 줄과 대화의 과제 카드) ──
+// 상태 상자 머리줄의 단계입니다. 서버 단계 글자의 '하위 세션'은 화면에 없는 말이라, 화면에 보이는 대상으로 바꿔 보입니다
+// (서버 글자와 작업 탭 등 다른 화면은 그대로입니다).
+const stageWords = {
+  '하위 세션 준비 중': '작업 준비 중',
+  '하위 세션에서 작업 중': '나눠서 작업 중',
+  '하위 세션 응답 중': '작업 대화에서 답하는 중',
+};
+export function liveStageText(stage) {
+  const text = String(stage || '');
+  return stageWords[text] || text;
+}
+
 // 서버의 run.progress[agent]에는 마지막 도구 대상(detail, detailKind)이 실립니다. 아래 함수는 그 값을 화면 글자로 바꿉니다.
 // 파일 경로·명령은 화면에서 textContent로만 넣습니다(HTML로 해석하지 않습니다).
 
@@ -113,9 +129,14 @@ const afterWords = {
   tool: '사용 후', computer: '사용 후', delegate: '맡긴 뒤',
 };
 
+// 서버는 활동 대상을 80자에서 표시 없이 자릅니다(lib/collaboration.js addTrace). 80자를 꽉 채운 값은 잘린 것으로 보고 끝에 '…'를 붙입니다.
+const detailLimit = 80;
+
 // 활동 대상(파일 경로·명령·검색어)을 화면용 짧은 글자와 전체 글자(title)로 나눕니다. 없으면 null입니다.
 export function activityTarget(detail, kind) {
-  const full = String(detail || '').replace(/\s+/gu, ' ').trim();
+  const raw = String(detail || '');
+  const cut = raw.length >= detailLimit;
+  const full = raw.replace(/\s+/gu, ' ').trim() + (cut ? '…' : '');
   if (!full) return null;
   if (fileKinds.has(kind) && !full.includes(' ')) {
     const name = full.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop();
@@ -178,18 +199,30 @@ export function taskCount(list = []) {
   return '과제 ' + current + '/' + list.length;
 }
 
-// 상태 상자의 과제 한 줄입니다. 가운데 칸은 [제목] · [지금 하는 일 또는 상태(끝난 과제는 '완료 15초'처럼 걸린 시간까지)],
-// 오른쪽 칸은 진행 중일 때의 최근 신호뿐입니다.
-// order: 1부터 센 과제 차례, progress: 그 담당자의 run.progress(이 과제의 것일 때만 씁니다), duration: 끝난 과제의 걸린 시간 글자.
-export function taskRow({ task, order, progress, live = true, duration = '' }) {
+// 대기 과제의 차례입니다. 바로 다음 과제는 '다음 차례', 그 뒤는 머리줄 '과제 3/3'과 같은 번호로 '3번째 차례'입니다.
+export function taskTurnText(order, next = false) {
+  return next ? '다음 차례' : order + '번째 차례';
+}
+
+// 끝난 과제의 상태와 걸린 시간입니다: '15초 만에 완료'. 시간을 모르면 상태만 씁니다.
+const finishedWords = { done: '완료', failed: '실패', stopped: '중단', unverified: '끝남 · 확인 필요' };
+export function finishedText(state, duration = '') {
+  return duration && finishedWords[state] ? duration + ' 만에 ' + finishedWords[state] : taskStateLabels[state] || '';
+}
+
+// 상태 상자의 과제 한 줄입니다. 가운데 칸은 [제목] · [지금 하는 일 또는 상태(끝난 과제는 '15초 만에 완료')],
+// 오른쪽 칸은 진행 중일 때의 마지막 활동 시각뿐입니다.
+// order: 1부터 센 과제 차례, next: 대기 과제 중 맨 앞인지, progress: 그 담당자의 run.progress(이 과제의 것일 때만 씁니다),
+// duration: 끝난 과제의 걸린 시간 글자.
+export function taskRow({ task, order, next = false, progress, live = true, duration = '' }) {
   const state = taskState(task, live);
   const row = { title: String(task?.title || ''), state, status: taskStateLabels[state], activity: null, note: '', signal: false };
   if (state === 'running') {
     const own = progress && progress.taskId === task.id ? progress : null;
     row.activity = activityParts(own) || { label: taskStateLabels.running, target: null, after: '' };
     row.signal = Boolean(own);
-  } else if (state === 'queued') row.status = order + '번째 차례';
-  else if (state !== 'skipped' && duration) row.status += ' ' + duration;
+  } else if (state === 'queued') row.status = taskTurnText(order, next);
+  else if (state !== 'skipped') row.status = finishedText(state, duration);
   return row;
 }
 
@@ -205,16 +238,60 @@ export function visibleTaskRows(states = [], max = 4) {
   return { indexes: keep, hidden: states.length - keep.length };
 }
 
-// 담당자가 쓰고 있는 글의 끝부분입니다. 빈칸을 한 칸으로 줄이고, 길면 앞을 자르고 '…'를 붙입니다.
-export function previewTail(text, max = 140) {
+// 담당자가 쓰고 있는 글입니다. 빈칸을 한 칸으로 줄이고, 아주 길면 끝쪽 max자만(단어 경계에서) 남깁니다.
+// 화면에서 몇 줄에 들어갈지는 폭을 재는 fitTail이 정합니다.
+export function previewText(text, max = 600) {
   const flat = String(text || '').replace(/\s+/gu, ' ').trim();
   if (flat.length <= max) return flat;
-  return '…' + flat.slice(flat.length - max + 1).trimStart();
+  const tail = flat.slice(flat.length - max);
+  const space = tail.indexOf(' ');
+  return space > 0 && space < tail.length - 1 ? tail.slice(space + 1) : tail;
+}
+
+// 글의 끝부분 중 정해진 칸에 들어가는 가장 긴 부분입니다. fits(글자)가 칸에 들어가는지 알려 줍니다(화면은 폭을 잽니다).
+// 다 들어가면 그대로, 넘치면 앞을 단어 경계에서 자르고 '…'를 붙입니다. 마지막 단어 하나도 안 들어가면 그 단어를 글자 단위로 자릅니다.
+export function fitTail(text, fits) {
+  const flat = String(text || '');
+  if (!flat || fits(flat)) return flat;
+  const words = flat.split(' ');
+  // tailFrom(i): i번째 단어부터의 끝부분입니다. i가 클수록 짧습니다.
+  const tailFrom = index => '…' + words.slice(index).join(' ');
+  let low = 1;
+  let high = words.length - 1;
+  let best = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (fits(tailFrom(middle))) {
+      best = middle;
+      high = middle - 1;
+    } else low = middle + 1;
+  }
+  if (best >= 0) return tailFrom(best);
+  const last = words.at(-1);
+  let from = 1;
+  let to = last.length - 1;
+  let cut = last.length - 1;
+  while (from <= to) {
+    const middle = (from + to) >> 1;
+    if (fits('…' + last.slice(middle))) {
+      cut = middle;
+      to = middle - 1;
+    } else from = middle + 1;
+  }
+  return '…' + last.slice(cut);
+}
+
+// 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초' }.
+// entry: 공용 대화의 결과 메시지, task: 그 과제(없을 수 있음), order·total: 그 실행에서의 과제 차례(모르면 0), duration: 걸린 시간 글자.
+export function resultBadge({ entry, task, order = 0, total = 0, duration = '' }) {
+  const status = entry?.failure?.kind === 'stopped' || entry?.interrupted ? '중단'
+    : entry?.error ? (task?.status === 'unverified' ? '확인 필요' : '실패') : '완료';
+  return { order: order && total > 1 ? '과제 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status };
 }
 
 // 대화의 진행 중 과제 카드입니다. 결과 메시지가 이미 올라왔으면 카드는 없고(null) 그 자리를 결과 메시지가 대신합니다.
 // entry: 이 실행에서 그 과제의 담당 턴 메시지(진행 중이면 pending), resulted: 공용 대화에 결과 메시지가 있는지.
-export function taskCard({ task, order, total, live = true, progress, entry, resulted = false, traceLines = 4 }) {
+export function taskCard({ task, order, total, next = false, live = true, progress, entry, resulted = false, traceLines = 4 }) {
   if (!task || resulted) return null;
   const state = taskState(task, live);
   const card = {
@@ -223,7 +300,7 @@ export function taskCard({ task, order, total, live = true, progress, entry, res
     // 시작하지 않은 과제의 하위 세션은 비어 있으므로 스플릿 보기를 두지 않습니다.
     openable: state !== 'queued' && state !== 'skipped',
   };
-  if (state === 'queued') card.badge = '대기 · ' + order + '번째 차례';
+  if (state === 'queued') card.badge = '대기 · ' + taskTurnText(order, next);
   if (state === 'running') {
     const own = progress && progress.taskId === task.id ? progress : null;
     card.badge = own?.label && !endedKinds.has(own.kind) && own.kind !== 'queued' ? own.label : taskStateLabels.running;
@@ -235,6 +312,6 @@ export function taskCard({ task, order, total, live = true, progress, entry, res
     target: activityTarget(item?.detail, item?.kind),
     at: String(item?.at || ''),
   })).filter(item => item.label);
-  if (state === 'running' || state === 'stopped' || state === 'failed') card.preview = previewTail(entry?.text);
+  if (state === 'running' || state === 'stopped' || state === 'failed') card.preview = previewText(entry?.text);
   return card;
 }
