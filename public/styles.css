@@ -1427,6 +1427,27 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   text-overflow: ellipsis;
 }
 .composer-target select:hover { border-color: var(--line-strong); color: var(--ink); }
+.composer-target .select-chevron { flex: 0 1 auto; }
+
+/* 선택 상자 화살표(4차 D, 공통): <select>를 마지막 자식으로 가진 감싸는 요소에 붙입니다(보낼 대상, 진행자).
+   브라우저 기본 화살표를 지우고, 감싸는 요소의 ::after에 12px 칸, 선 1.5px의 아래 꺾쇠를 그립니다.
+   select에는 ::after를 그릴 수 없고, CSP(img-src 'self') 때문에 data: 그림도 쓸 수 없으며, 1.5px 테두리는 1px로 내려 그려지므로
+   체크박스 표시처럼 clip-path 다각형으로 그립니다(꺾쇠 가로 약 7px). 꺾쇠는 누르는 동작을 막지 않습니다. */
+.select-chevron { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.select-chevron > select { appearance: none; -webkit-appearance: none; padding-right: 24px; }
+.select-chevron::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  background: var(--muted);
+  clip-path: polygon(29.4% 33.1%, 50% 53.7%, 70.6% 33.1%, 79.4% 41.9%, 50% 71.3%, 20.6% 41.9%);
+  pointer-events: none;
+}
+.select-chevron:hover::after, .select-chevron:focus-within::after { background: var(--ink); }
 .worktree-picker select {
   min-width: 0;
   max-width: 100%;
@@ -2146,13 +2167,17 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   /* 입력 영역(C1): 입력란, [보낼 대상][+ 묶음][모드][전송] 한 줄의 2단으로 100px 안에 둡니다. 작업을 고르면 대상이 한 줄을 차지합니다. 16px 글자는 iOS의 입력 확대를 막습니다. */
   .composer { padding: 6px; border-radius: 14px; }
   .composer textarea { font-size: 16px; }
-  .composer-target select { height: var(--touch-h-sub); max-width: 100%; font-size: 13px; }
+  .composer-target select { height: var(--touch-h-sub); max-width: 100%; min-width: 0; padding-left: 7px; font-size: 13px; }
+  /* 390px 도구 줄([보낼 대상][+][모드 44px × 4][보내기 44px])에서 '공용 채팅'이 말줄임 없이 들어가도록 꺾쇠 자리를 줄입니다. */
+  .composer-target .select-chevron > select { padding-right: 20px; }
+  .composer-target .select-chevron::after { right: 5px; }
   .composer-target button { min-height: var(--touch-h-sub); }
   .composer-toolbar { flex-wrap: nowrap; gap: 6px 4px; padding-top: 2px; }
   /* 작업을 고르면 대상·스플릿 보기·공용으로가 한 줄을 차지하고, 모드·전송은 다음 줄로 내려갑니다. */
   .composer .composer-toolbar:has(#clear-target-task:not([hidden])) { flex-wrap: wrap; }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target { flex: 1 1 100%; }
-  .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target select { flex: 1 1 auto; max-width: none; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target .select-chevron { flex: 1 1 auto; }
+  .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target select { flex: 1 1 auto; width: 100%; max-width: none; }
   .composer-toolbar .composer-tools-trigger { display: inline-grid; place-items: center; width: var(--touch-h-sub); height: var(--touch-h-sub); border-color: var(--line-strong); font-size: 22px; font-weight: 400; color: var(--body); }
   .composer:has(#computer-use:checked) .composer-tools-trigger { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
   .composer-tools:not(:popover-open) { display: none; }
