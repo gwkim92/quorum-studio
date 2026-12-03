@@ -40,6 +40,7 @@ async function captureHost(t, options = {}) {
   const service = createCaptureService({
     dataDir, endpoint: () => `http://127.0.0.1:${port}/api/capture`,
     capture: options.capture || (async input => { calls.push(input); return { png: fakePng(input.width, input.height), width: input.width, height: input.height, finalUrl: input.url, blocked: [] }; }),
+    blockedPorts: () => [port],
     ...options.service,
   });
   const server = createServer((req, res) => service.handle(req, res));
@@ -70,6 +71,17 @@ test('capture addresses accept only http(s) on localhost, 127.0.0.1 and [::1]', 
   assert.equal(allowedRequest('wss://example.com/socket'), false);
 });
 
+test("captures refuse Quorum's own port for the page, in-page requests and redirects", () => {
+  assert.throws(() => checkCaptureUrl('http://127.0.0.1:4387/', [4387]), error => error.status === 400 && /Quorum/u.test(error.message));
+  assert.throws(() => checkCaptureUrl('http://localhost:4387/api/storage/export', [4387]), error => error.status === 400);
+  assert.throws(() => checkCaptureUrl('http://[::1]:4387/', [4387]), error => error.status === 400);
+  assert.throws(() => checkCaptureUrl('http://localhost/', [80]), error => error.status === 400);
+  assert.equal(checkCaptureUrl('http://127.0.0.1:5173/', [4387]), 'http://127.0.0.1:5173/');
+  assert.equal(allowedRequest('http://127.0.0.1:4387/api/rooms', [4387]), false);
+  assert.equal(allowedRequest('ws://localhost:4387/', [4387]), false);
+  assert.equal(allowedRequest('http://127.0.0.1:5173/app.js', [4387]), true);
+});
+
 test('capture size, wait and page options stay within the fixed limits', () => {
   assert.deepEqual(captureOptions({ url: 'http://127.0.0.1:3000/' }), { url: 'http://127.0.0.1:3000/', width: 1280, height: 800, fullPage: false, waitMs: 500 });
   assert.deepEqual(captureOptions({ url: 'http://localhost/', width: 320, height: 2000, fullPage: true, waitMs: 10000 }).height, 2000);
@@ -95,6 +107,9 @@ test('a turn token works only while the turn is open and saves the PNG under the
   assert.equal((await host.post('x'.repeat(43), { url: 'http://127.0.0.1:5173/' })).status, 401);
   assert.equal((await host.post(session.token, { url: 'http://127.0.0.1:5173/' }, { origin: 'http://127.0.0.1:4387' })).status, 403);
   assert.equal((await host.post(session.token, { url: 'https://example.com/' })).status, 400);
+  const self = await host.post(session.token, { url: `http://127.0.0.1:${host.port()}/` });
+  assert.equal(self.status, 400);
+  assert.match(self.body.error, /Quorum 앱/u);
   await session.close();
   const expired = await host.post(session.token, { url: 'http://127.0.0.1:5173/' });
   assert.equal(expired.status, 401);
@@ -143,7 +158,15 @@ test('a missing Chrome gives a clear error naming QUORUM_CHROME_BIN', async () =
 test('headless Chrome captures the requested size and blocks requests and redirects that leave the local host', { timeout: 90000 }, async t => {
   const chrome = await findChrome();
   if (!chrome) return t.skip('Chrome이 없어 실제 캡처를 건너뜁니다.');
+  const quorum = createServer((req, res) => res.end('quorum'));
+  await new Promise(resolve => quorum.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { quorum.close(resolve); quorum.closeAllConnections(); }));
+  const quorumPort = quorum.address().port;
   const page = createServer((req, res) => {
+    if (req.url === '/self') {
+      res.writeHead(302, { location: `http://localhost:${quorumPort}/api/storage/export` });
+      return res.end();
+    }
     if (req.url === '/away') {
       res.writeHead(302, { location: 'http://example.invalid/landing' });
       return res.end();
@@ -164,6 +187,8 @@ test('headless Chrome captures the requested size and blocks requests and redire
   assert(pngSize(full.png).height > 1500);
   await assert.rejects(capturePage(captureOptions({ url: base + '/away', waitMs: 0 }), { chromeBin: chrome }),
     error => error.status === 403 && error.message.includes('http://example.invalid/landing'));
+  await assert.rejects(capturePage(captureOptions({ url: base + '/self', waitMs: 0 }), { chromeBin: chrome, blockedPorts: [quorumPort] }),
+    error => error.status === 403 && error.message.includes(`localhost:${quorumPort}/api/storage/export`));
 });
 
 function mcpClient(t, env) {

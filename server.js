@@ -643,7 +643,9 @@ server.listen(port, '127.0.0.1', async () => {
     await lock(lockFile);
     store = openStore(dataDir, { onState: broadcastStorage });
     accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
-    captures = createCaptureService({ dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture` });
+    captures = createCaptureService({
+      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture`, blockedPorts: () => [server.address().port],
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
