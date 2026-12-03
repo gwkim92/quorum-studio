@@ -149,7 +149,7 @@ test('D1: 가로로 넘치는 Diff는 오른쪽 끝을 흐리고, 끝까지 밀�
   const diff = readFileSync(new URL('../public/diff.js', import.meta.url), 'utf8');
   assert.match(diff, /frame\.classList\.toggle\('has-more-right', scroller\.scrollLeft \+ scroller\.clientWidth < scroller\.scrollWidth - 1\)/);
   const fade = rule(css, '.diff-scroll::after');
-  assert.match(fade, /width: 28px; background: linear-gradient\(to right, transparent, var\(--surface-code\)\); pointer-events: none; opacity: 0;/);
+  assert.match(fade, /width: 24px; background: linear-gradient\(to right, transparent, var\(--surface-code\)\); pointer-events: none; opacity: 0;/);
   assert.match(css, /\.diff-scroll\.has-more-right::after \{ opacity: 1; \}/);
   assert.match(rule(css, '.diff-restore-btn'), /margin-left: auto;/, '되돌리기는 줄 오른쪽 끝에 두어 다른 버튼과 16px 이상 떨어진다(4차 C)');
 });

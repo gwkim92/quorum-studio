@@ -1025,7 +1025,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .message-activity::before { content: ""; width: 5.5px; height: 5.5px; border-radius: 50%; background: currentColor; animation: pulse 1.3s ease-in-out infinite; }
 .message-route { max-width: min(100%, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-min); }
-.message-latest { font-size: var(--text-min); font-weight: 680; color: var(--accent-ink); }
+/* 마지막 메시지 표시는 눌러지지 않는 라벨이라 강조색이 아닌 보조 색입니다(5C2). 강조색은 눌러지는 것과 긍정 상태 점에만 씁니다. */
+.message-latest { font-size: var(--text-min); font-weight: 680; color: var(--muted); }
 
 /* 메시지 동작 묶음은 popover 요소입니다. 넓은 화면에서는 popover 기본 모양을 지우고 제자리에 두며,
    620px 이하에서는 메시지당 버튼(.message-menu-trigger) 하나로 여는 아래쪽 목록이 됩니다. */
@@ -1753,11 +1754,14 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   flex-direction: column;
   min-height: 0;
 }
+/* 탭 줄(5C2)은 넓은 화면 가운데 상단 바와 같은 높이(--head-h)라 두 아래 구분선이 한 줄로 이어집니다. 탭은 세로 가운데입니다. */
 .studio-tabs {
   flex: none;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  align-content: center;
   gap: 4px;
+  min-height: var(--head-h);
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   background: transparent;
@@ -1844,10 +1848,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .session-context.is-warn { color: var(--amber); }
 .session-context.is-high { color: var(--red); }
 
-.member-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--accent-ink); font-size: var(--text-min); font-weight: 660; white-space: nowrap; }
+/* 연결 상태(5C2): 색은 6px 점에만 쓰고 글자는 보조 색입니다(경고 상태 글자는 주황 그대로). */
+.member-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--text-min); font-weight: 660; white-space: nowrap; }
 .state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .member-state.active .state-dot { animation: pulse 1.2s ease-in-out infinite; }
-.member-state.inactive { color: var(--amber); }
+/* 경고 상태 글자(5C2)는 라이트 테마에서도 4.5:1을 넘게 --amber에 --ink를 섞습니다. 연결 · 사용량 창(.connection-state)과 같은 값이고, 점은 --amber 그대로입니다. */
+.member-state.inactive { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 .member-state.inactive .state-dot { background: var(--amber); }
 
 .member-extras { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px 37px; background: transparent; }
@@ -1868,7 +1874,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .filter-pill.is-active { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 720; }
 
 .execution-progress { background: var(--accent-wash); border: 1px solid var(--accent-border); padding: 8px 10px; border-radius: 9px; }
-.execution-progress div { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; font-size: var(--text-min); color: var(--accent-ink); font-weight: 680; }
+.execution-progress div { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; font-size: var(--text-min); color: var(--muted); font-weight: 680; }
 .execution-progress progress { display: block; width: 100%; height: 5px; margin-top: 6px; appearance: none; border: 0; border-radius: 999px; overflow: hidden; background: var(--surface-2); accent-color: var(--accent); }
 .execution-progress progress::-webkit-progress-bar { background: var(--surface-2); }
 .execution-progress progress::-webkit-progress-value { background: var(--accent); }
@@ -1884,18 +1890,25 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .task-mark.needs-review { background: var(--amber-wash); color: var(--amber); }
 .task-info { display: block; min-width: 0; }
 .task-title { display: block; font-size: 12.5px; font-weight: 720; line-height: 18px; overflow-wrap: anywhere; word-break: keep-all; }
-.task-meta { display: block; margin-top: 1px; overflow: hidden; color: var(--muted); font-size: var(--text-min); font-weight: 400; line-height: 1.4; }
-/* 메타 항목(5C)은 [구분점 + 글자] 묶음으로 줄을 바꿉니다. 묶음 줄 전체를 구분점 폭(1.1em)만큼 왼쪽으로 밀고 .task-meta가 잘라 내므로,
-   줄 처음에 온 구분점은 보이지 않고 줄 끝에 구분점만 남는 일도 없습니다. 한 항목이 한 줄보다 길면(긴 모델 이름) 그 항목만 말줄임합니다. */
-.task-meta-items { display: flex; flex-wrap: wrap; margin-left: -1.1em; }
-.task-meta-item { display: inline-flex; min-width: 0; max-width: 100%; }
+/* 메타(5C2)는 [담당 · 상태 · 모델][·][시각] 한 줄 고정입니다. 넘치면 앞 묶음만 말줄임하고 시각은 늘 보입니다. 전체는 title로 봅니다.
+   구분점은 글자 사이에만 있으므로 줄 처음·끝에 구분점만 남지 않습니다. */
+.task-meta { display: flex; margin-top: 1px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: var(--text-min); font-weight: 400; line-height: 1.4; }
+.task-meta-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .task-meta-sep { flex: none; width: 1.1em; text-align: center; }
-.task-meta-text, .task-time { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-time { font-variant-numeric: tabular-nums; }
+.task-time { flex: none; font-variant-numeric: tabular-nums; }
 .task-empty { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .task-preview { display: block; margin-top: 2px; overflow: hidden; color: var(--body); font-size: var(--text-min); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 /* 이어서 지시(5C)는 조용한 버튼(.quiet-button)이라 모양은 기본 규칙을 따르고, 여기서는 자리만 정합니다. */
 .task-followup { margin: 2px 2px 0 0; }
+/* 이어서 지시(5C2)는 마우스를 쓰는 621px 이상 화면에서 쉬는 상태에 숨기고(opacity, 탭 순서에는 남음), 마우스를 올린 줄·키보드 초점이 있는 줄·
+   확인이 필요한 줄(!)에만 보입니다. 620px 이하와 마우스가 없는 화면은 늘 보입니다. */
+@media (min-width: 621px) and (hover: hover) {
+  .task-followup { opacity: 0; transition: opacity .12s ease; }
+  .task-item:is(:hover, :focus-within, .needs-review) .task-followup { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-followup { transition: none; }
+}
 
 /* Inline Split Thread View inside Right Studio Panel */
 .split-task-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1910,7 +1923,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .split-task-messages .message-head { padding: 0 0 4px; min-height: 20px; }
 .split-task-messages .message-body { font-size: 13px; padding: 0; }
 .split-task-messages .message.user .message-body { padding: 8px 12px 9px; }
-.split-task-recovery { margin: 8px 12px 0; }
+/* 다시 실행 안내 상자(5C2)는 아래 입력칸과 좌우 끝이 같습니다(둘 다 패널 안쪽 12px). 공용 .task-recovery의 좌우 20px보다 앞섭니다. */
+.task-recovery.split-task-recovery { margin: 8px 12px 0; }
 .split-task-form { flex: none; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--surface); display: grid; gap: 7px; }
 .split-task-form textarea {
   width: 100%;
@@ -1985,9 +1999,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 /* 패널의 Diff 본문(C)은 창 높이에서 위 요소 몫(약 300px)을 뺀 만큼 보입니다(1440×900에서 600px). */
 #studio-diff-viewer .diff-lines { max-height: max(240px, calc(100dvh - 300px)); }
 .diff-lines { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; max-height: 320px; overflow: auto; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); line-height: 1.5; scrollbar-color: var(--line-strong) transparent; }
-/* 가로로 넘치면 오른쪽 끝 28px을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다(diff.js가 has-more-right를 붙입니다). */
+/* 가로로 넘치면 오른쪽 끝 24px을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다(diff.js가 has-more-right를 붙입니다). */
 .diff-scroll { position: relative; min-width: 0; }
-.diff-scroll::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 28px; background: linear-gradient(to right, transparent, var(--surface-code)); pointer-events: none; opacity: 0; }
+.diff-scroll::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 24px; background: linear-gradient(to right, transparent, var(--surface-code)); pointer-events: none; opacity: 0; }
 .diff-scroll.has-more-right::after { opacity: 1; }
 /* 아래로 더 있는 Diff는 아래 끝 24px을 흐립니다(C). 스크롤 영역(패널 탭 칸·실행 기록 창)에 걸려 잘릴 때도 같은 흐림 띠로 끝납니다. */
 .diff-scroll::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 24px; background: linear-gradient(to bottom, transparent, var(--surface-code)); pointer-events: none; opacity: 0; z-index: 1; }
@@ -2007,8 +2021,11 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .diff-no.is-new { box-shadow: inset -1px 0 var(--line); }
 .diff-sign { padding-left: 4px; }
 .diff-line.is-hunk .diff-text { font-family: system-ui, sans-serif; }
-.diff-line.is-add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
-.diff-line.is-del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+/* 추가·삭제 줄(5C2): 내용 글자는 본문 색이고, 색은 옅은 줄 배경과 +/- 기호 칸에만 씁니다(번호 칸은 보조 색 그대로). */
+.diff-line.is-add { background: var(--diff-add-bg); color: var(--body); }
+.diff-line.is-del { background: var(--diff-del-bg); color: var(--body); }
+.diff-line.is-add .diff-sign { color: var(--diff-add-ink); font-weight: 700; }
+.diff-line.is-del .diff-sign { color: var(--diff-del-ink); font-weight: 700; }
 .diff-line.is-hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-ink); font-weight: 650; }
 .diff-line.is-meta { color: var(--muted); }
 .diff-line.is-meta .diff-text { font-family: system-ui, sans-serif; font-style: italic; }
@@ -2266,7 +2283,13 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .path-name { display: block; flex: 0 0 auto; min-width: 0; max-width: calc(100% - 2ch); white-space: normal; overflow-wrap: anywhere; word-break: normal; }
 .path-name:first-child { max-width: 100%; }
 .changes-list > li, .change-file-btn { min-width: 0; }
-.changes-list :is(li, .change-file-btn) > .path-code { flex: 1 1 auto; }
+/* 목록 경로(5C2)는 한 가지 방식입니다: [폴더 한 줄(앞쪽 말줄임)] 아래 [파일 이름(말줄임 없음, 길면 줄바꿈)]. 그래서 모든 줄의 글자가 같은 x에서 시작합니다.
+   폴더 줄 폭은 글자 폭(1ch)의 배수로 맞춰, 앞쪽 말줄임표와 상자 왼쪽 사이에 글자 조각만큼의 빈틈이 생기지 않게 합니다(+0.5px는 반올림 여유). */
+.changes-list :is(li, .change-file-btn) { --label-w: calc(var(--label-chars, 2) * 1em + 8px); }
+.changes-list :is(li, .change-file-btn) > .path-code { display: block; flex: 1 1 auto; white-space: normal; }
+.changes-list .path-dir { display: block; width: calc(100% - var(--label-w)); width: calc(round(down, 100% - var(--label-w), 1ch) + 0.5px); white-space: nowrap; }
+.changes-list .path-name { max-width: none; }
+.changes-list .path-name:not(:first-child)::before { content: none; }
 /* 목록(C): '변경'·'새 파일' 표시는 줄 오른쪽 위에 두고, 경로 첫 줄만 그만큼 비웁니다(이름 둘째 줄은 줄 끝까지 씁니다). */
 .changes-list li, .change-file-btn { position: relative; }
 .changes-list :is(li, .change-file-btn) > span { position: absolute; top: 4px; right: 7px; line-height: 1.5; }
