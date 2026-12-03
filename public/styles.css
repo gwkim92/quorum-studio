@@ -1856,6 +1856,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .run-search-dialog, .storage-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); }
   .dialog-header { padding: 11px 14px 11px 16px; }
   .dialog-content, .task-messages { padding: 14px 16px; }
+  /* 좁은 화면의 설정 창 버튼(설정 저장·폴더 붙이기 확인)은 손가락으로 누르기 쉽게 44px 이상으로 둡니다. */
+  #settings-dialog .dialog-actions button { min-height: 44px; }
 }
 @media (max-width: 365px) {
   .tiny-mark { display: none; }

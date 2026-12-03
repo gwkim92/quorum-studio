@@ -263,6 +263,28 @@ test('pickGoal skips candidates shorter than goalMinLength after removing mentio
   assert.equal(pickGoal(['@코덱 결제 화면 오류를 고쳐 줘']), '결제 화면 오류를 고쳐 줘');
 });
 
+test('settleBrief keeps a waiting question once when the model repeats it in next', () => {
+  const model = {
+    goal: '결제 화면 오류 수정', done: [], blocked: [], updatedAt: 'x', runId: 'r1',
+    next: ['어느 화면부터 볼까요', ' 어느 화면부터  볼까요? ', '“어느 화면부터 볼까요?”', '로그 확인', '로그 확인.'],
+  };
+  const settled = settleBrief(model, { runId: 'r1', now: 'n', status: 'done', questions: ['어느 화면부터 볼까요?'], structured: true });
+  assert.deepEqual(settled.next, ['어느 화면부터 볼까요?', '로그 확인'], 'the app question stays first and near-identical lines collapse');
+
+  const different = settleBrief({ ...model, next: ['결제 화면부터 볼까요?', '사용자 답을 기다립니다'] },
+    { runId: 'r1', now: 'n', status: 'done', questions: ['어느 화면부터 볼까요?'], structured: true });
+  assert.deepEqual(different.next, ['어느 화면부터 볼까요?', '결제 화면부터 볼까요?', '사용자 답을 기다립니다'],
+    'lines that differ in words are kept; no keyword filtering');
+
+  const answered = settleBrief({ ...model, next: ['어느 화면부터 볼까요', '로그 확인'] },
+    { runId: 'r2', now: 'n', status: 'done', priorQuestions: ['어느 화면부터 볼까요?'] });
+  assert.deepEqual(answered.next, ['로그 확인'], 'an answered question is removed even without the question mark');
+});
+
+test('briefInstructions tells the model not to repeat waiting questions in next', () => {
+  assert.match(briefInstructions(undefined), /답을 기다리는 질문은 앱이 next 맨 앞에 넣으니 next에 다시 적지 마세요/);
+});
+
 test('briefInstructions asks to rewrite the goal only when it is a guessed value', () => {
   const note = /앱이 추정한 임시 값/;
   assert.match(briefInstructions({ goal: '추정한 목표입니다 길게', goalAuto: true, done: [], next: [], blocked: [] }), note);

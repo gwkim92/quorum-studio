@@ -37,6 +37,7 @@ const staticFiles = new Map([
   ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-text.js', [join(publicDir, 'markdown-text.js'), 'text/javascript; charset=utf-8']],
   ['/feed-groups.js', [join(publicDir, 'feed-groups.js'), 'text/javascript; charset=utf-8']],
+  ['/page-title.js', [join(publicDir, 'page-title.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
 ]);

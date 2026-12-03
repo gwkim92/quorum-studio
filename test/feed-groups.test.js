@@ -112,3 +112,17 @@ test('실행마다 따로 모으고, 다른 실행의 결론으로 묶지 않는
   assert.equal(opinionGroups([]).units.length, 0);
   assert.equal(opinionGroups(undefined).units.length, 0);
 });
+
+test('형식을 읽지 못한 진행자 메시지(unparsed)는 결론이 아니므로 의견을 접지 않고, 표시가 없는 예전 메시지는 지금처럼 접는다', () => {
+  const entries = [user('u', 'w1'), opinion('pa', 'anti', 'w1'), opinion('pc', 'claude', 'w1'), lead('assign', 'w1', { unparsed: true }),
+    { id: 's', author: 'system', text: '담당 배정을 읽지 못했습니다.', runId: 'w1' }];
+  assert.deepEqual(shape(opinionGroups(entries), entries), ['u', 'pa', 'pc', 'assign', 's']);
+  const running = opinionGroups(entries, { activeRunId: 'w1' });
+  assert.equal(running.groups.get('w1').defaultOpen, true, '실행이 이어지는 동안에도 펼쳐 둔다');
+  assert.equal(running.groups.get('w1').conclusion, -1);
+
+  const legacy = entries.map(({ unparsed, ...item }) => item);
+  const old = opinionGroups(legacy);
+  assert.deepEqual(shape(old, legacy), ['u', ['group', 'w1', ['pa', 'pc']], 'assign', 's']);
+  assert.equal(old.groups.get('w1').conclusion, 3, '묶음은 연결된 결론의 index를 알려 준다');
+});

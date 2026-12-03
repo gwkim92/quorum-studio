@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -278,6 +278,35 @@ test('작업 모드에서 배정이 끝나면 하위 작업이 진행 중이어�
   assert.equal(failedProposal.failure.retryable, true, '하위 작업을 만들지 않은 실행의 첫 의견 실패는 3단계처럼 다시 시도할 수 있다');
 });
 
+test('배정 응답 형식을 읽지 못한 실행은 배정 메시지에 unparsed를 남기고 첫 의견을 접지 않는다', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'unparsed-assign');
+  let readable = false;
+  const app = createCollaboration({ ...args, publish() {}, async provider(agent, options) {
+    if (options.stage === 'propose') return agent + ' 첫 의견';
+    if (options.stage === 'assign') {
+      return readable ? JSON.stringify({ message: '클로가 맡습니다.', tasks: [{ agent: 'claude', title: '표', instruction: '표 보완' }] })
+        : '배정은 이렇게 하면 좋겠습니다. 클로가 문서를 맡습니다.';
+    }
+    return JSON.stringify({ message: '정리', questions: [], questionOptions: [], consultations: [] });
+  } });
+  const runId = app.start(room, { text: '@안티 @클로 @코덱 문서 보완 계획을 세워 줘', mode: 'plan' });
+  await until(() => room.run.status !== 'running');
+  const fromRun = room.messages.filter(item => item.runId === runId);
+  const lead = fromRun.find(item => item.coordinator);
+  assert.equal(lead.unparsed, true, '형식을 읽지 못한 배정 메시지에 표시가 남는다');
+  assert.equal(lead.error, undefined, '오류 메시지로 바꾸지는 않는다');
+  assert.equal(fromRun.filter(item => item.opinion).length, 3);
+  assert.equal(opinionGroups(room.messages).groups.has(runId), false, '결론으로 보지 않으므로 첫 의견이 펼쳐진 채 남는다');
+  assert.match(fromRun.at(-1).text, /담당 배정을 읽지 못했습니다/);
+
+  readable = true;
+  const validRun = app.start(room, { text: '@안티 @클로 @코덱 표 보완 계획도 세워 줘', mode: 'plan' });
+  await until(() => room.run.id === validRun && room.run.status !== 'running');
+  assert.equal(room.messages.filter(item => item.runId === validRun).find(item => item.coordinator).unparsed, undefined,
+    '읽을 수 있는 배정에는 표시를 남기지 않는다');
+});
+
 // ── C. 프로젝트 폴더 나중에 붙이기 ──────────────────────────────────
 
 test('폴더 없이 대화한 방에 폴더를 붙이면 공용 세션을 previousSessions로 옮기고 메시지·brief는 그대로 둔다', async t => {
@@ -412,4 +441,17 @@ test('HTTP settings: 폴더 붙이기는 확인 값·경로·기존 폴더·데�
   room = await fetch(origin + '/api/rooms/idea').then(res => res.json());
   assert.deepEqual(room.previousSessions.map(item => item.sessions), [{ codex: 's-codex', anti: 's-anti' }]);
   assert.equal(room.workspace.length > 0, true);
+});
+
+test('좁은 화면(620px 이하)에서 폴더 붙이기 확인 단계를 포함한 설정 창 버튼은 44px 이상이고, 넓은 화면 규칙은 그대로다', () => {
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const start = css.indexOf('@media (max-width: 620px)');
+  assert.notEqual(start, -1);
+  const narrow = css.slice(start, css.indexOf('\n}\n', start));
+  assert.match(narrow, /#settings-dialog \.dialog-actions button \{ min-height: 44px; \}/);
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<dialog id="settings-dialog"[\s\S]*id="settings-attach-confirm"[\s\S]*<div class="dialog-actions">[\s\S]*id="settings-attach-save"[\s\S]*<\/dialog>/,
+    '확인 단계의 버튼은 설정 창의 dialog-actions 안에 있다');
+  const wide = css.slice(0, css.indexOf('/* Responsive Breakpoints */'));
+  assert.doesNotMatch(wide, /#settings-dialog \.dialog-actions button/, '넓은 화면에는 따로 키우지 않는다');
 });

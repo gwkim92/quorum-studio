@@ -2,6 +2,7 @@ import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { opinionGroups, opinionSummary } from './feed-groups.js';
+import { pageTitle } from './page-title.js';
 
 const $ = id => document.getElementById(id);
 const people = {
@@ -62,7 +63,6 @@ let pendingAttachments = [];
 let uploadingAttachment = false;
 let mentionState = null;
 let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
-let previousStage;
 let noticedTeamQuestion;
 let runSearchTimer;
 let runSearchRevision = 0;
@@ -780,6 +780,13 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   const lastUserIndex = entries.findLastIndex(item => item.author === 'user');
   const questionTarget = activeQuestionId(feedTaskId);
   const answering = sending || running() || awaitingRun();
+  // 그릴 순서를 정합니다. 공용 채팅은 같은 실행의 참여자 의견을 진행자 결론 앞의 묶음으로 모으고,
+  // 하위 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
+  const layout = feedTaskId
+    ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
+    : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
+  // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 참여자' 줄은 숨깁니다.
+  const groupedConclusions = new Set(layout.units.filter(unit => unit.kind === 'group' && unit.conclusion >= 0).map(unit => unit.conclusion));
   for (const [entryIndex, entry] of entries.entries()) {
     keep.add(entry.id);
     let item = cached.get(entry.id);
@@ -869,8 +876,9 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     }
     const reviewers = item.querySelector('.message-reviewers');
     const names = Array.isArray(entry.reviewedBy) ? entry.reviewedBy.map(id => people[id]?.name).filter(Boolean) : [];
-    reviewers.hidden = !names.length;
-    statusText(reviewers, names.length ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
+    const showReviewers = names.length > 0 && !groupedConclusions.has(entryIndex);
+    reviewers.hidden = !showReviewers;
+    statusText(reviewers, showReviewers ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
     const questions = item.querySelector('.message-questions');
     const list = Array.isArray(entry.questions) ? entry.questions : [];
     const choices = entry.id === questionTarget && Array.isArray(entry.questionOptions)
@@ -905,11 +913,6 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     for (const pick of questions.querySelectorAll('.question-option')) pick.disabled = answering;
   }
 
-  // 그릴 순서를 정합니다. 공용 채팅은 같은 실행의 참여자 의견을 진행자 결론 앞의 묶음으로 모으고,
-  // 하위 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
-  const layout = feedTaskId
-    ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
-    : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
   const dividerPool = new Map();
   for (const divider of element.querySelectorAll('.feed-day-divider')) {
     if (!dividerPool.has(divider.dataset.day)) dividerPool.set(divider.dataset.day, []);
@@ -1573,17 +1576,13 @@ function renderComposer() {
     ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
     : hints[mode.value];
   const stage = room?.run?.stage;
-  const pendingApproval = running() && room?.run?.mcpPermissions?.length;
-  const titleStage = pendingApproval ? '승인 필요 · ' + (room?.name || 'Quorum') : stage;
+  const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   $('compose-status').classList.toggle('error', Boolean(composerError || ['partial', 'error'].includes(room?.run?.status)));
   statusText($('compose-status'), composerError || (!running() && !awaitingRun() && !sending ? stage || '' : ''));
   renderLiveProgress();
-  if (titleStage !== previousStage) {
-    previousStage = titleStage;
-    if (pendingApproval) document.title = '승인 필요 · ' + (room?.name || '') + ' · Quorum';
-    else if (running()) document.title = 'Quorum · ' + stage;
-    else document.title = room ? room.name + ' · Quorum' : 'Quorum · Multi-Agent Studio';
-  }
+  // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
+  const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage });
+  if (document.title !== title) document.title = title;
 }
 
 function renderPlan() {
@@ -2237,7 +2236,6 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       clearContinuation();
       $('draft').value = savedDraft(id);
       $('mode').value = 'discuss';
-      previousStage = undefined;
       noticedTeamQuestion = undefined;
       togglePanel(null);
       if ($('task-dialog').open) $('task-dialog').close();

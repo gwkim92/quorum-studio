@@ -43,7 +43,7 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(await page.text(), /새 채팅방/);
-  for (const path of ['/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/favicon.svg']) {
+  for (const path of ['/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/page-title.js', '/favicon.svg']) {
     const script = await fetch(base + path);
     assert.equal(script.status, 200);
     assert.ok((await script.text()).length > 0);
