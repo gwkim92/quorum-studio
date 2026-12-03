@@ -132,7 +132,7 @@ test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40
 });
 
 test('입력 영역이 좁으면 화면 폭과 상관없이 입력 도구를 + 버튼 뒤로 모아 도구 막대를 한 줄로 둔다(보완)', () => {
-  assert.match(css, /\.composer \{ container: composer \/ inline-size; \}/);
+  assert.match(css, /\.composer \{ container: composer \/ inline-size;/);
   const idle = css.slice(css.indexOf('@container composer (max-width: 590px)'), css.indexOf('@container composer (max-width: 660px)'));
   assert.match(idle, /\.composer-tools-trigger \{ display: inline-grid; \}/);
   assert.match(idle, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);

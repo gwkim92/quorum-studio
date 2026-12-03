@@ -1135,6 +1135,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   padding: 4px 0 4px 14px;
   border-inline-start: 2px solid var(--line);
 }
+/* 이미 지나간 시도의 실패 상자는 경보 색을 빼고 중립 상자로 둡니다. 실패 종류 이름만 빨간색으로 남깁니다. */
+.message-retries-list .message-failure { border-color: var(--line-strong); background: var(--surface-2); }
 
 .message-body :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, pre, hr) { margin: 0; }
 .message-body > * + *, .message-body blockquote > * + *, .message-body li > p + p { margin-block-start: .6em; }
@@ -1443,7 +1445,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
    멘션·이미지·컴퓨터 사용을 + 버튼 뒤로 모아 늘 한 줄로 둡니다. 진행 중에는 중단 버튼만큼 더 넓은 폭부터 모읍니다.
    목록은 + 버튼 바로 위에 붙여 열고, 620px 이하 화면은 아래 @media 규칙이 이어받아 아래쪽 목록으로 엽니다.
    app.js가 + 버튼이 보이고 숨는 때에 열린 목록을 닫습니다. */
-.composer { container: composer / inline-size; }
+.composer { container: composer / inline-size; anchor-name: --composer; }
 @container composer (max-width: 590px) {
   .composer-toolbar { flex-wrap: nowrap; }
   .composer-tools-trigger { display: inline-grid; }
@@ -1460,7 +1462,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .composer-tools:popover-open {
   position: fixed;
   position-anchor: --composer-tools;
-  inset: auto auto anchor(top) anchor(left);
+  /* 왼쪽은 + 버튼에 맞추고, 아래쪽은 입력 영역 윗변 위에 띄워 입력 중인 글과 보낼 대상을 가리지 않습니다. */
+  inset: auto auto anchor(--composer top) anchor(--composer-tools left);
   margin: 0 0 8px;
   display: grid;
   gap: 6px;
