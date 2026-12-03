@@ -2366,8 +2366,10 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .header-more:not(:popover-open) { display: none; }
   .header-more .search-mobile { display: flex; }
   /* ⋯ 목록 맨 앞의 에이전트 줄(4차 B): 에이전트마다 한 줄(모델·컨텍스트 사용률)과 진행자 선택을 두고, 아래 도구 버튼과 선으로 나눕니다.
-     상단 바 컨테이너 쿼리(699px·519px 이하)가 목록 안에도 걸리므로 여기서 다시 맞춥니다. */
-  .header-more .telemetry-bar { display: grid; grid-area: auto; justify-content: normal; gap: 2px; margin: 0 0 4px; padding: 0 4px 8px; border-bottom: 1px solid var(--line); }
+     상단 바 컨테이너 쿼리(699px·519px 이하)가 목록 안에도 걸리므로 여기서 다시 맞춥니다.
+     좌우 여백은 아래 항목(4차 D, padding 0 12px)과 같은 12px이라 색 점·진행자 글자가 항목 글자와 같은 세로줄에서 시작하고,
+     사용률·진행자 선택 상자의 오른쪽 끝도 항목의 오른쪽 안쪽 끝에 맞습니다. 구분선은 항목 폭 그대로입니다. */
+  .header-more .telemetry-bar { display: grid; grid-area: auto; justify-content: normal; gap: 2px; margin: 0 0 4px; padding: 0 12px 8px; border-bottom: 1px solid var(--line); }
   .header-more .room-models { display: grid; grid-area: auto; gap: 0; overflow: visible; }
   .header-more .room-model { gap: 7px; min-height: 30px; font-size: 13px; line-height: 20px; }
   .header-more .room-model-id { position: static; width: auto; height: auto; clip-path: none; }

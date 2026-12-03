@@ -65,6 +65,7 @@ test('B: 620px 이하에서 에이전트 줄은 ⋯ 목록 맨 앞으로 옮기�
   assert.match(app, /narrowScreen\.addEventListener\('change', placeTelemetry\);/);
   const narrow = narrowCss();
   assert.match(narrow, /\.header-more \.telemetry-bar \{ display: grid;/, '목록 안에서는 세로로 둔다');
+  assert.match(rule(narrow, '.header-more .telemetry-bar'), /padding: 0 12px 8px;/, '좌우 여백은 아래 항목(padding 0 12px)과 같아 글자 시작·오른쪽 끝이 한 세로줄');
   assert.match(narrow, /\.header-more \.room-models \{ display: grid;/);
   assert.match(narrow, /\.header-more \.room-model-id \{ position: static; width: auto; height: auto; clip-path: none; \}/, '목록 안에서는 모델 이름을 다시 보인다');
   assert.match(narrow, /\.header-more \.coordinator-chip select \{[^}]*min-height: var\(--touch-h-sub\);/, '진행자 선택은 40px 이상');
