@@ -233,8 +233,15 @@ test('화면 구조: 상태 상자 머리줄의 과제 수, 대화 아래 과제
   // 끝난 상태는 모양으로도 나뉜다(완료 체크, 실패 × 위험 색, 대기 속 빈 원, 중단 네모). 새 색 값 없이 기존 토큰만 쓴다.
   for (const state of ['done', 'failed', 'queued', 'stopped']) assert(css.includes('[data-state="' + state + '"]'), state);
   assert.match(css, /\.message-activity\.is-idle\[data-state="failed"\] \{ color: var\(--red\); background: var\(--paper\);/);
-  // 넓은 화면의 메시지 동작 묶음은 머리 줄 흐름 밖(오른쪽 위)에 띄워, 보이지 않는 묶음이 머리 줄을 두 줄로 만들지 않는다.
-  assert.match(css, /\.message:not\(\.user\) \.message-actions:not\(:popover-open\) \{ position: absolute; top: -20px; right: 0;/);
+  // 넓은 화면의 에이전트 메시지 동작 묶음은 자기 머리 줄 오른쪽 끝에 흐름 밖으로 띄워(앞 메시지 바닥글처럼 읽히지 않게),
+  // 보이지 않는 묶음이 머리 줄을 두 줄로 만들지 않는다. 머리 줄 글을 덮어도 읽히게 기존 표면색·선·모서리로 한 덩어리이고,
+  // 보이지 않을 때는 누름을 받지 않는다.
+  const agentActions = css.match(/\.message:not\(\.user\) \.message-actions:not\(:popover-open\) \{([^}]*)\}/)[1];
+  assert.match(agentActions, /position: absolute; top: 1px; right: 0;/);
+  assert.match(agentActions, /border: 1px solid var\(--line-strong\); border-radius: 8px; background: var\(--surface\);/);
+  assert.match(agentActions, /pointer-events: none;/);
+  assert.doesNotMatch(agentActions, /top: -/);
+  assert.match(css, /\.message:not\(\.user\):is\(:hover, :focus-within\) \.message-actions:not\(:popover-open\) \{ pointer-events: auto; \}/);
   // 입력창 아래 상태 글은 모든 폭에서 오른쪽이다.
   assert.match(css, /\.status-line \{ margin-left: auto;/);
   // 실시간 갱신은 200ms 간격으로 모아 그린다.
