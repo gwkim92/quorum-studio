@@ -1154,7 +1154,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border-radius: 4px;
   background: var(--surface-code);
   border: 1px solid var(--line);
-  font-size: .88em;
+  /* 표·목록처럼 글자가 작아진 곳에서도 12px(--text-min) 밑으로 내려가지 않습니다. */
+  font-size: max(var(--text-min), .88em);
 }
 .message-body a { color: var(--accent-ink); text-underline-offset: .16em; }
 
@@ -1437,6 +1438,46 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   border: 0;
   background: transparent;
   color: inherit;
+}
+/* 입력 영역 자체의 폭으로 판단합니다(보완). 오른쪽 패널을 연 621~1180px처럼 입력 영역이 좁으면 도구 막대가 두 줄이 되므로
+   멘션·이미지·컴퓨터 사용을 + 버튼 뒤로 모아 늘 한 줄로 둡니다. 진행 중에는 중단 버튼만큼 더 넓은 폭부터 모읍니다.
+   목록은 + 버튼 바로 위에 붙여 열고, 620px 이하 화면은 아래 @media 규칙이 이어받아 아래쪽 목록으로 엽니다.
+   app.js가 + 버튼이 보이고 숨는 때에 열린 목록을 닫습니다. */
+.composer { container: composer / inline-size; }
+@container composer (max-width: 590px) {
+  .composer-toolbar { flex-wrap: nowrap; }
+  .composer-tools-trigger { display: inline-grid; }
+  .composer-tools:not(:popover-open) { display: none; }
+}
+@container composer (max-width: 660px) {
+  .composer:has(#stop:not([hidden])) .composer-toolbar { flex-wrap: nowrap; }
+  .composer:has(#stop:not([hidden])) .composer-tools-trigger { display: inline-grid; }
+  .composer:has(#stop:not([hidden])) .composer-tools:not(:popover-open) { display: none; }
+}
+/* + 버튼과 목록의 모양입니다. 버튼이 보일 때(위 규칙·620px 이하)만 쓰입니다. */
+.composer-toolbar .composer-tools-trigger { anchor-name: --composer-tools; place-items: center; width: 32px; height: 32px; border-color: var(--line-strong); font-size: 20px; font-weight: 400; color: var(--body); }
+.composer:has(#computer-use:checked) .composer-tools-trigger { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
+.composer-tools:popover-open {
+  position: fixed;
+  position-anchor: --composer-tools;
+  inset: auto auto anchor(top) anchor(left);
+  margin: 0 0 8px;
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 20px));
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+.composer-tools:popover-open .mention-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.composer-tools:popover-open :is(.mention-chip, .computer-option) { justify-content: center; min-height: var(--control-h); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); }
+/* 앵커 위치를 모르는 브라우저에서는 입력 영역 위쪽에 가로로 펼쳐 엽니다. */
+@supports not (position-anchor: --composer-tools) {
+  .composer-tools:popover-open { inset: auto 10px 120px; width: auto; margin: 0; }
 }
 
 .mention-chip {
@@ -2049,13 +2090,13 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-target { display: flex; width: 100%; min-height: 0; margin-bottom: 2px; padding: 0 0 0 9px; }
   .composer-target select { flex: 1; max-width: none; min-height: var(--touch-h-sub); }
   .composer-toolbar { flex-wrap: nowrap; padding-top: 2px; }
-  .composer-tools-trigger { display: inline-grid; place-items: center; width: var(--touch-h-sub); height: var(--touch-h-sub); border-color: var(--line-strong); font-size: 22px; font-weight: 400; color: var(--body); }
+  .composer-toolbar .composer-tools-trigger { display: inline-grid; place-items: center; width: var(--touch-h-sub); height: var(--touch-h-sub); border-color: var(--line-strong); font-size: 22px; font-weight: 400; color: var(--body); }
   .composer:has(#computer-use:checked) .composer-tools-trigger { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
   .composer-tools:not(:popover-open) { display: none; }
-  .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); }
+  .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); }
   .composer-tools::backdrop { background: rgba(7, 10, 15, 0.42); }
   .composer-tools .mention-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .composer-tools :is(.mention-chip, .computer-option) { justify-content: center; min-height: var(--touch-h-sub); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 14px; }
+  .composer-tools:popover-open :is(.mention-chip, .computer-option) { justify-content: center; min-height: var(--touch-h-sub); border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 14px; }
   .send-controls { gap: 4px; }
   .mode-segment { padding: 0; }
   .mode-seg-btn { min-height: var(--touch-h-sub); padding-inline: 9px; font-size: 13px; }

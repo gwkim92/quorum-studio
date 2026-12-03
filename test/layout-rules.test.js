@@ -131,6 +131,22 @@ test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40
   assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\);/);
 });
 
+test('입력 영역이 좁으면 화면 폭과 상관없이 입력 도구를 + 버튼 뒤로 모아 도구 막대를 한 줄로 둔다(보완)', () => {
+  assert.match(css, /\.composer \{ container: composer \/ inline-size; \}/);
+  const idle = css.slice(css.indexOf('@container composer (max-width: 590px)'), css.indexOf('@container composer (max-width: 660px)'));
+  assert.match(idle, /\.composer-tools-trigger \{ display: inline-grid; \}/);
+  assert.match(idle, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(idle, /\.composer-toolbar \{ flex-wrap: nowrap; \}/);
+  const runningAt = css.indexOf('@container composer (max-width: 660px)');
+  const running = css.slice(runningAt, css.indexOf('\n}\n', runningAt));
+  assert.match(running, /\.composer:has\(#stop:not\(\[hidden\]\)\) \.composer-tools-trigger \{ display: inline-grid; \}/, '진행 중(중단 버튼)에는 더 넓은 폭부터 모은다');
+  assert.match(app, /new ResizeObserver\(syncComposerCompact\)\.observe\(\$\('composer'\)\)/, '+ 버튼이 나타나거나 사라지면 열린 목록을 닫는다');
+});
+
+test('대화 본문의 인라인 코드·파일 이름은 표·목록 안에서도 12px 밑으로 작아지지 않는다(보완)', () => {
+  assert.match(rule(css, '.message-body :is(code, .markdown-file):not(pre code)'), /font-size: max\(var\(--text-min\), \.88em\);/);
+});
+
 test('입력 영역 아래 상태 줄은 대화에 이미 보이는 실패·중단을 다시 적지 않는다(G4)', () => {
   const failed = { id: 'r1', status: 'error', stage: '응답 실패' };
   const entries = [{ id: 'u', author: 'user', runId: 'r1' }, { id: 'a', author: 'codex', runId: 'r1', error: true, failure: { kind: 'timeout', retryable: true } }];
