@@ -386,3 +386,9 @@
 - 앱으로 설치(`d3e9f98`): `public/manifest.webmanifest`(이름 `Quorum`, `display: standalone`, 시작 주소와 범위 `/`, 창 색 `#0d1117` 고정), `public/icons/`의 PNG 4장(192, 512, 마스크용 512, 애플 터치 180)과 원본 `icon.svg`, `index.html` 머리의 링크 3줄, `server.js`의 `staticFiles` 등록 6줄, `test/pwa.test.js`, 재생성 스크립트 `scripts/make-icons.js`(의존성 없음). 서비스 워커와 화면 안 설치 버튼은 두지 않는다(프런트를 `no-store`로 디스크에서 바로 읽는 구조를 유지).
   - `main`에 합치고(`4823bdf`) 실행 중 작업 0건을 확인한 뒤 라이브를 재시작했다. 테스트 291/291. 라이브를 헤드리스 Chrome으로 열어 설치 불가 사유 0건, 매니페스트 오류 0건, 매니페스트·아이콘 6개 응답 200, 콘솔 오류·CSP 위반 0건을 확인했다.
   - 확인하지 못한 것: 실제 Chrome에서 설치 버튼을 눌러 앱 창으로 뜨는 과정, Safari "Dock에 추가", 설치 뒤 Dock 아이콘 모양. 라이트 테마에서도 앱 창 제목 줄은 어두운 색으로 나온다.
+- 앱 설치(이 Mac, 2026-12-03): 사용자 요청으로 총괄이 전용 Chrome 프로필에 설치했다. 평소 쓰는 Chrome 프로필이 아니다.
+  - 앱: `~/Applications/Chrome Apps.localized/Quorum.app`. 프로필: `~/Library/Application Support/Quorum Chrome Profile`(설치 직후 9MB). 테마·알림 허용 같은 브라우저 쪽 설정은 이 프로필에 따로 저장된다. 방과 대화는 서버 데이터라 같다.
+  - 방법: 그 프로필로 Chrome을 `--remote-debugging-pipe`로 띄워 `PWA.install`, `PWA.changeAppUserSettings`(`displayMode: standalone`)를 보냈다. Chrome 158에서는 이 명령이 디버깅 포트 연결에서는 없고 파이프 연결에서만 된다. 설치 직후 기본값은 탭으로 열기라서 창으로 열기로 바꿨다.
+  - 확인: 앱 창에서 `display-mode: standalone`이 참이고 다시 실행해도 유지된다. 앱을 평소처럼 열었을 때 디버깅 옵션 없이 뜨고 열린 포트가 없다.
+  - 제거: 앱 창 메뉴(⋮)의 `Quorum 제거`, 또는 위 앱과 프로필 폴더를 지운다.
+  - 확인하지 못한 것: 앱 창과 Dock 아이콘의 실제 모습(화면을 보지 않고 프로세스와 페이지 상태로만 확인), 알림 허용 요청이 앱 창에서 뜨는지.
