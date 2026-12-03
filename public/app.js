@@ -3057,7 +3057,7 @@ function renderAccount(id, link) {
         rename.disabled = ui.busy;
         actions.append(rename);
         if (!profile.active) {
-          const remove = button('quiet-button', '삭제', () => {
+          const remove = button('quiet-button account-delete', '삭제', () => {
             ui.mode = 'delete:' + profile.id;
             ui.error = '';
             ui.message = '';
@@ -3167,7 +3167,11 @@ function renderConnections() {
     const li = node('li', 'connection-row');
     const bar = node('div', 'connection-lead');
     const name = node('strong', 'member-name', person.name + ' · ' + person.product);
-    bar.append(avatar(id, true), name, node('span', 'field-hint', connectionLabel(id)));
+    // 연결 상태는 오른쪽 패널 팀 탭과 같은 표기(6px 점 + 굵은 글자)입니다. '필요'·'실패'는 주황(inactive)입니다(5차 보정 B).
+    const stateText = connectionLabel(id);
+    const state = node('span', 'member-state connection-state' + (/실패|필요/.test(stateText) ? ' inactive' : ''));
+    state.append(node('span', 'state-dot'), document.createTextNode(stateText));
+    bar.append(avatar(id, true), name, state);
     li.append(bar, renderAccount(id, link), renderQuota(link, person));
     if (link?.loggedIn) {
       const account = link.account;
@@ -3205,7 +3209,7 @@ function renderConnections() {
     }
     if (link && !link.installed) {
       const hrefs = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://learn.chatgpt.com/docs/cli', anti: 'https://antigravity.google/docs/cli/acp' };
-      const help = node('a', 'field-hint', person.product + ' 설치 안내');
+      const help = node('a', 'connection-link', person.product + ' 설치 안내');
       help.href = hrefs[id];
       help.target = '_blank';
       help.rel = 'noreferrer';
@@ -3765,11 +3769,11 @@ function renderNotifyButton() {
   const active = notifyEnabled && Notification.permission === 'granted';
   buttonEl.setAttribute('aria-pressed', String(active));
   buttonEl.classList.toggle('is-active', active);
-  // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 상단 바가 좁아 글자가 숨어도 이름은 aria-label로 남습니다(5차 B).
+  // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 621px 이상 상단 바에서는 글자가 숨으므로 이름은 aria-label과 title로 보입니다(5차 보정 B).
   const label = active ? '알림 켬' : '알림';
   statusText(buttonEl.querySelector('.quiet-label') || buttonEl, label);
   buttonEl.setAttribute('aria-label', label);
-  buttonEl.title = active ? '백그라운드 완료·승인 알림이 켜져 있습니다.' : '백그라운드 완료·승인 알림 켜기';
+  buttonEl.title = label;
 }
 
 for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
