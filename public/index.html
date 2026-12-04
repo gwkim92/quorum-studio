@@ -239,6 +239,7 @@
         <div class="composer-meta">
           <!-- 폴더 없는 방(S1)에서는 모드 안내 자리에 꺼진 모드의 이유를 적고, 바로 옆 버튼으로 설정을 엽니다. -->
           <span class="mode-hint-line"><span id="mode-hint">진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <button id="steer" class="quiet-button steer" type="button" hidden>개입 전달</button>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
       </div>
@@ -249,6 +250,7 @@
         <button type="button" role="tab" class="studio-tab is-active" data-studio-tab="team" aria-selected="true">팀</button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="tasks" aria-selected="false">작업 <span class="tab-count" id="task-count">0</span></button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false">기록 · Diff <span class="tab-count" id="history-count" hidden>0</span></button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="code" aria-selected="false">코드</button>
       </div>
 
       <div class="studio-pane" id="studio-pane-team">
@@ -361,6 +363,33 @@
             <ul id="studio-changes-list" class="changes-list"></ul>
           </div>
           <div id="studio-diff-viewer" class="diff-viewer" hidden></div>
+        </section>
+      </div>
+
+      <div class="studio-pane code-pane" id="studio-pane-code" hidden>
+        <section class="code-diag-section">
+          <div class="code-toolbar">
+            <button type="button" class="secondary" id="code-diag-btn">진단 실행</button>
+            <span id="code-diag-summary" class="field-hint" role="status"></span>
+          </div>
+          <ul id="code-diag-list" class="code-diag-list" hidden></ul>
+        </section>
+        <section class="code-search-section">
+          <label for="code-symbol-input" class="sr-only">심볼 또는 코드 검색</label>
+          <input id="code-symbol-input" type="search" placeholder="함수·클래스·심볼 또는 코드 검색…" spellcheck="false">
+          <ul id="code-symbol-results" class="code-symbol-results" hidden></ul>
+        </section>
+        <section class="code-tree-section">
+          <div id="code-tree-nav" class="code-tree-nav" aria-label="폴더 경로"></div>
+          <ul id="code-tree-list" class="code-tree-list"></ul>
+        </section>
+        <section class="code-viewer-section">
+          <div id="code-file-head" class="code-file-head" hidden></div>
+          <div id="code-file-viewer" class="code-file-viewer" hidden></div>
+        </section>
+        <section id="code-daemons-section" class="code-daemons-section" hidden>
+          <header class="section-header"><h2>실행 중 백그라운드 서버</h2></header>
+          <ul id="code-daemons-list" class="code-daemons-list"></ul>
         </section>
       </div>
     </aside>

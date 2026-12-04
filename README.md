@@ -27,12 +27,19 @@
 - **Native macOS Computer Use (All Three Agents)**
   - Every agent—Antigravity, Claude Code, and Codex—can inspect the live Mac screen and perform clicks, drags, English/Korean text input, keyboard shortcuts, scrolling, and app switching through Quorum's native macOS engine (`CoreGraphics` + `screencapture` + Swift `CGEvent` helper).
   - Sensitive apps (such as Keychain Access and Passwords) and Quorum's own local port are blocked, read-only screen/app checks never block behind pending approval prompts, and every target app change requires **explicit user approval** in the chat feed (`300s` MCP/Codex tool timeout).
-- **Interactive Localhost Browser & Screenshot Capture (`quorum_browser_*`, `quorum_screenshot`)**
+- **Interactive Local & External Browser Verification (`quorum_browser_*`, `quorum_screenshot`)**
   - Capture desktop, mobile, or full-page screenshots of your `localhost` dev server via isolated headless Chrome and inspect thumbnails and zoomed previews right in the conversation.
-  - Drive live UI flows directly against `localhost` with `quorum_browser_open`, `quorum_browser_click`, `quorum_browser_type`, `quorum_browser_inspect`, and `quorum_browser_eval`, complete with console, page, and network error capture plus external-origin blocking.
-- **Unified Safe Command Execution & Verify / Cross-Review Loop (`quorum_run_command`)**
-  - Standardized safe dotfile inspection and workspace command execution (`quorum_run_command`) across Antigravity, Claude Code, and Codex with allowlisted checks and approval gates for custom commands.
+  - Drive live UI flows directly against `localhost` (or approval-gated public `https://` sites with SSRF/private-IP blocking) via `quorum_browser_open`, `quorum_browser_click`, `quorum_browser_type`, `quorum_browser_inspect`, and `quorum_browser_eval`, with console, page, and network error capture.
+- **Unified Command Execution, Background Daemons & Verify / Cross-Review Loop (`quorum_run_command`, `quorum_daemon_*`)**
+  - Standardized safe dotfile inspection, workspace command execution (`quorum_run_command`), and run-scoped dev server management (`quorum_daemon_start`, `quorum_daemon_logs`, `quorum_daemon_stop`, `quorum_daemon_list`) across Antigravity, Claude Code, and Codex with automatic cleanup.
   - Configure an optional workspace verification command (`verifyCommand`) for automatic verify-and-self-heal retries and enable automatic diff cross-review (`autoReview`) by a peer agent.
+- **Mid-Turn Steering, Git Checkpoints & Worktree Merge**
+  - Inject real-time steering instructions (`#steer` / `POST /api/rooms/:id/steer`) into active multi-step runs without aborting ongoing progress.
+  - Automatically snapshot non-destructive Git checkpoints before write turns for one-click rollback (`POST /api/rooms/:id/rollback`), and preview conflicts or merge clean Git worktrees directly from the Run History inspector.
+- **Project Memory, Skills Auto-Loader & Context Compaction**
+  - Automatically discovers `AGENTS.md`, `CLAUDE.md`, `.quorum/rules.md`, `.quorum/memory.md`, and `.quorum/skills/*/SKILL.md` (`.agents/skills`) with `$skill` trigger injection, paired with automatic or manual room context compaction.
+- **Workspace Code Explorer, Symbol Search & Diagnostics (`코드` Tab)**
+  - Browse workspace directories and line-numbered source files safely inside the Inspector, jump to JS/TS/Python/Go/Rust/Swift symbols or text matches, and run `tsc --noEmit` / `node --check` diagnostics with clickable error navigation.
 - **Task Sub-Sessions, Git Worktrees & Line-Level Diffs**
   - Keep isolated CLI sessions per task while tracking modified files and reviewing line-numbered diffs in the side inspector or split view.
 - **Room Status Board & `⌘K` Command Palette**
@@ -98,8 +105,12 @@ lib/
   quorum-mcp.js                # Shared stdio MCP bridge for all three agent CLIs
   mcp-http.js                  # Shared HTTP/path validation helpers
   screen-capture.js            # Localhost headless Chrome capture service (quorum_screenshot)
-  browser-control.js           # Interactive localhost browser MCP service (quorum_browser_*)
+  browser-control.js           # Interactive local & external browser MCP service (quorum_browser_*)
   command-policy.js            # Unified safe dotfile/shell policy & quorum_run_command service
+  daemon-service.js            # Background dev server & daemon manager (quorum_daemon_*)
+  git-checkpoints.js           # Non-destructive Git checkpoints, rollback & worktree merge
+  project-memory.js            # Project instructions, skills loader & context compaction
+  code-intel.js                # Workspace tree browser, symbol search & diagnostics runner
   verify-loop.js               # Auto verify/self-heal loop & peer cross-review helpers
   providers.js                 # Antigravity, Claude Code & Codex CLI adapters
   provider-activity.js         # Live status & tool timeline extraction
@@ -110,6 +121,7 @@ public/
   index.html                   # Strict CSP app shell & PWA manifest links
   app.js                       # Zero-build UI controller, SSE updates & inspector/split views
   composer-extras.js           # Image attachments preview/upload & @mention autocomplete
+  code-ui.js                   # Code explorer, symbol search, diagnostics & daemon panel
   search-ui.js                 # ⌘K command palette search controller
   storage-ui.js                # Storage health banner & backup manager controller
   quota-ui.js                  # Context/token summary, quota panels & desktop notifications

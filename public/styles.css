@@ -1841,6 +1841,7 @@ input[type="checkbox"][role="switch"]:disabled,
 }
 .secondary:hover:not(:disabled) { background: var(--surface-hover); }
 .secondary.stop { color: var(--red); border-color: var(--red-border); background: var(--red-wash); }
+.secondary.steer { color: var(--ink); border-color: var(--line-strong); }
 /* 실행 중에는 중단 버튼이 보내기 자리를 대신합니다(보내기는 실행 중 늘 꺼져 있습니다). 좁은 도구 줄이 넘치지 않게 합니다(4차 D). */
 .composer:has(#stop:not([hidden])) #send { display: none; }
 
@@ -1875,7 +1876,7 @@ input[type="checkbox"][role="switch"]:disabled,
 .studio-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-content: center;
   gap: 4px;
   min-height: var(--head-h);
@@ -2708,3 +2709,50 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .account-manage > summary { min-height: var(--touch-h-sub); }
   .account-using { margin-left: 0; }
 }
+
+/* 코드 탐색기 · 진단 · 체크포인트/병합 · 실시간 개입 */
+.code-pane { padding: 12px 14px 18px; gap: 12px; }
+.code-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.code-diag-list, .code-symbol-results, .code-tree-list, .code-daemons-list {
+  display: grid; gap: 4px; list-style: none; padding: 0; margin: 6px 0 0;
+}
+.code-diag-item, .code-match-btn, .code-entry {
+  width: 100%; text-align: left; display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--paper); color: var(--body); font-size: 12.5px; cursor: pointer;
+}
+.code-diag-item { flex-direction: column; align-items: flex-start; gap: 2px; border-color: var(--red-border); background: var(--red-wash); }
+.code-diag-loc { color: var(--red); font-family: var(--mono); font-size: 11.5px; }
+.code-diag-msg { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.code-match-btn { flex-direction: column; align-items: stretch; gap: 2px; }
+.code-match-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.code-match-preview { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.code-search-section input[type="search"] { width: 100%; min-height: 34px; font-size: 12.5px; padding: 6px 10px; }
+.code-tree-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.code-crumb { padding: 2px 6px; font-size: 12px; }
+.code-crumb-sep { color: var(--muted); font-size: 12px; }
+.code-entry-badge {
+  flex: none; font-family: var(--mono); font-size: 10px; font-weight: 700;
+  padding: 1px 5px; border-radius: 4px; background: var(--surface-hover); color: var(--muted);
+}
+.code-entry.is-active { border-color: var(--ink); background: var(--surface-hover); font-weight: 600; }
+.code-entry-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-empty { padding: 6px 2px; }
+.code-file-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.code-file-path { font-size: 12px; font-weight: 600; color: var(--ink); }
+.code-file-viewer {
+  border: 1px solid var(--line); border-radius: 9px; background: var(--paper);
+  max-height: 360px; overflow: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+}
+.code-lines { min-width: max-content; padding: 6px 0; }
+.code-line { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 8px; padding: 0 10px; }
+.code-line.is-highlight { background: var(--amber-wash); }
+.code-line-num { text-align: right; color: var(--muted); user-select: none; }
+.code-line-text { white-space: pre; color: var(--body); }
+.code-daemon-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper);
+}
+.code-daemon-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; }
+.checkpoint-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.merge-status-note { font-size: 12px; color: var(--muted); }

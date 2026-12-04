@@ -20,6 +20,10 @@ import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { createShellService } from './lib/command-policy.js';
+import { createDaemonService } from './lib/daemon-service.js';
+import { mergeWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
+import { loadProjectContext } from './lib/project-memory.js';
+import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
 import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
 
@@ -40,6 +44,7 @@ let captures;
 let computer;
 let browser;
 let shell;
+let daemon;
 let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
@@ -60,6 +65,7 @@ const staticFiles = new Map([
   ['/storage-ui.js', [join(publicDir, 'storage-ui.js'), 'text/javascript; charset=utf-8']],
   ['/search-ui.js', [join(publicDir, 'search-ui.js'), 'text/javascript; charset=utf-8']],
   ['/composer-extras.js', [join(publicDir, 'composer-extras.js'), 'text/javascript; charset=utf-8']],
+  ['/code-ui.js', [join(publicDir, 'code-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -295,6 +301,10 @@ server.on('request', async (req, res) => {
       if (shuttingDown || !shell) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await shell.handle(req, res);
     }
+    if (req.url === '/api/daemon') {
+      if (shuttingDown || !daemon) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await daemon.handle(req, res);
+    }
     // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
     // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
     const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
@@ -428,12 +438,14 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|attachments)(?:\/([a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|memory|compact|tree|file|symbols|diagnostics|daemons|attachments)(?:\/(stop|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
     const action = route[2];
-    const attachmentFile = route[3];
+    const subAction = route[3];
+    if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    const attachmentFile = subAction && subAction !== 'stop' ? subAction : undefined;
     if (attachmentFile) {
       if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
@@ -461,6 +473,35 @@ server.on('request', async (req, res) => {
       const targetDir = wtParam ? await checkWorktree(room, wtParam) : room.workspace;
       if (room.demo || !targetDir) return json(res, 200, { path: pathParam, kind: 'unavailable', content: '', truncated: false });
       return json(res, 200, await gitFileDiff(targetDir, pathParam));
+    }
+    if (req.method === 'GET' && action === 'worktree-merge') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 작업 사본을 확인할 수 있습니다.');
+      const wtParam = url.searchParams.get('worktree') || '';
+      const targetDir = await checkWorktree(room, wtParam);
+      if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
+      return json(res, 200, await worktreeMergeStatus(room.workspace, targetDir));
+    }
+    if (req.method === 'GET' && action === 'memory') {
+      if (room.demo || !room.workspace) return json(res, 200, { files: [], skills: [], compactedMemory: room.compactedMemory || null });
+      const ctx = await loadProjectContext(room.workspace);
+      return json(res, 200, { files: ctx.files, skills: ctx.skills, compactedMemory: room.compactedMemory || null });
+    }
+    if (req.method === 'GET' && action === 'tree') {
+      if (room.demo || !room.workspace) return json(res, 200, { dir: '', entries: [] });
+      return json(res, 200, await getProjectTree(room.workspace, { dir: url.searchParams.get('dir') || '' }));
+    }
+    if (req.method === 'GET' && action === 'file') {
+      if (room.demo || !room.workspace) throw errorWith(400, '프로젝트 폴더가 있는 방에서 파일을 열 수 있습니다.');
+      const start = Number(url.searchParams.get('start') || 1);
+      const end = Number(url.searchParams.get('end') || start + 199);
+      return json(res, 200, await readProjectFile(room.workspace, url.searchParams.get('path') || '', { startLine: start, endLine: end }));
+    }
+    if (req.method === 'GET' && action === 'symbols') {
+      if (room.demo || !room.workspace) return json(res, 200, { query: '', matches: [] });
+      return json(res, 200, await searchProjectSymbols(room.workspace, url.searchParams.get('q') || ''));
+    }
+    if (req.method === 'GET' && action === 'daemons' && !subAction) {
+      return json(res, 200, { daemons: daemon ? daemon.listByRoom(room.id) : [] });
     }
     if (req.method === 'GET' && action === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
@@ -669,6 +710,49 @@ server.on('request', async (req, res) => {
       const targetDir = worktree ? await checkWorktree(room, worktree) : room.workspace;
       return json(res, 200, await gitRestoreFile(targetDir, filePath));
     }
+    if (req.method === 'POST' && action === 'steer') {
+      const { text } = await body(req);
+      return json(res, 202, collaboration.steer(room, text));
+    }
+    if (req.method === 'POST' && action === 'rollback') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 체크포인트를 되돌릴 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 되돌리세요.');
+      const { runId } = await body(req);
+      const targetRun = [room.run, ...(room.history || []).toReversed()].find(item => item?.id === runId && item?.checkpoint);
+      if (!targetRun?.checkpoint) throw errorWith(404, '해당 실행의 체크포인트를 찾지 못했습니다.');
+      const targetDir = targetRun.worktree || room.workspace;
+      const out = await rollbackCheckpoint(targetDir, targetRun.checkpoint);
+      room.messages.push({ id: randomUUID(), author: 'system', text: `체크포인트(${targetRun.checkpoint.id}) 시점으로 프로젝트를 되돌렸습니다.`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ...out, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'worktree-merge') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 작업 사본을 병합할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 병합하세요.');
+      const { worktree } = await body(req);
+      const targetDir = await checkWorktree(room, worktree);
+      if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
+      const out = await mergeWorktree(room.workspace, targetDir);
+      room.messages.push({ id: randomUUID(), author: 'system', text: `작업 사본 브랜치(${out.branch})를 ${out.into}에 병합했습니다(${out.aheadCount}개 커밋).`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ...out, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'compact') {
+      collaboration.compactMemory(room);
+      return json(res, 200, clientRoom(room));
+    }
+    if (req.method === 'POST' && action === 'diagnostics') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 진단을 실행할 수 있습니다.');
+      return json(res, 200, await runProjectDiagnostics(room.workspace));
+    }
+    if (req.method === 'POST' && action === 'daemons' && subAction === 'stop') {
+      const { id } = await body(req);
+      if (typeof id !== 'string' || !id.trim()) throw errorWith(400, '종료할 백그라운드 프로세스 id를 입력하세요.');
+      if (!daemon) throw errorWith(503, '백그라운드 서버 서비스가 준비되지 않았습니다.');
+      return json(res, 200, await daemon.stopByRoom(room.id, id.trim()));
+    }
     if (req.method === 'POST' && action === 'delete') {
       await body(req);
       const deleted = collaboration.deleteRoom(room);
@@ -716,10 +800,13 @@ server.listen(port, '127.0.0.1', async () => {
     shell = createShellService({
       endpoint: () => `http://127.0.0.1:${server.address().port}/api/shell`, blockedPorts: () => [server.address().port],
     });
+    daemon = createDaemonService({
+      endpoint: () => `http://127.0.0.1:${server.address().port}/api/daemon`, blockedPorts: () => [server.address().port],
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon,
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
@@ -733,6 +820,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   const stopped = collaboration?.stopAll();
+  const daemonsClosed = daemon?.closeAll();
   for (const stream of streams) stream.res.end();
   server.closeIdleConnections?.();
   const force = setTimeout(() => {
@@ -743,6 +831,7 @@ async function shutdown() {
   server.close(async () => {
     clearTimeout(force);
     await stopped;
+    await daemonsClosed;
     await release(lockFile);
     process.exit(0);
   });

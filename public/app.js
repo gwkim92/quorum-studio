@@ -11,6 +11,7 @@ import { contextSummary, formatTokens, maybeNotify, renderQuota } from './quota-
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
 import { createComposerExtras } from './composer-extras.js';
+import { createCodeController } from './code-ui.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -68,6 +69,8 @@ const staticPreview = pageParams.get('preview') === '1';
 let rooms = [];
 let room;
 let gitInfo = null;
+let roomMemory = null;
+let memoryRoomId = '';
 let composerTaskId = '';
 let studioTab = 'team';
 let taskFilter = 'all';
@@ -353,6 +356,8 @@ function setStudioTab(tab) {
   $('studio-pane-team').hidden = tab !== 'team';
   $('studio-pane-tasks').hidden = tab !== 'tasks';
   $('studio-pane-history').hidden = tab !== 'history';
+  $('studio-pane-code').hidden = tab !== 'code';
+  codeUi?.sync(tab);
 }
 
 function renderRooms() {
@@ -1167,10 +1172,23 @@ function renderMembers() {
         ...(gitInfo?.isGit && gitInfo.branch ? [['Git 브랜치', gitInfo.branch]] : []),
         ['활성 참여자', enabled.map(id => people[id].name).join(' · ')],
       ];
+      if (!room.demo && roomMemory && memoryRoomId === room.id) {
+        const memParts = [];
+        if (roomMemory.files?.length) memParts.push(`지침 ${roomMemory.files.map(f => f.path).join(', ')}`);
+        if (roomMemory.skills?.length) memParts.push(`스킬 ${roomMemory.skills.length}개`);
+        if (room.compactedMemory?.coveredCount) memParts.push(`압축됨(${room.compactedMemory.coveredCount}건)`);
+        if (memParts.length || room.messages?.length >= 12) {
+          rows.push(['메모리 · 스킬', memParts.join(' · ') || '일반 대화 유지']);
+        }
+      }
       fieldsEl.replaceChildren(...rows.map(([term, value, full]) => {
         const row = node('div');
         const dd = node('dd', '', value);
         if (full) dd.title = full;
+        if (term === '메모리 · 스킬' && room.messages?.length >= 12 && !isRunning && !sending) {
+          const compactBtn = button('quiet-button', '지금 압축', () => compactCurrentRoom());
+          dd.append(' ', compactBtn);
+        }
         row.append(node('dt', '', term), dd);
         return row;
       }));
@@ -1852,9 +1870,15 @@ function renderComposer() {
     attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
     statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지 첨부');
   }
-  $('send').disabled = !room || sending || running() || awaitingRun() || uploadingAttachment;
-  $('stop').hidden = !running();
+  const isRunningNow = running();
+  $('send').disabled = !room || sending || isRunningNow || awaitingRun() || uploadingAttachment;
+  $('stop').hidden = !isRunningNow;
   $('stop').disabled = room?.run?.status === 'stopping';
+  const steerBtn = $('steer');
+  if (steerBtn) {
+    steerBtn.hidden = !(isRunningNow && !room?.demo);
+    steerBtn.disabled = sending || !$('draft').value.trim();
+  }
   const mode = $('mode');
   const needsWorkspace = Boolean(room && !room.demo && !room.workspace);
   const waitingForTeamAnswer = room?.run?.mode === 'team' && room.run.awaitingReply ? room.run.id : undefined;
@@ -2226,6 +2250,66 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
   detailEl.textContent = detail;
   viewerEl.hidden = true;
   viewerEl.replaceChildren();
+  let actionsBar = changesSection.querySelector('.checkpoint-actions');
+  if (!actionsBar) {
+    actionsBar = node('div', 'checkpoint-actions');
+    listEl.before(actionsBar);
+  }
+  const showCheckpoint = Boolean(run.checkpoint && !room.demo && room.workspace);
+  const showMerge = Boolean(run.worktree && !room.demo && room.workspace && run.worktree !== room.workspace);
+  actionsBar.hidden = !showCheckpoint && !showMerge;
+  const actionButtons = [];
+  if (showCheckpoint) {
+    const rbBtn = button('secondary', '체크포인트 되돌리기', async () => {
+      if (!window.confirm('이 작업 실행 전의 Git 체크포인트 상태로 되돌릴까요? 이후 수정 사항이 사라집니다.')) return;
+      rbBtn.disabled = true;
+      try {
+        const res = await api(route() + '/rollback', { runId: run.id });
+        if (res.room) room = res.room;
+        await fetchGitInfo(room.id);
+        render();
+      } catch (error) {
+        statusText(detailEl, error.message);
+      } finally {
+        rbBtn.disabled = false;
+      }
+    });
+    rbBtn.disabled = running() || sending;
+    actionButtons.push(rbBtn);
+  }
+  if (showMerge) {
+    const mergeStatus = node('span', 'merge-status-note', '');
+    const mergeBtn = button('secondary', '작업 사본 병합', async () => {
+      mergeBtn.disabled = true;
+      try {
+        const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(run.worktree)}`);
+        if (!status.canMerge) {
+          const reason = status.dirtyMain ? '메인 폴더에 미커밋 변경이 있습니다.'
+            : status.dirtyWorktree ? '작업 사본에 미커밋 변경이 있습니다.'
+            : status.conflicts?.length ? `충돌 발생: ${status.conflicts.join(', ')}`
+            : '병합할 새 커밋이 없습니다.';
+          statusText(mergeStatus, reason);
+          mergeBtn.disabled = false;
+          return;
+        }
+        if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합할까요?`)) {
+          mergeBtn.disabled = false;
+          return;
+        }
+        const out = await api(route() + '/worktree-merge', { worktree: run.worktree });
+        if (out.room) room = out.room;
+        await fetchGitInfo(room.id);
+        render();
+      } catch (error) {
+        statusText(mergeStatus, error.message);
+      } finally {
+        mergeBtn.disabled = false;
+      }
+    });
+    mergeBtn.disabled = running() || sending;
+    actionButtons.push(mergeBtn, mergeStatus);
+  }
+  actionsBar.replaceChildren(...actionButtons);
   const files = changes?.files || [];
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
@@ -2404,6 +2488,8 @@ function render(force = false) {
   renderMcpPermissions('room-mcp-permissions');
   renderMcpAllowed();
   renderComposer();
+  codeUi?.sync(studioTab);
+  if (room && !room.demo && room.workspace && memoryRoomId !== room.id) fetchRoomMemory(room.id);
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
   renderLiveTasks(follow);
   if ($('run-dialog').open) renderRunTaskStates();
@@ -2787,6 +2873,53 @@ async function stopMessage() {
     await api(route() + '/stop', {});
   } catch (error) {
     composerError = error.message;
+    renderComposer();
+  }
+}
+
+async function fetchRoomMemory(id) {
+  try {
+    const data = await api(route(id) + '/memory');
+    if (room?.id === id) {
+      roomMemory = data;
+      memoryRoomId = id;
+      renderMembers();
+    }
+  } catch {}
+}
+
+async function compactCurrentRoom() {
+  if (!room || room.demo || running() || sending) return;
+  const id = room.id;
+  try {
+    const updated = await api(route(id) + '/compact', {});
+    if (room?.id === id) {
+      room = updated;
+      render();
+    }
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  }
+}
+
+async function sendSteer() {
+  if (!running() || !room || room.demo || sending) return;
+  const textarea = $('draft');
+  const text = textarea.value.trim();
+  if (!text) return;
+  sending = true;
+  composerError = '';
+  renderComposer();
+  try {
+    await api(route(room.id) + '/steer', { text });
+    if ($('draft').value.trim() === text) $('draft').value = '';
+    keepDraft(draftScope(room.id, composerTaskId), '');
+    fitDraft();
+  } catch (error) {
+    composerError = error.message;
+  } finally {
+    sending = false;
     renderComposer();
   }
 }
@@ -3224,6 +3357,13 @@ const composerExtras = createComposerExtras({
   isSending: () => sending,
   setComposerError: err => { composerError = err; },
 });
+const codeUi = createCodeController({
+  $, node, button, statusText, api, route,
+  getRoom: () => room,
+  isRunning: running,
+  isSending: () => sending,
+});
+codeUi.bind();
 
 $('mentions').replaceChildren(...agentIds.map(id => {
   const item = button('mention-chip', undefined, () => mention(id));
@@ -3586,11 +3726,16 @@ $('target-task').onchange = event => selectTarget(event.currentTarget.value);
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
 $('clear-target-task').onclick = () => selectTarget('', true);
 $('stop').onclick = stopMessage;
+$('steer')?.addEventListener('click', sendSteer);
 $('task-stop').onclick = stopMessage;
 $('split-task-stop').onclick = stopMessage;
 
 $('composer').onsubmit = event => {
   event.preventDefault();
+  if (running() && !room?.demo && $('draft').value.trim()) {
+    sendSteer();
+    return;
+  }
   sendMessage({ textarea: $('draft'), mode: $('mode').value, taskId: composerTaskId || undefined });
 };
 $('task-form').onsubmit = event => {
@@ -3695,6 +3840,7 @@ $('draft').addEventListener('input', () => {
   clearContinuation();
   if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
   composerExtras.refreshMentionPopover();
+  if (running() && $('steer')) renderComposer();
 });
 $('task-draft').addEventListener('input', () => {
   fitDraft($('task-draft'));
