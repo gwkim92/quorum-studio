@@ -1605,11 +1605,11 @@ function renderMcpAllowed() {
 function renderComputerOption(id, eligible, active) {
   const input = $(id);
   const label = $(id + '-label');
-  const available = Boolean(byId(links, 'codex')?.computerUse);
+  const available = links.some(item => item.installed && item.computerUse);
   const needsApproval = active && room.run.mcpPermissions?.some(request => request.kind === 'computer');
   label.hidden = !eligible && !active;
   label.classList.toggle('active', active);
-  label.title = available ? '' : checking ? '코덱 연결을 확인하는 중입니다.' : 'Codex 앱에서 컴퓨터 사용을 설정하세요.';
+  label.title = available ? '' : checking ? '연결 및 화면 권한을 확인하는 중입니다.' : 'macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한을 허용하세요.';
   input.hidden = active;
   if (!eligible || !available) input.checked = false;
   input.disabled = !eligible || !available || active || sending;
@@ -1961,7 +1961,7 @@ function renderSplitTask(force = false) {
   $('split-retry-task').disabled = taskRetrying || sending || running();
   $('split-task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
-  renderComputerOption('split-task-computer-use', !room.demo && task.agent === 'codex' && !$('split-task-write').checked,
+  renderComputerOption('split-task-computer-use', !room.demo && !$('split-task-write').checked,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('split-task-send').disabled = sending || running() || awaitingRun();
   $('split-task-stop').hidden = !thisTaskRunning;
@@ -2010,7 +2010,7 @@ function renderTask(force = false) {
   $('retry-task').disabled = taskRetrying || sending || running();
   $('task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
-  const computer = renderComputerOption('task-computer-use', !room.demo && task.agent === 'codex' && !$('task-write').checked,
+  const computer = renderComputerOption('task-computer-use', !room.demo && !$('task-write').checked,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('task-send').disabled = sending || running() || awaitingRun();
   $('task-stop').hidden = !thisTaskRunning;
@@ -2020,7 +2020,7 @@ function renderTask(force = false) {
     ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
     : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
     : sending ? '요청 보내는 중'
-    : computer ? '코덱이 이번 후속 지시에서 컴퓨터를 사용합니다.' : '');
+    : computer ? '이번 후속 지시에서 컴퓨터를 사용합니다.' : '');
   setActivityAge($('task-live-age'), activity);
   renderProgressTimes();
   const pane = $('task-messages');
@@ -2145,9 +2145,8 @@ function renderComposer() {
   renderWorktrees(mode.value, task);
 
   const computerActive = Boolean(running() && room.run.computerUse);
-  // 작업은 공용 채팅에서만(코덱 과제에 컴퓨터 사용을 켭니다). 작업 세션 대상은 코덱 세션의 논의·자동에서만 켭니다.
   const computerModes = task ? ['auto', 'discuss'] : ['auto', 'discuss', 'team', 'work'];
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && computerModes.includes(mode.value) && (!task || task.agent === 'codex')),
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && computerModes.includes(mode.value)),
     computerActive);
   const hints = {
     auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
@@ -2160,8 +2159,8 @@ function renderComposer() {
   };
   for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) statusText(item.querySelector('.mode-menu-hint'), hints[item.dataset.mode]);
   $('mode-hint').textContent = computerActive ? '' : computer
-    ? mode.value === 'team' ? '코덱이 화면을 확인하고, 세 명이 논의한 뒤 작업합니다.'
-      : mode.value === 'work' ? '코덱이 맡은 과제에서 컴퓨터를 사용합니다.' : '코덱이 이번 요청에서 컴퓨터를 사용합니다.'
+    ? mode.value === 'team' ? '화면을 확인하고, 세 명이 논의한 뒤 작업합니다.'
+      : mode.value === 'work' ? '맡은 과제에서 컴퓨터를 사용합니다.' : '이번 요청에서 컴퓨터를 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
   // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
   $('set-folder').hidden = $('mode-hint').textContent !== folderHint;

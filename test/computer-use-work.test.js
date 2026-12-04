@@ -78,7 +78,7 @@ test('스키마: 과제와 판단 결정의 computerUse는 required이고 추가
   assert.match(assign.calls.find(call => call.stage === 'assign').prompt, /"computerUse":false/);
 });
 
-test('cleanTasks·parsePlan: 코덱 과제의 computerUse true만 남고 다른 참여자 과제의 값은 무시한다', () => {
+test('cleanTasks·parsePlan: 허용된 모든 참여자 과제의 boolean computerUse true만 남긴다', () => {
   const list = [
     { agent: 'codex', title: '화면 확인', instruction: '눌러 보기', computerUse: true },
     { agent: 'claude', title: '검토', instruction: '코드 검토', computerUse: true },
@@ -86,33 +86,33 @@ test('cleanTasks·parsePlan: 코덱 과제의 computerUse true만 남고 다른 
   ];
   assert.deepEqual(cleanTasks(list, ['anti', 'claude', 'codex']), [
     { agent: 'codex', title: '화면 확인', instruction: '눌러 보기', computerUse: true },
-    { agent: 'claude', title: '검토', instruction: '코드 검토' },
+    { agent: 'claude', title: '검토', instruction: '코드 검토', computerUse: true },
     { agent: 'anti', title: '흐름', instruction: '흐름 확인' },
   ]);
   assert.deepEqual(cleanTasks([{ agent: 'codex', title: 't', instruction: 'i', computerUse: 1 }], ['codex']), [{ agent: 'codex', title: 't', instruction: 'i' }]);
   const tagged = parsePlan('나눴습니다.\nHABLYU_TASKS ' + JSON.stringify(list), ['claude', 'codex']);
-  assert.deepEqual(tagged.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['claude', undefined]]);
+  assert.deepEqual(tagged.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['claude', true]]);
   const team = parsePlan(JSON.stringify({ message: 'm', tasks: list, questions: [] }), ['anti', 'codex'], true);
   assert.deepEqual(team.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['anti', undefined]]);
 });
 
 test('결정 검증: answer·work의 컴퓨터 사용은 쓸 수 있을 때만 켜고, 못 켜면 이유 코드를 남긴다', () => {
-  const answer = { action: 'answer', message: '코덱이 화면을 보고 답합니다.', computerUse: true };
+  const answer = { action: 'answer', message: '화면을 보고 답합니다.', computerUse: true };
   assert.deepEqual(checkDecision(answer, { ...ctxBase, computer: ready }).decision,
-    { action: 'answer', message: '코덱이 화면을 보고 답합니다.', computerUse: true });
+    { action: 'answer', message: '화면을 보고 답합니다.', computerUse: true });
   assert.deepEqual(checkDecision(answer, { ...ctxBase, computer: { ok: false, reason: 'unavailable' } }).decision,
-    { action: 'answer', message: '코덱이 화면을 보고 답합니다.', computerOff: 'unavailable' });
+    { action: 'answer', message: '화면을 보고 답합니다.', computerOff: 'unavailable' });
   // 컴퓨터 사용 정보가 없으면(예전 호출) 쓸 수 없는 것으로 봅니다.
   assert.equal(checkDecision(answer, ctxBase).decision.computerOff, 'unavailable');
   // 메시지가 비어도 컴퓨터 사용으로 답하면 기본 문장을 씁니다. 켜지 못하면 빈 답이라 무효입니다.
-  assert.equal(checkDecision({ action: 'answer', message: '', computerUse: true }, { ...ctxBase, computer: ready }).decision.message, '코덱이 화면을 직접 확인해 답합니다.');
+  assert.equal(checkDecision({ action: 'answer', message: '', computerUse: true }, { ...ctxBase, computer: ready }).decision.message, '화면을 직접 확인해 답합니다.');
   assert.equal(checkDecision({ action: 'answer', message: '', computerUse: true }, ctxBase).detail, 'message');
-  // 사용자가 켜면 진행자가 false로 둬도 코덱이 컴퓨터 사용으로 답합니다.
+  // 사용자가 켜면 진행자가 false로 둬도 컴퓨터 사용으로 답합니다.
   assert.equal(checkDecision({ action: 'answer', message: '확인합니다.', computerUse: false }, { ...ctxBase, computer: ready, userComputer: true }).decision.computerUse, true);
 
   const tasks = [
     { agent: 'codex', title: '화면', instruction: '눌러 보기', computerUse: true },
-    { agent: 'claude', title: '검토', instruction: '검토', computerUse: true },
+    { agent: 'claude', title: '검토', instruction: '검토', computerUse: false },
   ];
   const work = checkDecision({ action: 'work', message: '', tasks }, { ...ctxBase, computer: ready });
   assert.deepEqual(work.decision.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['claude', undefined]]);
@@ -120,13 +120,11 @@ test('결정 검증: answer·work의 컴퓨터 사용은 쓸 수 있을 때만 �
   const off = checkDecision({ action: 'work', message: '', tasks }, { ...ctxBase, computer: { ok: false, reason: 'unavailable' } });
   assert(off.decision.tasks.every(item => !item.computerUse));
   assert.equal(off.decision.computerOff, 'unavailable');
-  const forced = checkDecision({ action: 'plan', message: '', tasks: [{ ...tasks[0], computerUse: false }] }, { ...ctxBase, computer: ready, userComputer: true });
-  assert.equal(forced.decision.tasks[0].computerUse, true);
-  const notCodex = checkDecision({ action: 'work', message: '', tasks: [tasks[1]] }, { ...ctxBase, computer: ready, userComputer: true });
-  assert.equal(notCodex.decision.computerOff, 'not-codex');
+  const forced = checkDecision({ action: 'plan', message: '', tasks: [{ ...tasks[0], computerUse: false }, tasks[1]] }, { ...ctxBase, computer: ready, userComputer: true });
+  assert.deepEqual(forced.decision.tasks.map(item => item.computerUse), [true, true]);
   assert.equal(checkDecision({ action: 'consult', message: '', consultations: [{ agent: 'claude', question: 'q' }] }, { ...ctxBase, computer: ready, userComputer: true }).decision.computerOff, 'not-codex');
   assert.equal(checkDecision({ action: 'ask', message: '', questions: ['어느 화면인가요?'] }, { ...ctxBase, computer: ready, userComputer: true }).decision.computerOff, undefined);
-  for (const reason of ['no-codex', 'unavailable', 'not-codex']) assert.match(computerOffNotes[reason], /컴퓨터 사용 없이 진행합니다\.$/u);
+  for (const reason of ['no-codex', 'unavailable', 'not-codex', 'permission']) assert.match(computerOffNotes[reason], /컴퓨터 사용 없이 진행합니다\.$/u);
 });
 
 test('판단 지시문: 쓸 수 있을 때만 컴퓨터 사용 기준을 주고, 아니면 모두 false로 두게 한다', () => {
@@ -138,14 +136,14 @@ test('판단 지시문: 쓸 수 있을 때만 컴퓨터 사용 기준을 주고,
   assert.match(decisionInstructions({ ...ctxBase, computer: ready, userComputer: true }), /사용자가 이번 메시지에 컴퓨터 사용을 켰습니다/);
   const offText = decisionInstructions({ ...ctxBase, computer: { ok: false, reason: 'unavailable' } });
   assert.match(offText, /computerUse는 answer와 모든 과제에서 false로 두세요/);
-  assert.doesNotMatch(offText, /코덱은 Mac 화면을/);
+  assert.doesNotMatch(offText, /참여자\(안티·클로·코덱\)는 Mac 화면을/);
 });
 
-test('작업: 배정된 코덱 과제 턴에만 computerUse가 넘어가고, 앱 승인은 과제 카드에 연결되며 기억하지 않는다', async t => {
+test('작업: 배정된 컴퓨터 사용 과제 턴에만 computerUse가 넘어가고, 앱 승인은 과제 카드에 연결되며 기억하지 않는다', async t => {
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'work');
   const tasks = [
-    { agent: 'claude', title: '문구 수정', instruction: '버튼 문구를 고칩니다.', computerUse: true },
+    { agent: 'claude', title: '문구 수정', instruction: '버튼 문구를 고칩니다.', computerUse: false },
     { agent: 'codex', title: '화면 확인', instruction: '수정한 화면을 브라우저에서 눌러 봅니다.', computerUse: true },
   ];
   const permissions = [];
@@ -179,7 +177,7 @@ test('작업: 배정된 코덱 과제 턴에만 computerUse가 넘어가고, 앱
   assert.match(work[1].prompt, /실제로 열어 본 화면, 누르거나 입력한 것/);
   assert.doesNotMatch(work[0].prompt, /컴퓨터 사용 도구/);
   assert.equal(calls.filter(call => call.computerUse).length, 1, '배정·정리 턴에는 넘어가지 않는다');
-  assert.match(calls.find(call => call.stage === 'assign').prompt, /각 과제의 computerUse는 코덱 과제가 실제 화면을/);
+  assert.match(calls.find(call => call.stage === 'assign').prompt, /각 과제의 computerUse는 담당자가 실제 Mac 화면을/);
   assert.deepEqual(room.tasks.map(item => [item.agent, item.computerUse]), [['claude', undefined], ['codex', true]]);
   const result = room.messages.find(item => item.taskId === codexTask.id && item.author === 'codex');
   assert.equal(result.computerUse, true, '결과 메시지에 컴퓨터 사용 표시');
@@ -202,27 +200,26 @@ test('작업: 사용자가 컴퓨터 사용을 켜고 보내면 배정이 false�
   assert.equal(room.messages.find(item => item.author === 'user').computerUse, true);
 });
 
-test('자동: 진행자가 answer에 컴퓨터 사용을 고르면 코덱이 컴퓨터 사용으로 이어서 답한다', async t => {
+test('자동: 진행자가 answer에 컴퓨터 사용을 고르면 진행자가 컴퓨터 사용으로 이어서 답한다', async t => {
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'auto-answer', { coordinator: 'claude' });
   const { app, calls } = fake(args, {
-    decide: decision({ action: 'answer', message: '코덱이 브라우저에서 눌러 보고 답하겠습니다.', computerUse: true }),
+    decide: decision({ action: 'answer', message: '브라우저에서 눌러 보고 답하겠습니다.', computerUse: true }),
     direct: (agent, options) => options.computerUse ? '로그인 버튼을 눌러 보니 오류 문구가 보입니다.' : '답했습니다.',
   });
   app.start(room, { text: '로그인 버튼 눌러 보고 어떻게 되는지 알려 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
   assert.equal(room.run.status, 'done');
   assert.equal(room.run.action, 'answer');
-  assert.deepEqual(calls.map(call => [call.agent, call.stage, call.computerUse]), [['claude', 'decide', false], ['codex', 'direct', true]]);
-  assert.match(calls[0].prompt, /코덱은 Mac 화면을 보고 눌러 보거나 입력할 수 있습니다/);
-  assert.match(calls[1].prompt, /이번 요청에 한해 Codex의 컴퓨터 사용 도구/);
+  assert.deepEqual(calls.map(call => [call.agent, call.stage, call.computerUse]), [['claude', 'decide', false], ['claude', 'direct', true]]);
+  assert.match(calls[0].prompt, /참여자\(안티·클로·코덱\)는 Mac 화면을/);
   const last = room.messages.at(-1);
-  assert.equal(last.author, 'codex');
+  assert.equal(last.author, 'claude');
   assert.equal(last.computerUse, true);
-  assert.equal(room.messages.at(-2).text, '코덱이 브라우저에서 눌러 보고 답하겠습니다.');
+  assert.equal(room.messages.at(-2).text, '브라우저에서 눌러 보고 답하겠습니다.');
 });
 
-test('자동: work 결정의 코덱 과제에 컴퓨터 사용이 넘어가고, 사용자가 켠 자동 메시지도 진행자가 판단한다', async t => {
+test('자동: work 결정의 과제에 컴퓨터 사용이 넘어가고, 사용자가 켠 자동 메시지도 진행자가 판단한다', async t => {
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'auto-work');
   const tasks = [
@@ -235,8 +232,8 @@ test('자동: work 결정의 코덱 과제에 컴퓨터 사용이 넘어가고, 
   assert.equal(room.run.status, 'done');
   assert.equal(room.run.mode, 'work');
   assert.match(calls[0].prompt, /사용자가 이번 메시지에 컴퓨터 사용을 켰습니다/);
-  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['claude', false]]);
-  assert.deepEqual(room.tasks.map(item => item.computerUse), [true, undefined]);
+  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['claude', true]]);
+  assert.deepEqual(room.tasks.map(item => item.computerUse), [true, true]);
 });
 
 test('코덱 연결에서 컴퓨터 사용을 쓸 수 없으면 켜지 않고 이유를 한 번 남긴다', async t => {
@@ -264,19 +261,16 @@ test('코덱 연결에서 컴퓨터 사용을 쓸 수 없으면 켜지 않고 �
   assert.equal(second.messages.at(-1).text, computerOffNotes.unavailable);
 });
 
-test('코덱이 꺼진 방에서는 컴퓨터 사용을 켜지 않고 이유를 남긴다', async t => {
+test('코덱이 꺼진 방에서도 클로·안티가 컴퓨터 사용을 쓸 수 있다', async t => {
   const args = await sandbox(t);
-  const room = makeRoom(args.store, 'no-codex', { coordinator: 'claude', enabledAgents: ['anti', 'claude'] });
-  let checked = false;
-  const { app, calls } = fake(args, { decide: decision({ action: 'answer', message: '소스 기준으로 답합니다.', computerUse: true }) },
-    { computerReady: async () => { checked = true; return true; } });
+  const room = makeRoom(args.store, 'claude-only-cu', { coordinator: 'claude', enabledAgents: ['anti', 'claude'] });
+  const { app, calls } = fake(args, { decide: decision({ action: 'answer', message: '화면 기준으로 답합니다.', computerUse: true }) });
   app.start(room, { text: '화면 눌러 보고 알려 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
-  assert.equal(checked, false, '코덱이 없으면 연결 확인도 하지 않는다');
-  assert.deepEqual(calls.map(call => [call.agent, call.stage]), [['claude', 'decide']]);
-  assert.equal(room.run.computerOff, 'no-codex');
-  assert.equal(room.messages.at(-1).text, computerOffNotes['no-codex']);
-  assert.throws(() => app.start(room, { text: '화면 확인', mode: 'auto', computerUse: true }), /코덱에게/);
+  assert.deepEqual(calls.map(call => [call.agent, call.stage, call.computerUse]), [['claude', 'decide', false], ['claude', 'direct', true]]);
+  assert.equal(room.run.computerOff, undefined);
+  assert.equal(room.messages.at(-1).author, 'claude');
+  assert.equal(room.messages.at(-1).computerUse, true);
 });
 
 test('예시 방은 컴퓨터 사용을 받지 않고 과제에도 붙이지 않는다', async t => {
@@ -285,7 +279,7 @@ test('예시 방은 컴퓨터 사용을 받지 않고 과제에도 붙이지 않
   let checked = false;
   const { app, calls } = fake(args, {}, { computerReady: async () => { checked = true; return true; } });
   for (const mode of ['work', 'auto', 'team', 'discuss']) {
-    assert.throws(() => app.start(room, { text: '화면 고쳐 줘', mode, computerUse: true }), /코덱에게/, mode);
+    assert.throws(() => app.start(room, { text: '화면 고쳐 줘', mode, computerUse: true }), /컴퓨터 사용/, mode);
   }
   app.start(room, { text: '화면 고쳐 줘', mode: 'work' });
   await until(settled(room));
@@ -316,7 +310,7 @@ test('컴퓨터 사용으로 하던 과제를 다시 실행하면 그 과제의 
   assert.equal(retried.writable, true);
 });
 
-test('협업: 진행자 배정 턴에 컴퓨터 사용 기준을 주고 코덱 과제에만 넘긴다', async t => {
+test('협업: 진행자 배정 턴에 컴퓨터 사용 기준을 주고 선택된 과제에 넘긴다', async t => {
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'team');
   const tasks = [
@@ -330,6 +324,6 @@ test('협업: 진행자 배정 턴에 컴퓨터 사용 기준을 주고 코덱 �
   app.start(room, { text: '팀으로 설정 화면 고치고 확인해 줘', mode: 'team' });
   await until(settled(room));
   assert.equal(room.run.status, 'done');
-  assert.match(calls.find(call => call.stage === 'team-assign').prompt, /각 과제의 computerUse는 코덱 과제가/);
-  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['anti', false]]);
+  assert.match(calls.find(call => call.stage === 'team-assign').prompt, /각 과제의 computerUse는 담당자가/);
+  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['anti', true]]);
 });

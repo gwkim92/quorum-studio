@@ -170,7 +170,7 @@ test('collaboration: quorum_screenshot captures attach to turn entries and mirro
   assert.equal(room.messages.at(-1).attachments[0].name, '/projects (1280×720)');
 });
 
-test('auto resume: supports computerUse for Codex, warns for non-Codex, and updates room.brief on task resume', async t => {
+test('auto resume: supports computerUse for all agents, reports off-reason when unavailable, and updates room.brief on task resume', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'quorum-resume-fixes-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = openStore(dir);
@@ -194,16 +194,19 @@ test('auto resume: supports computerUse for Codex, warns for non-Codex, and upda
   const res3 = checkDecision({ action: 'resume', message: '', taskId: 't-codex-cu', write: false, computerUse: false }, ctx);
   assert.equal(res3.decision.computerUse, true);
 
-  // checkDecision: non-codex resume with userComputer reports not-codex instead of crashing
+  // checkDecision: non-codex (Claude) resume also supports userComputer, and reports unavailable/permission if computer is off
   const res4 = checkDecision({ action: 'resume', message: '', taskId: 't-claude', write: false, computerUse: false }, { ...ctx, userComputer: true });
-  assert.equal(res4.decision.computerUse, undefined);
-  assert.equal(res4.decision.computerOff, 'not-codex');
+  assert.equal(res4.decision.computerUse, true);
+  assert.equal(res4.decision.computerOff, undefined);
+  const res5 = checkDecision({ action: 'resume', message: '', taskId: 't-claude', write: false, computerUse: false }, { ...ctx, computer: { ok: false, reason: 'permission' }, userComputer: true });
+  assert.equal(res5.decision.computerUse, undefined);
+  assert.equal(res5.decision.computerOff, 'permission');
 
   // decisionInstructions mentions write:true for incomplete/failed verification and computerUse for resume
   const inst = decisionInstructions({ ...ctx });
   assert.match(inst, /error·stopped·unverified.*write를 true로/);
-  assert.match(inst, /computerUse는 answer와 코덱 resume에만 채우고/);
-  assert.match(inst, /resume으로 코덱 작업 세션을 이어가며/);
+  assert.match(inst, /computerUse는 answer와 resume에만 채우고/);
+  assert.match(inst, /resume으로 기존 작업 세션을 이어가며/);
 
   // Integration: decide() resume passes computerUse:true and updates room.brief even with write:false
   const room = {

@@ -33,9 +33,9 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
     body: JSON.stringify({ text: '파일 수정', mode: 'work' }),
   });
   assert.equal(post.status, 400);
-  for (const body of [{ text: '메시지', computerUse: 'yes' }, { text: '@클로 앱 사용', computerUse: true }]) {
+  for (const body of [{ text: '메시지', mode: 'discuss', computerUse: 'yes' }, { text: '계획', mode: 'plan', computerUse: true }]) {
     const invalidComputer = await fetch(base + '/api/rooms/' + room.id + '/message', {
-      method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ ...body, mode: 'discuss' }),
+      method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     assert.equal(invalidComputer.status, 400);
   }

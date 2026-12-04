@@ -17,6 +17,7 @@ import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
 import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
 import { createCaptureService } from './lib/screen-capture.js';
+import { createComputerUseService } from './lib/computer-use.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -32,6 +33,7 @@ let store;
 let collaboration;
 let accounts;
 let captures;
+let computer;
 let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
@@ -228,19 +230,26 @@ async function withProfiles(list, details) {
 function checkConnections(refresh, details) {
   let cached = connectionCache.get(details);
   if (!cached || refresh || Date.now() - cached.at > 60000) {
-    cached = { at: Date.now(), value: connections(emptyWorkspace, details, accounts.envs()).then(list => withProfiles(list, details)) };
+    cached = {
+      at: Date.now(),
+      value: (async () => {
+        const cua = computer ? await computer.status({ refresh }).catch(() => null) : null;
+        const list = await connections(emptyWorkspace, details, accounts.envs(), cua ? { computerAvailable: Boolean(cua.ok) } : {});
+        return withProfiles(list, details);
+      })(),
+    };
     cached.value.catch(() => connectionCache.delete(details));
     connectionCache.set(details, cached);
   }
   return cached.value;
 }
 
-// 코덱 연결 정보의 computerUse입니다. 진행자·배정이 고른 컴퓨터 사용을 켤지 정할 때 씁니다.
-// 연결 확인은 몇 초 걸리므로 이미 확인한 값이 있으면(오래됐어도) 그 값을 씁니다. 화면이 시작할 때 연결을 확인합니다.
-async function codexComputerReady() {
+// Mac 네이티브 컴퓨터 사용 가능 여부입니다. 진행자·배정이 고른 컴퓨터 사용을 켤지 정할 때 씁니다.
+async function nativeComputerReady() {
+  if (computer) return Boolean((await computer.status().catch(() => null))?.ok);
   const cached = connectionCache.get(false) || connectionCache.get(true);
   const list = await (cached?.value ?? checkConnections(false, false)).catch(() => []);
-  return list.find(item => item.id === 'codex')?.computerUse === true;
+  return list.some(item => item.computerUse === true);
 }
 
 function accountsChanged() {
@@ -260,10 +269,14 @@ server.on('request', async (req, res) => {
     const currentPort = server.address().port;
     const host = req.headers.host;
     if (host !== `127.0.0.1:${currentPort}` && host !== `localhost:${currentPort}`) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
-    // 에이전트 MCP 프로세스의 화면 캡처 요청입니다. 브라우저 요청은 받지 않고, 턴마다 발급한 토큰으로만 엽니다.
+    // 에이전트 MCP 프로세스의 화면 캡처·컴퓨터 사용 요청입니다. 브라우저 요청은 받지 않고, 턴마다 발급한 토큰으로만 엽니다.
     if (req.url === '/api/capture') {
       if (shuttingDown || !captures) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await captures.handle(req, res);
+    }
+    if (req.url === '/api/computer') {
+      if (shuttingDown || !computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await computer.handle(req, res);
     }
     // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
     // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
@@ -278,7 +291,7 @@ server.on('request', async (req, res) => {
     if (shuttingDown || !store) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
 
     const url = new URL(req.url, `http://${host}`);
-    const captureImage = /^\/api\/captures\/([\w-]{1,90})\/(capture-\d{2}\.png)$/u.exec(url.pathname);
+    const captureImage = /^\/api\/captures\/([\w-]{1,90})\/((?:capture|computer)-\d{2}\.png)$/u.exec(url.pathname);
     if (captureImage) {
       if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
       if (!captures) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
@@ -305,6 +318,10 @@ server.on('request', async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/connections') {
       return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes'));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/computer/status') {
+      if (!computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return json(res, 200, await computer.status({ refresh: url.searchParams.get('refresh') === 'yes' }));
     }
 
     const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
@@ -667,10 +684,13 @@ server.listen(port, '127.0.0.1', async () => {
     captures = createCaptureService({
       dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture`, blockedPorts: () => [server.address().port],
     });
+    computer = createComputerUseService({
+      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/computer`, blockedPorts: () => [server.address().port],
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent), captures, computerReady: codexComputerReady,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady,
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
