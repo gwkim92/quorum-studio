@@ -39,7 +39,11 @@ let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
   ['/', [join(publicDir, 'index.html'), 'text/html; charset=utf-8']],
+  ['/favicon.ico', [join(publicDir, 'favicon.ico'), 'image/x-icon']],
+  ['/favicon-16x16.png', [join(publicDir, 'favicon-16x16.png'), 'image/png']],
+  ['/favicon-32x32.png', [join(publicDir, 'favicon-32x32.png'), 'image/png']],
   ['/favicon.svg', [join(publicDir, 'favicon.svg'), 'image/svg+xml; charset=utf-8']],
+  ['/og-image.png', [join(publicDir, 'og-image.png'), 'image/png']],
   ['/app.js', [join(publicDir, 'app.js'), 'text/javascript; charset=utf-8']],
   ['/diff.js', [join(publicDir, 'diff.js'), 'text/javascript; charset=utf-8']],
   ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],

@@ -30,6 +30,8 @@
 
   --primary-bg: #18181b;
   --primary-ink: #ffffff;
+  --brand-blade-1: #0F0F0F;
+  --brand-blade-2: #2C2F3C;
 
   --accent: #10a37f;
   --accent-strong: #0d8a6a;
@@ -88,6 +90,8 @@
   --surface: #161619;
   --surface-2: #1e1e22;
   --surface-hover: #27272c;
+  --brand-blade-1: #FFFFFF;
+  --brand-blade-2: #CBD5E1;
   --quiet-fill: rgba(255, 255, 255, 0.06);
   --surface-code: #0c0c0e;
   --surface-code-head: #16161a;
@@ -159,6 +163,8 @@
     --surface: #161619;
     --surface-2: #1e1e22;
     --surface-hover: #27272c;
+  --brand-blade-1: #FFFFFF;
+  --brand-blade-2: #CBD5E1;
     --quiet-fill: rgba(255, 255, 255, 0.06);
     --surface-code: #0c0c0e;
     --surface-code-head: #16161a;
@@ -344,6 +350,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   flex: none;
 }
 .brand-mark svg { width: 22px; height: 22px; display: block; }
+.brand-blade-primary { fill: var(--brand-blade-1); }
+.brand-blade-secondary { fill: var(--brand-blade-2); }
 .brand-text { min-width: 0; }
 .brand-title-row { display: flex; align-items: center; gap: 6px; }
 .brand-name { font-size: 16px; font-weight: 780; letter-spacing: -.03em; line-height: 1.1; }

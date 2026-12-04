@@ -55,7 +55,7 @@ test('아이콘 PNG는 서명과 IHDR 크기가 선언과 같고, 투명 채널�
   }
   const svg = readFileSync(publicFile('icons/icon.svg'), 'utf8');
   assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 512 512">/u);
-  for (const color of ['#0d1117', '#ffffff', '#9aa5be']) assert.ok(svg.includes(color), 'icon.svg에 ' + color);
+  for (const color of ['#0d1117', '#FFFFFF', '#CBD5E1']) assert.ok(svg.includes(color), 'icon.svg에 ' + color);
 });
 
 test('maskable 아이콘은 배경이 꽉 차고 그림이 가운데 80% 안전 영역(반지름 40% 원) 안에 있다', () => {

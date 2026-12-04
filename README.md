@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="Quorum Studio Logo" width="128" height="128" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/quorum-logo-horizontal-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/quorum-logo-horizontal-light.png" />
+    <img src="docs/assets/quorum-logo-horizontal-light.png" alt="Quorum Studio Logo" width="340" />
+  </picture>
 </p>
-
-<h1 align="center">Quorum Studio</h1>
 
 <p align="center">
   <strong>Three AI Agents. One Consensus.</strong><br />
