@@ -47,7 +47,7 @@ const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', pl
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
   inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
-  'team-assign': '업무 배정', work: '하위 작업', summary: '결과 정리', conclude: '결론',
+  'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', summary: '결과 정리', conclude: '결론',
 };
 const finishedActivity = new Set(['done', 'failed', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified']);
@@ -3399,6 +3399,8 @@ function openSettingsModal() {
   fields.coordinator.value = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
   fields.notes.value = room.notes || '';
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
+  if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
+  if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
@@ -3471,6 +3473,7 @@ $('settings-form').onsubmit = event => {
   const form = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form));
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
+  if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
   if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
     settingsPayload = { ...payload, confirmNewSessions: true };

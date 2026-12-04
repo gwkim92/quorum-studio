@@ -3,6 +3,16 @@
 All notable changes to **Quorum Studio** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Unified Safe Command Execution (`quorum_run_command`)**: Consistent safe dotfile access (`isSafeDotPath`) and workspace command policy across Antigravity, Claude Code, and Codex (`lib/command-policy.js`, `POST /api/shell`).
+- **Interactive Localhost Browser MCP (`quorum_browser_*`)**: Added `quorum_browser_open`, `quorum_browser_click`, `quorum_browser_type`, `quorum_browser_inspect`, and `quorum_browser_eval` with console/page/network error capture and external-origin blocking (`lib/browser-control.js`, `POST /api/browser`).
+- **Auto Verify & Cross-Review Loop**: Workspace settings now support `verifyCommand` for automatic verification with self-heal retries and `autoReview` for peer-agent diff cross-review (`lib/verify-loop.js`, `lib/collaboration.js`).
+
+### Fixed
+- **Computer Use Read-Only Concurrency & Timeouts**: Read-only `quorum_computer_screen` and `quorum_computer_app(list)` no longer queue behind pending `requestApproval` cards, client aborts cancel via `res.on('close')`, and MCP/Codex tool timeouts are raised to `300s` (`lib/computer-use.js`, `lib/quorum-mcp.js`, `lib/providers.js`).
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

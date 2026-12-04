@@ -18,6 +18,9 @@ import { resolveContinuation } from './lib/task-continuation.js';
 import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
 import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
+import { createBrowserService } from './lib/browser-control.js';
+import { createShellService } from './lib/command-policy.js';
+import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -35,6 +38,8 @@ let collaboration;
 let accounts;
 let captures;
 let computer;
+let browser;
+let shell;
 let shuttingDown = false;
 const streams = new Set();
 const staticFiles = new Map([
@@ -282,6 +287,14 @@ server.on('request', async (req, res) => {
       if (shuttingDown || !computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await computer.handle(req, res);
     }
+    if (req.url === '/api/browser') {
+      if (shuttingDown || !browser) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await browser.handle(req, res);
+    }
+    if (req.url === '/api/shell') {
+      if (shuttingDown || !shell) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await shell.handle(req, res);
+    }
     // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
     // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
     const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
@@ -295,7 +308,7 @@ server.on('request', async (req, res) => {
     if (shuttingDown || !store) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
 
     const url = new URL(req.url, `http://${host}`);
-    const captureImage = /^\/api\/captures\/([\w-]{1,90})\/((?:capture|computer)-\d{2}\.png)$/u.exec(url.pathname);
+    const captureImage = /^\/api\/captures\/([\w-]{1,90})\/((?:capture|computer|browser)-\d{2}\.png)$/u.exec(url.pathname);
     if (captureImage) {
       if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
       if (!captures) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
@@ -616,6 +629,10 @@ server.on('request', async (req, res) => {
       if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
         throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
       }
+      const verifyCommand = input.verifyCommand !== undefined ? validateVerifyCommand(input.verifyCommand) : undefined;
+      if (input.autoReview !== undefined && typeof input.autoReview !== 'boolean') {
+        throw errorWith(400, '자동 교차 리뷰 설정을 확인하세요.');
+      }
       if (input.confirmNewSessions !== undefined && typeof input.confirmNewSessions !== 'boolean') {
         throw errorWith(400, '새 세션 확인 값을 확인하세요.');
       }
@@ -639,6 +656,8 @@ server.on('request', async (req, res) => {
         enabledAgents: input.enabledAgents,
         preferredModels,
         allowTestShell: input.allowTestShell,
+        verifyCommand,
+        autoReview: input.autoReview,
         confirmNewSessions: input.confirmNewSessions === true,
       });
       return json(res, 200, clientRoom(room));
@@ -691,10 +710,16 @@ server.listen(port, '127.0.0.1', async () => {
     computer = createComputerUseService({
       dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/computer`, blockedPorts: () => [server.address().port],
     });
+    browser = createBrowserService({
+      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/browser`, blockedPorts: () => [server.address().port],
+    });
+    shell = createShellService({
+      endpoint: () => `http://127.0.0.1:${server.address().port}/api/shell`, blockedPorts: () => [server.address().port],
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell,
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
