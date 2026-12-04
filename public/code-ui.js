@@ -257,10 +257,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       applyDaemons([]);
       return;
     }
+    const roomId = room.id;
     try {
-      const data = await api(route(room.id) + '/daemons');
+      const data = await api(route(roomId) + '/daemons');
+      if (getRoom()?.id !== roomId) return;
       applyDaemons(data.daemons || []);
     } catch {
+      if (getRoom()?.id !== roomId) return;
       applyDaemons([]);
     }
   }
@@ -290,7 +293,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       details.append(summary, body);
       const delBtn = button('quiet-button code-artifact-del', '삭제', async () => {
         delBtn.disabled = true;
-        await api(route(room.id) + '/artifacts/delete', { id: item.id }).catch(() => {});
+        try {
+          await api(route(room.id) + '/artifacts/delete', { id: item.id });
+        } catch {
+          delBtn.disabled = false;
+        }
       });
       li.append(details, delBtn);
       return li;
