@@ -1,4 +1,7 @@
 .data/
 .tools/
+.claude/
+.env
+.env.*
 node_modules/
 .DS_Store

@@ -94,7 +94,7 @@
 
 ```sh
 PREVIEW_DATA="$(mktemp -d)"
-cp "/Users/woody/Documents/ChatGPT/채팅방/.data/rooms.json" "$PREVIEW_DATA/rooms.json"
+cp "/path/to/quorum-studio/.data/rooms.json" "$PREVIEW_DATA/rooms.json"
 env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
   CLAUDE_BIN=/nonexistent/claude CODEX_BIN=/nonexistent/codex AGY_BIN=/nonexistent/agy \
   node server.js
@@ -118,7 +118,7 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 
 | 단계 | 경로 | 브랜치 | 기준 커밋 | 담당 세션 | 정리 조건 |
 | --- | --- | --- | --- | --- | --- |
-| 기준 | `/Users/woody/Documents/ChatGPT/채팅방` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
+| 기준 | `/path/to/quorum-studio` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
 | 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010` | `ee8efa4` | 1단계 세션(앱 관리) | `036995f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
 | 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `ee8efa4` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업(수정 9개, 새 파일 2개)이 남아 있어 보존. 2026-12-03 사용자가 정리 대상에서 제외 |
 | 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9` | `24f316d` | 2단계 하위 에이전트 | `603e3ee`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |

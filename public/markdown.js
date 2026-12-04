@@ -2,7 +2,7 @@ import MarkdownIt from './markdown-it.js';
 import { configureMarkdown, pathBreakParts } from './markdown-text.js';
 import { fileRefSuffix } from './markdown-text.js';
 
-async function copyText(source) {
+export async function copyText(source) {
   try {
     await navigator.clipboard.writeText(source || '');
     return true;

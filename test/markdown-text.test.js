@@ -7,27 +7,27 @@ const md = configureMarkdown(new MarkdownIt({ html: false, breaks: true }));
 const render = text => md.render(text).trim();
 
 test('file:// 링크는 이동할 수 없는 파일 참조 span으로 그리고 줄 번호를 title에 남긴다', () => {
-  const html = render('[dashboard/page.tsx](file:///Users/woody/cpg/apps/admin/src/app/(admin)/dashboard/page.tsx#L443-L505)에 카드가 있습니다.');
-  assert.equal(html, '<p><span class="markdown-file" title="/Users/woody/cpg/apps/admin/src/app/(admin)/dashboard/page.tsx:443-505">dashboard/page.tsx</span>에 카드가 있습니다.</p>');
+  const html = render('[dashboard/page.tsx](file:///Users/example/portal/apps/admin/src/app/(admin)/dashboard/page.tsx#L443-L505)에 카드가 있습니다.');
+  assert.equal(html, '<p><span class="markdown-file" title="/Users/example/portal/apps/admin/src/app/(admin)/dashboard/page.tsx:443-505">dashboard/page.tsx</span>에 카드가 있습니다.</p>');
   assert.doesNotMatch(html, /<a |href=/u);
 });
 
 test('꺾쇠 경로·공백·한글·줄 번호가 든 경로도 같은 span이 된다', () => {
   assert.equal(
-    render('[로그인 링크](</Users/woody/My Folder/(auth)/login-form.tsx:110>)'),
-    '<p><span class="markdown-file" title="/Users/woody/My Folder/(auth)/login-form.tsx:110">로그인 링크</span></p>',
+    render('[로그인 링크](</Users/example/My Folder/(auth)/login-form.tsx:110>)'),
+    '<p><span class="markdown-file" title="/Users/example/My Folder/(auth)/login-form.tsx:110">로그인 링크</span></p>',
   );
   assert.equal(
-    render('[파일](file:///Users/woody/%EC%B1%84%ED%8C%85%20%EB%B0%A9/app.js#L7)'),
-    '<p><span class="markdown-file" title="/Users/woody/채팅 방/app.js:7">파일</span></p>',
+    render('[파일](file:///Users/example/%EC%B1%84%ED%8C%85%20%EB%B0%A9/app.js#L7)'),
+    '<p><span class="markdown-file" title="/Users/example/채팅 방/app.js:7">파일</span></p>',
   );
   assert.equal(
-    render('[서버](</Users/woody/채팅방/server.js>)'),
-    '<p><span class="markdown-file" title="/Users/woody/채팅방/server.js">서버</span></p>',
+    render('[서버](</Users/example/채팅방/server.js>)'),
+    '<p><span class="markdown-file" title="/Users/example/채팅방/server.js">서버</span></p>',
   );
   assert.equal(
-    render('[app](/Users/woody/합류-협업/public/app.js:357)'),
-    '<p><span class="markdown-file" title="/Users/woody/합류-협업/public/app.js:357">app</span></p>',
+    render('[app](/Users/example/합류-협업/public/app.js:357)'),
+    '<p><span class="markdown-file" title="/Users/example/합류-협업/public/app.js:357">app</span></p>',
   );
   assert.equal(render('<file:///Users/a/x.ts>'), '<p><span class="markdown-file" title="/Users/a/x.ts">file:///Users/a/x.ts</span></p>');
 });

@@ -1,6 +1,7 @@
 {
   "name": "quorum-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "description": "Antigravity, Claude Code, Codex를 한 화면에서 협업·제어하는 로컬 멀티에이전트 워크스페이스",
   "private": true,
   "type": "module",
   "engines": {

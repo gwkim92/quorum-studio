@@ -245,22 +245,22 @@ test('auto resume: supports computerUse for all agents, reports off-reason when 
 
 test('fileRefSuffix: disambiguates ambiguous file labels while leaving path-like labels intact', () => {
   assert.equal(
-    fileRefSuffix('/Users/woody/.codex/worktrees/cpg/apps/developer/src/app/(developer)/page.tsx:24', '홈'),
+    fileRefSuffix('/Users/example/portal/apps/developer/src/app/(developer)/page.tsx:24', '홈'),
     'page.tsx:24',
   );
   assert.equal(
-    fileRefSuffix('/Users/woody/.codex/worktrees/cpg/apps/developer/src/app/(developer)/guides/first-sandbox-payment/page.tsx:1', '가이드'),
+    fileRefSuffix('/Users/example/portal/apps/developer/src/app/(developer)/guides/first-sandbox-payment/page.tsx:1', '가이드'),
     'first-sandbox-payment/page.tsx:1',
   );
   assert.equal(
-    fileRefSuffix('/Users/woody/합류-협업/public/app.js:357', 'app'),
+    fileRefSuffix('/Users/example/합류-협업/public/app.js:357', 'app'),
     'app.js:357',
   );
   assert.equal(
-    fileRefSuffix('/Users/woody/합류-협업/server.js:24', '서버'),
+    fileRefSuffix('/Users/example/합류-협업/server.js:24', '서버'),
     'server.js:24',
   );
-  assert.equal(fileRefSuffix('/Users/woody/합류-협업/server.js:24', 'server.js'), '');
-  assert.equal(fileRefSuffix('/Users/woody/app/dashboard/page.tsx:443-505', 'dashboard/page.tsx'), '');
+  assert.equal(fileRefSuffix('/Users/example/합류-협업/server.js:24', 'server.js'), '');
+  assert.equal(fileRefSuffix('/Users/example/app/dashboard/page.tsx:443-505', 'dashboard/page.tsx'), '');
   assert.equal(fileRefSuffix('/Users/a/x.ts', 'file:///Users/a/x.ts'), '');
 });

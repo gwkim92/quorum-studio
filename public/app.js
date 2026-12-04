@@ -1,4 +1,4 @@
-import { renderMarkdown } from './markdown.js';
+import { copyText, renderMarkdown } from './markdown.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
@@ -222,24 +222,6 @@ function renderStatusParts(element, parts) {
     const piece = part.error ? node('span', 'status-failure', part.text) : document.createTextNode(part.text);
     return index ? [' · ', piece] : [piece];
   }));
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text || '');
-    return true;
-  } catch {
-    const area = document.createElement('textarea');
-    area.value = text || '';
-    area.setAttribute('readonly', '');
-    area.className = 'sr-only';
-    document.body.append(area);
-    area.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch {}
-    area.remove();
-    return ok;
-  }
 }
 
 async function api(path, data) {

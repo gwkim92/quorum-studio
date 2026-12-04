@@ -18,6 +18,7 @@ import { resolveContinuation } from './lib/task-continuation.js';
 import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
 import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
+import { withinPath as within } from './lib/mcp-http.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -106,11 +107,6 @@ async function body(req, maxBytes = 48000) {
   catch { throw errorWith(400, '요청 형식을 확인하세요.'); }
   if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw errorWith(400, '요청 형식을 확인하세요.');
   return parsed;
-}
-
-function within(parent, child) {
-  const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
 }
 
 async function workspacePath(input) {
