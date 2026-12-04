@@ -24,6 +24,7 @@ import { createDaemonService } from './lib/daemon-service.js';
 import { mergeWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { loadProjectContext } from './lib/project-memory.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
+import { removeArtifact } from './lib/artifacts.js';
 import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
 
@@ -179,6 +180,15 @@ function broadcast(room) {
 
 function broadcastDelta(roomId, payload) {
   const event = 'event: room-delta\ndata: ' + JSON.stringify(payload) + '\n\n';
+  for (const stream of streams) {
+    if (stream.roomId !== roomId) continue;
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else stream.res.write(event);
+  }
+}
+
+function broadcastDaemons(roomId, daemons) {
+  const event = 'event: room-daemons\ndata: ' + JSON.stringify({ daemons }) + '\n\n';
   for (const stream of streams) {
     if (stream.roomId !== roomId) continue;
     if (stream.res.writableLength > 2_000_000) stream.res.end();
@@ -438,14 +448,15 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|memory|compact|tree|file|symbols|diagnostics|daemons|attachments)(?:\/(stop|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
     const action = route[2];
     const subAction = route[3];
     if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    const attachmentFile = subAction && subAction !== 'stop' ? subAction : undefined;
+    if (subAction === 'delete' && action !== 'artifacts') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    const attachmentFile = subAction && !['stop', 'delete'].includes(subAction) ? subAction : undefined;
     if (attachmentFile) {
       if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
@@ -503,10 +514,17 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET' && action === 'daemons' && !subAction) {
       return json(res, 200, { daemons: daemon ? daemon.listByRoom(room.id) : [] });
     }
+    if (req.method === 'GET' && action === 'artifacts' && !subAction) {
+      return json(res, 200, { artifacts: Array.isArray(room.artifacts) ? room.artifacts : [] });
+    }
     if (req.method === 'GET' && action === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
       res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
       res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
+      if (daemon) {
+        const list = daemon.listByRoom(room.id);
+        if (list.length) res.write('event: room-daemons\ndata: ' + JSON.stringify({ daemons: list }) + '\n\n');
+      }
       const stream = { res, roomId: room.id };
       streams.add(stream);
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
@@ -674,6 +692,9 @@ server.on('request', async (req, res) => {
       if (input.autoReview !== undefined && typeof input.autoReview !== 'boolean') {
         throw errorWith(400, '자동 교차 리뷰 설정을 확인하세요.');
       }
+      if (input.parallelWorktrees !== undefined && typeof input.parallelWorktrees !== 'boolean') {
+        throw errorWith(400, '병렬 작업 사본 설정을 확인하세요.');
+      }
       if (input.confirmNewSessions !== undefined && typeof input.confirmNewSessions !== 'boolean') {
         throw errorWith(400, '새 세션 확인 값을 확인하세요.');
       }
@@ -699,6 +720,7 @@ server.on('request', async (req, res) => {
         allowTestShell: input.allowTestShell,
         verifyCommand,
         autoReview: input.autoReview,
+        parallelWorktrees: input.parallelWorktrees,
         confirmNewSessions: input.confirmNewSessions === true,
       });
       return json(res, 200, clientRoom(room));
@@ -753,6 +775,14 @@ server.on('request', async (req, res) => {
       if (!daemon) throw errorWith(503, '백그라운드 서버 서비스가 준비되지 않았습니다.');
       return json(res, 200, await daemon.stopByRoom(room.id, id.trim()));
     }
+    if (req.method === 'POST' && action === 'artifacts' && subAction === 'delete') {
+      const { id } = await body(req);
+      if (typeof id !== 'string' || !id.trim()) throw errorWith(400, '삭제할 아티팩트 id를 입력하세요.');
+      if (!removeArtifact(room, id.trim())) throw errorWith(404, '해당 아티팩트를 찾지 못했습니다.');
+      store.save();
+      broadcast(room);
+      return json(res, 200, { deleted: id.trim(), room: clientRoom(room) });
+    }
     if (req.method === 'POST' && action === 'delete') {
       await body(req);
       const deleted = collaboration.deleteRoom(room);
@@ -801,7 +831,9 @@ server.listen(port, '127.0.0.1', async () => {
       endpoint: () => `http://127.0.0.1:${server.address().port}/api/shell`, blockedPorts: () => [server.address().port],
     });
     daemon = createDaemonService({
-      endpoint: () => `http://127.0.0.1:${server.address().port}/api/daemon`, blockedPorts: () => [server.address().port],
+      endpoint: () => `http://127.0.0.1:${server.address().port}/api/daemon`,
+      blockedPorts: () => [server.address().port],
+      onUpdate: (roomId, daemons) => broadcastDaemons(roomId, daemons),
     });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({

@@ -30,16 +30,16 @@
 - **Interactive Local & External Browser Verification (`quorum_browser_*`, `quorum_screenshot`)**
   - Capture desktop, mobile, or full-page screenshots of your `localhost` dev server via isolated headless Chrome and inspect thumbnails and zoomed previews right in the conversation.
   - Drive live UI flows directly against `localhost` (or approval-gated public `https://` sites with SSRF/private-IP blocking) via `quorum_browser_open`, `quorum_browser_click`, `quorum_browser_type`, `quorum_browser_inspect`, and `quorum_browser_eval`, with console, page, and network error capture.
-- **Unified Command Execution, Background Daemons & Verify / Cross-Review Loop (`quorum_run_command`, `quorum_daemon_*`)**
-  - Standardized safe dotfile inspection, workspace command execution (`quorum_run_command`), and run-scoped dev server management (`quorum_daemon_start`, `quorum_daemon_logs`, `quorum_daemon_stop`, `quorum_daemon_list`) across Antigravity, Claude Code, and Codex with automatic cleanup.
-  - Configure an optional workspace verification command (`verifyCommand`) for automatic verify-and-self-heal retries and enable automatic diff cross-review (`autoReview`) by a peer agent.
-- **Mid-Turn Steering, Git Checkpoints & Worktree Merge**
-  - Inject real-time steering instructions (`#steer` / `POST /api/rooms/:id/steer`) into active multi-step runs without aborting ongoing progress.
-  - Automatically snapshot non-destructive Git checkpoints before write turns for one-click rollback (`POST /api/rooms/:id/rollback`), and preview conflicts or merge clean Git worktrees directly from the Run History inspector.
-- **Project Memory, Skills Auto-Loader & Context Compaction**
-  - Automatically discovers `AGENTS.md`, `CLAUDE.md`, `.quorum/rules.md`, `.quorum/memory.md`, and `.quorum/skills/*/SKILL.md` (`.agents/skills`) with `$skill` trigger injection, paired with automatic or manual room context compaction.
+- **Unified Command Execution, Background Daemons & Cross-Model Verify Loop (`quorum_run_command`, `quorum_daemon_*`)**
+  - Standardized safe dotfile inspection, workspace command execution (`quorum_run_command`), and run-scoped dev server management (`quorum_daemon_start`, `quorum_daemon_logs`, `quorum_daemon_stop`, `quorum_daemon_list`) with live SSE log streaming and automatic cleanup.
+  - Configure `verifyCommand` for automatic verify-and-self-heal loops with **cross-model escalation** (handing off to a peer agent on repeated verify failures), `.quorum/hooks.json` `postEdit` hooks, and automatic peer diff cross-review (`autoReview`).
+- **Parallel Worktree Swarm, Mid-Turn Steering & Git Checkpoints**
+  - Enable `parallelWorktrees` to run multi-agent tasks concurrently in isolated Git worktrees with conflict-checked auto-merge back to your main branch.
+  - Inject real-time steering instructions (`#steer` / `POST /api/rooms/:id/steer`, with automatic follow-up execution on single-turn runs), snapshot non-destructive Git checkpoints for one-click rollback (`POST /api/rooms/:id/rollback`), and review/manage worktrees cleanly.
+- **Project Memory, Skills Auto-Loader, Context Compaction & Room Artifacts**
+  - Automatically discovers `AGENTS.md`, `CLAUDE.md`, `.quorum/rules.md`, `.quorum/memory.md`, and `.quorum/skills/*/SKILL.md` (`.agents/skills`) with `$skill` trigger injection, paired with automatic or manual room context compaction and persistent plan/verify/review/summary artifacts.
 - **Workspace Code Explorer, Symbol Search & Diagnostics (`코드` Tab)**
-  - Browse workspace directories and line-numbered source files safely inside the Inspector, jump to JS/TS/Python/Go/Rust/Swift symbols or text matches, and run `tsc --noEmit` / `node --check` diagnostics with clickable error navigation.
+  - Browse workspace directories and line-numbered source files safely inside the Inspector (with one-click **Ask** / **Fix** prefill into the composer), jump to JS/TS/Python/Go/Rust/Swift symbols or text matches, monitor live daemon logs, and run `tsc --noEmit` / `node --check` diagnostics.
 - **Task Sub-Sessions, Git Worktrees & Line-Level Diffs**
   - Keep isolated CLI sessions per task while tracking modified files and reviewing line-numbered diffs in the side inspector or split view.
 - **Room Status Board & `⌘K` Command Palette**
@@ -110,6 +110,8 @@ lib/
   daemon-service.js            # Background dev server & daemon manager (quorum_daemon_*)
   git-checkpoints.js           # Non-destructive Git checkpoints, rollback & worktree merge
   project-memory.js            # Project instructions, skills loader & context compaction
+  project-hooks.js             # Safe allowlisted .quorum/hooks.json post-edit runner
+  artifacts.js                 # Room-level persistent plan/verify/review/summary artifacts
   code-intel.js                # Workspace tree browser, symbol search & diagnostics runner
   verify-loop.js               # Auto verify/self-heal loop & peer cross-review helpers
   providers.js                 # Antigravity, Claude Code & Codex CLI adapters

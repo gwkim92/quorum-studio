@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkExternalUrl, createBrowserService, validateBrowserAction } from '../lib/browser-control.js';
+import { checkExternalUrl, createBrowserService, shouldAllowBrowserRequest, validateBrowserAction } from '../lib/browser-control.js';
 
 test('checkExternalUrl rejects SSRF/private IPs and allows public https URLs', () => {
   assert.throws(() => checkExternalUrl('https://169.254.169.254/latest/meta-data'), /사설망/);
@@ -78,4 +78,45 @@ test('createBrowserService gates external origins behind requestApproval and hon
   assert.equal(prompts.length, 1);
   assert.equal(prompts[0].kind, 'browser');
   assert.equal(prompts[0].toolId, 'https://example.com');
+});
+
+test('shouldAllowBrowserRequest strictly isolates external origins from localhost SSRF targets', () => {
+  const allowed = new Set(['https://example.com']);
+  // Localhost page can fetch other localhost ports (except selfPorts)
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'http://127.0.0.1:4001/api',
+    currentOriginIsExternal: false,
+    selfPorts: [4387],
+  }), true);
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'http://127.0.0.1:4387/api/rooms',
+    currentOriginIsExternal: false,
+    selfPorts: [4387],
+  }), false);
+
+  // External page MUST NEVER reach localhost or private IPs
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'http://127.0.0.1:4001/secret',
+    currentOriginIsExternal: true,
+    allowedOrigins: allowed,
+    selfPorts: [4387],
+  }), false);
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'http://localhost:3000/',
+    currentOriginIsExternal: true,
+    allowedOrigins: allowed,
+    selfPorts: [4387],
+  }), false);
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'https://example.com/page',
+    isMainFrame: true,
+    currentOriginIsExternal: true,
+    allowedOrigins: allowed,
+  }), true);
+  assert.equal(shouldAllowBrowserRequest({
+    url: 'https://other-site.com/phish',
+    isMainFrame: true,
+    currentOriginIsExternal: true,
+    allowedOrigins: allowed,
+  }), false);
 });

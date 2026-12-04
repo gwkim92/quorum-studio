@@ -56,3 +56,23 @@ test('searchProjectSymbols finds JS functions and runProjectDiagnostics catches 
   assert.equal(failDiag.diagnostics[0].file, 'broken.js');
   assert.equal(failDiag.diagnostics[0].line, 2);
 });
+
+test('searchProjectSymbols and runProjectDiagnostics scan past 15 files (no truncation bug)', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'quorum-many-files-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+
+  for (let i = 1; i <= 24; i += 1) {
+    const pad = String(i).padStart(2, '0');
+    await writeFile(join(work, `a-file-${pad}.js`), `export const item${pad} = ${i};\n`);
+  }
+  await writeFile(join(work, 'z-target-25.mjs'), 'export function deepFileTwentyFiveFn() { return 25; }\nconst errLine = ;\n');
+
+  const syms = await searchProjectSymbols(work, 'deepFileTwentyFiveFn');
+  assert.equal(syms.matches.length, 1);
+  assert.equal(syms.matches[0].path, 'z-target-25.mjs');
+
+  const diag = await runProjectDiagnostics(work);
+  assert.equal(diag.ok, false);
+  assert.equal(diag.checkedFiles, 25);
+  assert.ok(diag.diagnostics.some(d => d.file === 'z-target-25.mjs' && d.line === 2));
+});

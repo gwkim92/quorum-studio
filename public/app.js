@@ -48,7 +48,7 @@ const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', pl
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
   inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
-  'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', summary: '결과 정리', conclude: '결론',
+  'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', 'steer-followup': '개입 반영', summary: '결과 정리', conclude: '결론',
 };
 const finishedActivity = new Set(['done', 'failed', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified']);
@@ -410,7 +410,7 @@ document.addEventListener('click', event => {
 function messageNode(item, enableActions = false) {
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
-  const article = node('article', 'message ' + item.author);
+  const article = node('article', 'message ' + item.author + (item.steering ? ' is-steering' : ''));
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
   const time = node('time', 'message-time', clock.format(new Date(item.at)));
@@ -438,6 +438,7 @@ function messageNode(item, enableActions = false) {
   }
   // 사용자 메시지는 '컴퓨터 사용 요청', 코덱이 컴퓨터 사용으로 답하거나 과제를 한 메시지는 '컴퓨터 사용'입니다.
   if (item.computerUse) head.append(node('span', 'message-route', item.author === 'user' ? '컴퓨터 사용 요청' : '컴퓨터 사용'));
+  if (item.steering) head.append(node('span', 'steering-badge', '실시간 개입'));
 
   if (enableActions) {
     // 넓은 화면에서는 메시지에 마우스를 올리거나 초점이 가면 버튼이 그대로 보입니다.
@@ -2582,6 +2583,9 @@ function connectRoom(id) {
   connection.addEventListener('room-delta', event => {
     if (stream === connection) applyRoomDelta(JSON.parse(event.data));
   });
+  connection.addEventListener('room-daemons', event => {
+    if (stream === connection) codeUi.applyDaemons(JSON.parse(event.data).daemons || []);
+  });
   connection.addEventListener('room-summary', event => {
     if (stream === connection) updateRoomSummary(JSON.parse(event.data));
   });
@@ -3362,6 +3366,18 @@ const codeUi = createCodeController({
   getRoom: () => room,
   isRunning: running,
   isSending: () => sending,
+  onPrefillDraft(text) {
+    const draft = $('draft');
+    if (!draft) return;
+    if (composerTaskId) selectTarget('');
+    draft.value = text;
+    fitDraft(draft);
+    if (window.innerWidth <= 880 && document.body.classList.contains('show-inspector')) {
+      togglePanel(null);
+    }
+    draft.focus();
+    if (running()) renderComposer();
+  },
 });
 codeUi.bind();
 
@@ -3541,6 +3557,7 @@ function openSettingsModal() {
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
+  if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
@@ -3614,6 +3631,7 @@ $('settings-form').onsubmit = event => {
   const payload = Object.fromEntries(new FormData(form));
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
+  if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
   if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
     settingsPayload = { ...payload, confirmNewSessions: true };

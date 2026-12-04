@@ -1,5 +1,5 @@
-// 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·백그라운드 서버 관리.
-export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending }) {
+// 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·백그라운드 서버·방 아티팩트 관리.
+export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft }) {
   let loadedRoomId = '';
   let currentDir = '';
   let currentFile = '';
@@ -94,6 +94,9 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (getRoom()?.id !== roomId) return;
       const meta = node('span', 'field-hint', `${data.startLine}–${data.endLine} / ${data.totalLines}줄`);
       const navControls = [];
+      if (typeof onPrefillDraft === 'function') {
+        navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(`${data.path} 파일에 대해 질문: `)));
+      }
       if (data.startLine > 1) {
         navControls.push(button('quiet-button', '이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
       }
@@ -181,13 +184,19 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (list) {
         list.hidden = !diags.length;
         list.replaceChildren(...diags.map(d => {
-          const li = node('li');
+          const li = node('li', 'code-diag-row');
           const row = button('code-diag-item', undefined, () => loadFile(d.file, 1, d.line));
           row.append(
             node('strong', 'code-diag-loc', `${d.file}:${d.line}`),
             node('span', 'code-diag-msg', d.message),
           );
           li.append(row);
+          if (typeof onPrefillDraft === 'function') {
+            const fixBtn = button('quiet-button code-diag-fix', '수정 요청', () => {
+              onPrefillDraft(`${d.file}:${d.line} 오류를 수정해 주세요: ${d.message}`);
+            });
+            li.append(fixBtn);
+          }
           return li;
         }));
       }
@@ -199,39 +208,93 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
-  async function refreshDaemons() {
+  function applyDaemons(items = []) {
     const room = getRoom();
+    const countBadge = $('code-daemon-count');
     const section = $('code-daemons-section');
     const list = $('code-daemons-list');
+    const runningCount = items.filter(d => d.status === 'running').length;
+    if (countBadge) {
+      countBadge.hidden = runningCount === 0;
+      countBadge.textContent = String(runningCount);
+    }
     if (!section || !list || !room || room.demo) {
       if (section) section.hidden = true;
       return;
     }
+    section.hidden = items.length === 0;
+    list.replaceChildren(...items.map(d => {
+      const li = node('li', 'code-daemon-item');
+      const head = node('div', 'code-daemon-head');
+      const info = node('div', 'code-daemon-info');
+      info.append(
+        node('strong', '', `${d.name} (${d.status})`),
+        node('code', 'field-hint', `${d.command} · pid ${d.pid}`),
+      );
+      head.append(info);
+      if (d.status === 'running') {
+        const stopBtn = button('quiet-button', '종료', async () => {
+          stopBtn.disabled = true;
+          await api(route(room.id) + '/daemons/stop', { id: d.id }).catch(() => {});
+          refreshDaemons();
+        });
+        head.append(stopBtn);
+      }
+      li.append(head);
+      if (Array.isArray(d.logsTail) && d.logsTail.length) {
+        const logsBox = document.createElement('details');
+        logsBox.className = 'code-daemon-logs';
+        logsBox.append(node('summary', 'disclosure', `최근 로그 (${d.logsTail.length}줄)`), node('pre', 'code-daemon-pre', d.logsTail.join('\n')));
+        li.append(logsBox);
+      }
+      return li;
+    }));
+  }
+
+  async function refreshDaemons() {
+    const room = getRoom();
+    if (!room || room.demo) {
+      applyDaemons([]);
+      return;
+    }
     try {
       const data = await api(route(room.id) + '/daemons');
-      const items = data.daemons || [];
-      section.hidden = items.length === 0;
-      list.replaceChildren(...items.map(d => {
-        const li = node('li', 'code-daemon-item');
-        const info = node('div', 'code-daemon-info');
-        info.append(
-          node('strong', '', `${d.name} (${d.status})`),
-          node('code', 'field-hint', `${d.command} · pid ${d.pid}`),
-        );
-        li.append(info);
-        if (d.status === 'running') {
-          const stopBtn = button('quiet-button', '종료', async () => {
-            stopBtn.disabled = true;
-            await api(route(room.id) + '/daemons/stop', { id: d.id }).catch(() => {});
-            refreshDaemons();
-          });
-          li.append(stopBtn);
-        }
-        return li;
-      }));
+      applyDaemons(data.daemons || []);
     } catch {
-      section.hidden = true;
+      applyDaemons([]);
     }
+  }
+
+  function renderArtifacts() {
+    const room = getRoom();
+    const section = $('code-artifacts-section');
+    const list = $('code-artifacts-list');
+    if (!section || !list) return;
+    const items = Array.isArray(room?.artifacts) ? room.artifacts : [];
+    section.hidden = items.length === 0;
+    if (!items.length) {
+      list.replaceChildren();
+      return;
+    }
+    const kindLabels = { plan: '계획', verify: '검증', review: '교차 리뷰', summary: '요약' };
+    list.replaceChildren(...items.map(item => {
+      const li = node('li', 'code-artifact-item');
+      const details = document.createElement('details');
+      details.className = 'code-artifact-details';
+      const summary = node('summary', 'code-artifact-summary');
+      summary.append(
+        node('span', 'code-entry-badge', kindLabels[item.kind] || item.kind),
+        node('strong', 'code-artifact-title', item.title),
+      );
+      const body = node('pre', 'code-artifact-pre', item.content);
+      details.append(summary, body);
+      const delBtn = button('quiet-button code-artifact-del', '삭제', async () => {
+        delBtn.disabled = true;
+        await api(route(room.id) + '/artifacts/delete', { id: item.id }).catch(() => {});
+      });
+      li.append(details, delBtn);
+      return li;
+    }));
   }
 
   function bind() {
@@ -252,11 +315,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     const input = $('code-symbol-input');
     if (diagBtn) diagBtn.disabled = !enabled || diagRunning || isSending();
     if (input) input.disabled = !enabled;
+    renderArtifacts();
     if (room?.id !== loadedRoomId) {
       loadedRoomId = room?.id || '';
       currentDir = '';
       currentFile = '';
       highlightLine = 0;
+      applyDaemons([]);
       if ($('code-symbol-input')) $('code-symbol-input').value = '';
       if ($('code-symbol-results')) {
         $('code-symbol-results').hidden = true;
@@ -282,5 +347,5 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
-  return { bind, sync, loadTree, loadFile, refreshDaemons };
+  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons };
 }
