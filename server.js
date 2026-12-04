@@ -22,7 +22,7 @@ import { withinPath as within } from './lib/mcp-http.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
-const dataDir = resolve(process.env.HABLYU_DATA_DIR || process.env.QUORUM_DATA_DIR || join(root, '.data'));
+const dataDir = resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(root, '.data'));
 const emptyWorkspace = join(dataDir, 'conversation');
 const attachmentsRoot = join(dataDir, 'attachments');
 const port = Number(process.env.PORT || 4387);
@@ -47,6 +47,10 @@ const staticFiles = new Map([
   ['/feed-groups.js', [join(publicDir, 'feed-groups.js'), 'text/javascript; charset=utf-8']],
   ['/page-title.js', [join(publicDir, 'page-title.js'), 'text/javascript; charset=utf-8']],
   ['/layout-rules.js', [join(publicDir, 'layout-rules.js'), 'text/javascript; charset=utf-8']],
+  ['/quota-ui.js', [join(publicDir, 'quota-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/storage-ui.js', [join(publicDir, 'storage-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/search-ui.js', [join(publicDir, 'search-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/composer-extras.js', [join(publicDir, 'composer-extras.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -359,7 +363,7 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/storage/export') {
       const date = new Date().toISOString().replace(/[:.]/gu, '-');
-      backupDownload(res, 'hablyu-backup-' + date + '.json', store.exportBackup());
+      backupDownload(res, 'quorum-backup-' + date + '.json', store.exportBackup());
       return;
     }
     const backupFile = /^\/api\/storage\/backups\/([a-z0-9.-]+\.json)$/iu.exec(url.pathname);

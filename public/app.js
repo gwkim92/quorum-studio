@@ -7,6 +7,10 @@ import {
   activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
   resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows,
 } from './layout-rules.js';
+import { contextSummary, formatTokens, maybeNotify, renderQuota } from './quota-ui.js';
+import { createStorageController } from './storage-ui.js';
+import { createSearchController } from './search-ui.js';
+import { createComposerExtras } from './composer-extras.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -60,9 +64,6 @@ const themeOrder = ['system', 'light', 'dark'];
 const draftKey = id => 'hablyu:draft:' + id;
 const pageParams = new URLSearchParams(location.search);
 const staticPreview = pageParams.get('preview') === '1';
-const runSearchDialog = $('run-search-dialog');
-const runSearchQuery = $('run-search-query');
-const runSearchResults = $('run-search-results');
 
 let rooms = [];
 let room;
@@ -86,19 +87,7 @@ let planViewId;
 let planSaving = false;
 let taskRetrying = false;
 let composerError = '';
-let pendingAttachments = [];
-let uploadingAttachment = false;
-let mentionState = null;
-let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
 let noticedTeamQuestion;
-let runSearchTimer;
-let runSearchRevision = 0;
-let runSearchComposing = false;
-let runSearchOpener;
-let searchFocusIndex = -1;
-let storageState;
-let storageBusy = false;
-let storageOpener;
 let notifyEnabled = (() => { try { return localStorage.getItem(notifyKey) === 'on'; } catch { return false; } })();
 const drafts = new Map();
 
@@ -281,231 +270,6 @@ async function saveRoomSettings(patch) {
     composerError = error.message;
     renderComposer();
   }
-}
-
-function openImageModal(src, title) {
-  const dialog = $('image-dialog');
-  const img = $('image-dialog-img');
-  if (!dialog || !img || !src) return;
-  img.src = src;
-  img.alt = title || '첨부 이미지 미리보기';
-  statusText($('image-dialog-title'), title || '첨부 이미지');
-  openModal(dialog);
-}
-
-function renderAttachmentsStrip() {
-  const strip = $('composer-attachments');
-  const draft = $('draft');
-  if (!strip) return;
-  const show = Boolean(room && !room.demo && !composerTaskId && pendingAttachments.length);
-  strip.hidden = !show;
-  if (draft) draft.required = !show;
-  if (!show) {
-    strip.replaceChildren();
-    return;
-  }
-  strip.replaceChildren(...pendingAttachments.map((att, index) => {
-    const chip = node('div', 'attachment-chip');
-    const preview = button('attachment-thumb', undefined, () => openImageModal(att.url, att.name));
-    preview.setAttribute('aria-label', att.name + ' 크게 보기');
-    const img = document.createElement('img');
-    img.src = att.url;
-    img.alt = att.name;
-    preview.append(img);
-    const label = node('span', 'attachment-name', att.name);
-    label.title = att.name;
-    const removeBtn = button('attachment-remove', undefined, () => {
-      pendingAttachments = pendingAttachments.filter((_, i) => i !== index);
-      renderAttachmentsStrip();
-      renderComposer();
-    });
-    removeBtn.append(svgIcon('close'));
-    removeBtn.setAttribute('aria-label', att.name + ' 첨부 제거');
-    chip.append(preview, label, removeBtn);
-    return chip;
-  }));
-}
-
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      const comma = res.indexOf(',');
-      resolve(comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    reader.onerror = () => reject(reader.error || new Error('파일을 읽지 못했습니다.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function uploadImageFiles(fileList) {
-  if (!room || room.demo || running() || sending || composerTaskId) return;
-  const files = [...(fileList || [])].filter(f => f && f.type && f.type.startsWith('image/'));
-  if (!files.length) return;
-  const roomId = room.id;
-  uploadingAttachment = true;
-  composerError = '';
-  renderComposer();
-  try {
-    for (const file of files) {
-      if (pendingAttachments.length >= 4) {
-        composerError = '이미지는 한 번에 최대 4개까지 첨부할 수 있습니다.';
-        break;
-      }
-      if (file.size > 6 * 1024 * 1024) {
-        composerError = `${file.name || '이미지'} 크기가 6MB를 초과합니다.`;
-        continue;
-      }
-      const dataBase64 = await fileToBase64(file);
-      const uploaded = await api(route(roomId) + '/attachments', {
-        name: file.name || 'screenshot.png',
-        mimeType: file.type,
-        dataBase64,
-      });
-      if (room?.id === roomId) {
-        pendingAttachments.push({
-          file: uploaded.file,
-          name: uploaded.name || file.name || 'image.png',
-          mimeType: uploaded.mimeType || file.type,
-          url: uploaded.url,
-        });
-      }
-    }
-  } catch (error) {
-    composerError = error.message;
-  } finally {
-    uploadingAttachment = false;
-    renderAttachmentsStrip();
-    renderComposer();
-  }
-}
-
-function hideMentionPopover() {
-  mentionState = null;
-  const pop = $('mention-popover');
-  if (pop) {
-    pop.hidden = true;
-    pop.replaceChildren();
-  }
-}
-
-function applyMentionSelection(index) {
-  if (!mentionState || !mentionState.items[index]) return false;
-  const item = mentionState.items[index];
-  const draft = $('draft');
-  const value = draft.value;
-  const before = value.slice(0, mentionState.start);
-  const after = value.slice(mentionState.end);
-  const inserted = item.value + ' ';
-  draft.value = before + inserted + after;
-  const nextPos = before.length + inserted.length;
-  if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
-  hideMentionPopover();
-  draft.focus();
-  draft.setSelectionRange(nextPos, nextPos);
-  return true;
-}
-
-function renderMentionPopover() {
-  const pop = $('mention-popover');
-  if (!pop || !mentionState || !mentionState.items.length) {
-    if (pop) {
-      pop.hidden = true;
-      pop.replaceChildren();
-    }
-    return;
-  }
-  pop.hidden = false;
-  pop.replaceChildren(...mentionState.items.map((item, idx) => {
-    const active = idx === mentionState.activeIndex;
-    const option = button('mention-option' + (active ? ' is-active' : ''), undefined, () => applyMentionSelection(idx));
-    option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', String(active));
-    if (item.kind === 'agent') {
-      const mark = node('span', 'tiny-mark ' + item.id, people[item.id].mark);
-      mark.setAttribute('aria-hidden', 'true');
-      option.append(mark, node('span', 'mention-option-kind', '에이전트'), node('span', 'mention-option-path', item.value));
-    } else {
-      option.append(node('span', 'mention-option-kind', '파일'), node('span', 'mention-option-path', item.label));
-    }
-    return option;
-  }));
-}
-
-async function refreshMentionPopover() {
-  const draft = $('draft');
-  if (!draft || !room || composerTaskId) {
-    hideMentionPopover();
-    return;
-  }
-  const pos = draft.selectionStart ?? draft.value.length;
-  const headText = draft.value.slice(0, pos);
-  const match = headText.match(/(?:^|\s)(@([^\s@]*))$/);
-  if (!match) {
-    hideMentionPopover();
-    return;
-  }
-  const token = match[1];
-  const query = match[2] || '';
-  const start = pos - token.length;
-  const end = pos;
-  const qLower = query.toLowerCase();
-
-  const activeIds = enabledAgentIds();
-  const agentItems = activeIds
-    .filter(id => !qLower || people[id].name.toLowerCase().includes(qLower) || id.includes(qLower) || people[id].product.toLowerCase().includes(qLower))
-    .map(id => ({ kind: 'agent', id, value: '@' + people[id].name, label: '@' + people[id].name, meta: people[id].product }));
-
-  let fileItems = [];
-  if (!room.demo && room.workspace) {
-    const now = Date.now();
-    const roomId = room.id;
-    let files = fileListCache.roomId === roomId && now - fileListCache.fetchedAt < 5000 ? fileListCache.files : null;
-    if (!files) {
-      try {
-        const res = await api(route(roomId) + '/files' + (query ? '?q=' + encodeURIComponent(query) : ''));
-        if (room?.id !== roomId) return;
-        files = res.files || [];
-        if (!query) fileListCache = { roomId, files, fetchedAt: Date.now() };
-      } catch {
-        files = [];
-      }
-    } else if (query) {
-      files = files.filter(f => f.toLowerCase().includes(qLower));
-    }
-    fileItems = files.slice(0, 10).map(f => ({ kind: 'file', value: '@' + f, label: f, meta: '파일' }));
-  }
-
-  const currentPos = draft.selectionStart ?? draft.value.length;
-  if (draft.value.slice(0, currentPos) !== headText) return;
-  const items = [...agentItems, ...fileItems].slice(0, 12);
-  if (!items.length) {
-    hideMentionPopover();
-    return;
-  }
-  mentionState = { start, end, query, items, activeIndex: 0 };
-  renderMentionPopover();
-}
-
-function formatTokens(value) {
-  if (!Number.isFinite(value) || value < 0) return '';
-  if (value >= 1_000_000) return (value / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
-  if (value >= 1000) return (value / 1000).toFixed(value >= 100_000 ? 0 : 1).replace(/\.0$/, '') + 'K';
-  return String(value);
-}
-
-function contextSummary(ctx) {
-  if (!ctx || !Number.isFinite(ctx.limit) || ctx.limit <= 0) return null;
-  const hasUsed = Number.isFinite(ctx.used) && ctx.used >= 0;
-  const percent = hasUsed ? Math.min(100, Math.round((ctx.used / ctx.limit) * 1000) / 10) : null;
-  const level = percent === null ? 'normal' : percent >= 90 ? 'high' : percent >= 75 ? 'warn' : 'normal';
-  const text = hasUsed
-    ? `${formatTokens(ctx.used)} / ${formatTokens(ctx.limit)} (${Math.round(percent)}%)`
-    : `한도 ${formatTokens(ctx.limit)}`;
-  const scopeLabel = { window: '전체 창', input: '입력 기준', last: '최근 턴' }[ctx.scope] || '컨텍스트';
-  const title = `${scopeLabel} · ${text}` + (ctx.maxOutput ? ` · 최대 출력 ${formatTokens(ctx.maxOutput)}` : '');
-  return { text, percent, level, title };
 }
 
 function renderRoomModels() {
@@ -1053,7 +817,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
         attachmentsEl.hidden = !attachList.length;
         attachmentsEl.replaceChildren(...attachList.map(att => {
           const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
-          const btn = button('message-attachment-btn', undefined, () => openImageModal(url, att.name));
+          const btn = button('message-attachment-btn', undefined, () => composerExtras.openImageModal(url, att.name));
           btn.title = att.name || '첨부 이미지';
           btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
           const img = document.createElement('img');
@@ -2073,7 +1837,7 @@ const taskModeHint = '작업 세션에 보낼 때는 쓸 수 없습니다. 공�
 function renderComposer() {
   const task = taskById(composerTaskId);
   renderTargets(task);
-  renderAttachmentsStrip();
+  composerExtras.renderAttachmentsStrip();
   fitDraft();
   const activeAgents = enabledAgentIds();
   for (const chip of $('mentions').querySelectorAll('.mention-chip[data-agent]')) {
@@ -2082,6 +1846,7 @@ function renderComposer() {
     chip.classList.toggle('is-disabled', !enabled);
   }
   const attachBtn = $('attach-image-btn');
+  const uploadingAttachment = composerExtras.isUploading();
   if (attachBtn) {
     attachBtn.hidden = Boolean(task || room?.demo);
     attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
@@ -2596,122 +2361,6 @@ function showRun(run) {
   openModal($('run-dialog'));
 }
 
-function setRunSearchStatus(message, error = false) {
-  const status = $('run-search-status');
-  status.classList.toggle('error', error);
-  statusText(status, message);
-}
-
-function runSearchIsCurrent(revision) {
-  return runSearchDialog.open && revision === runSearchRevision;
-}
-
-function updateSearchFocus() {
-  const buttons = [...runSearchResults.querySelectorAll('button.run-search-result')];
-  buttons.forEach((btn, idx) => {
-    const active = idx === searchFocusIndex;
-    btn.classList.toggle('is-focused', active);
-    if (active) btn.scrollIntoView({ block: 'nearest' });
-  });
-}
-
-function highlighted(tag, klass, text, query) {
-  const item = node(tag, klass);
-  item.append(...highlightParts(text, query).map(part => (part.hit ? node('mark', 'search-hit', part.text) : document.createTextNode(part.text))));
-  return item;
-}
-
-function renderSearchGroup(title, items) {
-  if (!items.length) return null;
-  const group = node('section', 'search-group');
-  group.append(node('h3', 'search-group-title', title));
-  const list = node('div', 'search-group-list');
-  list.append(...items);
-  group.append(list);
-  return group;
-}
-
-async function searchRuns(query, revision) {
-  try {
-    const data = await api('/api/search?' + new URLSearchParams({ q: query }));
-    if (!runSearchIsCurrent(revision)) return;
-    searchFocusIndex = -1;
-
-    const roomItems = (data.rooms || []).map(item => {
-      const row = button('run-search-result', undefined, async () => {
-        if (await selectRoom(item.id, { searchRevision: revision })) runSearchDialog.close();
-      });
-      const title = highlighted('span', 'run-search-result-title', item.name, query);
-      title.prepend('# ');
-      row.append(title,
-        item.workspace ? highlighted('span', 'run-search-result-meta', item.workspace, query)
-          : node('span', 'run-search-result-meta', item.demo ? '협업 예시 · 데모' : '폴더 미지정'));
-      return row;
-    });
-
-    const runItems = (data.runs || []).map(result => {
-      const row = button('run-search-result', undefined, () => {
-        setRunSearchStatus('실행 기록을 여는 중입니다…');
-        selectRoom(result.roomId, { runId: result.runId, searchRevision: revision });
-      });
-      const mode = modeNames[result.mode];
-      const title = result.request || mode || '실행 기록';
-      const meta = [result.roomName, mode, runLabel(result), runDate(result.startedAt)].filter(Boolean).join(' · ');
-      row.append(highlighted('span', 'run-search-result-snippet', title, query), node('span', 'run-search-result-meta', meta));
-      if (result.matchedPaths.length) {
-        const paths = node('span', 'run-search-result-paths');
-        paths.append(...result.matchedPaths.map(path => highlighted('code', '', path, query)));
-        row.append(paths);
-      }
-      return row;
-    });
-
-    const msgItems = (data.messages || []).map(msg => {
-      const row = button('run-search-result', undefined, async () => {
-        if (await selectRoom(msg.roomId, { searchRevision: revision, messageId: msg.messageId })) runSearchDialog.close();
-      });
-      const who = people[msg.author]?.name || '참여자';
-      row.append(highlighted('span', 'run-search-result-snippet', msg.text, query),
-        node('span', 'run-search-result-meta', [msg.roomName, who, runDate(msg.at)].filter(Boolean).join(' · ')));
-      return row;
-    });
-
-    const groups = [
-      renderSearchGroup('채팅방', roomItems),
-      renderSearchGroup('실행 · 변경 파일', runItems),
-      renderSearchGroup('대화 메시지', msgItems),
-    ].filter(Boolean);
-
-    runSearchResults.replaceChildren(...groups);
-    const total = roomItems.length + runItems.length + msgItems.length;
-    setRunSearchStatus(total ? `검색 결과 ${total}건` : '일치하는 결과가 없습니다.');
-  } catch {
-    if (runSearchIsCurrent(revision)) setRunSearchStatus('검색하지 못했습니다. 검색어를 다시 입력하세요.', true);
-  }
-}
-
-function queueRunSearch() {
-  const revision = ++runSearchRevision;
-  clearTimeout(runSearchTimer);
-  runSearchResults.replaceChildren();
-  searchFocusIndex = -1;
-  const query = runSearchQuery.value.trim();
-  if (!query) {
-    setRunSearchStatus('검색어를 입력하세요.');
-    return;
-  }
-  setRunSearchStatus('검색 중…');
-  runSearchTimer = setTimeout(() => searchRuns(query, revision), 200);
-}
-
-function showRunSearch() {
-  if (document.querySelector('dialog[open]')) return;
-  runSearchOpener = document.activeElement;
-  runSearchDialog.showModal();
-  runSearchQuery.focus();
-  queueRunSearch();
-}
-
 function roomFeedEntries() {
   const entries = room.messages;
   if (!running() || room.run.taskIds?.length !== 1) return entries;
@@ -2832,33 +2481,6 @@ function scheduleLiveRender(full = false) {
   }, Math.max(0, 200 - (performance.now() - liveRenderAt)));
 }
 
-function sendDesktopNotification(title, body) {
-  if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
-  try {
-    const notice = new Notification(title, { body, tag: 'quorum-status' });
-    notice.onclick = () => { window.focus(); notice.close(); };
-  } catch {}
-}
-
-function maybeNotify(previous, next) {
-  if (!previous || previous.id !== next.id) return;
-  const oldPerms = new Set((previous.run?.mcpPermissions || []).map(item => item.id));
-  const freshPerm = (next.run?.mcpPermissions || []).find(item => !oldPerms.has(item.id));
-  if (freshPerm) {
-    sendDesktopNotification('Quorum · 승인 요청', `${next.name}: ${freshPerm.tool || freshPerm.server} 승인을 기다리고 있습니다.`);
-    return;
-  }
-  const wasRunning = ['running', 'stopping'].includes(previous.run?.status);
-  const nowRunning = ['running', 'stopping'].includes(next.run?.status);
-  if (previous.run?.id === next.run?.id && wasRunning && !nowRunning) {
-    sendDesktopNotification(`Quorum · ${next.name}`, next.run.stage || '요청이 끝났습니다.');
-    return;
-  }
-  if (next.run?.awaitingReply && !previous.run?.awaitingReply) {
-    sendDesktopNotification(`Quorum · ${next.name}`, '진행자가 사용자 답변을 기다리고 있습니다.');
-  }
-}
-
 function connectRoom(id) {
   const connection = new EventSource(route(id) + '/events');
   stream = connection;
@@ -2866,7 +2488,7 @@ function connectRoom(id) {
     if (stream !== connection) return;
     if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
     const nextRoom = JSON.parse(event.data);
-    maybeNotify(room, nextRoom);
+    maybeNotify(room, nextRoom, notifyEnabled);
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true);
@@ -2885,7 +2507,7 @@ function connectRoom(id) {
     if (room?.id === deletedId && rooms[0]) selectRoom(rooms[0].id);
   });
   connection.addEventListener('storage', event => {
-    if (stream === connection) setStorageState(JSON.parse(event.data));
+    if (stream === connection) storageUi.setStorageState(JSON.parse(event.data));
   });
   connection.onerror = () => {
     if (stream !== connection) return;
@@ -2914,7 +2536,7 @@ async function fetchGitInfo(id) {
 async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
   const transition = ++switched;
   const fromSearch = searchRevision !== undefined;
-  const current = () => transition === switched && (!fromSearch || runSearchIsCurrent(searchRevision));
+  const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
   try {
     const selected = await api(route(id));
     if (!current()) return false;
@@ -2922,7 +2544,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
     const missingRun = '이 실행 기록을 찾을 수 없습니다.';
     // 실행 기록 결과(runId)에서만 기록이 없을 때 멈춥니다. 방·메시지 결과는 방을 엽니다.
     if (fromSearch && runId && !run) {
-      setRunSearchStatus(missingRun, true);
+      searchUi.setRunSearchStatus(missingRun, true);
       return false;
     }
 
@@ -2936,10 +2558,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       splitTaskId = '';
       selectedRunId = '';
       selectedDiffPath = '';
-      pendingAttachments = [];
-      fileListCache = { roomId: '', files: [], fetchedAt: 0 };
-      hideMentionPopover();
-      renderAttachmentsStrip();
+      composerExtras.resetRoom();
       gitInfo = null;
       $('worktree-select').dataset.signature = '';
       $('computer-use').checked = false;
@@ -2961,7 +2580,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       fetchGitInfo(id);
     }
     if (fromSearch) {
-      runSearchDialog.close();
+      searchUi.closeIfOpen();
       // 좁은 화면의 검색 버튼은 '더 보기' 목록 안에 있으므로, 목록이 닫혀 있으면 '더 보기' 버튼으로 초점을 돌립니다.
       const desktop = $('open-run-search');
       const mobile = $('open-run-search-mobile').getClientRects().length ? $('open-run-search-mobile') : $('header-more-trigger');
@@ -2974,7 +2593,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
   } catch (error) {
     if (!current()) return false;
     if (fromSearch) {
-      setRunSearchStatus(error.status === 404 ? '이 실행의 채팅방을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
+      searchUi.setRunSearchStatus(error.status === 404 ? '이 실행의 채팅방을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
     } else {
       composerError = error.message;
       renderComposer();
@@ -3101,13 +2720,12 @@ async function sendMessage({ textarea, mode, taskId }) {
   const worktreeOption = inRoom && !taskId && mode === 'team' && !$('worktree-picker').hidden
     ? $('worktree-select').value || undefined : undefined;
   const content = textarea.value.trim();
-  const outgoingAttachments = inRoom && !taskId && pendingAttachments.length
-    ? pendingAttachments.map(({ file, name, mimeType }) => ({ file, name, mimeType }))
-    : undefined;
+  const staged = inRoom && !taskId ? composerExtras.getOutgoingAttachments() : [];
+  const outgoingAttachments = staged.length ? staged : undefined;
   if (!content && !outgoingAttachments?.length) return;
   if (inRoom) {
     clearContinuation();
-    hideMentionPopover();
+    composerExtras.hideMentionPopover();
   }
   composerError = '';
   $('task-error').textContent = '';
@@ -3126,8 +2744,7 @@ async function sendMessage({ textarea, mode, taskId }) {
       fromRoom: taskId && inRoom ? true : undefined,
     });
     if (outgoingAttachments && room?.id === roomId) {
-      pendingAttachments = [];
-      renderAttachmentsStrip();
+      composerExtras.clearAttachments();
     }
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
     if (room.id === roomId) {
@@ -3172,45 +2789,6 @@ async function stopMessage() {
     composerError = error.message;
     renderComposer();
   }
-}
-
-function renderQuota(link, person) {
-  const panels = node('div', 'quota-panels');
-  const quotas = link?.quota || [];
-  const periods = [...new Set(['5시간', '주간', ...quotas.map(item => item.period)])];
-  for (const period of periods) {
-    const section = node('section', 'quota');
-    section.append(node('h3', 'quota-title', period));
-    const matches = quotas.filter(item => item.period === period);
-    if (!matches.length) {
-      const state = checking ? '확인 중' : !link?.installed ? '연결 확인 필요'
-        : link.loggedIn === false ? '로그인 필요' : quotas.length ? '제공된 값 없음' : '조회할 수 없음';
-      section.append(node('p', 'field-hint quota-empty', state));
-    } else {
-      const items = node('ul', 'quota-list');
-      for (const quota of matches) {
-        const row = node('li');
-        const info = node('div', 'quota-line');
-        if (quota.label) info.append(node('span', '', quota.label));
-        const state = quota.disabled ? '사용 불가' : quantity.format(quota.remaining) + '% 남음';
-        info.append(node('strong', '', state));
-        row.append(info);
-        if (!quota.disabled) {
-          const meter = node('meter', 'quota-meter');
-          meter.min = 0;
-          meter.max = 100;
-          meter.value = quota.remaining;
-          meter.setAttribute('aria-label', [person.name, quota.label, period, '남은 이용량'].filter(Boolean).join(' '));
-          row.append(meter);
-        }
-        if (quota.resetAt) row.append(node('span', 'quota-reset', '갱신 ' + shortDate.format(new Date(quota.resetAt))));
-        items.append(row);
-      }
-      section.append(items);
-    }
-    panels.append(section);
-  }
-  return panels;
 }
 
 // 계정 프로필(연결 · 사용량 창)입니다. 다시 그려도 열린 양식과 입력 중인 값을 잃지 않게 에이전트별로 여기에 둡니다.
@@ -3550,7 +3128,7 @@ function renderConnections() {
     const state = node('span', 'member-state connection-state' + (/실패|필요/.test(stateText) ? ' inactive' : ''));
     state.append(node('span', 'state-dot'), document.createTextNode(stateText));
     bar.append(avatar(id, true), name, state);
-    li.append(bar, renderAccount(id, link), renderQuota(link, person));
+    li.append(bar, renderAccount(id, link), renderQuota(link, person, { checking, node, quantity, shortDate }));
     if (link?.loggedIn) {
       const account = link.account;
       if (account) {
@@ -3631,107 +3209,20 @@ async function refreshConnections(refresh = false, details = false) {
   }
 }
 
-function storageWarnings(state) {
-  const warnings = [];
-  if (state.saveError) warnings.push({ title: '저장 실패', detail: state.saveError, error: true });
-  else if (state.health === 'error') warnings.push({ title: '저장 실패', detail: '현재 저장 상태를 확인하세요.', error: true });
-  if (state.recoveredAt) warnings.push({
-    title: '백업에서 복구됨',
-    detail: state.recoveredBackupAt ? runDate(state.recoveredBackupAt) + '에 만든 백업을 복구했습니다.' : '정상 백업을 열었습니다.',
-  });
-  if (state.backupError) warnings.push({ title: '백업 생성 실패', detail: state.backupError, error: true });
-  return warnings;
-}
-
-function storageSize(bytes) {
-  if (bytes >= 1024 * 1024) return quantity.format(bytes / (1024 * 1024)) + ' MiB';
-  return quantity.format(bytes / 1024) + ' KiB';
-}
-
-function setStorageState(state) {
-  storageState = state;
-  const warnings = storageWarnings(state);
-  const warning = warnings[0];
-  const banner = $('storage-banner');
-  banner.hidden = !warning;
-  banner.classList.toggle('is-error', Boolean(warning?.error));
-  const badge = $('storage-sidebar-badge');
-  badge.hidden = !warning;
-  badge.classList.toggle('is-error', Boolean(warning?.error));
-  badge.classList.toggle('is-recovered', Boolean(warning && !warning.error));
-  statusText(badge, warning ? '확인 필요' : '');
-  statusText($('storage-banner-title'), warning?.title || '');
-  statusText($('storage-banner-detail'), warning?.detail || '');
-
-  const alerts = $('storage-alerts');
-  alerts.hidden = !warnings.length;
-  alerts.replaceChildren(...warnings.map(item => {
-    const alert = node('div', 'storage-alert' + (item.error ? ' is-error' : ''));
-    alert.append(node('strong', '', item.title), node('p', '', item.detail));
-    return alert;
-  }));
-  const health = $('storage-health');
-  const labels = { ok: '정상', recovered: '복구됨', error: '저장 실패' };
-  statusText(health, labels[state.health] || '확인 필요');
-  health.className = 'tag storage-health is-' + (Object.hasOwn(labels, state.health) ? state.health : 'unknown');
-  const backups = state.backups || [];
-  $('storage-meta').replaceChildren(...[
-    ['마지막 저장', runDate(state.lastSavedAt) || '기록 없음'],
-    ['마지막 백업', runDate(backups[0]?.createdAt) || '기록 없음'],
-  ].map(([label, value]) => {
-    const field = node('div');
-    field.append(node('dt', '', label), node('dd', '', value));
-    return field;
-  }));
-  statusText($('storage-backup-count'), String(backups.length));
-  $('storage-backups-empty').hidden = backups.length > 0;
-  $('storage-backups').replaceChildren(...backups.map(backup => {
-    const item = node('li', 'storage-backup-item');
-    const link = node('a', 'message-task', '내려받기');
-    link.href = '/api/storage/backups/' + encodeURIComponent(backup.name);
-    link.download = backup.name;
-    link.setAttribute('aria-label', runDate(backup.createdAt) + ' 백업 내려받기');
-    item.append(node('strong', '', runDate(backup.createdAt)), node('span', 'storage-backup-meta', storageSize(backup.bytes)), link);
-    return item;
-  }));
-}
-
-async function refreshStorage(create = false) {
-  if (storageBusy) return;
-  storageBusy = true;
-  $('refresh-storage').disabled = $('create-backup').disabled = true;
-  statusText($('storage-status'), create ? '백업을 만드는 중입니다…' : '');
-  statusText($('storage-error'), '');
-  try {
-    const previous = storageState?.backups?.[0]?.name;
-    const state = await (create ? api('/api/storage/backup', {}) : api('/api/storage'));
-    setStorageState(state);
-    statusText($('storage-status'), create
-      ? state.backups[0]?.name === previous ? '현재 저장본과 같은 백업이 있습니다.' : '백업을 만들었습니다.'
-      : '');
-  } catch (error) {
-    statusText($('storage-status'), '');
-    statusText($('storage-error'), error.message || '데이터 상태를 불러오지 못했습니다.');
-  } finally {
-    storageBusy = false;
-    $('refresh-storage').disabled = $('create-backup').disabled = false;
-  }
-}
-
-function showStorage(event) {
-  storageOpener = event.currentTarget;
-  openModal($('storage-dialog'));
-  togglePanel(null);
-  refreshStorage();
-}
-
-$('open-storage').onclick = showStorage;
-$('open-storage-banner').onclick = showStorage;
-$('refresh-storage').onclick = () => refreshStorage();
-$('create-backup').onclick = () => refreshStorage(true);
-$('storage-dialog').addEventListener('close', () => {
-  const opener = storageOpener?.getClientRects().length ? storageOpener : $('toggle-rooms');
-  opener.focus();
+const storageUi = createStorageController({
+  $, node, openModal, togglePanel, statusText, api, runDate, quantity,
+});
+const searchUi = createSearchController({
+  $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
+});
+const composerExtras = createComposerExtras({
+  $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
+  closeComposerTools, renderComposer, people, enabledAgentIds,
+  getRoom: () => room,
+  getComposerTaskId: () => composerTaskId,
+  isRunning: running,
+  isSending: () => sending,
+  setComposerError: err => { composerError = err; },
 });
 
 $('mentions').replaceChildren(...agentIds.map(id => {
@@ -3758,8 +3249,6 @@ $('toggle-rooms').onclick = () => {
 };
 $('toggle-inspector').onclick = () => togglePanel('inspector');
 $('close-panels').onclick = () => togglePanel(null);
-$('open-run-search').onclick = showRunSearch;
-$('open-run-search-mobile').onclick = showRunSearch;
 
 for (const tabBtn of document.querySelectorAll('.studio-tab')) {
   tabBtn.addEventListener('click', () => setStudioTab(tabBtn.dataset.studioTab));
@@ -3844,54 +3333,12 @@ $('room-coordinator-select').onchange = async event => {
   }
 };
 
-runSearchQuery.addEventListener('input', event => {
-  if (!event.isComposing && !runSearchComposing) queueRunSearch();
-});
-runSearchQuery.addEventListener('compositionstart', () => {
-  runSearchComposing = true;
-  clearTimeout(runSearchTimer);
-  runSearchRevision++;
-  runSearchResults.replaceChildren();
-});
-runSearchQuery.addEventListener('compositionend', () => {
-  runSearchComposing = false;
-  if (runSearchDialog.open) queueRunSearch();
-});
-runSearchQuery.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing && !runSearchComposing) {
-    event.preventDefault();
-    runSearchDialog.close();
-    return;
-  }
-  const buttons = [...runSearchResults.querySelectorAll('button.run-search-result')];
-  if (!buttons.length || event.isComposing) return;
-  if (event.key === 'ArrowDown') {
-    event.preventDefault();
-    searchFocusIndex = (searchFocusIndex + 1) % buttons.length;
-    updateSearchFocus();
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault();
-    searchFocusIndex = searchFocusIndex <= 0 ? buttons.length - 1 : searchFocusIndex - 1;
-    updateSearchFocus();
-  } else if (event.key === 'Enter' && searchFocusIndex >= 0 && buttons[searchFocusIndex]) {
-    event.preventDefault();
-    buttons[searchFocusIndex].click();
-  }
-});
-runSearchDialog.addEventListener('close', () => {
-  clearTimeout(runSearchTimer);
-  runSearchRevision++;
-  runSearchComposing = false;
-  searchFocusIndex = -1;
-  if (!document.querySelector('dialog[open]') && runSearchOpener?.getClientRects().length) runSearchOpener.focus();
-});
-
 document.addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
       event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229 &&
       !document.querySelector('dialog[open]')) {
     event.preventDefault();
-    showRunSearch();
+    searchUi.showRunSearch();
     return;
   }
   if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
@@ -4226,54 +3673,13 @@ $('team-allow-shell')?.addEventListener('change', event => {
   saveRoomSettings({ allowTestShell: Boolean(event.currentTarget.checked) });
 });
 
-$('attach-image-btn')?.addEventListener('click', () => {
-  closeComposerTools();
-  if (!room || room.demo || running() || sending || uploadingAttachment) return;
-  $('attach-file-input')?.click();
-});
-
-$('attach-file-input')?.addEventListener('change', event => {
-  const input = event.currentTarget;
-  if (input.files?.length) uploadImageFiles(input.files);
-  input.value = '';
-});
-
 $('draft').addEventListener('paste', event => {
-  if (!room || room.demo || composerTaskId) return;
-  const items = [...(event.clipboardData?.items || [])];
-  const files = items.filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
-  const direct = files.length ? files : [...(event.clipboardData?.files || [])].filter(f => f.type?.startsWith('image/'));
-  if (!direct.length) return;
-  event.preventDefault();
-  uploadImageFiles(direct);
+  composerExtras.handleDraftPaste(event);
 });
 
 for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form']]) {
   $(textareaId).addEventListener('keydown', event => {
-    if (textareaId === 'draft' && mentionState && !$('mention-popover').hidden && !event.isComposing && event.keyCode !== 229) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        mentionState.activeIndex = (mentionState.activeIndex + 1) % mentionState.items.length;
-        renderMentionPopover();
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        mentionState.activeIndex = (mentionState.activeIndex - 1 + mentionState.items.length) % mentionState.items.length;
-        renderMentionPopover();
-        return;
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault();
-        applyMentionSelection(mentionState.activeIndex);
-        return;
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        hideMentionPopover();
-        return;
-      }
-    }
+    if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       $(formId).requestSubmit();
@@ -4285,13 +3691,7 @@ $('draft').addEventListener('input', () => {
   fitDraft();
   clearContinuation();
   if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
-  refreshMentionPopover();
-});
-$('draft').addEventListener('blur', () => {
-  setTimeout(() => {
-    if (document.activeElement?.closest('#mention-popover')) return;
-    hideMentionPopover();
-  }, 120);
+  composerExtras.refreshMentionPopover();
 });
 $('task-draft').addEventListener('input', () => {
   fitDraft($('task-draft'));
@@ -4323,7 +3723,7 @@ $('header-more').addEventListener('click', event => {
 
 renderNotifyButton();
 refreshConnections();
-refreshStorage();
+storageUi.refreshStorage();
 try {
   rooms = await api('/api/rooms');
   renderRooms();

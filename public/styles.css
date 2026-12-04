@@ -596,6 +596,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .workspace-title { min-width: 0; }
 .title-line { display: flex; align-items: baseline; gap: 0 8px; flex-wrap: nowrap; min-width: 0; }
 .title-line h1 {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -640,7 +641,6 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 }
 .workspace-detail.is-path { direction: rtl; text-align: left; }
 .workspace-detail.is-path::before, .workspace-detail.is-path::after { content: "\200E"; }
-.title-line h1 { flex: 0 1 auto; }
 .title-line .tag, .title-line .git-branch-pill { align-self: center; }
 .workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 /* 사용량·알림·검색·설정 묶음: 넓은 화면에서는 popover 기본 모양을 지우고 그대로 늘어놓습니다. */
@@ -939,6 +939,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   border: 1px solid var(--user-border);
   border-radius: 18px 18px 4px 18px;
   padding: 10px 15px 11px;
+  color: var(--ink);
+  font-weight: 460;
+  font-size: 14.5px;
+  line-height: 1.62;
 }
 /* 넓은 화면의 동작 버튼은 시각 왼쪽 빈자리에 겹쳐 띄워, 말풍선 폭을 줄이지 않습니다. */
 .message.user .message-actions:not(:popover-open) { position: absolute; inset: auto 100% 0 auto; margin: 0 4px 0 0; white-space: nowrap; }
@@ -1061,7 +1065,6 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 
 .message-body { color: var(--body); font-size: 14.5px; line-height: 1.7; padding: 0; overflow-wrap: anywhere; word-break: keep-all; text-wrap: pretty; }
 .message-body:empty { display: none; }
-.message.user .message-body { color: var(--ink); font-weight: 460; font-size: 14.5px; line-height: 1.62; }
 .message-reviewers { padding: 8px 0 0; color: var(--muted); font-size: 12px; }
 .message-questions {
   margin: 10px 0 2px;
@@ -1423,8 +1426,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 /* 대화의 진행 중 과제 카드: 메시지 모양(아바타·머리 줄·작업 라벨·스플릿 보기)을 그대로 쓰고,
    최근 활동과 쓰는 중인 글은 도구 실행 타임라인과 같은 바탕 상자 안에 둡니다. 결과 메시지가 오면 카드는 사라집니다. */
 .live-tasks { margin-top: 22px; }
-.live-task-box { margin: 2px 0 0; border-radius: 9px; background: var(--surface-2); }
-.live-task-box { min-width: 0; }
+.live-task-box { margin: 2px 0 0; min-width: 0; border-radius: 9px; background: var(--surface-2); }
 /* 열이 상자 폭을 넘지 않아야 긴 명령 줄이 상자 오른쪽 끝에서 '…'로 끝납니다(열 폭이 정해지지 않으면 줄 전체 길이로 넓어집니다). */
 .live-task-box > .trace-list { grid-template-columns: minmax(0, 1fr); max-height: none; overflow: visible; }
 .live-task-trace > .trace-item { min-width: 0; }
@@ -1447,6 +1449,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .live-task .message-task { margin-top: 8px; }
 
 .composer {
+  anchor-name: --composer;
   position: relative;
   padding: 8px 10px;
   background: var(--surface);
@@ -1627,7 +1630,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 /* 멘션·이미지·컴퓨터 사용 묶음(4차 D): 모든 폭에서 + 버튼 뒤의 목록(popover)입니다. 도구 줄에는 [보낼 대상][+][모드 4칸][보내기]만 둡니다.
    넓은 화면에서는 + 버튼 바로 위에 붙여 열고, 620px 이하 화면은 아래 @media 규칙이 이어받아 아래쪽 목록으로 엽니다.
    목록 항목의 모양은 아래 "팝오버 목록 공통 모양" 규칙을 씁니다. */
-.composer { anchor-name: --composer; }
 .composer-tools:not(:popover-open) { display: none; }
 /* 작업을 골라 멘션·이미지가 숨으면 + 묶음이 비므로, 컴퓨터 사용도 없을 때는 + 버튼째 숨깁니다. */
 .composer-left-tools:not(:has(#mentions:not([hidden]), #attach-image-btn:not([hidden]), #computer-use-label:not([hidden]))) { display: none; }
@@ -2116,7 +2118,7 @@ input[type="checkbox"][role="switch"]:disabled,
 .diff-restore-btn:hover { filter: brightness(0.95); }
 /* 패널의 Diff 본문(C)은 창 높이에서 위 요소 몫(약 300px)을 뺀 만큼 보입니다(1440×900에서 600px). */
 #studio-diff-viewer .diff-lines { max-height: max(280px, calc(100dvh - 240px)); }
-.diff-lines { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; max-height: 320px; overflow: auto; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); line-height: 1.5; scrollbar-color: var(--line-strong) transparent; }
+.diff-lines { --diff-no-w: calc(2ch + 6px); display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; max-height: 320px; overflow: auto; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); line-height: 1.5; scrollbar-color: var(--line-strong) transparent; }
 /* 가로로 넘치면 오른쪽 끝 24px을 흐려 더 있음을 보이고, 끝까지 밀면 흐림을 없앱니다(diff.js가 has-more-right를 붙입니다). */
 .diff-scroll { position: relative; min-width: 0; }
 .diff-scroll::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 24px; background: linear-gradient(to right, transparent, var(--surface-code)); pointer-events: none; opacity: 0; }
@@ -2128,7 +2130,6 @@ input[type="checkbox"][role="switch"]:disabled,
 #run-dialog.has-more-below::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 24px; border-radius: 0 0 14px 14px; background: linear-gradient(to bottom, transparent, var(--surface)); pointer-events: none; }
 /* Diff 줄(5C): [옛 번호][새 번호][+/- 기호][내용] 칸입니다. 번호 칸은 가장 큰 번호의 자릿수만큼 넓고(diff.js가 digits-N을 붙임),
    오른쪽 정렬 보조 색입니다. 번호·기호 칸은 선택·복사되지 않습니다. 두 번호 칸의 폭 합은 네 자리까지 72px 안입니다. */
-.diff-lines { --diff-no-w: calc(2ch + 6px); }
 .diff-lines.digits-3 { --diff-no-w: calc(3ch + 6px); }
 .diff-lines.digits-4 { --diff-no-w: calc(4ch + 6px); }
 .diff-lines.digits-5 { --diff-no-w: calc(5ch + 6px); }

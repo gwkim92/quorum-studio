@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Changed
 - `resume` 실행 시 `computerUse` 전달, 비수정(검증) 후속 실행의 `room.brief` 갱신, 모호한 파일 참조 칩(`홈 · page.tsx:24`) 경로 표시 및 클릭 복사 기능을 추가했습니다.
 - 공통 HTTP/경로/클립보드 유틸리티(`lib/mcp-http.js`, `copyText`) 중복을 정리하고 `.gitignore`와 예제 문자열을 정비했습니다.
+- 백엔드 협업 모듈(`lib/collab-protocol.js`, `lib/collab-decision.js`)과 프런트엔드 UI 모듈(`public/quota-ui.js`, `public/storage-ui.js`, `public/search-ui.js`, `public/composer-extras.js`)을 분리하고, `public/styles.css` 중복 셀렉터 규칙을 통합했습니다.
 
 ## [0.2.0] - 2026-12-02
 
