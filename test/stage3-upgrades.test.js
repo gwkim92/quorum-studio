@@ -199,11 +199,15 @@ test('git-workflow handles status, draft, safe commits excluding .env, and PR br
 
   await assert.rejects(() => createSafeCommit(repoDir, { message: 'try env', files: ['.env'] }), /보안 정책/);
 
+  // Accidentally pre-staging .env must NOT cause createSafeCommit to include .env
+  await git(repoDir, 'add', '-f', '.env');
   const committed = await createSafeCommit(repoDir, { message: 'Add feature module' });
   assert.equal(committed.committed, true);
   assert.ok(committed.sha);
   assert.ok(committed.filesCommitted.includes('feature.js'));
   assert.ok(!committed.filesCommitted.includes('.env'));
+  const headFiles = (await git(repoDir, 'show', '--name-only', '--format=', 'HEAD')).trim().split('\n');
+  assert.ok(!headFiles.includes('.env'));
   const authorEmail = (await git(repoDir, 'log', '-1', '--format=%ae')).trim();
   assert.equal(authorEmail, 'owner@example.com');
 

@@ -377,9 +377,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     $('code-git-commit-btn')?.addEventListener('click', async () => {
       const room = getRoom();
       const statusEl = $('code-git-status');
+      const commitBtn = $('code-git-commit-btn');
+      const prBtn = $('code-git-pr-btn');
       const msg = ($('code-git-msg')?.value || '').trim();
       if (!room || gitBusy || !msg) return;
       gitBusy = true;
+      if (commitBtn) commitBtn.disabled = true;
+      if (prBtn) prBtn.disabled = true;
       if (statusEl) statusText(statusEl, '커밋 중…');
       try {
         const res = await api(route(room.id) + '/git-commit', { message: msg });
@@ -397,10 +401,15 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     $('code-git-pr-btn')?.addEventListener('click', async () => {
       const room = getRoom();
       const statusEl = $('code-git-status');
+      const commitBtn = $('code-git-commit-btn');
+      const prBtn = $('code-git-pr-btn');
       const title = ($('code-git-pr-title')?.value || '').trim();
       const body = ($('code-git-pr-body')?.value || '').trim();
       if (!room || gitBusy || !title) return;
+      if (!window.confirm(`현재 브랜치를 원격(origin)에 푸시하고 PR("${title}")을 생성할까요?`)) return;
       gitBusy = true;
+      if (commitBtn) commitBtn.disabled = true;
+      if (prBtn) prBtn.disabled = true;
       if (statusEl) statusText(statusEl, '원격 푸시 및 PR 생성 중…');
       try {
         const res = await api(route(room.id) + '/git-pr', { title, body });

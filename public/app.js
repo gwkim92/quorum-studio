@@ -73,6 +73,7 @@ let roomMemory = null;
 let memoryRoomId = '';
 let composerTaskId = '';
 let studioTab = 'team';
+let compacting = false;
 let taskFilter = 'all';
 let splitTaskId = '';
 let selectedRunId = '';
@@ -1191,10 +1192,14 @@ function renderMembers() {
         if (full) dd.title = full;
         if (term === '메모리 · 스킬' && !room.demo && !isRunning && !sending) {
           if (room.messages?.length >= 12) {
-            dd.append(' ', button('quiet-button', '지금 압축', () => compactCurrentRoom()));
+            const cBtn = button('quiet-button', compacting ? '압축 중…' : '지금 압축', () => compactCurrentRoom());
+            cBtn.disabled = compacting;
+            dd.append(' ', cBtn);
           }
           if (room.workspace && room.compactedMemory?.summary) {
-            dd.append(' ', button('quiet-button', '메모리 저장', () => saveCompactedMemory()));
+            const sBtn = button('quiet-button', '메모리 저장', () => saveCompactedMemory());
+            sBtn.disabled = compacting;
+            dd.append(' ', sBtn);
           }
         }
         row.append(node('dt', '', term), dd);
@@ -2907,8 +2912,10 @@ async function fetchRoomMemory(id) {
 }
 
 async function compactCurrentRoom() {
-  if (!room || room.demo || running() || sending) return;
+  if (!room || room.demo || running() || sending || compacting) return;
   const id = room.id;
+  compacting = true;
+  renderMembers();
   try {
     const updated = await api(route(id) + '/compact', { useLlm: true });
     if (room?.id === id) {
@@ -2918,12 +2925,17 @@ async function compactCurrentRoom() {
   } catch (error) {
     composerError = error.message;
     renderComposer();
+  } finally {
+    compacting = false;
+    renderMembers();
   }
 }
 
 async function saveCompactedMemory() {
-  if (!room || room.demo || !room.workspace || !room.compactedMemory?.summary || running() || sending) return;
+  if (!room || room.demo || !room.workspace || !room.compactedMemory?.summary || running() || sending || compacting) return;
   const id = room.id;
+  compacting = true;
+  renderMembers();
   try {
     const res = await api(route(id) + '/memory', { content: room.compactedMemory.summary, heading: room.name });
     if (room?.id === id) {
@@ -2934,6 +2946,9 @@ async function saveCompactedMemory() {
   } catch (error) {
     composerError = error.message;
     renderComposer();
+  } finally {
+    compacting = false;
+    renderMembers();
   }
 }
 
