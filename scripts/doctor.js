@@ -19,7 +19,7 @@ async function probeCommand(cmd, args = ['--version']) {
 
 export async function runDoctor() {
   const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
-  const nodeOk = Number.isFinite(nodeMajor) && nodeMajor >= 20;
+  const nodeOk = Number.isFinite(nodeMajor) && nodeMajor >= 22;
 
   const [git, gh, swiftc, chromePath, providerStates] = await Promise.all([
     probeCommand('git', ['--version']),
@@ -44,7 +44,7 @@ export async function runDoctor() {
   const loggedInCount = providers.filter(p => p.loggedIn === true).length;
 
   const checks = {
-    node: { ok: nodeOk, version: process.version, required: '>=20' },
+    node: { ok: nodeOk, version: process.version, required: '>=22' },
     git,
     gh,
     chrome: { ok: Boolean(chromePath), path: chromePath || '' },

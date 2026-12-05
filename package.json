@@ -1,16 +1,21 @@
 {
   "name": "quorum-studio",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "license": "MIT",
   "description": "Antigravity, Claude Code, Codex를 한 화면에서 협업·제어하는 로컬 멀티에이전트 워크스페이스",
   "private": true,
   "type": "module",
+  "bin": {
+    "quorum": "./scripts/cli.js"
+  },
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "doctor": "node scripts/doctor.js"
+    "doctor": "node scripts/doctor.js",
+    "cli": "node scripts/cli.js"
   },
   "dependencies": {
     "markdown-it": "15.0.3"

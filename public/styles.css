@@ -2891,5 +2891,46 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .quorum-conflicts > strong, .quorum-actions-box > strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 12.5px; }
 .quorum-conflicts ul, .quorum-actions-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: var(--body); }
 .quorum-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.quorum-stale { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.quorum-stale-rerun { margin-left: auto; }
+.quorum-hitl-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.quorum-hitl-pick {
+  min-height: 26px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--line); background: var(--surface); color: var(--body); cursor: pointer;
+}
+.quorum-hitl-pick.is-selected {
+  border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink);
+}
+.quorum-hitl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1 1 260px; }
+.quorum-hitl-note {
+  flex: 1 1 140px; min-width: 120px; min-height: 28px; padding: 3px 9px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 12.5px;
+}
+
+.ledger-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.ledger-meta-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag.is-valid { background: var(--accent-wash); color: var(--accent-ink); border-color: var(--accent-border); }
+.tag.is-tampered { background: var(--red-wash); color: var(--red); border-color: var(--red-border); }
+.ledger-list, .reputation-list { display: grid; gap: 10px; list-style: none; padding: 0; margin: 10px 0 0; max-height: 55dvh; overflow: auto; }
+.ledger-item, .reputation-item {
+  display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--line); font-size: 13px;
+}
+.ledger-item-head, .reputation-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ledger-conclusion { margin: 0; color: var(--ink); line-height: 1.5; }
+.ledger-human { margin: 0; font-size: 12.5px; color: var(--accent-ink); font-weight: 600; }
+.quorum-stale-chip {
+  font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  background: var(--amber-wash); color: var(--amber); border: 1px solid var(--amber-border);
+}
+.reputation-telemetry { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.telemetry-stat {
+  display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.telemetry-label { font-size: 12px; color: var(--muted); }
+.telemetry-value { font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.reputation-model-id { font-family: var(--mono); font-size: 13px; color: var(--ink); margin-right: auto; }
+.reputation-meta { font-size: 12px; color: var(--muted); line-height: 1.45; }
 
 

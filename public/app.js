@@ -12,6 +12,7 @@ import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
 import { createComposerExtras } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
+import { createQuorumController } from './quorum-ui.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -833,199 +834,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
     const quorumEl = item.querySelector('.quorum-card');
     if (quorumEl) {
-      const q = !entry.pending ? entry.quorum : null;
-      const isBusy = running() || sending;
-      const stale = Boolean(
-        q && !room.demo && room.workspace && gitInfo?.isGit && q.gitHead &&
-        (gitInfo.head !== q.gitHead || (q.diffHash && gitInfo.diffHash && gitInfo.diffHash !== q.diffHash))
-      );
-      const qKey = q ? JSON.stringify([q, stale, isBusy]) : '';
-      if (quorumEl.dataset.quorum !== qKey) {
-        quorumEl.dataset.quorum = qKey;
-        quorumEl.hidden = !q;
-        if (q) {
-          const voteLabels = { approve: '찬성', concern: '조건부', block: '반대' };
-          const confLabels = { high: '확신 높음', medium: '보통', low: '유보' };
-          const qHead = node('div', 'quorum-card-head');
-          const statusClass = q.status === 'reached' ? 'is-reached' : q.status === 'deadlock' ? 'is-deadlock' : 'is-conditional';
-          qHead.append(
-            node('span', 'quorum-preset-pill', q.presetLabel || '정족수 합의'),
-            node('span', 'quorum-status-pill ' + statusClass, q.statusLabel || '판정'),
-          );
-          if (q.fastPath) qHead.append(node('span', 'quorum-fastpath-pill', 'Fast-Path 1R'));
-          const w = q.weights;
-          const tallyText = w && w.totalWeight > 0
-            ? `가중 찬성 ${w.approveWeight}/${w.totalWeight} (${w.approvePercent ?? 0}% · 찬성 ${q.counts?.approve ?? 0} · 조건부 ${q.counts?.concern ?? 0} · 반대 ${q.counts?.block ?? 0})`
-            : `찬성 ${q.counts?.approve ?? 0} · 조건부 ${q.counts?.concern ?? 0} · 반대 ${q.counts?.block ?? 0} (기준 ${q.threshold ?? 0}/${q.counts?.total ?? 0})`;
-          qHead.append(node('span', 'quorum-tally', tallyText));
-
-          const parts = [qHead];
-          if (q.contentHash || q.gitHead) {
-            const hashRow = node('div', 'quorum-hash-row');
-            if (q.contentHash) {
-              const hashText = q.seq ? `#${q.seq} · sha256:${q.contentHash.slice(0, 12)}` : `sha256:${q.contentHash.slice(0, 12)}`;
-              const hashPill = node('span', 'quorum-hash-pill', hashText);
-              hashPill.title = `Decision Hash: ${q.contentHash}${q.prevHash ? `\nPrev Hash: ${q.prevHash}` : ''}`;
-              hashRow.append(hashPill);
-            }
-            if (q.gitHead) {
-              const gitPill = node('span', 'quorum-git-chip', `HEAD ${q.gitHead.slice(0, 7)}`);
-              gitPill.title = `Git HEAD: ${q.gitHead}${q.diffHash ? `\nDiff: ${q.diffHash.slice(0, 12)}` : ''}`;
-              hashRow.append(gitPill);
-            }
-            parts.push(hashRow);
-          }
-          if (stale) {
-            parts.push(node('div', 'quorum-stale', `코드베이스가 합의 시점(${q.gitHead.slice(0, 7)}) 이후 변경되었습니다. 최신 상태 기준으로 재검증을 권장합니다.`));
-          }
-
-          const votesUl = node('ul', 'quorum-votes');
-          for (const v of q.votes || []) {
-            const vLi = node('li', 'quorum-vote-row');
-            const who = node('span', 'quorum-vote-agent');
-            const mark = node('span', 'tiny-mark ' + v.agent, people[v.agent]?.mark || '·');
-            mark.setAttribute('aria-hidden', 'true');
-            who.append(mark, node('strong', '', people[v.agent]?.name || v.name || v.agent));
-            if (v.isSkeptic) who.append(node('span', 'quorum-skeptic-pill', 'Skeptic'));
-            if (v.modelId || v.weight !== undefined) {
-              who.append(node('span', 'quorum-weight-chip', `${v.modelId || v.agent} · ×${Number(v.weight ?? 1).toFixed(2)}`));
-            }
-            const pillClass = v.vote === 'approve' ? 'is-approve' : v.vote === 'block' ? 'is-block' : 'is-concern';
-            vLi.append(
-              who,
-              node('span', 'quorum-vote-pill ' + pillClass, voteLabels[v.vote] || v.vote),
-              node('span', 'quorum-vote-conf', confLabels[v.confidence] || v.confidence),
-              node('span', 'quorum-vote-summary', v.summary || ''),
-            );
-            votesUl.append(vLi);
-          }
-          parts.push(votesUl);
-
-          const conflictItems = [...(q.openConflicts || []), ...(q.conditions || [])];
-          if (conflictItems.length) {
-            const confBox = node('div', 'quorum-conflicts');
-            confBox.append(node('strong', '', '남은 쟁점 · 보완 조건'));
-            const cUl = node('ul');
-            for (const c of [...new Set(conflictItems)].slice(0, 5)) cUl.append(node('li', '', c));
-            confBox.append(cUl);
-            parts.push(confBox);
-          }
-          if (q.actionItems?.length) {
-            const actBox = node('div', 'quorum-actions-box');
-            actBox.append(node('strong', '', '합의된 실행 항목'));
-            const aOl = node('ol', 'quorum-actions-list');
-            for (const a of q.actionItems) aOl.append(node('li', '', a));
-            actBox.append(aOl);
-            parts.push(actBox);
-          }
-
-          const hitlLabels = { adopt: '사용자 채택', adopt_with_work: '조건 반영 보완 실행', reject: '기각' };
-          if (q.humanDecision) {
-            const hd = q.humanDecision;
-            parts.push(node('div', 'quorum-hitl-badge', `최종 의결: ${hitlLabels[hd.decision] || hd.decision}${hd.note ? ` · ${hd.note}` : ''}`));
-          } else if (!room.demo) {
-            const hitlBar = node('div', 'quorum-hitl-bar');
-            hitlBar.append(node('span', 'quorum-hitl-label', '사용자 의결'));
-            const decideButtons = [];
-            const sendDecision = async (decision, onDone) => {
-              for (const b of decideButtons) b.disabled = true;
-              try {
-                const res = await api(route(room.id) + '/consensus-decide', { messageId: entry.id, decision });
-                if (res.room) room = res.room;
-                fetchReputation();
-                render();
-                onDone?.();
-              } catch (err) {
-                for (const b of decideButtons) b.disabled = isBusy;
-                composerError = err.message;
-                renderComposer();
-              }
-            };
-            const adoptBtn = button('secondary', '사용자 채택', () => sendDecision('adopt'));
-            const workBtn = button('secondary', '조건 반영 작업', () => sendDecision('adopt_with_work', () => {
-              if (!room.workspace) return;
-              if (composerTaskId) selectTarget('');
-              activeConsensusPreset = '';
-              $('mode').value = 'work';
-              const items = [...(q.actionItems || []), ...(q.conditions || []), ...(q.openConflicts || [])].filter(Boolean);
-              $('draft').value = '사용자 의결(조건 반영)에 따라 다음 항목을 구현하고 검증하세요:\n' + (items.length ? items.map((it, idx) => `${idx + 1}. ${it}`).join('\n') : (q.conclusion || entry.text || ''));
-              fitDraft($('draft'));
-              renderComposer();
-              $('draft').focus();
-            }));
-            const rejectBtn = button('quiet-button', '기각', () => sendDecision('reject'));
-            decideButtons.push(adoptBtn, workBtn, rejectBtn);
-            for (const b of decideButtons) b.disabled = isBusy;
-            hitlBar.append(adoptBtn, workBtn, rejectBtn);
-            parts.push(hitlBar);
-          }
-
-          if (!room.demo) {
-            const foot = node('div', 'quorum-card-foot');
-            if (room.workspace && q.actionItems?.length) {
-              foot.append(button('secondary', '결론대로 작업 요청', () => {
-                if (composerTaskId) selectTarget('');
-                activeConsensusPreset = '';
-                $('mode').value = 'work';
-                $('draft').value = '합의된 다음 실행 항목을 순서대로 구현하고 검증하세요:\n' + q.actionItems.map((it, idx) => `${idx + 1}. ${it}`).join('\n');
-                fitDraft($('draft'));
-                renderComposer();
-                $('draft').focus();
-              }));
-            }
-            const adrBtn = button('quiet-button', 'ADR 복사', async () => {
-              const adrLines = [
-                `# [${q.presetLabel || '정족수 합의'}] ${q.statusLabel || '판정'}`,
-                '',
-                `- 일시: ${q.decidedAt || entry.at || ''}`,
-                q.seq ? `- Decision Record: #${q.seq} (sha256:${q.contentHash || ''})` : '',
-                q.gitHead ? `- Git HEAD: ${q.gitHead}${q.diffHash ? ` (diff ${q.diffHash.slice(0, 12)})` : ''}` : '',
-                '',
-                '## 투표 요약',
-                ...(q.votes || []).map(v => `- ${people[v.agent]?.name || v.name || v.agent} [${v.modelId || v.agent} · ×${Number(v.weight ?? 1).toFixed(2)}${v.isSkeptic ? ' · Skeptic' : ''}]: ${voteLabels[v.vote] || v.vote} — ${v.summary || ''}`),
-                '',
-                '## 결론',
-                q.conclusion || entry.text || '',
-                ...(q.actionItems?.length ? ['', '## 실행 항목', ...q.actionItems.map((it, idx) => `${idx + 1}. ${it}`)] : []),
-                ...(q.openConflicts?.length ? ['', '## 남은 쟁점', ...q.openConflicts.map(it => `- ${it}`)] : []),
-                ...(q.humanDecision ? ['', '## 사용자 최종 의결', `- ${hitlLabels[q.humanDecision.decision] || q.humanDecision.decision}${q.humanDecision.note ? ` (${q.humanDecision.note})` : ''}`] : []),
-              ].filter(Boolean);
-              const ok = await copyText(adrLines.join('\n'));
-              statusText(adrBtn, ok ? '복사됨' : '복사 못 함');
-              setTimeout(() => statusText(adrBtn, 'ADR 복사'), 1500);
-            });
-            const jsonBtn = button('quiet-button', 'JSON 복사', async () => {
-              const payload = JSON.stringify({ ...q, conclusion: q.conclusion || entry.text || '' }, null, 2);
-              const ok = await copyText(payload);
-              statusText(jsonBtn, ok ? '복사됨' : '복사 못 함');
-              setTimeout(() => statusText(jsonBtn, 'JSON 복사'), 1500);
-            });
-            foot.append(adrBtn, jsonBtn);
-            if (room.workspace) {
-              const saveMemBtn = button('quiet-button', '메모리에 저장', async () => {
-                saveMemBtn.disabled = true;
-                try {
-                  const memBody = [
-                    `[${q.presetLabel} · ${q.statusLabel}] 가중 찬성 ${w?.approveWeight ?? q.counts?.approve}/${w?.totalWeight ?? q.counts?.total}`,
-                    q.conclusion || entry.text,
-                    q.actionItems?.length ? '실행 항목:\n' + q.actionItems.map(x => `- ${x}`).join('\n') : '',
-                  ].filter(Boolean).join('\n\n');
-                  await api(route(room.id) + '/memory', { content: memBody, heading: `${q.presetLabel} · ${q.statusLabel}` });
-                  fetchRoomMemory(room.id);
-                  statusText(saveMemBtn, '저장됨');
-                } catch {
-                  saveMemBtn.disabled = false;
-                }
-              });
-              foot.append(saveMemBtn);
-            }
-            parts.push(foot);
-          }
-          quorumEl.replaceChildren(...parts);
-        } else {
-          quorumEl.replaceChildren();
-        }
-      }
+      quorumUi.renderVerdictCard(quorumEl, entry, { room, gitInfo, isBusy: running() || sending });
     }
     const attachmentsEl = item.querySelector('.message-attachments');
     if (attachmentsEl) {
@@ -1398,10 +1207,16 @@ function renderMembers() {
           rows.push(['메모리 · 스킬', memParts.join(' · ') || '일반 대화 유지']);
         }
       }
-      if (!room.demo && modelReputation.length) {
-        const repShort = modelReputation.slice(0, 3).map(m => `${m.modelId} ×${Number(m.weight ?? 1).toFixed(2)}`).join(' · ');
-        const repFull = modelReputation.map(m => `${m.modelId}: ×${Number(m.weight ?? 1).toFixed(2)} (점수 ${m.score ?? 0}, 검증 ${m.events?.verifyPass || 0}/${m.events?.verifyFail || 0})`).join('\n');
+      if (!room.demo) {
+        const repShort = modelReputation.length
+          ? modelReputation.slice(0, 3).map(m => `${m.modelId} ×${Number(m.weight ?? 1).toFixed(2)}`).join(' · ')
+          : '기록 없음';
+        const repFull = modelReputation.length
+          ? modelReputation.map(m => `${m.modelId}: ×${Number(m.weight ?? 1).toFixed(2)} (점수 ${m.score ?? 0}, 검증 ${m.events?.verifyPass || 0}/${m.events?.verifyFail || 0})`).join('\n')
+          : '';
         rows.push(['모델 평판', repShort, repFull]);
+        const chainLen = Array.isArray(room.decisionChain) ? room.decisionChain.length : 0;
+        rows.push(['의사결정 원장', `${chainLen}건`]);
       }
       fieldsEl.replaceChildren(...rows.map(([term, value, full]) => {
         const row = node('div');
@@ -1418,6 +1233,12 @@ function renderMembers() {
             sBtn.disabled = compacting;
             dd.append(' ', sBtn);
           }
+        }
+        if (term === '모델 평판' && !room.demo) {
+          dd.append(' ', button('quiet-button', '상세 · 초기화', () => quorumUi.openReputationDialog()));
+        }
+        if (term === '의사결정 원장' && !room.demo) {
+          dd.append(' ', button('quiet-button', '원장 보기', () => quorumUi.openDecisionLedger(room)));
         }
         row.append(node('dt', '', term), dd);
         return row;
@@ -3682,6 +3503,42 @@ const codeUi = createCodeController({
   },
 });
 codeUi.bind();
+const quorumUi = createQuorumController({
+  $, node, button, statusText, api, route, copyText, people,
+  getRoom: () => room,
+  setRoom: next => { room = next; },
+  onRoomUpdated({ refreshMemory } = {}) {
+    if (refreshMemory && room) fetchRoomMemory(room.id);
+    render();
+  },
+  onReputationUpdated(models) {
+    modelReputation = Array.isArray(models) ? models : [];
+    renderMembers();
+  },
+  onPrefillWork(text) {
+    if (composerTaskId) selectTarget('');
+    activeConsensusPreset = '';
+    $('mode').value = 'work';
+    $('draft').value = text;
+    fitDraft($('draft'));
+    renderComposer();
+    $('draft').focus();
+  },
+  onRerunConsensus({ preset, text }) {
+    if (!room || sending || running() || awaitingRun() || !text) return;
+    if (composerTaskId) selectTarget('');
+    activeConsensusPreset = preset || 'general';
+    $('mode').value = 'consensus';
+    $('draft').value = text;
+    fitDraft($('draft'));
+    renderComposer();
+    sendMessage({ textarea: $('draft'), mode: 'consensus', preset: activeConsensusPreset });
+  },
+  onComposerError(msg) {
+    composerError = msg;
+    renderComposer();
+  },
+});
 
 $('mentions').replaceChildren(...agentIds.map(id => {
   const item = button('mention-chip', undefined, () => mention(id));

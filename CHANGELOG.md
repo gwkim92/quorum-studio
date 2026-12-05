@@ -3,6 +3,16 @@
 All notable changes to **Quorum Studio** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-05
+
+### Added
+- **Consensus v2 Protocol (`lib/consensus.js`, `lib/reputation.js`, `public/quorum-ui.js`)**:
+  - 3-stage Blind Independent Drafts → Anonymized & Shuffled Round 2 Cross-Critique (`Designated Skeptic`) → Weighted Quorum Verdict, with **1-round unanimous Fast-Path** (excluding `redteam`) and explicit `adoptedCritiqueAgents` attribution.
+  - **Dynamic `model.id` Reputation & Calibration**: Tracks observed `model.id` scores across `verifyPass`, `escalationFix`, `critiqueAdopted`, `humanAdopted`, `verifyFail`, `humanRejected`, and `rollback`, applying confidence calibration (1.5× penalty on high-confidence mistakes), per-domain weighting, 30-day grace + 90-day half-life decay, telemetry, and reset (`GET/POST /api/reputation/reset`).
+  - **SHA-256 Decision Hash Chain & Stale Detection**: Records `#seq`, `prevHash`, `contentHash`, `gitHead`, and `diffHash` on every verdict and human decision (`GET /api/rooms/:id/decisions`, `POST /api/rooms/:id/consensus-decide`) with full Decision Ledger UI, `favoredAgents` / 사유 selection, stale 1-click re-run, and ADR/JSON export.
+- **Expanded `/review` & Worktree Hydration**: `/review` accepts `main..HEAD` branch ranges, commit SHAs, or `#<pr>` GitHub PR diffs (`gitReviewDiff`), while parallel worktrees symlink `node_modules`/`.venv`/`venv` and preserve configured repository Git author identity (`lib/git-checkpoints.js`, `lib/project-changes.js`).
+- **Headless CLI, Doctor & CI**: Added `quorum` CLI (`scripts/cli.js`: `start`, `doctor`, `review`, `consensus`, `data`), `npm run doctor`, MIT `LICENSE`, and GitHub Actions CI (`.github/workflows/ci.yml`).
+
 ## [Unreleased]
 
 ### Added

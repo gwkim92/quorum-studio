@@ -23,7 +23,7 @@ import { createShellService } from './lib/command-policy.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
-import { listReputation } from './lib/reputation.js';
+import { listReputation, resetReputation } from './lib/reputation.js';
 import { loadProjectContext, resolveSlashCommand, saveProjectMemory } from './lib/project-memory.js';
 import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
@@ -394,7 +394,39 @@ server.on('request', async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/reputation') {
-      return json(res, 200, { models: listReputation(store.data) });
+      const verdicts = [];
+      let humanOverrides = 0;
+      for (const r of store.data.rooms || []) {
+        if (r.demo || !Array.isArray(r.decisionChain)) continue;
+        for (const rec of r.decisionChain) {
+          if (rec?.type === 'human-decision') humanOverrides += 1;
+          else if (rec) verdicts.push(rec);
+        }
+      }
+      const totalDecisions = verdicts.length;
+      const fastPathCount = verdicts.filter(v => v.fastPath).length;
+      const reachedCount = verdicts.filter(v => v.status === 'reached').length;
+      const deadlockCount = verdicts.filter(v => v.status === 'deadlock').length;
+      return json(res, 200, {
+        models: listReputation(store.data),
+        telemetry: {
+          totalDecisions,
+          fastPathCount,
+          fastPathRate: totalDecisions ? Math.round((fastPathCount / totalDecisions) * 100) : 0,
+          reachedCount,
+          deadlockCount,
+          humanOverrides,
+        },
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/reputation/reset') {
+      if ((store.data.rooms || []).some(r => collaboration.isActive(r.id))) {
+        throw errorWith(409, '진행 중인 요청이 끝난 뒤 모델 평판을 초기화하세요.');
+      }
+      const { modelId } = await body(req);
+      const models = resetReputation(store.data, typeof modelId === 'string' ? modelId : '');
+      store.save();
+      return json(res, 200, { models });
     }
     if (req.method === 'GET' && url.pathname === '/api/storage') {
       return json(res, 200, store.status());

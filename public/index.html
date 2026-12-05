@@ -671,5 +671,43 @@
       <img id="image-dialog-img" alt="첨부 이미지 미리보기">
     </div>
   </dialog>
+
+  <dialog id="decisions-dialog" class="work-dialog ledger-dialog" aria-labelledby="decisions-title" tabindex="-1">
+    <div class="dialog-header">
+      <h2 id="decisions-title">의사결정 해시 원장</h2>
+      <div class="storage-header-actions">
+        <button type="button" class="secondary" id="decisions-copy-all">전체 ADR 복사</button>
+        <button type="button" class="icon-button" data-close="decisions-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </div>
+    <div class="dialog-content ledger-content">
+      <div class="ledger-status-row">
+        <span id="decisions-chain-status" class="tag">확인 중</span>
+        <div id="decisions-chain-meta" class="ledger-meta-chips"></div>
+      </div>
+      <ul id="decisions-list" class="ledger-list" aria-label="합의 의사결정 기록 목록"></ul>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-close="decisions-dialog">닫기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="reputation-dialog" class="work-dialog reputation-dialog" aria-labelledby="reputation-title" tabindex="-1">
+    <div class="dialog-header">
+      <h2 id="reputation-title">모델 평판 · 합의 텔레메트리</h2>
+      <div class="storage-header-actions">
+        <button type="button" class="quiet-button" id="reputation-reset-all">전체 초기화</button>
+        <button type="button" class="icon-button" data-close="reputation-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </div>
+    <div class="dialog-content reputation-content">
+      <div id="reputation-telemetry" class="reputation-telemetry"></div>
+      <p id="reputation-status" class="field-hint" role="status"></p>
+      <ul id="reputation-list" class="reputation-list" aria-label="관측된 model.id 평판 목록"></ul>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-close="reputation-dialog">닫기</button>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

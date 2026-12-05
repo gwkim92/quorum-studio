@@ -12,7 +12,12 @@
 </p>
 
 <p align="center">
-  <code>v0.3.0</code> · Subscription-CLI Native · 3-Stage Quorum Protocol · Zero-Build Frontend · Strict CSP
+  <code>v0.4.0</code> · Subscription-CLI Native · 3-Stage Quorum Protocol · Zero-Build Frontend · Strict CSP
+</p>
+
+<p align="center">
+  <a href="https://github.com/gwkim92/quorum-studio/actions/workflows/ci.yml"><img src="https://github.com/gwkim92/quorum-studio/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </p>
 
 ---
@@ -20,11 +25,11 @@
 ## Key Features
 
 - **Consensus v2 Protocol (`consensus` Mode, Verdict Card & SHA-256 Decision Chain)**
-  - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Adversarial Cross-Critique with Designated Skeptic & Binding Vote (`approve` / `concern` / `block`)** → **(3) Weighted Quorum Tally & Synthesis** (`Fast-Path 1R` on risk-free unanimous approvals excluding `redteam`, `Weighted Quorum`, `Conditional`, or `Deadlock`).
-  - **Dynamic `model.id` Reputation & Weighted Quorum**: Tracks each observed model identifier (`model.id`, never hardcoded by vendor) across real outcomes—verification passes/failures, escalations, adopted critiques, rollbacks, and human overrides (`0.50`–`2.00` weights).
-  - **SHA-256 Decision Hash Chain, Stale Detection & HITL Override**: Every verdict is appended to a tamper-evident SHA-256 chain (`#seq`, `prevHash`, `gitHead`, `diffHash`) with automatic stale warnings when the workspace mutates, **Human-in-the-Loop** final sign-off (`adopt`, `adopt_with_work`, `reject`), one-click **ADR Markdown / JSON** copy, task handoff, and memory persistence.
+  - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Anonymized & Shuffled Cross-Critique with Designated Skeptic & Binding Vote (`approve` / `concern` / `block`)** → **(3) Weighted Quorum Tally & Synthesis** (`Fast-Path 1R` on risk-free unanimous approvals excluding `redteam`, `Weighted Quorum`, `Conditional`, or `Deadlock`).
+  - **Dynamic `model.id` Reputation & Calibration**: Tracks each observed model identifier (`model.id`, never hardcoded by vendor) across real outcomes—verification passes/failures, escalations, adopted critiques (`adoptedCritiqueAgents`), rollbacks, and human overrides—with high-confidence error calibration (1.5×), domain scores, decay, telemetry, and reset controls (`0.50`–`2.00` weights).
+  - **SHA-256 Decision Hash Chain, Ledger UI & Stale Re-Run**: Every verdict and HITL sign-off (`adopt` / `adopt_with_work` / `reject` with `favoredAgents` & reason) is appended to a tamper-evident SHA-256 chain (`#seq`, `prevHash`, `gitHead`, `diffHash`) viewable in the **의사결정 해시 원장 (Decision Ledger)** dialog with stale one-click re-run and ADR Markdown / JSON export.
 - **Built-In Verification Presets & Slash Commands (`/review`, `/arch`, `/redteam`, `/consensus`)**
-  - **Code · Diff Review (`/review`)**: Automatically attaches your workspace's uncommitted Git diff for 3-model security, bug, and regression cross-verification before committing.
+  - **Code · Diff Review (`/review`)**: Attaches your uncommitted Git diff, or inspect branch ranges (`/review main..HEAD`), commits, and GitHub PRs (`/review #42`) for 3-model security, bug, and regression cross-verification.
   - **Architecture Verification (`/arch`)**: Stress-tests scalability, failure modes, and operational complexity into an actionable ADR decision.
   - **Spec / PRD Red-Team (`/redteam`)**: Aggressively attacks ambiguities, hidden assumptions, and failure scenarios before implementation.
 - **Zero-API-Tax Subscription CLI Integration**
@@ -134,6 +139,7 @@ lib/
 public/
   index.html                   # Strict CSP app shell & PWA manifest links
   app.js                       # Zero-build UI controller, SSE updates & inspector/split views
+  quorum-ui.js                 # Verdict card renderer, Decision Ledger & Reputation telemetry modals
   composer-extras.js           # Image attachments preview/upload & @mention autocomplete
   code-ui.js                   # Code explorer, symbol search, diagnostics & daemon panel
   search-ui.js                 # ⌘K command palette search controller
@@ -142,6 +148,7 @@ public/
   markdown.js / markdown-text.js # Markdown rendering, code copy, file chips & highlights
   styles.css                   # Dark/light theme tokens & responsive layout
 scripts/
+  cli.js                       # Unified `quorum` CLI (start, doctor, review, consensus, data)
   data.js                      # Backup verification & restore CLI
   doctor.js                    # Local environment & provider CLI diagnostic (`npm run doctor`)
   make-icons.js                # PWA icon generator utility
@@ -163,6 +170,10 @@ QUORUM_DATA_DIR=/path/to/restored-data PORT=4389 npm start
 # Check local Node, Git, Chrome, SwiftC & AI CLI provider health
 npm run doctor
 npm run doctor -- --json
+
+# Run headless 3-AI consensus / code review from the terminal or CI gate
+node scripts/cli.js review main..HEAD --json
+node scripts/cli.js consensus --preset=arch "Should we split auth into a separate service?"
 ```
 
 ---
