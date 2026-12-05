@@ -2933,4 +2933,45 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .reputation-model-id { font-family: var(--mono); font-size: 13px; color: var(--ink); margin-right: auto; }
 .reputation-meta { font-size: 12px; color: var(--muted); line-height: 1.45; }
 
+.composer.is-consensus { border-color: var(--accent-border); box-shadow: 0 0 0 1px var(--accent-border); }
+.empty-preset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preset-slash {
+  font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius: 5px;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--muted);
+}
+.quorum-card.is-reached { border-left: 3px solid var(--accent-ink); }
+.quorum-card.is-conditional { border-left: 3px solid var(--amber); }
+.quorum-card.is-deadlock { border-left: 3px solid var(--red); }
+.quorum-meter-row { display: flex; align-items: center; gap: 10px; }
+.quorum-meter { flex: 1; min-width: 100px; height: 7px; appearance: none; border: 0; border-radius: 999px; background: var(--line); overflow: hidden; }
+.quorum-meter::-webkit-meter-bar { border: 0; border-radius: 999px; background: var(--line); }
+.quorum-meter.is-reached::-webkit-meter-optimum-value,
+.quorum-meter.is-reached::-webkit-meter-suboptimum-value { background: var(--accent-ink); border-radius: 999px; }
+.quorum-meter.is-conditional::-webkit-meter-optimum-value,
+.quorum-meter.is-conditional::-webkit-meter-suboptimum-value { background: var(--amber); border-radius: 999px; }
+.quorum-meter.is-deadlock::-webkit-meter-optimum-value,
+.quorum-meter.is-deadlock::-webkit-meter-suboptimum-value,
+.quorum-meter.is-deadlock::-webkit-meter-even-less-good-value { background: var(--red); border-radius: 999px; }
+.quorum-meter-text { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.quorum-hitl-picks-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.quorum-hitl-sublabel { font-size: 12px; color: var(--muted); }
+.ledger-details { display: grid; gap: 8px; }
+.ledger-summary { display: grid; gap: 6px; cursor: pointer; list-style: none; }
+.ledger-summary::-webkit-details-marker { display: none; }
+.ledger-summary-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--body); }
+.ledger-details[open] .ledger-summary-preview { display: none; }
+.ledger-body { display: grid; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.ledger-votes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; color: var(--body); }
+.ledger-hashes { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
+.ledger-hash-full { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .workspace { max-width: 100%; min-width: 0; overflow-x: clip; }
+  .conversation-inner, .messages, .message, .message-content, .message-body { min-width: 0; max-width: 100%; }
+  .message-body pre, .message-body .markdown-table { max-width: 100%; overflow-x: auto; }
+  .quorum-preset-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .quorum-preset-bar::-webkit-scrollbar { display: none; }
+  .quorum-bar-label, .quorum-preset-chip { flex: 0 0 auto; white-space: nowrap; }
+  .quorum-hitl-pick { min-height: 36px; padding: 4px 12px; }
+}
+
 

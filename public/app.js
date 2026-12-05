@@ -1951,28 +1951,39 @@ function renderComposer() {
   statusText(workOption, task ? '작업 이어가기' : '새 작업');
   if (mode.selectedOptions[0]?.disabled) mode.value = 'auto';
 
+  const consensusSelected = Boolean(activeConsensusPreset && !task);
+  $('composer')?.classList.toggle('is-consensus', consensusSelected);
   for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
     const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
     btn.disabled = Boolean(opt?.disabled);
     btn.title = !btn.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
     btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
     btn.setAttribute('aria-pressed', String(mode.value === btn.dataset.mode));
+    if (consensusSelected) {
+      btn.classList.remove('is-active');
+      btn.setAttribute('aria-pressed', 'false');
+    }
     if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
   }
 
   // 좁은 화면의 접은 모드 버튼과 아래 시트(자동 방식): 칸과 같은 선택·꺼짐을 따릅니다. 시트 설명은 아래 hints의 공용 문구입니다.
   const shortNames = { auto: '자동', discuss: '논의', team: '협업', plan: '계획', work: task ? '이어가기' : '작업' };
-  statusText($('mode-menu-current'), shortNames[mode.value]);
-  $('mode-menu-trigger').setAttribute('aria-label', '실행 방식: ' + shortNames[mode.value]);
+  const presetShortNames = { general: '합의', review: '리뷰', architecture: '설계', redteam: '레드팀' };
+  const activeShortLabel = consensusSelected
+    ? (presetShortNames[activeConsensusPreset] || '합의')
+    : shortNames[mode.value];
+  statusText($('mode-menu-current'), activeShortLabel);
+  $('mode-menu-trigger').setAttribute('aria-label', '실행 방식: ' + activeShortLabel);
   for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
     const opt = mode.querySelector(`[value="${item.dataset.mode}"]`);
     item.disabled = Boolean(opt?.disabled);
     item.title = !item.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
-    item.setAttribute('aria-checked', String(mode.value === item.dataset.mode));
+    item.setAttribute('aria-checked', String(!consensusSelected && mode.value === item.dataset.mode));
   }
 
   renderWorktrees(mode.value, task);
 
+  const busy = !room || sending || isRunningNow || awaitingRun();
   const presetsBar = $('quorum-preset-bar');
   if (presetsBar) {
     presetsBar.hidden = Boolean(task);
@@ -2538,6 +2549,8 @@ function render(force = false) {
   $('room-title').textContent = room.name;
   $('demo-tag').hidden = !room.demo;
   $('open-settings').hidden = room.demo;
+  if ($('open-decisions')) $('open-decisions').hidden = room.demo;
+  if ($('open-reputation')) $('open-reputation').hidden = room.demo;
   const branchPill = $('git-branch-pill');
   branchPill.hidden = !(gitInfo?.isGit && gitInfo.branch);
   if (!branchPill.hidden) {
@@ -3528,7 +3541,6 @@ const quorumUi = createQuorumController({
     if (!room || sending || running() || awaitingRun() || !text) return;
     if (composerTaskId) selectTarget('');
     activeConsensusPreset = preset || 'general';
-    $('mode').value = 'consensus';
     $('draft').value = text;
     fitDraft($('draft'));
     renderComposer();
@@ -3702,6 +3714,8 @@ function showUsage() {
 if ($('open-connections')) $('open-connections').onclick = showUsage;
 $('sidebar-engines').onclick = showUsage;
 $('open-usage').onclick = showUsage;
+if ($('open-decisions')) $('open-decisions').onclick = () => quorumUi.openDecisionLedger(room);
+if ($('open-reputation')) $('open-reputation').onclick = () => quorumUi.openReputationDialog();
 $('refresh-connections').onclick = () => refreshConnections(true, true);
 $('open-plan').onclick = showPlan;
 

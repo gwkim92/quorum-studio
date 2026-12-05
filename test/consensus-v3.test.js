@@ -177,6 +177,10 @@ test('reputation calibration, domain breakdown, decay, reset and HTTP telemetry 
   assert.equal(typeof rep.telemetry?.totalDecisions, 'number');
   assert.equal(typeof rep.telemetry?.fastPathRate, 'number');
 
+  const quorumUiRes = await fetch(`${base}/quorum-ui.js`);
+  assert.equal(quorumUiRes.status, 200);
+  assert.match(quorumUiRes.headers.get('content-type') || '', /javascript/);
+
   const resetRes = await fetch(`${base}/api/reputation/reset`, {
     method: 'POST',
     headers: { origin: base, 'content-type': 'application/json' },
@@ -251,7 +255,27 @@ test('quorum CLI handles --help, doctor --json, and headless consensus exit code
   assert.equal(blockedCli.quorum.status, 'deadlock');
 });
 
-test('public/quorum-ui.js complies with strict CSP (no inline styles or innerHTML)', async () => {
-  const src = await readFile(new URL('../public/quorum-ui.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|innerHTML\s*=/);
+test('public/quorum-ui.js complies with strict CSP, server registers all ES modules, and renderComposer defines busy', async () => {
+  const [quorumSrc, htmlSrc, appSrc, serverSrc] = await Promise.all([
+    readFile(new URL('../public/quorum-ui.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../server.js', import.meta.url), 'utf8'),
+  ]);
+  assert.doesNotMatch(quorumSrc, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|innerHTML\s*=/);
+  assert.match(quorumSrc, /quorum-meter/);
+  assert.match(quorumSrc, /ledger-details/);
+  assert.match(quorumSrc, /window\.confirm/);
+  assert.match(htmlSrc, /id="open-decisions"/);
+  assert.match(htmlSrc, /id="open-reputation"/);
+  assert.doesNotMatch(appSrc, /\$\('mode'\)\.value\s*=\s*['"]consensus['"]/);
+
+  const importedModules = [...appSrc.matchAll(/from '\.\/([a-z0-9-]+\.js)'/giu)].map(m => m[1]);
+  assert.ok(importedModules.includes('quorum-ui.js'));
+  for (const mod of importedModules) {
+    assert.ok(serverSrc.includes(`'/${mod}'`), `server.js must expose /${mod}`);
+  }
+  const rcStart = appSrc.indexOf('function renderComposer()');
+  const rcBody = appSrc.slice(rcStart, appSrc.indexOf('\nfunction ', rcStart + 20));
+  assert.match(rcBody, /const busy\s*=/, 'renderComposer must define busy before chip.disabled = busy');
 });

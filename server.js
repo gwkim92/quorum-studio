@@ -70,6 +70,7 @@ const staticFiles = new Map([
   ['/search-ui.js', [join(publicDir, 'search-ui.js'), 'text/javascript; charset=utf-8']],
   ['/composer-extras.js', [join(publicDir, 'composer-extras.js'), 'text/javascript; charset=utf-8']],
   ['/code-ui.js', [join(publicDir, 'code-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/quorum-ui.js', [join(publicDir, 'quorum-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],

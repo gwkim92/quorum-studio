@@ -51,6 +51,7 @@ export function createQuorumController(deps) {
     if (quorumEl.dataset.quorum === qKey) return;
     quorumEl.dataset.quorum = qKey;
     quorumEl.hidden = !q;
+    quorumEl.classList.remove('is-reached', 'is-conditional', 'is-deadlock');
     if (!q) {
       quorumEl.replaceChildren();
       return;
@@ -58,6 +59,7 @@ export function createQuorumController(deps) {
 
     const qHead = node('div', 'quorum-card-head');
     const statusClass = q.status === 'reached' ? 'is-reached' : q.status === 'deadlock' ? 'is-deadlock' : 'is-conditional';
+    quorumEl.classList.add(statusClass);
     qHead.append(
       node('span', 'quorum-preset-pill', q.presetLabel || '정족수 합의'),
       node('span', 'quorum-status-pill ' + statusClass, q.statusLabel || '판정'),
@@ -70,6 +72,20 @@ export function createQuorumController(deps) {
     qHead.append(node('span', 'quorum-tally', tallyText));
 
     const parts = [qHead];
+    if (w && w.totalWeight > 0) {
+      const pct = Math.max(0, Math.min(100, Number(w.approvePercent ?? 0)));
+      const meterRow = node('div', 'quorum-meter-row');
+      const meter = node('meter', 'quorum-meter ' + statusClass);
+      meter.min = 0;
+      meter.max = 100;
+      meter.low = 66;
+      meter.high = 67;
+      meter.optimum = 100;
+      meter.value = pct;
+      meter.setAttribute('aria-label', `가중 정족수 비율 ${pct}%`);
+      meterRow.append(meter, node('span', 'quorum-meter-text', `가중 찬성 ${pct}% · 정족수 기준 67%`));
+      parts.push(meterRow);
+    }
     if (q.contentHash || q.gitHead) {
       const hashRow = node('div', 'quorum-hash-row');
       if (q.contentHash) {
@@ -149,6 +165,8 @@ export function createQuorumController(deps) {
 
       const selectedAgents = new Set();
       if ((q.votes || []).length > 1) {
+        const pickWrap = node('div', 'quorum-hitl-picks-wrap');
+        pickWrap.append(node('span', 'quorum-hitl-sublabel', '평판 반영 대상 (선택)'));
         const pickRow = node('div', 'quorum-hitl-picks');
         for (const v of q.votes || []) {
           const chip = button('quorum-hitl-pick', people[v.agent]?.name || v.name || v.agent, () => {
@@ -166,7 +184,8 @@ export function createQuorumController(deps) {
           chip.disabled = isBusy;
           pickRow.append(chip);
         }
-        hitlBar.append(pickRow);
+        pickWrap.append(pickRow);
+        hitlBar.append(pickWrap);
       }
 
       const noteInput = document.createElement('input');
@@ -307,6 +326,8 @@ export function createQuorumController(deps) {
 
       const items = [...records].reverse().map(rec => {
         const li = node('li', 'ledger-item');
+        const details = node('details', 'ledger-details');
+        const summary = node('summary', 'ledger-summary');
         const top = node('div', 'ledger-item-head');
         const stale = isRecordStale(rec, targetRoom, currentFingerprint);
         top.append(
@@ -317,12 +338,41 @@ export function createQuorumController(deps) {
         if (rec.fastPath) top.append(node('span', 'quorum-fastpath-pill', 'Fast-Path'));
         if (stale) top.append(node('span', 'quorum-stale-chip', 'Stale'));
         if (rec.gitHead) top.append(node('span', 'quorum-git-chip', `HEAD ${rec.gitHead.slice(0, 7)}`));
-        li.append(top);
-        if (rec.conclusion) li.append(node('p', 'ledger-conclusion', rec.conclusion));
+        summary.append(top);
+        if (rec.conclusion) summary.append(node('p', 'ledger-conclusion ledger-summary-preview', rec.conclusion));
+
+        const body = node('div', 'ledger-body');
+        if (rec.conclusion) body.append(node('p', 'ledger-conclusion', rec.conclusion));
+        if ((rec.votes || []).length) {
+          const vList = node('ul', 'ledger-votes');
+          for (const v of rec.votes) {
+            vList.append(node('li', '', `${people[v.agent]?.name || v.name || v.agent} [${v.modelId || v.agent} · ×${Number(v.weight ?? 1).toFixed(2)}]: ${voteLabels[v.vote] || v.vote} — ${v.summary || ''}`));
+          }
+          body.append(vList);
+        }
+        if (rec.actionItems?.length) {
+          const actList = node('ol', 'quorum-actions-list');
+          for (const a of rec.actionItems) actList.append(node('li', '', a));
+          body.append(actList);
+        }
         if (rec.humanDecision) {
           const hd = rec.humanDecision;
-          li.append(node('p', 'ledger-human', `의결: ${hitlLabels[hd.decision] || hd.decision}${hd.note ? ` — ${hd.note}` : ''}`));
+          const favNames = (hd.favoredAgents || []).map(id => people[id]?.name || id).join(', ');
+          body.append(node('p', 'ledger-human', `의결: ${hitlLabels[hd.decision] || hd.decision}${favNames ? ` · 채택: ${favNames}` : ''}${hd.note ? ` — ${hd.note}` : ''}`));
         }
+        const footMeta = node('div', 'ledger-hashes');
+        footMeta.append(
+          node('span', 'ledger-hash-full', `Hash: ${rec.contentHash || ''} · Prev: ${rec.prevHash || ''}`),
+          button('quiet-button', 'ADR 복사', async e => {
+            const btnEl = e.currentTarget;
+            const ok = await copyText(formatAdrMarkdown(rec, rec.conclusion, rec.createdAt));
+            statusText(btnEl, ok ? '복사됨' : '복사 못 함');
+            setTimeout(() => statusText(btnEl, 'ADR 복사'), 1500);
+          }),
+        );
+        body.append(footMeta);
+        details.append(summary, body);
+        li.append(details);
         return li;
       });
       listEl.replaceChildren(...items);
@@ -369,6 +419,7 @@ export function createQuorumController(deps) {
         if (resetAllBtn) {
           resetAllBtn.disabled = !models.length;
           resetAllBtn.onclick = async () => {
+            if (!window.confirm('모든 모델의 평판 점수를 초기 상태(×1.00)로 되돌릴까요?')) return;
             resetAllBtn.disabled = true;
             try {
               await api('/api/reputation/reset', {});
