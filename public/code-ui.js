@@ -1,11 +1,13 @@
-// 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·백그라운드 서버·방 아티팩트 관리.
-export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft }) {
+// 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
+export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
   let currentDir = '';
   let currentFile = '';
   let highlightLine = 0;
   let searchTimer = 0;
   let diagRunning = false;
+  let gitBusy = false;
+  let lastGitDraft = { message: '', title: '', body: '' };
 
   function renderBreadcrumbs() {
     const nav = $('code-tree-nav');
@@ -304,6 +306,59 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }));
   }
 
+  function applyGitWorkflow(data) {
+    const section = $('code-git-section');
+    const badge = $('code-git-badge');
+    const msgInput = $('code-git-msg');
+    const draftBtn = $('code-git-draft-btn');
+    const commitBtn = $('code-git-commit-btn');
+    const prBox = $('code-git-pr-box');
+    const prTitle = $('code-git-pr-title');
+    const prBody = $('code-git-pr-body');
+    const prBtn = $('code-git-pr-btn');
+    if (!section) return;
+    if (!data?.isGit) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+    lastGitDraft = data.draft || { message: '', title: '', body: '' };
+    const branchLabel = data.branch || 'HEAD';
+    const fileCount = data.files?.length || 0;
+    const skipNote = data.skippedSensitive ? ` · .env ${data.skippedSensitive}건 제외` : '';
+    if (badge) statusText(badge, `${branchLabel} · 변경 ${fileCount}개${skipNote}`);
+    const busy = gitBusy || isRunning() || isSending();
+    if (commitBtn) commitBtn.disabled = busy || !data.hasChanges;
+    if (draftBtn) draftBtn.disabled = busy;
+    if (msgInput && !msgInput.value.trim() && lastGitDraft.message) msgInput.value = lastGitDraft.message;
+
+    const canPr = Boolean(data.ghAvailable && data.hasRemote && data.branch && !['main', 'master', 'HEAD'].includes(data.branch));
+    if (prBox) prBox.hidden = !canPr;
+    if (canPr) {
+      if (prTitle && !prTitle.value.trim() && lastGitDraft.title) prTitle.value = lastGitDraft.title;
+      if (prBody && !prBody.value.trim() && lastGitDraft.body) prBody.value = lastGitDraft.body;
+      if (prBtn) prBtn.disabled = busy;
+    }
+  }
+
+  async function refreshGitWorkflow() {
+    const room = getRoom();
+    const section = $('code-git-section');
+    if (!room || room.demo || !room.workspace) {
+      if (section) section.hidden = true;
+      return;
+    }
+    const roomId = room.id;
+    try {
+      const data = await api(route(roomId) + '/git-workflow');
+      if (getRoom()?.id !== roomId) return;
+      applyGitWorkflow(data);
+    } catch {
+      if (getRoom()?.id !== roomId) return;
+      if (section) section.hidden = true;
+    }
+  }
+
   function bind() {
     $('code-diag-btn')?.addEventListener('click', runDiagnostics);
     const input = $('code-symbol-input');
@@ -313,6 +368,52 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         searchTimer = setTimeout(() => runSymbolsSearch(input.value), 250);
       });
     }
+    $('code-git-draft-btn')?.addEventListener('click', async () => {
+      await refreshGitWorkflow();
+      if ($('code-git-msg') && lastGitDraft.message) $('code-git-msg').value = lastGitDraft.message;
+      if ($('code-git-pr-title') && lastGitDraft.title) $('code-git-pr-title').value = lastGitDraft.title;
+      if ($('code-git-pr-body') && lastGitDraft.body) $('code-git-pr-body').value = lastGitDraft.body;
+    });
+    $('code-git-commit-btn')?.addEventListener('click', async () => {
+      const room = getRoom();
+      const statusEl = $('code-git-status');
+      const msg = ($('code-git-msg')?.value || '').trim();
+      if (!room || gitBusy || !msg) return;
+      gitBusy = true;
+      if (statusEl) statusText(statusEl, '커밋 중…');
+      try {
+        const res = await api(route(room.id) + '/git-commit', { message: msg });
+        if ($('code-git-msg')) $('code-git-msg').value = '';
+        if (statusEl) statusText(statusEl, `커밋 완료: ${res.sha} (${res.filesCommitted?.length || 0}개 파일)`);
+        await refreshGitWorkflow();
+        onGitChanged?.();
+      } catch (error) {
+        if (statusEl) statusText(statusEl, error.message);
+      } finally {
+        gitBusy = false;
+        refreshGitWorkflow();
+      }
+    });
+    $('code-git-pr-btn')?.addEventListener('click', async () => {
+      const room = getRoom();
+      const statusEl = $('code-git-status');
+      const title = ($('code-git-pr-title')?.value || '').trim();
+      const body = ($('code-git-pr-body')?.value || '').trim();
+      if (!room || gitBusy || !title) return;
+      gitBusy = true;
+      if (statusEl) statusText(statusEl, '원격 푸시 및 PR 생성 중…');
+      try {
+        const res = await api(route(room.id) + '/git-pr', { title, body });
+        if (statusEl) statusText(statusEl, `PR 생성 완료: ${res.url}`);
+        await refreshGitWorkflow();
+        onGitChanged?.();
+      } catch (error) {
+        if (statusEl) statusText(statusEl, error.message);
+      } finally {
+        gitBusy = false;
+        refreshGitWorkflow();
+      }
+    });
   }
 
   function sync(activeTab) {
@@ -329,6 +430,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       currentFile = '';
       highlightLine = 0;
       applyDaemons([]);
+      if ($('code-git-section')) $('code-git-section').hidden = true;
+      if ($('code-git-msg')) $('code-git-msg').value = '';
+      if ($('code-git-pr-title')) $('code-git-pr-title').value = '';
+      if ($('code-git-pr-body')) $('code-git-pr-body').value = '';
+      if ($('code-git-status')) statusText($('code-git-status'), '');
       if ($('code-symbol-input')) $('code-symbol-input').value = '';
       if ($('code-symbol-results')) {
         $('code-symbol-results').hidden = true;
@@ -347,12 +453,14 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (activeTab === 'code') {
         loadTree('');
         refreshDaemons();
+        refreshGitWorkflow();
       }
     } else if (activeTab === 'code' && (isRunning() || !$('code-tree-list')?.children.length)) {
       if (!$('code-tree-list')?.children.length) loadTree(currentDir);
       refreshDaemons();
+      refreshGitWorkflow();
     }
   }
 
-  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons };
+  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons, refreshGitWorkflow };
 }

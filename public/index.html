@@ -387,6 +387,32 @@
           <div id="code-file-head" class="code-file-head" hidden></div>
           <div id="code-file-viewer" class="code-file-viewer" hidden></div>
         </section>
+        <section id="code-git-section" class="code-git-section" hidden>
+          <details id="code-git-details" class="code-git-details">
+            <summary class="code-git-summary">
+              <span>Git 커밋 · PR</span>
+              <span id="code-git-badge" class="field-hint"></span>
+            </summary>
+            <div class="code-git-body">
+              <div class="code-git-row">
+                <label for="code-git-msg" class="sr-only">커밋 메시지</label>
+                <input id="code-git-msg" type="text" maxlength="500" placeholder="커밋 메시지 입력…" spellcheck="false">
+                <button type="button" class="quiet-button" id="code-git-draft-btn">초안</button>
+                <button type="button" class="secondary" id="code-git-commit-btn">커밋</button>
+              </div>
+              <div id="code-git-pr-box" class="code-git-pr-box" hidden>
+                <label for="code-git-pr-title" class="sr-only">PR 제목</label>
+                <input id="code-git-pr-title" type="text" maxlength="160" placeholder="PR 제목" spellcheck="false">
+                <label for="code-git-pr-body" class="sr-only">PR 설명</label>
+                <textarea id="code-git-pr-body" rows="2" maxlength="4000" placeholder="PR 본문 (선택)"></textarea>
+                <div class="code-git-pr-actions">
+                  <button type="button" class="secondary" id="code-git-pr-btn">PR 생성</button>
+                </div>
+              </div>
+              <p id="code-git-status" class="field-hint" role="status"></p>
+            </div>
+          </details>
+        </section>
         <section id="code-daemons-section" class="code-daemons-section" hidden>
           <header class="section-header"><h2>실행 중 백그라운드 서버</h2></header>
           <ul id="code-daemons-list" class="code-daemons-list"></ul>
@@ -480,6 +506,13 @@
       <div class="dialog-header-actions">
         <button type="button" class="quiet-button session-reset-btn" id="reset-task-session" hidden>세션 초기화</button>
         <button type="button" class="icon-button" data-close="task-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </div>
+    <div class="task-worktree-bar" id="task-worktree-bar" hidden>
+      <p id="task-worktree-status" class="field-hint"></p>
+      <div class="task-worktree-actions">
+        <button type="button" class="secondary" id="task-worktree-merge">작업 사본 병합</button>
+        <button type="button" class="quiet-button" id="task-worktree-remove">사본 정리</button>
       </div>
     </div>
     <div class="task-latest-bar" id="task-latest-bar" hidden>

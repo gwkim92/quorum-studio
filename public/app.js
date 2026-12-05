@@ -1177,7 +1177,10 @@ function renderMembers() {
         const memParts = [];
         if (roomMemory.files?.length) memParts.push(`지침 ${roomMemory.files.map(f => f.path).join(', ')}`);
         if (roomMemory.skills?.length) memParts.push(`스킬 ${roomMemory.skills.length}개`);
-        if (room.compactedMemory?.coveredCount) memParts.push(`압축됨(${room.compactedMemory.coveredCount}건)`);
+        if (roomMemory.commands?.length) memParts.push(`명령 ${roomMemory.commands.length}개`);
+        if (room.compactedMemory?.coveredCount) {
+          memParts.push(`${room.compactedMemory.mode === 'llm' ? 'AI 압축' : '압축됨'}(${room.compactedMemory.coveredCount}건)`);
+        }
         if (memParts.length || room.messages?.length >= 12) {
           rows.push(['메모리 · 스킬', memParts.join(' · ') || '일반 대화 유지']);
         }
@@ -1186,9 +1189,13 @@ function renderMembers() {
         const row = node('div');
         const dd = node('dd', '', value);
         if (full) dd.title = full;
-        if (term === '메모리 · 스킬' && room.messages?.length >= 12 && !isRunning && !sending) {
-          const compactBtn = button('quiet-button', '지금 압축', () => compactCurrentRoom());
-          dd.append(' ', compactBtn);
+        if (term === '메모리 · 스킬' && !room.demo && !isRunning && !sending) {
+          if (room.messages?.length >= 12) {
+            dd.append(' ', button('quiet-button', '지금 압축', () => compactCurrentRoom()));
+          }
+          if (room.workspace && room.compactedMemory?.summary) {
+            dd.append(' ', button('quiet-button', '메모리 저장', () => saveCompactedMemory()));
+          }
         }
         row.append(node('dt', '', term), dd);
         return row;
@@ -1770,6 +1777,13 @@ function renderTask(force = false) {
   $('reset-task-session').hidden = Boolean(room.demo || !hasTaskSession(task));
   $('reset-task-session').disabled = running() || sending || taskRetrying;
   $('task-dialog-meta').title = task.worktree || room.workspace;
+  const hasTaskWt = Boolean(task.worktree && !room.demo && room.workspace && task.worktree !== room.workspace);
+  $('task-worktree-bar').hidden = !hasTaskWt;
+  if (hasTaskWt) {
+    statusText($('task-worktree-status'), `작업 사본: ${shortPath(task.worktree)}`);
+    $('task-worktree-merge').disabled = running() || sending || taskRetrying;
+    $('task-worktree-remove').disabled = running() || sending || taskRetrying;
+  }
   statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
   $('task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
   $('retry-task').disabled = taskRetrying || sending || running();
@@ -2896,9 +2910,25 @@ async function compactCurrentRoom() {
   if (!room || room.demo || running() || sending) return;
   const id = room.id;
   try {
-    const updated = await api(route(id) + '/compact', {});
+    const updated = await api(route(id) + '/compact', { useLlm: true });
     if (room?.id === id) {
       room = updated;
+      render();
+    }
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  }
+}
+
+async function saveCompactedMemory() {
+  if (!room || room.demo || !room.workspace || !room.compactedMemory?.summary || running() || sending) return;
+  const id = room.id;
+  try {
+    const res = await api(route(id) + '/memory', { content: room.compactedMemory.summary, heading: room.name });
+    if (room?.id === id) {
+      if (res.room) room = res.room;
+      fetchRoomMemory(id);
       render();
     }
   } catch (error) {
@@ -3357,6 +3387,7 @@ const composerExtras = createComposerExtras({
   closeComposerTools, renderComposer, people, enabledAgentIds,
   getRoom: () => room,
   getComposerTaskId: () => composerTaskId,
+  getCommands: () => roomMemory?.commands || [],
   isRunning: running,
   isSending: () => sending,
   setComposerError: err => { composerError = err; },
@@ -3377,6 +3408,12 @@ const codeUi = createCodeController({
     }
     draft.focus();
     if (running()) renderComposer();
+  },
+  onGitChanged() {
+    if (room) {
+      fetchGitInfo(room.id);
+      render();
+    }
   },
 });
 codeUi.bind();
@@ -3834,6 +3871,59 @@ $('toggle-notify').onclick = async () => {
 };
 
 $('reset-task-session').onclick = () => resetSession({ taskId: sessionTaskId });
+$('task-worktree-merge')?.addEventListener('click', async () => {
+  const task = taskById(sessionTaskId);
+  if (!room || !task?.worktree || running() || sending) return;
+  const mergeBtn = $('task-worktree-merge');
+  const removeBtn = $('task-worktree-remove');
+  const statusEl = $('task-worktree-status');
+  mergeBtn.disabled = true;
+  removeBtn.disabled = true;
+  try {
+    const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(task.worktree)}`);
+    if (!status.canMerge) {
+      const reason = status.dirtyMain ? '메인 폴더에 미커밋 변경이 있습니다.'
+        : status.dirtyWorktree ? '작업 사본에 미커밋 변경이 있습니다.'
+        : status.conflicts?.length ? `충돌 발생: ${status.conflicts.join(', ')}`
+        : '병합할 새 커밋이 없습니다.';
+      statusText(statusEl, reason);
+      return;
+    }
+    if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합하고 작업 사본을 정리할까요?`)) {
+      return;
+    }
+    const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true });
+    if (out.room) room = out.room;
+    await fetchGitInfo(room.id);
+    render();
+  } catch (error) {
+    statusText(statusEl, error.message);
+  } finally {
+    mergeBtn.disabled = running() || sending;
+    removeBtn.disabled = running() || sending;
+  }
+});
+$('task-worktree-remove')?.addEventListener('click', async () => {
+  const task = taskById(sessionTaskId);
+  if (!room || !task?.worktree || running() || sending) return;
+  if (!window.confirm('병합하지 않은 작업 사본 폴더를 삭제하고 정리할까요?')) return;
+  const mergeBtn = $('task-worktree-merge');
+  const removeBtn = $('task-worktree-remove');
+  const statusEl = $('task-worktree-status');
+  mergeBtn.disabled = true;
+  removeBtn.disabled = true;
+  try {
+    const out = await api(route() + '/worktree-remove', { worktree: task.worktree });
+    if (out.room) room = out.room;
+    await fetchGitInfo(room.id);
+    render();
+  } catch (error) {
+    statusText(statusEl, error.message);
+  } finally {
+    mergeBtn.disabled = running() || sending;
+    removeBtn.disabled = running() || sending;
+  }
+});
 
 $('team-allow-shell')?.addEventListener('change', event => {
   saveRoomSettings({ allowTestShell: Boolean(event.currentTarget.checked) });

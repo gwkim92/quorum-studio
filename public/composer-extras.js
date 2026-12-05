@@ -16,7 +16,7 @@ function fileToBase64(file) {
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
   closeComposerTools, renderComposer, people, enabledAgentIds, getRoom, getComposerTaskId,
-  isRunning, isSending, setComposerError,
+  getCommands = () => [], isRunning, isSending, setComposerError,
 }) {
   let pendingAttachments = [];
   let uploadingAttachment = false;
@@ -156,6 +156,8 @@ export function createComposerExtras({
         const mark = node('span', 'tiny-mark ' + item.id, people[item.id].mark);
         mark.setAttribute('aria-hidden', 'true');
         option.append(mark, node('span', 'mention-option-kind', '에이전트'), node('span', 'mention-option-path', item.value));
+      } else if (item.kind === 'command') {
+        option.append(node('span', 'mention-option-kind', '명령'), node('span', 'mention-option-path', item.label + (item.meta ? ' — ' + item.meta : '')));
       } else {
         option.append(node('span', 'mention-option-kind', '파일'), node('span', 'mention-option-path', item.label));
       }
@@ -172,6 +174,21 @@ export function createComposerExtras({
     }
     const pos = draft.selectionStart ?? draft.value.length;
     const headText = draft.value.slice(0, pos);
+    const slashMatch = headText.match(/^\/([^\s/]*)$/);
+    if (slashMatch) {
+      const qCmd = (slashMatch[1] || '').toLowerCase();
+      const cmds = (!room.demo && room.workspace ? (getCommands() || []) : [])
+        .filter(c => !qCmd || c.name.includes(qCmd) || (c.description || '').toLowerCase().includes(qCmd))
+        .slice(0, 10)
+        .map(c => ({ kind: 'command', value: '/' + c.name, label: '/' + c.name, meta: c.description || '' }));
+      if (!cmds.length) {
+        hideMentionPopover();
+        return;
+      }
+      mentionState = { start: 0, end: pos, query: qCmd, items: cmds, activeIndex: 0 };
+      renderMentionPopover();
+      return;
+    }
     const match = headText.match(/(?:^|\s)(@([^\s@]*))$/);
     if (!match) {
       hideMentionPopover();

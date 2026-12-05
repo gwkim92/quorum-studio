@@ -2780,3 +2780,19 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 }
 .checkpoint-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .merge-status-note { font-size: 12px; color: var(--muted); }
+.task-worktree-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--surface-2);
+}
+.task-worktree-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.code-git-section { border-top: 1px solid var(--line); padding-top: 10px; }
+.code-git-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 640; }
+.code-git-body { display: grid; gap: 8px; margin-top: 8px; }
+.code-git-row { display: flex; align-items: center; gap: 6px; }
+.code-git-row input, .code-git-pr-box input, .code-git-pr-box textarea {
+  width: 100%; min-width: 0; font-size: 12px; padding: 6px 8px;
+}
+.code-git-row input { flex: 1; }
+.code-git-pr-box { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.code-git-pr-actions { display: flex; justify-content: flex-end; }
+

@@ -21,8 +21,9 @@ import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { createShellService } from './lib/command-policy.js';
 import { createDaemonService } from './lib/daemon-service.js';
-import { mergeWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
-import { loadProjectContext } from './lib/project-memory.js';
+import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
+import { loadProjectContext, resolveSlashCommand, saveProjectMemory } from './lib/project-memory.js';
+import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
 import { removeArtifact } from './lib/artifacts.js';
 import { validateVerifyCommand } from './lib/verify-loop.js';
@@ -448,7 +449,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -493,9 +494,22 @@ server.on('request', async (req, res) => {
       return json(res, 200, await worktreeMergeStatus(room.workspace, targetDir));
     }
     if (req.method === 'GET' && action === 'memory') {
-      if (room.demo || !room.workspace) return json(res, 200, { files: [], skills: [], compactedMemory: room.compactedMemory || null });
+      if (room.demo || !room.workspace) return json(res, 200, { files: [], skills: [], commands: [], compactedMemory: room.compactedMemory || null });
       const ctx = await loadProjectContext(room.workspace);
-      return json(res, 200, { files: ctx.files, skills: ctx.skills, compactedMemory: room.compactedMemory || null });
+      const commands = (ctx.commands || []).map(({ name, description, mode, agent, source }) => ({ name, description, mode, agent, source }));
+      return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
+    }
+    if (req.method === 'GET' && action === 'git-workflow') {
+      if (room.demo || !room.workspace) {
+        return json(res, 200, {
+          isGit: false, branch: '', defaultBranch: '', hasChanges: false, files: [],
+          skippedSensitive: 0, hasRemote: false, aheadCount: 0, ghAvailable: false,
+          draft: { message: '', title: '', body: '' },
+        });
+      }
+      const status = await getGitWorkflowStatus(room.workspace);
+      const draft = status.isGit ? await generateCommitDraft(room.workspace) : { message: '', title: '', body: '' };
+      return json(res, 200, { ...status, draft });
     }
     if (req.method === 'GET' && action === 'tree') {
       if (room.demo || !room.workspace) return json(res, 200, { dir: '', entries: [] });
@@ -582,9 +596,18 @@ server.on('request', async (req, res) => {
         }
       }
       await checkWorkspace(room);
-      const auto = mode === 'auto';
+      let effectiveText = text;
+      let effectiveMode = mode;
+      if (!room.demo && room.workspace && !taskId && typeof text === 'string' && text.trim().startsWith('/')) {
+        const resolvedCmd = await resolveSlashCommand(room.workspace, text).catch(() => null);
+        if (resolvedCmd?.expandedText) {
+          effectiveText = resolvedCmd.expandedText.slice(0, 9000);
+          if (mode === 'auto' && resolvedCmd.suggestedMode) effectiveMode = resolvedCmd.suggestedMode;
+        }
+      }
+      const auto = effectiveMode === 'auto';
       // 자동도 논의와 똑같이 "이어서/계속" 이어가기를 먼저 봅니다.
-      const followup = !computerUse && !taskId && (mode === 'discuss' || auto) ? resolveContinuation(room, text) : null;
+      const followup = !computerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
       const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
       if (followup) {
         if (followup.ambiguous) {
@@ -593,19 +616,19 @@ server.on('request', async (req, res) => {
         }
         const [target] = followup.taskIds;
         await checkWorktree(room, room.tasks.find(item => item.id === target)?.worktree);
-        const runId = collaboration.start(room, { text, mode: followup.mode, taskId: target, fromRoom: true, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+        const runId = collaboration.start(room, { text: effectiveText, mode: followup.mode, taskId: target, fromRoom: true, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
         return json(res, 202, { runId, mode: followup.mode, ...(auto && { requestedMode: 'auto' }) });
       }
-      let actualMode = mode;
+      let actualMode = effectiveMode;
       // 자동 방식은 진행자가 메시지를 읽고 할 일을 정합니다(collaboration의 판단 턴). 사용자가 대상을 직접 정한 경우는 규칙을 씁니다(usesCoordinator).
       // 판단 전이라 접수 응답의 mode는 'auto'이고, 실제 방식은 실행 상태(run.mode)로 알립니다.
-      const mentions = typeof text === 'string' && !taskId ? recipients(text) : [];
+      const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
       if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
-        const runId = collaboration.start(room, { text, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
+        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       if (auto) {
-        const picked = resolveAutoMode(room, text, {
+        const picked = resolveAutoMode(room, effectiveText, {
           mentioned: mentions, taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
         });
         actualMode = picked.mode;
@@ -618,7 +641,7 @@ server.on('request', async (req, res) => {
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      const runId = collaboration.start(room, { text, mode: actualMode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
       return json(res, 202, { runId, mode: actualMode, ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {
@@ -752,18 +775,80 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'worktree-merge') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 작업 사본을 병합할 수 있습니다.');
       if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 병합하세요.');
-      const { worktree } = await body(req);
+      const { worktree, cleanup } = await body(req);
       const targetDir = await checkWorktree(room, worktree);
       if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
       const out = await mergeWorktree(room.workspace, targetDir);
+      let cleaned = false;
+      if (cleanup === true && out.branch.startsWith('quorum/task-')) {
+        await removeTaskWorktree(room.workspace, targetDir, out.branch);
+        for (const t of room.tasks || []) {
+          if (t.worktree === targetDir) delete t.worktree;
+        }
+        cleaned = true;
+      }
       room.messages.push({ id: randomUUID(), author: 'system', text: `작업 사본 브랜치(${out.branch})를 ${out.into}에 병합했습니다(${out.aheadCount}개 커밋).`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ...out, cleaned, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'worktree-remove') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 작업 사본을 정리할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 정리하세요.');
+      const { worktree } = await body(req);
+      const targetDir = await checkWorktree(room, worktree);
+      if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
+      const status = await worktreeMergeStatus(room.workspace, targetDir);
+      const branchToDelete = status.worktreeBranch?.startsWith('quorum/task-') ? status.worktreeBranch : '';
+      await removeTaskWorktree(room.workspace, targetDir, branchToDelete);
+      for (const t of room.tasks || []) {
+        if (t.worktree === targetDir) delete t.worktree;
+      }
+      room.messages.push({ id: randomUUID(), author: 'system', text: `작업 사본(${status.worktreeBranch || targetDir})을 정리했습니다.`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { removed: true, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'compact') {
+      const input = await body(req).catch(() => ({}));
+      const out = await collaboration.compactMemory(room, {
+        useLlm: input?.useLlm !== false,
+        saveToFile: input?.saveToFile === true,
+      });
+      return json(res, 200, { ...clientRoom(room), savedToFile: out.savedToFile });
+    }
+    if (req.method === 'POST' && action === 'memory') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 메모리를 저장할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 메모리를 저장하세요.');
+      const input = await body(req).catch(() => ({}));
+      const content = typeof input?.content === 'string' && input.content.trim()
+        ? input.content.trim()
+        : room.compactedMemory?.summary || '';
+      const saved = await saveProjectMemory(room.workspace, content, { heading: input?.heading || room.name });
+      room.messages.push({ id: randomUUID(), author: 'system', text: `요약 메모리를 ${saved.path}에 저장했습니다.`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { saved: true, ...saved, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'git-commit') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 Git 커밋을 실행할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 커밋하세요.');
+      const { message, files } = await body(req);
+      const out = await createSafeCommit(room.workspace, { message, files });
+      room.messages.push({ id: randomUUID(), author: 'system', text: `Git 커밋 완료 (${out.sha} · ${out.branch}): ${out.message}`, at: new Date().toISOString() });
       store.save();
       broadcast(room);
       return json(res, 200, { ...out, room: clientRoom(room) });
     }
-    if (req.method === 'POST' && action === 'compact') {
-      collaboration.compactMemory(room);
-      return json(res, 200, clientRoom(room));
+    if (req.method === 'POST' && action === 'git-pr') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 PR을 생성할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 PR을 생성하세요.');
+      const { title, body: prBody, base, draft, push } = await body(req);
+      const out = await createGitHubPr(room.workspace, { title, body: prBody, base, draft: draft === true, push: push !== false });
+      room.messages.push({ id: randomUUID(), author: 'system', text: `GitHub PR 생성됨 (${out.branch}): ${out.url}`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ...out, room: clientRoom(room) });
     }
     if (req.method === 'POST' && action === 'diagnostics') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 진단을 실행할 수 있습니다.');
@@ -853,6 +938,7 @@ async function shutdown() {
   shuttingDown = true;
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
+  const browsersClosed = browser?.closeAll();
   for (const stream of streams) stream.res.end();
   server.closeIdleConnections?.();
   const force = setTimeout(() => {
@@ -864,6 +950,7 @@ async function shutdown() {
     clearTimeout(force);
     await stopped;
     await daemonsClosed;
+    await browsersClosed;
     await release(lockFile);
     process.exit(0);
   });

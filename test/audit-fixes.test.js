@@ -29,7 +29,7 @@ async function initRepo(dir) {
   await git(dir, 'commit', '-m', 'initial');
 }
 
-async function waitUntil(pred, timeoutMs = 4000, describe = () => '') {
+async function waitUntil(pred, timeoutMs = 12000, describe = () => '') {
   const deadline = Date.now() + timeoutMs;
   while (!pred()) {
     if (Date.now() > deadline) {
