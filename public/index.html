@@ -156,8 +156,26 @@
           <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
           <div id="empty-state" class="empty-state" hidden>
             <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
-            <h2>어떤 문제를 함께 해결할까요?</h2>
-            <p>질문이나 목표를 입력하면 진행자가 검토하고, 필요 시 안티·클로·코덱을 호출해 함께 작업합니다.</p>
+            <h2>3-AI 정족수 합의 · 검증 스튜디오</h2>
+            <p>구독 중인 Antigravity · Claude Code · Codex 로컬 CLI를 붙여 독립 분석 → 교차 반박 → 정족수 판정으로 결론을 냅니다.</p>
+            <div class="empty-presets" id="empty-presets">
+              <button type="button" class="empty-preset-card" data-quorum-preset="review">
+                <strong>코드 · Diff 리뷰</strong>
+                <span>보안·버그·회귀 위험을 3개 모델이 교차 검증하고 머지 가능 여부를 판정합니다.</span>
+              </button>
+              <button type="button" class="empty-preset-card" data-quorum-preset="architecture">
+                <strong>아키텍처 설계 검증</strong>
+                <span>확장성·장애·운영 트레이드오프를 반박하고 결정안(ADR)으로 압축합니다.</span>
+              </button>
+              <button type="button" class="empty-preset-card" data-quorum-preset="redteam">
+                <strong>기획서 · 스펙 레드팀</strong>
+                <span>숨은 가정, 모호한 요구사항, 실패 시나리오만 공격적으로 찾아냅니다.</span>
+              </button>
+              <button type="button" class="empty-preset-card" data-quorum-preset="general">
+                <strong>3-AI 정족수 합의</strong>
+                <span>찬성·조건부·반대 투표와 소수 의견을 분리해 한 장의 판정 카드로 요약합니다.</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -173,6 +191,14 @@
           </div>
           <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
         </section>
+
+        <div class="quorum-preset-bar" id="quorum-preset-bar" role="group" aria-label="정족수 합의 검증 모드">
+          <span class="quorum-bar-label">검증 엔진</span>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="general" aria-pressed="false">정족수 합의</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="review" aria-pressed="false">코드 리뷰</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="architecture" aria-pressed="false">설계 검증</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="redteam" aria-pressed="false">레드팀</button>
+        </div>
 
         <form id="composer" class="composer">
           <section id="continuation-choice" class="continuation-choice" aria-labelledby="continuation-question" tabindex="-1" hidden>

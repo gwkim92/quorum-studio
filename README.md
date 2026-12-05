@@ -8,20 +8,27 @@
 
 <p align="center">
   <strong>Three AI Agents. One Consensus.</strong><br />
-  A local multi-agent workspace to orchestrate <strong>Antigravity · Claude Code · Codex</strong> from a single studio.
+  A local <strong>3-AI Consensus &amp; Verification Engine</strong> built on your existing <strong>Antigravity · Claude Code · Codex</strong> CLI subscriptions — no pay-per-token API wrappers.
 </p>
 
 <p align="center">
-  <code>v0.3.0</code> · Node.js ≥ 22 ESM · Zero-Build Frontend · Strict CSP · Local-First
+  <code>v0.3.0</code> · Subscription-CLI Native · 3-Stage Quorum Protocol · Zero-Build Frontend · Strict CSP
 </p>
 
 ---
 
 ## Key Features
 
-- **3-Agent Real-Time Collaboration**
-  - Bring **Antigravity (`agy acp`)**, **Claude Code (`claude -p`)**, and **Codex (`codex app-server`)** together in one room to discuss, delegate, and execute tasks.
-  - Mention individual agents with `@` to consult directly, or let the coordinator synthesize opinions into an actionable plan.
+- **3-Stage Anti-Sycophancy Quorum Protocol (`consensus` Mode & Verdict Card)**
+  - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Adversarial Cross-Critique & Binding Vote (`approve` / `concern` / `block`)** → **(3) Deterministic Quorum Tally & Synthesis** (`3/3 Unanimous`, `2/3 Quorum`, `Conditional`, or `Deadlock`).
+  - Intermediate critique logs collapse neatly into a disclosure group while the conversation displays a structured **Quorum Verdict Card** with per-agent votes, confidence levels, unresolved minority dissents, one-click task handoff, and memory persistence.
+- **Built-In Verification Presets & Slash Commands (`/review`, `/arch`, `/redteam`, `/consensus`)**
+  - **Code · Diff Review (`/review`)**: Automatically attaches your workspace's uncommitted Git diff for 3-model security, bug, and regression cross-verification before committing.
+  - **Architecture Verification (`/arch`)**: Stress-tests scalability, failure modes, and operational complexity into an actionable ADR decision.
+  - **Spec / PRD Red-Team (`/redteam`)**: Aggressively attacks ambiguities, hidden assumptions, and failure scenarios before implementation.
+- **Zero-API-Tax Subscription CLI Integration**
+  - Connects directly to your existing **Antigravity (`agy acp`)**, **Claude Code (`claude -p`)**, and **Codex (`codex app-server`)** local CLIs—including multi-account profile switching and real-time quota monitoring.
+  - Mention individual agents with `@` to consult directly, or let the coordinator synthesize consensus or divide parallel work.
 - **Auto Coordinator Mode**
   - Instead of manually picking a mode on every turn, the coordinator analyzes your request and room context to choose `answer`, `consult`, `work`, `team`, `plan`, `resume`, or `ask`.
 - **Native macOS Computer Use (All Three Agents)**
@@ -97,7 +104,8 @@ Open **`http://127.0.0.1:4387`** in your browser. *(For security, the server bin
 ```text
 server.js                      # HTTP/SSE server, static routes, API & capture/computer endpoints
 lib/
-  collaboration.js             # Multi-agent room runtime, task execution, and coordinator loop
+  collaboration.js             # Multi-agent room runtime, consensus loop, task execution & coordinator
+  consensus.js                 # 3-stage Quorum consensus protocol, presets, schemas & deterministic tally
   collab-protocol.js           # Structured JSON schemas, tags, prompt serialization & parsers
   collab-decision.js           # Auto coordinator routing, demo mode & computer-use assignment
   computer-use.js              # Native macOS Computer Use service, validation & scaling
@@ -112,7 +120,7 @@ lib/
   git-workflow.js              # Safe Git status, draft, commit & GitHub PR creation (`gh`)
   project-memory.js            # Project instructions, skills, slash commands, LLM compaction & `.quorum/memory.md`
   project-hooks.js             # Safe allowlisted .quorum/hooks.json (postEdit/preVerify/postRun) runner
-  artifacts.js                 # Room-level persistent plan/verify/review/summary artifacts
+  artifacts.js                 # Room-level persistent plan/verify/review/summary/consensus artifacts
   code-intel.js                # Workspace tree browser, symbol search & diagnostics runner
   verify-loop.js               # Auto verify/self-heal loop & peer cross-review helpers
   providers.js                 # Antigravity, Claude Code & Codex CLI adapters

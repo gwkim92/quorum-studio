@@ -43,12 +43,25 @@ const people = {
 };
 const agentIds = ['anti', 'claude', 'codex'];
 const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', stopped: '중단됨', unverified: '확인 필요' };
-const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업' };
+const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업', consensus: '정족수 합의' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
   inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
   'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', 'steer-followup': '개입 반영', summary: '결과 정리', conclude: '결론',
+  'consensus-draft': '독립 분석', 'consensus-critique': '교차 반박', 'consensus-synthesize': '정족수 판정',
+};
+const quorumPresetHints = {
+  general: '정족수 합의 모드: 3개 AI가 독립 분석 → 교차 반박 → 찬성·반대 투표로 판정합니다.',
+  review: '코드 · Diff 리뷰 정족수: 현재 Git 변경분과 코드를 보안/버그 관점으로 교차 판정합니다.',
+  architecture: '아키텍처 설계 검증: 확장성·장애·운영 관점 반박 후 결정안(ADR)을 도출합니다.',
+  redteam: '기획서 레드팀 모드: 모호함과 실패 시나리오를 집중 공격해 리스크를 검증합니다.',
+};
+const quorumStarters = {
+  review: '현재 변경된 Git Diff를 리뷰하고 머지 가능 여부를 판정해 주세요.',
+  architecture: '제안하는 아키텍처의 확장성, 장애 포인트, 더 단순한 대안을 검증해 주세요: ',
+  redteam: '아래 기획/스펙의 모호함과 실패 시나리오를 레드팀 관점으로 공격해 주세요: ',
+  general: '다음 주제에 대해 3-AI 정족수 합의 판정을 내려 주세요: ',
 };
 const finishedActivity = new Set(['done', 'failed', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified']);
@@ -74,6 +87,7 @@ let memoryRoomId = '';
 let composerTaskId = '';
 let studioTab = 'team';
 let compacting = false;
+let activeConsensusPreset = '';
 let taskFilter = 'all';
 let splitTaskId = '';
 let selectedRunId = '';
@@ -498,6 +512,7 @@ function messageNode(item, enableActions = false) {
   const body = node('div', 'message-body');
   // 글자를 고르는 중이면(선택 영역이 있으면) 동작 버튼을 띄우지 않습니다.
   if (enableActions && item.author === 'user') body.addEventListener('click', () => { if (!String(getSelection?.() || '')) revealUserActions(article); });
+  const quorumCard = node('section', 'quorum-card');
   const attachments = node('div', 'message-attachments');
   const trace = document.createElement('details');
   trace.className = 'message-trace';
@@ -506,8 +521,8 @@ function messageNode(item, enableActions = false) {
   trace.append(traceSummary, traceList);
   const reviewers = node('p', 'message-reviewers');
   const questions = node('div', 'message-questions');
-  attachments.hidden = trace.hidden = reviewers.hidden = questions.hidden = true;
-  content.append(head, body, attachments, trace, reviewers, questions);
+  quorumCard.hidden = attachments.hidden = trace.hidden = reviewers.hidden = questions.hidden = true;
+  content.append(head, quorumCard, body, attachments, trace, reviewers, questions);
   article.append(avatar(item.author), content);
   if (item.taskId) {
     const task = taskById(item.taskId);
@@ -815,6 +830,94 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     body.classList.toggle('error', Boolean(entry.error) && !notice);
     body.classList.toggle('pending', Boolean(entry.pending));
     renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
+    const quorumEl = item.querySelector('.quorum-card');
+    if (quorumEl) {
+      const q = !entry.pending ? entry.quorum : null;
+      const qKey = q ? JSON.stringify(q) : '';
+      if (quorumEl.dataset.quorum !== qKey) {
+        quorumEl.dataset.quorum = qKey;
+        quorumEl.hidden = !q;
+        if (q) {
+          const voteLabels = { approve: '찬성', concern: '조건부', block: '반대' };
+          const confLabels = { high: '확신 높음', medium: '보통', low: '유보' };
+          const qHead = node('div', 'quorum-card-head');
+          const statusClass = q.status === 'reached' ? 'is-reached' : q.status === 'deadlock' ? 'is-deadlock' : 'is-conditional';
+          qHead.append(
+            node('span', 'quorum-preset-pill', q.presetLabel || '정족수 합의'),
+            node('span', 'quorum-status-pill ' + statusClass, q.statusLabel || '판정'),
+            node('span', 'quorum-tally', `찬성 ${q.counts?.approve ?? 0} · 조건부 ${q.counts?.concern ?? 0} · 반대 ${q.counts?.block ?? 0} (기준 ${q.threshold ?? 0}/${q.counts?.total ?? 0})`),
+          );
+          const votesUl = node('ul', 'quorum-votes');
+          for (const v of q.votes || []) {
+            const vLi = node('li', 'quorum-vote-row');
+            const who = node('span', 'quorum-vote-agent');
+            const mark = node('span', 'tiny-mark ' + v.agent, people[v.agent]?.mark || '·');
+            mark.setAttribute('aria-hidden', 'true');
+            who.append(mark, node('strong', '', people[v.agent]?.name || v.name || v.agent));
+            const pillClass = v.vote === 'approve' ? 'is-approve' : v.vote === 'block' ? 'is-block' : 'is-concern';
+            vLi.append(
+              who,
+              node('span', 'quorum-vote-pill ' + pillClass, voteLabels[v.vote] || v.vote),
+              node('span', 'quorum-vote-conf', confLabels[v.confidence] || v.confidence),
+              node('span', 'quorum-vote-summary', v.summary || ''),
+            );
+            votesUl.append(vLi);
+          }
+          const parts = [qHead, votesUl];
+          const conflictItems = [...(q.openConflicts || []), ...(q.conditions || [])];
+          if (conflictItems.length) {
+            const confBox = node('div', 'quorum-conflicts');
+            confBox.append(node('strong', '', '남은 쟁점 · 보완 조건'));
+            const cUl = node('ul');
+            for (const c of [...new Set(conflictItems)].slice(0, 5)) cUl.append(node('li', '', c));
+            confBox.append(cUl);
+            parts.push(confBox);
+          }
+          if (q.actionItems?.length) {
+            const actBox = node('div', 'quorum-actions-box');
+            actBox.append(node('strong', '', '합의된 실행 항목'));
+            const aOl = node('ol', 'quorum-actions-list');
+            for (const a of q.actionItems) aOl.append(node('li', '', a));
+            actBox.append(aOl);
+            parts.push(actBox);
+          }
+          if (!room.demo && room.workspace) {
+            const foot = node('div', 'quorum-card-foot');
+            if (q.actionItems?.length) {
+              foot.append(button('secondary', '결론대로 작업 요청', () => {
+                if (composerTaskId) selectTarget('');
+                activeConsensusPreset = '';
+                $('mode').value = 'work';
+                $('draft').value = '합의된 다음 실행 항목을 순서대로 구현하고 검증하세요:\n' + q.actionItems.map((it, idx) => `${idx + 1}. ${it}`).join('\n');
+                fitDraft($('draft'));
+                renderComposer();
+                $('draft').focus();
+              }));
+            }
+            const saveMemBtn = button('quiet-button', '메모리에 저장', async () => {
+              saveMemBtn.disabled = true;
+              try {
+                const memBody = [
+                  `[${q.presetLabel} · ${q.statusLabel}] 찬성 ${q.counts?.approve}/${q.counts?.total}`,
+                  q.conclusion || entry.text,
+                  q.actionItems?.length ? '실행 항목:\n' + q.actionItems.map(x => `- ${x}`).join('\n') : '',
+                ].filter(Boolean).join('\n\n');
+                await api(route(room.id) + '/memory', { content: memBody, heading: `${q.presetLabel} · ${q.statusLabel}` });
+                fetchRoomMemory(room.id);
+                statusText(saveMemBtn, '저장됨');
+              } catch {
+                saveMemBtn.disabled = false;
+              }
+            });
+            foot.append(saveMemBtn);
+            parts.push(foot);
+          }
+          quorumEl.replaceChildren(...parts);
+        } else {
+          quorumEl.replaceChildren();
+        }
+      }
+    }
     const attachmentsEl = item.querySelector('.message-attachments');
     if (attachmentsEl) {
       const attachList = Array.isArray(entry.attachments) ? entry.attachments : [];
@@ -1935,9 +2038,25 @@ function renderComposer() {
 
   renderWorktrees(mode.value, task);
 
+  const presetsBar = $('quorum-preset-bar');
+  if (presetsBar) {
+    presetsBar.hidden = Boolean(task);
+    for (const chip of presetsBar.querySelectorAll('.quorum-preset-chip')) {
+      const on = activeConsensusPreset === chip.dataset.quorumPreset;
+      chip.classList.toggle('is-active', on);
+      chip.setAttribute('aria-pressed', String(on));
+      chip.disabled = busy;
+    }
+  }
+  const emptyPresets = $('empty-presets');
+  if (emptyPresets) {
+    for (const card of emptyPresets.querySelectorAll('.empty-preset-card')) {
+      card.disabled = busy;
+    }
+  }
   const computerActive = Boolean(running() && room.run.computerUse);
   const computerModes = task ? ['auto', 'discuss'] : ['auto', 'discuss', 'team', 'work'];
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && computerModes.includes(mode.value)),
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && !activeConsensusPreset && computerModes.includes(mode.value)),
     computerActive);
   const hints = {
     auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
@@ -1949,7 +2068,9 @@ function renderComposer() {
     work: task ? '기존 작업 세션에서 파일을 수정할 수 있습니다.' : '담당자마다 새 작업 세션을 시작합니다.',
   };
   for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) statusText(item.querySelector('.mode-menu-hint'), hints[item.dataset.mode]);
-  $('mode-hint').textContent = computerActive ? '' : computer
+  $('mode-hint').textContent = activeConsensusPreset
+    ? quorumPresetHints[activeConsensusPreset] || hints.discuss
+    : computerActive ? '' : computer
     ? mode.value === 'team' ? '화면을 확인하고, 세 명이 논의한 뒤 작업합니다.'
       : mode.value === 'work' ? '맡은 과제에서 컴퓨터를 사용합니다.' : '이번 요청에서 컴퓨터를 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
@@ -2509,7 +2630,7 @@ function render(force = false) {
   renderMcpAllowed();
   renderComposer();
   codeUi?.sync(studioTab);
-  if (room && !room.demo && room.workspace && memoryRoomId !== room.id) fetchRoomMemory(room.id);
+  if (room && memoryRoomId !== room.id) fetchRoomMemory(room.id);
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
   renderLiveTasks(follow);
   if ($('run-dialog').open) renderRunTaskStates();
@@ -2815,7 +2936,7 @@ function askContinuation(error, text) {
   panel.focus({ preventScroll: true });
 }
 
-async function sendMessage({ textarea, mode, taskId }) {
+async function sendMessage({ textarea, mode, preset, taskId }) {
   if (!room || sending || running() || awaitingRun()) return;
   const roomId = room.id;
   const inRoom = textarea === $('draft');
@@ -2846,12 +2967,14 @@ async function sendMessage({ textarea, mode, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: content || '첨부 이미지를 확인해 주세요.',
       mode,
+      ...(preset && { preset }),
       taskId,
       computerUse,
       worktree: worktreeOption,
       attachments: outgoingAttachments,
       fromRoom: taskId && inRoom ? true : undefined,
     });
+    if (inRoom && activeConsensusPreset) activeConsensusPreset = '';
     if (outgoingAttachments && room?.id === roomId) {
       composerExtras.clearAttachments();
     }
@@ -3506,6 +3629,7 @@ $('mode-menu').addEventListener('keydown', event => {
 for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
   item.addEventListener('click', () => {
     if (item.disabled) return;
+    activeConsensusPreset = '';
     $('mode').value = item.dataset.mode;
     clearContinuation();
     renderComposer();
@@ -3519,9 +3643,31 @@ narrowScreen.addEventListener('change', () => { if (!narrowScreen.matches && $('
 for (const segBtn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
   segBtn.addEventListener('click', () => {
     if (segBtn.disabled) return;
+    activeConsensusPreset = '';
     $('mode').value = segBtn.dataset.mode;
     clearContinuation();
     renderComposer();
+  });
+}
+
+function activateConsensusPreset(presetId, { prefill = false } = {}) {
+  if (running() || sending || composerTaskId) return;
+  const togglingOff = !prefill && activeConsensusPreset === presetId;
+  activeConsensusPreset = togglingOff ? '' : presetId;
+  if (!togglingOff) {
+    const draft = $('draft');
+    if (draft && !draft.value.trim() && (prefill || presetId === 'review')) {
+      draft.value = quorumStarters[presetId] || '';
+      fitDraft(draft);
+    }
+    draft?.focus();
+  }
+  renderComposer();
+}
+
+for (const btn of document.querySelectorAll('[data-quorum-preset]')) {
+  btn.addEventListener('click', () => {
+    activateConsensusPreset(btn.dataset.quorumPreset, { prefill: btn.classList.contains('empty-preset-card') });
   });
 }
 
@@ -3806,7 +3952,13 @@ $('composer').onsubmit = event => {
     sendSteer();
     return;
   }
-  sendMessage({ textarea: $('draft'), mode: $('mode').value, taskId: composerTaskId || undefined });
+  const useConsensus = Boolean(activeConsensusPreset && !composerTaskId);
+  sendMessage({
+    textarea: $('draft'),
+    mode: useConsensus ? 'consensus' : $('mode').value,
+    ...(useConsensus && { preset: activeConsensusPreset }),
+    taskId: composerTaskId || undefined,
+  });
 };
 $('task-form').onsubmit = event => {
   event.preventDefault();

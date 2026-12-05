@@ -2796,3 +2796,78 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .code-git-pr-box { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 .code-git-pr-actions { display: flex; justify-content: flex-end; }
 
+/* 3-AI 정족수 합의 엔진 · 프리셋 바 · 판정 카드 */
+.empty-presets {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  width: min(640px, 100%); margin-top: 16px;
+}
+.empty-preset-card {
+  display: grid; gap: 4px; text-align: left; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  color: var(--body); cursor: pointer; transition: border-color .15s, background .15s;
+}
+.empty-preset-card:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-wash); }
+.empty-preset-card strong { font-size: 13.5px; font-weight: 700; color: var(--ink); }
+.empty-preset-card span { font-size: 12px; line-height: 1.45; color: var(--muted); }
+@media (max-width: 620px) {
+  .empty-presets { grid-template-columns: 1fr; }
+}
+
+.quorum-preset-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 6px; padding: 0 2px;
+}
+.quorum-bar-label { font-size: 12px; font-weight: 650; color: var(--muted); margin-right: 2px; }
+.quorum-preset-chip {
+  min-height: 28px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--body); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.quorum-preset-chip:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
+.quorum-preset-chip.is-active {
+  border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink);
+}
+
+.quorum-card {
+  display: grid; gap: 10px; margin: 4px 0 10px; padding: 12px 14px;
+  border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface-2);
+}
+.quorum-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quorum-preset-pill {
+  font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink);
+}
+.quorum-status-pill {
+  font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+}
+.quorum-status-pill.is-reached { background: var(--accent-wash); color: var(--accent-ink); border: 1px solid var(--accent-border); }
+.quorum-status-pill.is-conditional { background: var(--amber-wash); color: var(--amber); border: 1px solid var(--amber-border); }
+.quorum-status-pill.is-deadlock { background: var(--red-wash); color: var(--red); border: 1px solid var(--red-border); }
+.quorum-tally { font-size: 12px; color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+.quorum-votes { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.quorum-vote-row {
+  display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); align-items: baseline; gap: 8px;
+  padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.quorum-vote-agent { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.quorum-vote-pill {
+  font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 5px; white-space: nowrap;
+}
+.quorum-vote-pill.is-approve { background: var(--accent-wash); color: var(--accent-ink); }
+.quorum-vote-pill.is-concern { background: var(--amber-wash); color: var(--amber); }
+.quorum-vote-pill.is-block { background: var(--red-wash); color: var(--red); }
+.quorum-vote-conf { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.quorum-vote-summary { color: var(--body); line-height: 1.45; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .quorum-vote-row { grid-template-columns: auto auto 1fr; }
+  .quorum-vote-summary { grid-column: 1 / -1; }
+  .quorum-tally { margin-left: 0; }
+}
+.quorum-conflicts, .quorum-actions-box {
+  padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12.5px;
+}
+.quorum-conflicts > strong, .quorum-actions-box > strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 12.5px; }
+.quorum-conflicts ul, .quorum-actions-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: var(--body); }
+.quorum-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+

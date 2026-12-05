@@ -268,8 +268,8 @@ test('HTTP endpoints support /git-workflow, /git-commit, /memory, /compact, and 
   }).then(r => r.json());
 
   const memGet = await fetch(`${base}/api/rooms/${created.id}/memory`).then(r => r.json());
-  assert.equal(memGet.commands.length, 1);
-  assert.equal(memGet.commands[0].name, 'audit');
+  assert.ok(memGet.commands.some(c => c.name === 'audit'));
+  assert.ok(memGet.commands.some(c => c.name === 'review' && c.builtIn));
 
   const memSave = await fetch(`${base}/api/rooms/${created.id}/memory`, {
     method: 'POST',

@@ -177,7 +177,9 @@ export function createComposerExtras({
     const slashMatch = headText.match(/^\/([^\s/]*)$/);
     if (slashMatch) {
       const qCmd = (slashMatch[1] || '').toLowerCase();
-      const cmds = (!room.demo && room.workspace ? (getCommands() || []) : [])
+      const allCmds = getCommands() || [];
+      const cmds = allCmds
+        .filter(c => c.builtIn || (!room.demo && room.workspace))
         .filter(c => !qCmd || c.name.includes(qCmd) || (c.description || '').toLowerCase().includes(qCmd))
         .slice(0, 10)
         .map(c => ({ kind: 'command', value: '/' + c.name, label: '/' + c.name, meta: c.description || '' }));

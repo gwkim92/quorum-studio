@@ -22,6 +22,7 @@ import { createBrowserService } from './lib/browser-control.js';
 import { createShellService } from './lib/command-policy.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
+import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash } from './lib/consensus.js';
 import { loadProjectContext, resolveSlashCommand, saveProjectMemory } from './lib/project-memory.js';
 import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
@@ -494,9 +495,13 @@ server.on('request', async (req, res) => {
       return json(res, 200, await worktreeMergeStatus(room.workspace, targetDir));
     }
     if (req.method === 'GET' && action === 'memory') {
-      if (room.demo || !room.workspace) return json(res, 200, { files: [], skills: [], commands: [], compactedMemory: room.compactedMemory || null });
+      if (room.demo || !room.workspace) {
+        return json(res, 200, { files: [], skills: [], commands: [...builtInConsensusCommands], compactedMemory: room.compactedMemory || null });
+      }
       const ctx = await loadProjectContext(room.workspace);
-      const commands = (ctx.commands || []).map(({ name, description, mode, agent, source }) => ({ name, description, mode, agent, source }));
+      const customCmds = (ctx.commands || []).map(({ name, description, mode, agent, source }) => ({ name, description, mode, agent, source }));
+      const customNames = new Set(customCmds.map(c => c.name));
+      const commands = [...builtInConsensusCommands.filter(c => !customNames.has(c.name)), ...customCmds];
       return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
     }
     if (req.method === 'GET' && action === 'git-workflow') {
@@ -567,12 +572,16 @@ server.on('request', async (req, res) => {
     }
 
     if (req.method === 'POST' && action === 'message') {
-      const { text, mode, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
-      if (!['auto', 'discuss', 'plan', 'work', 'team'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      const { text, mode, preset, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
+      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      if (preset !== undefined && !consensusPresetIds.includes(preset)) throw errorWith(400, '합의 검증 프리셋을 확인하세요.');
+      if (preset !== undefined && mode !== 'consensus' && mode !== 'auto') throw errorWith(400, '프리셋은 정족수 합의 실행에서만 사용할 수 있습니다.');
       if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
       if (fromRoom !== undefined && (typeof fromRoom !== 'boolean' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
       if (computerUse !== undefined && typeof computerUse !== 'boolean') throw errorWith(400, '컴퓨터 사용 선택을 확인하세요.');
       if (worktree !== undefined && (mode !== 'team' || taskId)) throw errorWith(400, '작업 사본을 지정하려면 공용 채팅에서 협업 작업을 선택하세요.');
+      if (mode === 'consensus' && taskId) throw errorWith(400, '정족수 합의 검증은 공용 채팅에서 시작하세요.');
+      if (mode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
       let resolvedAttachments;
       let attachmentDir;
       if (attachments !== undefined) {
@@ -598,13 +607,20 @@ server.on('request', async (req, res) => {
       await checkWorkspace(room);
       let effectiveText = text;
       let effectiveMode = mode;
-      if (!room.demo && room.workspace && !taskId && typeof text === 'string' && text.trim().startsWith('/')) {
+      let effectivePreset = preset;
+      const builtInSlash = !taskId ? matchConsensusSlash(text) : null;
+      if (builtInSlash) {
+        effectiveMode = 'consensus';
+        effectivePreset = builtInSlash.preset;
+        effectiveText = builtInSlash.bodyText;
+      } else if (!room.demo && room.workspace && !taskId && typeof text === 'string' && text.trim().startsWith('/')) {
         const resolvedCmd = await resolveSlashCommand(room.workspace, text).catch(() => null);
         if (resolvedCmd?.expandedText) {
           effectiveText = resolvedCmd.expandedText.slice(0, 9000);
           if (mode === 'auto' && resolvedCmd.suggestedMode) effectiveMode = resolvedCmd.suggestedMode;
         }
       }
+      if (effectiveMode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
       const auto = effectiveMode === 'auto';
       // 자동도 논의와 똑같이 "이어서/계속" 이어가기를 먼저 봅니다.
       const followup = !computerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
@@ -641,8 +657,8 @@ server.on('request', async (req, res) => {
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
-      return json(res, 202, { runId, mode: actualMode, ...(auto && { requestedMode: 'auto' }) });
+      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      return json(res, 202, { runId, mode: actualMode, ...(effectivePreset && { preset: effectivePreset }), ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {
       const input = await body(req);
