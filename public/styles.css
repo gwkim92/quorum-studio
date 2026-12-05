@@ -2849,7 +2849,29 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   padding: 6px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
   font-size: 12.5px;
 }
-.quorum-vote-agent { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.quorum-vote-agent { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.quorum-fastpath-pill, .quorum-skeptic-pill, .quorum-weight-chip, .quorum-hash-pill, .quorum-git-chip {
+  font-size: 12px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.quorum-fastpath-pill { font-weight: 700; background: var(--accent-wash); color: var(--accent-ink); border: 1px solid var(--accent-border); }
+.quorum-skeptic-pill { font-weight: 700; background: var(--red-wash); color: var(--red); border: 1px solid var(--red-border); }
+.quorum-weight-chip { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); font-family: var(--mono); }
+.quorum-hash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.quorum-hash-pill { background: var(--surface); color: var(--ink); border: 1px solid var(--line); font-family: var(--mono); }
+.quorum-git-chip { background: var(--surface); color: var(--muted); border: 1px solid var(--line); font-family: var(--mono); }
+.quorum-stale {
+  padding: 7px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;
+  background: var(--amber-wash); color: var(--amber); border: 1px solid var(--amber-border);
+}
+.quorum-hitl-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding-top: 8px; border-top: 1px dashed var(--line);
+}
+.quorum-hitl-label { font-size: 12px; font-weight: 700; color: var(--ink); margin-right: 4px; }
+.quorum-hitl-badge {
+  padding: 6px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 650;
+  background: var(--accent-wash); color: var(--accent-ink); border: 1px solid var(--accent-border);
+}
 .quorum-vote-pill {
   font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 5px; white-space: nowrap;
 }

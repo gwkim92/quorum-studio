@@ -15,14 +15,15 @@ import { connections, loginStatus, runProvider } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
-import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles } from './lib/project-changes.js';
+import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, listProjectFiles, workspaceFingerprint } from './lib/project-changes.js';
 import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { createShellService } from './lib/command-policy.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
-import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash } from './lib/consensus.js';
+import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
+import { listReputation } from './lib/reputation.js';
 import { loadProjectContext, resolveSlashCommand, saveProjectMemory } from './lib/project-memory.js';
 import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
@@ -392,6 +393,9 @@ server.on('request', async (req, res) => {
       return json(res, kind === 'profiles' && !profileId ? 201 : 200, { ...result, accounts: accounts.list() });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/reputation') {
+      return json(res, 200, { models: listReputation(store.data) });
+    }
     if (req.method === 'GET' && url.pathname === '/api/storage') {
       return json(res, 200, store.status());
     }
@@ -450,7 +454,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -503,6 +507,17 @@ server.on('request', async (req, res) => {
       const customNames = new Set(customCmds.map(c => c.name));
       const commands = [...builtInConsensusCommands.filter(c => !customNames.has(c.name)), ...customCmds];
       return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
+    }
+    if (req.method === 'GET' && action === 'decisions') {
+      const records = Array.isArray(room.decisionChain) ? room.decisionChain : [];
+      const currentFingerprint = !room.demo && room.workspace
+        ? await workspaceFingerprint(room.workspace)
+        : { isGit: false, head: '', diffHash: '' };
+      return json(res, 200, {
+        records,
+        verification: verifyDecisionChain(records),
+        currentFingerprint,
+      });
     }
     if (req.method === 'GET' && action === 'git-workflow') {
       if (room.demo || !room.workspace) {
@@ -783,9 +798,15 @@ server.on('request', async (req, res) => {
       if (!targetRun?.checkpoint) throw errorWith(404, '해당 실행의 체크포인트를 찾지 못했습니다.');
       const targetDir = targetRun.worktree || room.workspace;
       const out = await rollbackCheckpoint(targetDir, targetRun.checkpoint);
+      collaboration.recordRollbackReputation(room, targetRun);
       room.messages.push({ id: randomUUID(), author: 'system', text: `체크포인트(${targetRun.checkpoint.id}) 시점으로 프로젝트를 되돌렸습니다.`, at: new Date().toISOString() });
       store.save();
       broadcast(room);
+      return json(res, 200, { ...out, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'consensus-decide') {
+      const { messageId, decision, favoredAgents, note } = await body(req);
+      const out = collaboration.decideConsensus(room, { messageId, decision, favoredAgents, note });
       return json(res, 200, { ...out, room: clientRoom(room) });
     }
     if (req.method === 'POST' && action === 'worktree-merge') {

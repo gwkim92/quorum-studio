@@ -19,9 +19,10 @@
 
 ## Key Features
 
-- **3-Stage Anti-Sycophancy Quorum Protocol (`consensus` Mode & Verdict Card)**
-  - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Adversarial Cross-Critique & Binding Vote (`approve` / `concern` / `block`)** → **(3) Deterministic Quorum Tally & Synthesis** (`3/3 Unanimous`, `2/3 Quorum`, `Conditional`, or `Deadlock`).
-  - Intermediate critique logs collapse neatly into a disclosure group while the conversation displays a structured **Quorum Verdict Card** with per-agent votes, confidence levels, unresolved minority dissents, one-click task handoff, and memory persistence.
+- **Consensus v2 Protocol (`consensus` Mode, Verdict Card & SHA-256 Decision Chain)**
+  - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Adversarial Cross-Critique with Designated Skeptic & Binding Vote (`approve` / `concern` / `block`)** → **(3) Weighted Quorum Tally & Synthesis** (`Fast-Path 1R` on risk-free unanimous approvals excluding `redteam`, `Weighted Quorum`, `Conditional`, or `Deadlock`).
+  - **Dynamic `model.id` Reputation & Weighted Quorum**: Tracks each observed model identifier (`model.id`, never hardcoded by vendor) across real outcomes—verification passes/failures, escalations, adopted critiques, rollbacks, and human overrides (`0.50`–`2.00` weights).
+  - **SHA-256 Decision Hash Chain, Stale Detection & HITL Override**: Every verdict is appended to a tamper-evident SHA-256 chain (`#seq`, `prevHash`, `gitHead`, `diffHash`) with automatic stale warnings when the workspace mutates, **Human-in-the-Loop** final sign-off (`adopt`, `adopt_with_work`, `reject`), one-click **ADR Markdown / JSON** copy, task handoff, and memory persistence.
 - **Built-In Verification Presets & Slash Commands (`/review`, `/arch`, `/redteam`, `/consensus`)**
   - **Code · Diff Review (`/review`)**: Automatically attaches your workspace's uncommitted Git diff for 3-model security, bug, and regression cross-verification before committing.
   - **Architecture Verification (`/arch`)**: Stress-tests scalability, failure modes, and operational complexity into an actionable ADR decision.
@@ -121,6 +122,8 @@ lib/
   project-memory.js            # Project instructions, skills, slash commands, LLM compaction & `.quorum/memory.md`
   project-hooks.js             # Safe allowlisted .quorum/hooks.json (postEdit/preVerify/postRun) runner
   artifacts.js                 # Room-level persistent plan/verify/review/summary/consensus artifacts
+  consensus.js                 # Consensus v2 protocol (Fast-Path, Skeptic, Weighted Quorum, SHA-256 Decision Chain)
+  reputation.js                # Dynamic model.id reputation ledger & weighted quorum multipliers
   code-intel.js                # Workspace tree browser, symbol search & diagnostics runner
   verify-loop.js               # Auto verify/self-heal loop & peer cross-review helpers
   providers.js                 # Antigravity, Claude Code & Codex CLI adapters
@@ -140,6 +143,7 @@ public/
   styles.css                   # Dark/light theme tokens & responsive layout
 scripts/
   data.js                      # Backup verification & restore CLI
+  doctor.js                    # Local environment & provider CLI diagnostic (`npm run doctor`)
   make-icons.js                # PWA icon generator utility
 test/                          # Node built-in test suite (`npm test`)
 ```
@@ -155,6 +159,10 @@ node scripts/data.js verify /path/to/backup.json
 # Safely restore into an empty directory and inspect on a separate port
 node scripts/data.js restore /path/to/backup.json /path/to/restored-data
 QUORUM_DATA_DIR=/path/to/restored-data PORT=4389 npm start
+
+# Check local Node, Git, Chrome, SwiftC & AI CLI provider health
+npm run doctor
+npm run doctor -- --json
 ```
 
 ---
