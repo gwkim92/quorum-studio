@@ -74,7 +74,7 @@ test('판단 결정 읽기: 구조화 JSON과 태그 줄 대체 경로, 읽지 �
   assert.equal(parseDecision('그냥 답한 글').valid, false);
   assert.equal(parseDecision('본문\nHABLYU_DECISION {깨진').valid, false);
   assert.equal(parseDecision('[1,2]').valid, false);
-  assert.deepEqual(autoActions, ['answer', 'consult', 'work', 'team', 'plan', 'approve', 'resume', 'ask']);
+  assert.deepEqual(autoActions, ['answer', 'consult', 'consensus', 'work', 'team', 'plan', 'approve', 'resume', 'ask']);
 });
 
 test('결정 검증: 모르는 action, 꺼진 참여자, 없는 작업·계획 id, 빈 tasks는 유효하지 않고 폴더가 없으면 쓰기 결정을 막는다', () => {
@@ -109,8 +109,12 @@ test('결정 검증: 모르는 action, 꺼진 참여자, 없는 작업·계획 i
   assert.equal(checkDecision({ action: 'resume', taskId: 't1', write: true }, bare).reason, 'no-workspace');
   assert.equal(checkDecision({ action: 'resume', taskId: 't1', write: false }, bare).ok, true, '읽기 전용 이어가기는 폴더 없이도 된다');
   const offer = autoOffer(bare);
-  assert.deepEqual(offer.available, ['answer', 'consult', 'resume', 'ask']);
+  assert.deepEqual(offer.available, ['answer', 'consult', 'consensus', 'resume', 'ask']);
   assert.deepEqual(offer.unavailable.map(item => item.action), ['work', 'team', 'plan', 'approve']);
+  assert.equal(checkDecision({ action: 'consensus', preset: 'architecture' }, bare).ok, true, '정족수 합의는 폴더 없이도 된다');
+  assert.equal(checkDecision({ action: 'consensus', preset: 'unknown' }, bare).decision.preset, 'general');
+  assert.equal(checkDecision({ action: 'consensus', preset: 'review' }, { ...bare, writeBlocked: 'question' }).ok, true);
+  assert.equal(checkDecision({ action: 'consensus', preset: 'review' }, { ...bare, enabled: ['codex'] }).detail, 'unavailable');
 });
 
 test('판단 프롬프트: 고를 수 있는 action, 참여자와 맡기 좋은 일, 대기 계획, 작업 세션, 안전 기준을 담는다', () => {
@@ -120,7 +124,7 @@ test('판단 프롬프트: 고를 수 있는 action, 참여자와 맡기 좋은 
     tasks: [{ id: 't1', agent: 'claude', title: '로그인 수정', status: 'done' }],
     conclusion: '결론: 클로가 문구', reply: undefined,
   });
-  assert.match(text, /지금 고를 수 있는 action: answer, consult, work, team, approve, resume, ask/u);
+  assert.match(text, /지금 고를 수 있는 action: answer, consult, consensus, work, team, approve, resume, ask/u);
   assert.match(text, /고를 수 없는 action \(JSON 데이터\): \[\{"action":"plan","reason":"검토를 기다리는 계획이 이미 있음"\}\]/u);
   assert.match(text, /"id":"anti","name":"안티","role":"참여자","goodAt":/u);
   assert.match(text, /"id":"codex","name":"코덱","role":"진행자\(당신\)"/u);
@@ -379,7 +383,7 @@ test('프로젝트 폴더가 없으면 쓰기 결정을 실행하지 않고 안�
     const room = makeRoom(args.store, 'bare-' + JSON.parse(value).action, { workspace: '' });
     const { app, calls } = fake(args, options => {
       assert.match(options.prompt, /프로젝트 폴더: 없음/u);
-      assert.match(options.prompt, /지금 고를 수 있는 action: answer, consult, ask/u);
+      assert.match(options.prompt, /지금 고를 수 있는 action: answer, consult, consensus, ask/u);
       return value;
     });
     app.start(room, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
@@ -481,6 +485,7 @@ test('상태 줄: 판단 중이면 진행자가 판단 중, 정해지면 고른 
   const run = { id: 'r', mode: 'auto', requestedMode: 'auto', status: 'running', stage: '진행자가 할 일 정하는 중' };
   assert.deepEqual(composeStage({ run, busy: true }), { text: '자동 · 진행자가 판단 중', error: false });
   assert.deepEqual(composeStage({ run: { ...run, mode: 'work' }, busy: true }), { text: '자동 · 작업으로 진행 중', error: false });
+  assert.deepEqual(composeStage({ run: { ...run, mode: 'consensus' }, busy: true }), { text: '자동 · 정족수 합의로 진행 중', error: false });
   assert.deepEqual(composeStage({ run: { ...run, status: 'stopped', stage: '중단됨' } }), { text: '중단됨', error: false });
 });
 
@@ -667,4 +672,37 @@ test('판단 턴을 중단하면 다른 턴처럼 쓰던 글과 중단 표시를
   assert.equal(entry.text, '쓰던 답\n\n요청을 중단했습니다.');
   assert.equal(entry.failure.kind, 'stopped');
   assert.equal(entry.error, false);
+});
+
+test('auto consensus: 진행자 판단이 consensus를 고르면 슬래시 명령 없이도 3-AI 합의와 해시 체인이 자동 실행된다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store, 'auto-cons', { workspace: '', enabledAgents: ['anti', 'claude', 'codex'] });
+  const { app, calls } = fake(args, decision({
+    action: 'consensus',
+    message: '3-AI 코드 리뷰 정족수 합의를 시작합니다.',
+    preset: 'review',
+  }), {
+    others(agent, options) {
+      if (options.stage === 'consensus-draft') {
+        return JSON.stringify({ stance: 'approve', summary: `${agent} clear`, risks: [], recommendation: 'ship' });
+      }
+      if (options.stage === 'consensus-synthesize') {
+        return JSON.stringify({ conclusion: '만장일치 Fast-Path 통과', actionItems: [], openConflicts: [] });
+      }
+      return undefined;
+    },
+  });
+
+  app.start(room, { text: '변경된 auth 코드 리뷰해 줘', mode: 'auto', requestedMode: 'auto' });
+  await until(settled(room));
+
+  assert.equal(room.run.mode, 'consensus');
+  assert.equal(room.run.action, 'consensus');
+  assert.equal(room.run.preset, 'review');
+  assert.equal(calls.filter(c => c.stage === 'consensus-draft').length, 3);
+  const verdictMsg = room.messages.findLast(m => m.quorum);
+  assert.ok(verdictMsg?.quorum);
+  assert.equal(verdictMsg.quorum.preset, 'review');
+  assert.equal(verdictMsg.quorum.fastPath, true);
+  assert.equal(verdictMsg.quorum.seq, 1);
 });

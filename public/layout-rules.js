@@ -78,7 +78,7 @@ export function splitPath(path) {
 // 돌려주는 error는 상태 줄을 빨간색으로 보일지입니다.
 const endedBadly = new Set(['partial', 'error', 'stopped']);
 // 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업으로 진행 중').
-const autoModes = { discuss: ['논의', '논의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
+const autoModes = { discuss: ['논의', '논의로'], consensus: ['정족수 합의', '정족수 합의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
 // tasks: 이번 실행이 나눈 과제(runTasks). 있으면 끝난 뒤의 단계 대신 '과제 3개 완료'처럼 대상을 적습니다.
 // 과제 요약은 parts(조각 목록, 실패 조각은 error)로도 돌려주어 화면이 실패 부분만 위험 색으로 칠합니다.
 export function composeStage({ run, entries = [], busy = false, tasks = [] } = {}) {

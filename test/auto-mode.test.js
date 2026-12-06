@@ -422,3 +422,13 @@ test('회귀 방지: 620px 이하 공용 대상에서는 모드 칸 다섯 개�
   assert.match(app, /\$\('mode-menu-trigger'\)\.setAttribute\('aria-expanded', String\(open\)\);/);
   assert.match(app, /\$\('mode-menu'\)\.hidePopover\(\);\n    \$\('mode-menu-trigger'\)\.focus\(\);/, '고르면 닫고 버튼으로 초점을 돌린다');
 });
+
+test('자동 규칙 폴백: 명시적 리뷰·설계검증·레드팀·정족수 합의 요청은 consensus + 해당 preset으로 라우팅한다', () => {
+  assert.deepEqual(resolveAutoMode(fresh, '코드 리뷰해 줘', { enabled: all }), { mode: 'consensus', preset: 'review', reason: 'consensus-cue' });
+  assert.deepEqual(resolveAutoMode(fresh, 'PR #42 리뷰 부탁해', { enabled: all }), { mode: 'consensus', preset: 'review', reason: 'consensus-cue' });
+  assert.deepEqual(resolveAutoMode(fresh, '아키텍처 검증해 줘', { enabled: all }), { mode: 'consensus', preset: 'architecture', reason: 'consensus-cue' });
+  assert.deepEqual(resolveAutoMode(fresh, '기획서 레드팀 돌려 줘', { enabled: all }), { mode: 'consensus', preset: 'redteam', reason: 'consensus-cue' });
+  assert.deepEqual(resolveAutoMode(fresh, '정족수 합의로 결정하자', { enabled: all }), { mode: 'consensus', preset: 'general', reason: 'consensus-cue' });
+  assert.equal(resolveAutoMode(fresh, '코드 리뷰해 줘', { enabled: ['codex'] }).mode, 'discuss', '참여자가 1명뿐이면 합의 대신 논의');
+  assert.equal(resolveAutoMode(fresh, '코드 리뷰 하지 마', { enabled: all }).mode, 'discuss', '부정 명령은 합의 아님');
+});
