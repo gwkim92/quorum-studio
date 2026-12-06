@@ -2974,4 +2974,21 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .quorum-hitl-pick { min-height: 36px; padding: 4px 12px; }
 }
 
+.composer.is-drag-over { border: 1.5px dashed var(--accent-ink); background: var(--accent-wash); }
+.chat-jump-latest {
+  position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); z-index: 2;
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 12px;
+  border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface);
+  color: var(--ink); font-size: 12px; font-weight: 600; box-shadow: var(--shadow-md, 0 4px 14px rgba(0, 0, 0, .18));
+  cursor: pointer;
+}
+.chat-jump-latest:hover { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
+.chat-jump-latest[hidden] { display: none; }
+.verify-preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; margin-bottom: 4px; }
+.verify-preset-chip {
+  min-height: 26px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--body); font-family: var(--mono); font-size: 12px; cursor: pointer;
+}
+.verify-preset-chip:hover { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
+
 

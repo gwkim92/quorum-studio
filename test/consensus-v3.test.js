@@ -13,7 +13,7 @@ import {
 import {
   commitWorktreeChanges, createTaskWorktree, removeTaskWorktree,
 } from '../lib/git-checkpoints.js';
-import { gitReviewDiff, snapshotProject } from '../lib/project-changes.js';
+import { extractReviewTarget, gitReviewDiff, snapshotProject } from '../lib/project-changes.js';
 import {
   getModelReputation, recordReputationEvent, resetReputation,
 } from '../lib/reputation.js';
@@ -278,4 +278,31 @@ test('public/quorum-ui.js complies with strict CSP, server registers all ES modu
   const rcStart = appSrc.indexOf('function renderComposer()');
   const rcBody = appSrc.slice(rcStart, appSrc.indexOf('\nfunction ', rcStart + 20));
   assert.match(rcBody, /const busy\s*=/, 'renderComposer must define busy before chip.disabled = busy');
+});
+
+test('extractReviewTarget parses PR numbers, git ranges, and commits from natural language safely', () => {
+  assert.equal(extractReviewTarget('PR #42 보안 취약점 리뷰해 줘'), '#42');
+  assert.equal(extractReviewTarget('이번에 main..HEAD 변경된 코드 리뷰해줘'), 'main..HEAD');
+  assert.equal(extractReviewTarget('커밋 a1b2c3d 변경사항 검토'), 'a1b2c3d');
+  assert.equal(extractReviewTarget('이슈 번호 1234567 확인해 줘'), '');
+  assert.equal(extractReviewTarget('일반적인 구조 논의하자'), '');
+  assert.equal(extractReviewTarget('확인 --exec=evil'), '');
+});
+
+test('ergonomics UI (jump-latest, verify presets, recent workspaces, drag-drop, quick actions) preserves strict CSP', async () => {
+  const [htmlSrc, searchSrc, extrasSrc, appSrc] = await Promise.all([
+    readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/search-ui.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/composer-extras.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+  ]);
+  for (const src of [searchSrc, extrasSrc]) {
+    assert.doesNotMatch(src, /\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style['"]|\.style\.cssText|innerHTML\s*=/);
+  }
+  assert.match(htmlSrc, /id="chat-jump-latest"/);
+  assert.match(htmlSrc, /data-verify-preset="npm test"/);
+  assert.match(htmlSrc, /id="recent-workspaces"/);
+  assert.match(extrasSrc, /is-drag-over/);
+  assert.match(searchSrc, /getQuickActions/);
+  assert.match(appSrc, /getQuickActions:/);
 });

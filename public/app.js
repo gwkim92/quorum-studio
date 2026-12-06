@@ -402,6 +402,15 @@ function renderRooms() {
     return link;
   }));
   if (previousFocus) list.querySelector('[data-room-id="' + CSS.escape(previousFocus) + '"]')?.focus();
+  const wsList = $('recent-workspaces');
+  if (wsList) {
+    const uniquePaths = [...new Set(rooms.filter(r => !r.demo && r.workspace).map(r => r.workspace))];
+    wsList.replaceChildren(...uniquePaths.map(p => {
+      const opt = document.createElement('option');
+      opt.value = p;
+      return opt;
+    }));
+  }
 }
 
 function updateRoomSummary(summary) {
@@ -2583,6 +2592,15 @@ function render(force = false) {
   renderLiveTasks(follow);
   if ($('run-dialog').open) renderRunTaskStates();
   renderTask();
+  updateJumpLatest();
+}
+
+function updateJumpLatest() {
+  const btn = $('chat-jump-latest');
+  const scroll = $('scroll');
+  if (!btn || !scroll) return;
+  const distFromBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+  btn.hidden = distFromBottom <= 220;
 }
 
 function applyRoomDelta(delta) {
@@ -2750,6 +2768,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       selectedRunId = '';
       selectedDiffPath = '';
       composerExtras.resetRoom();
+      activeConsensusPreset = '';
       gitInfo = null;
       $('worktree-select').dataset.signature = '';
       $('computer-use').checked = false;
@@ -3480,6 +3499,34 @@ const storageUi = createStorageController({
 });
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
+  getQuickActions: () => {
+    const actions = [
+      { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
+      { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },
+      { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => activateConsensusPreset('redteam', { prefill: true }) },
+      { label: '새 채팅방 만들기', hint: '새 워크스페이스 추가', keywords: 'new room create 방 만들기', run: () => $('open-create')?.click() },
+      { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 확인', keywords: 'usage accounts connections 사용량 계정', run: () => showUsage() },
+      { label: '데이터 백업 · 복구', hint: '스토리지 상태 · 백업 내려받기', keywords: 'storage backup 데이터 백업', run: () => storageUi.showStorage() },
+      {
+        label: '화면 테마 전환 (시스템 · 라이트 · 다크)',
+        hint: `현재: ${savedTheme()}`,
+        keywords: 'theme dark light system 테마 다크 라이트',
+        run: () => {
+          const next = themeOrder[(themeOrder.indexOf(savedTheme()) + 1) % themeOrder.length];
+          try { localStorage.setItem(themeKey, next); } catch {}
+          applyTheme(next);
+        },
+      },
+    ];
+    if (room && !room.demo) {
+      actions.unshift(
+        { label: '의사결정 해시 원장 열기', hint: 'SHA-256 무결성 · ADR 기록', keywords: 'decisions ledger adr sha256 원장', run: () => quorumUi.openDecisionLedger(room) },
+        { label: '모델 평판 · 텔레메트리 열기', hint: 'model.id 가중치 · 초기화', keywords: 'reputation telemetry weights 평판', run: () => quorumUi.openReputationDialog() },
+        { label: '워크스페이스 설정 열기', hint: '폴더 · 규칙 · 자동 검증 명령', keywords: 'settings verify rules 설정 검증', run: () => openSettingsModal() },
+      );
+    }
+    return actions;
+  },
 });
 const composerExtras = createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
@@ -3536,6 +3583,7 @@ const quorumUi = createQuorumController({
     fitDraft($('draft'));
     renderComposer();
     $('draft').focus();
+    statusText($('compose-status'), '합의 항목을 입력창에 채웠습니다 · Enter로 바로 실행');
   },
   onRerunConsensus({ preset, text }) {
     if (!room || sending || running() || awaitingRun() || !text) return;
@@ -3666,6 +3714,21 @@ for (const btn of document.querySelectorAll('[data-quorum-preset]')) {
     activateConsensusPreset(btn.dataset.quorumPreset, { prefill: btn.classList.contains('empty-preset-card') });
   });
 }
+
+for (const chip of document.querySelectorAll('[data-verify-preset]')) {
+  chip.addEventListener('click', () => {
+    const input = $('settings-verify-command');
+    if (!input || input.disabled) return;
+    input.value = chip.dataset.verifyPreset || '';
+    input.focus();
+  });
+}
+
+$('scroll')?.addEventListener('scroll', updateJumpLatest, { passive: true });
+$('chat-jump-latest')?.addEventListener('click', () => {
+  const scroll = $('scroll');
+  if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
+});
 
 $('room-coordinator-select').onchange = async event => {
   if (!room || room.demo) return;
@@ -4101,6 +4164,12 @@ $('draft').addEventListener('paste', event => {
 for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form']]) {
   $(textareaId).addEventListener('keydown', event => {
     if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
+    if (textareaId === 'draft' && event.key === 'Escape' && activeConsensusPreset && !event.isComposing) {
+      event.preventDefault();
+      activeConsensusPreset = '';
+      renderComposer();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       $(formId).requestSubmit();

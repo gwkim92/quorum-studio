@@ -296,6 +296,38 @@ export function createComposerExtras({
     }, 120);
   });
 
+  const composerForm = $('composer');
+  if (composerForm) {
+    let dragDepth = 0;
+    const canDrop = event => {
+      const room = getRoom();
+      return Boolean(room && !room.demo && !getComposerTaskId() && !isRunning() && !isSending() && event.dataTransfer?.types?.includes('Files'));
+    };
+    composerForm.addEventListener('dragenter', event => {
+      if (!canDrop(event)) return;
+      event.preventDefault();
+      dragDepth += 1;
+      composerForm.classList.add('is-drag-over');
+    });
+    composerForm.addEventListener('dragover', event => {
+      if (!canDrop(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      composerForm.classList.add('is-drag-over');
+    });
+    composerForm.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) composerForm.classList.remove('is-drag-over');
+    });
+    composerForm.addEventListener('drop', event => {
+      dragDepth = 0;
+      composerForm.classList.remove('is-drag-over');
+      if (!canDrop(event)) return;
+      event.preventDefault();
+      uploadImageFiles(event.dataTransfer.files);
+    });
+  }
+
   return {
     openImageModal,
     renderAttachmentsStrip,

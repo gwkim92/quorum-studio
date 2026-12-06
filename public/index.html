@@ -183,6 +183,7 @@
       </div>
 
       <div class="composer-area">
+        <button type="button" id="chat-jump-latest" class="chat-jump-latest" aria-label="최신 메시지로 이동" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
         <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
         <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
           <div class="run-live-heading">
@@ -458,7 +459,7 @@
     <div class="dialog-header"><h2 id="create-title">새 채팅방</h2><button type="button" class="icon-button" data-close="create-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="create-form" class="dialog-content">
       <label class="field">방 이름<input name="name" type="text" maxlength="48" required autofocus placeholder="예: 결제 기능 개선"></label>
-      <label class="field">프로젝트 폴더 <span class="optional">선택</span><input name="workspace" type="text" maxlength="2500" spellcheck="false" placeholder="예: ~/projects/checkout"></label>
+      <label class="field">프로젝트 폴더 <span class="optional">선택</span><input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout"></label>
       <label class="field">기본 진행자
         <select name="coordinator">
           <option value="codex">코덱 (Codex)</option>
@@ -476,7 +477,8 @@
     <div class="dialog-header"><h2 id="settings-title">워크스페이스 설정</h2><button type="button" class="icon-button" data-close="settings-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="settings-form" class="dialog-content">
       <label class="field">방 이름<input name="name" maxlength="48" required autofocus></label>
-      <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" placeholder="예: ~/projects/checkout"></label>
+      <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout"></label>
+      <datalist id="recent-workspaces"></datalist>
       <p class="field-hint setting-path-hint" id="settings-path-hint"></p>
       <label class="field">기본 진행자
         <select name="coordinator" id="settings-coordinator">
@@ -492,6 +494,14 @@
       <label class="field">자동 검증 명령
         <input name="verifyCommand" id="settings-verify-command" maxlength="300" spellcheck="false" placeholder="예: npm test 또는 npm run build (비우면 끔)">
       </label>
+      <div class="verify-preset-row" role="group" aria-label="자주 쓰는 검증 명령">
+        <button type="button" class="verify-preset-chip" data-verify-preset="npm test">npm test</button>
+        <button type="button" class="verify-preset-chip" data-verify-preset="npm run build">npm run build</button>
+        <button type="button" class="verify-preset-chip" data-verify-preset="pnpm test">pnpm test</button>
+        <button type="button" class="verify-preset-chip" data-verify-preset="pytest">pytest</button>
+        <button type="button" class="verify-preset-chip" data-verify-preset="go test ./...">go test ./...</button>
+        <button type="button" class="verify-preset-chip" data-verify-preset="">비우기</button>
+      </div>
       <label class="checkbox-field"><input name="autoReview" id="settings-auto-review" type="checkbox"> 작업 완료 후 다른 에이전트 자동 Diff 교차 리뷰</label>
       <label class="checkbox-field"><input name="parallelWorktrees" id="settings-parallel-worktrees" type="checkbox"> 다중 작업 시 격리된 Git Worktree 병렬 실행 후 자동 병합</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>

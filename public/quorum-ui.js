@@ -227,6 +227,7 @@ export function createQuorumController(deps) {
           (items.length ? items.map((it, idx) => `${idx + 1}. ${it}`).join('\n') : (q.conclusion || entry.text || ''));
         onPrefillWork?.(prompt);
       }));
+      if (!room.workspace) workBtn.title = '프로젝트 폴더를 지정하면 바로 작업으로 넘길 수 있습니다';
       const rejectBtn = button('quiet-button', '기각', () => sendDecision('reject'));
       decideButtons.push(adoptBtn, workBtn, rejectBtn);
       for (const b of decideButtons) b.disabled = isBusy;

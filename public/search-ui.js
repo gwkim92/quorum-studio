@@ -2,6 +2,7 @@
 
 export function createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
+  getQuickActions = () => [],
 }) {
   const runSearchDialog = $('run-search-dialog');
   const runSearchQuery = $('run-search-query');
@@ -47,11 +48,31 @@ export function createSearchController({
     return group;
   }
 
+  function quickActionButtons(query) {
+    const q = query.trim().toLowerCase();
+    const list = (getQuickActions() || []).filter(item => {
+      if (!q) return true;
+      const haystack = [item.label, item.hint, item.keywords].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(q);
+    });
+    return list.slice(0, q ? 4 : 8).map(item => {
+      const row = button('run-search-result is-action', undefined, () => {
+        runSearchDialog.close();
+        item.run?.();
+      });
+      const title = q ? highlighted('span', 'run-search-result-title', item.label, query) : node('span', 'run-search-result-title', item.label);
+      row.append(title, node('span', 'run-search-result-meta', item.hint || '빠른 실행'));
+      return row;
+    });
+  }
+
   async function searchRuns(query, revision) {
     try {
       const data = await api('/api/search?' + new URLSearchParams({ q: query }));
       if (!runSearchIsCurrent(revision)) return;
       searchFocusIndex = -1;
+
+      const actionItems = quickActionButtons(query);
 
       const roomItems = (data.rooms || []).map(item => {
         const row = button('run-search-result', undefined, async () => {
@@ -93,13 +114,14 @@ export function createSearchController({
       });
 
       const groups = [
+        renderSearchGroup('빠른 실행', actionItems),
         renderSearchGroup('채팅방', roomItems),
         renderSearchGroup('실행 · 변경 파일', runItems),
         renderSearchGroup('대화 메시지', msgItems),
       ].filter(Boolean);
 
       runSearchResults.replaceChildren(...groups);
-      const total = roomItems.length + runItems.length + msgItems.length;
+      const total = actionItems.length + roomItems.length + runItems.length + msgItems.length;
       setRunSearchStatus(total ? `검색 결과 ${total}건` : '일치하는 결과가 없습니다.');
     } catch {
       if (runSearchIsCurrent(revision)) setRunSearchStatus('검색하지 못했습니다. 검색어를 다시 입력하세요.', true);
@@ -113,7 +135,10 @@ export function createSearchController({
     searchFocusIndex = -1;
     const query = runSearchQuery.value.trim();
     if (!query) {
-      setRunSearchStatus('검색어를 입력하세요.');
+      const actionItems = quickActionButtons('');
+      const group = renderSearchGroup('빠른 실행', actionItems);
+      if (group) runSearchResults.replaceChildren(group);
+      setRunSearchStatus('빠른 실행을 고르거나 검색어를 입력하세요.');
       return;
     }
     setRunSearchStatus('검색 중…');
