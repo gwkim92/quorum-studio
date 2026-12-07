@@ -26,6 +26,10 @@ import { discoverLocalMcpServers, openMcpRegistry, sanitizeServerForClient } fro
 import { createDaemonService } from './lib/daemon-service.js';
 import { createTurnProtocolService } from './lib/turn-protocol-mcp.js';
 import { createProviderSessionPool } from './lib/provider-session-pool.js';
+import { createKeepAwake } from './lib/keep-awake.js';
+import { assertCheckoutIdle } from './lib/shared-checkout-guard.js';
+import { buildRuntimeDiagnostics, createEventLoopMonitor, createStreamBudget } from './lib/runtime-diagnostics.js';
+import { createUsageLimitRecoveryWorker } from './lib/usage-limit-recovery.js';
 import {
   attachmentFilePattern, backupDownload, body, createAssetRegistry, errorWith,
   imageMimeFromExt, imageTypes, json, security, streamFileHandle, validImageBuffer,
@@ -65,6 +69,8 @@ let shell;
 let daemon;
 let protocol;
 let sessionPool;
+let keepAwake;
+let limitRecovery;
 let remote;
 let mcpRegistry;
 let notifier;
@@ -72,6 +78,8 @@ let billingStore;
 let shuttingDown = false;
 const streams = new Set();
 const startedAt = new Date().toISOString();
+const eventLoopMonitor = createEventLoopMonitor();
+const streamBudget = createStreamBudget();
 
 const {
   appVersion, versionedIndexHtml, pairingPublicAssets, pairingHtml,
@@ -102,6 +110,8 @@ const staticFiles = new Map([
   ['/voice-ui.js', [join(publicDir, 'voice-ui.js'), 'text/javascript; charset=utf-8']],
   ['/i18n.js', [join(publicDir, 'i18n.js'), 'text/javascript; charset=utf-8']],
   ['/preview-ui.js', [join(publicDir, 'preview-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/billing-ui.js', [join(publicDir, 'billing-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/ui-format.js', [join(publicDir, 'ui-format.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -159,12 +169,10 @@ function broadcast(room) {
   const summary = JSON.stringify(roomSummary(room));
   const changed = publishedSummaries.get(room.id) !== summary;
   if (changed) publishedSummaries.set(room.id, summary);
+  const summaryEvent = changed ? 'event: room-summary\ndata: ' + summary + '\n\n' : '';
   for (const stream of streams) {
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else {
-      if (stream.roomId === room.id) stream.res.write(event);
-      if (changed) stream.res.write('event: room-summary\ndata: ' + summary + '\n\n');
-    }
+    if (stream.roomId === room.id && !streamBudget.write(stream.res, event)) continue;
+    if (summaryEvent) streamBudget.write(stream.res, summaryEvent);
   }
 }
 
@@ -174,8 +182,7 @@ function broadcastDelta(roomId, payload) {
   const event = (seq ? `id: ${seq}\n` : '') + 'event: room-delta\ndata: ' + data + '\n\n';
   for (const stream of streams) {
     if (stream.roomId !== roomId) continue;
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else stream.res.write(event);
+    streamBudget.write(stream.res, event);
   }
 }
 
@@ -183,8 +190,7 @@ function broadcastDaemons(roomId, daemons) {
   const event = 'event: room-daemons\ndata: ' + JSON.stringify({ daemons }) + '\n\n';
   for (const stream of streams) {
     if (stream.roomId !== roomId) continue;
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else stream.res.write(event);
+    streamBudget.write(stream.res, event);
   }
 }
 
@@ -201,8 +207,7 @@ function broadcastBrowser(roomId, payload) {
   const event = 'event: room-browser\ndata: ' + JSON.stringify(next || payload) + '\n\n';
   for (const stream of streams) {
     if (stream.roomId !== roomId) continue;
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else stream.res.write(event);
+    streamBudget.write(stream.res, event);
   }
 }
 
@@ -211,16 +216,14 @@ function broadcastRoomDeleted(id) {
   latestBrowserLive.delete(id);
   const event = 'event: room-deleted\ndata: ' + JSON.stringify({ id }) + '\n\n';
   for (const stream of streams) {
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else stream.res.write(event);
+    streamBudget.write(stream.res, event);
   }
 }
 
 function broadcastStorage(state) {
   const event = 'event: storage\ndata: ' + JSON.stringify(state) + '\n\n';
   for (const stream of streams) {
-    if (stream.res.writableLength > 2_000_000) stream.res.end();
-    else stream.res.write(event);
+    streamBudget.write(stream.res, event);
   }
 }
 
@@ -649,6 +652,12 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/storage') {
       return json(res, 200, store.status());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/diagnostics') {
+      return json(res, 200, buildRuntimeDiagnostics({
+        startedAt, appVersion, store, sessionPool, keepAwake, collaboration,
+        streams, eventLoop: eventLoopMonitor, streamBudget, limitRecovery,
+      }));
     }
     if (req.method === 'GET' && url.pathname === '/api/preferences/notify') {
       return json(res, 200, notifier.getPreferences());
@@ -1095,6 +1104,9 @@ server.on('request', async (req, res) => {
       if (input.parallelWorktrees !== undefined && typeof input.parallelWorktrees !== 'boolean') {
         throw errorWith(400, '병렬 작업 사본 설정을 확인하세요.');
       }
+      if (input.autoResumeOnLimit !== undefined && typeof input.autoResumeOnLimit !== 'boolean') {
+        throw errorWith(400, '한도 해제 자동 재개 설정을 확인하세요.');
+      }
       if (input.confirmNewSessions !== undefined && typeof input.confirmNewSessions !== 'boolean') {
         throw errorWith(400, '새 세션 확인 값을 확인하세요.');
       }
@@ -1124,6 +1136,7 @@ server.on('request', async (req, res) => {
         verifyCommand,
         autoReview: input.autoReview,
         parallelWorktrees: input.parallelWorktrees,
+        autoResumeOnLimit: input.autoResumeOnLimit,
         confirmNewSessions: input.confirmNewSessions === true,
       });
       return json(res, 200, clientRoom(room));
@@ -1133,6 +1146,7 @@ server.on('request', async (req, res) => {
       if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 파일을 되돌리세요.');
       const { path: filePath, worktree } = await body(req);
       const targetDir = worktree ? await checkWorktree(room, worktree) : room.workspace;
+      await assertCheckoutIdle({ targetDir, activeRuns: collaboration.activeRuns(), operation: '파일 복원', ignoreRoomId: room.id });
       return json(res, 200, await gitRestoreFile(targetDir, filePath));
     }
     if (req.method === 'POST' && action === 'steer') {
@@ -1146,6 +1160,7 @@ server.on('request', async (req, res) => {
       const targetRun = [room.run, ...(room.history || []).toReversed()].find(item => item?.id === runId && item?.checkpoint);
       if (!targetRun?.checkpoint) throw errorWith(404, '해당 실행의 체크포인트를 찾지 못했습니다.');
       const targetDir = targetRun.worktree || room.workspace;
+      await assertCheckoutIdle({ targetDir, activeRuns: collaboration.activeRuns(), operation: '체크포인트 롤백', ignoreRoomId: room.id });
       const out = await rollbackCheckpoint(targetDir, targetRun.checkpoint);
       collaboration.recordRollbackReputation(room, targetRun);
       room.messages.push({ id: randomUUID(), author: 'system', text: `체크포인트(${targetRun.checkpoint.id}) 시점으로 프로젝트를 되돌렸습니다.`, at: new Date().toISOString() });
@@ -1164,6 +1179,7 @@ server.on('request', async (req, res) => {
       const { worktree, cleanup } = await body(req);
       const targetDir = await checkWorktree(room, worktree);
       if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
+      await assertCheckoutIdle({ targetDir: room.workspace, activeRuns: collaboration.activeRuns(), operation: '작업 사본 병합', ignoreRoomId: room.id });
       const out = await mergeWorktree(room.workspace, targetDir);
       let cleaned = false;
       if (cleanup === true && out.branch.startsWith('quorum/task-')) {
@@ -1184,6 +1200,7 @@ server.on('request', async (req, res) => {
       const { worktree } = await body(req);
       const targetDir = await checkWorktree(room, worktree);
       if (!targetDir) throw errorWith(400, '작업 사본 경로를 지정하세요.');
+      await assertCheckoutIdle({ targetDir, activeRuns: collaboration.activeRuns(), operation: '작업 사본 삭제', ignoreRoomId: room.id });
       const status = await worktreeMergeStatus(room.workspace, targetDir);
       const branchToDelete = status.worktreeBranch?.startsWith('quorum/task-') ? status.worktreeBranch : '';
       await removeTaskWorktree(room.workspace, targetDir, branchToDelete);
@@ -1239,6 +1256,7 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'git-commit') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 Git 커밋을 실행할 수 있습니다.');
       if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 커밋하세요.');
+      await assertCheckoutIdle({ targetDir: room.workspace, activeRuns: collaboration.activeRuns(), operation: 'Git 커밋', ignoreRoomId: room.id });
       const { message, files } = await body(req);
       const out = await createSafeCommit(room.workspace, { message, files });
       room.messages.push({ id: randomUUID(), author: 'system', text: `Git 커밋 완료 (${out.sha} · ${out.branch}): ${out.message}`, at: new Date().toISOString() });
@@ -1249,6 +1267,7 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'git-pr') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 PR을 생성할 수 있습니다.');
       if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 PR을 생성하세요.');
+      await assertCheckoutIdle({ targetDir: room.workspace, activeRuns: collaboration.activeRuns(), operation: 'GitHub PR 생성', ignoreRoomId: room.id });
       const { title, body: prBody, base, draft, push } = await body(req);
       const ghToken = room.ghAccount ? await resolveGhToken(room.ghAccount).catch(() => '') : '';
       const out = await createGitHubPr(room.workspace, { title, body: prBody, base, draft: draft === true, push: push !== false, ghToken });
@@ -1339,12 +1358,16 @@ server.listen(port, '127.0.0.1', async () => {
       endpoint: () => `http://127.0.0.1:${server.address().port}/api/protocol`,
     });
     sessionPool = createProviderSessionPool();
+    keepAwake = createKeepAwake({
+      platform: process.env.QUORUM_NO_KEEP_AWAKE === '1' || process.env.PORT === '0' ? 'disabled' : process.platform,
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, keepAwake,
       onNotify: ev => notifier.notify(ev),
     });
+    limitRecovery = createUsageLimitRecoveryWorker({ store, collaboration, publish: broadcast });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
     await release(lockFile);
@@ -1372,6 +1395,9 @@ async function shutdown() {
     await stopped;
     await daemonsClosed;
     await browsersClosed;
+    limitRecovery?.close();
+    keepAwake?.close();
+    eventLoopMonitor?.close();
     sessionPool?.closeAll();
     store?.close?.();
     await release(lockFile);

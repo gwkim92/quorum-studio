@@ -18,6 +18,15 @@ import { createMcpController } from './mcp-ui.js';
 import { createVoiceInput } from './voice-ui.js';
 import { applyI18n, formatShortDate, getActiveLocale, localeKey, resolveLocale, savedLocale, setLocaleChoice, t } from './i18n.js';
 import { createPreviewController } from './preview-ui.js';
+import {
+  billingCountdown, billingKeyFor, earliestBillingAlert as pickEarliestBillingAlert,
+  renderBillingBox as renderBillingCard,
+} from './billing-ui.js';
+import {
+  elapsedLabel, relativeAge as formatRelativeAge,
+  runDate, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
+  taskStates, taskStateLabel,
+} from './ui-format.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -164,7 +173,6 @@ const people = {
   user: { name: '나', mark: '나' },
 };
 const agentIds = ['anti', 'claude', 'codex'];
-const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', blocked: '보류 · 확인 필요', stopped: '중단됨', unverified: '확인 필요' };
 const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업', consensus: '정족수 합의' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
@@ -190,7 +198,6 @@ const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
 const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
-const shortDate = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
@@ -614,30 +621,7 @@ function sidebarSvg(paths, className) {
   return svg;
 }
 
-function relativeAge(iso) {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const mins = Math.floor(Math.max(0, Date.now() - ts) / 60000);
-  if (mins < 2) return t('time.justNow');
-  if (mins < 60) return t('time.minsAgo', { n: mins });
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return t('time.hoursAgo', { n: hours });
-  const days = Math.floor(hours / 24);
-  if (days === 1) return t('time.yesterday');
-  if (days < 7) return t('time.daysAgo', { n: days });
-  const d = new Date(ts);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-}
-
-function sessionDotClass(value) {
-  if (['running', 'stopping'].includes(value.status)) return 'is-running';
-  if (value.attention === 'approval') return 'is-approval';
-  if (value.attention === 'reply') return 'is-reply';
-  if (value.attention === 'failed') return 'is-failed';
-  if (value.pendingPlan) return 'is-plan';
-  return 'is-idle';
-}
+const relativeAge = iso => formatRelativeAge(iso, t);
 
 function renderSessionLink(value, isDemo = false) {
   const link = button('room-link', undefined, () => selectRoom(value.id));
@@ -2198,13 +2182,6 @@ function renderComputerOption(id, eligible, active) {
   return !active && input.checked;
 }
 
-function elapsedLabel(milliseconds) {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  if (seconds < 60) return seconds + '초';
-  if (seconds < 3600) return Math.floor(seconds / 60) + '분 ' + seconds % 60 + '초';
-  return Math.floor(seconds / 3600) + '시간 ' + Math.floor(seconds % 3600 / 60) + '분';
-}
-
 function activityFor(id, taskId) {
   const run = room.run;
   if (!run) return undefined;
@@ -2960,25 +2937,6 @@ function showPlan() {
   }));
   openModal($('plan-dialog'));
   renderPlan();
-}
-
-function runLabel(run) {
-  if (run.planId) return '계획 검토';
-  if (run.awaitingReply) return '사용자 답변 대기';
-  if (run.status === 'done') return '완료';
-  if (run.status === 'stopped') return '중단됨';
-  return '확인 필요';
-}
-
-function runDate(startedAt) {
-  const time = Date.parse(startedAt);
-  return Number.isFinite(time) ? shortDate.format(time) : '';
-}
-
-function taskStateLabel(status, pastStatus) {
-  const current = taskStates[status] || status;
-  if (!pastStatus || pastStatus === status) return current;
-  return '실행 당시 ' + (taskStates[pastStatus] || pastStatus) + ' · 현재 ' + current;
 }
 
 async function loadFileDiff(run, filePath, targetViewer, listEl) {
@@ -3981,58 +3939,7 @@ let billingSaving = false;
 const loginLive = {};
 let loginPollTimer = null;
 
-function billingCountdown(entry) {
-  if (!entry) return null;
-  const now = new Date();
-  const todayMs = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  let targetMs;
-  let nextDate;
-  if (entry.mode === 'monthly') {
-    const dom = Number(entry.dayOfMonth);
-    if (!Number.isInteger(dom) || dom < 1 || dom > 31) return null;
-    let y = now.getFullYear();
-    let m = now.getMonth();
-    const dim = (yr, mo) => new Date(Date.UTC(yr, mo + 1, 0)).getUTCDate();
-    let d = Math.min(dom, dim(y, m));
-    targetMs = Date.UTC(y, m, d);
-    if (targetMs < todayMs) {
-      m += 1;
-      if (m > 11) { m = 0; y += 1; }
-      d = Math.min(dom, dim(y, m));
-      targetMs = Date.UTC(y, m, d);
-    }
-    nextDate = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  } else if (entry.mode === 'date') {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(String(entry.date || ''));
-    if (!match) return null;
-    targetMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-    nextDate = entry.date;
-  } else {
-    return null;
-  }
-  const daysLeft = Math.round((targetMs - todayMs) / 86400000);
-  return { nextDate, daysLeft, expired: daysLeft < 0, urgent: daysLeft <= 3 };
-}
-
-function billingKeyFor(agent, link) {
-  const activeProfile = (link?.profiles || []).find(p => p.active);
-  const pid = activeProfile?.id || link?.profile?.id || 'default';
-  return `${agent}:${pid}`;
-}
-
-function earliestBillingAlert() {
-  let best = null;
-  for (const id of agentIds) {
-    const link = byId(links, id);
-    const entry = billingState.entries?.[billingKeyFor(id, link)];
-    const cd = billingCountdown(entry);
-    if (!cd || cd.daysLeft > 3 || cd.daysLeft < 0) continue;
-    if (!best || cd.daysLeft < best.daysLeft) {
-      best = { agent: id, agentName: people[id]?.name || id, daysLeft: cd.daysLeft };
-    }
-  }
-  return best;
-}
+const earliestBillingAlert = () => pickEarliestBillingAlert({ agentIds, links, people, billingState, byId });
 
 async function refreshBilling() {
   if (staticPreview) return;
@@ -4432,135 +4339,24 @@ function renderAccount(id, link) {
 }
 
 function renderBillingBox(id, link) {
-  const key = billingKeyFor(id, link);
-  const [agentKey, profileId] = key.split(':');
-  const entry = billingState.entries?.[key];
-  const countdown = billingCountdown(entry);
-  const portalUrl = billingState.portals?.[id];
-  const box = node('div', 'billing-box');
-  const head = node('div', 'billing-head');
-  let labelText = t('billing.unset');
-  let toneClass = '';
-  if (countdown) {
-    if (countdown.daysLeft === 0) {
-      labelText = t('billing.ddayToday', { date: countdown.nextDate });
-      toneClass = ' is-urgent';
-    } else if (countdown.daysLeft < 0) {
-      labelText = t('billing.ddayExpired', { days: Math.abs(countdown.daysLeft), date: countdown.nextDate });
-      toneClass = ' is-expired';
-    } else {
-      labelText = t('billing.ddaySoon', { days: countdown.daysLeft, date: countdown.nextDate });
-      if (countdown.urgent) toneClass = ' is-urgent';
-    }
-    if (entry?.note) labelText += ` · ${entry.note}`;
-  }
-  const pill = node('span', 'billing-pill' + toneClass, `${t('billing.title')}: ${labelText}`);
-  const actions = node('div', 'billing-actions');
-  const editBtn = button('quiet-button', entry ? t('billing.editBtn') : t('billing.setBtn'), () => {
-    billingEditAgent = billingEditAgent === id ? '' : id;
-    renderConnections();
-  });
-  actions.append(editBtn);
-  if (portalUrl) {
-    const portalLink = node('a', 'connection-link', t('billing.portalBtn'));
-    portalLink.href = portalUrl;
-    portalLink.target = '_blank';
-    portalLink.rel = 'noreferrer';
-    actions.append(portalLink);
-  }
-  head.append(pill, actions);
-  box.append(head);
-
-  if (billingEditAgent === id) {
-    const form = node('form', 'billing-form');
-    const row = node('div', 'billing-row');
-    const modeSelect = node('select');
-    const optMonthly = node('option', '', t('billing.modeMonthly'));
-    optMonthly.value = 'monthly';
-    const optDate = node('option', '', t('billing.modeDate'));
-    optDate.value = 'date';
-    modeSelect.append(optMonthly, optDate);
-    modeSelect.value = entry?.mode || 'monthly';
-
-    const valueInput = node('input');
-    const syncInputType = () => {
-      const isDate = modeSelect.value === 'date';
-      valueInput.type = isDate ? 'date' : 'number';
-      if (isDate) {
-        valueInput.removeAttribute('min');
-        valueInput.removeAttribute('max');
-        valueInput.placeholder = 'YYYY-MM-DD';
-        valueInput.value = entry?.mode === 'date' ? entry.date : '';
-      } else {
-        valueInput.min = '1';
-        valueInput.max = '31';
-        valueInput.placeholder = t('billing.dayPlaceholder');
-        valueInput.value = entry?.mode === 'monthly' ? String(entry.dayOfMonth) : String(new Date().getDate());
-      }
-    };
-    syncInputType();
-    modeSelect.addEventListener('change', syncInputType);
-    row.append(modeSelect, valueInput);
-
-    const noteInput = node('input');
-    noteInput.type = 'text';
-    noteInput.maxLength = 80;
-    noteInput.placeholder = t('billing.notePlaceholder');
-    noteInput.value = entry?.note || '';
-
-    const formErr = node('p', 'form-error', '');
-    formErr.setAttribute('role', 'alert');
-
-    const formActions = node('div', 'account-form-actions');
-    const cancelBtn = button('secondary', t('billing.cancel'), () => {
-      billingEditAgent = '';
+  return renderBillingCard({
+    id,
+    link,
+    billingState,
+    editing: billingEditAgent === id,
+    saving: billingSaving,
+    t,
+    node,
+    button,
+    api,
+    onToggleEdit: next => { billingEditAgent = billingEditAgent === next ? '' : next; },
+    onStateChange: next => { billingState = next; },
+    onSavingChange: next => { billingSaving = next; },
+    onRender: ({ refreshStrip } = {}) => {
+      if (refreshStrip) renderEngineStrip();
       renderConnections();
-    });
-    if (entry) {
-      const clearBtn = button('quiet-button', t('billing.clear'), async () => {
-        billingSaving = true;
-        try {
-          billingState = await api('/api/billing', { agent: agentKey, profileId, clear: true });
-          billingEditAgent = '';
-          renderEngineStrip();
-          renderConnections();
-        } catch (err) {
-          formErr.textContent = err.message;
-        } finally {
-          billingSaving = false;
-        }
-      });
-      clearBtn.disabled = billingSaving;
-      formActions.append(clearBtn);
-    }
-    const saveBtn = node('button', 'primary', t('billing.save'));
-    saveBtn.type = 'submit';
-    saveBtn.disabled = billingSaving;
-    formActions.append(cancelBtn, saveBtn);
-    form.append(row, noteInput, formErr, formActions);
-
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      billingSaving = true;
-      formErr.textContent = '';
-      try {
-        const mode = modeSelect.value;
-        const payload = mode === 'monthly'
-          ? { agent: agentKey, profileId, mode, dayOfMonth: Number(valueInput.value), note: noteInput.value.trim() }
-          : { agent: agentKey, profileId, mode, date: valueInput.value.trim(), note: noteInput.value.trim() };
-        billingState = await api('/api/billing', payload);
-        billingEditAgent = '';
-        renderEngineStrip();
-        renderConnections();
-      } catch (err) {
-        formErr.textContent = err.message;
-      } finally {
-        billingSaving = false;
-      }
-    });
-    box.append(form);
-  }
-  return box;
+    },
+  });
 }
 
 function renderConnections() {
@@ -4808,12 +4604,7 @@ const previewUi = createPreviewController({
   },
 });
 
-function snapInspectorWidth(px) {
-  const maxAllowed = Math.max(320, Math.min(860, window.innerWidth - 340));
-  const clamped = Math.max(320, Math.min(maxAllowed, px));
-  const step = 320 + Math.round((clamped - 320) / 12) * 12;
-  return Math.max(320, Math.min(860, step));
-}
+const snapInspectorWidth = px => calcSnapInspectorWidth(px, window.innerWidth);
 
 function applyInspectorWidth(px, persist = true) {
   if (!px) {
