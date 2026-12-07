@@ -7,7 +7,7 @@ import {
   discoverLocalMcpServers, maskValue, openMcpRegistry, sanitizeServerForClient,
   toAntigravityMcpList, toClaudeMcpMap, toCodexMcpArgs, validateMcpServer,
 } from '../lib/mcp-registry.js';
-import { claudeArgs, codexConfigArgs } from '../lib/providers.js';
+import { accountEnv, claudeArgs, codexConfigArgs, enrichUnityMcpServers, isUnityProjectDir } from '../lib/providers.js';
 import { createCollaboration } from '../lib/collaboration.js';
 
 test('validateMcpServer validates names, reserved names, and stdio/http transports', () => {
@@ -156,4 +156,40 @@ test('MCP UI preserves strict CSP and server serves /mcp-ui.js', async () => {
   }
   assert.ok(serverJs.includes("'/mcp-ui.js'"), 'server.js must serve /mcp-ui.js');
   assert.doesNotMatch(mcpUi, /innerHTML\s*=/, 'mcp-ui.js must not use innerHTML under strict CSP');
+});
+
+test('providers expose ~/.unity/bin PATH, Claude mcp__* allowlist, Codex binary read allowlist, and UNITY_PROJECT_PATH', async t => {
+  assert.match(accountEnv().PATH || '', /\.unity(?:\/|\\)bin/u);
+
+  const shared = [
+    { name: 'unity', transport: 'stdio', enabled: true, command: process.execPath, args: ['mcp', '--cli-tools'] },
+  ];
+  const cArgs = claudeArgs({ writable: false, sharedMcps: shared });
+  const allowedIdx = cArgs.indexOf('--allowedTools');
+  assert.notEqual(allowedIdx, -1);
+  assert.ok(cArgs.slice(allowedIdx + 1).includes('mcp__unity__*'));
+
+  const xArgs = await codexConfigArgs({ writable: false, sharedMcps: shared });
+  const fsArg = xArgs.find(arg => arg.startsWith('permissions.hablyu_local.filesystem='));
+  assert.ok(fsArg && fsArg.includes(process.execPath), 'codex sandbox filesystem must allow reading absolute stdio MCP binary');
+
+  const unityDir = await mkdtemp(join(tmpdir(), 'quorum-unity-proj-'));
+  const nonUnityDir = await mkdtemp(join(tmpdir(), 'quorum-plain-proj-'));
+  t.after(async () => {
+    await rm(unityDir, { recursive: true, force: true });
+    await rm(nonUnityDir, { recursive: true, force: true });
+  });
+  await mkdir(join(unityDir, 'Assets'), { recursive: true });
+  await mkdir(join(unityDir, 'ProjectSettings'), { recursive: true });
+  await writeFile(join(unityDir, 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 6000.3.10f1\n');
+
+  assert.equal(isUnityProjectDir(unityDir), true);
+  assert.equal(isUnityProjectDir(nonUnityDir), false);
+
+  const enriched = enrichUnityMcpServers(shared, unityDir);
+  assert.equal(enriched[0].env?.UNITY_PROJECT_PATH, unityDir);
+  assert.equal(enrichUnityMcpServers(shared, nonUnityDir)[0].env, undefined);
+
+  const pinned = [{ name: 'unity', transport: 'stdio', enabled: true, command: process.execPath, args: ['mcp', '--project-path', '/custom'] }];
+  assert.equal(enrichUnityMcpServers(pinned, unityDir)[0].env, undefined);
 });
