@@ -1,0 +1,278 @@
+// Orca-inspired quiet workspace tools controller:
+// - Environment Doctor inside #connection-dialog
+// - External CLI Session Adoption (#adopt-session-dialog)
+// - Editable SOUL.md / MEMORY.md + Room Schedule Automations (#workspace-hub-dialog)
+// Strict CSP safe: DOM helper APIs only.
+
+export function createOrcaToolsController({
+  $,
+  node,
+  button,
+  api,
+  route,
+  openModal,
+  getRoom,
+  onReloadRoom,
+}) {
+  let activeHubTab = 'memory';
+  let activeDocKind = 'soul';
+  let docsCache = { soul: { path: '.quorum/soul.md', content: '' }, memory: { path: '.quorum/memory.md', content: '' } };
+
+  async function runDoctor() {
+    const box = $('env-doctor-box');
+    const btn = $('run-env-doctor');
+    if (!box) return;
+    if (btn) btn.disabled = true;
+    box.replaceChildren(node('p', 'field-hint', '로컬 환경 및 CLI 인증을 점검하는 중…'));
+    try {
+      const current = getRoom?.();
+      const qs = current && !current.demo ? `?roomId=${encodeURIComponent(current.id)}` : '';
+      const report = await api('/api/doctor' + qs);
+      const summary = node(
+        'p',
+        'doctor-summary field-hint',
+        `점검 완료: 통과 ${report.summary?.pass ?? 0} · 주의 ${report.summary?.warn ?? 0} · 실패 ${report.summary?.fail ?? 0}`,
+      );
+      const list = node('ul', 'doctor-list');
+      for (const item of report.checks || []) {
+        const li = node('li', 'doctor-row');
+        const badgeText = item.status === 'pass' ? '정상' : item.status === 'warn' ? '주의' : '오류';
+        const main = node('div', 'doctor-row-main');
+        main.append(
+          node('span', `doctor-badge is-${item.status}`, badgeText),
+          node('strong', 'doctor-label', item.label),
+          node('span', 'doctor-detail', item.detail || ''),
+        );
+        li.append(main);
+        if (item.fixHint) {
+          li.append(node('p', 'doctor-hint field-hint', item.fixHint));
+        }
+        list.append(li);
+      }
+      box.replaceChildren(summary, list);
+    } catch (error) {
+      box.replaceChildren(node('p', 'form-error', error.message || '환경 진단에 실패했습니다.'));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function openAdoptSessionDialog() {
+    const current = getRoom?.();
+    const dlg = $('adopt-session-dialog');
+    const list = $('adopt-session-list');
+    const statusEl = $('adopt-session-status');
+    if (!dlg || !list || !current || current.demo) return;
+    list.replaceChildren();
+    if (statusEl) statusEl.textContent = '로컬 Claude Code · Codex 세션을 찾는 중…';
+    openModal(dlg);
+    try {
+      const data = await api(route(current.id) + '/external-sessions');
+      const items = data.sessions || [];
+      if (!items.length) {
+        if (statusEl) statusEl.textContent = '가져올 수 있는 로컬 CLI 세션을 찾지 못했습니다.';
+        return;
+      }
+      if (statusEl) statusEl.textContent = `감지된 세션 ${items.length}개 · 프로젝트 일치 항목을 먼저 표시합니다.`;
+      list.replaceChildren(...items.map(item => {
+        const li = node('li', 'adopt-session-row');
+        const info = node('div', 'adopt-session-info');
+        const head = node('div', 'adopt-session-head');
+        head.append(
+          node('span', 'adopt-provider-tag', item.provider === 'claude' ? 'Claude' : 'Codex'),
+          node('strong', 'adopt-session-title', item.title || item.sessionId),
+        );
+        if (item.matchesWorkspace) {
+          head.append(node('span', 'adopt-match-badge', '현재 폴더'));
+        }
+        const metaText = [item.cwd || '폴더 미상', item.sessionId.slice(0, 8), new Date(item.updatedAt).toLocaleString('ko-KR')].join(' · ');
+        info.append(head, node('span', 'adopt-session-meta field-hint', metaText));
+        const adoptBtn = button('secondary adopt-btn', '가져오기', async () => {
+          adoptBtn.disabled = true;
+          try {
+            const res = await api(route(current.id) + '/adopt-session', {
+              provider: item.provider,
+              filePath: item.filePath,
+              importMessages: true,
+            });
+            if (res.room) onReloadRoom?.(res.room);
+            dlg.close();
+          } catch (error) {
+            if (statusEl) statusEl.textContent = error.message || '세션 가져오기에 실패했습니다.';
+            adoptBtn.disabled = false;
+          }
+        });
+        li.append(info, adoptBtn);
+        return li;
+      }));
+    } catch (error) {
+      if (statusEl) statusEl.textContent = error.message || '세션 목록을 불러오지 못했습니다.';
+    }
+  }
+
+  function syncHubTabs() {
+    for (const tab of document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')) {
+      const active = tab.dataset.hubPane === activeHubTab;
+      tab.setAttribute('aria-pressed', String(active));
+      tab.classList.toggle('is-active', active);
+    }
+    const memPane = $('hub-pane-memory');
+    const autoPane = $('hub-pane-automations');
+    if (memPane) memPane.hidden = activeHubTab !== 'memory';
+    if (autoPane) autoPane.hidden = activeHubTab !== 'automations';
+  }
+
+  function renderDocEditor() {
+    for (const btn of document.querySelectorAll('#md-doc-tabs .md-doc-tab')) {
+      const active = btn.dataset.docKind === activeDocKind;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('is-active', active);
+    }
+    const editor = $('md-doc-editor');
+    const hint = $('md-doc-path');
+    const doc = docsCache[activeDocKind] || { path: `.quorum/${activeDocKind}.md`, content: '' };
+    if (hint) hint.textContent = doc.path;
+    if (editor) editor.value = doc.content || '';
+  }
+
+  async function loadMarkdownDocs() {
+    const current = getRoom?.();
+    const status = $('md-doc-status');
+    if (!current || current.demo || !current.workspace) {
+      if (status) status.textContent = '프로젝트 폴더가 지정된 방에서만 SOUL.md / MEMORY.md를 편집할 수 있습니다.';
+      return;
+    }
+    if (status) status.textContent = '문서를 불러오는 중…';
+    try {
+      const data = await api(route(current.id) + '/markdown-memory');
+      docsCache = {
+        soul: data.soul || { path: '.quorum/soul.md', content: '' },
+        memory: data.memory || { path: '.quorum/memory.md', content: '' },
+      };
+      if (status) status.textContent = '저장한 내용은 모든 에이전트(안티·클로·코덱) 지침에 자동 포함됩니다.';
+      renderDocEditor();
+    } catch (error) {
+      if (status) status.textContent = error.message || '문서를 불러오지 못했습니다.';
+    }
+  }
+
+  async function loadAutomations() {
+    const current = getRoom?.();
+    const list = $('automation-list');
+    const empty = $('automation-empty');
+    if (!list || !current || current.demo) return;
+    try {
+      const data = await api(route(current.id) + '/automations');
+      const items = data.automations || [];
+      if (empty) empty.hidden = items.length > 0;
+      list.replaceChildren(...items.map(item => {
+        const li = node('li', 'automation-row');
+        const info = node('div', 'automation-info');
+        const title = node('div', 'automation-title');
+        title.append(
+          node('strong', '', item.name),
+          node('span', 'automation-schedule', item.schedule),
+        );
+        info.append(title, node('p', 'automation-prompt field-hint', item.prompt));
+        const actions = node('div', 'automation-actions');
+        const runBtn = button('quiet-button', '지금 실행', async () => {
+          runBtn.disabled = true;
+          try {
+            const res = await api(`${route(current.id)}/automations/${encodeURIComponent(item.id)}/trigger`, {});
+            if (res.room) onReloadRoom?.(res.room);
+            await loadAutomations();
+          } catch (error) {
+            const errEl = $('automation-error');
+            if (errEl) errEl.textContent = error.message || '실행 실패';
+          } finally {
+            runBtn.disabled = false;
+          }
+        });
+        const delBtn = button('quiet-button stop', '삭제', async () => {
+          await api(`${route(current.id)}/automations/delete`, { id: item.id });
+          await loadAutomations();
+        });
+        actions.append(runBtn, delBtn);
+        li.append(info, actions);
+        return li;
+      }));
+    } catch {}
+  }
+
+  async function openWorkspaceHub(tab = 'memory') {
+    const current = getRoom?.();
+    const dlg = $('workspace-hub-dialog');
+    if (!dlg || !current || current.demo) return;
+    activeHubTab = tab === 'automations' ? 'automations' : 'memory';
+    syncHubTabs();
+    openModal(dlg);
+    await Promise.all([loadMarkdownDocs(), loadAutomations()]);
+  }
+
+  $('run-env-doctor')?.addEventListener('click', runDoctor);
+
+  for (const tab of document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')) {
+    tab.addEventListener('click', () => {
+      activeHubTab = tab.dataset.hubPane;
+      syncHubTabs();
+    });
+  }
+
+  for (const btn of document.querySelectorAll('#md-doc-tabs .md-doc-tab')) {
+    btn.addEventListener('click', () => {
+      const editor = $('md-doc-editor');
+      if (editor && docsCache[activeDocKind]) {
+        docsCache[activeDocKind].content = editor.value;
+      }
+      activeDocKind = btn.dataset.docKind;
+      renderDocEditor();
+    });
+  }
+
+  $('md-doc-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const current = getRoom?.();
+    const status = $('md-doc-status');
+    const editor = $('md-doc-editor');
+    if (!current || !editor) return;
+    try {
+      const res = await api(route(current.id) + '/markdown-memory', {
+        kind: activeDocKind,
+        content: editor.value,
+      });
+      docsCache[activeDocKind] = { path: res.path, content: editor.value };
+      if (res.room) onReloadRoom?.(res.room);
+      if (status) status.textContent = `저장 완료: ${res.path}`;
+    } catch (error) {
+      if (status) status.textContent = error.message || '저장에 실패했습니다.';
+    }
+  });
+
+  $('automation-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const current = getRoom?.();
+    const errEl = $('automation-error');
+    if (!current) return;
+    if (errEl) errEl.textContent = '';
+    const form = event.currentTarget;
+    try {
+      const res = await api(route(current.id) + '/automations', {
+        name: form.elements.name.value,
+        schedule: form.elements.schedule.value,
+        mode: form.elements.mode.value,
+        prompt: form.elements.prompt.value,
+      });
+      form.reset();
+      if (res.room) onReloadRoom?.(res.room);
+      await loadAutomations();
+    } catch (error) {
+      if (errEl) errEl.textContent = error.message || '자동화 등록 실패';
+    }
+  });
+
+  return {
+    runDoctor,
+    openAdoptSessionDialog,
+    openWorkspaceHub,
+  };
+}

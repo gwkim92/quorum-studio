@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { lock, release } from './lib/lock.js';
@@ -20,7 +21,7 @@ import { gitFileDiff, gitProjectInfo, gitRestoreFile, isRegisteredWorktree, list
 import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
-import { createShellService } from './lib/command-policy.js';
+import { classifyCommand, createShellService } from './lib/command-policy.js';
 import { listGhAccounts, resolveGhToken, validGhAccount } from './lib/gh-accounts.js';
 import { discoverLocalMcpServers, openMcpRegistry, sanitizeServerForClient } from './lib/mcp-registry.js';
 import { createDaemonService } from './lib/daemon-service.js';
@@ -37,7 +38,15 @@ import {
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
 import { listReputation, resetReputation } from './lib/reputation.js';
-import { loadProjectContext, resolveSlashCommand, saveProjectMemory, saveProjectRule } from './lib/project-memory.js';
+import {
+  loadProjectContext, readWorkspaceMarkdownDocs, resolveSlashCommand,
+  saveProjectMemory, saveProjectRule, writeWorkspaceMarkdownDoc,
+} from './lib/project-memory.js';
+import { listExternalSessions, readExternalSessionTranscript } from './lib/session-adoption.js';
+import { addRoomAutomation, createAutomationScheduler } from './lib/automations.js';
+import { runEnvironmentDoctor } from './lib/env-doctor.js';
+import { createHangWatchdog } from './lib/hang-watchdog.js';
+import { setSharedSession } from './lib/account-sessions.js';
 import { builtInAutopilotCommands, matchAutopilotSlash } from './lib/ship-pipeline.js';
 import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
@@ -71,6 +80,8 @@ let protocol;
 let sessionPool;
 let keepAwake;
 let limitRecovery;
+let hangWatchdog;
+let automations;
 let remote;
 let mcpRegistry;
 let notifier;
@@ -114,6 +125,14 @@ const staticFiles = new Map([
   ['/ui-format.js', [join(publicDir, 'ui-format.js'), 'text/javascript; charset=utf-8']],
   ['/diagnostics-ui.js', [join(publicDir, 'diagnostics-ui.js'), 'text/javascript; charset=utf-8']],
   ['/account-ui.js', [join(publicDir, 'account-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/citations-ui.js', [join(publicDir, 'citations-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/diff-review-ui.js', [join(publicDir, 'diff-review-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/diff-rail-ui.js', [join(publicDir, 'diff-rail-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/needs-you-ui.js', [join(publicDir, 'needs-you-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/orca-tools-ui.js', [join(publicDir, 'orca-tools-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/sound-ui.js', [join(publicDir, 'sound-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/git-quickbar-ui.js', [join(publicDir, 'git-quickbar-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/terminal-drawer-ui.js', [join(publicDir, 'terminal-drawer-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -659,6 +678,17 @@ server.on('request', async (req, res) => {
       return json(res, 200, buildRuntimeDiagnostics({
         startedAt, appVersion, store, sessionPool, keepAwake, collaboration,
         streams, eventLoop: eventLoopMonitor, streamBudget, limitRecovery,
+        hangWatchdog, automations,
+      }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/doctor') {
+      const targetRoomId = url.searchParams.get('roomId') || '';
+      const targetRoom = targetRoomId ? store.data.rooms.find(r => r.id === targetRoomId) : null;
+      const ws = targetRoom && !targetRoom.demo ? targetRoom.workspace : '';
+      return json(res, 200, await runEnvironmentDoctor({
+        providers: { connections: () => checkConnections(false, false) },
+        workspace: ws,
+        dataDir,
       }));
     }
     if (req.method === 'GET' && url.pathname === '/api/preferences/notify') {
@@ -765,15 +795,18 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
     const action = route[2];
     const subAction = route[3];
+    const subLeaf = route[4];
+    if (subLeaf && (action !== 'automations' || subLeaf !== 'trigger')) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    if (subAction === 'delete' && action !== 'artifacts') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    const attachmentFile = subAction && !['stop', 'delete'].includes(subAction) ? subAction : undefined;
+    if (subAction === 'delete' && !['artifacts', 'automations'].includes(action)) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    const isAttachment = subAction && /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(subAction);
+    const attachmentFile = isAttachment ? subAction : undefined;
     if (attachmentFile) {
       if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
@@ -815,6 +848,77 @@ server.on('request', async (req, res) => {
       const customNames = new Set(customCmds.map(c => c.name));
       const commands = [...builtIns.filter(c => !customNames.has(c.name)), ...customCmds];
       return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
+    }
+    if (req.method === 'GET' && action === 'markdown-memory') {
+      if (room.demo || !room.workspace) throw errorWith(400, '프로젝트 폴더가 지정된 방에서만 문서를 읽을 수 있습니다.');
+      return json(res, 200, await readWorkspaceMarkdownDocs(room.workspace));
+    }
+    if (req.method === 'POST' && action === 'markdown-memory') {
+      if (room.demo || !room.workspace) throw errorWith(400, '프로젝트 폴더가 지정된 방에서만 문서를 저장할 수 있습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 문서를 저장하세요.');
+      const { kind, content } = await body(req);
+      const saved = await writeWorkspaceMarkdownDoc(room.workspace, kind, content);
+      room.messages.push({ id: randomUUID(), author: 'system', text: `${saved.path} 문서를 업데이트했습니다.`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ...saved, room: clientRoom(room) });
+    }
+    if (req.method === 'GET' && action === 'external-sessions') {
+      if (room.demo) return json(res, 200, { sessions: [] });
+      const sessions = await listExternalSessions({ workspace: room.workspace || '' });
+      return json(res, 200, { sessions });
+    }
+    if (req.method === 'POST' && action === 'adopt-session') {
+      if (room.demo) throw errorWith(400, '데모 방에는 외부 세션을 가져올 수 없습니다.');
+      if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 외부 세션을 가져오세요.');
+      const { provider, filePath, importMessages = true } = await body(req);
+      const transcript = await readExternalSessionTranscript({ provider, filePath });
+      const profile = accounts?.runtime?.(provider)?.profileId;
+      setSharedSession(room, provider, profile, transcript.sessionId);
+      if (importMessages && transcript.summaryText) {
+        const who = provider === 'claude' ? 'Claude Code' : 'Codex';
+        room.messages.push({
+          id: randomUUID(),
+          author: 'system',
+          text: `[외부 ${who} 세션 연결됨 (${transcript.sessionId.slice(0, 8)})]\n${transcript.summaryText}`,
+          at: new Date().toISOString(),
+        });
+      }
+      store.save();
+      broadcast(room);
+      return json(res, 200, {
+        ok: true,
+        provider,
+        sessionId: transcript.sessionId,
+        importedCount: transcript.messages.length,
+        room: clientRoom(room),
+      });
+    }
+    if (req.method === 'GET' && action === 'automations') {
+      return json(res, 200, { automations: Array.isArray(room.automations) ? room.automations : [] });
+    }
+    if (req.method === 'POST' && action === 'automations' && !subAction) {
+      const input = await body(req);
+      const entry = addRoomAutomation(room, input);
+      store.save();
+      broadcast(room);
+      return json(res, 201, { ok: true, automation: entry, automations: room.automations, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'automations' && subAction && subLeaf === 'trigger') {
+      if (!automations) throw errorWith(503, '자동화 스케줄러가 준비되지 않았습니다.');
+      const auto = await automations.triggerNow(room, subAction);
+      return json(res, 200, { ok: true, automation: auto, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'automations' && subAction === 'delete' && !subLeaf) {
+      const { id } = await body(req);
+      if (typeof id !== 'string' || !id.trim()) throw errorWith(400, '삭제할 자동화 id를 입력하세요.');
+      const list = Array.isArray(room.automations) ? room.automations : [];
+      const idx = list.findIndex(item => item.id === id.trim());
+      if (idx < 0) throw errorWith(404, '자동화 항목을 찾지 못했습니다.');
+      list.splice(idx, 1);
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ok: true, deletedId: id.trim(), automations: list, room: clientRoom(room) });
     }
     if (req.method === 'GET' && action === 'decisions') {
       const records = Array.isArray(room.decisionChain) ? room.decisionChain : [];
@@ -1282,6 +1386,59 @@ server.on('request', async (req, res) => {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 진단을 실행할 수 있습니다.');
       return json(res, 200, await runProjectDiagnostics(room.workspace));
     }
+    if (req.method === 'POST' && action === 'terminal') {
+      if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 터미널을 실행할 수 있습니다.');
+      await checkWorkspace(room);
+      const { command } = await body(req);
+      const cmd = typeof command === 'string' ? command.trim() : '';
+      if (!cmd || cmd.length > 1000) throw errorWith(400, '실행할 명령을 1자 이상 1,000자 이하로 입력하세요.');
+      const verdict = classifyCommand(cmd);
+      if (verdict.decision === 'block') {
+        throw errorWith(403, verdict.reason || '보안 정책상 이 명령은 실행할 수 없습니다.');
+      }
+      const ghToken = room.ghAccount ? await resolveGhToken(room.ghAccount).catch(() => '') : '';
+      const started = Date.now();
+      const result = await new Promise((resolveRun, rejectRun) => {
+        const proc = spawn('/bin/zsh', ['-lc', cmd], {
+          cwd: room.workspace,
+          env: { ...process.env, NO_COLOR: '1', ...(ghToken && { GH_TOKEN: ghToken }) },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+        const cap = 65536;
+        proc.stdout.on('data', chunk => {
+          if (stdout.length < cap) stdout = (stdout + chunk.toString('utf8')).slice(0, cap);
+        });
+        proc.stderr.on('data', chunk => {
+          if (stderr.length < cap) stderr = (stderr + chunk.toString('utf8')).slice(0, cap);
+        });
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try { proc.kill('SIGTERM'); } catch {}
+        }, 30000);
+        timer.unref?.();
+        proc.once('error', err => {
+          clearTimeout(timer);
+          rejectRun(err);
+        });
+        proc.once('close', code => {
+          clearTimeout(timer);
+          resolveRun({
+            ok: !timedOut && code === 0,
+            command: cmd,
+            exitCode: typeof code === 'number' ? code : (timedOut ? 124 : 1),
+            stdout,
+            stderr,
+            timedOut,
+            durationMs: Date.now() - started,
+            cwd: room.workspace,
+          });
+        });
+      });
+      return json(res, 200, result);
+    }
     if (req.method === 'POST' && action === 'daemons' && subAction === 'stop') {
       const { id } = await body(req);
       if (typeof id !== 'string' || !id.trim()) throw errorWith(400, '종료할 백그라운드 프로세스 id를 입력하세요.');
@@ -1360,16 +1517,35 @@ server.listen(port, '127.0.0.1', async () => {
       endpoint: () => `http://127.0.0.1:${server.address().port}/api/protocol`,
     });
     sessionPool = createProviderSessionPool();
+    hangWatchdog = createHangWatchdog();
     keepAwake = createKeepAwake({
       platform: process.env.QUORUM_NO_KEEP_AWAKE === '1' || process.env.PORT === '0' ? 'disabled' : process.platform,
     });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, keepAwake,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, keepAwake, hangWatchdog,
       onNotify: ev => notifier.notify(ev),
     });
     limitRecovery = createUsageLimitRecoveryWorker({ store, collaboration, publish: broadcast });
+    automations = createAutomationScheduler({
+      store,
+      isRoomBusy: roomId => collaboration.isActive(roomId),
+      onTrigger(targetRoom, auto) {
+        if (!targetRoom || targetRoom.demo) return;
+        const promptText = `[자동화: ${auto.name}] ${auto.prompt}`;
+        const builtIn = matchConsensusSlash(auto.prompt);
+        if (builtIn) {
+          collaboration.start(targetRoom, { text: builtIn.bodyText, mode: 'consensus', preset: builtIn.preset });
+        } else {
+          const mode = ['discuss', 'work', 'team', 'consensus'].includes(auto.mode) ? auto.mode : 'auto';
+          collaboration.start(targetRoom, { text: promptText, mode });
+        }
+      },
+    });
+    if (process.env.QUORUM_NO_AUTOMATIONS !== '1' && process.env.PORT !== '0') {
+      automations.start();
+    }
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
     await release(lockFile);
@@ -1397,7 +1573,9 @@ async function shutdown() {
     await stopped;
     await daemonsClosed;
     await browsersClosed;
+    automations?.stop();
     limitRecovery?.close();
+    hangWatchdog?.close();
     keepAwake?.close();
     eventLoopMonitor?.close();
     sessionPool?.closeAll();

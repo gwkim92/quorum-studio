@@ -3,6 +3,7 @@
 export function createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
   getQuickActions = () => [],
+  getRooms = () => [],
 }) {
   const runSearchDialog = $('run-search-dialog');
   const runSearchQuery = $('run-search-query');
@@ -55,7 +56,7 @@ export function createSearchController({
       const haystack = [item.label, item.hint, item.keywords].filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(q);
     });
-    return list.slice(0, q ? 4 : 8).map(item => {
+    return list.slice(0, q ? 5 : 10).map(item => {
       const row = button('run-search-result is-action', undefined, () => {
         runSearchDialog.close();
         item.run?.();
@@ -136,8 +137,19 @@ export function createSearchController({
     const query = runSearchQuery.value.trim();
     if (!query) {
       const actionItems = quickActionButtons('');
-      const group = renderSearchGroup('빠른 실행', actionItems);
-      if (group) runSearchResults.replaceChildren(group);
+      const quickRooms = (getRooms() || []).slice(0, 6).map(item => {
+        const row = button('run-search-result', undefined, async () => {
+          if (await selectRoom(item.id)) runSearchDialog.close();
+        });
+        const title = node('span', 'run-search-result-title', '# ' + item.name);
+        row.append(title, node('span', 'run-search-result-meta', item.demo ? '데모' : (item.workspace || '폴더 미지정')));
+        return row;
+      });
+      const groups = [
+        renderSearchGroup('빠른 실행', actionItems),
+        renderSearchGroup('채팅방 바로 이동', quickRooms),
+      ].filter(Boolean);
+      runSearchResults.replaceChildren(...groups);
       setRunSearchStatus('빠른 실행을 고르거나 검색어를 입력하세요.');
       return;
     }

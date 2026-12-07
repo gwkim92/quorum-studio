@@ -24,6 +24,14 @@ import {
 } from './billing-ui.js';
 import { createAccountController } from './account-ui.js';
 import { formatCapabilitiesSummary } from './diagnostics-ui.js';
+import { createCitationsController, formatOutgoingWithCitations } from './citations-ui.js';
+import { createDiffReviewController, isTestFilePath } from './diff-review-ui.js';
+import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
+import { renderNeedsYouInbox } from './needs-you-ui.js';
+import { createOrcaToolsController } from './orca-tools-ui.js';
+import { createSoundController } from './sound-ui.js';
+import { createGitQuickbarController } from './git-quickbar-ui.js';
+import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
@@ -407,10 +415,14 @@ function renderStatusParts(element, parts) {
   }));
 }
 
-async function api(path, data) {
-  const response = await fetch(path, data === undefined ? undefined : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
-  });
+async function api(path, data, options = {}) {
+  const method = options.method || (data === undefined ? 'GET' : 'POST');
+  const hasBody = data !== undefined && data !== null;
+  const init = method === 'GET' && !hasBody ? undefined : {
+    method,
+    ...(hasBody ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) } : {}),
+  };
+  const response = await fetch(path, init);
   const result = await response.json();
   if (response.status === 401 && result?.authRequired) {
     location.reload();
@@ -779,6 +791,15 @@ function openCreateSession({ workspace = '', coordinator = '', ghAccount = '', p
 }
 
 function renderRooms() {
+  renderNeedsYouInbox({
+    container: $('needs-you-inbox'),
+    rooms,
+    activeRoomId: room?.id || '',
+    node,
+    onSelectRoom: id => {
+      if (id) selectRoom(id);
+    },
+  });
   const list = $('rooms');
   const previousFocus = list.contains(document.activeElement) && document.activeElement.dataset.roomId;
   const groups = collectProjects();
@@ -883,6 +904,8 @@ function messageNode(item, enableActions = false) {
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
   const article = node('article', 'message ' + item.author + (item.steering ? ' is-steering' : ''));
+  if (item.id) article.dataset.msgId = item.id;
+  if (item.runId) article.dataset.runId = item.runId;
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
   const time = node('time', 'message-time', clock.format(new Date(item.at)));
@@ -2774,6 +2797,9 @@ function renderComposer() {
     : needsWorkspace ? folderHint : hints[mode.value];
   // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
   $('set-folder').hidden = $('mode-hint').textContent !== folderHint;
+  renderPermissionMenuExtras();
+  syncTerminalToggle();
+  citationsUi?.renderChips?.();
   const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   const status = composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
@@ -2963,7 +2989,23 @@ async function loadFileDiff(run, filePath, targetViewer, listEl) {
   } : undefined;
   try {
     const result = await api(route() + '/diff?' + params);
-    renderDiff(targetViewer, result, { onRestore, onExpand });
+    const comments = diffReviewUi?.getComments?.(room?.id, filePath) || [];
+    const canComment = Boolean(room && !room.demo && room.workspace);
+    renderDiff(targetViewer, result, {
+      onRestore,
+      onExpand,
+      comments,
+      ...(canComment && {
+        onAddComment: comment => {
+          diffReviewUi?.addComment(room.id, comment);
+          loadFileDiff(run, filePath, targetViewer, listEl);
+        },
+        onRemoveComment: commentId => {
+          diffReviewUi?.removeComment(room.id, commentId);
+          loadFileDiff(run, filePath, targetViewer, listEl);
+        },
+      }),
+    });
   } catch {
     renderDiff(targetViewer, { path: filePath, kind: 'unavailable', content: '', truncated: false });
   }
@@ -3129,8 +3171,19 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     mergeBtn.disabled = running() || sending;
     actionButtons.push(mergeBtn, mergeStatus);
   }
+  const rawFiles = changes?.files || [];
+  const hasTests = rawFiles.some(f => isTestFilePath(f.path));
+  const hideTests = Boolean(hasTests && diffReviewUi?.isHidingTests?.());
+  if (hasTests) {
+    actionsBar.hidden = false;
+    const toggleTestBtn = button('quiet-button' + (hideTests ? ' is-active' : ''), hideTests ? '테스트 파일 보이기' : '테스트 파일 숨기기', () => {
+      diffReviewUi?.toggleHideTests?.();
+      renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal });
+    });
+    actionButtons.push(toggleTestBtn);
+  }
   actionsBar.replaceChildren(...actionButtons);
-  const files = changes?.files || [];
+  const files = hideTests ? rawFiles.filter(f => !isTestFilePath(f.path)) : rawFiles;
   listEl.replaceChildren(...files.map(file => {
     const li = node('li');
     const label = changeLabel(file);
@@ -3232,6 +3285,57 @@ function renderHistory() {
     }));
   }
   renderStudioRunDetail();
+  renderRoomDiffRail();
+}
+
+function renderRoomDiffRail() {
+  renderDiffRail({
+    container: $('chat-diff-rail'),
+    room,
+    gitInfo,
+    selectedRunId,
+    node,
+    runDate,
+    changeLabel,
+    onSelectEntry: entry => {
+      if (!entry) return;
+      if (entry.hasDiff && entry.run) {
+        selectedRunId = entry.run.id;
+        setInspectorOpen(true);
+        setStudioTab('history');
+        renderHistory();
+      }
+      const targetMsg = entry.msgId
+        ? $('messages')?.querySelector(`[data-msg-id="${CSS.escape(entry.msgId)}"]`)
+        : entry.runId
+          ? $('messages')?.querySelector(`[data-run-id="${CSS.escape(entry.runId)}"]`)
+          : null;
+      targetMsg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    onSelectRun: targetRun => {
+      if (!targetRun) return;
+      selectedRunId = targetRun.id;
+      setInspectorOpen(true);
+      setStudioTab('history');
+      renderHistory();
+      const targetMsg = $('messages')?.querySelector(`[data-run-id="${CSS.escape(targetRun.id)}"]`);
+      targetMsg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    onSelectFile: (targetRun, filePath) => {
+      if (!targetRun) return;
+      selectedRunId = targetRun.id;
+      setInspectorOpen(true);
+      setStudioTab('history');
+      renderHistory();
+      if (filePath) {
+        loadFileDiff(targetRun, filePath, $('studio-diff-viewer'), $('studio-changes-list'));
+      }
+    },
+    onOpenWorkingTree: () => {
+      setInspectorOpen(true);
+      setStudioTab('code');
+    },
+  });
 }
 
 function renderRunTaskStates() {
@@ -3294,6 +3398,80 @@ function renderFullAccessToggle() {
     item.setAttribute('aria-checked', String(isSelected));
     item.disabled = !hasWorkspace || sending;
   }
+  renderPermissionMenuExtras();
+}
+
+function syncTerminalToggle() {
+  const btn = $('toggle-terminal');
+  if (!btn) return;
+  const usable = Boolean(room && !room.demo && room.workspace);
+  const open = usable && Boolean(terminalUi?.isOpen?.());
+  btn.hidden = !usable;
+  btn.classList.toggle('is-active', open);
+  btn.setAttribute('aria-expanded', String(open));
+}
+
+function renderPermissionMenuExtras() {
+  const box = $('permission-menu-extras');
+  if (!box) return;
+  if (!room || room.demo) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  const busy = running() || sending;
+  const hasWorkspace = Boolean(room.workspace);
+  const defs = [
+    {
+      key: 'allowTestShell',
+      label: '셸 허용',
+      active: Boolean(room.allowTestShell),
+      disabled: !hasWorkspace || busy,
+      onClick: () => saveRoomSettings({ allowTestShell: !room.allowTestShell }),
+    },
+    {
+      key: 'autoReview',
+      label: '자동 리뷰',
+      active: Boolean(room.autoReview),
+      disabled: !hasWorkspace || busy,
+      onClick: () => saveRoomSettings({ autoReview: !room.autoReview }),
+    },
+    {
+      key: 'parallelWorktrees',
+      label: 'Worktree 병렬',
+      active: Boolean(room.parallelWorktrees),
+      disabled: !hasWorkspace || busy,
+      onClick: () => saveRoomSettings({ parallelWorktrees: !room.parallelWorktrees }),
+    },
+    {
+      key: 'sound',
+      label: '알림음',
+      active: soundUi?.isEnabled?.() ?? true,
+      disabled: false,
+      onClick: () => {
+        soundUi?.toggle?.();
+        renderPermissionMenuExtras();
+      },
+    },
+  ];
+  const heading = node('p', 'permission-extras-title', '실행 옵션');
+  heading.setAttribute('aria-hidden', 'true');
+  const rows = defs.map(def => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'permission-extra-item' + (def.active ? ' is-on' : '');
+    btn.setAttribute('role', 'menuitemcheckbox');
+    btn.setAttribute('aria-checked', String(def.active));
+    btn.disabled = def.disabled;
+    btn.append(
+      node('span', 'permission-extra-label', def.label),
+      node('span', 'permission-extra-state', def.active ? '켬' : '끔'),
+    );
+    btn.addEventListener('click', def.onClick);
+    return btn;
+  });
+  box.replaceChildren(heading, ...rows);
 }
 
 function render(force = false) {
@@ -3307,16 +3485,10 @@ function render(force = false) {
   $('open-settings').hidden = room.demo;
   if ($('open-decisions')) $('open-decisions').hidden = room.demo;
   if ($('open-reputation')) $('open-reputation').hidden = room.demo;
-  const branchPill = $('git-branch-pill');
-  branchPill.hidden = !(gitInfo?.isGit && gitInfo.branch);
-  if (!branchPill.hidden) {
-    if (branchPill.dataset.branch !== gitInfo.branch) {
-      branchPill.dataset.branch = gitInfo.branch;
-      branchPill.replaceChildren(svgIcon('branch'), document.createTextNode(gitInfo.branch));
-    }
-  } else {
-    branchPill.dataset.branch = '';
-  }
+  gitQuickbarUi?.sync?.();
+  diffReviewUi?.renderReviewBar?.(room.id);
+  terminalUi?.sync?.();
+  syncTerminalToggle();
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
   $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
@@ -3336,6 +3508,8 @@ function render(force = false) {
   codeUi?.sync(studioTab);
   if (room && memoryRoomId !== room.id) fetchRoomMemory(room.id);
   renderFeed($('messages'), entries, scroll, follow, undefined, true);
+  renderRoomDiffRail();
+  syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages'));
   renderLiveTasks(follow);
   if ($('run-dialog').open) renderRunTaskStates();
   renderTask();
@@ -3517,8 +3691,15 @@ function connectRoom(id) {
     if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
     const nextRoom = JSON.parse(event.data);
     const prevStatus = room?.run?.status;
+    const prevAwait = Boolean(room?.run?.awaitingReply);
+    const prevPerms = room?.run?.mcpPermissions?.length || 0;
     const wasRunning = Boolean(room?.run);
     maybeNotify(room, nextRoom, notifyEnabled, { onToast: showAppToast });
+    if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial'].includes(nextRoom.run?.status)) {
+      soundUi?.playCompletion?.();
+    } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
+      soundUi?.playAttention?.();
+    }
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true);
@@ -3786,7 +3967,11 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   const content = textarea.value.trim();
   const staged = inRoom && !taskId ? composerExtras.getOutgoingAttachments() : [];
   const outgoingAttachments = staged.length ? staged : undefined;
-  if (!content && !outgoingAttachments?.length) return;
+  const stagedCitations = inRoom && !taskId ? (citationsUi?.getCitations(roomId) || []) : [];
+  if (!content && !outgoingAttachments?.length && !stagedCitations.length) return;
+  const outgoingText = stagedCitations.length
+    ? formatOutgoingWithCitations(stagedCitations, content || '첨부한 인용 · 터미널 출력을 확인해 주세요.')
+    : (content || '첨부 이미지를 확인해 주세요.');
   if (inRoom) {
     clearContinuation();
     composerExtras.hideMentionPopover();
@@ -3800,7 +3985,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   renderTask();
   try {
     const { runId } = await api(route(roomId) + '/message', {
-      text: content || '첨부 이미지를 확인해 주세요.',
+      text: outgoingText,
       mode,
       ...(preset && { preset }),
       taskId,
@@ -3813,6 +3998,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     if (outgoingAttachments && room?.id === roomId) {
       composerExtras.clearAttachments();
     }
+    if (stagedCitations.length) citationsUi?.clearCitations(roomId);
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
     if (room.id === roomId) {
       if (computerUse) computerOption.checked = false;
@@ -4324,6 +4510,7 @@ const mcpUi = createMcpController({
 });
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
+  getRooms: () => rooms,
   getQuickActions: () => {
     const actions = [
       { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
@@ -4332,8 +4519,14 @@ const searchUi = createSearchController({
       { label: '새 세션 만들기', hint: '프로젝트 또는 일반 세션 추가', keywords: 'new room session create 프로젝트 세션 방 만들기', run: () => $('open-create')?.click() },
       { label: '리모트 접속 · 폰 연결', hint: 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
       { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
-      { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 확인', keywords: 'usage accounts connections 사용량 계정', run: () => showUsage() },
-      { label: '데이터 백업 · 복구', hint: '스토리지 상태 · 백업 내려받기', keywords: 'storage backup 데이터 백업', run: () => storageUi.showStorage() },
+      { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 · 지원 능력 확인', keywords: 'usage accounts connections capabilities 사용량 계정', run: () => showUsage() },
+      { label: '데이터 백업 · 런타임 진단', hint: 'SQLite WAL · 세션 풀 · 이벤트 루프', keywords: 'storage backup diagnostics sqlite 데이터 백업 진단', run: () => storageUi.showStorage() },
+      {
+        label: '완료 · 승인 대기 알림음 켜기/끄기',
+        hint: soundUi.isEnabled() ? '현재: 켬' : '현재: 끔',
+        keywords: 'sound chime audio mute 알림음 소리',
+        run: () => { soundUi.toggle(); renderComposer(); },
+      },
       {
         label: '화면 테마 전환 (시스템 · 라이트 · 다크)',
         hint: `현재: ${savedTheme()}`,
@@ -4357,12 +4550,85 @@ const searchUi = createSearchController({
     ];
     if (room && !room.demo) {
       actions.unshift(
+        { label: '내장 터미널 열기/닫기 (⌘J)', hint: room.workspace || '폴더 필요', keywords: 'terminal shell cmd 터미널 명령', run: () => terminalUi.toggle() },
+        { label: '외부 CLI 세션 가져오기 (Claude · Codex)', hint: '터미널 세션을 방에 이어붙이기', keywords: 'adopt import claude codex session 세션 가져오기', run: () => orcaToolsUi.openAdoptSessionDialog() },
+        { label: 'SOUL.md · MEMORY.md 편집', hint: '에이전트 역할 · 장기 기억 문서', keywords: 'soul memory markdown 지침 메모리', run: () => orcaToolsUi.openWorkspaceHub('memory') },
+        { label: '방 스케줄 자동화 관리', hint: '매일 · 평일 · 매시간 자동 실행', keywords: 'automation schedule cron 자동화 스케줄', run: () => orcaToolsUi.openWorkspaceHub('automations') },
+        { label: '환경 진단 실행 (Doctor)', hint: 'Node · Git · gh · 3사 CLI 점검', keywords: 'doctor check diagnostics 환경 진단', run: () => { showUsage(); orcaToolsUi.runDoctor(); } },
         { label: '의사결정 해시 원장 열기', hint: 'SHA-256 무결성 · ADR 기록', keywords: 'decisions ledger adr sha256 원장', run: () => quorumUi.openDecisionLedger(room) },
         { label: '모델 평판 · 텔레메트리 열기', hint: 'model.id 가중치 · 초기화', keywords: 'reputation telemetry weights 평판', run: () => quorumUi.openReputationDialog() },
-        { label: '워크스페이스 설정 열기', hint: '폴더 · 규칙 · 자동 검증 명령', keywords: 'settings verify rules 설정 검증', run: () => openSettingsModal() },
+        { label: '워크스페이스 설정 열기', hint: '폴더 · 규칙 · 자동 검증 · 한도 자동복구', keywords: 'settings verify rules 설정 검증', run: () => openSettingsModal() },
       );
     }
     return actions;
+  },
+});
+const soundUi = createSoundController();
+const orcaToolsUi = createOrcaToolsController({
+  $, node, button, api, route, openModal,
+  getRoom: () => room,
+  onReloadRoom(nextRoom) {
+    if (nextRoom && room?.id === nextRoom.id) {
+      room = nextRoom;
+      render();
+    }
+  },
+});
+$('open-adopt-session')?.addEventListener('click', () => {
+  $('settings-dialog')?.close();
+  orcaToolsUi.openAdoptSessionDialog();
+});
+$('open-markdown-memory')?.addEventListener('click', () => {
+  $('settings-dialog')?.close();
+  orcaToolsUi.openWorkspaceHub('memory');
+});
+$('open-room-automations')?.addEventListener('click', () => {
+  $('settings-dialog')?.close();
+  orcaToolsUi.openWorkspaceHub('automations');
+});
+const citationsUi = createCitationsController({
+  $, node, button, copyText, statusText,
+  getRoomId: () => room?.id || '',
+  onChipChange({ focusDraft }) {
+    renderComposer();
+    if (focusDraft) $('draft')?.focus();
+  },
+});
+const diffReviewUi = createDiffReviewController({
+  $, node, button,
+  getRoomId: () => room?.id || '',
+  onApplyPrompt(prompt) {
+    if ($('run-dialog')?.open) $('run-dialog').close();
+    const draft = $('draft');
+    if (!draft) return;
+    if (composerTaskId) selectTarget('');
+    draft.value = draft.value ? `${draft.value.trimEnd()}\n\n${prompt}` : prompt;
+    fitDraft(draft);
+    if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
+    diffReviewUi.clearRoom(room?.id);
+    draft.focus();
+  },
+});
+const gitQuickbarUi = createGitQuickbarController({
+  $, node, button, svgIcon, api, route,
+  getRoom: () => room,
+  getGitInfo: () => gitInfo,
+  onOpenChanges: () => { setInspectorOpen(true); setStudioTab('history'); },
+  onOpenGitPanel: () => { setInspectorOpen(true); setStudioTab('code'); },
+  onOpenTerminal: () => terminalUi?.open?.(),
+  onStartReview: () => activateConsensusPreset('review', { prefill: true }),
+});
+const terminalUi = createTerminalDrawerController({
+  $, node, button, api, route,
+  getRoom: () => room,
+  onAttachOutput({ command, exitCode, output }) {
+    citationsUi.addCitation({ kind: 'terminal', command, exitCode, text: output });
+    renderComposer();
+    $('draft')?.focus();
+  },
+  onToggleState: () => {
+    syncTerminalToggle();
+    renderComposer();
   },
 });
 const composerExtras = createComposerExtras({
@@ -4556,6 +4822,10 @@ $('toggle-rooms').onclick = () => {
   }
   togglePanel('rooms');
 };
+$('toggle-terminal')?.addEventListener('click', () => {
+  terminalUi?.toggle?.();
+  syncTerminalToggle();
+});
 $('toggle-inspector').onclick = () => {
   if (window.innerWidth > 880) {
     setInspectorOpen(document.body.classList.contains('inspector-collapsed'));
@@ -4684,7 +4954,15 @@ for (const chip of document.querySelectorAll('[data-verify-preset]')) {
   });
 }
 
-$('scroll')?.addEventListener('scroll', updateJumpLatest, { passive: true });
+let railScrollRaf = 0;
+$('scroll')?.addEventListener('scroll', () => {
+  updateJumpLatest();
+  if (railScrollRaf) return;
+  railScrollRaf = requestAnimationFrame(() => {
+    railScrollRaf = 0;
+    syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
+  });
+}, { passive: true });
 $('chat-jump-latest')?.addEventListener('click', () => {
   const scroll = $('scroll');
   if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
@@ -4712,6 +4990,13 @@ document.addEventListener('keydown', event => {
       !document.querySelector('dialog[open]')) {
     event.preventDefault();
     searchUi.showRunSearch();
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+      event.key.toLowerCase() === 'j' && !event.isComposing && event.keyCode !== 229 &&
+      !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    terminalUi?.toggle?.();
     return;
   }
   if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {

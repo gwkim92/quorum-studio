@@ -135,7 +135,7 @@ function watchOverflow(scroller, frame) {
   requestAnimationFrame(update);
 }
 
-export function renderDiff(container, result, { onRestore, onExpand } = {}) {
+export function renderDiff(container, result, { onRestore, onExpand, comments = [], onAddComment, onRemoveComment } = {}) {
   if (!container) return;
   if (!result) {
     container.replaceChildren();
@@ -219,6 +219,42 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
   const widest = Math.max(0, ...numbered.map(line => Math.max(line.oldNo || 0, line.newNo || 0)));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(2, String(widest).length)));
   const fragment = document.createDocumentFragment();
+  const commentList = Array.isArray(comments) ? comments : [];
+  let activeCommentForm = null;
+
+  function openInlineForm(anchorRow, { lineNo, kind, code }) {
+    if (activeCommentForm) {
+      activeCommentForm.remove();
+      activeCommentForm = null;
+    }
+    const form = el('form', 'diff-comment-form');
+    const input = el('input', 'diff-comment-input');
+    input.type = 'text';
+    input.maxLength = 400;
+    input.placeholder = `${lineNo || ''}행 리뷰 코멘트를 입력하세요…`;
+    input.required = true;
+    const submit = el('button', 'primary diff-comment-submit', '추가');
+    submit.type = 'submit';
+    const cancel = el('button', 'quiet-button', '취소');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => {
+      form.remove();
+      activeCommentForm = null;
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const note = input.value.trim();
+      if (!note) return;
+      onAddComment?.({ path: result.path || '파일', lineNo, kind, code, note });
+      form.remove();
+      activeCommentForm = null;
+    });
+    form.append(input, submit, cancel);
+    anchorRow.after(form);
+    activeCommentForm = form;
+    input.focus();
+  }
+
   for (const { kind, text, oldNo, newNo, label } of numbered) {
     const row = el('div', 'diff-line ' + kind);
     let sign = '';
@@ -237,8 +273,35 @@ export function renderDiff(container, result, { onRestore, onExpand } = {}) {
     const newCell = el('span', 'diff-no is-new', newNo === null ? '' : String(newNo));
     oldCell.setAttribute('aria-hidden', 'true');
     newCell.setAttribute('aria-hidden', 'true');
+    const lineNo = newNo ?? oldNo;
     row.append(oldCell, newCell, el('span', 'diff-sign', sign), el('span', 'diff-text', content === '' ? ' ' : content));
+    if (typeof onAddComment === 'function' && lineNo && ['is-add', 'is-del', 'is-ctx'].includes(kind)) {
+      const addBtn = el('button', 'diff-comment-trigger', '+');
+      addBtn.type = 'button';
+      addBtn.title = `${lineNo}행에 리뷰 코멘트 달기`;
+      addBtn.setAttribute('aria-label', `${lineNo}행에 리뷰 코멘트 달기`);
+      addBtn.addEventListener('click', () => openInlineForm(row, { lineNo, kind, code: content }));
+      row.append(addBtn);
+    }
     fragment.append(row);
+
+    if (lineNo && commentList.length) {
+      const matched = commentList.filter(c => c.lineNo === lineNo && (!c.kind || c.kind === kind));
+      for (const comment of matched) {
+        const card = el('div', 'diff-inline-comment');
+        card.append(
+          el('span', 'diff-inline-comment-loc', `${comment.lineNo}행 리뷰`),
+          el('span', 'diff-inline-comment-note', comment.note),
+        );
+        if (typeof onRemoveComment === 'function') {
+          const del = el('button', 'quiet-button', '삭제');
+          del.type = 'button';
+          del.addEventListener('click', () => onRemoveComment(comment.id));
+          card.append(del);
+        }
+        fragment.append(card);
+      }
+    }
   }
   body.append(fragment);
   const frame = el('div', 'diff-scroll');
