@@ -9,11 +9,17 @@ import { collectDiffRailEntries } from '../public/diff-rail-ui.js';
 import { collectNeedsYouItems } from '../public/needs-you-ui.js';
 import { encodeClaudeProjectDir, listExternalSessions, readExternalSessionTranscript } from '../lib/session-adoption.js';
 import { loadProjectContext, readWorkspaceMarkdownDocs, writeWorkspaceMarkdownDoc } from '../lib/project-memory.js';
-import { addRoomAutomation, computeScheduleSlot, createAutomationScheduler, parseAutomationSchedule } from '../lib/automations.js';
+import { addRoomAutomation, computeScheduleSlot, createAutomationScheduler, parseAutomationSchedule, toggleRoomAutomation } from '../lib/automations.js';
 import { runEnvironmentDoctor } from '../lib/env-doctor.js';
 import { createHangWatchdog } from '../lib/hang-watchdog.js';
 import { createProviderSessionPool } from '../lib/provider-session-pool.js';
 import { runProvider } from '../lib/providers.js';
+import { gitProjectInfo } from '../lib/project-changes.js';
+import { getGitWorkflowStatus } from '../lib/git-workflow.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 test('screenshot-matched diff rail renders turns as dots and git-changed turns as pills + needs-you sorting', () => {
   const room = {
@@ -96,8 +102,21 @@ rl.on('line', line => {
     onTrace() {},
   };
 
-  const out1 = await runProvider('anti', { ...baseOpts, prompt: '첫 턴' });
-  const out2 = await runProvider('anti', { ...baseOpts, prompt: '둘째 턴', session: 'sess-anti-1' });
+  const out1 = await runProvider('anti', {
+    ...baseOpts,
+    prompt: '첫 턴',
+    capture: { dir: join(dir, 'captures', 'turn1'), mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 't1' } } },
+    browser: { dir: join(dir, 'browser', 'turn1'), mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 'b1' } } },
+    protocol: { mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 'p1' } }, tools: ['quorum_submit_decision'] },
+  });
+  const out2 = await runProvider('anti', {
+    ...baseOpts,
+    prompt: '둘째 턴 (다른 턴 MCP 토큰/폴더)',
+    session: 'sess-anti-1',
+    capture: { dir: join(dir, 'captures', 'turn2'), mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 't2' } } },
+    browser: { dir: join(dir, 'browser', 'turn2'), mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 'b2' } } },
+    protocol: { mcp: { command: process.execPath, args: ['mcp.js'], env: { TOKEN: 'p2' } }, tools: ['quorum_report_result'] },
+  });
   assert.match(out1, /풀링 응답 완료/);
   assert.match(out2, /풀링 응답 완료/);
   const stats = sessionPool.stats();
@@ -186,6 +205,14 @@ test('automations schedule parsing/dedup, env doctor, and hang watchdog behave d
   await scheduler.tick();
   assert.equal(triggerCount, 1);
 
+  const autoId = store.data.rooms[0].automations[0].id;
+  toggleRoomAutomation(store.data.rooms[0], autoId, false);
+  assert.equal(store.data.rooms[0].automations[0].enabled, false);
+  assert.throws(
+    () => addRoomAutomation({ id: 'nowork', demo: false, workspace: '' }, { name: '코드', schedule: 'hourly', mode: 'work', prompt: '고쳐' }),
+    err => err.status === 400,
+  );
+
   const doctor = await runEnvironmentDoctor({
     execCommand: async bin => ({ stdout: bin === 'git' ? 'git version 2.45.0\n' : 'Logged in to github.com account gwkim92\n', stderr: '' }),
   });
@@ -215,7 +242,7 @@ test('automations schedule parsing/dedup, env doctor, and hang watchdog behave d
 });
 
 test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond properly', async t => {
-  for (const file of ['diff-rail-ui.js', 'needs-you-ui.js', 'orca-tools-ui.js']) {
+  for (const file of ['diff-rail-ui.js', 'needs-you-ui.js', 'orca-tools-ui.js', 'gh-account-ui.js', 'sidebar-ui.js']) {
     const src = await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(
       src,
@@ -223,6 +250,31 @@ test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond pro
       `public/${file} violates strict CSP`,
     );
   }
+
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-git-counts-'));
+  t.after(async () => rm(repoDir, { recursive: true, force: true }));
+  await execFileAsync('git', ['init'], { cwd: repoDir });
+  await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  await writeFile(join(repoDir, 'tracked.txt'), 'v1\n', 'utf8');
+  await execFileAsync('git', ['add', 'tracked.txt'], { cwd: repoDir });
+  await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+  await writeFile(join(repoDir, 'tracked.txt'), 'v2\n', 'utf8');
+  await writeFile(join(repoDir, 'staged.txt'), 'new\n', 'utf8');
+  await execFileAsync('git', ['add', 'staged.txt'], { cwd: repoDir });
+  await writeFile(join(repoDir, 'untracked.txt'), 'u\n', 'utf8');
+
+  const gInfo = await gitProjectInfo(repoDir);
+  assert.equal(gInfo.isGit, true);
+  assert.equal(gInfo.dirtyCount, 3);
+  assert.equal(gInfo.changedCount, 3);
+  assert.equal(gInfo.stagedCount, 1);
+  assert.equal(gInfo.unstagedCount, 1);
+  assert.equal(gInfo.untrackedCount, 1);
+  const gWf = await getGitWorkflowStatus(repoDir);
+  assert.deepEqual(gWf.staged, ['staged.txt']);
+  assert.deepEqual(gWf.unstaged, ['tracked.txt']);
+  assert.deepEqual(gWf.untracked, ['untracked.txt']);
 
   const dir = await mkdtemp(join(tmpdir(), 'quorum-phase7-srv-'));
   const data = join(dir, 'data');
@@ -243,7 +295,7 @@ test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond pro
   const [output] = await once(child.stdout, 'data');
   const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
 
-  for (const asset of ['/diff-rail-ui.js', '/needs-you-ui.js', '/orca-tools-ui.js']) {
+  for (const asset of ['/diff-rail-ui.js', '/needs-you-ui.js', '/orca-tools-ui.js', '/gh-account-ui.js', '/sidebar-ui.js']) {
     const res = await fetch(base + asset);
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/javascript/);
@@ -272,6 +324,15 @@ test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond pro
   });
   assert.equal(autoAdd.status, 201);
   const autoBody = await autoAdd.json();
+  const toggleAuto = await fetch(`${base}/api/rooms/${room.id}/automations/toggle`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: autoBody.automation.id, enabled: false }),
+  });
+  assert.equal(toggleAuto.status, 200);
+  const toggleBody = await toggleAuto.json();
+  assert.equal(toggleBody.automation.enabled, false);
+
   const delAuto = await fetch(`${base}/api/rooms/${room.id}/automations/delete`, {
     method: 'POST',
     headers: { origin: base, 'content-type': 'application/json' },

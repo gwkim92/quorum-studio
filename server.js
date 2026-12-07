@@ -43,7 +43,7 @@ import {
   saveProjectMemory, saveProjectRule, writeWorkspaceMarkdownDoc,
 } from './lib/project-memory.js';
 import { listExternalSessions, readExternalSessionTranscript } from './lib/session-adoption.js';
-import { addRoomAutomation, createAutomationScheduler } from './lib/automations.js';
+import { addRoomAutomation, createAutomationScheduler, toggleRoomAutomation } from './lib/automations.js';
 import { runEnvironmentDoctor } from './lib/env-doctor.js';
 import { createHangWatchdog } from './lib/hang-watchdog.js';
 import { setSharedSession } from './lib/account-sessions.js';
@@ -130,6 +130,8 @@ const staticFiles = new Map([
   ['/diff-rail-ui.js', [join(publicDir, 'diff-rail-ui.js'), 'text/javascript; charset=utf-8']],
   ['/needs-you-ui.js', [join(publicDir, 'needs-you-ui.js'), 'text/javascript; charset=utf-8']],
   ['/orca-tools-ui.js', [join(publicDir, 'orca-tools-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/gh-account-ui.js', [join(publicDir, 'gh-account-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/sidebar-ui.js', [join(publicDir, 'sidebar-ui.js'), 'text/javascript; charset=utf-8']],
   ['/sound-ui.js', [join(publicDir, 'sound-ui.js'), 'text/javascript; charset=utf-8']],
   ['/git-quickbar-ui.js', [join(publicDir, 'git-quickbar-ui.js'), 'text/javascript; charset=utf-8']],
   ['/terminal-drawer-ui.js', [join(publicDir, 'terminal-drawer-ui.js'), 'text/javascript; charset=utf-8']],
@@ -795,7 +797,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -805,6 +807,7 @@ server.on('request', async (req, res) => {
     if (subLeaf && (action !== 'automations' || subLeaf !== 'trigger')) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (subAction === 'delete' && !['artifacts', 'automations'].includes(action)) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    if (subAction === 'toggle' && action !== 'automations') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const isAttachment = subAction && /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(subAction);
     const attachmentFile = isAttachment ? subAction : undefined;
     if (attachmentFile) {
@@ -812,7 +815,10 @@ server.on('request', async (req, res) => {
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
       const mime = imageMimeFromExt[ext];
       const file = await open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
-      if (!file || !mime) throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
+      if (!file || !mime) {
+        if (file) await file.close().catch(() => {});
+        throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
+      }
       streamFileHandle(file, res, mime);
       return;
     }
@@ -908,6 +914,13 @@ server.on('request', async (req, res) => {
       if (!automations) throw errorWith(503, '자동화 스케줄러가 준비되지 않았습니다.');
       const auto = await automations.triggerNow(room, subAction);
       return json(res, 200, { ok: true, automation: auto, room: clientRoom(room) });
+    }
+    if (req.method === 'POST' && action === 'automations' && subAction === 'toggle' && !subLeaf) {
+      const { id, enabled } = await body(req);
+      const auto = toggleRoomAutomation(room, id, enabled);
+      store.save();
+      broadcast(room);
+      return json(res, 200, { ok: true, automation: auto, automations: room.automations, room: clientRoom(room) });
     }
     if (req.method === 'POST' && action === 'automations' && subAction === 'delete' && !subLeaf) {
       const { id } = await body(req);

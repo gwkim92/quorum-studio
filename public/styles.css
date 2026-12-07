@@ -4126,6 +4126,21 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   pointer-events: auto;
   transform: translateY(-50%) translateX(0);
 }
+.diff-rail-item:nth-child(-n+3) .diff-rail-tooltip {
+  top: -4px;
+  transform: translateX(-4px);
+}
+.diff-rail-item:nth-child(-n+3):is(:hover, :focus-within) .diff-rail-tooltip {
+  transform: translateX(0);
+}
+.diff-rail-item:nth-last-child(-n+3):not(:nth-child(-n+3)) .diff-rail-tooltip {
+  top: auto;
+  bottom: -4px;
+  transform: translateX(-4px);
+}
+.diff-rail-item:nth-last-child(-n+3):not(:nth-child(-n+3)):is(:hover, :focus-within) .diff-rail-tooltip {
+  transform: translateX(0);
+}
 .diff-rail-tip-head {
   display: flex;
   align-items: baseline;
@@ -4423,6 +4438,16 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   margin: 0;
   font-size: 13px;
 }
+.automation-row.is-paused { opacity: .68; }
+.automation-paused-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--amber);
+}
+.automation-meta { font-size: 11px; margin: 0; }
 
 
 

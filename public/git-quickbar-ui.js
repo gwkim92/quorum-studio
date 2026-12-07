@@ -33,9 +33,9 @@ export function createGitQuickbarController({
       return;
     }
     const branch = lastWorkflow?.branch || gitInfo.branch || 'HEAD';
-    const stagedCount = lastWorkflow?.staged?.length ?? 0;
-    const unstagedCount = lastWorkflow?.unstaged?.length ?? 0;
-    const untrackedCount = lastWorkflow?.untracked?.length ?? 0;
+    const stagedCount = lastWorkflow?.staged?.length ?? gitInfo?.stagedCount ?? 0;
+    const unstagedCount = lastWorkflow?.unstaged?.length ?? gitInfo?.unstagedCount ?? 0;
+    const untrackedCount = lastWorkflow?.untracked?.length ?? gitInfo?.untrackedCount ?? 0;
 
     const head = node('div', 'git-quickbar-head');
     head.append(node('strong', 'git-quickbar-branch', branch));
@@ -117,7 +117,7 @@ export function createGitQuickbarController({
       hidePopover();
       return;
     }
-    const dirty = Number(gitInfo.dirtyCount || 0);
+    const dirty = Number(gitInfo.dirtyCount ?? gitInfo.changedCount ?? 0);
     const sig = `${gitInfo.branch}:${dirty}`;
     if (pill.dataset.branch !== sig) {
       pill.dataset.branch = sig;

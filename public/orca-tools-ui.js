@@ -13,6 +13,7 @@ export function createOrcaToolsController({
   openModal,
   getRoom,
   onReloadRoom,
+  showAppToast,
 }) {
   let activeHubTab = 'memory';
   let activeDocKind = 'soul';
@@ -97,6 +98,11 @@ export function createOrcaToolsController({
             });
             if (res.room) onReloadRoom?.(res.room);
             dlg.close();
+            showAppToast?.({
+              kind: 'done',
+              title: '외부 CLI 세션 연결 완료',
+              body: `${item.provider === 'claude' ? 'Claude Code' : 'Codex'} 세션을 현재 채팅방에 연결했습니다.`,
+            });
           } catch (error) {
             if (statusEl) statusEl.textContent = error.message || '세션 가져오기에 실패했습니다.';
             adoptBtn.disabled = false;
@@ -122,6 +128,13 @@ export function createOrcaToolsController({
     if (autoPane) autoPane.hidden = activeHubTab !== 'automations';
   }
 
+  function setDocEditorEnabled(enabled) {
+    const editor = $('md-doc-editor');
+    const saveBtn = $('md-doc-form')?.querySelector('[type="submit"]');
+    if (editor) editor.disabled = !enabled;
+    if (saveBtn) saveBtn.disabled = !enabled;
+  }
+
   function renderDocEditor() {
     for (const btn of document.querySelectorAll('#md-doc-tabs .md-doc-tab')) {
       const active = btn.dataset.docKind === activeDocKind;
@@ -139,9 +152,13 @@ export function createOrcaToolsController({
     const current = getRoom?.();
     const status = $('md-doc-status');
     if (!current || current.demo || !current.workspace) {
+      docsCache = { soul: { path: '.quorum/soul.md', content: '' }, memory: { path: '.quorum/memory.md', content: '' } };
+      renderDocEditor();
+      setDocEditorEnabled(false);
       if (status) status.textContent = '프로젝트 폴더가 지정된 방에서만 SOUL.md / MEMORY.md를 편집할 수 있습니다.';
       return;
     }
+    setDocEditorEnabled(true);
     if (status) status.textContent = '문서를 불러오는 중…';
     try {
       const data = await api(route(current.id) + '/markdown-memory');
@@ -166,15 +183,36 @@ export function createOrcaToolsController({
       const items = data.automations || [];
       if (empty) empty.hidden = items.length > 0;
       list.replaceChildren(...items.map(item => {
-        const li = node('li', 'automation-row');
+        const paused = item.enabled === false;
+        const li = node('li', 'automation-row' + (paused ? ' is-paused' : ''));
         const info = node('div', 'automation-info');
         const title = node('div', 'automation-title');
         title.append(
           node('strong', '', item.name),
           node('span', 'automation-schedule', item.schedule),
         );
-        info.append(title, node('p', 'automation-prompt field-hint', item.prompt));
+        if (paused) title.append(node('span', 'automation-paused-tag', '일시정지'));
+        const metaParts = [`실행 ${item.runCount || 0}회`];
+        if (item.lastRunAt) {
+          const ts = Date.parse(item.lastRunAt);
+          if (Number.isFinite(ts)) metaParts.push('최근 ' + new Date(ts).toLocaleString('ko-KR'));
+        }
+        info.append(
+          title,
+          node('p', 'automation-prompt field-hint', item.prompt),
+          node('p', 'automation-meta field-hint', metaParts.join(' · ')),
+        );
         const actions = node('div', 'automation-actions');
+        const toggleBtn = button('quiet-button', paused ? '재개' : '일시정지', async () => {
+          toggleBtn.disabled = true;
+          try {
+            const res = await api(`${route(current.id)}/automations/toggle`, { id: item.id, enabled: paused });
+            if (res.room) onReloadRoom?.(res.room);
+            await loadAutomations();
+          } finally {
+            toggleBtn.disabled = false;
+          }
+        });
         const runBtn = button('quiet-button', '지금 실행', async () => {
           runBtn.disabled = true;
           try {
@@ -192,7 +230,7 @@ export function createOrcaToolsController({
           await api(`${route(current.id)}/automations/delete`, { id: item.id });
           await loadAutomations();
         });
-        actions.append(runBtn, delBtn);
+        actions.append(toggleBtn, runBtn, delBtn);
         li.append(info, actions);
         return li;
       }));
@@ -243,6 +281,7 @@ export function createOrcaToolsController({
       docsCache[activeDocKind] = { path: res.path, content: editor.value };
       if (res.room) onReloadRoom?.(res.room);
       if (status) status.textContent = `저장 완료: ${res.path}`;
+      showAppToast?.({ kind: 'done', title: '지침 문서 저장됨', body: `${res.path} 업데이트 완료` });
     } catch (error) {
       if (status) status.textContent = error.message || '저장에 실패했습니다.';
     }

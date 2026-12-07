@@ -29,6 +29,8 @@ import { createDiffReviewController, isTestFilePath } from './diff-review-ui.js'
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
+import { createGhAccountController } from './gh-account-ui.js';
+import { createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
@@ -53,122 +55,11 @@ function fitDraft(textarea = $('draft')) {
 
 // 메시지마다 붙는 동작 목록(popover)의 id 번호입니다.
 let messageActionSeq = 0;
-let ghAccountsState = { available: false, accounts: [] };
 
-function ghOptionEntries() {
-  const saved = typeof room?.ghAccount === 'string' ? room.ghAccount.trim() : '';
-  const list = [...ghAccountsState.accounts];
-  if (saved && !list.some(item => item.account === saved)) {
-    list.push({ account: saved, host: 'github.com', active: false, missing: true });
-  }
-  return list;
-}
-
-function populateGhSelect(select, defaultLabel) {
-  if (!select) return;
-  const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
-  const nodes = [];
-  const def = document.createElement('option');
-  def.value = '';
-  def.textContent = defaultLabel;
-  nodes.push(def);
-  for (const item of ghOptionEntries()) {
-    const opt = document.createElement('option');
-    opt.value = item.account;
-    opt.textContent = item.active ? `${item.account} (시스템 기본)` : item.missing ? `${item.account} (저장됨)` : item.account;
-    nodes.push(opt);
-  }
-  select.replaceChildren(...nodes);
-  select.value = current;
-}
-
-function renderGhAccountMenu() {
-  const menu = $('gh-account-menu');
-  if (!menu) return;
-  const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
-  const disabled = !room || room.demo || !room.workspace || sending;
-  const title = document.createElement('p');
-  title.className = 'gh-account-menu-title';
-  title.setAttribute('aria-hidden', 'true');
-  title.textContent = 'GitHub (gh) 계정';
-  const items = [
-    { account: '', name: '기본 계정 (시스템 설정)', hint: '터미널에 활성화된 기본 gh 계정을 사용합니다.' },
-    ...ghOptionEntries().map(entry => ({
-      account: entry.account,
-      name: entry.account,
-      hint: entry.active ? `${entry.host} · 현재 시스템 기본 계정` : entry.missing ? '이 방에 지정된 계정 (현재 gh 로그인 목록 미확인)' : `${entry.host} · 이 방의 명령에만 주입`,
-    })),
-  ];
-  const children = [title];
-  for (const entry of items) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'gh-account-menu-item';
-    btn.setAttribute('role', 'menuitemradio');
-    btn.setAttribute('aria-checked', String(current === entry.account));
-    btn.dataset.ghAccount = entry.account;
-    btn.disabled = disabled;
-    const nameEl = document.createElement('span');
-    nameEl.className = 'gh-account-menu-name';
-    nameEl.textContent = entry.name;
-    const hintEl = document.createElement('span');
-    hintEl.className = 'gh-account-menu-hint';
-    hintEl.textContent = entry.hint;
-    btn.append(nameEl, hintEl);
-    btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      $('gh-account-menu')?.hidePopover();
-      $('composer-gh-account')?.focus();
-      if (entry.account !== (room?.ghAccount || '')) {
-        saveRoomSettings({ ghAccount: entry.account });
-      }
-    });
-    children.push(btn);
-  }
-  menu.replaceChildren(...children);
-}
-
-function renderGhAccountControls() {
-  const entries = ghOptionEntries();
-  const hasWorkspace = Boolean(room && !room.demo && room.workspace);
-  const canChoose = hasWorkspace && entries.length > 0;
-  const current = hasWorkspace && typeof room?.ghAccount === 'string' ? room.ghAccount : '';
-
-  const teamWrap = $('team-gh-account-wrap');
-  const teamSelect = $('team-gh-account');
-  if (teamWrap && teamSelect) {
-    teamWrap.hidden = !canChoose;
-    populateGhSelect(teamSelect, '기본 계정');
-    teamSelect.disabled = !canChoose || sending;
-  }
-
-  const btn = $('composer-gh-account');
-  const label = $('composer-gh-account-label');
-  if (btn) {
-    btn.hidden = !canChoose;
-    btn.disabled = !canChoose || sending;
-    btn.classList.toggle('is-custom', Boolean(current));
-    btn.setAttribute('aria-label', 'GitHub (gh) 계정: ' + (current || '기본 계정'));
-    if (label) label.textContent = current || 'gh 기본';
-  }
-  renderGhAccountMenu();
-  populateGhSelect($('settings-gh-account'), '기본 계정 (시스템 설정)');
-  populateGhSelect($('create-gh-account'), '기본 계정 (시스템 설정)');
-}
-
-async function loadGhAccounts() {
-  if (staticPreview) return;
-  try {
-    const res = await api('/api/gh/accounts');
-    if (res && typeof res === 'object') {
-      ghAccountsState = {
-        available: Boolean(res.available),
-        accounts: Array.isArray(res.accounts) ? res.accounts : [],
-      };
-      renderGhAccountControls();
-    }
-  } catch {}
-}
+let ghAccountUi;
+const populateGhSelect = (select, defaultLabel) => ghAccountUi?.populateGhSelect(select, defaultLabel);
+const renderGhAccountControls = () => ghAccountUi?.renderGhAccountControls();
+const loadGhAccounts = () => ghAccountUi?.loadGhAccounts();
 
 // + 버튼 뒤에 모은 입력 도구 목록(멘션·이미지·컴퓨터 사용)이 열려 있으면 닫습니다.
 // 4차(D)부터 모든 폭에서 + 버튼 뒤에 두므로, 입력 상자 폭에 따라 펼치고 접던 확인은 없앴습니다.
@@ -615,278 +506,14 @@ function setStudioTab(tab) {
   previewUi?.sync(tab);
 }
 
-function sidebarSvg(paths, className) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('width', '14');
-  svg.setAttribute('height', '14');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.5');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  if (className) svg.setAttribute('class', className);
-  for (const d of paths) {
-    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    p.setAttribute('d', d);
-    svg.append(p);
-  }
-  return svg;
-}
-
 const relativeAge = iso => formatRelativeAge(iso, t);
 
-function renderSessionLink(value, isDemo = false) {
-  const link = button('room-link', undefined, () => selectRoom(value.id));
-  link.dataset.roomId = value.id;
-  const dot = node('span', 'session-dot ' + sessionDotClass(value));
-  dot.setAttribute('aria-hidden', 'true');
-  const title = node('span', 'room-name', value.name);
-  link.append(dot, title);
-  const attention = attentionLabels[value.attention];
-  if (['running', 'stopping'].includes(value.status)) {
-    link.append(node('span', 'room-activity', '진행 중'));
-    if (value.attention === 'approval') link.append(node('span', 'room-attention is-approval', attention));
-  } else if (attention) {
-    link.append(node('span', 'room-attention is-' + value.attention, attention));
-  } else if (value.pendingPlan) {
-    link.append(node('span', 'room-activity', '계획 대기'));
-  } else if (isDemo) {
-    link.append(node('span', 'room-demo', '데모'));
-  } else {
-    const age = relativeAge(value.updatedAt);
-    if (age) link.append(node('span', 'session-time', age));
-  }
-  if (room?.id === value.id) link.setAttribute('aria-current', 'page');
-  return link;
-}
-
-function collectProjects() {
-  const byKey = new Map();
-  for (let i = 0; i < rooms.length; i += 1) {
-    const item = rooms[i];
-    if (item.demo) continue;
-    const key = projectKeyForRoom(item);
-    let group = byKey.get(key);
-    if (!group) {
-      group = {
-        key,
-        workspace: item.workspace || '',
-        rawName: '',
-        sessions: [],
-        order: i,
-      };
-      byKey.set(key, group);
-    }
-    if (item.projectName) group.rawName = item.projectName;
-    group.sessions.push({ item, index: i });
-  }
-  const rankSession = entry => {
-    const running = ['running', 'stopping'].includes(entry.item.status) ? 1 : 0;
-    const ts = Date.parse(entry.item.updatedAt || '') || 0;
-    return { running, ts };
-  };
-  const groups = [...byKey.values()].map(group => {
-    group.sessions.sort((a, b) => {
-      const ra = rankSession(a);
-      const rb = rankSession(b);
-      if (ra.running !== rb.running) return rb.running - ra.running;
-      if (ra.ts !== rb.ts) return rb.ts - ra.ts;
-      return a.index - b.index;
-    });
-    const sessions = group.sessions.map(e => e.item);
-    const latest = rankSession(group.sessions[0]);
-    const name = group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup');
-    const hasRunning = sessions.some(s => ['running', 'stopping'].includes(s.status));
-    const urgent = sessions.find(s => s.attention === 'approval')?.attention
-      || sessions.find(s => s.attention === 'reply')?.attention
-      || sessions.find(s => s.attention === 'failed')?.attention
-      || '';
-    const sample = sessions[0];
-    return {
-      key: group.key,
-      workspace: group.workspace,
-      name,
-      hasCustomName: Boolean(group.rawName),
-      sessions,
-      hasRunning,
-      urgent,
-      coordinator: sample?.coordinator || 'codex',
-      ghAccount: sample?.ghAccount || '',
-      score: latest,
-      order: group.order,
-    };
-  });
-  groups.sort((a, b) => {
-    const aGeneral = a.key === '__general__' ? 1 : 0;
-    const bGeneral = b.key === '__general__' ? 1 : 0;
-    if (aGeneral !== bGeneral) return aGeneral - bGeneral;
-    if (a.score.running !== b.score.running) return b.score.running - a.score.running;
-    if (a.score.ts !== b.score.ts) return b.score.ts - a.score.ts;
-    return a.order - b.order;
-  });
-  return groups;
-}
-
-function openProjectRename(group) {
-  if (!group?.workspace) return;
-  const form = $('project-rename-form');
-  form.elements.workspace.value = group.workspace;
-  form.elements.name.value = group.hasCustomName ? group.name : '';
-  form.elements.name.placeholder = `기본값: ${pathBase(group.workspace)}`;
-  $('project-rename-path').textContent = group.workspace;
-  $('project-rename-error').textContent = '';
-  openModal($('project-rename-dialog'));
-  form.elements.name.focus();
-}
-
-function renderCreateProjectPicks(selectedWorkspace) {
-  const box = $('create-project-picks');
-  if (!box) return;
-  const projects = collectProjects().filter(g => g.workspace);
-  if (!projects.length) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  box.hidden = false;
-  const form = $('create-form');
-  const setSelection = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
-    form.elements.workspace.value = workspace;
-    if (coordinator) form.elements.coordinator.value = coordinator;
-    if (form.elements.ghAccount && ghAccount !== undefined) form.elements.ghAccount.value = ghAccount;
-    $('create-title').textContent = projectName ? `새 세션 · ${projectName}` : '새 세션';
-    for (const chip of box.querySelectorAll('.project-pick-chip')) {
-      chip.classList.toggle('is-active', chip.dataset.workspace === workspace);
-    }
-  };
-  const chips = projects.map(p => {
-    const chip = button('project-pick-chip' + (selectedWorkspace === p.workspace ? ' is-active' : ''), p.name, () => {
-      setSelection(p.workspace, p.name, p.coordinator, p.ghAccount);
-    });
-    chip.dataset.workspace = p.workspace;
-    chip.title = p.workspace;
-    return chip;
-  });
-  const noneChip = button('project-pick-chip' + (!selectedWorkspace ? ' is-active' : ''), '폴더 없음', () => {
-    setSelection('', '', '', '');
-  });
-  noneChip.dataset.workspace = '';
-  box.replaceChildren(...chips, noneChip);
-}
-
-function openCreateSession({ workspace = '', coordinator = '', ghAccount = '', projectName = '' } = {}) {
-  const form = $('create-form');
-  form.reset();
-  form.elements.workspace.value = workspace || '';
-  if (coordinator && agentIds.includes(coordinator)) form.elements.coordinator.value = coordinator;
-  if (form.elements.ghAccount) form.elements.ghAccount.value = ghAccount || '';
-  const resolvedName = projectName || (workspace ? (collectProjects().find(p => p.workspace === workspace)?.name || pathBase(workspace)) : '');
-  $('create-title').textContent = resolvedName ? `새 세션 · ${resolvedName}` : '새 세션';
-  $('create-error').textContent = '';
-  renderCreateProjectPicks(workspace || '');
-  openModal($('create-dialog'));
-  form.elements.name.focus();
-}
-
-function renderRooms() {
-  renderNeedsYouInbox({
-    container: $('needs-you-inbox'),
-    rooms,
-    activeRoomId: room?.id || '',
-    node,
-    onSelectRoom: id => {
-      if (id) selectRoom(id);
-    },
-  });
-  const list = $('rooms');
-  const previousFocus = list.contains(document.activeElement) && document.activeElement.dataset.roomId;
-  const groups = collectProjects();
-  const demoRooms = rooms.filter(item => item.demo);
-  const children = groups.map(group => {
-    const collapsed = collapsedProjects.has(group.key);
-    const hasActive = group.sessions.some(item => item.id === room?.id);
-    const section = node('section', 'project-group' + (collapsed ? ' is-collapsed' : '') + (hasActive ? ' has-active' : ''));
-    section.dataset.projectKey = group.key;
-
-    const head = node('div', 'project-header');
-    const toggle = button('project-toggle', undefined, () => {
-      if (collapsedProjects.has(group.key)) collapsedProjects.delete(group.key);
-      else collapsedProjects.add(group.key);
-      saveCollapsedProjects();
-      renderRooms();
-    });
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.title = group.workspace ? `${group.name} (${group.workspace})` : group.name;
-    const chevron = sidebarSvg(['M6 4.5 9.5 8 6 11.5'], 'project-chevron');
-    const folderIcon = group.workspace
-      ? sidebarSvg(['M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.3 1.5h5.1a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25z'], 'project-folder-icon')
-      : sidebarSvg(['M3 4.25h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H6.5L3.5 13.75v-2H3a1 1 0 0 1-1-1v-5.5a1 1 0 0 1 1-1Z'], 'project-folder-icon');
-    const label = node('span', 'project-name', group.name);
-    toggle.append(chevron, folderIcon, label);
-    if (collapsed && (group.hasRunning || group.urgent)) {
-      const stateDot = node('span', 'session-dot ' + (group.hasRunning ? 'is-running' : 'is-' + group.urgent));
-      stateDot.setAttribute('aria-hidden', 'true');
-      toggle.append(stateDot);
-    }
-
-    const actions = node('div', 'project-actions');
-    if (group.workspace) {
-      const renameBtn = button('project-action-btn', undefined, () => openProjectRename(group));
-      renameBtn.append(sidebarSvg(['M10.75 2.75 13.25 5.25 6 12.5H3.5V10z']));
-      renameBtn.setAttribute('aria-label', `${group.name} 프로젝트 이름 변경`);
-      renameBtn.title = '프로젝트 이름 변경';
-      actions.append(renameBtn);
-    }
-    const addBtn = button('project-action-btn', undefined, () => openCreateSession({
-      workspace: group.workspace,
-      coordinator: group.coordinator,
-      ghAccount: group.ghAccount,
-      projectName: group.workspace ? group.name : '',
-    }));
-    addBtn.append(sidebarSvg(['M8 3.25v9.5M3.25 8h9.5']));
-    addBtn.setAttribute('aria-label', `${group.name}에 새 세션 추가`);
-    addBtn.title = '새 세션 추가';
-    actions.append(addBtn);
-
-    head.append(toggle, actions);
-    section.append(head);
-
-    const sessionsBox = node('div', 'project-sessions');
-    sessionsBox.hidden = collapsed;
-    sessionsBox.replaceChildren(...group.sessions.map(item => renderSessionLink(item, false)));
-    section.append(sessionsBox);
-    return section;
-  });
-
-  if (demoRooms.length) {
-    const divider = node('div', 'rooms-divider');
-    divider.setAttribute('role', 'separator');
-    children.push(divider);
-    for (const demoRoom of demoRooms) children.push(renderSessionLink(demoRoom, true));
-  }
-
-  list.replaceChildren(...children);
-  if (previousFocus) list.querySelector('[data-room-id="' + CSS.escape(previousFocus) + '"]')?.focus();
-  const wsList = $('recent-workspaces');
-  if (wsList) {
-    const uniquePaths = [...new Set(rooms.filter(r => !r.demo && r.workspace).map(r => r.workspace))];
-    wsList.replaceChildren(...uniquePaths.map(p => {
-      const opt = document.createElement('option');
-      opt.value = p;
-      return opt;
-    }));
-  }
-}
-
-function updateRoomSummary(summary) {
-  const index = rooms.findIndex(item => item.id === summary.id);
-  if (index === -1) rooms.unshift(summary);
-  else if (JSON.stringify(rooms[index]) === JSON.stringify(summary)) return;
-  else rooms[index] = summary;
-  renderRooms();
-}
+let sidebarUi;
+const collectProjects = () => sidebarUi?.collectProjects() || [];
+const renderCreateProjectPicks = selectedWorkspace => sidebarUi?.renderCreateProjectPicks(selectedWorkspace);
+const openCreateSession = opts => sidebarUi?.openCreateSession(opts);
+const renderRooms = () => sidebarUi?.renderRooms();
+const updateRoomSummary = summary => sidebarUi?.updateRoomSummary(summary);
 
 // 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
 // 누른 말풍선에 is-revealed를 붙이고, 그 메시지 밖을 누르면 뗍니다. 버튼은 늘 탭 순서·화면 읽기 프로그램에 남습니다.
@@ -3563,6 +3190,15 @@ function applyRoomDelta(delta) {
     scheduleLiveRender();
     return;
   }
+  if (delta.type === 'stall') {
+    showAppToast({
+      kind: 'partial',
+      title: '에이전트 응답 지연',
+      body: `${people[delta.agent]?.name || delta.agent} 응답이 오래 지연되고 있습니다. 필요하면 중단 후 다시 시도하세요.`,
+    });
+    scheduleLiveRender();
+    return;
+  }
   if (delta.type === 'activity') scheduleLiveRender();
 }
 
@@ -4564,9 +4200,26 @@ const searchUi = createSearchController({
   },
 });
 const soundUi = createSoundController();
+ghAccountUi = createGhAccountController({
+  $, api,
+  getRoom: () => room,
+  isSending: () => sending,
+  isStaticPreview: () => staticPreview,
+  saveRoomSettings,
+  endpoint: '/api/gh/accounts',
+});
+sidebarUi = createSidebarController({
+  $, node, button, openModal, t, pathBase, relativeAge, attentionLabels,
+  sessionDotClass, agentIds, collapsedProjects, saveCollapsedProjects,
+  projectKeyForRoom, renderNeedsYouInbox,
+  getRooms: () => rooms,
+  getRoom: () => room,
+  selectRoom,
+});
 const orcaToolsUi = createOrcaToolsController({
   $, node, button, api, route, openModal,
   getRoom: () => room,
+  showAppToast,
   onReloadRoom(nextRoom) {
     if (nextRoom && room?.id === nextRoom.id) {
       room = nextRoom;
@@ -5527,25 +5180,6 @@ $('team-full-access')?.addEventListener('change', event => {
 });
 $('team-gh-account')?.addEventListener('change', event => {
   saveRoomSettings({ ghAccount: event.currentTarget.value });
-});
-const ghAccountMenuItems = () => [...($('gh-account-menu')?.querySelectorAll('.gh-account-menu-item') || [])].filter(item => !item.disabled);
-$('gh-account-menu')?.addEventListener('toggle', event => {
-  const open = event.newState === 'open';
-  $('composer-gh-account')?.setAttribute('aria-expanded', String(open));
-  if (open) {
-    const items = ghAccountMenuItems();
-    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
-  } else if (document.activeElement === document.body || $('gh-account-menu')?.contains(document.activeElement)) {
-    $('composer-gh-account')?.focus();
-  }
-});
-$('gh-account-menu')?.addEventListener('keydown', event => {
-  const items = ghAccountMenuItems();
-  const index = items.indexOf(document.activeElement);
-  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
-  if (next === undefined || !items.length) return;
-  event.preventDefault();
-  items[(next + items.length) % items.length].focus();
 });
 const permissionMenuItems = () => [...($('permission-menu')?.querySelectorAll('.permission-menu-item') || [])].filter(item => !item.disabled);
 $('permission-menu')?.addEventListener('toggle', event => {
