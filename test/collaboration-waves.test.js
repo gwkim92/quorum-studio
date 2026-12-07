@@ -10,6 +10,7 @@ import {
   createCollaboration, decisionInstructions, recentSoloStreak,
 } from '../lib/collaboration.js';
 import { snapshotProject } from '../lib/project-changes.js';
+import { createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
 import { openStore } from '../lib/store.js';
 
 const execFileAsync = promisify(execFile);
@@ -388,5 +389,29 @@ test('parallelWorktrees + computerUse: implement wave isolates worktrees & auto-
   assert.equal(antiRun.cwd, repoDir, 'verify 과제는 병합된 메인 폴더에서 실행된다');
   assert.equal(existsSync(join(repoDir, 'a.js')), true);
   assert.equal(existsSync(join(repoDir, 'b.js')), true);
+});
+
+test('git-checkpoints: preexisting untracked files in main checkout do not block createTaskWorktree or mergeWorktree', async t => {
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-wt-untracked-'));
+  t.after(() => rm(repoDir, { recursive: true, force: true }));
+  await initRepo(repoDir);
+  await writeFile(join(repoDir, 'qa-screenshot.png'), 'untracked');
+
+  const wt = await createTaskWorktree(repoDir, 'wt-untracked');
+  t.after(() => removeTaskWorktree(repoDir, wt.root, wt.branch));
+  await writeFile(join(wt.path, 'feature.js'), 'export const ok = true;\n');
+  await git(wt.root, 'add', 'feature.js');
+  await git(wt.root, 'commit', '-m', 'add feature');
+
+  const mergeState = await worktreeMergeStatus(repoDir, wt.root);
+  assert.equal(mergeState.dirtyMain, false);
+  assert.equal(mergeState.canMerge, true);
+  const merged = await mergeWorktree(repoDir, wt.root);
+  assert.equal(merged.merged, true);
+  assert.equal(existsSync(join(repoDir, 'feature.js')), true);
+
+  // Dirty tracked file still safely blocks createTaskWorktree
+  await writeFile(join(repoDir, 'README.md'), 'dirty tracked edit\n');
+  await assert.rejects(() => createTaskWorktree(repoDir, 'wt-dirty'), /커밋되지 않은 변경/);
 });
 

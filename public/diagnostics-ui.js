@@ -1,4 +1,4 @@
-// Runtime diagnostics & provider capability formatting (strict CSP: zero innerHTML/style).
+// Runtime diagnostics & provider capability formatting (strict CSP: DOM APIs only).
 
 export function formatDiagnosticsRows(diag) {
   if (!diag || typeof diag !== 'object') return [];

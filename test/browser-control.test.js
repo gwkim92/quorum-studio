@@ -243,3 +243,94 @@ setInterval(() => {}, 1000);
   assert.equal(service.activeRoomBrowsers(), 0);
   assert.equal(await service.closeRoom('room-1'), false);
 });
+
+test('browser-control headed recovery: relaunches Chrome automatically if user closes tab/window on macOS while process stays alive', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-brw-recover-'));
+  const fakeChrome = join(dir, 'fake-chrome');
+  const launchedLog = join(dir, 'launches.log');
+  await writeFile(fakeChrome, `#!/usr/bin/env node
+import { appendFileSync, createReadStream, createWriteStream } from 'node:fs';
+appendFileSync(${JSON.stringify(launchedLog)}, 'spawn\\n');
+const pipeIn = createReadStream(null, { fd: 3 });
+const pipeOut = createWriteStream(null, { fd: 4 });
+let buf = Buffer.alloc(0);
+let closedTarget = false;
+const send = msg => pipeOut.write(Buffer.concat([Buffer.from(JSON.stringify(msg)), Buffer.from([0])]));
+const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+pipeIn.on('data', chunk => {
+  buf = Buffer.concat([buf, chunk]);
+  for (let end = buf.indexOf(0); end >= 0; end = buf.indexOf(0)) {
+    const msg = JSON.parse(buf.subarray(0, end).toString('utf8'));
+    buf = buf.subarray(end + 1);
+    if (msg.method === 'Target.getTargetInfo' && closedTarget) {
+      send({ id: msg.id, error: { code: -32602, message: 'No target with given id found' } });
+      continue;
+    }
+    if (msg.method === 'Runtime.evaluate' && String(msg.params?.expression || '').includes('__simulateWindowClose')) {
+      closedTarget = true;
+      send({ id: msg.id, result: { result: { value: true } }, sessionId: msg.sessionId });
+      send({ method: 'Target.targetDestroyed', params: { targetId: 'tab-1' } });
+      continue;
+    }
+    const res = msg.method === 'Target.getTargets' ? { targetInfos: [{ targetId: 'tab-1', type: 'page' }] }
+      : msg.method === 'Target.attachToTarget' ? { sessionId: 'sess-1' }
+      : msg.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'f1' } } }
+      : msg.method === 'Page.captureScreenshot' ? { data: pngB64 }
+      : msg.method === 'Runtime.evaluate' ? { result: { value: { title: 'Headed', url: 'http://127.0.0.1:4001/', text: 'ok', interactive: [] } } }
+      : msg.method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'http://127.0.0.1:4001/' }] }
+      : {};
+    send({ id: msg.id, result: res, ...(msg.sessionId && { sessionId: msg.sessionId }) });
+    if (msg.method === 'Page.navigate') {
+      send({ method: 'Page.loadEventFired', params: {}, sessionId: msg.sessionId });
+    }
+    if (msg.method === 'Browser.close') process.exit(0);
+  }
+});
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
+
+  let apiPort = 0;
+  const service = createBrowserService({
+    dataDir: dir,
+    endpoint: () => `http://127.0.0.1:${apiPort}/api/browser`,
+    blockedPorts: () => [apiPort],
+    chromeBin: fakeChrome,
+  });
+  const srv = createServer((req, res) => service.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  apiPort = srv.address().port;
+  t.after(async () => {
+    await service.closeAll();
+    srv.closeAllConnections?.();
+    srv.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const callTool = async (token, tool, args = {}) => {
+    const r = await fetch(`http://127.0.0.1:${apiPort}/api/browser`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ tool, args }),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  const s1 = await service.open({ label: 'codex', roomId: 'room-rec', headed: true });
+  assert.equal((await callTool(s1.token, 'quorum_browser_open', { url: 'http://127.0.0.1:4001/' })).status, 200);
+  assert.equal(service.activeRoomBrowsers(), 1);
+  // Trigger Target.targetDestroyed while fake Chrome process stays alive (simulating macOS closed window)
+  assert.equal((await callTool(s1.token, 'quorum_browser_eval', { expression: '__simulateWindowClose' })).status, 200);
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(service.activeRoomBrowsers(), 0, 'destroyed target is evicted from active room browser pool');
+  await s1.close();
+
+  // Next turn recovers transparently and launches a fresh Chrome instance
+  const s2 = await service.open({ label: 'anti', roomId: 'room-rec', headed: true });
+  assert.equal((await callTool(s2.token, 'quorum_browser_open', { url: 'http://127.0.0.1:4001/' })).status, 200);
+  assert.equal(service.activeRoomBrowsers(), 1);
+  await s2.close();
+
+  const launches = (await (await import('node:fs/promises')).readFile(launchedLog, 'utf8')).trim().split('\n');
+  assert.equal(launches.length, 2, 'relaunches Chrome cleanly after window close');
+});

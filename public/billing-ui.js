@@ -1,4 +1,4 @@
-// Billing countdown & card rendering (strict CSP: zero innerHTML, zero inline style).
+// Billing countdown & card rendering (strict CSP: DOM APIs only, no raw HTML or inline styles).
 
 export function billingCountdown(entry, now = new Date()) {
   if (!entry) return null;

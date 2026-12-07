@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createTurnProtocolService, protocolClaudeTool } from '../lib/turn-protocol-mcp.js';
-import { claudeArgs, isCaptureCall } from '../lib/providers.js';
+import { claudeArgs, isCaptureCall, withCaptureServer } from '../lib/providers.js';
 import { createCollaboration, checkDecision, sanitizeVisibleReply, stripInternalTags, unwrapProtocolJson } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { captureScript } from '../lib/screen-capture.js';
@@ -415,4 +415,16 @@ test('단일 출력 정제기: direct 턴의 프로토콜 JSON·태그 누수는
   await until(() => room.run?.status === 'done');
   const reply = room.messages.findLast(m => m.author === 'codex');
   assert.equal(reply.text, '읽기 전용 응답입니다.');
+});
+
+test('withCaptureServer forwards protocol MCP tools to Antigravity sessions', () => {
+  const service = createTurnProtocolService({ endpoint: () => 'http://127.0.0.1:4387/api/protocol' });
+  const protoSession = service.open({ tools: ['quorum_report_result', 'quorum_update_brief'] });
+  const servers = withCaptureServer([], null, null, null, null, null, protoSession);
+  const quorum = servers.find(s => s.name === 'quorum');
+  assert.ok(quorum);
+  const envMap = Object.fromEntries(quorum.env.map(item => [item.name, item.value]));
+  assert.equal(envMap.QUORUM_PROTOCOL_URL, 'http://127.0.0.1:4387/api/protocol');
+  assert.equal(envMap.QUORUM_PROTOCOL_TOOLS, 'quorum_report_result,quorum_update_brief');
+  assert.ok(envMap.QUORUM_PROTOCOL_TOKEN);
 });
