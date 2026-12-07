@@ -1,0 +1,22 @@
+# Quorum Studio
+
+> Local-first 3-AI orchestration and consensus workspace integrating Antigravity, Claude Code, and Codex subscriptions with zero API token wrappers.
+
+## Documentation
+
+- [README.md](README.md): Overview, features, installation, CLI usage, and project layout.
+- [AGENTS.md](AGENTS.md): Concise project rules, invariants, and test commands auto-loaded by AI agents.
+- [CLAUDE.md](CLAUDE.md): Claude Code entry pointer referencing `AGENTS.md` and `docs/agent-guide.md`.
+- [docs/agent-guide.md](docs/agent-guide.md): Complete technical reference for AI coding agents (modules, workflows, MCP schemas, browser automation, storage, verification).
+- [CHANGELOG.md](CHANGELOG.md): Release history.
+
+## Key Source Entrypoints
+
+- [server.js](server.js): Local HTTP/SSE backend and REST API.
+- [lib/collaboration.js](lib/collaboration.js): Multi-agent orchestration runtime, 2-wave task execution (`implement` → `verify`), and cross-review.
+- [lib/collab-decision.js](lib/collab-decision.js): Coordinator decision rules and anti-monopoly routing.
+- [lib/collab-protocol.js](lib/collab-protocol.js): Strict JSON schemas and output sanitizers.
+- [lib/consensus.js](lib/consensus.js): 3-stage Quorum consensus protocol and SHA-256 decision chain.
+- [lib/browser-control.js](lib/browser-control.js): Per-room persistent headed Chrome + virtual cursor MCP service.
+- [lib/quorum-mcp.js](lib/quorum-mcp.js): Shared stdio MCP server exposed to all 3 CLIs.
+- [public/app.js](public/app.js): Zero-build strict-CSP frontend controller.

@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { lock, release } from './lib/lock.js';
 import { open, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -1417,8 +1417,10 @@ server.on('request', async (req, res) => {
       }
       const ghToken = room.ghAccount ? await resolveGhToken(room.ghAccount).catch(() => '') : '';
       const started = Date.now();
+      const shellBin = existsSync('/bin/zsh') ? '/bin/zsh' : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+      const shellArgs = shellBin.endsWith('/sh') ? ['-c', cmd] : ['-lc', cmd];
       const result = await new Promise((resolveRun, rejectRun) => {
-        const proc = spawn('/bin/zsh', ['-lc', cmd], {
+        const proc = spawn(shellBin, shellArgs, {
           cwd: room.workspace,
           env: { ...process.env, NO_COLOR: '1', ...(ghToken && { GH_TOKEN: ghToken }) },
           stdio: ['ignore', 'pipe', 'pipe'],

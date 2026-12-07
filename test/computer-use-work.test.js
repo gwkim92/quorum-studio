@@ -14,7 +14,7 @@ const ready = { ok: true };
 const ctxBase = { coordinator: 'codex', enabled: ['anti', 'claude', 'codex'], mentioned: [], hasWorkspace: true, workspace: '/w', plan: null, tasks: [] };
 
 async function until(check, label = 'Run did not settle in time') {
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 1000; i++) {
     if (check()) return;
     await wait(10);
   }

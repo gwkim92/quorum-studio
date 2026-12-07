@@ -5,6 +5,25 @@
   "description": "Antigravity, Claude Code, Codex를 한 화면에서 협업·제어하는 로컬 멀티에이전트 워크스페이스",
   "private": true,
   "type": "module",
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "consensus",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "mcp",
+    "local-first",
+    "orchestration"
+  ],
+  "homepage": "https://github.com/gwkim92/quorum-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gwkim92/quorum-studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gwkim92/quorum-studio/issues"
+  },
   "bin": {
     "quorum": "./scripts/cli.js"
   },

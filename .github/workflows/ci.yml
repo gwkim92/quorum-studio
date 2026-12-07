@@ -23,7 +23,7 @@ jobs:
         run: npm ci
 
       - name: Syntax check all modules
-        run: node --check server.js lib/*.js public/*.js scripts/*.js
+        run: node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
 
       - name: Run full test suite
         run: env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test

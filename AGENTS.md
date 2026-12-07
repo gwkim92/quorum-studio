@@ -1,0 +1,34 @@
+# AGENTS.md — Quorum Studio
+
+Quorum Studio (`quorum-studio` / 합류) is a local-first Node.js (`>= 22`, zero-build frontend) multi-agent workspace that orchestrates **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **Codex (`codex`)** CLI subscriptions on `http://127.0.0.1:4387`.
+
+Deep technical guide: read [docs/agent-guide.md](docs/agent-guide.md). Index manifest: [llms.txt](llms.txt).
+
+## Essential Commands
+
+```sh
+npm start                                                  # Start HTTP/SSE server on 127.0.0.1:4387
+env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test        # Run full test suite (required unset env)
+node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
+npm run doctor                                             # Check Node, Git, gh, Chrome, CLIs
+npm run smoke:live                                         # Live Codex + Claude CLI e2e verification
+```
+
+## Core Architecture Entrypoints
+
+- `server.js`: HTTP/SSE server, `/api/*` room/git/terminal/browser routes, LaunchAgent runtime.
+- `lib/collaboration.js`: Room engine (`decide`, 2-wave `executeTasks`, `runTeam`, `discuss`, `runAutoReview`).
+- `lib/collab-decision.js`: Auto-coordinator prompt, `checkDecision`, `recentSoloStreak`.
+- `lib/collab-protocol.js`: Strict JSON schemas, tag/JSON sanitizers (`sanitizeVisibleReply`, `unwrapProtocolJson`).
+- `lib/providers.js` + `lib/turn-policy.js`: CLI adapters (`agy`, `claude`, `codex`), session reuse, MCP gating.
+- `lib/browser-control.js` + `lib/quorum-mcp.js`: Per-room headed Chrome (`quorum_browser_*`), virtual cursor, MCP bridge.
+- `lib/project-changes.js`: Git snapshots (tracked fallback when untracked > 160), diffs, `gitRangeChanges`.
+- `public/app.js` + `public/*.js`: Zero-build ES module UI.
+
+## Non-Negotiable Invariants
+
+1. **Strict CSP (`public/*.js`)**: Zero `innerHTML` and zero `.style.` occurrences (even in comments).
+2. **UI Tokens (`public/styles.css`)**: Font size `>= 12px`; use theme tokens (e.g. `var(--muted)`).
+3. **Strict Codex Output Schemas**: Every property in `outputSchema` must be listed in `required` with `additionalProperties: false`.
+4. **Test Env**: Always unset `QUORUM_DATA_DIR` / `HABLYU_DATA_DIR` on `npm test`.
+5. **Live Service**: Never restart `com.woody.hablyu` while `GET /api/rooms` has any `status === "running"` room.

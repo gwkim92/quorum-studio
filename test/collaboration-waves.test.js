@@ -254,3 +254,139 @@ test('runTeam: skips redundant inspect turn when a recent message already observ
   assert.equal(stages.some(s => s.endsWith(':inspect')), false, '직전 관찰이 있으면 중복 inspect를 건너뛴다');
   assert.ok(stages.includes('anti:consult') && stages.includes('claude:consult'));
 });
+
+test('autoReview & snapshotProject handle repos with >160 preexisting untracked files cleanly', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-many-untracked-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-many-untracked-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  await initRepo(repoDir);
+  await writeFile(join(repoDir, 'tracked.js'), 'export const n = 1;\n');
+  await git(repoDir, 'add', 'tracked.js');
+  await git(repoDir, 'commit', '-m', 'add tracked.js');
+  for (let i = 0; i < 170; i++) {
+    await writeFile(join(repoDir, `shot-${i}.png`), 'fake-png');
+  }
+
+  const snap = await snapshotProject(repoDir);
+  assert.equal(snap.kind, 'git');
+  assert.equal(snap.untrackedOmitted, true);
+  assert.ok(snap.head);
+
+  const store = openStore(dataDir);
+  const reviews = [];
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'work', message: '코덱이 tracked.js를 고칩니다.',
+          tasks: [{ agent: 'codex', title: 'tracked.js 수정', instruction: 'tracked.js 수정 후 커밋', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work') {
+        await writeFile(join(opts.cwd, 'tracked.js'), 'export const n = 2;\n');
+        await git(opts.cwd, 'add', 'tracked.js');
+        await git(opts.cwd, 'commit', '-m', 'update tracked');
+        return JSON.stringify({ message: 'tracked.js 수정 완료', status: 'done' });
+      }
+      if (opts.stage === 'review') {
+        reviews.push({ id, prompt: opts.prompt });
+        return `${id} 리뷰 통과`;
+      }
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-many-untracked', name: 'many', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: true,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: 'tracked.js 고쳐서 커밋해줘', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  assert.equal(reviews.length, 1, '미추적 파일이 160개를 넘어도 autoReview가 동작한다');
+  assert.match(reviews[0].prompt, /tracked\.js/);
+  assert.doesNotMatch(reviews[0].prompt, /shot-0\.png/, '기존 미추적 파일은 리뷰 대상에 섞지 않는다');
+  assert.deepEqual(room.history.at(-1).changes.files.map(f => f.path), ['tracked.js']);
+});
+
+test('parallelWorktrees + computerUse: implement wave isolates worktrees & auto-merges while verify wave owns browser', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-cu-pw-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-cu-pw-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+  const observed = [];
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    computerReady: async () => true,
+    async provider(id, opts) {
+      if (opts.stage === 'propose') return `${id} 의견`;
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: '구현 병렬 + 검증 전용 브라우저',
+          tasks: [
+            { agent: 'claude', title: 'A 구현', instruction: 'a.js', computerUse: true, phase: 'implement' },
+            { agent: 'codex', title: 'B 구현', instruction: 'b.js', computerUse: true, phase: 'implement' },
+            { agent: 'anti', title: '브라우저 검증', instruction: '화면 확인', computerUse: true, phase: 'verify' },
+          ],
+        });
+      }
+      if (opts.stage === 'work') {
+        observed.push({ id, cu: Boolean(opts.computerUse), cwd: opts.cwd });
+        if (id === 'claude' || id === 'codex') {
+          const file = id === 'claude' ? 'a.js' : 'b.js';
+          await writeFile(join(opts.cwd, file), `export const ${id} = 1;\n`);
+          return JSON.stringify({ message: `${file} 완료`, status: 'done' });
+        }
+        return JSON.stringify({ message: '브라우저 검증 완료', status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '요약 완료' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-cu-pw', name: 'cu-pw', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], parallelWorktrees: true, computerUse: true, autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '구현 나누고 브라우저로 검증해줘', mode: 'work' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  const claudeRun = observed.find(o => o.id === 'claude');
+  const codexRun = observed.find(o => o.id === 'codex');
+  const antiRun = observed.find(o => o.id === 'anti');
+  assert.equal(claudeRun.cu, false);
+  assert.equal(codexRun.cu, false);
+  assert.notEqual(claudeRun.cwd, repoDir, 'implement 과제는 병렬 격리 worktree에서 실행된다');
+  assert.notEqual(codexRun.cwd, repoDir, 'implement 과제는 병렬 격리 worktree에서 실행된다');
+  assert.equal(antiRun.cu, true, 'verify 과제는 전용 브라우저를 사용한다');
+  assert.equal(antiRun.cwd, repoDir, 'verify 과제는 병합된 메인 폴더에서 실행된다');
+  assert.equal(existsSync(join(repoDir, 'a.js')), true);
+  assert.equal(existsSync(join(repoDir, 'b.js')), true);
+});
+

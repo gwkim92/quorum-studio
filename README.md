@@ -44,17 +44,19 @@
 - **Zero-API-Tax Subscription CLI Integration**
   - Connects directly to your existing **Antigravity (`agy acp`)**, **Claude Code (`claude -p`)**, and **Codex (`codex app-server`)** local CLIs—including multi-account profile switching and real-time quota monitoring.
   - Mention individual agents with `@` to consult directly, or let the coordinator synthesize consensus or divide parallel work.
-- **Auto Coordinator Mode**
-  - Instead of manually picking a mode on every turn, the coordinator analyzes your request and room context to choose `answer`, `consult`, `work`, `team`, `plan`, `resume`, or `ask`.
-- **Native macOS Computer Use (All Three Agents)**
-  - Every agent—Antigravity, Claude Code, and Codex—can inspect the live Mac screen and perform clicks, drags, English/Korean text input, keyboard shortcuts, scrolling, and app switching through Quorum's native macOS engine (`CoreGraphics` + `screencapture` + Swift `CGEvent` helper).
-  - Sensitive apps (such as Keychain Access and Passwords) and Quorum's own local port are blocked, read-only screen/app checks never block behind pending approval prompts, and every target app change requires **explicit user approval** in the chat feed (`300s` MCP/Codex tool timeout).
+- **Auto Coordinator & Anti-Monopoly Routing**
+  - Instead of manually picking a mode on every turn, the coordinator analyzes your request, room settings, and `recentSoloStreak` to choose `answer`, `consult`, `consensus`, `work`, `team`, `plan`, `approve`, `resume`, or `ask`.
+  - Complex tasks automatically split across **Two-Wave Execution** (`phase: "implement"` concurrent worktrees with auto-merge → `phase: "verify"` sequential main-workspace verification), while collapsed peer discussion previews surface each agent's key takeaway inline.
+- **Persistent Room Computer Use (Per-Room Dedicated Chrome + Independent Virtual Mouse)**
+  - Toggle Computer Use per room (`room.computerUse`) to keep a dedicated, persistent headed Chrome window open per room (`quorum_browser_*` with `dataDir/browser-profiles/<roomId>` and an independent `window.__quorumCursor` overlay) — **without stealing your OS mouse cursor or active window focus**.
+  - Headless `quorum_screenshot` captures remain available for quick `localhost` layout snapshots, with native macOS `CGEvent` fallback (`CoreGraphics` + `screencapture` + Swift helper) when non-browser OS automation is configured.
+  - Sensitive apps (such as Keychain Access and Passwords) and Quorum's own local port are blocked, read-only screen/app checks never block behind pending approval prompts, and every external origin or OS app switch requires explicit user approval.
 - **Interactive Local & External Browser Verification (`quorum_browser_*`, `quorum_screenshot`)**
   - Capture desktop, mobile, or full-page screenshots of your `localhost` dev server via isolated headless Chrome and inspect thumbnails and zoomed previews right in the conversation.
   - Drive live UI flows directly against `localhost` (or approval-gated public `https://` sites with SSRF/private-IP blocking) via `quorum_browser_open`, `quorum_browser_click`, `quorum_browser_type`, `quorum_browser_inspect`, and `quorum_browser_eval`, with console, page, and network error capture.
-- **Unified Command Execution, Background Daemons & Cross-Model Verify Loop (`quorum_run_command`, `quorum_daemon_*`)**
-  - Standardized safe dotfile inspection, workspace command execution (`quorum_run_command` with 5-minute idle / 15-minute activity-extending sliding timeout, `32 KiB` head+tail log retention, and `tool_timeout_sec=960`), and run-scoped dev server management (`quorum_daemon_start`, `quorum_daemon_logs`, `quorum_daemon_stop`, `quorum_daemon_list`) with live SSE log streaming and automatic cleanup.
-  - Configure `verifyCommand` for automatic verify-and-self-heal loops with **cross-model escalation** (handing off to a peer agent on repeated verify failures), `.quorum/hooks.json` (`postEdit`, `preVerify`, `postRun`) hooks, and automatic peer diff cross-review (`autoReview`).
+- **Unified Command Execution, Background Daemons, Protocol MCP & Cross-Model Verify Loop (`quorum_run_command`, `quorum_daemon_*`, `quorum_*`)**
+  - Standardized safe dotfile inspection, workspace command execution (`quorum_run_command` with 5-minute idle / 15-minute activity-extending sliding timeout, `32 KiB` head+tail log retention, and `tool_timeout_sec=960`), run-scoped dev server management (`quorum_daemon_*`), and structured turn-protocol reporting (`quorum_submit_decision`, `quorum_report_result`, `quorum_update_brief`) backed by a unified output sanitizer (`unwrapProtocolJson`, `sanitizeVisibleReply`).
+  - Configure `verifyCommand` for automatic verify-and-self-heal loops with **cross-model escalation** (handing off to a peer agent on repeated verify failures), `.quorum/hooks.json` (`postEdit`, `preVerify`, `postRun`) hooks, and automatic peer diff cross-review (`autoReview`, tracking working-tree edits, direct git commits, and repos with large untracked directories).
 - **Parallel Worktree Swarm, Mid-Turn Steering & Git Checkpoints**
   - Enable `parallelWorktrees` to run multi-agent tasks concurrently in isolated Git worktrees with conflict-checked auto-merge back to your main branch.
   - Inject real-time steering instructions (`#steer` / `POST /api/rooms/:id/steer`, with automatic follow-up execution on single-turn runs), snapshot non-destructive Git checkpoints for one-click rollback (`POST /api/rooms/:id/rollback`), and merge/clean up or commit/create GitHub PRs directly from the studio.
@@ -100,6 +102,17 @@ Open **`http://127.0.0.1:4387`** in your browser. *(For security, the server bin
 
 ---
 
+## Documentation for AI Agents & Contributors
+
+This repository ships machine-friendly entrypoints so **Antigravity**, **Claude Code**, **Codex**, and automated tools can locate modules, rules, and test commands immediately:
+
+- [**`AGENTS.md`**](AGENTS.md) — Concise repository rules, critical invariants (strict CSP, Codex strict schemas, test env), and core entrypoints (auto-loaded into agent context).
+- [**`CLAUDE.md`**](CLAUDE.md) — Entry pointer for Claude Code sessions.
+- [**`docs/agent-guide.md`**](docs/agent-guide.md) — Detailed technical map of execution lifecycles (2-wave `implement`→`verify`, `autoReview`, MCP turn protocol, per-room headed Chrome, session hygiene, and safe server restarts).
+- [**`llms.txt`**](llms.txt) — Standard LLM discovery manifest indexing project docs and primary source entrypoints.
+
+---
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -120,46 +133,50 @@ Open **`http://127.0.0.1:4387`** in your browser. *(For security, the server bin
 ```text
 server.js                      # HTTP/SSE server, static routes, API & capture/computer endpoints
 lib/
-  collaboration.js             # Multi-agent room runtime, consensus, Ship/CI-heal & coordinator
+  collaboration.js             # Multi-agent room runtime, 2-wave tasks, consensus, Ship/CI-heal & coordinator
   consensus.js                 # 3-stage Quorum consensus protocol, presets, schemas & deterministic tally
   ship-pipeline.js             # /ship autopilot & /heal-ci GitHub Actions log recovery pipeline
-  collab-protocol.js           # Structured JSON schemas, tags, prompt serialization & parsers
-  collab-decision.js           # Auto coordinator routing, demo mode & computer-use assignment
+  collab-protocol.js           # Strict JSON schemas, tags, prompt serialization & output sanitizers
+  collab-decision.js           # Auto coordinator routing, solo-streak detection & computer-use assignment
+  turn-policy.js               # Per-turn policy resolver (read/write gating, MCP server & browser permissions)
+  turn-protocol-mcp.js         # Structured turn-protocol MCP service (submit_decision, report_result, brief)
+  quorum-mcp.js                # Shared stdio MCP bridge for Antigravity, Claude Code & Codex
+  browser-control.js           # Per-room persistent headed Chrome & independent virtual cursor (quorum_browser_*)
+  screen-capture.js            # Localhost headless Chrome capture service (quorum_screenshot)
+  computer-use.js              # Native macOS Computer Use fallback service, validation & scaling
+  computer-use-helper.swift    # Swift CGEvent / CoreGraphics native input & resize CLI
   notify.js                    # macOS native osascript notification manager & persisted preferences
   remote-access.js             # Cloudflare / Tailscale / ngrok remote tunnel, pairing & signed sessions
   qr-svg.js                    # Dependency-free QR code SVG generator for remote pairing
   gh-accounts.js               # Per-room GitHub CLI (`gh`) account discovery & masked token injection
   mcp-registry.js              # Unified 3-agent MCP server registry, local discovery & CLI injection
-  computer-use.js              # Native macOS Computer Use service, validation & scaling
-  computer-use-helper.swift    # Swift CGEvent / CoreGraphics native input & resize CLI
-  quorum-mcp.js                # Shared stdio MCP bridge for all three agent CLIs
   mcp-http.js                  # Shared HTTP/path validation helpers
-  screen-capture.js            # Localhost headless Chrome capture service (quorum_screenshot)
-  browser-control.js           # Interactive local & external browser MCP service (quorum_browser_*)
   command-policy.js            # Unified safe dotfile/shell policy & activity-aware quorum_run_command
   daemon-service.js            # Background dev server & daemon manager (quorum_daemon_*)
   git-checkpoints.js           # Non-destructive Git checkpoints, rollback & worktree merge
   git-workflow.js              # Safe Git status, draft, commit & GitHub PR creation (`gh`)
-  project-memory.js            # Project rules/instructions, skills, slash commands & LLM compaction
+  project-memory.js            # Project rules/instructions (AGENTS.md/CLAUDE.md), skills, commands & compaction
   project-hooks.js             # Safe allowlisted .quorum/hooks.json (postEdit/preVerify/postRun) runner
   artifacts.js                 # Room-level persistent plan/verify/review/summary/consensus/ship/ci-heal artifacts
   reputation.js                # Dynamic model.id reputation ledger & weighted quorum multipliers
   code-intel.js                # Workspace tree browser, symbol search & diagnostics runner
   verify-loop.js               # Auto verify/self-heal loop & peer cross-review helpers
-  providers.js                 # Antigravity, Claude Code & Codex CLI adapters
+  providers.js                 # Antigravity, Claude Code & Codex CLI adapters + session hygiene
   provider-activity.js         # Live status & tool timeline extraction
   accounts.js / usage.js       # Multi-account profile management & quota parsing
   store.js                     # Atomic JSON persistence, SHA-256 backups & auto recovery
-  project-changes.js           # Git status, worktree, branch summary & diff inspection
+  project-changes.js           # Git status (tracked fallback >160 untracked), range diffs & inspection
 public/
   index.html                   # Strict CSP app shell, Settings Hub tabs & PWA manifest links
   app.js                       # Zero-build UI controller, SSE updates, toasts & inspector/split views
+  feed-groups.js               # Opinion grouping, one-line collapsed preview & retry grouping helpers
   quorum-ui.js                 # Verdict card renderer, Decision Ledger & Reputation telemetry modals
   composer-extras.js           # Image upload, canvas Before/After compare slider, click-to-pin & @mentions
   voice-ui.js                  # Browser & mobile Korean Web Speech (STT) input controller
   mcp-ui.js                    # Shared 3-agent MCP server registry dialog & local CLI discovery UI
   remote-ui.js                 # Remote QR pairing, named Cloudflare domain & device session UI
   code-ui.js                   # Code explorer, symbol search, diagnostics & daemon panel
+  terminal-drawer-ui.js        # Scoped workspace terminal drawer UI
   search-ui.js                 # ⌘K command palette search controller
   storage-ui.js                # Storage health banner & backup manager controller
   quota-ui.js                  # Context/token summary, quota panels, Web Audio chimes & notifications
@@ -169,7 +186,10 @@ scripts/
   cli.js                       # Unified `quorum` CLI (start, doctor, review, consensus, data)
   data.js                      # Backup verification & restore CLI
   doctor.js                    # Local environment & provider CLI diagnostic (`npm run doctor`)
+  smoke-live.mjs               # Live real-CLI smoke test (`npm run smoke:live`)
   make-icons.js                # PWA icon generator utility
+docs/
+  agent-guide.md               # Agent-optimized architecture, protocol & workflow reference
 test/                          # Node built-in test suite (`npm test`)
 ```
 
@@ -199,8 +219,14 @@ node scripts/cli.js consensus --preset=arch "Should we split auth into a separat
 ## Testing & Changelog
 
 ```sh
-# Run the full unit and integration test suite
-npm test
+# Syntax check all server, library, frontend & script modules
+node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
+
+# Run the full unit and integration test suite (unset data-dir overrides)
+env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test
+
+# Run live Codex + Claude CLI smoke verification against running server
+npm run smoke:live
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md), and [docs/agent-guide.md](docs/agent-guide.md) for release notes and agent onboarding.
