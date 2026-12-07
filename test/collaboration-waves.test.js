@@ -415,3 +415,157 @@ test('git-checkpoints: preexisting untracked files in main checkout do not block
   await assert.rejects(() => createTaskWorktree(repoDir, 'wt-dirty'), /커밋되지 않은 변경/);
 });
 
+test('Wave 1 failure gate: holds verify wave when implement task fails', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-wave1-gate-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-wave1-gate-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+  const called = [];
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      called.push(`${id}:${opts.stage}`);
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: '구현 후 검증',
+          tasks: [
+            { agent: 'claude', title: 'P2 구현', instruction: 'p2 구현', computerUse: false, phase: 'implement' },
+            { agent: 'anti', title: 'Chrome 검증', instruction: '회귀 검증', computerUse: false, phase: 'verify' },
+          ],
+        });
+      }
+      if (opts.stage === 'work' && id === 'claude') {
+        throw Object.assign(new Error('연결 끊김'), { kind: 'connection' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '요약: 구현 실패로 검증 보류' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-wave1-gate', name: 'gate', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '@클로 p2 구현해 @안티 검증해', mode: 'work' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(called.includes('anti:work'), false, 'Wave 1이 실패하면 Wave 2 verify는 실행되지 않는다');
+  const antiTask = room.tasks.find(item => item.agent === 'anti');
+  assert.equal(antiTask.status, 'stopped');
+  assert.ok(room.messages.some(m => m.author === 'system' && m.text.includes('후속 검증·배포 단계를 보류했습니다')));
+  assert.notEqual(room.run.status, 'done');
+});
+
+test('autoReview detects changes inside manual registered .worktrees/* mentioned by writer', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-manual-wt-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-manual-wt-repo-'));
+  t.after(async () => {
+    await git(repoDir, 'worktree', 'remove', '--force', '.worktrees/manual-fix').catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  await git(repoDir, 'worktree', 'add', '-b', 'fix/manual-wt', '.worktrees/manual-fix', 'HEAD');
+
+  const store = openStore(dataDir);
+  const reviews = [];
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'work', message: '수동 worktree 변경도 교차 리뷰합니다.',
+          tasks: [{ agent: 'codex', title: '수동 사본 수정', instruction: 'fix.js 수정', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work' && id === 'codex') {
+        const wtFile = join(repoDir, '.worktrees/manual-fix', 'fix.js');
+        await writeFile(wtFile, 'export const fixed = true;\n');
+        await git(join(repoDir, '.worktrees/manual-fix'), 'add', 'fix.js');
+        await git(join(repoDir, '.worktrees/manual-fix'), 'commit', '-m', 'manual wt commit');
+        return JSON.stringify({ message: '.worktrees/manual-fix/fix.js 수정 완료', status: 'done' });
+      }
+      if (opts.stage === 'review') {
+        reviews.push({ id, prompt: opts.prompt });
+        return `${id} 교차 리뷰 완료`;
+      }
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-manual-wt', name: 'manual-wt', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: true,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: 'fix.js 수정해', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(reviews.length, 1, '에이전트 답변에 언급된 등록 .worktrees/* 변경도 autoReview가 검증한다');
+  assert.match(reviews[0].prompt, /fix\.js/);
+  assert.match(reviews[0].prompt, /Diff 발췌:/);
+});
+
+test('normal work run without verifyCommand records model reputation automatically', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-rep-work-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-rep-work-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'work', message: '작업 진행',
+          tasks: [{ agent: 'codex', title: '일반 작업', instruction: '완료 보고', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work') {
+        opts.onModel?.({ id: 'gpt-6.2-sol', basis: 'reported' });
+        return JSON.stringify({ message: '작업 완료', status: 'done' });
+      }
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-rep-work', name: 'rep-work', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '간단한 작업 해줘', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  assert.equal(store.data.reputation?.['gpt-6.2-sol']?.events?.verifyPass, 1);
+  assert.ok(store.data.reputation?.['gpt-6.2-sol']?.score > 0);
+});
+
