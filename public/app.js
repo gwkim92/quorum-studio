@@ -1822,12 +1822,12 @@ function renderMcpAllowed() {
 function renderComputerOption(id, eligible, active) {
   const input = $(id);
   const label = $(id + '-label');
-  const available = links.some(item => item.installed && item.computerUse);
+  const available = links.some(item => item.installed);
   const savedOn = Boolean(room && !room.demo && room.computerUse);
   const needsApproval = active && room.run.mcpPermissions?.some(request => request.kind === 'computer');
   label.hidden = !eligible && !active;
   label.classList.toggle('active', active);
-  label.title = available ? '' : checking ? '연결 및 화면 권한을 확인하는 중입니다.' : 'macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한을 허용하세요.';
+  label.title = available ? '에이전트 전용 Chrome 창(독립 가상 마우스 · 사용자 커서 비간섭)' : checking ? '연결 상태를 확인하는 중입니다.' : '설치된 에이전트 CLI를 확인하세요.';
   input.hidden = active;
   input.checked = Boolean(eligible && savedOn);
   input.disabled = !eligible || (!available && !checking) || active || sending || running();
@@ -2245,7 +2245,7 @@ function renderTask(force = false) {
     ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
     : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
     : sending ? '요청 보내는 중'
-    : computer ? '컴퓨터 사용 켜짐 — 실제 Mac 화면·브라우저를 사용합니다.' : '');
+    : computer ? '전용 브라우저 켜짐 — 끌 때까지 에이전트 전용 Chrome 창(독립 마우스)을 사용합니다.' : '');
   setActivityAge($('task-live-age'), activity);
   renderProgressTimes();
   const pane = $('task-messages');
@@ -2421,7 +2421,7 @@ function renderComposer() {
   $('mode-hint').textContent = activeConsensusPreset
     ? quorumPresetHints[activeConsensusPreset] || hints.discuss
     : computerActive ? '' : computer
-    ? '컴퓨터 사용 켜짐 — 끌 때까지 실제 Mac 화면·브라우저를 사용합니다.'
+    ? '전용 브라우저 켜짐 — 끌 때까지 에이전트 전용 Chrome 창(독립 마우스)을 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
   // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
   $('set-folder').hidden = $('mode-hint').textContent !== folderHint;

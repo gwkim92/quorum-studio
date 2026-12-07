@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
-import { browserInstruction, browserTools, createBrowserService, validateBrowserAction } from '../lib/browser-control.js';
-import { captureScript, findChrome } from '../lib/screen-capture.js';
+import { browserInstruction, browserTools, createBrowserService, headedBrowserInstruction, validateBrowserAction } from '../lib/browser-control.js';
+import { captureScript, chromeArgs, findChrome } from '../lib/screen-capture.js';
 
 test('validateBrowserAction restricts targets to localhost and checks coordinates/selectors', () => {
   assert.throws(() => validateBrowserAction('quorum_browser_open', { url: 'https://example.com/' }), /로컬 주소/);
@@ -138,4 +138,108 @@ test('browserInstruction directs GitHub/CI lookups to gh CLI and multi-account a
   assert.match(browserInstruction, /gh auth status/);
   assert.match(browserInstruction, /GH_TOKEN=/);
   assert.match(browserInstruction, /절대 출력하지 마세요/);
+  assert.match(headedBrowserInstruction, /에이전트 전용 Chrome 창/);
+  assert.match(headedBrowserInstruction, /독립 가상 커서/);
+});
+
+test('chromeArgs omits --headless=new and sets window geometry when headed is true', () => {
+  const headless = chromeArgs('/tmp/p1');
+  assert.ok(headless.includes('--headless=new'));
+  assert.ok(headless.includes('--hide-scrollbars'));
+
+  const headed = chromeArgs('/tmp/p2', { headed: true, allowExternal: true });
+  assert.equal(headed.includes('--headless=new'), false);
+  assert.equal(headed.includes('--hide-scrollbars'), false);
+  assert.ok(headed.includes('--window-size=1280,860'));
+  assert.ok(headed.includes('--new-window'));
+  assert.ok(headed.includes('--disable-infobars'));
+});
+
+test('createBrowserService keeps headed room browser alive across turns and closes cleanly via closeRoom', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-headed-pool-'));
+  const fakeChrome = join(dir, 'fake-chrome');
+  const launchedLog = join(dir, 'launches.log');
+  await writeFile(fakeChrome, `#!/usr/bin/env node
+import { appendFileSync, createReadStream, createWriteStream } from 'node:fs';
+appendFileSync(${JSON.stringify(launchedLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const pipeIn = createReadStream(null, { fd: 3 });
+const pipeOut = createWriteStream(null, { fd: 4 });
+let buf = Buffer.alloc(0);
+const send = msg => pipeOut.write(Buffer.concat([Buffer.from(JSON.stringify(msg)), Buffer.from([0])]));
+const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+pipeIn.on('data', chunk => {
+  buf = Buffer.concat([buf, chunk]);
+  for (let end = buf.indexOf(0); end >= 0; end = buf.indexOf(0)) {
+    const raw = buf.subarray(0, end).toString('utf8');
+    buf = buf.subarray(end + 1);
+    const msg = JSON.parse(raw);
+    const res = msg.method === 'Target.getTargets' ? { targetInfos: [{ targetId: 'tab-1', type: 'page' }] }
+      : msg.method === 'Target.attachToTarget' ? { sessionId: 'sess-1' }
+      : msg.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'f1' } } }
+      : msg.method === 'Page.captureScreenshot' ? { data: pngB64 }
+      : msg.method === 'Runtime.evaluate' && String(msg.params?.expression || '').includes('scrollIntoView') ? { result: { value: { x: 42, y: 84 } } }
+      : msg.method === 'Runtime.evaluate' ? { result: { value: { title: 'Headed', url: 'http://127.0.0.1:4001/', text: 'ok', interactive: [] } } }
+      : msg.method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'http://127.0.0.1:4001/' }] }
+      : {};
+    send({ id: msg.id, result: res, ...(msg.sessionId && { sessionId: msg.sessionId }) });
+    if (msg.method === 'Page.navigate') {
+      send({ method: 'Page.loadEventFired', params: {}, sessionId: msg.sessionId });
+    }
+    if (msg.method === 'Browser.close') process.exit(0);
+  }
+});
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
+
+  let apiPort = 0;
+  const service = createBrowserService({
+    dataDir: dir,
+    endpoint: () => `http://127.0.0.1:${apiPort}/api/browser`,
+    blockedPorts: () => [apiPort],
+    chromeBin: fakeChrome,
+  });
+  const srv = createServer((req, res) => service.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  apiPort = srv.address().port;
+  t.after(async () => {
+    await service.closeAll();
+    srv.closeAllConnections?.();
+    srv.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  assert.equal(await service.isAvailable(), true);
+  const callTool = async (token, tool, args = {}) => {
+    const r = await fetch(`http://127.0.0.1:${apiPort}/api/browser`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ tool, args }),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // Turn 1: open headed browser for room-1
+  const s1 = await service.open({ label: 'codex', roomId: 'room-1', headed: true, agentId: 'codex', agentName: '코덱' });
+  const rOpen = await callTool(s1.token, 'quorum_browser_open', { url: 'http://127.0.0.1:4001/' });
+  assert.equal(rOpen.status, 200);
+  assert.equal(service.activeRoomBrowsers(), 1);
+  await s1.close();
+  assert.equal(service.active(), 0);
+  assert.equal(service.activeRoomBrowsers(), 1, 'headed room browser stays alive after turn close');
+
+  // Turn 2: reuse existing room-1 Chrome & already-opened tab directly with click (without re-calling open)
+  const s2 = await service.open({ label: 'codex', roomId: 'room-1', headed: true, agentId: 'codex', agentName: '코덱' });
+  const rClick = await callTool(s2.token, 'quorum_browser_click', { selector: '#btn' });
+  assert.equal(rClick.status, 200);
+  await s2.close();
+
+  const launches = (await import('node:fs/promises')).readFile(launchedLog, 'utf8');
+  const lines = (await launches).trim().split('\n');
+  assert.equal(lines.length, 1, 'Chrome should only be spawned once across both turns');
+  assert.equal(JSON.parse(lines[0]).includes('--headless=new'), false);
+
+  assert.equal(await service.closeRoom('room-1'), true);
+  assert.equal(service.activeRoomBrowsers(), 0);
+  assert.equal(await service.closeRoom('room-1'), false);
 });

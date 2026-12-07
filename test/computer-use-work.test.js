@@ -134,15 +134,15 @@ test('결정 검증: 방에서 꺼져 있으면 모델이 true를 내도 강제�
   for (const reason of ['no-codex', 'unavailable', 'not-codex', 'permission']) assert.match(computerOffNotes[reason], /컴퓨터 사용 없이 진행합니다\.$/u);
 });
 
-test('판단 지시문: 방에서 켜진 상태일 때만 컴퓨터 사용을 안내하고, 꺼져 있으면 false로 고정한다', () => {
+test('판단 지시문: 방에서 켜진 상태일 때만 전용 브라우저를 안내하고, 꺼져 있으면 false로 고정한다', () => {
   const roomOff = decisionInstructions({ ...ctxBase, computer: ready, userComputer: false });
   assert.match(roomOff, /컴퓨터 사용이 꺼져 있습니다\. computerUse는 answer와 모든 과제에서 반드시 false로 두세요/);
   const on = decisionInstructions({ ...ctxBase, computer: ready, userComputer: true });
-  assert.match(on, /이 방은 컴퓨터 사용이 켜져 있습니다/);
-  assert.match(on, /quorum_computer_\*/);
+  assert.match(on, /이 방은 전용 브라우저/);
+  assert.match(on, /quorum_browser_\*/);
   const offText = decisionInstructions({ ...ctxBase, computer: { ok: false, reason: 'unavailable' }, userComputer: true });
   assert.match(offText, /computerUse는 answer와 모든 과제에서 false로 두세요/);
-  assert.doesNotMatch(offText, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.doesNotMatch(offText, /이 방은 전용 브라우저/);
 });
 
 test('작업: 방 설정이 켜져 있으면 작업 턴에 computerUse가 넘어가고, 앱 승인은 과제 카드에 연결되며 기억하지 않는다', async t => {
@@ -184,7 +184,7 @@ test('작업: 방 설정이 켜져 있으면 작업 턴에 computerUse가 넘어
   assert.match(work[1].prompt, /Mac의 브라우저 앱/);
   assert.match(work[1].prompt, /실제로 열어 본 화면, 누르거나 입력한 것/);
   assert.equal(calls.filter(call => call.computerUse).length, 2, '배정·정리 턴에는 넘어가지 않고 작업 과제에만 넘어간다');
-  assert.match(calls.find(call => call.stage === 'assign').prompt, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.match(calls.find(call => call.stage === 'assign').prompt, /이 방은 전용 브라우저/);
   assert.deepEqual(room.tasks.map(item => [item.agent, item.computerUse]), [['claude', true], ['codex', true]]);
   const result = room.messages.find(item => item.taskId === codexTask.id && item.author === 'codex');
   assert.equal(result.computerUse, true, '결과 메시지에 컴퓨터 사용 표시');
@@ -200,7 +200,7 @@ test('작업: 사용자가 컴퓨터 사용을 켜고 보내면 배정이 false�
   app.start(room, { text: '로그인 화면 고치고 눌러서 확인해 줘', mode: 'work', computerUse: true });
   await until(settled(room));
   assert.equal(room.run.status, 'done');
-  assert.match(calls.find(call => call.stage === 'assign').prompt, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.match(calls.find(call => call.stage === 'assign').prompt, /이 방은 전용 브라우저/);
   assert.deepEqual(calls.filter(call => call.computerUse).map(call => [call.agent, call.stage]), [['codex', 'work']]);
   assert.equal(room.tasks[0].computerUse, true);
   assert.equal(room.messages.find(item => item.author === 'user').computerUse, true);
@@ -218,7 +218,7 @@ test('자동: 진행자가 answer에 컴퓨터 사용을 고르면 진행자가 
   assert.equal(room.run.status, 'done');
   assert.equal(room.run.action, 'answer');
   assert.deepEqual(calls.map(call => [call.agent, call.stage, call.computerUse]), [['claude', 'decide', false], ['claude', 'direct', true]]);
-  assert.match(calls[0].prompt, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.match(calls[0].prompt, /이 방은 전용 브라우저/);
   const last = room.messages.at(-1);
   assert.equal(last.author, 'claude');
   assert.equal(last.computerUse, true);
@@ -237,7 +237,7 @@ test('자동: work 결정의 과제에 컴퓨터 사용이 넘어가고, 사용�
   await until(settled(room));
   assert.equal(room.run.status, 'done');
   assert.equal(room.run.mode, 'work');
-  assert.match(calls[0].prompt, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.match(calls[0].prompt, /이 방은 전용 브라우저/);
   assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['claude', true]]);
   assert.deepEqual(room.tasks.map(item => item.computerUse), [true, true]);
 });
@@ -330,7 +330,7 @@ test('협업: 방에서 컴퓨터 사용이 켜져 있으면 배정 턴에 안�
   app.start(room, { text: '팀으로 설정 화면 고치고 확인해 줘', mode: 'team' });
   await until(settled(room));
   assert.equal(room.run.status, 'done');
-  assert.match(calls.find(call => call.stage === 'team-assign').prompt, /이 방은 컴퓨터 사용이 켜져 있습니다/);
+  assert.match(calls.find(call => call.stage === 'team-assign').prompt, /이 방은 전용 브라우저/);
   assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['anti', true]]);
 });
 
@@ -367,14 +367,22 @@ test('항시 ON/OFF: 방 설정이 꺼져 있으면 모델이 computerUse: true�
   assert.equal(calls.filter(c => c.stage === 'work' && c.computerUse).length, 1);
 });
 
-test('turn-policy: 컴퓨터 사용 턴에서는 Headless Chrome(browser)과 정적 화면 캡처(capture)를 비활성화한다', () => {
-  const onPolicy = resolveTurnPolicy({ agent: 'codex', room: { demo: false }, stage: 'work', writable: true, useComputer: true });
-  assert.equal(onPolicy.computer.enabled, true);
-  assert.equal(onPolicy.browser.enabled, false);
-  assert.equal(onPolicy.capture.enabled, false);
+test('turn-policy: 기본 컴퓨터 사용은 전용 Chrome 창(headed browser)으로 돌고, computerMode === os일 때만 OS 제어를 연다', () => {
+  const headedPolicy = resolveTurnPolicy({ agent: 'codex', room: { demo: false }, stage: 'work', writable: true, useComputer: true });
+  assert.equal(headedPolicy.browser.enabled, true);
+  assert.equal(headedPolicy.browser.headed, true);
+  assert.equal(headedPolicy.computer.enabled, false);
+  assert.equal(headedPolicy.capture.enabled, false);
+
+  const osPolicy = resolveTurnPolicy({ agent: 'codex', room: { demo: false, computerMode: 'os' }, stage: 'work', writable: true, useComputer: true });
+  assert.equal(osPolicy.computer.enabled, true);
+  assert.equal(osPolicy.browser.enabled, false);
+  assert.equal(osPolicy.browser.headed, false);
+  assert.equal(osPolicy.capture.enabled, false);
 
   const offPolicy = resolveTurnPolicy({ agent: 'codex', room: { demo: false }, stage: 'work', writable: true, useComputer: false });
   assert.equal(offPolicy.computer.enabled, false);
   assert.equal(offPolicy.browser.enabled, true);
+  assert.equal(offPolicy.browser.headed, false);
   assert.equal(offPolicy.capture.enabled, true);
 });
