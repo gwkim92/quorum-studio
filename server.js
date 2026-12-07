@@ -24,6 +24,7 @@ import { createShellService } from './lib/command-policy.js';
 import { listGhAccounts, resolveGhToken, validGhAccount } from './lib/gh-accounts.js';
 import { discoverLocalMcpServers, openMcpRegistry, sanitizeServerForClient } from './lib/mcp-registry.js';
 import { createDaemonService } from './lib/daemon-service.js';
+import { createTurnProtocolService } from './lib/turn-protocol-mcp.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
 import { listReputation, resetReputation } from './lib/reputation.js';
@@ -57,6 +58,7 @@ let computer;
 let browser;
 let shell;
 let daemon;
+let protocol;
 let remote;
 let mcpRegistry;
 let notifier;
@@ -479,6 +481,11 @@ server.on('request', async (req, res) => {
       if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !daemon) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await daemon.handle(req, res);
+    }
+    if (req.url === '/api/protocol') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
+      if (shuttingDown || !protocol) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+      return await protocol.handle(req, res);
     }
 
     if (!isDirectLocal) {
@@ -1070,7 +1077,13 @@ server.on('request', async (req, res) => {
       }
       if (effectiveMode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
       const auto = effectiveMode === 'auto';
-      // 자동도 논의와 똑같이 "이어서/계속" 이어가기를 먼저 봅니다.
+      const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
+      // 자동 방식은 진행자 LLM이 먼저 의도(이어가기 resume 포함)를 판단하도록 정규식 선점을 건너뜁니다.
+      if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
+        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
+        return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
+      }
+      // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
       const followup = !computerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
       const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
       if (followup) {
@@ -1084,13 +1097,6 @@ server.on('request', async (req, res) => {
         return json(res, 202, { runId, mode: followup.mode, ...(auto && { requestedMode: 'auto' }) });
       }
       let actualMode = effectiveMode;
-      // 자동 방식은 진행자가 메시지를 읽고 할 일을 정합니다(collaboration의 판단 턴). 사용자가 대상을 직접 정한 경우는 규칙을 씁니다(usesCoordinator).
-      // 판단 전이라 접수 응답의 mode는 'auto'이고, 실제 방식은 실행 상태(run.mode)로 알립니다.
-      const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
-      if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
-        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
-        return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
-      }
       if (auto) {
         const picked = resolveAutoMode(room, effectiveText, {
           mentioned: mentions, taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
@@ -1452,10 +1458,13 @@ server.listen(port, '127.0.0.1', async () => {
       blockedPorts: () => [server.address().port],
       onUpdate: (roomId, daemons) => broadcastDaemons(roomId, daemons),
     });
+    protocol = createTurnProtocolService({
+      endpoint: () => `http://127.0.0.1:${server.address().port}/api/protocol`,
+    });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, mcpRegistry,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry,
       onNotify: ev => notifier.notify(ev),
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
