@@ -6,14 +6,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
-import { classifyCommand, createShellService, isSafeDotPath } from '../lib/command-policy.js';
+import { classifyCommand, createShellService, isSafeDotPath, runShellCommand, shellInstruction, shellLimits } from '../lib/command-policy.js';
 import { captureScript } from '../lib/screen-capture.js';
 
 test('classifyCommand and isSafeDotPath enforce safe workspace boundaries', () => {
   assert.equal(classifyCommand('npm test').decision, 'allow');
   assert.equal(classifyCommand('npm run build && git status').decision, 'allow');
   assert.equal(classifyCommand('node --test test/http.test.js').decision, 'allow');
+  assert.equal(classifyCommand('pnpm --filter @beatoz/developer test').decision, 'allow');
+  assert.equal(classifyCommand('pnpm -C apps/developer run typecheck').decision, 'allow');
+  assert.equal(classifyCommand('cd apps/developer && npm run build').decision, 'allow');
+  assert.equal(classifyCommand('lsof -iTCP -sTCP:LISTEN -n -P').decision, 'allow');
+  assert.equal(classifyCommand('gh run list --limit 5').decision, 'allow');
+  assert.equal(classifyCommand('gh run view 12345 --log-failed').decision, 'allow');
+  assert.equal(classifyCommand('gh auth status').decision, 'allow');
 
+  assert.equal(classifyCommand('cd ../secret && npm test').decision, 'approve');
   assert.deepEqual(classifyCommand('npm ci'), { decision: 'approve', toolId: 'cmd:npm ci' });
   assert.deepEqual(classifyCommand('npm test | head -n 5'), { decision: 'approve', toolId: 'cmd:npm test' });
 
@@ -142,4 +150,48 @@ test('quorum-mcp bridges quorum_run_command only when shell env vars are configu
   const run = await rpc('tools/call', { name: 'quorum_run_command', arguments: { command: 'pwd' } });
   assert.equal(run.result.isError, undefined);
   assert.match(run.result.content[0].text, /exit 0/);
+});
+
+test('shellInstruction guides multi-account gh fallback on 404 without token leakage', () => {
+  assert.match(shellInstruction, /gh auth status/);
+  assert.match(shellInstruction, /GH_TOKEN=/);
+  assert.match(shellInstruction, /headless 브라우저로 우회하지 말고/);
+  assert.match(shellInstruction, /절대 출력 금지/);
+});
+
+test('runShellCommand extends sliding timeout while output flows and preserves head+tail over limit', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'quorum-shell-stream-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+
+  assert.equal(shellLimits.timeoutMs, 300000);
+  assert.equal(shellLimits.maxTimeoutMs, 900000);
+  assert.equal(shellLimits.maxOutputBytes, 32768);
+
+  const activeCmd = `node -e 'let n=0; const iv=setInterval(()=>{ console.log("tick-" + (++n)); if(n>=5){ clearInterval(iv); console.log("FINISHED"); } }, 120);'`;
+  const activeRes = await runShellCommand(activeCmd, {
+    cwd: work,
+    timeoutMs: 280,
+    maxTimeoutMs: 2000,
+  });
+  assert.equal(activeRes.ok, true);
+  assert.equal(activeRes.timedOut, false);
+  assert.match(activeRes.output, /FINISHED/);
+
+  const idleRes = await runShellCommand(`node -e 'setTimeout(() => {}, 2000)'`, {
+    cwd: work,
+    timeoutMs: 180,
+    maxTimeoutMs: 2000,
+  });
+  assert.equal(idleRes.ok, false);
+  assert.equal(idleRes.timedOut, true);
+  assert.equal(idleRes.timeoutReason, 'idle');
+
+  const bigRes = await runShellCommand(`node -e 'console.log("HEAD_MARKER"); for(let i=0;i<500;i++) console.log("LINE_" + String(i).padStart(4,"0") + "_" + "x".repeat(40)); console.log("TAIL_MARKER");'`, {
+    cwd: work,
+    maxOutputBytes: 1024,
+  });
+  assert.equal(bigRes.ok, true);
+  assert.match(bigRes.output, /^HEAD_MARKER/);
+  assert.match(bigRes.output, /중간 출력 생략/);
+  assert.match(bigRes.output, /TAIL_MARKER$/);
 });

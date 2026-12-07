@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
-import { browserTools, createBrowserService, validateBrowserAction } from '../lib/browser-control.js';
+import { browserInstruction, browserTools, createBrowserService, validateBrowserAction } from '../lib/browser-control.js';
 import { captureScript, findChrome } from '../lib/screen-capture.js';
 
 test('validateBrowserAction restricts targets to localhost and checks coordinates/selectors', () => {
@@ -131,4 +131,11 @@ test('quorum-mcp lists 5 quorum_browser_* tools when browser env vars are config
   await rpc('initialize', { protocolVersion: '2025-06-18' });
   const list = await rpc('tools/list', {});
   assert.deepEqual(list.result.tools.map(item => item.name), [...browserTools]);
+});
+
+test('browserInstruction directs GitHub/CI lookups to gh CLI and multi-account auth check', () => {
+  assert.match(browserInstruction, /gh CLI/);
+  assert.match(browserInstruction, /gh auth status/);
+  assert.match(browserInstruction, /GH_TOKEN=/);
+  assert.match(browserInstruction, /절대 출력하지 마세요/);
 });

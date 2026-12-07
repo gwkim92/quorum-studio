@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { lock, release } from './lib/lock.js';
 import { open, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -20,16 +21,22 @@ import { createCaptureService } from './lib/screen-capture.js';
 import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { createShellService } from './lib/command-policy.js';
+import { listGhAccounts, resolveGhToken, validGhAccount } from './lib/gh-accounts.js';
+import { discoverLocalMcpServers, openMcpRegistry, sanitizeServerForClient } from './lib/mcp-registry.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
 import { listReputation, resetReputation } from './lib/reputation.js';
-import { loadProjectContext, resolveSlashCommand, saveProjectMemory } from './lib/project-memory.js';
+import { loadProjectContext, resolveSlashCommand, saveProjectMemory, saveProjectRule } from './lib/project-memory.js';
+import { builtInAutopilotCommands, matchAutopilotSlash } from './lib/ship-pipeline.js';
 import { createGitHubPr, createSafeCommit, generateCommitDraft, getGitWorkflowStatus } from './lib/git-workflow.js';
 import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSymbols } from './lib/code-intel.js';
 import { removeArtifact } from './lib/artifacts.js';
 import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
+import { createRemoteAccess, normalizeHost } from './lib/remote-access.js';
+import { createNotificationManager } from './lib/notify.js';
+import { renderQrSvg } from './lib/qr-svg.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -49,8 +56,88 @@ let computer;
 let browser;
 let shell;
 let daemon;
+let remote;
+let mcpRegistry;
+let notifier;
 let shuttingDown = false;
 const streams = new Set();
+const startedAt = new Date().toISOString();
+
+function computeAppVersion() {
+  const hash = createHash('sha256');
+  const walk = dir => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) {
+        hash.update(relative(root, full) + '\n');
+        hash.update(readFileSync(full));
+      }
+    }
+  };
+  try { hash.update(readFileSync(join(root, 'package.json'))); } catch {}
+  try { walk(publicDir); } catch {}
+  return hash.digest('hex').slice(0, 12);
+}
+
+const appVersion = computeAppVersion();
+const versionedIndexHtml = (() => {
+  try {
+    return readFileSync(join(publicDir, 'index.html'), 'utf8')
+      .replace('href="/styles.css"', `href="/styles.css?v=${appVersion}"`)
+      .replace('src="/app.js"', `src="/app.js?v=${appVersion}"`);
+  } catch {
+    return '';
+  }
+})();
+
+const pairingPublicAssets = new Set([
+  '/styles.css', '/manifest.webmanifest', '/favicon.ico', '/favicon-16x16.png',
+  '/favicon-32x32.png', '/favicon.svg', '/og-image.png',
+  '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png',
+]);
+
+function pairingHtml({ invalid = false } = {}) {
+  const errorLine = invalid
+    ? '<p class="form-error" role="alert">연결 코드가 만료되었거나 이미 사용되었습니다. 맥에서 새 QR 코드를 생성하세요.</p>'
+    : '';
+  return `<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1117">
+  <title>Quorum · 리모트 기기 연결</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css?v=${appVersion}">
+</head>
+<body class="pair-body">
+  <main class="pair-shell">
+    <section class="pair-card" aria-labelledby="pair-title">
+      <div class="pair-brand">
+        <img src="/icons/icon-192.png" alt="" width="40" height="40">
+        <div>
+          <h1 id="pair-title">Quorum 리모트 연결</h1>
+          <p class="field-hint">한 번 연결하면 앱을 껐다 켜도 재승인 없이 바로 열립니다.</p>
+        </div>
+      </div>
+      ${errorLine}
+      <form method="GET" action="/pair" class="pair-form">
+        <label for="pair-code">1회용 페어링 코드</label>
+        <input id="pair-code" name="code" type="text" required autocomplete="one-time-code" placeholder="맥 화면의 페어링 코드를 입력하세요">
+        <button type="submit" class="primary">이 기기 연결하기</button>
+      </form>
+      <p class="field-hint pair-tip">가장 쉬운 방법: 맥의 Quorum 앱 사이드바 하단 <strong>리모트 접속</strong>에서 QR 코드를 생성해 카메라로 스캔하세요.</p>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
 const staticFiles = new Map([
   ['/', [join(publicDir, 'index.html'), 'text/html; charset=utf-8']],
   ['/favicon.ico', [join(publicDir, 'favicon.ico'), 'image/x-icon']],
@@ -71,6 +158,9 @@ const staticFiles = new Map([
   ['/composer-extras.js', [join(publicDir, 'composer-extras.js'), 'text/javascript; charset=utf-8']],
   ['/code-ui.js', [join(publicDir, 'code-ui.js'), 'text/javascript; charset=utf-8']],
   ['/quorum-ui.js', [join(publicDir, 'quorum-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/remote-ui.js', [join(publicDir, 'remote-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/mcp-ui.js', [join(publicDir, 'mcp-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/voice-ui.js', [join(publicDir, 'voice-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -102,6 +192,27 @@ function backupDownload(res, name, snapshot) {
     'content-disposition': 'attachment; filename="' + name + '"',
   });
   res.end(snapshot);
+}
+
+function streamFileHandle(file, res, contentType) {
+  let closed = false;
+  const closeHandle = () => {
+    if (closed) return;
+    closed = true;
+    file.close().catch(() => {});
+  };
+  res.writeHead(200, { 'content-type': contentType });
+  const fileStream = file.createReadStream({ autoClose: true });
+  fileStream.on('error', () => {
+    closeHandle();
+    res.destroy();
+  });
+  fileStream.on('close', closeHandle);
+  res.on('close', () => {
+    fileStream.destroy();
+    closeHandle();
+  });
+  fileStream.pipe(res);
 }
 
 const imageTypes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -296,69 +407,269 @@ server.on('request', async (req, res) => {
   security(res);
   try {
     const currentPort = server.address().port;
-    const host = req.headers.host;
-    if (host !== `127.0.0.1:${currentPort}` && host !== `localhost:${currentPort}`) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
-    // 에이전트 MCP 프로세스의 화면 캡처·컴퓨터 사용 요청입니다. 브라우저 요청은 받지 않고, 턴마다 발급한 토큰으로만 엽니다.
+    const rawHost = String(req.headers.host || '').trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const hasProxyHeader = Boolean(
+      forwardedHost
+      || req.headers['x-forwarded-for']
+      || req.headers['x-forwarded-proto']
+      || req.headers['cf-connecting-ip']
+      || req.headers['tailscale-user-login']
+      || req.headers['ngrok-skip-browser-warning']
+    );
+    const isDirectLocal = !hasProxyHeader && (rawHost === `127.0.0.1:${currentPort}` || rawHost === `localhost:${currentPort}`);
+    const effectiveHost = (isDirectLocal ? rawHost : (forwardedHost || rawHost)).trim();
+    const isHttps = !isDirectLocal && (
+      String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https'
+      || Boolean(remote?.publicUrl()?.startsWith('https://'))
+    );
+    const originHost = isDirectLocal ? rawHost : normalizeHost(effectiveHost);
+    const expectedOrigin = `${isHttps ? 'https' : 'http'}://${originHost}`;
+
+    // 에이전트 MCP 프로세스의 화면 캡처·컴퓨터 사용 요청입니다. 브라우저·원격 요청은 받지 않고 로컬 루프백 + 턴 토큰으로만 엽니다.
     if (req.url === '/api/capture') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !captures) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await captures.handle(req, res);
     }
     if (req.url === '/api/computer') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await computer.handle(req, res);
     }
     if (req.url === '/api/browser') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !browser) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await browser.handle(req, res);
     }
     if (req.url === '/api/shell') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !shell) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await shell.handle(req, res);
     }
     if (req.url === '/api/daemon') {
+      if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !daemon) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await daemon.handle(req, res);
     }
-    // 외부 페이지의 링크로 앱을 여는 최상위 문서 이동(GET /)만 cross-site를 허용합니다.
+
+    if (!isDirectLocal) {
+      if (!remote?.isEnabled() || !remote.isAllowedHost(effectiveHost)) {
+        throw errorWith(403, '허용된 리모트 주소에서만 열 수 있습니다.');
+      }
+    }
+
+    // 외부 페이지·카메라 QR 링크로 앱을 여는 최상위 문서 이동(GET /, GET /pair)만 cross-site를 허용합니다.
     // /api/*, 정적 스크립트, POST, iframe 안 열기는 그대로 막고, Origin 불일치 검사도 그대로입니다.
     const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
-    const openApp = req.method === 'GET' && /^\/(?:\?[^#]*)?$/u.test(req.url)
+    const reqPath = String(req.url || '').split('?')[0];
+    const openApp = req.method === 'GET' && (reqPath === '/' || reqPath === '/pair')
       && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
-    if ((crossSite && !openApp) || (req.headers.origin && req.headers.origin !== `http://${host}`)) {
+    if ((crossSite && !openApp) || (req.headers.origin && req.headers.origin !== expectedOrigin)) {
       throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
     }
     if (!['GET', 'POST'].includes(req.method)) throw errorWith(405, '지원하지 않는 요청입니다.');
-    if (req.method === 'POST' && req.headers.origin !== `http://${host}`) throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
-    if (shuttingDown || !store) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
+    if (req.method === 'POST' && req.headers.origin !== expectedOrigin) throw errorWith(403, '이 앱에서 보낸 요청만 허용합니다.');
+    if (shuttingDown || !store || !remote) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
 
-    const url = new URL(req.url, `http://${host}`);
+    const url = new URL(req.url, expectedOrigin);
+
+    if (url.pathname === '/pair') {
+      if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+      const code = url.searchParams.get('code') || '';
+      if (!code) {
+        res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(pairingHtml({ invalid: false }));
+        return;
+      }
+      const redeemed = remote.redeemPairingCode(code, { userAgent: req.headers['user-agent'] });
+      if (!redeemed) {
+        res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(pairingHtml({ invalid: true }));
+        return;
+      }
+      res.setHeader('Set-Cookie', remote.cookieHeader(redeemed.cookieValue, { secure: isHttps }));
+      res.writeHead(302, { Location: '/' });
+      res.end();
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/remote/pair') {
+      const { code, label } = await body(req);
+      const redeemed = remote.redeemPairingCode(code, { userAgent: req.headers['user-agent'], label });
+      if (!redeemed) throw errorWith(401, '페어링 코드가 유효하지 않거나 만료되었습니다.');
+      res.setHeader('Set-Cookie', remote.cookieHeader(redeemed.cookieValue, { secure: isHttps }));
+      return json(res, 200, { ok: true, device: redeemed.device });
+    }
+
+    let remoteDevice = null;
+    if (!isDirectLocal) {
+      if (req.method === 'GET' && pairingPublicAssets.has(url.pathname)) {
+        const asset = staticFiles.get(url.pathname);
+        if (asset) {
+          const [path, type] = asset;
+          const file = await open(path);
+          streamFileHandle(file, res, type);
+          return;
+        }
+      }
+      remoteDevice = remote.authenticate(req, res, { secure: isHttps });
+      if (!remoteDevice) {
+        if (req.method === 'GET' && url.pathname === '/') {
+          res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(pairingHtml({ invalid: false }));
+          return;
+        }
+        return json(res, 401, { error: '원격 기기 인증이 필요합니다. 맥에서 QR 코드를 다시 스캔하세요.', authRequired: true });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/version') {
+      return json(res, 200, { version: appVersion, startedAt });
+    }
+
+    if (url.pathname.startsWith('/api/remote/')) {
+      if (req.method === 'GET' && url.pathname === '/api/remote/status') {
+        if (!isDirectLocal) {
+          return json(res, 200, {
+            isRemoteClient: true,
+            enabled: true,
+            device: remoteDevice,
+            appVersion,
+            startedAt,
+          });
+        }
+        return json(res, 200, {
+          ...(await remote.status({ refresh: url.searchParams.get('refresh') === 'yes' })),
+          isRemoteClient: false,
+          appVersion,
+          startedAt,
+        });
+      }
+      if (!isDirectLocal) throw errorWith(403, '리모트 설정은 맥 로컬 화면에서만 변경할 수 있습니다.');
+      if (req.method === 'GET' && url.pathname === '/api/remote/qr.svg') {
+        const code = url.searchParams.get('code') || '';
+        const entry = remote.getPairingEntry(code);
+        if (!entry) throw errorWith(404, '유효한 페어링 코드를 찾지 못했습니다.');
+        const base = remote.publicUrl() || `http://127.0.0.1:${currentPort}`;
+        const svg = renderQrSvg(`${base}/pair?code=${encodeURIComponent(entry.code)}`);
+        res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8' });
+        res.end(svg);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/remote/enable') {
+        const { provider, customUrl, tunnelToken, clearTunnelToken, preventSleep } = await body(req);
+        return json(res, 200, {
+          ...(await remote.enable({ provider, customUrl, tunnelToken, clearTunnelToken, preventSleep })),
+          isRemoteClient: false,
+          appVersion,
+          startedAt,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/remote/disable') {
+        await body(req).catch(() => ({}));
+        return json(res, 200, {
+          ...(await remote.disable()),
+          isRemoteClient: false,
+          appVersion,
+          startedAt,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/remote/sleep') {
+        const { preventSleep } = await body(req);
+        return json(res, 200, {
+          ...(await remote.setPreventSleep(preventSleep === true)),
+          isRemoteClient: false,
+          appVersion,
+          startedAt,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/remote/pair-code') {
+        const input = await body(req).catch(() => ({}));
+        const created = remote.createPairingCode({ label: input?.label || '' });
+        return json(res, 201, {
+          ...created,
+          qrUrl: `/api/remote/qr.svg?code=${encodeURIComponent(created.code)}`,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/remote/devices/revoke') {
+        const input = await body(req);
+        if (input?.all === true) {
+          remote.revokeAllDevices();
+        } else if (typeof input?.id === 'string' && input.id.trim()) {
+          if (!remote.revokeDevice(input.id.trim())) throw errorWith(404, '해당 기기를 찾지 못했습니다.');
+        } else {
+          throw errorWith(400, '해제할 기기를 지정하세요.');
+        }
+        return json(res, 200, {
+          ...(await remote.status({ refresh: false })),
+          isRemoteClient: false,
+          appVersion,
+          startedAt,
+        });
+      }
+      throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    }
     const captureImage = /^\/api\/captures\/([\w-]{1,90})\/((?:capture|computer|browser)-\d{2}\.png)$/u.exec(url.pathname);
     if (captureImage) {
       if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
       if (!captures) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
       const file = await open(join(captures.root, captureImage[1], captureImage[2])).catch(() => null);
       if (!file) throw errorWith(404, '캡처 이미지를 찾을 수 없습니다.');
-      res.writeHead(200, { 'content-type': 'image/png' });
-      const fileStream = file.createReadStream();
-      fileStream.on('error', () => res.destroy());
-      res.on('close', () => fileStream.destroy());
-      fileStream.pipe(res);
+      streamFileHandle(file, res, 'image/png');
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/' && versionedIndexHtml) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(versionedIndexHtml);
       return;
     }
     const staticFile = staticFiles.get(url.pathname);
     if (req.method === 'GET' && staticFile) {
       const [path, type] = staticFile;
       const file = await open(path);
-      res.writeHead(200, { 'content-type': type });
-      const fileStream = file.createReadStream();
-      fileStream.on('error', () => res.destroy());
-      res.on('close', () => fileStream.destroy());
-      fileStream.pipe(res);
+      streamFileHandle(file, res, type);
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/connections') {
       return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes'));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/gh/accounts') {
+      return json(res, 200, await listGhAccounts());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/mcp/discover') {
+      const { servers: found } = await discoverLocalMcpServers();
+      return json(res, 200, {
+        servers: found.map(item => ({ ...sanitizeServerForClient(item), source: item.source })),
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcp/servers') {
+      const input = await body(req);
+      mcpRegistry.upsert(input);
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+    }
+    const mcpAction = /^\/api\/mcp\/servers\/([a-zA-Z0-9_-]{1,48})\/(toggle|delete)$/u.exec(url.pathname);
+    if (mcpAction && req.method === 'POST') {
+      const [, name, actionKind] = mcpAction;
+      if (actionKind === 'toggle') {
+        const input = await body(req);
+        mcpRegistry.toggle(name, Boolean(input.enabled));
+      } else {
+        mcpRegistry.remove(name);
+      }
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcp/import') {
+      const input = await body(req);
+      const { servers: found } = await discoverLocalMcpServers();
+      const names = Array.isArray(input.names) ? new Set(input.names.map(v => String(v))) : null;
+      const picked = names ? found.filter(item => names.has(item.name)) : found;
+      const imported = mcpRegistry.importMany(picked);
+      return json(res, 200, { imported, servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
     }
     if (req.method === 'GET' && url.pathname === '/api/computer/status') {
       if (!computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
@@ -432,6 +743,14 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/storage') {
       return json(res, 200, store.status());
     }
+    if (req.method === 'GET' && url.pathname === '/api/preferences/notify') {
+      return json(res, 200, notifier.getPreferences());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/preferences/notify') {
+      const { osNotify } = await body(req);
+      if (typeof osNotify !== 'boolean') throw errorWith(400, '알림 설정 값을 확인하세요.');
+      return json(res, 200, notifier.setPreferences({ osNotify }));
+    }
     if (req.method === 'POST' && url.pathname === '/api/storage/backup') {
       await body(req);
       store.createBackup();
@@ -487,7 +806,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments)(?:\/(stop|delete|[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif)))?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -502,11 +821,7 @@ server.on('request', async (req, res) => {
       const mime = imageMimeFromExt[ext];
       const file = await open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
       if (!file || !mime) throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
-      res.writeHead(200, { 'content-type': mime });
-      const fileStream = file.createReadStream();
-      fileStream.on('error', () => res.destroy());
-      res.on('close', () => fileStream.destroy());
-      fileStream.pipe(res);
+      streamFileHandle(file, res, mime);
       return;
     }
     if (req.method === 'GET' && !action) return json(res, 200, clientRoom(room));
@@ -532,13 +847,14 @@ server.on('request', async (req, res) => {
       return json(res, 200, await worktreeMergeStatus(room.workspace, targetDir));
     }
     if (req.method === 'GET' && action === 'memory') {
+      const builtIns = [...builtInConsensusCommands, ...builtInAutopilotCommands];
       if (room.demo || !room.workspace) {
-        return json(res, 200, { files: [], skills: [], commands: [...builtInConsensusCommands], compactedMemory: room.compactedMemory || null });
+        return json(res, 200, { files: [], skills: [], commands: builtIns, compactedMemory: room.compactedMemory || null });
       }
       const ctx = await loadProjectContext(room.workspace);
       const customCmds = (ctx.commands || []).map(({ name, description, mode, agent, source }) => ({ name, description, mode, agent, source }));
       const customNames = new Set(customCmds.map(c => c.name));
-      const commands = [...builtInConsensusCommands.filter(c => !customNames.has(c.name)), ...customCmds];
+      const commands = [...builtIns.filter(c => !customNames.has(c.name)), ...customCmds];
       return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
     }
     if (req.method === 'GET' && action === 'decisions') {
@@ -586,6 +902,7 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'GET' && action === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
+      res.write('event: server-info\ndata: ' + JSON.stringify({ version: appVersion, startedAt }) + '\n\n');
       res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
       res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
       if (daemon) {
@@ -594,7 +911,7 @@ server.on('request', async (req, res) => {
       }
       const stream = { res, roomId: room.id };
       streams.add(stream);
-      const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+      const ping = setInterval(() => res.write('event: ping\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n'), 20000);
       res.on('close', () => { streams.delete(stream); clearInterval(ping); });
       return;
     }
@@ -621,7 +938,7 @@ server.on('request', async (req, res) => {
 
     if (req.method === 'POST' && action === 'message') {
       const { text, mode, preset, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
-      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus', 'ship', 'heal-ci'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
       if (preset !== undefined && !consensusPresetIds.includes(preset)) throw errorWith(400, '합의 검증 프리셋을 확인하세요.');
       if (preset !== undefined && mode !== 'consensus' && mode !== 'auto') throw errorWith(400, '프리셋은 정족수 합의 실행에서만 사용할 수 있습니다.');
       if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
@@ -657,10 +974,14 @@ server.on('request', async (req, res) => {
       let effectiveMode = mode;
       let effectivePreset = preset;
       const builtInSlash = !taskId ? matchConsensusSlash(text) : null;
+      const autopilotSlash = !taskId && !builtInSlash ? matchAutopilotSlash(text) : null;
       if (builtInSlash) {
         effectiveMode = 'consensus';
         effectivePreset = builtInSlash.preset;
         effectiveText = builtInSlash.bodyText;
+      } else if (autopilotSlash) {
+        effectiveMode = autopilotSlash.mode;
+        effectiveText = autopilotSlash.text;
       } else if (!room.demo && room.workspace && !taskId && typeof text === 'string' && text.trim().startsWith('/')) {
         const resolvedCmd = await resolveSlashCommand(room.workspace, text).catch(() => null);
         if (resolvedCmd?.expandedText) {
@@ -724,6 +1045,12 @@ server.on('request', async (req, res) => {
       await checkWorktree(room, room.tasks.find(item => item.id === taskId)?.worktree);
       return json(res, 202, { runId: collaboration.retryTask(room, taskId) });
     }
+    if (req.method === 'POST' && action === 'resolve-task') {
+      const { taskId } = await body(req);
+      if (typeof taskId !== 'string' || !taskId) throw errorWith(400, '완료 처리할 작업을 선택하세요.');
+      collaboration.resolveTask(room, taskId);
+      return json(res, 200, clientRoom(room));
+    }
     if (req.method === 'POST' && action === 'retry-message') {
       const { messageId } = await body(req);
       const target = collaboration.retryTarget(room, messageId);
@@ -775,6 +1102,16 @@ server.on('request', async (req, res) => {
       if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
         throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
       }
+      if (input.fullAccess !== undefined && typeof input.fullAccess !== 'boolean') {
+        throw errorWith(400, '전체 권한 설정을 확인하세요.');
+      }
+      let ghAccount;
+      if (input.ghAccount !== undefined) {
+        if (typeof input.ghAccount !== 'string') throw errorWith(400, '유효하지 않은 GitHub 계정 이름입니다.');
+        const trimmedGh = input.ghAccount.trim();
+        if (trimmedGh && !validGhAccount(trimmedGh)) throw errorWith(400, '유효하지 않은 GitHub 계정 이름입니다.');
+        ghAccount = trimmedGh;
+      }
       const verifyCommand = input.verifyCommand !== undefined ? validateVerifyCommand(input.verifyCommand) : undefined;
       if (input.autoReview !== undefined && typeof input.autoReview !== 'boolean') {
         throw errorWith(400, '자동 교차 리뷰 설정을 확인하세요.');
@@ -805,6 +1142,8 @@ server.on('request', async (req, res) => {
         enabledAgents: input.enabledAgents,
         preferredModels,
         allowTestShell: input.allowTestShell,
+        fullAccess: input.fullAccess,
+        ...(ghAccount !== undefined && { ghAccount }),
         verifyCommand,
         autoReview: input.autoReview,
         parallelWorktrees: input.parallelWorktrees,
@@ -879,6 +1218,26 @@ server.on('request', async (req, res) => {
       broadcast(room);
       return json(res, 200, { removed: true, room: clientRoom(room) });
     }
+    if (req.method === 'POST' && action === 'rules') {
+      if (room.demo) throw errorWith(400, '실제 채팅방에서 프로젝트 규칙을 저장할 수 있습니다.');
+      const { rule } = await body(req);
+      const cleanRule = typeof rule === 'string' ? rule.replace(/\s+/gu, ' ').trim() : '';
+      if (cleanRule.length < 3 || cleanRule.length > 300) throw errorWith(400, '규칙은 3자 이상 300자 이하로 입력하세요.');
+      if (room.workspace) {
+        const saved = await saveProjectRule(room.workspace, cleanRule);
+        room.messages.push({ id: randomUUID(), author: 'system', text: `프로젝트 규칙을 ${saved.path}에 저장했습니다: ${saved.rule}`, at: new Date().toISOString() });
+        store.save();
+        broadcast(room);
+        return json(res, 200, { saved: true, ...saved, room: clientRoom(room) });
+      }
+      const prevNotes = typeof room.notes === 'string' ? room.notes.trim() : '';
+      const nextNotes = (prevNotes ? `${prevNotes}\n- ${cleanRule}` : `- ${cleanRule}`).slice(0, 4000);
+      room.notes = nextNotes;
+      room.messages.push({ id: randomUUID(), author: 'system', text: `방 규칙 메모에 저장했습니다: ${cleanRule}`, at: new Date().toISOString() });
+      store.save();
+      broadcast(room);
+      return json(res, 200, { saved: true, path: 'room.notes', rule: cleanRule, room: clientRoom(room) });
+    }
     if (req.method === 'POST' && action === 'compact') {
       const input = await body(req).catch(() => ({}));
       const out = await collaboration.compactMemory(room, {
@@ -914,7 +1273,8 @@ server.on('request', async (req, res) => {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 PR을 생성할 수 있습니다.');
       if (collaboration.isActive(room.id)) throw errorWith(409, '진행 중인 요청이 끝난 뒤 PR을 생성하세요.');
       const { title, body: prBody, base, draft, push } = await body(req);
-      const out = await createGitHubPr(room.workspace, { title, body: prBody, base, draft: draft === true, push: push !== false });
+      const ghToken = room.ghAccount ? await resolveGhToken(room.ghAccount).catch(() => '') : '';
+      const out = await createGitHubPr(room.workspace, { title, body: prBody, base, draft: draft === true, push: push !== false, ghToken });
       room.messages.push({ id: randomUUID(), author: 'system', text: `GitHub PR 생성됨 (${out.branch}): ${out.url}`, at: new Date().toISOString() });
       store.save();
       broadcast(room);
@@ -972,6 +1332,13 @@ server.listen(port, '127.0.0.1', async () => {
   try {
     await lock(lockFile);
     store = openStore(dataDir, { onState: broadcastStorage });
+    mcpRegistry = openMcpRegistry(dataDir);
+    notifier = createNotificationManager({
+      dataDir,
+      suppressOs: process.env.QUORUM_NO_OS_NOTIFY === '1' || process.env.PORT === '0',
+    });
+    remote = createRemoteAccess({ dataDir, port: server.address().port });
+    remote.restoreOnBoot().catch(err => console.error('Remote boot:', err?.message || err));
     accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
     captures = createCaptureService({
       dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture`, blockedPorts: () => [server.address().port],
@@ -993,7 +1360,8 @@ server.listen(port, '127.0.0.1', async () => {
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, mcpRegistry,
+      onNotify: ev => notifier.notify(ev),
     });
     console.log('Quorum  http://127.0.0.1:' + server.address().port);
   } catch (error) {
@@ -1006,6 +1374,7 @@ server.listen(port, '127.0.0.1', async () => {
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  remote?.shutdown();
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
   const browsersClosed = browser?.closeAll();

@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { claudeArgs, codexConfigArgs } from '../lib/providers.js';
+import { openStore } from '../lib/store.js';
+import { createCollaboration } from '../lib/collaboration.js';
+import { createShellService } from '../lib/command-policy.js';
+import { createDaemonService } from '../lib/daemon-service.js';
+
+const until = async (fn, ms = 4000) => {
+  const start = Date.now();
+  while (!fn()) {
+    if (Date.now() - start > ms) throw new Error('Timed out waiting');
+    await new Promise(r => setTimeout(r, 15));
+  }
+};
+
+test('claudeArgs and codexConfigArgs switch cleanly between safe sandbox and fullAccess mode', async () => {
+  const safeClaude = claudeArgs({ writable: true, allowTestShell: false, fullAccess: false });
+  assert.equal(safeClaude[safeClaude.indexOf('--permission-mode') + 1], 'acceptEdits');
+  assert.ok(!safeClaude[safeClaude.indexOf('--tools') + 1].includes('Bash'));
+
+  const fullClaude = claudeArgs({ writable: true, allowTestShell: false, fullAccess: true });
+  assert.equal(fullClaude[fullClaude.indexOf('--permission-mode') + 1], 'bypassPermissions');
+  assert.ok(fullClaude[fullClaude.indexOf('--tools') + 1].includes('Bash'));
+
+  const readOnlyFullClaude = claudeArgs({ writable: false, fullAccess: true });
+  assert.equal(readOnlyFullClaude[readOnlyFullClaude.indexOf('--permission-mode') + 1], 'dontAsk');
+
+  const safeCodex = await codexConfigArgs({ writable: true, fullAccess: false });
+  assert.ok(safeCodex.some(arg => arg.includes('permissions.hablyu_local.filesystem')));
+  assert.ok(!safeCodex.some(arg => arg.includes('danger-full-access')));
+
+  const fullCodex = await codexConfigArgs({ writable: true, fullAccess: true });
+  assert.ok(fullCodex.includes('sandbox_mode="danger-full-access"'));
+  assert.ok(fullCodex.includes('shell_environment_policy.inherit="all"'));
+  assert.ok(!fullCodex.some(arg => arg.includes('permissions.hablyu_local')));
+});
+
+test('room fullAccess auto-approves non-blocked shell & daemon calls while keeping catastrophic command blocks', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quorum-full-access-'));
+  const work = join(root, 'repo');
+  await mkdtemp(join(root, 'sub-'));
+  const store = openStore(root);
+  const room = {
+    id: 'full-room',
+    name: 'Full Room',
+    workspace: work,
+    demo: false,
+    fullAccess: true,
+    notes: '',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    run: null,
+    history: [],
+  };
+  store.data.rooms.push(room);
+
+  let port = 0;
+  let shell;
+  let daemon;
+  const srv = createServer((req, res) => {
+    if (req.url === '/api/shell') return shell.handle(req, res);
+    if (req.url === '/api/daemon') return daemon.handle(req, res);
+    res.writeHead(404).end();
+  });
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+
+  shell = createShellService({ endpoint: () => `http://127.0.0.1:${port}/api/shell`, blockedPorts: () => [port] });
+  daemon = createDaemonService({ endpoint: () => `http://127.0.0.1:${port}/api/daemon`, blockedPorts: () => [port] });
+
+  t.after(async () => {
+    await daemon.closeAll().catch(() => {});
+    srv.closeAllConnections?.();
+    srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // Create workspace dir
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(work, { recursive: true });
+
+  let observedPrompt = '';
+  let observedFullAccess = false;
+  let approvalCardCount = 0;
+  let shellAllowedRes = null;
+  let shellBlockedRes = null;
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: join(root, 'empty'),
+    publish(r) {
+      if (r.run?.mcpPermissions?.length) approvalCardCount += r.run.mcpPermissions.length;
+    },
+    publishDelta() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    shell,
+    daemon,
+    async provider(_agent, opts) {
+      observedFullAccess = Boolean(opts.fullAccess);
+      observedPrompt = opts.prompt;
+      // Call host shell endpoints using turn token: safe/custom allowed without UI prompt, sudo still blocked!
+      const token = opts.shell.mcp.env.QUORUM_SHELL_TOKEN;
+      const callShell = async cmd => {
+        const r = await fetch(`http://127.0.0.1:${port}/api/shell`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ command: cmd }),
+        });
+        return { status: r.status, body: await r.json() };
+      };
+      shellAllowedRes = await callShell('echo full-access-ok');
+      shellBlockedRes = await callShell('sudo id');
+      return '완료\nHABLYU_RESULT done';
+    },
+  });
+
+  collab.start(room, { text: '@코덱 전체 권한 테스트', mode: 'work' });
+  await until(() => room.run?.status === 'done');
+
+  assert.equal(observedFullAccess, true);
+  assert.match(observedPrompt, /전체 권한 모드/);
+  assert.equal(approvalCardCount, 0);
+  assert.equal(shellAllowedRes.status, 200);
+  assert.match(shellAllowedRes.body.text, /full-access-ok/);
+  assert.equal(shellBlockedRes.status, 403);
+});
+
+test('fullAccess UI preserves strict CSP and exposes matching DOM IDs', async () => {
+  const [html, app] = await Promise.all([
+    readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+  ]);
+  for (const id of [
+    'permission-menu',
+    'team-full-access-wrap',
+    'team-full-access',
+    'settings-full-access',
+    'composer-full-access',
+    'composer-full-access-label',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
+  }
+  assert.ok(!html.includes('id="full-access-pill"'), 'index.html should not keep disappearing #full-access-pill');
+  assert.match(html, /id="composer-full-access"[^>]*popovertarget="permission-menu"/);
+  assert.match(html, /id="permission-menu"[\s\S]*data-permission="safe"[\s\S]*data-permission="full"/);
+  assert.match(app, /permission-menu/);
+  assert.match(app, /team-full-access/);
+  assert.match(app, /composer-full-access/);
+  assert.match(app, /fullAccess/);
+  const saveFnMatch = app.match(/async function saveRoomSettings\(patch\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(saveFnMatch, 'saveRoomSettings function not found');
+  assert.doesNotMatch(saveFnMatch[1], /running\(\)/, 'saveRoomSettings must allow toggling while a run is active');
+  const presetBar = html.slice(html.indexOf('id="quorum-preset-bar"'), html.indexOf('<form id="composer"'));
+  assert.doesNotMatch(presetBar, /composer-full-access/, '#composer-full-access must not live in the top preset bar');
+  const toolbar = html.slice(html.indexOf('<div class="composer-toolbar">'), html.indexOf('</form>', html.indexOf('<div class="composer-toolbar">')));
+  assert.ok(
+    toolbar.indexOf('id="composer-tools-trigger"') < toolbar.indexOf('id="composer-full-access"') &&
+    toolbar.indexOf('id="composer-full-access"') < toolbar.indexOf('class="send-controls"'),
+    '#composer-full-access must be inside .composer-toolbar between + trigger and .send-controls'
+  );
+});

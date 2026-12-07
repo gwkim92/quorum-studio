@@ -142,7 +142,7 @@ export function createQuorumController(deps) {
       const confBox = node('div', 'quorum-conflicts');
       confBox.append(node('strong', '', '남은 쟁점 · 보완 조건'));
       const cUl = node('ul');
-      for (const c of [...new Set(conflictItems)].slice(0, 5)) cUl.append(node('li', '', c));
+      for (const c of [...new Set(conflictItems)].slice(0, 10)) cUl.append(node('li', '', c));
       confBox.append(cUl);
       parts.push(confBox);
     }

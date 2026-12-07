@@ -16,21 +16,144 @@ function fileToBase64(file) {
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
   closeComposerTools, renderComposer, people, enabledAgentIds, getRoom, getComposerTaskId,
-  getCommands = () => [], isRunning, isSending, setComposerError,
+  getCommands = () => [], isRunning, isSending, setComposerError, onPinLocation,
 }) {
   let pendingAttachments = [];
   let uploadingAttachment = false;
   let mentionState = null;
   let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
+  let modalState = { src: '', title: '첨부 이미지', peerImages: [], compare: false, pinMode: false, beforeImg: null, afterImg: null };
 
-  function openImageModal(src, title) {
+  function renderCompareCanvas() {
+    const canvas = $('image-compare-canvas');
+    const slider = $('image-compare-slider');
+    if (!canvas || !slider || !modalState.beforeImg || !modalState.afterImg) return;
+    const before = modalState.beforeImg;
+    const after = modalState.afterImg;
+    const w = Math.max(before.naturalWidth || 0, after.naturalWidth || 0, 640);
+    const h = Math.max(before.naturalHeight || 0, after.naturalHeight || 0, 360);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(after, 0, 0, w, h);
+    const ratio = Math.max(0, Math.min(100, Number(slider.value) || 50)) / 100;
+    const splitX = Math.round(w * ratio);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, splitX, h);
+    ctx.clip();
+    ctx.drawImage(before, 0, 0, w, h);
+    ctx.restore();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(Math.max(0, splitX - 1), 0, 3, h);
+    ctx.beginPath();
+    ctx.arc(splitX, Math.round(h / 2), 14, 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+  }
+
+  function syncImageModalUi() {
+    const img = $('image-dialog-img');
+    const compareWrap = $('image-compare-wrap');
+    const compareBtn = $('image-compare-toggle');
+    const pinBtn = $('image-pin-toggle');
+    const pinHint = $('image-pin-hint');
+    const hasPair = modalState.peerImages.length >= 2;
+    if (!hasPair) modalState.compare = false;
+    if (compareBtn) {
+      compareBtn.hidden = !hasPair;
+      compareBtn.classList.toggle('is-active', modalState.compare);
+      compareBtn.textContent = modalState.compare ? '단일 보기' : '전후 비교';
+    }
+    if (img) {
+      img.hidden = modalState.compare;
+      img.classList.toggle('is-pin-target', modalState.pinMode);
+    }
+    if (compareWrap) compareWrap.hidden = !modalState.compare;
+    if (pinBtn) {
+      pinBtn.classList.toggle('is-active', modalState.pinMode);
+      pinBtn.setAttribute('aria-pressed', String(modalState.pinMode));
+    }
+    if (pinHint) pinHint.hidden = !modalState.pinMode;
+  }
+
+  function loadCompareImages() {
+    if (modalState.peerImages.length < 2) return;
+    const first = modalState.peerImages[0];
+    const last = modalState.peerImages.at(-1);
+    const before = new Image();
+    const after = new Image();
+    let loaded = 0;
+    const onLoad = () => {
+      loaded += 1;
+      if (loaded >= 2) {
+        modalState.beforeImg = before;
+        modalState.afterImg = after;
+        renderCompareCanvas();
+      }
+    };
+    before.onload = onLoad;
+    after.onload = onLoad;
+    before.src = first.url || first.src || '';
+    after.src = last.url || last.src || '';
+  }
+
+  $('image-compare-toggle')?.addEventListener('click', () => {
+    if (modalState.peerImages.length < 2) return;
+    modalState.compare = !modalState.compare;
+    syncImageModalUi();
+    if (modalState.compare) loadCompareImages();
+  });
+
+  $('image-compare-slider')?.addEventListener('input', () => renderCompareCanvas());
+
+  $('image-pin-toggle')?.addEventListener('click', () => {
+    modalState.pinMode = !modalState.pinMode;
+    syncImageModalUi();
+  });
+
+  function handlePinClick(event) {
+    if (!modalState.pinMode) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xPct = Math.max(0, Math.min(100, Math.round(((event.clientX - rect.left) / rect.width) * 100)));
+    const yPct = Math.max(0, Math.min(100, Math.round(((event.clientY - rect.top) / rect.height) * 100)));
+    modalState.pinMode = false;
+    syncImageModalUi();
+    $('image-dialog')?.close();
+    onPinLocation?.({ xPct, yPct, title: modalState.title || '스크린샷' });
+  }
+
+  $('image-dialog-img')?.addEventListener('click', handlePinClick);
+  $('image-compare-canvas')?.addEventListener('click', handlePinClick);
+
+  function openImageModal(src, title, { peerImages = [], compare = false } = {}) {
     const dialog = $('image-dialog');
     const img = $('image-dialog-img');
     if (!dialog || !img || !src) return;
+    const peers = Array.isArray(peerImages) ? peerImages.filter(item => item && (item.url || item.src)) : [];
+    modalState = {
+      src,
+      title: title || '첨부 이미지',
+      peerImages: peers,
+      compare: Boolean(compare && peers.length >= 2),
+      pinMode: false,
+      beforeImg: null,
+      afterImg: null,
+    };
     img.src = src;
     img.alt = title || '첨부 이미지 미리보기';
     statusText($('image-dialog-title'), title || '첨부 이미지');
+    syncImageModalUi();
     openModal(dialog);
+    if (modalState.compare) loadCompareImages();
   }
 
   function renderAttachmentsStrip() {

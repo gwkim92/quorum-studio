@@ -155,3 +155,14 @@ test('입력 영역 아래 상태 줄은 대화에 이미 보이는 실패·중�
   assert.deepEqual(composeStage({ run: failed, entries, busy: true }), { text: '', error: false }, '진행 중에는 비운다');
   assert.deepEqual(composeStage({}), { text: '', error: false });
 });
+
+test('blocked 과제 상태는 실패 대신 보류 · 확인 필요 배지와 요약을 사용한다', async () => {
+  const { resultBadge } = await import('../public/layout-rules.js');
+  const badge = resultBadge({ entry: { error: true }, task: { status: 'blocked' }, order: 2, total: 3, duration: '12초' });
+  assert.equal(badge.state, 'blocked');
+  assert.equal(badge.badge, '보류 · 확인 필요 · 12초');
+  assert.deepEqual(
+    composeStage({ run: { id: 'r1', status: 'partial', stage: '완료 · 일부 확인 필요' }, tasks: [{ status: 'done' }, { status: 'blocked' }], entries: [] }),
+    { text: '과제 1개 완료 · 1개 보류', error: false, failed: false, parts: [{ text: '과제 1개 완료' }, { text: '1개 보류' }] },
+  );
+});

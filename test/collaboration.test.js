@@ -460,16 +460,16 @@ test('retry uses the failed task session and keeps previous completion records',
     return '남은 작업을 마쳤습니다.\nHABLYU_RESULT done';
   } });
   app.start(room, { text: '@코덱 나머지 구현', mode: 'work' });
-  await until(() => room.run.status === 'error');
+  await until(() => room.run.status === 'partial');
   const task = room.tasks[0];
-  assert.equal(task.status, 'error');
+  assert.equal(task.status, 'blocked');
   app.retryTask(room, task.id);
   await until(() => room.run.status === 'done');
   assert.equal(calls, 2);
   assert.equal(room.tasks.length, 1);
   assert.equal(task.attempts, 2);
   assert.equal(task.status, 'done');
-  assert.deepEqual(room.history.map(item => item.taskResults[0].status), ['error', 'done']);
+  assert.deepEqual(room.history.map(item => item.taskResults[0].status), ['blocked', 'done']);
   assert.throws(() => app.retryTask(room, task.id), /실패했거나 중단된/);
 });
 

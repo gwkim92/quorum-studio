@@ -281,7 +281,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       list.replaceChildren();
       return;
     }
-    const kindLabels = { plan: '계획', verify: '검증', review: '교차 리뷰', summary: '요약', consensus: '합의 판정' };
+    const kindLabels = { plan: '계획', verify: '검증', review: '교차 리뷰', summary: '요약', consensus: '합의 판정', ship: '오토파일럿', 'ci-heal': 'CI 수리' };
     list.replaceChildren(...items.map(item => {
       const li = node('li', 'code-artifact-item');
       const details = document.createElement('details');

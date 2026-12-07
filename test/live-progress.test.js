@@ -86,12 +86,13 @@ test('활동 대상이 진행 상태와 trace 갱신에 실리고, 과제 순서
   assert(deltas.some(delta => delta.type === 'activity' && delta.agent === 'claude' && delta.progress.kind === 'waiting'
     && delta.progress.detail === '/repo/app/claude/page.tsx'));
 
-  // 완료·실패가 과제 상태와 결과 메시지로 전달된다.
-  assert.deepEqual(room.tasks.map(task => [task.agent, task.status]), [['claude', 'done'], ['codex', 'done'], ['anti', 'error']]);
+  // 완료·보류가 과제 상태와 결과 메시지로 전달된다.
+  assert.deepEqual(room.tasks.map(task => [task.agent, task.status]), [['claude', 'done'], ['codex', 'done'], ['anti', 'blocked']]);
   const results = room.messages.filter(item => item.taskId && item.runId === room.run.id);
   assert.deepEqual(results.map(item => [item.author, Boolean(item.error)]), [['claude', false], ['codex', false], ['anti', true]]);
   assert.equal(room.run.status, 'partial');
-  assert.equal(room.run.progress.anti.kind, 'failed');
+  assert.equal(room.run.progress.anti.kind, 'blocked');
+  assert.equal(room.run.stage, '완료 · 일부 확인 필요');
 });
 
 test('다른 턴으로 넘어가면 대상을 지우고, 저장 형식은 그대로 다시 읽힌다', async t => {

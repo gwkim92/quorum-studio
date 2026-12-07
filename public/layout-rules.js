@@ -99,6 +99,7 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     if (auto) parts.push({ text: '자동 · ' + auto[0] });
     parts.push({ text: '과제 ' + count('done') + '개 완료' });
     if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
+    if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
     if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
     if (run.status === 'stopped') parts.push({ text: '중단함' });
     return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), parts };
@@ -193,11 +194,11 @@ export function taskState(task, live = true) {
   if (status === 'stopped' && !task.attempts) return 'skipped';
   if (status === 'running') return live ? 'running' : 'stopped';
   if (status === 'error') return 'failed';
-  return ['done', 'stopped', 'unverified'].includes(status) ? status : 'queued';
+  return ['done', 'stopped', 'unverified', 'blocked'].includes(status) ? status : 'queued';
 }
 
 export const taskStateLabels = Object.freeze({
-  queued: '대기', running: '진행 중', done: '완료', failed: '실패', unverified: '확인 필요', stopped: '중단됨', skipped: '시작 전 중단',
+  queued: '대기', running: '진행 중', done: '완료', failed: '실패', blocked: '보류 · 확인 필요', unverified: '확인 필요', stopped: '중단됨', skipped: '시작 전 중단',
 });
 
 // 머리줄의 전체 진행입니다. 과제가 둘 이상일 때만 '과제 2/3'을 돌려줍니다.
@@ -216,7 +217,7 @@ export function taskTurnText(order, next = false) {
 }
 
 // 끝난 과제의 상태와 걸린 시간입니다: '15초 만에 완료'. 시간을 모르면 상태만 씁니다.
-const finishedWords = { done: '완료', failed: '실패', stopped: '중단', unverified: '끝남 · 확인 필요' };
+const finishedWords = { done: '완료', failed: '실패', blocked: '보류 · 확인 필요', stopped: '중단', unverified: '끝남 · 확인 필요' };
 export function finishedText(state, duration = '') {
   return duration && finishedWords[state] ? duration + ' 만에 ' + finishedWords[state] : taskStateLabels[state] || '';
 }
@@ -241,7 +242,7 @@ export function taskRow({ task, order, next = false, progress, live = true, dura
 // 돌려주는 hidden은 뺀 과제 수입니다.
 export function visibleTaskRows(states = [], max = 4) {
   const keep = states.map((_, index) => index);
-  const finished = new Set(['done', 'failed', 'unverified', 'stopped', 'skipped']);
+  const finished = new Set(['done', 'failed', 'blocked', 'unverified', 'stopped', 'skipped']);
   while (keep.length > max) {
     const at = keep.findIndex(index => finished.has(states[index]));
     keep.splice(at >= 0 ? at : keep.length - 1, 1);
@@ -294,10 +295,14 @@ export function fitTail(text, fits) {
 
 // 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 과제(없을 수 있음), order·total: 그 실행에서의 과제 차례(모르면 0), duration: 걸린 시간 글자.
-export function resultBadge({ entry, task, order = 0, total = 0, duration = '' }) {
+export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, duration = '' }) {
+  const effectiveStatus = entry?.taskStatus || taskStatus || task?.status;
   const state = entry?.failure?.kind === 'stopped' || entry?.interrupted ? 'stopped'
-    : entry?.error ? (task?.status === 'unverified' ? 'unverified' : 'failed') : 'done';
-  const status = { stopped: '중단', unverified: '확인 필요', failed: '실패', done: '완료' }[state];
+    : entry?.error
+      ? (effectiveStatus === 'unverified' ? 'unverified' : effectiveStatus === 'blocked' ? 'blocked' : 'failed')
+      : effectiveStatus === 'unverified' ? 'unverified'
+      : effectiveStatus === 'blocked' ? 'blocked' : 'done';
+  const status = { stopped: '중단', unverified: '확인 필요', blocked: '보류 · 확인 필요', failed: '실패', done: '완료' }[state];
   // state는 배지 모양(완료 체크·실패 ×·중단 네모)을 고르는 데 씁니다.
   return { order: order && total > 1 ? '과제 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }

@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readdirSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { createCollaboration } from '../lib/collaboration.js';
+import { saveProjectRule } from '../lib/project-memory.js';
+import { matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
+import { openStore } from '../lib/store.js';
+
+const exec = promisify(execFile);
+
+const until = (check, limit = 4000) => new Promise((resolve, reject) => {
+  const started = Date.now();
+  const poll = () => {
+    if (check()) return resolve();
+    if (Date.now() - started > limit) return reject(new Error('timed out waiting for state'));
+    setTimeout(poll, 10);
+  };
+  poll();
+});
+
+async function makeGitSandbox(t) {
+  const root = await mkdtemp(join(tmpdir(), 'quorum-phase2-'));
+  const dataDir = join(root, 'data');
+  const workspace = join(root, 'workspace');
+  const emptyWorkspace = join(root, 'empty');
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  await mkdir(emptyWorkspace, { recursive: true });
+  await exec('git', ['init', '-b', 'feat/ship'], { cwd: workspace });
+  await exec('git', ['config', 'user.email', 'test@example.com'], { cwd: workspace });
+  await exec('git', ['config', 'user.name', 'Test'], { cwd: workspace });
+  await writeFile(join(workspace, 'app.js'), 'export const v = 1;\n');
+  await exec('git', ['add', 'app.js'], { cwd: workspace });
+  await exec('git', ['commit', '-m', 'init'], { cwd: workspace });
+
+  const store = openStore(dataDir);
+  const room = {
+    id: 'room-ship',
+    name: 'Ship Room',
+    workspace,
+    demo: false,
+    coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'],
+    sessions: {},
+    tasks: [],
+    messages: [],
+    history: [],
+    run: null,
+  };
+  store.data.rooms.push(room);
+  store.save();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return { store, room, workspace, emptyWorkspace, dataDir };
+}
+
+test('matchAutopilotSlash and parseShipReviewVerdict handle /ship, /heal-ci, PASS and FIX', () => {
+  assert.deepEqual(matchAutopilotSlash('/ship 로그인 버그 수정'), { mode: 'ship', text: '로그인 버그 수정' });
+  assert.equal(matchAutopilotSlash('/heal-ci').mode, 'heal-ci');
+  assert.equal(matchAutopilotSlash('그냥 대화'), null);
+
+  const fix = parseShipReviewVerdict('- 널 체크 누락\n- 테스트 미작성\nSHIP_VERDICT FIX');
+  assert.equal(fix.verdict, 'FIX');
+  assert.equal(fix.blockers.length, 2);
+  assert.doesNotMatch(fix.cleanText, /SHIP_VERDICT/);
+
+  const pass = parseShipReviewVerdict('문제 없습니다.\nSHIP_VERDICT PASS');
+  assert.equal(pass.verdict, 'PASS');
+});
+
+test('mode=ship runs implement -> cross-review (FIX) -> auto-fix and saves ship artifact', async t => {
+  const { store, room, workspace, emptyWorkspace } = await makeGitSandbox(t);
+  const stages = [];
+  const app = createCollaboration({
+    store,
+    emptyWorkspace,
+    publish() {},
+    async provider(agent, options) {
+      stages.push({ agent, stage: options.stage, prompt: options.prompt });
+      if (options.stage === 'work' && stages.filter(s => s.stage === 'work').length === 1) {
+        await writeFile(join(workspace, 'app.js'), 'export const v = 2;\n');
+        return '1단계 구현 완료\nHABLYU_RESULT done';
+      }
+      if (options.stage === 'review') {
+        assert.notEqual(agent, 'codex');
+        return '예외 처리가 필요합니다.\nSHIP_VERDICT FIX';
+      }
+      return '리뷰 지적 수정 완료\nHABLYU_RESULT done';
+    },
+  });
+
+  app.start(room, { text: 'v2 업데이트', mode: 'ship' });
+  await until(() => room.run?.status === 'done');
+  assert.equal(room.run.stage, 'Ship 오토파일럿 완료');
+  assert.deepEqual(stages.map(s => s.stage), ['work', 'review', 'work']);
+  const shipArtifact = room.artifacts.find(a => a.kind === 'ship');
+  assert.ok(shipArtifact);
+  assert.match(shipArtifact.content, /FIX/);
+  assert.match(shipArtifact.content, /app\.js/);
+});
+
+test('mode=heal-ci handles passing and failed CI runs with mocked ciFetcher', async t => {
+  const { store, room, emptyWorkspace } = await makeGitSandbox(t);
+  let mode = 'passing';
+  const prompts = [];
+  const app = createCollaboration({
+    store,
+    emptyWorkspace,
+    publish() {},
+    ciFetcher: async () => (
+      mode === 'passing'
+        ? { ok: true, status: 'passing', branch: 'feat/ship', run: { workflowName: 'CI' } }
+        : { ok: true, status: 'failed', branch: 'feat/ship', run: { databaseId: 99, workflowName: 'CI', url: 'https://github.com/org/repo/actions/runs/99' }, logSnippet: 'ERR cross-spawn 7.1.0 vulnerable' }
+    ),
+    async provider(_agent, options) {
+      prompts.push(options.prompt);
+      return '의존성 패치 후 CI 수리 완료\nHABLYU_RESULT done';
+    },
+  });
+
+  app.start(room, { text: 'CI 확인', mode: 'heal-ci' });
+  await until(() => room.run?.status === 'done');
+  assert.equal(prompts.length, 0);
+  assert.ok(room.messages.some(m => m.text.includes('이미 통과 상태')));
+
+  mode = 'failed';
+  app.start(room, { text: 'CI 고쳐줘', mode: 'heal-ci' });
+  await until(() => room.run?.status === 'done');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /ERR cross-spawn 7\.1\.0 vulnerable/);
+  assert.equal(room.run.stage, 'CI 자동 수리 완료');
+  assert.ok(room.artifacts.some(a => a.kind === 'ci-heal'));
+});
+
+test('saveProjectRule writes deduplicated rules, rejects secrets, and works over HTTP /rules', async t => {
+  const { workspace, dataDir } = await makeGitSandbox(t);
+  const first = await saveProjectRule(workspace, '4001번 포트는 절대 건드리지 말 것');
+  assert.equal(first.duplicate, false);
+  assert.equal(first.path, '.quorum/rules.md');
+
+  const dup = await saveProjectRule(workspace, '4001번 포트는 절대 건드리지 말 것');
+  assert.equal(dup.duplicate, true);
+  const rulesText = await readFile(join(workspace, '.quorum/rules.md'), 'utf8');
+  assert.equal(rulesText.match(/4001번 포트/g).length, 1);
+
+  await assert.rejects(() => saveProjectRule(workspace, '토큰 ghp_1234567890abcdef1234567890 사용'), err => err.status === 400);
+
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT: '0', QUORUM_DATA_DIR: dataDir, QUORUM_NO_OS_NOTIFY: '1' },
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exit;
+  });
+  const [output] = await once(child.stdout, 'data');
+  const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
+
+  const voiceJs = await fetch(`${base}/voice-ui.js`);
+  assert.equal(voiceJs.status, 200);
+  assert.match(voiceJs.headers.get('content-type'), /javascript/);
+
+  const res = await fetch(`${base}/api/rooms/room-ship/rules`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ rule: 'pnpm 8.15 버전만 사용할 것' }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.saved, true);
+  const updatedRules = await readFile(join(workspace, '.quorum/rules.md'), 'utf8');
+  assert.match(updatedRules, /pnpm 8\.15/);
+});
+
+test('Phase 2 UI assets preserve strict CSP (zero inline styles/handlers or .style.*)', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const id of ['voice-input-btn', 'voice-live-bar', 'image-compare-canvas', 'image-compare-slider', 'image-pin-toggle']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
+  }
+  assert.match(html, /data-autopilot-cmd="ship"/);
+  assert.match(html, /data-autopilot-cmd="heal-ci"/);
+  assert.doesNotMatch(html, /\sstyle=|\sonclick=/i);
+
+  const publicDir = new URL('../public/', import.meta.url);
+  for (const file of readdirSync(publicDir).filter(f => f.endsWith('.js'))) {
+    const content = readFileSync(new URL(file, publicDir), 'utf8');
+    assert.doesNotMatch(content, /\.style\./, `${file} must not mutate DOM .style.* under strict CSP`);
+  }
+});

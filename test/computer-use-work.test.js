@@ -301,7 +301,7 @@ test('컴퓨터 사용으로 하던 과제를 다시 실행하면 그 과제의 
   });
   app.start(room, { text: '화면 고치고 확인해 줘', mode: 'work' });
   await until(settled(room));
-  assert.equal(room.tasks[0].status, 'error');
+  assert.equal(room.tasks[0].status, 'blocked');
   app.retryTask(room, room.tasks[0].id);
   await until(settled(room));
   const retried = calls.at(-1);

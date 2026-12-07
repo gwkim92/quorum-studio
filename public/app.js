@@ -13,6 +13,9 @@ import { createSearchController } from './search-ui.js';
 import { createComposerExtras } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
+import { createRemoteController } from './remote-ui.js';
+import { createMcpController } from './mcp-ui.js';
+import { createVoiceInput } from './voice-ui.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -29,6 +32,121 @@ function fitDraft(textarea = $('draft')) {
 
 // 메시지마다 붙는 동작 목록(popover)의 id 번호입니다.
 let messageActionSeq = 0;
+let ghAccountsState = { available: false, accounts: [] };
+
+function ghOptionEntries() {
+  const saved = typeof room?.ghAccount === 'string' ? room.ghAccount.trim() : '';
+  const list = [...ghAccountsState.accounts];
+  if (saved && !list.some(item => item.account === saved)) {
+    list.push({ account: saved, host: 'github.com', active: false, missing: true });
+  }
+  return list;
+}
+
+function populateGhSelect(select, defaultLabel) {
+  if (!select) return;
+  const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
+  const nodes = [];
+  const def = document.createElement('option');
+  def.value = '';
+  def.textContent = defaultLabel;
+  nodes.push(def);
+  for (const item of ghOptionEntries()) {
+    const opt = document.createElement('option');
+    opt.value = item.account;
+    opt.textContent = item.active ? `${item.account} (시스템 기본)` : item.missing ? `${item.account} (저장됨)` : item.account;
+    nodes.push(opt);
+  }
+  select.replaceChildren(...nodes);
+  select.value = current;
+}
+
+function renderGhAccountMenu() {
+  const menu = $('gh-account-menu');
+  if (!menu) return;
+  const current = typeof room?.ghAccount === 'string' ? room.ghAccount : '';
+  const disabled = !room || room.demo || !room.workspace || sending;
+  const title = document.createElement('p');
+  title.className = 'gh-account-menu-title';
+  title.setAttribute('aria-hidden', 'true');
+  title.textContent = 'GitHub (gh) 계정';
+  const items = [
+    { account: '', name: '기본 계정 (시스템 설정)', hint: '터미널에 활성화된 기본 gh 계정을 사용합니다.' },
+    ...ghOptionEntries().map(entry => ({
+      account: entry.account,
+      name: entry.account,
+      hint: entry.active ? `${entry.host} · 현재 시스템 기본 계정` : entry.missing ? '이 방에 지정된 계정 (현재 gh 로그인 목록 미확인)' : `${entry.host} · 이 방의 명령에만 주입`,
+    })),
+  ];
+  const children = [title];
+  for (const entry of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gh-account-menu-item';
+    btn.setAttribute('role', 'menuitemradio');
+    btn.setAttribute('aria-checked', String(current === entry.account));
+    btn.dataset.ghAccount = entry.account;
+    btn.disabled = disabled;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'gh-account-menu-name';
+    nameEl.textContent = entry.name;
+    const hintEl = document.createElement('span');
+    hintEl.className = 'gh-account-menu-hint';
+    hintEl.textContent = entry.hint;
+    btn.append(nameEl, hintEl);
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      $('gh-account-menu')?.hidePopover();
+      $('composer-gh-account')?.focus();
+      if (entry.account !== (room?.ghAccount || '')) {
+        saveRoomSettings({ ghAccount: entry.account });
+      }
+    });
+    children.push(btn);
+  }
+  menu.replaceChildren(...children);
+}
+
+function renderGhAccountControls() {
+  const entries = ghOptionEntries();
+  const hasWorkspace = Boolean(room && !room.demo && room.workspace);
+  const canChoose = hasWorkspace && entries.length > 0;
+  const current = hasWorkspace && typeof room?.ghAccount === 'string' ? room.ghAccount : '';
+
+  const teamWrap = $('team-gh-account-wrap');
+  const teamSelect = $('team-gh-account');
+  if (teamWrap && teamSelect) {
+    teamWrap.hidden = !canChoose;
+    populateGhSelect(teamSelect, '기본 계정');
+    teamSelect.disabled = !canChoose || sending;
+  }
+
+  const btn = $('composer-gh-account');
+  const label = $('composer-gh-account-label');
+  if (btn) {
+    btn.hidden = !canChoose;
+    btn.disabled = !canChoose || sending;
+    btn.classList.toggle('is-custom', Boolean(current));
+    btn.setAttribute('aria-label', 'GitHub (gh) 계정: ' + (current || '기본 계정'));
+    if (label) label.textContent = current || 'gh 기본';
+  }
+  renderGhAccountMenu();
+  populateGhSelect($('settings-gh-account'), '기본 계정 (시스템 설정)');
+}
+
+async function loadGhAccounts() {
+  if (staticPreview) return;
+  try {
+    const res = await api('/api/gh/accounts');
+    if (res && typeof res === 'object') {
+      ghAccountsState = {
+        available: Boolean(res.available),
+        accounts: Array.isArray(res.accounts) ? res.accounts : [],
+      };
+      renderGhAccountControls();
+    }
+  } catch {}
+}
 
 // + 버튼 뒤에 모은 입력 도구 목록(멘션·이미지·컴퓨터 사용)이 열려 있으면 닫습니다.
 // 4차(D)부터 모든 폭에서 + 버튼 뒤에 두므로, 입력 상자 폭에 따라 펼치고 접던 확인은 없앴습니다.
@@ -43,7 +161,7 @@ const people = {
   user: { name: '나', mark: '나' },
 };
 const agentIds = ['anti', 'claude', 'codex'];
-const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', stopped: '중단됨', unverified: '확인 필요' };
+const taskStates = { queued: '대기 중', running: '진행 중', done: '완료', error: '실패', blocked: '보류 · 확인 필요', stopped: '중단됨', unverified: '확인 필요' };
 const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업', consensus: '정족수 합의' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
@@ -64,8 +182,8 @@ const quorumStarters = {
   redteam: '아래 기획/스펙의 모호함과 실패 시나리오를 레드팀 관점으로 공격해 주세요: ',
   general: '다음 주제에 대해 3-AI 정족수 합의 판정을 내려 주세요: ',
 };
-const finishedActivity = new Set(['done', 'failed', 'stopped']);
-const retryable = new Set(['error', 'stopped', 'unverified']);
+const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
+const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
 const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
@@ -108,6 +226,9 @@ let planSaving = false;
 let taskRetrying = false;
 let composerError = '';
 let noticedTeamQuestion;
+let knownServerVersion = '';
+let lastStreamBeat = 0;
+let lastRecoverAt = 0;
 let notifyEnabled = (() => { try { return localStorage.getItem(notifyKey) === 'on'; } catch { return false; } })();
 const drafts = new Map();
 
@@ -238,6 +359,10 @@ async function api(path, data) {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
   });
   const result = await response.json();
+  if (response.status === 401 && result?.authRequired) {
+    location.reload();
+    throw Object.assign(Error(result.error || '원격 기기 인증이 필요합니다.'), { status: 401 });
+  }
   if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, continuation: result.continuation });
   return result;
 }
@@ -272,7 +397,7 @@ function enabledAgentIds(targetRoom = room) {
 }
 
 async function saveRoomSettings(patch) {
-  if (!room || room.demo || running() || sending) return;
+  if (!room || room.demo || sending) return;
   const id = room.id;
   try {
     composerError = '';
@@ -280,6 +405,8 @@ async function saveRoomSettings(patch) {
       name: room.name,
       notes: room.notes || '',
       coordinator: room.coordinator || 'codex',
+      fullAccess: Boolean(room.fullAccess),
+      ghAccount: room.ghAccount || '',
       ...patch,
     });
     if (room?.id === id) {
@@ -502,6 +629,28 @@ function messageNode(item, enableActions = false) {
       actions.append(button('msg-action-btn', '@' + person.name, () => {
         closeActions();
         mention(item.author);
+      }));
+      actions.append(button('msg-action-btn', '규칙 기억', async () => {
+        closeActions();
+        if (!room || room.demo) return;
+        const rawText = (article.querySelector('.message-body')?.dataset.copy || item.text || '').trim();
+        const firstLine = rawText.split('\n').map(l => l.trim()).find(Boolean) || rawText;
+        const seed = firstLine.replace(/^[-*#>\s]+/u, '').slice(0, 140);
+        const rule = window.prompt('이 프로젝트(.quorum/rules.md)에 영구 기억할 규칙을 확인·편집하세요:', seed);
+        if (!rule || !rule.trim()) return;
+        try {
+          const out = await api(route(room.id) + '/rules', { rule: rule.trim() });
+          if (out.room) room = out.room;
+          render();
+          showAppToast({
+            kind: 'done',
+            title: '프로젝트 규칙 저장됨',
+            body: `${out.path || '.quorum/rules.md'}: ${out.rule || rule.trim()}`,
+          });
+        } catch (err) {
+          composerError = err.message;
+          renderComposer();
+        }
       }));
     }
     // 작업 카드의 '스플릿 보기'·'이어서 지시'는 가장 최근 작업 카드에만 늘 보이고(.is-latest-task),
@@ -838,7 +987,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       body.dataset.text = text;
     }
     body.dataset.copy = entry.text || '';
-    body.classList.toggle('error', Boolean(entry.error) && !notice);
+    body.classList.toggle('error', Boolean(entry.error) && !notice && result?.state !== 'blocked' && result?.state !== 'unverified');
     body.classList.toggle('pending', Boolean(entry.pending));
     renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
     const quorumEl = item.querySelector('.quorum-card');
@@ -852,9 +1001,13 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       if (attachmentsEl.dataset.list !== attachKey) {
         attachmentsEl.dataset.list = attachKey;
         attachmentsEl.hidden = !attachList.length;
-        attachmentsEl.replaceChildren(...attachList.map(att => {
+        const peerImages = attachList.map(att => ({
+          url: att.url || (route() + '/attachments/' + encodeURIComponent(att.file)),
+          name: att.name || '첨부 이미지',
+        }));
+        const nodes = attachList.map(att => {
           const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
-          const btn = button('message-attachment-btn', undefined, () => composerExtras.openImageModal(url, att.name));
+          const btn = button('message-attachment-btn', undefined, () => composerExtras.openImageModal(url, att.name, { peerImages }));
           btn.title = att.name || '첨부 이미지';
           btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
           const img = document.createElement('img');
@@ -864,7 +1017,11 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
           img.loading = 'lazy';
           btn.append(img);
           return btn;
-        }));
+        });
+        if (peerImages.length >= 2) {
+          nodes.push(button('quiet-button message-compare-btn', '전후 비교', () => composerExtras.openImageModal(peerImages.at(-1).url, peerImages.at(-1).name, { peerImages, compare: true })));
+        }
+        attachmentsEl.replaceChildren(...nodes);
       }
     }
     const traceEl = item.querySelector('.message-trace');
@@ -1183,8 +1340,17 @@ function renderMembers() {
   if (shellWrap && shellInput) {
     shellWrap.hidden = !room || room.demo || !room.workspace || !enabled.includes('claude');
     shellInput.checked = Boolean(room?.allowTestShell);
-    shellInput.disabled = isRunning || sending;
+    shellInput.disabled = sending;
   }
+  const fullWrap = $('team-full-access-wrap');
+  const fullInput = $('team-full-access');
+  if (fullWrap && fullInput) {
+    fullWrap.hidden = !room || room.demo || !room.workspace;
+    fullInput.checked = Boolean(room?.fullAccess);
+    fullInput.disabled = sending;
+  }
+  renderFullAccessToggle();
+  renderGhAccountControls();
 
   // 규칙 본문은 4줄까지만 보이고 '더 보기'로 펼칩니다(실행 요청 글과 같은 방식).
   setRequestText($('studio-notes-preview'), $('studio-notes-toggle'),
@@ -1260,7 +1426,7 @@ function renderTasks() {
   const tasks = room?.tasks || [];
   $('task-count').textContent = String(tasks.length);
   const filtered = tasks.filter(task => {
-    if (taskFilter === 'active') return ['queued', 'running', 'error', 'stopped', 'unverified'].includes(task.status);
+    if (taskFilter === 'active') return ['queued', 'running', 'error', 'blocked', 'stopped', 'unverified'].includes(task.status);
     if (taskFilter === 'done') return task.status === 'done';
     return true;
   });
@@ -1515,12 +1681,13 @@ function taskDuration(task, run) {
 function taskResultBadge(entry) {
   const run = room?.run?.id === entry.runId ? room.run : (room?.history || []).find(item => item.id === entry.runId);
   const task = taskById(entry.taskId);
+  const runResult = run?.taskResults?.find(item => item.id === entry.taskId);
   const list = run ? runTasks(run, room.tasks) : [];
   const index = list.findIndex(item => item.id === entry.taskId);
   const started = Date.parse(task && run ? taskTurn(task, run)?.at : '');
   const ended = Date.parse(entry.at);
   const duration = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? elapsedLabel(ended - started) : '';
-  return resultBadge({ entry, task, order: index + 1, total: list.length, duration });
+  return resultBadge({ entry, task, taskStatus: entry.taskStatus || runResult?.status, order: index + 1, total: list.length, duration });
 }
 
 // 과제 담당자의 진행 상태입니다. 승인 대기면 그 안내를 지금 하는 일로 씁니다.
@@ -1781,8 +1948,11 @@ function renderSplitTask(force = false) {
   }
   $('split-reset-session').hidden = Boolean(room.demo || !hasTaskSession(task));
   $('split-reset-session').disabled = running() || sending || taskRetrying;
-  $('split-task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
+  $('split-task-recovery').hidden = !retryable.has(task.status);
+  $('split-retry-task').hidden = !room.demo && !room.workspace;
   $('split-retry-task').disabled = taskRetrying || sending || running();
+  $('split-resolve-task').hidden = Boolean(room.demo);
+  $('split-resolve-task').disabled = taskRetrying || sending || running();
   $('split-task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
   renderComputerOption('split-task-computer-use', !room.demo && !$('split-task-write').checked,
@@ -1837,8 +2007,11 @@ function renderTask(force = false) {
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
   }
   statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
-  $('task-recovery').hidden = !retryable.has(task.status) || (!room.demo && !room.workspace);
+  $('task-recovery').hidden = !retryable.has(task.status);
+  $('retry-task').hidden = !room.demo && !room.workspace;
   $('retry-task').disabled = taskRetrying || sending || running();
+  $('resolve-task').hidden = Boolean(room.demo);
+  $('resolve-task').disabled = taskRetrying || sending || running();
   $('task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
   const computer = renderComputerOption('task-computer-use', !room.demo && !$('task-write').checked,
@@ -2551,12 +2724,35 @@ function roomFeedEntries() {
   return [...entries, { ...reply, taskId: task.id }];
 }
 
+function renderFullAccessToggle() {
+  const btn = $('composer-full-access');
+  const label = $('composer-full-access-label');
+  if (!btn) return;
+  const show = Boolean(room && !room.demo);
+  const hasWorkspace = Boolean(room?.workspace);
+  const on = Boolean(hasWorkspace && room?.fullAccess);
+  const modeLabel = on ? '전체 권한' : '기본 권한';
+  btn.hidden = !show;
+  btn.disabled = !show || !hasWorkspace || sending;
+  btn.title = hasWorkspace ? '에이전트 권한 모드 선택' : '프로젝트 폴더를 지정하면 권한 모드를 변경할 수 있습니다.';
+  btn.classList.toggle('is-on', on);
+  btn.setAttribute('aria-label', '에이전트 권한: ' + modeLabel);
+  if (label) label.textContent = modeLabel;
+  for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
+    const isSelected = (item.dataset.permission === 'full') === on;
+    item.setAttribute('aria-checked', String(isSelected));
+    item.disabled = !hasWorkspace || sending;
+  }
+}
+
 function render(force = false) {
   if (!room) return;
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
   $('demo-tag').hidden = !room.demo;
+  renderFullAccessToggle();
+  renderGhAccountControls();
   $('open-settings').hidden = room.demo;
   if ($('open-decisions')) $('open-decisions').hidden = room.demo;
   if ($('open-reputation')) $('open-reputation').hidden = room.demo;
@@ -2674,15 +2870,103 @@ function scheduleLiveRender(full = false) {
   }, Math.max(0, 200 - (performance.now() - liveRenderAt)));
 }
 
+function handleServerVersion(nextVersion, { autoReloadIfClean = false } = {}) {
+  if (!nextVersion) return false;
+  if (!knownServerVersion) {
+    knownServerVersion = nextVersion;
+    return false;
+  }
+  if (knownServerVersion === nextVersion) return false;
+  const hasUnsentDraft = Boolean($('draft')?.value?.trim());
+  if (autoReloadIfClean && !hasUnsentDraft) {
+    location.reload();
+    return true;
+  }
+  const banner = $('update-banner');
+  if (banner) banner.hidden = false;
+  return true;
+}
+
+async function recoverLiveConnection() {
+  if (staticPreview || !room) return;
+  const now = Date.now();
+  if (now - lastRecoverAt < 1500) return;
+  lastRecoverAt = now;
+  const targetId = room.id;
+  try {
+    const ver = await api('/api/version').catch(() => null);
+    if (ver?.version && handleServerVersion(ver.version, { autoReloadIfClean: true })) return;
+    const [nextRooms, latestRoom] = await Promise.all([
+      api('/api/rooms').catch(() => null),
+      api(route(targetId)).catch(() => null),
+    ]);
+    if (Array.isArray(nextRooms)) {
+      rooms = nextRooms;
+      renderRooms();
+    }
+    if (latestRoom && room?.id === targetId) {
+      room = latestRoom;
+      if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
+      render();
+    }
+    if (room?.id === targetId && (!stream || stream.readyState !== EventSource.OPEN || Date.now() - lastStreamBeat > 35000)) {
+      stream?.close();
+      connectRoom(targetId);
+    }
+  } catch {}
+}
+
+let toastTimer = null;
+function hideAppToast() {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  const el = $('app-toast');
+  if (el) el.hidden = true;
+}
+function showAppToast({ kind = 'done', title = '', body = '', persistent = false } = {}) {
+  const el = $('app-toast');
+  if (!el || !title) return;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  el.classList.remove('is-approval', 'is-error', 'is-partial');
+  if (kind === 'approval' || kind === 'question') el.classList.add('is-approval');
+  else if (kind === 'error') el.classList.add('is-error');
+  else if (kind === 'partial') el.classList.add('is-partial');
+  statusText($('app-toast-title'), title);
+  statusText($('app-toast-text'), body);
+  el.hidden = false;
+  if (!persistent) {
+    toastTimer = setTimeout(() => hideAppToast(), 7500);
+  }
+}
+$('app-toast-close')?.addEventListener('click', hideAppToast);
+
 function connectRoom(id) {
   const connection = new EventSource(route(id) + '/events');
   stream = connection;
+  lastStreamBeat = Date.now();
+  connection.addEventListener('server-info', event => {
+    if (stream !== connection) return;
+    lastStreamBeat = Date.now();
+    try {
+      const info = JSON.parse(event.data);
+      handleServerVersion(info?.version);
+    } catch {}
+  });
+  connection.addEventListener('ping', () => {
+    if (stream === connection) lastStreamBeat = Date.now();
+  });
   connection.addEventListener('room', event => {
     if (stream !== connection) return;
+    lastStreamBeat = Date.now();
     if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
     const nextRoom = JSON.parse(event.data);
     const wasRunning = Boolean(room?.run);
-    maybeNotify(room, nextRoom, notifyEnabled);
+    maybeNotify(room, nextRoom, notifyEnabled, { onToast: showAppToast });
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true);
@@ -2692,7 +2976,10 @@ function connectRoom(id) {
     }
   });
   connection.addEventListener('room-delta', event => {
-    if (stream === connection) applyRoomDelta(JSON.parse(event.data));
+    if (stream === connection) {
+      lastStreamBeat = Date.now();
+      applyRoomDelta(JSON.parse(event.data));
+    }
   });
   connection.addEventListener('room-daemons', event => {
     if (stream === connection) codeUi.applyDaemons(JSON.parse(event.data).daemons || []);
@@ -2936,6 +3223,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   if (inRoom) {
     clearContinuation();
     composerExtras.hideMentionPopover();
+    voiceUi?.stop();
   }
   composerError = '';
   $('task-error').textContent = '';
@@ -3497,6 +3785,12 @@ async function refreshConnections(refresh = false, details = false) {
 const storageUi = createStorageController({
   $, node, openModal, togglePanel, statusText, api, runDate, quantity,
 });
+const remoteUi = createRemoteController({
+  $, node, button, openModal, togglePanel, statusText, api, runDate, copyText,
+});
+const mcpUi = createMcpController({
+  $, node, button, openModal, togglePanel, statusText, api,
+});
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
   getQuickActions: () => {
@@ -3505,6 +3799,8 @@ const searchUi = createSearchController({
       { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },
       { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => activateConsensusPreset('redteam', { prefill: true }) },
       { label: '새 채팅방 만들기', hint: '새 워크스페이스 추가', keywords: 'new room create 방 만들기', run: () => $('open-create')?.click() },
+      { label: '리모트 접속 · 폰 연결', hint: 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
+      { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
       { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 확인', keywords: 'usage accounts connections 사용량 계정', run: () => showUsage() },
       { label: '데이터 백업 · 복구', hint: '스토리지 상태 · 백업 내려받기', keywords: 'storage backup 데이터 백업', run: () => storageUi.showStorage() },
       {
@@ -3537,6 +3833,35 @@ const composerExtras = createComposerExtras({
   isRunning: running,
   isSending: () => sending,
   setComposerError: err => { composerError = err; },
+  onPinLocation({ xPct, yPct, title }) {
+    const draft = $('draft');
+    if (!draft) return;
+    if (composerTaskId) selectTarget('');
+    const prefix = `[화면 위치: x=${xPct}%, y=${yPct}% · ${title}] `;
+    draft.value = draft.value ? `${draft.value.trimEnd()}\n${prefix}` : prefix;
+    fitDraft(draft);
+    if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
+    draft.focus();
+    draft.setSelectionRange(draft.value.length, draft.value.length);
+    showAppToast({ kind: 'done', title: '화면 좌표 입력됨', body: prefix });
+  },
+});
+const voiceUi = createVoiceInput({
+  $,
+  draftEl: $('draft'),
+  triggerBtn: $('voice-input-btn'),
+  liveBarEl: $('voice-live-bar'),
+  liveTextEl: $('voice-live-text'),
+  stopBtn: $('voice-stop-btn'),
+  onDraftChange() {
+    fitDraft($('draft'));
+    if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
+  },
+  onError(msg) {
+    composerError = msg;
+    renderComposer();
+  },
+  closeComposerTools,
 });
 const codeUi = createCodeController({
   $, node, button, statusText, api, route,
@@ -3715,6 +4040,24 @@ for (const btn of document.querySelectorAll('[data-quorum-preset]')) {
   });
 }
 
+for (const btn of document.querySelectorAll('[data-autopilot-cmd]')) {
+  btn.addEventListener('click', () => {
+    if (running() || sending || composerTaskId) return;
+    const cmd = btn.dataset.autopilotCmd;
+    const draft = $('draft');
+    if (!draft) return;
+    activeConsensusPreset = '';
+    const prefix = `/${cmd} `;
+    if (!draft.value.trim().startsWith(prefix.trim())) {
+      draft.value = draft.value.trim() ? `${prefix}${draft.value.trim()}` : prefix;
+    }
+    fitDraft(draft);
+    draft.focus();
+    draft.setSelectionRange(draft.value.length, draft.value.length);
+    renderComposer();
+  });
+}
+
 for (const chip of document.querySelectorAll('[data-verify-preset]')) {
   chip.addEventListener('click', () => {
     const input = $('settings-verify-command');
@@ -3762,6 +4105,24 @@ document.addEventListener('keydown', event => {
       $('toggle-' + panel).focus();
     }
   }
+});
+
+document.querySelectorAll('[data-hub-target]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.hubTarget;
+    const currentDialog = btn.closest('dialog');
+    const dialogMap = {
+      connection: ['connection-dialog', () => showUsage()],
+      mcp: ['mcp-dialog', () => $('open-mcp')?.click()],
+      remote: ['remote-dialog', () => $('open-remote')?.click()],
+      storage: ['storage-dialog', () => $('open-storage')?.click()],
+    };
+    const entry = dialogMap[target];
+    if (!entry) return;
+    if (currentDialog?.id === entry[0]) return;
+    currentDialog?.close();
+    entry[1]();
+  });
 });
 
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
@@ -3813,7 +4174,14 @@ function openSettingsModal() {
   fields.workspace.disabled = !editable && (!attachable || busy);
   fields.coordinator.value = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
   fields.notes.value = room.notes || '';
+  if (fields.ghAccount) {
+    populateGhSelect(fields.ghAccount, '기본 계정 (시스템 설정)');
+    fields.ghAccount.value = room.ghAccount || '';
+    fields.ghAccount.disabled = !room.workspace || sending;
+  }
+  loadGhAccounts();
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
+  if (fields.fullAccess) fields.fullAccess.checked = Boolean(room.fullAccess);
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
@@ -3889,6 +4257,7 @@ $('settings-form').onsubmit = event => {
   const form = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form));
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
+  if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
@@ -3966,8 +4335,29 @@ async function retryActiveTask(taskId, errorEl) {
   }
 }
 
+async function resolveActiveTask(taskId, errorEl) {
+  if (taskRetrying || sending || running() || !taskId) return;
+  const id = room.id;
+  taskRetrying = true;
+  errorEl.textContent = '';
+  renderTask();
+  try {
+    const updated = await api(route(id) + '/resolve-task', { taskId });
+    if (room.id !== id) return;
+    room = updated;
+    render();
+  } catch (error) {
+    errorEl.textContent = error.message;
+  } finally {
+    taskRetrying = false;
+    renderTask();
+  }
+}
+
 $('retry-task').onclick = () => retryActiveTask(sessionTaskId, $('task-error'));
 $('split-retry-task').onclick = () => retryActiveTask(splitTaskId, $('split-task-error'));
+$('resolve-task').onclick = () => resolveActiveTask(sessionTaskId, $('task-error'));
+$('split-resolve-task').onclick = () => resolveActiveTask(splitTaskId, $('split-task-error'));
 
 $('create-form').onsubmit = async event => {
   event.preventDefault();
@@ -4056,10 +4446,9 @@ async function resetSession({ agent, taskId }) {
 function renderNotifyButton() {
   const buttonEl = $('toggle-notify');
   if (!buttonEl) return;
-  const supported = typeof Notification === 'function';
-  buttonEl.hidden = !supported;
-  if (!supported) return;
-  const active = notifyEnabled && Notification.permission === 'granted';
+  const hasDesktop = typeof Notification === 'function';
+  buttonEl.hidden = false;
+  const active = hasDesktop ? (notifyEnabled && Notification.permission === 'granted') : notifyEnabled;
   buttonEl.setAttribute('aria-pressed', String(active));
   buttonEl.classList.toggle('is-active', active);
   // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 621px 이상 상단 바에서는 글자가 숨으므로 이름은 aria-label과 title로 보입니다(5차 보정 B).
@@ -4079,7 +4468,14 @@ for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
 }
 
 $('toggle-notify').onclick = async () => {
-  if (typeof Notification !== 'function') return;
+  const hasDesktop = typeof Notification === 'function';
+  if (!hasDesktop) {
+    notifyEnabled = !notifyEnabled;
+    try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
+    renderNotifyButton();
+    if (!staticPreview) api('/api/preferences/notify', { osNotify: notifyEnabled }).catch(() => {});
+    return;
+  }
   if (Notification.permission === 'denied') {
     composerError = '브라우저 설정에서 알림 권한이 차단되어 있습니다.';
     renderComposer();
@@ -4090,12 +4486,14 @@ $('toggle-notify').onclick = async () => {
     notifyEnabled = false;
     try { localStorage.setItem(notifyKey, 'off'); } catch {}
     renderNotifyButton();
+    if (!staticPreview) api('/api/preferences/notify', { osNotify: false }).catch(() => {});
     return;
   }
   const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
   notifyEnabled = permission === 'granted';
   try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
   renderNotifyButton();
+  if (!staticPreview) api('/api/preferences/notify', { osNotify: notifyEnabled }).catch(() => {});
 };
 
 $('reset-task-session').onclick = () => resetSession({ taskId: sessionTaskId });
@@ -4156,6 +4554,61 @@ $('task-worktree-remove')?.addEventListener('click', async () => {
 $('team-allow-shell')?.addEventListener('change', event => {
   saveRoomSettings({ allowTestShell: Boolean(event.currentTarget.checked) });
 });
+$('team-full-access')?.addEventListener('change', event => {
+  saveRoomSettings({ fullAccess: Boolean(event.currentTarget.checked) });
+});
+$('team-gh-account')?.addEventListener('change', event => {
+  saveRoomSettings({ ghAccount: event.currentTarget.value });
+});
+const ghAccountMenuItems = () => [...($('gh-account-menu')?.querySelectorAll('.gh-account-menu-item') || [])].filter(item => !item.disabled);
+$('gh-account-menu')?.addEventListener('toggle', event => {
+  const open = event.newState === 'open';
+  $('composer-gh-account')?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    const items = ghAccountMenuItems();
+    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
+  } else if (document.activeElement === document.body || $('gh-account-menu')?.contains(document.activeElement)) {
+    $('composer-gh-account')?.focus();
+  }
+});
+$('gh-account-menu')?.addEventListener('keydown', event => {
+  const items = ghAccountMenuItems();
+  const index = items.indexOf(document.activeElement);
+  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+  if (next === undefined || !items.length) return;
+  event.preventDefault();
+  items[(next + items.length) % items.length].focus();
+});
+const permissionMenuItems = () => [...($('permission-menu')?.querySelectorAll('.permission-menu-item') || [])].filter(item => !item.disabled);
+$('permission-menu')?.addEventListener('toggle', event => {
+  const open = event.newState === 'open';
+  $('composer-full-access')?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    const items = permissionMenuItems();
+    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
+  } else if (document.activeElement === document.body || $('permission-menu')?.contains(document.activeElement)) {
+    $('composer-full-access')?.focus();
+  }
+});
+$('permission-menu')?.addEventListener('keydown', event => {
+  const items = permissionMenuItems();
+  const index = items.indexOf(document.activeElement);
+  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+  if (next === undefined || !items.length) return;
+  event.preventDefault();
+  items[(next + items.length) % items.length].focus();
+});
+for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
+  item.addEventListener('click', () => {
+    if (item.disabled) return;
+    const wantFull = item.dataset.permission === 'full';
+    $('permission-menu')?.hidePopover();
+    $('composer-full-access')?.focus();
+    if (wantFull !== Boolean(room?.fullAccess)) {
+      saveRoomSettings({ fullAccess: wantFull });
+    }
+  });
+}
 
 $('draft').addEventListener('paste', event => {
   composerExtras.handleDraftPaste(event);
@@ -4216,6 +4669,20 @@ renderNotifyButton();
 refreshConnections();
 fetchReputation();
 storageUi.refreshStorage();
+if (!staticPreview) {
+  remoteUi.refreshRemote();
+  mcpUi.refreshMcp();
+  loadGhAccounts();
+}
+
+$('apply-app-update')?.addEventListener('click', () => location.reload());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') recoverLiveConnection();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) recoverLiveConnection();
+});
+window.addEventListener('online', () => recoverLiveConnection());
 try {
   rooms = await api('/api/rooms');
   renderRooms();

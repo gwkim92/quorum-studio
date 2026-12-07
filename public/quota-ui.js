@@ -59,6 +59,37 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
   return panels;
 }
 
+export function playNotifyChime(kind = 'done') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return false;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const tones = kind === 'error'
+      ? [[330, 0, 0.11], [261.63, 0.12, 0.16]]
+      : kind === 'approval' || kind === 'question'
+        ? [[440, 0, 0.1], [587.33, 0.11, 0.14]]
+        : [[523.25, 0, 0.1], [659.25, 0.11, 0.16]];
+    for (const [freq, offset, dur] of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.055, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    }
+    setTimeout(() => ctx.close().catch(() => {}), 420);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sendDesktopNotification(title, body, notifyEnabled) {
   if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
   try {
@@ -67,21 +98,35 @@ export function sendDesktopNotification(title, body, notifyEnabled) {
   } catch {}
 }
 
-export function maybeNotify(previous, next, notifyEnabled) {
+export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
   if (!previous || previous.id !== next.id) return;
   const oldPerms = new Set((previous.run?.mcpPermissions || []).map(item => item.id));
   const freshPerm = (next.run?.mcpPermissions || []).find(item => !oldPerms.has(item.id));
   if (freshPerm) {
-    sendDesktopNotification('Quorum · 승인 요청', `${next.name}: ${freshPerm.tool || freshPerm.server} 승인을 기다리고 있습니다.`, notifyEnabled);
+    const title = 'Quorum · 승인 요청';
+    const body = `${next.name}: ${freshPerm.tool || freshPerm.server} 승인을 기다리고 있습니다.`;
+    sendDesktopNotification(title, body, notifyEnabled);
+    onToast?.({ kind: 'approval', title, body, roomId: next.id, persistent: true });
+    if (notifyEnabled) playNotifyChime('approval');
     return;
   }
   const wasRunning = ['running', 'stopping'].includes(previous.run?.status);
   const nowRunning = ['running', 'stopping'].includes(next.run?.status);
   if (previous.run?.id === next.run?.id && wasRunning && !nowRunning) {
-    sendDesktopNotification(`Quorum · ${next.name}`, next.run.stage || '요청이 끝났습니다.', notifyEnabled);
+    if (next.run?.status === 'stopped') return;
+    const kind = next.run?.status === 'error' ? 'error' : next.run?.status === 'partial' ? 'partial' : 'done';
+    const title = `Quorum · ${next.name}`;
+    const body = next.run.stage || '요청이 끝났습니다.';
+    sendDesktopNotification(title, body, notifyEnabled);
+    onToast?.({ kind, title, body, roomId: next.id });
+    if (notifyEnabled) playNotifyChime(kind);
     return;
   }
   if (next.run?.awaitingReply && !previous.run?.awaitingReply) {
-    sendDesktopNotification(`Quorum · ${next.name}`, '진행자가 사용자 답변을 기다리고 있습니다.', notifyEnabled);
+    const title = `Quorum · ${next.name}`;
+    const body = '진행자가 사용자 답변을 기다리고 있습니다.';
+    sendDesktopNotification(title, body, notifyEnabled);
+    onToast?.({ kind: 'question', title, body, roomId: next.id });
+    if (notifyEnabled) playNotifyChime('question');
   }
 }
