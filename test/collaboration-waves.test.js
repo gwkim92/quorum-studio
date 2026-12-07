@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import {
-  createCollaboration, decisionInstructions, recentSoloStreak,
+  activeLimitedAgents, createCollaboration, decisionInstructions, recentSoloStreak,
 } from '../lib/collaboration.js';
 import { snapshotProject } from '../lib/project-changes.js';
 import { createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
@@ -442,7 +442,7 @@ test('Wave 1 failure gate: holds verify wave when implement task fails', async t
           ],
         });
       }
-      if (opts.stage === 'work' && id === 'claude') {
+      if (opts.stage === 'work' && id !== 'anti') {
         throw Object.assign(new Error('연결 끊김'), { kind: 'connection' });
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '요약: 구현 실패로 검증 보류' });
@@ -567,5 +567,100 @@ test('normal work run without verifyCommand records model reputation automatical
   assert.equal(room.run.status, 'done');
   assert.equal(store.data.reputation?.['gpt-6.2-sol']?.events?.verifyPass, 1);
   assert.ok(store.data.reputation?.['gpt-6.2-sol']?.score > 0);
+});
+
+test('Wave 1 quota limit automatically hands off to healthy peer and proceeds to Wave 2 verify', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-handoff-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-handoff-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+  const futureReset = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const called = [];
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      called.push(`${id}:${opts.stage}`);
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: '구현 후 브라우저 검증',
+          tasks: [
+            { agent: 'claude', title: 'P2 구현', instruction: 'dashboard.js 완성', computerUse: false, phase: 'implement' },
+            { agent: 'anti', title: 'Chrome 검증', instruction: '동작 검증', computerUse: false, phase: 'verify' },
+          ],
+        });
+      }
+      if (opts.stage === 'work' && id === 'claude') {
+        throw Object.assign(new Error("You've hit your 5-hour limit · resets 4am (Asia/Seoul)"), {
+          kind: 'connection',
+          quotaLimited: true,
+          usageLimitResetAt: futureReset,
+        });
+      }
+      if (opts.stage === 'work' && id === 'codex') {
+        assert.match(opts.prompt, /중단되어 아래 작업을 당신에게 인계합니다/);
+        return JSON.stringify({ message: '클로 작업 이어받아 dashboard.js 완료', status: 'done' });
+      }
+      if (opts.stage === 'work' && id === 'anti') {
+        return JSON.stringify({ message: 'Chrome 검증 완료', status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '요약: 코덱 인계 후 완료 및 검증 통과' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-handoff', name: 'handoff', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '@클로 p2 구현 @안티 검증', mode: 'work' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done', '인계 후 Wave 2 검증까지 완료되어야 한다');
+  assert.equal(room.limitedAgents?.claude?.resetAt, futureReset);
+  assert.ok(called.includes('codex:work'), '건강한 동료 코덱에게 자동 인계되어야 한다');
+  assert.ok(called.includes('anti:work'), '인계 후 Wave 2 verify가 실행되어야 한다');
+  assert.ok(room.messages.some(m => m.author === 'system' && m.text.includes('작업을 자동 인계합니다')));
+  const handoffTask = room.tasks.find(item => item.agent === 'codex' && item.handoffFrom);
+  assert.ok(handoffTask && handoffTask.status === 'done');
+});
+
+test('activeLimitedAgents expires after resetAt and decisionInstructions warns coordinator while active', () => {
+  const now = Date.parse('2026-12-08T01:30:00.000Z');
+  const room = {
+    limitedAgents: {
+      claude: { at: '2026-12-08T01:00:00.000Z', resetAt: '2026-12-08T03:00:00.000Z', reason: '5-hour limit' },
+    },
+  };
+  const active = activeLimitedAgents(room, now);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].agent, 'claude');
+
+  const prompt = decisionInstructions({
+    coordinator: 'codex',
+    enabled: ['anti', 'claude', 'codex'],
+    mentioned: [],
+    hasWorkspace: true,
+    workspace: '/tmp/repo',
+    plan: null,
+    tasks: [],
+    limitedAgents: active,
+  });
+  assert.match(prompt, /주의\(사용 한도 도달\):.*클로/);
+  assert.match(prompt, /안티·코덱/);
+
+  const expired = activeLimitedAgents(room, Date.parse('2026-12-08T03:05:00.000Z'));
+  assert.equal(expired.length, 0);
+  assert.equal(room.limitedAgents.claude, undefined);
 });
 

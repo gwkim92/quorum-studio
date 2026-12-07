@@ -129,6 +129,18 @@ test('usageLimitResetAt parser and idempotent UsageLimitRecoveryWorker resume on
   assert.equal(parseUsageLimitResetAt('rate limit exceeded, try again in 15 minutes', now), '2026-12-07T10:15:00.000Z');
   assert.equal(parseUsageLimitResetAt('할당량 초과: 2시간 30분 후 재시도', now), '2026-12-07T12:30:00.000Z');
   assert.equal(parseUsageLimitResetAt('{"resets_at": "2026-12-07T11:00:00Z"}', now), '2026-12-07T11:00:00.000Z');
+  assert.equal(
+    parseUsageLimitResetAt("You've hit your 5-hour limit · resets 4am (Asia/Seoul)", Date.parse('2026-12-08T01:30:00+09:00')),
+    '2026-12-07T19:00:00.000Z',
+  );
+  assert.equal(
+    parseUsageLimitResetAt("You've hit your 5-hour limit · resets 4am (Asia/Seoul)", Date.parse('2026-12-08T05:00:00+09:00')),
+    '2026-12-08T19:00:00.000Z',
+  );
+  assert.equal(
+    parseUsageLimitResetAt('Usage limit reached · resets at 4:30pm (UTC)', Date.parse('2026-12-08T10:00:00Z')),
+    '2026-12-08T16:30:00.000Z',
+  );
   // Expired or >24h resets return empty
   assert.equal(parseUsageLimitResetAt('reset at 2026-12-07T09:00:00Z', now), '');
   assert.equal(parseUsageLimitResetAt('reset at 2026-12-09T00:00:00Z', now), '');

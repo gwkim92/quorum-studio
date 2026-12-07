@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import { openStore } from '../lib/store.js';
 import { createCollaboration, parsePlan, questionSet } from '../lib/collaboration.js';
-import { antigravityMcpCall, codexMcpPermission, failureKind, runProvider } from '../lib/providers.js';
+import { QUOTA_LIMIT_PATTERN, antigravityMcpCall, codexMcpPermission, failureKind, runProvider } from '../lib/providers.js';
 
 async function until(check) {
   for (let i = 0; i < 150; i++) {
@@ -45,6 +45,8 @@ test('failureKind는 공급자 오류를 연결·세션·빈 응답·승인·기
   assert.equal(failureKind({ code: 'EMPTY_RESPONSE', message: '' }), 'empty');
   assert.equal(failureKind(Error('Not logged in')), 'connection');
   assert.equal(failureKind(Error('rate limit exceeded (429)')), 'connection');
+  assert.equal(failureKind(Error("You've hit your 5-hour limit · resets 4am (Asia/Seoul)")), 'connection');
+  assert.equal(QUOTA_LIMIT_PATTERN.test("You've hit your 5-hour limit · resets 4am (Asia/Seoul)"), true);
   assert.equal(failureKind(Error('model gpt-x not found')), 'connection');
   assert.equal(failureKind(Error('permission denied')), 'approval');
   assert.equal(failureKind(Error('Codex exited')), 'unknown');
