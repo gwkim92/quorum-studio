@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  discoverLocalMcpServers, maskValue, openMcpRegistry, sanitizeServerForClient,
-  toAntigravityMcpList, toClaudeMcpMap, toCodexMcpArgs, validateMcpServer,
+  discoverLocalMcpServers, maskValue, mergeWorkspaceMcpServers, openMcpRegistry, readProjectMcpServers,
+  resolveMcpServersForWorkspace, sanitizeServerForClient, toAntigravityMcpList, toClaudeMcpMap, toCodexMcpArgs,
+  validateMcpServer,
 } from '../lib/mcp-registry.js';
-import { accountEnv, claudeArgs, codexConfigArgs, enrichUnityMcpServers, isUnityProjectDir } from '../lib/providers.js';
+import {
+  accountEnv, claudeArgs, codexConfigArgs, enrichUnityMcpServers, isUnityProjectDir, mergePathDirs,
+} from '../lib/providers.js';
 import { createCollaboration } from '../lib/collaboration.js';
 
 test('validateMcpServer validates names, reserved names, and stdio/http transports', () => {
@@ -192,4 +195,83 @@ test('providers expose ~/.unity/bin PATH, Claude mcp__* allowlist, Codex binary 
 
   const pinned = [{ name: 'unity', transport: 'stdio', enabled: true, command: process.execPath, args: ['mcp', '--project-path', '/custom'] }];
   assert.equal(enrichUnityMcpServers(pinned, unityDir)[0].env, undefined);
+});
+
+test('universal workspace template expansion, project .mcp.json auto-loading, and toolchain PATH merging', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'quorum-proj-mcp-'));
+  const emptyRegDir = await mkdtemp(join(tmpdir(), 'quorum-empty-reg-'));
+  t.after(async () => {
+    await rm(work, { recursive: true, force: true });
+    await rm(emptyRegDir, { recursive: true, force: true });
+  });
+
+  // 1. mergePathDirs & default toolchain directories
+  assert.equal(mergePathDirs('/usr/bin:relative/dir:/usr/bin', ['/opt/homebrew/bin', '/usr/bin', 'bad']), '/usr/bin:/opt/homebrew/bin');
+  const defaultPath = accountEnv().PATH || '';
+  for (const needle of ['.unity', '.cargo', 'go', '.bun']) {
+    assert.ok(defaultPath.includes(needle), `accountEnv PATH missing toolchain segment: ${needle}`);
+  }
+
+  // 2. ${workspace} and ${cwd} expansion across stdio + http
+  const expanded = resolveMcpServersForWorkspace([
+    {
+      name: 'custom', transport: 'stdio', enabled: true,
+      command: '${workspace}/bin/tool', args: ['--root', '${cwd}'], env: { PROJECT_DIR: '${workspace}' },
+    },
+    {
+      name: 'remote', transport: 'http', enabled: true,
+      url: 'http://127.0.0.1:8080/mcp?dir=${workspace}', headers: { 'X-Workspace': '${cwd}' },
+    },
+  ], work);
+  assert.equal(expanded[0].command, `${work}/bin/tool`);
+  assert.deepEqual(expanded[0].args, ['--root', work]);
+  assert.equal(expanded[0].env.PROJECT_DIR, work);
+  assert.equal(expanded[1].url, `http://127.0.0.1:8080/mcp?dir=${work}`);
+  assert.equal(expanded[1].headers['X-Workspace'], work);
+
+  // 3. Project .mcp.json discovery + global override + end-to-end collaboration wiring
+  await writeFile(join(work, '.mcp.json'), JSON.stringify({
+    mcpServers: {
+      quorum: { command: 'npx', args: ['bad'] },
+      localtool: { command: 'npx', args: ['-y', 'some-mcp', '--cwd', '${workspace}'] },
+    },
+  }));
+  const projServers = await readProjectMcpServers(work);
+  assert.equal(projServers.length, 1);
+  assert.equal(projServers[0].name, 'localtool');
+
+  const merged = mergeWorkspaceMcpServers([
+    { name: 'localtool', transport: 'stdio', enabled: true, command: 'node', args: ['override.js', '${workspace}'] },
+  ], projServers, work);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].command, 'node');
+  assert.deepEqual(merged[0].args, ['override.js', work]);
+
+  // Empty global registry still automatically picks up workspace .mcp.json for any provider
+  const mcpRegistry = openMcpRegistry(emptyRegDir);
+  const room = { id: 'r-proj-mcp', name: 'ProjMCP', workspace: work, demo: false, notes: '', sessions: {}, tasks: [], messages: [], history: [], models: {}, contexts: {} };
+  const store = { data: { rooms: [room] }, save() {} };
+  let seenOpts;
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: `${work}-empty`,
+    publish() {},
+    publishDelta() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    mcpRegistry,
+    provider: async (_id, opts) => {
+      seenOpts = opts;
+      return 'ok';
+    },
+  });
+  collab.start(room, { text: '@코덱 확인', mode: 'discuss' });
+  const end = Date.now() + 5000;
+  while (Date.now() < end && !['done', 'partial', 'error'].includes(room.run?.status)) {
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.equal(room.run?.status, 'done');
+  assert.equal(seenOpts.sharedMcps.length, 1);
+  assert.equal(seenOpts.sharedMcps[0].name, 'localtool');
+  assert.deepEqual(seenOpts.sharedMcps[0].args, ['-y', 'some-mcp', '--cwd', work]);
+  assert.match(seenOpts.prompt, /Quorum 공용 MCP 서버\(localtool\)/);
 });
