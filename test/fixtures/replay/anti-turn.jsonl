@@ -1,0 +1,7 @@
+{"method":"session/update","params":{"update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"gemini-2.5-pro"}]}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"usage_update","size":1000000,"used":15000}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"edit-1","kind":"edit","title":"Edit lib/app.js"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"edit-1","status":"completed"}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"plan","entries":[{"content":"1단계 확인"},{"content":"2단계 검증"}]}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"안티가 수정을 "}}}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"완료했습니다."}}}}

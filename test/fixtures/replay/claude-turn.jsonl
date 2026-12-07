@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"claude-sess-replay-1","model":"claude-sonnet-4-6"}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Read"}}}
+{"type":"assistant","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"cache_creation_input_tokens":300,"cache_read_input_tokens":500}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"테스트 "}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"검증을 마쳤습니다."}}}
+{"type":"result","is_error":false,"session_id":"claude-sess-replay-1","result":"테스트 검증을 마쳤습니다.","structured_output":{"action":"answer","message":"테스트 검증을 마쳤습니다."},"modelUsage":{"claude-sonnet-4-6":{"contextWindow":200000,"maxOutputTokens":64000}}}

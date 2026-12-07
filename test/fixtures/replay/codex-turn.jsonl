@@ -1,0 +1,7 @@
+{"method":"model/rerouted","params":{"threadId":"codex-thread-1","toModel":"gpt-6.2-sol"}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"codex-thread-1","tokenUsage":{"modelContextWindow":256000,"last":{"totalTokens":4200}}}}
+{"method":"item/started","params":{"threadId":"codex-thread-1","item":{"type":"commandExecution","command":"npm test"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"codex-thread-1","delta":"모든 테스트가 "}}
+{"method":"item/agentMessage/delta","params":{"threadId":"codex-thread-1","delta":"통과했습니다.\n::browser-complete{\"ok\":true}"}}
+{"method":"item/completed","params":{"threadId":"codex-thread-1","item":{"type":"agentMessage","text":"모든 테스트가 통과했습니다.\n::browser-complete{\"ok\":true}"}}}
+{"method":"turn/completed","params":{"threadId":"codex-thread-1","turn":{"status":"completed"}}}
