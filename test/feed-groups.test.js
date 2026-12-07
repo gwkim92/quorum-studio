@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  opinionGroups, opinionSummary, retryGroups, retryNoteText, retrySummary, splitFailureText, withRetryGroups,
+  opinionGroups, opinionPreview, opinionSummary, retryGroups, retryNoteText, retrySummary, splitFailureText, withRetryGroups,
 } from '../public/feed-groups.js';
 
 const names = { anti: '안티', claude: '클로', codex: '코덱' };
@@ -190,4 +190,17 @@ test('실패한 응답의 글은 받은 내용(본문)과 오류·중단 문구(
 test('다시 시도 알림 문구는 서버가 남기는 문구와 같다', () => {
   const server = readFileSync(new URL('../lib/collaboration.js', import.meta.url), 'utf8');
   assert.ok(server.includes(`note('system', '${retryNoteText}')`), 'lib/collaboration.js의 다시 시도 알림 문구가 바뀌면 화면의 묶음 판단도 함께 고쳐야 한다');
+});
+
+test('opinionPreview: 오류가 아닌 참여자 의견의 첫 줄을 한 줄 미리보기로 만든다', () => {
+  const entries = [
+    user('u', 'r1'),
+    opinion('a', 'anti', 'r1', { text: '## 화면 동선 점검\n상세 내용' }),
+    opinion('b', 'claude', 'r1', { error: true, text: '실패 메시지' }),
+    opinion('c', 'codex', 'r1', { text: '- API 응답 코드 정리 필요' }),
+    lead('end', 'r1'),
+  ];
+  const group = opinionGroups(entries).groups.get('r1');
+  assert.equal(opinionPreview(entries, group, nameOf), '안티: 화면 동선 점검 · 코덱: API 응답 코드 정리 필요');
+  assert.equal(opinionPreview(entries, { indexes: [2] }, nameOf), '');
 });

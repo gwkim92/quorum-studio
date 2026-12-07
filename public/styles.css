@@ -1289,6 +1289,17 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .message-opinions[open] > .message-opinions-summary::before { transform: translateY(-2px) rotate(45deg); }
 .message-opinions-summary:hover { background: var(--surface-hover); color: var(--ink); }
 .message-opinions-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.message-opinions-label { flex: none; }
+.message-opinions-preview {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 450;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.message-opinions[open] .message-opinions-preview { display: none; }
 .message-opinions.has-failure > .message-opinions-summary { border-color: var(--red-border); }
 .message-opinions-list {
   display: grid;

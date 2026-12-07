@@ -1,7 +1,7 @@
 import { copyText, renderMarkdown } from './markdown.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
-import { headMeta, opinionGroups, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
+import { headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
 import {
   activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
@@ -806,7 +806,9 @@ function opinionGroupNode(runId) {
   group.className = 'message-opinions';
   group.dataset.run = runId;
   const summary = node('summary', 'message-opinions-summary');
-  summary.append(node('span', 'message-opinions-label'));
+  const preview = node('span', 'message-opinions-preview');
+  preview.hidden = true;
+  summary.append(node('span', 'message-opinions-label'), preview);
   group.append(summary, node('div', 'message-opinions-list'));
   // 화면이 바꾼 상태(data-want)와 다를 때만 사용자가 직접 연 것으로 보고 기억합니다.
   group.addEventListener('toggle', () => {
@@ -1125,6 +1127,12 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       inner = place(list, items[index], inner);
     });
     statusText(group.querySelector('.message-opinions-label'), opinionSummary(unit, author => people[author]?.name));
+    const previewEl = group.querySelector('.message-opinions-preview');
+    if (previewEl) {
+      const preview = opinionPreview(entries, unit, author => people[author]?.name);
+      statusText(previewEl, preview);
+      previewEl.hidden = !preview;
+    }
     group.classList.toggle('has-failure', unit.failed > 0);
     const open = opinionOpen.get(unit.runId) ?? unit.defaultOpen;
     if (existing && existing.open && !open) {

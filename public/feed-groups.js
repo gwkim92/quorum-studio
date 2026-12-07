@@ -172,6 +172,26 @@ export function opinionSummary(group, nameOf = author => author) {
   return parts.join(' · ');
 }
 
+// 접힌 의견 요약 줄에 붙일 참여자별 한 줄 핵심 미리보기입니다. 오류가 아닌 의견만 추출합니다.
+export function opinionPreview(entries, group, nameOf = author => author) {
+  if (!Array.isArray(entries) || !Array.isArray(group?.indexes)) return '';
+  const parts = [];
+  for (const index of group.indexes) {
+    const entry = entries[index];
+    if (!entry || entry.error === true || typeof entry.text !== 'string') continue;
+    const rawLine = entry.text
+      .split(/\r?\n/u)
+      .map(line => line.replace(/^[#>*\-\d.\s`]+/u, '').replace(/[`*_]+/gu, '').replace(/\s+/gu, ' ').trim())
+      .find(Boolean);
+    if (!rawLine) continue;
+    const short = rawLine.length > 44 ? rawLine.slice(0, 43) + '…' : rawLine;
+    const label = nameOf(entry.author) || entry.author;
+    parts.push(label ? `${label}: ${short}` : short);
+  }
+  const combined = parts.join(' · ');
+  return combined.length > 140 ? combined.slice(0, 139) + '…' : combined;
+}
+
 // ---------------------------------------------------------------------------------------------
 // 메시지 머리 줄에 도구 이름(Codex 등)과 모델 칩을 보일지 정합니다(4차 A). 화면에 늘 보이는 것은 이름·진행자 표시·시각이고,
 // 도구 이름·모델은 그 에이전트의 바로 앞 메시지와 달라졌을 때(그 방에서 처음 나올 때 포함)만 보입니다.
