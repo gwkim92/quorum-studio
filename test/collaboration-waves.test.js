@@ -745,3 +745,54 @@ test('activeRejoinedAgents emits coordinator rejoin prompt and notifyAgentRecove
   assert.match(notifyPrompt, /\[실시간 팀 상태 알림\][\s\S]*안티의 사용 한도가 해제되어 팀에 자동 편입/);
 });
 
+test('advisory autoReview quota failure falls back or skips gracefully without failing a completed run', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-review-quota-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-review-quota-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'work', message: '구현 진행',
+          tasks: [{ agent: 'codex', title: '파일 수정', instruction: 'app.js 수정', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work' && id === 'codex') {
+        await writeFile(join(repoDir, 'app.js'), 'export const ok = 1;\n');
+        return JSON.stringify({ message: 'app.js 수정 완료', status: 'done' });
+      }
+      if (opts.stage === 'review') {
+        throw Object.assign(new Error("You've hit your 5-hour limit · resets 4am (Asia/Seoul)"), {
+          kind: 'connection',
+          quotaLimited: true,
+        });
+      }
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-review-quota', name: 'review-quota', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: true,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: 'app.js 추가해줘', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done', '작업이 모두 완료됐는데 부가 교차 리뷰 한도 때문에 partial 실패가 나지 않는다');
+  assert.ok(room.messages.some(m => m.author === 'system' && m.text.includes('교차 리뷰를 건너뛰었습니다')));
+});
+

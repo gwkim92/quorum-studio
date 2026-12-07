@@ -804,7 +804,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -1149,6 +1149,10 @@ server.on('request', async (req, res) => {
       if (typeof taskId !== 'string' || !taskId) throw errorWith(400, '완료 처리할 작업을 선택하세요.');
       collaboration.resolveTask(room, taskId);
       return json(res, 200, clientRoom(room));
+    }
+    if (req.method === 'POST' && action === 'ack-failure') {
+      collaboration.acknowledgeFailure(room);
+      return json(res, 200, { room: clientRoom(room), summary: roomSummary(room) });
     }
     if (req.method === 'POST' && action === 'retry-message') {
       const { messageId } = await body(req);

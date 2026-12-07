@@ -42,7 +42,7 @@ export function createSidebarController({
 }) {
   function renderSessionLink(value, isDemo = false) {
     const room = getRoom?.();
-    const link = button('room-link', undefined, () => selectRoom(value.id));
+    const link = button('room-link', undefined, () => selectRoom(value.id, { ackFailure: true }));
     link.dataset.roomId = value.id;
     const dot = node('span', 'session-dot ' + sessionDotClass(value));
     dot.setAttribute('aria-hidden', 'true');
@@ -204,7 +204,7 @@ export function createSidebarController({
       activeRoomId: room?.id || '',
       node,
       onSelectRoom: id => {
-        if (id) selectRoom(id);
+        if (id) selectRoom(id, { ackFailure: true });
       },
     });
     const list = $('rooms');

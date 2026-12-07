@@ -3419,7 +3419,7 @@ async function fetchGitInfo(id) {
   }
 }
 
-async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
+async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = false } = {}) {
   const transition = ++switched;
   const fromSearch = searchRevision !== undefined;
   const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
@@ -3466,6 +3466,18 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
+    if (ackFailure && !selected.demo && !staticPreview && !['running', 'stopping'].includes(selected.run?.status)) {
+      const listed = byId(rooms, id);
+      const failureKey = selected.run?.id || 'legacy';
+      const hasUnackedFailure = listed?.attention === 'failed'
+        || (['error', 'partial'].includes(selected.run?.status) && selected.acknowledgedFailureRunId !== failureKey);
+      if (hasUnackedFailure) {
+        api(route(id) + '/ack-failure', {}).then(res => {
+          if (res?.summary) updateRoomSummary(res.summary);
+          if (res?.room && room?.id === id) room = res.room;
+        }).catch(() => {});
+      }
+    }
     if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
       connectRoom(id);

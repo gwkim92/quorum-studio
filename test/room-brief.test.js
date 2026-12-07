@@ -343,3 +343,26 @@ test('goalAuto survives saving and reopening the store', async t => {
   assert.equal(storedBrief(reopened.brief).goalAuto, true);
   assert.equal(settleBrief(reopened.brief, { runId: 's', status: 'error', failure: { agent: '코덱', reason: '시간 초과' } }).goalAuto, true);
 });
+
+test('acknowledgeFailure clears sidebar failed badge for that run without hiding approval/reply or future failures', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'ack-room', '');
+  room.run = { id: 'run-fail-1', status: 'partial', mode: 'discuss', awaitingReply: false, taskIds: [], agents: {} };
+  room.tasks.push({ id: 't1', status: 'error', messages: [] });
+  assert.equal(roomAttention(room), 'failed');
+
+  const app = createCollaboration({ ...args, publish() {}, async provider() { return 'ok'; } });
+  assert.equal(app.acknowledgeFailure(room), true);
+  assert.equal(room.acknowledgedFailureRunId, 'run-fail-1');
+  assert.equal(roomAttention(room), undefined, '확인한 실패 실행은 사이드바 배지가 사라진다');
+  assert.equal(app.acknowledgeFailure(room), false, '이미 확인한 실행은 중복 처리하지 않는다');
+
+  // waiting for reply must still take precedence
+  room.run.awaitingReply = true;
+  assert.equal(roomAttention(room), 'reply');
+  room.run.awaitingReply = false;
+
+  // a subsequent failed run must show failed again
+  room.run.id = 'run-fail-2';
+  assert.equal(roomAttention(room), 'failed');
+});
