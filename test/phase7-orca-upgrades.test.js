@@ -467,3 +467,50 @@ rl.on('line', line => {
   assert.ok(logEntries.some(e => e.method === 'thread/unarchive' && e.params?.threadId === 'real-t1'));
   assert.ok(logEntries.filter(e => e.method === 'thread/archive').length >= 2);
 });
+
+test('parallelWorktrees가 켜진 방에서도 단일 작업(1명)은 기존 작업 세션을 재사용한다', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-wt-single-reuse-'));
+  const data = join(dir, 'data');
+  const ws = join(dir, 'ws');
+  await mkdir(data, { recursive: true });
+  await mkdir(ws, { recursive: true });
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+
+  const store = openStore(data);
+  const room = {
+    id: 'wt-single-room',
+    name: '병렬 방 단일작업',
+    workspace: ws,
+    coordinator: 'codex',
+    parallelWorktrees: true,
+    sessions: {},
+    tasks: [],
+    messages: [],
+    history: [],
+  };
+  store.data.rooms.push(room);
+  store.save();
+
+  const seenWorkSessions = [];
+  let issued = 0;
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: ws,
+    publish() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    async provider(agent, opts) {
+      if (opts.writable) seenWorkSessions.push(opts.session || null);
+      opts.onSession(opts.session || `wt-sess-${++issued}`);
+      return '완료했습니다.\nHABLYU_RESULT done';
+    },
+  });
+
+  collab.start(room, { text: '@코덱 첫 번째 단독 작업', mode: 'work' });
+  while (room.run?.status === 'running' || collab.isActive(room.id)) await new Promise(r => setTimeout(r, 15));
+  collab.start(room, { text: '@코덱 두 번째 단독 작업', mode: 'work' });
+  while (room.run?.status === 'running' || collab.isActive(room.id)) await new Promise(r => setTimeout(r, 15));
+
+  assert.deepEqual(seenWorkSessions, [null, 'wt-sess-1']);
+  assert.equal(room.tasks.length, 2);
+  assert.equal(room.tasks[1].session, 'wt-sess-1');
+});

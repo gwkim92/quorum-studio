@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createTurnProtocolService, protocolClaudeTool } from '../lib/turn-protocol-mcp.js';
 import { claudeArgs, isCaptureCall } from '../lib/providers.js';
-import { createCollaboration, checkDecision } from '../lib/collaboration.js';
+import { createCollaboration, checkDecision, sanitizeVisibleReply, stripInternalTags, unwrapProtocolJson } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { captureScript } from '../lib/screen-capture.js';
 
@@ -372,4 +372,47 @@ test('MCP 프로토콜 도구와 outputSchema JSON 응답이 겹쳐도 원본 JS
   assert.doesNotMatch(decideMsg.text, /^\s*\{/s);
   assert.equal(decideMsg.text, '작업을 맡겨 바로 진행합니다.');
   assert.deepEqual(room.brief.done, ['검증 완료']);
+});
+
+test('단일 출력 정제기: direct 턴의 프로토콜 JSON·태그 누수는 제거하고 일반 JSON 예시는 유지한다', async t => {
+  assert.equal(
+    unwrapProtocolJson('```json\n{"message":"**정리 완료**","status":"done","brief":{"done":["끝"]}}\n```'),
+    '**정리 완료**',
+  );
+  const apiSample = '{"id":1,"message":"ok"}';
+  assert.equal(unwrapProtocolJson(apiSample), apiSample, '일반 API 응답 JSON은 건드리지 않는다');
+  assert.equal(
+    stripInternalTags('확인했습니다.\n\nHABLYU_BRIEF {"done":["a"]}\nHABLYU_RESULT done'),
+    '확인했습니다.',
+  );
+  assert.equal(
+    sanitizeVisibleReply('{"message":"작업 완료\\nHABLYU_TASKS []","status":"done"}'),
+    '작업 완료',
+  );
+
+  const root = await mkdtemp(join(tmpdir(), 'quorum-sanitize-direct-'));
+  const work = join(root, 'repo');
+  await mkdir(work, { recursive: true });
+  const store = openStore(root);
+  const room = {
+    id: 'sanitize-room', name: 'Sanitize Room', workspace: work, demo: false,
+    coordinator: 'codex', notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+  t.after(async () => rm(root, { recursive: true, force: true }));
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: join(root, 'empty'),
+    publish() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    async provider() {
+      return '{"message":"읽기 전용 응답입니다.","status":"done"}\nHABLYU_BRIEF {"done":["ok"]}';
+    },
+  });
+
+  collab.start(room, { text: '@코덱 상태 확인', mode: 'discuss' });
+  await until(() => room.run?.status === 'done');
+  const reply = room.messages.findLast(m => m.author === 'codex');
+  assert.equal(reply.text, '읽기 전용 응답입니다.');
 });

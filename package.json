@@ -15,7 +15,8 @@
     "start": "node server.js",
     "test": "node --test",
     "doctor": "node scripts/doctor.js",
-    "cli": "node scripts/cli.js"
+    "cli": "node scripts/cli.js",
+    "smoke:live": "node scripts/smoke-live.mjs"
   },
   "dependencies": {
     "markdown-it": "15.0.3"
