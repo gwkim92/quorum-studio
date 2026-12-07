@@ -650,6 +650,7 @@
       </div>
       <label class="checkbox-field"><input name="autoReview" id="settings-auto-review" type="checkbox"> 작업 완료 후 다른 에이전트 자동 Diff 교차 리뷰</label>
       <label class="checkbox-field"><input name="parallelWorktrees" id="settings-parallel-worktrees" type="checkbox"> 다중 작업 시 격리된 Git Worktree 병렬 실행 후 자동 병합</label>
+      <label class="checkbox-field"><input name="autoResumeOnLimit" id="settings-auto-resume-limit" type="checkbox"> 쿼터·사용 한도 해제 시 중단된 작업 자동 이어가기</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>
       <section class="settings-confirm" id="settings-attach-confirm" aria-labelledby="settings-attach-title" hidden>
         <h3 id="settings-attach-title">에이전트가 새 세션으로 시작합니다</h3>
@@ -828,6 +829,13 @@
         </div>
         <p id="storage-status" class="field-hint storage-status" role="status"></p>
         <p id="storage-error" class="form-error" role="alert"></p>
+      </section>
+      <section class="storage-summary diagnostics-section" aria-labelledby="runtime-diag-title">
+        <div class="storage-summary-head">
+          <h3 id="runtime-diag-title">런타임 진단</h3>
+          <span id="runtime-diagnostics-status" class="tag storage-health">확인 중</span>
+        </div>
+        <dl id="runtime-diagnostics-meta" class="connection-fields storage-meta"></dl>
       </section>
       <section class="storage-backups-section" aria-labelledby="storage-backups-title">
         <div class="section-header storage-backups-header">

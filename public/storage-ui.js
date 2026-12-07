@@ -1,4 +1,5 @@
 // 데이터 저장 상태 배너·백업 다이얼로그 컨트롤러입니다.
+import { renderDiagnosticsSummary } from './diagnostics-ui.js';
 
 export function storageWarnings(state) {
   const warnings = [];
@@ -78,8 +79,16 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     statusText($('storage-error'), '');
     try {
       const previous = storageState?.backups?.[0]?.name;
-      const state = await (create ? api('/api/storage/backup', {}) : api('/api/storage'));
+      const diagContainer = $('runtime-diagnostics-meta');
+      const diagBadge = $('runtime-diagnostics-status');
+      const [state, diag] = await Promise.all([
+        create ? api('/api/storage/backup', {}) : api('/api/storage'),
+        diagContainer ? api('/api/diagnostics').catch(() => null) : Promise.resolve(null),
+      ]);
       setStorageState(state);
+      if (diagContainer) {
+        renderDiagnosticsSummary({ container: diagContainer, badge: diagBadge, diag, node, statusText });
+      }
       statusText($('storage-status'), create
         ? state.backups[0]?.name === previous ? '현재 저장본과 같은 백업이 있습니다.' : '백업을 만들었습니다.'
         : '');

@@ -22,6 +22,8 @@ import {
   billingCountdown, billingKeyFor, earliestBillingAlert as pickEarliestBillingAlert,
   renderBillingBox as renderBillingCard,
 } from './billing-ui.js';
+import { createAccountController } from './account-ui.js';
+import { formatCapabilitiesSummary } from './diagnostics-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
@@ -3937,7 +3939,28 @@ let billingState = { entries: {}, portals: {} };
 let billingEditAgent = '';
 let billingSaving = false;
 const loginLive = {};
-let loginPollTimer = null;
+
+const {
+  focusKey, withObject, variableSubject, profileStatus, stopLoginPolling,
+  startOneClickLogin, accountAction, switchProfile, accountForm, textField, renderLoginLiveBox,
+} = createAccountController({
+  $,
+  people,
+  getLinks: () => links,
+  accountState,
+  loginLive,
+  isChecking: () => checking,
+  setAccountFocus: next => { accountFocus = next; },
+  renderEngineStrip,
+  refreshConnections,
+  renderConnections,
+  showAppToast,
+  byId,
+  node,
+  button,
+  api,
+  t,
+});
 
 const earliestBillingAlert = () => pickEarliestBillingAlert({ agentIds, links, people, billingState, byId });
 
@@ -3951,193 +3974,6 @@ async function refreshBilling() {
       if ($('connection-dialog')?.open) renderConnections();
     }
   } catch {}
-}
-
-function stopLoginPolling() {
-  if (loginPollTimer) {
-    clearTimeout(loginPollTimer);
-    loginPollTimer = null;
-  }
-}
-
-async function pollOneClickLogin(id, attempt = 0) {
-  stopLoginPolling();
-  if (!$('connection-dialog')?.open || attempt >= 24) return;
-  loginPollTimer = setTimeout(async () => {
-    await refreshConnections(true, true);
-    const link = byId(links, id);
-    if (link?.loggedIn === true) {
-      loginLive[id] = { status: 'done', url: '', message: t('account.loginDone', { agent: people[id]?.name || id }) };
-      showAppToast({ kind: 'done', title: people[id]?.name || id, body: t('account.loginDone', { agent: people[id]?.name || id }) });
-      renderConnections();
-      return;
-    }
-    if ($('connection-dialog')?.open && loginLive[id]?.status === 'pending') {
-      pollOneClickLogin(id, attempt + 1);
-    }
-  }, 2500);
-}
-
-async function startOneClickLogin(id, profile) {
-  const profileId = profile?.id || 'default';
-  loginLive[id] = { status: 'pending', url: '', message: t('account.openingLogin') };
-  renderConnections();
-  try {
-    const res = await api(`/api/accounts/${encodeURIComponent(id)}/login`, { profileId });
-    loginLive[id] = {
-      status: res.status === 'error' ? 'error' : res.status === 'done' ? 'done' : 'pending',
-      url: res.url || '',
-      message: res.message || t('account.loginPending'),
-    };
-    renderConnections();
-    if (res.status === 'done') {
-      await refreshConnections(true, true);
-    } else if (res.status !== 'error') {
-      pollOneClickLogin(id, 0);
-    }
-  } catch (error) {
-    loginLive[id] = { status: 'error', url: '', message: error.message };
-    renderConnections();
-  }
-}
-
-function focusKey(element, key) {
-  element.dataset.focusKey = key;
-  return element;
-}
-
-// 받침에 맞춘 목적격 조사입니다(클로를, 코덱을).
-const withObject = name => name + (/[가-힣]$/u.test(name) && (name.at(-1).charCodeAt(0) - 0xac00) % 28 ? '을' : '를');
-
-// loggedIn: true·false는 확인 결과, null은 확인을 시도했지만 실패, 없으면 아직 확인 전입니다.
-function profileStatus(profile, link) {
-  if (link?.installed === false) return ['unknown', 'CLI 설치 필요'];
-  if (profile.loggedIn === true) return ['ok', '로그인됨'];
-  if (profile.loggedIn === false) return ['warn', '로그인 필요'];
-  if (profile.loggedIn === null && !checking) return ['unknown', '로그인 확인 못 함'];
-  return ['unknown', '확인 중'];
-}
-
-// 받침에 맞춘 주격 조사입니다(…KEY가, …TOKEN이).
-const variableSubject = names => names.join(', ') + (/TOKEN$/u.test(names.at(-1)) ? '이' : '가');
-
-async function accountAction(id, path, data, done) {
-  const ui = accountState(id);
-  ui.busy = true;
-  ui.error = '';
-  ui.message = '';
-  renderConnections();
-  try {
-    const result = await api('/api/accounts/' + encodeURIComponent(id) + path, data);
-    done?.(result);
-    ui.busy = false;
-    applyAccountView(id, result.accounts?.[id]);
-    await refreshConnections(true, true);
-  } catch (error) {
-    ui.error = error.message;
-    accountFocus = 'error-' + id;
-  } finally {
-    ui.busy = false;
-    renderConnections();
-  }
-}
-
-// 변경 API가 돌려준 프로필 목록을 바로 반영합니다. 계정을 바꿨으면 새 연결 정보를 받을 때까지
-// 이전 계정의 이메일·사용량을 보이지 않습니다.
-function applyAccountView(id, view) {
-  const link = byId(links, id);
-  if (!link || !view?.profiles) return;
-  const known = new Map((link.profiles || []).map(profile => [profile.id, profile.loggedIn]));
-  const switched = link.profile?.id !== view.active;
-  link.profiles = view.profiles.map(profile => ({ ...profile, ...(known.has(profile.id) && { loggedIn: known.get(profile.id) }) }));
-  const current = link.profiles.find(profile => profile.active);
-  link.profile = current ? { id: current.id, name: current.name } : link.profile;
-  if (switched) {
-    link.loggedIn = current?.loggedIn ?? null;
-    delete link.account;
-    delete link.quota;
-  }
-  renderEngineStrip();
-  renderConnections();
-}
-
-function switchProfile(id, profile, force = false) {
-  const ui = accountState(id);
-  if (!force && profile.loggedIn === false) {
-    ui.mode = 'login:' + profile.id;
-    ui.message = '';
-    ui.error = '';
-    accountFocus = 'confirm-' + id + '-' + profile.id;
-    renderConnections();
-    return;
-  }
-  accountAction(id, '/activate', { profileId: profile.id }, () => {
-    ui.mode = '';
-    ui.message = `‘${profile.name}’ 계정으로 바꿨습니다. 이 계정에서 처음 이어가는 대화는 새 세션으로 시작하고, 원래 계정으로 돌아오면 이전 세션을 다시 씁니다.`;
-    accountFocus = 'message-' + id;
-  });
-}
-
-function accountForm(id, { label, submitText, fields, onSubmit }) {
-  const ui = accountState(id);
-  const form = node('form', 'account-form');
-  form.setAttribute('aria-label', label);
-  for (const field of fields) form.append(field);
-  const actions = node('div', 'account-form-actions');
-  const cancel = button('secondary', '취소', () => {
-    ui.mode = '';
-    ui.error = '';
-    accountFocus = 'manage-' + id;
-    renderConnections();
-  });
-  const submit = node('button', 'primary', submitText);
-  submit.type = 'submit';
-  submit.disabled = ui.busy;
-  actions.append(cancel, submit);
-  form.append(actions);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    onSubmit();
-  });
-  form.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    cancel.click();
-  });
-  return form;
-}
-
-function textField(text, { key, value, maxLength, placeholder, optional, onInput, required }) {
-  const label = node('label', 'field');
-  label.append(text);
-  if (optional) label.append(node('span', 'optional', '선택'));
-  const input = node('input');
-  input.type = 'text';
-  input.value = value;
-  input.maxLength = maxLength;
-  input.spellcheck = false;
-  if (placeholder) input.placeholder = placeholder;
-  if (required) input.required = true;
-  input.addEventListener('input', () => onInput(input.value));
-  label.append(focusKey(input, key));
-  return label;
-}
-
-function renderLoginLiveBox(id) {
-  const live = loginLive[id];
-  if (!live?.message) return null;
-  const box = node('div', 'account-login-live' + (live.status === 'error' ? ' is-error' : ''));
-  box.setAttribute('role', 'status');
-  box.append(node('span', '', live.message));
-  if (live.url) {
-    const link = node('a', 'connection-link', t('account.loginOpenLink'));
-    link.href = live.url;
-    link.target = '_blank';
-    link.rel = 'noreferrer';
-    box.append(link);
-  }
-  return box;
 }
 
 function loginHelp(id, profile) {
@@ -4254,7 +4090,6 @@ function renderAccount(id, link) {
       if (!profile.default) {
         item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
       }
-      // 기본이 아닌 계정은 로그인됨이 확인된 경우만 빼고 처음부터 로그인 명령을 보입니다.
       const needsLogin = profile.default ? profile.loggedIn === false : profile.loggedIn !== true;
       if (needsLogin && link.installed !== false) item.append(loginHelp(id, profile));
     }
@@ -4398,6 +4233,7 @@ function renderConnections() {
           [t('info.loginExpires'), loginExpDisplay],
           ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
           ['CLI 기본 모델', link.defaultModel?.id],
+          ['지원 능력', link.capabilities ? formatCapabilitiesSummary(link.capabilities) : ''],
         ];
         for (const [label, value] of details) {
           if (!value) continue;
@@ -4972,6 +4808,7 @@ function openSettingsModal() {
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
+  if (fields.autoResumeOnLimit) fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
@@ -5047,6 +4884,7 @@ $('settings-form').onsubmit = event => {
   if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
+  if (form.elements.autoResumeOnLimit) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
   if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
     settingsPayload = { ...payload, confirmNewSessions: true };
