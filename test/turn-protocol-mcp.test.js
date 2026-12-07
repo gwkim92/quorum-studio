@@ -276,3 +276,100 @@ rl.on('line', line => {
   assert.equal(body.mode, 'auto');
   assert.equal(body.requestedMode, 'auto');
 });
+
+test('MCP 프로토콜 도구와 outputSchema JSON 응답이 겹쳐도 원본 JSON 대신 마크다운 본문만 저장한다', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quorum-proto-unwrap-'));
+  const work = join(root, 'repo');
+  await mkdir(work, { recursive: true });
+  const store = openStore(root);
+  const room = {
+    id: 'unwrap-room',
+    name: 'Unwrap Room',
+    workspace: work,
+    demo: false,
+    coordinator: 'codex',
+    notes: '',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    run: null,
+    history: [],
+  };
+  store.data.rooms.push(room);
+
+  let port = 0;
+  const protocol = createTurnProtocolService({ endpoint: () => `http://127.0.0.1:${port}/api/protocol` });
+  const srv = createServer((req, res) => protocol.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+  t.after(async () => {
+    srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: join(root, 'empty'),
+    publish() {},
+    publishDelta() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    protocol,
+    async provider(agent, opts) {
+      const token = opts.protocol.mcp.env.QUORUM_PROTOCOL_TOKEN;
+      const post = payload => fetch(`http://127.0.0.1:${port}/api/protocol`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      if (opts.stage === 'decide') {
+        await post({
+          tool: 'quorum_submit_decision',
+          args: {
+            action: 'work',
+            message: '',
+            tasks: [{ agent: 'codex', title: 'Sandbox 검증', instruction: 'verify', computerUse: false }],
+          },
+        });
+        return JSON.stringify({
+          action: 'work',
+          message: '검증을 바로 시작합니다.',
+          tasks: [{ agent: 'codex', title: 'Sandbox 검증', instruction: 'verify', computerUse: false }],
+          consultations: [],
+          questions: [],
+          questionOptions: [],
+          planTaskIds: [],
+          taskId: '',
+          write: false,
+          computerUse: false,
+        });
+      }
+      await post({
+        tool: 'quorum_report_result',
+        args: {
+          status: 'done',
+          message: '짧은 요약',
+          brief: { goal: '검증', done: ['검증 완료'], next: [] },
+        },
+      });
+      return JSON.stringify({
+        message: '**검증 완료**\n- 정상 확인',
+        status: 'done',
+        brief: { goal: '검증', done: ['검증 완료'], next: [], blocked: [] },
+      });
+    },
+  });
+
+  collab.start(room, { text: '계속 진행해', mode: 'auto', requestedMode: 'auto' });
+  await until(() => room.run?.status === 'done');
+
+  const taskReply = room.tasks[0].messages.at(-1);
+  assert.equal(taskReply.text, '**검증 완료**\n- 정상 확인');
+  assert.doesNotMatch(taskReply.text, /^\s*\{.*"message"/s);
+  const mirrorReply = room.messages.findLast(m => m.taskId === room.tasks[0].id && m.author === 'codex');
+  assert.equal(mirrorReply.text, '**검증 완료**\n- 정상 확인');
+  const decideMsg = room.messages.find(m => m.author === 'codex' && !m.taskId);
+  assert.doesNotMatch(decideMsg.text, /^\s*\{/s);
+  assert.equal(decideMsg.text, '작업을 맡겨 바로 진행합니다.');
+  assert.deepEqual(room.brief.done, ['검증 완료']);
+});
