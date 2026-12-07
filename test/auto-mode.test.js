@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isBareDirective, refersToPrior, resolveAutoMode } from '../lib/auto-mode.js';
+import { isBareDirective, refersToPrior, resolveAutoMode, writeBlocked } from '../lib/auto-mode.js';
 import { createCollaboration, recipients } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { composeStage } from '../public/layout-rules.js';
@@ -32,6 +32,10 @@ const cases = [
   ['설정 화면에 다크 모드 토글 추가해줘', 'team'],
   ['README에 설치 방법 반영해', 'team'],
   ['남은 테스트 마무리해', 'team'],
+  ['배포까지 마무리해라', 'team'],
+  ['푸시까지 끝내줘', 'team'],
+  ['수정까지 마저 해줘', 'team'],
+  ['작업까지 말끔히 끝내줘', 'team'],
   ['네 좋아요, 그렇게 해주세요', 'team'],
   ['ㄱㄱ', 'team'],
   ['고쳐', 'team'],
@@ -81,6 +85,8 @@ const cases = [
   ['what do you think? go ahead if fine', 'discuss'],
   // 부정문 → 논의
   ['수정하지 마', 'discuss'],
+  ['배포하지 마', 'discuss'],
+  ['건드리지 마세요', 'discuss'],
   ['아직 진행하지 마', 'discuss'],
   ['진행하지 말고 기다려', 'discuss'],
   ["don't change anything yet", 'discuss'],
@@ -171,6 +177,15 @@ test('짧은 지시가 논의 직후에 오면 직전 논의 결론을 이어받
   assert.equal(resolveAutoMode(fresh, '진행해', { enabled: all }).carry, undefined, '직전 실행이 논의가 아니면 붙이지 않는다');
   assert.equal(resolveAutoMode({ run: { mode: 'discuss', status: 'error' } }, '진행해', { enabled: all }).carry, undefined, '실패한 논의는 붙이지 않는다');
   assert.equal(resolveAutoMode(afterDiscussion, '이거 왜 이래?', { enabled: all }).carry, undefined);
+});
+
+test('writeBlocked는 까지+마무리·마쳐·말끔히 같은 실행 지시를 금지문으로 오탐하지 않는다', () => {
+  for (const okText of ['배포까지 마무리해라', '커밋까지 마쳐줘', '수정까지 마저 해줘', '작업까지 말끔히 끝내줘']) {
+    assert.equal(writeBlocked(okText), '', okText);
+  }
+  for (const blockedText of ['배포하지 마', '수정하지 말고 기다려', '건드리지 마세요']) {
+    assert.equal(writeBlocked(blockedText), 'forbidden', blockedText);
+  }
 });
 
 test('입력 상태 줄은 자동 실행이 실제로 고른 방식을 알린다', () => {

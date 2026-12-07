@@ -134,6 +134,78 @@ test('room fullAccess auto-approves non-blocked shell & daemon calls while keepi
   assert.equal(shellBlockedRes.status, 403);
 });
 
+test('fullAccess / ghAccount room exposes read-only shell MCP in discuss turns with masked GH_TOKEN', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quorum-ro-discuss-'));
+  const work = join(root, 'repo');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(work, { recursive: true });
+  const store = openStore(root);
+  const room = {
+    id: 'ro-room',
+    name: 'RO Room',
+    workspace: work,
+    demo: false,
+    fullAccess: true,
+    ghAccount: 'woodyBlocks',
+    notes: '',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    run: null,
+    history: [],
+  };
+  store.data.rooms.push(room);
+
+  let port = 0;
+  const shell = createShellService({ endpoint: () => `http://127.0.0.1:${port}/api/shell` });
+  const srv = createServer((req, res) => shell.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+  t.after(async () => {
+    srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  let readOkRes;
+  let mutBlockedRes;
+  let sawReadOnlyInstruction = false;
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: join(root, 'empty'),
+    publish() {},
+    publishDelta() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    shell,
+    resolveGhToken: async acct => (acct === 'woodyBlocks' ? 'gho_secret_ro_token_1234' : ''),
+    async provider(_agent, opts) {
+      assert.equal(opts.writable, false);
+      assert.ok(opts.shell?.mcp?.env?.QUORUM_SHELL_TOKEN, 'expected read-only shell MCP token in discuss turn');
+      sawReadOnlyInstruction = /quorum_run_command/.test(opts.prompt);
+      const token = opts.shell.mcp.env.QUORUM_SHELL_TOKEN;
+      const callShell = async cmd => {
+        const r = await fetch(`http://127.0.0.1:${port}/api/shell`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ command: cmd }),
+        });
+        return { status: r.status, body: await r.json() };
+      };
+      readOkRes = await callShell('pwd');
+      mutBlockedRes = await callShell('git push origin dev');
+      return '조회 완료';
+    },
+  });
+
+  collab.start(room, { text: '@코덱 배포 확인', mode: 'discuss' });
+  await until(() => room.run?.status === 'done');
+
+  assert.equal(sawReadOnlyInstruction, true);
+  assert.equal(readOkRes.status, 200);
+  assert.match(readOkRes.body.text, /exit 0/);
+  assert.equal(mutBlockedRes.status, 403);
+});
+
 test('fullAccess UI preserves strict CSP and exposes matching DOM IDs', async () => {
   const [html, app] = await Promise.all([
     readFile(new URL('../public/index.html', import.meta.url), 'utf8'),

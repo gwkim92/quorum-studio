@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
-import { classifyCommand, createShellService, isSafeDotPath, runShellCommand, shellInstruction, shellLimits } from '../lib/command-policy.js';
+import { classifyCommand, createShellService, isReadOnlyCommand, isSafeDotPath, readOnlyShellInstruction, runShellCommand, shellInstruction, shellLimits } from '../lib/command-policy.js';
 import { captureScript } from '../lib/screen-capture.js';
 
 test('classifyCommand and isSafeDotPath enforce safe workspace boundaries', () => {
@@ -194,4 +194,60 @@ test('runShellCommand extends sliding timeout while output flows and preserves h
   assert.match(bigRes.output, /^HEAD_MARKER/);
   assert.match(bigRes.output, /중간 출력 생략/);
   assert.match(bigRes.output, /TAIL_MARKER$/);
+});
+
+test('isReadOnlyCommand and readOnly shell session allow inspection queries and reject mutations', async t => {
+  for (const okCmd of [
+    'gh run list --limit 5',
+    'gh workflow view dev-release.yml',
+    'gh api repos/org/repo/actions/runs',
+    'gh run list | head -n 5',
+    'curl -sS https://example.com/health',
+    'git log -n 5 && git status',
+    'sed -n 1,20p README.md',
+  ]) {
+    assert.equal(isReadOnlyCommand(okCmd), true, `Expected read-only: ${okCmd}`);
+  }
+  for (const badCmd of [
+    'gh workflow run dev-release.yml',
+    'gh api -X POST repos/org/repo/dispatches',
+    'gh api repos/org/repo -f key=val',
+    'git push origin dev',
+    'git branch -D feat',
+    'curl -X POST https://example.com/hook',
+    'curl -o out.html https://example.com',
+    'echo hi > file.txt',
+    'cat .env',
+    'sed -i "" s/a/b/ file.txt',
+    'rm -rf /',
+  ]) {
+    assert.equal(isReadOnlyCommand(badCmd), false, `Expected rejected in read-only: ${badCmd}`);
+  }
+  assert.match(readOnlyShellInstruction, /quorum_run_command/);
+
+  const work = await mkdtemp(join(tmpdir(), 'quorum-ro-shell-'));
+  let port = 0;
+  const service = createShellService({ endpoint: () => `http://127.0.0.1:${port}/api/shell` });
+  const srv = createServer((req, res) => service.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+  t.after(async () => {
+    srv.close();
+    await rm(work, { recursive: true, force: true });
+  });
+
+  const session = await service.open({ cwd: work, readOnly: true });
+  t.after(() => session.close());
+
+  const call = cmd => fetch(`http://127.0.0.1:${port}/api/shell`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ command: cmd }),
+  });
+
+  const pwdRes = await call('pwd');
+  assert.equal(pwdRes.status, 200);
+  const mutRes = await call('touch should-not-run.txt');
+  assert.equal(mutRes.status, 403);
 });

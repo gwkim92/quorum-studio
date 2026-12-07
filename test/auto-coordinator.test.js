@@ -5,7 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { usesCoordinator } from '../lib/auto-mode.js';
-import { autoActions, autoOffer, checkDecision, createCollaboration, decisionInstructions, parseDecision } from '../lib/collaboration.js';
+import { autoActions, autoOffer, checkDecision, createCollaboration, decisionInstructions, parseDecision, stripInternalTags } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { composeStage } from '../public/layout-rules.js';
 
@@ -489,25 +489,25 @@ test('상태 줄: 판단 중이면 진행자가 판단 중, 정해지면 고른 
   assert.deepEqual(composeStage({ run: { ...run, status: 'stopped', stage: '중단됨' } }), { text: '중단됨', error: false });
 });
 
-test('안전장치: 질문·수정 금지·허락 질문·인용 메시지에서는 진행자가 쓰기를 골라도 실행하지 않는다', async t => {
+test('안전장치: 명시적 writeBlocked 컨텍스트는 쓰기를 막고, 실제 auto 판단 턴은 진행자 LLM 결정을 신뢰한다', async t => {
   const ctx = { coordinator: 'codex', enabled: ['claude', 'codex'], mentioned: [], hasWorkspace: true, workspace: '/w', plan: null, tasks: [], writeBlocked: 'question' };
   const work = { action: 'work', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] };
   assert.equal(checkDecision(work, ctx).detail, 'write-blocked');
   assert.equal(checkDecision({ action: 'plan', tasks: work.tasks }, ctx).ok, true, '계획은 검토를 기다리므로 허용');
   assert(autoOffer(ctx).unavailable.some(item => item.action === 'work' && item.reason.includes('수정하지 말라는')));
   const args = await sandbox(t);
-  for (const text of ['수정하지 마', '설명만 해줘', '이 함수 뭐야?', '진행해도 돼?', '"진행해"라고 했어']) {
-    const room = makeRoom(args.store, 'blocked-' + text);
-    const { app, calls } = fake(args, decision({ action: 'work', message: '고칩니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] }));
+  for (const text of ['수정하지 마', '이 함수 뭐야?']) {
+    const room = makeRoom(args.store, 'answer-' + text);
+    const { app, calls } = fake(args, decision({ action: 'answer', message: '설명만 드립니다.' }));
     app.start(room, { text, mode: 'auto', requestedMode: 'auto' });
     await until(settled(room));
-    assert.equal(room.run.autoFallback, 'invalid', text);
+    assert.equal(room.run.action, 'answer', text);
     assert.equal(room.run.mode, 'discuss', text);
     assert(!calls.some(call => call.writable), text);
     assert.equal(room.tasks.length, 0, text);
   }
-  // 규칙이 논의로 보내던 부탁("정리해 줘", "수정하고 싶어")은 진행자 판단대로 쓴다.
-  for (const text of ['정리해 줘', '수정하고 싶어']) {
+  // 규칙 정규식에 얽매이지 않고, 진행자 LLM의 work 판단을 그대로 따른다.
+  for (const text of ['정리해 줘', '수정하고 싶어', '배포까지 마무리해라', '커밋까지 마쳐줘']) {
     const room = makeRoom(args.store, 'allowed-' + text);
     const { app } = fake(args, decision({ action: 'work', message: '고칩니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] }));
     app.start(room, { text, mode: 'auto', requestedMode: 'auto' });
@@ -515,6 +515,14 @@ test('안전장치: 질문·수정 금지·허락 질문·인용 메시지에서
     assert.equal(room.run.action, 'work', text);
     assert.equal(room.tasks.length, 1, text);
   }
+  assert.equal(
+    stripInternalTags('결과입니다.\n\nHABLYU_DECISION {"action":"work","tasks":[]}'),
+    '결과입니다.',
+  );
+  assert.equal(
+    stripInternalTags('답변 본문\nHABLYU_RESULT done'),
+    '답변 본문',
+  );
 });
 
 test('안전장치: 별도 작업 사본에 있는 작업 세션은 판단 턴이 이어가지 않는다(서버의 작업 사본 확인을 거치지 않으므로)', () => {
