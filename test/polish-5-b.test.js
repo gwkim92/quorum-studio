@@ -185,8 +185,11 @@ test('5B2: 창 본문만 내려가고 머리(제목·닫기)는 남으며, 안�
 test('5B2: 사이드바 아래 창을 여는 줄 끝은 바깥 링크 표시(↗)가 아니다', () => {
   const footer = html.slice(html.indexOf('id="sidebar-engines"'), html.indexOf('id="theme-switcher"'));
   assert.doesNotMatch(footer, /↗/);
-  // 풀 리뉴얼: 중복된 #open-connections 버튼을 제거하고, 꺾쇠(›)를 인라인 SVG(.sidebar-arrow)로 통일했다(#sidebar-engines, #open-mcp, #open-storage, #open-remote).
-  assert.equal(footer.match(/<svg class="sidebar-arrow"[^>]*>/g)?.length, 4);
+  // #sidebar-engines만 꺾쇠(<svg class="sidebar-arrow">)를 두고, 공용 도구(MCP·리모트·백업)는 3열 도크(.sidebar-utility-dock)로 줄였다.
+  assert.equal(footer.match(/<svg class="sidebar-arrow"[^>]*>/g)?.length, 1);
+  assert.match(footer, /class="sidebar-utility-dock"/);
+  assert.match(css, /body\.inspector-collapsed \.layout \{[^}]*0;\s*\}/);
+  assert.doesNotMatch(rule(css, '.mobile-only, .scrim'), /inspector-toggle/);
 });
 
 test('5B2: B 구역 선택자는 조용한 버튼에 쉬는 상태 테두리를 주지 않는다(기본 규칙은 D)', () => {

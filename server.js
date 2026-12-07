@@ -8,11 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
-import { modelInfo } from './lib/model-info.js';
+import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention } from './lib/room-brief.js';
-import { connections, loginStatus, runProvider } from './lib/providers.js';
+import { connections, loginStatus, runProvider, startBrowserLogin } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
@@ -36,6 +36,7 @@ import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
 import { createRemoteAccess, normalizeHost } from './lib/remote-access.js';
 import { createNotificationManager } from './lib/notify.js';
+import { openBillingStore } from './lib/billing.js';
 import { renderQrSvg } from './lib/qr-svg.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -59,6 +60,7 @@ let daemon;
 let remote;
 let mcpRegistry;
 let notifier;
+let billingStore;
 let shuttingDown = false;
 const streams = new Set();
 const startedAt = new Date().toISOString();
@@ -161,6 +163,8 @@ const staticFiles = new Map([
   ['/remote-ui.js', [join(publicDir, 'remote-ui.js'), 'text/javascript; charset=utf-8']],
   ['/mcp-ui.js', [join(publicDir, 'mcp-ui.js'), 'text/javascript; charset=utf-8']],
   ['/voice-ui.js', [join(publicDir, 'voice-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/i18n.js', [join(publicDir, 'i18n.js'), 'text/javascript; charset=utf-8']],
+  ['/preview-ui.js', [join(publicDir, 'preview-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -178,7 +182,7 @@ function security(res) {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
 }
 
 function json(res, status, value) {
@@ -262,12 +266,17 @@ async function workspacePath(input) {
 
 function roomSummary(room) {
   const { id, name, workspace, demo } = room;
+  const lastMessageAt = Array.isArray(room.messages) && room.messages.length ? room.messages[room.messages.length - 1]?.at : '';
+  const updatedAt = room.run?.endedAt || room.run?.startedAt || lastMessageAt || '';
   return {
     id, name, workspace, demo,
     coordinator: agentIds.includes(room.coordinator) ? room.coordinator : 'codex',
     status: room.run?.status,
     pendingPlan: room.plan?.status === 'pending',
     attention: roomAttention(room),
+    updatedAt,
+    ghAccount: room.ghAccount || '',
+    projectName: (workspace && store.data.projects?.[workspace]?.name) || '',
   };
 }
 
@@ -311,8 +320,27 @@ function broadcastDaemons(roomId, daemons) {
   }
 }
 
+const latestBrowserLive = new Map();
+function broadcastBrowser(roomId, payload) {
+  if (!roomId || !payload) return;
+  const prev = latestBrowserLive.get(roomId);
+  const next = payload.phase === 'closed'
+    ? (prev ? { ...prev, phase: 'closed', at: payload.at } : null)
+    : payload.phase === 'acting' && prev && !payload.imageUrl
+      ? { ...prev, ...payload, imageUrl: prev.imageUrl, width: prev.width, height: prev.height }
+      : payload;
+  if (next) latestBrowserLive.set(roomId, next);
+  const event = 'event: room-browser\ndata: ' + JSON.stringify(next || payload) + '\n\n';
+  for (const stream of streams) {
+    if (stream.roomId !== roomId) continue;
+    if (stream.res.writableLength > 2_000_000) stream.res.end();
+    else stream.res.write(event);
+  }
+}
+
 function broadcastRoomDeleted(id) {
   publishedSummaries.delete(id);
+  latestBrowserLive.delete(id);
   const event = 'event: room-deleted\ndata: ' + JSON.stringify({ id }) + '\n\n';
   for (const stream of streams) {
     if (stream.res.writableLength > 2_000_000) stream.res.end();
@@ -676,7 +704,7 @@ server.on('request', async (req, res) => {
       return json(res, 200, await computer.status({ refresh: url.searchParams.get('refresh') === 'yes' }));
     }
 
-    const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
+    const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate|login)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
     if (accountRoute) {
       const [, agent, kind, profileId, change] = accountRoute;
       if (!agent) {
@@ -686,6 +714,12 @@ server.on('request', async (req, res) => {
       if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
       if (!agentIds.includes(agent)) throw errorWith(404, '에이전트를 찾을 수 없습니다.');
       const input = await body(req);
+      if (kind === 'login' && !profileId) {
+        const cleanProfile = typeof input.profileId === 'string' && input.profileId.trim() ? input.profileId.trim() : 'default';
+        const extraEnv = accounts.envForProfile(agent, cleanProfile);
+        const loginRes = await startBrowserLogin(agent, extraEnv);
+        return json(res, 200, { ok: true, agent, profileId: cleanProfile, ...loginRes });
+      }
       if (!accountSupport[agent]?.supported) throw errorWith(400, '이 CLI는 계정 전환을 지원하지 않습니다. ' + accountSupport[agent].reason);
       let result;
       if (kind === 'activate' && !profileId) {
@@ -751,6 +785,21 @@ server.on('request', async (req, res) => {
       if (typeof osNotify !== 'boolean') throw errorWith(400, '알림 설정 값을 확인하세요.');
       return json(res, 200, notifier.setPreferences({ osNotify }));
     }
+    if (req.method === 'GET' && url.pathname === '/api/preferences/locale') {
+      return json(res, 200, notifier.getLocale());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/preferences/locale') {
+      const { locale } = await body(req);
+      return json(res, 200, notifier.setLocale(locale));
+    }
+    if (url.pathname === '/api/billing') {
+      if (req.method === 'GET') return json(res, 200, billingStore.list());
+      if (req.method === 'POST') {
+        const input = await body(req);
+        return json(res, 200, billingStore.set(input.agent, input.profileId, input));
+      }
+      throw errorWith(405, '지원하지 않는 요청입니다.');
+    }
     if (req.method === 'POST' && url.pathname === '/api/storage/backup') {
       await body(req);
       store.createBackup();
@@ -787,13 +836,39 @@ server.on('request', async (req, res) => {
       });
     }
 
+    if (url.pathname === '/api/projects/rename') {
+      if (req.method !== 'POST') throw errorWith(405, 'POST 요청만 지원합니다.');
+      const input = await body(req);
+      const workspace = typeof input.workspace === 'string' ? input.workspace.trim() : '';
+      if (!workspace) throw errorWith(400, '프로젝트 경로가 필요합니다.');
+      const matched = store.data.rooms.filter(item => !item.demo && item.workspace === workspace);
+      if (!matched.length) throw errorWith(404, '해당 프로젝트 폴더를 찾을 수 없습니다.');
+      const name = typeof input.name === 'string' ? input.name.trim().slice(0, 48) : '';
+      const prevProjects = store.data.projects ? structuredClone(store.data.projects) : undefined;
+      const nextProjects = { ...(store.data.projects || {}) };
+      if (name) nextProjects[workspace] = { name };
+      else delete nextProjects[workspace];
+      if (Object.keys(nextProjects).length) store.data.projects = nextProjects;
+      else delete store.data.projects;
+      try { store.save(); }
+      catch (error) {
+        if (prevProjects === undefined) delete store.data.projects;
+        else store.data.projects = prevProjects;
+        throw error;
+      }
+      for (const item of matched) broadcast(item);
+      return json(res, 200, { ok: true, workspace, name });
+    }
+
     if (url.pathname === '/api/rooms') {
       if (req.method === 'GET') return json(res, 200, store.data.rooms.map(roomSummary));
       const input = await body(req);
       if (input.coordinator !== undefined && !agentIds.includes(input.coordinator)) throw errorWith(400, '진행자 에이전트를 확인하세요.');
+      const ghAccount = typeof input.ghAccount === 'string' ? input.ghAccount.trim() : '';
       const room = {
         id: randomUUID(), name: roomName(input.name), workspace: await workspacePath(input.workspace), demo: false,
         ...(input.coordinator && { coordinator: input.coordinator }),
+        ...(ghAccount && { ghAccount }),
         notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
       };
       store.data.rooms.unshift(room);
@@ -908,6 +983,10 @@ server.on('request', async (req, res) => {
       if (daemon) {
         const list = daemon.listByRoom(room.id);
         if (list.length) res.write('event: room-daemons\ndata: ' + JSON.stringify({ daemons: list }) + '\n\n');
+      }
+      const liveBrowser = latestBrowserLive.get(room.id);
+      if (liveBrowser) {
+        res.write('event: room-browser\ndata: ' + JSON.stringify(liveBrowser) + '\n\n');
       }
       const stream = { res, roomId: room.id };
       streams.add(stream);
@@ -1099,6 +1178,20 @@ server.on('request', async (req, res) => {
           preferredModels[id] = val;
         }
       }
+      let preferredEfforts;
+      if (input.preferredEfforts !== undefined) {
+        if (!input.preferredEfforts || Array.isArray(input.preferredEfforts) || typeof input.preferredEfforts !== 'object') {
+          throw errorWith(400, 'Effort 설정 형식을 확인하세요.');
+        }
+        preferredEfforts = {};
+        for (const id of agentIds) {
+          const val = input.preferredEfforts[id];
+          if (val === undefined || val === '') continue;
+          const clean = validEffort(id, val);
+          if (!clean) throw errorWith(400, '유효하지 않은 Effort 설정입니다.');
+          preferredEfforts[id] = clean;
+        }
+      }
       if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
         throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
       }
@@ -1141,6 +1234,7 @@ server.on('request', async (req, res) => {
         coordinator: input.coordinator,
         enabledAgents: input.enabledAgents,
         preferredModels,
+        preferredEfforts,
         allowTestShell: input.allowTestShell,
         fullAccess: input.fullAccess,
         ...(ghAccount !== undefined && { ghAccount }),
@@ -1333,6 +1427,7 @@ server.listen(port, '127.0.0.1', async () => {
     await lock(lockFile);
     store = openStore(dataDir, { onState: broadcastStorage });
     mcpRegistry = openMcpRegistry(dataDir);
+    billingStore = openBillingStore(dataDir);
     notifier = createNotificationManager({
       dataDir,
       suppressOs: process.env.QUORUM_NO_OS_NOTIFY === '1' || process.env.PORT === '0',
@@ -1359,7 +1454,7 @@ server.listen(port, '127.0.0.1', async () => {
     });
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
-      store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta,
+      store, provider: runProvider, emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
       account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, mcpRegistry,
       onNotify: ev => notifier.notify(ev),
     });

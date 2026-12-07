@@ -98,17 +98,26 @@ test('the HABLYU_BRIEF line is removed from plain answers and from streaming pre
   assert.equal(extractStreamingPreview('답변입니다.\nHABLYU_BRIEF {"goal":"'), '답변입니다.');
 });
 
-test('attention follows approval > reply > failed and shows only approval while running', () => {
+test('attention follows approval > reply > failed and scopes failures to the latest run', () => {
   const base = { tasks: [] };
   assert.equal(roomAttention({ ...base, run: { status: 'running', mcpPermissions: [{ id: '1' }], awaitingReply: true } }), 'approval');
   assert.equal(roomAttention({ tasks: [{ status: 'error' }], run: { status: 'running', mcpPermissions: [] } }), undefined);
   assert.equal(roomAttention({ tasks: [{ status: 'error' }], run: { status: 'partial', awaitingReply: true } }), 'reply');
   assert.equal(roomAttention({ ...base, run: { status: 'error' } }), 'failed');
   assert.equal(roomAttention({ ...base, run: { status: 'partial' } }), 'failed');
-  for (const status of ['error', 'stopped', 'unverified']) {
-    assert.equal(roomAttention({ tasks: [{ status: 'done' }, { status }], run: { status: 'done' } }), 'failed');
+  // 예전 실패·중단 작업은 최근 실행이 done이면 사이드바 실패 배지를 남기지 않는다.
+  assert.equal(roomAttention({
+    tasks: [{ id: 'old1', status: 'error' }, { id: 'old2', status: 'stopped' }, { id: 'old3', status: 'blocked' }],
+    run: { status: 'done', taskIds: [] },
+  }), undefined);
+  for (const status of ['error', 'unverified', 'blocked']) {
+    assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'done' }, { id: 't2', status }], run: { status: 'done', taskIds: ['t1', 't2'] } }), 'failed');
   }
-  assert.equal(roomAttention({ ...base, run: { status: 'stopped' } }), undefined);
+  assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'stopped' }], run: { status: 'done', taskIds: ['t1'] } }), undefined);
+  assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'error' }], run: { status: 'stopped', taskIds: ['t1'] } }), undefined);
+  // run 기록이 없는 구버전 방에서는 작업 상태 중 실제 실패(stopped 제외)만 확인한다.
+  assert.equal(roomAttention({ tasks: [{ status: 'error' }], run: null }), 'failed');
+  assert.equal(roomAttention({ tasks: [{ status: 'stopped' }], run: null }), undefined);
   assert.equal(roomAttention({ tasks: [{ status: 'done' }], run: null }), undefined);
   assert.equal(roomAttention({}), undefined);
 });
@@ -217,6 +226,11 @@ test('team work reports a brief from team-assign and the summary, and a failed t
   assert.deepEqual(room.brief.blocked, ['응답 실패 · 코덱: 작업이 막혔다고 보고했습니다. 작업 탭에서 결과를 확인하세요.', '코덱 작업이 권한 때문에 막힘']);
   assert.equal(roomAttention(room), 'failed');
   assert.ok(!room.tasks.find(item => item.agent === 'claude').messages.at(-1).text.includes('HABLYU_BRIEF'));
+  const blockedCodexTask = room.tasks.find(item => item.agent === 'codex' && item.status === 'blocked');
+  assert.ok(blockedCodexTask);
+  app.resolveTask(room, blockedCodexTask.id);
+  assert.equal(room.run.status, 'done');
+  assert.equal(roomAttention(room), undefined);
 });
 
 test('rooms saved before the board open unchanged and keep loading without a brief', async t => {
@@ -234,7 +248,7 @@ test('rooms saved before the board open unchanged and keep loading without a bri
   const legacy = second.data.rooms.find(item => item.id === 'legacy');
   assert.equal('brief' in legacy, false);
   assert.equal(storedBrief(legacy.brief), null);
-  assert.equal(roomAttention(legacy), 'failed');
+  assert.equal(roomAttention(legacy), undefined);
   assert.equal(await readFile(join(directory, 'rooms.json'), 'utf8'), saved, 'opening does not rewrite old rooms');
 });
 

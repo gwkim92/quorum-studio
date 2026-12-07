@@ -16,6 +16,8 @@ import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
 import { createMcpController } from './mcp-ui.js';
 import { createVoiceInput } from './voice-ui.js';
+import { applyI18n, formatShortDate, getActiveLocale, localeKey, resolveLocale, savedLocale, setLocaleChoice, t } from './i18n.js';
+import { createPreviewController } from './preview-ui.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -132,6 +134,7 @@ function renderGhAccountControls() {
   }
   renderGhAccountMenu();
   populateGhSelect($('settings-gh-account'), '기본 계정 (시스템 설정)');
+  populateGhSelect($('create-gh-account'), '기본 계정 (시스템 설정)');
 }
 
 async function loadGhAccounts() {
@@ -193,6 +196,19 @@ const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
 const notifyKey = 'hablyu:notify';
 const sidebarKey = 'quorum:sidebar-collapsed';
+const inspectorKey = 'quorum:inspector-open';
+const inspectorWidthKey = 'quorum:inspector-width';
+const collapsedProjectsKey = 'quorum:collapsed-projects';
+const collapsedProjects = new Set((() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(collapsedProjectsKey) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+})());
+function saveCollapsedProjects() {
+  try { localStorage.setItem(collapsedProjectsKey, JSON.stringify([...collapsedProjects])); } catch {}
+}
+const projectKeyForRoom = value => (value?.demo ? '__demo__' : (value?.workspace || '__general__'));
 const themeOrder = ['system', 'light', 'dark'];
 const draftKey = id => 'hablyu:draft:' + id;
 const pageParams = new URLSearchParams(location.search);
@@ -205,7 +221,7 @@ let roomMemory = null;
 let modelReputation = [];
 let memoryRoomId = '';
 let composerTaskId = '';
-let studioTab = 'team';
+let studioTab = 'tasks';
 let compacting = false;
 let activeConsensusPreset = '';
 let taskFilter = 'all';
@@ -241,7 +257,28 @@ function savedTheme() {
 
 function applyTheme(mode = savedTheme()) {
   document.documentElement.dataset.theme = mode;
-  for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
+  function selectLocaleChoice(choice, { syncServer = true } = {}) {
+  const clean = setLocaleChoice(choice);
+  applyI18n();
+  renderRooms();
+  renderEngineStrip();
+  if ($('connection-dialog')?.open) renderConnections();
+  if (room) render();
+  if (syncServer && !staticPreview) {
+    api('/api/preferences/locale', { locale: clean }).catch(() => {});
+  }
+}
+
+for (const btn of document.querySelectorAll('#locale-switcher .locale-opt')) {
+  btn.addEventListener('click', () => selectLocaleChoice(btn.dataset.localeChoice));
+}
+$('connection-dialog')?.addEventListener('close', () => {
+  stopLoginPolling();
+  billingEditAgent = '';
+});
+applyI18n();
+
+for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
     const active = btn.dataset.themeChoice === mode;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
@@ -255,6 +292,13 @@ try {
     document.body.classList.add('sidebar-collapsed');
   }
 } catch {}
+try {
+  if (localStorage.getItem(inspectorKey) !== '1') {
+    document.body.classList.add('inspector-collapsed');
+  }
+} catch {
+  document.body.classList.add('inspector-collapsed');
+}
 
 function keepDraft(id, text) {
   drafts.set(id, text);
@@ -386,7 +430,14 @@ function modelText(model) {
 
 function roomModel(id) {
   if (!room || room.demo) return null;
-  return room.models?.[id] || null;
+  const pref = room.preferredModels?.[id];
+  const recorded = room.models?.[id] || null;
+  if (pref) {
+    if (recorded?.id === pref) return recorded;
+    const known = (byId(links, id)?.availableModels || []).find(m => m.id === pref);
+    return { id: pref, basis: 'selected', ...(known?.label && known.label !== pref && { label: known.label }) };
+  }
+  return recorded;
 }
 
 function enabledAgentIds(targetRoom = room) {
@@ -397,7 +448,7 @@ function enabledAgentIds(targetRoom = room) {
 }
 
 async function saveRoomSettings(patch) {
-  if (!room || room.demo || sending) return;
+  if (!room || room.demo || sending) return { ok: false, error: '지금은 설정을 변경할 수 없습니다.' };
   const id = room.id;
   try {
     composerError = '';
@@ -413,9 +464,11 @@ async function saveRoomSettings(patch) {
       room = updated;
       render();
     }
+    return { ok: true, room: updated };
   } catch (error) {
     composerError = error.message;
     renderComposer();
+    return { ok: false, error: error.message };
   }
 }
 
@@ -433,19 +486,22 @@ function renderRoomModels() {
   coordSelect.disabled = running() || sending;
 
   const models = agentIds.map(id => roomModel(id) || byId(links, id)?.defaultModel);
+  const efforts = agentIds.map(id => room.preferredEfforts?.[id] || '');
   const contexts = agentIds.map(id => room.contexts?.[id] || null);
-  const signature = JSON.stringify([models, contexts]);
+  const signature = JSON.stringify([models, efforts, contexts]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren(...agentIds.map((id, index) => {
     const item = node('li', 'room-model ' + id);
     const value = models[index];
+    const effort = efforts[index];
     const ctx = contextSummary(contexts[index]);
     const dot = node('span', 'room-model-dot');
     dot.setAttribute('aria-hidden', 'true');
     item.append(dot, node('strong', '', people[id].name));
     if (value?.id) item.append(node('span', 'room-model-id', value.id));
-    if (value?.id && value.basis === 'default') item.append(node('small', '', '기본'));
+    if (effort) item.append(node('small', 'room-model-effort', effort));
+    else if (value?.id && value.basis === 'default') item.append(node('small', '', '기본'));
     if (ctx) {
       // 퍼센트 칩은 컨텍스트 사용률입니다. 화면 읽기 프로그램은 '컨텍스트 사용'을 함께 읽고, 마우스를 올리면 토큰 수가 보입니다.
       const badge = node('span', 'room-model-ctx is-' + ctx.level);
@@ -453,7 +509,7 @@ function renderRoomModels() {
       badge.title = '컨텍스트 사용률 · ' + ctx.title;
       item.append(badge);
     }
-    item.title = [people[id].name, modelText(value), ctx && '컨텍스트 ' + ctx.title].filter(Boolean).join(' · ');
+    item.title = [people[id].name, modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title].filter(Boolean).join(' · ');
     return item;
   }));
 }
@@ -479,6 +535,36 @@ function renderEngineStrip() {
     pill.classList.toggle('is-warn', Boolean(link && (!link.installed || link.loggedIn === false)));
     pill.title = `${people[id].product} · ${connectionLabel(id)}`;
   }
+  const enginesBtn = $('sidebar-engines');
+  if (enginesBtn) {
+    const soon = earliestBillingAlert();
+    enginesBtn.classList.toggle('is-billing-soon', Boolean(soon));
+    enginesBtn.title = soon
+      ? `${t('sidebar.enginesAria')} · ${soon.agentName} ${t('billing.ddayBanner', { days: soon.daysLeft })}`
+      : t('sidebar.enginesAria');
+  }
+}
+
+function syncInspectorToggle() {
+  const btn = $('toggle-inspector');
+  if (!btn) return;
+  const open = window.innerWidth > 880
+    ? !document.body.classList.contains('inspector-collapsed')
+    : document.body.classList.contains('show-inspector');
+  btn.setAttribute('aria-expanded', String(open));
+  btn.classList.toggle('is-active', open);
+  btn.title = open ? '작업대 패널 닫기' : '작업대 패널 열기';
+}
+
+function setInspectorOpen(open) {
+  if (window.innerWidth > 880) {
+    document.body.classList.toggle('inspector-collapsed', !open);
+    try { localStorage.setItem(inspectorKey, open ? '1' : '0'); } catch {}
+    syncInspectorToggle();
+    return;
+  }
+  const showing = document.body.classList.contains('show-inspector');
+  if (Boolean(open) !== showing) togglePanel(open ? 'inspector' : null);
 }
 
 function togglePanel(panel) {
@@ -486,8 +572,8 @@ function togglePanel(panel) {
   document.body.classList.toggle('show-rooms', show && panel === 'rooms');
   document.body.classList.toggle('show-inspector', show && panel === 'inspector');
   $('toggle-rooms').setAttribute('aria-expanded', String(Boolean(show && panel === 'rooms')));
-  $('toggle-inspector').setAttribute('aria-expanded', String(Boolean(show && panel === 'inspector')));
   $('close-panels').hidden = !show;
+  syncInspectorToggle();
 }
 
 function setStudioTab(tab) {
@@ -501,33 +587,280 @@ function setStudioTab(tab) {
   $('studio-pane-tasks').hidden = tab !== 'tasks';
   $('studio-pane-history').hidden = tab !== 'history';
   $('studio-pane-code').hidden = tab !== 'code';
+  if ($('studio-pane-preview')) $('studio-pane-preview').hidden = tab !== 'preview';
+  document.body.classList.toggle('inspector-preview-wide', tab === 'preview');
+  if (tab === 'team') ensureClaudeModels();
   codeUi?.sync(tab);
+  previewUi?.sync(tab);
+}
+
+function sidebarSvg(paths, className) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.setAttribute('class', className);
+  for (const d of paths) {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function relativeAge(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const mins = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+  if (mins < 2) return t('time.justNow');
+  if (mins < 60) return t('time.minsAgo', { n: mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t('time.hoursAgo', { n: hours });
+  const days = Math.floor(hours / 24);
+  if (days === 1) return t('time.yesterday');
+  if (days < 7) return t('time.daysAgo', { n: days });
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function sessionDotClass(value) {
+  if (['running', 'stopping'].includes(value.status)) return 'is-running';
+  if (value.attention === 'approval') return 'is-approval';
+  if (value.attention === 'reply') return 'is-reply';
+  if (value.attention === 'failed') return 'is-failed';
+  if (value.pendingPlan) return 'is-plan';
+  return 'is-idle';
+}
+
+function renderSessionLink(value, isDemo = false) {
+  const link = button('room-link', undefined, () => selectRoom(value.id));
+  link.dataset.roomId = value.id;
+  const dot = node('span', 'session-dot ' + sessionDotClass(value));
+  dot.setAttribute('aria-hidden', 'true');
+  const title = node('span', 'room-name', value.name);
+  link.append(dot, title);
+  const attention = attentionLabels[value.attention];
+  if (['running', 'stopping'].includes(value.status)) {
+    link.append(node('span', 'room-activity', '진행 중'));
+    if (value.attention === 'approval') link.append(node('span', 'room-attention is-approval', attention));
+  } else if (attention) {
+    link.append(node('span', 'room-attention is-' + value.attention, attention));
+  } else if (value.pendingPlan) {
+    link.append(node('span', 'room-activity', '계획 대기'));
+  } else if (isDemo) {
+    link.append(node('span', 'room-demo', '데모'));
+  } else {
+    const age = relativeAge(value.updatedAt);
+    if (age) link.append(node('span', 'session-time', age));
+  }
+  if (room?.id === value.id) link.setAttribute('aria-current', 'page');
+  return link;
+}
+
+function collectProjects() {
+  const byKey = new Map();
+  for (let i = 0; i < rooms.length; i += 1) {
+    const item = rooms[i];
+    if (item.demo) continue;
+    const key = projectKeyForRoom(item);
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        workspace: item.workspace || '',
+        rawName: '',
+        sessions: [],
+        order: i,
+      };
+      byKey.set(key, group);
+    }
+    if (item.projectName) group.rawName = item.projectName;
+    group.sessions.push({ item, index: i });
+  }
+  const rankSession = entry => {
+    const running = ['running', 'stopping'].includes(entry.item.status) ? 1 : 0;
+    const ts = Date.parse(entry.item.updatedAt || '') || 0;
+    return { running, ts };
+  };
+  const groups = [...byKey.values()].map(group => {
+    group.sessions.sort((a, b) => {
+      const ra = rankSession(a);
+      const rb = rankSession(b);
+      if (ra.running !== rb.running) return rb.running - ra.running;
+      if (ra.ts !== rb.ts) return rb.ts - ra.ts;
+      return a.index - b.index;
+    });
+    const sessions = group.sessions.map(e => e.item);
+    const latest = rankSession(group.sessions[0]);
+    const name = group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup');
+    const hasRunning = sessions.some(s => ['running', 'stopping'].includes(s.status));
+    const urgent = sessions.find(s => s.attention === 'approval')?.attention
+      || sessions.find(s => s.attention === 'reply')?.attention
+      || sessions.find(s => s.attention === 'failed')?.attention
+      || '';
+    const sample = sessions[0];
+    return {
+      key: group.key,
+      workspace: group.workspace,
+      name,
+      hasCustomName: Boolean(group.rawName),
+      sessions,
+      hasRunning,
+      urgent,
+      coordinator: sample?.coordinator || 'codex',
+      ghAccount: sample?.ghAccount || '',
+      score: latest,
+      order: group.order,
+    };
+  });
+  groups.sort((a, b) => {
+    const aGeneral = a.key === '__general__' ? 1 : 0;
+    const bGeneral = b.key === '__general__' ? 1 : 0;
+    if (aGeneral !== bGeneral) return aGeneral - bGeneral;
+    if (a.score.running !== b.score.running) return b.score.running - a.score.running;
+    if (a.score.ts !== b.score.ts) return b.score.ts - a.score.ts;
+    return a.order - b.order;
+  });
+  return groups;
+}
+
+function openProjectRename(group) {
+  if (!group?.workspace) return;
+  const form = $('project-rename-form');
+  form.elements.workspace.value = group.workspace;
+  form.elements.name.value = group.hasCustomName ? group.name : '';
+  form.elements.name.placeholder = `기본값: ${pathBase(group.workspace)}`;
+  $('project-rename-path').textContent = group.workspace;
+  $('project-rename-error').textContent = '';
+  openModal($('project-rename-dialog'));
+  form.elements.name.focus();
+}
+
+function renderCreateProjectPicks(selectedWorkspace) {
+  const box = $('create-project-picks');
+  if (!box) return;
+  const projects = collectProjects().filter(g => g.workspace);
+  if (!projects.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  const form = $('create-form');
+  const setSelection = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
+    form.elements.workspace.value = workspace;
+    if (coordinator) form.elements.coordinator.value = coordinator;
+    if (form.elements.ghAccount && ghAccount !== undefined) form.elements.ghAccount.value = ghAccount;
+    $('create-title').textContent = projectName ? `새 세션 · ${projectName}` : '새 세션';
+    for (const chip of box.querySelectorAll('.project-pick-chip')) {
+      chip.classList.toggle('is-active', chip.dataset.workspace === workspace);
+    }
+  };
+  const chips = projects.map(p => {
+    const chip = button('project-pick-chip' + (selectedWorkspace === p.workspace ? ' is-active' : ''), p.name, () => {
+      setSelection(p.workspace, p.name, p.coordinator, p.ghAccount);
+    });
+    chip.dataset.workspace = p.workspace;
+    chip.title = p.workspace;
+    return chip;
+  });
+  const noneChip = button('project-pick-chip' + (!selectedWorkspace ? ' is-active' : ''), '폴더 없음', () => {
+    setSelection('', '', '', '');
+  });
+  noneChip.dataset.workspace = '';
+  box.replaceChildren(...chips, noneChip);
+}
+
+function openCreateSession({ workspace = '', coordinator = '', ghAccount = '', projectName = '' } = {}) {
+  const form = $('create-form');
+  form.reset();
+  form.elements.workspace.value = workspace || '';
+  if (coordinator && agentIds.includes(coordinator)) form.elements.coordinator.value = coordinator;
+  if (form.elements.ghAccount) form.elements.ghAccount.value = ghAccount || '';
+  const resolvedName = projectName || (workspace ? (collectProjects().find(p => p.workspace === workspace)?.name || pathBase(workspace)) : '');
+  $('create-title').textContent = resolvedName ? `새 세션 · ${resolvedName}` : '새 세션';
+  $('create-error').textContent = '';
+  renderCreateProjectPicks(workspace || '');
+  openModal($('create-dialog'));
+  form.elements.name.focus();
 }
 
 function renderRooms() {
   const list = $('rooms');
   const previousFocus = list.contains(document.activeElement) && document.activeElement.dataset.roomId;
-  list.replaceChildren(...rooms.map(value => {
-    const link = button('room-link', undefined, () => selectRoom(value.id));
-    link.dataset.roomId = value.id;
-    const hash = node('span', 'room-hash', '#');
-    hash.setAttribute('aria-hidden', 'true');
-    const info = node('span', 'room-info');
-    info.append(node('span', 'room-name', value.name));
-    if (value.workspace) info.append(node('span', 'room-sub', pathBase(value.workspace)));
-    link.append(hash, info);
-    const attention = attentionLabels[value.attention];
-    if (['running', 'stopping'].includes(value.status)) {
-      link.append(node('span', 'room-activity', '진행 중'));
-      if (value.attention === 'approval') link.append(node('span', 'room-attention is-approval', attention));
-    } else {
-      if (value.pendingPlan) link.append(node('span', 'room-activity', '계획 대기'));
-      if (attention) link.append(node('span', 'room-attention is-' + value.attention, attention));
-      if (value.demo && !value.pendingPlan && !attention) link.append(node('span', 'room-demo', '데모'));
+  const groups = collectProjects();
+  const demoRooms = rooms.filter(item => item.demo);
+  const children = groups.map(group => {
+    const collapsed = collapsedProjects.has(group.key);
+    const hasActive = group.sessions.some(item => item.id === room?.id);
+    const section = node('section', 'project-group' + (collapsed ? ' is-collapsed' : '') + (hasActive ? ' has-active' : ''));
+    section.dataset.projectKey = group.key;
+
+    const head = node('div', 'project-header');
+    const toggle = button('project-toggle', undefined, () => {
+      if (collapsedProjects.has(group.key)) collapsedProjects.delete(group.key);
+      else collapsedProjects.add(group.key);
+      saveCollapsedProjects();
+      renderRooms();
+    });
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.title = group.workspace ? `${group.name} (${group.workspace})` : group.name;
+    const chevron = sidebarSvg(['M6 4.5 9.5 8 6 11.5'], 'project-chevron');
+    const folderIcon = group.workspace
+      ? sidebarSvg(['M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.3 1.5h5.1a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25z'], 'project-folder-icon')
+      : sidebarSvg(['M3 4.25h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H6.5L3.5 13.75v-2H3a1 1 0 0 1-1-1v-5.5a1 1 0 0 1 1-1Z'], 'project-folder-icon');
+    const label = node('span', 'project-name', group.name);
+    toggle.append(chevron, folderIcon, label);
+    if (collapsed && (group.hasRunning || group.urgent)) {
+      const stateDot = node('span', 'session-dot ' + (group.hasRunning ? 'is-running' : 'is-' + group.urgent));
+      stateDot.setAttribute('aria-hidden', 'true');
+      toggle.append(stateDot);
     }
-    if (room?.id === value.id) link.setAttribute('aria-current', 'page');
-    return link;
-  }));
+
+    const actions = node('div', 'project-actions');
+    if (group.workspace) {
+      const renameBtn = button('project-action-btn', undefined, () => openProjectRename(group));
+      renameBtn.append(sidebarSvg(['M10.75 2.75 13.25 5.25 6 12.5H3.5V10z']));
+      renameBtn.setAttribute('aria-label', `${group.name} 프로젝트 이름 변경`);
+      renameBtn.title = '프로젝트 이름 변경';
+      actions.append(renameBtn);
+    }
+    const addBtn = button('project-action-btn', undefined, () => openCreateSession({
+      workspace: group.workspace,
+      coordinator: group.coordinator,
+      ghAccount: group.ghAccount,
+      projectName: group.workspace ? group.name : '',
+    }));
+    addBtn.append(sidebarSvg(['M8 3.25v9.5M3.25 8h9.5']));
+    addBtn.setAttribute('aria-label', `${group.name}에 새 세션 추가`);
+    addBtn.title = '새 세션 추가';
+    actions.append(addBtn);
+
+    head.append(toggle, actions);
+    section.append(head);
+
+    const sessionsBox = node('div', 'project-sessions');
+    sessionsBox.hidden = collapsed;
+    sessionsBox.replaceChildren(...group.sessions.map(item => renderSessionLink(item, false)));
+    section.append(sessionsBox);
+    return section;
+  });
+
+  if (demoRooms.length) {
+    const divider = node('div', 'rooms-divider');
+    divider.setAttribute('role', 'separator');
+    children.push(divider);
+    for (const demoRoom of demoRooms) children.push(renderSessionLink(demoRoom, true));
+  }
+
+  list.replaceChildren(...children);
   if (previousFocus) list.querySelector('[data-room-id="' + CSS.escape(previousFocus) + '"]')?.focus();
   const wsList = $('recent-workspaces');
   if (wsList) {
@@ -1198,6 +1531,140 @@ function connectionLabel(id) {
 
 // 펼친 로스터 카드(에이전트 id)입니다. 이 화면에서만 기억하고 저장하지 않습니다.
 const memberOpen = new Set();
+const memberModelCustom = new Set();
+const memberModelFeedback = {};
+const memberFeedbackTimers = {};
+let claudeModelsRequested = false;
+
+const defaultModelCatalog = {
+  codex: [
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+    { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' },
+    { id: 'gpt-6-astra', label: 'GPT-6-Astra' },
+    { id: 'gpt-6-sol', label: 'GPT-6-Sol' },
+  ],
+  claude: [
+    { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+    { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+    { id: 'claude-fable-5-2', label: 'Fable 5.2' },
+    { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+    { id: 'opus', label: 'opus (별칭)' },
+    { id: 'sonnet', label: 'sonnet (별칭)' },
+    { id: 'fable', label: 'fable (별칭)' },
+    { id: 'haiku', label: 'haiku (별칭)' },
+  ],
+  anti: [
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+  ],
+};
+
+function ensureClaudeModels() {
+  const claude = byId(links, 'claude');
+  if (claudeModelsRequested || checking || !claude?.loggedIn || claude?.availableModels?.length) return;
+  claudeModelsRequested = true;
+  refreshConnections(false, true);
+}
+
+function agentModelOptions(id) {
+  const link = byId(links, id);
+  const live = Array.isArray(link?.availableModels) && link.availableModels.length ? link.availableModels : [];
+  const base = live.length ? live : (defaultModelCatalog[id] || []);
+  const extras = [];
+  if (link?.defaultModel?.id) extras.push({ id: link.defaultModel.id, label: link.defaultModel.label || link.defaultModel.id });
+  if (!room?.demo && room?.models?.[id]?.id) extras.push({ id: room.models[id].id, label: room.models[id].label || room.models[id].id });
+  if (!room?.demo && room?.preferredModels?.[id]) extras.push({ id: room.preferredModels[id], label: room.preferredModels[id] });
+  const seen = new Set();
+  const options = [];
+  for (const item of [...base, ...extras]) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    options.push({ id: item.id, label: item.label || item.id });
+  }
+  return options;
+}
+
+function setMemberModelFeedback(id, text, isError = false) {
+  if (memberFeedbackTimers[id]) {
+    clearTimeout(memberFeedbackTimers[id]);
+    delete memberFeedbackTimers[id];
+  }
+  if (!text) {
+    delete memberModelFeedback[id];
+    renderMembers();
+    return;
+  }
+  memberModelFeedback[id] = { text, isError };
+  renderMembers();
+  if (!isError) {
+    memberFeedbackTimers[id] = setTimeout(() => {
+      delete memberFeedbackTimers[id];
+      delete memberModelFeedback[id];
+      renderMembers();
+    }, 2400);
+  }
+}
+
+const effortLabels = {
+  low: 'Low · 빠름',
+  medium: 'Medium · 균형',
+  high: 'High · 깊게',
+  xhigh: 'XHigh · 매우 깊게',
+  max: 'Max · 최대',
+  ultra: 'Ultra · 초고심도',
+};
+
+const defaultEffortLevels = {
+  codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  anti: ['low', 'medium', 'high', 'xhigh'],
+};
+
+function agentEffortOptions(id) {
+  const link = byId(links, id);
+  const activeId = room?.preferredModels?.[id] || roomModel(id)?.id || link?.defaultModel?.id || '';
+  const modelEntry = (link?.availableModels || []).find(m => m.id === activeId);
+  const base = Array.isArray(modelEntry?.efforts) && modelEntry.efforts.length
+    ? modelEntry.efforts
+    : (defaultEffortLevels[id] || []);
+  const current = (!room?.demo && room?.preferredEfforts?.[id]) || '';
+  return current && !base.includes(current) ? [...base, current] : base;
+}
+
+async function applyMemberEffort(id, effortValue) {
+  if (!room || room.demo) return;
+  const trimmed = String(effortValue || '').trim().toLowerCase();
+  const nextPreferred = { ...(room.preferredEfforts || {}) };
+  nextPreferred[id] = trimmed;
+  const result = await saveRoomSettings({ preferredEfforts: nextPreferred });
+  if (result?.ok) {
+    setMemberModelFeedback(id, trimmed ? `Effort: ${trimmed} 적용됨` : '기본 Effort로 변경됨', false);
+  } else {
+    setMemberModelFeedback(id, result?.error || 'Effort를 변경하지 못했습니다.', true);
+  }
+}
+
+async function applyMemberModel(id, modelValue) {
+  if (!room || room.demo) return;
+  const trimmed = String(modelValue || '').trim();
+  const nextPreferred = { ...(room.preferredModels || {}) };
+  if (trimmed) nextPreferred[id] = trimmed;
+  else nextPreferred[id] = '';
+  const result = await saveRoomSettings({ preferredModels: nextPreferred });
+  if (result?.ok) {
+    memberModelCustom.delete(id);
+    setMemberModelFeedback(id, trimmed ? '적용됨' : '기본 모델로 변경됨', false);
+  } else {
+    setMemberModelFeedback(id, result?.error || '모델을 변경하지 못했습니다.', true);
+  }
+}
 
 function renderMembers() {
   const list = $('members');
@@ -1208,32 +1675,48 @@ function renderMembers() {
   });
   const enabled = enabledAgentIds();
   const preferred = (!room?.demo && room?.preferredModels) || {};
+  const preferredEfforts = (!room?.demo && room?.preferredEfforts) || {};
   const countBadge = document.querySelector('#studio-pane-team .members-section .count');
   if (countBadge) statusText(countBadge, room && !room.demo ? `${enabled.length}/${agentIds.length}` : String(agentIds.length));
   const models = agentIds.map(id => roomModel(id) || (!room?.demo && byId(links, id)?.defaultModel));
   const activeProfiles = agentIds.map(id => (!room?.demo && byId(links, id)?.profile?.name) || '');
   const contexts = agentIds.map(id => (!room?.demo ? room?.contexts?.[id] : null) || null);
   const sessions = agentIds.map(id => Boolean(!room?.demo && hasSharedSession(room, id)));
-  const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, isRunning, sending, Boolean(room?.demo)]);
+  const linkCatalogKey = agentIds.map(id => (byId(links, id)?.availableModels?.length || 0) + ':' + (byId(links, id)?.defaultEffort || ''));
+  const customKey = [...memberModelCustom].sort();
+  const feedbackKey = agentIds.map(id => memberModelFeedback[id] || null);
+  const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, preferredEfforts, linkCatalogKey, customKey, feedbackKey, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
-    // 다시 그려도 펼친 카드와 초점(펼침 줄)은 그대로 둡니다.
-    const focusedMore = list.contains(document.activeElement) && document.activeElement.closest('.member-more') ? document.activeElement.closest('.member-card')?.dataset.agent : '';
+    // 다시 그려도 펼친 카드와 초점(펼침 줄·모델 선택·직접 입력·Effort)은 그대로 둡니다.
+    const activeEl = list.contains(document.activeElement) ? document.activeElement : null;
+    const focusedAgent = activeEl?.closest('.member-more') ? activeEl.closest('.member-card')?.dataset.agent : '';
+    const focusedRole = activeEl?.classList.contains('member-model-select')
+      ? 'select'
+      : activeEl?.classList.contains('member-effort-select')
+        ? 'effort'
+        : activeEl?.classList.contains('member-model-input')
+          ? 'input'
+          : activeEl?.classList.contains('member-more-summary')
+            ? 'summary'
+            : '';
     list.replaceChildren(...agentIds.map((id, index) => {
       const person = people[id];
       const activeMember = enabled.includes(id);
       const state = activeMember ? states[index] : '비활성';
+      const effortVal = preferredEfforts[id] || '';
       const row = button('member', undefined, () => {
         if (activeMember) mention(id);
       });
       row.disabled = !activeMember;
-      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index])].filter(Boolean).join(', '));
-      row.title = [person.product, modelText(models[index])].filter(Boolean).join(' · ');
-      // 접힌 줄은 이름과 모델 이름만 한 줄로 보입니다. 제품 이름과 모델 출처는 펼친 내용에 있습니다.
+      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(', '));
+      row.title = [person.product, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(' · ');
+      // 접힌 줄은 이름과 모델 이름(및 Effort)만 한 줄로 보입니다.
       const info = node('span', 'member-info');
       info.append(node('span', 'member-name', person.name));
       const memberModel = models[index]?.id || modelText(models[index]);
       if (memberModel) info.append(node('span', 'member-model', memberModel));
+      if (effortVal) info.append(node('span', 'member-effort-badge', effortVal));
       const inactive = !activeMember || /실패|필요|중단/.test(state);
       const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
       const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
@@ -1262,43 +1745,142 @@ function renderMembers() {
         headRow.append(toggleLabel);
       }
       li.append(headRow);
-      // 모델 입력·컨텍스트 막대·세션 초기화는 접어 두고, 카드 오른쪽 꺾쇠(summary)로 펼칩니다.
+      // 모델 선택·컨텍스트 막대·세션 초기화는 접어 두고, 카드 오른쪽 꺾쇠(summary)로 펼칩니다.
       const more = document.createElement('details');
       more.className = 'member-more';
       more.open = memberOpen.has(id);
       more.addEventListener('toggle', () => {
-        if (more.open) memberOpen.add(id);
-        else memberOpen.delete(id);
+        if (more.open) {
+          memberOpen.add(id);
+          if (id === 'claude') ensureClaudeModels();
+        } else {
+          memberOpen.delete(id);
+        }
       });
       const moreSummary = node('summary', 'member-more-summary disclosure');
       moreSummary.setAttribute('aria-label', person.name + ' 모델 · 컨텍스트 보기');
       moreSummary.title = person.name + ' 모델 · 컨텍스트';
       const moreBody = node('div', 'member-more-body');
       const profileNote = activeProfiles[index] && activeProfiles[index] !== '기본' ? '계정: ' + activeProfiles[index] : '';
-      moreBody.append(node('p', 'member-detail', [person.product, profileNote, modelText(models[index])].filter(Boolean).join(' · ')));
+      const effortNote = effortVal ? 'Effort: ' + effortVal : '';
+      moreBody.append(node('p', 'member-detail', [person.product, profileNote, modelText(models[index]), effortNote].filter(Boolean).join(' · ')));
       more.append(moreSummary, moreBody);
 
       if (!room?.demo) {
-        const modelForm = node('form', 'member-model-row');
+        const modelRow = node('div', 'member-model-row');
         const modelLabel = node('label', '', '모델');
+        const selectId = 'member-model-select-' + id;
+        modelLabel.htmlFor = selectId;
+        const modelSelect = document.createElement('select');
+        modelSelect.id = selectId;
+        modelSelect.className = 'member-model-select';
+        modelSelect.disabled = isRunning || sending;
+        modelSelect.setAttribute('aria-label', person.name + ' 우선 모델');
+        if (isRunning) modelSelect.title = '요청이 진행 중일 때는 모델을 바꿀 수 없습니다.';
+
+        const defaultOpt = document.createElement('option');
+        defaultOpt.value = '';
+        const cliDefault = byId(links, id)?.defaultModel?.id;
+        defaultOpt.textContent = cliDefault ? `기본 모델 (${cliDefault})` : '기본 모델 (자동)';
+        modelSelect.append(defaultOpt);
+
+        for (const opt of agentModelOptions(id)) {
+          const el = document.createElement('option');
+          el.value = opt.id;
+          el.textContent = opt.label && opt.label !== opt.id ? `${opt.label} (${opt.id})` : opt.id;
+          modelSelect.append(el);
+        }
+
+        const customOpt = document.createElement('option');
+        customOpt.value = '__custom__';
+        customOpt.textContent = '직접 입력…';
+        modelSelect.append(customOpt);
+
+        const isCustom = memberModelCustom.has(id);
+        modelSelect.value = isCustom ? '__custom__' : (preferred[id] || '');
+        modelSelect.addEventListener('change', () => {
+          if (modelSelect.value === '__custom__') {
+            memberModelCustom.add(id);
+            delete memberModelFeedback[id];
+            renderMembers();
+            list.querySelector('.member-card[data-agent="' + CSS.escape(id) + '"] .member-model-input')?.focus();
+            return;
+          }
+          memberModelCustom.delete(id);
+          applyMemberModel(id, modelSelect.value);
+        });
+        modelRow.append(modelLabel, modelSelect);
+        moreBody.append(modelRow);
+
+        const customForm = node('form', 'member-model-custom');
+        customForm.hidden = !isCustom;
         const modelInput = document.createElement('input');
         modelInput.type = 'text';
         modelInput.className = 'member-model-input';
         modelInput.setAttribute('list', 'model-presets');
         modelInput.maxLength = 80;
-        modelInput.placeholder = '기본 모델 (자동)';
+        modelInput.placeholder = '모델 ID 직접 입력';
         modelInput.value = preferred[id] || '';
         modelInput.disabled = isRunning || sending;
-        modelInput.setAttribute('aria-label', person.name + ' 우선 모델');
+        modelInput.setAttribute('aria-label', person.name + ' 모델 ID 직접 입력');
         const applyBtn = node('button', 'quiet-button member-reset', '적용');
         applyBtn.type = 'submit';
         applyBtn.disabled = isRunning || sending;
-        modelForm.addEventListener('submit', event => {
-          event.preventDefault();
-          saveRoomSettings({ preferredModels: { ...(room.preferredModels || {}), [id]: modelInput.value.trim() } });
+        const cancelBtn = button('quiet-button member-reset', '취소', () => {
+          memberModelCustom.delete(id);
+          renderMembers();
+          list.querySelector('.member-card[data-agent="' + CSS.escape(id) + '"] .member-model-select')?.focus();
         });
-        modelForm.append(modelLabel, modelInput, applyBtn);
-        moreBody.append(modelForm);
+        customForm.addEventListener('submit', event => {
+          event.preventDefault();
+          const val = modelInput.value.trim();
+          if (!val) {
+            setMemberModelFeedback(id, '모델 ID를 입력하세요.', true);
+            modelInput.focus();
+            return;
+          }
+          applyMemberModel(id, val);
+        });
+        customForm.append(modelInput, applyBtn, cancelBtn);
+        moreBody.append(customForm);
+
+        const effortRow = node('div', 'member-effort-row');
+        const effortLabel = node('label', '', 'Effort');
+        const effortSelectId = 'member-effort-select-' + id;
+        effortLabel.htmlFor = effortSelectId;
+        const effortSelect = document.createElement('select');
+        effortSelect.id = effortSelectId;
+        effortSelect.className = 'member-effort-select';
+        effortSelect.disabled = isRunning || sending;
+        effortSelect.setAttribute('aria-label', person.name + ' 추론 강도(Effort)');
+        if (isRunning) effortSelect.title = '요청이 진행 중일 때는 Effort를 바꿀 수 없습니다.';
+
+        const activeLink = byId(links, id);
+        const activeModelEntry = (activeLink?.availableModels || []).find(m => m.id === (models[index]?.id || ''));
+        const cliDefaultEffort = activeLink?.defaultEffort || activeModelEntry?.defaultEffort || '';
+        const defaultEffortOpt = document.createElement('option');
+        defaultEffortOpt.value = '';
+        defaultEffortOpt.textContent = cliDefaultEffort ? `기본 (${cliDefaultEffort})` : '기본 (자동)';
+        effortSelect.append(defaultEffortOpt);
+
+        for (const level of agentEffortOptions(id)) {
+          const el = document.createElement('option');
+          el.value = level;
+          el.textContent = effortLabels[level] || level;
+          effortSelect.append(el);
+        }
+
+        effortSelect.value = effortVal;
+        effortSelect.addEventListener('change', () => {
+          applyMemberEffort(id, effortSelect.value);
+        });
+        effortRow.append(effortLabel, effortSelect);
+        moreBody.append(effortRow);
+
+        const fb = memberModelFeedback[id];
+        const fbEl = node('p', 'member-model-feedback' + (fb?.isError ? ' is-error' : fb ? ' is-ok' : ''), fb?.text || '');
+        fbEl.hidden = !fb?.text;
+        moreBody.append(fbEl);
       }
 
       const ctx = contextSummary(contexts[index]);
@@ -1332,7 +1914,16 @@ function renderMembers() {
       li.append(more);
       return li;
     }));
-    if (focusedMore) list.querySelector('.member-card[data-agent="' + CSS.escape(focusedMore) + '"] .member-more-summary')?.focus();
+    if (focusedAgent && focusedRole) {
+      const selector = focusedRole === 'select'
+        ? '.member-model-select'
+        : focusedRole === 'effort'
+          ? '.member-effort-select'
+          : focusedRole === 'input'
+            ? '.member-model-input'
+            : '.member-more-summary';
+      list.querySelector('.member-card[data-agent="' + CSS.escape(focusedAgent) + '"] ' + selector)?.focus();
+    }
   }
 
   const shellWrap = $('team-shell-wrap');
@@ -2965,11 +3556,15 @@ function connectRoom(id) {
     lastStreamBeat = Date.now();
     if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
     const nextRoom = JSON.parse(event.data);
+    const prevStatus = room?.run?.status;
     const wasRunning = Boolean(room?.run);
     maybeNotify(room, nextRoom, notifyEnabled, { onToast: showAppToast });
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true);
+    if (['running', 'stopping'].includes(prevStatus) && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
+      previewUi?.reloadIfInteractive();
+    }
     if (wasRunning && !room.run) {
       fetchReputation();
       if (!room.demo && room.workspace) fetchGitInfo(room.id);
@@ -2982,7 +3577,16 @@ function connectRoom(id) {
     }
   });
   connection.addEventListener('room-daemons', event => {
-    if (stream === connection) codeUi.applyDaemons(JSON.parse(event.data).daemons || []);
+    if (stream === connection) {
+      const daemons = JSON.parse(event.data).daemons || [];
+      codeUi.applyDaemons(daemons);
+      previewUi?.handleDaemonsUpdate(daemons, { autoOpenOnNewPort: running() });
+    }
+  });
+  connection.addEventListener('room-browser', event => {
+    if (stream === connection) {
+      previewUi?.handleAgentBrowserEvent(JSON.parse(event.data));
+    }
   });
   connection.addEventListener('room-summary', event => {
     if (stream === connection) updateRoomSummary(JSON.parse(event.data));
@@ -3068,10 +3672,15 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       for (const dialog of ['plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
     }
     room = selected;
+    if (!selected.demo) {
+      const key = projectKeyForRoom(selected);
+      if (collapsedProjects.delete(key)) saveCollapsedProjects();
+    }
     if (acceptedRun?.roomId === id) acceptedRun = undefined;
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
+    if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
       connectRoom(id);
       fetchGitInfo(id);
@@ -3143,9 +3752,7 @@ function openTaskSplit(id) {
   $('split-task-computer-use').checked = false;
   $('split-task-error').textContent = '';
   setStudioTab('tasks');
-  if (window.innerWidth <= 880 && !document.body.classList.contains('show-inspector')) {
-    togglePanel('inspector');
-  }
+  setInspectorOpen(true);
   renderTasks();
   renderSplitTask(true);
 }
@@ -3368,6 +3975,124 @@ async function sendSteer() {
 const accountUi = {};
 const accountState = id => (accountUi[id] ??= { mode: '', name: '', dir: '', rename: '', message: '', error: '', busy: false, open: false });
 let accountFocus = '';
+let billingState = { entries: {}, portals: {} };
+let billingEditAgent = '';
+let billingSaving = false;
+const loginLive = {};
+let loginPollTimer = null;
+
+function billingCountdown(entry) {
+  if (!entry) return null;
+  const now = new Date();
+  const todayMs = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  let targetMs;
+  let nextDate;
+  if (entry.mode === 'monthly') {
+    const dom = Number(entry.dayOfMonth);
+    if (!Number.isInteger(dom) || dom < 1 || dom > 31) return null;
+    let y = now.getFullYear();
+    let m = now.getMonth();
+    const dim = (yr, mo) => new Date(Date.UTC(yr, mo + 1, 0)).getUTCDate();
+    let d = Math.min(dom, dim(y, m));
+    targetMs = Date.UTC(y, m, d);
+    if (targetMs < todayMs) {
+      m += 1;
+      if (m > 11) { m = 0; y += 1; }
+      d = Math.min(dom, dim(y, m));
+      targetMs = Date.UTC(y, m, d);
+    }
+    nextDate = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  } else if (entry.mode === 'date') {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(String(entry.date || ''));
+    if (!match) return null;
+    targetMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    nextDate = entry.date;
+  } else {
+    return null;
+  }
+  const daysLeft = Math.round((targetMs - todayMs) / 86400000);
+  return { nextDate, daysLeft, expired: daysLeft < 0, urgent: daysLeft <= 3 };
+}
+
+function billingKeyFor(agent, link) {
+  const activeProfile = (link?.profiles || []).find(p => p.active);
+  const pid = activeProfile?.id || link?.profile?.id || 'default';
+  return `${agent}:${pid}`;
+}
+
+function earliestBillingAlert() {
+  let best = null;
+  for (const id of agentIds) {
+    const link = byId(links, id);
+    const entry = billingState.entries?.[billingKeyFor(id, link)];
+    const cd = billingCountdown(entry);
+    if (!cd || cd.daysLeft > 3 || cd.daysLeft < 0) continue;
+    if (!best || cd.daysLeft < best.daysLeft) {
+      best = { agent: id, agentName: people[id]?.name || id, daysLeft: cd.daysLeft };
+    }
+  }
+  return best;
+}
+
+async function refreshBilling() {
+  if (staticPreview) return;
+  try {
+    const res = await api('/api/billing');
+    if (res && typeof res === 'object') {
+      billingState = { entries: res.entries || {}, portals: res.portals || {} };
+      renderEngineStrip();
+      if ($('connection-dialog')?.open) renderConnections();
+    }
+  } catch {}
+}
+
+function stopLoginPolling() {
+  if (loginPollTimer) {
+    clearTimeout(loginPollTimer);
+    loginPollTimer = null;
+  }
+}
+
+async function pollOneClickLogin(id, attempt = 0) {
+  stopLoginPolling();
+  if (!$('connection-dialog')?.open || attempt >= 24) return;
+  loginPollTimer = setTimeout(async () => {
+    await refreshConnections(true, true);
+    const link = byId(links, id);
+    if (link?.loggedIn === true) {
+      loginLive[id] = { status: 'done', url: '', message: t('account.loginDone', { agent: people[id]?.name || id }) };
+      showAppToast({ kind: 'done', title: people[id]?.name || id, body: t('account.loginDone', { agent: people[id]?.name || id }) });
+      renderConnections();
+      return;
+    }
+    if ($('connection-dialog')?.open && loginLive[id]?.status === 'pending') {
+      pollOneClickLogin(id, attempt + 1);
+    }
+  }, 2500);
+}
+
+async function startOneClickLogin(id, profile) {
+  const profileId = profile?.id || 'default';
+  loginLive[id] = { status: 'pending', url: '', message: t('account.openingLogin') };
+  renderConnections();
+  try {
+    const res = await api(`/api/accounts/${encodeURIComponent(id)}/login`, { profileId });
+    loginLive[id] = {
+      status: res.status === 'error' ? 'error' : res.status === 'done' ? 'done' : 'pending',
+      url: res.url || '',
+      message: res.message || t('account.loginPending'),
+    };
+    renderConnections();
+    if (res.status === 'done') {
+      await refreshConnections(true, true);
+    } else if (res.status !== 'error') {
+      pollOneClickLogin(id, 0);
+    }
+  } catch (error) {
+    loginLive[id] = { status: 'error', url: '', message: error.message };
+    renderConnections();
+  }
+}
 
 function focusKey(element, key) {
   element.dataset.focusKey = key;
@@ -3492,12 +4217,30 @@ function textField(text, { key, value, maxLength, placeholder, optional, onInput
   return label;
 }
 
+function renderLoginLiveBox(id) {
+  const live = loginLive[id];
+  if (!live?.message) return null;
+  const box = node('div', 'account-login-live' + (live.status === 'error' ? ' is-error' : ''));
+  box.setAttribute('role', 'status');
+  box.append(node('span', '', live.message));
+  if (live.url) {
+    const link = node('a', 'connection-link', t('account.loginOpenLink'));
+    link.href = live.url;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    box.append(link);
+  }
+  return box;
+}
+
 function loginHelp(id, profile) {
   const person = people[id];
   const box = node('div', 'account-login');
   box.append(node('p', 'field-hint', '터미널에서 이 명령으로 로그인한 뒤 ‘상태 다시 확인’을 누르세요.'));
   box.append(node('code', '', profile.loginCommand));
   const actions = node('div', 'account-actions');
+  const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, profile));
+  browserLogin.disabled = loginLive[id]?.status === 'pending';
   const copy = button('quiet-button', '명령 복사', async () => {
     const ok = await copyText(profile.loginCommand);
     statusText(copy, ok ? '복사함' : '복사 못 함');
@@ -3507,8 +4250,10 @@ function loginHelp(id, profile) {
   const recheck = button('quiet-button', '상태 다시 확인', () => refreshConnections(true, true));
   recheck.setAttribute('aria-label', `${person.name} 계정 로그인 상태 다시 확인`);
   recheck.disabled = checking;
-  actions.append(copy, recheck);
+  actions.append(browserLogin, copy, recheck);
   box.append(actions);
+  const liveBox = renderLoginLiveBox(id);
+  if (liveBox) box.append(liveBox);
   return box;
 }
 
@@ -3686,6 +4431,138 @@ function renderAccount(id, link) {
   return box;
 }
 
+function renderBillingBox(id, link) {
+  const key = billingKeyFor(id, link);
+  const [agentKey, profileId] = key.split(':');
+  const entry = billingState.entries?.[key];
+  const countdown = billingCountdown(entry);
+  const portalUrl = billingState.portals?.[id];
+  const box = node('div', 'billing-box');
+  const head = node('div', 'billing-head');
+  let labelText = t('billing.unset');
+  let toneClass = '';
+  if (countdown) {
+    if (countdown.daysLeft === 0) {
+      labelText = t('billing.ddayToday', { date: countdown.nextDate });
+      toneClass = ' is-urgent';
+    } else if (countdown.daysLeft < 0) {
+      labelText = t('billing.ddayExpired', { days: Math.abs(countdown.daysLeft), date: countdown.nextDate });
+      toneClass = ' is-expired';
+    } else {
+      labelText = t('billing.ddaySoon', { days: countdown.daysLeft, date: countdown.nextDate });
+      if (countdown.urgent) toneClass = ' is-urgent';
+    }
+    if (entry?.note) labelText += ` · ${entry.note}`;
+  }
+  const pill = node('span', 'billing-pill' + toneClass, `${t('billing.title')}: ${labelText}`);
+  const actions = node('div', 'billing-actions');
+  const editBtn = button('quiet-button', entry ? t('billing.editBtn') : t('billing.setBtn'), () => {
+    billingEditAgent = billingEditAgent === id ? '' : id;
+    renderConnections();
+  });
+  actions.append(editBtn);
+  if (portalUrl) {
+    const portalLink = node('a', 'connection-link', t('billing.portalBtn'));
+    portalLink.href = portalUrl;
+    portalLink.target = '_blank';
+    portalLink.rel = 'noreferrer';
+    actions.append(portalLink);
+  }
+  head.append(pill, actions);
+  box.append(head);
+
+  if (billingEditAgent === id) {
+    const form = node('form', 'billing-form');
+    const row = node('div', 'billing-row');
+    const modeSelect = node('select');
+    const optMonthly = node('option', '', t('billing.modeMonthly'));
+    optMonthly.value = 'monthly';
+    const optDate = node('option', '', t('billing.modeDate'));
+    optDate.value = 'date';
+    modeSelect.append(optMonthly, optDate);
+    modeSelect.value = entry?.mode || 'monthly';
+
+    const valueInput = node('input');
+    const syncInputType = () => {
+      const isDate = modeSelect.value === 'date';
+      valueInput.type = isDate ? 'date' : 'number';
+      if (isDate) {
+        valueInput.removeAttribute('min');
+        valueInput.removeAttribute('max');
+        valueInput.placeholder = 'YYYY-MM-DD';
+        valueInput.value = entry?.mode === 'date' ? entry.date : '';
+      } else {
+        valueInput.min = '1';
+        valueInput.max = '31';
+        valueInput.placeholder = t('billing.dayPlaceholder');
+        valueInput.value = entry?.mode === 'monthly' ? String(entry.dayOfMonth) : String(new Date().getDate());
+      }
+    };
+    syncInputType();
+    modeSelect.addEventListener('change', syncInputType);
+    row.append(modeSelect, valueInput);
+
+    const noteInput = node('input');
+    noteInput.type = 'text';
+    noteInput.maxLength = 80;
+    noteInput.placeholder = t('billing.notePlaceholder');
+    noteInput.value = entry?.note || '';
+
+    const formErr = node('p', 'form-error', '');
+    formErr.setAttribute('role', 'alert');
+
+    const formActions = node('div', 'account-form-actions');
+    const cancelBtn = button('secondary', t('billing.cancel'), () => {
+      billingEditAgent = '';
+      renderConnections();
+    });
+    if (entry) {
+      const clearBtn = button('quiet-button', t('billing.clear'), async () => {
+        billingSaving = true;
+        try {
+          billingState = await api('/api/billing', { agent: agentKey, profileId, clear: true });
+          billingEditAgent = '';
+          renderEngineStrip();
+          renderConnections();
+        } catch (err) {
+          formErr.textContent = err.message;
+        } finally {
+          billingSaving = false;
+        }
+      });
+      clearBtn.disabled = billingSaving;
+      formActions.append(clearBtn);
+    }
+    const saveBtn = node('button', 'primary', t('billing.save'));
+    saveBtn.type = 'submit';
+    saveBtn.disabled = billingSaving;
+    formActions.append(cancelBtn, saveBtn);
+    form.append(row, noteInput, formErr, formActions);
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      billingSaving = true;
+      formErr.textContent = '';
+      try {
+        const mode = modeSelect.value;
+        const payload = mode === 'monthly'
+          ? { agent: agentKey, profileId, mode, dayOfMonth: Number(valueInput.value), note: noteInput.value.trim() }
+          : { agent: agentKey, profileId, mode, date: valueInput.value.trim(), note: noteInput.value.trim() };
+        billingState = await api('/api/billing', payload);
+        billingEditAgent = '';
+        renderEngineStrip();
+        renderConnections();
+      } catch (err) {
+        formErr.textContent = err.message;
+      } finally {
+        billingSaving = false;
+      }
+    });
+    box.append(form);
+  }
+  return box;
+}
+
 function renderConnections() {
   const list = $('connection-list');
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
@@ -3706,11 +4583,23 @@ function renderConnections() {
       const account = link.account;
       if (account) {
         const fields = node('dl', 'connection-fields');
+        const creditDisplay = account.creditsUnlimited
+          ? t('info.unlimited')
+          : account.creditsBalance
+            ? `$${Number(account.creditsBalance).toLocaleString(getActiveLocale() === 'en' ? 'en-US' : 'ko-KR', { maximumFractionDigits: 2 })}` + (account.resetCreditsCount ? ` · ${t('info.resetCredits', { count: account.resetCreditsCount })}` : '')
+            : '';
+        let loginExpDisplay = '';
+        if (account.loginExpiresAt) {
+          const days = Math.ceil((Date.parse(account.loginExpiresAt) - Date.now()) / 86400000);
+          loginExpDisplay = `${formatShortDate(account.loginExpiresAt)}` + (Number.isFinite(days) ? ` (D${days >= 0 ? '-' + days : '+' + Math.abs(days)})` : '');
+        }
         const details = [
           ['연결 방식', account.method],
           ['계정', account.identityUnavailable ? 'CLI에서 계정 식별 정보를 제공하지 않습니다.' : ''],
           ['워크스페이스', account.workspace],
           ['플랜', { pro: 'Pro', prolite: 'Pro Lite', plus: 'Plus', team: 'Team', business: 'Business' }[account.plan] || account.plan],
+          [t('info.credits'), creditDisplay],
+          [t('info.loginExpires'), loginExpDisplay],
           ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
           ['CLI 기본 모델', link.defaultModel?.id],
         ];
@@ -3734,7 +4623,16 @@ function renderConnections() {
     // 계정 전환을 지원하는 CLI는 계정 목록에서 프로필별 로그인 명령을 안내합니다.
     if (!link?.loggedIn && link?.installed && !link.accountSwitch?.supported) {
       const commands = { claude: 'claude auth login', codex: 'codex login', anti: './.tools/agy acp --login' };
-      li.append(node('code', '', commands[id]));
+      const box = node('div', 'account-login');
+      box.append(node('code', '', commands[id]));
+      const actions = node('div', 'account-actions');
+      const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, null));
+      browserLogin.disabled = loginLive[id]?.status === 'pending';
+      actions.append(browserLogin);
+      box.append(actions);
+      const liveBox = renderLoginLiveBox(id);
+      if (liveBox) box.append(liveBox);
+      li.append(box);
     }
     if (link && !link.installed) {
       const hrefs = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://learn.chatgpt.com/docs/cli', anti: 'https://antigravity.google/docs/cli/acp' };
@@ -3744,6 +4642,7 @@ function renderConnections() {
       help.rel = 'noreferrer';
       li.append(help);
     }
+    li.append(renderBillingBox(id, link));
     return li;
   }));
   const target = accountFocus || focused;
@@ -3798,7 +4697,7 @@ const searchUi = createSearchController({
       { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
       { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },
       { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => activateConsensusPreset('redteam', { prefill: true }) },
-      { label: '새 채팅방 만들기', hint: '새 워크스페이스 추가', keywords: 'new room create 방 만들기', run: () => $('open-create')?.click() },
+      { label: '새 세션 만들기', hint: '프로젝트 또는 일반 세션 추가', keywords: 'new room session create 프로젝트 세션 방 만들기', run: () => $('open-create')?.click() },
       { label: '리모트 접속 · 폰 연결', hint: 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
       { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
       { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 확인', keywords: 'usage accounts connections 사용량 계정', run: () => showUsage() },
@@ -3811,6 +4710,16 @@ const searchUi = createSearchController({
           const next = themeOrder[(themeOrder.indexOf(savedTheme()) + 1) % themeOrder.length];
           try { localStorage.setItem(themeKey, next); } catch {}
           applyTheme(next);
+        },
+      },
+      {
+        label: '화면 언어 전환 (자동 · 한국어 · English)',
+        hint: `${t('locale.' + savedLocale())} (${resolveLocale()})`,
+        keywords: 'language locale english korean 언어 영문 한국어',
+        run: () => {
+          const order = ['auto', 'ko', 'en'];
+          const next = order[(order.indexOf(savedLocale()) + 1) % order.length];
+          selectLocaleChoice(next);
         },
       },
     ];
@@ -3888,6 +4797,79 @@ const codeUi = createCodeController({
   },
 });
 codeUi.bind();
+const previewUi = createPreviewController({
+  $, node, button, statusText, api, route,
+  getRoom: () => room,
+  t,
+  onAutoOpen(mode) {
+    if (mode === 'live' || mode === 'interactive') previewUi?.setMode(mode);
+    setStudioTab('preview');
+    setInspectorOpen(true);
+  },
+});
+
+function snapInspectorWidth(px) {
+  const maxAllowed = Math.max(320, Math.min(860, window.innerWidth - 340));
+  const clamped = Math.max(320, Math.min(maxAllowed, px));
+  const step = 320 + Math.round((clamped - 320) / 12) * 12;
+  return Math.max(320, Math.min(860, step));
+}
+
+function applyInspectorWidth(px, persist = true) {
+  if (!px) {
+    delete document.body.dataset.inspectorW;
+    if (persist) try { localStorage.removeItem(inspectorWidthKey); } catch {}
+    return;
+  }
+  const snapped = snapInspectorWidth(px);
+  document.body.dataset.inspectorW = String(snapped);
+  if (persist) try { localStorage.setItem(inspectorWidthKey, String(snapped)); } catch {}
+}
+
+try {
+  const savedWidth = Number(localStorage.getItem(inspectorWidthKey) || 0);
+  if (savedWidth >= 320 && savedWidth <= 860) applyInspectorWidth(savedWidth, false);
+} catch {}
+
+const inspectorResizer = $('inspector-resizer');
+if (inspectorResizer) {
+  let dragging = false;
+  inspectorResizer.addEventListener('pointerdown', event => {
+    if (window.innerWidth <= 880 || event.button !== 0) return;
+    dragging = true;
+    document.body.classList.add('is-resizing-inspector');
+    inspectorResizer.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+  inspectorResizer.addEventListener('pointermove', event => {
+    if (!dragging) return;
+    applyInspectorWidth(window.innerWidth - event.clientX, false);
+  });
+  const finishDrag = event => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove('is-resizing-inspector');
+    try { inspectorResizer.releasePointerCapture?.(event.pointerId); } catch {}
+    const cur = Number(document.body.dataset.inspectorW || 0);
+    if (cur) applyInspectorWidth(cur, true);
+  };
+  inspectorResizer.addEventListener('pointerup', finishDrag);
+  inspectorResizer.addEventListener('pointercancel', finishDrag);
+  inspectorResizer.addEventListener('dblclick', () => applyInspectorWidth(0, true));
+  inspectorResizer.addEventListener('keydown', event => {
+    const cur = Number(document.body.dataset.inspectorW || Math.round($('inspector')?.getBoundingClientRect().width || 368));
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      applyInspectorWidth(cur + 24, true);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      applyInspectorWidth(cur - 24, true);
+    } else if (event.key === 'Home' || event.key === 'Enter') {
+      event.preventDefault();
+      applyInspectorWidth(0, true);
+    }
+  });
+}
 const quorumUi = createQuorumController({
   $, node, button, statusText, api, route, copyText, people,
   getRoom: () => room,
@@ -3947,8 +4929,16 @@ $('toggle-rooms').onclick = () => {
   }
   togglePanel('rooms');
 };
-$('toggle-inspector').onclick = () => togglePanel('inspector');
+$('toggle-inspector').onclick = () => {
+  if (window.innerWidth > 880) {
+    setInspectorOpen(document.body.classList.contains('inspector-collapsed'));
+    return;
+  }
+  togglePanel('inspector');
+};
 $('close-panels').onclick = () => togglePanel(null);
+window.addEventListener('resize', syncInspectorToggle);
+syncInspectorToggle();
 
 for (const tabBtn of document.querySelectorAll('.studio-tab')) {
   tabBtn.addEventListener('click', () => setStudioTab(tabBtn.dataset.studioTab));
@@ -4127,12 +5117,18 @@ document.querySelectorAll('[data-hub-target]').forEach(btn => {
 
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {
-  $('create-error').textContent = '';
-  openModal($('create-dialog'));
+  const activeProject = room && !room.demo ? collectProjects().find(p => p.workspace === room.workspace) : null;
+  openCreateSession({
+    workspace: room && !room.demo ? room.workspace : '',
+    coordinator: room && !room.demo ? room.coordinator : 'codex',
+    ghAccount: room && !room.demo ? (room.ghAccount || '') : '',
+    projectName: activeProject?.workspace ? activeProject.name : '',
+  });
 };
 function showUsage() {
   openModal($('connection-dialog'));
   refreshConnections(false, true);
+  refreshBilling();
   renderConnections();
 }
 if ($('open-connections')) $('open-connections').onclick = showUsage;
@@ -4188,7 +5184,7 @@ function openSettingsModal() {
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
-    : '다른 프로젝트를 연결하려면 새 채팅방을 만드세요.';
+    : '다른 프로젝트를 연결하려면 새 세션을 만드세요.';
   $('settings-error').textContent = '';
   $('delete-room').disabled = running() || sending;
   openModal($('settings-dialog'));
@@ -4203,7 +5199,7 @@ $('set-folder').onclick = () => {
 
 $('delete-room').onclick = async () => {
   if (!room || room.demo || running() || sending) return;
-  if (!window.confirm(`'${room.name}' 채팅방과 대화 기록을 삭제할까요? 프로젝트 폴더의 파일은 삭제되지 않습니다.`)) return;
+  if (!window.confirm(`'${room.name}' 세션과 대화 기록을 삭제할까요? 프로젝트 폴더의 파일은 삭제되지 않습니다.`)) return;
   const id = room.id;
   $('delete-room').disabled = true;
   $('settings-error').textContent = '';
@@ -4359,6 +5355,15 @@ $('split-retry-task').onclick = () => retryActiveTask(splitTaskId, $('split-task
 $('resolve-task').onclick = () => resolveActiveTask(sessionTaskId, $('task-error'));
 $('split-resolve-task').onclick = () => resolveActiveTask(splitTaskId, $('split-task-error'));
 
+$('create-form').elements.workspace.addEventListener('input', event => {
+  const val = event.currentTarget.value.trim();
+  const match = collectProjects().find(p => p.workspace === val);
+  $('create-title').textContent = match ? `새 세션 · ${match.name}` : val ? `새 세션 · ${pathBase(val)}` : '새 세션';
+  for (const chip of document.querySelectorAll('#create-project-picks .project-pick-chip')) {
+    chip.classList.toggle('is-active', chip.dataset.workspace === val);
+  }
+});
+
 $('create-form').onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -4367,16 +5372,44 @@ $('create-form').onsubmit = async event => {
   $('create-error').textContent = '';
   try {
     const selected = await api('/api/rooms', Object.fromEntries(new FormData(form)));
+    const existingProject = selected.workspace ? collectProjects().find(p => p.workspace === selected.workspace) : null;
     updateRoomSummary({
       id: selected.id, name: selected.name, workspace: selected.workspace, demo: false,
       coordinator: selected.coordinator || 'codex', pendingPlan: false,
+      updatedAt: new Date().toISOString(),
+      ghAccount: selected.ghAccount || '',
+      projectName: existingProject?.hasCustomName ? existingProject.name : '',
     });
+    if (selected.workspace) {
+      collapsedProjects.delete(selected.workspace);
+      saveCollapsedProjects();
+    }
     form.reset();
     $('create-dialog').close();
     await selectRoom(selected.id);
     $('draft').focus();
   } catch (error) {
     $('create-error').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+$('project-rename-form').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = true;
+  $('project-rename-error').textContent = '';
+  try {
+    const payload = Object.fromEntries(new FormData(form));
+    await api('/api/projects/rename', payload);
+    const nextRooms = await api('/api/rooms');
+    if (Array.isArray(nextRooms)) rooms = nextRooms;
+    renderRooms();
+    $('project-rename-dialog').close();
+  } catch (error) {
+    $('project-rename-error').textContent = error.message;
   } finally {
     submit.disabled = false;
   }
@@ -4457,6 +5490,27 @@ function renderNotifyButton() {
   buttonEl.setAttribute('aria-label', label);
   buttonEl.title = label;
 }
+
+function selectLocaleChoice(choice, { syncServer = true } = {}) {
+  const clean = setLocaleChoice(choice);
+  applyI18n();
+  renderRooms();
+  renderEngineStrip();
+  if ($('connection-dialog')?.open) renderConnections();
+  if (room) render();
+  if (syncServer && !staticPreview) {
+    api('/api/preferences/locale', { locale: clean }).catch(() => {});
+  }
+}
+
+for (const btn of document.querySelectorAll('#locale-switcher .locale-opt')) {
+  btn.addEventListener('click', () => selectLocaleChoice(btn.dataset.localeChoice));
+}
+$('connection-dialog')?.addEventListener('close', () => {
+  stopLoginPolling();
+  billingEditAgent = '';
+});
+applyI18n();
 
 for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
   btn.addEventListener('click', () => {
@@ -4667,12 +5721,18 @@ $('header-more').addEventListener('click', event => {
 
 renderNotifyButton();
 refreshConnections();
+refreshBilling();
 fetchReputation();
 storageUi.refreshStorage();
 if (!staticPreview) {
   remoteUi.refreshRemote();
   mcpUi.refreshMcp();
   loadGhAccounts();
+  api('/api/preferences/locale').then(res => {
+    let hasLocal = false;
+    try { hasLocal = Boolean(localStorage.getItem(localeKey)); } catch {}
+    if (!hasLocal && res?.locale) selectLocaleChoice(res.locale, { syncServer: false });
+  }).catch(() => {});
 }
 
 $('apply-app-update')?.addEventListener('click', () => location.reload());

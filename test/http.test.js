@@ -42,7 +42,7 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   const page = await fetch(base + '/');
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-  assert.match(await page.text(), /새 채팅방/);
+  assert.match(await page.text(), /새 세션/);
   for (const path of ['/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/page-title.js', '/favicon.svg']) {
     const script = await fetch(base + path);
     assert.equal(script.status, 200);
@@ -82,6 +82,30 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
 
   const searchRes = await fetch(base + '/api/search?q=' + encodeURIComponent('깃 방')).then(r => r.json());
   assert.equal(searchRes.rooms[0]?.id, gitRoom.id);
+
+  // Project rename + summary metadata
+  const beforeSummary = (await fetch(base + '/api/rooms').then(r => r.json())).find(r => r.id === gitRoom.id);
+  assert.equal(beforeSummary?.projectName, '');
+  assert.equal(typeof beforeSummary?.updatedAt, 'string');
+  const renamed = await fetch(base + '/api/projects/rename', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspace: gitRoom.workspace, name: '결제 포털' }),
+  });
+  assert.equal(renamed.status, 200);
+  const afterSummary = (await fetch(base + '/api/rooms').then(r => r.json())).find(r => r.id === gitRoom.id);
+  assert.equal(afterSummary?.projectName, '결제 포털');
+  const cleared = await fetch(base + '/api/projects/rename', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspace: gitRoom.workspace, name: '' }),
+  });
+  assert.equal(cleared.status, 200);
+  const revertedSummary = (await fetch(base + '/api/rooms').then(r => r.json())).find(r => r.id === gitRoom.id);
+  assert.equal(revertedSummary?.projectName, '');
+  const missingProject = await fetch(base + '/api/projects/rename', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspace: '/nonexistent/project', name: '테스트' }),
+  });
+  assert.equal(missingProject.status, 404);
 
   // Phase 3: file search excludes .env
   await writeFile(join(repoDir, '.env'), 'API_KEY=secret\n');
@@ -133,6 +157,64 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   assert.deepEqual(updatedGitRoom.preferredModels, { codex: 'gpt-5.4', claude: 'claude-sonnet-4-6' });
   assert.equal(updatedGitRoom.allowTestShell, true);
 
+  // Clearing an agent's preferredModel with empty string resets it, and invalid model names are rejected with 400
+  const clearedModelRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/settings', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '깃 방',
+      notes: 'test rule',
+      coordinator: 'claude',
+      preferredModels: { codex: '', claude: 'claude-sonnet-4-6' },
+    }),
+  });
+  assert.equal(clearedModelRes.status, 200);
+  const clearedGitRoom = await clearedModelRes.json();
+  assert.deepEqual(clearedGitRoom.preferredModels, { claude: 'claude-sonnet-4-6' });
+
+  const invalidModelRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/settings', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '깃 방',
+      notes: '',
+      preferredModels: { codex: 'bad model name!' },
+    }),
+  });
+  assert.equal(invalidModelRes.status, 400);
+
+  // Per-provider preferredEfforts persistence, clearing with "", and invalid rejection
+  const okEffortsRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/settings', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '깃 방',
+      notes: '',
+      preferredEfforts: { codex: 'ultra', claude: 'max', anti: 'xhigh' },
+    }),
+  });
+  assert.equal(okEffortsRes.status, 200);
+  const withEfforts = await okEffortsRes.json();
+  assert.deepEqual(withEfforts.preferredEfforts, { codex: 'ultra', claude: 'max', anti: 'xhigh' });
+
+  const clearedEffortsRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/settings', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '깃 방',
+      notes: '',
+      preferredEfforts: { codex: '', claude: 'max', anti: '' },
+    }),
+  });
+  assert.equal(clearedEffortsRes.status, 200);
+  assert.deepEqual((await clearedEffortsRes.json()).preferredEfforts, { claude: 'max' });
+
+  const invalidEffortRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/settings', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '깃 방',
+      notes: '',
+      preferredEfforts: { anti: 'ultra' },
+    }),
+  });
+  assert.equal(invalidEffortRes.status, 400);
+
   // Phase 3: restore modified tracked file
   const restoreRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/restore-file', {
     method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
@@ -183,7 +265,7 @@ test('외부 링크의 최상위 문서 이동만 앱 화면을 열고 API·POST
     const page = await send('GET', path, navigate);
     assert.equal(page.status, 200, path);
     assert.match(page.headers['content-type'], /text\/html/u);
-    assert.match(page.text, /새 채팅방/u);
+    assert.match(page.text, /새 세션/u);
     assert.doesNotMatch(page.text, /외부 진입 확인용/u, '앱 화면에 방 데이터가 들어가지 않는다');
     assert.equal(page.headers['x-frame-options'], 'DENY');
     assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/u);

@@ -35,28 +35,25 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-name">Quorum</span>
-              <span class="brand-badge">STUDIO</span>
             </div>
-            <span class="brand-subtitle">Multi-Agent Workspace</span>
           </div>
         </div>
         <button type="button" class="icon-button sidebar-collapse-btn" id="collapse-sidebar" aria-label="사이드바 접기" title="사이드바 접기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 4.5 6 8l3.5 3.5M13 4.5 9.5 8l3.5 3.5"/></svg></button>
       </div>
 
       <div class="sidebar-actions">
-        <button type="button" id="open-create" class="new-room"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg><span>새 채팅방</span></button>
-        <button type="button" id="open-run-search" class="sidebar-search">
+        <button type="button" id="open-create" class="new-room"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg><span data-i18n="sidebar.newSession">새 세션</span></button>
+        <button type="button" id="open-run-search" class="sidebar-search" aria-label="통합 검색 · 이동" title="통합 검색 · 이동 (⌘K)" data-i18n-aria="sidebar.searchAria">
           <svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
-          <span>통합 검색 · 이동</span>
           <kbd class="shortcut-kbd" aria-hidden="true">⌘K</kbd>
         </button>
       </div>
 
-      <div class="rooms-header">워크스페이스</div>
-      <nav id="rooms" aria-label="방 선택"></nav>
+      <div class="rooms-header" data-i18n="sidebar.projects">프로젝트</div>
+      <nav id="rooms" aria-label="프로젝트 및 세션 선택"></nav>
 
       <div class="sidebar-footer">
-        <button type="button" id="sidebar-engines" class="sidebar-engines" aria-label="에이전트 연결 및 사용량 열기" title="에이전트 연결 및 사용량 열기">
+        <button type="button" id="sidebar-engines" class="sidebar-engines" aria-label="에이전트 연결 및 사용량 열기" title="에이전트 연결 및 사용량 열기" data-i18n-aria="sidebar.enginesAria">
           <span class="engine-dots" id="engine-dots">
             <span class="engine-pill" data-engine="anti"><i class="engine-dot"></i>안티</span>
             <span class="engine-pill" data-engine="claude"><i class="engine-dot"></i>클로</span>
@@ -64,28 +61,27 @@
           </span>
           <svg class="sidebar-arrow" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
         </button>
-        <button type="button" id="open-mcp" class="sidebar-settings">
-          <svg class="settings-icon mcp-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.25v3M9.75 3.25v3M4.5 6.25h7v2.5a3.5 3.5 0 0 1-7 0v-2.5Z"/><path d="M8 12.25v2"/></svg>
-          <span>공용 MCP</span>
-          <span id="mcp-sidebar-badge" class="sidebar-badge" hidden></span>
-          <svg class="sidebar-arrow" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
-        </button>
-        <button type="button" id="open-storage" class="sidebar-settings">
-          <svg class="settings-icon storage-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4.25" rx="4.75" ry="2"/><path d="M3.25 4.25v7.5c0 1.1 2.13 2 4.75 2s4.75-.9 4.75-2v-7.5"/><path d="M3.25 8c0 1.1 2.13 2 4.75 2s4.75-.9 4.75-2"/></svg>
-          <span>데이터 백업</span>
-          <span id="storage-sidebar-badge" class="sidebar-badge" hidden></span>
-          <svg class="sidebar-arrow" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
-        </button>
-        <button type="button" id="open-remote" class="sidebar-settings">
-          <svg class="settings-icon remote-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="1.75" width="7" height="12.5" rx="1.5"/><path d="M7.25 11.75h1.5"/><path d="M2.25 5.25a3.75 3.75 0 0 0 0 5.5M13.75 5.25a3.75 3.75 0 0 1 0 5.5"/></svg>
-          <span>리모트 접속</span>
-          <span id="remote-sidebar-badge" class="sidebar-badge" hidden></span>
-          <svg class="sidebar-arrow" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
-        </button>
+        <div class="sidebar-utility-dock" role="group" aria-label="도구 및 백업">
+          <button type="button" id="open-mcp" class="sidebar-settings" title="공용 MCP 설정">
+            <svg class="settings-icon mcp-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.25 3.25v3M9.75 3.25v3M4.5 6.25h7v2.5a3.5 3.5 0 0 1-7 0v-2.5Z"/><path d="M8 12.25v2"/></svg>
+            <span data-i18n="sidebar.mcp">MCP</span>
+            <span id="mcp-sidebar-badge" class="sidebar-badge" hidden></span>
+          </button>
+          <button type="button" id="open-remote" class="sidebar-settings" title="리모트 접속">
+            <svg class="settings-icon remote-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="1.75" width="7" height="12.5" rx="1.5"/><path d="M7.25 11.75h1.5"/><path d="M2.25 5.25a3.75 3.75 0 0 0 0 5.5M13.75 5.25a3.75 3.75 0 0 1 0 5.5"/></svg>
+            <span data-i18n="sidebar.remote">리모트</span>
+            <span id="remote-sidebar-badge" class="sidebar-badge" hidden></span>
+          </button>
+          <button type="button" id="open-storage" class="sidebar-settings" title="데이터 백업">
+            <svg class="settings-icon storage-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4.25" rx="4.75" ry="2"/><path d="M3.25 4.25v7.5c0 1.1 2.13 2 4.75 2s4.75-.9 4.75-2v-7.5"/><path d="M3.25 8c0 1.1 2.13 2 4.75 2s4.75-.9 4.75-2"/></svg>
+            <span data-i18n="sidebar.backup">백업</span>
+            <span id="storage-sidebar-badge" class="sidebar-badge" hidden></span>
+          </button>
+        </div>
         <div class="theme-switcher" id="theme-switcher" role="group" aria-label="화면 테마 선택">
-          <button type="button" class="theme-opt" data-theme-choice="system">시스템</button>
-          <button type="button" class="theme-opt" data-theme-choice="light">라이트</button>
-          <button type="button" class="theme-opt" data-theme-choice="dark">다크</button>
+          <button type="button" class="theme-opt" data-theme-choice="system" data-i18n="theme.system">시스템</button>
+          <button type="button" class="theme-opt" data-theme-choice="light" data-i18n="theme.light">라이트</button>
+          <button type="button" class="theme-opt" data-theme-choice="dark" data-i18n="theme.dark">다크</button>
         </div>
       </div>
     </aside>
@@ -115,16 +111,16 @@
               <button type="button" class="quiet-button has-icon" id="open-reputation" aria-label="모델 평판" title="모델 평판" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="6.25" r="3.25"/><path d="m6.25 9-.75 4.75L8 12.5l2.5 1.25L9.75 9"/></svg><span class="quiet-label">모델 평판</span></button>
               <button type="button" class="quiet-button has-icon usage-button" id="open-usage" aria-label="사용량" title="사용량"><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5v-4M8 13.5v-11M13 13.5v-7"/></svg><span class="quiet-label">사용량</span></button>
               <button type="button" class="quiet-button has-icon notify-button" id="toggle-notify" aria-pressed="false" aria-label="알림" title="알림" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1.25 1.25H2.75z"/><path d="M6.5 14.25a1.6 1.6 0 0 0 3 0"/></svg><span class="quiet-label">알림</span></button>
-              <button type="button" class="quiet-button mobile-only search-mobile" id="open-run-search-mobile"><svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg><span>통합 검색</span></button>
+              <button type="button" class="quiet-button mobile-only search-mobile" id="open-run-search-mobile"><svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg><span data-i18n="header.search">통합 검색</span></button>
               <button type="button" class="quiet-button has-icon" id="open-settings" aria-label="설정" title="설정" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h1.75M7.75 4.5h5.75M2.5 11.5h5.75M11.75 11.5h1.75"/><circle cx="6" cy="4.5" r="1.75"/><circle cx="10" cy="11.5" r="1.75"/></svg><span class="quiet-label">설정</span></button>
             </div>
-            <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="스튜디오 패널" aria-expanded="false" aria-controls="inspector"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75"/><path d="M10 2.75v10.5"/></svg></button>
+            <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="작업대 패널 열기/닫기" title="작업대 패널" data-i18n-aria="header.inspectorToggle" aria-expanded="false" aria-controls="inspector"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75"/><path d="M10 2.75v10.5"/></svg></button>
           </div>
           <div class="telemetry-bar" id="telemetry-bar" hidden>
             <ul id="room-models" class="room-models" aria-label="이 채팅방의 모델과 컨텍스트"></ul>
             <!-- 진행자 선택의 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron: select를 마지막 자식으로 둔 감싸는 요소)를 씁니다. -->
             <label class="coordinator-chip select-chevron" id="room-coordinator-wrap" hidden>
-              <span>진행자</span>
+              <span data-i18n="header.coordinator">진행자</span>
               <select id="room-coordinator-select" aria-label="방 기본 진행자 선택">
                 <option value="codex">코덱</option>
                 <option value="claude">클로</option>
@@ -228,11 +224,11 @@
         </section>
 
         <div class="quorum-preset-bar" id="quorum-preset-bar" role="group" aria-label="정족수 합의 검증 모드">
-          <span class="quorum-bar-label">검증 엔진</span>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="general" aria-pressed="false">정족수 합의</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="review" aria-pressed="false">코드 리뷰</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="architecture" aria-pressed="false">설계 검증</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="redteam" aria-pressed="false">레드팀</button>
+          <span class="quorum-bar-label" data-i18n="composer.verifyEngines">검증 엔진</span>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="general" aria-pressed="false" data-i18n="composer.consensus">정족수 합의</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="review" aria-pressed="false" data-i18n="composer.review">코드 리뷰</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="architecture" aria-pressed="false" data-i18n="composer.designVerify">설계 검증</button>
+          <button type="button" class="quorum-preset-chip" data-quorum-preset="redteam" aria-pressed="false" data-i18n="composer.redteam">레드팀</button>
           <button type="button" class="quorum-preset-chip autopilot-chip" data-autopilot-cmd="ship" title="/ship 원클릭 구현·교차리뷰·검증 오토파일럿">/ship</button>
           <button type="button" class="quorum-preset-chip autopilot-chip" data-autopilot-cmd="heal-ci" title="/heal-ci 실패한 CI 자동 분석·수정">/heal-ci</button>
         </div>
@@ -336,15 +332,17 @@
       </div>
     </main>
 
-    <aside id="inspector" class="inspector" aria-label="스튜디오 패널">
-      <div class="studio-tabs" role="tablist" aria-label="스튜디오 패널 탭">
-        <button type="button" role="tab" class="studio-tab is-active" data-studio-tab="team" aria-selected="true">팀</button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="tasks" aria-selected="false">작업 <span class="tab-count" id="task-count">0</span></button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false">기록 · Diff <span class="tab-count" id="history-count" hidden>0</span></button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="code" aria-selected="false">코드 <span class="tab-count" id="code-daemon-count" hidden>0</span></button>
+    <aside id="inspector" class="inspector" aria-label="작업대 패널">
+      <div id="inspector-resizer" class="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="작업대 패널 너비 조절" title="드래그하여 너비 조절 · 더블클릭으로 기본 크기 복원" data-i18n-title="preview.resizerTitle" tabindex="0"></div>
+      <div class="studio-tabs" role="tablist" aria-label="작업대 패널 탭">
+        <button type="button" role="tab" class="studio-tab is-active" data-studio-tab="tasks" aria-selected="true"><span data-i18n="tab.tasks">작업</span> <span class="tab-count" id="task-count">0</span></button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false"><span data-i18n="tab.diff">Diff</span> <span class="tab-count" id="history-count" hidden>0</span></button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="code" aria-selected="false"><span data-i18n="tab.code">코드</span> <span class="tab-count" id="code-daemon-count" hidden>0</span></button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="preview" aria-selected="false" data-i18n="tab.preview">프리뷰</button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="team" aria-selected="false" data-i18n="tab.team">팀</button>
       </div>
 
-      <div class="studio-pane" id="studio-pane-team">
+      <div class="studio-pane" id="studio-pane-team" hidden>
         <section class="members-section" aria-labelledby="members-title">
           <header class="section-header"><h2 id="members-title">에이전트 로스터</h2><span class="count">3</span></header>
           <ul id="members" class="member-list"></ul>
@@ -375,16 +373,16 @@
           <dl id="studio-workspace-fields" class="studio-workspace-fields"></dl>
         </section>
         <datalist id="model-presets">
-          <option value="gpt-5.4"></option>
-          <option value="gpt-5.3-codex"></option>
-          <option value="claude-sonnet-4-6"></option>
-          <option value="claude-opus-4-6"></option>
+          <option value="gpt-6.2-sol"></option>
+          <option value="gpt-6.2-astra"></option>
+          <option value="claude-opus-5-5"></option>
+          <option value="claude-sonnet-5-5"></option>
           <option value="gemini-4-neon-high"></option>
           <option value="gemini-4-carbon-high"></option>
         </datalist>
       </div>
 
-      <div class="studio-pane" id="studio-pane-tasks" hidden>
+      <div class="studio-pane" id="studio-pane-tasks">
         <div id="tasks-list-view" class="tasks-list-view">
           <div class="task-filters" id="task-filters" role="group" aria-label="작업 상태 필터">
             <button type="button" class="filter-pill is-active" data-task-filter="all">전체</button>
@@ -523,15 +521,68 @@
           <ul id="code-artifacts-list" class="code-artifacts-list"></ul>
         </section>
       </div>
+
+      <div class="studio-pane preview-pane" id="studio-pane-preview" hidden>
+        <div class="preview-mode-row">
+          <div id="preview-mode-group" class="preview-mode-seg" role="group" aria-label="프리뷰 보기 방식">
+            <button type="button" class="preview-mode-btn" data-preview-mode="live" aria-pressed="false" data-i18n="preview.modeLive">에이전트 라이브</button>
+            <button type="button" class="preview-mode-btn is-active" data-preview-mode="interactive" aria-pressed="true" data-i18n="preview.modeInteractive">직접 조작</button>
+          </div>
+          <button type="button" id="preview-auto-open" class="quiet-button preview-auto-btn is-active" aria-pressed="true" data-i18n="preview.autoOpen">자동 열기</button>
+        </div>
+
+        <div id="preview-live-view" class="preview-live-view" hidden>
+          <div id="preview-live-banner" class="preview-live-banner">
+            <span id="preview-live-dot" class="preview-live-dot" aria-hidden="true"></span>
+            <span id="preview-live-action" class="preview-live-action">에이전트 대기 중</span>
+            <span id="preview-live-errors" class="preview-live-errors" hidden></span>
+            <button type="button" id="preview-live-handoff" class="quiet-button" hidden data-i18n="preview.liveHandoff">직접 열기</button>
+          </div>
+          <div class="preview-canvas-shell">
+            <p id="preview-live-empty" class="task-empty" data-i18n="preview.liveEmpty">에이전트가 브라우저 도구로 웹 화면을 열거나 조작하면 실시간으로 이곳에 표시됩니다.</p>
+            <canvas id="preview-live-canvas" class="preview-live-canvas" aria-label="에이전트 실시간 브라우저 화면" hidden></canvas>
+          </div>
+          <ul id="preview-live-trail" class="preview-live-trail" aria-label="최근 브라우저 동작" hidden></ul>
+        </div>
+
+        <div id="preview-interactive-view" class="preview-interactive-view">
+          <form id="preview-url-form" class="preview-bar">
+            <label for="preview-url-input" class="sr-only">로컬 프리뷰 URL</label>
+            <input id="preview-url-input" type="text" spellcheck="false" placeholder="localhost:4001 또는 포트 번호 (예: 3000)" data-i18n-placeholder="preview.urlPlaceholder">
+            <button type="submit" class="secondary" data-i18n="preview.go">열기</button>
+            <button type="button" class="quiet-button" id="preview-reload-btn" disabled data-i18n="preview.reload">새로고침</button>
+            <a id="preview-external-link" class="quiet-button preview-ext-link" href="http://localhost/" target="_blank" rel="noreferrer" hidden data-i18n="preview.external">새 창</a>
+          </form>
+          <div class="preview-controls">
+            <div id="preview-port-chips" class="preview-port-chips" role="group" aria-label="로컬 포트 빠른 선택"></div>
+            <div id="preview-viewport-group" class="preview-viewport-seg" role="group" aria-label="화면 크기 전환">
+              <button type="button" class="preview-vp-btn is-active" data-viewport="desktop" aria-pressed="true" data-i18n="preview.desktop">데스크톱</button>
+              <button type="button" class="preview-vp-btn" data-viewport="mobile" aria-pressed="false" data-i18n="preview.mobile">모바일 390px</button>
+            </div>
+          </div>
+          <p id="preview-error" class="form-error preview-error" role="alert"></p>
+          <p id="preview-status" class="field-hint preview-status" role="status"></p>
+          <div id="preview-stage" class="preview-stage">
+            <p id="preview-empty" class="task-empty" data-i18n="preview.empty">localhost 개발 서버 주소나 포트를 입력하면 채팅과 나란히 실시간 화면을 볼 수 있습니다.</p>
+            <div class="preview-frame-shell">
+              <iframe id="preview-iframe" class="preview-iframe" title="로컬 개발 서버 라이브 프리뷰" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" hidden></iframe>
+            </div>
+          </div>
+        </div>
+      </div>
     </aside>
     <button type="button" class="scrim" id="close-panels" aria-label="사이드바 닫기" hidden></button>
   </div>
 
   <dialog id="create-dialog" aria-labelledby="create-title">
-    <div class="dialog-header"><h2 id="create-title">새 채팅방</h2><button type="button" class="icon-button" data-close="create-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+    <div class="dialog-header"><h2 id="create-title">새 세션</h2><button type="button" class="icon-button" data-close="create-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="create-form" class="dialog-content">
-      <label class="field">방 이름<input name="name" type="text" maxlength="48" required autofocus placeholder="예: 결제 기능 개선"></label>
-      <label class="field">프로젝트 폴더 <span class="optional">선택</span><input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout"></label>
+      <label class="field">세션 이름<input name="name" type="text" maxlength="48" required autofocus placeholder="예: 결제 오류 수정, 포털 UX 개선"></label>
+      <div class="field">
+        <span>프로젝트 폴더 <span class="optional">선택</span></span>
+        <div id="create-project-picks" class="project-picks" role="group" aria-label="기존 프로젝트 선택" hidden></div>
+        <input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout">
+      </div>
       <label class="field">기본 진행자
         <select name="coordinator">
           <option value="codex">코덱 (Codex)</option>
@@ -539,21 +590,32 @@
           <option value="anti">안티 (Antigravity)</option>
         </select>
       </label>
-      <label class="field" id="settings-gh-account-wrap">GitHub (gh) 계정
-        <select name="ghAccount" id="settings-gh-account">
+      <label class="field" id="create-gh-account-wrap">GitHub (gh) 계정
+        <select name="ghAccount" id="create-gh-account">
           <option value="">기본 계정 (시스템 설정)</option>
         </select>
       </label>
-      <p class="field-hint">실제 방의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
+      <p class="field-hint">실제 세션의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
       <p class="form-error" id="create-error" role="alert"></p>
-      <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">채팅방 만들기</button></div>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">세션 만들기</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="project-rename-dialog" aria-labelledby="project-rename-title">
+    <div class="dialog-header"><h2 id="project-rename-title">프로젝트 이름 변경</h2><button type="button" class="icon-button" data-close="project-rename-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+    <form id="project-rename-form" class="dialog-content">
+      <input name="workspace" type="hidden">
+      <label class="field">프로젝트 표시 이름<input name="name" type="text" maxlength="48" autofocus placeholder="비우면 폴더 이름 사용"></label>
+      <p class="field-hint setting-path-hint" id="project-rename-path"></p>
+      <p class="form-error" id="project-rename-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close="project-rename-dialog">취소</button><button type="submit" class="primary">저장</button></div>
     </form>
   </dialog>
 
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="dialog-header"><h2 id="settings-title">워크스페이스 설정</h2><button type="button" class="icon-button" data-close="settings-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="settings-form" class="dialog-content">
-      <label class="field">방 이름<input name="name" maxlength="48" required autofocus></label>
+      <label class="field">세션 이름<input name="name" maxlength="48" required autofocus></label>
       <label class="field">프로젝트 폴더<input name="workspace" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout"></label>
       <datalist id="recent-workspaces"></datalist>
       <p class="field-hint setting-path-hint" id="settings-path-hint"></p>
@@ -603,7 +665,7 @@
       </section>
       <p class="form-error" id="settings-error" role="alert"></p>
       <div class="dialog-actions settings-actions">
-        <button type="button" class="secondary stop" id="delete-room">채팅방 삭제</button>
+        <button type="button" class="secondary stop" id="delete-room">세션 삭제</button>
         <button type="button" class="secondary" data-close="settings-dialog">취소</button>
         <button type="submit" class="primary">설정 저장</button>
       </div>
@@ -612,17 +674,25 @@
 
   <dialog id="connection-dialog" aria-labelledby="connection-title" tabindex="-1">
     <div class="dialog-header">
-      <h2 id="connection-title">에이전트 연결 · 사용량</h2>
-      <button type="button" class="secondary" id="refresh-connections">새로고침</button>
+      <h2 id="connection-title" data-i18n="connection.title">에이전트 연결 · 사용량</h2>
+      <button type="button" class="secondary" id="refresh-connections" data-i18n="connection.refresh">새로고침</button>
       <button type="button" class="icon-button" data-close="connection-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
     <nav class="settings-hub-tabs" aria-label="워크스페이스 환경설정">
-      <button type="button" class="settings-hub-tab" data-hub-target="connection" aria-current="page">연결 · 사용량</button>
-      <button type="button" class="settings-hub-tab" data-hub-target="mcp">공용 MCP</button>
-      <button type="button" class="settings-hub-tab" data-hub-target="remote">리모트 접속</button>
-      <button type="button" class="settings-hub-tab" data-hub-target="storage">데이터 백업</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="connection" aria-current="page" data-i18n="hub.connection">연결 · 사용량</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="mcp" data-i18n="hub.mcp">공용 MCP</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="remote" data-i18n="hub.remote">리모트 접속</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="storage" data-i18n="hub.storage">데이터 백업</button>
     </nav>
     <div class="dialog-content">
+      <div class="locale-bar">
+        <span class="locale-bar-label" data-i18n="settings.language">화면 언어</span>
+        <div class="locale-switcher" id="locale-switcher" role="group" aria-label="화면 언어 선택">
+          <button type="button" class="locale-opt" data-locale-choice="auto" data-i18n="locale.auto">자동</button>
+          <button type="button" class="locale-opt" data-locale-choice="ko" data-i18n="locale.ko">한국어</button>
+          <button type="button" class="locale-opt" data-locale-choice="en" data-i18n="locale.en">English</button>
+        </div>
+      </div>
       <p id="connection-status" role="status" class="field-hint"></p>
       <ul id="connection-list" class="connection-list"></ul>
     </div>
