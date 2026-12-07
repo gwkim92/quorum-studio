@@ -1823,14 +1823,15 @@ function renderComputerOption(id, eligible, active) {
   const input = $(id);
   const label = $(id + '-label');
   const available = links.some(item => item.installed && item.computerUse);
+  const savedOn = Boolean(room && !room.demo && room.computerUse);
   const needsApproval = active && room.run.mcpPermissions?.some(request => request.kind === 'computer');
   label.hidden = !eligible && !active;
   label.classList.toggle('active', active);
   label.title = available ? '' : checking ? '연결 및 화면 권한을 확인하는 중입니다.' : 'macOS 시스템 설정에서 화면 기록·손쉬운 사용 권한을 허용하세요.';
   input.hidden = active;
-  if (!eligible || !available) input.checked = false;
-  input.disabled = !eligible || !available || active || sending;
-  statusText($(id + '-text'), needsApproval ? '앱 승인 대기' : active ? '컴퓨터 사용 중' : '컴퓨터 사용');
+  input.checked = Boolean(eligible && savedOn);
+  input.disabled = !eligible || (!available && !checking) || active || sending || running();
+  statusText($(id + '-text'), needsApproval ? '앱 승인 대기' : active ? '컴퓨터 사용 중' : savedOn ? '컴퓨터 사용 켜짐' : '컴퓨터 사용');
   return !active && input.checked;
 }
 
@@ -2175,7 +2176,7 @@ function renderSplitTask(force = false) {
   $('split-resolve-task').disabled = taskRetrying || sending || running();
   $('split-task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
-  renderComputerOption('split-task-computer-use', !room.demo && !$('split-task-write').checked,
+  renderComputerOption('split-task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('split-task-send').disabled = sending || running() || awaitingRun();
   $('split-task-stop').hidden = !thisTaskRunning;
@@ -2234,7 +2235,7 @@ function renderTask(force = false) {
   $('resolve-task').disabled = taskRetrying || sending || running();
   $('task-write-label').hidden = !room.demo && !room.workspace;
   const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
-  const computer = renderComputerOption('task-computer-use', !room.demo && !$('task-write').checked,
+  const computer = renderComputerOption('task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('task-send').disabled = sending || running() || awaitingRun();
   $('task-stop').hidden = !thisTaskRunning;
@@ -2244,7 +2245,7 @@ function renderTask(force = false) {
     ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
     : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
     : sending ? '요청 보내는 중'
-    : computer ? '이번 후속 지시에서 컴퓨터를 사용합니다.' : '');
+    : computer ? '컴퓨터 사용 켜짐 — 실제 Mac 화면·브라우저를 사용합니다.' : '');
   setActivityAge($('task-live-age'), activity);
   renderProgressTimes();
   const pane = $('task-messages');
@@ -2403,9 +2404,10 @@ function renderComposer() {
     }
   }
   const computerActive = Boolean(running() && room.run.computerUse);
-  const computerModes = task ? ['auto', 'discuss'] : ['auto', 'discuss', 'team', 'work'];
+  const computerModes = ['auto', 'discuss', 'team', 'work'];
   const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && !activeConsensusPreset && computerModes.includes(mode.value)),
     computerActive);
+  $('composer-tools-btn')?.classList.toggle('is-active', Boolean(room && !room.demo && room.computerUse));
   const hints = {
     auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
       : waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.',
@@ -2419,8 +2421,7 @@ function renderComposer() {
   $('mode-hint').textContent = activeConsensusPreset
     ? quorumPresetHints[activeConsensusPreset] || hints.discuss
     : computerActive ? '' : computer
-    ? mode.value === 'team' ? '화면을 확인하고, 세 명이 논의한 뒤 작업합니다.'
-      : mode.value === 'work' ? '맡은 과제에서 컴퓨터를 사용합니다.' : '이번 요청에서 컴퓨터를 사용합니다.'
+    ? '컴퓨터 사용 켜짐 — 끌 때까지 실제 Mac 화면·브라우저를 사용합니다.'
     : needsWorkspace ? folderHint : hints[mode.value];
   // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
   $('set-folder').hidden = $('mode-hint').textContent !== folderHint;
@@ -3439,7 +3440,7 @@ async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
       activeConsensusPreset = '';
       gitInfo = null;
       $('worktree-select').dataset.signature = '';
-      $('computer-use').checked = false;
+      $('computer-use').checked = Boolean(!selected.demo && selected.computerUse);
       clearContinuation();
       $('draft').value = savedDraft(id);
       $('mode').value = 'auto';
@@ -3506,7 +3507,7 @@ function selectTarget(id, focus = false) {
     const input = $('draft');
     keepDraft(draftScope(room.id, composerTaskId), input.value);
     composerTaskId = id;
-    $('computer-use').checked = false;
+    $('computer-use').checked = Boolean(room && !room.demo && room.computerUse);
     clearContinuation();
     input.value = savedDraft(draftScope(room.id, id));
     $('mode').value = 'auto';
@@ -3526,7 +3527,7 @@ function openTaskSplit(id) {
   $('split-task-draft').value = savedDraft(draftScope(room.id, id));
   fitDraft($('split-task-draft'));
   $('split-task-write').checked = false;
-  $('split-task-computer-use').checked = false;
+  $('split-task-computer-use').checked = Boolean(room && !room.demo && room.computerUse);
   $('split-task-error').textContent = '';
   setStudioTab('tasks');
   setInspectorOpen(true);
@@ -3542,7 +3543,7 @@ function showTask(id, trigger, pastStatus) {
   $('task-draft').value = savedDraft(draftScope(room.id, id));
   fitDraft($('task-draft'));
   $('task-write').checked = false;
-  $('task-computer-use').checked = false;
+  $('task-computer-use').checked = Boolean(room && !room.demo && room.computerUse);
   $('task-error').textContent = '';
   openModal($('task-dialog'));
   renderTask(true);
@@ -3637,7 +3638,6 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     if (stagedCitations.length) citationsUi?.clearCitations(roomId);
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
     if (room.id === roomId) {
-      if (computerUse) computerOption.checked = false;
       if (composerTaskId === (sourceTask || '') && $('draft').value.trim() === content) $('draft').value = '';
       if (inRoom && !taskId && !composerTaskId && ['work', 'team'].includes(mode) && $('mode').value === mode) $('mode').value = 'auto';
       if ($('task-dialog').open && sessionTaskId === taskId && $('task-draft').value.trim() === content) $('task-draft').value = '';
@@ -4986,9 +4986,14 @@ $('mode').onchange = () => {
   clearContinuation();
   renderComposer();
 };
-$('computer-use').onchange = () => renderComposer();
-$('task-computer-use').onchange = $('task-write').onchange = () => renderTask();
-$('split-task-computer-use').onchange = $('split-task-write').onchange = () => renderSplitTask();
+async function toggleRoomComputerUse(checked) {
+  await saveRoomSettings({ computerUse: Boolean(checked) });
+}
+$('computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
+$('task-computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
+$('task-write').onchange = () => renderTask();
+$('split-task-computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
+$('split-task-write').onchange = () => renderSplitTask();
 $('target-task').onchange = event => selectTarget(event.currentTarget.value);
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
 $('clear-target-task').onclick = () => selectTarget('', true);

@@ -1080,16 +1080,18 @@ server.on('request', async (req, res) => {
           if (mode === 'auto' && resolvedCmd.suggestedMode) effectiveMode = resolvedCmd.suggestedMode;
         }
       }
-      if (effectiveMode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
+      if (effectiveMode === 'consensus' && computerUse === true) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
+      const effectiveComputerUse = !room.demo && effectiveMode !== 'consensus'
+        && (computerUse !== undefined ? computerUse === true : Boolean(room.computerUse));
       const auto = effectiveMode === 'auto';
       const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
       // 자동 방식은 진행자 LLM이 먼저 의도(이어가기 resume 포함)를 판단하도록 정규식 선점을 건너뜁니다.
-      if (auto && usesCoordinator(room, { taskId, computerUse: computerUse === true, mentioned: mentions })) {
-        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: computerUse === true, attachments: resolvedAttachments, attachmentDir });
+      if (auto && usesCoordinator(room, { taskId, computerUse: effectiveComputerUse, mentioned: mentions })) {
+        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
-      const followup = !computerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
+      const followup = !effectiveComputerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
       const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
       if (followup) {
         if (followup.ambiguous) {
@@ -1104,7 +1106,7 @@ server.on('request', async (req, res) => {
       let actualMode = effectiveMode;
       if (auto) {
         const picked = resolveAutoMode(room, effectiveText, {
-          mentioned: mentions, taskId, computerUse: computerUse === true, enabled: enabledAgentsOf(room),
+          mentioned: mentions, taskId, computerUse: effectiveComputerUse, enabled: enabledAgentsOf(room),
         });
         actualMode = picked.mode;
         autoInfo.autoReason = picked.reason;
@@ -1116,7 +1118,7 @@ server.on('request', async (req, res) => {
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse: effectiveComputerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
       return json(res, 202, { runId, mode: actualMode, ...(effectivePreset && { preset: effectivePreset }), ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {
@@ -1226,6 +1228,9 @@ server.on('request', async (req, res) => {
       if (input.autoResumeOnLimit !== undefined && typeof input.autoResumeOnLimit !== 'boolean') {
         throw errorWith(400, '한도 해제 자동 재개 설정을 확인하세요.');
       }
+      if (input.computerUse !== undefined && typeof input.computerUse !== 'boolean') {
+        throw errorWith(400, '컴퓨터 사용 설정을 확인하세요.');
+      }
       if (input.confirmNewSessions !== undefined && typeof input.confirmNewSessions !== 'boolean') {
         throw errorWith(400, '새 세션 확인 값을 확인하세요.');
       }
@@ -1256,6 +1261,7 @@ server.on('request', async (req, res) => {
         autoReview: input.autoReview,
         parallelWorktrees: input.parallelWorktrees,
         autoResumeOnLimit: input.autoResumeOnLimit,
+        computerUse: input.computerUse,
         confirmNewSessions: input.confirmNewSessions === true,
       });
       return json(res, 200, clientRoom(room));

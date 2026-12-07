@@ -55,7 +55,7 @@ test('D: 컴퓨터 사용은 이름 왼쪽, 켜짐·꺼짐 스위치 오른쪽�
   assert.match(css, /\.composer-tools \.computer-option input \{ margin-left: auto; \}/, '스위치는 줄 오른쪽 끝');
   assert.match(rule(css, '.composer-tools .computer-option input::before'), /clip-path: none;/, '체크 표시 대신 둥근 손잡이');
   assert.match(rule(css, '.composer-tools .computer-option input:checked::before'), /transform: translateX\(6px\);/);
-  assert.match(app, /\$\('computer-use'\)\.onchange = \(\) => renderComposer\(\);/, '켜고 끄는 동작은 그대로');
+  assert.match(app, /\$\('computer-use'\)\.onchange = event => toggleRoomComputerUse\(event\.currentTarget\.checked\);/, '방 설정에 즉시 반영');
 });
 
 test('D: 이미지 첨부는 목록 안 글자 버튼이고 ⌘V 붙여넣기 첨부는 그대로다', () => {

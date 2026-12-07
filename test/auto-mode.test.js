@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isBareDirective, refersToPrior, resolveAutoMode, writeBlocked } from '../lib/auto-mode.js';
+import { isBareDirective, refersToPrior, resolveAutoMode, stripQuestionReply, writeBlocked } from '../lib/auto-mode.js';
 import { createCollaboration, recipients } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { composeStage } from '../public/layout-rules.js';
@@ -129,10 +129,10 @@ const cases = [
   ['지금 상태 설명해줘', 'discuss', fresh, { taskId: 't' }],
   ['왜 실패했어?', 'discuss', fresh, { taskId: 't' }],
   ['진행해도 돼?', 'discuss', fresh, { taskId: 't' }],
-  // 컴퓨터 사용: 지시면 협업, 아니면 논의(작업 세션 대상이면 논의)
+  // 컴퓨터 사용: 지시면 협업, 아니면 논의(작업 세션 대상이면 지시 시 work)
   ['화면 보고 고쳐줘', 'team', fresh, { computerUse: true }],
   ['화면 확인해줘', 'discuss', fresh, { computerUse: true }],
-  ['화면 보고 고쳐줘', 'discuss', fresh, { computerUse: true, taskId: 't' }],
+  ['화면 보고 고쳐줘', 'work', fresh, { computerUse: true, taskId: 't' }],
 ];
 
 test('resolveAutoMode 표: 실행 지시는 쓰기 모드, 질문·읽기 전용·부정문·인용·허락 질문은 논의', () => {
@@ -446,4 +446,15 @@ test('자동 규칙 폴백: 명시적 리뷰·설계검증·레드팀·정족수
   assert.deepEqual(resolveAutoMode(fresh, '정족수 합의로 결정하자', { enabled: all }), { mode: 'consensus', preset: 'general', reason: 'consensus-cue' });
   assert.equal(resolveAutoMode(fresh, '코드 리뷰해 줘', { enabled: ['codex'] }).mode, 'discuss', '참여자가 1명뿐이면 합의 대신 논의');
   assert.equal(resolveAutoMode(fresh, '코드 리뷰 하지 마', { enabled: all }).mode, 'discuss', '부정 명령은 합의 아님');
+});
+
+test('질문 카드 답변("질문? → 허용")은 앞의 허락 질문 접두어를 벗겨 writeBlocked/permission에 걸리지 않는다', () => {
+  const reply = [
+    '검증용 개발자 계정 1개와 Sandbox 프로젝트 1개를 dev에 만들어도 될까요? → 테스트 계정·프로젝트 생성 허용',
+    '웹훅 수신에는 기존 사내 테스트 URL을 쓸까요, 외부 테스트 터널을 사용해도 될까요? → 외부 테스트 터널 허용',
+  ].join('\n');
+  assert.equal(stripQuestionReply(reply), '테스트 계정·프로젝트 생성 허용\n외부 테스트 터널 허용');
+  assert.equal(writeBlocked(reply), '');
+  assert.notEqual(resolveAutoMode(fresh, reply, { enabled: all }).reason, 'permission');
+  assert.equal(stripQuestionReply('A → B로 진행해'), 'A → B로 진행해', '물음표 없는 일반 화살표 문장은 유지한다');
 });

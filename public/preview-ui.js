@@ -1,14 +1,8 @@
-// 스튜디오 패널 '프리뷰' 탭 컨트롤러: 에이전트 실시간 브라우저 관전(Canvas 커서·리플) + localhost 직접 조작 뷰.
+// 스튜디오 패널 '프리뷰' 탭 컨트롤러: 에이전트 백그라운드 브라우저 캡처 히스토리 + localhost 직접 조작 뷰.
 const defaultPorts = [3000, 4001, 5173, 8080];
 const storagePrefix = 'quorum:preview-url:';
 const autoOpenKey = 'quorum:preview-auto-open';
 const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-const agentColors = {
-  anti: '#3b82f6',
-  claude: '#ea580c',
-  codex: '#8b5cf6',
-};
 
 const toolVerbs = {
   quorum_browser_open: '이동',
@@ -72,7 +66,7 @@ export function createPreviewController({ $, node, button, statusText, api, rout
   let detectedPorts = [];
   let currentTab = '';
   let autoOpen = (() => {
-    try { return localStorage.getItem(autoOpenKey) !== '0'; } catch { return true; }
+    try { return localStorage.getItem(autoOpenKey) === '1'; } catch { return false; }
   })();
 
   let liveState = {
@@ -81,8 +75,6 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     phase: 'idle',
     url: '',
     detail: '',
-    point: null,
-    pointAt: 0,
     imageUrl: '',
     image: null,
     width: 1280,
@@ -91,7 +83,6 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     networkErrorCount: 0,
     trail: [],
   };
-  let rippleRaf = 0;
 
   function savedUrlFor(roomId) {
     if (!roomId) return '';
@@ -207,61 +198,6 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-    const pt = liveState.point;
-    if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
-      const elapsed = Date.now() - liveState.pointAt;
-      const duration = 1400;
-      const progress = Math.min(1, Math.max(0, elapsed / duration));
-      const color = agentColors[liveState.agent] || '#10a37f';
-      const sx = canvas.width / Math.max(1, liveState.width || canvas.width);
-      const sy = canvas.height / Math.max(1, liveState.height || canvas.height);
-      const px = pt.x * sx;
-      const py = pt.y * sy;
-
-      ctx.save();
-      if (progress < 1) {
-        const radius = 10 + progress * 34;
-        ctx.beginPath();
-        ctx.arc(px, py, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = color;
-        ctx.globalAlpha = 1 - progress;
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 0.95;
-      ctx.beginPath();
-      ctx.arc(px, py, 7, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
-
-      const badgeText = `${liveState.agentName || liveState.agent || 'Agent'} · ${pt.kind === 'type' ? '입력' : '클릭'}`;
-      ctx.font = '600 12px system-ui, -apple-system, sans-serif';
-      const textW = ctx.measureText(badgeText).width;
-      const boxW = textW + 14;
-      const boxH = 22;
-      const bx = Math.min(Math.max(6, px + 10), Math.max(6, canvas.width - boxW - 6));
-      const by = Math.max(6, py - 28);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.roundRect?.(bx, by, boxW, boxH, 6);
-      if (!ctx.roundRect) ctx.rect(bx, by, boxW, boxH);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(badgeText, bx + 7, by + boxH / 2);
-      ctx.restore();
-
-      if (progress < 1 && !rippleRaf) {
-        rippleRaf = requestAnimationFrame(() => {
-          rippleRaf = 0;
-          drawLiveCanvas();
-        });
-      }
-    }
   }
 
   function renderLiveHud() {
@@ -306,10 +242,9 @@ export function createPreviewController({ $, node, button, statusText, api, rout
   }
 
   function resetLiveState() {
-    if (rippleRaf) { cancelAnimationFrame(rippleRaf); rippleRaf = 0; }
     liveState = {
       agent: '', agentName: '', phase: 'idle', url: '', detail: '',
-      point: null, pointAt: 0, imageUrl: '', image: null,
+      imageUrl: '', image: null,
       width: 1280, height: 800, consoleErrorCount: 0, networkErrorCount: 0, trail: [],
     };
     renderLiveHud();
@@ -327,13 +262,6 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     if (payload.height) liveState.height = payload.height;
     if (typeof payload.consoleErrorCount === 'number') liveState.consoleErrorCount = payload.consoleErrorCount;
     if (typeof payload.networkErrorCount === 'number') liveState.networkErrorCount = payload.networkErrorCount;
-
-    if (payload.point) {
-      liveState.point = payload.point;
-      liveState.pointAt = Date.now();
-    } else if (payload.phase === 'acting') {
-      liveState.point = null;
-    }
 
     if (payload.phase === 'frame' || (payload.phase === 'acting' && payload.detail)) {
       const verb = toolVerbs[payload.tool] || '브라우저';

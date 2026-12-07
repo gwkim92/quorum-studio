@@ -179,6 +179,8 @@ test('right workbench resizer and live preview elements satisfy strict CSP', () 
   assert.ok(app.includes("member-model-select"), 'app.js renders per-agent .member-model-select');
   assert.ok(app.includes("member-effort-select"), 'app.js renders per-agent .member-effort-select');
   assert.match(css, /\.member-model-select,\s*\.member-effort-select,\s*\.member-model-input/);
+  assert.match(preview, /localStorage\.getItem\(autoOpenKey\) === '1'/, '프리뷰 자동 열기는 기본 꺼짐');
+  assert.doesNotMatch(preview, /rippleRaf|badgeText/, '정적 PNG 위 가짜 클릭 애니메이션 오버레이 제거');
 });
 
 test('validEffort enforces per-provider effort levels and claudeArgs emits --effort', () => {

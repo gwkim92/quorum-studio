@@ -182,17 +182,22 @@ test('auto resume: supports computerUse for all agents, reports off-reason when 
   ];
   const ctx = { coordinator: 'codex', enabled: ['anti', 'claude', 'codex'], mentioned: [], hasWorkspace: true, workspace: '/w', plan: null, tasks, computer: ready };
 
-  // checkDecision: coordinator enables computerUse on codex resume
-  const res1 = checkDecision({ action: 'resume', message: '코덱이 브라우저로 검증합니다.', taskId: 't-codex', write: true, computerUse: true }, ctx);
+  // checkDecision: 꺼져 있을 때(userComputer: false)는 모델이 computerUse: true를 반환해도 꺼진다
+  const resOff = checkDecision({ action: 'resume', message: '코덱이 브라우저로 검증합니다.', taskId: 't-codex', write: true, computerUse: true }, ctx);
+  assert.equal(resOff.ok, true);
+  assert.equal(resOff.decision.computerUse, undefined);
+  assert.equal(resOff.decision.write, true);
+
+  // checkDecision: userComputer: true일 때는 모델 값/과제 종류와 무관하게 모든 에이전트 resume에서 컴퓨터 사용이 켜진다
+  const res1 = checkDecision({ action: 'resume', message: '코덱이 브라우저로 검증합니다.', taskId: 't-codex', write: true, computerUse: true }, { ...ctx, userComputer: true });
   assert.equal(res1.ok, true);
   assert.equal(res1.decision.computerUse, true);
   assert.equal(res1.decision.write, true);
 
-  // checkDecision: userComputer forces computerUse on codex resume and preserves prior task.computerUse
   const res2 = checkDecision({ action: 'resume', message: '', taskId: 't-codex', write: false, computerUse: false }, { ...ctx, userComputer: true });
   assert.equal(res2.decision.computerUse, true);
   const res3 = checkDecision({ action: 'resume', message: '', taskId: 't-codex-cu', write: false, computerUse: false }, ctx);
-  assert.equal(res3.decision.computerUse, true);
+  assert.equal(res3.decision.computerUse, undefined, '방에서 꺼져 있으면 이전 task.computerUse만으로 켜지 않는다');
 
   // checkDecision: non-codex (Claude) resume also supports userComputer, and reports unavailable/permission if computer is off
   const res4 = checkDecision({ action: 'resume', message: '', taskId: 't-claude', write: false, computerUse: false }, { ...ctx, userComputer: true });
@@ -202,15 +207,15 @@ test('auto resume: supports computerUse for all agents, reports off-reason when 
   assert.equal(res5.decision.computerUse, undefined);
   assert.equal(res5.decision.computerOff, 'permission');
 
-  // decisionInstructions mentions write:true for incomplete/failed verification and computerUse for resume
-  const inst = decisionInstructions({ ...ctx });
+  // decisionInstructions mentions write:true for incomplete/failed verification and computerUse for resume when userComputer is on
+  const inst = decisionInstructions({ ...ctx, userComputer: true });
   assert.match(inst, /error·stopped·unverified.*write를 true로/);
   assert.match(inst, /computerUse는 answer와 resume에만 채우고/);
-  assert.match(inst, /resume으로 기존 작업 세션을 이어가며/);
+  assert.match(inst, /work·plan·resume으로 진행할 때는/);
 
-  // Integration: decide() resume passes computerUse:true and updates room.brief even with write:false
+  // Integration: decide() resume with room.computerUse passes computerUse:true and updates room.brief even with write:false
   const room = {
-    id: 'resume-room', name: 'resume-room', workspace: '/example/resume', demo: false,
+    id: 'resume-room', name: 'resume-room', workspace: '/example/resume', demo: false, computerUse: true,
     sessions: {}, messages: [], run: null, coordinator: 'codex',
     brief: { goal: '포털 통합 검증', goalAuto: true, done: [], next: ['검증'], blocked: ['이전 차단 사유'], updatedAt: '2026-12-03T00:00:00.000Z' },
     tasks: [{ id: 't1', agent: 'codex', title: '통합 검증', instruction: '버튼 클릭 검증', status: 'error', session: null, messages: [], createdAt: '2026-12-03T00:00:00.000Z' }],

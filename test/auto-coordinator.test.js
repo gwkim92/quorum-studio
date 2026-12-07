@@ -461,7 +461,7 @@ test('판단 턴 중에도 중단을 즉시 듣는다', async t => {
   assert.equal(room.history, undefined);
 });
 
-test('규칙 유지: 작업 세션 대상, @이름 한 명, 예시 방, 답 대기는 판단 턴을 쓰지 않는다(컴퓨터 사용은 판단 턴)', () => {
+test('규칙 유지: 작업 세션 대상, @이름 한 명, 예시 방, 협업 답 대기는 판단 턴을 쓰지 않는다(논의/질문 답·컴퓨터 사용은 판단 턴)', () => {
   assert.equal(usesCoordinator({ run: null }, {}), true);
   assert.equal(usesCoordinator({ run: null }, { mentioned: ['claude', 'codex'] }), true, '여러 명 지목은 판단 턴(그 사람들 안에서)');
   assert.equal(usesCoordinator({ run: null }, { taskId: 't1' }), false);
@@ -469,8 +469,8 @@ test('규칙 유지: 작업 세션 대상, @이름 한 명, 예시 방, 답 대�
   assert.equal(usesCoordinator({ run: null }, { computerUse: true }), true, '컴퓨터 사용을 켠 메시지도 진행자가 판단한다');
   assert.equal(usesCoordinator({ demo: true, run: null }, {}), false);
   assert.equal(usesCoordinator({ run: { mode: 'team', awaitingReply: true } }, {}), false);
-  assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true } }, {}), false);
-  assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true, requestedMode: 'auto', action: 'consult' } }, {}), false);
+  assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true } }, {}), true);
+  assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true, requestedMode: 'auto', action: 'consult' } }, {}), true);
   assert.equal(usesCoordinator({ run: { mode: 'discuss', awaitingReply: true, requestedMode: 'auto', action: 'ask' } }, {}), true);
 });
 
@@ -713,4 +713,55 @@ test('auto consensus: 진행자 판단이 consensus를 고르면 슬래시 명�
   assert.equal(verdictMsg.quorum.preset, 'review');
   assert.equal(verdictMsg.quorum.fastPath, true);
   assert.equal(verdictMsg.quorum.seq, 1);
+});
+
+test('CPG 개발 회귀: consult 질문 답변("~만들어도 될까요? → 허용")도 decide()로 들어가 실제 작업을 연다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store, 'cpg-consult-reply', { enabledAgents: ['anti', 'claude', 'codex'] });
+  let phase = 0;
+  const { app, calls } = fake(args, options => {
+    phase += 1;
+    if (phase === 1) {
+      return decision({
+        action: 'consult',
+        message: '세 의견을 합쳐 다음 검증안을 정리하겠습니다.',
+        consultations: [{ agent: 'claude', question: '검증 항목을 점검해 주세요.' }],
+      });
+    }
+    assert.match(options.prompt, /당신이 직전에 사용자에게 물은 질문과 원래 요청/);
+    assert.match(options.prompt, /만들어도 될까요\?/);
+    return decision({
+      action: 'work',
+      message: '허용을 확인해 Sandbox 검증 작업을 시작합니다.',
+      tasks: [{ agent: 'codex', title: 'Sandbox 첫 결제 검증', instruction: 'dev 포털 검증을 진행합니다.' }],
+    });
+  }, {
+    others(agent, options) {
+      if (options.stage === 'coordinate' || options.stage === 'conclude') {
+        return JSON.stringify({
+          message: '검증 계획을 정리했습니다.',
+          questions: ['검증용 개발자 계정 1개와 Sandbox 프로젝트 1개를 dev에 만들어도 될까요?'],
+          questionOptions: [['테스트 계정·프로젝트 생성 허용', '읽기 전용만 확인']],
+          consultations: [],
+        });
+      }
+      return undefined;
+    },
+  });
+
+  app.start(room, { text: '다같이 다음 할 일 정해봐', mode: 'auto', requestedMode: 'auto' });
+  await until(settled(room));
+  assert.equal(room.run.mode, 'discuss');
+  assert.equal(room.run.action, 'consult');
+  assert.equal(room.run.awaitingReply, true);
+  assert.equal(usesCoordinator(room, { mentioned: [] }), true);
+
+  const replyText = '검증용 개발자 계정 1개와 Sandbox 프로젝트 1개를 dev에 만들어도 될까요? → 테스트 계정·프로젝트 생성 허용';
+  app.start(room, { text: replyText, mode: 'auto', requestedMode: 'auto' });
+  await until(settled(room));
+  assert.equal(room.run.mode, 'work');
+  assert.equal(room.run.action, 'work');
+  assert.equal(room.tasks.length, 1);
+  assert.equal(room.tasks[0].status, 'done');
+  assert.equal(calls.filter(c => c.stage === 'work').length, 1);
 });
