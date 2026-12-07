@@ -297,7 +297,11 @@ function checkConnections(refresh, details) {
       value: (async () => {
         const cua = computer ? await computer.status({ refresh }).catch(() => null) : null;
         const list = await connections(emptyWorkspace, details, accounts.envs(), cua ? { computerAvailable: Boolean(cua.ok) } : {});
-        return withProfiles(list, details);
+        const withP = await withProfiles(list, details);
+        if (details) {
+          try { limitRecovery?.reconcileQuota?.(withP); } catch {}
+        }
+        return withP;
       })(),
     };
     cached.value.catch(() => connectionCache.delete(details));
@@ -314,8 +318,11 @@ async function nativeComputerReady() {
   return list.some(item => item.computerUse === true);
 }
 
-function accountsChanged() {
+function accountsChanged(agent) {
   connectionCache.clear();
+  if (agent) {
+    try { limitRecovery?.markRecovered?.([agent], 'account'); } catch {}
+  }
 }
 
 function checkAgentIdle(agent, action) {
@@ -634,7 +641,7 @@ server.on('request', async (req, res) => {
         checkAgentIdle(agent, '삭제');
         result = { removed: accounts.remove(agent, profileId) };
       } else throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-      accountsChanged();
+      accountsChanged(kind === 'activate' ? agent : undefined);
       return json(res, kind === 'profiles' && !profileId ? 201 : 200, { ...result, accounts: accounts.list() });
     }
 
@@ -1548,7 +1555,12 @@ server.listen(port, '127.0.0.1', async () => {
       account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, keepAwake, hangWatchdog,
       onNotify: ev => notifier.notify(ev),
     });
-    limitRecovery = createUsageLimitRecoveryWorker({ store, collaboration, publish: broadcast });
+    limitRecovery = createUsageLimitRecoveryWorker({
+      store,
+      collaboration,
+      publish: broadcast,
+      probeQuota: process.env.PORT === '0' ? null : () => checkConnections(true, true),
+    });
     automations = createAutomationScheduler({
       store,
       isRoomBusy: roomId => collaboration.isActive(roomId),

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import {
-  activeLimitedAgents, createCollaboration, decisionInstructions, recentSoloStreak,
+  activeLimitedAgents, activeRejoinedAgents, createCollaboration, decisionInstructions, recentSoloStreak,
 } from '../lib/collaboration.js';
 import { snapshotProject } from '../lib/project-changes.js';
 import { createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
@@ -662,5 +662,86 @@ test('activeLimitedAgents expires after resetAt and decisionInstructions warns c
   const expired = activeLimitedAgents(room, Date.parse('2026-12-08T03:05:00.000Z'));
   assert.equal(expired.length, 0);
   assert.equal(room.limitedAgents.claude, undefined);
+});
+
+test('activeRejoinedAgents emits coordinator rejoin prompt and notifyAgentRecovered injects live update', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-rejoin-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-rejoin-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+
+  const now = Date.parse('2026-12-08T04:05:00.000Z');
+  const rejoinedRoom = {
+    rejoinedAgents: {
+      claude: { at: '2026-12-08T04:00:00.000Z', previousResetAt: '2026-12-08T04:00:00.000Z', via: 'reset' },
+    },
+  };
+  const activeRejoined = activeRejoinedAgents(rejoinedRoom, now);
+  assert.equal(activeRejoined.length, 1);
+  const prompt = decisionInstructions({
+    coordinator: 'codex',
+    enabled: ['anti', 'claude', 'codex'],
+    mentioned: [],
+    hasWorkspace: true,
+    workspace: repoDir,
+    plan: null,
+    tasks: [],
+    rejoinedAgents: activeRejoined,
+  });
+  assert.match(prompt, /안내\(참여자 복귀\):.*클로.*자동 편입/);
+
+  let notifyPrompt = '';
+  let notifiedOnce = false;
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        assert.match(opts.prompt, /안내\(참여자 복귀\):.*클로/);
+        return JSON.stringify({
+          action: 'work', message: '복귀한 클로와 코덱이 함께 작업합니다.',
+          tasks: [
+            { agent: 'claude', title: '클로 복귀 작업', instruction: '작업 완료', computerUse: false, phase: 'implement' },
+            { agent: 'codex', title: '코덱 후속 작업', instruction: '마무리', computerUse: false, phase: 'verify' },
+          ],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work' && id === 'claude' && !notifiedOnce) {
+        notifiedOnce = true;
+        assert.equal(collab.notifyAgentRecovered(room, ['anti']), true);
+        return JSON.stringify({ message: '클로 완료', status: 'done' });
+      }
+      if (opts.stage === 'work' && id === 'codex') {
+        notifyPrompt = opts.prompt;
+        return JSON.stringify({ message: '코덱 완료', status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '모두 완료' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-rejoin', name: 'rejoin', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false,
+    rejoinedAgents: {
+      claude: { at: new Date().toISOString(), previousResetAt: '', via: 'reset' },
+    },
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '남은 작업 이어서 진행해', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  assert.equal(room.rejoinedAgents?.claude, undefined, '정상 응답한 참여자는 rejoinedAgents 목록에서 정리된다');
+  assert.match(notifyPrompt, /\[실시간 팀 상태 알림\][\s\S]*안티의 사용 한도가 해제되어 팀에 자동 편입/);
 });
 

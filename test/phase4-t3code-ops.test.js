@@ -12,7 +12,7 @@ import {
 } from '../lib/runtime-diagnostics.js';
 import { assertCheckoutIdle, findBusyCheckoutRooms } from '../lib/shared-checkout-guard.js';
 import {
-  createUsageLimitRecoveryWorker, parseUsageLimitResetAt, planLimitRecovery,
+  createUsageLimitRecoveryWorker, parseUsageLimitResetAt, planLimitRecovery, reconcileRecoveredAgents,
 } from '../lib/usage-limit-recovery.js';
 import { billingCountdown, billingKeyFor, earliestBillingAlert } from '../public/billing-ui.js';
 import { elapsedLabel, modelText, runLabel, snapInspectorWidth, taskStateLabel } from '../public/ui-format.js';
@@ -183,6 +183,78 @@ test('usageLimitResetAt parser and idempotent UsageLimitRecoveryWorker resume on
   const second = worker.tick();
   assert.equal(second.length, 0);
   assert.equal(starts.length, 1);
+  worker.close();
+});
+
+test('worker auto-rejoins limited agents on reset, quota probe, or active run and resumes partial runs', () => {
+  const future = '2026-12-08T04:00:00.000Z';
+  const before = Date.parse('2026-12-08T02:00:00.000Z');
+  const activeRoom = {
+    id: 'r-active',
+    demo: false,
+    limitedAgents: { claude: { at: '2026-12-08T01:00:00.000Z', resetAt: future, reason: '5-hour limit' } },
+    messages: [],
+  };
+  const partialRoom = {
+    id: 'r-partial',
+    demo: false,
+    autoResumeOnLimit: true,
+    limitedAgents: { claude: { at: '2026-12-08T01:00:00.000Z', resetAt: future, reason: '5-hour limit' } },
+    run: {
+      id: 'run-p1',
+      mode: 'work',
+      requestedMode: 'auto',
+      status: 'partial',
+      lastErrorClass: 'usage_limit',
+      usageLimitResetAt: future,
+    },
+    messages: [],
+  };
+
+  let fakeNow = before;
+  const notified = [];
+  const started = [];
+  const worker = createUsageLimitRecoveryWorker({
+    store: { data: { rooms: [activeRoom, partialRoom] }, save() {} },
+    collaboration: {
+      isActive: id => id === 'r-active',
+      notifyAgentRecovered: (r, agents) => notified.push({ roomId: r.id, agents }),
+      start: (r, opts) => started.push({ roomId: r.id, ...opts }),
+    },
+    publish() {},
+    pollMs: 0,
+    nowFn: () => fakeNow,
+  });
+
+  // Quota probe showing 0 remaining must NOT recover early before resetAt
+  assert.equal(worker.reconcileQuota([{ id: 'claude', quota: [{ period: '5시간', remaining: 0 }] }]).length, 0);
+  assert.ok(activeRoom.limitedAgents.claude);
+
+  // Quota probe showing >0 remaining recovers BOTH active and idle partial room immediately!
+  const probeActions = worker.reconcileQuota([{ id: 'claude', quota: [{ period: '5시간', remaining: 100 }] }]);
+  assert.ok(probeActions.some(a => a.roomId === 'r-active' && a.action === 'rejoin'));
+  assert.equal(activeRoom.limitedAgents.claude, undefined);
+  assert.equal(activeRoom.rejoinedAgents?.claude?.via, 'quota');
+  assert.equal(notified.length, 1);
+  assert.deepEqual(notified[0], { roomId: 'r-active', agents: ['claude'] });
+  assert.ok(activeRoom.messages.some(m => m.author === 'system' && m.text.includes('사용량 회복 감지')));
+
+  assert.equal(partialRoom.limitedAgents.claude, undefined);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].roomId, 'r-partial');
+  assert.match(started[0].text, /복귀했습니다/);
+
+  // Test natural clock expiration path via reconcileRecoveredAgents
+  const expiredRoom = {
+    id: 'r-expired',
+    demo: false,
+    limitedAgents: { codex: { at: '2026-12-08T01:00:00.000Z', resetAt: '2026-12-08T03:00:00.000Z', reason: 'quota' } },
+    messages: [],
+  };
+  const rec = reconcileRecoveredAgents({ room: expiredRoom, isActive: false, nowMs: Date.parse('2026-12-08T03:01:00.000Z'), via: 'reset' });
+  assert.equal(rec.length, 1);
+  assert.equal(expiredRoom.rejoinedAgents?.codex?.via, 'reset');
+  assert.equal(planLimitRecovery({ room: partialRoom, nowMs: before }), null, 'idempotent: already dispatched');
   worker.close();
 });
 
