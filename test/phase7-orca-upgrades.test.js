@@ -13,7 +13,9 @@ import { addRoomAutomation, computeScheduleSlot, createAutomationScheduler, pars
 import { runEnvironmentDoctor } from '../lib/env-doctor.js';
 import { createHangWatchdog } from '../lib/hang-watchdog.js';
 import { createProviderSessionPool } from '../lib/provider-session-pool.js';
-import { runProvider } from '../lib/providers.js';
+import { claudeArgs, runProvider } from '../lib/providers.js';
+import { createCollaboration } from '../lib/collaboration.js';
+import { openStore } from '../lib/store.js';
 import { gitProjectInfo } from '../lib/project-changes.js';
 import { getGitWorkflowStatus } from '../lib/git-workflow.js';
 import { execFile } from 'node:child_process';
@@ -342,4 +344,126 @@ test('Phase 7 Orca UI modules follow strict CSP and server endpoints respond pro
 
   const docRes = await fetch(`${base}/api/doctor?roomId=${room.id}`).then(r => r.json());
   assert.ok(Array.isArray(docRes.checks) && docRes.checks.length >= 2);
+});
+
+test('3-provider session hygiene reuses non-worktree task sessions, separates Claude system prompts, and auto-archives Codex threads', async t => {
+  const newClaude = claudeArgs({ writable: true, systemPrompt: '규칙 프롬프트', sessionName: '[Quorum] 테스트' });
+  assert.ok(newClaude.includes('--append-system-prompt'));
+  assert.ok(newClaude.includes('--name'));
+  const resumedClaude = claudeArgs({ writable: true, session: 's-1', systemPrompt: '규칙 프롬프트', sessionName: '[Quorum] 테스트' });
+  assert.ok(resumedClaude.includes('--append-system-prompt'));
+  assert.equal(resumedClaude.includes('--name'), false);
+
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-hygiene-'));
+  const data = join(dir, 'data');
+  const ws = join(dir, 'ws');
+  await mkdir(data, { recursive: true });
+  await mkdir(ws, { recursive: true });
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+
+  const store = openStore(data);
+  const room = {
+    id: 'hygiene-room',
+    name: '테스트 방',
+    workspace: ws,
+    coordinator: 'codex',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    history: [],
+  };
+  store.data.rooms.push(room);
+  store.save();
+
+  const seenWorkSessions = [];
+  let issued = 0;
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: ws,
+    publish() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    async provider(agent, opts) {
+      if (opts.stage === 'assign') {
+        return '배정합니다.\nHABLYU_TASKS [{"agent":"codex","title":"작업","instruction":"수정"}]';
+      }
+      if (opts.writable) seenWorkSessions.push(opts.session || null);
+      opts.onSession(opts.session || `sess-${++issued}`);
+      return '완료했습니다.\nHABLYU_RESULT done';
+    },
+  });
+
+  collab.start(room, { text: '@코덱 첫 번째 작업', mode: 'work' });
+  while (room.run?.status === 'running' || collab.isActive(room.id)) await new Promise(r => setTimeout(r, 15));
+  collab.start(room, { text: '@코덱 두 번째 작업', mode: 'work' });
+  while (room.run?.status === 'running' || collab.isActive(room.id)) await new Promise(r => setTimeout(r, 15));
+
+  assert.equal(seenWorkSessions.length, 2);
+  assert.equal(seenWorkSessions[0], null);
+  assert.equal(seenWorkSessions[1], seenWorkSessions[1] && room.tasks[0].session);
+  assert.equal(room.tasks[1].session, room.tasks[0].session);
+
+  const fakeCodex = join(dir, 'fake-codex-archive');
+  const rpcLog = join(dir, 'rpc.log');
+  await writeFile(fakeCodex, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+let archived = true;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ method: msg.method, params: msg.params }) + '\\n');
+  if (msg.method === 'initialize') return process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');
+  if (msg.method === 'thread/start') return process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: 'real-t1', createdAt: 1700000000 }, model: 'gpt-5' } }) + '\\n');
+  if (msg.method === 'thread/resume') {
+    if (archived) return process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: 'session real-t1 is archived' } }) + '\\n');
+    return process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: 'real-t1', createdAt: 1700000000 }, model: 'gpt-5' } }) + '\\n');
+  }
+  if (msg.method === 'thread/unarchive') { archived = false; return process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n'); }
+  if (msg.method === 'thread/name/set' || msg.method === 'thread/archive') return process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');
+  if (msg.method === 'turn/start') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');
+    process.stdout.write(JSON.stringify({ method: 'item/completed', params: { threadId: 'real-t1', item: { type: 'agentMessage', text: '정상 응답' } } }) + '\\n');
+    process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: 'real-t1', turn: { status: 'completed' } } }) + '\\n');
+  }
+});
+`, { mode: 0o755 });
+  const prevCodex = process.env.CODEX_BIN;
+  process.env.CODEX_BIN = fakeCodex;
+  t.after(() => {
+    if (prevCodex === undefined) delete process.env.CODEX_BIN;
+    else process.env.CODEX_BIN = prevCodex;
+  });
+
+  const out1 = await runProvider('codex', {
+    cwd: ws,
+    signal: new AbortController().signal,
+    writable: false,
+    prompt: '질문 1',
+    systemPrompt: '역할 지침',
+    sessionName: '[Quorum] 테스트 방',
+    onSession() {},
+    onActivity() {},
+    onText() {},
+  });
+  const out2 = await runProvider('codex', {
+    cwd: ws,
+    signal: new AbortController().signal,
+    writable: false,
+    prompt: '질문 2',
+    session: 'real-t1',
+    systemPrompt: '역할 지침',
+    sessionName: '[Quorum] 테스트 방',
+    onSession() {},
+    onActivity() {},
+    onText() {},
+  });
+  assert.equal(out1, '정상 응답');
+  assert.equal(out2, '정상 응답');
+
+  const logEntries = (await readFile(rpcLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l));
+  assert.ok(logEntries.some(e => e.method === 'thread/start' && e.params?.developerInstructions === '역할 지침'));
+  assert.ok(logEntries.some(e => e.method === 'thread/name/set' && e.params?.name === '[Quorum] 테스트 방'));
+  assert.ok(logEntries.some(e => e.method === 'thread/unarchive' && e.params?.threadId === 'real-t1'));
+  assert.ok(logEntries.filter(e => e.method === 'thread/archive').length >= 2);
 });
