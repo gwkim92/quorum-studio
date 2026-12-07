@@ -291,7 +291,9 @@ function clientRoom(room) {
 
 const publishedSummaries = new Map();
 function broadcast(room) {
-  const event = 'event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n';
+  const roomData = JSON.stringify(clientRoom(room));
+  const seq = store.appendEvent?.(room.id, 'room', roomData) || 0;
+  const event = (seq ? `id: ${seq}\n` : '') + 'event: room\ndata: ' + roomData + '\n\n';
   const summary = JSON.stringify(roomSummary(room));
   const changed = publishedSummaries.get(room.id) !== summary;
   if (changed) publishedSummaries.set(room.id, summary);
@@ -305,7 +307,9 @@ function broadcast(room) {
 }
 
 function broadcastDelta(roomId, payload) {
-  const event = 'event: room-delta\ndata: ' + JSON.stringify(payload) + '\n\n';
+  const data = JSON.stringify(payload);
+  const seq = store.appendEvent?.(roomId, 'room-delta', data) || 0;
+  const event = (seq ? `id: ${seq}\n` : '') + 'event: room-delta\ndata: ' + data + '\n\n';
   for (const stream of streams) {
     if (stream.roomId !== roomId) continue;
     if (stream.res.writableLength > 2_000_000) stream.res.end();
@@ -985,7 +989,18 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET' && action === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
       res.write('event: server-info\ndata: ' + JSON.stringify({ version: appVersion, startedAt }) + '\n\n');
-      res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
+      const rawLastEventId = req.headers['last-event-id'] || url.searchParams.get('lastEventId') || '';
+      const lastEventId = Number(rawLastEventId);
+      const replay = Number.isInteger(lastEventId) && lastEventId > 0 && store.eventsSince
+        ? store.eventsSince(room.id, lastEventId, 100)
+        : { ok: false, events: [] };
+      if (replay.ok) {
+        for (const item of replay.events) {
+          res.write(`id: ${item.seq}\nevent: ${item.event}\ndata: ${item.data}\n\n`);
+        }
+      } else {
+        res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
+      }
       res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
       if (daemon) {
         const list = daemon.listByRoom(room.id);
@@ -1494,6 +1509,7 @@ async function shutdown() {
     await stopped;
     await daemonsClosed;
     await browsersClosed;
+    store?.close?.();
     await release(lockFile);
     process.exit(0);
   });
