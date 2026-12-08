@@ -52,3 +52,113 @@ test('compactRoomContext summarizes older turns without mutating messages and tr
   assert.match(compacted.summary, /src\/pay\.js/);
   assert.equal(shouldAutoCompact(room), false);
 });
+
+test('loadProjectContext loads global skills via symlink when includeGlobalSkills is true and prioritizes local skills', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'quorum-work-'));
+  const globalRoot = await mkdtemp(join(tmpdir(), 'quorum-global-'));
+  const linkedTarget = await mkdtemp(join(tmpdir(), 'quorum-linked-skill-'));
+  t.after(async () => {
+    await rm(work, { recursive: true, force: true });
+    await rm(globalRoot, { recursive: true, force: true });
+    await rm(linkedTarget, { recursive: true, force: true });
+  });
+
+  await mkdir(join(work, '.quorum/skills/shared-skill'), { recursive: true });
+  await writeFile(
+    join(work, '.quorum/skills/shared-skill/SKILL.md'),
+    '---\nname: shared-skill\ndescription: Local wins\n---\n\nLocal body.'
+  );
+
+  await mkdir(join(globalRoot, 'shared-skill'), { recursive: true });
+  await writeFile(
+    join(globalRoot, 'shared-skill/SKILL.md'),
+    '---\nname: shared-skill\ndescription: Global loses\n---\n\nGlobal body.'
+  );
+
+  await writeFile(
+    join(linkedTarget, 'SKILL.md'),
+    '---\nname: global-only\ndescription: Linked global skill\n---\n\nRun global workflow.'
+  );
+  await symlink(linkedTarget, join(globalRoot, 'global-only'));
+
+  const localOnly = await loadProjectContext(work, '$global-only 실행');
+  assert.equal(localOnly.skills.length, 1);
+  assert.equal(localOnly.activeSkills.length, 0);
+
+  const withGlobal = await loadProjectContext(work, '$global-only 실행', {
+    includeGlobalSkills: true,
+    globalSkillRoots: [globalRoot],
+  });
+  assert.equal(withGlobal.skills.length, 2);
+  const shared = withGlobal.skills.find(s => s.name === 'shared-skill');
+  const globalOnly = withGlobal.skills.find(s => s.name === 'global-only');
+  assert.equal(shared.description, 'Local wins');
+  assert.equal(globalOnly.scope, 'global');
+  assert.equal(withGlobal.activeSkills.length, 1);
+  assert.equal(withGlobal.activeSkills[0].name, 'global-only');
+  assert.match(withGlobal.promptText, /Run global workflow\./);
+});
+
+test('loadProjectContext auto-selects matching global skills without explicit $skill and avoids false positives', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'quorum-autowork-'));
+  const globalRoot = await mkdtemp(join(tmpdir(), 'quorum-autoglobal-'));
+  t.after(async () => {
+    await rm(work, { recursive: true, force: true });
+    await rm(globalRoot, { recursive: true, force: true });
+  });
+
+  const skillDefs = [
+    ['archify', 'Archify instructions'],
+    ['archify-pr', 'Archify PR instructions'],
+    ['ui-ux-pro-max', 'UI UX Pro Max instructions'],
+    ['lumina-sfx', 'Lumina SFX instructions'],
+    ['ga-start', 'GA Start instructions'],
+    ['game-anything', 'Game Anything instructions'],
+    ['ga-mod', 'GA Mod instructions'],
+    ['mcpfs', 'MCPFS instructions'],
+  ];
+
+  for (const [name, body] of skillDefs) {
+    await mkdir(join(globalRoot, name), { recursive: true });
+    await writeFile(join(globalRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} desc\n---\n\n${body}`);
+  }
+
+  const cases = [
+    ['이 서비스의 아키텍처 다이어그램을 그려줘', ['archify']],
+    ['이번 PR 변경사항을 워크스루 다이어그램으로 설명해줘', ['archify-pr', 'archify']],
+    ['SaaS 대시보드 UI 디자인과 색상 팔레트를 새로 설계해줘', ['ui-ux-pro-max']],
+    ['버튼 클릭음과 발소리 효과음을 WAV로 만들어줘', ['lumina-sfx']],
+    ['정렬 알고리즘을 플레이하며 배우는 학습 게임을 만들어줘', ['ga-start']],
+    ['마인크래프트용 공급망 학습 모드를 만들어줘', ['ga-mod']],
+    ['MCP 서버를 파일시스템으로 마운트해서 툴을 확인하고 싶어', ['mcpfs']],
+  ];
+
+  for (const [prompt, expected] of cases) {
+    const ctx = await loadProjectContext(work, prompt, {
+      includeGlobalSkills: true,
+      globalSkillRoots: [globalRoot],
+    });
+    assert.deepEqual(ctx.activeSkills.map(s => s.name), expected, `Failed for prompt: ${prompt}`);
+    assert.ok(ctx.activeSkills.every(s => s.reason === 'auto'));
+    assert.match(ctx.promptText, /\[자동 선택 스킬:/);
+  }
+
+  for (const nonMatching of ['README 오타 수정해줘', '스킬 설치해줘', 'Unity 3D 카메라 버그 고쳐줘']) {
+    const ctx = await loadProjectContext(work, nonMatching, {
+      includeGlobalSkills: true,
+      globalSkillRoots: [globalRoot],
+    });
+    assert.deepEqual(ctx.activeSkills, [], `Expected no auto-skill for: ${nonMatching}`);
+  }
+
+  const explicit = await loadProjectContext(work, '$mcpfs 로 아키텍처 다이어그램도 같이 봐줘', {
+    includeGlobalSkills: true,
+    globalSkillRoots: [globalRoot],
+  });
+  assert.equal(explicit.activeSkills[0].name, 'mcpfs');
+  assert.equal(explicit.activeSkills[0].reason, 'explicit');
+  assert.equal(explicit.activeSkills[1].name, 'archify');
+  assert.equal(explicit.activeSkills[1].reason, 'auto');
+});
+
+

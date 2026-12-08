@@ -856,7 +856,7 @@ server.on('request', async (req, res) => {
       if (room.demo || !room.workspace) {
         return json(res, 200, { files: [], skills: [], commands: builtIns, compactedMemory: room.compactedMemory || null });
       }
-      const ctx = await loadProjectContext(room.workspace);
+      const ctx = await loadProjectContext(room.workspace, '', { includeGlobalSkills: true });
       const customCmds = (ctx.commands || []).map(({ name, description, mode, agent, source }) => ({ name, description, mode, agent, source }));
       const customNames = new Set(customCmds.map(c => c.name));
       const commands = [...builtIns.filter(c => !customNames.has(c.name)), ...customCmds];
