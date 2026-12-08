@@ -107,6 +107,7 @@ export function createSidebarController({
       const urgent = sessions.find(s => s.attention === 'approval')?.attention
         || sessions.find(s => s.attention === 'reply')?.attention
         || sessions.find(s => s.attention === 'failed')?.attention
+        || sessions.find(s => s.attention === 'review')?.attention
         || '';
       const sample = sessions[0];
       return {

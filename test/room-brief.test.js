@@ -110,9 +110,22 @@ test('attention follows approval > reply > failed and scopes failures to the lat
     tasks: [{ id: 'old1', status: 'error' }, { id: 'old2', status: 'stopped' }, { id: 'old3', status: 'blocked' }],
     run: { status: 'done', taskIds: [] },
   }), undefined);
-  for (const status of ['error', 'unverified', 'blocked']) {
-    assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'done' }, { id: 't2', status }], run: { status: 'done', taskIds: ['t1', 't2'] } }), 'failed');
+  assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'done' }, { id: 't2', status: 'error' }], run: { status: 'done', taskIds: ['t1', 't2'] } }), 'failed');
+  for (const status of ['unverified', 'blocked']) {
+    assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'done' }, { id: 't2', status }], run: { status: 'done', taskIds: ['t1', 't2'] } }), 'review');
   }
+  assert.equal(roomAttention({
+    tasks: [{ id: 't1', status: 'done' }, { id: 't2', status: 'blocked' }],
+    run: { status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] },
+  }), 'review');
+  assert.equal(roomAttention({
+    tasks: [{ id: 't1', status: 'done' }],
+    run: { status: 'partial', stage: '일부 응답 실패', lastErrorClass: 'usage_limit', taskIds: ['t1'] },
+  }), 'review');
+  assert.equal(roomAttention({
+    tasks: [{ id: 't1', status: 'done' }, { id: 't2', status: 'error' }],
+    run: { status: 'partial', taskIds: ['t1', 't2'] },
+  }), 'failed');
   assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'stopped' }], run: { status: 'done', taskIds: ['t1'] } }), undefined);
   assert.equal(roomAttention({ tasks: [{ id: 't1', status: 'error' }], run: { status: 'stopped', taskIds: ['t1'] } }), undefined);
   // run 기록이 없는 구버전 방에서는 작업 상태 중 실제 실패(stopped 제외)만 확인한다.
@@ -224,7 +237,7 @@ test('team work reports a brief from team-assign and the summary, and a failed t
   assert.equal(room.brief.goal, '결제 오류 수정');
   assert.deepEqual(room.brief.next, ['권한 확인']);
   assert.deepEqual(room.brief.blocked, ['응답 실패 · 코덱: 작업이 막혔다고 보고했습니다. 작업 탭에서 결과를 확인하세요.', '코덱 작업이 권한 때문에 막힘']);
-  assert.equal(roomAttention(room), 'failed');
+  assert.equal(roomAttention(room), 'review');
   assert.ok(!room.tasks.find(item => item.agent === 'claude').messages.at(-1).text.includes('HABLYU_BRIEF'));
   const blockedCodexTask = room.tasks.find(item => item.agent === 'codex' && item.status === 'blocked');
   assert.ok(blockedCodexTask);
@@ -365,4 +378,11 @@ test('acknowledgeFailure clears sidebar failed badge for that run without hiding
   // a subsequent failed run must show failed again
   room.run.id = 'run-fail-2';
   assert.equal(roomAttention(room), 'failed');
+
+  // review-only runs also use acknowledgeFailure cleanly
+  room.tasks = [{ id: 't2', status: 'blocked', messages: [] }];
+  room.run = { id: 'run-review-1', status: 'partial', stage: '완료 · 일부 확인 필요', mode: 'work', awaitingReply: false, taskIds: ['t2'], agents: {} };
+  assert.equal(roomAttention(room), 'review');
+  assert.equal(app.acknowledgeFailure(room), true);
+  assert.equal(roomAttention(room), undefined);
 });

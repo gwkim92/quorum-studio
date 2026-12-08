@@ -535,6 +535,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .session-dot.is-approval { background: var(--amber); }
 .session-dot.is-reply { background: var(--anti); }
 .session-dot.is-failed { background: var(--red); }
+.session-dot.is-review { background: var(--amber); }
 .session-dot.is-plan { background: var(--accent-ink); }
 @keyframes sessionPulse {
   0%, 100% { box-shadow: 0 0 0 2px var(--accent-wash); }
@@ -575,6 +576,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .room-attention.is-approval { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
 .room-attention.is-reply { background: var(--anti-wash); color: var(--ink); border-color: var(--anti-border); }
 .room-attention.is-failed { background: var(--red-wash); color: var(--ink); border-color: var(--red-border); }
+.room-attention.is-review { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
 .room-activity {
   flex: none;
   white-space: nowrap;
@@ -4430,6 +4432,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .needs-you-dot.is-reply { background: var(--accent-ink); }
 .needs-you-dot.is-plan { background: var(--accent); }
 .needs-you-dot.is-failed { background: var(--red); }
+.needs-you-dot.is-review { background: var(--amber); }
 .needs-you-name {
   flex: 1 1 auto;
   min-width: 0;

@@ -5,6 +5,7 @@ const KIND_PRIORITY = {
   reply: 1,
   plan: 2,
   failed: 3,
+  review: 4,
 };
 
 const KIND_LABELS = {
@@ -12,6 +13,7 @@ const KIND_LABELS = {
   reply: '답변 대기',
   plan: '계획 검토',
   failed: '실패',
+  review: '확인 필요',
 };
 
 export function collectNeedsYouItems(rooms) {
@@ -19,7 +21,7 @@ export function collectNeedsYouItems(rooms) {
   for (const r of rooms || []) {
     if (!r || r.demo) continue;
     let kind = '';
-    if (r.attention === 'approval' || r.attention === 'reply' || r.attention === 'failed') {
+    if (r.attention === 'approval' || r.attention === 'reply' || r.attention === 'failed' || r.attention === 'review') {
       kind = r.attention;
     } else if (r.pendingPlan) {
       kind = 'plan';

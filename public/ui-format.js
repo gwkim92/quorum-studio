@@ -39,6 +39,7 @@ export function sessionDotClass(value) {
   if (value.attention === 'approval') return 'is-approval';
   if (value.attention === 'reply') return 'is-reply';
   if (value.attention === 'failed') return 'is-failed';
+  if (value.attention === 'review') return 'is-review';
   if (value.pendingPlan) return 'is-plan';
   return 'is-idle';
 }

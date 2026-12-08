@@ -96,7 +96,7 @@ const quorumStarters = {
 };
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
-const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패' };
+const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', review: '확인 필요' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
@@ -3682,6 +3682,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       const listed = byId(rooms, id);
       const failureKey = selected.run?.id || 'legacy';
       const hasUnackedFailure = listed?.attention === 'failed'
+        || listed?.attention === 'review'
         || (['error', 'partial'].includes(selected.run?.status) && selected.acknowledgedFailureRunId !== failureKey);
       if (hasUnackedFailure) {
         api(route(id) + '/ack-failure', {}).then(res => {

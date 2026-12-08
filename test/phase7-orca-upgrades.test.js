@@ -44,12 +44,13 @@ test('screenshot-matched diff rail renders turns as dots and git-changed turns a
 
   const inbox = collectNeedsYouItems([
     { id: 'demo', name: 'Demo', demo: true, attention: 'approval' },
+    { id: 'r-rev', name: '확인방', attention: 'review' },
     { id: 'r-fail', name: '실패방', attention: 'failed' },
     { id: 'r-plan', name: '계획방', pendingPlan: true },
     { id: 'r-reply', name: '질문방', attention: 'reply' },
     { id: 'r-appr', name: '승인방', attention: 'approval' },
   ]);
-  assert.deepEqual(inbox.map(i => i.id), ['r-appr', 'r-reply', 'r-plan', 'r-fail']);
+  assert.deepEqual(inbox.map(i => i.id), ['r-appr', 'r-reply', 'r-plan', 'r-fail', 'r-rev']);
 });
 
 test('Antigravity agy acp adapter reuses pooled process across consecutive turns', async t => {
@@ -513,4 +514,96 @@ test('parallelWorktrees가 켜진 방에서도 단일 작업(1명)은 기존 작
   assert.deepEqual(seenWorkSessions, [null, 'wt-sess-1']);
   assert.equal(room.tasks.length, 2);
   assert.equal(room.tasks[1].session, 'wt-sess-1');
+});
+
+test('Antigravity read-only AGY_EMPTY recovers via follow-up prompt or fresh session retry', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-agy-empty-'));
+  const ws = join(dir, 'ws');
+  await mkdir(ws, { recursive: true });
+  const fakeAgy = join(dir, 'fake-agy-empty');
+  const logFile = join(dir, 'events.jsonl');
+  const modeFile = join(dir, 'mode.txt');
+  await writeFile(logFile, '', 'utf8');
+  await writeFile(modeFile, 'followup', 'utf8');
+  const script = `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+let promptCount = 0;
+let activeSession = '';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }) + '\\n');
+  } else if (msg.method === 'session/new' || msg.method === 'session/load') {
+    activeSession = msg.params.sessionId || 'fresh-sess-' + (fs.existsSync(${JSON.stringify(logFile)}) ? fs.readFileSync(${JSON.stringify(logFile)}, 'utf8').split('\\n').filter(Boolean).length + 1 : 1);
+    fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ method: msg.method, session: msg.params.sessionId || null, assigned: activeSession }) + '\\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: activeSession } }) + '\\n');
+  } else if (msg.method === 'session/prompt') {
+    promptCount += 1;
+    fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ method: 'prompt', session: activeSession, count: promptCount }) + '\\n');
+    if (mode === 'followup' && promptCount === 2) {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '도구 없이 요약한 결론입니다.' } } } }) + '\\n');
+    } else if (mode === 'fresh-retry' && activeSession !== 'stale-sess') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '새 세션에서 정상 응답했습니다.' } } } }) + '\\n');
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+  }
+});
+`;
+  await writeFile(fakeAgy, script, 'utf8');
+  await chmod(fakeAgy, 0o755);
+
+  const prevBin = process.env.AGY_BIN;
+  process.env.AGY_BIN = fakeAgy;
+  t.after(async () => {
+    if (prevBin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = prevBin;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // Case 1: Read-only in-session follow-up prompt recovers text without throwing AGY_EMPTY
+  await writeFile(modeFile, 'followup', 'utf8');
+  const outFollow = await runProvider('anti', {
+    cwd: ws,
+    signal: new AbortController().signal,
+    writable: false,
+    prompt: '이력서 검토해줘',
+    onSession() {},
+    onModel() {},
+    onContext() {},
+    onText() {},
+    onActivity() {},
+    onTrace() {},
+  });
+  assert.match(outFollow, /도구 없이 요약한 결론입니다/);
+
+  // Case 2: If both initial & follow-up are empty on stale session, runProvider resets session and retries fresh
+  await writeFile(logFile, '', 'utf8');
+  await writeFile(modeFile, 'fresh-retry', 'utf8');
+  let resetCalled = 0;
+  let retryingSeen = false;
+  const sessions = [];
+  const outRetry = await runProvider('anti', {
+    cwd: ws,
+    signal: new AbortController().signal,
+    writable: false,
+    session: 'stale-sess',
+    prompt: '이력서 다시 검토',
+    onSession(s) { sessions.push(s); },
+    onSessionReset() { resetCalled += 1; },
+    onModel() {},
+    onContext() {},
+    onText() {},
+    onActivity(a) { if (a === 'retrying') retryingSeen = true; },
+    onTrace() {},
+  });
+  assert.equal(retryingSeen, true);
+  assert.equal(resetCalled, 1);
+  assert.match(outRetry, /새 세션에서 정상 응답했습니다/);
+  const events = (await readFile(logFile, 'utf8')).trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(events.some(e => e.method === 'session/new' && e.session === null), true);
+  assert.equal(sessions.at(-1) !== 'stale-sess', true);
 });

@@ -698,3 +698,23 @@ test('Phase 3 settings filter active agents, forward model/shell options, record
   assert.ok(Number.isFinite(Date.parse(finalReply.trace[0].at)));
   assert(deltas.some(d => d.type === 'trace' && Array.isArray(d.trace) && d.trace.some(ev => ev.detail === 'npm test')));
 });
+
+test('work turn completion prompt clarifies done vs blocked for external prerequisites', async t => {
+  const args = await sandbox(t);
+  const room = liveRoom(args.store, 'done-criteria-room', '/example');
+  let capturedPrompt = '';
+  const app = createCollaboration({
+    ...args,
+    publish() {},
+    snapshot: async () => ({ kind: 'not-git' }),
+    async provider(agent, options) {
+      if (options.writable) capturedPrompt = options.prompt;
+      return '로컬 검증 완료.\nHABLYU_RESULT done';
+    },
+  });
+  app.start(room, { text: '@코덱 Unity 결제 연결 구현해 줘', mode: 'work' });
+  await until(() => room.run.status === 'done');
+  assert.match(capturedPrompt, /외부 조건/);
+  assert.match(capturedPrompt, /status: "done"/);
+  assert.match(capturedPrompt, /status: "blocked"/);
+});
