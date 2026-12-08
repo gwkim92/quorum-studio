@@ -4988,6 +4988,7 @@ function openSettingsModal() {
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
   if (fields.autoResumeOnLimit) fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
+  if (fields.autoSessionMemory) fields.autoSessionMemory.checked = room.autoSessionMemory !== false;
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
       : '폴더를 붙이면 작업과 협업을 요청할 수 있습니다. 저장하기 전에 세션 변경을 확인합니다.'
@@ -5064,6 +5065,7 @@ $('settings-form').onsubmit = event => {
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
   if (form.elements.autoResumeOnLimit) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
+  if (form.elements.autoSessionMemory) payload.autoSessionMemory = Boolean(form.elements.autoSessionMemory.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
   if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
     settingsPayload = { ...payload, confirmNewSessions: true };

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -427,4 +427,114 @@ test('withCaptureServer forwards protocol MCP tools to Antigravity sessions', ()
   assert.equal(envMap.QUORUM_PROTOCOL_URL, 'http://127.0.0.1:4387/api/protocol');
   assert.equal(envMap.QUORUM_PROTOCOL_TOOLS, 'quorum_report_result,quorum_update_brief');
   assert.ok(envMap.QUORUM_PROTOCOL_TOKEN);
+});
+
+test('quorum_save_memory rejects secrets and shares auto-updated session memory across all 3 agents and .quorum/memory.md', async t => {
+  let port = 0;
+  const savedNotes = [];
+  const protocolService = createTurnProtocolService({ endpoint: () => `http://127.0.0.1:${port}/api/protocol` });
+  let activeStore = null;
+  let broadcastCount = 0;
+
+  const root = await mkdtemp(join(tmpdir(), 'quorum-shared-mem-'));
+  const work = join(root, 'repo');
+  await mkdir(join(work, '.quorum'), { recursive: true });
+  await writeFile(join(work, '.quorum/memory.md'), '# Project Memory\n\n## 사용자 수동 메모\n- 절대 지우지 말 것\n');
+  t.after(async () => {
+    srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const store = openStore(root);
+  activeStore = store;
+  const room = {
+    id: 'shared-mem-room',
+    name: '3사 공용 메모리 방',
+    workspace: work,
+    demo: false,
+    coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'],
+    notes: '',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    run: null,
+    history: [],
+  };
+  store.data.rooms.push(room);
+
+  const prompts = [];
+  const srv = createServer((req, res) => {
+    if (req.url === '/api/protocol') return protocolService.handle(req, res);
+    res.writeHead(404).end();
+  });
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+
+  const collab = createCollaboration({
+    store: activeStore,
+    emptyWorkspace: join(root, 'empty'),
+    publish() { broadcastCount += 1; },
+    snapshot: async () => ({ kind: 'not-git' }),
+    protocol: protocolService,
+    async provider(agent, opts) {
+      prompts.push({ agent, stage: opts.stage, prompt: opts.prompt, tools: opts.protocol?.tools || [] });
+      if (opts.stage === 'decide') {
+        assert.ok(opts.protocol?.tools?.includes('quorum_save_memory'));
+        return JSON.stringify({
+          action: 'work',
+          message: '코덱이 구현하고 안티와 클로가 확인합니다.',
+          tasks: [
+            { agent: 'codex', title: '스펙 확정', instruction: '스펙 결정 후 공용 메모리에 기록', computerUse: false, phase: 'implement', dependsOn: [] },
+            { agent: 'anti', title: '화면 확인', instruction: '공용 메모리 기준으로 확인', computerUse: false, phase: 'verify', dependsOn: [] },
+            { agent: 'claude', title: '최종 점검', instruction: '공용 메모리 기준으로 최종 점검', computerUse: false, phase: 'verify', dependsOn: [] },
+          ],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'work' && agent === 'codex') {
+        // Rejects secret via MCP endpoint
+        const secretRes = await fetch(`http://127.0.0.1:${port}/api/protocol`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.protocol.mcp.env.QUORUM_PROTOCOL_TOKEN}` },
+          body: JSON.stringify({ tool: 'quorum_save_memory', args: { note: '토큰 sk-secretsecret12345678', category: 'constraint' } }),
+        });
+        assert.equal(secretRes.status, 400);
+
+        // Saves real shared memory via quorum_save_memory
+        const okRes = await fetch(`http://127.0.0.1:${port}/api/protocol`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.protocol.mcp.env.QUORUM_PROTOCOL_TOKEN}` },
+          body: JSON.stringify({ tool: 'quorum_save_memory', args: { note: 'API 응답은 항상 한국어 UTC ISO 형식으로 통일', category: 'decision' } }),
+        });
+        assert.equal(okRes.status, 200);
+        savedNotes.push('saved');
+        return JSON.stringify({
+          message: '스펙 확정 완료',
+          status: 'done',
+          brief: { goal: 'API 스펙 통일', done: ['응답 포맷 확정'], next: ['화면 검증'] },
+        });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '전체 요약 완료' });
+      return JSON.stringify({ message: `${agent} 확인 완료`, status: 'done' });
+    },
+  });
+
+  collab.start(room, { text: '스펙 정하고 3사 공유해줘', mode: 'auto', requestedMode: 'auto' });
+  await until(() => room.run && !['running', 'stopping'].includes(room.run.status));
+
+  assert.equal(room.run.status, 'done');
+  assert.equal(savedNotes.length, 1);
+  assert.ok(broadcastCount > 0);
+  const antiWork = prompts.find(p => p.agent === 'anti' && p.stage === 'work');
+  const claudeWork = prompts.find(p => p.agent === 'claude' && p.stage === 'work');
+  assert.ok(antiWork && claudeWork);
+  assert.match(antiWork.prompt, /\[공용 세션 메모리 — 안티·클로·코덱 자동 공유/, '안티가 공용 세션 메모리를 받는다');
+  assert.match(antiWork.prompt, /API 응답은 항상 한국어 UTC ISO 형식으로 통일/, '안티가 코덱이 저장한 메모리를 바로 본다');
+  assert.match(claudeWork.prompt, /API 응답은 항상 한국어 UTC ISO 형식으로 통일/, '클로도 코덱이 저장한 메모리를 바로 본다');
+
+  const diskMemory = await readFile(join(work, '.quorum/memory.md'), 'utf8');
+  assert.match(diskMemory, /절대 지우지 말 것/, '사용자 수동 메모는 보존된다');
+  assert.match(diskMemory, /API 응답은 항상 한국어 UTC ISO 형식으로 통일/, '디스크 .quorum/memory.md에도 자동 동기화된다');
 });

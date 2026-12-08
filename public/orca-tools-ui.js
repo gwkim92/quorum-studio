@@ -151,14 +151,13 @@ export function createOrcaToolsController({
   async function loadMarkdownDocs() {
     const current = getRoom?.();
     const status = $('md-doc-status');
-    if (!current || current.demo || !current.workspace) {
+    if (!current || current.demo) {
       docsCache = { soul: { path: '.quorum/soul.md', content: '' }, memory: { path: '.quorum/memory.md', content: '' } };
       renderDocEditor();
       setDocEditorEnabled(false);
-      if (status) status.textContent = '프로젝트 폴더가 지정된 방에서만 SOUL.md / MEMORY.md를 편집할 수 있습니다.';
+      if (status) status.textContent = '데모 방에서는 마크다운 메모리를 편집할 수 없습니다.';
       return;
     }
-    setDocEditorEnabled(true);
     if (status) status.textContent = '문서를 불러오는 중…';
     try {
       const data = await api(route(current.id) + '/markdown-memory');
@@ -166,9 +165,16 @@ export function createOrcaToolsController({
         soul: data.soul || { path: '.quorum/soul.md', content: '' },
         memory: data.memory || { path: '.quorum/memory.md', content: '' },
       };
-      if (status) status.textContent = '저장한 내용은 모든 에이전트(안티·클로·코덱) 지침에 자동 포함됩니다.';
+      const hasWorkspace = Boolean(current.workspace);
+      setDocEditorEnabled(hasWorkspace);
+      if (status) {
+        status.textContent = hasWorkspace
+          ? '저장한 내용은 모든 에이전트(안티·클로·코덱) 지침에 자동 포함되며, 세션 자동 메모리와 함께 공유됩니다.'
+          : '폴더 없는 방의 공용 세션 메모리입니다. 3사 에이전트가 자동으로 읽고 업데이트합니다(직접 편집은 프로젝트 폴더 지정 후 가능).';
+      }
       renderDocEditor();
     } catch (error) {
+      setDocEditorEnabled(false);
       if (status) status.textContent = error.message || '문서를 불러오지 못했습니다.';
     }
   }

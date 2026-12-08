@@ -39,8 +39,8 @@ import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeSta
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
 import { listReputation, resetReputation } from './lib/reputation.js';
 import {
-  loadProjectContext, readWorkspaceMarkdownDocs, resolveSlashCommand,
-  saveProjectMemory, saveProjectRule, writeWorkspaceMarkdownDoc,
+  appendSessionMemoryNote, loadProjectContext, readWorkspaceMarkdownDocs, resolveSlashCommand,
+  saveProjectMemory, saveProjectRule, syncSessionMemoryToWorkspace, updateRoomSessionMemory, writeWorkspaceMarkdownDoc,
 } from './lib/project-memory.js';
 import { listExternalSessions, readExternalSessionTranscript } from './lib/session-adoption.js';
 import { addRoomAutomation, createAutomationScheduler, toggleRoomAutomation } from './lib/automations.js';
@@ -863,8 +863,23 @@ server.on('request', async (req, res) => {
       return json(res, 200, { files: ctx.files, skills: ctx.skills, commands, compactedMemory: room.compactedMemory || null });
     }
     if (req.method === 'GET' && action === 'markdown-memory') {
-      if (room.demo || !room.workspace) throw errorWith(400, '프로젝트 폴더가 지정된 방에서만 문서를 읽을 수 있습니다.');
-      return json(res, 200, await readWorkspaceMarkdownDocs(room.workspace));
+      if (room.demo) throw errorWith(400, '데모 방에서는 마크다운 메모리를 읽을 수 없습니다.');
+      if (!room.workspace) {
+        updateRoomSessionMemory(room);
+        return json(res, 200, {
+          workspace: '',
+          soul: { path: '.quorum/soul.md', content: '' },
+          memory: { path: '세션 메모리 (방 저장)', content: room.sessionMemory?.summary || '' },
+          sessionMemory: room.sessionMemory || null,
+          autoSessionMemory: room.autoSessionMemory !== false,
+        });
+      }
+      if (room.autoSessionMemory !== false) {
+        updateRoomSessionMemory(room);
+        await syncSessionMemoryToWorkspace(room.workspace, room).catch(() => {});
+      }
+      const docs = await readWorkspaceMarkdownDocs(room.workspace);
+      return json(res, 200, { ...docs, sessionMemory: room.sessionMemory || null, autoSessionMemory: room.autoSessionMemory !== false });
     }
     if (req.method === 'POST' && action === 'markdown-memory') {
       if (room.demo || !room.workspace) throw errorWith(400, '프로젝트 폴더가 지정된 방에서만 문서를 저장할 수 있습니다.');
@@ -1239,6 +1254,9 @@ server.on('request', async (req, res) => {
       if (input.autoResumeOnLimit !== undefined && typeof input.autoResumeOnLimit !== 'boolean') {
         throw errorWith(400, '한도 해제 자동 재개 설정을 확인하세요.');
       }
+      if (input.autoSessionMemory !== undefined && typeof input.autoSessionMemory !== 'boolean') {
+        throw errorWith(400, '자동 세션 메모리 설정을 확인하세요.');
+      }
       if (input.computerUse !== undefined && typeof input.computerUse !== 'boolean') {
         throw errorWith(400, '컴퓨터 사용 설정을 확인하세요.');
       }
@@ -1272,6 +1290,7 @@ server.on('request', async (req, res) => {
         autoReview: input.autoReview,
         parallelWorktrees: input.parallelWorktrees,
         autoResumeOnLimit: input.autoResumeOnLimit,
+        autoSessionMemory: input.autoSessionMemory,
         computerUse: input.computerUse,
         confirmNewSessions: input.confirmNewSessions === true,
       });
@@ -1355,6 +1374,12 @@ server.on('request', async (req, res) => {
       if (cleanRule.length < 3 || cleanRule.length > 300) throw errorWith(400, '규칙은 3자 이상 300자 이하로 입력하세요.');
       if (room.workspace) {
         const saved = await saveProjectRule(room.workspace, cleanRule);
+        if (room.autoSessionMemory !== false) {
+          try {
+            appendSessionMemoryNote(room, { text: cleanRule, category: 'constraint', author: 'user' });
+            await syncSessionMemoryToWorkspace(room.workspace, room).catch(() => {});
+          } catch {}
+        }
         room.messages.push({ id: randomUUID(), author: 'system', text: `프로젝트 규칙을 ${saved.path}에 저장했습니다: ${saved.rule}`, at: new Date().toISOString() });
         store.save();
         broadcast(room);
@@ -1363,6 +1388,9 @@ server.on('request', async (req, res) => {
       const prevNotes = typeof room.notes === 'string' ? room.notes.trim() : '';
       const nextNotes = (prevNotes ? `${prevNotes}\n- ${cleanRule}` : `- ${cleanRule}`).slice(0, 4000);
       room.notes = nextNotes;
+      if (room.autoSessionMemory !== false) {
+        try { appendSessionMemoryNote(room, { text: cleanRule, category: 'constraint', author: 'user' }); } catch {}
+      }
       room.messages.push({ id: randomUUID(), author: 'system', text: `방 규칙 메모에 저장했습니다: ${cleanRule}`, at: new Date().toISOString() });
       store.save();
       broadcast(room);
