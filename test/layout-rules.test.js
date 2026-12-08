@@ -166,3 +166,27 @@ test('blocked 과제 상태는 실패 대신 보류 · 확인 필요 배지와 �
     { text: '과제 1개 완료 · 1개 보류', error: false, failed: false, parts: [{ text: '과제 1개 완료' }, { text: '1개 보류' }] },
   );
 });
+
+test('작업 계획은 대화 흐름 안(#inline-plan)에 바로 펼치고, 화면에 보일 때 상단 #plan-banner를 숨긴다', () => {
+  const scrollHtml = html.slice(html.indexOf('id="scroll"'), html.indexOf('class="composer-area"'));
+  const livePos = scrollHtml.indexOf('id="live-tasks"');
+  const inlinePos = scrollHtml.indexOf('id="inline-plan"');
+  assert.ok(livePos > 0 && inlinePos > livePos, '#inline-plan은 #scroll 안 #live-tasks 바로 뒤에 있다');
+  for (const id of ['inline-plan-tasks', 'inline-edit-plan', 'inline-dismiss-plan', 'inline-approve-plan']) {
+    assert.match(scrollHtml, new RegExp(`id="${id}"`), `#inline-plan 안에 ${id}가 있다`);
+  }
+  assert.match(app, /function syncPlanBanner\(\)/);
+  assert.match(app, /banner\.hidden = inlineVisible;/);
+  assert.match(app, /\$\('scroll'\)\?\.addEventListener\('scroll',[\s\S]*syncPlanBanner\(\)/);
+  assert.match(app, /scrollIntoView\(\{ behavior: 'smooth', block: 'end' \}\)/, '상단 배너 버튼은 인라인 계획으로 이동한다');
+});
+
+test('사이드바 하단 도구 배지는 절대 위치로 아이콘을 덮지 않고 인라인 배지로 배치하며 CSP를 지킨다', () => {
+  const dockBadgeRule = rule(css, '.sidebar-utility-dock .sidebar-badge');
+  assert.doesNotMatch(dockBadgeRule, /position:\s*absolute;/);
+  assert.match(css, /\.sidebar-utility-dock \.sidebar-settings:has\(\.sidebar-badge:not\(\[hidden\]\)\) \.settings-icon \{[\s\S]*display:\s*none;/);
+  for (const file of ['../public/mcp-ui.js', '../public/remote-ui.js', '../public/storage-ui.js', '../public/app.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /innerHTML|\.style\./, `${file} must satisfy strict CSP (no innerHTML or .style.)`);
+  }
+});

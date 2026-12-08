@@ -165,7 +165,7 @@
           <span class="plan-symbol" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg></span>
           <div><h2 id="plan-banner-title">작업 계획이 준비됐습니다</h2><p id="plan-banner-detail"></p></div>
         </div>
-        <button class="primary" type="button" id="open-plan">계획 검토</button>
+        <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
       <!-- 상태 보드: 대화 스크롤 영역 밖에서 한 줄(약 40px)을 차지합니다. 펼친 내용은 대화 위에 겹쳐 열려 대화 위치를 바꾸지 않습니다. -->
       <section id="room-brief" class="room-brief" aria-label="방 상태 보드" hidden>
@@ -189,6 +189,27 @@
             <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
             <div id="messages" class="messages" aria-label="채팅 메시지"></div>
             <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
+            <section id="inline-plan" class="inline-plan" aria-labelledby="inline-plan-title" hidden>
+              <div class="inline-plan-head">
+                <div class="inline-plan-heading">
+                  <span class="plan-symbol" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg></span>
+                  <div>
+                    <div class="inline-plan-title-row">
+                      <h2 id="inline-plan-title">작업 계획</h2>
+                      <span id="inline-plan-count" class="inline-plan-count"></span>
+                    </div>
+                    <p id="inline-plan-hint" class="inline-plan-hint"></p>
+                  </div>
+                </div>
+                <button type="button" class="quiet-button" id="inline-edit-plan">지시 편집</button>
+              </div>
+              <ul id="inline-plan-tasks" class="inline-plan-list"></ul>
+              <p class="form-error" id="inline-plan-error" role="alert"></p>
+              <div class="inline-plan-actions">
+                <button type="button" class="quiet-button" id="inline-dismiss-plan">계획 취소</button>
+                <button type="button" class="primary" id="inline-approve-plan">선택한 작업 실행</button>
+              </div>
+            </section>
             <div id="empty-state" class="empty-state" hidden>
               <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
               <h2>3-AI 정족수 합의 · 검증 스튜디오</h2>

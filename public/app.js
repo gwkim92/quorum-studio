@@ -147,6 +147,9 @@ let sending = false;
 let acceptedRun;
 let planViewId;
 let planSaving = false;
+let inlinePlanId = '';
+let inlinePlanEditing = false;
+let inlinePlanDrafts = new Map();
 let taskRetrying = false;
 let composerError = '';
 let noticedTeamQuestion;
@@ -2449,11 +2452,133 @@ function renderComposer() {
   if (document.title !== title) document.title = title;
 }
 
-function renderPlan() {
+function syncPlanBanner() {
   const plan = room?.plan;
   const pending = plan?.status === 'pending';
-  $('plan-banner').hidden = !pending;
-  if (pending) $('plan-banner-detail').textContent = '하위 작업 ' + plan.tasks.length + '개를 확인하고 실행할 항목을 고르세요.';
+  const banner = $('plan-banner');
+  if (!banner) return;
+  if (!pending) {
+    banner.hidden = true;
+    return;
+  }
+  const inline = $('inline-plan');
+  const scroll = $('scroll');
+  let inlineVisible = false;
+  if (inline && !inline.hidden && scroll) {
+    const sRect = scroll.getBoundingClientRect();
+    const iRect = inline.getBoundingClientRect();
+    inlineVisible = iRect.height > 0 && iRect.top < sRect.bottom - 32 && iRect.bottom > sRect.top + 32;
+  }
+  banner.hidden = inlineVisible;
+  if (!inlineVisible) {
+    $('plan-banner-detail').textContent = '하위 작업 ' + plan.tasks.length + '개가 대화 아래에서 실행 대기 중입니다.';
+  }
+}
+
+function syncInlinePlanControls() {
+  const editBtn = $('inline-edit-plan');
+  const dismissBtn = $('inline-dismiss-plan');
+  const approveBtn = $('inline-approve-plan');
+  if (!editBtn || !dismissBtn || !approveBtn) return;
+  const selected = [...inlinePlanDrafts.values()].filter(d => d.checked).length;
+  editBtn.textContent = inlinePlanEditing ? '편집 닫기' : '지시 편집';
+  editBtn.disabled = planSaving || running();
+  dismissBtn.disabled = planSaving || running();
+  approveBtn.disabled = planSaving || running() || selected === 0;
+  approveBtn.textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
+}
+
+function rebuildInlinePlanTasks(plan) {
+  const list = $('inline-plan-tasks');
+  if (!list || !plan) return;
+  const countEl = $('inline-plan-count');
+  const hintEl = $('inline-plan-hint');
+  if (countEl) countEl.textContent = '하위 작업 ' + plan.tasks.length + '개';
+  if (hintEl) {
+    hintEl.textContent = room.demo
+      ? '실행할 항목을 선택하고 바로 실행해 보세요.'
+      : '아래 하위 작업을 확인하고 실행할 항목을 고르세요.';
+  }
+  list.replaceChildren(...(plan.tasks || []).map((task, idx) => {
+    const item = node('li', 'inline-plan-item');
+    item.dataset.planTask = task.id;
+    const draft = inlinePlanDrafts.get(task.id) || { checked: true, instruction: task.instruction || '' };
+    inlinePlanDrafts.set(task.id, draft);
+    item.classList.toggle('is-unchecked', !draft.checked);
+
+    const row = node('div', 'inline-plan-row');
+    const pick = node('label', 'inline-plan-pick');
+    const checkbox = node('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = draft.checked;
+    pick.append(checkbox, node('span', 'inline-plan-num', String(idx + 1)), node('strong', 'inline-plan-task-title', task.title));
+
+    const meta = node('div', 'inline-plan-meta');
+    const agentCls = task.agent === 'anti' || task.agent === 'claude' || task.agent === 'codex' ? ' is-' + task.agent : '';
+    meta.append(node('span', 'inline-plan-agent' + agentCls, people[task.agent]?.name || task.agent));
+    if (task.phase === 'implement') meta.append(node('span', 'inline-plan-tag', '구현'));
+    else if (task.phase === 'verify') meta.append(node('span', 'inline-plan-tag', '검증'));
+    if (task.computerUse) meta.append(node('span', 'inline-plan-tag', '컴퓨터 사용'));
+    row.append(pick, meta);
+
+    let bodyNode;
+    let textarea = null;
+    if (inlinePlanEditing) {
+      textarea = node('textarea', 'plan-instruction inline-plan-textarea');
+      textarea.rows = 3;
+      textarea.maxLength = 2000;
+      textarea.value = draft.instruction;
+      textarea.disabled = !draft.checked;
+      textarea.setAttribute('aria-label', task.title + ' 작업 지시');
+      textarea.addEventListener('input', () => {
+        draft.instruction = textarea.value;
+      });
+      bodyNode = textarea;
+    } else {
+      bodyNode = node('p', 'inline-plan-instruction', draft.instruction);
+    }
+
+    checkbox.addEventListener('change', () => {
+      draft.checked = checkbox.checked;
+      item.classList.toggle('is-unchecked', !draft.checked);
+      if (textarea) textarea.disabled = !draft.checked;
+      syncInlinePlanControls();
+    });
+
+    item.append(row, bodyNode);
+    return item;
+  }));
+}
+
+function ensureInlinePlanDrafts(plan) {
+  if (plan?.status !== 'pending') {
+    inlinePlanId = '';
+    inlinePlanEditing = false;
+    inlinePlanDrafts.clear();
+    if ($('inline-plan-tasks')) $('inline-plan-tasks').replaceChildren();
+    if ($('inline-plan-error')) $('inline-plan-error').textContent = '';
+    return;
+  }
+  if (plan.id !== inlinePlanId) {
+    inlinePlanId = plan.id;
+    inlinePlanEditing = false;
+    inlinePlanDrafts = new Map((plan.tasks || []).map(task => [task.id, { checked: true, instruction: task.instruction || '' }]));
+    if ($('inline-plan-error')) $('inline-plan-error').textContent = '';
+    rebuildInlinePlanTasks(plan);
+  }
+}
+
+function renderPlan(follow = false) {
+  const plan = room?.plan;
+  const pending = plan?.status === 'pending';
+  const inline = $('inline-plan');
+  const scroll = $('scroll');
+  const before = inline ? inline.offsetHeight : 0;
+  ensureInlinePlanDrafts(pending ? plan : null);
+  if (inline) inline.hidden = !pending;
+  if (pending) syncInlinePlanControls();
+  if (follow && scroll && inline && inline.offsetHeight !== before) scroll.scrollTop = scroll.scrollHeight;
+  syncPlanBanner();
   if (!$('plan-dialog').open) return;
   const stale = plan?.id !== planViewId || !pending;
   if (stale && !planSaving) {
@@ -3136,7 +3261,6 @@ function render(force = false) {
   renderMembers();
   renderTasks();
   renderHistory();
-  renderPlan();
   renderBrief();
   renderMcpPermissions('room-mcp-permissions');
   renderMcpAllowed();
@@ -3147,6 +3271,7 @@ function render(force = false) {
   renderRoomDiffRail();
   syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages'));
   renderLiveTasks(follow);
+  renderPlan(follow);
   if ($('run-dialog').open) renderRunTaskStates();
   renderTask();
   updateJumpLatest();
@@ -4630,6 +4755,7 @@ for (const chip of document.querySelectorAll('[data-verify-preset]')) {
 let railScrollRaf = 0;
 $('scroll')?.addEventListener('scroll', () => {
   updateJumpLatest();
+  syncPlanBanner();
   if (railScrollRaf) return;
   railScrollRaf = requestAnimationFrame(() => {
     railScrollRaf = 0;
@@ -4722,7 +4848,15 @@ $('open-usage').onclick = showUsage;
 if ($('open-decisions')) $('open-decisions').onclick = () => quorumUi.openDecisionLedger(room);
 if ($('open-reputation')) $('open-reputation').onclick = () => quorumUi.openReputationDialog();
 $('refresh-connections').onclick = () => refreshConnections(true, true);
-$('open-plan').onclick = showPlan;
+$('open-plan').onclick = () => {
+  const inline = $('inline-plan');
+  if (inline && !inline.hidden) {
+    inline.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    $('inline-approve-plan')?.focus({ preventScroll: true });
+    return;
+  }
+  showPlan();
+};
 
 // 대화를 시작했지만 폴더가 없는 방입니다. 폴더를 한 번 붙일 수 있고, 붙이면 에이전트가 새 세션으로 시작합니다.
 const attachableRoom = () => Boolean(room && !room.demo && !room.workspace && (room.messages.length || room.tasks.length || room.plan));
@@ -4869,28 +5003,71 @@ $('settings-dialog').addEventListener('close', () => {
   showAttachConfirm(false);
 });
 
-async function savePlan(action, tasks) {
-  if (planSaving || running() || room.plan?.id !== planViewId || room.plan.status !== 'pending') return;
+async function savePlan(action, tasks, options = {}) {
+  const planId = options.planId ?? room?.plan?.id;
+  const errorEl = options.errorEl || ($('plan-dialog')?.open ? $('plan-error') : $('inline-plan-error'));
+  if (planSaving || running() || !planId || room?.plan?.id !== planId || room.plan.status !== 'pending') return;
   const id = room.id;
   planSaving = true;
-  $('plan-error').textContent = '';
+  if (errorEl) errorEl.textContent = '';
   renderPlan();
   try {
-    const updated = await api(route(id) + '/' + action, { planId: planViewId, tasks });
+    const updated = await api(route(id) + '/' + action, { planId, tasks });
     if (room.id !== id) return;
     if (action === 'dismiss-plan') room = updated;
-    $('plan-dialog').close();
+    inlinePlanEditing = false;
+    if ($('plan-dialog').open) $('plan-dialog').close();
     $('draft').focus();
     render();
   } catch (error) {
-    $('plan-error').textContent = error.message;
+    if (errorEl) errorEl.textContent = error.message;
   } finally {
     planSaving = false;
     renderPlan();
   }
 }
 
-$('dismiss-plan').onclick = () => savePlan('dismiss-plan');
+$('inline-edit-plan')?.addEventListener('click', () => {
+  if (planSaving || running() || room?.plan?.status !== 'pending') return;
+  inlinePlanEditing = !inlinePlanEditing;
+  if ($('inline-plan-error')) $('inline-plan-error').textContent = '';
+  rebuildInlinePlanTasks(room.plan);
+  syncInlinePlanControls();
+  if (inlinePlanEditing) {
+    const firstField = $('inline-plan-tasks')?.querySelector('textarea:not(:disabled)') || $('inline-plan-tasks')?.querySelector('textarea');
+    firstField?.focus();
+  }
+});
+
+$('inline-dismiss-plan')?.addEventListener('click', () => {
+  savePlan('dismiss-plan', undefined, { planId: room?.plan?.id, errorEl: $('inline-plan-error') });
+});
+
+$('inline-approve-plan')?.addEventListener('click', () => {
+  const plan = room?.plan;
+  if (!plan || plan.status !== 'pending') return;
+  const selected = (plan.tasks || []).filter(task => inlinePlanDrafts.get(task.id)?.checked);
+  if (!selected.length) return;
+  const emptyTask = selected.find(task => !(inlinePlanDrafts.get(task.id)?.instruction || '').trim());
+  if (emptyTask) {
+    if (!inlinePlanEditing) {
+      inlinePlanEditing = true;
+      rebuildInlinePlanTasks(plan);
+      syncInlinePlanControls();
+    }
+    if ($('inline-plan-error')) $('inline-plan-error').textContent = '선택한 작업의 지시를 입력하세요.';
+    const field = $('inline-plan-tasks')?.querySelector(`[data-plan-task="${emptyTask.id}"] textarea`);
+    field?.focus();
+    return;
+  }
+  const payload = selected.map(task => ({
+    id: task.id,
+    instruction: inlinePlanDrafts.get(task.id)?.instruction ?? task.instruction,
+  }));
+  savePlan('approve-plan', payload, { planId: plan.id, errorEl: $('inline-plan-error') });
+});
+
+$('dismiss-plan').onclick = () => savePlan('dismiss-plan', undefined, { planId: planViewId, errorEl: $('plan-error') });
 $('plan-form').onsubmit = event => {
   event.preventDefault();
   const selected = [...$('plan-tasks').children].filter(item => item.querySelector('input').checked);
@@ -4900,7 +5077,7 @@ $('plan-form').onsubmit = event => {
     firstEmpty.querySelector('textarea').focus();
     return;
   }
-  savePlan('approve-plan', selected.map(item => ({ id: item.dataset.planTask, instruction: item.querySelector('textarea').value })));
+  savePlan('approve-plan', selected.map(item => ({ id: item.dataset.planTask, instruction: item.querySelector('textarea').value })), { planId: planViewId, errorEl: $('plan-error') });
 };
 
 async function retryActiveTask(taskId, errorEl) {

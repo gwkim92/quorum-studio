@@ -85,6 +85,12 @@ export function createRemoteController({ $, node, button, openModal, togglePanel
       badge.className = 'sidebar-badge ' + (isRemote ? 'is-remote-client' : 'is-remote-on');
       statusText(badge, isRemote ? '원격' : active ? 'ON' : '');
     }
+    const trigger = $('open-remote');
+    if (trigger) {
+      const label = isRemote ? '리모트 접속 · 원격 연결됨' : state?.enabled ? '리모트 접속 · 켜짐' : '리모트 접속';
+      trigger.title = label;
+      trigger.setAttribute('aria-label', label);
+    }
 
     const localSection = $('remote-local-section');
     const clientSection = $('remote-client-section');

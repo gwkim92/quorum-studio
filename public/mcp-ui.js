@@ -45,10 +45,17 @@ export function createMcpController({ $, node, button, openModal, togglePanel, s
 
   function updateBadge(enabledCount = servers.filter(item => item.enabled !== false).length) {
     const badge = $('mcp-sidebar-badge');
-    if (!badge) return;
-    badge.hidden = enabledCount <= 0;
-    badge.classList.toggle('is-mcp-on', enabledCount > 0);
-    statusText(badge, enabledCount > 0 ? `${enabledCount}개 활성` : '');
+    if (badge) {
+      badge.hidden = enabledCount <= 0;
+      badge.classList.toggle('is-mcp-on', enabledCount > 0);
+      statusText(badge, enabledCount > 0 ? String(enabledCount) : '');
+    }
+    const trigger = $('open-mcp');
+    if (trigger) {
+      const label = enabledCount > 0 ? `공용 MCP 설정 · ${enabledCount}개 활성` : '공용 MCP 설정';
+      trigger.title = label;
+      trigger.setAttribute('aria-label', label);
+    }
   }
 
   function updateTransportFields() {

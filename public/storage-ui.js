@@ -34,7 +34,13 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     badge.hidden = !warning;
     badge.classList.toggle('is-error', Boolean(warning?.error));
     badge.classList.toggle('is-recovered', Boolean(warning && !warning.error));
-    statusText(badge, warning ? '확인 필요' : '');
+    statusText(badge, warning ? '!' : '');
+    const trigger = $('open-storage');
+    if (trigger) {
+      const label = warning ? '데이터 백업 · 확인 필요' : '데이터 백업';
+      trigger.title = label;
+      trigger.setAttribute('aria-label', label);
+    }
     statusText($('storage-banner-title'), warning?.title || '');
     statusText($('storage-banner-detail'), warning?.detail || '');
 
