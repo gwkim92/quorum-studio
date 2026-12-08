@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { claudeArgs, codexConfigArgs } from '../lib/providers.js';
+import { claudeArgs, codexConfigArgs, extractAntiEditPaths, isAllowedAntiEditPath } from '../lib/providers.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
 import { createShellService } from '../lib/command-policy.js';
@@ -239,4 +239,40 @@ test('fullAccess UI preserves strict CSP and exposes matching DOM IDs', async ()
     toolbar.indexOf('id="composer-full-access"') < toolbar.indexOf('class="send-controls"'),
     '#composer-full-access must be inside .composer-toolbar between + trigger and .send-controls'
   );
+});
+
+test('isAllowedAntiEditPath allows multi-level nonexistent nested directories while blocking symlink escapes and outside paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'quorum-anti-path-'));
+  const work = join(root, 'repo');
+  const outside = join(root, 'outside');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(work, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await writeFile(join(work, 'app.js'), 'export const a = 1;\n');
+  await symlink(outside, join(work, 'escape-link'));
+
+  assert.equal(await isAllowedAntiEditPath(work, join(work, 'app.js')), true);
+  assert.equal(
+    await isAllowedAntiEditPath(work, join(work, 'Evidence', 'ui-playtest-20261208', 'nested', 'run-qa-world.mjs'), { full: false }),
+    true,
+    'multi-level nonexistent nested dir inside workspace must be allowed',
+  );
+  assert.equal(
+    await isAllowedAntiEditPath(work, join(work, 'Evidence', 'ui-playtest-20261208', 'nested', 'run-qa-world.mjs'), { full: true }),
+    true,
+  );
+  assert.equal(
+    await isAllowedAntiEditPath(work, join(work, 'escape-link', 'new-subdir', 'evil.js'), { full: true }),
+    false,
+    'symlink escape through nonexistent nested dir must be blocked even in fullAccess mode',
+  );
+  assert.equal(await isAllowedAntiEditPath(work, join(work, '.env'), { full: false }), false);
+  assert.equal(await isAllowedAntiEditPath(work, join(work, '.env'), { full: true }), true);
+  assert.equal(await isAllowedAntiEditPath(work, join(work, '.git', 'hooks', 'pre-commit'), { full: false }), false);
+  assert.equal(await isAllowedAntiEditPath(work, join(outside, 'secret.txt'), { full: true }), false);
+
+  assert.deepEqual(extractAntiEditPaths({ locations: [{ path: '/a/b.js' }], rawInput: { Path: '/ignored.js' } }), ['/a/b.js']);
+  assert.deepEqual(extractAntiEditPaths({ rawInput: { TargetFile: '/a/new/c.js' } }), ['/a/new/c.js']);
 });

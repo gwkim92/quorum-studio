@@ -105,6 +105,7 @@ test('two-wave execution: implement tasks run in parallel worktrees & merge BEFO
   assert.equal(antiRanInMainWorkspace, true, 'verify 과제는 격리 사본이 아닌 메인 작업 폴더에서 실행된다');
   assert.equal(antiSawBothMergedFiles, true, 'verify 과제는 implement 병합이 끝난 뒤 병합된 파일을 본다');
   assert.match(antiPrompt, /앞서 끝난 작업 결과/, 'verify 과제에 implement 단계 결과가 전달된다');
+  assert.match(antiPrompt, /같은 합류 방의 직전 참여자 턴이 남긴 미커밋 기록/, '공유 체크아웃에서 직전 동료의 미커밋 기록으로 중단하지 않도록 안내한다');
   const antiStart = timeline.indexOf('anti:start');
   assert.ok(antiStart > timeline.indexOf('claude:end'), timeline.join(', '));
   assert.ok(antiStart > timeline.indexOf('codex:end'), timeline.join(', '));
