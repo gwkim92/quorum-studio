@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import {
-  activeLimitedAgents, activeRejoinedAgents, createCollaboration, decisionInstructions, recentSoloStreak,
+  activeLimitedAgents, activeRejoinedAgents, buildExecutionWaves, createCollaboration, decisionInstructions, recentSoloStreak,
 } from '../lib/collaboration.js';
 import { snapshotProject } from '../lib/project-changes.js';
 import { createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
@@ -794,5 +794,163 @@ test('advisory autoReview quota failure falls back or skips gracefully without f
 
   assert.equal(room.run.status, 'done', '작업이 모두 완료됐는데 부가 교차 리뷰 한도 때문에 partial 실패가 나지 않는다');
   assert.ok(room.messages.some(m => m.author === 'system' && m.text.includes('교차 리뷰를 건너뛰었습니다')));
+});
+
+test('buildExecutionWaves: splits tasks into waves by dependsOn and guards against cycles', () => {
+  const waves = buildExecutionWaves([
+    { agent: 'codex', title: '1' },
+    { agent: 'anti', title: '2', dependsOn: ['missing'] },
+    { agent: 'claude', title: '3', dependsOn: ['codex', 'anti'] },
+  ]);
+  assert.deepEqual(waves.map(w => w.map(t => t.agent)), [['codex', 'anti'], ['claude']]);
+
+  const cyclic = buildExecutionWaves([
+    { agent: 'codex', dependsOn: ['claude'] },
+    { agent: 'claude', dependsOn: ['codex'] },
+  ]);
+  assert.equal(cyclic.flat().length, 2, 'cycle still schedules all items without hanging');
+});
+
+test('parallel verify wave + dependsOn: independent verify tasks run concurrently and synthesis waits for both', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-pverify-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-pverify-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+  const timeline = [];
+  let claudePrompt = '';
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    computerReady: async () => true,
+    async provider(id, opts) {
+      if (opts.stage === 'propose') return `${id} 의견`;
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: '독립 검수 2건 병렬 + 취합 1건 후속 진행',
+          tasks: [
+            { agent: 'codex', title: '수치 방정식 검증', instruction: '방정식 검증', computerUse: false, phase: 'verify', dependsOn: [] },
+            { agent: 'anti', title: 'Unity 화면 검수', instruction: '화면 검수', computerUse: true, phase: 'verify', dependsOn: [] },
+            { agent: 'claude', title: '최종 출시 판정', instruction: '결과 취합 판정', computerUse: false, phase: 'verify', dependsOn: ['codex', 'anti'] },
+          ],
+        });
+      }
+      if (opts.stage === 'work') {
+        timeline.push(`${id}:start`);
+        if (id === 'codex' || id === 'anti') {
+          await new Promise(r => setTimeout(r, 80));
+          timeline.push(`${id}:end`);
+          return JSON.stringify({ message: `${id} 검수 완료`, status: 'done' });
+        }
+        claudePrompt = opts.prompt;
+        timeline.push(`${id}:end`);
+        return JSON.stringify({ message: '최종 출시 판정 완료', status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '검수 종료' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-pverify', name: 'pverify', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], parallelWorktrees: false, computerUse: true, autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '게임 수치/화면/출시 검수해줘', mode: 'work', computerUse: true });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  const codexStart = timeline.indexOf('codex:start');
+  const codexEnd = timeline.indexOf('codex:end');
+  const antiStart = timeline.indexOf('anti:start');
+  const antiEnd = timeline.indexOf('anti:end');
+  const claudeStart = timeline.indexOf('claude:start');
+  // codex(비-GUI)와 anti(GUI)는 동시에 시작해야 한다
+  assert.ok(codexStart < antiEnd && antiStart < codexEnd, `expected concurrent start/overlap: ${timeline.join(', ')}`);
+  // claude는 codex와 anti가 모두 끝난 뒤에 시작한다
+  assert.ok(claudeStart > codexEnd && claudeStart > antiEnd, `expected synthesis after both: ${timeline.join(', ')}`);
+  assert.match(claudePrompt, /codex 검수 완료/);
+  assert.match(claudePrompt, /anti 검수 완료/);
+  assert.equal(room.tasks.find(x => x.agent === 'codex').computerUse, undefined);
+  assert.equal(room.tasks.find(x => x.agent === 'anti').computerUse, true);
+  assert.equal(room.tasks.find(x => x.agent === 'claude').computerUse, undefined);
+});
+
+test('computerUse mutex in parallel verify wave serializes GUI tasks while non-GUI task runs concurrently', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-cu-mutex-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-cu-mutex-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  await initRepo(repoDir);
+  const store = openStore(dataDir);
+  let activeGui = 0;
+  let maxConcurrentGui = 0;
+  const guiWindows = [];
+  let claudeWindow = null;
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    computerReady: async () => true,
+    async provider(id, opts) {
+      if (opts.stage === 'propose') return `${id} 의견`;
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: 'GUI 2개 + 비-GUI 1개',
+          tasks: [
+            { agent: 'anti', title: 'GUI 1', instruction: '화면 1 확인', computerUse: true, phase: 'verify', dependsOn: [] },
+            { agent: 'codex', title: 'GUI 2', instruction: '화면 2 확인', computerUse: true, phase: 'verify', dependsOn: [] },
+            { agent: 'claude', title: '비-GUI 검증', instruction: '로그 분석', computerUse: false, phase: 'verify', dependsOn: [] },
+          ],
+        });
+      }
+      if (opts.stage === 'work') {
+        const start = Date.now();
+        if (opts.computerUse) {
+          activeGui += 1;
+          maxConcurrentGui = Math.max(maxConcurrentGui, activeGui);
+          await new Promise(r => setTimeout(r, 80));
+          activeGui -= 1;
+          guiWindows.push({ id, start, end: Date.now() });
+        } else {
+          await new Promise(r => setTimeout(r, 80));
+          claudeWindow = { start, end: Date.now() };
+        }
+        return JSON.stringify({ message: `${id} 완료`, status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '요약 완료' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-cu-mutex', name: 'cu-mutex', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], parallelWorktrees: false, computerUse: true, autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '동시 검증 테스트', mode: 'work', computerUse: true });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(room.run.status, 'done');
+  assert.equal(maxConcurrentGui, 1, 'computerUse 과제끼리는 뮤텍스로 동시에 1개만 실행된다');
+  assert.ok(claudeWindow && guiWindows.length === 2);
+  const overlapped = guiWindows.some(w => claudeWindow.start < w.end && w.start < claudeWindow.end);
+  assert.equal(overlapped, true, '비-computerUse 과제는 GUI 과제와 동시에 실행된다');
 });
 

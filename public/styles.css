@@ -2084,6 +2084,21 @@ input[type="checkbox"][role="switch"]:disabled,
   color: var(--muted);
   border: 1px solid var(--line);
 }
+.inline-plan-exec {
+  font-size: var(--text-min);
+  font-weight: 620;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.inline-plan-exec.is-parallel {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+}
 .inline-plan-instruction {
   margin: 0;
   padding-left: 26px;

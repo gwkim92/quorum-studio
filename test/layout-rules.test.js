@@ -190,3 +190,9 @@ test('사이드바 하단 도구 배지는 절대 위치로 아이콘을 덮지 
     assert.doesNotMatch(src, /innerHTML|\.style\./, `${file} must satisfy strict CSP (no innerHTML or .style.)`);
   }
 });
+
+test('인라인 계획 카드는 독립 병렬/후속 순차 배지(.inline-plan-exec.is-parallel)를 계산·표시한다', () => {
+  assert.match(app, /function inlinePlanExecutionMeta\(plan\)/);
+  assert.match(app, /function refreshInlinePlanExecBadges\(/);
+  assert.match(css, /\.inline-plan-exec\.is-parallel/);
+});

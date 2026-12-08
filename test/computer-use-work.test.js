@@ -66,7 +66,7 @@ test('스키마: 과제와 판단 결정의 computerUse는 required이고 추가
   assert.equal(schema.properties.computerUse.type, 'boolean');
   const item = schema.properties.tasks.items;
   assert.equal(item.additionalProperties, false);
-  assert.deepEqual(item.required, ['agent', 'title', 'instruction', 'computerUse', 'phase']);
+  assert.deepEqual(item.required, ['agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
   // 모든 속성이 required에 있어야 코덱 strict 스키마가 받아들입니다.
   assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort());
 
@@ -75,7 +75,7 @@ test('스키마: 과제와 판단 결정의 computerUse는 required이고 추가
   assign.app.start(second, { text: '홈 문구 고쳐 줘', mode: 'work' });
   await until(settled(second));
   const assignSchema = assign.calls.find(call => call.stage === 'assign').outputSchema;
-  assert.deepEqual(assignSchema.properties.tasks.items.required, ['agent', 'title', 'instruction', 'computerUse', 'phase']);
+  assert.deepEqual(assignSchema.properties.tasks.items.required, ['agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
   assert.match(assign.calls.find(call => call.stage === 'assign').prompt, /"computerUse":false/);
 });
 
@@ -120,7 +120,7 @@ test('결정 검증: 방에서 꺼져 있으면 모델이 true를 내도 강제�
   assert.equal(offByRoom.decision.computerOff, undefined);
 
   const onByRoom = checkDecision({ action: 'work', message: '', tasks }, { ...ctxBase, computer: ready, userComputer: true });
-  assert.deepEqual(onByRoom.decision.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['claude', true]]);
+  assert.deepEqual(onByRoom.decision.tasks.map(item => [item.agent, item.computerUse]), [['codex', true], ['claude', undefined]]);
   assert.equal(onByRoom.decision.computerOff, undefined);
 
   const off = checkDecision({ action: 'work', message: '', tasks }, { ...ctxBase, computer: { ok: false, reason: 'unavailable' }, userComputer: true });
@@ -179,13 +179,13 @@ test('작업: 방 설정이 켜져 있으면 작업 턴에 computerUse가 넘어
   assert.deepEqual(permissions, [true, false]);
   assert.deepEqual(app.mcpAllowed(room.id), []);
   const work = calls.filter(call => call.stage === 'work');
-  assert.deepEqual(work.map(call => [call.agent, call.computerUse, call.writable]), [['claude', true, true], ['codex', true, true]]);
+  assert.deepEqual(work.map(call => [call.agent, call.computerUse, call.writable]), [['claude', false, true], ['codex', true, true]]);
   assert.match(work[1].prompt, /이 과제에 한해 Codex의 컴퓨터 사용 도구/);
   assert.match(work[1].prompt, /Mac의 브라우저 앱/);
   assert.match(work[1].prompt, /실제로 열어 본 화면, 누르거나 입력한 것/);
-  assert.equal(calls.filter(call => call.computerUse).length, 2, '배정·정리 턴에는 넘어가지 않고 작업 과제에만 넘어간다');
+  assert.equal(calls.filter(call => call.computerUse).length, 1, '배정·정리·비화면 과제에는 넘어가지 않고 화면 확인 과제에만 넘어간다');
   assert.match(calls.find(call => call.stage === 'assign').prompt, /이 방은 전용 브라우저/);
-  assert.deepEqual(room.tasks.map(item => [item.agent, item.computerUse]), [['claude', true], ['codex', true]]);
+  assert.deepEqual(room.tasks.map(item => [item.agent, item.computerUse]), [['claude', undefined], ['codex', true]]);
   const result = room.messages.find(item => item.taskId === codexTask.id && item.author === 'codex');
   assert.equal(result.computerUse, true, '결과 메시지에 컴퓨터 사용 표시');
   assert.equal(codexTask.messages.find(item => item.author === 'codex').computerUse, true);

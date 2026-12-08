@@ -2475,6 +2475,94 @@ function syncPlanBanner() {
   }
 }
 
+function splitPlanWaves(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length <= 1) return list.length ? [list] : [];
+  const present = new Set(list.map(item => item.agent));
+  const completed = new Set();
+  const remaining = [...list];
+  const waves = [];
+  while (remaining.length) {
+    const ready = remaining.filter(item => {
+      const deps = Array.isArray(item.dependsOn) ? item.dependsOn.filter(dep => present.has(dep) && dep !== item.agent) : [];
+      return deps.every(dep => completed.has(dep));
+    });
+    const wave = ready.length ? ready : [remaining[0]];
+    waves.push(wave);
+    for (const item of wave) {
+      completed.add(item.agent);
+      const idx = remaining.indexOf(item);
+      if (idx >= 0) remaining.splice(idx, 1);
+    }
+  }
+  return waves;
+}
+
+function inlinePlanExecutionMeta(plan) {
+  const byId = new Map();
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
+  const checked = tasks.filter(t => inlinePlanDrafts.get(t.id)?.checked !== false);
+  const impl = checked.filter(t => t.phase !== 'verify');
+  const ver = checked.filter(t => t.phase === 'verify');
+  const implAgents = new Set(impl.map(t => t.agent));
+  const verAgents = new Set(ver.map(t => t.agent));
+  let parallelAny = false;
+
+  for (const wave of splitPlanWaves(impl)) {
+    const isParallel = wave.length > 1 && Boolean(room?.parallelWorktrees && !room.demo && room.workspace && !wave.some(t => t.computerUse));
+    if (isParallel) parallelAny = true;
+    for (const task of wave) {
+      const deps = Array.isArray(task.dependsOn) ? task.dependsOn.filter(d => implAgents.has(d) && d !== task.agent) : [];
+      if (isParallel) {
+        byId.set(task.id, { label: deps.length ? '후속 병렬' : '병렬', parallel: true });
+      } else if (deps.length) {
+        byId.set(task.id, { label: '후속 · ' + deps.map(a => people[a]?.name || a).join('·') + ' 뒤', parallel: false });
+      } else if (checked.length > 1) {
+        byId.set(task.id, { label: '순차', parallel: false });
+      }
+    }
+  }
+
+  for (const wave of splitPlanWaves(ver)) {
+    const hasNonComputer = wave.some(t => !t.computerUse);
+    const isParallel = wave.length > 1 && hasNonComputer;
+    if (isParallel) parallelAny = true;
+    for (const task of wave) {
+      const deps = Array.isArray(task.dependsOn) ? task.dependsOn.filter(d => verAgents.has(d) && d !== task.agent) : [];
+      if (isParallel) {
+        byId.set(task.id, { label: deps.length ? '후속 병렬' : '병렬', parallel: true });
+      } else if (deps.length) {
+        byId.set(task.id, { label: '후속 · ' + deps.map(a => people[a]?.name || a).join('·') + ' 뒤', parallel: false });
+      } else if (checked.length > 1) {
+        byId.set(task.id, { label: '순차', parallel: false });
+      }
+    }
+  }
+
+  const hint = parallelAny
+    ? '독립 과제는 병렬로 동시에 진행하고, 후속 과제는 선행 완료 뒤 이어집니다.'
+    : (room?.demo ? '실행할 항목을 선택하고 바로 실행해 보세요.' : '아래 하위 작업을 확인하고 실행할 항목을 고르세요.');
+  return { byId, hint };
+}
+
+function refreshInlinePlanExecBadges(plan = room?.plan) {
+  if (!plan || plan.status !== 'pending') return;
+  const { byId, hint } = inlinePlanExecutionMeta(plan);
+  const hintEl = $('inline-plan-hint');
+  if (hintEl) hintEl.textContent = hint;
+  const list = $('inline-plan-tasks');
+  if (!list) return;
+  for (const item of list.children) {
+    const execEl = item.querySelector('.inline-plan-exec');
+    if (!execEl) continue;
+    const checked = inlinePlanDrafts.get(item.dataset.planTask)?.checked !== false;
+    const info = checked ? byId.get(item.dataset.planTask) : null;
+    execEl.hidden = !info;
+    execEl.textContent = info?.label || '';
+    execEl.classList.toggle('is-parallel', Boolean(info?.parallel));
+  }
+}
+
 function syncInlinePlanControls() {
   const editBtn = $('inline-edit-plan');
   const dismissBtn = $('inline-dismiss-plan');
@@ -2486,19 +2574,14 @@ function syncInlinePlanControls() {
   dismissBtn.disabled = planSaving || running();
   approveBtn.disabled = planSaving || running() || selected === 0;
   approveBtn.textContent = selected ? '작업 ' + selected + '개 실행' : '선택한 작업 실행';
+  refreshInlinePlanExecBadges();
 }
 
 function rebuildInlinePlanTasks(plan) {
   const list = $('inline-plan-tasks');
   if (!list || !plan) return;
   const countEl = $('inline-plan-count');
-  const hintEl = $('inline-plan-hint');
   if (countEl) countEl.textContent = '하위 작업 ' + plan.tasks.length + '개';
-  if (hintEl) {
-    hintEl.textContent = room.demo
-      ? '실행할 항목을 선택하고 바로 실행해 보세요.'
-      : '아래 하위 작업을 확인하고 실행할 항목을 고르세요.';
-  }
   list.replaceChildren(...(plan.tasks || []).map((task, idx) => {
     const item = node('li', 'inline-plan-item');
     item.dataset.planTask = task.id;
@@ -2519,6 +2602,9 @@ function rebuildInlinePlanTasks(plan) {
     if (task.phase === 'implement') meta.append(node('span', 'inline-plan-tag', '구현'));
     else if (task.phase === 'verify') meta.append(node('span', 'inline-plan-tag', '검증'));
     if (task.computerUse) meta.append(node('span', 'inline-plan-tag', '컴퓨터 사용'));
+    const execBadge = node('span', 'inline-plan-exec', '');
+    execBadge.hidden = true;
+    meta.append(execBadge);
     row.append(pick, meta);
 
     let bodyNode;
@@ -2548,6 +2634,7 @@ function rebuildInlinePlanTasks(plan) {
     item.append(row, bodyNode);
     return item;
   }));
+  refreshInlinePlanExecBadges(plan);
 }
 
 function ensureInlinePlanDrafts(plan) {
