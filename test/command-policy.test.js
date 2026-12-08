@@ -251,3 +251,58 @@ test('isReadOnlyCommand and readOnly shell session allow inspection queries and 
   const mutRes = await call('touch should-not-run.txt');
   assert.equal(mutRes.status, 403);
 });
+
+test('classifyCommand and createShellService allow multiline and longer scripts in fullAccess while keeping destructive blocks', async t => {
+  const multilinePy = 'python3 -c "\nimport json\nprint(json.dumps({\'ok\': True}))\n"';
+  assert.equal(classifyCommand(multilinePy).decision, 'block');
+  assert.equal(classifyCommand(multilinePy, { full: true }).decision, 'approve');
+
+  const longScript = `node -e "${'a'.repeat(1500)}"`;
+  assert.equal(classifyCommand(longScript, { full: false }).decision, 'block');
+  assert.equal(classifyCommand(longScript, { full: true }).decision, 'approve');
+  assert.equal(classifyCommand(`node -e "${'a'.repeat(8100)}"`, { full: true }).decision, 'block');
+
+  for (const badFull of [
+    'echo ok\nrm -rf /',
+    'echo ok\ncat .env',
+    'echo ok\nsudo id',
+    'echo ok\ngit push --force origin main',
+    'echo ok\0ls',
+  ]) {
+    assert.equal(classifyCommand(badFull, { full: true }).decision, 'block', badFull);
+  }
+
+  const work = await mkdtemp(join(tmpdir(), 'quorum-full-shell-'));
+  let port = 0;
+  const service = createShellService({ endpoint: () => `http://127.0.0.1:${port}/api/shell` });
+  const srv = createServer((req, res) => service.handle(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  port = srv.address().port;
+  t.after(async () => {
+    srv.close();
+    await rm(work, { recursive: true, force: true });
+  });
+
+  const session = await service.open({
+    cwd: work,
+    fullAccess: true,
+    requestApproval: async () => true,
+  });
+  t.after(() => session.close());
+
+  const call = cmd => fetch(`http://127.0.0.1:${port}/api/shell`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ command: cmd }),
+  });
+
+  const nodeMultiline = await call('node -e "\nconsole.log(1 + 2)\n"');
+  assert.equal(nodeMultiline.status, 200);
+  const nodeJson = await nodeMultiline.json();
+  assert.equal(nodeJson.ok, true);
+  assert.match(nodeJson.text, /3/);
+
+  const badRes = await call('echo ok\nrm -rf /');
+  assert.equal(badRes.status, 403);
+});
