@@ -683,3 +683,110 @@ test('Handoff cleanup: parallel worktree handoff clears worktree metadata from b
   assert.equal(existsSync(join(repoDir, 'y.js')), true);
   assert.equal(room.tasks.every(task => !task.worktree), true, '실패 후 인계된 원본 태스크까지 worktree 메타데이터가 모두 정리된다');
 });
+
+test('Shared quota limit + no auto-switch + cross-room peer handoff (discuss, work, direct)', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-shared-lim-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-shared-lim-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+
+  let activeClaudeProfile = 'default';
+  let claudeCalls = 0;
+  const store = openStore(dataDir);
+  const futureReset = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    account(agentId) {
+      if (agentId === 'claude') return { profile: activeClaudeProfile, env: {} };
+      return { profile: 'default', env: {} };
+    },
+    async provider(id, opts) {
+      if (id === 'claude') {
+        claudeCalls += 1;
+        if (activeClaudeProfile === 'default') {
+          const err = new Error('5-hour limit reached');
+          err.quotaLimited = true;
+          err.usageLimitResetAt = futureReset;
+          throw err;
+        }
+        return opts.writable ? '개인계정 클로 완료\nHABLYU_RESULT done' : JSON.stringify({ message: '개인계정 클로 의견', questions: [] });
+      }
+      if (opts.stage === 'decide') {
+        if (opts.request.includes('구조 분석')) {
+          return JSON.stringify({
+            action: 'consult',
+            message: '안티·클로에게 확인합니다.',
+            consultations: [
+              { agent: 'anti', question: '화면 분석' },
+              { agent: 'claude', question: '설계 분석' },
+            ],
+            tasks: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+          });
+        }
+        return JSON.stringify({
+          action: 'work',
+          message: '작업 실행',
+          tasks: [{ agent: 'claude', title: '클로 몫 수정', instruction: 'shared.js 작성', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.stage === 'coordinate' || opts.stage === 'conclude') {
+        return JSON.stringify({ message: `${id} 최종 분석 결론`, questions: [], consultations: [] });
+      }
+      if (opts.stage === 'consult') {
+        return JSON.stringify({ message: `${id} 의견 분석`, questions: [] });
+      }
+      if (opts.writable) {
+        await writeFile(join(opts.cwd, 'shared.js'), `export const by = ${JSON.stringify(id)};\n`);
+        return JSON.stringify({ message: `${id} 인계 구현 완료`, status: 'done' });
+      }
+      return `${id} 응답`;
+    },
+  });
+
+  const roomA = {
+    id: 'r-lim-a', name: 'A방', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  const roomB = {
+    id: 'r-lim-b', name: 'B방', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(roomA, roomB);
+
+  // 1) Room A hits quotaLimited on claude (profile: default); no auto account switch happens!
+  collab.start(roomA, { text: '@클로 응답해봐', mode: 'discuss' });
+  await waitUntil(() => !collab.isActive(roomA.id));
+  assert.equal(activeClaudeProfile, 'default', '한도가 걸려도 계정을 자동 교체하지 않는다');
+  assert.ok(store.data.limitedProfiles?.['claude:default'], '공유 프로필 한도 캐시에 기록된다');
+  assert.equal(roomA.run.status, 'done', '유효한 다른 참여자가 이어받아 완료된다');
+  const callsAfterRoomA = claudeCalls;
+
+  // 2) Brand-new Room B immediately knows claude:default is limited across rooms:
+  //    - consult skips claude without wasting a CLI call and completes cleanly
+  collab.start(roomB, { text: '구조 분석해줘', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(roomB.id));
+  assert.equal(claudeCalls, callsAfterRoomA, '새 방에서는 한도 도달한 클로 계정을 재호출하지 않는다');
+  assert.equal(roomB.run.status, 'done');
+
+  //    - pre-flight work task assigned to claude automatically hands off to codex/anti
+  collab.start(roomB, { text: '수정 진행해', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => !collab.isActive(roomB.id));
+  assert.equal(claudeCalls, callsAfterRoomA);
+  assert.equal(roomB.run.status, 'done');
+  assert.equal(existsSync(join(repoDir, 'shared.js')), true);
+
+  // 3) Manual profile switch to 7cc4d74b unblocks claude immediately without auto-switching
+  activeClaudeProfile = '7cc4d74b';
+  collab.start(roomB, { text: '@클로 이제 돼?', mode: 'discuss' });
+  await waitUntil(() => !collab.isActive(roomB.id));
+  assert.equal(claudeCalls, callsAfterRoomA + 1, '수동 계정 전환 후 새 프로필로 클로가 즉시 호출된다');
+  assert.equal(roomB.messages.at(-1).author, 'claude');
+});

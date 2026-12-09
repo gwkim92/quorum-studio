@@ -407,3 +407,24 @@ test('roomAttention does not show failed badge when failed task was recoveredByH
   };
   assert.equal(roomAttention(unrecoveredRoom), 'failed');
 });
+
+test('roomAttention Option 2: partial discuss with usage_limit and completed coordinator conclusion shows review instead of failed', () => {
+  const discussPartialQuotaRoom = {
+    id: 'r-discuss-quota',
+    run: { id: 'run-d-1', status: 'partial', stage: '일부 응답 실패', mode: 'discuss', lastErrorClass: 'usage_limit', taskIds: [] },
+    tasks: [],
+    messages: [
+      { id: 'm1', runId: 'run-d-1', author: 'user', text: '분석해줘' },
+      { id: 'm2', runId: 'run-d-1', author: 'claude', opinion: true, relayed: true, error: true, text: '한도 도달' },
+      { id: 'm3', runId: 'run-d-1', author: 'codex', text: '최종 분석 결론입니다.' },
+    ],
+  };
+  assert.equal(roomAttention(discussPartialQuotaRoom), 'review');
+
+  // Non-quota partial discuss still shows failed
+  const nonQuotaRoom = {
+    ...discussPartialQuotaRoom,
+    run: { ...discussPartialQuotaRoom.run, lastErrorClass: 'connection' },
+  };
+  assert.equal(roomAttention(nonQuotaRoom), 'failed');
+});
