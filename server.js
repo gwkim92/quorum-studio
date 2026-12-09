@@ -1423,7 +1423,7 @@ server.on('request', async (req, res) => {
       await assertCheckoutIdle({ targetDir: room.workspace, activeRuns: collaboration.activeRuns(), operation: '작업 사본 병합', ignoreRoomId: room.id });
       const out = await mergeWorktree(room.workspace, targetDir);
       let cleaned = false;
-      if (cleanup === true && out.branch.startsWith('quorum/task-')) {
+      if (cleanup !== false && out.branch.startsWith('quorum/task-')) {
         await removeTaskWorktree(room.workspace, targetDir, out.branch);
         for (const t of room.tasks || []) {
           if (t.worktree === targetDir) delete t.worktree;
