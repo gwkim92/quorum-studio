@@ -1,4 +1,6 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
+import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
+
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
   let currentDir = '';
@@ -45,28 +47,34 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     const roomId = room.id;
     currentDir = dir;
     renderBreadcrumbs();
+    list.replaceChildren(...createSkeletonLines(4));
     try {
       const data = await api(route(roomId) + '/tree?dir=' + encodeURIComponent(dir));
       if (getRoom()?.id !== roomId) return;
       const items = [];
       if (dir) {
         const up = dir.split('/').slice(0, -1).join('/');
-        const backBtn = button('code-entry is-dir', undefined, () => loadTree(up));
-        backBtn.append(node('span', 'code-entry-badge', 'DIR'), node('span', 'code-entry-name', '..'));
+        const backBtn = button('code-entry is-dir us-tree-row', undefined, () => loadTree(up));
+        backBtn.append(createTreeIcon('chevron', true), createTreeIcon('dir', true), node('span', 'code-entry-name', '..'));
         const backLi = node('li');
         backLi.append(backBtn);
         items.push(backLi);
       }
       for (const entry of data.entries || []) {
         const li = node('li');
-        const btn = button('code-entry ' + (entry.kind === 'dir' ? 'is-dir' : 'is-file'), undefined, () => {
-          if (entry.kind === 'dir') loadTree(entry.path);
+        const isDir = entry.kind === 'dir';
+        const btn = button('code-entry us-tree-row ' + (isDir ? 'is-dir' : 'is-file'), undefined, () => {
+          if (isDir) loadTree(entry.path);
           else loadFile(entry.path, 1, 0);
         });
-        btn.classList.toggle('is-active', entry.kind === 'file' && entry.path === currentFile);
-        const badge = node('span', 'code-entry-badge', entry.kind === 'dir' ? 'DIR' : 'FILE');
+        btn.classList.toggle('is-active', !isDir && entry.path === currentFile);
+        if (isDir) {
+          btn.append(createTreeIcon('chevron', false), createTreeIcon('dir', false));
+        } else {
+          btn.append(createTreeIcon('file', false));
+        }
         const name = node('span', 'code-entry-name', entry.name);
-        btn.append(badge, name);
+        btn.append(name);
         li.append(btn);
         items.push(li);
       }
@@ -90,12 +98,21 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     head.hidden = false;
     head.replaceChildren(node('code', 'code-file-path', filePath));
     viewer.hidden = false;
-    viewer.replaceChildren(node('p', 'field-hint code-empty', '파일을 읽는 중…'));
+    const loadingList = node('ul', 'us-skeleton-list');
+    loadingList.replaceChildren(...createSkeletonLines(5));
+    viewer.replaceChildren(loadingList);
     try {
       const data = await api(`${route(roomId)}/file?path=${encodeURIComponent(filePath)}&start=${reqStart}&end=${reqEnd}`);
       if (getRoom()?.id !== roomId) return;
       const meta = node('span', 'field-hint', `${data.startLine}–${data.endLine} / ${data.totalLines}줄`);
-      const navControls = [];
+      const fileSourceText = (data.lines || []).map(row => row.text || '').join('\n');
+      const copyFileBtn = createCopyIconButton({
+        getText: () => fileSourceText,
+        label: '코드 복사',
+        copiedLabel: '복사됨',
+        className: 'quiet-button us-copy-btn',
+      });
+      const navControls = [copyFileBtn];
       if (typeof onPrefillDraft === 'function') {
         navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(`${data.path} 파일에 대해 질문: `)));
       }

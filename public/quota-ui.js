@@ -1,4 +1,5 @@
 // 토큰·컨텍스트 요약, 에이전트 할당량 패널, 데스크톱 알림 도우미입니다.
+import { createQuotaRing } from './uistacks-ui.js';
 
 export function formatTokens(value) {
   if (!Number.isFinite(value) || value < 0) return '';
@@ -35,11 +36,19 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
     } else {
       const items = node('ul', 'quota-list');
       for (const quota of matches) {
-        const row = node('li');
+        const row = node('li', 'quota-row');
         const info = node('div', 'quota-line');
-        if (quota.label) info.append(node('span', '', quota.label));
+        const pct = Number(quota.remaining);
+        const level = quota.disabled ? 'muted' : pct <= 15 ? 'danger' : pct <= 35 ? 'warn' : 'ok';
+        const labelWrap = node('div', 'quota-label-wrap');
+        if (!quota.disabled && Number.isFinite(pct)) {
+          labelWrap.append(createQuotaRing(pct, { size: 28, stroke: 3, level }));
+        }
+        if (quota.label) labelWrap.append(node('span', '', quota.label));
+        info.append(labelWrap);
         const state = quota.disabled ? '사용 불가' : quantity.format(quota.remaining) + '% 남음';
-        info.append(node('strong', '', state));
+        const stateEl = node('strong', 'quota-pct is-' + level, state);
+        info.append(stateEl);
         row.append(info);
         if (!quota.disabled) {
           const meter = node('meter', 'quota-meter');

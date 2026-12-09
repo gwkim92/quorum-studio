@@ -1,4 +1,5 @@
 // Orca-inspired Needs-You inbox summarizing rooms awaiting approval, reply, plan review, or failure recovery (strict CSP safe).
+import { createStatusIcon } from './uistacks-ui.js';
 
 const KIND_PRIORITY = {
   approval: 0,
@@ -70,7 +71,7 @@ export function renderNeedsYouInbox({ container, rooms, activeRoomId = '', node,
     btn.className = 'needs-you-row' + (item.id === activeRoomId ? ' is-selected' : '');
     btn.title = `${item.name} — ${item.label}`;
     btn.append(
-      node('span', `needs-you-dot is-${item.kind}`),
+      createStatusIcon(item.kind, 13),
       node('span', 'needs-you-name', item.name),
       node('span', 'needs-you-badge', item.label),
     );

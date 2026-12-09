@@ -1,4 +1,17 @@
 // Sidebar project groups, Needs-You inbox wiring, session list, and room creation helpers (strict CSP safe).
+import { createStatusIcon } from './uistacks-ui.js';
+
+function sidebarStatusKind(value) {
+  if (!value) return 'queued';
+  if (['running', 'stopping'].includes(value.status)) return 'running';
+  if (value.attention === 'approval') return 'approval';
+  if (value.attention === 'failed') return 'failed';
+  if (value.attention === 'reply' || value.attention === 'review' || value.pendingPlan) return 'review';
+  if (value.status === 'done') return 'done';
+  if (value.status === 'stopped') return 'stopped';
+  if (value.status === 'partial') return 'review';
+  return 'queued';
+}
 
 function sidebarSvg(paths, className) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -44,10 +57,9 @@ export function createSidebarController({
     const room = getRoom?.();
     const link = button('room-link', undefined, () => selectRoom(value.id, { ackFailure: true }));
     link.dataset.roomId = value.id;
-    const dot = node('span', 'session-dot ' + sessionDotClass(value));
-    dot.setAttribute('aria-hidden', 'true');
+    const statusIcon = createStatusIcon(sidebarStatusKind(value), 13);
     const title = node('span', 'room-name', value.name);
-    link.append(dot, title);
+    link.append(statusIcon, title);
     const attention = attentionLabels[value.attention];
     if (['running', 'stopping'].includes(value.status)) {
       link.append(node('span', 'room-activity', '진행 중'));
@@ -234,9 +246,7 @@ export function createSidebarController({
       const label = node('span', 'project-name', group.name);
       toggle.append(chevron, folderIcon, label);
       if (collapsed && (group.hasRunning || group.urgent)) {
-        const stateDot = node('span', 'session-dot ' + (group.hasRunning ? 'is-running' : 'is-' + group.urgent));
-        stateDot.setAttribute('aria-hidden', 'true');
-        toggle.append(stateDot);
+        toggle.append(createStatusIcon(group.hasRunning ? 'running' : group.urgent, 13));
       }
 
       const actions = node('div', 'project-actions');

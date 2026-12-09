@@ -39,6 +39,9 @@ import {
   runDate, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStates, taskStateLabel,
 } from './ui-format.js';
+import {
+  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, ringBellButton,
+} from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
@@ -1673,8 +1676,13 @@ function renderMembers() {
 function renderTasks() {
   const tasks = room?.tasks || [];
   $('task-count').textContent = String(tasks.length);
+  const isActiveTask = task => ['queued', 'running', 'error', 'blocked', 'stopped', 'unverified'].includes(task.status);
+  const activeCount = tasks.filter(isActiveTask).length;
+  const doneCount = tasks.filter(task => task.status === 'done').length;
+  const filterCounts = { all: tasks.length, active: activeCount, done: doneCount };
+  const filterLabels = { all: '전체', active: '진행·확인', done: '완료' };
   const filtered = tasks.filter(task => {
-    if (taskFilter === 'active') return ['queued', 'running', 'error', 'blocked', 'stopped', 'unverified'].includes(task.status);
+    if (taskFilter === 'active') return isActiveTask(task);
     if (taskFilter === 'done') return task.status === 'done';
     return true;
   });
@@ -1697,7 +1705,17 @@ function renderTasks() {
   }
 
   for (const pill of document.querySelectorAll('#task-filters .filter-pill')) {
-    pill.classList.toggle('is-active', pill.dataset.taskFilter === taskFilter);
+    const key = pill.dataset.taskFilter;
+    pill.classList.toggle('is-active', key === taskFilter);
+    const n = filterCounts[key] ?? 0;
+    const chipSig = `${key}:${n}`;
+    if (pill.dataset.chipSig !== chipSig) {
+      pill.dataset.chipSig = chipSig;
+      pill.replaceChildren(
+        node('span', 'us-chip-label', filterLabels[key] || pill.textContent),
+        node('span', 'us-chip-count', String(n)),
+      );
+    }
   }
 
   const list = $('tasks');
@@ -1711,8 +1729,9 @@ function renderTasks() {
   list.replaceChildren(...recent.map(({ task, last }) => {
     const row = button('task-card', undefined, () => openTaskSplit(task.id));
     row.dataset.taskId = task.id;
-    const mark = node('span', 'task-mark' + (retryable.has(task.status) ? ' needs-review' : ''), task.status === 'done' ? '✓' : retryable.has(task.status) ? '!' : '↳');
+    const mark = node('span', 'task-mark' + (retryable.has(task.status) ? ' needs-review' : ''));
     mark.setAttribute('aria-hidden', 'true');
+    mark.append(createStatusIcon(task.status, 14));
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
     // 메타(5C2)는 [담당 · 상태 · 모델][·][시각] 한 줄입니다. 넘치면 styles.css가 앞 묶음만 말줄임하고 시각은 남깁니다. 전체는 title로 봅니다.
@@ -1741,21 +1760,38 @@ function renderTasks() {
   if (focused) list.querySelector('.' + focused.role + '[data-task-id="' + CSS.escape(focused.id) + '"]')?.focus({ preventScroll: true });
 }
 
+function approvalTraceHistory(request, task) {
+  const runId = room?.run?.id;
+  const entries = [...(room?.entries || []), ...(task?.messages || [])];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i];
+    if (!e || !Array.isArray(e.trace) || !e.trace.length) continue;
+    if (runId && e.runId && e.runId !== runId) continue;
+    if (request.agent && e.author !== request.agent) continue;
+    if (request.taskId && e.taskId && e.taskId !== request.taskId) continue;
+    return e.trace.slice(-4);
+  }
+  return [];
+}
+
 function renderMcpPermissions(container, taskId) {
   const area = $(container);
   const requests = running() ? (room.run.mcpPermissions || []).filter(request => !taskId || request.taskId === taskId) : [];
   area.hidden = requests.length === 0;
-  const signature = requests.map(request => request.id).join();
+  const signature = requests.map(request => {
+    const task = taskById(request.taskId);
+    return `${request.id}:${approvalTraceHistory(request, task).length}`;
+  }).join();
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
   const roomId = room?.id;
   area.replaceChildren(...requests.map(request => {
     const card = node('div', 'mcp-permission');
-    const info = node('div');
+    const info = node('div', 'us-approval-body');
     const agent = people[request.agent]?.name || '참여자';
     const task = taskById(request.taskId);
     const titleRow = node('div', 'mcp-permission-title-row');
-    titleRow.append(node('span', 'mcp-badge', '승인 필요'));
+    titleRow.append(createStatusIcon('approval', 14), node('span', 'mcp-badge', '승인 필요'));
     if (request.kind === 'computer') {
       titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.tool));
@@ -1764,6 +1800,27 @@ function renderMcpPermissions(container, taskId) {
       info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));
     }
     if (!taskId && task) info.append(node('p', 'field-hint', task.title));
+    const traceHistory = approvalTraceHistory(request, task);
+    if (traceHistory.length) {
+      const historyBox = document.createElement('details');
+      historyBox.className = 'us-approval-history';
+      const summary = node('summary', 'us-approval-history-summary', `이전 실행 단계 ${traceHistory.length}건`);
+      const timeline = node('ul', 'us-timeline-list trace-list');
+      timeline.replaceChildren(...traceHistory.map(ev => {
+        const li = node('li', 'trace-item us-timeline-item');
+        const dot = node('span', 'trace-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        li.append(dot, node('span', 'trace-label', ev.label || '단계'));
+        if (ev.detail) {
+          const detail = node('span', 'trace-detail', ev.detail);
+          detail.title = ev.detail;
+          li.append(detail);
+        }
+        return li;
+      }));
+      historyBox.append(summary, timeline);
+      info.append(historyBox);
+    }
     const error = node('p', 'form-error');
     error.setAttribute('role', 'alert');
     info.append(error);
@@ -1942,16 +1999,24 @@ function taskProgress(task) {
 function renderLiveProgress() {
   const panel = $('room-progress');
   const list = $('run-live-agents');
+  const railHost = $('run-live-rail');
   const run = running() ? room.run : undefined;
   const accepted = awaitingRun();
   panel.hidden = !room || (!run && !sending && !accepted);
-  if (panel.hidden) return;
+  if (panel.hidden) {
+    if (railHost) railHost.hidden = true;
+    return;
+  }
   statusText($('run-live-stage'), liveStageText(run?.stage) || (accepted ? '요청 접수 · 실행 상태 확인 중' : '요청 보내는 중'));
   const duration = $('run-live-elapsed');
   duration.dataset.age = 'run';
   duration.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
   // 과제를 나눈 실행이면 과제마다 한 줄(담당 · 과제 제목 · 지금 하는 일)이고, 머리줄에 '과제 2/3'을 둡니다.
   const tasks = run ? runTasks(run, room.tasks) : [];
+  if (railHost) {
+    railHost.hidden = false;
+    renderGenerationRail(railHost, { run, tasks, active: Boolean(run || sending || accepted) });
+  }
   const count = $('run-live-count');
   statusText(count, taskCount(tasks));
   count.hidden = !count.textContent;
@@ -3337,6 +3402,7 @@ function render(force = false) {
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
+  roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
   renderFullAccessToggle();
   renderGhAccountControls();
@@ -3561,7 +3627,12 @@ function connectRoom(id) {
     const prevAwait = Boolean(room?.run?.awaitingReply);
     const prevPerms = room?.run?.mcpPermissions?.length || 0;
     const wasRunning = Boolean(room?.run);
-    maybeNotify(room, nextRoom, notifyEnabled, { onToast: showAppToast });
+    maybeNotify(room, nextRoom, notifyEnabled, {
+      onToast: toast => {
+        showAppToast(toast);
+        ringBellButton($('toggle-notify'));
+      },
+    });
     if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial'].includes(nextRoom.run?.status)) {
       soundUi?.playCompletion?.();
     } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
@@ -4486,6 +4557,26 @@ const searchUi = createSearchController({
   },
 });
 const soundUi = createSoundController();
+const roomTitleEdit = attachInlineTitleEdit({
+  titleEl: $('room-title'),
+  canEdit: () => Boolean(room && !room.demo && !sending && !running()),
+  getCurrentName: () => room?.name || '',
+  onSave: async nextName => {
+    const res = await saveRoomSettings({ name: nextName });
+    if (res?.ok && res.room) {
+      updateRoomSummary({
+        id: res.room.id,
+        name: res.room.name,
+        workspace: res.room.workspace,
+        demo: false,
+        coordinator: res.room.coordinator || 'codex',
+        status: res.room.run?.status,
+        pendingPlan: res.room.plan?.status === 'pending',
+      });
+      showAppToast({ kind: 'done', title: '방 이름 변경됨', body: res.room.name });
+    }
+  },
+});
 ghAccountUi = createGhAccountController({
   $, api,
   getRoom: () => room,

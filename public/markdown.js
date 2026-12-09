@@ -1,6 +1,7 @@
 import MarkdownIt from './markdown-it.js';
 import { configureMarkdown, pathBreakParts } from './markdown-text.js';
 import { fileRefSuffix } from './markdown-text.js';
+import { createCopyIconButton } from './uistacks-ui.js';
 
 export async function copyText(source) {
   try {
@@ -59,22 +60,12 @@ export function renderMarkdown(container, text) {
     const label = document.createElement('span');
     label.className = 'code-lang';
     label.textContent = lang;
-    const copyButton = document.createElement('button');
-    copyButton.type = 'button';
-    copyButton.className = 'code-copy quiet-button';
-    copyButton.textContent = '복사';
-    let timer;
-    copyButton.addEventListener('click', async () => {
-      const source = code ? code.textContent : pre.textContent;
-      if (!await copyText(source)) return;
-      copyButton.textContent = '복사됨 ✓';
-      copyButton.classList.add('copied');
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        copyButton.textContent = '복사';
-        copyButton.classList.remove('copied');
-      }, 1500);
+    const copyButton = createCopyIconButton({
+      getText: () => (code ? code.textContent : pre.textContent),
+      copyFn: copyText,
     });
+    copyButton.className = 'code-copy quiet-button';
+    copyButton.classList.add('us-copy-btn');
     header.append(label, copyButton);
     pre.replaceWith(block);
     block.append(header, pre);

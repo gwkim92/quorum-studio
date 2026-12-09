@@ -23,7 +23,7 @@ import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { classifyCommand, createShellService } from './lib/command-policy.js';
 import { listGhAccounts, resolveGhToken, validGhAccount } from './lib/gh-accounts.js';
-import { discoverLocalMcpServers, openMcpRegistry, sanitizeServerForClient } from './lib/mcp-registry.js';
+import { discoverLocalMcpServers, openMcpRegistry, RECOMMENDED_MCP_PRESETS, sanitizeServerForClient } from './lib/mcp-registry.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { createTurnProtocolService } from './lib/turn-protocol-mcp.js';
 import { createProviderSessionPool } from './lib/provider-session-pool.js';
@@ -135,6 +135,7 @@ const staticFiles = new Map([
   ['/sound-ui.js', [join(publicDir, 'sound-ui.js'), 'text/javascript; charset=utf-8']],
   ['/git-quickbar-ui.js', [join(publicDir, 'git-quickbar-ui.js'), 'text/javascript; charset=utf-8']],
   ['/terminal-drawer-ui.js', [join(publicDir, 'terminal-drawer-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/uistacks-ui.js', [join(publicDir, 'uistacks-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -654,7 +655,7 @@ server.on('request', async (req, res) => {
       return json(res, 200, await listGhAccounts());
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/discover') {
       const { servers: found } = await discoverLocalMcpServers();
@@ -665,7 +666,7 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/mcp/servers') {
       const input = await body(req);
       mcpRegistry.upsert(input);
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
     }
     const mcpAction = /^\/api\/mcp\/servers\/([a-zA-Z0-9_-]{1,48})\/(toggle|delete)$/u.exec(url.pathname);
     if (mcpAction && req.method === 'POST') {
@@ -676,7 +677,7 @@ server.on('request', async (req, res) => {
       } else {
         mcpRegistry.remove(name);
       }
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
     }
     if (req.method === 'POST' && url.pathname === '/api/mcp/import') {
       const input = await body(req);
@@ -684,7 +685,7 @@ server.on('request', async (req, res) => {
       const names = Array.isArray(input.names) ? new Set(input.names.map(v => String(v))) : null;
       const picked = names ? found.filter(item => names.has(item.name)) : found;
       const imported = mcpRegistry.importMany(picked);
-      return json(res, 200, { imported, servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount() });
+      return json(res, 200, { imported, servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
     }
     if (req.method === 'GET' && url.pathname === '/api/computer/status') {
       if (!computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');

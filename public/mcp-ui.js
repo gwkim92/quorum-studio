@@ -30,6 +30,7 @@ function formatPairsText(map) {
 
 export function createMcpController({ $, node, button, openModal, togglePanel, statusText, api }) {
   let servers = [];
+  let presets = [];
   let discovered = [];
   let editingName = '';
   let busy = false;
@@ -170,9 +171,65 @@ export function createMcpController({ $, node, button, openModal, togglePanel, s
     list.replaceChildren(...rows);
   }
 
+  function renderPresets() {
+    const section = $('mcp-presets-section');
+    const list = $('mcp-presets-list');
+    if (!section || !list) return;
+    section.hidden = !presets.length;
+    if (!presets.length) {
+      list.replaceChildren();
+      return;
+    }
+    const rows = presets.map(preset => {
+      const li = node('li', 'storage-backup-item mcp-server-item');
+      const meta = node('div', 'mcp-server-meta');
+      const head = node('div', 'mcp-server-head');
+      head.append(
+        node('strong', 'mcp-server-name', preset.label || preset.name),
+        node('span', 'tag mcp-transport-pill', String(preset.transport || 'http').toUpperCase()),
+      );
+      if (preset.free) head.append(node('span', 'tag is-valid', '무료'));
+      meta.append(head);
+      if (preset.description) meta.append(node('span', 'field-hint', preset.description));
+      if (preset.url) meta.append(node('code', 'mcp-server-endpoint', preset.url));
+
+      const exists = servers.some(s => s.name === preset.name);
+      const actions = node('div', 'mcp-server-actions');
+      const addBtn = button(exists ? 'quiet-button' : 'secondary', exists ? '등록됨' : '바로 추가', () => installPreset(preset));
+      addBtn.disabled = busy || exists;
+      actions.append(addBtn);
+      li.append(meta, actions);
+      return li;
+    });
+    list.replaceChildren(...rows);
+  }
+
+  async function installPreset(preset) {
+    if (!preset || busy) return;
+    setBusy(true);
+    statusText($('mcp-error'), '');
+    try {
+      const payload = {
+        name: preset.name,
+        transport: preset.transport || 'http',
+        url: preset.url,
+        enabled: true,
+      };
+      const res = await api('/api/mcp/servers', payload);
+      applyState(res);
+      statusText($('mcp-status'), `'${preset.name}' 무료 공용 MCP를 등록했습니다. 다음 요청부터 3사 에이전트에 연결됩니다.`);
+    } catch (error) {
+      statusText($('mcp-error'), error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function applyState(res) {
     servers = Array.isArray(res?.servers) ? res.servers : [];
+    if (Array.isArray(res?.presets)) presets = res.presets;
     updateBadge(res?.enabledCount);
+    renderPresets();
     renderServerList();
     if (!$('mcp-discover-section')?.hidden) renderDiscovered();
   }
