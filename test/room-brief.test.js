@@ -386,3 +386,24 @@ test('acknowledgeFailure clears sidebar failed badge for that run without hiding
   assert.equal(app.acknowledgeFailure(room), true);
   assert.equal(roomAttention(room), undefined);
 });
+
+test('roomAttention does not show failed badge when failed task was recoveredByHandoff', () => {
+  const recoveredRoom = {
+    id: 'r-handoff',
+    run: { id: 'run-ok', status: 'done', mode: 'team', taskIds: ['t-fail', 't-handoff'] },
+    tasks: [
+      { id: 't-fail', status: 'error', recoveredByHandoff: true },
+      { id: 't-handoff', status: 'done', handoffFrom: 't-fail' },
+    ],
+  };
+  assert.equal(roomAttention(recoveredRoom), undefined);
+
+  const unrecoveredRoom = {
+    ...recoveredRoom,
+    tasks: [
+      { id: 't-fail', status: 'error' },
+      { id: 't-handoff', status: 'done', handoffFrom: 't-fail' },
+    ],
+  };
+  assert.equal(roomAttention(unrecoveredRoom), 'failed');
+});
