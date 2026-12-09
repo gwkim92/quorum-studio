@@ -196,3 +196,12 @@ test('인라인 계획 카드는 독립 병렬/후속 순차 배지(.inline-plan
   assert.match(app, /function refreshInlinePlanExecBadges\(/);
   assert.match(css, /\.inline-plan-exec\.is-parallel/);
 });
+
+test('상단 헤더·브랜치 배지·진행자 선택·사이드바 열기 버튼 레이아웃 회귀 방지', () => {
+  assert.match(css, /\.icon-button\.sidebar-open-btn \{ display: none; \}/);
+  assert.match(css, /body\.sidebar-collapsed \.icon-button\.sidebar-open-btn \{/);
+  assert.match(css, /\.select-chevron > select::picker-icon \{ display: none; \}/);
+  assert.match(rule(css, '.git-branch-name'), /text-overflow: ellipsis;/);
+  assert.match(rule(css, '.git-dirty-badge'), /flex: none;[\s\S]*font-size: var\(--text-min\);/);
+  assert.match(css, /\.gh-account-toggle\s*\{[^}]*overflow:\s*hidden;/);
+});

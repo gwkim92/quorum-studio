@@ -185,6 +185,25 @@ function clientRoom(room) {
 }
 
 const publishedSummaries = new Map();
+function closeStream(stream) {
+  if (!stream) return;
+  streams.delete(stream);
+  if (stream.ping) {
+    clearInterval(stream.ping);
+    stream.ping = null;
+  }
+}
+
+function sendStream(stream, frame) {
+  if (!stream?.res) {
+    closeStream(stream);
+    return false;
+  }
+  const ok = streamBudget.write(stream.res, frame);
+  if (!ok) closeStream(stream);
+  return ok;
+}
+
 function broadcast(room) {
   const roomData = JSON.stringify(clientRoom(room));
   const seq = store.appendEvent?.(room.id, 'room', roomData) || 0;
@@ -193,9 +212,9 @@ function broadcast(room) {
   const changed = publishedSummaries.get(room.id) !== summary;
   if (changed) publishedSummaries.set(room.id, summary);
   const summaryEvent = changed ? 'event: room-summary\ndata: ' + summary + '\n\n' : '';
-  for (const stream of streams) {
-    if (stream.roomId === room.id && !streamBudget.write(stream.res, event)) continue;
-    if (summaryEvent) streamBudget.write(stream.res, summaryEvent);
+  for (const stream of [...streams]) {
+    if (stream.roomId === room.id && !sendStream(stream, event)) continue;
+    if (summaryEvent) sendStream(stream, summaryEvent);
   }
 }
 
@@ -203,17 +222,17 @@ function broadcastDelta(roomId, payload) {
   const data = JSON.stringify(payload);
   const seq = store.appendEvent?.(roomId, 'room-delta', data) || 0;
   const event = (seq ? `id: ${seq}\n` : '') + 'event: room-delta\ndata: ' + data + '\n\n';
-  for (const stream of streams) {
+  for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
-    streamBudget.write(stream.res, event);
+    sendStream(stream, event);
   }
 }
 
 function broadcastDaemons(roomId, daemons) {
   const event = 'event: room-daemons\ndata: ' + JSON.stringify({ daemons }) + '\n\n';
-  for (const stream of streams) {
+  for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
-    streamBudget.write(stream.res, event);
+    sendStream(stream, event);
   }
 }
 
@@ -228,9 +247,9 @@ function broadcastBrowser(roomId, payload) {
       : payload;
   if (next) latestBrowserLive.set(roomId, next);
   const event = 'event: room-browser\ndata: ' + JSON.stringify(next || payload) + '\n\n';
-  for (const stream of streams) {
+  for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
-    streamBudget.write(stream.res, event);
+    sendStream(stream, event);
   }
 }
 
@@ -238,15 +257,15 @@ function broadcastRoomDeleted(id) {
   publishedSummaries.delete(id);
   latestBrowserLive.delete(id);
   const event = 'event: room-deleted\ndata: ' + JSON.stringify({ id }) + '\n\n';
-  for (const stream of streams) {
-    streamBudget.write(stream.res, event);
+  for (const stream of [...streams]) {
+    sendStream(stream, event);
   }
 }
 
 function broadcastStorage(state) {
   const event = 'event: storage\ndata: ' + JSON.stringify(state) + '\n\n';
-  for (const stream of streams) {
-    streamBudget.write(stream.res, event);
+  for (const stream of [...streams]) {
+    sendStream(stream, event);
   }
 }
 
@@ -1061,8 +1080,14 @@ server.on('request', async (req, res) => {
       return json(res, 200, { artifacts: Array.isArray(room.artifacts) ? room.artifacts : [] });
     }
     if (req.method === 'GET' && action === 'events') {
+      const stream = { res, roomId: room.id, ping: null };
+      const cleanup = () => closeStream(stream);
+      res.on('error', cleanup);
+      res.on('close', cleanup);
+      req.on('close', cleanup);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
-      res.write('event: server-info\ndata: ' + JSON.stringify({ version: appVersion, startedAt }) + '\n\n');
+      const writeInit = frame => streamBudget.write(res, frame);
+      if (!writeInit('event: server-info\ndata: ' + JSON.stringify({ version: appVersion, startedAt }) + '\n\n')) return;
       const rawLastEventId = req.headers['last-event-id'] || url.searchParams.get('lastEventId') || '';
       const lastEventId = Number(rawLastEventId);
       const replay = Number.isInteger(lastEventId) && lastEventId > 0 && store.eventsSince
@@ -1070,24 +1095,23 @@ server.on('request', async (req, res) => {
         : { ok: false, events: [] };
       if (replay.ok) {
         for (const item of replay.events) {
-          res.write(`id: ${item.seq}\nevent: ${item.event}\ndata: ${item.data}\n\n`);
+          if (!writeInit(`id: ${item.seq}\nevent: ${item.event}\ndata: ${item.data}\n\n`)) return;
         }
       } else {
-        res.write('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n');
+        if (!writeInit('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n')) return;
       }
-      res.write('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n');
+      if (!writeInit('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n')) return;
       if (daemon) {
         const list = daemon.listByRoom(room.id);
-        if (list.length) res.write('event: room-daemons\ndata: ' + JSON.stringify({ daemons: list }) + '\n\n');
+        if (list.length && !writeInit('event: room-daemons\ndata: ' + JSON.stringify({ daemons: list }) + '\n\n')) return;
       }
       const liveBrowser = latestBrowserLive.get(room.id);
-      if (liveBrowser) {
-        res.write('event: room-browser\ndata: ' + JSON.stringify(liveBrowser) + '\n\n');
-      }
-      const stream = { res, roomId: room.id };
+      if (liveBrowser && !writeInit('event: room-browser\ndata: ' + JSON.stringify(liveBrowser) + '\n\n')) return;
+      if (res.writableEnded || res.destroyed) return;
       streams.add(stream);
-      const ping = setInterval(() => res.write('event: ping\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n'), 20000);
-      res.on('close', () => { streams.delete(stream); clearInterval(ping); });
+      stream.ping = setInterval(() => {
+        sendStream(stream, 'event: ping\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n');
+      }, 20000);
       return;
     }
 
@@ -1688,7 +1712,10 @@ async function shutdown() {
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
   const browsersClosed = browser?.closeAll();
-  for (const stream of streams) stream.res.end();
+  for (const stream of [...streams]) {
+    closeStream(stream);
+    try { stream.res.end(); } catch {}
+  }
   server.closeIdleConnections?.();
   const force = setTimeout(() => {
     server.closeAllConnections?.();

@@ -327,7 +327,7 @@ body.sidebar-collapsed.inspector-collapsed .layout { grid-template-columns: 0 mi
 body.inspector-preview-wide:not(.inspector-collapsed) .layout { --inspector-width: clamp(440px, 38vw, 680px); }
 body.sidebar-collapsed .sidebar { overflow: hidden; width: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 body.inspector-collapsed .inspector { overflow: hidden; width: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
-body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: center; justify-content: center; }
+body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; align-items: center; justify-content: center; }
 
 /* Left Navigation Rail */
 .sidebar {
@@ -623,10 +623,10 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   width: 100%;
   min-height: 29px;
-  padding: 4px 5px;
+  padding: 4px 3px;
   border: 1px solid var(--sidebar-border);
   border-radius: 7px;
   background: var(--surface);
@@ -639,8 +639,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .storage-icon { width: 13px; height: 13px; flex: none; display: block; }
 .sidebar-utility-dock .sidebar-badge {
   flex: none;
-  min-width: 18px;
-  padding: 0 5px;
+  min-width: 16px;
+  padding: 0 4px;
   line-height: 1.35;
   border-radius: 999px;
   font-size: var(--text-min);
@@ -711,7 +711,7 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .workspace-head > .sidebar-open-btn { grid-area: menu; margin-right: 6px; }
 .workspace-head > .workspace-title { grid-area: title; margin-right: 10px; }
 .workspace-head > .workspace-actions { grid-area: actions; }
-.sidebar-open-btn { display: none; }
+.icon-button.sidebar-open-btn { display: none; }
 .workspace-title { min-width: 0; }
 .title-line { display: flex; align-items: baseline; gap: 0 8px; flex-wrap: nowrap; min-width: 0; }
 .title-line h1 {
@@ -728,7 +728,8 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
 .tag { font-size: var(--text-min); font-weight: 700; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
 .tag-demo { color: var(--accent-ink); background: var(--accent-wash); border: 1px solid var(--accent-border); }
 .git-branch-pill {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -739,11 +740,11 @@ body.sidebar-collapsed .sidebar-open-btn { display: inline-flex; align-items: ce
   background: var(--surface-2);
   border: 1px solid var(--line);
   color: var(--body);
-  max-width: 180px;
+  max-width: 220px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
+.git-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-branch-pill svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
 /* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다.
    그래도 자리가 모자라면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남습니다(5차 B). 폴더일 때만(.is-path, 체험 안내·오류 문장은 그대로) 줄이는 방향을 오른쪽→왼쪽(rtl)으로 두고,
@@ -1723,7 +1724,9 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
    select에는 ::after를 그릴 수 없고, CSP(img-src 'self') 때문에 data: 그림도 쓸 수 없으며, 1.5px 테두리는 1px로 내려 그려지므로
    체크박스 표시처럼 clip-path 다각형으로 그립니다(꺾쇠 가로 약 7px). 꺾쇠는 누르는 동작을 막지 않습니다. */
 .select-chevron { position: relative; display: inline-flex; align-items: center; min-width: 0; }
-.select-chevron > select { appearance: none; -webkit-appearance: none; padding-right: 24px; }
+.select-chevron > select { appearance: none; -webkit-appearance: none; background-image: none; padding-right: 24px; }
+.select-chevron > select::picker-icon { display: none; }
+.select-chevron > select::-ms-expand { display: none; }
 .select-chevron::after {
   content: "";
   position: absolute;
@@ -1765,7 +1768,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   gap: 6px 8px;
   border-top: 0;
 }
-.composer-left-tools { display: flex; flex: none; align-items: center; gap: 6px; }
+.composer-left-tools { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; }
 .mention-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 /* 모드 칸과 전송 버튼은 한 덩어리로 묶어 어느 폭에서도 같은 줄에 둡니다. */
 .send-controls { display: flex; flex: none; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; }
@@ -2868,7 +2871,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-body { left: 4px; right: 4px; }
 }
 @media (max-width: 880px) {
-  .layout, body.sidebar-collapsed .layout, body.inspector-collapsed .layout, body.sidebar-collapsed.inspector-collapsed .layout { grid-template-columns: 204px minmax(0, 1fr); }
+  .layout, body.inspector-collapsed .layout { grid-template-columns: 224px minmax(0, 1fr); }
+  body.sidebar-collapsed .layout, body.sidebar-collapsed.inspector-collapsed .layout { grid-template-columns: 0 minmax(0, 1fr); }
   .inspector, body.inspector-collapsed .inspector { display: none; position: fixed; inset: 0 0 0 auto; width: min(360px, 92vw); padding: 0; border-left: 1px solid var(--line); opacity: 1; pointer-events: auto; box-shadow: var(--shadow-lg); }
   .inspector-resizer { display: none; }
   .inspector-toggle { display: inline-grid; }
@@ -2884,7 +2888,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .project-actions { opacity: 1; }
   .project-toggle { min-height: 36px; }
   .project-action-btn { width: 32px; height: 32px; }
-  .sidebar-open-btn, .mobile-only { display: inline-block; }
+  .icon-button.sidebar-open-btn, .mobile-only { display: inline-flex; align-items: center; justify-content: center; }
   .sidebar-collapse-btn { display: none; }
   .workspace-header { padding: 6px 12px; }
   .workspace-head > .workspace-title { margin-right: 6px; }
@@ -3297,8 +3301,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 
 .gh-account-toggle {
   anchor-name: --gh-account-trigger;
-  display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; max-width: 132px; white-space: nowrap;
-  height: 32px; padding: 0 9px 0 9px; border: 1px solid var(--line-strong); border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; max-width: 132px; overflow: hidden; white-space: nowrap;
+  height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 999px;
   background: var(--surface-2); color: var(--body); font-size: 12px; font-weight: 650; cursor: pointer;
   transition: border-color .15s, background .15s, color .15s;
 }
@@ -3308,8 +3312,12 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .gh-account-toggle.is-custom {
   border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink);
 }
-.gh-account-icon { flex: none; opacity: .85; }
-#composer-gh-account-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-account-icon, .gh-account-toggle .full-access-chevron { flex: none; opacity: .85; }
+#composer-gh-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 820px) {
+  .composer-toolbar { flex-wrap: wrap; }
+  .gh-account-toggle { max-width: 112px; gap: 4px; padding: 0 8px; }
+}
 .gh-account-menu:not(:popover-open) { display: none; }
 .gh-account-menu:popover-open {
   position: fixed;
@@ -3944,7 +3952,8 @@ button.git-branch-pill {
 }
 button.git-branch-pill:hover { background: var(--surface-hover); border-color: var(--line-strong); }
 .git-dirty-badge {
-  font-size: 11px;
+  flex: none;
+  font-size: var(--text-min);
   font-weight: 600;
   color: var(--amber);
 }

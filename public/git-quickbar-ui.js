@@ -121,7 +121,7 @@ export function createGitQuickbarController({
     const sig = `${gitInfo.branch}:${dirty}`;
     if (pill.dataset.branch !== sig) {
       pill.dataset.branch = sig;
-      const nodes = [svgIcon('branch'), document.createTextNode(gitInfo.branch)];
+      const nodes = [svgIcon('branch'), node('span', 'git-branch-name', gitInfo.branch)];
       if (dirty > 0) nodes.push(node('span', 'git-dirty-badge', `±${dirty}`));
       pill.replaceChildren(...nodes);
     }

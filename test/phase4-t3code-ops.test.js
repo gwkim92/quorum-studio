@@ -111,6 +111,17 @@ test('runtime diagnostics, event-loop monitor, and stream budget track metrics a
   assert.equal(closed, true);
   assert.equal(budget.stats().backpressureDrops, 1);
 
+  assert.equal(budget.write({ writableEnded: true, write() { throw Error('should not write'); } }, 'x'), false);
+  assert.equal(budget.write({ destroyed: true, write() { throw Error('should not write'); } }, 'x'), false);
+  assert.equal(budget.write({ writable: false, write() { throw Error('should not write'); } }, 'x'), false);
+  let destroyedOnThrow = false;
+  assert.equal(budget.write({
+    writableLength: 0,
+    write() { throw Object.assign(Error('write after end'), { code: 'ERR_STREAM_WRITE_AFTER_END' }); },
+    destroy() { destroyedOnThrow = true; },
+  }, 'x'), false);
+  assert.equal(destroyedOnThrow, true);
+
   const diag = buildRuntimeDiagnostics({
     startedAt: '2026-12-07T00:00:00.000Z',
     appVersion: 'abc123456789',
