@@ -411,7 +411,7 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
       calls.push({ agent, ...options });
-      if (options.request === '오래 걸리는 수정') {
+      if (options.request?.includes('오래 걸리는 수정')) {
         await held;
         return options.writable ? '완료\nHABLYU_RESULT done' : JSON.stringify({ message: '끝났습니다.', tasks: [{ agent: 'claude', title: 'o', instruction: 'i' }] });
       }
@@ -646,7 +646,7 @@ test('프로젝트 사용 중 안내로 끝날 때도 판단 메시지를 지운
   const app = createCollaboration({
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
-      if (options.request === '오래') { await held; return options.writable ? '완료\nHABLYU_RESULT done' : '답'; }
+      if (options.request?.includes('오래')) { await held; return options.writable ? '완료\nHABLYU_RESULT done' : '답'; }
       if (options.stage === 'decide') return decision({ action: 'work', message: '고치겠습니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] });
       return '답';
     },
