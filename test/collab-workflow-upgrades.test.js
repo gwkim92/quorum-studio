@@ -429,3 +429,257 @@ test('Part D: deploy intent injects pre-deploy commit/merge/cleanup instructions
   const secondCleanup = await cleanupCompletedWorktrees(repoDir);
   assert.equal(secondCleanup.removed.length, 0);
 });
+
+test('Cross-room concurrency: read-only rooms never block or get blocked by write rooms on the same workspace', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-rw-conc-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-rw-conc-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+
+  let releaseWriter;
+  const writerGate = new Promise(resolve => { releaseWriter = resolve; });
+  const store = openStore(dataDir);
+
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.writable) {
+        await writerGate;
+        await writeFile(join(opts.cwd, 'main-edit.js'), 'export const w = 1;\n');
+        return JSON.stringify({ message: '쓰기 완료', status: 'done' });
+      }
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'answer', message: '읽기 전용 설계 분석 완료',
+          tasks: [], consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      return JSON.stringify({ message: `${id} 읽기 응답`, questions: [], consultations: [] });
+    },
+  });
+
+  const writeRoom = {
+    id: 'r-write-lock', name: '개발방', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  const readRoomA = {
+    id: 'r-read-auto', name: '설계 점검방', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  const readRoomB = {
+    id: 'r-read-discuss', name: '기획 논의방', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(writeRoom, readRoomA, readRoomB);
+
+  collab.start(writeRoom, { text: '@코덱 기능 구현해', mode: 'work' });
+  await waitUntil(() => collab.isActive(writeRoom.id));
+
+  // While writeRoom is running, both auto(answer) and discuss must start without 409 and finish done
+  collab.start(readRoomA, { text: '구조 설계 점검해줘', mode: 'auto', requestedMode: 'auto' });
+  collab.start(readRoomB, { text: '아키텍처 논의해줘', mode: 'discuss' });
+  await waitUntil(() => !collab.isActive(readRoomA.id) && !collab.isActive(readRoomB.id));
+
+  assert.equal(readRoomA.run.status, 'done');
+  assert.equal(readRoomB.run.status, 'done');
+  assert.equal(collab.isActive(writeRoom.id), true, '읽기 방이 끝나는 동안에도 쓰기 방은 계속 진행 중');
+
+  releaseWriter();
+  await waitUntil(() => !collab.isActive(writeRoom.id));
+  assert.equal(writeRoom.run.status, 'done');
+});
+
+test('Cross-room write isolation: concurrent second write room auto-isolates in Git worktree and merges or preserves safely', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-ww-iso-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-ww-iso-repo-'));
+  t.after(async () => {
+    await git(repoDir, 'worktree', 'prune').catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+
+  let releaseA;
+  const gateA = new Promise(resolve => { releaseA = resolve; });
+  let releaseB;
+  const gateB = new Promise(resolve => { releaseB = resolve; });
+  const cwds = {};
+
+  const store = openStore(dataDir);
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'decide') {
+        return JSON.stringify({
+          action: 'work',
+          message: '격리 작업 실행',
+          tasks: [{ agent: 'codex', title: 'B 작성', instruction: 'b.js 작성', computerUse: false, phase: 'implement' }],
+          consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
+        });
+      }
+      if (opts.writable) {
+        if (opts.request.includes('방 A')) {
+          cwds.A = opts.cwd;
+          await gateA;
+          await writeFile(join(opts.cwd, 'a-room.js'), 'export const a = 1;\n');
+          return JSON.stringify({ message: '방 A 완료', status: 'done' });
+        }
+        cwds.B = opts.cwd;
+        await gateB;
+        await writeFile(join(opts.cwd, 'b-room.js'), 'export const b = 2;\n');
+        return JSON.stringify({ message: '방 B 완료', status: 'done' });
+      }
+      return 'ok';
+    },
+  });
+
+  const roomA = {
+    id: 'r-ww-a', name: '방A', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  const roomB = {
+    id: 'r-ww-b', name: '방B', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(roomA, roomB);
+
+  // Start Room A writing in main repo, then Room B in auto mode transitioning to work
+  collab.start(roomA, { text: '@코덱 방 A 작업해', mode: 'work' });
+  await waitUntil(() => Boolean(cwds.A));
+  assert.equal(cwds.A, repoDir);
+
+  collab.start(roomB, { text: '방 B 수정해', mode: 'auto', requestedMode: 'auto' });
+  await waitUntil(() => Boolean(cwds.B));
+  assert.notEqual(cwds.B, repoDir, '두 번째 쓰기 방은 409 대신 별도 Git worktree로 자동 격리된다');
+  assert.ok(roomB.messages.some(m => m.author === 'system' && m.text.includes('격리된 작업 사본')));
+
+  // Subcase: Room A finishes first -> Room B then finishes, auto-merges into repoDir and cleans worktree
+  releaseA();
+  await waitUntil(() => !collab.isActive(roomA.id));
+  assert.equal(existsSync(join(repoDir, 'a-room.js')), true);
+
+  releaseB();
+  await waitUntil(() => !collab.isActive(roomB.id));
+  assert.equal(roomB.run.status, 'done');
+  assert.equal(existsSync(join(repoDir, 'b-room.js')), true, '앞선 방 종료 후 격리 작업 사본이 자동 병합·반영된다');
+  assert.equal(roomB.run.worktree, undefined, '자동 병합 후 run.worktree 참조가 정리된다');
+  const wtList = await git(repoDir, 'worktree', 'list', '--porcelain');
+  assert.equal((wtList.match(/^worktree /gmu) || []).length, 1, '임시 worktree가 자동 삭제된다');
+
+  // Subcase 3b: Room C finishes WHILE Room A2 is still active -> preserves commit safely in isolated worktree
+  let releaseA2;
+  const gateA2 = new Promise(resolve => { releaseA2 = resolve; });
+  let releaseC;
+  const gateC = new Promise(resolve => { releaseC = resolve; });
+  const cwds2 = {};
+  const collab2 = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.writable) {
+        if (opts.request.includes('A2')) {
+          cwds2.A2 = opts.cwd;
+          await gateA2;
+          await writeFile(join(opts.cwd, 'a2-room.js'), 'export const a2 = 1;\n');
+          return JSON.stringify({ message: 'A2 완료', status: 'done' });
+        }
+        cwds2.C = opts.cwd;
+        await gateC;
+        await writeFile(join(opts.cwd, 'c-room.js'), 'export const c = 1;\n');
+        return JSON.stringify({ message: 'C 완료', status: 'done' });
+      }
+      return 'ok';
+    },
+  });
+  const roomA2 = {
+    id: 'r-ww-a2', name: '방A2', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  const roomC = {
+    id: 'r-ww-c', name: '방C', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['codex'], autoReview: false, notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(roomA2, roomC);
+
+  collab2.start(roomA2, { text: '@코덱 A2 작업', mode: 'work' });
+  await waitUntil(() => Boolean(cwds2.A2));
+  collab2.start(roomC, { text: '@코덱 C 작업', mode: 'work' });
+  await waitUntil(() => Boolean(cwds2.C));
+  assert.notEqual(cwds2.C, repoDir);
+
+  releaseC();
+  await waitUntil(() => !collab2.isActive(roomC.id));
+  assert.equal(existsSync(join(repoDir, 'c-room.js')), false, '메인 방이 작업 중이면 메인 작업 트리에 자동 병합하지 않는다');
+  assert.ok(roomC.run.worktree, '보존된 작업 사본 경로가 run.worktree에 남는다');
+  assert.ok(roomC.messages.some(m => m.author === 'system' && m.text.includes('커밋해 보존했습니다')));
+
+  releaseA2();
+  await waitUntil(() => !collab2.isActive(roomA2.id));
+});
+
+test('Handoff cleanup: parallel worktree handoff clears worktree metadata from both original failed and handed-off tasks', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'quorum-handoff-wt-data-'));
+  const repoDir = await mkdtemp(join(tmpdir(), 'quorum-handoff-wt-repo-'));
+  t.after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+  });
+  await initRepo(repoDir);
+
+  const store = openStore(dataDir);
+  const collab = createCollaboration({
+    store,
+    emptyWorkspace: dataDir,
+    publish: () => {},
+    snapshot: snapshotProject,
+    async provider(id, opts) {
+      if (opts.stage === 'propose') return `${id} 의견`;
+      if (opts.stage === 'assign') {
+        return JSON.stringify({
+          message: '병렬 작업 + 인계',
+          tasks: [
+            { agent: 'claude', title: 'X 구현', instruction: 'x.js 작성', computerUse: false, phase: 'implement' },
+            { agent: 'codex', title: 'Y 구현', instruction: 'y.js 작성', computerUse: false, phase: 'implement' },
+          ],
+        });
+      }
+      if (opts.stage === 'work' && id === 'claude') {
+        const err = new Error('5-hour usage limit reached');
+        err.quotaLimited = true;
+        throw err;
+      }
+      if (opts.stage === 'work') {
+        const file = opts.prompt.includes('"x.js 작성"') ? 'x.js' : 'y.js';
+        await writeFile(join(opts.cwd, file), `export const ok = true;\n`);
+        return JSON.stringify({ message: `${file} 완료`, status: 'done' });
+      }
+      if (opts.stage === 'summary') return JSON.stringify({ message: '요약 완료' });
+      return 'ok';
+    },
+  });
+
+  const room = {
+    id: 'r-handoff-wt', name: 'handoff-wt', workspace: repoDir, demo: false, coordinator: 'codex',
+    enabledAgents: ['anti', 'claude', 'codex'], parallelWorktrees: true, autoReview: false,
+    notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
+  };
+  store.data.rooms.push(room);
+
+  collab.start(room, { text: '병렬로 x.js와 y.js 구현해줘', mode: 'work' });
+  await waitUntil(() => !collab.isActive(room.id));
+
+  assert.equal(existsSync(join(repoDir, 'x.js')), true);
+  assert.equal(existsSync(join(repoDir, 'y.js')), true);
+  assert.equal(room.tasks.every(task => !task.worktree), true, '실패 후 인계된 원본 태스크까지 worktree 메타데이터가 모두 정리된다');
+});

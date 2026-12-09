@@ -411,20 +411,22 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
       calls.push({ agent, ...options });
-      if (options.request === '오래 걸리는 질문') {
+      if (options.request === '오래 걸리는 수정') {
         await held;
-        return decision({ action: 'answer', message: '끝났습니다.' });
+        return options.writable ? '완료\nHABLYU_RESULT done' : JSON.stringify({ message: '끝났습니다.', tasks: [{ agent: 'claude', title: 'o', instruction: 'i' }] });
       }
+      if (options.stage === 'propose') return '의견';
+      if (options.stage === 'assign') return JSON.stringify({ message: '배정', tasks: [{ agent: 'claude', title: 'o', instruction: 'i' }] });
       if (options.stage === 'decide') return decision({ action: 'work', message: '고칩니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] });
       return options.writable ? '완료\nHABLYU_RESULT done' : '답';
     },
   });
-  app.start(other, { text: '오래 걸리는 질문', mode: 'auto', requestedMode: 'auto' });
-  // 다른 방의 판단 턴(읽기 전용)만으로는 같은 프로젝트의 읽기 전용 요청을 막지 않는다.
+  app.start(other, { text: '@클로 오래 걸리는 수정', mode: 'work' });
+  // 다른 방이 같은 프로젝트에 쓰기 중이어도 읽기 전용 요청은 막지 않는다.
   app.start(reader, { text: '읽기만 할게요', mode: 'discuss' });
   await until(settled(reader));
   assert.equal(reader.run.status, 'done');
-  // 이 방도 판단 턴은 시작하지만, 쓰기로 넘어가는 순간 겹치는 진행 중 요청이 있어 쓰지 않는다.
+  // 비-Git 경로(또는 자동 격리 불가 경로)에서는 쓰기로 넘어가는 순간 겹치는 쓰기 방이 있어 막는다.
   app.start(room, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
   assert.equal(room.messages.at(-1).author, 'system');
@@ -432,7 +434,7 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
   assert.equal(room.run.stage, '프로젝트 사용 중');
   assert.equal(room.run.status, 'error');
   assert.equal(room.tasks.length, 0, '쓰지 않는다');
-  assert(!calls.some(call => call.writable), '쓰기 턴이 없다');
+  assert(!calls.some(call => call.cwd === room.workspace && call.writable), '차단된 방의 쓰기 턴이 없다');
   hold();
   await until(settled(other));
   // 잠금이 풀리면 같은 결정이 실행된다.
@@ -644,12 +646,12 @@ test('프로젝트 사용 중 안내로 끝날 때도 판단 메시지를 지운
   const app = createCollaboration({
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
-      if (options.request === '오래') { await held; return '답'; }
+      if (options.request === '오래') { await held; return options.writable ? '완료\nHABLYU_RESULT done' : '답'; }
       if (options.stage === 'decide') return decision({ action: 'work', message: '고치겠습니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] });
       return '답';
     },
   });
-  app.start(other, { text: '오래', mode: 'discuss' });
+  app.start(other, { text: '@클로 오래', mode: 'work' });
   app.start(room, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
   assert.deepEqual(room.messages.map(item => [item.author, item.text]), [['user', '고쳐줘'], ['system', busyNotice]]);
