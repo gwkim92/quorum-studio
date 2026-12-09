@@ -168,28 +168,7 @@ function savedTheme() {
 
 function applyTheme(mode = savedTheme()) {
   document.documentElement.dataset.theme = mode;
-  function selectLocaleChoice(choice, { syncServer = true } = {}) {
-  const clean = setLocaleChoice(choice);
-  applyI18n();
-  renderRooms();
-  renderEngineStrip();
-  if ($('connection-dialog')?.open) renderConnections();
-  if (room) render();
-  if (syncServer && !staticPreview) {
-    api('/api/preferences/locale', { locale: clean }).catch(() => {});
-  }
-}
-
-for (const btn of document.querySelectorAll('#locale-switcher .locale-opt')) {
-  btn.addEventListener('click', () => selectLocaleChoice(btn.dataset.localeChoice));
-}
-$('connection-dialog')?.addEventListener('close', () => {
-  stopLoginPolling();
-  billingEditAgent = '';
-});
-applyI18n();
-
-for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
+  for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
     const active = btn.dataset.themeChoice === mode;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
@@ -1414,6 +1393,37 @@ function renderMembers() {
       more.append(moreSummary, moreBody);
 
       if (!room?.demo) {
+        const link = byId(links, id);
+        if (link?.accountSwitch?.supported && (link.profiles?.length || 0) >= 2) {
+          const accRow = node('div', 'member-model-row');
+          const accLabel = node('label', '', '계정');
+          const accSelectId = 'member-account-select-' + id;
+          accLabel.htmlFor = accSelectId;
+          const accSelect = document.createElement('select');
+          accSelect.id = accSelectId;
+          accSelect.className = 'member-model-select';
+          const accBusy = Boolean(accountState(id).busy);
+          accSelect.disabled = isRunning || sending || accBusy;
+          accSelect.setAttribute('aria-label', person.name + ' 계정 전환');
+          if (isRunning) accSelect.title = '요청이 진행 중일 때는 계정을 바꿀 수 없습니다.';
+          for (const profile of link.profiles) {
+            const opt = document.createElement('option');
+            opt.value = profile.id;
+            const planLabel = formatPlanLabel(profile.plan);
+            opt.textContent = planLabel ? `${profile.name} (${planLabel})` : profile.name;
+            accSelect.append(opt);
+          }
+          accSelect.value = link.profile?.id || link.profiles.find(p => p.active)?.id || 'default';
+          accSelect.addEventListener('change', () => {
+            const selected = link.profiles.find(p => p.id === accSelect.value);
+            if (!selected || selected.active) return;
+            if (selected.loggedIn === false && !$('connection-dialog')?.open) showUsage();
+            switchProfile(id, selected);
+          });
+          accRow.append(accLabel, accSelect);
+          moreBody.append(accRow);
+        }
+
         const modelRow = node('div', 'member-model-row');
         const modelLabel = node('label', '', '모델');
         const selectId = 'member-model-select-' + id;
@@ -4024,33 +4034,52 @@ async function refreshBilling() {
   try {
     const res = await api('/api/billing');
     if (res && typeof res === 'object') {
-      billingState = { entries: res.entries || {}, portals: res.portals || {} };
+      const next = { entries: res.entries || {}, portals: res.portals || {} };
+      if (JSON.stringify(billingState) === JSON.stringify(next)) return;
+      billingState = next;
       renderEngineStrip();
       if ($('connection-dialog')?.open) renderConnections();
     }
   } catch {}
 }
 
+const planLabels = {
+  pro: 'Pro',
+  prolite: 'Pro Lite',
+  plus: 'Plus',
+  team: 'Team',
+  business: 'Business',
+  max: 'Max',
+  max_5x: 'Max 5x',
+  max_20x: 'Max 20x',
+};
+const formatPlanLabel = plan => {
+  const raw = String(plan || '').trim();
+  if (!raw) return '';
+  return planLabels[raw] || raw.replace(/_/g, ' ');
+};
+
 function loginHelp(id, profile) {
   const person = people[id];
+  const profileId = profile?.id || 'default';
   const box = node('div', 'account-login');
   box.append(node('p', 'field-hint', '터미널에서 이 명령으로 로그인한 뒤 ‘상태 다시 확인’을 누르세요.'));
   box.append(node('code', '', profile.loginCommand));
   const actions = node('div', 'account-actions');
   const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, profile));
-  browserLogin.disabled = loginLive[id]?.status === 'pending';
+  browserLogin.disabled = loginLive[`${id}:${profileId}`]?.status === 'pending';
   const copy = button('quiet-button', '명령 복사', async () => {
     const ok = await copyText(profile.loginCommand);
     statusText(copy, ok ? '복사함' : '복사 못 함');
     setTimeout(() => statusText(copy, '명령 복사'), 1600);
   });
   copy.setAttribute('aria-label', `${person.name} ${profile.name} 계정 로그인 명령 복사`);
-  const recheck = button('quiet-button', '상태 다시 확인', () => refreshConnections(true, true));
+  const recheck = button('quiet-button', '상태 다시 확인', () => refreshConnections(true, true, { agent: id }));
   recheck.setAttribute('aria-label', `${person.name} 계정 로그인 상태 다시 확인`);
   recheck.disabled = checking;
   actions.append(browserLogin, copy, recheck);
   box.append(actions);
-  const liveBox = renderLoginLiveBox(id);
+  const liveBox = renderLoginLiveBox(id, profileId);
   if (liveBox) box.append(liveBox);
   return box;
 }
@@ -4070,6 +4099,8 @@ function renderAccount(id, link) {
   const profiles = link?.profiles || [];
   const current = profiles.find(profile => profile.active);
   head.append(node('strong', 'account-current', current?.name || '기본'));
+  const currentPlan = formatPlanLabel(current?.plan || link?.account?.plan);
+  if (currentPlan) head.append(node('span', 'account-plan', currentPlan));
   const email = link?.loggedIn ? link.account?.email : '';
   if (email) head.append(node('span', 'account-email', email));
   box.append(head);
@@ -4079,10 +4110,28 @@ function renderAccount(id, link) {
   }
   if (!profiles.length) return box;
 
+  if (profiles.length >= 2) {
+    const quick = node('div', 'account-quick-switch');
+    quick.setAttribute('role', 'group');
+    quick.setAttribute('aria-label', person.name + ' 빠른 계정 전환');
+    for (const profile of profiles) {
+      const planLabel = formatPlanLabel(profile.plan);
+      const pillLabel = planLabel ? `${profile.name} · ${planLabel}` : profile.name;
+      const pill = button('account-pill' + (profile.active ? ' is-active' : ''), pillLabel, () => {
+        if (!profile.active) switchProfile(id, profile);
+      });
+      pill.setAttribute('aria-pressed', String(Boolean(profile.active)));
+      pill.setAttribute('aria-label', profile.active ? `${profile.name} (사용 중)` : `${withObject(person.name)} ${profile.name} 계정으로 바로 바꾸기`);
+      pill.disabled = ui.busy || Boolean(profile.active);
+      quick.append(pill);
+    }
+    box.append(quick);
+  }
+
   const manage = node('details', 'account-manage');
   manage.open = ui.open || Boolean(ui.mode || ui.message || ui.error);
   manage.addEventListener('toggle', () => { ui.open = manage.open; });
-  const summary = focusKey(node('summary', 'disclosure', `계정 바꾸기·관리 (${profiles.length})`), 'manage-' + id);
+  const summary = focusKey(node('summary', 'disclosure', `계정 추가·관리 (${profiles.length})`), 'manage-' + id);
   manage.append(summary);
 
   const list = node('ul', 'account-list');
@@ -4105,8 +4154,11 @@ function renderAccount(id, link) {
       }));
     } else {
       const name = node('span', 'account-name', profile.name);
+      const profilePlan = formatPlanLabel(profile.plan);
       const [tone, text] = profileStatus(profile, link);
-      line.append(name, node('span', 'account-status is-' + tone, text));
+      line.append(name);
+      if (profilePlan) line.append(node('span', 'account-plan', profilePlan));
+      line.append(node('span', 'account-status is-' + tone, text));
       if (profile.active) line.append(node('span', 'account-using', '사용 중'));
       item.append(line);
       const actions = node('div', 'account-actions');
@@ -4145,7 +4197,7 @@ function renderAccount(id, link) {
       if (!profile.default) {
         item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
       }
-      const needsLogin = profile.default ? profile.loggedIn === false : profile.loggedIn !== true;
+      const needsLogin = profile.loggedIn === false || (!profile.default && profile.loggedIn === null && !checking);
       if (needsLogin && link.installed !== false) item.append(loginHelp(id, profile));
     }
     if (ui.mode === 'login:' + profile.id) {
@@ -4283,7 +4335,7 @@ function renderConnections() {
           ['연결 방식', account.method],
           ['계정', account.identityUnavailable ? 'CLI에서 계정 식별 정보를 제공하지 않습니다.' : ''],
           ['워크스페이스', account.workspace],
-          ['플랜', { pro: 'Pro', prolite: 'Pro Lite', plus: 'Plus', team: 'Team', business: 'Business' }[account.plan] || account.plan],
+          ['플랜', formatPlanLabel(account.plan)],
           [t('info.credits'), creditDisplay],
           [t('info.loginExpires'), loginExpDisplay],
           ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
@@ -4314,10 +4366,10 @@ function renderConnections() {
       box.append(node('code', '', commands[id]));
       const actions = node('div', 'account-actions');
       const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, null));
-      browserLogin.disabled = loginLive[id]?.status === 'pending';
+      browserLogin.disabled = loginLive[`${id}:default`]?.status === 'pending';
       actions.append(browserLogin);
       box.append(actions);
-      const liveBox = renderLoginLiveBox(id);
+      const liveBox = renderLoginLiveBox(id, 'default');
       if (liveBox) box.append(liveBox);
       li.append(box);
     }
@@ -4338,7 +4390,7 @@ function renderConnections() {
 }
 
 let connectionRequest = 0;
-async function refreshConnections(refresh = false, details = false) {
+async function refreshConnections(refresh = false, details = false, { agent = '' } = {}) {
   const request = ++connectionRequest;
   checking = true;
   $('refresh-connections').disabled = true;
@@ -4347,6 +4399,7 @@ async function refreshConnections(refresh = false, details = false) {
     const params = new URLSearchParams();
     if (refresh) params.set('refresh', 'yes');
     if (details) params.set('details', 'yes');
+    if (agent) params.set('agent', agent);
     const result = await api('/api/connections?' + params);
     if (request === connectionRequest) {
       links = result;

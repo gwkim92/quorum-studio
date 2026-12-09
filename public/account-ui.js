@@ -36,6 +36,8 @@ export function createAccountController({
     return ['unknown', '확인 중'];
   }
 
+  const liveKey = (id, profileId) => `${id}:${profileId || 'default'}`;
+
   function stopLoginPolling() {
     if (loginPollTimer) {
       clearTimeout(loginPollTimer);
@@ -43,43 +45,47 @@ export function createAccountController({
     }
   }
 
-  async function pollOneClickLogin(id, attempt = 0) {
+  async function pollOneClickLogin(id, profileId = 'default', attempt = 0) {
     stopLoginPolling();
+    const key = liveKey(id, profileId);
     if (!$('connection-dialog')?.open || attempt >= 24) return;
     loginPollTimer = setTimeout(async () => {
-      await refreshConnections(true, true);
+      await refreshConnections(true, true, { agent: id });
       const link = byId(getLinks(), id);
-      if (link?.loggedIn === true) {
-        loginLive[id] = { status: 'done', url: '', message: t('account.loginDone', { agent: people[id]?.name || id }) };
+      const target = (link?.profiles || []).find(profile => profile.id === profileId);
+      const loggedIn = target ? target.loggedIn === true : link?.loggedIn === true;
+      if (loggedIn) {
+        loginLive[key] = { status: 'done', url: '', message: t('account.loginDone', { agent: people[id]?.name || id }) };
         showAppToast({ kind: 'done', title: people[id]?.name || id, body: t('account.loginDone', { agent: people[id]?.name || id }) });
         renderConnections();
         return;
       }
-      if ($('connection-dialog')?.open && loginLive[id]?.status === 'pending') {
-        pollOneClickLogin(id, attempt + 1);
+      if ($('connection-dialog')?.open && loginLive[key]?.status === 'pending') {
+        pollOneClickLogin(id, profileId, attempt + 1);
       }
     }, 2500);
   }
 
   async function startOneClickLogin(id, profile) {
     const profileId = profile?.id || 'default';
-    loginLive[id] = { status: 'pending', url: '', message: t('account.openingLogin') };
+    const key = liveKey(id, profileId);
+    loginLive[key] = { status: 'pending', url: '', message: t('account.openingLogin') };
     renderConnections();
     try {
       const res = await api(`/api/accounts/${encodeURIComponent(id)}/login`, { profileId });
-      loginLive[id] = {
+      loginLive[key] = {
         status: res.status === 'error' ? 'error' : res.status === 'done' ? 'done' : 'pending',
         url: res.url || '',
         message: res.message || t('account.loginPending'),
       };
       renderConnections();
       if (res.status === 'done') {
-        await refreshConnections(true, true);
+        await refreshConnections(true, true, { agent: id });
       } else if (res.status !== 'error') {
-        pollOneClickLogin(id, 0);
+        pollOneClickLogin(id, profileId, 0);
       }
     } catch (error) {
-      loginLive[id] = { status: 'error', url: '', message: error.message };
+      loginLive[key] = { status: 'error', url: '', message: error.message };
       renderConnections();
     }
   }
@@ -87,14 +93,30 @@ export function createAccountController({
   function applyAccountView(id, view) {
     const link = byId(getLinks(), id);
     if (!link || !view?.profiles) return;
-    const known = new Map((link.profiles || []).map(profile => [profile.id, profile.loggedIn]));
+    const prevById = new Map((link.profiles || []).map(profile => [profile.id, profile]));
     const switched = link.profile?.id !== view.active;
-    link.profiles = view.profiles.map(profile => ({ ...profile, ...(known.has(profile.id) && { loggedIn: known.get(profile.id) }) }));
+    link.profiles = view.profiles.map(profile => {
+      const prev = prevById.get(profile.id);
+      return {
+        ...profile,
+        ...(prev?.loggedIn !== undefined && { loggedIn: prev.loggedIn }),
+        ...(prev?.plan && { plan: prev.plan }),
+        ...(prev?.email && { email: prev.email }),
+      };
+    });
     const current = link.profiles.find(profile => profile.active);
     link.profile = current ? { id: current.id, name: current.name } : link.profile;
     if (switched) {
-      link.loggedIn = current?.loggedIn ?? null;
-      delete link.account;
+      if (typeof current?.loggedIn === 'boolean') link.loggedIn = current.loggedIn;
+      if (current?.email || current?.plan) {
+        link.account = {
+          ...(link.account || {}),
+          ...(current.email && { email: current.email }),
+          ...(current.plan && { plan: current.plan }),
+        };
+      } else {
+        delete link.account;
+      }
       delete link.quota;
     }
     renderEngineStrip();
@@ -112,7 +134,7 @@ export function createAccountController({
       done?.(result);
       ui.busy = false;
       applyAccountView(id, result.accounts?.[id]);
-      await refreshConnections(true, true);
+      await refreshConnections(true, true, { agent: id });
     } catch (error) {
       ui.error = error.message;
       setAccountFocus('error-' + id);
@@ -185,8 +207,8 @@ export function createAccountController({
     return label;
   }
 
-  function renderLoginLiveBox(id) {
-    const live = loginLive[id];
+  function renderLoginLiveBox(id, profileId = 'default') {
+    const live = loginLive[liveKey(id, profileId)];
     if (!live?.message) return null;
     const box = node('div', 'account-login-live' + (live.status === 'error' ? ' is-error' : ''));
     box.setAttribute('role', 'status');

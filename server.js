@@ -13,7 +13,7 @@ import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention } from './lib/room-brief.js';
-import { connections, loginStatus, runProvider, startBrowserLogin } from './lib/providers.js';
+import { connections, profileProbe, runProvider, startBrowserLogin } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
@@ -272,6 +272,8 @@ async function checkWorktree(room, input) {
 }
 
 const connectionCache = new Map();
+const lastAgentSnapshots = new Map();
+const cacheTtlMs = list => (Array.isArray(list) && list.some(item => item.installed && item.loggedIn === null) ? 5000 : 60000);
 // 연결 정보에 에이전트별 계정 프로필을 덧붙입니다. 비활성 프로필의 로그인 여부는 details일 때만 확인합니다.
 async function withProfiles(list, details) {
   return Promise.all(list.map(async link => {
@@ -279,32 +281,88 @@ async function withProfiles(list, details) {
     if (!view) return link;
     const accountSwitch = view.supported ? { supported: true, overrides: view.overrides } : { supported: false, reason: view.reason };
     const profiles = await Promise.all(view.profiles.map(async (profile, index) => {
-      const loggedIn = profile.active ? link.loggedIn
-        : details && link.installed ? await loginStatus(link.id, view.env[index]).catch(() => null) : undefined;
+      const probe = profile.active
+        ? {
+            loggedIn: link.loggedIn,
+            ...(link.account?.plan && { plan: link.account.plan }),
+            ...(link.account?.email && { email: link.account.email }),
+          }
+        : details && link.installed
+          ? await profileProbe(link.id, view.env[index]).catch(() => ({ loggedIn: null }))
+          : undefined;
       const { active, ...rest } = profile;
-      return { ...rest, active, ...(loggedIn !== undefined && { loggedIn }) };
+      return {
+        ...rest,
+        active,
+        ...(probe?.loggedIn !== undefined && { loggedIn: probe.loggedIn }),
+        ...(probe?.plan && { plan: probe.plan }),
+        ...(probe?.email && { email: probe.email }),
+      };
     }));
     const current = profiles.find(profile => profile.active) || profiles[0];
     return { ...link, accountSwitch, profile: current ? { id: current.id, name: current.name } : undefined, profiles };
   }));
 }
 
-function checkConnections(refresh, details) {
+function recordSnapshots(details, list) {
+  if (!Array.isArray(list)) return;
+  const now = Date.now();
+  const bucket = lastAgentSnapshots.get(details) || new Map();
+  for (const item of list) {
+    if (item?.id) bucket.set(item.id, { at: now, item });
+  }
+  lastAgentSnapshots.set(details, bucket);
+}
+
+function checkConnections(refresh, details, onlyAgent = '') {
+  const validOnly = agentIds.includes(onlyAgent) ? onlyAgent : '';
+  if (validOnly) {
+    const bucket = lastAgentSnapshots.get(details);
+    const now = Date.now();
+    const canReuseOthers = bucket && agentIds.every(id => {
+      if (id === validOnly) return true;
+      const snap = bucket.get(id);
+      return snap && now - snap.at <= 60000;
+    });
+    if (canReuseOthers) {
+      const value = (async () => {
+        const cua = computer ? await computer.status({ refresh: false }).catch(() => null) : null;
+        const partial = await connections(emptyWorkspace, details, accounts.envs(), {
+          ...(cua ? { computerAvailable: Boolean(cua.ok) } : {}),
+          onlyAgents: [validOnly],
+        });
+        const [updated] = await withProfiles(partial, details);
+        const merged = agentIds.map(id => (id === validOnly ? updated : bucket.get(id).item)).filter(Boolean);
+        recordSnapshots(details, merged);
+        if (details) {
+          try { limitRecovery?.reconcileQuota?.(merged); } catch {}
+        }
+        return merged;
+      })();
+      const entry = { at: Date.now(), ttl: 60000, value };
+      value.then(list => { entry.ttl = cacheTtlMs(list); }).catch(() => connectionCache.delete(details));
+      connectionCache.set(details, entry);
+      return value;
+    }
+  }
+
   let cached = connectionCache.get(details);
-  if (!cached || refresh || Date.now() - cached.at > 60000) {
+  if (!cached || refresh || Date.now() - cached.at > (cached.ttl ?? 60000)) {
     cached = {
       at: Date.now(),
+      ttl: 60000,
       value: (async () => {
         const cua = computer ? await computer.status({ refresh }).catch(() => null) : null;
         const list = await connections(emptyWorkspace, details, accounts.envs(), cua ? { computerAvailable: Boolean(cua.ok) } : {});
         const withP = await withProfiles(list, details);
+        recordSnapshots(details, withP);
         if (details) {
           try { limitRecovery?.reconcileQuota?.(withP); } catch {}
         }
         return withP;
       })(),
     };
-    cached.value.catch(() => connectionCache.delete(details));
+    cached.value.then(list => { cached.ttl = cacheTtlMs(list); }).catch(() => connectionCache.delete(details));
     connectionCache.set(details, cached);
   }
   return cached.value;
@@ -321,7 +379,10 @@ async function nativeComputerReady() {
 function accountsChanged(agent) {
   connectionCache.clear();
   if (agent) {
+    for (const bucket of lastAgentSnapshots.values()) bucket.delete(agent);
     try { limitRecovery?.markRecovered?.([agent], 'account'); } catch {}
+  } else {
+    lastAgentSnapshots.clear();
   }
 }
 
@@ -567,7 +628,8 @@ server.on('request', async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/connections') {
-      return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes'));
+      const onlyAgent = url.searchParams.get('agent') || '';
+      return json(res, 200, await checkConnections(url.searchParams.get('refresh') === 'yes', url.searchParams.get('details') === 'yes', onlyAgent));
     }
     if (req.method === 'GET' && url.pathname === '/api/gh/accounts') {
       return json(res, 200, await listGhAccounts());

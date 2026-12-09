@@ -12,6 +12,7 @@ import { setSharedSession, setTaskSession, sharedSession, taskSession } from '..
 import { accountEnv, connections, loginStatus, runProvider } from '../lib/providers.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
+import { createAccountController } from '../public/account-ui.js';
 
 async function temp(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -362,6 +363,32 @@ test('busy agents are reported while a run is active so switching can be refused
   assert.deepEqual([...app.busyAgents()], []);
 });
 
+test('busyAgents ignores agents whose progress in an active room is already finished unless queued in tasks', async t => {
+  const dir = await temp(t, 'quorum-busy-finished-');
+  const store = openStore(dir);
+  let releaseCodex;
+  const codexWait = new Promise(resolve => { releaseCodex = resolve; });
+  const app = createCollaboration({
+    store,
+    emptyWorkspace: dir,
+    publish() {},
+    async provider(agent, options) {
+      if (options.stage === 'consult' && agent === 'claude') return '의견을 마쳤습니다.';
+      await codexWait;
+      return JSON.stringify({ message: '정리했습니다.', questions: [], questionOptions: [], consultations: [] });
+    },
+  });
+  const room = { id: 'busy-partial', name: 'busy-partial', workspace: '', demo: false, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  app.start(room, { text: '@코덱 @클로 같이 확인해 줘', mode: 'discuss' });
+  await until(() => room.run?.progress?.claude?.kind === 'done' && room.run?.status === 'running', 'claude done while codex pending');
+  assert.equal(app.busyAgents().has('claude'), false, 'already finished claude can switch accounts');
+  assert.equal(app.busyAgents().has('codex'), true, 'still-running codex stays busy');
+  releaseCodex();
+  await until(() => room.run.status === 'done', 'run done');
+  assert.deepEqual([...app.busyAgents()], []);
+});
+
 test('attaching a folder later moves profile sessions into the previous-session record', async t => {
   const { store, app } = await collaborationSandbox(t, {});
   const room = { id: 'attach', name: 'attach', workspace: '', demo: false, sessions: { claude: 'base' }, accountSessions: { claude: { work: 'work-1' } }, tasks: [], messages: [{ id: 'm', author: 'user', text: '안녕', at: '2026-12-03T00:00:00.000Z' }], run: null };
@@ -530,4 +557,131 @@ test('auth variables that override a stored login are reported by name only', as
   const claude = JSON.parse(connectionText).find(item => item.id === 'claude');
   assert.deepEqual(claude.accountSwitch.overrides, ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']);
   assert.deepEqual(JSON.parse(connectionText).find(item => item.id === 'codex').accountSwitch.overrides, []);
+});
+
+test('single-agent connections?agent=claude&details=yes returns plan metadata and skips re-probing other agents', async t => {
+  const dir = await temp(t, 'quorum-single-agent-conn-');
+  const data = join(dir, 'data');
+  await mkdir(data);
+  const codexCountFile = join(dir, 'codex-calls.txt');
+  const claudeBin = join(dir, 'fake-claude');
+  const codexBin = join(dir, 'fake-codex');
+  await writeFile(claudeBin, `#!/usr/bin/env node
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') { console.log('2.1.327 (Claude Code)'); process.exit(0); }
+    if (args[0] === 'auth') {
+      const isAlt = Boolean(process.env.CLAUDE_CONFIG_DIR);
+      console.log(JSON.stringify({
+        loggedIn: true,
+        authMethod: 'claude.ai',
+        email: 'user@example.com',
+        orgName: 'Org',
+        planTier: isAlt ? 'max_20x' : 'other',
+        subscriptionType: isAlt ? 'max' : 'team',
+      }));
+      process.exit(0);
+    }
+    if (args.includes('--no-session-persistence')) process.exit(0);
+  `, { mode: 0o700 });
+  await writeFile(codexBin, `#!/usr/bin/env node
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') { fs.appendFileSync(${JSON.stringify(codexCountFile)}, 'call\\n'); console.log('0.174.0'); process.exit(0); }
+    if (args[0] === 'login') { console.log('Logged in using ChatGPT'); process.exit(0); }
+    process.exit(0);
+  `, { mode: 0o700 });
+
+  const { base } = await startServer(t, data, {
+    CLAUDE_BIN: claudeBin,
+    CODEX_BIN: codexBin,
+    AGY_BIN: join(dir, 'missing-agy'),
+  });
+  const post = (path, payload) => fetch(base + path, {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const created = await (await post('/api/accounts/claude/profiles', { name: '개인계정' })).json();
+  const full = await (await fetch(base + '/api/connections?details=yes')).json();
+  const fullClaude = full.find(x => x.id === 'claude');
+  assert.equal(fullClaude.profiles.find(p => p.id === 'default').plan, 'team');
+  assert.equal(fullClaude.profiles.find(p => p.id === created.profile.id).plan, 'max_20x');
+  const codexCallsAfterFull = (await readFile(codexCountFile, 'utf8')).trim().split('\n').filter(Boolean).length;
+
+  await post('/api/accounts/claude/activate', { profileId: created.profile.id });
+  const onlyClaude = await (await fetch(base + '/api/connections?refresh=yes&details=yes&agent=claude')).json();
+  const updatedClaude = onlyClaude.find(x => x.id === 'claude');
+  assert.equal(updatedClaude.profile.id, created.profile.id);
+  assert.equal(updatedClaude.account.plan, 'max_20x');
+  const codexCallsAfterSingle = (await readFile(codexCountFile, 'utf8')).trim().split('\n').filter(Boolean).length;
+  assert.equal(codexCallsAfterSingle, codexCallsAfterFull, 'other agents were served from snapshot without re-probing');
+});
+
+test('createAccountController polls target profile loggedIn and refreshes only switched agent', async t => {
+  const links = [{
+    id: 'claude',
+    loggedIn: true,
+    profile: { id: 'default', name: '기본' },
+    account: { email: 'user@example.com', plan: 'team' },
+    quota: [{ period: '주간', remaining: 80 }],
+    profiles: [
+      { id: 'default', name: '기본', active: true, loggedIn: true, plan: 'team', email: 'user@example.com' },
+      { id: 'alt1', name: '새계정', active: false, loggedIn: false },
+    ],
+  }];
+  const accountUi = {};
+  const loginLive = {};
+  const refreshCalls = [];
+  const toasts = [];
+  let altLoggedIn = false;
+  const dialogEl = { open: true };
+  const ctrl = createAccountController({
+    $: id => (id === 'connection-dialog' ? dialogEl : null),
+    people: { claude: { name: '클로' } },
+    getLinks: () => links,
+    accountState: id => (accountUi[id] ??= { mode: '', name: '', dir: '', rename: '', message: '', error: '', busy: false, open: false }),
+    loginLive,
+    isChecking: () => false,
+    setAccountFocus() {},
+    renderEngineStrip() {},
+    async refreshConnections(refresh, details, opts) {
+      refreshCalls.push({ refresh, details, opts });
+      if (altLoggedIn) links[0].profiles[1].loggedIn = true;
+    },
+    renderConnections() {},
+    showAppToast(toast) { toasts.push(toast); },
+    byId: (arr, id) => arr.find(x => x.id === id),
+    node: (tag, cls, text) => ({ tag, className: cls, textContent: text || '', dataset: {}, append() {}, setAttribute() {}, addEventListener() {} }),
+    button: () => ({}),
+    async api(path) {
+      if (path.endsWith('/login')) return { status: 'pending', url: 'https://claude.ai/oauth', message: '진행 중' };
+      if (path.endsWith('/activate')) {
+        return {
+          accounts: {
+            claude: {
+              active: 'alt1',
+              profiles: [
+                { id: 'default', name: '기본', active: false },
+                { id: 'alt1', name: '새계정', active: true },
+              ],
+            },
+          },
+        };
+      }
+      return {};
+    },
+    t: k => k,
+  });
+
+  // Switching account calls refreshConnections with { agent: 'claude' } and preserves target status
+  await ctrl.switchProfile('claude', { id: 'alt1', name: '새계정', loggedIn: true });
+  assert.deepEqual(refreshCalls.at(-1), { refresh: true, details: true, opts: { agent: 'claude' } });
+  assert.equal(links[0].profile.id, 'alt1');
+
+  // Target profile login tracks by profile key and does not false-complete when only active profile is logged in
+  links[0].loggedIn = true;
+  links[0].profiles[1].loggedIn = false;
+  await ctrl.startOneClickLogin('claude', { id: 'alt1', name: '새계정' });
+  assert.equal(loginLive['claude:alt1']?.status, 'pending');
+  assert.equal(loginLive['claude:default'], undefined);
+  ctrl.stopLoginPolling();
 });
