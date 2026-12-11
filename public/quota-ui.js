@@ -129,7 +129,13 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
     if (next.run?.status === 'stopped') return;
     const kind = next.run?.status === 'error' ? 'error' : next.run?.status === 'partial' ? 'partial' : 'done';
     const title = `Quorum · ${next.name}`;
-    const body = next.run.stage || '요청이 끝났습니다.';
+    // 이번 실행에서 보류된 작업이 있으면 '완료'가 아니라 작업 카드·상태 줄과 같은 '보류'로 알립니다.
+    const runTasks = (next.run.taskIds || []).map(id => (next.tasks || []).find(task => task.id === id)).filter(Boolean);
+    const held = runTasks.filter(task => task.status === 'blocked');
+    const needNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
+    const needs = [...new Set(held.map(task => task.blockedReason === 'permission' && needNames[task.blockedNeed]).filter(Boolean))];
+    const heldText = held.length ? `${held.length}개 보류 · ${needs.length === 1 && needs.length === held.length ? needs[0] + ' 권한 필요' : '작업 탭에서 이유 확인'}` : '';
+    const body = heldText || next.run.stage || '요청이 끝났습니다.';
     sendDesktopNotification(title, body, notifyEnabled);
     onToast?.({ kind, title, body, roomId: next.id });
     if (notifyEnabled) playNotifyChime(kind);

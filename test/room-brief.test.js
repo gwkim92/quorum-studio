@@ -236,7 +236,7 @@ test('team work reports a brief from team-assign and the summary, and a failed t
   assert.equal(room.messages.find(item => item.text === '정리했습니다.')?.author, 'codex');
   assert.equal(room.brief.goal, '결제 오류 수정');
   assert.deepEqual(room.brief.next, ['권한 확인']);
-  assert.deepEqual(room.brief.blocked, ['응답 실패 · 코덱: 작업이 막혔다고 보고했습니다. 작업 탭에서 결과를 확인하세요.', '코덱 작업이 권한 때문에 막힘']);
+  assert.deepEqual(room.brief.blocked, ['보류 · 코덱: 작업이 막혔다고 보고했습니다. 작업 탭에서 결과를 확인하세요.', '코덱 작업이 권한 때문에 막힘']);
   assert.equal(roomAttention(room), 'review');
   assert.ok(!room.tasks.find(item => item.agent === 'claude').messages.at(-1).text.includes('HABLYU_BRIEF'));
   const blockedCodexTask = room.tasks.find(item => item.agent === 'codex' && item.status === 'blocked');
