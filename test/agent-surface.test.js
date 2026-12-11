@@ -118,7 +118,7 @@ test('Antigravity execute requests without a real command are asked, never auto-
   assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: 'other' } }), '');
   assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: ['other'] } }), '');
   assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: ' ls ' } }), 'ls');
-  assert.deepEqual(antigravityUnknownCommand({ title: 'Run ls\nmore' }), { kind: 'shell', server: '명령 실행 · 내용 확인 못 함', tool: '표시된 이름: Run ls more' });
+  assert.deepEqual(antigravityUnknownCommand({ title: 'Run ls\nmore' }), { kind: 'shell', server: '명령 실행 · 내용 확인 못 함', tool: '표시된 이름: Run ls more', commandUnknown: true });
   assert.equal('toolId' in antigravityUnknownCommand({ title: 'Run ls' }), false, 'cannot be remembered as always allowed');
 
   const dir = await tempDir(t, 'quorum-surface-agy-');

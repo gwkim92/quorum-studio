@@ -15,6 +15,7 @@ import { classifyDaemonCommand, createDaemonService } from '../lib/daemon-servic
 import { runProjectHooks } from '../lib/project-hooks.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
+import { antigravityUnknownCommand } from '../lib/providers.js';
 
 async function folders(t) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'quorum-sec2-')));
@@ -513,4 +514,33 @@ test('전체 권한 방에서도 외부 사이트는 사용자가 카드로 허�
   // 이 방에서 계속 허용하면 다음 턴부터는 묻지 않는다.
   assert.deepEqual(await turn(card => app.decideMcpPermission(room, card.id, true, true)), { already: false, approved: true });
   assert.deepEqual(await turn(), { already: true, approved: true });
+});
+
+test('실행할 명령을 모르는 요청은 표시 문구로 계속 허용 키를 만들지 않는다', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'quorum-sec2-unknown-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openStore(directory);
+  const room = { id: 'sec2-unknown', name: 'unknown', workspace: '', demo: false, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  const request = antigravityUnknownCommand({ title: 'Run ls' });
+  assert.equal(request.commandUnknown, true);
+  const decisions = [];
+  const app = createCollaboration({ store, emptyWorkspace: directory, publish() {}, async provider(agent, options) {
+    decisions.push(await options.onMcpPermission(request, options.signal));
+    return '확인했습니다.';
+  } });
+  for (let round = 0; round < 2; round += 1) {
+    app.start(room, { text: '@안티 확인', mode: 'discuss' });
+    await until(() => room.run?.mcpPermissions?.length === 1);
+    const card = room.run.mcpPermissions[0];
+    assert.equal(card.rememberable, undefined, '계속 허용 버튼이 없다');
+    assert.equal(card.commandUnknown, true);
+    assert.equal(card.tool, '표시된 이름: Run ls');
+    assert.throws(() => app.decideMcpPermission(room, card.id, true, true), error => error.status === 400 && /확인하지 못한/.test(error.message));
+    app.decideMcpPermission(room, card.id, true);
+    await until(() => room.run.status === 'done');
+  }
+  // 두 번째 요청도 카드를 다시 띄웠고(위 반복), 기억된 것이 없다.
+  assert.deepEqual(decisions, [true, true]);
+  assert.deepEqual(app.mcpAllowed(room.id), []);
 });
