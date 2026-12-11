@@ -53,7 +53,8 @@ import { getProjectTree, readProjectFile, runProjectDiagnostics, searchProjectSy
 import { removeArtifact } from './lib/artifacts.js';
 import { validateVerifyCommand } from './lib/verify-loop.js';
 import { withinPath as within } from './lib/mcp-http.js';
-import { createRemoteAccess, normalizeHost } from './lib/remote-access.js';
+import { createRemoteAccess, normalizeHost, PROXY_CHECK_PATH } from './lib/remote-access.js';
+import { createRemoteStepUp, stepUpMessage } from './lib/remote-step-up.js';
 import { createNotificationManager } from './lib/notify.js';
 import { openBillingStore } from './lib/billing.js';
 import { renderQrSvg } from './lib/qr-svg.js';
@@ -70,11 +71,11 @@ const port = Number(process.env.PORT || 4387);
 await mkdir(emptyWorkspace, { recursive: true, mode: 0o700 });
 await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
 // 화면 인증과 프로젝트 .mcp.json 승인은 데이터 폴더가 아닌 보호 폴더에 둡니다(데이터 폴더가 작업 폴더 안에 있을 수 있음).
-const localAuth = openLocalAuth({
-  dataDir,
-  // 대화상자를 띄우지 못했을 때 화면이 안내할 명령입니다. 사용자가 자기 터미널에서 직접 실행해야 코드가 나옵니다.
-  terminalCommand: connectCodeCommand({ cliPath: join(root, 'scripts', 'cli.js'), dataDir, defaultDataDir: join(root, '.data'), authDir: process.env.QUORUM_AUTH_DIR }),
-});
+// 대화상자를 띄우지 못했을 때 화면이 안내할 명령입니다. 사용자가 자기 터미널에서 직접 실행해야 코드가 나옵니다.
+const connectTerminalCommand = connectCodeCommand({ cliPath: join(root, 'scripts', 'cli.js'), dataDir, defaultDataDir: join(root, '.data'), authDir: process.env.QUORUM_AUTH_DIR });
+const localAuth = openLocalAuth({ dataDir, terminalCommand: connectTerminalCommand });
+// 페어링된 원격 기기가 이 Mac에서 명령이 실행될 수 있는 요청을 할 때 Mac 화면의 허용을 받습니다(로컬 화면 요청은 해당 없음).
+const remoteStepUp = createRemoteStepUp();
 const projectMcpApprovals = openProjectMcpApprovals({ file: localAuth.paths.projectMcpFile });
 
 const server = createServer();
@@ -429,6 +430,27 @@ function checkAgentIdle(agent, action) {
 }
 const agentSubjects = { anti: '안티가', claude: '클로가', codex: '코덱이' };
 
+const CODE_DIALOG_LIMIT = 6;
+const CODE_DIALOG_WINDOW_MS = 10 * 60 * 1000;
+const codeDialogRequests = [];
+
+// 리버스 프록시가 붙이는 헤더입니다. 이 가운데 하나라도 있으면 이 Mac의 직접 요청으로 보지 않습니다.
+const proxyHeaderNames = [
+  'x-forwarded-host', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-server', 'x-forwarded-port', 'x-real-ip', 'forwarded', 'via',
+  'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'tailscale-user-login', 'ngrok-skip-browser-warning',
+];
+
+function headerHost(value) {
+  try { return value ? new URL(String(value)).host : ''; } catch { return ''; }
+}
+
+// 원격 기기에서 온 요청이면 Mac 화면의 허용을 받은 기기인지 확인하고, 아니면 까닭과 다음 행동을 담아 거절합니다.
+async function requireStepUp(remoteDevice, action) {
+  if (!remoteDevice) return;
+  const result = await remoteStepUp.request(remoteDevice, action);
+  if (!result.ok) throw Object.assign(errorWith(403, stepUpMessage(result.reason)), { stepUp: result.reason });
+}
+
 // 화면 연결 경로입니다. 코드는 맥 화면(대화상자)이나 사용자가 직접 실행한 터미널에만 나오므로, 이 경로를 HTTP로 불러도 토큰을 얻지 못합니다.
 async function handleLocalAuth(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/local-auth/status') {
@@ -436,6 +458,11 @@ async function handleLocalAuth(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/local-auth/request') {
     await body(req).catch(() => ({}));
+    // 맥 화면 대화상자는 10분에 여섯 번까지만 띄웁니다. 넘으면 터미널에서 코드를 받는 안내로 돌립니다.
+    const nowMs = Date.now();
+    while (codeDialogRequests.length && nowMs - codeDialogRequests[0] > CODE_DIALOG_WINDOW_MS) codeDialogRequests.shift();
+    if (codeDialogRequests.length >= CODE_DIALOG_LIMIT) return json(res, 200, { ok: true, dialog: false, command: connectTerminalCommand });
+    codeDialogRequests.push(nowMs);
     return json(res, 200, { ok: true, ...(await localAuth.requestCode()) });
   }
   if (req.method === 'POST' && url.pathname === '/api/local-auth/redeem') {
@@ -453,15 +480,13 @@ server.on('request', async (req, res) => {
     const currentPort = server.address().port;
     const rawHost = String(req.headers.host || '').trim();
     const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-    const hasProxyHeader = Boolean(
-      forwardedHost
-      || req.headers['x-forwarded-for']
-      || req.headers['x-forwarded-proto']
-      || req.headers['cf-connecting-ip']
-      || req.headers['tailscale-user-login']
-      || req.headers['ngrok-skip-browser-warning']
-    );
-    const isDirectLocal = !hasProxyHeader && (rawHost === `127.0.0.1:${currentPort}` || rawHost === `localhost:${currentPort}`);
+    const hasProxyHeader = proxyHeaderNames.some(name => req.headers[name]);
+    // Host만으로는 로컬이라 믿지 않습니다. 프록시 헤더가 있거나, HTTP/1.0(프록시 기본 전달 방식)이거나,
+    // 리모트 주소의 페이지에서 보낸 요청(Origin·Referer)이면 원격 요청으로 다룹니다.
+    const fromRemotePage = Boolean(remote?.isEnabled()) && [req.headers.origin, req.headers.referer]
+      .some(value => { const host = headerHost(value); return Boolean(host) && remote.isAllowedHost(host); });
+    const isDirectLocal = !hasProxyHeader && req.httpVersion !== '1.0' && !fromRemotePage
+      && (rawHost === `127.0.0.1:${currentPort}` || rawHost === `localhost:${currentPort}`);
     const effectiveHost = (isDirectLocal ? rawHost : (forwardedHost || rawHost)).trim();
     const isHttps = !isDirectLocal && (
       String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https'
@@ -500,6 +525,15 @@ server.on('request', async (req, res) => {
       if (!isDirectLocal) throw errorWith(403, '로컬 주소에서만 열 수 있습니다.');
       if (shuttingDown || !protocol) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return await protocol.handle(req, res);
+    }
+
+    // 직접 입력 리모트 주소를 켤 때 보내는 확인 요청입니다. 프록시를 거쳐 어떻게 도착했는지만 기록하고 아무것도 돌려주지 않습니다.
+    if (req.method === 'GET' && String(req.url || '').startsWith(PROXY_CHECK_PATH)) {
+      const nonce = String(req.url).slice(PROXY_CHECK_PATH.length).split('?')[0];
+      const known = /^[A-Za-z0-9_-]{16,64}$/u.test(nonce) && Boolean(remote?.recordProxyCheck(nonce, { direct: isDirectLocal, host: effectiveHost }));
+      res.writeHead(known ? 204 : 404);
+      res.end();
+      return;
     }
 
     if (!isDirectLocal) {
@@ -710,6 +744,7 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/mcp/servers') {
       const input = await body(req);
+      await requireStepUp(remoteDevice, 'mcpServers');
       mcpRegistry.upsert(input);
       return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
     }
@@ -718,6 +753,7 @@ server.on('request', async (req, res) => {
       const [, name, actionKind] = mcpAction;
       if (actionKind === 'toggle') {
         const input = await body(req);
+        if (input.enabled) await requireStepUp(remoteDevice, 'mcpServers');
         mcpRegistry.toggle(name, Boolean(input.enabled));
       } else {
         mcpRegistry.remove(name);
@@ -726,6 +762,7 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/mcp/import') {
       const input = await body(req);
+      await requireStepUp(remoteDevice, 'mcpServers');
       const { servers: found } = await discoverLocalMcpServers();
       const names = Array.isArray(input.names) ? new Set(input.names.map(v => String(v))) : null;
       const picked = names ? found.filter(item => names.has(item.name)) : found;
@@ -971,6 +1008,7 @@ server.on('request', async (req, res) => {
         const input = await body(req);
         if (!workspace) throw errorWith(409, '프로젝트 폴더가 있는 방에서만 승인할 수 있습니다.');
         if (!['approve', 'reject'].includes(input?.decision)) throw errorWith(400, '승인 또는 거절을 고르세요.');
+        if (input.decision === 'approve') await requireStepUp(remoteDevice, 'projectMcp');
         return json(res, 200, await projectMcpApprovals.decide(workspace, String(input?.hash || ''), input.decision));
       }
     }
@@ -1327,6 +1365,8 @@ server.on('request', async (req, res) => {
       if (typeof id !== 'string' || typeof allow !== 'boolean' || (remember !== undefined && typeof remember !== 'boolean')) {
         throw errorWith(400, 'MCP 승인 요청을 확인하세요.');
       }
+      const card = (room.run?.mcpPermissions || []).find(item => item?.id === id);
+      if (allow && card?.capability === 'fullAccess') await requireStepUp(remoteDevice, 'fullAccess');
       collaboration.decideMcpPermission(room, id, allow, remember === true);
       return json(res, 200, { decided: true });
     }
@@ -1383,6 +1423,7 @@ server.on('request', async (req, res) => {
       if (input.fullAccess !== undefined && typeof input.fullAccess !== 'boolean') {
         throw errorWith(400, '전체 권한 설정을 확인하세요.');
       }
+      if (input.fullAccess === true && !room.fullAccess) await requireStepUp(remoteDevice, 'fullAccess');
       let ghAccount;
       if (input.ghAccount !== undefined) {
         if (typeof input.ghAccount !== 'string') throw errorWith(400, '유효하지 않은 GitHub 계정 이름입니다.');
@@ -1600,6 +1641,7 @@ server.on('request', async (req, res) => {
       if (verdict.decision === 'block') {
         throw errorWith(403, verdict.reason || '보안 정책상 이 명령은 실행할 수 없습니다.');
       }
+      await requireStepUp(remoteDevice, 'terminal');
       const ghToken = room.ghAccount ? await resolveGhToken(room.ghAccount).catch(() => '') : '';
       const started = Date.now();
       const shellBin = existsSync('/bin/zsh') ? '/bin/zsh' : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
@@ -1679,7 +1721,7 @@ server.on('request', async (req, res) => {
   } catch (error) {
     if (res.headersSent) return res.end();
     if (!error.status) console.error('Request:', error.code || error.name);
-    json(res, error.status || 500, { error: error.status ? error.message : '요청을 처리하지 못했습니다.' });
+    json(res, error.status || 500, { error: error.status ? error.message : '요청을 처리하지 못했습니다.', ...(error.stepUp && { stepUp: error.stepUp }) });
   }
 });
 
@@ -1699,7 +1741,19 @@ server.listen(port, '127.0.0.1', async () => {
       dataDir,
       suppressOs: process.env.QUORUM_NO_OS_NOTIFY === '1' || process.env.PORT === '0',
     });
-    remote = createRemoteAccess({ dataDir, port: server.address().port });
+    // QUORUM_REMOTE_PROXY_CHECK_BASE: 시험에서 직접 입력 주소 확인 요청을 로컬 가짜 프록시로 보내거나('http://127.0.0.1:…') 끄는('off') 값입니다.
+    const proxyCheckBase = process.env.QUORUM_REMOTE_PROXY_CHECK_BASE || '';
+    remote = createRemoteAccess({
+      dataDir,
+      port: server.address().port,
+      ...(proxyCheckBase && {
+        proxyCheckImpl: proxyCheckBase === 'off' ? async () => {} : async url => {
+          const target = new URL(url);
+          return fetch(`${proxyCheckBase.replace(/\/$/u, '')}${target.pathname}`, { signal: AbortSignal.timeout(6000) });
+        },
+        ...(proxyCheckBase === 'off' && { proxyCheckMs: 10 }),
+      }),
+    });
     remote.restoreOnBoot().catch(err => console.error('Remote boot:', err?.message || err));
     accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
     captures = createCaptureService({

@@ -1037,6 +1037,8 @@
           <div id="remote-custom-url-wrap" class="field-group" hidden>
             <label id="remote-custom-url-label" for="remote-custom-url">외부 HTTPS 주소</label>
             <input id="remote-custom-url" type="url" placeholder="https://quorum.example.com" spellcheck="false">
+            <p id="remote-custom-proxy-note" class="field-hint" hidden>프록시는 원래 주소(Host 또는 X-Forwarded-Host)와 X-Forwarded-For 헤더를 Quorum에 넘겨야 합니다. 리모트를 켤 때 이 주소로 확인 요청을 한 번 보내고, 헤더가 넘어오지 않으면 켜지 않습니다.</p>
+            <p id="remote-custom-proxy-check" class="field-hint" hidden>켤 때 보낸 확인 요청이 Quorum까지 오지 않아 프록시 헤더를 확인하지 못했습니다. 원격 기기에서 연결되지 않으면 프록시 설정을 확인하세요.</p>
           </div>
 
           <details id="remote-cf-named-details" class="remote-cf-named" hidden>

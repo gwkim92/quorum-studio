@@ -57,7 +57,8 @@ async function getFreePort() {
 async function startServerInstance(dataDir, port) {
   const proc = spawn(process.execPath, [join(repoRoot, 'server.js')], {
     cwd: repoRoot,
-    env: { ...process.env, QUORUM_DATA_DIR: dataDir, PORT: String(port) },
+    // 직접 입력 주소 확인 요청을 바깥으로 보내지 않습니다.
+    env: { ...process.env, QUORUM_DATA_DIR: dataDir, PORT: String(port), QUORUM_REMOTE_PROXY_CHECK_BASE: 'off' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs = '';
