@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { localAuthPaths, macCodePresenter, normalizeConnectCode, openLocalAuth } from '../lib/local-auth.js';
 import { openProjectMcpApprovals } from '../lib/project-mcp-approval.js';
-import { commandLine } from '../public/project-mcp-ui.js';
+import { approvalShape, commandLine, isLocalUrl } from '../public/project-mcp-ui.js';
+import { codeChars, codeFileCommand } from '../public/local-auth-ui.js';
 
 const rawFetch = globalThis.quorumRawFetch || globalThis.fetch;
 
@@ -351,4 +352,21 @@ test('C2: project MCP routes show the exact command, refuse demo rooms and requi
     const demoInfo = await (await rawFetch(`${base}/api/rooms/${demo.id}/project-mcp`, { headers: auth })).json();
     assert.deepEqual(demoInfo, { status: 'none' });
   }
+});
+
+test('connect window and approval card helpers pick the right wording', () => {
+  assert.equal(codeChars('ab cd-23 45'), 'ABCD2345', 'spaces, dashes and case do not count toward the 8 characters');
+  assert.equal(codeFileCommand('/Users/a b/Library/Application Support/Q/connect-code.txt'), 'cat "/Users/a b/Library/Application Support/Q/connect-code.txt"');
+  assert.equal(codeFileCommand('/tmp/"$x`'), 'cat "/tmp/\\"\\$x\\`"', 'shell metacharacters inside the quotes are escaped');
+
+  const stdio = { name: 'a', transport: 'stdio', command: 'node', args: [] };
+  const http = { name: 'b', transport: 'http', url: 'http://127.0.0.1:1/mcp' };
+  assert.equal(approvalShape([stdio]).approve, '이 명령으로 연결');
+  for (const url of ['http://127.0.0.1:8123/mcp', 'http://localhost/mcp', 'http://[::1]:9/mcp']) assert.equal(isLocalUrl(url), true, url);
+  for (const url of ['https://mcp.example.com/x', 'http://127.0.0.1.example.com/', 'not a url']) assert.equal(isLocalUrl(url), false, url);
+  assert.equal(approvalShape([stdio, { ...stdio, name: 'c' }]).approve, '이 설정으로 연결');
+  assert.equal(approvalShape([http]).approve, '이 설정으로 연결');
+  assert.match(approvalShape([http]).lead, /주소의 MCP 서버로 요청/u);
+  assert.match(approvalShape([stdio, http]).lead, /명령이 이 Mac에서 내 권한으로 실행되고, 아래 주소의 MCP 서버로/u);
+  assert.match(approvalShape([stdio]).lead, /연결하기 전에는 어떤 실행에도 붙지 않습니다/u);
 });

@@ -2735,11 +2735,23 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .message-held-line { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); font-size: 13px; font-weight: 600; line-height: 1.45; word-break: keep-all; overflow-wrap: break-word; }
 .message-enable-retry { min-height: var(--control-h); white-space: nowrap; }
 
-/* 프로젝트 .mcp.json 승인 카드: 실행될 명령을 줄바꿈 그대로 보여 줍니다. */
-.project-mcp-approval { max-height: min(360px, 48dvh); }
-.project-mcp-card .us-approval-body { flex: 1 1 100%; min-width: 0; }
-.project-mcp-card .mcp-permission-actions { flex: 1 1 100%; justify-content: flex-end; margin-top: 4px; }
-.project-mcp-list { display: grid; gap: 8px; margin: 8px 0 4px; padding: 0; list-style: none; }
+/* 프로젝트 .mcp.json 승인 카드: 제목·설명과 결정 버튼은 고정하고 서버 목록만 카드 안에서 스크롤합니다.
+   낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다. */
+.project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
+.project-mcp-card { flex: 0 1 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; min-height: 0; padding: 0; overflow: hidden; }
+.project-mcp-head { flex: none; padding: 10px 13px 0; }
+.project-mcp-title { font-size: 14px; color: var(--ink); }
+.mcp-permission p.project-mcp-names { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }
+.project-mcp-head p { word-break: keep-all; }
+.mcp-permission p.project-mcp-lead { margin-top: 5px; font-size: 13px; line-height: 1.5; color: var(--body); }
+.mcp-permission p.project-mcp-changed { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.project-mcp-scroll { flex: 0 1 auto; min-height: 104px; overflow: auto; padding: 0 13px; overscroll-behavior: contain; }
+.project-mcp-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; padding: 8px 13px 10px; border-top: 1px solid var(--line); }
+.project-mcp-foot .form-error { flex: 1 1 200px; margin: 0; }
+.project-mcp-more { flex: 1 1 180px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.project-mcp-foot .form-error:empty { display: none; }
+.project-mcp-card .mcp-permission-actions { margin-left: auto; }
+.project-mcp-list { display: grid; gap: 10px; margin: 2px 0 6px; padding: 0; list-style: none; }
 .project-mcp-item { display: grid; gap: 4px; min-width: 0; }
 .project-mcp-name { font-size: 13px; color: var(--ink); }
 .project-mcp-command {
@@ -2755,17 +2767,26 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
   border: 1px solid var(--line);
   border-radius: 6px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
   word-break: normal;
 }
+.project-mcp-arg { white-space: nowrap; }
+.project-mcp-arg.is-long, .project-mcp-env code { white-space: pre-wrap; word-break: break-all; }
+.project-mcp-file { margin-bottom: 2px; }
 .project-mcp-file code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+/* 결정 카드가 떠 있는 동안 "맨 아래로" 단추는 카드 위 좁은 대화 띠의 글자를 가리므로 숨깁니다. 대화는 그대로 스크롤할 수 있습니다. */
+.composer-area:has(#room-project-mcp:not([hidden])) .chat-jump-latest { display: none; }
+/* 카드 위로 잘린 대화 줄이 비치지 않도록 카드가 떠 있는 동안 위쪽 흐림 띠를 더 넓게 둡니다. */
+.composer-area:has(#room-project-mcp:not([hidden]))::before { height: 40px; background: linear-gradient(to bottom, transparent, var(--paper) 70%); }
 
 /* 이 Mac의 화면을 처음 연결하는 창 */
-.local-auth-dialog { width: min(440px, calc(100vw - 28px)); padding: 22px 22px 18px; }
+.local-auth-dialog { width: min(440px, calc(100vw - 28px)); padding: 22px 22px 18px; word-break: keep-all; overflow-wrap: anywhere; }
 .local-auth-title { font-size: 17px; font-weight: 760; letter-spacing: -.02em; color: var(--ink); }
 .local-auth-text { margin-top: 8px; font-size: 13px; line-height: 1.55; color: var(--body); }
 .local-auth-start { margin-top: 16px; width: 100%; }
 .local-auth-form { display: grid; gap: 8px; margin-top: 6px; }
+.local-auth-form > .local-auth-text { margin-top: 0; }
+.local-auth-text.local-auth-failed { margin-top: 6px; padding: 8px 10px; font-weight: 650; color: var(--ink); background: var(--amber-wash); border: 1px solid var(--amber-border); border-left: 3px solid var(--amber); border-radius: 8px; }
 .local-auth-label { margin-top: 6px; font-size: 13px; font-weight: 700; color: var(--ink); }
 .local-auth-input {
   width: 100%;
@@ -2779,20 +2800,31 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
   border: 1px solid var(--line-strong);
   border-radius: 8px;
 }
+.local-auth-input::placeholder { font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", system-ui, sans-serif; font-size: 14px; letter-spacing: 0; text-transform: none; color: var(--muted); opacity: .8; }
 .local-auth-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.local-auth-fallback { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.local-auth-fallback code {
-  display: block;
-  margin-top: 4px;
-  padding: 6px 8px;
+.local-auth-input[aria-invalid="true"] { border: 2px solid var(--red); padding: 8px 10px; }
+.local-auth-code-error { margin: -2px 0 0; color: var(--red); }
+.local-auth-input[aria-invalid="true"] ~ .local-auth-hint { display: none; }
+.local-auth-more { font-size: 12px; color: var(--muted); }
+.local-auth-more summary { cursor: pointer; padding: 4px 0; font-size: 12px; color: var(--body); }
+.local-auth-more[open] summary { margin-bottom: 6px; }
+.local-auth-more > p { margin: 0 0 6px; }
+.local-auth-hint { margin-top: -2px; }
+.local-auth-command { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 6px 6px 6px 10px; background: var(--surface-code); border: 1px solid var(--line); border-radius: 8px; }
+.local-auth-command-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  padding-top: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+  line-height: 1.6;
   color: var(--body);
-  background: var(--surface-code);
-  border: 1px solid var(--line);
-  border-radius: 6px;
   user-select: all;
 }
+.local-auth-copy { flex: none; min-height: 30px; padding: 4px 10px; font-size: 12px; }
 .local-auth-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .local-auth-error:empty { display: none; }
 .local-auth-error { margin-top: 10px; }
@@ -3719,6 +3751,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   /* 세 선택지 권한 카드: 거절·계속 허용을 한 줄에, 기본 동작(이번 실행만 허용)은 아래 한 줄 전체로 둡니다(글자 순서 = 초점 순서). */
   .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) { grid-template-columns: 1fr 1fr; }
   .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) > .primary { grid-column: 1 / -1; }
+  .project-mcp-card .mcp-permission-actions { flex: 1 1 100%; grid-template-columns: 1fr 1fr; }
   .app-toast { inset: auto 10px calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; }
 }
 

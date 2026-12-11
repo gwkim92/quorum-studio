@@ -44,14 +44,18 @@ export function authUrl(path) {
   return path + (path.includes('?') ? '&' : '?') + 'qa=' + encodeURIComponent(credentials.ticket);
 }
 
-// 토큰이 없을 때 한 번만 묻습니다. 이 Mac에서 연 화면이 아직 연결되지 않았으면 다른 요청을 보내지 않고 연결 창을 엽니다
-// (401 응답이 콘솔 오류로 쌓이지 않게). 원격 기기에서는 이 경로가 로컬 응답을 주지 않으므로 그대로 진행합니다.
+// 페이지를 연 뒤 첫 요청 전에 한 번만 묻습니다. 저장된 토큰이 있으면 함께 보내 아직 유효한지 확인합니다.
+// 이 Mac에서 연 화면이 연결되지 않았거나 토큰이 더는 유효하지 않으면 다른 요청을 보내지 않고 연결 창을 엽니다
+// (여러 화면 부품이 동시에 401을 받아 콘솔 오류가 쌓이지 않게). 원격 기기에서는 이 경로가 로컬 응답을 주지 않으므로 그대로 진행합니다.
 let probe = null;
 function needsLocalConnect() {
-  if (credentials) return Promise.resolve(false);
-  probe ||= fetch('/api/local-auth/status')
+  probe ||= fetch('/api/local-auth/status', { headers: credentials?.token ? { 'x-quorum-auth': credentials.token } : {} })
     .then(response => (response.ok ? response.json() : null))
-    .then(result => result?.authenticated === false)
+    .then(result => {
+      if (result?.authenticated !== false) return false;
+      if (credentials) clearLocalCredentials();
+      return true;
+    })
     .catch(() => false);
   return probe;
 }
@@ -80,7 +84,7 @@ export async function api(path, data, options = {}) {
     clearLocalCredentials();
     probe = Promise.resolve(true);
     announceLocalAuth();
-    throw Object.assign(localAuthError(), { message: result.error || localAuthError().message });
+    throw localAuthError();
   }
   if (response.status === 401 && result?.authRequired) {
     location.reload();
