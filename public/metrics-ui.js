@@ -388,7 +388,7 @@ export function createRunMetricsController({ container, api, node }) {
     return wrap;
   }
 
-  // 오류 종류 칸입니다. 이유가 있는 행의 "오류 메시지 없음"은 반복을 줄이려고 "—"로 보이고, 화면 읽기에는 뜻을 그대로 읽힙니다.
+  // 오류 종류 칸입니다. 이유가 남은 행의 "오류 메시지 없음"만 반복을 줄이려고 "—"로 보이고(화면 읽기에는 뜻을 그대로 읽힘), 이유 없는 묶음에서는 글로 적어 "기록 없음" 행과 헷갈리지 않게 합니다.
   function kindCell(kind, { dash }) {
     if (kind === 'none' && dash) {
       const wrap = node('span', '');
@@ -410,7 +410,7 @@ export function createRunMetricsController({ container, api, node }) {
       return section;
     }
     const missingRow = withReason => row([
-      { content: labelWithSub('기록 없음', withReason ? '이유도 오류 종류도 남지 않았습니다' : '오류 종류도 남지 않았습니다'), colSpan: withReason ? 2 : 1 },
+      { content: labelWithSub('기록 없음', withReason ? '오류는 났지만 이유도 종류도 남지 않았습니다' : '오류는 났지만 종류가 남지 않았습니다'), colSpan: withReason ? 2 : 1 },
       { content: causeCount(rows.missing, rows.max), numeric: true },
     ], 'is-missing');
     // 이유가 하나도 남지 않았으면 같은 말만 되풀이되는 "막힌 이유" 열을 빼고 오류 종류로만 나눕니다.
@@ -426,7 +426,7 @@ export function createRunMetricsController({ container, api, node }) {
       { content: reasonLabel(item.reason) }, kindCell(item.failureKind, { dash: true }), { content: causeCount(item.count, rows.max), numeric: true },
     ]));
     rows.unclassified.forEach((item, index) => {
-      const cells = [kindCell(item.failureKind, { dash: true }), { content: causeCount(item.count, rows.max), numeric: true }];
+      const cells = [kindCell(item.failureKind, { dash: false }), { content: causeCount(item.count, rows.max), numeric: true }];
       if (index === 0) cells.unshift({ content: reasonLabel('unclassified'), rowSpan: rows.unclassified.length });
       // 묶인 행의 첫 칸은 위 행의 rowspan이 차지하므로, 둘째 행부터는 머리 칸 없이 그립니다.
       tableRows.push(row(cells, 'is-unclassified' + (index === 0 ? ' is-group-start' : ''), { header: index === 0 }));
