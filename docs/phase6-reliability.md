@@ -97,6 +97,15 @@
 
 두 세션이 함께 건드리는 `server.js`, `public/app.js`, `public/styles.css`, `public/index.html`은 필요한 곳만 좁게 고친다. B는 A가 만드는 `reason`이 아직 없어도 동작해야 한다.
 
+## 작업 사본 기록
+
+| 세션 | 경로 | 브랜치 | 기준 커밋 | 담당 세션 | 정리 조건 |
+| --- | --- | --- | --- | --- | --- |
+| A 권한 요청·막힘 이유 | `.claude/worktrees/p6-permission-request-8b977f` | `feature/p6-permission-request-8b977f` | `bd60d77` | perm-request-2(앱 관리) | `main`에 합친 뒤 사용자 확인을 받고 앱 도구로 세션 보관 |
+| B 완료율 화면 | `.claude/worktrees/p6-run-metrics-41d6f8` | `feature/p6-run-metrics-41d6f8` | `bd60d77` | run-metrics-2(앱 관리) | `main`에 합친 뒤 사용자 확인을 받고 앱 도구로 세션 보관 |
+
 ## 진행 기록
 
 - 2026-12-11: 실패 분석을 마치고 이 문서를 만들었다.
+- 2026-12-11: 두 세션의 첫 시작은 디스크 여유 부족(4.7GB, 앱 요구 5.4GB)으로 실패했다. 실패한 세션에는 작업 사본도 브랜치도 없었다. 사용자 지시로 쓰지 않는 캐시(Go 모듈·빌드, npx, bun, Gradle, cargo 레지스트리, gh, opencode, Homebrew, Antigravity·Unity·UnityHub·hardhat 캐시)를 지워 약 2.6GB를 확보한 뒤 다시 시작했다.
+- 2026-12-11: 읽기 전용 보안 점검이 끝났다(치명 2, 높음 3, 중간 4, 낮음 4). 치명 1은 로컬 `/api/*` 무인증과 샌드박스의 localhost 허용, 치명 2는 `.mcp.json` 무승인 실행이다. 세션 A에는 승인을 바꾸는 새 HTTP 쓰기 경로를 만들지 말라고 지시했다. 수정 세션은 아직 시작하지 않았다.
