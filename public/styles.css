@@ -4973,3 +4973,58 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 
 
 
+
+/* 진단 화면 "실행 결과" 구역(docs/phase6-reliability.md 공용 규칙 5). 막대 색은 상태 이름·숫자와 함께만 씁니다. */
+.run-metrics { display: grid; gap: 12px; min-width: 0; }
+.run-metrics-head { flex-wrap: wrap; }
+.run-metrics-range { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.run-metrics-range-btn { min-height: var(--control-h); padding: 2px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: var(--text-min); font-weight: 600; cursor: pointer; }
+.run-metrics-range-btn:hover { color: var(--ink); }
+.run-metrics-range-btn[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 700; }
+.run-metrics-range-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.run-metrics-body { display: grid; gap: 14px; min-width: 0; }
+.run-metrics-message { display: grid; justify-items: start; gap: 8px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.run-metrics-message p { margin: 0; }
+.run-metrics-message.is-error { border-style: solid; border-color: var(--red-border); background: var(--red-wash); color: var(--red); }
+.run-metrics-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.run-metrics-rate { display: grid; justify-items: start; }
+.run-metrics-rate-value { font-size: 36px; line-height: 1.05; font-weight: 760; color: var(--ink); font-variant-numeric: tabular-nums; }
+.run-metrics-rate-label { font-size: var(--text-min); color: var(--muted); }
+.run-metrics-facts { display: grid; gap: 3px; min-width: 0; }
+.run-metrics-facts p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--body); }
+.run-metrics-facts .run-metrics-sub { font-size: var(--text-min); color: var(--muted); }
+.run-metrics-facts .run-metrics-sample { justify-self: start; padding: 1px 7px; border: 1px solid var(--amber-border); border-radius: 5px; background: var(--amber-wash); color: var(--amber); font-size: var(--text-min); font-weight: 650; }
+.run-metrics-part { display: grid; gap: 7px; min-width: 0; }
+.run-metrics-part h4 { margin: 0; font-size: 13px; font-weight: 720; color: var(--ink); }
+.run-metrics-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: var(--text-min); color: var(--body); }
+.run-metrics-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.run-metrics-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.run-metrics-chart { display: block; overflow: visible; }
+.run-metrics-axis { stroke: var(--line-strong); stroke-width: 1; }
+.run-metrics-bar.is-done, .run-metrics-swatch.is-done { fill: var(--accent); background: var(--accent); }
+.run-metrics-bar.is-partial, .run-metrics-swatch.is-partial { fill: var(--amber); background: var(--amber); }
+.run-metrics-bar.is-stopped, .run-metrics-swatch.is-stopped { fill: var(--muted); background: var(--muted); }
+.run-metrics-bar.is-error, .run-metrics-swatch.is-error { fill: var(--red); background: var(--red); }
+.run-metrics-bar { stroke: var(--surface-2); stroke-width: 1; }
+.run-metrics-count { fill: var(--body); font-size: var(--text-min); font-weight: 650; font-variant-numeric: tabular-nums; }
+.run-metrics-date { fill: var(--muted); font-size: var(--text-min); font-variant-numeric: tabular-nums; }
+.run-metrics-details summary { cursor: pointer; font-size: var(--text-min); color: var(--muted); }
+.run-metrics-details summary:hover { color: var(--ink); }
+.run-metrics-details[open] summary { margin-bottom: 6px; }
+.run-metrics-table { width: 100%; border-collapse: collapse; font-size: var(--text-min); line-height: 1.45; font-variant-numeric: tabular-nums; }
+.run-metrics-table th, .run-metrics-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.run-metrics-table thead th { color: var(--muted); font-weight: 600; }
+.run-metrics-table tbody th { color: var(--ink); font-weight: 600; }
+.run-metrics-table td { color: var(--body); }
+.run-metrics-table .is-num { text-align: right; white-space: nowrap; }
+.run-metrics-cause-count { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.run-metrics-meter { width: 56px; height: 8px; }
+.run-metrics-meter::-webkit-meter-bar { background: var(--line); border: 0; border-radius: 4px; height: 8px; }
+.run-metrics-meter::-webkit-meter-optimum-value, .run-metrics-meter::-webkit-meter-suboptimum-value, .run-metrics-meter::-webkit-meter-even-less-good-value { background: var(--muted); border-radius: 4px; }
+.run-metrics-meter::-moz-meter-bar { background: var(--muted); border-radius: 4px; }
+.run-metrics-note { margin: 0; }
+@media (max-width: 620px) {
+  .run-metrics-range-btn { min-height: var(--touch-h-sub); padding: 2px 12px; }
+  .run-metrics-rate-value { font-size: 32px; }
+  .run-metrics-meter { width: 40px; }
+}

@@ -57,6 +57,7 @@ import { createRemoteAccess, normalizeHost } from './lib/remote-access.js';
 import { createNotificationManager } from './lib/notify.js';
 import { openBillingStore } from './lib/billing.js';
 import { renderQrSvg } from './lib/qr-svg.js';
+import { computeRunMetrics } from './lib/run-metrics.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -124,6 +125,7 @@ const staticFiles = new Map([
   ['/billing-ui.js', [join(publicDir, 'billing-ui.js'), 'text/javascript; charset=utf-8']],
   ['/ui-format.js', [join(publicDir, 'ui-format.js'), 'text/javascript; charset=utf-8']],
   ['/diagnostics-ui.js', [join(publicDir, 'diagnostics-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/metrics-ui.js', [join(publicDir, 'metrics-ui.js'), 'text/javascript; charset=utf-8']],
   ['/account-ui.js', [join(publicDir, 'account-ui.js'), 'text/javascript; charset=utf-8']],
   ['/citations-ui.js', [join(publicDir, 'citations-ui.js'), 'text/javascript; charset=utf-8']],
   ['/diff-review-ui.js', [join(publicDir, 'diff-review-ui.js'), 'text/javascript; charset=utf-8']],
@@ -771,6 +773,9 @@ server.on('request', async (req, res) => {
         streams, eventLoop: eventLoopMonitor, streamBudget, limitRecovery,
         hangWatchdog, automations,
       }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/metrics') {
+      return json(res, 200, computeRunMetrics(store.data.rooms, { days: url.searchParams.get('days') ?? undefined }));
     }
     if (req.method === 'GET' && url.pathname === '/api/doctor') {
       const targetRoomId = url.searchParams.get('roomId') || '';
