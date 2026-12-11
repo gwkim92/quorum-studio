@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clampDays, computeRunMetrics, localDateKey, runAgents } from '../lib/run-metrics.js';
 import {
-  agentTasksParts, causeRows, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
+  agentTasksParts, causeRows, causesNote, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
   reasonLabel, runStatusLabels, statusCountsText,
 } from '../public/metrics-ui.js';
 
@@ -177,8 +177,10 @@ test('metrics-ui helpers format summary, labels and stacked bar segments', () =>
 test('metrics-ui scale, cause rows, agent task totals and failure causes', () => {
   assert.equal(chartScaleMax(0), 2);
   assert.equal(chartScaleMax(1), 2);
+  assert.equal(chartScaleMax(2), 4);
   assert.equal(chartScaleMax(3), 4);
-  assert.equal(chartScaleMax(6), 6);
+  assert.equal(chartScaleMax(6), 8);
+  assert.equal(chartScaleMax(8), 10);
   // 라이브 분포처럼 거의 모두 이유가 없는 경우: 이유 있는 행이 먼저, 이유 없는 행은 아래에 묶고, 이유·종류 모두 없는 건은 따로 셉니다.
   const rows = causeRows([
     { reason: 'unclassified', failureKind: 'unclassified', count: 20 },
@@ -193,6 +195,10 @@ test('metrics-ui scale, cause rows, agent task totals and failure causes', () =>
   assert.equal(rows.total, 38);
   assert.equal(rows.max, 20);
   assert.deepEqual(causeRows(undefined), { classified: [], unclassified: [], missing: 0, total: 0, max: 0 });
+  // 원인 표 위 안내는 한 줄입니다. 모두 이유가 없으면 오류 종류로만 나눈다고 알립니다.
+  assert.equal(causesNote(rows), '38건 중 37건은 이유가 남지 않았습니다.');
+  assert.equal(causesNote(causeRows([{ reason: 'unclassified', failureKind: 'stopped', count: 9 }, { reason: 'unclassified', failureKind: 'unclassified', count: 20 }])), '29건 모두 이유가 남지 않아 오류 종류로만 나눕니다.');
+  assert.equal(causesNote(causeRows([{ reason: 'permission', failureKind: 'none', count: 2 }])), '');
   assert.deepEqual(agentTasksParts({ done: 6, error: 2 }), { total: '작업 8건', detail: '완료\u00a06 · 오류\u00a02' });
   assert.deepEqual(agentTasksParts({ blocked: 3, done: 6 }), { total: '작업 9건', detail: '완료\u00a06 · 보류\u00a03' });
   assert.deepEqual(agentTasksParts({}), { total: '맡은 작업 없음', detail: '' });

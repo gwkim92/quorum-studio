@@ -7,7 +7,7 @@ export const smallSampleRuns = 10;
 export const runStatusOrder = ['done', 'partial', 'stopped', 'error'];
 export const runStatusLabels = { done: '완료', partial: '일부 완료', stopped: '중단', error: '오류' };
 // 무늬가 있는 상태입니다. 색을 구분하기 어려워도 막대와 범례에서 같은 무늬로 알아볼 수 있게 합니다.
-const patternedStatuses = { stopped: 'run-metrics-pattern-stopped', error: 'run-metrics-pattern-error' };
+const patternedStatuses = { partial: 'run-metrics-pattern-partial', stopped: 'run-metrics-pattern-stopped', error: 'run-metrics-pattern-error' };
 
 const reasonLabels = {
   permission: '권한 없음', external: '사용자·바깥 조건', tool: '도구 실패', conflict: '변경 충돌', other: '기타', unclassified: '이유 기록 없음',
@@ -78,9 +78,11 @@ export function agentTasksParts(tasks) {
 }
 
 // 세로 눈금의 위 끝입니다. 가운데 눈금이 정수가 되도록 짝수로 올립니다.
+// 세로축 최댓값입니다. 가장 높은 막대 위에 숫자가 들어갈 만큼(약 1.2배) 여유를 두고, 중간 눈금이 정수가 되게 짝수로 올립니다.
 export function chartScaleMax(maxRuns) {
-  if (!maxRuns || maxRuns <= 2) return 2;
-  return maxRuns % 2 ? maxRuns + 1 : maxRuns;
+  if (!maxRuns || maxRuns <= 1) return 2;
+  const room = Math.ceil(maxRuns * 1.2);
+  return room % 2 ? room + 1 : room;
 }
 
 // 하루 막대를 아래에서 위로 쌓을 조각입니다. 조각 사이에 gap만큼 틈을 둡니다.
@@ -97,6 +99,14 @@ export function dayBarSegments(day, scaleMax, height, gap = 0) {
     segments.push({ status, count, y: Math.max(0, bottom), height: size });
   }
   return segments;
+}
+
+// 원인 표 위의 한 줄 안내입니다. 이유가 모두 남았으면 적지 않습니다.
+export function causesNote(rows) {
+  const missingReason = rows.unclassified.reduce((sum, item) => sum + item.count, 0) + rows.missing;
+  if (!rows.total || !missingReason) return '';
+  if (missingReason === rows.total) return `${rows.total}건 모두 이유가 남지 않아 오류 종류로만 나눕니다.`;
+  return `${rows.total}건 중 ${missingReason}건은 이유가 남지 않았습니다.`;
 }
 
 // 원인 표의 행 순서입니다. 이유가 기록된 것을 먼저, 이유가 없는 옛 기록은 아래에 묶고, 이유도 종류도 없는 건은 맨 끝 한 줄로 둡니다.
@@ -136,7 +146,10 @@ function patternDefs() {
   stopped.append(svg('rect', { class: 'run-metrics-pattern-bg is-stopped', width: 6, height: 6 }), svg('circle', { class: 'run-metrics-pattern-mark', cx: 3, cy: 3, r: 1.2 }));
   const error = svg('pattern', { id: patternedStatuses.error, width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
   error.append(svg('rect', { class: 'run-metrics-pattern-bg is-error', width: 6, height: 6 }), svg('rect', { class: 'run-metrics-pattern-mark', width: 2, height: 6 }));
-  defs.append(stopped, error);
+  // 일부 완료는 가로줄로 그려, 완료(민무늬)·중단(점)·오류(빗금)와 색 없이도 갈리게 합니다.
+  const partial = svg('pattern', { id: patternedStatuses.partial, width: 6, height: 4, patternUnits: 'userSpaceOnUse' });
+  partial.append(svg('rect', { class: 'run-metrics-pattern-bg is-partial', width: 6, height: 4 }), svg('rect', { class: 'run-metrics-pattern-mark', y: 1.4, width: 6, height: 1.2 }));
+  defs.append(partial, stopped, error);
   return defs;
 }
 
@@ -368,34 +381,57 @@ export function createRunMetricsController({ container, api, node }) {
     return wrap;
   }
 
+  // 칸 이름 아래에 12px 보조 글을 붙입니다.
+  function labelWithSub(label, sub) {
+    const wrap = node('span', 'run-metrics-cell-label');
+    wrap.append(node('span', '', label), node('span', 'run-metrics-cell-sub', sub));
+    return wrap;
+  }
+
+  // 오류 종류 칸입니다. 이유가 남은 행의 "오류 메시지 없음"만 반복을 줄이려고 "—"로 보이고(화면 읽기에는 뜻을 그대로 읽힘), 이유 없는 묶음에서는 글로 적어 "기록 없음" 행과 헷갈리지 않게 합니다.
+  function kindCell(kind, { dash }) {
+    if (kind === 'none' && dash) {
+      const wrap = node('span', '');
+      const mark = node('span', '', '—');
+      mark.setAttribute('aria-hidden', 'true');
+      wrap.append(mark, node('span', 'sr-only', failureKindLabel('none')));
+      return { content: wrap, muted: true };
+    }
+    if (kind === 'unknown') return { content: labelWithSub(failureKindLabel(kind), '알려진 종류 밖의 오류') };
+    return { content: failureKindLabel(kind), muted: kind === 'none' };
+  }
+
   function causesPart(metrics) {
     const rows = causeRows(metrics.causes);
-    const unclassifiedCount = rows.unclassified.reduce((sum, item) => sum + item.count, 0) + rows.missing;
-    const notes = rows.total && unclassifiedCount
-      ? [[
-        `${unclassifiedCount === rows.total ? `${rows.total}건 모두` : `${rows.total}건 중 ${unclassifiedCount}건은`} 막힌 이유가 기록되지 않았습니다.`,
-        rows.unclassified.length ? '"이유 기록 없음" 아래에는 오류 종류별로 나눠 적습니다.' : '',
-        rows.missing ? '"이유·오류 종류 기록 없음"은 오류가 났지만 종류도 남지 않은 작업입니다.' : '',
-        [...rows.classified, ...rows.unclassified].some(item => item.failureKind === 'unknown') ? '"분류 안 됨"은 오류는 남았지만 시간 초과·연결 끊김 같은 알려진 종류에 들지 않은 작업입니다.' : '',
-      ].filter(Boolean).join(' ')]
-      : [];
-    const section = tableSection('끝내지 못한 원인', notes);
+    const note = causesNote(rows);
+    const section = tableSection('끝내지 못한 원인', note ? [note] : []);
     if (!rows.total) {
       section.append(node('p', 'field-hint', '이 기간에 끝내지 못한 작업이 없습니다.'));
       return section;
     }
+    const missingRow = withReason => row([
+      { content: labelWithSub('기록 없음', withReason ? '오류는 났지만 이유도 종류도 남지 않았습니다' : '오류는 났지만 종류가 남지 않았습니다'), colSpan: withReason ? 2 : 1 },
+      { content: causeCount(rows.missing, rows.max), numeric: true },
+    ], 'is-missing');
+    // 이유가 하나도 남지 않았으면 같은 말만 되풀이되는 "막힌 이유" 열을 빼고 오류 종류로만 나눕니다.
+    if (!rows.classified.length) {
+      const tableRows = rows.unclassified.map(item => row([kindCell(item.failureKind, { dash: false }), { content: causeCount(item.count, rows.max), numeric: true }]));
+      if (rows.missing) tableRows.push(missingRow(false));
+      const kindsTable = table([{ label: '오류 종류' }, { label: '작업 수', numeric: true }], tableRows);
+      kindsTable.classList.add('is-causes', 'is-kinds-only');
+      section.append(kindsTable);
+      return section;
+    }
     const tableRows = rows.classified.map(item => row([
-      { content: reasonLabel(item.reason) }, { content: failureKindLabel(item.failureKind), muted: item.failureKind === 'none' }, { content: causeCount(item.count, rows.max), numeric: true },
+      { content: reasonLabel(item.reason) }, kindCell(item.failureKind, { dash: true }), { content: causeCount(item.count, rows.max), numeric: true },
     ]));
     rows.unclassified.forEach((item, index) => {
-      const cells = [{ content: failureKindLabel(item.failureKind), muted: item.failureKind === 'none' }, { content: causeCount(item.count, rows.max), numeric: true }];
+      const cells = [kindCell(item.failureKind, { dash: false }), { content: causeCount(item.count, rows.max), numeric: true }];
       if (index === 0) cells.unshift({ content: reasonLabel('unclassified'), rowSpan: rows.unclassified.length });
       // 묶인 행의 첫 칸은 위 행의 rowspan이 차지하므로, 둘째 행부터는 머리 칸 없이 그립니다.
       tableRows.push(row(cells, 'is-unclassified' + (index === 0 ? ' is-group-start' : ''), { header: index === 0 }));
     });
-    if (rows.missing) {
-      tableRows.push(row([{ content: '이유·오류 종류 기록 없음', colSpan: 2 }, { content: causeCount(rows.missing, rows.max), numeric: true }], 'is-missing'));
-    }
+    if (rows.missing) tableRows.push(missingRow(true));
     const causesTable = table([{ label: '막힌 이유' }, { label: '오류 종류' }, { label: '작업 수', numeric: true }], tableRows);
     causesTable.classList.add('is-causes');
     section.append(causesTable);

@@ -5109,7 +5109,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 /* 데이터 백업 창의 "실행 결과" 탭(docs/phase6-reliability.md 공용 규칙 5). 막대는 색·무늬·상태 이름·숫자를 함께 씁니다. */
 :root {
   --run-done: var(--accent);
-  --run-partial: #e5a443;   /* 라이트에서 "오류"보다 밝게 두어 밝기로도 구분합니다 */
+  --run-partial: #b87a12;   /* 라이트 배경과 대비 3:1 이상. 완료와는 가로줄 무늬로 갈립니다 */
   --run-stopped: #7b7b85;
   --run-error: #b8322f;
   --run-mark: rgba(255, 255, 255, 0.78);
@@ -5130,13 +5130,17 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 }
 .storage-dialog .dialog-content[hidden] { display: none; }
 .run-metrics-content { display: grid; gap: 14px; }
+/* 실행 결과 화면에서만: 제목·탭 줄과 닫기 줄은 그대로 두고 가운데 내용만 스크롤합니다. 다른 탭의 공용 규칙은 건드리지 않습니다. */
+#run-metrics-view:not([hidden]) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0; padding: 0; }
+#run-metrics-view > .run-metrics { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px; scrollbar-color: var(--line-strong) transparent; }
+#run-metrics-view > .storage-actions { flex: none; margin: 0; padding: 8px 20px 10px; }
 .run-metrics { display: grid; gap: 14px; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
 .run-metrics-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .run-metrics-head h3 { margin: 0; font-size: 14px; font-weight: 740; color: var(--ink); }
 .run-metrics-range { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .run-metrics-range-btn { min-height: var(--control-h); padding: 2px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: var(--text-min); font-weight: 600; cursor: pointer; }
 .run-metrics-range-btn:hover { color: var(--ink); }
-.run-metrics-range-btn[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 700; }
+.run-metrics-range-btn[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 700; box-shadow: inset 0 0 0 1px var(--accent); }
 .run-metrics-range-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .run-metrics-body { display: grid; gap: 18px; min-width: 0; }
 .run-metrics-message { padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--body); font-size: 13px; line-height: 1.5; }
@@ -5164,8 +5168,8 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .run-metrics-swatch { flex: none; display: block; }
 .run-metrics-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
-.run-metrics-y-axis { position: relative; min-width: 14px; height: 132px; }
-.run-metrics-tick { position: absolute; right: 0; font-size: var(--text-min); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
+.run-metrics-y-axis { position: relative; min-width: 3ch; height: 132px; font-size: var(--text-min); }
+.run-metrics-tick { position: absolute; right: 0; font-size: var(--text-min); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .run-metrics-tick.is-max { top: 10px; }
 .run-metrics-tick.is-mid { top: 58px; }
 .run-metrics-tick.is-zero { top: 106px; }
@@ -5176,7 +5180,8 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-axis { stroke: var(--line-strong); stroke-width: 1; }
 .run-metrics-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 3; }
 .run-metrics-bar.is-done { fill: var(--run-done); }
-.run-metrics-bar.is-partial { fill: var(--run-partial); }
+.run-metrics-bar.is-partial { fill: url(#run-metrics-pattern-partial); }
+.run-metrics-pattern-bg.is-partial { fill: var(--run-partial); }
 .run-metrics-bar.is-stopped { fill: url(#run-metrics-pattern-stopped); }
 .run-metrics-bar.is-error { fill: url(#run-metrics-pattern-error); }
 .run-metrics-pattern-bg.is-stopped { fill: var(--run-stopped); }
@@ -5202,6 +5207,10 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-table.is-causes { table-layout: fixed; }
 .run-metrics-table.is-causes thead th:nth-child(1) { width: 38%; }
 .run-metrics-table.is-causes thead th:nth-child(2) { width: 34%; }
+.run-metrics-table.is-causes.is-kinds-only thead th:nth-child(1) { width: 66%; }
+.run-metrics-table.is-causes.is-kinds-only thead th:nth-child(2) { width: auto; }
+.run-metrics-cell-label { display: grid; gap: 1px; }
+.run-metrics-cell-sub { font-size: var(--text-min); font-weight: 400; color: var(--muted); }
 .run-metrics-tasks { display: grid; gap: 1px; }
 .run-metrics-tasks-detail { color: var(--muted); }
 .run-metrics-table tr.is-group-start > * { border-top: 1px solid var(--line-strong); }
