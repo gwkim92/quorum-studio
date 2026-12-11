@@ -175,6 +175,28 @@ test('연결 필터: 이름 조회에 시간 제한이 있고, 판정 중인 요
   for (const result of await Promise.all(waiting)) assert.equal(result.status, 403);
 });
 
+test('연결 필터(로컬용): localhost 개발 서버만 열고 Quorum 앱 포트·프록시 자신·바깥 주소는 거절하며 이름을 조회하지 않는다', async t => {
+  const dev = createServer((req, res) => res.end('dev ok'));
+  const devPort = await listen(dev);
+  let lookups = 0;
+  const proxy = createEgressProxy({ mode: 'local', blockedPorts: () => [4387], lookup: async () => { lookups += 1; return [{ address: PUBLIC_A, family: 4 }]; } });
+  const { port } = await proxy.start();
+  t.after(async () => { await proxy.close(); dev.close(); });
+  const auth = proxy.authHeader();
+  assert.deepEqual(await getThrough(port, `http://localhost:${devPort}/`, auth), { status: 200, text: 'dev ok' });
+  assert.deepEqual(await getThrough(port, `http://127.0.0.1:${devPort}/`, auth), { status: 200, text: 'dev ok' });
+  assert.equal((await getThrough(port, 'http://127.0.0.1:4387/api/rooms', auth)).status, 403);
+  assert.equal((await connectThrough(port, 'localhost:4387', auth)).status, 403);
+  assert.equal(proxy.failureFor('localhost'), 'self-port');
+  assert.equal((await connectThrough(port, `127.0.0.1:${port}`, auth)).status, 403);
+  for (const target of ['example.test:443', '192.168.1.1:80', '127.0.0.2:80', 'app.localhost:80', '8.8.8.8:443']) {
+    assert.equal((await connectThrough(port, target, auth)).status, 403, target);
+  }
+  assert.equal((await connectThrough(port, 'example.test:443')).status, 407);
+  assert.equal(lookups, 0);
+  assert.throws(() => createEgressProxy({ mode: 'both' }));
+});
+
 test('연결 필터: CONNECT 터널은 내용을 풀지 않고 그대로 넘기며, 닫으면 더는 받지 않는다', async t => {
   const echo = createTcpServer(socket => socket.on('data', chunk => socket.write(chunk)));
   const echoPort = await listen(echo);
@@ -307,7 +329,9 @@ test('실제 Chrome: 외부 페이지의 연결은 판정한 공개 IP로만 가
     if (name === 'private.example.test') return [{ address: '127.0.0.1', family: 4 }];
     throw new Error('ENOTFOUND');
   };
-  const { connect, dialed } = fakeConnector({ [PUBLIC_A]: originPort });
+  const { connect: fakeConnect, dialed } = fakeConnector({ [PUBLIC_A]: originPort });
+  // 공개 주소 대역만 origin 서버로 돌리고, 로컬용 필터가 허락한 루프백 연결은 실제로 연결합니다.
+  const connect = ({ host, port }) => (host === PUBLIC_A ? fakeConnect({ host, port }) : (dialed.push(`${host}:${port}`), netConnect({ host, port })));
   const proxies = [];
   let apiPort = 0;
   const service = createBrowserService({
@@ -317,7 +341,9 @@ test('실제 Chrome: 외부 페이지의 연결은 판정한 공개 IP로만 가
     checkHost: async host => (['pub.example.test', 'down.example.test'].includes(host) ? 'public' : 'private'),
     egress: { lookup, connect, onStart: p => { proxies.push(p); } },
   });
-  const apiSrv = createServer((req, res) => service.handle(req, res));
+  let apiProbes = 0;
+  const apiSrv = createServer((req, res) => { if (req.url.startsWith('/probe')) { apiProbes += 1; res.end(); return; } service.handle(req, res); });
+  apiSrv.on('upgrade', (req, socket) => { apiProbes += 1; socket.destroy(); });
   apiPort = await listen(apiSrv);
   const session = await service.open({ label: 'egress', requestApproval: () => Promise.resolve(true) });
   t.after(async () => {
@@ -337,15 +363,21 @@ test('실제 Chrome: 외부 페이지의 연결은 판정한 공개 IP로만 가
   };
   const pub = `http://pub.example.test:${originPort}`;
 
-  // 1. 로컬 미리보기는 연결 필터 없는 로컬 전용 브라우저로 열립니다.
+  // 1. 로컬 미리보기는 로컬용 연결 필터를 쓰는 브라우저로 열립니다. 페이지가 Quorum 앱 포트로 보내는 연결은 필터가 거절합니다.
   const localFirst = await call('quorum_browser_open', { url: `http://127.0.0.1:${devPort}/` });
   assert.equal(localFirst.status, 200, JSON.stringify(localFirst.body));
-  assert.equal(proxies.length, 0);
+  assert.equal(proxies.length, 1);
+  const localProxy = proxies[0];
+  await evalJson(`(() => { for (const h of ['127.0.0.1', 'localhost']) { fetch('http://' + h + ':${apiPort}/probe', { mode: 'no-cors' }).catch(() => {}); try { new WebSocket('ws://' + h + ':${apiPort}/probe'); } catch {} } return 1; })()`);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(apiProbes, 0, '로컬 페이지도 Quorum 앱 포트에는 닿지 않습니다');
+  for (const host of ['127.0.0.1', 'localhost']) assert.equal(localProxy.failureFor(host), 'self-port', host);
 
   // 2. 외부 페이지: 연결 필터를 쓰는 새 브라우저. 사설 주소·리다이렉트·WebSocket은 막히고 공개 IP로만 갑니다.
   const opened = await call('quorum_browser_open', { url: `${pub}/`, waitMs: 1500 });
   assert.equal(opened.status, 200, JSON.stringify(opened.body));
-  assert.equal(proxies.length, 1);
+  assert.equal(proxies.length, 2);
+  assert.equal(localProxy.isListening(), false, '로컬용 브라우저와 그 필터는 닫혔습니다');
   const results = await evalJson('new Promise(r => setTimeout(() => r(window.results), 800))');
   assert.equal(results.data, 'public-data');
   for (const key of ['privName', 'mapped', 'redir', 'redirName', 'wsPrivName', 'wsLoopback']) assert.equal(results[key], 'err', key);
@@ -363,11 +395,12 @@ test('실제 Chrome: 외부 페이지의 연결은 판정한 공개 IP로만 가
   assert.ok(popupLoads.some(url => url.includes('via=click')), '클릭으로 연 새 창이 실제로 열립니다: ' + popupLoads.join(','));
   assert.equal(devProbes, 0, '외부 모드에서는 로컬 개발 서버에 닿지 않습니다');
   // 시도 자체는 있었고, 연결 필터가 루프백으로 판정해 거절했습니다.
-  for (const host of ['127.0.0.1', 'localhost', '::1']) assert.equal(proxies[0].failureFor(host), 'private', host);
+  for (const host of ['127.0.0.1', 'localhost', '::1']) assert.equal(proxies[1].failureFor(host), 'private', host);
   const back = await call('quorum_browser_open', { url: `http://localhost:${devPort}/` });
   assert.equal(back.status, 200, JSON.stringify(back.body));
   assert.match(back.body.text, /dev preview/u);
-  assert.equal(proxies[0].isListening(), false, '외부용 브라우저와 그 연결 필터는 닫혔습니다');
+  assert.equal(proxies[1].isListening(), false, '외부용 브라우저와 그 연결 필터는 닫혔습니다');
+  assert.equal(proxies.length, 3);
   await new Promise(resolve => setTimeout(resolve, 1200));
   assert.equal(devProbes, 0, '전환 뒤에도 외부 페이지·새 창의 시도는 로컬 개발 서버에 닿지 않습니다');
   assert.ok(devPages >= 2);
@@ -376,17 +409,17 @@ test('실제 Chrome: 외부 페이지의 연결은 판정한 공개 IP로만 가
   const down = await call('quorum_browser_open', { url: 'https://down.example.test/' });
   assert.equal(down.status, 502);
   assert.match(down.body.error, /연결 필터가 이 이름의 주소를 찾지 못했습니다/u);
-  assert.equal(proxies.length, 2);
+  assert.equal(proxies.length, 4);
 
   // 5. 필터가 꺼지면 외부 연결은 직접 연결로 넘어가지 않고 실패합니다.
   const again = await call('quorum_browser_open', { url: `${pub}/data` });
   assert.equal(again.status, 200, JSON.stringify(again.body));
-  await proxies[1].close();
+  await proxies[3].close();
   const before = dialed.length;
   assert.equal(await evalJson(`fetch('${pub}/data').then(() => 'ok', () => 'err')`), 'err');
   const afterClose = await call('quorum_browser_open', { url: `${pub}/data` });
   assert.notEqual(afterClose.status, 200);
   assert.equal(dialed.length, before);
   assert.equal(secretHits, 0);
-  assert.ok(dialed.every(item => item.startsWith(`${PUBLIC_A}:`)), dialed.join(','));
+  assert.ok(dialed.every(item => item.startsWith(`${PUBLIC_A}:`) || item.endsWith(`:${devPort}`)), dialed.join(','));
 });
