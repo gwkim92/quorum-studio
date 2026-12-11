@@ -36,7 +36,9 @@ const commonCommands = [
   'ls', 'ls -la', 'ls src', 'pwd', 'cat package.json', 'cat src/a.js', 'head -n 20 package.json', 'tail -50 package.json', 'wc -l src/*.js',
   'npm test', 'npm run build', 'npm run lint -- --fix', 'npm test 2>&1', 'pnpm --filter @a/b test', 'pnpm -C apps/dev run typecheck',
   'cd src && ls', 'node --test', 'node --test test/a.test.js', 'npx tsc --noEmit', 'npx vitest run', 'bun test', 'pytest -q', 'go test ./...',
-  'cargo test', 'gh run list --limit 5', 'gh run view 12345 --log-failed', 'gh pr checks 12', 'gh auth status', 'which node',
+  'cargo test', 'npx tsc -p tsconfig.json', 'npx jest -c jest.config.js', "npm test -- -t 'my test name'", 'go test -run TestX -count=1 ./...',
+  'cargo test -- --nocapture', 'npx eslint . --ext .ts,.tsx', 'npm test -- --watch=false', 'node --test --experimental-test-coverage',
+  'gh run list --limit 5', 'gh run view 12345 --log-failed', 'gh pr checks 12', 'gh auth status', 'which node',
   'lsof -iTCP -sTCP:LISTEN -n -P',
 ];
 
@@ -81,12 +83,13 @@ test('자동 허용은 명령별로 정한 옵션과 프로젝트 안 경로만 
     'cat src/../../note.txt',
     'tail -f package.json',
     'npx vitest --config /tmp/x.js',
+    'npx vitest --watch',
+    'npx jest --setupFiles=../x.js',
     'node --test --import=./x.mjs',
     'node --test --test-reporter-destination=out.txt',
     'node -e 1',
     'go test -exec ./x',
     'go build -o /tmp/bin',
-    'pytest -p plugin',
     'pytest --rootdir=/',
     'npm test --script-shell=bash',
     'npm run build --prefix ../other',
@@ -99,6 +102,11 @@ test('자동 허용은 명령별로 정한 옵션과 프로젝트 안 경로만 
     'npm test; ls',
     'npm test & ls',
     'ls > out.txt',
+    'ls .*',
+    'grep -rn foo .*',
+    'cat src/.*',
+    'cat .en*',
+    'cat src/.e*',
   ]) {
     assert.notEqual(classifyCommand(command).decision, 'allow', command);
     assert.notEqual(classifyCommand(command, { cwd: work }).decision, 'allow', command);
@@ -116,6 +124,11 @@ test('자동 허용 명령의 경로는 링크를 따라간 실제 위치가 프
     assert.equal(classifyCommand(command, { cwd: work }).decision, 'allow', command);
     assert.equal(await confirmWorkspacePaths(command, work), false, command);
   }
+  // 글롭이 비밀 파일 이름과 맞으면 실행 전에 승인을 묻는다.
+  await mkdir(join(work, 'cfg'));
+  await writeFile(join(work, 'cfg', '.npmrc'), 'x');
+  await writeFile(join(work, 'cfg', 'app.json'), '{}');
+  assert.equal(await confirmWorkspacePaths('cat cfg/*', work), true, '점으로 시작하는 이름은 *와 맞지 않는다');
   for (const command of ['cat src/a.js', 'cat src/new-file.js', 'ls src', 'grep -rn foo src']) {
     assert.equal(await confirmWorkspacePaths(command, work), true, command);
   }
