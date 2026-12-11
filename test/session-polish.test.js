@@ -33,7 +33,7 @@ async function makeSandbox(t, withGit = false) {
   await mkdir(workspace, { recursive: true });
   await mkdir(emptyWorkspace, { recursive: true });
   if (withGit) {
-    await exec('git', ['init', '-b', 'feat/cpg-fix'], { cwd: workspace });
+    await exec('git', ['init', '-b', 'feat/demo-fix'], { cwd: workspace });
     await exec('git', ['config', 'user.email', 'test@example.com'], { cwd: workspace });
     await exec('git', ['config', 'user.name', 'Test'], { cwd: workspace });
     await writeFile(join(workspace, 'a.txt'), 'hello\n');
@@ -123,7 +123,7 @@ test('read-only propose and team consult prompts clarify intentional shell restr
 test('workspaceGitSummary returns branch/head/subject and turn injects fresh git HEAD', async t => {
   const { store, room, workspace, emptyWorkspace } = await makeSandbox(t, true);
   const summary = await workspaceGitSummary(workspace);
-  assert.equal(summary.branch, 'feat/cpg-fix');
+  assert.equal(summary.branch, 'feat/demo-fix');
   assert.match(summary.head, /^[0-9a-f]{7,}$/);
   assert.equal(summary.subject, 'chore: patch cross-spawn');
 
@@ -139,7 +139,7 @@ test('workspaceGitSummary returns branch/head/subject and turn injects fresh git
   });
   app.start(room, { text: '@코덱 상태 확인', mode: 'work' });
   await until(() => room.run?.status === 'done');
-  assert.match(seenPrompt, new RegExp(`브랜치 feat/cpg-fix, 최신 커밋 ${summary.head}`));
+  assert.match(seenPrompt, new RegExp(`브랜치 feat/demo-fix, 최신 커밋 ${summary.head}`));
 });
 
 test('blocked result snapshots taskStatus so badge stays blocked after later done, and resolveTask marks done via HTTP', async t => {

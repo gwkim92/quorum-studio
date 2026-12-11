@@ -309,8 +309,8 @@ test('ergonomics UI (jump-latest, verify presets, recent workspaces, drag-drop, 
 
 test('consensus parsers and verdict preserve 500-char actionItems, openConflicts, and vote summaries without ellipsis truncation', async () => {
   const { parseConsensusSynthesis, parseConsensusVote, computeQuorumVerdict } = await import('../lib/consensus.js');
-  const longPath = '/Users/woody/beatoz/beatoz-cpg/apps/developer/src/lib/sandbox-doc-examples.ts#L120-L185';
-  const longAction = ((`P0 · 결제 예제가 선택한 카탈로그 paymentMethodId를 POST 본문에 전달하도록 수정하고, 같은 네트워크·심볼의 후보가 둘 이상일 때와 단일 후보일 때의 동작 및 BPRN/dev 회귀 테스트를 모두 통과시킵니다. 참고 경로: ${longPath} — 끝까지 잘리지 않고 온전히 보존되어야 합니다.`).padEnd(520, ' 추가 검증.')).trim();
+  const longPath = '/Users/example/shop/apps/developer/src/lib/sandbox-doc-examples.ts#L120-L185';
+  const longAction = ((`P0 · 결제 예제가 선택한 카탈로그 paymentMethodId를 POST 본문에 전달하도록 수정하고, 같은 네트워크·심볼의 후보가 둘 이상일 때와 단일 후보일 때의 동작 및 스테이징 회귀 테스트를 모두 통과시킵니다. 참고 경로: ${longPath} — 끝까지 잘리지 않고 온전히 보존되어야 합니다.`).padEnd(520, ' 추가 검증.')).trim();
   const longConflict = ((`세 참여자 모두 머지에 반대했습니다. 미존재 결제 ID를 404로 바꿀지 현행 문서의 400 계약을 유지할지 기존 지갑·스토어 호출자 호환성을 확인한 뒤 최종 결정해야 하며, 참고 위치는 ${longPath} 입니다. 마지막 문장까지 보존됩니다.`).padEnd(520, ' 확인 필요.')).trim();
   const longSummary = ((`로컬 개발자 포털과 API 계약(${longPath})을 점검한 결과 결제수단 ID 누락과 UUID 형식 오류 500 응답을 우선 수정해야 합니다. 이 요약은 500자 안팎의 긴 설명에서도 말줄임표로 잘리지 않아야 합니다.`).padEnd(520, ' 계속 검증.')).trim();
 

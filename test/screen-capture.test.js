@@ -262,7 +262,9 @@ test('Codex gets the quorum MCP server, approves only its own tool and can read 
     const args = await codexConfigArgs({ writable, capture });
     const server = args[args.findIndex(item => item.startsWith('mcp_servers.quorum='))];
     assert.match(server, /command="\/usr\/local\/bin\/node"/u);
-    assert.match(server, /"QUORUM_CAPTURE_TOKEN"="token-1"/u);
+    // 턴 토큰은 인자에 넣지 않고 이름만 env_vars로 넘깁니다(값은 app-server 환경 변수).
+    assert.doesNotMatch(server, /token-1/u);
+    assert.match(server, /env_vars=\["QUORUM_CAPTURE_TOKEN"\]/u);
     assert.match(server, /default_tools_approval_mode="approve"/u);
     const filesystem = args.find(item => item.startsWith('permissions.hablyu_local.filesystem='));
     for (const path of [capture.dir, capture.mcp.script, '/System/Library/OpenSSL']) assert(filesystem.includes(JSON.stringify(path) + '="read"'), path);
