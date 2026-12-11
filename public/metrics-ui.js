@@ -14,7 +14,7 @@ const reasonLabels = {
 };
 const failureKindLabels = {
   connection: '연결 끊김', timeout: '시간 초과', quota: '사용량 한도', empty: '빈 응답', stopped: '중단',
-  session: '세션 오류', approval: '승인 거절', unknown: '원인 불명', unclassified: '종류 기록 없음', none: '오류 없음',
+  session: '세션 오류', approval: '승인 거절', unknown: '분류 안 됨', unclassified: '종류 기록 없음', none: '오류 메시지 없음',
 };
 const actionLabels = {
   answer: '답변', ask: '질문', consult: '의견 묻기', discuss: '논의', consensus: '정족수 합의', team: '협업 작업',
@@ -70,10 +70,11 @@ export function statusCountsText(counts, order = runStatusOrder, labels = runSta
 }
 
 // 에이전트가 맡은 하위 작업의 결과를 "8건 (완료 6 · 오류 2)"처럼 합과 함께 적습니다.
-export function agentTasksText(tasks) {
+// 맡은 작업 칸은 건수 한 줄과 상태별 내역 한 줄로 나눠, 옆 칸의 실행 수와 붙어 읽히지 않게 합니다.
+export function agentTasksParts(tasks) {
   const total = Object.values(tasks || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
-  if (!total) return '맡은 작업 없음';
-  return `${total}건 (${statusCountsText(tasks, taskStatusOrder, taskStatusLabels)})`;
+  if (!total) return { total: '맡은 작업 없음', detail: '' };
+  return { total: `작업 ${total}건`, detail: statusCountsText(tasks, taskStatusOrder, taskStatusLabels) };
 }
 
 // 세로 눈금의 위 끝입니다. 가운데 눈금이 정수가 되도록 짝수로 올립니다.
@@ -237,11 +238,13 @@ export function createRunMetricsController({ container, api, node }) {
     }
     const daysList = metrics.byDay || [];
     const scaleMax = chartScaleMax(Math.max(0, ...daysList.map(day => day.runs || 0)));
-    const height = 96;
+    // 넓은 화면에서는 그래프를 키워 1건짜리 조각의 무늬도 보이게 합니다. 기준 폭은 styles.css의 620px과 같습니다.
+    const tall = globalThis.matchMedia?.('(min-width: 621px)')?.matches ?? false;
+    const height = tall ? 150 : 96;
     const top = 16;
     const gap = 1.5;
 
-    const plot = node('div', 'run-metrics-plot');
+    const plot = node('div', 'run-metrics-plot' + (tall ? ' is-tall' : ''));
     const axis = node('div', 'run-metrics-y-axis');
     axis.setAttribute('aria-hidden', 'true');
     axis.append(node('span', 'run-metrics-tick is-max', String(scaleMax)), node('span', 'run-metrics-tick is-mid', String(scaleMax / 2)), node('span', 'run-metrics-tick is-zero', '0'));
@@ -256,6 +259,9 @@ export function createRunMetricsController({ container, api, node }) {
     const barWidth = slot * 0.64;
     const showCounts = daysList.length <= 14;
     const labelEvery = daysList.length <= 7 ? 1 : daysList.length <= 14 ? 3 : 6;
+    const lastIndex = daysList.length - 1;
+    // 첫날과 마지막 날은 늘 적고, 그 사이는 첫날부터 일정 간격으로 적되 마지막 날과 너무 가까운 것은 뺍니다.
+    const showDate = index => index === 0 || index === lastIndex || (index % labelEvery === 0 && lastIndex - index >= labelEvery * 0.6);
     daysList.forEach((day, index) => {
       const x = index * slot + (slot - barWidth) / 2;
       const group = svg('g', { class: 'run-metrics-day' });
@@ -276,8 +282,8 @@ export function createRunMetricsController({ container, api, node }) {
         count.textContent = String(day.runs);
         group.append(count);
       }
-      const last = index === daysList.length - 1;
-      if ((daysList.length - 1 - index) % labelEvery === 0 || last) {
+      const last = index === lastIndex;
+      if (showDate(index)) {
         // 양 끝 날짜는 막대 끝에 맞춰 그래프 밖으로 넘치지 않게 합니다.
         const edge = last ? { x: (x + barWidth) + '%', 'text-anchor': 'end' } : index === 0 ? { x: x + '%', 'text-anchor': 'start' } : { x: (index * slot + slot / 2) + '%', 'text-anchor': 'middle' };
         const label = svg('text', { class: 'run-metrics-date', ...edge, y: top + height + 16 });
@@ -340,7 +346,7 @@ export function createRunMetricsController({ container, api, node }) {
     const element = node('tr', className);
     cells.forEach((cell, index) => {
       const isHeader = header && index === 0;
-      const item = node(isHeader ? 'th' : 'td', cell.numeric ? 'is-num' : '', '');
+      const item = node(isHeader ? 'th' : 'td', [cell.numeric ? 'is-num' : '', cell.muted ? 'is-muted' : ''].filter(Boolean).join(' '), '');
       if (isHeader) item.setAttribute('scope', 'row');
       if (cell.colSpan) item.colSpan = cell.colSpan;
       if (cell.rowSpan) item.rowSpan = cell.rowSpan;
@@ -366,7 +372,12 @@ export function createRunMetricsController({ container, api, node }) {
     const rows = causeRows(metrics.causes);
     const unclassifiedCount = rows.unclassified.reduce((sum, item) => sum + item.count, 0) + rows.missing;
     const notes = rows.total && unclassifiedCount
-      ? [`${unclassifiedCount === rows.total ? `${rows.total}건 모두` : `${rows.total}건 중 ${unclassifiedCount}건은`} 막힌 이유가 기록되지 않았습니다. 이유를 기록하기 전에 끝난 작업은 "이유 기록 없음"으로 묶습니다.`]
+      ? [[
+        `${unclassifiedCount === rows.total ? `${rows.total}건 모두` : `${rows.total}건 중 ${unclassifiedCount}건은`} 막힌 이유가 기록되지 않았습니다.`,
+        rows.unclassified.length ? '"이유 기록 없음" 아래에는 오류 종류별로 나눠 적습니다.' : '',
+        rows.missing ? '"이유·오류 종류 기록 없음"은 오류가 났지만 종류도 남지 않은 작업입니다.' : '',
+        [...rows.classified, ...rows.unclassified].some(item => item.failureKind === 'unknown') ? '"분류 안 됨"은 오류는 남았지만 시간 초과·연결 끊김 같은 알려진 종류에 들지 않은 작업입니다.' : '',
+      ].filter(Boolean).join(' ')]
       : [];
     const section = tableSection('끝내지 못한 원인', notes);
     if (!rows.total) {
@@ -374,18 +385,20 @@ export function createRunMetricsController({ container, api, node }) {
       return section;
     }
     const tableRows = rows.classified.map(item => row([
-      { content: reasonLabel(item.reason) }, { content: failureKindLabel(item.failureKind) }, { content: causeCount(item.count, rows.max), numeric: true },
+      { content: reasonLabel(item.reason) }, { content: failureKindLabel(item.failureKind), muted: item.failureKind === 'none' }, { content: causeCount(item.count, rows.max), numeric: true },
     ]));
     rows.unclassified.forEach((item, index) => {
-      const cells = [{ content: failureKindLabel(item.failureKind) }, { content: causeCount(item.count, rows.max), numeric: true }];
+      const cells = [{ content: failureKindLabel(item.failureKind), muted: item.failureKind === 'none' }, { content: causeCount(item.count, rows.max), numeric: true }];
       if (index === 0) cells.unshift({ content: reasonLabel('unclassified'), rowSpan: rows.unclassified.length });
       // 묶인 행의 첫 칸은 위 행의 rowspan이 차지하므로, 둘째 행부터는 머리 칸 없이 그립니다.
       tableRows.push(row(cells, 'is-unclassified' + (index === 0 ? ' is-group-start' : ''), { header: index === 0 }));
     });
     if (rows.missing) {
-      tableRows.push(row([{ content: '원인 기록 없음', colSpan: 2 }, { content: causeCount(rows.missing, rows.max), numeric: true }], 'is-missing'));
+      tableRows.push(row([{ content: '이유·오류 종류 기록 없음', colSpan: 2 }, { content: causeCount(rows.missing, rows.max), numeric: true }], 'is-missing'));
     }
-    section.append(table([{ label: '막힌 이유' }, { label: '오류 종류' }, { label: '작업 수', numeric: true }], tableRows));
+    const causesTable = table([{ label: '막힌 이유' }, { label: '오류 종류' }, { label: '작업 수', numeric: true }], tableRows);
+    causesTable.classList.add('is-causes');
+    section.append(causesTable);
     return section;
   }
 
@@ -401,17 +414,25 @@ export function createRunMetricsController({ container, api, node }) {
     return section;
   }
 
+  function tasksCell(tasks) {
+    const parts = agentTasksParts(tasks);
+    const wrap = node('span', 'run-metrics-tasks');
+    wrap.append(node('span', 'run-metrics-tasks-total', parts.total));
+    if (parts.detail) wrap.append(node('span', 'run-metrics-tasks-detail', parts.detail));
+    return wrap;
+  }
+
   function agentPart(metrics) {
     const list = metrics.byAgent || [];
     const section = tableSection('에이전트별', list.length
-      ? ['참여한 실행은 그 에이전트가 응답한 실행 수입니다. 맡은 작업은 실행마다 맡은 하위 작업을 센 것이라 답변·논의만 한 실행은 들어가지 않습니다. 보류 작업이 있으면 그 실행은 일부 완료가 됩니다.']
+      ? ['보류는 끝내지 못하고 멈춘 작업이며, 보류가 하나라도 있으면 그 실행은 일부 완료가 됩니다. 참여한 실행은 응답한 실행 수이고, 맡은 작업은 답변·논의만 한 실행을 빼고 하위 작업을 센 것입니다.']
       : []);
     if (!list.length) {
       section.append(node('p', 'field-hint', '참여 기록이 없습니다.'));
       return section;
     }
     section.append(table([{ label: '에이전트' }, { label: '참여한 실행', numeric: true }, { label: '맡은 작업' }],
-      list.map(item => row([{ content: agentLabel(item.agent) }, { content: `${item.runs}건`, numeric: true }, { content: agentTasksText(item.tasks) }]))));
+      list.map(item => row([{ content: agentLabel(item.agent) }, { content: `${item.runs}건`, numeric: true }, { content: tasksCell(item.tasks) }]))));
     return section;
   }
 

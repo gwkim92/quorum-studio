@@ -5066,7 +5066,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 }
 .storage-dialog .dialog-content[hidden] { display: none; }
 .run-metrics-content { display: grid; gap: 14px; }
-.run-metrics { display: grid; gap: 14px; min-width: 0; }
+.run-metrics { display: grid; gap: 14px; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
 .run-metrics-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .run-metrics-head h3 { margin: 0; font-size: 14px; font-weight: 740; color: var(--ink); }
 .run-metrics-range { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
@@ -5077,7 +5077,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-body { display: grid; gap: 18px; min-width: 0; }
 .run-metrics-message { padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--body); font-size: 13px; line-height: 1.5; }
 .run-metrics-message p { margin: 0; }
-.run-metrics-failure { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--red-border); border-left-width: 3px; border-radius: 8px; background: var(--surface-2); color: var(--body); }
+.run-metrics-failure { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--red-border); border-left-width: 3px; border-radius: 8px; background: color-mix(in srgb, var(--red-wash) 70%, var(--surface-2)); color: var(--body); }
 .run-metrics-warning-icon { flex: none; margin-top: 1px; stroke: var(--red); fill: none; stroke-width: 1.5; }
 .run-metrics-warning-icon circle { fill: var(--red); stroke: none; }
 .run-metrics-failure-text { display: grid; justify-items: start; gap: 4px; min-width: 0; }
@@ -5105,6 +5105,9 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-tick.is-max { top: 10px; }
 .run-metrics-tick.is-mid { top: 58px; }
 .run-metrics-tick.is-zero { top: 106px; }
+.run-metrics-plot.is-tall .run-metrics-y-axis { height: 186px; }
+.run-metrics-plot.is-tall .run-metrics-tick.is-mid { top: 85px; }
+.run-metrics-plot.is-tall .run-metrics-tick.is-zero { top: 160px; }
 .run-metrics-chart { display: block; overflow: visible; }
 .run-metrics-axis { stroke: var(--line-strong); stroke-width: 1; }
 .run-metrics-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 3; }
@@ -5115,7 +5118,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-pattern-bg.is-stopped { fill: var(--run-stopped); }
 .run-metrics-pattern-bg.is-error { fill: var(--run-error); }
 .run-metrics-pattern-mark { fill: var(--run-mark); }
-.run-metrics-empty-day { fill: var(--line-strong); }
+.run-metrics-empty-day { fill: var(--line-strong); opacity: 0.45; }
 .run-metrics-count { fill: var(--body); font-size: var(--text-min); font-weight: 650; font-variant-numeric: tabular-nums; }
 .run-metrics-date { fill: var(--muted); font-size: var(--text-min); font-variant-numeric: tabular-nums; }
 .run-metrics-details summary { cursor: pointer; font-size: 13px; color: var(--body); }
@@ -5129,6 +5132,14 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-metrics-table tbody th { color: var(--ink); font-weight: 600; }
 .run-metrics-table td { color: var(--body); }
 .run-metrics-table .is-num { text-align: right; white-space: nowrap; }
+.run-metrics-table th + th, .run-metrics-table th + td, .run-metrics-table td + td { padding-left: 16px; }
+.run-metrics-table td.is-muted { color: var(--muted); }
+.run-metrics-table tr.is-unclassified:not(.is-group-start) > td:first-child { padding-left: 16px; }
+.run-metrics-table.is-causes { table-layout: fixed; }
+.run-metrics-table.is-causes thead th:nth-child(1) { width: 38%; }
+.run-metrics-table.is-causes thead th:nth-child(2) { width: 34%; }
+.run-metrics-tasks { display: grid; gap: 1px; }
+.run-metrics-tasks-detail { color: var(--muted); }
 .run-metrics-table tr.is-group-start > * { border-top: 1px solid var(--line-strong); }
 .run-metrics-table tr.is-unclassified th, .run-metrics-table tr.is-missing th { color: var(--body); font-weight: 600; }
 .run-metrics-cause-count { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }

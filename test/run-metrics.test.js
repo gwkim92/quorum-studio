@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clampDays, computeRunMetrics, localDateKey, runAgents } from '../lib/run-metrics.js';
 import {
-  agentTasksText, causeRows, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
+  agentTasksParts, causeRows, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
   reasonLabel, runStatusLabels, statusCountsText,
 } from '../public/metrics-ui.js';
 
@@ -193,9 +193,9 @@ test('metrics-ui scale, cause rows, agent task totals and failure causes', () =>
   assert.equal(rows.total, 38);
   assert.equal(rows.max, 20);
   assert.deepEqual(causeRows(undefined), { classified: [], unclassified: [], missing: 0, total: 0, max: 0 });
-  assert.equal(agentTasksText({ done: 6, error: 2 }), '8건 (완료\u00a06 · 오류\u00a02)');
-  assert.equal(agentTasksText({ blocked: 3, done: 6 }), '9건 (완료\u00a06 · 보류\u00a03)');
-  assert.equal(agentTasksText({}), '맡은 작업 없음');
+  assert.deepEqual(agentTasksParts({ done: 6, error: 2 }), { total: '작업 8건', detail: '완료\u00a06 · 오류\u00a02' });
+  assert.deepEqual(agentTasksParts({ blocked: 3, done: 6 }), { total: '작업 9건', detail: '완료\u00a06 · 보류\u00a03' });
+  assert.deepEqual(agentTasksParts({}), { total: '맡은 작업 없음', detail: '' });
   assert.match(loadFailureCause(new TypeError('Failed to fetch')), /앱 서버에 연결하지 못했습니다/u);
   assert.match(loadFailureCause({ status: 500 }), /\(500\)/u);
   assert.match(loadFailureCause({ status: 401, localAuthRequired: true }), /연결되지 않았습니다/u);
