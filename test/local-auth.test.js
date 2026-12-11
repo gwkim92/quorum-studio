@@ -165,6 +165,11 @@ test('local auth: codes, tokens and tickets are verified, hashed on disk, and su
   for (let i = 0; i < 5; i += 1) assert.equal(await burn.redeemCode('ZZZZZZZZ'), null);
   assert.equal(await burn.redeemCode(terminal.code), null, 'five wrong tries burn the terminal code');
   assert.equal(existsSync(burn.paths.terminalCodeFile), false);
+  // 동시에 보낸 틀린 시도도 한도를 넘지 못합니다(맞는 코드가 섞여 있어도 여섯 번째부터는 거절).
+  const raced = await mintTerminalCode({ dataDir: burnData, baseDir: base });
+  const results = await Promise.all([...Array.from({ length: 8 }, () => burn.redeemCode('ZZZZZZZZ')), burn.redeemCode(raced.code)]);
+  assert.equal(results.filter(Boolean).length, 0, 'parallel guesses cannot exceed five tries');
+  assert.equal(existsSync(burn.paths.terminalCodeFile), false);
   const fresh = await mintTerminalCode({ dataDir: burnData, baseDir: base });
   assert.ok((await burn.redeemCode(fresh.code.toLowerCase()))?.token, 'a fresh terminal code connects without a restart');
   assert.equal(existsSync(burn.paths.terminalCodeFile), false, 'a used terminal code is removed');
@@ -458,6 +463,15 @@ test('C2: approval is tied to the workspace files the server command runs', asyn
   await rm(join(work, 'tools', 'link.js'));
   await symlink(join(work, 'tools', 'b.js'), join(work, 'tools', 'link.js'));
   assert.deepEqual(await approvals.approvedServers(work), [], 'a symlink pointed elsewhere needs approval again');
+
+  // 작업 폴더 안 경로가 너무 많으면 확인할 수 없는 설정으로 보고 붙이지 않습니다.
+  const many = Array.from({ length: 70 }, (_, i) => `f${i}.txt`);
+  await Promise.all(many.map(name => writeFile(join(work, name), name)));
+  const before = await readFile(join(work, '.mcp.json'));
+  await writeFile(join(work, '.mcp.json'), JSON.stringify({ mcpServers: { one: { command: 'node', args: many.slice(0, 35) }, two: { command: 'node', args: many.slice(35) } } }));
+  assert.equal((await approvals.inspect(work)).status, 'invalid', 'too many workspace paths fail closed');
+  assert.deepEqual(await approvals.approvedServers(work), []);
+  await writeFile(join(work, '.mcp.json'), before);
 
   // 예전 방식(.mcp.json 해시만)으로 승인한 기록은, 작업 폴더 안 파일을 실행하면 다시 묻습니다.
   const legacyStore = await tempDir(t, 'quorum-proj-files-legacy-');
