@@ -92,7 +92,7 @@ test('resolveTurnPolicy centralizes shell, daemon, browser, gh, and protocol rul
   assert.equal(workPolicy.shell.readOnly, false);
   assert.equal(workPolicy.daemon.enabled, true);
   assert.equal(workPolicy.computer.native, true);
-  assert.deepEqual(workPolicy.protocol.tools, ['quorum_report_result', 'quorum_update_brief']);
+  assert.deepEqual(workPolicy.protocol.tools, ['quorum_report_result', 'quorum_request_permission', 'quorum_update_brief']);
 
   // Demo room locks down all tools
   const demoPolicy = resolveTurnPolicy({

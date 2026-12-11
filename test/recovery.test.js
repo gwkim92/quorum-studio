@@ -44,12 +44,15 @@ test('failureKind는 공급자 오류를 연결·세션·빈 응답·승인·기
   assert.equal(failureKind({ code: 'AGY_EMPTY', message: '' }), 'empty');
   assert.equal(failureKind({ code: 'EMPTY_RESPONSE', message: '' }), 'empty');
   assert.equal(failureKind(Error('Not logged in')), 'connection');
-  assert.equal(failureKind(Error('rate limit exceeded (429)')), 'connection');
-  assert.equal(failureKind(Error("You've hit your 5-hour limit · resets 4am (Asia/Seoul)")), 'connection');
+  // Phase 6 규칙 2: 사용량 한도는 연결 문제와 나눠 quota로 둡니다.
+  assert.equal(failureKind(Error('rate limit exceeded (429)')), 'quota');
+  assert.equal(failureKind(Error("You've hit your 5-hour limit · resets 4am (Asia/Seoul)")), 'quota');
   assert.equal(QUOTA_LIMIT_PATTERN.test("You've hit your 5-hour limit · resets 4am (Asia/Seoul)"), true);
   assert.equal(failureKind(Error('model gpt-x not found')), 'connection');
   assert.equal(failureKind(Error('permission denied')), 'approval');
   assert.equal(failureKind(Error('Codex exited')), 'unknown');
+  assert.equal(failureKind(Object.assign(Error('request timed out'), { name: 'TimeoutError' })), 'timeout');
+  assert.equal(failureKind(Object.assign(Error('read ECONNRESET'), { code: 'ECONNRESET' })), 'connection');
 });
 
 test('runProvider는 실행 파일 없음·제한 시간·빈 응답 오류에 kind를 붙이고 기존 문구를 유지한다', async t => {

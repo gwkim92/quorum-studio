@@ -663,6 +663,7 @@ function dayKey(at) {
 // retry: 다시 시도 버튼이 보일 때의 안내, rest: 버튼이 없을 때의 안내입니다.
 const failureNotes = {
   timeout: { label: '제한 시간 초과', retry: '다시 시도하면 같은 세션에서 이어서 진행합니다.', rest: '' },
+  quota: { label: '사용 한도 도달', retry: '연결 · 사용량에서 한도가 풀리는 시각을 확인한 뒤 다시 시도하세요.', rest: '연결 · 사용량에서 한도가 풀리는 시각을 확인하세요.' },
   approval: { label: '승인 받지 못함', retry: '필요한 도구·앱 권한을 확인한 뒤 다시 시도하세요.', rest: '필요한 도구·앱 권한을 확인하세요.' },
   connection: { label: '연결 문제', retry: '연결 · 사용량에서 CLI 상태를 확인한 뒤 다시 시도하세요.', rest: '연결 · 사용량에서 CLI 상태를 확인하세요.' },
   session: {
@@ -675,6 +676,35 @@ const failureNotes = {
   unknown: { label: '원인 미확인', retry: '위 내용을 확인한 뒤 다시 시도하세요.', rest: '위 내용을 확인하세요.' },
 };
 let messageRetrying = false;
+
+// 실행 중 권한 요청(quorum_request_permission)과 막힌 이유(task.blockedReason)를 사람이 읽는 말로 바꿉니다.
+const capabilityLabels = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용', userAction: '직접 할 일' };
+const capabilitySettings = { testShell: { allowTestShell: true }, fullAccess: { fullAccess: true }, computerUse: { computerUse: true } };
+const blockedReasonText = { permission: '권한이 꺼져 있음', external: '사용자나 바깥 조건 필요', tool: '도구 실패', conflict: '다른 변경과 충돌', other: '기타' };
+function blockedReasonLine(task) {
+  const reason = blockedReasonText[task.blockedReason] || '분류 없음';
+  const need = task.blockedReason === 'permission' && capabilityLabels[task.blockedNeed];
+  return '막힌 이유: ' + reason + (need && task.blockedNeed !== 'userAction' ? ' · ' + need : '');
+}
+let enablingTaskId = '';
+async function enableAndRetry(task) {
+  const patch = capabilitySettings[task.blockedNeed];
+  if (!patch || enablingTaskId || running() || sending) return;
+  const id = room.id;
+  enablingTaskId = task.id;
+  renderTasks();
+  try {
+    const saved = await saveRoomSettings(patch);
+    if (!saved.ok || room?.id !== id) return;
+    await api(route(id) + '/retry-task', { taskId: task.id });
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  } finally {
+    enablingTaskId = '';
+    renderTasks();
+  }
+}
 
 function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
   if (entry.pending || entry.failure?.retryable !== true || !agentIds.includes(entry.author) || index < lastUserIndex) return false;
@@ -1721,7 +1751,7 @@ function renderTasks() {
   const list = $('tasks');
   const recent = filtered.map(task => ({ task, last: lastTaskMessage(task) }))
     .sort((a, b) => (b.last?.at || b.task.createdAt || '').localeCompare(a.last?.at || a.task.createdAt || ''));
-  const signature = JSON.stringify([taskFilter, splitTaskId, recent.map(({ task, last }) => [task.id, task.status, task.model, last?.id, last?.text])]);
+  const signature = JSON.stringify([taskFilter, splitTaskId, enablingTaskId, running(), sending, recent.map(({ task, last }) => [task.id, task.status, task.blockedReason, task.blockedNeed, task.model, last?.id, last?.text])]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   const focused = list.contains(document.activeElement) && document.activeElement.dataset.taskId
@@ -1742,6 +1772,7 @@ function renderTasks() {
     if (when) meta.append(node('span', 'task-meta-sep', '·'), node('span', 'task-time', when));
     meta.title = [metaText, when].filter(Boolean).join(' · ');
     info.append(node('span', 'task-title', task.title), meta);
+    if (task.status === 'blocked') info.append(node('span', 'task-reason', blockedReasonLine(task)));
     if (last) {
       const who = senderName(last);
       const preview = node('span', 'task-preview', (who === people[task.agent].name ? '' : who + ': ') + last.text.replace(/\s+/gu, ' ').slice(0, 160));
@@ -1755,6 +1786,14 @@ function renderTasks() {
     followup.dataset.taskId = task.id;
     followup.setAttribute('aria-label', task.title + ' 이어서 지시');
     li.append(row, followup);
+    // 권한이 꺼져 막힌 작업은 필요한 설정을 켜고 같은 작업을 다시 실행하는 버튼을 둡니다(사용자가 누를 때만 방 설정이 바뀝니다).
+    if (task.status === 'blocked' && task.blockedReason === 'permission' && capabilitySettings[task.blockedNeed] && !room.demo && room.workspace) {
+      const label = capabilityLabels[task.blockedNeed];
+      const enable = button('secondary task-enable-retry', label + ' 켜고 다시 실행', () => enableAndRetry(task));
+      enable.disabled = Boolean(enablingTaskId) || running() || sending;
+      enable.title = '방 설정에서 ' + label + '을(를) 켜고 이 작업을 다시 실행합니다.';
+      li.append(enable);
+    }
     return li;
   }));
   if (focused) list.querySelector('.' + focused.role + '[data-task-id="' + CSS.escape(focused.id) + '"]')?.focus({ preventScroll: true });
@@ -1791,8 +1830,18 @@ function renderMcpPermissions(container, taskId) {
     const agent = people[request.agent]?.name || '참여자';
     const task = taskById(request.taskId);
     const titleRow = node('div', 'mcp-permission-title-row');
-    titleRow.append(createStatusIcon('approval', 14), node('span', 'mcp-badge', '승인 필요'));
-    if (request.kind === 'computer') {
+    const capability = request.kind === 'capability' ? request.capability : '';
+    if (capability) card.classList.add('is-capability');
+    titleRow.append(createStatusIcon('approval', 14), node('span', 'mcp-badge', capability === 'userAction' ? '확인 필요' : '승인 필요'));
+    if (capability === 'userAction') {
+      titleRow.append(node('strong', '', agent + '의 확인 요청'));
+      info.append(titleRow, node('p', 'mcp-permission-why', request.why || ''));
+      info.append(node('p', 'field-hint', '마친 뒤 했어요를 누르면 이어서 작업합니다.'));
+    } else if (capability) {
+      titleRow.append(node('strong', '', agent + '의 권한 요청'));
+      info.append(titleRow, node('code', 'mcp-tool-name', capabilityLabels[capability] || capability), node('p', 'mcp-permission-why', request.why || ''));
+      info.append(node('p', 'field-hint', '허용하면 같은 작업을 새 권한으로 이어서 실행합니다.'));
+    } else if (request.kind === 'computer') {
       titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.tool));
     } else {
@@ -1841,6 +1890,18 @@ function renderMcpPermissions(container, taskId) {
         error.textContent = failure.message;
         for (const control of actions.children) control.disabled = false;
       }
+    }
+    if (capability === 'userAction') {
+      actions.append(button('secondary', '건너뛰기', () => decide(false)), button('primary', '했어요', () => decide(true)));
+      card.append(info, actions);
+      return card;
+    }
+    if (capability) {
+      const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
+      remember.title = '이 방 설정에서 ' + (capabilityLabels[capability] || capability) + '을(를) 켭니다. 방 설정에서 다시 끌 수 있습니다.';
+      actions.append(button('secondary', '거절', () => decide(false)), remember, button('primary', '이번 실행만 허용', () => decide(true)));
+      card.append(info, actions);
+      return card;
     }
     actions.append(button('secondary', '거절', () => decide(false)));
     // 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보입니다. 컴퓨터 사용과 이름 없는 도구는 이번만 허용합니다.
@@ -1917,7 +1978,11 @@ function activityFor(id, taskId) {
   const run = room.run;
   if (!run) return undefined;
   const permission = run.mcpPermissions?.find(item => item.agent === id && (taskId === undefined || item.taskId === taskId));
-  if (permission) return { label: permission.kind === 'computer' ? '앱 승인 대기' : '도구 승인 대기' };
+  if (permission) {
+    const label = permission.kind === 'computer' ? '앱 승인 대기'
+      : permission.kind === 'capability' ? (permission.capability === 'userAction' ? '사용자 확인 대기' : '권한 승인 대기') : '도구 승인 대기';
+    return { label };
+  }
   const activity = run.progress?.[id];
   if (activity && (taskId === undefined || activity.taskId === taskId)) return activity;
   if (taskId === undefined && run.agents?.[id]) return { label: run.agents[id] };
