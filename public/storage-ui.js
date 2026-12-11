@@ -1,5 +1,6 @@
 // 데이터 저장 상태 배너·백업 다이얼로그 컨트롤러입니다.
 import { renderDiagnosticsSummary } from './diagnostics-ui.js';
+import { createRunMetricsController } from './metrics-ui.js';
 
 export function storageWarnings(state) {
   const warnings = [];
@@ -17,6 +18,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
   let storageState;
   let storageBusy = false;
   let storageOpener;
+  const runMetrics = createRunMetricsController({ container: $('run-metrics'), api, node });
 
   function storageSize(bytes) {
     if (bytes >= 1024 * 1024) return quantity.format(bytes / (1024 * 1024)) + ' MiB';
@@ -83,6 +85,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     $('refresh-storage').disabled = $('create-backup').disabled = true;
     statusText($('storage-status'), create ? '백업을 만드는 중입니다…' : '');
     statusText($('storage-error'), '');
+    if (!create && $('storage-dialog').open) runMetrics.refresh();
     try {
       const previous = storageState?.backups?.[0]?.name;
       const diagContainer = $('runtime-diagnostics-meta');
