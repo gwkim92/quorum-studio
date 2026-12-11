@@ -45,7 +45,7 @@ test('classifyCommand blocks rg/cat/redirection reading .env variants while allo
   assert.equal(classifyCommand('cat .env.prod').decision, 'block');
   assert.equal(classifyCommand('head -n 5 config/.env.secret').decision, 'block');
   assert.equal(classifyCommand('grep FOO < .env.local').decision, 'block');
-  assert.equal(classifyCommand('cat .env.example').decision, 'approve');
+  assert.equal(classifyCommand('cat .env.example').decision, 'allow');
   assert.equal(classifyCommand('bun test').decision, 'allow');
   assert.equal(classifyCommand('bun run typecheck').decision, 'allow');
 });
