@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clampDays, computeRunMetrics, localDateKey, runAgents } from '../lib/run-metrics.js';
 import {
-  completionSummary, dayBarSegments, failureKindLabel, minutesText, reasonLabel, statusCountsText,
+  agentTasksParts, causeRows, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
+  reasonLabel, runStatusLabels, statusCountsText,
 } from '../public/metrics-ui.js';
 
 // 2026-12-11 15:00 서버 로컬 시간을 "지금"으로 둡니다.
@@ -156,17 +157,48 @@ test('metrics-ui helpers format summary, labels and stacked bar segments', () =>
   assert.equal(completionSummary({ totals: { runs: 3, done: 1 } }).smallSample, true);
   assert.equal(completionSummary({ totals: { runs: 0, done: 0 } }).rate, '—');
   assert.equal(reasonLabel('permission'), '권한 없음');
-  assert.equal(reasonLabel('unclassified'), '분류 없음');
+  assert.equal(reasonLabel('unclassified'), '이유 기록 없음');
+  assert.equal(runStatusLabels.partial, '일부 완료');
   assert.equal(failureKindLabel('timeout'), '시간 초과');
   assert.equal(minutesText(0.4), '1분 미만');
   assert.equal(minutesText(4.25), '4.3분');
   assert.equal(minutesText(125), '2시간 5분');
   assert.equal(minutesText(null), '—');
-  assert.equal(statusCountsText({ done: 2, partial: 0, error: 1 }), '완료 2 · 오류 1');
+  assert.equal(statusCountsText({ done: 2, partial: 0, error: 1 }), '완료\u00a02 · 오류\u00a01');
   const segments = dayBarSegments({ runs: 4, done: 2, partial: 1, stopped: 0, error: 1 }, 4, 100);
   assert.deepEqual(segments.map(item => [item.status, item.height]), [['done', 50], ['partial', 25], ['error', 25]]);
   assert.equal(segments.at(-1).y, 0);
   assert.deepEqual(dayBarSegments({ runs: 0 }, 4, 100), []);
+  // 틈(gap)은 위 조각의 높이에서만 빼고, 조각의 바닥 위치는 그대로 둡니다.
+  const gapped = dayBarSegments({ runs: 2, done: 1, error: 1 }, 2, 100, 2);
+  assert.deepEqual(gapped.map(item => [item.status, item.y, item.height]), [['done', 50, 50], ['error', 0, 48]]);
+});
+
+test('metrics-ui scale, cause rows, agent task totals and failure causes', () => {
+  assert.equal(chartScaleMax(0), 2);
+  assert.equal(chartScaleMax(1), 2);
+  assert.equal(chartScaleMax(3), 4);
+  assert.equal(chartScaleMax(6), 6);
+  // 라이브 분포처럼 거의 모두 이유가 없는 경우: 이유 있는 행이 먼저, 이유 없는 행은 아래에 묶고, 이유·종류 모두 없는 건은 따로 셉니다.
+  const rows = causeRows([
+    { reason: 'unclassified', failureKind: 'unclassified', count: 20 },
+    { reason: 'unclassified', failureKind: 'stopped', count: 9 },
+    { reason: 'unclassified', failureKind: 'unknown', count: 6 },
+    { reason: 'permission', failureKind: 'none', count: 1 },
+    { reason: 'unclassified', failureKind: 'none', count: 2 },
+  ]);
+  assert.deepEqual(rows.classified.map(item => item.reason), ['permission']);
+  assert.deepEqual(rows.unclassified.map(item => item.failureKind), ['stopped', 'unknown', 'none']);
+  assert.equal(rows.missing, 20);
+  assert.equal(rows.total, 38);
+  assert.equal(rows.max, 20);
+  assert.deepEqual(causeRows(undefined), { classified: [], unclassified: [], missing: 0, total: 0, max: 0 });
+  assert.deepEqual(agentTasksParts({ done: 6, error: 2 }), { total: '작업 8건', detail: '완료\u00a06 · 오류\u00a02' });
+  assert.deepEqual(agentTasksParts({ blocked: 3, done: 6 }), { total: '작업 9건', detail: '완료\u00a06 · 보류\u00a03' });
+  assert.deepEqual(agentTasksParts({}), { total: '맡은 작업 없음', detail: '' });
+  assert.match(loadFailureCause(new TypeError('Failed to fetch')), /앱 서버에 연결하지 못했습니다/u);
+  assert.match(loadFailureCause({ status: 500 }), /\(500\)/u);
+  assert.match(loadFailureCause({ status: 401, localAuthRequired: true }), /연결되지 않았습니다/u);
 });
 
 test('metrics-ui.js keeps strict CSP invariants', async () => {
