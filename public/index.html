@@ -240,6 +240,7 @@
       <div class="composer-area">
         <button type="button" id="chat-jump-latest" class="chat-jump-latest" aria-label="최신 메시지로 이동" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
         <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
+        <div id="room-project-mcp" class="mcp-permissions room-mcp-permissions project-mcp-approval" aria-live="polite" hidden></div>
         <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
           <div class="run-live-heading">
             <strong id="run-live-stage" role="status"></strong>
@@ -1184,7 +1185,7 @@
           <label class="field">환경변수 (KEY=VALUE · 줄바꿈 구분)
             <textarea id="mcp-env" name="env" rows="2" placeholder="예: API_KEY=..." spellcheck="false"></textarea>
           </label>
-          <p class="field-hint">인자·환경변수에 <code>${workspace}</code>를 넣으면 현재 방 폴더로 자동 치환되며, 프로젝트의 <code>.mcp.json</code>도 3사 모두에 자동 연결됩니다.</p>
+          <p class="field-hint">인자·환경변수에 <code>${workspace}</code>를 넣으면 현재 방 폴더로 자동 치환되며, 프로젝트의 <code>.mcp.json</code>은 방에서 그 내용을 승인한 뒤에만 연결되고, 내용이 바뀌면 다시 묻습니다.</p>
         </div>
 
         <div id="mcp-http-fields" class="mcp-fieldset" hidden>

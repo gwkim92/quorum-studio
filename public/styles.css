@@ -2713,6 +2713,68 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .mcp-permission p { margin-top: 3px; }
 
+/* 프로젝트 .mcp.json 승인 카드: 실행될 명령을 줄바꿈 그대로 보여 줍니다. */
+.project-mcp-approval { max-height: min(360px, 48dvh); }
+.project-mcp-card .us-approval-body { flex: 1 1 100%; min-width: 0; }
+.project-mcp-card .mcp-permission-actions { flex: 1 1 100%; justify-content: flex-end; margin-top: 4px; }
+.project-mcp-list { display: grid; gap: 8px; margin: 8px 0 4px; padding: 0; list-style: none; }
+.project-mcp-item { display: grid; gap: 4px; min-width: 0; }
+.project-mcp-name { font-size: 13px; color: var(--ink); }
+.project-mcp-command {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 120px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--body);
+  background: var(--surface-code);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.project-mcp-file code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+
+/* 이 Mac의 화면을 처음 연결하는 창 */
+.local-auth-dialog { width: min(440px, calc(100vw - 28px)); padding: 22px 22px 18px; }
+.local-auth-title { font-size: 17px; font-weight: 760; letter-spacing: -.02em; color: var(--ink); }
+.local-auth-text { margin-top: 8px; font-size: 13px; line-height: 1.55; color: var(--body); }
+.local-auth-start { margin-top: 16px; width: 100%; }
+.local-auth-form { display: grid; gap: 8px; margin-top: 6px; }
+.local-auth-label { margin-top: 6px; font-size: 13px; font-weight: 700; color: var(--ink); }
+.local-auth-input {
+  width: 100%;
+  padding: 9px 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 18px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+.local-auth-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.local-auth-fallback { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.local-auth-fallback code {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--body);
+  background: var(--surface-code);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  user-select: all;
+}
+.local-auth-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.local-auth-error:empty { display: none; }
+.local-auth-error { margin-top: 10px; }
+
 /* Plan, Run, Unified Search, Storage Dialogs */
 .work-dialog { width: min(680px, calc(100vw - 28px)); }
 .path-wrap { overflow-wrap: anywhere; margin-top: 2px; }

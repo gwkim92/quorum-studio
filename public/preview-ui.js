@@ -1,4 +1,5 @@
 // 스튜디오 패널 '프리뷰' 탭 컨트롤러: 에이전트 백그라운드 브라우저 캡처 히스토리 + localhost 직접 조작 뷰.
+import { authUrl } from './api-client.js';
 const defaultPorts = [3000, 4001, 5173, 8080];
 const storagePrefix = 'quorum:preview-url:';
 const autoOpenKey = 'quorum:preview-auto-open';
@@ -280,7 +281,7 @@ export function createPreviewController({ $, node, button, statusText, api, rout
         liveState.image = img;
         drawLiveCanvas();
       };
-      img.src = payload.imageUrl;
+      img.src = authUrl(payload.imageUrl);
     }
 
     renderLiveHud();

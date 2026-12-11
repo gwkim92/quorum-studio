@@ -9,6 +9,7 @@ import { consensusPresetIds, formatConsensusMarkdown } from '../lib/consensus.js
 import { snapshotProject } from '../lib/project-changes.js';
 import { runProvider } from '../lib/providers.js';
 import { openStore } from '../lib/store.js';
+import { readCliToken } from '../lib/local-auth.js';
 import { runDoctor } from './doctor.js';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
@@ -22,6 +23,7 @@ export const cliHelpText = [
   '  quorum review [range|#pr] [--json] [--cwd=DIR] Run headless 3-AI code/diff review consensus',
   '  quorum consensus [--preset=P] [--json] <text>  Run headless 3-AI consensus (presets: general, review, arch, redteam)',
   '  quorum data <verify|restore> ...               Verify or restore Quorum encrypted/checksum backups',
+  '  quorum local-token                             Print the local API token for terminal tools (x-quorum-auth header)',
   '  quorum --help                                  Show this help message',
   '',
   'Exit codes for headless consensus / review:',
@@ -72,6 +74,17 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
   if (cmd === 'start') {
     const code = await runScriptSubcommand('server.js', rest);
     return { code };
+  }
+  if (cmd === 'local-token') {
+    // 서버가 처음 시작할 때 보호 폴더(0600)에 만든 터미널 도구용 토큰입니다. 서버를 한 번도 띄우지 않았으면 비어 있습니다.
+    const dataDir = process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(rootDir, '.data');
+    const token = readCliToken({ dataDir: resolve(dataDir) });
+    if (!token) {
+      stderr('Local token not found. Start the Quorum server once, then run this again.');
+      return { code: 1 };
+    }
+    stdout(token);
+    return { code: 0 };
   }
   if (cmd === 'data') {
     const code = await runScriptSubcommand('scripts/data.js', rest);

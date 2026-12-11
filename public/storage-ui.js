@@ -1,4 +1,5 @@
 // 데이터 저장 상태 배너·백업 다이얼로그 컨트롤러입니다.
+import { authUrl } from './api-client.js';
 import { renderDiagnosticsSummary } from './diagnostics-ui.js';
 
 export function storageWarnings(state) {
@@ -69,7 +70,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     $('storage-backups').replaceChildren(...backups.map(backup => {
       const item = node('li', 'storage-backup-item');
       const link = node('a', 'message-task', '내려받기');
-      link.href = '/api/storage/backups/' + encodeURIComponent(backup.name);
+      link.href = authUrl('/api/storage/backups/' + encodeURIComponent(backup.name));
       link.download = backup.name;
       link.setAttribute('aria-label', runDate(backup.createdAt) + ' 백업 내려받기');
       item.append(node('strong', '', runDate(backup.createdAt)), node('span', 'storage-backup-meta', storageSize(backup.bytes)), link);

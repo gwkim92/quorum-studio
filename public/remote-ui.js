@@ -1,4 +1,5 @@
 // 리모트 접속 설정, QR 기기 페어링, 신뢰된 기기 목록 및 맥 잠자기 방지 UI 컨트롤러입니다.
+import { authUrl } from './api-client.js';
 
 const providerNames = {
   cloudflared: 'Cloudflare Tunnel (추천 · 바로 QR)',
@@ -65,7 +66,7 @@ export function createRemoteController({ $, node, button, openModal, togglePanel
       return;
     }
     box.hidden = false;
-    img.src = currentPair.qrUrl;
+    img.src = authUrl(currentPair.qrUrl);
     statusText(urlText, currentPair.pairUrl || '');
     statusText(expText, currentPair.expiresAt ? `${runDate(currentPair.expiresAt)}까지 1회 유효` : '');
   }

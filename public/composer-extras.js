@@ -1,4 +1,5 @@
 // 작성창 이미지 첨부 미리보기·업로드 및 @멘션 자동완성 팝오버 컨트롤러입니다.
+import { authUrl } from './api-client.js';
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -101,8 +102,8 @@ export function createComposerExtras({
     };
     before.onload = onLoad;
     after.onload = onLoad;
-    before.src = first.url || first.src || '';
-    after.src = last.url || last.src || '';
+    before.src = authUrl(first.url || first.src || '');
+    after.src = authUrl(last.url || last.src || '');
   }
 
   $('image-compare-toggle')?.addEventListener('click', () => {
@@ -148,7 +149,7 @@ export function createComposerExtras({
       beforeImg: null,
       afterImg: null,
     };
-    img.src = src;
+    img.src = authUrl(src);
     img.alt = title || '첨부 이미지 미리보기';
     statusText($('image-dialog-title'), title || '첨부 이미지');
     syncImageModalUi();
@@ -173,7 +174,7 @@ export function createComposerExtras({
       const preview = button('attachment-thumb', undefined, () => openImageModal(att.url, att.name));
       preview.setAttribute('aria-label', att.name + ' 크게 보기');
       const img = document.createElement('img');
-      img.src = att.url;
+      img.src = authUrl(att.url);
       img.alt = att.name;
       preview.append(img);
       const label = node('span', 'attachment-name', att.name);
