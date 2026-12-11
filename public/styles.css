@@ -935,7 +935,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .room-brief-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--body); }
 .room-brief-urgent.is-blocked .room-brief-label { color: var(--red); }
 .room-brief-urgent.is-next .room-brief-label { color: var(--accent-ink); }
-.room-brief-urgent.is-waiting .room-brief-label { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
+.room-brief-urgent:is(.is-waiting, .is-held) .room-brief-label { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 .room-brief-body {
   position: absolute;
   top: calc(100% + 1px);
@@ -2326,7 +2326,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 
 /* 작업 카드(T1): [상태 아이콘 | 제목 · 메타 한 줄 · 마지막 메시지 한 줄] 오른쪽 위에 이어서 지시. 끝난 카드는 96px 안입니다.
    상태 아이콘(18px)은 제목 첫 줄(18px)과 같은 높이에 맞춥니다. */
-.task-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; min-width: 0; border-radius: 8px; background: transparent; padding: 3px 0; }
+.task-item { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-width: 0; border-radius: 8px; background: transparent; padding: 3px 0; }
 .task-item + .task-item { border-top: 1px solid var(--line); border-radius: 0; }
 .task-item.is-selected { background: var(--accent-wash); }
 .task-card { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; min-width: 0; border: 0; border-radius: 7px; padding: 6px 7px; background: transparent; text-align: left; color: var(--ink); }
@@ -2337,10 +2337,10 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .task-title { display: block; font-size: 12.5px; font-weight: 720; line-height: 18px; overflow-wrap: anywhere; word-break: keep-all; }
 /* 메타(5C2)는 [담당 · 상태 · 모델][·][시각] 한 줄 고정입니다. 넘치면 앞 묶음만 말줄임하고 시각은 늘 보입니다. 전체는 title로 봅니다.
    구분점은 글자 사이에만 있으므로 줄 처음·끝에 구분점만 남지 않습니다. */
-.task-meta { display: flex; margin-top: 1px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: var(--text-min); font-weight: 400; line-height: 1.4; }
-.task-meta-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.task-meta-sep { flex: none; width: 1.1em; text-align: center; }
-.task-time { flex: none; font-variant-numeric: tabular-nums; }
+/* 메타는 [담당 · 상태 · 모델] 줄과 시각 줄로 나눠 가운데가 말줄임으로 잘리지 않게 합니다. 긴 모델 이름은 낱말 단위로 줄을 바꿉니다. */
+.task-meta { display: grid; margin-top: 1px; color: var(--muted); font-size: var(--text-min); font-weight: 400; line-height: 1.4; }
+.task-meta-text { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.task-time { font-variant-numeric: tabular-nums; }
 .task-empty { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .task-preview { display: block; margin-top: 2px; overflow: hidden; color: var(--body); font-size: var(--text-min); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 /* 이어서 지시(5C)는 조용한 버튼(.quiet-button)이라 모양은 기본 규칙을 따르고, 여기서는 자리만 정합니다. */
@@ -2349,11 +2349,16 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 /* 보류 작업(Phase 6): 이유 줄은 낱말 단위로만 줄바꿈하고, 라이트 테마에서도 4.5:1이 넘게 주황을 진하게 섞습니다.
    본문은 한 줄 전체 폭을 쓰고 설명은 두 줄까지, 복구 버튼과 이어서 지시는 아래 줄에 둡니다. */
 .task-reason { display: block; margin-top: 2px; color: color-mix(in srgb, var(--amber) 78%, var(--ink)); font-size: var(--text-min); font-weight: 600; line-height: 1.4; word-break: keep-all; overflow-wrap: break-word; }
-.task-item.is-blocked { grid-template-columns: minmax(0, 1fr); }
 .task-item.is-blocked .task-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
 .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 7px 6px 33px; }
 .task-actions .task-followup { margin: 0; }
 .task-enable-retry { min-height: var(--control-h); font-size: var(--text-min); white-space: nowrap; }
+/* 작업대가 대화 옆에 함께 보이는 넓은 화면(881px 이상)에서는 채움 버튼이 대화 메시지에 이미 있으므로 패널 쪽은 테두리 버튼으로 둡니다.
+   좁은 화면의 작업대는 대화를 덮는 서랍이라 채움 버튼 그대로 둡니다. */
+@media (min-width: 881px) {
+  .task-enable-retry.primary { color: var(--ink); background: transparent; border-color: var(--line-strong); }
+  .task-enable-retry.primary:hover:not(:disabled) { opacity: 1; background: var(--surface-hover); }
+}
 /* 이어서 지시(5C2)는 마우스를 쓰는 621px 이상 화면에서 쉬는 상태에 숨기고(opacity, 탭 순서에는 남음), 마우스를 올린 줄·키보드 초점이 있는 줄·
    확인이 필요한 줄(!)에만 보입니다. 620px 이하와 마우스가 없는 화면은 늘 보입니다. */
 @media (min-width: 621px) and (hover: hover) {
@@ -3804,15 +3809,20 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   box-shadow: var(--shadow-lg);
 }
 .app-toast[hidden] { display: none; }
-/* 알림은 입력창 바로 위에 뜹니다(중단·전송 버튼을 가리지 않게). 앵커 배치를 못 쓰는 브라우저는 위 기본 자리를 씁니다. */
-#composer { anchor-name: --quorum-composer; }
-@supports (anchor-name: --quorum-composer) {
-  /* 오른쪽 끝은 입력창 오른쪽 끝에 맞춰 대화 영역 안에 두고, 좁은 화면에서는 입력창 폭 그대로 씁니다. */
-  .app-toast { position-anchor: --quorum-composer; bottom: calc(anchor(top, 8px) + 10px); right: anchor(right, 18px); }
+/* 알림은 대화 영역 맨 위(상태 줄 바로 아래)에 뜹니다. 아래쪽에는 마지막 메시지의 버튼·명령 칩·입력창의 중단·보내기 버튼이
+   있으므로 덮지 않습니다. 가로는 입력창 오른쪽 끝에 맞추고, 좁은 화면에서는 입력창 폭 그대로 씁니다.
+   앵커 배치를 못 쓰는 브라우저는 위 기본 자리(오른쪽 아래)를 씁니다.
+   입력창의 앵커 이름은 도구·권한 메뉴가 함께 쓰는 --composer(.composer 규칙)를 그대로 씁니다. 따로 덮어쓰면 그 메뉴들의 자리가 어긋납니다. */
+.conversation-stage { anchor-name: --quorum-stage; }
+@supports (anchor-name: --quorum-stage) {
+  .app-toast { top: calc(anchor(--quorum-stage top, 64px) + 10px); bottom: auto; right: anchor(--composer right, 18px); }
   @media (max-width: 620px) {
-    .app-toast { left: anchor(left, 10px); right: anchor(right, 10px); width: auto; }
+    .app-toast { left: anchor(--composer left, 10px); right: anchor(--composer right, 10px); width: auto; }
   }
 }
+.app-toast-icon { flex: none; display: inline-flex; color: var(--accent-ink); }
+.app-toast.is-approval .app-toast-icon, .app-toast.is-partial .app-toast-icon { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
+.app-toast.is-error .app-toast-icon { color: var(--red); }
 .app-toast.is-approval, .app-toast.is-partial { border-left-color: var(--amber); }
 .app-toast.is-error { border-left-color: var(--red); }
 .app-toast-body { display: grid; gap: 2px; min-width: 0; flex: 1; }

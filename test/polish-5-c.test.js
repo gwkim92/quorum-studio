@@ -116,20 +116,19 @@ test('5C: 실행 상세 창에서는 달라진 파일 묶음 위 구분선을 �
   assert.match(rule(css, '#run-dialog .changes-section'), /border-top: 0;/);
 });
 
-test('5C2: 작업 카드 메타는 한 줄 고정이고, 넘치면 담당·상태·모델 쪽만 말줄임하며 시각은 늘 보인다', () => {
+// Phase 6 다듬기: 좁은 작업대에서 메타 가운데('claude-fake …')가 말줄임으로 잘리던 것을 고쳐, 시각을 다음 줄로 내리고 앞 줄은 낱말 단위로 줄을 바꿉니다.
+test('작업 카드 메타는 [담당 · 상태 · 모델] 줄과 시각 줄로 나뉘고 말줄임으로 자르지 않는다', () => {
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
   assert.match(render, /node\('span', 'task-meta-text', metaText\)/);
-  assert.match(render, /node\('span', 'task-meta-sep', '·'\), node\('span', 'task-time', when\)/);
+  assert.match(render, /if \(when\) meta\.append\(node\('span', 'task-time', when\)\);/);
   assert.match(render, /meta\.title = \[metaText, when\]\.filter\(Boolean\)\.join\(' · '\);/);
-  assert.doesNotMatch(render, /task-meta-items|task-meta-item'/, '줄바꿈용 묶음은 쓰지 않는다');
-  assert.doesNotMatch(css, /\.task-meta-items?\b/);
+  assert.doesNotMatch(render, /task-meta-sep/);
+  assert.doesNotMatch(css, /\.task-meta-items?\b|\.task-meta-sep\b/);
   const meta = rule(css, '.task-meta');
-  assert.match(meta, /display: flex;/);
-  assert.match(meta, /white-space: nowrap;/);
-  assert.match(meta, /overflow: hidden;/);
-  assert.match(rule(css, '.task-meta-text'), /min-width: 0; overflow: hidden; text-overflow: ellipsis;/);
-  assert.match(rule(css, '.task-meta-sep'), /flex: none;/);
-  assert.match(rule(css, '.task-time'), /flex: none;/);
+  assert.match(meta, /display: grid;/);
+  assert.doesNotMatch(meta, /nowrap|overflow: hidden/);
+  assert.doesNotMatch(rule(css, '.task-meta-text'), /text-overflow: ellipsis/);
+  assert.match(rule(css, '.task-meta-text'), /word-break: keep-all;/);
 });
 
 test('5C2: 이어서 지시는 621px 이상에서 올린 줄·초점 줄·확인 필요 줄에만 보이고(opacity), 620px 이하는 늘 보인다', () => {

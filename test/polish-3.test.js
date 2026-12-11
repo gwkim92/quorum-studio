@@ -108,7 +108,8 @@ test('T1: 작업 카드는 제목·메타 한 줄·마지막 메시지 한 줄�
   assert.match(rule(css, '.task-title'), /line-height: 18px;/, '아이콘 높이와 제목 첫 줄 높이가 같다');
   assert.match(rule(css, '.task-meta'), /color: var\(--muted\);[^}]*font-weight: 400;/);
   assert.match(rule(css, '.task-preview'), /text-overflow: ellipsis; white-space: nowrap;/, '마지막 메시지는 한 줄');
-  assert.match(rule(css, '.task-item'), /grid-template-columns: minmax\(0, 1fr\) auto;/, '이어서 지시는 카드 오른쪽 위');
+  // Phase 6 다듬기: 이어서 지시는 모든 작업에서 본문 아래 버튼 줄에 둡니다(제목을 두 줄로 밀지 않게).
+  assert.match(rule(css, '.task-item'), /grid-template-columns: minmax\(0, 1fr\);/, '본문은 전체 폭이고 버튼 줄은 아래');
 });
 
 test('D1: Diff 화면은 파일 머리 줄(diff --git, index, ---, +++)을 빼고, 더한·뺀 줄 수도 그 밖에서만 센다', () => {

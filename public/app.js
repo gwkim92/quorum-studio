@@ -1793,12 +1793,12 @@ function renderTasks() {
     mark.append(createStatusIcon(task.status, 14));
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
-    // 메타(5C2)는 [담당 · 상태 · 모델][·][시각] 한 줄입니다. 넘치면 styles.css가 앞 묶음만 말줄임하고 시각은 남깁니다. 전체는 title로 봅니다.
+    // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
     const metaText = [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
     const when = runDate(last?.at || task.createdAt);
     const meta = node('span', 'task-meta');
     meta.append(node('span', 'task-meta-text', metaText));
-    if (when) meta.append(node('span', 'task-meta-sep', '·'), node('span', 'task-time', when));
+    if (when) meta.append(node('span', 'task-time', when));
     meta.title = [metaText, when].filter(Boolean).join(' · ');
     info.append(node('span', 'task-title', task.title), meta);
     const blocked = task.status === 'blocked';
@@ -1815,13 +1815,12 @@ function renderTasks() {
     const followup = button('quiet-button task-followup', '이어서 지시', () => selectTarget(task.id, true));
     followup.dataset.taskId = task.id;
     followup.setAttribute('aria-label', task.title + ' 이어서 지시');
-    if (blocked) {
-      // 보류 작업은 본문을 한 줄 전체 폭으로 두고, 아래 줄에 복구 버튼(권한 때문일 때, 사용자가 누를 때만 방 설정이 바뀜)과 이어서 지시를 둡니다.
-      const actions = node('div', 'task-actions');
-      if (canEnableRetry(task)) actions.append(enableRetryButton(task, 'task-enable-retry'));
-      actions.append(followup);
-      li.append(row, actions);
-    } else li.append(row, followup);
+    // 모든 작업은 본문을 전체 폭으로 두고 버튼 줄을 본문 아래에 둡니다. 보류 작업은 그 줄 앞에 복구 버튼(권한 때문일 때,
+    // 사용자가 누를 때만 방 설정이 바뀜)을 둡니다.
+    const actions = node('div', 'task-actions');
+    if (blocked && canEnableRetry(task)) actions.append(enableRetryButton(task, 'task-enable-retry'));
+    actions.append(followup);
+    li.append(row, actions);
     return li;
   }));
   if (focused) list.querySelector('.' + focused.role + '[data-task-id="' + CSS.escape(focused.id) + '"]')?.focus({ preventScroll: true });
@@ -2896,10 +2895,28 @@ function waitingBrief() {
   return { goal, urgent: { label: confirm ? '확인 필요' : '승인 필요', text: '아래 카드에서 답해 주세요.', kind: 'is-waiting' } };
 }
 
+// 실행이 보류로 끝났으면 접힌 줄은 보드에 남은 이전 목표('시킨 일') 대신 급한 항목 하나로 '보류 · [보류된 작업 제목] · [이유]'를
+// 보여 줍니다. 좁은 화면은 급한 항목만 보이므로 작업 이름을 그 안에 넣어야 어떤 일이 막혔는지 읽힙니다. 이유는 서버가 남긴
+// '보류 · 클로: …'에서 앞의 '보류 · 이름: '을 뺀 것입니다.
+function heldBrief(brief) {
+  const line = String(brief?.blocked?.[0] || '');
+  if (running() || !line.startsWith('보류 · ')) return null;
+  const all = (room.tasks || []).filter(task => task.status === 'blocked' && task.blockedReason);
+  const ids = room.run?.taskIds || [];
+  const inRun = all.filter(task => ids.includes(task.id));
+  const held = inRun.length ? inRun : all;
+  if (!held.length) return null;
+  const title = held[0].title + (held.length > 1 ? ` 외 ${held.length - 1}개` : '');
+  const cause = line.slice('보류 · '.length).replace(/^[^\s:·][^:·]{0,19}: /u, '');
+  return { goal: '', hideGoal: true, urgent: { label: '보류', text: title + ' · ' + cause, kind: 'is-held' } };
+}
+
 function renderBrief() {
-  const waiting = waitingBrief();
   const stored = briefOf(room?.brief);
+  const waiting = waitingBrief() || heldBrief(stored);
   const brief = waiting ? { goal: '', done: [], next: [], blocked: [], ...(stored || {}), ...(waiting.goal && { goal: waiting.goal }) } : stored;
+  // 보류 줄은 작업 이름을 안에 담으므로 접힌 줄에서 이전 목표를 따로 보이지 않습니다(펼친 보드에는 그대로 남습니다).
+  const collapsedGoal = waiting?.hideGoal ? '' : brief?.goal;
   const section = $('room-brief');
   section.hidden = !brief;
   if (!brief) return;
@@ -2908,8 +2925,8 @@ function renderBrief() {
   toggle.setAttribute('aria-expanded', String(open));
   section.classList.toggle('is-open', open);
   const goal = $('room-brief-goal');
-  goal.hidden = !brief.goal || open;
-  goal.replaceChildren(...(brief.goal ? labeled('room-brief-pair', '시킨 일', brief.goal).childNodes : []));
+  goal.hidden = !collapsedGoal || open;
+  goal.replaceChildren(...(collapsedGoal ? labeled('room-brief-pair', '시킨 일', collapsedGoal).childNodes : []));
   const urgent = waiting?.urgent || briefUrgent(brief);
   const urgentNode = $('room-brief-urgent');
   urgentNode.hidden = !urgent || open;
@@ -2919,7 +2936,7 @@ function renderBrief() {
   urgentNode.title = blocked?.short ? urgent.text : '';
   urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent.label, blocked?.short ? blocked.text : urgent.text).childNodes : []));
   // 좁은 화면에서 접힌 보드는 급한 항목이 있으면 그것만 보이고 시킨 일은 화면 읽기 프로그램용으로만 남깁니다(CSS).
-  section.classList.toggle('has-urgent', Boolean(urgent && !open && brief.goal));
+  section.classList.toggle('has-urgent', Boolean(urgent && !open && collapsedGoal));
   // 펼친 동안 접힌 줄은 같은 높이로 '방 상태 · 마지막 갱신'만 보이고, 내용은 아래 목록에 한 번만 보입니다.
   const updatedAt = Number.isFinite(Date.parse(brief.updatedAt)) ? ' · 마지막 갱신 ' + shortDate.format(new Date(brief.updatedAt)) : '';
   const status = $('room-brief-status');
@@ -3699,6 +3716,14 @@ function showAppToast({ kind = 'done', title = '', body = '', persistent = false
     toastTimer = null;
   }
   el.classList.remove('is-approval', 'is-error', 'is-partial');
+  // 상태 아이콘(경고·오류·완료)을 맨 앞에 둡니다. 색은 알림 왼쪽 띠와 같습니다.
+  let icon = el.querySelector('.app-toast-icon');
+  if (!icon) {
+    icon = node('span', 'app-toast-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    el.prepend(icon);
+  }
+  icon.replaceChildren(createStatusIcon(kind === 'error' ? 'failed' : kind === 'done' ? 'done' : 'approval', 16));
   if (kind === 'approval' || kind === 'question') el.classList.add('is-approval');
   else if (kind === 'error') el.classList.add('is-error');
   else if (kind === 'partial') el.classList.add('is-partial');
