@@ -298,6 +298,36 @@ test('runner analysis recognizes configs that run workspace code without a path'
   assert.deepEqual([...analyzeServerRunner({ transport: 'stdio', command: 'npm', args: 'run x' }).reasons], ['script'], 'odd input does not throw');
 });
 
+test('bundled short options are read per interpreter, without a length limit', () => {
+  const reasons = (command, args) => [...analyzeServerRunner({ transport: 'stdio', command, args }).reasons];
+  const code = (command, args) => analyzeServerRunner({ transport: 'stdio', command, args }).candidates;
+  // 명령줄 코드 글자가 묶음 어디에 있든, 숫자가 섞여도 경고합니다.
+  const warned = [
+    ['perl', ['-wlnapie', 'x']], ['perl', ['-w0777e', 'x']], ['perl', ['-l0e', 'x']], ['perl', ['-0x1Fne', 'x']], ['perl', ['-de', '0']],
+    ['perl', ['-Mstrict', '-e', 'x']], ['perl', ['-I', 'lib', '-E', 'x']], ['perl', ['-CSDe', 'x']],
+    ['ruby', ['-wWlnae', 'x']], ['ruby', ['-W2e', 'x']], ['ruby', ['-rjson', '-e', 'x']], ['ruby', ['-I', 'lib', '-we', 'x']], ['ruby', ['-Ke', 'x']],
+    ['python3', ['-OOBEsSc', 'x']], ['python3', ['-B3c', 'x']], ['python3', ['-Wignore', '-c', 'x']], ['python3', ['-W', 'ignore', '-Ic', 'x']], ['python3', ['-ccode']],
+    ['node', ['-pe', 'x']], ['node', ['-ep', 'x']], ['node', ['-r', './h.js', '-p', 'x']], ['node', ['--print', 'x']], ['bun', ['-e', 'x']],
+    ['php', ['-R', 'x']], ['php', ['-B', 'x']], ['php', ['-E', 'x']], ['php', ['-nr', 'x']], ['php', ['--run', 'x']], ['php', ['--process-code=x']], ['php', ['-dmemory_limit=1G', '-r', 'x']],
+    ['lua', ['-eprint(1)']], ['lua', ['-lsock', '-e', 'x']], ['osascript', ['-l', 'JavaScript', '-e', 'x']],
+    ['Perl.exe', ['-wlnae', 'x']],
+  ];
+  for (const [command, args] of warned) assert.deepEqual(reasons(command, args), ['inline'], `${command} ${args.join(' ')}`);
+  assert.deepEqual(reasons('python3', ['-Xdev', '-Im', 'srv']), ['module']);
+  assert.deepEqual(code('node', ['-pe', 'x']), ['x'], 'node takes the code from the next argument');
+  assert.deepEqual(code('lua', ['-eprint(1)']), ['print', '1'], 'attached code is read from the same argument');
+  // 붙여 쓰는 값 안의 글자는 값입니다. 흔한 정상 설정에는 경고하지 않습니다.
+  const quiet = [
+    ['perl', ['-Mstrict', 's.pl']], ['perl', ['-Mfeature=say', 's.pl']], ['perl', ['-MData::Dumper', 's.pl']], ['perl', ['-Ilib', 's.pl']], ['perl', ['-i.bak', 's.pl']],
+    ['perl', ['-i.save', 's.pl']], ['perl', ['-0777', 's.pl']], ['perl', ['-F,', 's.pl']], ['perl', ['-d:Trace', 's.pl']],
+    ['ruby', ['-rjson', 's.rb']], ['ruby', ['-Ilib', 's.rb']], ['ruby', ['-W:no-deprecated', 's.rb']], ['ruby', ['-Eeuc-jp', 's.rb']], ['ruby', ['-i.bak', 's.rb']],
+    ['python3', ['-Wignore', 's.py']], ['python3', ['-Wonce', 's.py']], ['python3', ['-Xdev', 's.py']], ['python3', ['-Xfrozen_modules=off', 's.py']], ['python3', ['-W', 'error::DeprecationWarning', 's.py']],
+    ['node', ['--require=./x.js', 's.js']], ['node', ['-r', 'pino-pretty', 's.js']], ['php', ['-dmemory_limit=1G', 's.php']], ['php', ['-c', 'php.ini', 's.php']],
+    ['lua', ['-lsocket', 's.lua']], ['osascript', ['-l', 'JavaScript', 's.js']], ['osascript', ['-se', 's.scpt']],
+  ];
+  for (const [command, args] of quiet) assert.deepEqual(reasons(command, args), [], `${command} ${args.join(' ')}`);
+});
+
 test('project MCP approval hashes what it can check and warns about the rest', async t => {
   const work = await tempDir(t, 'quorum-surface-mcp-');
   const store = await tempDir(t, 'quorum-surface-mcp-store-');
