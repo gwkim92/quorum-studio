@@ -328,7 +328,8 @@ test('C1: agent MCP endpoints keep working with turn tokens and without screen a
   const authDir = await tempDir(t, 'quorum-auth-mcp-dir-');
   const report = join(data, 'mcp-report.json');
   const fakeClaude = join(data, 'claude');
-  // 가짜 Claude CLI입니다. --mcp-config에 든 Quorum 도구 주소·턴 토큰으로 직접 요청을 보내고 결과를 파일에 남깁니다.
+  // 가짜 Claude CLI입니다. --mcp-config가 가리키는 설정 파일의 Quorum 도구 주소·턴 토큰으로 직접 요청을 보내고 결과를 파일에 남깁니다.
+  // 턴 토큰은 프로세스 인자에 없어야 합니다(argvHasToken).
   await writeFile(fakeClaude, `#!/usr/bin/env node
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('2.1.327'); process.exit(0); }
@@ -336,7 +337,9 @@ if (process.argv.includes('auth')) { console.log(JSON.stringify({ loggedIn: true
 let input = ''; process.stdin.on('data', c => input += c);
 process.stdin.on('end', async () => {
   const at = process.argv.indexOf('--mcp-config');
-  const env = at > 0 ? (JSON.parse(process.argv[at + 1]).mcpServers?.quorum?.env || {}) : {};
+  const env = at > 0 ? (JSON.parse(fs.readFileSync(process.argv[at + 1], 'utf8')).mcpServers?.quorum?.env || {}) : {};
+  const argv = process.argv.join(' ');
+  const argvHasToken = Object.entries(env).some(([key, value]) => key.endsWith('_TOKEN') && argv.includes(value));
   const results = [];
   for (const [key, url] of Object.entries(env)) {
     const name = /^QUORUM_(\\w+)_URL$/.exec(key)?.[1];
@@ -346,7 +349,7 @@ process.stdin.on('end', async () => {
       const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bearer }, body: '{}' });
       return { status: res.status, body: await res.json().catch(() => ({})) };
     };
-    results.push({ name, url, good: await call(token), bad: await call('x'.repeat(40)) });
+    results.push({ name, url, argvHasToken, good: await call(token), bad: await call('x'.repeat(40)) });
   }
   fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify(results));
   console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1', model: 'claude-sonnet' }));
@@ -368,6 +371,7 @@ process.stdin.on('end', async () => {
   t.diagnostic('endpoints: ' + results.map(item => `${item.name}=${item.good.status}/${item.bad.status}`).join(', '));
   for (const item of results) {
     assert.match(item.url, /\/api\/(capture|computer|browser|shell|daemon|protocol)$/u);
+    assert.equal(item.argvHasToken, false, `${item.name}: the turn token is not in the process arguments`);
     assert.notEqual(item.good.status, 401, `${item.name}: the turn token is accepted`);
     assert.notEqual(item.good.body?.localAuthRequired, true, `${item.name}: no screen auth needed`);
     assert.equal(item.bad.status, 401, `${item.name}: a wrong turn token is refused`);

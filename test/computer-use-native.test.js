@@ -239,7 +239,9 @@ test('providers & activity: Claude, Codex, and Antigravity receive quorum_comput
   const xArgs = await codexConfigArgs({ writable: false, computerUse: false, computer });
   const serverArg = xArgs.find(item => item.startsWith('mcp_servers.quorum='));
   assert.match(serverArg, /"quorum_computer_screen"/);
-  assert.match(serverArg, /"QUORUM_COMPUTER_TOKEN"="cua-tok-1"/);
+  // 턴 토큰은 인자에 넣지 않고 이름만 env_vars로 넘깁니다(값은 app-server 환경 변수).
+  assert.doesNotMatch(serverArg, /cua-tok-1/);
+  assert.match(serverArg, /env_vars=\["QUORUM_COMPUTER_TOKEN"\]/);
   assert.equal(isCaptureCall({ threadId: 't', serverName: 'quorum', _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'quorum_computer_click' } }, 't', computer), true);
 
   const aServers = withCaptureServer([{ name: 'docs', command: 'docs' }], undefined, computer);

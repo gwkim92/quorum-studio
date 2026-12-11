@@ -40,6 +40,12 @@ export function createRemoteController({ $, node, button, openModal, togglePanel
         statusText(customLabel, '외부 HTTPS 주소');
         if (customInput) customInput.placeholder = '예: https://quorum.example.com';
       }
+      const proxyNote = $('remote-custom-proxy-note');
+      if (proxyNote) proxyNote.hidden = provider !== 'custom';
+      const proxyCheck = $('remote-custom-proxy-check');
+      if (proxyCheck) {
+        proxyCheck.hidden = !(provider === 'custom' && state?.enabled && state?.provider === 'custom' && state?.proxyCheck === 'unreachable');
+      }
     }
     const cfNamed = $('remote-cf-named-details');
     if (cfNamed) {

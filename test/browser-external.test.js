@@ -44,6 +44,8 @@ test('createBrowserService gates external origins behind requestApproval and hon
     dataDir,
     endpoint: () => `http://127.0.0.1:${apiPort}/api/browser`,
     blockedPorts: () => [apiPort],
+    // 시험에서는 실제 DNS를 쓰지 않습니다.
+    checkHost: async () => 'public',
   });
   const srv = createServer((req, res) => service.handle(req, res));
   srv.listen(0, '127.0.0.1');
