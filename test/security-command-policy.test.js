@@ -15,6 +15,7 @@ import { classifyDaemonCommand, createDaemonService } from '../lib/daemon-servic
 import { runProjectHooks } from '../lib/project-hooks.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
+import { antigravityUnknownCommand } from '../lib/providers.js';
 
 async function folders(t) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'quorum-sec2-')));
@@ -36,7 +37,7 @@ const commonCommands = [
   'ls', 'ls -la', 'ls src', 'pwd', 'cat package.json', 'cat src/a.js', 'head -n 20 package.json', 'tail -50 package.json', 'wc -l src/*.js',
   'npm test', 'npm run build', 'npm run lint -- --fix', 'npm test 2>&1', 'pnpm --filter @a/b test', 'pnpm -C apps/dev run typecheck',
   'cd src && ls', 'node --test', 'node --test test/a.test.js', 'npx tsc --noEmit', 'npx vitest run', 'bun test', 'pytest -q', 'go test ./...',
-  'cargo test', 'npx tsc -p tsconfig.json', 'npx jest -c jest.config.js', "npm test -- -t 'my test name'", 'go test -run TestX -count=1 ./...',
+  'cargo test', 'npm test -- -t foo', 'go test -run TestX -count=1 -v ./...', 'go test -race ./pkg/...',
   'cargo test -- --nocapture', 'npx eslint . --ext .ts,.tsx', 'npm test -- --watch=false', 'node --test --experimental-test-coverage',
   'gh run list --limit 5', 'gh run view 12345 --log-failed', 'gh pr checks 12', 'gh auth status', 'which node',
   'lsof -iTCP -sTCP:LISTEN -n -P',
@@ -84,6 +85,37 @@ test('자동 허용은 명령별로 정한 옵션과 프로젝트 안 경로만 
     'tail -f package.json',
     'npx vitest --config /tmp/x.js',
     'npx vitest --watch',
+    'pytest --basetemp=.',
+    'pytest --basetemp .',
+    'pytest -o addopts=x',
+    'pytest -p plugin',
+    'pytest -c other.ini',
+    "cargo test --config 'target.x.runner=\"sh\"'",
+    'cargo build --config=x',
+    'cargo build --target-dir .git',
+    'npx vitest run --outputFile=.git/hooks/pre-commit',
+    'npx tsc --outDir .git',
+    'npx jest -c jest.config.js',
+    'npx eslint -o report.txt .',
+    'go test -coverprofile=c.out ./...',
+    'go test -C ../other ./...',
+    'go build -o bin/app',
+    "npm test -- -t 'name with space'",
+    'rg foo .git',
+    'rg foo .GIT/config',
+    'cat .ENV',
+    'pytest -xc other.ini',
+    'pytest -qp plugin',
+    'npx tsc --out_dir build',
+    'npx tsc --OUTDIR build',
+    'npx vitest run --output-File=x.json',
+    'go test -test.coverprofile=c.out ./...',
+    'go test -o=bin/x ./...',
+    'npx vitest run --outputFile.json=x.json',
+    'npx vitest run --coverage.reportsDirectory=out',
+    'npx vitest run --typecheck.tsconfig=x.json --outputFile.junit=x.xml',
+    'npx eslint -f ./fmt.js .',
+    'npx eslint --parser ./p.js .',
     'npx jest --setupFiles=../x.js',
     'node --test --import=./x.mjs',
     'node --test --test-reporter-destination=out.txt',
@@ -120,6 +152,12 @@ test('자동 허용 명령의 경로는 링크를 따라간 실제 위치가 프
   const { work, outside } = await folders(t);
   await symlink(outside, join(work, 'link'));
   await symlink(join(outside, 'note.txt'), join(work, 'src', 'b.js'));
+  // 링크로 이름을 바꿔도 실제 위치가 작업 폴더 안 비밀 폴더면 거부한다.
+  await mkdir(join(work, '.git'));
+  await writeFile(join(work, '.git', 'config'), '[core]\n');
+  await symlink(join(work, '.git'), join(work, 'gitlink'));
+  assert.equal(classifyCommand('cat gitlink/config', { cwd: work }).decision, 'allow');
+  assert.equal(await confirmWorkspacePaths('cat gitlink/config', work), false, 'gitlink/config');
   for (const command of ['cat link/note.txt', 'ls link', 'cat src/*.js', 'head src/b.js', 'git log -- link']) {
     assert.equal(classifyCommand(command, { cwd: work }).decision, 'allow', command);
     assert.equal(await confirmWorkspacePaths(command, work), false, command);
@@ -360,6 +398,11 @@ test('읽기 전용 판정은 curl 쓰기 형태와 GET이 아닌 gh api를 조�
     "awk '{ print > \"out\" }' src/a.js",
     'sort -o out.txt src/a.js',
     'uniq src/a.js out.txt',
+    'npm test',
+    'npx tsc --noEmit',
+    'node --test',
+    'go test ./...',
+    'pytest -q',
   ]) {
     assert.equal(isReadOnlyCommand(command), false, command);
   }
@@ -434,4 +477,70 @@ test('백그라운드 서버 자동 허용은 프로젝트 안 스크립트와 �
   for (const command of ['node -e 1', 'node /tmp/x.js', 'node ../x.js', 'node ~/x.js', 'node scripts/a.js ../b', 'python3 -m http.server 8000 --directory /']) {
     assert.equal(classifyDaemonCommand(command, { blockedPorts: [4387] }).decision, 'approve', command);
   }
+});
+
+test('전체 권한 방에서도 외부 사이트는 사용자가 카드로 허용했거나 계속 허용한 주소만 연다', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'quorum-sec2-origin-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openStore(directory);
+  const room = { id: 'sec2-origin', name: 'origin', workspace: '', demo: false, fullAccess: true, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  let browserOptions;
+  const browser = { async open(options) { browserOptions = options; return { token: 't', close: async () => {} }; } };
+  const results = [];
+  const app = createCollaboration({ store, emptyWorkspace: directory, publish() {}, browser, async provider(agent, options) {
+    const origin = 'https://docs.example.com';
+    results.push({
+      already: browserOptions.isOriginApproved(origin),
+      approved: await browserOptions.requestApproval({ kind: 'browser', server: '외부 브라우저', tool: origin, toolId: origin }, options.signal),
+    });
+    return '확인했습니다.';
+  } });
+  const turn = async answer => {
+    app.start(room, { text: '@안티 확인', mode: 'discuss' });
+    if (answer) {
+      await until(() => room.run?.mcpPermissions?.length === 1);
+      answer(room.run.mcpPermissions[0]);
+    }
+    await until(() => room.run.status === 'done');
+    return results.at(-1);
+  };
+  // 전체 권한이어도 카드를 띄우고, 거절하면 열지 않는다.
+  assert.deepEqual(await turn(card => {
+    assert.equal(card.kind, 'browser');
+    assert.equal(card.tool, 'https://docs.example.com');
+    app.decideMcpPermission(room, card.id, false);
+  }), { already: false, approved: false });
+  // 이 방에서 계속 허용하면 다음 턴부터는 묻지 않는다.
+  assert.deepEqual(await turn(card => app.decideMcpPermission(room, card.id, true, true)), { already: false, approved: true });
+  assert.deepEqual(await turn(), { already: true, approved: true });
+});
+
+test('실행할 명령을 모르는 요청은 표시 문구로 계속 허용 키를 만들지 않는다', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'quorum-sec2-unknown-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openStore(directory);
+  const room = { id: 'sec2-unknown', name: 'unknown', workspace: '', demo: false, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  const request = antigravityUnknownCommand({ title: 'Run ls' });
+  assert.equal(request.commandUnknown, true);
+  const decisions = [];
+  const app = createCollaboration({ store, emptyWorkspace: directory, publish() {}, async provider(agent, options) {
+    decisions.push(await options.onMcpPermission(request, options.signal));
+    return '확인했습니다.';
+  } });
+  for (let round = 0; round < 2; round += 1) {
+    app.start(room, { text: '@안티 확인', mode: 'discuss' });
+    await until(() => room.run?.mcpPermissions?.length === 1);
+    const card = room.run.mcpPermissions[0];
+    assert.equal(card.rememberable, undefined, '계속 허용 버튼이 없다');
+    assert.equal(card.commandUnknown, true);
+    assert.equal(card.tool, '표시된 이름: Run ls');
+    assert.throws(() => app.decideMcpPermission(room, card.id, true, true), error => error.status === 400 && /확인하지 못한/.test(error.message));
+    app.decideMcpPermission(room, card.id, true);
+    await until(() => room.run.status === 'done');
+  }
+  // 두 번째 요청도 카드를 다시 띄웠고(위 반복), 기억된 것이 없다.
+  assert.deepEqual(decisions, [true, true]);
+  assert.deepEqual(app.mcpAllowed(room.id), []);
 });

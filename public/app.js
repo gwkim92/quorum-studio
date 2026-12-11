@@ -1897,7 +1897,9 @@ function renderMcpPermissions(container, taskId) {
       info.append(titleRow, node('code', 'mcp-tool-name mcp-command', request.tool));
       info.append(node('p', 'field-hint', request.rememberable === true
         ? '계속 허용하면 이 방에서 위 명령과 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
-        : '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
+        : request.commandUnknown === true
+          ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
+          : '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
     } else {
       titleRow.append(node('strong', '', agent + '의 MCP 실행 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));

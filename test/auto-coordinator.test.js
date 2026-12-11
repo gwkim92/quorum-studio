@@ -717,9 +717,9 @@ test('auto consensus: 진행자 판단이 consensus를 고르면 슬래시 명�
   assert.equal(verdictMsg.quorum.seq, 1);
 });
 
-test('CPG 개발 회귀: consult 질문 답변("~만들어도 될까요? → 허용")도 decide()로 들어가 실제 작업을 연다', async t => {
+test('작업 방 회귀: consult 질문 답변("~만들어도 될까요? → 허용")도 decide()로 들어가 실제 작업을 연다', async t => {
   const args = await sandbox(t);
-  const room = makeRoom(args.store, 'cpg-consult-reply', { enabledAgents: ['anti', 'claude', 'codex'] });
+  const room = makeRoom(args.store, 'consult-reply', { enabledAgents: ['anti', 'claude', 'codex'] });
   let phase = 0;
   const { app, calls } = fake(args, options => {
     phase += 1;

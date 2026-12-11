@@ -13,12 +13,12 @@ import { createRemoteAccess } from '../lib/remote-access.js';
 test('buildNotificationPayload formats all kinds and sanitizes control chars', () => {
   const approval = buildNotificationPayload({
     kind: 'approval',
-    roomName: 'CPG\n개발',
+    roomName: '예시\n개발',
     agentName: '코덱',
     detail: '명령 실행 / git push\r\norigin',
   });
   assert.equal(approval.title, 'Quorum · 승인 필요');
-  assert.equal(approval.subtitle, 'CPG 개발');
+  assert.equal(approval.subtitle, '예시 개발');
   assert.equal(approval.body, '코덱 · 명령 실행 / git push origin');
   assert.equal(approval.sound, 'Ping');
 

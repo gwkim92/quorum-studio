@@ -18,7 +18,7 @@ github.com
   - Git operations protocol: https
   - Token: gho_************************************
 
-  ✓ Logged in to github.com account woodyBlocks (keyring)
+  ✓ Logged in to github.com account example-reader (keyring)
   - Active account: false
   - Git operations protocol: https
   - Token: gho_************************************
@@ -28,9 +28,9 @@ test('parseGhAuthStatus extracts multi-account entries cleanly without tokens', 
   const parsed = parseGhAuthStatus(sampleAuthStatus);
   assert.deepEqual(parsed, [
     { account: 'gwkim92', host: 'github.com', active: true },
-    { account: 'woodyBlocks', host: 'github.com', active: false },
+    { account: 'example-reader', host: 'github.com', active: false },
   ]);
-  assert.equal(validGhAccount('woodyBlocks'), true);
+  assert.equal(validGhAccount('example-reader'), true);
   assert.equal(validGhAccount('gwkim92'), true);
   assert.equal(validGhAccount('bad/name'), false);
   assert.equal(validGhAccount(''), false);
@@ -52,7 +52,7 @@ test('listGhAccounts and resolveGhToken handle missing CLI, stripped env, and in
   assert.equal(capturedEnv.GH_TOKEN, undefined);
 
   assert.equal(await resolveGhToken('../evil', { exec: async () => { throw Error('should not run'); } }), '');
-  const tok = await resolveGhToken('woodyBlocks', { exec: async () => ({ stdout: 'gho_secret12345678\n' }) });
+  const tok = await resolveGhToken('example-reader', { exec: async () => ({ stdout: 'gho_secret12345678\n' }) });
   assert.equal(tok, 'gho_secret12345678');
 });
 
@@ -90,13 +90,13 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
 
   const room = {
     id: 'r-gh',
-    name: 'CPG 개발',
+    name: '예시 개발',
     workspace: work,
     demo: false,
     notes: '',
     coordinator: 'codex',
     fullAccess: true,
-    ghAccount: 'woodyBlocks',
+    ghAccount: 'example-reader',
     sessions: {},
     tasks: [],
     messages: [],
@@ -114,7 +114,7 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
     publishDelta() {},
     snapshot: async () => ({ kind: 'not-git' }),
     shell: shellService,
-    resolveGhToken: async acct => (acct === 'woodyBlocks' ? 'gho_mock_woody_123456' : ''),
+    resolveGhToken: async acct => (acct === 'example-reader' ? 'gho_mock_reader_123456' : ''),
     provider: async (id, opts) => {
       providerCalls.push({ id, opts });
       const res = await fetch(`http://127.0.0.1:${port}/api/shell`, {
@@ -135,8 +135,8 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
   assert.equal(room.run?.status, 'done');
 
   assert.ok(providerCalls.length >= 1);
-  assert.equal(providerCalls[0].opts.accountEnv?.GH_TOKEN, 'gho_mock_woody_123456');
-  assert.match(providerCalls[0].opts.prompt, /woodyBlocks/);
+  assert.equal(providerCalls[0].opts.accountEnv?.GH_TOKEN, 'gho_mock_reader_123456');
+  assert.match(providerCalls[0].opts.prompt, /example-reader/);
   const taskReply = room.tasks.at(-1)?.messages?.findLast(m => m.author === 'codex' && !m.pending);
   assert.ok(taskReply?.text.includes('gh=***GH_TOKEN***'), `Expected masked output, got: ${taskReply?.text}`);
 

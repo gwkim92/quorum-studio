@@ -12,9 +12,9 @@ import { captureScript } from '../lib/screen-capture.js';
 test('classifyDaemonCommand differentiates allow, approve, and blocked/port-conflicting commands', () => {
   assert.equal(classifyDaemonCommand('npm run dev').decision, 'allow');
   assert.equal(classifyDaemonCommand('node server.js', { blockedPorts: [4387] }).decision, 'allow');
-  assert.equal(classifyDaemonCommand('PORT=45951 pnpm --filter @beatoz/developer dev', { blockedPorts: [4387] }).decision, 'allow');
+  assert.equal(classifyDaemonCommand('PORT=45951 pnpm --filter @example/web dev', { blockedPorts: [4387] }).decision, 'allow');
   assert.equal(classifyDaemonCommand('PORT=45951 npx next start -p 45951', { blockedPorts: [4387] }).decision, 'allow');
-  assert.equal(classifyDaemonCommand('PORT=4387 pnpm --filter @beatoz/developer dev', { blockedPorts: [4387] }).decision, 'deny');
+  assert.equal(classifyDaemonCommand('PORT=4387 pnpm --filter @example/web dev', { blockedPorts: [4387] }).decision, 'deny');
   assert.equal(classifyDaemonCommand('PORT=4387 node server.js', { blockedPorts: [4387] }).decision, 'deny');
   assert.equal(classifyDaemonCommand('sudo node server.js').decision, 'deny');
   assert.equal(classifyDaemonCommand('npm run dev && echo hi').decision, 'approve');

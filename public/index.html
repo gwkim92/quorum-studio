@@ -321,7 +321,7 @@
               </button>
               <button type="button" class="permission-menu-item" role="menuitemradio" aria-checked="false" data-permission="full">
                 <span class="permission-menu-name">전체 권한 (Full Access)</span>
-                <span class="permission-menu-hint">안티·클로·코덱 샌드박스 해제 및 Git·네트워크·셸 자동 승인. 일부 위험 명령만 막으며 차단을 보장하지 않습니다.</span>
+                <span class="permission-menu-hint">안티·클로·코덱 샌드박스 해제 및 Git·네트워크·셸 자동 승인. 일부 위험 명령만 막으며 차단을 보장하지 않습니다. 외부 사이트 열기는 계속 묻습니다.</span>
               </button>
               <div id="permission-menu-extras" class="permission-menu-extras" role="group" aria-label="실행 옵션" hidden></div>
             </div>
@@ -412,7 +412,7 @@
         <section class="studio-room-meta" id="studio-room-meta">
           <header class="section-header"><h2>워크스페이스 규칙 · 권한</h2><button type="button" class="quiet-button" id="open-settings-inline" hidden>편집</button></header>
           <label class="checkbox-field team-shell-toggle" id="team-shell-wrap" hidden><input id="team-allow-shell" type="checkbox"> 작업 시 클로 테스트 명령 실행 허용</label>
-          <label class="checkbox-field team-full-access-toggle" id="team-full-access-wrap" hidden><input id="team-full-access" type="checkbox"> 전체 권한 모드 (Git·네트워크·쉘·도구 자동 승인)</label>
+          <label class="checkbox-field team-full-access-toggle" id="team-full-access-wrap" hidden><input id="team-full-access" type="checkbox"> 전체 권한 모드 (Git·네트워크·쉘·도구 자동 승인, 외부 사이트 열기는 묻기)</label>
           <label class="team-gh-account" id="team-gh-account-wrap" hidden>
             <span>GitHub (gh)</span>
             <select id="team-gh-account" aria-label="GitHub (gh) 계정">
@@ -692,7 +692,7 @@
         <textarea name="notes" rows="4" maxlength="4000" placeholder="예: 기존 API는 유지하고, 수정 후 관련 테스트를 실행하세요."></textarea>
       </label>
       <label class="checkbox-field settings-shell-toggle"><input name="allowTestShell" id="settings-allow-shell" type="checkbox"> 작업 시 에이전트 빌드·테스트 명령 실행 허용 (안티·클로·코덱)</label>
-      <label class="checkbox-field settings-full-access-toggle"><input name="fullAccess" id="settings-full-access" type="checkbox"> 전체 권한 모드 — 안티·클로·코덱 샌드박스 해제 및 Git·네트워크·쉘 자동 승인</label>
+      <label class="checkbox-field settings-full-access-toggle"><input name="fullAccess" id="settings-full-access" type="checkbox"> 전체 권한 모드 — 안티·클로·코덱 샌드박스 해제 및 Git·네트워크·쉘 자동 승인(외부 사이트 열기는 묻기)</label>
       <p class="field-hint settings-full-access-hint">켜면 커밋·푸시·CI 확인·테스트 서버가 승인 대기 없이 실행됩니다. Quorum 도구로 실행하는 명령 가운데 알려진 위험 명령(rm -rf /, sudo, force push)은 막지만, 에이전트가 자체 셸로 실행하는 명령은 막지 못해 차단을 보장하지 않습니다.</p>
       <label class="field">자동 검증 명령
         <input name="verifyCommand" id="settings-verify-command" maxlength="300" spellcheck="false" placeholder="예: npm test 또는 npm run build (비우면 끔)">
