@@ -745,6 +745,7 @@
       <button type="button" class="settings-hub-tab" data-hub-target="mcp" data-i18n="hub.mcp">공용 MCP</button>
       <button type="button" class="settings-hub-tab" data-hub-target="remote" data-i18n="hub.remote">리모트 접속</button>
       <button type="button" class="settings-hub-tab" data-hub-target="storage" data-i18n="hub.storage">데이터 백업</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="metrics">실행 결과</button>
     </nav>
     <div class="dialog-content">
       <div class="locale-bar">
@@ -884,6 +885,7 @@
       <button type="button" class="settings-hub-tab" data-hub-target="mcp">공용 MCP</button>
       <button type="button" class="settings-hub-tab" data-hub-target="remote">리모트 접속</button>
       <button type="button" class="settings-hub-tab" data-hub-target="storage" aria-current="page">데이터 백업</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="metrics">실행 결과</button>
     </nav>
     <div class="dialog-content storage-content">
       <div id="storage-alerts" class="storage-alerts" aria-live="polite" hidden></div>
@@ -907,7 +909,6 @@
         </div>
         <dl id="runtime-diagnostics-meta" class="connection-fields storage-meta"></dl>
       </section>
-      <section id="run-metrics" class="storage-summary run-metrics" aria-labelledby="run-metrics-title"></section>
       <section class="storage-backups-section" aria-labelledby="storage-backups-title">
         <div class="section-header storage-backups-header">
           <h3 id="storage-backups-title">백업 목록</h3>
@@ -916,6 +917,12 @@
         <ul id="storage-backups" class="storage-backups" aria-label="저장된 백업 목록"></ul>
         <p id="storage-backups-empty" class="field-hint storage-empty" hidden>아직 생성된 백업이 없습니다.</p>
       </section>
+      <div class="dialog-actions storage-actions">
+        <button type="button" class="secondary" data-close="storage-dialog">닫기</button>
+      </div>
+    </div>
+    <div class="dialog-content run-metrics-content" id="run-metrics-view" hidden>
+      <section id="run-metrics" class="run-metrics" aria-labelledby="run-metrics-title"></section>
       <div class="dialog-actions storage-actions">
         <button type="button" class="secondary" data-close="storage-dialog">닫기</button>
       </div>
@@ -999,6 +1006,7 @@
       <button type="button" class="settings-hub-tab" data-hub-target="mcp">공용 MCP</button>
       <button type="button" class="settings-hub-tab" data-hub-target="remote" aria-current="page">리모트 접속</button>
       <button type="button" class="settings-hub-tab" data-hub-target="storage">데이터 백업</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="metrics">실행 결과</button>
     </nav>
     <div class="dialog-content remote-content">
       <section class="storage-summary" aria-labelledby="remote-summary-title">
@@ -1129,6 +1137,7 @@
       <button type="button" class="settings-hub-tab" data-hub-target="mcp" aria-current="page">공용 MCP</button>
       <button type="button" class="settings-hub-tab" data-hub-target="remote">리모트 접속</button>
       <button type="button" class="settings-hub-tab" data-hub-target="storage">데이터 백업</button>
+      <button type="button" class="settings-hub-tab" data-hub-target="metrics">실행 결과</button>
     </nav>
     <div class="dialog-content mcp-content">
       <p id="mcp-status" class="field-hint storage-status" role="status"></p>

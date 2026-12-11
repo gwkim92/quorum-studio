@@ -20,6 +20,23 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
   let storageBusy = false;
   let storageOpener;
   const runMetrics = createRunMetricsController({ container: $('run-metrics'), api, node });
+  // 같은 창 안에서 "데이터 백업"과 "실행 결과" 화면을 바꿉니다. 제목·설명도 화면에 맞춥니다.
+  const storageHint = $('storage-title').nextElementSibling;
+  const storageCopy = { title: $('storage-title').textContent, hint: storageHint?.textContent || '' };
+  let storageView = 'storage';
+
+  function setStorageView(view) {
+    storageView = view === 'metrics' ? 'metrics' : 'storage';
+    const metrics = storageView === 'metrics';
+    $('storage-dialog').querySelector('.storage-content').hidden = metrics;
+    $('run-metrics-view').hidden = !metrics;
+    statusText($('storage-title'), metrics ? '실행 결과' : storageCopy.title);
+    if (storageHint) statusText(storageHint, metrics ? '맡긴 실행을 얼마나 끝냈는지, 끝내지 못한 이유는 무엇인지 봅니다.' : storageCopy.hint);
+    for (const tab of $('storage-dialog').querySelectorAll('[data-hub-target]')) {
+      if (tab.dataset.hubTarget === storageView) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+    }
+  }
 
   function storageSize(bytes) {
     if (bytes >= 1024 * 1024) return quantity.format(bytes / (1024 * 1024)) + ' MiB';
@@ -86,7 +103,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     $('refresh-storage').disabled = $('create-backup').disabled = true;
     statusText($('storage-status'), create ? '백업을 만드는 중입니다…' : '');
     statusText($('storage-error'), '');
-    if (!create && $('storage-dialog').open) runMetrics.refresh();
+    if (!create && storageView === 'metrics' && $('storage-dialog').open) runMetrics.refresh();
     try {
       const previous = storageState?.backups?.[0]?.name;
       const diagContainer = $('runtime-diagnostics-meta');
@@ -111,8 +128,9 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
     }
   }
 
-  function showStorage(event) {
-    storageOpener = event.currentTarget;
+  function showStorage(event, view = 'storage') {
+    storageOpener = event?.currentTarget;
+    setStorageView(view);
     openModal($('storage-dialog'));
     togglePanel(null);
     refreshStorage();
@@ -121,6 +139,21 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
   $('open-storage').onclick = showStorage;
   $('open-storage-banner').onclick = showStorage;
   $('refresh-storage').onclick = () => refreshStorage();
+  // 설정 창들의 "실행 결과" 탭입니다. 다른 창에서 누르면 그 창을 닫고 이 창을 실행 결과 화면으로 엽니다.
+  for (const tab of document.querySelectorAll('[data-hub-target="metrics"]')) {
+    tab.addEventListener('click', event => {
+      const current = tab.closest('dialog');
+      if (current?.id === 'storage-dialog') {
+        if (storageView === 'metrics') return;
+        setStorageView('metrics');
+        runMetrics.refresh();
+        return;
+      }
+      current?.close();
+      showStorage(event, 'metrics');
+    });
+  }
+  $('storage-dialog').querySelector('[data-hub-target="storage"]')?.addEventListener('click', () => setStorageView('storage'));
   $('create-backup').onclick = () => refreshStorage(true);
   $('storage-dialog').addEventListener('close', () => {
     const opener = storageOpener?.getClientRects().length ? storageOpener : $('toggle-rooms');
