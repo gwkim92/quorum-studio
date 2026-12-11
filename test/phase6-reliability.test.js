@@ -661,3 +661,88 @@ test('화면 다듬기: 좁은 화면의 권한·gh 계정 메뉴 시트 규칙�
   assert.ok(base > 0 && sheet > base, '시트 규칙이 기본 규칙 뒤에 있어야 390px에서 덮어쓴다');
   assert.equal(css.indexOf(css.slice(sheet, sheet + 60)), sheet, '시트 규칙은 한 곳에만 둔다');
 });
+
+// 권한 승인 범위: '이번 실행만 허용'은 이어 실행 턴(과 이번 실행의 같은 에이전트·작업)에만 적용되고, 저장되는 작업 기록이나
+// 다음 실행으로 남지 않는다. '이 방에서 계속 허용'은 방 설정으로만 이어진다.
+function heldAgainProvider(capability, { continuation = 'blocked', throwOnContinue = false } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async provider(id, opts, post) {
+      calls.push({ id, opts });
+      if (calls.length === 1) {
+        calls[0].reply = await post(opts, 'quorum_request_permission', { capability, why: '확인하려면 이 권한이 필요합니다.' });
+        await post(opts, 'quorum_report_result', { status: 'blocked', reason: 'permission', message: '권한이 없어 멈췄습니다.' });
+        return '권한이 없어 멈췄습니다.';
+      }
+      if (calls.length === 2 && throwOnContinue) throw new Error('이어 실행 중 오류');
+      if (calls.length === 2 && continuation === 'blocked') {
+        await post(opts, 'quorum_report_result', { status: 'blocked', reason: 'external', message: '외부 서비스가 응답하지 않아 멈췄습니다.' });
+        return '외부 서비스가 응답하지 않아 멈췄습니다.';
+      }
+      return '마쳤습니다.\nHABLYU_RESULT done';
+    },
+  };
+}
+
+test('권한 범위: 이번 실행만 허용한 컴퓨터 사용은 작업 기록에 남지 않아, 다시 실행할 때 승인 없이 켜지지 않는다', async t => {
+  const fake = heldAgainProvider('computerUse');
+  const { collab, room } = await setup(t, { provider: fake.provider });
+  collab.start(room, { text: '@클로 화면 확인해줘', mode: 'work' });
+  await until(() => pendingCard(room));
+  collab.decideMcpPermission(room, pendingCard(room).id, true, false);
+  await finished(collab, room);
+  assert.equal(fake.calls[0].reply.decision, 'once');
+  assert.equal(fake.calls[0].opts.computerUse, false);
+  assert.equal(fake.calls[1].opts.computerUse, true, '이어 실행 턴에는 승인한 컴퓨터 사용이 적용된다');
+  const task = room.tasks[0];
+  assert.equal(task.status, 'blocked');
+  assert.notEqual(task.computerUse, true, '이번 실행만 허용은 저장되는 작업 기록을 바꾸지 않는다');
+  assert.equal(room.computerUse, undefined);
+  collab.retryTask(room, task.id);
+  await finished(collab, room);
+  assert.equal(fake.calls.length, 3);
+  assert.equal(fake.calls[2].opts.computerUse, false, '다시 실행하면 승인 없이 컴퓨터 사용이 켜지지 않는다');
+  assert.notEqual(task.computerUse, true);
+});
+
+test('권한 범위: 이 방에서 계속 허용한 컴퓨터 사용은 방 설정으로 다음 실행에도 이어지고, 작업 기록은 바꾸지 않는다', async t => {
+  const fake = heldAgainProvider('computerUse');
+  const { collab, room } = await setup(t, { provider: fake.provider });
+  collab.start(room, { text: '@클로 화면 확인해줘', mode: 'work' });
+  await until(() => pendingCard(room));
+  collab.decideMcpPermission(room, pendingCard(room).id, true, true);
+  await finished(collab, room);
+  assert.equal(fake.calls[0].reply.decision, 'room');
+  assert.equal(fake.calls[1].opts.computerUse, true);
+  assert.equal(room.computerUse, true, '방 설정이 켜진다');
+  const task = room.tasks[0];
+  assert.notEqual(task.computerUse, true, '방 설정만으로 충분하므로 작업 기록은 건드리지 않는다');
+  collab.retryTask(room, task.id);
+  await finished(collab, room);
+  assert.equal(fake.calls[2].opts.computerUse, true, '방 설정이 켜져 있으면 다시 실행에도 그대로 켜진다');
+});
+
+test('권한 범위: 이번 실행만 허용한 테스트 명령·전체 권한은 실행이 끝나거나 오류로 끝나면 다음 실행에 남지 않는다', async t => {
+  for (const [capability, option] of [['testShell', 'allowTestShell'], ['fullAccess', 'fullAccess']]) {
+    for (const throwOnContinue of [false, true]) {
+      const fake = heldAgainProvider(capability, { throwOnContinue });
+      const { collab, room, store } = await setup(t, { provider: fake.provider });
+      collab.start(room, { text: '@클로 테스트 돌려줘', mode: 'work' });
+      await until(() => pendingCard(room));
+      collab.decideMcpPermission(room, pendingCard(room).id, true, false);
+      await finished(collab, room);
+      assert.equal(fake.calls[0].opts[option], false, `${capability}: 첫 턴은 권한 없음`);
+      assert.equal(fake.calls[1].opts[option], true, `${capability}: 이어 실행에만 적용`);
+      assert.equal(room[option], undefined, `${capability}: 방 설정은 그대로`);
+      // 서버를 다시 켜도 남을 곳이 없도록, 저장되는 방·작업 기록 어디에도 승인 상태를 적지 않는다.
+      const saved = JSON.stringify(store.data.rooms.find(item => item.id === room.id));
+      assert.doesNotMatch(saved, /"(allowTestShell|fullAccess|computerUse|grants)":true/u, `${capability}: 저장 기록에 승인이 남지 않는다`);
+      const task = room.tasks[0];
+      assert.ok(['blocked', 'error'].includes(task.status), `${capability}: 다시 실행할 수 있는 상태(${task.status})`);
+      collab.retryTask(room, task.id);
+      await finished(collab, room);
+      assert.equal(fake.calls.at(-1).opts[option], false, `${capability}${throwOnContinue ? '(오류로 끝남)' : ''}: 다음 실행에는 승인 없이 켜지지 않는다`);
+    }
+  }
+});
