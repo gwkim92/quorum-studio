@@ -101,6 +101,15 @@ test('자동 허용은 명령별로 정한 옵션과 프로젝트 안 경로만 
     'go build -o bin/app',
     "npm test -- -t 'name with space'",
     'rg foo .git',
+    'rg foo .GIT/config',
+    'cat .ENV',
+    'pytest -xc other.ini',
+    'pytest -qp plugin',
+    'npx tsc --out_dir build',
+    'npx tsc --OUTDIR build',
+    'npx vitest run --output-File=x.json',
+    'go test -test.coverprofile=c.out ./...',
+    'go test -o=bin/x ./...',
     'npx jest --setupFiles=../x.js',
     'node --test --import=./x.mjs',
     'node --test --test-reporter-destination=out.txt',
@@ -137,6 +146,12 @@ test('자동 허용 명령의 경로는 링크를 따라간 실제 위치가 프
   const { work, outside } = await folders(t);
   await symlink(outside, join(work, 'link'));
   await symlink(join(outside, 'note.txt'), join(work, 'src', 'b.js'));
+  // 링크로 이름을 바꿔도 실제 위치가 작업 폴더 안 비밀 폴더면 거부한다.
+  await mkdir(join(work, '.git'));
+  await writeFile(join(work, '.git', 'config'), '[core]\n');
+  await symlink(join(work, '.git'), join(work, 'gitlink'));
+  assert.equal(classifyCommand('cat gitlink/config', { cwd: work }).decision, 'allow');
+  assert.equal(await confirmWorkspacePaths('cat gitlink/config', work), false, 'gitlink/config');
   for (const command of ['cat link/note.txt', 'ls link', 'cat src/*.js', 'head src/b.js', 'git log -- link']) {
     assert.equal(classifyCommand(command, { cwd: work }).decision, 'allow', command);
     assert.equal(await confirmWorkspacePaths(command, work), false, command);
