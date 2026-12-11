@@ -33,6 +33,7 @@ test('claudeArgs and codexConfigArgs switch cleanly between safe sandbox and ful
   assert.equal(readOnlyFullClaude[readOnlyFullClaude.indexOf('--permission-mode') + 1], 'dontAsk');
 
   const safeCodex = await codexConfigArgs({ writable: true, fullAccess: false });
+  assert.ok(safeCodex.includes('default_permissions="hablyu_local"'));
   assert.ok(safeCodex.some(arg => arg.includes('permissions.hablyu_local.filesystem')));
   assert.ok(!safeCodex.some(arg => arg.includes('danger-full-access')));
 

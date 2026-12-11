@@ -92,6 +92,34 @@ test('runProvider는 실행 파일 없음·제한 시간·빈 응답 오류에 k
     error => error.kind === 'empty' && /빈 응답/.test(error.message));
 });
 
+test('Antigravity의 개인 쿼터 경고는 정상 답변 대신 사용 한도 오류가 된다', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'quorum-antigravity-quota-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const bin = join(cwd, 'fake-agy');
+  const previous = process.env.AGY_BIN;
+  process.env.AGY_BIN = bin;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = previous;
+  });
+  await writeFile(bin, String.raw`#!/usr/bin/env node
+const readline = require('node:readline');
+const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+readline.createInterface({input:process.stdin}).on('line', line => {
+  const {id, method} = JSON.parse(line);
+  if (method === 'initialize') send({id,result:{protocolVersion:1}});
+  if (method === 'session/new') send({id,result:{sessionId:'session'}});
+  if (method === 'session/prompt') {
+    send({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h.'}}}});
+    send({id,result:{stopReason:'end_turn'}});
+  }
+});
+`, { mode: 0o700 });
+  await assert.rejects(runProvider('anti', {
+    cwd, prompt: 'p', signal: new AbortController().signal, onSession() {}, onActivity() {}, onText() {},
+  }), error => error.kind === 'quota' && error.quotaLimited === true);
+});
+
 test('실패한 공용·하위 작업 메시지에 failure를 남기고 중단은 stopped로 기록한다', async t => {
   const args = await sandbox(t);
   const room = liveRoom(args.store, 'failure-kinds', '/example');

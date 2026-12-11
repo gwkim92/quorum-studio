@@ -18,7 +18,7 @@ export function createAccountController({
   api,
   t,
 }) {
-  let loginPollTimer = null;
+  const loginPollTimers = new Map();
 
   function focusKey(element, key) {
     element.dataset.focusKey = key;
@@ -87,6 +87,8 @@ export function createAccountController({
     if (live) live.draft = '';
     const input = $('connection-dialog')?.querySelector('[data-focus-key="antigravity-code"]');
     if (input) input.value = '';
+    for (const job of Object.values(loginLive)) job.draft = '';
+    $('connection-dialog')?.querySelectorAll('input[data-login-code]').forEach(field => { field.value = ''; });
   }
 
   function renderAntigravityLogin(local) {
@@ -156,18 +158,41 @@ export function createAccountController({
     return box;
   }
 
-  function stopLoginPolling() {
-    if (loginPollTimer) {
-      clearTimeout(loginPollTimer);
-      loginPollTimer = null;
+  function stopLoginPolling(key) {
+    if (!key) {
+      for (const timer of loginPollTimers.values()) clearTimeout(timer);
+      loginPollTimers.clear();
+      return;
+    }
+    clearTimeout(loginPollTimers.get(key));
+    loginPollTimers.delete(key);
+  }
+
+  function resumeLoginPolling() {
+    for (const [key, live] of Object.entries(loginLive)) {
+      if (key === antigravityKey || live.status !== 'pending' || loginPollTimers.has(key)) continue;
+      pollOneClickLogin(...key.split(':'));
     }
   }
 
   async function pollOneClickLogin(id, profileId = 'default', attempt = 0) {
-    stopLoginPolling();
     const key = liveKey(id, profileId);
-    if (!$('connection-dialog')?.open || attempt >= 24) return;
-    loginPollTimer = setTimeout(async () => {
+    stopLoginPolling(key);
+    if (!$('connection-dialog')?.open) return;
+    const live = loginLive[key];
+    if (attempt >= 90) {
+      Object.assign(live, { status: 'error', url: '', acceptsCode: false, message: t('account.loginTimeout') });
+      renderConnections();
+      return;
+    }
+    const timer = setTimeout(async () => {
+      loginPollTimers.delete(key);
+      if (loginLive[key] !== live || live?.status !== 'pending') return;
+      if (live.sessionId) {
+        if (!live.busy) await updateBrowserLogin(id, profileId, 'status');
+        if (loginLive[key]?.status === 'pending') pollOneClickLogin(id, profileId, attempt + 1);
+        return;
+      }
       await refreshConnections(true, true, { agent: id });
       const link = byId(getLinks(), id);
       const target = (link?.profiles || []).find(profile => profile.id === profileId);
@@ -182,24 +207,71 @@ export function createAccountController({
         pollOneClickLogin(id, profileId, attempt + 1);
       }
     }, 2500);
+    loginPollTimers.set(key, timer);
   }
 
-  async function startOneClickLogin(id, profile) {
+  async function updateBrowserLogin(id, profileId, action, code) {
+    const key = liveKey(id, profileId);
+    const live = loginLive[key];
+    if (!live?.sessionId || live.busy) return;
+    const isPoll = action === 'status';
+    const request = live.request = (live.request || 0) + 1;
+    if (!isPoll) {
+      live.busy = true;
+      live.draft = '';
+      renderConnections();
+    }
+    let changed = !isPoll;
+    try {
+      const result = await api(`/api/accounts/${id}/login/${action}`, {
+        profileId, sessionId: live.sessionId, ...(action === 'code' && { code }),
+      });
+      if (live.request !== request) return;
+      changed ||= result.status !== live.status || result.url !== live.url || result.acceptsCode !== live.acceptsCode
+        || result.deviceCode !== live.deviceCode;
+      Object.assign(live, result);
+      if (result.status !== 'pending') {
+        live.draft = '';
+        live.url = '';
+        if (result.status === 'done') {
+          await refreshConnections(true, true, { agent: id });
+          const link = byId(getLinks(), id);
+          const profile = link?.profiles?.find(item => item.id === profileId);
+          if ((profile?.loggedIn ?? link?.loggedIn) === true && !link?.connectionIssue) {
+            showAppToast({ kind: 'done', title: people[id]?.name || id, body: t('account.loginDone', { agent: people[id]?.name || id }) });
+          }
+        }
+      }
+    } catch (error) {
+      if (live.request !== request) return;
+      live.message = error.message;
+      if (isPoll || error.status === 404) Object.assign(live, { status: 'error', url: '', acceptsCode: false, draft: '' });
+      changed = true;
+    } finally {
+      if (live.request === request) {
+        live.busy = false;
+        if (changed) renderConnections();
+      }
+    }
+  }
+
+  async function startOneClickLogin(id, profile, deviceAuth = false) {
     const profileId = profile?.id || 'default';
     const key = liveKey(id, profileId);
     loginLive[key] = { status: 'pending', url: '', message: t('account.openingLogin') };
     renderConnections();
     try {
-      const res = await api(`/api/accounts/${encodeURIComponent(id)}/login`, { profileId });
+      const res = await api(`/api/accounts/${encodeURIComponent(id)}/login`, { profileId, ...(deviceAuth && { deviceAuth }) });
       loginLive[key] = {
-        status: res.status === 'error' ? 'error' : res.status === 'done' ? 'done' : 'pending',
-        url: res.url || '',
+        ...res,
+        status: res.status || 'pending',
+        url: res.status === 'pending' ? res.url || '' : '',
         message: res.message || t('account.loginPending'),
       };
       renderConnections();
       if (res.status === 'done') {
         await refreshConnections(true, true, { agent: id });
-      } else if (res.status !== 'error') {
+      } else if (loginLive[key].status === 'pending') {
         pollOneClickLogin(id, profileId, 0);
       }
     } catch (error) {
@@ -338,6 +410,42 @@ export function createAccountController({
       link.rel = 'noreferrer';
       box.append(link);
     }
+    if (live.status === 'pending' && live.deviceCode) {
+      box.append(node('code', '', live.deviceCode));
+    }
+    if (live.status === 'pending' && live.sessionId) {
+      const cancel = button('secondary', t('account.antigravityCancel'), () => updateBrowserLogin(id, profileId, 'cancel'));
+      cancel.disabled = live.busy;
+      const actions = node('div', 'account-actions');
+      actions.append(cancel);
+      if (live.acceptsCode) {
+        const form = node('form', 'account-form');
+        const label = node('label', 'field', t('account.claudeCode'));
+        const input = node('input');
+        input.type = 'password';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.maxLength = 2048;
+        input.required = true;
+        input.disabled = live.busy;
+        input.value = live.draft || '';
+        input.dataset.loginCode = '';
+        input.addEventListener('input', () => { live.draft = input.value; });
+        label.append(focusKey(input, 'auth-code-' + liveKey(id, profileId)));
+        const submit = node('button', 'primary', t('account.antigravitySubmit'));
+        submit.type = 'submit';
+        submit.disabled = live.busy;
+        actions.prepend(submit);
+        form.append(label, actions);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          updateBrowserLogin(id, profileId, 'code', input.value);
+        });
+        box.append(form);
+      } else {
+        box.append(actions);
+      }
+    }
     return box;
   }
 
@@ -347,6 +455,7 @@ export function createAccountController({
     variableSubject,
     profileStatus,
     stopLoginPolling,
+    resumeLoginPolling,
     clearAntigravityDraft,
     renderAntigravityLogin,
     startOneClickLogin,

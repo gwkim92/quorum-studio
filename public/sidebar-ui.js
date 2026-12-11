@@ -52,6 +52,7 @@ export function createSidebarController({
   getRooms,
   getRoom,
   selectRoom,
+  renderCreateCoordinatorHealth,
 }) {
   function renderSessionLink(value, isDemo = false) {
     const room = getRoom?.();
@@ -174,6 +175,7 @@ export function createSidebarController({
     const setSelection = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
       form.elements.workspace.value = workspace;
       if (coordinator) form.elements.coordinator.value = coordinator;
+      renderCreateCoordinatorHealth?.();
       if (form.elements.ghAccount && ghAccount !== undefined) form.elements.ghAccount.value = ghAccount;
       $('create-title').textContent = projectName ? `새 세션 · ${projectName}` : '새 세션';
       for (const chip of box.querySelectorAll('.project-pick-chip')) {
@@ -206,6 +208,7 @@ export function createSidebarController({
     $('create-error').textContent = '';
     renderCreateProjectPicks(workspace || '');
     openModal($('create-dialog'));
+    renderCreateCoordinatorHealth?.();
     form.elements.name.focus();
   }
 

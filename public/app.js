@@ -421,8 +421,8 @@ function renderEngineStrip() {
   for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
     const id = pill.dataset.engine;
     const link = byId(links, id);
-    pill.classList.toggle('is-ok', Boolean(link?.installed && link.loggedIn === true));
-    pill.classList.toggle('is-warn', Boolean(link && (!link.installed || link.loggedIn === false)));
+    pill.classList.toggle('is-ok', Boolean(link?.installed && link.loggedIn === true && !link.connectionIssue));
+    pill.classList.toggle('is-warn', Boolean(link && (!link.installed || link.loggedIn === false || link.connectionIssue)));
     pill.title = `${people[id].product} · ${connectionLabel(id)}`;
   }
   const enginesBtn = $('sidebar-engines');
@@ -433,6 +433,7 @@ function renderEngineStrip() {
       ? `${t('sidebar.enginesAria')} · ${soon.agentName} ${t('billing.ddayBanner', { days: soon.daysLeft })}`
       : t('sidebar.enginesAria');
   }
+  renderCreateCoordinatorHealth();
 }
 
 function syncInspectorToggle() {
@@ -1219,10 +1220,19 @@ const hasTaskSession = task => Boolean(task?.session || Object.keys(task?.accoun
 function connectionLabel(id) {
   const link = byId(links, id);
   if (!link) return checking ? '확인 중' : '확인 실패';
+  if (link.connectionIssue) return '실행 실패';
   if (!link.installed) return '설치 필요';
   if (link.loggedIn === false) return '로그인 필요';
   if (link.loggedIn === true) return '연결됨';
   return checking ? '확인 중' : '응답 확인 필요';
+}
+
+function renderCreateCoordinatorHealth() {
+  const id = $('create-form').elements.coordinator.value;
+  const link = byId(links, id);
+  const needsSetup = link && (!link.installed || link.loggedIn !== true || link.connectionIssue);
+  $('create-connection-action').hidden = !needsSetup;
+  statusText($('create-connection-status'), needsSetup ? `${people[id].product} · ${connectionLabel(id)}` : '');
 }
 
 // 펼친 로스터 카드(에이전트 id)입니다. 이 화면에서만 기억하고 저장하지 않습니다.
@@ -4315,7 +4325,7 @@ let billingSaving = false;
 const loginLive = {};
 
 const {
-  focusKey, withObject, variableSubject, profileStatus, stopLoginPolling,
+  focusKey, withObject, variableSubject, profileStatus, stopLoginPolling, resumeLoginPolling,
   clearAntigravityDraft, renderAntigravityLogin,
   startOneClickLogin, accountAction, switchProfile, accountForm, textField, renderLoginLiveBox,
 } = createAccountController({
@@ -4373,11 +4383,15 @@ function loginHelp(id, profile) {
   const person = people[id];
   const profileId = profile?.id || 'default';
   const box = node('div', 'account-login');
-  box.append(node('p', 'field-hint', '터미널에서 이 명령으로 로그인한 뒤 ‘상태 다시 확인’을 누르세요.'));
-  box.append(node('code', '', profile.loginCommand));
+  const local = !remoteUi.isRemoteClient();
+  const terminal = node('details', 'connection-details');
+  terminal.append(node('summary', 'disclosure', t('account.terminalLogin')));
+  if (!local) box.append(node('p', 'field-hint', t('account.localLogin')));
+  terminal.append(node('code', '', profile.loginCommand));
   const actions = node('div', 'account-actions');
   const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, profile));
-  browserLogin.disabled = loginLive[`${id}:${profileId}`]?.status === 'pending';
+  const pending = loginLive[`${id}:${profileId}`]?.status === 'pending';
+  browserLogin.disabled = pending;
   const copy = button('quiet-button', '명령 복사', async () => {
     const ok = await copyText(profile.loginCommand);
     statusText(copy, ok ? '복사함' : '복사 못 함');
@@ -4387,11 +4401,29 @@ function loginHelp(id, profile) {
   const recheck = button('quiet-button', '상태 다시 확인', () => refreshConnections(true, true, { agent: id }));
   recheck.setAttribute('aria-label', `${person.name} 계정 로그인 상태 다시 확인`);
   recheck.disabled = checking;
-  actions.append(browserLogin, copy, recheck);
+  if (local) {
+    actions.append(browserLogin);
+    if (id === 'codex') {
+      const deviceLogin = button('secondary', t('account.deviceLogin'), () => startOneClickLogin(id, profile, true));
+      deviceLogin.disabled = pending;
+      actions.append(deviceLogin);
+    }
+  }
+  actions.append(recheck);
   box.append(actions);
+  terminal.append(copy);
+  box.append(terminal);
   const liveBox = renderLoginLiveBox(id, profileId);
   if (liveBox) box.append(liveBox);
   return box;
+}
+
+function providerLoginBox(id, link) {
+  if (id === 'anti') return renderAntigravityLogin(!remoteUi.isRemoteClient());
+  const active = link.profiles?.find(profile => profile.active);
+  return loginHelp(id, active || {
+    id: 'default', name: t('account.defaultProfile'), loginCommand: id === 'claude' ? 'claude auth login' : 'codex login',
+  });
 }
 
 function renderAccount(id, link) {
@@ -4508,7 +4540,7 @@ function renderAccount(id, link) {
         item.append(node('p', 'field-hint account-path', (profile.managed ? '앱이 만든 설정 폴더: ' : '지정한 설정 폴더: ') + profile.dir));
       }
       const needsLogin = profile.loggedIn === false || (!profile.default && profile.loggedIn === null && !checking);
-      if (needsLogin && link.installed !== false) item.append(loginHelp(id, profile));
+      if (needsLogin && !profile.active && link.installed !== false) item.append(loginHelp(id, profile));
     }
     if (ui.mode === 'login:' + profile.id) {
       const confirm = node('div', 'account-confirm');
@@ -4611,6 +4643,23 @@ function renderBillingBox(id, link) {
   });
 }
 
+async function installAgentCli(id) {
+  const ui = accountState(id);
+  if (ui.installing) return;
+  ui.installing = true;
+  ui.installError = '';
+  renderConnections();
+  try {
+    await api('/api/accounts/' + id + '/install', {});
+    await refreshConnections(true, true, { agent: id });
+  } catch (error) {
+    ui.installError = error.message;
+  } finally {
+    ui.installing = false;
+    renderConnections();
+  }
+}
+
 function renderConnections() {
   const list = $('connection-list');
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
@@ -4669,29 +4718,45 @@ function renderConnections() {
         li.append(node('p', 'field-hint connection-missing', '계정 정보를 확인하지 못했습니다. 연결을 다시 확인하세요.'));
       }
     }
-    // 계정 전환을 지원하는 CLI는 계정 목록에서 프로필별 로그인 명령을 안내합니다.
-    if (id === 'anti' && link?.installed && !link.loggedIn) {
-      li.append(renderAntigravityLogin(!remoteUi.isRemoteClient()));
-    } else if (!link?.loggedIn && link?.installed && !link.accountSwitch?.supported) {
-      const commands = { claude: 'claude auth login', codex: 'codex login' };
-      const box = node('div', 'account-login');
-      box.append(node('code', '', commands[id]));
-      const actions = node('div', 'account-actions');
-      const browserLogin = button('secondary account-browser-login', t('account.browserLogin'), () => startOneClickLogin(id, null));
-      browserLogin.disabled = loginLive[`${id}:default`]?.status === 'pending';
-      actions.append(browserLogin);
-      box.append(actions);
-      const liveBox = renderLoginLiveBox(id, 'default');
-      if (liveBox) box.append(liveBox);
-      li.append(box);
+    if (link?.connectionIssue) {
+      const issues = { 'codex-start': 'account.codexStartFailed', 'cli-path': 'account.cliPathFailed', 'cli-start': 'account.cliStartFailed' };
+      const issue = node('p', 'account-login-live is-error', t(issues[link.connectionIssue]));
+      issue.setAttribute('role', 'status');
+      li.append(issue);
     }
-    if (link && !link.installed) {
+    if (link?.installed && !link.loggedIn && !link.connectionIssue) {
+      li.append(providerLoginBox(id, link));
+    } else if (link?.loggedIn && !remoteUi.isRemoteClient()) {
+      const reconnect = node('details', 'connection-details');
+      reconnect.dataset.agent = `${id}:reconnect`;
+      reconnect.open = expanded.has(reconnect.dataset.agent);
+      reconnect.append(node('summary', 'disclosure', t('account.reconnect')));
+      if (reconnect.open) reconnect.append(providerLoginBox(id, link));
+      reconnect.addEventListener('toggle', () => {
+        if (reconnect.open && reconnect.children.length === 1) reconnect.append(providerLoginBox(id, link));
+      });
+      li.append(reconnect);
+    }
+    if (link && (!link.installed || link.connectionIssue === 'cli-start')) {
       const hrefs = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://learn.chatgpt.com/docs/cli', anti: 'https://antigravity.google/docs/cli/acp' };
+      const ui = accountState(id);
+      const actions = node('div', 'account-actions');
+      if (link.installAvailable && !remoteUi.isRemoteClient()) {
+        const install = button('secondary', t(ui.installing ? 'account.installingCli' : 'account.installCli'), () => installAgentCli(id));
+        install.disabled = ui.installing;
+        actions.append(install);
+      }
       const help = node('a', 'connection-link', person.product + ' 설치 안내');
       help.href = hrefs[id];
       help.target = '_blank';
       help.rel = 'noreferrer';
-      li.append(help);
+      actions.append(help);
+      li.append(actions);
+      if (ui.installError || ui.installing) {
+        const note = node('p', 'account-login-live' + (ui.installError ? ' is-error' : ''), ui.installError || t('account.installingCli'));
+        note.setAttribute('role', ui.installError ? 'alert' : 'status');
+        li.append(note);
+      }
     }
     li.append(renderBillingBox(id, link));
     return li;
@@ -4833,6 +4898,7 @@ sidebarUi = createSidebarController({
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
+  renderCreateCoordinatorHealth,
 });
 const orcaToolsUi = createOrcaToolsController({
   $, node, button, api, route, openModal,
@@ -5311,9 +5377,10 @@ $('open-create').onclick = () => {
 };
 function showUsage() {
   openModal($('connection-dialog'));
-  refreshConnections(false, true);
+  refreshConnections(true, true);
   refreshBilling();
   renderConnections();
+  resumeLoginPolling();
 }
 if ($('open-connections')) $('open-connections').onclick = showUsage;
 $('sidebar-engines').onclick = showUsage;
@@ -5602,6 +5669,8 @@ $('create-form').elements.workspace.addEventListener('input', event => {
     chip.classList.toggle('is-active', chip.dataset.workspace === val);
   }
 });
+$('create-form').elements.coordinator.addEventListener('change', renderCreateCoordinatorHealth);
+$('create-open-connections').onclick = showUsage;
 
 $('create-form').onsubmit = async event => {
   event.preventDefault();

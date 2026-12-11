@@ -78,11 +78,8 @@
 
 ## Requirements
 
-- **Node.js `>= 22`**
-- At least one installed and authenticated agent CLI:
-  - Claude Code (`claude auth login`)
-  - Codex (`codex login`)
-  - Antigravity (`agy acp --login`)
+- **Git** and **Node.js `>= 22`** with npm.
+- An account with access to at least one agent provider when you are ready to run a session. You can install and sign in to the agent CLIs after starting Quorum.
 - *(Optional)* For **Native macOS Computer Use**:
   - macOS with Xcode Command Line Tools (`swiftc`)
   - **Accessibility** and **Screen & System Audio Recording** permissions granted in **System Settings → Privacy & Security** to the host runtime binary (e.g. `/opt/homebrew/bin/node` or your terminal app)
@@ -98,7 +95,12 @@ npm ci
 npm start
 ```
 
-Open **`http://127.0.0.1:4387`** in your browser. *(For security, the server binds strictly to loopback addresses `127.0.0.1` / `localhost`.)*
+1. Open [Quorum Studio](http://127.0.0.1:4387/) in a browser on the same machine. On the first visit, follow the prompt to pair the browser with Quorum. If Quorum cannot display the code, open another terminal in the checkout, run `node scripts/cli.js connect-code`, and enter the displayed code in Quorum.
+2. Open **Agent Connections · Usage** (에이전트 연결 · 사용량). Click **Install CLI** for any missing agent. Quorum runs the provider's official installer on macOS and Linux (ARM64 and x64). Use the installation guide shown in the app if the install button is unavailable.
+3. Choose the agent's sign-in button and complete the provider's browser prompts. Paste any authorization code from Google or Claude into Quorum. For Codex device-code sign-in, enter the code shown by Quorum on the ChatGPT sign-in page.
+4. Create a session and choose a connected agent as its coordinator. The connection screen shows installation, sign-in, and launch status separately.
+
+To open Quorum in its own window, use Chrome's **Install App** or Safari's **Add to Dock** on macOS. Keep `npm start` running while you use the browser or installed web app.
 
 ---
 

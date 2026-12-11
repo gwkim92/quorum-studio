@@ -14,7 +14,8 @@ import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgents
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import {
-  connections, continueAntigravityLogin, profileProbe, runProvider, startAntigravityLogin, startBrowserLogin, stopAntigravityLogin,
+  connections, continueAntigravityLogin, continueBrowserLogin, installProvider, profileProbe, runProvider,
+  startAntigravityLogin, startBrowserLogin, stopAntigravityLogin, stopBrowserLogins, stopProviderInstall,
 } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
@@ -778,6 +779,18 @@ server.on('request', async (req, res) => {
       return json(res, 200, await computer.status({ refresh: url.searchParams.get('refresh') === 'yes' }));
     }
 
+    const installRoute = /^\/api\/accounts\/(anti|claude|codex)\/install$/u.exec(url.pathname);
+    if (installRoute) {
+      if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!isDirectLocal) throw errorWith(403, 'CLI 설치는 이 Mac의 Quorum에서 진행하세요.');
+      const [, agent] = installRoute;
+      await body(req, 1024);
+      checkAgentIdle(agent, '설치');
+      const result = await installProvider(agent);
+      accountsChanged(agent);
+      return json(res, 200, result);
+    }
+
     const antiLogin = /^\/api\/accounts\/anti\/login(?:\/(status|code|cancel))?$/u.exec(url.pathname);
     if (antiLogin) {
       if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
@@ -793,7 +806,24 @@ server.on('request', async (req, res) => {
       return json(res, 200, result);
     }
 
-    const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate|login)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
+    const browserLogin = /^\/api\/accounts\/(claude|codex)\/login(?:\/(status|code|cancel))?$/u.exec(url.pathname);
+    if (browserLogin) {
+      if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!isDirectLocal) throw errorWith(403, '브라우저 로그인은 이 Mac의 Quorum에서 진행하세요.');
+      const [, agent, action] = browserLogin;
+      const input = await body(req, 4096);
+      const profileId = typeof input.profileId === 'string' && input.profileId.trim() ? input.profileId.trim() : 'default';
+      const extraEnv = accounts.envForProfile(agent, profileId);
+      const owner = localAccess.device.id;
+      if (!action || action === 'code') checkAgentIdle(agent, '로그인');
+      const result = action
+        ? continueBrowserLogin(agent, extraEnv, owner, action, input)
+        : await startBrowserLogin(agent, extraEnv, { owner, cwd: emptyWorkspace, deviceAuth: agent === 'codex' && input.deviceAuth === true });
+      if (result.status === 'done') accountsChanged(agent);
+      return json(res, 200, { ok: true, agent, profileId, ...result });
+    }
+
+    const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
     if (accountRoute) {
       const [, agent, kind, profileId, change] = accountRoute;
       if (!agent) {
@@ -803,12 +833,6 @@ server.on('request', async (req, res) => {
       if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
       if (!agentIds.includes(agent)) throw errorWith(404, '에이전트를 찾을 수 없습니다.');
       const input = await body(req);
-      if (kind === 'login' && !profileId) {
-        const cleanProfile = typeof input.profileId === 'string' && input.profileId.trim() ? input.profileId.trim() : 'default';
-        const extraEnv = accounts.envForProfile(agent, cleanProfile);
-        const loginRes = await startBrowserLogin(agent, extraEnv);
-        return json(res, 200, { ok: true, agent, profileId: cleanProfile, ...loginRes });
-      }
       if (!accountSupport[agent]?.supported) throw errorWith(400, '이 CLI는 계정 전환을 지원하지 않습니다. ' + accountSupport[agent].reason);
       let result;
       if (kind === 'activate' && !profileId) {
@@ -1853,6 +1877,8 @@ async function shutdown() {
   remote?.shutdown();
   localAuth.close();
   stopAntigravityLogin();
+  stopBrowserLogins();
+  stopProviderInstall();
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
   const browsersClosed = browser?.closeAll();

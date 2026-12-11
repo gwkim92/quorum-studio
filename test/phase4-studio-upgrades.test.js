@@ -217,6 +217,55 @@ exit 0
   const loginJson = await loginRes.json();
   assert.equal(loginJson.ok, true);
   assert.equal(loginJson.url, 'https://auth.openai.com/authorize?state=abc');
+  assert.equal(loginJson.status, 'done');
+
+  const installRes = await fetch(base + '/api/accounts/codex/install', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal(installRes.status, 200);
+  assert.deepEqual(await installRes.json(), { installed: true });
+});
+
+test('Claude browser login submits an optional authorization code and Codex can issue a device code', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quorum-provider-login-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const claude = join(dir, 'claude');
+  const codex = join(dir, 'codex');
+  await writeFile(claude, String.raw`#!/bin/sh
+printf '%s\n' 'https://claude.ai/oauth/authorize?state=fixture'
+IFS= read -r code
+test "$code" = 'captured-code#state'
+`, { mode: 0o755 });
+  await writeFile(codex, String.raw`#!/bin/sh
+test "$*" = 'login --device-auth' || exit 2
+printf '%s\n' 'https://auth.openai.com/codex/device' 'AAAA-BBBBB'
+exec sleep 10
+`, { mode: 0o755 });
+  const { continueBrowserLogin, stopBrowserLogins } = await import('../lib/providers.js');
+  for (const [key, value] of Object.entries({ CLAUDE_BIN: claude, CODEX_BIN: codex })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  t.after(stopBrowserLogins);
+
+  const owner = 'local-window';
+  const claudeJob = await startBrowserLogin('claude', {}, { owner, cwd: dir });
+  assert.equal(claudeJob.acceptsCode, true);
+  assert.throws(() => continueBrowserLogin('claude', {}, 'other-window', 'status', claudeJob), { status: 404 });
+  assert.throws(() => continueBrowserLogin('claude', {}, owner, 'code', { ...claudeJob, code: 'captured-code\nextra' }), { status: 400 });
+  const verifying = continueBrowserLogin('claude', {}, owner, 'code', { ...claudeJob, code: 'captured-code#state' });
+  assert.equal(verifying.submitted, true);
+  assert.equal(verifying.url, '');
+  const codexJob = await startBrowserLogin('codex', {}, { owner, cwd: dir, deviceAuth: true });
+  assert.equal(codexJob.url, 'https://auth.openai.com/codex/device');
+  assert.equal(codexJob.deviceCode, 'AAAA-BBBBB');
+  assert.equal(codexJob.acceptsCode, false);
+  assert.equal(continueBrowserLogin('codex', {}, owner, 'cancel', codexJob).status, 'cancelled');
+  assert.equal(continueBrowserLogin('claude', {}, owner, 'status', claudeJob).status, 'done');
 });
 
 test('right workbench resizer and live preview elements satisfy strict CSP', () => {
