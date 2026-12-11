@@ -56,6 +56,26 @@ export function approvalShape(servers = []) {
   };
 }
 
+// 다시 승인을 묻는 까닭입니다. 서버는 바뀐 것이 .mcp.json인지(config), 실행할 작업 폴더 안 파일인지(files) 알려 줍니다.
+export function changedMessage(part) {
+  return part === 'files'
+    ? '.mcp.json은 그대로이지만 실행할 작업 폴더 안 파일이 승인 뒤 바뀌었거나, 이번에 처음 확인합니다. 아래 파일을 다시 확인하세요.'
+    : '이전 설정을 보관하지 않아 바뀐 부분을 따로 표시할 수 없습니다. 아래 전체를 다시 확인하세요.';
+}
+
+// 명령·인자가 작업 폴더 안 파일을 가리킬 때 보여 줄 경고입니다. 해시로 묶은 범위와 묶지 못한 범위를 함께 밝힙니다.
+export function localFilesShape(files = []) {
+  if (!files.length) return null;
+  const dirs = files.some(file => file.kind === 'dir');
+  return {
+    title: '작업 폴더 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.',
+    items: files.map(file => (file.kind === 'dir' ? `${file.path}/ (폴더)` : file.path)),
+    note: '아래 파일이 바뀌면 다시 묻습니다. 이 파일이 불러오는 다른 파일'
+      + (dirs ? '과 폴더 안 내용' : '')
+      + '은 확인하지 않으므로, 그쪽이 바뀌면 다시 묻지 않고 바뀐 코드가 실행됩니다.',
+  };
+}
+
 // 승인 대상이 모두 눈에 들어온 뒤에만 승인할 수 있습니다. 목록이 카드 안에서 넘치지 않으면 처음부터 승인할 수 있습니다.
 // seen: 한 번이라도 끝까지 보인 서버 수, atEnd: 목록을 맨 아래까지 본 적이 있는지.
 export function reviewGate({ total, seen, atEnd }) {
@@ -134,7 +154,7 @@ export function createProjectMcpController({ api, container, route }) {
     head.append(titleRow);
     if (info.changed) {
       const changed = el('p', 'project-mcp-changed');
-      changed.append(warningIcon(), el('span', '', '이전 설정을 보관하지 않아 바뀐 부분을 따로 표시할 수 없습니다. 아래 전체를 다시 확인하세요.'));
+      changed.append(warningIcon(), el('span', '', changedMessage(info.changedPart)));
       head.append(changed);
     }
     if (info.servers.length > 1) {
@@ -153,6 +173,20 @@ export function createProjectMcpController({ api, container, route }) {
     fade.setAttribute('aria-hidden', 'true');
     fade.hidden = true;
     scrollWrap.append(scroll, fade);
+    const local = localFilesShape(Array.isArray(info.localFiles) ? info.localFiles : []);
+    if (local) {
+      const box = el('div', 'project-mcp-local');
+      const heading = el('p', 'project-mcp-local-title');
+      heading.append(warningIcon(), el('span', '', local.title));
+      const files = el('ul', 'project-mcp-local-list');
+      for (const item of local.items) {
+        const row = el('li');
+        row.append(el('code', '', item));
+        files.append(row);
+      }
+      box.append(heading, files, el('p', 'project-mcp-local-note', local.note));
+      scroll.append(box);
+    }
     const list = el('ul', 'project-mcp-list');
     for (const server of info.servers) {
       const item = el('li', 'project-mcp-item');

@@ -10,14 +10,17 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { stripInternalTags, unwrapProtocolJson } from '../lib/collab-protocol.js';
-import { readCliToken } from '../lib/local-auth.js';
+import { mintCliToken, startedByQuorum } from '../lib/local-auth.js';
 
 const execFileAsync = promisify(execFile);
 const origin = (process.env.QUORUM_URL || 'http://127.0.0.1:4387').replace(/\/$/u, '');
-// 로컬 /api/*는 화면 인증이 필요합니다. 서버가 보호 폴더에 만들어 둔 터미널 토큰을 씁니다.
+// 로컬 /api/*는 화면 인증이 필요합니다. `quorum local-token`과 같은 방법으로 터미널 토큰을 새로 만들어 씁니다.
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-const localToken = process.env.QUORUM_LOCAL_TOKEN
-  || readCliToken({ dataDir: resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(repoRoot, '.data')) });
+function terminalToken() {
+  if (startedByQuorum().refused) throw new Error('smoke-live: run this in your own terminal, not from inside Quorum.');
+  return mintCliToken({ dataDir: resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(repoRoot, '.data')) });
+}
+const localToken = process.env.QUORUM_LOCAL_TOKEN || terminalToken();
 
 async function api(path, body) {
   const auth = localToken ? { 'x-quorum-auth': localToken } : {};
