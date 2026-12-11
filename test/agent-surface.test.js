@@ -114,6 +114,10 @@ test('Antigravity execute requests without a real command are asked, never auto-
   assert.equal(antigravityCommand({ rawInput: { command: '  ls -la ' } }), 'ls -la');
   assert.equal(antigravityCommand({ rawInput: { CommandLine: 'git status' } }), 'git status');
   assert.equal(antigravityCommand({ rawInput: { command: '   ' } }), '');
+  // 명령 필드가 서로 다르거나 문자열이 아닌 값이 섞이면 명령을 모르는 것으로 봅니다(묻기).
+  assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: 'other' } }), '');
+  assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: ['other'] } }), '');
+  assert.equal(antigravityCommand({ rawInput: { command: 'ls', CommandLine: ' ls ' } }), 'ls');
   assert.deepEqual(antigravityUnknownCommand({ title: 'Run ls\nmore' }), { kind: 'shell', server: '명령 실행 · 내용 확인 못 함', tool: '표시된 이름: Run ls more' });
   assert.equal('toolId' in antigravityUnknownCommand({ title: 'Run ls' }), false, 'cannot be remembered as always allowed');
 
