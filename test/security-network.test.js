@@ -289,6 +289,10 @@ test('원격 기기 단계 인증: 확인 창을 띄울 수 없으면 터미널�
     [`/api/rooms/${room.id}/settings`, { name: '이름만 바꿈', notes: '', fullAccess: true }],
     ['/api/mcp/servers', { name: 'remote-added', transport: 'stdio', command: 'node', args: [], enabled: true }],
     ['/api/mcp/import', {}],
+    [`/api/rooms/${room.id}/settings`, { name: '이름만 바꿈', notes: '', allowTestShell: true }],
+    [`/api/rooms/${room.id}/settings`, { name: '이름만 바꿈', notes: '', computerUse: true }],
+    [`/api/rooms/${room.id}/settings`, { name: '이름만 바꿈', notes: '', verifyCommand: 'npm test' }],
+    [`/api/rooms/${room.id}/message`, { text: '화면을 조작해 줘', mode: 'discuss', computerUse: true }],
   ];
   for (const [path, payload] of checks) {
     const res = await remote(path, payload);
@@ -299,6 +303,10 @@ test('원격 기기 단계 인증: 확인 창을 띄울 수 없으면 터미널�
   }
   const after = await (await fetch(`${base}/api/rooms/${room.id}`)).json();
   assert.notEqual(after.fullAccess, true);
+  assert.notEqual(after.allowTestShell, true);
+  assert.notEqual(after.computerUse, true);
+  assert.equal(after.verifyCommand || '', '');
+  assert.equal(after.run, null);
   const servers = await (await fetch(`${base}/api/mcp/servers`)).json();
   assert.equal(servers.servers.some(item => item.name === 'remote-added'), false);
 

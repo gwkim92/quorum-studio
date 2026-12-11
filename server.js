@@ -1244,6 +1244,7 @@ server.on('request', async (req, res) => {
       if (worktree !== undefined && (mode !== 'team' || taskId)) throw errorWith(400, '작업 사본을 지정하려면 공용 채팅에서 협업 작업을 선택하세요.');
       if (mode === 'consensus' && taskId) throw errorWith(400, '정족수 합의 검증은 공용 채팅에서 시작하세요.');
       if (mode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
+      if (computerUse === true && !room.computerUse) await requireStepUp(remoteDevice, 'computerUse');
       let resolvedAttachments;
       let attachmentDir;
       if (attachments !== undefined) {
@@ -1365,8 +1366,13 @@ server.on('request', async (req, res) => {
       if (typeof id !== 'string' || typeof allow !== 'boolean' || (remember !== undefined && typeof remember !== 'boolean')) {
         throw errorWith(400, 'MCP 승인 요청을 확인하세요.');
       }
+      // 원격 기기가 명령 실행·화면 조작으로 이어지는 카드를 허용할 때는 Mac 화면의 허용이 필요합니다.
       const card = (room.run?.mcpPermissions || []).find(item => item?.id === id);
-      if (allow && card?.capability === 'fullAccess') await requireStepUp(remoteDevice, 'fullAccess');
+      if (allow && card) {
+        if (card.kind === 'capability' && ['fullAccess', 'testShell', 'computerUse'].includes(card.capability)) await requireStepUp(remoteDevice, card.capability);
+        else if (card.kind === 'computer') await requireStepUp(remoteDevice, 'computerUse');
+        else if (card.kind === 'shell' || card.kind === 'daemon') await requireStepUp(remoteDevice, 'commandApproval');
+      }
       collaboration.decideMcpPermission(room, id, allow, remember === true);
       return json(res, 200, { decided: true });
     }
@@ -1424,6 +1430,8 @@ server.on('request', async (req, res) => {
         throw errorWith(400, '전체 권한 설정을 확인하세요.');
       }
       if (input.fullAccess === true && !room.fullAccess) await requireStepUp(remoteDevice, 'fullAccess');
+      if (input.allowTestShell === true && !room.allowTestShell) await requireStepUp(remoteDevice, 'testShell');
+      if (input.computerUse === true && !room.computerUse) await requireStepUp(remoteDevice, 'computerUse');
       let ghAccount;
       if (input.ghAccount !== undefined) {
         if (typeof input.ghAccount !== 'string') throw errorWith(400, '유효하지 않은 GitHub 계정 이름입니다.');
@@ -1432,6 +1440,7 @@ server.on('request', async (req, res) => {
         ghAccount = trimmedGh;
       }
       const verifyCommand = input.verifyCommand !== undefined ? validateVerifyCommand(input.verifyCommand) : undefined;
+      if (verifyCommand && verifyCommand !== (room.verifyCommand || '')) await requireStepUp(remoteDevice, 'verifyCommand');
       if (input.autoReview !== undefined && typeof input.autoReview !== 'boolean') {
         throw errorWith(400, '자동 교차 리뷰 설정을 확인하세요.');
       }
