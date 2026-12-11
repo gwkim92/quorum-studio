@@ -444,6 +444,41 @@ function waveProvider({ implement }) {
   };
 }
 
+test('규칙 3: 이번 실행만 허용은 요청한 에이전트·작업에만 적용되고 같은 실행의 다른 작업으로 번지지 않는다', async t => {
+  const calls = [];
+  let asked = false;
+  const provider = async (id, opts, post) => {
+    calls.push({ id, stage: opts.stage, opts });
+    if (opts.stage === 'assign') {
+      return JSON.stringify({ message: '구현 후 검증', tasks: [
+        { agent: 'claude', title: '구현', instruction: '구현', computerUse: false, phase: 'implement', dependsOn: [] },
+        { agent: 'codex', title: '검증', instruction: '검증', computerUse: false, phase: 'verify', dependsOn: [] },
+      ] });
+    }
+    if (opts.stage === 'summary') return JSON.stringify({ message: '요약', brief: { goal: '', done: [], next: [], blocked: [] } });
+    if (opts.stage === 'work' && id === 'claude' && !asked) {
+      asked = true;
+      await post(opts, 'quorum_request_permission', { capability: 'testShell', why: '테스트를 돌리려면 셸이 필요합니다.' });
+      await post(opts, 'quorum_report_result', { status: 'blocked', reason: 'permission', message: '권한이 없어 멈췄습니다.' });
+      return '권한이 없어 멈췄습니다.';
+    }
+    if (opts.stage === 'work') return '마쳤습니다.\nHABLYU_RESULT done';
+    return JSON.stringify({ message: '의견', questions: [] });
+  };
+  const { collab, room } = await setup(t, { provider });
+  collab.start(room, { text: '@클로 구현하고 @코덱 검증해', mode: 'work' });
+  await until(() => pendingCard(room));
+  collab.decideMcpPermission(room, pendingCard(room).id, true, false);
+  await finished(collab, room);
+  const claudeWork = calls.filter(item => item.id === 'claude' && item.stage === 'work');
+  const codexWork = calls.filter(item => item.id === 'codex' && item.stage === 'work');
+  assert.equal(claudeWork.length, 2);
+  assert.equal(claudeWork[1].opts.allowTestShell, true, '요청한 작업의 이어 실행에는 승인한 권한이 적용된다');
+  assert.ok(codexWork.length >= 1, '검증 작업이 실행된다');
+  for (const item of codexWork) assert.equal(item.opts.allowTestShell, false, '다른 에이전트의 작업에는 번지지 않는다');
+  assert.equal(room.allowTestShell, undefined);
+});
+
 test('규칙 4: 구현이 blocked인데 파일을 바꿨으면 검증을 진행하고 일부만 끝난 이유를 알려 준다', async t => {
   const repo = await gitRepo(t);
   const fake = waveProvider({
