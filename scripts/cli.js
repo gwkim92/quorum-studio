@@ -9,7 +9,7 @@ import { consensusPresetIds, formatConsensusMarkdown } from '../lib/consensus.js
 import { snapshotProject } from '../lib/project-changes.js';
 import { runProvider } from '../lib/providers.js';
 import { openStore } from '../lib/store.js';
-import { readCliToken } from '../lib/local-auth.js';
+import { mintCliToken, mintTerminalCode, startedByQuorum } from '../lib/local-auth.js';
 import { runDoctor } from './doctor.js';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
@@ -23,7 +23,8 @@ export const cliHelpText = [
   '  quorum review [range|#pr] [--json] [--cwd=DIR] Run headless 3-AI code/diff review consensus',
   '  quorum consensus [--preset=P] [--json] <text>  Run headless 3-AI consensus (presets: general, review, arch, redteam)',
   '  quorum data <verify|restore> ...               Verify or restore Quorum encrypted/checksum backups',
-  '  quorum local-token                             Print the local API token for terminal tools (x-quorum-auth header)',
+  '  quorum local-token                             Create a local API token for terminal tools (x-quorum-auth header, 24h)',
+  '  quorum connect-code                            Show a one-time code to connect a browser window (when no code dialog appears)',
   '  quorum --help                                  Show this help message',
   '',
   'Exit codes for headless consensus / review:',
@@ -75,15 +76,23 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
     const code = await runScriptSubcommand('server.js', rest);
     return { code };
   }
-  if (cmd === 'local-token') {
-    // 서버가 처음 시작할 때 보호 폴더(0600)에 만든 터미널 도구용 토큰입니다. 서버를 한 번도 띄우지 않았으면 비어 있습니다.
-    const dataDir = process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(rootDir, '.data');
-    const token = readCliToken({ dataDir: resolve(dataDir) });
-    if (!token) {
-      stderr('Local token not found. Start the Quorum server once, then run this again.');
+  if (cmd === 'local-token' || cmd === 'connect-code') {
+    // 사람이 터미널에서 직접 실행할 때만 만듭니다. Quorum이 띄운 에이전트·명령 도구 안에서는 거절합니다.
+    const guard = (deps.startedByQuorum || startedByQuorum)();
+    if (guard.refused) {
+      stderr(guard.reason === 'quorum'
+        ? 'Refused: this command was started from inside Quorum (an agent turn or its command tool). Run it in your own terminal.'
+        : 'Refused: could not check which program started this command. Run it in your own terminal.');
       return { code: 1 };
     }
-    stdout(token);
+    const dataDir = resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(rootDir, '.data'));
+    if (cmd === 'local-token') {
+      stdout(mintCliToken({ dataDir }));
+      return { code: 0 };
+    }
+    const minted = await mintTerminalCode({ dataDir });
+    stdout(`Quorum 연결 코드: ${minted.code}`);
+    stdout(`Quorum 창에 입력하세요. ${minted.minutes}분 동안 쓸 수 있습니다.`);
     return { code: 0 };
   }
   if (cmd === 'data') {

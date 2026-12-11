@@ -1,4 +1,5 @@
-// 이 Mac의 화면을 Quorum에 처음 연결하는 창입니다. 서버가 이 Mac 화면(대화상자)에 띄운 1회용 코드를 입력받아 기기 토큰을 저장합니다.
+// 이 Mac의 화면을 Quorum에 처음 연결하는 창입니다. 서버가 이 Mac 화면(대화상자)에 띄운 1회용 코드,
+// 또는 사용자가 터미널에서 직접 실행한 명령이 보여 준 코드를 입력받아 기기 토큰을 저장합니다.
 import { api, onLocalAuthRequired, saveLocalCredentials } from './api-client.js';
 
 const CODE_LENGTH = 8;
@@ -14,10 +15,6 @@ export function codeChars(value) {
   return String(value || '').toUpperCase().replace(/[^A-Z0-9]/gu, '');
 }
 
-// 코드 창을 띄우지 못하면 파일에서 코드를 읽는 명령을 안내합니다. 경로는 따옴표로 감싸 공백이 있어도 그대로 붙여 넣을 수 있게 합니다.
-export function codeFileCommand(path) {
-  return `cat "${String(path || '').replace(/(["\\$`])/gu, '\\$1')}"`;
-}
 
 function warningIcon() {
   const ns = 'http://www.w3.org/2000/svg';
@@ -58,7 +55,7 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
     const commandText = el('code', 'local-auth-command-text');
     commandBox.append(commandHead, commandText);
     const more = el('details', 'local-auth-more');
-    more.append(el('summary', '', '코드 창이 보이지 않나요?'), el('p', '', '터미널에서 아래 명령을 실행하면 코드가 나옵니다.'));
+    more.append(el('summary', '', '코드 창이 보이지 않나요?'), el('p', '', '터미널 앱에서 아래 명령을 실행하면 새 코드가 나옵니다. 두 코드 가운데 아무것이나 입력하세요.'));
 
     const label = el('label', 'local-auth-label', '연결 코드');
     const input = el('input', 'local-auth-input');
@@ -107,7 +104,7 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
     function showForm(result) {
       // 경로는 '/' 뒤에서만 줄을 바꿉니다(wbr). 복사되는 글자는 명령 그대로입니다.
       const nodes = [];
-      codeFileCommand(result.codeFile).split('/').forEach((part, index) => {
+      String(result.command || '').split('/').forEach((part, index) => {
         if (index) nodes.push('/', document.createElement('wbr'));
         if (part) nodes.push(el('span', 'local-auth-seg', part));
       });
@@ -118,7 +115,7 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
         more.append(commandBox);
         form.replaceChildren(guide, label, input, codeError, inputHint, more, actions);
       } else {
-        guide.textContent = '터미널에서 아래 명령을 실행하면 8자리 코드가 나옵니다. 그 코드를 입력하세요. 코드는 10분 동안 쓸 수 있습니다.';
+        guide.textContent = '터미널 앱에서 아래 명령을 직접 실행하면 8자리 코드가 나옵니다. 그 코드를 입력하세요. 코드는 10분 동안 쓸 수 있습니다.';
         form.replaceChildren(failed, guide, commandBox, label, input, codeError, inputHint, actions);
       }
       start.hidden = true;

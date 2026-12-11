@@ -58,7 +58,7 @@ import { createNotificationManager } from './lib/notify.js';
 import { openBillingStore } from './lib/billing.js';
 import { renderQrSvg } from './lib/qr-svg.js';
 import { computeRunMetrics } from './lib/run-metrics.js';
-import { openLocalAuth } from './lib/local-auth.js';
+import { connectCodeCommand, openLocalAuth } from './lib/local-auth.js';
 import { openProjectMcpApprovals } from './lib/project-mcp-approval.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -70,7 +70,11 @@ const port = Number(process.env.PORT || 4387);
 await mkdir(emptyWorkspace, { recursive: true, mode: 0o700 });
 await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
 // 화면 인증과 프로젝트 .mcp.json 승인은 데이터 폴더가 아닌 보호 폴더에 둡니다(데이터 폴더가 작업 폴더 안에 있을 수 있음).
-const localAuth = openLocalAuth({ dataDir });
+const localAuth = openLocalAuth({
+  dataDir,
+  // 대화상자를 띄우지 못했을 때 화면이 안내할 명령입니다. 사용자가 자기 터미널에서 직접 실행해야 코드가 나옵니다.
+  terminalCommand: connectCodeCommand({ cliPath: join(root, 'scripts', 'cli.js'), dataDir, defaultDataDir: join(root, '.data'), authDir: process.env.QUORUM_AUTH_DIR }),
+});
 const projectMcpApprovals = openProjectMcpApprovals({ file: localAuth.paths.projectMcpFile });
 
 const server = createServer();
@@ -425,19 +429,19 @@ function checkAgentIdle(agent, action) {
 }
 const agentSubjects = { anti: '안티가', claude: '클로가', codex: '코덱이' };
 
-// 화면 연결 경로입니다. 코드는 맥 화면에만 보이므로 이 경로를 HTTP로 부를 수 있어도 토큰을 얻지 못합니다.
+// 화면 연결 경로입니다. 코드는 맥 화면(대화상자)이나 사용자가 직접 실행한 터미널에만 나오므로, 이 경로를 HTTP로 불러도 토큰을 얻지 못합니다.
 async function handleLocalAuth(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/local-auth/status') {
     return json(res, 200, { authenticated: Boolean(localAuth.authorize(req, url)), pending: localAuth.pendingCode() });
   }
   if (req.method === 'POST' && url.pathname === '/api/local-auth/request') {
     await body(req).catch(() => ({}));
-    return json(res, 200, { ok: true, ...localAuth.requestCode() });
+    return json(res, 200, { ok: true, ...(await localAuth.requestCode()) });
   }
   if (req.method === 'POST' && url.pathname === '/api/local-auth/redeem') {
     const input = await body(req);
-    const redeemed = localAuth.redeemCode(input?.code, { label: input?.label });
-    if (!redeemed) throw errorWith(401, '코드가 맞지 않거나 만료되었습니다. 맥에 새 코드를 띄워 다시 입력하세요.');
+    const redeemed = await localAuth.redeemCode(input?.code, { label: input?.label });
+    if (!redeemed) throw errorWith(401, '코드가 맞지 않거나 만료되었습니다. 새 코드를 받아 다시 입력하세요.');
     return json(res, 200, { ok: true, ...redeemed });
   }
   throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
