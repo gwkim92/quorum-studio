@@ -31,4 +31,5 @@ npm run smoke:live                                         # Live Codex + Claude
 2. **UI Tokens (`public/styles.css`)**: Font size `>= 12px`; use theme tokens (e.g. `var(--muted)`).
 3. **Strict Codex Output Schemas**: Every property in `outputSchema` must be listed in `required` with `additionalProperties: false`.
 4. **Test Env**: Always unset `QUORUM_DATA_DIR` / `HABLYU_DATA_DIR` on `npm test`.
-5. **Live Service**: Never restart `com.woody.hablyu` while `GET /api/rooms` has any `status === "running"` room.
+5. **Live Service**: Never restart `com.woody.hablyu` while `GET /api/version` reports `runningRooms > 0`.
+6. **Local API Auth**: Every local `/api/*` request except `/api/version` and `/api/local-auth/*` needs the `x-quorum-auth` header (`node scripts/cli.js local-token` prints the terminal token). Screen code must call the server through `api()` / `authUrl()` in `public/api-client.js`, never raw `fetch('/api/...')`. A single test file that starts `server.js` needs `--import ./scripts/local-auth-test-env.mjs` (already included in `npm test`).

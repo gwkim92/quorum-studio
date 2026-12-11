@@ -94,6 +94,6 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
    ```
    Verifies real Codex & Claude CLI turns, MCP protocol tools, session reuse, and Codex sidebar thread archiving against the running server on `127.0.0.1:4387`.
 4. **Safe Restart of Local LaunchAgent (`com.woody.hablyu`)**:
-   - Check `GET http://127.0.0.1:4387/api/rooms` first: confirm zero rooms have `status === "running"`.
+   - Check `GET http://127.0.0.1:4387/api/version` first: confirm `runningRooms` is `0` (no auth needed).
    - Restart: `launchctl kickstart -k "gui/$(id -u)/com.woody.hablyu"`.
-   - Verify health: `GET http://127.0.0.1:4387/api/doctor` (`summary.fail === 0`).
+   - Verify health: `curl -H "x-quorum-auth: $(node scripts/cli.js local-token)" http://127.0.0.1:4387/api/doctor` (`summary.fail === 0`). Without the header every other `/api/*` route answers `401`.
