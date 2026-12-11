@@ -33,7 +33,8 @@ export function collectNeedsYouItems(rooms) {
       name: r.name || '이름 없는 세션',
       kind,
       priority: KIND_PRIORITY[kind] ?? 9,
-      label: KIND_LABELS[kind] || '확인 필요',
+      // 확인 필요(review)의 까닭이 보류 작업이면 작업 패널·대화와 같은 낱말 '보류'로 적습니다.
+      label: kind === 'review' && r.held ? '보류' : KIND_LABELS[kind] || '확인 필요',
     });
   }
   items.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'ko'));
@@ -50,7 +51,7 @@ export function renderNeedsYouInbox({ container, rooms, activeRoomId = '', node,
     return;
   }
 
-  const signature = JSON.stringify([activeRoomId, items.map(i => [i.id, i.kind, i.name])]);
+  const signature = JSON.stringify([activeRoomId, items.map(i => [i.id, i.kind, i.name, i.label])]);
   if (container.dataset.signature === signature) {
     container.hidden = false;
     return;
@@ -60,7 +61,8 @@ export function renderNeedsYouInbox({ container, rooms, activeRoomId = '', node,
 
   const head = node('div', 'needs-you-head');
   head.append(
-    node('span', 'needs-you-title', '확인 필요'),
+    // 이 묶음이 세는 것은 작업이 아니라 세션입니다(승인·답변·실패·보류가 남은 세션 수).
+    node('span', 'needs-you-title', '확인할 세션'),
     node('span', 'needs-you-count', String(items.length)),
   );
 

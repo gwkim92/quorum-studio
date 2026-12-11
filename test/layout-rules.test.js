@@ -163,7 +163,8 @@ test('blocked 과제 상태는 실패 대신 보류 · 확인 필요 배지와 �
   assert.equal(badge.badge, '보류 · 확인 필요 · 12초');
   assert.deepEqual(
     composeStage({ run: { id: 'r1', status: 'partial', stage: '완료 · 일부 확인 필요' }, tasks: [{ status: 'done' }, { status: 'blocked' }], entries: [] }),
-    { text: '과제 1개 완료 · 1개 보류', error: false, failed: false, parts: [{ text: '과제 1개 완료' }, { text: '1개 보류' }] },
+    // Phase 6 다듬기 3차: 이 줄은 이번 실행만 세므로 범위·단위를 글자로 밝히고(held는 보류 아이콘용), 방 전체 수는 작업 패널이 셉니다.
+    { text: '이번 실행: 작업 1개 완료 · 1개 보류', error: false, failed: false, held: true, parts: [{ text: '이번 실행: 작업 1개 완료' }, { text: '1개 보류' }] },
   );
 });
 

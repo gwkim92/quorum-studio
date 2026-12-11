@@ -1995,6 +1995,9 @@ input[type="checkbox"][role="switch"]:disabled,
 /* 과제 요약('과제 2개 완료 · 1개 실패'): 실패 조각과 앞의 점만 위험 색입니다. */
 .status-line .status-failure { color: var(--red); }
 .status-line.has-failure::before { background: var(--red); }
+/* 이번 실행에 보류가 있으면 점 대신 작업 패널·대화와 같은 호박색 느낌표 아이콘을 둡니다. */
+.status-line.has-held::before { display: none; }
+.status-line.has-held .us-status-icon { flex: none; align-self: center; color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 
 .continuation-choice { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-wash); font-size: 13px; }
 #continuation-question { margin-bottom: 6px; font-weight: 700; color: var(--ink); }
@@ -2355,6 +2358,9 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .task-enable-retry { min-height: var(--control-h); font-size: var(--text-min); white-space: nowrap; }
 /* 작업대가 대화 옆에 함께 보이는 넓은 화면(881px 이상)에서는 채움 버튼이 대화 메시지에 이미 있으므로 패널 쪽은 테두리 버튼으로 둡니다.
    좁은 화면의 작업대는 대화를 덮는 서랍이라 채움 버튼 그대로 둡니다. */
+/* 테두리형 복구 버튼: 한 화면에 채움 버튼은 가장 최근 보류 하나에만 두고, 이전 보류는 이 모양입니다. */
+.primary.is-outline { color: var(--ink); background: transparent; border-color: var(--line-strong); }
+.primary.is-outline:hover:not(:disabled) { opacity: 1; background: var(--surface-hover); }
 @media (min-width: 881px) {
   .task-enable-retry.primary { color: var(--ink); background: transparent; border-color: var(--line-strong); }
   .task-enable-retry.primary:hover:not(:disabled) { opacity: 1; background: var(--surface-hover); }
@@ -3134,13 +3140,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-toolbar .composer-tools-trigger { width: var(--touch-h-sub); height: var(--touch-h-sub); font-size: 22px; }
   .composer-toolbar .full-access-toggle,
   .composer-toolbar .gh-account-toggle { height: var(--touch-h-sub); padding: 0 9px; font-size: 12px; }
-  .permission-menu:popover-open,
-  .gh-account-menu:popover-open {
-    inset: auto 0 0 0; width: auto; max-width: none; margin: 0;
-    border-radius: 16px 16px 0 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
-  }
-  .permission-menu::backdrop,
-  .gh-account-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
   .send-controls { gap: 4px; }
   /* 모드 칸 하나는 44px 이상(4차 D)입니다. 칸 사이 틈을 없애 390px에서도 보낼 대상 자리를 남깁니다. */
   .mode-segment { padding: 0; gap: 0; }
@@ -3480,6 +3479,18 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 @supports not (position-anchor: --gh-account-trigger) {
   .gh-account-menu:popover-open { inset: auto auto 120px 10px; margin: 0; }
 }
+/* 좁은 화면(620px 이하)에서는 권한·gh 계정 메뉴를 화면 아래 시트로 띄웁니다(+ 도구 메뉴와 같은 모양).
+   위의 기본 규칙(버튼 왼쪽 기준, 너비 300px·268px)보다 뒤에 두어야 덮어쓰입니다. 앞쪽 620px 묶음에 두었을 때는 기본 규칙에 져서
+   390px 화면에서 메뉴가 오른쪽 밖으로 나갔습니다(Phase 6 다듬기 3차에서 발견). */
+@media (max-width: 620px) {
+  .permission-menu:popover-open,
+  .gh-account-menu:popover-open {
+    inset: auto 0 0 0; width: auto; max-width: none; margin: 0;
+    border-radius: 16px 16px 0 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+  }
+  .permission-menu::backdrop,
+  .gh-account-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
+}
 .gh-account-menu-title { margin: 0; padding: 4px 10px 6px; font-size: 11.5px; font-weight: 650; color: var(--muted); }
 .gh-account-menu-item {
   display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
@@ -3783,7 +3794,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) { grid-template-columns: 1fr 1fr; }
   .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) > .primary { grid-column: 1 / -1; }
   .project-mcp-card .mcp-permission-actions { flex: 1 1 100%; grid-template-columns: 1fr 1fr; }
-  .app-toast { inset: auto 10px calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; }
 }
 
 /* Settings Hub Switcher & In-App Toast */
@@ -3819,32 +3829,42 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   font-weight: 700;
 }
 .app-toast {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 40;
+  /* 알림은 상태 줄(#room-brief)과 대화(.conversation-stage) 사이에 끼어드는 한 줄입니다. 대화를 아래로 밀 뿐 덮지 않고,
+     가로는 입력창과 같은 폭·같은 가장자리입니다(.composer-area: 최대 790px, 양옆 24px). 상태 줄 아래의 흐림 띠보다 위에 그립니다. */
+  position: relative;
+  z-index: 2;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
-  width: min(380px, calc(100vw - 36px));
-  padding: 11px 14px;
+  width: calc(100% - 48px);
+  max-width: calc(var(--conversation-max, 780px) + 10px - 48px);
+  margin: 8px auto 0;
+  padding: 9px 12px;
   border: 1px solid var(--line-strong);
   border-left: 3px solid var(--accent);
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
 }
 .app-toast[hidden] { display: none; }
-/* 알림은 대화 영역 맨 위(상태 줄 바로 아래)에 뜹니다. 아래쪽에는 마지막 메시지의 버튼·명령 칩·입력창의 중단·보내기 버튼이
-   있으므로 덮지 않습니다. 가로는 입력창 오른쪽 끝에 맞추고, 좁은 화면에서는 입력창 폭 그대로 씁니다.
-   앵커 배치를 못 쓰는 브라우저는 위 기본 자리(오른쪽 아래)를 씁니다.
-   입력창의 앵커 이름은 도구·권한 메뉴가 함께 쓰는 --composer(.composer 규칙)를 그대로 씁니다. 따로 덮어쓰면 그 메뉴들의 자리가 어긋납니다. */
-.conversation-stage { anchor-name: --quorum-stage; }
-@supports (anchor-name: --quorum-stage) {
-  .app-toast { top: calc(anchor(--quorum-stage top, 64px) + 10px); bottom: auto; right: anchor(--composer right, 18px); }
-  @media (max-width: 620px) {
-    .app-toast { left: anchor(--composer left, 10px); right: anchor(--composer right, 10px); width: auto; }
-  }
+/* 알림 바로 아래에서 대화가 잘려 보이면 덮인 것처럼 읽히므로, 상태 줄 아래와 같은 16px 흐림 띠를 둡니다(누르는 동작은 막지 않습니다). */
+.app-toast::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: calc(100% + 1px);
+  height: 16px;
+  background: linear-gradient(to bottom, var(--paper), transparent);
+  pointer-events: none;
+}
+/* 입력창 둘레 여백이 1180px 이하에서 16px, 620px 이하에서 12px로 줄어드는 것(.composer-area)에 맞춥니다. */
+@media (max-width: 1180px) {
+  .app-toast { width: calc(100% - 32px); max-width: calc(var(--conversation-max, 780px) + 10px - 32px); }
+}
+@media (max-width: 620px) {
+  .app-toast { width: calc(100% - 24px); }
 }
 .app-toast-icon { flex: none; display: inline-flex; color: var(--accent-ink); }
 .app-toast.is-approval .app-toast-icon, .app-toast.is-partial .app-toast-icon { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
@@ -3853,7 +3873,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .app-toast.is-error { border-left-color: var(--red); }
 .app-toast-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .app-toast-body strong { font-size: 13px; color: var(--ink); }
-.app-toast-body span { font-size: 12.5px; color: var(--body); line-height: 1.4; overflow-wrap: anywhere; }
+.app-toast-body span { font-size: 12.5px; color: var(--body); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
 .app-toast-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
 /* Autopilot chips, Voice Input, and Screenshot Compare / Pin */

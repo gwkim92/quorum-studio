@@ -134,15 +134,6 @@
         </div>
       </header>
 
-      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
-        <div class="app-toast-body">
-          <strong id="app-toast-title"></strong>
-          <span id="app-toast-text"></span>
-        </div>
-        <div class="app-toast-actions">
-          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
-        </div>
-      </div>
       <section id="storage-banner" class="storage-banner" aria-labelledby="storage-banner-title" aria-live="polite" hidden>
         <div class="storage-banner-main">
           <span class="storage-symbol" aria-hidden="true">!</span>
@@ -182,6 +173,16 @@
         </div>
       </section>
 
+      <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
+        <div class="app-toast-body">
+          <strong id="app-toast-title"></strong>
+          <span id="app-toast-text"></span>
+        </div>
+        <div class="app-toast-actions">
+          <button type="button" id="app-toast-view" class="quiet-button" hidden>보기</button>
+          <button type="button" id="app-toast-close" class="quiet-button" aria-label="알림 닫기">닫기</button>
+        </div>
+      </div>
       <div class="conversation-stage">
         <nav id="chat-diff-rail" class="chat-diff-rail" aria-label="변경 이력 타임라인" hidden></nav>
         <div class="conversation-scroll" id="scroll">
@@ -442,6 +443,7 @@
           <div class="task-filters" id="task-filters" role="group" aria-label="작업 상태 필터">
             <button type="button" class="filter-pill is-active" data-task-filter="all">전체</button>
             <button type="button" class="filter-pill" data-task-filter="active">진행·확인</button>
+            <button type="button" class="filter-pill" data-task-filter="held" hidden>보류</button>
             <button type="button" class="filter-pill" data-task-filter="done">완료</button>
           </div>
           <div id="execution-progress" class="execution-progress" hidden>

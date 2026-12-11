@@ -64,6 +64,13 @@ export function runDate(startedAt) {
   return Number.isFinite(time) ? shortDate.format(time) : '';
 }
 
+// 같은 분에 끝난 작업끼리 구분할 때 쓰는 초 단위 시각입니다(예: 12. 11. 17:40:12).
+const secondsDate = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+export function runDateSeconds(at) {
+  const time = Date.parse(at);
+  return Number.isFinite(time) ? secondsDate.format(time) : '';
+}
+
 export function taskStateLabel(status, pastStatus) {
   const current = taskStates[status] || status;
   if (!pastStatus || pastStatus === status) return current;
