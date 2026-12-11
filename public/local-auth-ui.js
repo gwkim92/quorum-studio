@@ -19,6 +19,16 @@ export function codeFileCommand(path) {
   return `cat "${String(path || '').replace(/(["\\$`])/gu, '\\$1')}"`;
 }
 
+function warningIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({ viewBox: '0 0 16 16', width: '14', height: '14', 'aria-hidden': 'true', class: 'local-auth-warn-icon' })) svg.setAttribute(key, value);
+  const path = document.createElementNS(ns, 'path');
+  for (const [key, value] of Object.entries({ d: 'M8 1.8 15 14H1L8 1.8Zm0 4.2v4m0 2v.01', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) path.setAttribute(key, value);
+  svg.append(path);
+  return svg;
+}
+
 export function createLocalAuthGate({ onConnected = () => location.reload() } = {}) {
   let dialog = null;
 
@@ -35,15 +45,18 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
 
     const form = el('form', 'local-auth-form');
     form.hidden = true;
-    const failed = el('p', 'local-auth-text local-auth-failed', '이 Mac 화면에 코드 창을 띄우지 못했습니다.');
+    const failed = el('p', 'local-auth-text local-auth-failed');
+    failed.append(warningIcon(), el('span', '', '이 Mac 화면에 코드 창을 띄우지 못했습니다.'));
     const guide = el('p', 'local-auth-text');
 
-    // 터미널 명령 한 줄과 복사 버튼입니다.
+    // 터미널 명령과 복사 버튼입니다. 버튼은 상자 위 줄에 두어 명령이 상자 폭을 다 쓰게 합니다.
     const commandBox = el('div', 'local-auth-command');
-    const commandText = el('code', 'local-auth-command-text');
+    const commandHead = el('div', 'local-auth-command-head');
     const copy = el('button', 'secondary local-auth-copy', '명령 복사');
     copy.type = 'button';
-    commandBox.append(commandText, copy);
+    commandHead.append(el('span', '', '터미널 명령'), copy);
+    const commandText = el('code', 'local-auth-command-text');
+    commandBox.append(commandHead, commandText);
     const more = el('details', 'local-auth-more');
     more.append(el('summary', '', '코드 창이 보이지 않나요?'), el('p', '', '터미널에서 아래 명령을 실행하면 코드가 나옵니다.'));
 
@@ -96,7 +109,7 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
       const nodes = [];
       codeFileCommand(result.codeFile).split('/').forEach((part, index) => {
         if (index) nodes.push('/', document.createElement('wbr'));
-        nodes.push(part);
+        if (part) nodes.push(el('span', 'local-auth-seg', part));
       });
       commandText.replaceChildren(...nodes);
       if (result.dialog) {

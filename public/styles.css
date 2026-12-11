@@ -2749,11 +2749,24 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission p.project-mcp-names { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }
 .project-mcp-head p { word-break: keep-all; }
 .mcp-permission p.project-mcp-lead { margin-top: 5px; font-size: 13px; line-height: 1.5; color: var(--body); }
-.mcp-permission p.project-mcp-changed { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--muted); }
-.project-mcp-scroll { flex: 0 1 auto; min-height: 104px; overflow: auto; padding: 0 13px; overscroll-behavior: contain; }
+.mcp-permission p.project-mcp-changed { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding: 6px 9px; font-size: 13px; line-height: 1.5; color: var(--ink); background: var(--red-wash, rgba(201, 59, 59, .08)); border: 1px solid var(--red-border); border-radius: 7px; }
+/* 설정이 바뀐 카드는 처음 카드(호박색)와 다른 빨강 계열 표시를 씁니다. */
+.project-mcp-card.is-changed { border-color: var(--red-border); border-left-color: var(--red); }
+.project-mcp-card.is-changed .mcp-badge { color: var(--red); background: var(--red-wash, rgba(201, 59, 59, .08)); border-color: var(--red-border); }
+.project-mcp-card.is-changed .project-mcp-warn-icon { color: var(--red); }
+.project-mcp-seg, .local-auth-seg { white-space: nowrap; }
+.project-mcp-warn-icon { flex: none; margin-top: 3px; color: var(--amber); }
+/* 목록과 아래 흐림 띠. 흐림 띠는 아래에 더 있을 때만 보입니다. */
+.project-mcp-scroll-wrap { position: relative; flex: 0 1 auto; display: flex; flex-direction: column; min-height: 104px; }
+.project-mcp-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 13px; overscroll-behavior: contain; border-radius: 4px; }
+.project-mcp-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.project-mcp-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 32px; background: linear-gradient(to bottom, transparent, var(--surface)); pointer-events: none; }
 .project-mcp-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; padding: 8px 13px 10px; border-top: 1px solid var(--line); }
 .project-mcp-foot .form-error { flex: 1 1 200px; margin: 0; }
-.project-mcp-more { flex: 1 1 180px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.mcp-permission p.project-mcp-review { flex: 1 1 220px; margin: 0; font-size: 13px; line-height: 1.45; color: var(--body); }
+.mcp-permission p.project-mcp-review.is-nudged { color: var(--ink); font-weight: 650; }
+/* 다 보기 전의 승인 단추: 눌러도 승인되지 않고 목록을 내려 보여 줍니다. 흐리게만 하지 않고 테두리 단추로 바꿔 글자 대비를 유지합니다. */
+.project-mcp-card .primary.is-gated { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--line-strong); cursor: not-allowed; }
 .project-mcp-foot .form-error:empty { display: none; }
 .project-mcp-card .mcp-permission-actions { margin-left: auto; }
 .project-mcp-list { display: grid; gap: 10px; margin: 2px 0 6px; padding: 0; list-style: none; }
@@ -2776,13 +2789,21 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
   word-break: normal;
 }
 .project-mcp-arg { white-space: nowrap; }
-.project-mcp-arg.is-long, .project-mcp-env code { white-space: pre-wrap; word-break: break-all; }
+.project-mcp-arg.is-long { white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
+.project-mcp-env code { white-space: pre-wrap; word-break: break-all; }
 .project-mcp-file { margin-bottom: 2px; }
 .project-mcp-file code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 /* 결정 카드가 떠 있는 동안 "맨 아래로" 단추는 카드 위 좁은 대화 띠의 글자를 가리므로 숨깁니다. 대화는 그대로 스크롤할 수 있습니다. */
 .composer-area:has(#room-project-mcp:not([hidden])) .chat-jump-latest { display: none; }
 /* 카드 위로 잘린 대화 줄이 비치지 않도록 카드가 떠 있는 동안 위쪽 흐림 띠를 더 넓게 둡니다. */
 .composer-area:has(#room-project-mcp:not([hidden]))::before { height: 40px; background: linear-gradient(to bottom, transparent, var(--paper) 70%); }
+/* 낮은 창에서 빈 방이면 잘린 빈 화면 안내를 숨기고 그 높이를 카드에 줍니다. 대화가 있는 방은 그대로 둡니다. */
+@media (max-height: 860px) {
+  .workspace:has(#room-project-mcp:not([hidden])) #empty-state { display: none; }
+  .workspace:has(#room-project-mcp:not([hidden])):has(#empty-state:not([hidden])) .project-mcp-approval { max-height: min(560px, 62dvh); }
+  /* 숨긴 안내 대신 빈 공간만 남으므로 카드 위 흐림 띠도 빼서 상단 바를 가리지 않게 합니다. */
+  .workspace:has(#room-project-mcp:not([hidden])):has(#empty-state:not([hidden])) .composer-area::before { display: none; }
+}
 
 /* 이 Mac의 화면을 처음 연결하는 창 */
 .local-auth-dialog { width: min(440px, calc(100vw - 28px)); padding: 22px 22px 18px; word-break: keep-all; overflow-wrap: anywhere; }
@@ -2815,21 +2836,26 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .local-auth-more[open] summary { margin-bottom: 6px; }
 .local-auth-more > p { margin: 0 0 6px; }
 .local-auth-hint { margin-top: -2px; }
-.local-auth-command { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 6px 6px 6px 10px; background: var(--surface-code); border: 1px solid var(--line); border-radius: 8px; }
+.local-auth-command { display: grid; gap: 4px; min-width: 0; padding: 6px 6px 8px 10px; background: var(--surface-code); border: 1px solid var(--line); border-radius: 8px; }
 .local-auth-command-text {
   flex: 1 1 auto;
   min-width: 0;
   white-space: pre-wrap;
   word-break: normal;
   overflow-wrap: anywhere;
-  padding-top: 4px;
+  padding-right: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.6;
   color: var(--body);
   user-select: all;
 }
+.local-auth-command-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
 .local-auth-copy { flex: none; min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.local-auth-text.local-auth-failed { display: flex; align-items: flex-start; gap: 7px; }
+.local-auth-warn-icon { flex: none; margin-top: 3px; color: var(--amber); }
+/* 꺼진 "연결" 단추도 글자 대비 3.5:1 이상을 유지합니다(흐리게 하지 않고 색을 바꿉니다). */
+.local-auth-actions .primary:disabled { opacity: 1; background: var(--surface-2); color: var(--muted); border-color: var(--line-strong); }
 .local-auth-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .local-auth-error:empty { display: none; }
 .local-auth-error { margin-top: 10px; }

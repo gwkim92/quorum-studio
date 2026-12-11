@@ -12,13 +12,19 @@ export function commandLine(command, args = []) {
   return [command, ...args].map(value => quoteArg(String(value))).join(' ');
 }
 
-// 인자마다 span으로 나눠 인자 사이 공백에서만 줄을 바꿉니다. 긴 인자(경로)는 글자 단위로 끊어 하이픈이 줄 끝 기호처럼 보이지 않게 합니다.
+// 인자마다 span으로 나눠 인자 사이 공백에서만 줄을 바꿉니다. 긴 인자(경로)는 '/' 뒤에서 끊고, 그래도 넘칠 때만 글자 단위로 끊습니다.
 // 복사하면 commandLine()과 같은 한 줄이 됩니다.
 function commandCode(parts) {
   const code = el('code');
   parts.forEach((value, index) => {
     if (index) code.append(' ');
-    code.append(el('span', value.length > 24 ? 'project-mcp-arg is-long' : 'project-mcp-arg', value));
+    const arg = el('span', value.length > 24 ? 'project-mcp-arg is-long' : 'project-mcp-arg');
+    // 경로 조각은 끊지 않는 묶음으로 두어 하이픈 뒤에서 줄이 바뀌지 않게 합니다.
+    value.split('/').forEach((part, partIndex) => {
+      if (partIndex) arg.append('/', document.createElement('wbr'));
+      if (part) arg.append(el('span', 'project-mcp-seg', part));
+    });
+    code.append(arg);
   });
   return code;
 }
@@ -50,6 +56,51 @@ export function approvalShape(servers = []) {
   };
 }
 
+// 승인 대상이 모두 눈에 들어온 뒤에만 승인할 수 있습니다. 목록이 카드 안에서 넘치지 않으면 처음부터 승인할 수 있습니다.
+// seen: 한 번이라도 끝까지 보인 서버 수, atEnd: 목록을 맨 아래까지 본 적이 있는지.
+export function reviewGate({ total, seen, atEnd }) {
+  if (atEnd || total < 1) return { ready: true, message: '' };
+  return {
+    ready: false,
+    // "N개 중 M개"는 아직 다 보지 못한 서버가 있을 때만 씁니다. 서버는 다 보였지만 아래 내용이 남았으면 그렇게 말합니다.
+    message: total > 1 && seen < total
+      ? `서버 ${total}개 중 ${seen}개만 보입니다. 목록을 아래까지 확인하세요.`
+      : '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.',
+  };
+}
+
+// 스크롤할 때마다 각 서버의 아래 끝 위치와 보이는 아래 끝을 받아, 한 번이라도 끝까지 보인 서버와 맨 아래 도달 여부를 기억합니다.
+export function createReviewTracker(total) {
+  const seen = new Set();
+  let atEnd = false;
+  return {
+    update({ itemBottoms = [], viewBottom = 0, scrollHeight = 0 }) {
+      itemBottoms.forEach((itemBottom, index) => { if (itemBottom <= viewBottom + 2) seen.add(index); });
+      if (scrollHeight - viewBottom <= 4) atEnd = true;
+      return reviewGate({ total, seen: seen.size, atEnd });
+    },
+  };
+}
+
+const svgNs = 'http://www.w3.org/2000/svg';
+function warningIcon() {
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'project-mcp-warn-icon');
+  const path = document.createElementNS(svgNs, 'path');
+  path.setAttribute('d', 'M8 1.8 15 14H1L8 1.8Zm0 4.2v4m0 2v.01');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.5');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.append(path);
+  return svg;
+}
+
 export function createProjectMcpController({ api, container, route }) {
   const current = { roomId: '', observer: null };
 
@@ -69,7 +120,7 @@ export function createProjectMcpController({ api, container, route }) {
     const signature = roomId + ':' + info.hash;
     if (container.dataset.signature === signature && !container.hidden) return;
     container.dataset.signature = signature;
-    const card = el('div', 'mcp-permission project-mcp-card');
+    const card = el('div', info.changed ? 'mcp-permission project-mcp-card is-changed' : 'mcp-permission project-mcp-card');
     card.setAttribute('role', 'group');
     const shape = approvalShape(info.servers);
 
@@ -79,18 +130,29 @@ export function createProjectMcpController({ api, container, route }) {
     const title = el('strong', 'project-mcp-title', info.changed ? '프로젝트 MCP 설정이 바뀌었습니다' : '이 프로젝트의 MCP 서버를 연결할까요?');
     title.id = 'project-mcp-title-' + roomId;
     card.setAttribute('aria-labelledby', title.id);
-    titleRow.append(el('span', 'mcp-badge', '승인 필요'), title);
+    titleRow.append(el('span', info.changed ? 'mcp-badge is-changed' : 'mcp-badge', info.changed ? '다시 승인 필요' : '승인 필요'), title);
     head.append(titleRow);
+    if (info.changed) {
+      const changed = el('p', 'project-mcp-changed');
+      changed.append(warningIcon(), el('span', '', '이전 설정을 보관하지 않아 바뀐 부분을 따로 표시할 수 없습니다. 아래 전체를 다시 확인하세요.'));
+      head.append(changed);
+    }
     if (info.servers.length > 1) {
       const names = info.servers.map(server => (server.transport === 'stdio' ? server.name : `${server.name}(${addressLabel(server)} 주소)`)).join(', ');
       head.append(el('p', 'project-mcp-names', `서버 ${info.servers.length}개: ${names}`));
     }
     head.append(el('p', 'project-mcp-lead', shape.lead));
-    if (info.changed) {
-      head.append(el('p', 'project-mcp-changed', '이전 설정을 보관하지 않아 바뀐 부분을 따로 표시할 수 없습니다. 아래 전체를 확인하세요.'));
-    }
 
+    // 목록은 키보드로도 스크롤할 수 있게 초점을 받습니다(Tab으로 들어와 ↓·PageDown).
+    const scrollWrap = el('div', 'project-mcp-scroll-wrap');
     const scroll = el('div', 'project-mcp-scroll');
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', `승인할 MCP 서버 목록, ${info.servers.length}개`);
+    const fade = el('div', 'project-mcp-fade');
+    fade.setAttribute('aria-hidden', 'true');
+    fade.hidden = true;
+    scrollWrap.append(scroll, fade);
     const list = el('ul', 'project-mcp-list');
     for (const server of info.servers) {
       const item = el('li', 'project-mcp-item');
@@ -115,12 +177,25 @@ export function createProjectMcpController({ api, container, route }) {
     scroll.append(list, file);
 
     const foot = el('div', 'project-mcp-foot');
-    const more = el('span', 'project-mcp-more', '목록이 아래에 더 있습니다. 스크롤해 모두 확인하세요.');
-    more.hidden = true;
+    const review = el('p', 'project-mcp-review');
+    review.id = 'project-mcp-review-' + roomId;
+    review.setAttribute('aria-live', 'polite');
     const error = el('p', 'form-error');
     error.setAttribute('role', 'alert');
     const actions = el('div', 'mcp-permission-actions');
+    const tracker = createReviewTracker(info.servers.length);
+    let gate = reviewGate({ total: info.servers.length, seen: 0, atEnd: false });
     async function decide(decision) {
+      if (decision === 'approve' && !gate.ready) {
+        // 아직 다 보지 않았으면 승인하지 않습니다. 목록을 대신 내리지 않고(두 번 누르기로 넘어가지 않게) 목록에 초점을 옮기고 이유를 다시 알립니다.
+        scroll.focus({ preventScroll: true });
+        review.textContent = '';
+        review.textContent = gate.message;
+        review.classList.remove('is-nudged');
+        void review.offsetWidth;
+        review.classList.add('is-nudged');
+        return;
+      }
       for (const control of actions.children) control.disabled = true;
       error.textContent = '';
       try {
@@ -129,6 +204,7 @@ export function createProjectMcpController({ api, container, route }) {
       } catch (failure) {
         error.textContent = failure.message;
         for (const control of actions.children) control.disabled = false;
+        syncReview();
         if (failure.status === 409) refresh({ id: roomId, workspace: true });
       }
     }
@@ -138,17 +214,28 @@ export function createProjectMcpController({ api, container, route }) {
     const approve = el('button', 'primary', shape.approve);
     approve.type = 'button';
     approve.addEventListener('click', () => decide('approve'));
+    approve.setAttribute('aria-describedby', review.id);
     actions.append(reject, approve);
-    foot.append(more, error, actions);
-    card.append(head, scroll, foot);
+    foot.append(review, error, actions);
+    card.append(head, scrollWrap, foot);
     container.replaceChildren(card);
     container.hidden = false;
 
-    // 목록이 카드 안에서 잘리면 버튼 줄 왼쪽에 알립니다.
-    const syncMore = () => { more.hidden = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 4; };
-    scroll.addEventListener('scroll', syncMore, { passive: true });
+    // 보인 서버를 세고, 맨 아래까지 본 뒤에 승인 단추를 켭니다. 한 번 켜지면 다시 끄지 않습니다.
+    function syncReview() {
+      const viewBottom = scroll.scrollTop + scroll.clientHeight;
+      const itemBottoms = [...list.querySelectorAll('.project-mcp-item')].map(item => item.offsetTop + item.offsetHeight);
+      gate = tracker.update({ itemBottoms, viewBottom, scrollHeight: scroll.scrollHeight });
+      fade.hidden = scroll.scrollHeight - viewBottom <= 4;
+      review.textContent = gate.message;
+      review.hidden = !gate.message;
+      approve.setAttribute('aria-disabled', String(!gate.ready));
+      approve.classList.toggle('is-gated', !gate.ready);
+    }
+    syncReview();
+    scroll.addEventListener('scroll', syncReview, { passive: true });
     current.observer?.disconnect();
-    current.observer = new ResizeObserver(syncMore);
+    current.observer = new ResizeObserver(syncReview);
     current.observer.observe(scroll);
   }
 
