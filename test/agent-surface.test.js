@@ -197,7 +197,12 @@ test('runner analysis recognizes configs that run workspace code without a path'
   for (const [command, args] of [['env', ['-u', 'NAME', 'npm', 'start']], ['sudo', ['-u', 'me', 'npm', 'start']], ['nice', ['-n', '5', 'npm', 'start']], ['timeout', ['10', 'npm', 'start']], ['op', ['run', '--', 'npm', 'start']]]) {
     assert.deepEqual(reasons(command, args), ['script'], command);
   }
-  assert.deepEqual(reasons('node', ['server.js'], { LOG_FILE: 'server.log' }), [], 'only loader variables count');
+  assert.deepEqual(reasons('node', ['server.js'], { LOG_FILE: 'server.log' }), [], 'only loader variables are warned about');
+  // 값을 받는 옵션 뒤에 오는 코드 옵션도 찾습니다.
+  assert.deepEqual(reasons('node', ['-r', './hook.js', '-e', 'run()']), ['inline']);
+  assert.deepEqual(reasons('ruby', ['-I', 'lib', '-e', 'run']), ['inline']);
+  const envCandidates = env => analyzeServerRunner({ transport: 'stdio', command: 'srv', args: [], env }).candidates;
+  assert.deepEqual(envCandidates({ PLUGIN: './plugins/extra.js', LOG_FILE: 'server.log', DATA_DIR: 'data' }), ['./plugins/extra.js'], 'code-like env paths are hashed');
   const probes = (command, args) => analyzeServerRunner({ transport: 'stdio', command, args }).probes;
   assert.deepEqual(probes('npm', ['--prefix', 'sub', 'start']), ['sub/package.json']);
   assert.deepEqual(probes('pnpm', ['-C', 'dir', 'start']), ['dir/package.json']);
