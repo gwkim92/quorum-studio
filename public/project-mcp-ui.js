@@ -76,6 +76,27 @@ export function localFilesShape(files = []) {
   };
 }
 
+// 경로를 적지 않고도 작업 폴더의 코드를 실행할 수 있는 서버에 보일 경고입니다. 서버는 서버별 까닭(reasons)을 알려 줍니다.
+const opaqueReasonLabels = {
+  script: '패키지 스크립트 실행 (package.json의 명령)',
+  package: '작업 폴더에 설치된 같은 이름의 프로그램을 먼저 실행',
+  module: '작업 폴더의 Python 모듈 실행',
+  project: '프로젝트 설정 파일에 적힌 명령 실행',
+  shell: '셸에 문자열로 넘긴 명령',
+  inline: '명령줄에 적은 코드',
+  folder: '폴더를 넘겨 그 안의 시작 파일 실행',
+  env: '코드를 불러오는 환경 변수',
+};
+export function opaqueShape(opaque = []) {
+  const rows = opaque.filter(item => item?.server && Array.isArray(item.reasons) && item.reasons.length);
+  if (!rows.length) return null;
+  return {
+    title: '이 명령은 작업 폴더의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.',
+    items: rows.map(item => `${item.server}: ${item.reasons.map(reason => opaqueReasonLabels[reason] || reason).join(' · ')}`),
+    note: 'package.json처럼 확인할 수 있는 파일은 바뀌면 다시 묻지만, 그 파일이 실행하는 코드는 바뀌어도 다시 묻지 않습니다. 이 저장소를 믿을 수 있을 때만 연결하세요.',
+  };
+}
+
 // 승인 대상이 모두 눈에 들어온 뒤에만 승인할 수 있습니다. 목록이 카드 안에서 넘치지 않으면 처음부터 승인할 수 있습니다.
 // seen: 한 번이라도 끝까지 보인 서버 수, atEnd: 목록을 맨 아래까지 본 적이 있는지.
 export function reviewGate({ total, seen, atEnd }) {
@@ -173,6 +194,16 @@ export function createProjectMcpController({ api, container, route }) {
     fade.setAttribute('aria-hidden', 'true');
     fade.hidden = true;
     scrollWrap.append(scroll, fade);
+    const opaque = opaqueShape(Array.isArray(info.opaque) ? info.opaque : []);
+    if (opaque) {
+      const box = el('div', 'project-mcp-local project-mcp-opaque');
+      const heading = el('p', 'project-mcp-local-title');
+      heading.append(warningIcon(), el('span', '', opaque.title));
+      const rows = el('ul', 'project-mcp-local-list');
+      for (const item of opaque.items) rows.append(el('li', '', item));
+      box.append(heading, rows, el('p', 'project-mcp-local-note', opaque.note));
+      scroll.append(box);
+    }
     const local = localFilesShape(Array.isArray(info.localFiles) ? info.localFiles : []);
     if (local) {
       const box = el('div', 'project-mcp-local');
