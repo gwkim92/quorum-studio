@@ -326,7 +326,7 @@ test('규칙 3: 거절되면 blocked·permission으로 끝나고 다시 실행�
   assert.equal(blockedMessage.blockedReason, 'permission');
   assert.equal(blockedMessage.failure?.kind, 'approval', '오류 표시된 막힘 메시지에도 failure.kind가 있어야 한다');
   assert.equal(blockedMessage.blockedNeed, 'testShell', '메시지에도 필요한 권한을 남겨 다시 실행한 뒤에도 이유가 보이게 한다');
-  assert.match(room.brief.blocked[0], /^보류 · 클로: 테스트 명령 실행 권한 꺼짐$/u, '보류는 응답 실패로 적지 않는다');
+  assert.match(room.brief.blocked[0], /^보류 · 클로: 테스트 명령 실행 권한이 꺼져 있음$/u, '보류는 응답 실패로 적지 않는다');
   for (const item of room.messages.filter(entry => entry.error)) assert.ok(item.failure?.kind, `failure.kind 없음: ${item.text}`);
   assert.equal(room.history.at(-1).taskResults[0].reason, 'permission');
 });
@@ -601,7 +601,24 @@ test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와
   const next = { id: 'r1', name: '방', run: { id: 'run1', status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] }, tasks };
   maybeNotify(previous, next, false, { onToast: toast => toasts.push(toast) });
   assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].body, '1개 보류 · 테스트 명령 실행 권한 필요');
+  assert.equal(toasts[0].body, '1개 보류 · 테스트 명령 실행 권한이 꺼져 있음');
   maybeNotify(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }, false, { onToast: toast => toasts.push(toast) });
   assert.equal(toasts[1].body, '완료', '보류가 없으면 단계 문구 그대로');
+});
+
+test('화면 다듬기: 알림은 대화 영역 위쪽에 뜨고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  // 도구·권한·gh 메뉴가 anchor(--composer …)로 자리를 잡으므로 입력창에 다른 anchor-name을 주면 안 된다.
+  assert.doesNotMatch(css, /#composer \{[^}]*anchor-name/);
+  assert.match(css, /\.composer \{\s*anchor-name: --composer;/);
+  assert.match(css, /\.app-toast \{ top: calc\(anchor\(--quorum-stage top, 64px\) \+ 10px\); bottom: auto;/);
+});
+
+test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아래 줄에 둔다', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function approvalTraceHistory'));
+  assert.match(render, /actions\.append\(followup\);\n    li\.append\(row, actions\);/);
+  assert.doesNotMatch(render, /li\.append\(row, followup\)/);
 });

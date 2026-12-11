@@ -134,7 +134,7 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
     const held = runTasks.filter(task => task.status === 'blocked');
     const needNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
     const needs = [...new Set(held.map(task => task.blockedReason === 'permission' && needNames[task.blockedNeed]).filter(Boolean))];
-    const heldText = held.length ? `${held.length}개 보류 · ${needs.length === 1 && needs.length === held.length ? needs[0] + ' 권한 필요' : '작업 탭에서 이유 확인'}` : '';
+    const heldText = held.length ? `${held.length}개 보류 · ${needs.length === 1 && needs.length === held.length ? needs[0] + ' 권한이 꺼져 있음' : '작업 탭에서 이유 확인'}` : '';
     const body = heldText || next.run.stage || '요청이 끝났습니다.';
     sendDesktopNotification(title, body, notifyEnabled);
     onToast?.({ kind, title, body, roomId: next.id });
