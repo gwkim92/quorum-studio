@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { localAuthPaths, macCodePresenter, normalizeConnectCode, openLocalAuth } from '../lib/local-auth.js';
 import { openProjectMcpApprovals } from '../lib/project-mcp-approval.js';
-import { approvalShape, commandLine, isLocalUrl } from '../public/project-mcp-ui.js';
+import { approvalShape, commandLine, createReviewTracker, isLocalUrl, reviewGate } from '../public/project-mcp-ui.js';
 import { codeChars, codeFileCommand } from '../public/local-auth-ui.js';
 
 const rawFetch = globalThis.quorumRawFetch || globalThis.fetch;
@@ -369,4 +369,28 @@ test('connect window and approval card helpers pick the right wording', () => {
   assert.match(approvalShape([http]).lead, /주소의 MCP 서버로 요청/u);
   assert.match(approvalShape([stdio, http]).lead, /명령이 이 Mac에서 내 권한으로 실행되고, 아래 주소의 MCP 서버로/u);
   assert.match(approvalShape([stdio]).lead, /연결하기 전에는 어떤 실행에도 붙지 않습니다/u);
+});
+
+test('project MCP card: approval stays off until every server has been in view', () => {
+  // 목록이 넘치지 않으면 처음부터 승인할 수 있습니다.
+  assert.deepEqual(createReviewTracker(2).update({ itemBottoms: [120, 220], viewBottom: 240, scrollHeight: 240 }), { ready: true, message: '' });
+
+  // 800×600처럼 둘째 서버가 가려진 상태: 승인할 수 없고 숫자로 이유를 알립니다.
+  const tracker = createReviewTracker(2);
+  let gate = tracker.update({ itemBottoms: [150, 330], viewBottom: 200, scrollHeight: 360 });
+  assert.equal(gate.ready, false);
+  assert.equal(gate.message, '서버 2개 중 1개만 보입니다. 목록을 아래까지 확인하세요.');
+
+  // 둘째 서버 끝이 보여도 파일 줄까지 남아 있으면 아직입니다.
+  gate = tracker.update({ itemBottoms: [150, 330], viewBottom: 340, scrollHeight: 360 });
+  assert.equal(gate.ready, false);
+  assert.match(gate.message, /2개 중 2개/u);
+
+  // 맨 아래까지 보면 켜지고, 다시 위로 올려도 꺼지지 않습니다.
+  assert.equal(tracker.update({ itemBottoms: [150, 330], viewBottom: 358, scrollHeight: 360 }).ready, true);
+  assert.equal(tracker.update({ itemBottoms: [150, 330], viewBottom: 200, scrollHeight: 360 }).ready, true);
+
+  // 서버 하나라도 명령이 잘리면 같은 규칙입니다.
+  assert.deepEqual(createReviewTracker(1).update({ itemBottoms: [300], viewBottom: 150, scrollHeight: 320 }), { ready: false, message: '명령이 다 보이지 않습니다. 목록을 아래까지 확인하세요.' });
+  assert.equal(reviewGate({ total: 0, seen: 0, atEnd: false }).ready, true);
 });
