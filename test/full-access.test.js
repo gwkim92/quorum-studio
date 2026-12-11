@@ -146,7 +146,7 @@ test('fullAccess / ghAccount room exposes read-only shell MCP in discuss turns w
     workspace: work,
     demo: false,
     fullAccess: true,
-    ghAccount: 'woodyBlocks',
+    ghAccount: 'example-reader',
     notes: '',
     sessions: {},
     tasks: [],
@@ -177,7 +177,7 @@ test('fullAccess / ghAccount room exposes read-only shell MCP in discuss turns w
     publishDelta() {},
     snapshot: async () => ({ kind: 'not-git' }),
     shell,
-    resolveGhToken: async acct => (acct === 'woodyBlocks' ? 'gho_secret_ro_token_1234' : ''),
+    resolveGhToken: async acct => (acct === 'example-reader' ? 'gho_secret_ro_token_1234' : ''),
     async provider(_agent, opts) {
       assert.equal(opts.writable, false);
       assert.ok(opts.shell?.mcp?.env?.QUORUM_SHELL_TOKEN, 'expected read-only shell MCP token in discuss turn');

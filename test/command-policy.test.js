@@ -13,7 +13,7 @@ test('classifyCommand and isSafeDotPath enforce safe workspace boundaries', () =
   assert.equal(classifyCommand('npm test').decision, 'allow');
   assert.equal(classifyCommand('npm run build && git status').decision, 'allow');
   assert.equal(classifyCommand('node --test test/http.test.js').decision, 'allow');
-  assert.equal(classifyCommand('pnpm --filter @beatoz/developer test').decision, 'allow');
+  assert.equal(classifyCommand('pnpm --filter @example/web test').decision, 'allow');
   assert.equal(classifyCommand('pnpm -C apps/developer run typecheck').decision, 'allow');
   assert.equal(classifyCommand('cd apps/developer && npm run build').decision, 'allow');
   assert.equal(classifyCommand('lsof -iTCP -sTCP:LISTEN -n -P').decision, 'allow');

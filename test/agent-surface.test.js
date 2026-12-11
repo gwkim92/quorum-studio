@@ -2,12 +2,12 @@
 // 경로 없이 작업 폴더 코드를 실행하는 프로젝트 MCP 설정의 경고와 해시.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  antigravityCommand, antigravityUnknownCommand, claudeArgs, claudeMcpConfig, codexConfigArgs, codexMcpSecretEnv, runProvider,
+  antigravityCommand, antigravityCommandCwd, antigravityUnknownCommand, claudeArgs, claudeMcpConfig, codexConfigArgs, codexMcpSecretEnv, runProvider,
 } from '../lib/providers.js';
 import { analyzeServerRunner, openProjectMcpApprovals } from '../lib/project-mcp-approval.js';
 import { opaqueShape } from '../public/project-mcp-ui.js';
@@ -171,6 +171,80 @@ rl.on('line', line => {
   result = await run({ kind: 'execute', title: 'Run something else', rawInput: { command: 'ls' } }, {}, false);
   assert.equal(result.outcome, 'yes');
   assert.equal(result.asked.length, 0);
+  // 실행 폴더를 작업 폴더로 고른 요청도 같습니다.
+  result = await run({ kind: 'execute', rawInput: { command: 'ls', Cwd: dir } }, {}, false);
+  assert.equal(result.outcome, 'yes');
+  assert.equal(result.asked.length, 0);
+});
+
+test('Antigravity auto-allowed commands must stay inside the workspace by real location', async t => {
+  assert.equal(antigravityCommandCwd({ rawInput: { command: 'ls' } }), '');
+  assert.equal(antigravityCommandCwd({ rawInput: { command: 'ls', Cwd: '/w' } }), '/w');
+  assert.equal(antigravityCommandCwd({ rawInput: { command: 'ls', cwd: '/w', Cwd: '/x' } }), null, '엇갈리는 실행 폴더');
+  assert.equal(antigravityCommandCwd({ rawInput: { command: 'ls', Cwd: ['/w'] } }), null);
+
+  const dir = await tempDir(t, 'quorum-surface-agy-path-');
+  const outside = await tempDir(t, 'quorum-surface-agy-out-');
+  await writeFile(join(outside, 'note.txt'), 'x');
+  await symlink(outside, join(dir, 'out'));
+  await writeFile(join(dir, 'a.txt'), 'a');
+  const modeFile = join(dir, 'mode.json');
+  const log = join(dir, 'log.jsonl');
+  const fake = join(dir, 'agy');
+  await writeFile(fake, `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
+let promptId = null;
+rl.on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's1' } });
+  else if (msg.method === 'session/prompt') {
+    promptId = msg.id;
+    const toolCall = JSON.parse(fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8'));
+    send({ id: 900, method: 'session/request_permission', params: { sessionId: 's1', toolCall, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] } });
+  } else if (msg.id === 900) {
+    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(msg.result) + '\\n');
+    send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '끝' } } } });
+    send({ id: promptId, result: { stopReason: 'end_turn' } });
+  }
+});
+`, { mode: 0o700 });
+  await chmod(fake, 0o755);
+  withBin(t, 'AGY_BIN', fake);
+  const run = async (rawInput, options = {}) => {
+    await writeFile(modeFile, JSON.stringify({ kind: 'execute', title: 'Run', rawInput }));
+    const asked = [];
+    await runProvider('anti', {
+      ...baseOptions, cwd: dir, signal: new AbortController().signal, prompt: '확인', writable: true, allowTestShell: true, ...options,
+      onMcpPermission: async request => { asked.push(request); return false; },
+    });
+    const lines = (await readFile(log, 'utf8')).trim().split('\n');
+    return { outcome: JSON.parse(lines.at(-1)).outcome.optionId, asked };
+  };
+  // 작업 폴더 안 경로는 그대로 자동 허용합니다(절대 경로로 적어도 작업 폴더 안이면 같음).
+  for (const command of ['cat a.txt', `cat ${join(dir, 'a.txt')}`]) {
+    const result = await run({ command });
+    assert.deepEqual([result.outcome, result.asked.length], ['yes', 0], command);
+  }
+  // 링크를 따라간 실제 위치가 밖이거나, 실행 폴더가 작업 폴더가 아니거나, 밖의 절대 경로면 묻습니다.
+  for (const rawInput of [
+    { command: 'cat out/note.txt' },
+    { command: 'ls out' },
+    { command: 'ls', Cwd: outside },
+    { command: 'ls', Cwd: 'out' },
+    { command: 'ls', cwd: dir, Cwd: outside },
+    { command: `cat ${join(outside, 'note.txt')}` },
+  ]) {
+    const result = await run(rawInput);
+    assert.deepEqual([result.outcome, result.asked.length], ['no', 1], JSON.stringify(rawInput));
+    assert.equal(result.asked[0].kind, 'shell');
+  }
+  // 전체 권한에서는 이전처럼 차단 목록만 적용합니다.
+  const full = await run({ command: 'cat out/note.txt' }, { fullAccess: true });
+  assert.deepEqual([full.outcome, full.asked.length], ['yes', 0]);
 });
 
 test('runner analysis recognizes configs that run workspace code without a path', () => {

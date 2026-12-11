@@ -110,6 +110,11 @@ test('자동 허용은 명령별로 정한 옵션과 프로젝트 안 경로만 
     'npx vitest run --output-File=x.json',
     'go test -test.coverprofile=c.out ./...',
     'go test -o=bin/x ./...',
+    'npx vitest run --outputFile.json=x.json',
+    'npx vitest run --coverage.reportsDirectory=out',
+    'npx vitest run --typecheck.tsconfig=x.json --outputFile.junit=x.xml',
+    'npx eslint -f ./fmt.js .',
+    'npx eslint --parser ./p.js .',
     'npx jest --setupFiles=../x.js',
     'node --test --import=./x.mjs',
     'node --test --test-reporter-destination=out.txt',
@@ -471,4 +476,41 @@ test('백그라운드 서버 자동 허용은 프로젝트 안 스크립트와 �
   for (const command of ['node -e 1', 'node /tmp/x.js', 'node ../x.js', 'node ~/x.js', 'node scripts/a.js ../b', 'python3 -m http.server 8000 --directory /']) {
     assert.equal(classifyDaemonCommand(command, { blockedPorts: [4387] }).decision, 'approve', command);
   }
+});
+
+test('전체 권한 방에서도 외부 사이트는 사용자가 카드로 허용했거나 계속 허용한 주소만 연다', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'quorum-sec2-origin-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openStore(directory);
+  const room = { id: 'sec2-origin', name: 'origin', workspace: '', demo: false, fullAccess: true, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  let browserOptions;
+  const browser = { async open(options) { browserOptions = options; return { token: 't', close: async () => {} }; } };
+  const results = [];
+  const app = createCollaboration({ store, emptyWorkspace: directory, publish() {}, browser, async provider(agent, options) {
+    const origin = 'https://docs.example.com';
+    results.push({
+      already: browserOptions.isOriginApproved(origin),
+      approved: await browserOptions.requestApproval({ kind: 'browser', server: '외부 브라우저', tool: origin, toolId: origin }, options.signal),
+    });
+    return '확인했습니다.';
+  } });
+  const turn = async answer => {
+    app.start(room, { text: '@안티 확인', mode: 'discuss' });
+    if (answer) {
+      await until(() => room.run?.mcpPermissions?.length === 1);
+      answer(room.run.mcpPermissions[0]);
+    }
+    await until(() => room.run.status === 'done');
+    return results.at(-1);
+  };
+  // 전체 권한이어도 카드를 띄우고, 거절하면 열지 않는다.
+  assert.deepEqual(await turn(card => {
+    assert.equal(card.kind, 'browser');
+    assert.equal(card.tool, 'https://docs.example.com');
+    app.decideMcpPermission(room, card.id, false);
+  }), { already: false, approved: false });
+  // 이 방에서 계속 허용하면 다음 턴부터는 묻지 않는다.
+  assert.deepEqual(await turn(card => app.decideMcpPermission(room, card.id, true, true)), { already: false, approved: true });
+  assert.deepEqual(await turn(), { already: true, approved: true });
 });
