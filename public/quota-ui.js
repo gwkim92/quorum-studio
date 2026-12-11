@@ -112,8 +112,12 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
   const oldPerms = new Set((previous.run?.mcpPermissions || []).map(item => item.id));
   const freshPerm = (next.run?.mcpPermissions || []).find(item => !oldPerms.has(item.id));
   if (freshPerm) {
-    const title = 'Quorum · 승인 요청';
-    const body = `${next.name}: ${freshPerm.tool || freshPerm.server} 승인을 기다리고 있습니다.`;
+    // 실행 중 권한 요청(kind: capability)에는 server·tool이 없으므로 요청한 권한 이름을 씁니다.
+    const capabilityNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
+    const userAction = freshPerm.kind === 'capability' && freshPerm.capability === 'userAction';
+    const title = userAction ? 'Quorum · 확인 요청' : 'Quorum · 승인 요청';
+    const target = freshPerm.kind === 'capability' ? capabilityNames[freshPerm.capability] : freshPerm.tool || freshPerm.server;
+    const body = userAction ? `${next.name}: 직접 해 주실 일이 있습니다.` : `${next.name}: ${target || '도구'} 승인을 기다리고 있습니다.`;
     sendDesktopNotification(title, body, notifyEnabled);
     onToast?.({ kind: 'approval', title, body, roomId: next.id, persistent: true });
     if (notifyEnabled) playNotifyChime('approval');
