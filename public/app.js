@@ -1895,11 +1895,22 @@ function renderMcpPermissions(container, taskId) {
       // 명령은 잘라 보이지 않습니다. 계속 허용하면 이 문자열과 똑같은 명령만 다시 묻지 않습니다.
       titleRow.append(node('strong', '', agent + '의 ' + commandKinds[request.kind] + ' 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name mcp-command', request.tool));
+      // 실행 폴더가 작업 폴더가 아니면(또는 확인하지 못했으면) 그 사실과 폴더를 함께 보여 줍니다.
+      if (request.onceReason === 'cwd-other' || request.onceReason === 'cwd-unknown') {
+        info.append(node('p', 'mcp-permission-why', request.onceReason === 'cwd-other'
+          ? '실행 폴더(작업 폴더 아님): ' + (request.runDir || '')
+          : '실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.')));
+      }
+      const onceHints = {
+        'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
+        'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
+        outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
+      };
       info.append(node('p', 'field-hint', request.rememberable === true
         ? '계속 허용하면 이 방에서 위 명령과 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
         : request.commandUnknown === true
           ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
-          : '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
+          : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
     } else {
       titleRow.append(node('strong', '', agent + '의 MCP 실행 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));

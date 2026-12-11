@@ -15,7 +15,7 @@ import { classifyDaemonCommand, createDaemonService } from '../lib/daemon-servic
 import { runProjectHooks } from '../lib/project-hooks.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
-import { antigravityUnknownCommand } from '../lib/providers.js';
+import { antigravityCommandRequest, antigravityUnknownCommand } from '../lib/providers.js';
 
 async function folders(t) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'quorum-sec2-')));
@@ -194,7 +194,8 @@ test('명령 실행 도구는 실제 위치가 프로젝트 밖인 자동 허용
   assert.equal((await call('cat src/a.js')).status, 200);
   assert.equal(asked.length, 0);
   assert.equal((await call('cat link/note.txt')).status, 403);
-  assert.deepEqual(asked.map(item => [item.kind, item.tool, item.toolId]), [['shell', 'cat link/note.txt', 'run:cat link/note.txt']]);
+  // 실제 위치가 밖이라 묻는 명령은 이번만 허용할 수 있다(승인 기억 키 없음).
+  assert.deepEqual(asked.map(item => [item.kind, item.tool, item.toolId, item.onceReason]), [['shell', 'cat link/note.txt', undefined, 'outside']]);
   // 포트 표기를 바꿔도 Quorum 포트로 가는 명령은 막는다.
   assert.equal((await call(`curl http://127.1:${port}/api/rooms`)).status, 403);
   assert.equal((await call(`curl http://0.0.0.0:${port}/api/rooms`)).status, 403);
@@ -543,4 +544,77 @@ test('실행할 명령을 모르는 요청은 표시 문구로 계속 허용 키
   // 두 번째 요청도 카드를 다시 띄웠고(위 반복), 기억된 것이 없다.
   assert.deepEqual(decisions, [true, true]);
   assert.deepEqual(app.mcpAllowed(room.id), []);
+});
+
+test('안티가 작업 폴더가 아닌 곳에서 실행하려는 명령은 실행 폴더를 보여 주고 이번만 허용하며, 기억한 명령도 쓰지 않는다', async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'quorum-sec2-rundir-')));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const work = join(directory, 'work');
+  const other = join(directory, 'other');
+  await mkdir(join(work, 'scripts'), { recursive: true });
+  await mkdir(other);
+  await writeFile(join(work, 'note.txt'), 'n');
+  await symlink(other, join(work, 'elsewhere'));
+  const command = 'python3 scripts/check.py';
+  const approve = classifyCommand(command, { cwd: work });
+  const allow = classifyCommand('cat note.txt', { cwd: work });
+  assert.deepEqual([approve.decision, allow.decision], ['approve', 'allow']);
+  const toolCall = rawInput => ({ kind: 'execute', rawInput: { command, ...rawInput } });
+
+  // 요청 내용: 실행 폴더가 같으면 기억 키, 다르거나 모르면 이번만(실행 폴더는 따로 싣고 명령에는 섞지 않음).
+  const same = await antigravityCommandRequest(work, command, toolCall({ Cwd: work }), approve);
+  assert.deepEqual(same, { kind: 'shell', server: '명령 실행', tool: command, toolId: `run:${command}` });
+  const away = await antigravityCommandRequest(work, command, toolCall({ Cwd: other }), approve);
+  assert.deepEqual(away, { kind: 'shell', server: '명령 실행', tool: command, onceReason: 'cwd-other', runDir: other });
+  const viaLink = await antigravityCommandRequest(work, command, toolCall({ Cwd: 'elsewhere' }), approve);
+  assert.deepEqual([viaLink.onceReason, viaLink.runDir], ['cwd-other', other], '링크로 고른 폴더는 실제 위치로 보여 준다');
+  const missing = await antigravityCommandRequest(work, command, toolCall({ Cwd: 'nope' }), approve);
+  assert.deepEqual([missing.onceReason, missing.runDir, missing.toolId], ['cwd-unknown', 'nope', undefined]);
+  const mixed = await antigravityCommandRequest(work, command, toolCall({ cwd: work, Cwd: other }), approve);
+  assert.deepEqual([mixed.onceReason, 'runDir' in mixed], ['cwd-unknown', false]);
+  assert.equal(await antigravityCommandRequest(work, 'cat note.txt', toolCall({}), allow), null, '작업 폴더 안 자동 허용은 묻지 않는다');
+  const outside = await antigravityCommandRequest(work, 'cat elsewhere/x.txt', toolCall({}), classifyCommand('cat elsewhere/x.txt', { cwd: work }));
+  assert.deepEqual([outside.onceReason, outside.toolId], ['outside', undefined]);
+
+  // 협업 흐름: 다른 실행 폴더 요청은 기억되지 않고 매번 카드가 뜬다. 작업 폴더에서 기억한 같은 명령도 다른 실행 폴더에는 쓰지 않는다.
+  const store = openStore(directory);
+  const room = { id: 'sec2-rundir', name: 'rundir', workspace: '', demo: false, sessions: {}, tasks: [], messages: [], run: null };
+  store.data.rooms.push(room);
+  let request;
+  const decisions = [];
+  const app = createCollaboration({ store, emptyWorkspace: directory, publish() {}, async provider(agent, options) {
+    decisions.push(await options.onMcpPermission(request, options.signal));
+    return '확인했습니다.';
+  } });
+  const ask = async (details, answer) => {
+    request = details;
+    app.start(room, { text: '@안티 확인', mode: 'discuss' });
+    let shown = false;
+    if (answer) {
+      await until(() => room.run?.mcpPermissions?.length === 1);
+      shown = true;
+      answer(room.run.mcpPermissions[0]);
+    }
+    await until(() => room.run.status === 'done');
+    return { shown, allowed: decisions.at(-1) };
+  };
+  for (let round = 0; round < 2; round += 1) {
+    const result = await ask(away, card => {
+      assert.deepEqual([card.tool, card.onceReason, card.runDir, card.rememberable], [command, 'cwd-other', other, undefined]);
+      assert.throws(() => app.decideMcpPermission(room, card.id, true, true), error => error.status === 400);
+      app.decideMcpPermission(room, card.id, true);
+    });
+    assert.deepEqual(result, { shown: true, allowed: true });
+  }
+  assert.deepEqual(app.mcpAllowed(room.id), []);
+  await ask(same, card => app.decideMcpPermission(room, card.id, true, true));
+  assert.deepEqual(app.mcpAllowed(room.id).map(item => item.tool), [`run:${command}`]);
+  assert.deepEqual(await ask(same), { shown: false, allowed: true }, '작업 폴더에서는 기억대로 묻지 않는다');
+  let shown = false;
+  for (const details of [away, missing]) {
+    await ask(details, card => { shown = true; app.decideMcpPermission(room, card.id, false); });
+    assert.equal(shown, true, details.onceReason);
+    shown = false;
+  }
+  assert.deepEqual(decisions.slice(-2), [false, false]);
 });
