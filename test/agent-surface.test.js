@@ -2,7 +2,7 @@
 // 경로 없이 작업 폴더 코드를 실행하는 프로젝트 MCP 설정의 경고와 해시.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,6 +55,12 @@ process.stdin.on('end', () => {
 });
 `, { mode: 0o700 });
   withBin(t, 'CLAUDE_BIN', fake);
+  // 서버가 멈춰 남은 오래된 설정 폴더는 첫 Claude 턴에서 지웁니다. 최근 것은 그대로 둡니다.
+  const stale = await mkdtemp(join(tmpdir(), 'quorum-mcp-'));
+  const fresh = await mkdtemp(join(tmpdir(), 'quorum-mcp-'));
+  t.after(() => Promise.all([rm(stale, { recursive: true, force: true }), rm(fresh, { recursive: true, force: true })]));
+  const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  await utimes(stale, old, old);
   await runProvider('claude', { ...baseOptions, cwd: dir, signal: new AbortController().signal, prompt: '확인', writable: false, shell, sharedMcps });
   const seen = JSON.parse(await readFile(report, 'utf8'));
   const argv = seen.argv.join('\n');
@@ -65,6 +71,8 @@ process.stdin.on('end', () => {
   assert.equal(seen.config.mcpServers.quorum.env.QUORUM_SHELL_TOKEN, turnToken);
   assert.equal(seen.config.mcpServers.docs.env.DOCS_API_KEY, sharedSecret);
   assert.equal(existsSync(seen.path), false, 'the config file is removed after the turn');
+  assert.equal(existsSync(stale), false, 'a stale config folder is swept');
+  assert.equal(existsSync(fresh), true, 'a recent config folder is kept');
 
   // 인자 모양: 파일 경로를 주면 그 경로만 들어갑니다.
   const args = claudeArgs({ writable: false, shell, mcpConfigFile: '/tmp/x/mcp.json' });
@@ -81,6 +89,10 @@ test('Codex receives turn tokens through env_vars and its environment, not the a
   assert.match(server, /"QUORUM_SHELL_URL"="http:\/\/127\.0\.0\.1:9\/api\/shell"/u);
   assert.deepEqual(codexMcpSecretEnv({ shell }), { QUORUM_SHELL_TOKEN: turnToken });
   assert.deepEqual(codexMcpSecretEnv({}), {});
+  // 전체 권한에서는 에이전트 명령이 app-server 환경을 물려받으므로 턴 토큰을 빼도록 설정합니다.
+  const fullArgs = await codexConfigArgs({ writable: true, fullAccess: true, shell });
+  assert.equal(fullArgs.join('\n').includes(turnToken), false);
+  assert.ok(fullArgs.includes('shell_environment_policy.exclude=["QUORUM_*_TOKEN"]'));
 
   const dir = await tempDir(t, 'quorum-surface-codex-');
   const report = join(dir, 'report.json');
@@ -100,6 +112,8 @@ test('Antigravity execute requests without a real command are asked, never auto-
   assert.equal(antigravityCommand({ title: 'Run ls', rawInput: {} }), '');
   assert.equal(antigravityCommand({ title: 'Run ls', rawInput: { command: ['ls'] } }), '');
   assert.equal(antigravityCommand({ rawInput: { command: '  ls -la ' } }), 'ls -la');
+  assert.equal(antigravityCommand({ rawInput: { CommandLine: 'git status' } }), 'git status');
+  assert.equal(antigravityCommand({ rawInput: { command: '   ' } }), '');
   assert.deepEqual(antigravityUnknownCommand({ title: 'Run ls\nmore' }), { kind: 'shell', server: '명령 실행 · 내용 확인 못 함', tool: '표시된 이름: Run ls more' });
   assert.equal('toolId' in antigravityUnknownCommand({ title: 'Run ls' }), false, 'cannot be remembered as always allowed');
 
@@ -167,6 +181,26 @@ test('runner analysis recognizes configs that run workspace code without a path'
   assert.deepEqual(reasons('node', ['server.js'], { NODE_OPTIONS: '--require ./hook.js' }), ['env']);
   assert.deepEqual(reasons('npx', ['-y', '@scope/server']), [], 'npx alone is checked against the workspace install later');
   assert.deepEqual(reasons('docs-mcp', ['--stdio']), []);
+  // 흔한 다른 표기와 감싸는 명령도 알아봅니다.
+  assert.deepEqual(reasons('node', ['--run', 'start']), ['script']);
+  assert.deepEqual(reasons('corepack', ['pnpm', 'start']), ['script']);
+  assert.deepEqual(reasons('npx', ['-c', 'node tool.js']), ['shell']);
+  assert.deepEqual(reasons('node', ['--eval=require("./t.js")']), ['inline']);
+  assert.deepEqual(reasons('python3', ['-Im', 'srv']), ['module']);
+  assert.deepEqual(reasons('python3', ['-W', 'ignore', '-m', 'srv']), ['module']);
+  assert.deepEqual(reasons('python3', ['-Ic', 'import x']), ['inline']);
+  assert.deepEqual(reasons('perl', ['-we', 'print 1']), ['inline']);
+  for (const [command, args] of [['env', ['-u', 'NAME', 'npm', 'start']], ['sudo', ['-u', 'me', 'npm', 'start']], ['nice', ['-n', '5', 'npm', 'start']], ['timeout', ['10', 'npm', 'start']], ['op', ['run', '--', 'npm', 'start']]]) {
+    assert.deepEqual(reasons(command, args), ['script'], command);
+  }
+  assert.deepEqual(reasons('node', ['server.js'], { LOG_FILE: 'server.log' }), [], 'only loader variables count');
+  const probes = (command, args) => analyzeServerRunner({ transport: 'stdio', command, args }).probes;
+  assert.deepEqual(probes('npm', ['--prefix', 'sub', 'start']), ['sub/package.json']);
+  assert.deepEqual(probes('pnpm', ['-C', 'dir', 'start']), ['dir/package.json']);
+  assert.deepEqual(probes('yarn', ['--cwd=sub', 'start']), ['sub/package.json']);
+  assert.deepEqual(probes('uv', ['--directory', 'sub', 'run', 'x']), ['sub/pyproject.toml']);
+  assert.deepEqual(probes('bash', ['-c', 'cd x && FOO=1 npm start']), ['x/package.json']);
+  assert.deepEqual([...analyzeServerRunner({ transport: 'stdio', command: 'npm', args: 'run x' }).reasons], ['script'], 'odd input does not throw');
 });
 
 test('project MCP approval hashes what it can check and warns about the rest', async t => {
@@ -213,6 +247,19 @@ test('project MCP approval hashes what it can check and warns about the rest', a
   const before = info.hash;
   await writeFile(join(work, 'srv.js'), 'two');
   assert.notEqual((await approvals.inspect(work)).hash, before);
+
+  // 폴더 옵션이 가리키는 곳의 package.json을 봅니다. 로그 파일 같은 환경 변수 값은 해시에 넣지 않습니다.
+  await mkdir(join(work, 'sub'), { recursive: true });
+  await writeFile(join(work, 'sub', 'package.json'), '{"scripts":{"start":"node a.js"}}');
+  await writeFile(join(work, 'server.log'), 'one');
+  await writeConfig({ pre: { command: 'npm', args: ['--prefix', 'sub', 'start'], env: { LOG_FILE: 'server.log' } } });
+  info = await approvals.inspect(work);
+  assert.deepEqual(info.localFiles.map(file => file.path).sort(), ['sub', 'sub/package.json']);
+  await approvals.decide(work, info.hash, 'approve');
+  await writeFile(join(work, 'server.log'), 'two');
+  assert.equal((await approvals.inspect(work)).status, 'approved', 'a changing log file does not drop the approval');
+  await writeFile(join(work, 'sub', 'package.json'), '{"scripts":{"start":"node b.js"}}');
+  assert.equal((await approvals.inspect(work)).status, 'pending');
 
   // python -m: 모듈 파일을 해시에 넣습니다. 인터프리터에 작업 폴더를 넘기면 폴더 실행으로 경고합니다.
   await mkdir(join(work, 'tools'), { recursive: true });
