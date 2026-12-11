@@ -118,45 +118,54 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 
 | 단계 | 경로 | 브랜치 | 기준 커밋 | 담당 세션 | 정리 조건 |
 | --- | --- | --- | --- | --- | --- |
-| 기준 | `/path/to/quorum-studio` | `main` | `ce3606b` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
-| 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010` | `ee8efa4` | 1단계 세션(앱 관리) | `036995f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `ee8efa4` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업(수정 9개, 새 파일 2개)이 남아 있어 보존. 2026-12-03 사용자가 정리 대상에서 제외 |
-| 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9` | `24f316d` | 2단계 하위 에이전트 | `603e3ee`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 3 | `.claude/worktrees/agent-a67375c57f3390a7e` | `worktree-agent-a67375c57f3390a7e` | `334ef16` | 3단계 하위 에이전트 | `5d62d90`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 4 | `.claude/worktrees/agent-adb56a1e84c5ad337` | `worktree-agent-adb56a1e84c5ad337` | `334b27c` | 4단계 하위 에이전트 | `87efdf2`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 마무리 | `.claude/worktrees/agent-ac80d3445e2132db3` | `worktree-agent-ac80d3445e2132db3` | `264f0c7` | 마무리 수정 하위 에이전트 | `9ba4e87`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 화면 마감 1차 | `.claude/worktrees/agent-abf2d17b1b9722197` | `worktree-agent-abf2d17b1b9722197` | `b7c141e` | Phase 5 1차 하위 에이전트 | `f604ecf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 화면 마감 2차 | `.claude/worktrees/agent-a5d00f6450473063b` | `worktree-agent-a5d00f6450473063b` | `f604ecf` | Phase 5 2차 하위 에이전트 | `95cc3f9`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 화면 마감 3차 | `.claude/worktrees/agent-a86e6e1377ce551fa` | `worktree-agent-a86e6e1377ce551fa` | `48d6880` | Phase 5 3차 하위 에이전트 | `4baa1bf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
-| 화면 마감 4차 A | `.claude/worktrees/p4-step1-reading-60f010` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5-a-message-59c5f2` | `5f7928a` | 4차 A 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 4차 B | `.claude/worktrees/p5-b-header-674ea3` | `feature/p5-b-header-674ea3` | `5f7928a` | 4차 B 세션(앱 관리) | `b61598f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 4차 C | `.claude/worktrees/p5-c-panel-3a57c5` | `feature/p5-c-panel-3a57c5` | `5f7928a` | 4차 C 세션(앱 관리) | `53ccca0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 4차 D | `.claude/worktrees/p5-d-composer-71d708` | `feature/p5-d-composer-71d708` | `5f7928a` | 4차 D 세션(앱 관리) | `a7e4f23`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 5차 A | `.claude/worktrees/p6-accounts-1710ba` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-a-message-9de520` | `63a5cf8` | 5차 A 세션(앱 관리) | `da36644`가 `main`에 합쳐짐(`ce21abe`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 5차 B | `.claude/worktrees/p5-d-composer-71d708` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-b-header-2b2cf9` | `63a5cf8` | 5차 B 세션(앱 관리) | `db57f62`가 `main`에 합쳐짐(`ce21abe`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 5차 C | `.claude/worktrees/p5-c-panel-3a57c5` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-c-panel-7e082c` | `63a5cf8` | 5차 C 세션(앱 관리) | `626fa94`가 `main`에 합쳐짐(`ce21abe`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 화면 마감 5차 D(통합) | `.claude/worktrees/p5r5-d-composer-e6d941` | `feature/p5r5-d-composer-e6d941` | `63a5cf8` | 5차 D 세션(앱 관리) | 통합본 `ce21abe`를 `main`에 합침. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 안티그래비티 프런트 작업 | `.claude/worktrees/anti-frontend` | `feature/anti-frontend` | `63a5cf8`(5차 기준 문서 커밋). 풀 리뉴얼 `733b93f`를 `main`에 넘긴 뒤 `main`에 `d3e9f98`, `4823bdf`가 더 들어갔으므로 다음 작업 전에 `git merge main`이 필요 | 사용자가 안티그래비티로 직접 진행(총괄이 `git worktree add`로 만듦) | 사용자가 작업을 끝내고 `main` 반영 여부를 정한 뒤, 커밋하지 않은 파일이 없을 때 사용자 확인을 받아 `git worktree remove`로 정리. 복구는 브랜치 `feature/anti-frontend`로 한다 |
-| 앱 설치·상단 바 수정 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/pwa-manifest-84ff18` | `733b93f` | 매니페스트 세션(앱 관리) | `d3e9f98`, `4823bdf`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 자동 방식 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-mode-353a49` | `3c63aea` | 자동 모드 세션(앱 관리) | `844df91`, `429cf75`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 자동 방식 2(진행자 판단) | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-coordinator-bc3c4e` | `f575ac2` | 진행자 판단 세션(앱 관리) | `8157fb3`, `1ec8364`, `8e13d24`가 `main`에 합쳐짐(`cd1dc51`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
-| 작업 진행 표시 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/live-progress-3fc4f2` | `9e15509` | 진행 표시 세션(앱 관리) | `4ecf53e`, `b7c5945`(`c7be08d`), `431969b`(`a6ce8d7`), `ff3ee89`(`d17a591`), `0715251`(`2dd76cf`)가 `main`에 합쳐짐(2026-12-03). 사용자 확인 뒤 앱 도구로 세션을 보관함(2026-12-03). 폴더는 앱이 다음 세션용으로 남겨 둠(브랜치 없이 분리된 상태). 브랜치 `feature/live-progress-3fc4f2`(`0715251`)는 남김 |
-| 화면 캡처 도구 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/screen-capture-fb0c0d` | `6564082` | 화면 캡처 세션(앱 관리) | `77fcfa5`, `612f9d3`, `b3fa123`가 `main`에 합쳐짐(`4910f49`, 2026-12-04, 재시작함). 사용자 확인 뒤 앱 도구로 세션을 보관함(2026-12-04). 폴더는 앱이 다음 세션용으로 남겨 둠. 브랜치 `feature/screen-capture-fb0c0d`(`b3fa123`)는 남김 |
-| 작업 중 컴퓨터 사용 | `.claude/worktrees/p5r5-d-composer-e6d941` | `feature/computer-use-work-8f3894` | `6812244` | 컴퓨터 사용 세션(앱 관리) | `359ea9d`가 `main`에 합쳐짐(`53ede16`, 2026-12-04, 재시작함). 남은 작업 없음. 사용자 확인 뒤 앱 도구로 세션을 보관한다. 브랜치는 남긴다 |
-| 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba` | `a7e4f23` | 계정 전환 세션(앱 관리) | `117e09a`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 기준 | `/path/to/quorum-studio` | `main` | `bbcb6e6` | 총괄 | 정리하지 않음(라이브 서비스가 이 폴더를 직접 읽음) |
+| 1 | `.claude/worktrees/p4-step1-reading-60f010` | `feature/p4-step1-reading-60f010`(2026-12-11 삭제) | `d33625e` | 1단계 세션(앱 관리) | `3eeed62`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 1(중복) | `.claude/worktrees/agent-a90adf97acd9ff3f5` | `worktree-agent-a90adf97acd9ff3f5` | `d33625e` | 중단한 하위 에이전트 | 커밋하지 않은 중복 작업(수정 9개, 새 파일 2개)이 남아 있어 보존. 2026-12-03 사용자가 정리 대상에서 제외 |
+| 2 | `.claude/worktrees/agent-a0ab3930fbf77f6f9` | `worktree-agent-a0ab3930fbf77f6f9`(2026-12-11 삭제) | `8a04ada` | 2단계 하위 에이전트 | `08039ff`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 3 | `.claude/worktrees/agent-a67375c57f3390a7e` | `worktree-agent-a67375c57f3390a7e`(2026-12-11 삭제) | `3dbc4c6` | 3단계 하위 에이전트 | `fac66a1`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 4 | `.claude/worktrees/agent-adb56a1e84c5ad337` | `worktree-agent-adb56a1e84c5ad337`(2026-12-11 삭제) | `88af879` | 4단계 하위 에이전트 | `9293b7f`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 마무리 | `.claude/worktrees/agent-ac80d3445e2132db3` | `worktree-agent-ac80d3445e2132db3`(2026-12-11 삭제) | `81d6b9c` | 마무리 수정 하위 에이전트 | `cffaeb0`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 1차 | `.claude/worktrees/agent-abf2d17b1b9722197` | `worktree-agent-abf2d17b1b9722197`(2026-12-11 삭제) | `85eb6b4` | Phase 5 1차 하위 에이전트 | `334cd52`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 2차 | `.claude/worktrees/agent-a5d00f6450473063b` | `worktree-agent-a5d00f6450473063b`(2026-12-11 삭제) | `334cd52` | Phase 5 2차 하위 에이전트 | `092e32b`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 3차 | `.claude/worktrees/agent-a86e6e1377ce551fa` | `worktree-agent-a86e6e1377ce551fa`(2026-12-11 삭제) | `3b0bc7c` | Phase 5 3차 하위 에이전트 | `1e36f92`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 `git worktree remove`로 정리. 브랜치는 남김 |
+| 화면 마감 4차 A | `.claude/worktrees/p4-step1-reading-60f010` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5-a-message-59c5f2`(2026-12-11 삭제) | `3f0a4ac` | 4차 A 세션(앱 관리) | `0496172`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 B | `.claude/worktrees/p5-b-header-674ea3` | `feature/p5-b-header-674ea3`(2026-12-11 삭제) | `3f0a4ac` | 4차 B 세션(앱 관리) | `ffba8b7`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 C | `.claude/worktrees/p5-c-panel-3a57c5` | `feature/p5-c-panel-3a57c5`(2026-12-11 삭제) | `3f0a4ac` | 4차 C 세션(앱 관리) | `0496172`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 4차 D | `.claude/worktrees/p5-d-composer-71d708` | `feature/p5-d-composer-71d708`(2026-12-11 삭제) | `3f0a4ac` | 4차 D 세션(앱 관리) | `e1f391e`이 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 5차 A | `.claude/worktrees/p6-accounts-1710ba` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-a-message-9de520`(2026-12-11 삭제) | `72edc21` | 5차 A 세션(앱 관리) | `6ddf671`가 `main`에 합쳐짐(`7ba6e0d`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 5차 B | `.claude/worktrees/p5-d-composer-71d708` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-b-header-2b2cf9`(2026-12-11 삭제) | `72edc21` | 5차 B 세션(앱 관리) | `eebf8fe`가 `main`에 합쳐짐(`7ba6e0d`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 5차 C | `.claude/worktrees/p5-c-panel-3a57c5` (앱이 남겨 둔 폴더를 다시 씀) | `feature/p5r5-c-panel-7e082c`(2026-12-11 삭제) | `72edc21` | 5차 C 세션(앱 관리) | `951dc41`가 `main`에 합쳐짐(`7ba6e0d`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 화면 마감 5차 D(통합) | `.claude/worktrees/p5r5-d-composer-e6d941` | `feature/p5r5-d-composer-e6d941`(2026-12-11 삭제) | `72edc21` | 5차 D 세션(앱 관리) | 통합본 `7ba6e0d`를 `main`에 합침. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 안티그래비티 프런트 작업 | `.claude/worktrees/anti-frontend` | `feature/anti-frontend` | `72edc21`(5차 기준 문서 커밋). 풀 리뉴얼 `bf5328d`를 `main`에 넘긴 뒤 `main`에 `37b8cc2`, `5649d6e`가 더 들어갔으므로 다음 작업 전에 `git merge main`이 필요 | 사용자가 안티그래비티로 직접 진행(총괄이 `git worktree add`로 만듦) | 사용자가 작업을 끝내고 `main` 반영 여부를 정한 뒤, 커밋하지 않은 파일이 없을 때 사용자 확인을 받아 `git worktree remove`로 정리. 복구는 브랜치 `feature/anti-frontend`로 한다 |
+| 앱 설치·상단 바 수정 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/pwa-manifest-84ff18`(2026-12-11 삭제) | `bf5328d` | 매니페스트 세션(앱 관리) | `37b8cc2`, `5649d6e`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 자동 방식 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-mode-353a49`(2026-12-11 삭제) | `e3c47eb` | 자동 모드 세션(앱 관리) | `54d880b`, `2dce00e`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 자동 방식 2(진행자 판단) | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/auto-coordinator-bc3c4e`(2026-12-11 삭제) | `b04b5fc` | 진행자 판단 세션(앱 관리) | `3ff30d8`, `e257de9`, `db40db9`가 `main`에 합쳐짐(`9f94737`). 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+| 작업 진행 표시 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/live-progress-3fc4f2`(2026-12-11 삭제) | `7bfe7a7` | 진행 표시 세션(앱 관리) | `2ba0a8f`, `723aad4`(`992ba90`), `27e5ab6`(`c784a7c`), `7206dc0`(`b8b4e7b`), `627fdc9`(`81d208a`)가 `main`에 합쳐짐(2026-12-03). 사용자 확인 뒤 앱 도구로 세션을 보관함(2026-12-03). 폴더는 앱이 다음 세션용으로 남겨 둠(브랜치 없이 분리된 상태). 브랜치 `feature/live-progress-3fc4f2`(`627fdc9`)는 남김 |
+| 화면 캡처 도구 | `.claude/worktrees/p5r5-d-composer-e6d941` (앱이 남겨 둔 폴더를 다시 씀) | `feature/screen-capture-fb0c0d`(2026-12-11 삭제) | `376152a` | 화면 캡처 세션(앱 관리) | `4744b4f`, `112d056`, `c478192`가 `main`에 합쳐짐(`bd9792c`, 2026-12-04, 재시작함). 사용자 확인 뒤 앱 도구로 세션을 보관함(2026-12-04). 폴더는 앱이 다음 세션용으로 남겨 둠. 브랜치 `feature/screen-capture-fb0c0d`(`c478192`)는 남김 |
+| 작업 중 컴퓨터 사용 | `.claude/worktrees/p5r5-d-composer-e6d941` | `feature/computer-use-work-8f3894`(2026-12-11 삭제) | `2344ce8` | 컴퓨터 사용 세션(앱 관리) | `b52c077`가 `main`에 합쳐짐(`30ef02b`, 2026-12-04, 재시작함). 남은 작업 없음. 사용자 확인 뒤 앱 도구로 세션을 보관한다. 브랜치는 남긴다 |
+| 계정 전환 | `.claude/worktrees/p6-accounts-1710ba` | `feature/p6-accounts-1710ba`(2026-12-11 삭제) | `e1f391e` | 계정 전환 세션(앱 관리) | `3d05554`가 `main`에 합쳐짐. 2026-12-03 사용자 확인 뒤 앱 도구로 세션 보관. 폴더는 앱이 새 세션용으로 남겨 둔 상태(브랜치에서 분리됨)이며 앱이 재사용하거나 스스로 정리한다. 브랜치는 남김 |
+
+### 2026-12-11 정리
+
+- 2026-12-04 뒤 저장소 기록 전체가 다시 쓰여(작성자 통일) 커밋 해시가 모두 바뀌었다. 이 문서와 `docs/phase5-polish.md`에 적힌 옛 해시를 새 `main`의 해시로 바꿨다. 대응은 작성 시각과 제목으로 했고, 제목이 바뀐 문서 커밋 19개는 작성 시각으로 맞췄다(옛 커밋 134개 모두 대응).
+- 옛 브랜치 23개를 지웠다. 지우기 전에 각 브랜치 끝 커밋과 파일 내용(tree)이 똑같은 커밋이 원격에 올라간 `main`에 있음을 하나씩 확인했다(브랜치→같은 내용의 `main` 커밋): `feature/auto-coordinator-bc3c4e`→`db40db9`, `feature/auto-mode-353a49`→`2dce00e`, `feature/computer-use-work-8f3894`→`b52c077`, `feature/live-progress-3fc4f2`→`81d208a`, `feature/p4-step1-reading-60f010`→`3eeed62`, `feature/p5-a-message-59c5f2`→`0496172`, `feature/p5-b-header-674ea3`→`ffba8b7`, `feature/p5-c-panel-3a57c5`→`0496172`, `feature/p5-d-composer-71d708`→`e1f391e`, `feature/p5r5-a-message-9de520`→`6ddf671`, `feature/p5r5-b-header-2b2cf9`→`eebf8fe`, `feature/p5r5-c-panel-7e082c`→`951dc41`, `feature/p5r5-d-composer-e6d941`→`7ba6e0d`, `feature/p6-accounts-1710ba`→`3d05554`, `feature/pwa-manifest-84ff18`→`5649d6e`, `feature/screen-capture-fb0c0d`→`c478192`, `worktree-agent-a0ab3930fbf77f6f9`→`08039ff`, `worktree-agent-a5d00f6450473063b`→`092e32b`, `worktree-agent-a67375c57f3390a7e`→`fac66a1`, `worktree-agent-a86e6e1377ce551fa`→`1e36f92`, `worktree-agent-abf2d17b1b9722197`→`334cd52`, `worktree-agent-ac80d3445e2132db3`→`cffaeb0`, `worktree-agent-adb56a1e84c5ad337`→`9293b7f`.
+- 남긴 브랜치:
+  - `feature/anti-frontend`: 안티그래비티용 작업 사본 `.claude/worktrees/anti-frontend`에서 쓰고 있다. 내용은 `main`의 `fd93e1e`와 같다. 사본을 치울지는 사용자 확인 뒤 정한다.
+  - `worktree-agent-a90adf97acd9ff3f5`: 사본에 커밋하지 않은 변경이 있어 보존한다.
+- 작업 사본 폴더는 지우지 않았다. 앱이 남겨 둔 `.claude/worktrees/p5r5-d-composer-e6d941`은 브랜치에서 떼어 놓았다(detached HEAD).
 
 ## 진행 기록
 
-- 1단계: `036995f`를 `main`에 합치고 라이브를 재시작했다. 테스트 72/72.
+- 1단계: `3eeed62`를 `main`에 합치고 라이브를 재시작했다. 테스트 72/72.
 - 2단계로 넘기는 작은 손질: 통합 검색의 "실행 · 변경 파일" 결과 제목(`.run-search-result-title`)은 아직 300자 요청문이 굵은 글씨 덩어리로 나온다. 메시지 조각처럼 보통 굵기 3줄로 줄인다.
-- 2단계: `068a3d3`, `603e3ee`를 `main`에 합치고 라이브를 재시작했다. 테스트 87/87. 빈 임시 데이터의 새 방에서 코덱·클로·안티 진행자에게 한 건씩 실제로 보내 `brief`가 저장되는 것을 확인했다. 기존 방은 다음 실행부터 보드가 채워진다.
+- 2단계: `5387cef`, `08039ff`를 `main`에 합치고 라이브를 재시작했다. 테스트 87/87. 빈 임시 데이터의 새 방에서 코덱·클로·안티 진행자에게 한 건씩 실제로 보내 `brief`가 저장되는 것을 확인했다. 기존 방은 다음 실행부터 보드가 채워진다.
 - 2단계에서 확인하지 못한 것: 실제 `승인 필요` 배지 흐름, 재시작으로 끊긴 실행이 보드에 반영되는지.
-- 3단계: `d805305`, `5d62d90`을 `main`에 합치고 라이브를 재시작했다. 테스트 105/105. 미리보기에서 빠른 답변 채움, 연결 실패 안내와 `다시 시도`를 다크·라이트로 확인했다. 승인 카드와 `계속 허용한 도구` 목록은 MCP 요청만 보내는 가짜 CLI로 확인했다(모델 호출 없음).
+- 3단계: `e44ae8b`, `fac66a1`을 `main`에 합치고 라이브를 재시작했다. 테스트 105/105. 미리보기에서 빠른 답변 채움, 연결 실패 안내와 `다시 시도`를 다크·라이트로 확인했다. 승인 카드와 `계속 허용한 도구` 목록은 MCP 요청만 보내는 가짜 CLI로 확인했다(모델 호출 없음).
 - 3단계에서 확인하지 못한 것: 실제 CLI의 MCP 승인 요청으로 `계속 허용`이 동작하는지, 컴퓨터 사용 승인 카드, `timeout`·`session`·`approval` 실패의 실제 화면, 실제 모델이 `questionOptions`를 내는 품질.
-- 4단계: `260d6cf`, `87efdf2`를 `main`에 합치고 라이브를 재시작했다. 테스트 123/123. 미리보기에서 논의 모드와 작업 모드의 의견 접힘을 다크·라이트로 확인했고, 빈 임시 데이터에서 실제 CLI로 세 명을 부른 논의 한 건이 의견 2건과 결론을 남기는 것을 확인했다.
+- 4단계: `18ee595`, `9293b7f`를 `main`에 합치고 라이브를 재시작했다. 테스트 123/123. 미리보기에서 논의 모드와 작업 모드의 의견 접힘을 다크·라이트로 확인했고, 빈 임시 데이터에서 실제 CLI로 세 명을 부른 논의 한 건이 의견 2건과 결론을 남기는 것을 확인했다.
 - 4단계에서 알게 된 것: 계획을 세울 때 소음으로 본 "길게 쌓이는 참여자 의견"은 예전 버전이 남긴 메시지였다. 지금 논의 모드는 의견을 화면에 내지 않으므로, 이 단계는 숨겨져 있던 의견을 접어서 볼 수 있게 하고 계획·작업 모드의 첫 의견을 접는 것으로 범위를 바꿨다.
 - 4단계에서 확인하지 못한 것: 실제 세션이 있는 방에 폴더를 붙였을 때의 화면 흐름(테스트로만 확인), 실제 CLI의 계획·작업 모드 접힘.
-- 마무리 수정: `9ba4e87`을 `main`에 합치고 라이브를 재시작했다. 테스트 130/130. 4단계 뒤 남았던 작은 문제 여섯 건을 고쳤다.
+- 마무리 수정: `cffaeb0`을 `main`에 합치고 라이브를 재시작했다. 테스트 130/130. 4단계 뒤 남았던 작은 문제 여섯 건을 고쳤다.
   - 탭 제목은 `public/page-title.js`의 `pageTitle()`로 지금 방 기준으로 매번 계산한다. 라이브에서 방 네 개를 차례로 바꿔 제목이 따라오는 것을 확인했다.
   - 의견 묶음이 붙은 결론에서는 `의견을 보탠 참여자` 줄을 숨긴다. `opinionGroups`의 묶음에 결론 위치 `conclusion`(없으면 -1)이 추가됐다(화면 계산용, 저장하지 않음).
   - `entry.unparsed` (선택, `true`): 진행자 메시지(`coordinator`)의 형식을 읽지 못했을 때 서버가 남긴다. 화면은 이 메시지를 결론으로 보지 않아 앞의 의견을 접지 않는다. 표시가 없는 예전 메시지는 그대로 접힌다.
