@@ -37,6 +37,124 @@ export function createAccountController({
   }
 
   const liveKey = (id, profileId) => `${id}:${profileId || 'default'}`;
+  const antigravityKey = liveKey('anti');
+  const antigravityPath = '/api/accounts/anti/login';
+
+  async function updateAntigravityLogin(action = '', code = '') {
+    const live = loginLive[antigravityKey] ||= {};
+    if (live.busy) return;
+    clearTimeout(live.timer);
+    const request = live.request = (live.request || 0) + 1;
+    const polling = action === 'status';
+    if (!polling) {
+      live.busy = true;
+      live.error = '';
+      if (!action) Object.assign(live, { status: 'pending', url: '', submitted: false, draft: '' });
+      if (action === 'code') live.draft = '';
+      renderConnections();
+    }
+    let changed = !polling;
+    try {
+      const result = await api(antigravityPath + (action ? '/' + action : ''), {
+        ...(live.sessionId && { sessionId: live.sessionId }),
+        ...(action === 'code' && { code }),
+      });
+      if (request !== live.request) return;
+      changed ||= live.status !== result.status || live.url !== result.url || live.submitted !== result.submitted;
+      if (result.url && !live.url) setAccountFocus('antigravity-google-link');
+      Object.assign(live, result);
+      if (live.status === 'done') {
+        await refreshConnections(true, false, { agent: 'anti' });
+        showAppToast({ kind: 'done', title: people.anti.product, body: t('account.loginDone', { agent: people.anti.product }) });
+      }
+    } catch (error) {
+      if (request !== live.request) return;
+      live.error = error.message;
+      if (polling || error.status === 404 || !action) live.status = 'error';
+      changed = true;
+    } finally {
+      if (request === live.request) {
+        live.busy = false;
+        if (live.status === 'pending') live.timer = setTimeout(() => updateAntigravityLogin('status'), 1500);
+        else live.draft = '';
+        if (changed) renderConnections();
+      }
+    }
+  }
+
+  function clearAntigravityDraft() {
+    const live = loginLive[antigravityKey];
+    if (live) live.draft = '';
+    const input = $('connection-dialog')?.querySelector('[data-focus-key="antigravity-code"]');
+    if (input) input.value = '';
+  }
+
+  function renderAntigravityLogin(local) {
+    const box = node('div', 'account-login');
+    if (!local) {
+      box.append(node('p', 'field-hint', t('account.antigravityLocal')));
+      return box;
+    }
+    const live = loginLive[antigravityKey] || {};
+    const pending = live.status === 'pending';
+    const hasCodeField = pending && live.url && !live.submitted;
+    const cancel = () => {
+      const item = button('secondary', t('account.antigravityCancel'), () => updateAntigravityLogin('cancel'));
+      item.disabled = live.busy;
+      return item;
+    };
+    if (!pending) {
+      const actions = node('div', 'account-actions');
+      actions.append(button('secondary', t('account.antigravityStart'), () => updateAntigravityLogin()));
+      box.append(actions);
+    }
+    const message = live.error || (hasCodeField ? t('account.antigravityInstructions') : {
+      pending: live.submitted ? t('account.antigravityVerifying') : t('account.openingLogin'),
+      expired: t('account.antigravityExpired'),
+      error: t('account.antigravityError'),
+    }[live.status]);
+    if (message) {
+      const error = live.error || ['expired', 'error'].includes(live.status);
+      const status = node('p', 'account-login-live' + (error ? ' is-error' : ''), message);
+      status.setAttribute('role', error ? 'alert' : 'status');
+      box.append(status);
+    }
+    if (hasCodeField) {
+      const google = node('a', 'connection-link', t('account.antigravityOpenGoogle'));
+      google.href = live.url;
+      google.target = '_blank';
+      google.rel = 'noopener noreferrer';
+      box.append(focusKey(google, 'antigravity-google-link'));
+      const form = node('form', 'account-form');
+      const label = node('label', 'field', t('account.antigravityCode'));
+      const input = node('input');
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.maxLength = 1024;
+      input.required = true;
+      input.disabled = live.busy;
+      input.value = live.draft || '';
+      input.addEventListener('input', () => { live.draft = input.value; });
+      label.append(focusKey(input, 'antigravity-code'));
+      const actions = node('div', 'account-actions');
+      const submit = node('button', 'primary', t('account.antigravitySubmit'));
+      submit.type = 'submit';
+      submit.disabled = live.busy;
+      actions.append(submit, cancel());
+      form.append(label, actions);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        updateAntigravityLogin('code', input.value);
+      });
+      box.append(form);
+    } else if (pending && live.sessionId) {
+      const actions = node('div', 'account-actions');
+      actions.append(cancel());
+      box.append(actions);
+    }
+    return box;
+  }
 
   function stopLoginPolling() {
     if (loginPollTimer) {
@@ -229,6 +347,8 @@ export function createAccountController({
     variableSubject,
     profileStatus,
     stopLoginPolling,
+    clearAntigravityDraft,
+    renderAntigravityLogin,
     startOneClickLogin,
     accountAction,
     switchProfile,

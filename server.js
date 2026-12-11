@@ -13,7 +13,9 @@ import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
-import { connections, profileProbe, runProvider, startBrowserLogin } from './lib/providers.js';
+import {
+  connections, continueAntigravityLogin, profileProbe, runProvider, startAntigravityLogin, startBrowserLogin, stopAntigravityLogin,
+} from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
 import { resolveContinuation } from './lib/task-continuation.js';
@@ -610,9 +612,11 @@ server.on('request', async (req, res) => {
     // 로컬 요청은 화면 인증(헤더 토큰, GET은 읽기 표)이 있어야 /api/*를 엽니다. Host·Origin 헤더는 누구나 꾸밀 수 있어서 이것만으로는 막지 못합니다.
     // 일부 경로 정규식이 대소문자를 가리지 않으므로(/i) 소문자로 바꿔 판정합니다.
     const apiPath = url.pathname.toLowerCase();
-    if (isDirectLocal && apiPath.startsWith('/api/')) {
+    let localAccess;
+    if (isDirectLocal && apiPath.startsWith('/api/') && url.pathname !== '/api/version') {
       if (url.pathname.startsWith('/api/local-auth/')) return await handleLocalAuth(req, res, url);
-      if (url.pathname !== '/api/version' && !localAuth.authorize(req, url)) {
+      localAccess = localAuth.authorize(req, url);
+      if (!localAccess) {
         return json(res, 401, { error: '이 창은 아직 Quorum에 연결되지 않았습니다. 맥에 띄운 코드로 연결하세요.', localAuthRequired: true });
       }
     }
@@ -772,6 +776,21 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/computer/status') {
       if (!computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
       return json(res, 200, await computer.status({ refresh: url.searchParams.get('refresh') === 'yes' }));
+    }
+
+    const antiLogin = /^\/api\/accounts\/anti\/login(?:\/(status|code|cancel))?$/u.exec(url.pathname);
+    if (antiLogin) {
+      if (req.method !== 'POST') throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!isDirectLocal) throw errorWith(403, 'Antigravity 로그인은 이 Mac의 Quorum에서 진행하세요.');
+      const [, action] = antiLogin;
+      const input = await body(req, 4096);
+      const owner = localAccess.device.id;
+      if (!action || action === 'code') checkAgentIdle('anti', '로그인');
+      const result = action
+        ? continueAntigravityLogin(owner, action, input)
+        : await startAntigravityLogin(owner, emptyWorkspace);
+      if (result.status === 'done') accountsChanged('anti');
+      return json(res, 200, result);
     }
 
     const accountRoute = /^\/api\/accounts(?:\/([a-z]+)\/(profiles|activate|login)(?:\/([a-z0-9-]{1,40})\/(rename|delete))?)?$/u.exec(url.pathname);
@@ -1833,6 +1852,7 @@ async function shutdown() {
   shuttingDown = true;
   remote?.shutdown();
   localAuth.close();
+  stopAntigravityLogin();
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
   const browsersClosed = browser?.closeAll();

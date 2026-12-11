@@ -4316,6 +4316,7 @@ const loginLive = {};
 
 const {
   focusKey, withObject, variableSubject, profileStatus, stopLoginPolling,
+  clearAntigravityDraft, renderAntigravityLogin,
   startOneClickLogin, accountAction, switchProfile, accountForm, textField, renderLoginLiveBox,
 } = createAccountController({
   $,
@@ -4669,8 +4670,10 @@ function renderConnections() {
       }
     }
     // 계정 전환을 지원하는 CLI는 계정 목록에서 프로필별 로그인 명령을 안내합니다.
-    if (!link?.loggedIn && link?.installed && !link.accountSwitch?.supported) {
-      const commands = { claude: 'claude auth login', codex: 'codex login', anti: './.tools/agy acp --login' };
+    if (id === 'anti' && link?.installed && !link.loggedIn) {
+      li.append(renderAntigravityLogin(!remoteUi.isRemoteClient()));
+    } else if (!link?.loggedIn && link?.installed && !link.accountSwitch?.supported) {
+      const commands = { claude: 'claude auth login', codex: 'codex login' };
       const box = node('div', 'account-login');
       box.append(node('code', '', commands[id]));
       const actions = node('div', 'account-actions');
@@ -5749,6 +5752,7 @@ for (const btn of document.querySelectorAll('#locale-switcher .locale-opt')) {
 }
 $('connection-dialog')?.addEventListener('close', () => {
   stopLoginPolling();
+  clearAntigravityDraft();
   billingEditAgent = '';
 });
 applyI18n();

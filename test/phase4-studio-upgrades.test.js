@@ -100,6 +100,67 @@ exit 0
   assert.equal(res.url, 'https://claude.ai/oauth/authorize?code=test-123');
 });
 
+test('Quorum can complete and cancel Antigravity terminal sign-in without exposing the code', async t => {
+  const data = await mkdtemp(join(tmpdir(), 'quorum-antigravity-login-'));
+  const bin = join(data, 'fake-agy');
+  const googleUrl = 'https://accounts.google.com/o/oauth2/auth?state=fixture';
+  const fixtureCode = '4/fixture-code';
+  await writeFile(bin, String.raw`#!/bin/sh
+test "$*" = 'acp --login' || exit 2
+printf '%s\n' 'https://other.example/oauth' 'https://accounts.google.com/unrelated'
+printf '%s\n' '${googleUrl}'
+IFS= read -r code
+printf '%s\n' "$code"
+test "$code" = '${fixtureCode}'
+`, { mode: 0o755 });
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, PORT: '0', HABLYU_DATA_DIR: data, AGY_BIN: bin, QUORUM_NO_OS_NOTIFY: '1' },
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await exit;
+    await rm(data, { recursive: true, force: true });
+  });
+  const [output] = await once(child.stdout, 'data');
+  const base = output.toString().match(/http:\/\/127\.0\.0\.1:\d+/u)[0];
+  const path = base + '/api/accounts/anti/login';
+  const headers = { origin: base, 'content-type': 'application/json' };
+  const request = (action, payload = {}) => fetch(path + action, {
+    method: 'POST', headers, body: JSON.stringify(payload),
+  });
+  const start = async () => {
+    const response = await request('');
+    assert.equal(response.status, 200);
+    const { sessionId } = await response.json();
+    assert.ok(sessionId);
+    return { sessionId };
+  };
+  const until = async (session, passes) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const state = await request('/status', session).then(response => response.json());
+      if (passes(state)) return state;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('Antigravity login status did not update');
+  };
+
+  assert.equal((await quorumRawFetch(path, { method: 'POST', headers, body: '{}' })).status, 401);
+  const session = await start();
+  assert.deepEqual(await start(), session);
+  assert.equal((await request('/status', { sessionId: 'wrong-session' })).status, 404);
+  const ready = await until(session, state => Boolean(state.url));
+  assert.equal(ready.url, googleUrl);
+  assert.equal((await request('/code', { ...session, code: fixtureCode + '\nextra-line' })).status, 400);
+  assert.equal((await request('/code', { ...session, code: fixtureCode })).status, 200);
+  assert.deepEqual(await until(session, state => state.status === 'done'), { ...session, status: 'done', url: '', submitted: true });
+
+  const next = await start();
+  assert.notEqual(next.sessionId, session.sessionId);
+  const cancelled = await request('/cancel', next).then(response => response.json());
+  assert.deepEqual(cancelled, { ...next, status: 'cancelled', url: '', submitted: false });
+});
+
 test('HTTP server exposes locale, billing, login, preview CSP, and new static assets', async t => {
   const data = await mkdtemp(join(tmpdir(), 'quorum-phase4-http-'));
   const bin = join(data, 'fake-codex');
