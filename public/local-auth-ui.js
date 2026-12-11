@@ -109,7 +109,7 @@ export function createLocalAuthGate({ onConnected = () => location.reload() } = 
       const nodes = [];
       codeFileCommand(result.codeFile).split('/').forEach((part, index) => {
         if (index) nodes.push('/', document.createElement('wbr'));
-        nodes.push(part);
+        if (part) nodes.push(el('span', 'local-auth-seg', part));
       });
       commandText.replaceChildren(...nodes);
       if (result.dialog) {

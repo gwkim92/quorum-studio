@@ -19,9 +19,10 @@ function commandCode(parts) {
   parts.forEach((value, index) => {
     if (index) code.append(' ');
     const arg = el('span', value.length > 24 ? 'project-mcp-arg is-long' : 'project-mcp-arg');
+    // 경로 조각은 끊지 않는 묶음으로 두어 하이픈 뒤에서 줄이 바뀌지 않게 합니다.
     value.split('/').forEach((part, partIndex) => {
       if (partIndex) arg.append('/', document.createElement('wbr'));
-      arg.append(part);
+      if (part) arg.append(el('span', 'project-mcp-seg', part));
     });
     code.append(arg);
   });
@@ -61,9 +62,10 @@ export function reviewGate({ total, seen, atEnd }) {
   if (atEnd || total < 1) return { ready: true, message: '' };
   return {
     ready: false,
-    message: total > 1
-      ? `서버 ${total}개 중 ${Math.min(seen, total)}개만 보입니다. 목록을 아래까지 확인하세요.`
-      : '명령이 다 보이지 않습니다. 목록을 아래까지 확인하세요.',
+    // "N개 중 M개"는 아직 다 보지 못한 서버가 있을 때만 씁니다. 서버는 다 보였지만 아래 내용이 남았으면 그렇게 말합니다.
+    message: total > 1 && seen < total
+      ? `서버 ${total}개 중 ${seen}개만 보입니다. 목록을 아래까지 확인하세요.`
+      : '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.',
   };
 }
 
@@ -118,7 +120,7 @@ export function createProjectMcpController({ api, container, route }) {
     const signature = roomId + ':' + info.hash;
     if (container.dataset.signature === signature && !container.hidden) return;
     container.dataset.signature = signature;
-    const card = el('div', 'mcp-permission project-mcp-card');
+    const card = el('div', info.changed ? 'mcp-permission project-mcp-card is-changed' : 'mcp-permission project-mcp-card');
     card.setAttribute('role', 'group');
     const shape = approvalShape(info.servers);
 

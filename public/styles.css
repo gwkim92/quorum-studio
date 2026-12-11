@@ -2744,7 +2744,12 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission p.project-mcp-names { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }
 .project-mcp-head p { word-break: keep-all; }
 .mcp-permission p.project-mcp-lead { margin-top: 5px; font-size: 13px; line-height: 1.5; color: var(--body); }
-.mcp-permission p.project-mcp-changed { display: flex; align-items: flex-start; gap: 6px; margin-top: 5px; font-size: 13px; line-height: 1.5; color: var(--body); }
+.mcp-permission p.project-mcp-changed { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding: 6px 9px; font-size: 13px; line-height: 1.5; color: var(--ink); background: var(--red-wash, rgba(201, 59, 59, .08)); border: 1px solid var(--red-border); border-radius: 7px; }
+/* 설정이 바뀐 카드는 처음 카드(호박색)와 다른 빨강 계열 표시를 씁니다. */
+.project-mcp-card.is-changed { border-color: var(--red-border); border-left-color: var(--red); }
+.project-mcp-card.is-changed .mcp-badge { color: var(--red); background: var(--red-wash, rgba(201, 59, 59, .08)); border-color: var(--red-border); }
+.project-mcp-card.is-changed .project-mcp-warn-icon { color: var(--red); }
+.project-mcp-seg, .local-auth-seg { white-space: nowrap; }
 .project-mcp-warn-icon { flex: none; margin-top: 3px; color: var(--amber); }
 /* 목록과 아래 흐림 띠. 흐림 띠는 아래에 더 있을 때만 보입니다. */
 .project-mcp-scroll-wrap { position: relative; flex: 0 1 auto; display: flex; flex-direction: column; min-height: 104px; }
@@ -2756,7 +2761,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission p.project-mcp-review { flex: 1 1 220px; margin: 0; font-size: 13px; line-height: 1.45; color: var(--body); }
 .mcp-permission p.project-mcp-review.is-nudged { color: var(--ink); font-weight: 650; }
 /* 다 보기 전의 승인 단추: 눌러도 승인되지 않고 목록을 내려 보여 줍니다. 흐리게만 하지 않고 테두리 단추로 바꿔 글자 대비를 유지합니다. */
-.project-mcp-card .primary.is-gated { background: var(--surface-2); color: var(--body); border: 1px dashed var(--line-strong); cursor: not-allowed; }
+.project-mcp-card .primary.is-gated { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--line-strong); cursor: not-allowed; }
 .project-mcp-foot .form-error:empty { display: none; }
 .project-mcp-card .mcp-permission-actions { margin-left: auto; }
 .project-mcp-list { display: grid; gap: 10px; margin: 2px 0 6px; padding: 0; list-style: none; }

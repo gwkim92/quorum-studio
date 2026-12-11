@@ -384,13 +384,13 @@ test('project MCP card: approval stays off until every server has been in view',
   // 둘째 서버 끝이 보여도 파일 줄까지 남아 있으면 아직입니다.
   gate = tracker.update({ itemBottoms: [150, 330], viewBottom: 340, scrollHeight: 360 });
   assert.equal(gate.ready, false);
-  assert.match(gate.message, /2개 중 2개/u);
+  assert.equal(gate.message, '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.', 'never says "2 of 2 only"');
 
   // 맨 아래까지 보면 켜지고, 다시 위로 올려도 꺼지지 않습니다.
   assert.equal(tracker.update({ itemBottoms: [150, 330], viewBottom: 358, scrollHeight: 360 }).ready, true);
   assert.equal(tracker.update({ itemBottoms: [150, 330], viewBottom: 200, scrollHeight: 360 }).ready, true);
 
   // 서버 하나라도 명령이 잘리면 같은 규칙입니다.
-  assert.deepEqual(createReviewTracker(1).update({ itemBottoms: [300], viewBottom: 150, scrollHeight: 320 }), { ready: false, message: '명령이 다 보이지 않습니다. 목록을 아래까지 확인하세요.' });
+  assert.deepEqual(createReviewTracker(1).update({ itemBottoms: [300], viewBottom: 150, scrollHeight: 320 }), { ready: false, message: '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.' });
   assert.equal(reviewGate({ total: 0, seen: 0, atEnd: false }).ready, true);
 });
