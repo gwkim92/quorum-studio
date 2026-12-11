@@ -153,7 +153,7 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
   - 브랜치 `feature/anti-frontend`(`c269fda`, 내용은 `main`의 `fd93e1e`와 같음)와 `worktree-agent-a90adf97acd9ff3f5`(`ee8efa4`, 내용은 `d33625e`와 같음)를 지웠다.
   - 작업 사본 `agent-a90adf97acd9ff3f5`, `anti-frontend`, `p5-c-panel-3a57c5`, `p5-d-composer-71d708`을 `git worktree remove`로 지웠다. 폴더가 이미 없던 사본 기록 3개(`p6-accounts-1710ba`, `p4-step1-reading-60f010`, `p5-b-header-674ea3`)는 `git worktree prune`으로 치웠다.
   - `agent-a90adf97acd9ff3f5`에 커밋하지 않은 변경(파일 11개, 12-03에 중단한 하위 에이전트의 1단계 중복 작업)은 지우기 전에 `git stash`로 남겼다(`stash@{0}`). 1단계 결과는 이미 `3eeed62`로 합쳐져 있다.
-- 남긴 것: `.claude/worktrees/p5r5-d-composer-e6d941`. 아직 보관하지 않은 컴퓨터 사용 세션이 이 폴더를 쓰고 있다(브랜치 없이 detached HEAD).
+- 마지막으로 사용자 확인 뒤 컴퓨터 사용 세션을 앱 도구로 보관하고, 남은 작업 사본 `.claude/worktrees/p5r5-d-composer-e6d941`(커밋하지 않은 변경 없음)을 `git worktree remove`로 지웠다. 이제 작업 사본은 기준 폴더 하나, 브랜치는 `main` 하나다.
 
 ## 진행 기록
 
