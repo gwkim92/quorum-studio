@@ -2,7 +2,7 @@
 // 경로 없이 작업 폴더 코드를 실행하는 프로젝트 MCP 설정의 경고와 해시.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -241,6 +241,15 @@ rl.on('line', line => {
     const result = await run(rawInput);
     assert.deepEqual([result.outcome, result.asked.length], ['no', 1], JSON.stringify(rawInput));
     assert.equal(result.asked[0].kind, 'shell');
+    // 이번만 허용할 수 있는 요청이다(승인 기억 키 없음). 실행 폴더가 다르면 그 폴더를 따로 싣는다.
+    // 밖의 절대 경로를 글자로 적은 명령은 일반 승인 명령이라 똑같은 명령에 한해 계속 허용할 수 있다.
+    if (rawInput.command.startsWith('cat /')) {
+      assert.equal(result.asked[0].toolId, `run:${rawInput.command}`);
+      continue;
+    }
+    assert.equal('toolId' in result.asked[0], false, JSON.stringify(rawInput));
+    assert.ok(['outside', 'cwd-other', 'cwd-unknown'].includes(result.asked[0].onceReason), JSON.stringify(rawInput));
+    if (rawInput.Cwd === outside && !rawInput.cwd) assert.equal(result.asked[0].runDir, await realpath(outside));
   }
   // 전체 권한에서는 이전처럼 차단 목록만 적용합니다.
   const full = await run({ command: 'cat out/note.txt' }, { fullAccess: true });
