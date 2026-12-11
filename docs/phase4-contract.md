@@ -149,10 +149,11 @@ env -u HABLYU_DATA_DIR QUORUM_DATA_DIR="$PREVIEW_DATA" PORT=4391 \
 
 - 2026-12-04 뒤 저장소 기록 전체가 다시 쓰여(작성자 통일) 커밋 해시가 모두 바뀌었다. 이 문서와 `docs/phase5-polish.md`에 적힌 옛 해시를 새 `main`의 해시로 바꿨다. 대응은 작성 시각과 제목으로 했고, 제목이 바뀐 문서 커밋 19개는 작성 시각으로 맞췄다(옛 커밋 134개 모두 대응).
 - 옛 브랜치 23개를 지웠다. 지우기 전에 각 브랜치 끝 커밋과 파일 내용(tree)이 똑같은 커밋이 원격에 올라간 `main`에 있음을 하나씩 확인했다(브랜치→같은 내용의 `main` 커밋): `feature/auto-coordinator-bc3c4e`→`db40db9`, `feature/auto-mode-353a49`→`2dce00e`, `feature/computer-use-work-8f3894`→`b52c077`, `feature/live-progress-3fc4f2`→`81d208a`, `feature/p4-step1-reading-60f010`→`3eeed62`, `feature/p5-a-message-59c5f2`→`0496172`, `feature/p5-b-header-674ea3`→`ffba8b7`, `feature/p5-c-panel-3a57c5`→`0496172`, `feature/p5-d-composer-71d708`→`e1f391e`, `feature/p5r5-a-message-9de520`→`6ddf671`, `feature/p5r5-b-header-2b2cf9`→`eebf8fe`, `feature/p5r5-c-panel-7e082c`→`951dc41`, `feature/p5r5-d-composer-e6d941`→`7ba6e0d`, `feature/p6-accounts-1710ba`→`3d05554`, `feature/pwa-manifest-84ff18`→`5649d6e`, `feature/screen-capture-fb0c0d`→`c478192`, `worktree-agent-a0ab3930fbf77f6f9`→`08039ff`, `worktree-agent-a5d00f6450473063b`→`092e32b`, `worktree-agent-a67375c57f3390a7e`→`fac66a1`, `worktree-agent-a86e6e1377ce551fa`→`1e36f92`, `worktree-agent-abf2d17b1b9722197`→`334cd52`, `worktree-agent-ac80d3445e2132db3`→`cffaeb0`, `worktree-agent-adb56a1e84c5ad337`→`9293b7f`.
-- 남긴 브랜치:
-  - `feature/anti-frontend`: 안티그래비티용 작업 사본 `.claude/worktrees/anti-frontend`에서 쓰고 있다. 내용은 `main`의 `fd93e1e`와 같다. 사본을 치울지는 사용자 확인 뒤 정한다.
-  - `worktree-agent-a90adf97acd9ff3f5`: 사본에 커밋하지 않은 변경이 있어 보존한다.
-- 작업 사본 폴더는 지우지 않았다. 앱이 남겨 둔 `.claude/worktrees/p5r5-d-composer-e6d941`은 브랜치에서 떼어 놓았다(detached HEAD).
+- 같은 날 사용자 확인 뒤 남은 것도 정리했다.
+  - 브랜치 `feature/anti-frontend`(`c269fda`, 내용은 `main`의 `fd93e1e`와 같음)와 `worktree-agent-a90adf97acd9ff3f5`(`ee8efa4`, 내용은 `d33625e`와 같음)를 지웠다.
+  - 작업 사본 `agent-a90adf97acd9ff3f5`, `anti-frontend`, `p5-c-panel-3a57c5`, `p5-d-composer-71d708`을 `git worktree remove`로 지웠다. 폴더가 이미 없던 사본 기록 3개(`p6-accounts-1710ba`, `p4-step1-reading-60f010`, `p5-b-header-674ea3`)는 `git worktree prune`으로 치웠다.
+  - `agent-a90adf97acd9ff3f5`에 커밋하지 않은 변경(파일 11개, 12-03에 중단한 하위 에이전트의 1단계 중복 작업)은 지우기 전에 `git stash`로 남겼다(`stash@{0}`). 1단계 결과는 이미 `3eeed62`로 합쳐져 있다.
+- 남긴 것: `.claude/worktrees/p5r5-d-composer-e6d941`. 아직 보관하지 않은 컴퓨터 사용 세션이 이 폴더를 쓰고 있다(브랜치 없이 detached HEAD).
 
 ## 진행 기록
 
