@@ -1891,6 +1891,13 @@ function renderMcpPermissions(container, taskId) {
     } else if (request.kind === 'computer') {
       titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.tool));
+    } else if (commandKinds[request.kind]) {
+      // 명령은 잘라 보이지 않습니다. 계속 허용하면 이 문자열과 똑같은 명령만 다시 묻지 않습니다.
+      titleRow.append(node('strong', '', agent + '의 ' + commandKinds[request.kind] + ' 요청'));
+      info.append(titleRow, node('code', 'mcp-tool-name mcp-command', request.tool));
+      info.append(node('p', 'field-hint', request.rememberable === true
+        ? '계속 허용하면 이 방에서 위 명령과 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
+        : '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
     } else {
       titleRow.append(node('strong', '', agent + '의 MCP 실행 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));
@@ -1958,13 +1965,24 @@ function renderMcpPermissions(container, taskId) {
     // 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보입니다. 컴퓨터 사용과 이름 없는 도구는 이번만 허용합니다.
     if (request.rememberable === true && request.kind !== 'computer') {
       const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
-      remember.title = '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 같은 도구 실행을 묻지 않습니다.';
+      remember.title = commandKinds[request.kind]
+        ? '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 똑같은 명령을 묻지 않습니다.'
+        : '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 같은 도구 실행을 묻지 않습니다.';
       actions.append(remember);
     }
     actions.append(button('primary', '이번만 허용', () => decide(true)));
     card.append(info, actions);
     return card;
   }));
+}
+
+// 명령 실행·백그라운드 서버 요청의 카드 제목입니다.
+const commandKinds = { shell: '명령 실행', daemon: '백그라운드 서버 실행' };
+
+// 계속 허용 목록의 표시 이름입니다. 명령은 키 앞의 구분자(run:, bg:)를 떼고 명령 전체를 보입니다.
+function allowedToolLabel(item) {
+  const command = /^(?:run|bg):(.+)$/su.exec(String(item.tool || ''))?.[1];
+  return item.server + ' / ' + (command || item.tool);
 }
 
 function renderMcpAllowed() {
@@ -1983,7 +2001,7 @@ function renderMcpAllowed() {
     const li = node('li', 'mcp-allowed-item');
     const info = node('div', 'mcp-allowed-info');
     const agent = people[item.agent]?.name || '참여자';
-    info.append(node('span', 'mcp-allowed-agent', agent), node('code', 'mcp-tool-name', item.server + ' / ' + item.tool));
+    info.append(node('span', 'mcp-allowed-agent', agent), node('code', 'mcp-tool-name', allowedToolLabel(item)));
     const key = JSON.stringify([item.agent, item.server, item.tool]);
     const release = button('member-reset', '허용 해제', async () => {
       release.disabled = true;
@@ -2000,7 +2018,7 @@ function renderMcpAllowed() {
       }
     });
     release.dataset.key = key;
-    release.setAttribute('aria-label', `${agent}의 ${item.server} / ${item.tool} 계속 허용 해제`);
+    release.setAttribute('aria-label', `${agent}의 ${allowedToolLabel(item)} 계속 허용 해제`);
     li.append(info, release);
     return li;
   }));

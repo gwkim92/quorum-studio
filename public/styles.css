@@ -2733,6 +2733,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
   border-radius: 5px;
   padding: 1px 6px;
 }
+/* 명령 승인 카드는 명령 전체를 자르지 않고 줄을 바꿔 보입니다. 아주 긴 명령은 카드 안에서 스크롤합니다. */
+.mcp-tool-name.mcp-command { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+.mcp-allowed-info .mcp-tool-name { overflow-wrap: anywhere; }
 .mcp-permission-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .mcp-permission p { margin-top: 3px; }
 .mcp-permission .mcp-permission-why { color: var(--ink); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }

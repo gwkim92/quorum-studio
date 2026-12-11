@@ -22,8 +22,8 @@ test('classifyCommand and isSafeDotPath enforce safe workspace boundaries', () =
   assert.equal(classifyCommand('gh auth status').decision, 'allow');
 
   assert.equal(classifyCommand('cd ../secret && npm test').decision, 'approve');
-  assert.deepEqual(classifyCommand('npm ci'), { decision: 'approve', toolId: 'cmd:npm ci' });
-  assert.deepEqual(classifyCommand('npm test | head -n 5'), { decision: 'approve', toolId: 'cmd:npm test' });
+  assert.deepEqual(classifyCommand('npm ci'), { decision: 'approve', toolId: 'run:npm ci' });
+  assert.deepEqual(classifyCommand('npm test | head -n 5'), { decision: 'approve' });
 
   for (const dangerous of [
     'sudo rm -rf /tmp/x',
