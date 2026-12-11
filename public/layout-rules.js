@@ -97,12 +97,13 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     const count = status => tasks.filter(task => task?.status === status).length;
     const parts = [];
     if (auto) parts.push({ text: '자동 · ' + auto[0] });
-    parts.push({ text: '과제 ' + count('done') + '개 완료' });
+    // 이 줄은 방 전체가 아니라 이번 실행이 나눈 작업만 셉니다. 작업 패널(방 전체)과 숫자가 다를 수 있어 범위를 글자로 밝힙니다.
+    parts.push({ text: '이번 실행: 작업 ' + count('done') + '개 완료' });
     if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
     if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
     if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
     if (run.status === 'stopped') parts.push({ text: '중단함' });
-    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), parts };
+    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: count('blocked') > 0, parts };
   }
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
     && (entry.failure || entry.error === true || entry.interrupted === true))) {

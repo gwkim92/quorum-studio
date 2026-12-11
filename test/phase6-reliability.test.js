@@ -601,18 +601,48 @@ test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와
   const next = { id: 'r1', name: '방', run: { id: 'run1', status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] }, tasks };
   maybeNotify(previous, next, false, { onToast: toast => toasts.push(toast) });
   assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].body, '1개 보류 · 테스트 명령 실행 권한이 꺼져 있음');
+  assert.equal(toasts[0].body, '이번 실행: 작업 1개 보류 · 테스트 명령 실행 권한이 꺼져 있음');
+  assert.equal(toasts[0].title, '방', '앱 안 알림 제목에는 앱 이름을 붙이지 않는다');
+  assert.equal(toasts[0].held, 1);
   maybeNotify(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }, false, { onToast: toast => toasts.push(toast) });
   assert.equal(toasts[1].body, '완료', '보류가 없으면 단계 문구 그대로');
 });
 
-test('화면 다듬기: 알림은 대화 영역 위쪽에 뜨고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
+test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 덮지 않고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   // 도구·권한·gh 메뉴가 anchor(--composer …)로 자리를 잡으므로 입력창에 다른 anchor-name을 주면 안 된다.
   assert.doesNotMatch(css, /#composer \{[^}]*anchor-name/);
   assert.match(css, /\.composer \{\s*anchor-name: --composer;/);
-  assert.match(css, /\.app-toast \{ top: calc\(anchor\(--quorum-stage top, 64px\) \+ 10px\); bottom: auto;/);
+  // Phase 6 다듬기 3차: 고정 배치(대화 위에 겹침)를 버리고 흐름 안의 한 줄로 둔다.
+  const toast = css.slice(css.indexOf('.app-toast {'), css.indexOf('}', css.indexOf('.app-toast {')));
+  assert.match(toast, /position: relative;/);
+  assert.doesNotMatch(toast, /position: fixed/);
+  assert.ok(html.indexOf('id="room-brief"') < html.indexOf('id="app-toast"') && html.indexOf('id="app-toast"') < html.indexOf('class="conversation-stage"'), '상태 줄 아래, 대화 위');
+  assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
+});
+
+test('화면 다듬기: 보류가 여러 개면 채움 복구 버튼은 가장 최근 보류 하나에만, 작업 패널은 보류를 따로 센다', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /const latestHeldId = entries\.findLast\(/);
+  assert.match(app, /feedTaskId, entry\.id === latestHeldId\);/);
+  assert.match(app, /enableRetryButton\(task, 'task-enable-retry', task\.id === latestHeldTaskId\)/);
+  assert.match(app, /const isActiveTask = task => \['queued', 'running', 'error', 'stopped', 'unverified'\]\.includes/);
+  assert.match(app, /if \(taskFilter === 'held'\) return task\.status === 'blocked';/);
+});
+
+test('사이드바: 확인 필요의 까닭이 보류 작업이면 보류 수를 요약에 싣는다', async () => {
+  const { roomHeldCount } = await import('../lib/room-brief.js');
+  const tasks = [{ id: 't1', status: 'done' }, { id: 't2', status: 'blocked' }];
+  assert.equal(roomHeldCount({ tasks, run: { id: 'r', status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] } }), 1);
+  assert.equal(roomHeldCount({ tasks, run: { id: 'r', status: 'running', taskIds: ['t1', 't2'] } }), 0, '진행 중이면 세지 않는다');
+  assert.equal(roomHeldCount({ tasks: [{ id: 't1', status: 'error' }], run: { id: 'r', status: 'partial', taskIds: ['t1'] } }), 0, '실패가 먼저');
+  const { collectNeedsYouItems } = await import('../public/needs-you-ui.js');
+  const [item] = collectNeedsYouItems([{ id: 'a', name: '방', attention: 'review', held: 1 }]);
+  assert.equal(item.label, '보류');
+  assert.equal(collectNeedsYouItems([{ id: 'b', name: '방', attention: 'review' }])[0].label, '확인 필요');
 });
 
 test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아래 줄에 둔다', async () => {
@@ -621,4 +651,13 @@ test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아�
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function approvalTraceHistory'));
   assert.match(render, /actions\.append\(followup\);\n    li\.append\(row, actions\);/);
   assert.doesNotMatch(render, /li\.append\(row, followup\)/);
+});
+
+test('화면 다듬기: 좁은 화면의 권한·gh 계정 메뉴 시트 규칙은 기본 규칙보다 뒤에 있어 화면 밖으로 나가지 않는다', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const base = css.indexOf('.gh-account-menu:popover-open {\n  position: fixed;');
+  const sheet = css.indexOf('.permission-menu:popover-open,\n  .gh-account-menu:popover-open {\n    inset: auto 0 0 0;');
+  assert.ok(base > 0 && sheet > base, '시트 규칙이 기본 규칙 뒤에 있어야 390px에서 덮어쓴다');
+  assert.equal(css.indexOf(css.slice(sheet, sheet + 60)), sheet, '시트 규칙은 한 곳에만 둔다');
 });

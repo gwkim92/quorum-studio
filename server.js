@@ -12,7 +12,7 @@ import { agentIds } from './lib/agents.js';
 import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
-import { roomAttention } from './lib/room-brief.js';
+import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import { connections, profileProbe, runProvider, startBrowserLogin } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
 import { searchMessages, searchQuery, searchRuns } from './lib/run-search.js';
@@ -182,6 +182,8 @@ function roomSummary(room) {
     status: room.run?.status,
     pendingPlan: room.plan?.status === 'pending',
     attention: roomAttention(room),
+    // 주의 표시가 '확인 필요'(review)이고 그 까닭이 보류 작업이면 그 수입니다. 화면은 이때 '보류'라고 적습니다.
+    ...(roomHeldCount(room) && { held: roomHeldCount(room) }),
     updatedAt,
     ghAccount: room.ghAccount || '',
     projectName: (workspace && store.data.projects?.[workspace]?.name) || '',
