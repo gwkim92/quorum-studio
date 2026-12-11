@@ -5,18 +5,25 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { stripInternalTags, unwrapProtocolJson } from '../lib/collab-protocol.js';
+import { readCliToken } from '../lib/local-auth.js';
 
 const execFileAsync = promisify(execFile);
 const origin = (process.env.QUORUM_URL || 'http://127.0.0.1:4387').replace(/\/$/u, '');
+// 로컬 /api/*는 화면 인증이 필요합니다. 서버가 보호 폴더에 만들어 둔 터미널 토큰을 씁니다.
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const localToken = process.env.QUORUM_LOCAL_TOKEN
+  || readCliToken({ dataDir: resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(repoRoot, '.data')) });
 
 async function api(path, body) {
-  const res = await fetch(origin + path, body === undefined ? undefined : {
+  const auth = localToken ? { 'x-quorum-auth': localToken } : {};
+  const res = await fetch(origin + path, body === undefined ? { headers: auth } : {
     method: 'POST',
-    headers: { Origin: origin, 'content-type': 'application/json' },
+    headers: { Origin: origin, 'content-type': 'application/json', ...auth },
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));

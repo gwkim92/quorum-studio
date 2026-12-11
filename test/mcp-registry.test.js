@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { openProjectMcpApprovals } from '../lib/project-mcp-approval.js';
 import {
   discoverLocalMcpServers, maskValue, mergeWorkspaceMcpServers, openMcpRegistry, readProjectMcpServers,
   resolveMcpServersForWorkspace, sanitizeServerForClient, toAntigravityMcpList, toClaudeMcpMap, toCodexMcpArgs,
@@ -247,29 +248,41 @@ test('universal workspace template expansion, project .mcp.json auto-loading, an
   assert.equal(merged[0].command, 'node');
   assert.deepEqual(merged[0].args, ['override.js', work]);
 
-  // Empty global registry still automatically picks up workspace .mcp.json for any provider
+  // 프로젝트 .mcp.json은 승인 기록이 없으면 어떤 턴에도 붙지 않고, 그 내용(해시)을 승인한 뒤에만 붙습니다.
   const mcpRegistry = openMcpRegistry(emptyRegDir);
+  const approvals = openProjectMcpApprovals({ file: join(emptyRegDir, 'project-mcp-approvals.json') });
   const room = { id: 'r-proj-mcp', name: 'ProjMCP', workspace: work, demo: false, notes: '', sessions: {}, tasks: [], messages: [], history: [], models: {}, contexts: {} };
   const store = { data: { rooms: [room] }, save() {} };
-  let seenOpts;
-  const collab = createCollaboration({
-    store,
-    emptyWorkspace: `${work}-empty`,
-    publish() {},
-    publishDelta() {},
-    snapshot: async () => ({ kind: 'not-git' }),
-    mcpRegistry,
-    provider: async (_id, opts) => {
-      seenOpts = opts;
-      return 'ok';
-    },
-  });
-  collab.start(room, { text: '@코덱 확인', mode: 'discuss' });
-  const end = Date.now() + 5000;
-  while (Date.now() < end && !['done', 'partial', 'error'].includes(room.run?.status)) {
-    await new Promise(r => setTimeout(r, 20));
+  async function turnOpts(projectMcpApprovals) {
+    let seenOpts;
+    room.run = undefined;
+    const collab = createCollaboration({
+      store,
+      emptyWorkspace: `${work}-empty`,
+      publish() {},
+      publishDelta() {},
+      snapshot: async () => ({ kind: 'not-git' }),
+      mcpRegistry,
+      projectMcpApprovals,
+      provider: async (_id, opts) => {
+        seenOpts = opts;
+        return 'ok';
+      },
+    });
+    collab.start(room, { text: '@코덱 확인', mode: 'discuss' });
+    const end = Date.now() + 5000;
+    while (Date.now() < end && !['done', 'partial', 'error'].includes(room.run?.status)) {
+      await new Promise(r => setTimeout(r, 20));
+    }
+    assert.equal(room.run?.status, 'done');
+    return seenOpts;
   }
-  assert.equal(room.run?.status, 'done');
+  assert.equal(((await turnOpts(undefined)).sharedMcps || []).length, 0, 'no approval store means no project MCP');
+  assert.equal(((await turnOpts(approvals)).sharedMcps || []).length, 0, 'pending .mcp.json is not attached');
+  const info = await approvals.inspect(work);
+  assert.equal(info.status, 'pending');
+  await approvals.decide(work, info.hash, 'approve');
+  const seenOpts = await turnOpts(approvals);
   assert.equal(seenOpts.sharedMcps.length, 1);
   assert.equal(seenOpts.sharedMcps[0].name, 'localtool');
   assert.deepEqual(seenOpts.sharedMcps[0].args, ['-y', 'some-mcp', '--cwd', work]);

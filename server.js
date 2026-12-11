@@ -58,6 +58,8 @@ import { createNotificationManager } from './lib/notify.js';
 import { openBillingStore } from './lib/billing.js';
 import { renderQrSvg } from './lib/qr-svg.js';
 import { computeRunMetrics } from './lib/run-metrics.js';
+import { openLocalAuth } from './lib/local-auth.js';
+import { openProjectMcpApprovals } from './lib/project-mcp-approval.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
@@ -67,6 +69,9 @@ const attachmentsRoot = join(dataDir, 'attachments');
 const port = Number(process.env.PORT || 4387);
 await mkdir(emptyWorkspace, { recursive: true, mode: 0o700 });
 await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
+// 화면 인증과 프로젝트 .mcp.json 승인은 데이터 폴더가 아닌 보호 폴더에 둡니다(데이터 폴더가 작업 폴더 안에 있을 수 있음).
+const localAuth = openLocalAuth({ dataDir });
+const projectMcpApprovals = openProjectMcpApprovals({ file: localAuth.paths.projectMcpFile });
 
 const server = createServer();
 let store;
@@ -138,6 +143,9 @@ const staticFiles = new Map([
   ['/git-quickbar-ui.js', [join(publicDir, 'git-quickbar-ui.js'), 'text/javascript; charset=utf-8']],
   ['/terminal-drawer-ui.js', [join(publicDir, 'terminal-drawer-ui.js'), 'text/javascript; charset=utf-8']],
   ['/uistacks-ui.js', [join(publicDir, 'uistacks-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/api-client.js', [join(publicDir, 'api-client.js'), 'text/javascript; charset=utf-8']],
+  ['/local-auth-ui.js', [join(publicDir, 'local-auth-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/project-mcp-ui.js', [join(publicDir, 'project-mcp-ui.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
@@ -415,6 +423,24 @@ function checkAgentIdle(agent, action) {
 }
 const agentSubjects = { anti: '안티가', claude: '클로가', codex: '코덱이' };
 
+// 화면 연결 경로입니다. 코드는 맥 화면에만 보이므로 이 경로를 HTTP로 부를 수 있어도 토큰을 얻지 못합니다.
+async function handleLocalAuth(req, res, url) {
+  if (req.method === 'GET' && url.pathname === '/api/local-auth/status') {
+    return json(res, 200, { authenticated: Boolean(localAuth.authorize(req, url)), pending: localAuth.pendingCode() });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/local-auth/request') {
+    await body(req).catch(() => ({}));
+    return json(res, 200, { ok: true, ...localAuth.requestCode() });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/local-auth/redeem') {
+    const input = await body(req);
+    const redeemed = localAuth.redeemCode(input?.code, { label: input?.label });
+    if (!redeemed) throw errorWith(401, '코드가 맞지 않거나 만료되었습니다. 맥에 새 코드를 띄워 다시 입력하세요.');
+    return json(res, 200, { ok: true, ...redeemed });
+  }
+  throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+}
+
 server.on('request', async (req, res) => {
   security(res);
   try {
@@ -541,8 +567,19 @@ server.on('request', async (req, res) => {
       }
     }
 
+    // 로컬 요청은 화면 인증(헤더 토큰, GET은 읽기 표)이 있어야 /api/*를 엽니다. Host·Origin 헤더는 누구나 꾸밀 수 있어서 이것만으로는 막지 못합니다.
+    // 일부 경로 정규식이 대소문자를 가리지 않으므로(/i) 소문자로 바꿔 판정합니다.
+    const apiPath = url.pathname.toLowerCase();
+    if (isDirectLocal && apiPath.startsWith('/api/')) {
+      if (url.pathname.startsWith('/api/local-auth/')) return await handleLocalAuth(req, res, url);
+      if (url.pathname !== '/api/version' && !localAuth.authorize(req, url)) {
+        return json(res, 401, { error: '이 창은 아직 Quorum에 연결되지 않았습니다. 맥에 띄운 코드로 연결하세요.', localAuthRequired: true });
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/version') {
-      return json(res, 200, { version: appVersion, startedAt });
+      const runningRooms = (store.data.rooms || []).filter(item => item?.run?.status === 'running').length;
+      return json(res, 200, { version: appVersion, startedAt, runningRooms });
     }
 
     if (url.pathname.startsWith('/api/remote/')) {
@@ -891,7 +928,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -919,6 +956,17 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET' && !action) return json(res, 200, clientRoom(room));
     if (req.method === 'GET' && action === 'git-info') {
       return json(res, 200, await gitProjectInfo(room.workspace));
+    }
+    // 프로젝트 .mcp.json은 내용 해시마다 사용자가 승인한 뒤에만 턴에 붙습니다. 데모 방은 보지 않습니다.
+    if (action === 'project-mcp') {
+      const workspace = !room.demo && room.workspace && room.workspace !== emptyWorkspace ? room.workspace : '';
+      if (req.method === 'GET') return json(res, 200, workspace ? await projectMcpApprovals.inspect(workspace) : { status: 'none' });
+      if (req.method === 'POST') {
+        const input = await body(req);
+        if (!workspace) throw errorWith(409, '프로젝트 폴더가 있는 방에서만 승인할 수 있습니다.');
+        if (!['approve', 'reject'].includes(input?.decision)) throw errorWith(400, '승인 또는 거절을 고르세요.');
+        return json(res, 200, await projectMcpApprovals.decide(workspace, String(input?.hash || ''), input.decision));
+      }
     }
     if (req.method === 'GET' && action === 'files') {
       if (room.demo || !room.workspace) return json(res, 200, { files: [] });
@@ -1676,7 +1724,7 @@ server.listen(port, '127.0.0.1', async () => {
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
-      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, keepAwake, hangWatchdog,
+      account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, projectMcpApprovals, keepAwake, hangWatchdog,
       onNotify: ev => notifier.notify(ev),
     });
     limitRecovery = createUsageLimitRecoveryWorker({
@@ -1715,6 +1763,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   remote?.shutdown();
+  localAuth.close();
   const stopped = collaboration?.stopAll();
   const daemonsClosed = daemon?.closeAll();
   const browsersClosed = browser?.closeAll();

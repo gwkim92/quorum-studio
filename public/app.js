@@ -1,4 +1,7 @@
 import { copyText, renderMarkdown } from './markdown.js';
+import { api, authUrl } from './api-client.js';
+import { createLocalAuthGate } from './local-auth-ui.js';
+import { createProjectMcpController } from './project-mcp-ui.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
@@ -44,6 +47,8 @@ import {
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
+// 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
+createLocalAuthGate();
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
 const narrowScreen = matchMedia('(max-width: 620px)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
@@ -291,24 +296,8 @@ function renderStatusParts(element, parts) {
   }));
 }
 
-async function api(path, data, options = {}) {
-  const method = options.method || (data === undefined ? 'GET' : 'POST');
-  const hasBody = data !== undefined && data !== null;
-  const init = method === 'GET' && !hasBody ? undefined : {
-    method,
-    ...(hasBody ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) } : {}),
-  };
-  const response = await fetch(path, init);
-  const result = await response.json();
-  if (response.status === 401 && result?.authRequired) {
-    location.reload();
-    throw Object.assign(Error(result.error || '원격 기기 인증이 필요합니다.'), { status: 401 });
-  }
-  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, continuation: result.continuation });
-  return result;
-}
-
 const route = (id = room?.id) => '/api/rooms/' + encodeURIComponent(id);
+const projectMcpUi = createProjectMcpController({ api, container: $('room-project-mcp'), route });
 const running = () => ['running', 'stopping'].includes(room?.run?.status);
 const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !== room?.run?.id;
 const byId = (items, id) => items.find(item => item.id === id);
@@ -998,7 +987,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
           btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
           const img = document.createElement('img');
           img.className = 'message-attachment-img';
-          img.src = url;
+          img.src = authUrl(url);
           img.alt = att.name || '첨부 이미지';
           img.loading = 'lazy';
           btn.append(img);
@@ -3669,7 +3658,7 @@ function showAppToast({ kind = 'done', title = '', body = '', persistent = false
 $('app-toast-close')?.addEventListener('click', hideAppToast);
 
 function connectRoom(id) {
-  const connection = new EventSource(route(id) + '/events');
+  const connection = new EventSource(authUrl(route(id) + '/events'));
   stream = connection;
   lastStreamBeat = Date.now();
   connection.addEventListener('server-info', event => {
@@ -3761,6 +3750,7 @@ async function fetchReputation() {
 }
 
 async function fetchGitInfo(id) {
+  projectMcpUi.refresh(room?.id === id ? room : null);
   if (!room || room.id !== id || room.demo || !room.workspace) {
     gitInfo = null;
     render();
