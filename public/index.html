@@ -50,7 +50,9 @@
       </div>
 
       <section id="needs-you-inbox" class="needs-you-inbox" aria-label="확인이 필요한 세션" hidden></section>
-      <div class="rooms-header" data-i18n="sidebar.projects">프로젝트</div>
+      <div class="rooms-header project-nav"><span data-i18n="sidebar.projects">프로젝트</span>
+        <button type="button" id="open-project-board" aria-haspopup="dialog">프로젝트 현황 ↗</button>
+      </div>
       <nav id="rooms" aria-label="프로젝트 및 세션 선택"></nav>
 
       <div class="sidebar-footer">
@@ -663,6 +665,141 @@
     </form>
   </dialog>
 
+  <dialog id="project-board" aria-labelledby="project-board-title">
+    <header class="dialog-header">
+      <h2 id="project-board-title">프로젝트 현황</h2>
+      <button type="button" class="secondary" data-close="project-board">닫기</button>
+    </header>
+    <div class="dialog-content">
+      <div class="pb-tools">
+        <select id="pb-select" aria-label="프로젝트 선택"></select>
+        <button id="pb-refresh" class="secondary" type="button">새로고침</button>
+        <button id="pb-import" class="secondary" type="button" aria-haspopup="dialog" hidden>인수인계 가져오기</button>
+        <button id="pb-download" class="secondary" type="button">인수인계 내보내기</button>
+      </div>
+      <p class="field-hint" id="pb-path"></p>
+      <p id="pb-error" role="alert" class="form-error"></p>
+      <div id="pb-body" hidden>
+        <div id="pb-totals"></div>
+        <details id="pb-editor" class="pb-card">
+          <summary id="pb-summary">목표와 완료 기준</summary>
+          <form id="pb-form">
+            <p id="pb-explain" class="field-hint"></p>
+            <label class="field">목표<textarea name="goal" maxlength="1200" rows="2" placeholder="이 프로젝트가 끝나면 무엇이 달라져야 하나요?"></textarea></label>
+            <label class="field">결정 사항<textarea name="decisions" maxlength="1200" rows="2" placeholder="이미 내린 결정과 반드시 지킬 조건"></textarea></label>
+            <label class="field">완료 기준<textarea name="criteria" maxlength="1200" rows="2" placeholder="확인할 결과물과 통과 조건"></textarea></label>
+            <div class="pb-tools">
+              <button class="primary" type="submit" id="pb-save">기준 저장</button>
+              <button type="button" class="secondary" id="pb-discard" hidden>수정 취소</button>
+              <span class="field-hint" id="pb-status" role="status"></span>
+            </div>
+          </form>
+        </details>
+        <div class="pb-tools">
+          <h3>세션과 담당 에이전트</h3>
+          <button type="button" id="pb-inspect" class="secondary">원본과 파일 비교</button>
+        </div>
+        <div id="pc-overview" hidden></div>
+        <div id="pb-evidence" aria-live="polite"></div>
+        <div id="pb-rooms"></div>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="project-followup" aria-labelledby="pf-title">
+    <header class="dialog-header">
+      <h2 id="pf-title">후속 작업 예약</h2>
+      <button type="button" id="pf-close" data-close="project-followup" class="secondary">닫기</button>
+    </header>
+    <div id="pf-content" class="dialog-content" hidden>
+      <h3 id="pf-name"></h3>
+      <p id="pf-path" class="field-hint"></p>
+      <p id="pf-access"></p>
+      <h3>기다릴 세션</h3>
+      <div id="pf-sources"></div>
+      <label class="pc-choice"><input type="checkbox" id="pf-next">이미 완료된 세션도 새 결과가 나올 때까지 기다리기</label>
+      <div id="pf-compose">
+        <h3><label for="pf-text">실행할 작업</label></h3>
+        <textarea id="pf-text" maxlength="9000" rows="4" placeholder="예) 검증된 분석 파일을 바탕으로 보고서를 작성해 줘."></textarea>
+      </div>
+      <div id="pf-plan"></div>
+      <p class="field-hint">조건이 이미 충족되면 바로 시작합니다. 창을 닫아도 서버가 실행 중이면 현재 세션 권한으로 한 번 실행합니다. 이 세션에서 다른 요청을 시작하면 예약이 취소됩니다. 서버 재시작 후에는 다시 승인해야 합니다.</p>
+    </div>
+    <footer class="pb-tools">
+      <p id="pf-error" role="status"></p>
+      <button type="button" class="primary" id="pf-confirm" disabled>한 번 실행 예약</button>
+    </footer>
+  </dialog>
+  <dialog id="project-coordination" aria-labelledby="pc-title">
+    <header class="dialog-header">
+      <h2 id="pc-title">세션 연결</h2>
+      <button type="button" id="pc-close" data-close="project-coordination" class="secondary">닫기</button>
+    </header>
+    <div class="dialog-content">
+      <h3 id="pc-name"></h3>
+      <p id="pc-path" class="field-hint"></p>
+      <h3>먼저 끝나야 할 세션</h3>
+      <p class="field-hint">선택한 세션이 모두 완료되면 이 세션에서 작업을 시작할 수 있습니다. 연결을 저장하면 프로젝트 현황에서 후속 작업을 예약할 수 있습니다.</p>
+      <div id="pc-peers"></div>
+      <h3>결과물 보호</h3>
+      <p id="pc-output" class="field-hint"></p>
+      <label class="pc-choice"><input id="pc-protect" type="checkbox">같은 필수 결과물의 동시 작업 차단</label>
+      <p class="field-hint">한쪽에서만 켜도 두 세션에 적용됩니다. 세션 설정의 필수 결과물 경로를 기준으로 비교합니다.</p>
+      <div id="pc-conflicts"></div>
+      <div id="pc-condition" class="pb-card"></div>
+    </div>
+    <footer class="pb-tools">
+      <p id="pc-result" role="status"></p>
+      <button type="button" class="secondary" id="pc-check">선행 결과 확인</button>
+      <button type="button" class="primary" id="pc-save">연결 저장</button>
+    </footer>
+  </dialog>
+  <dialog id="project-transfer" aria-labelledby="pt-title">
+    <header class="dialog-header">
+      <h2 id="pt-title">인수인계 가져오기</h2>
+      <button type="button" class="secondary" id="pt-close" data-close="project-transfer">닫기</button>
+    </header>
+    <div class="dialog-content">
+      <p id="pt-folder" class="field-hint"></p>
+      <label class="field">Quorum 인수인계 파일 · JSON v1
+        <input type="file" id="pt-file" accept="application/json,.json">
+      </label>
+      <div class="pt-columns">
+        <label class="field">가져올 기록<select id="pt-source" disabled></select></label>
+        <label class="field">계획을 받을 세션<select id="pt-target"></select></label>
+      </div>
+      <p class="field-hint" id="pt-status" role="status"></p>
+      <div id="pt-view" hidden>
+        <h3>공유 기준 선택</h3>
+        <p class="field-hint">선택한 항목만 현재 프로젝트의 공유 기준을 바꿉니다. 기본값은 모두 유지입니다.</p>
+        <div id="pt-fields"></div>
+        <h3>이전 기록과 현재 파일</h3>
+        <div id="pt-files"></div>
+        <h3>검토용 계획</h3>
+        <p class="field-hint">단계 제목으로 만든 초안입니다. 세션에서 지시를 편집하고 실행할 수 있습니다. 계정, 권한, 실행 명령은 가져오지 않습니다.</p>
+        <div id="pt-tasks"></div>
+      </div>
+    </div>
+    <footer class="pb-tools">
+      <p id="pt-error" role="alert" class="form-error"></p>
+      <button id="pt-refresh" class="secondary" type="button" disabled>다시 비교</button>
+      <button id="pt-save" class="primary" type="button" disabled>검토용 계획 저장</button>
+    </footer>
+  </dialog>
+  <dialog id="project-recovery" aria-labelledby="pr-title">
+    <header class="dialog-header">
+      <h2 id="pr-title">남은 단계 재배정</h2>
+      <button type="button" class="secondary" data-close="project-recovery">닫기</button>
+    </header>
+    <div class="dialog-content">
+      <div id="pr-summary"></div>
+      <div id="pr-steps"></div>
+    </div>
+    <footer class="pb-tools">
+      <p id="pr-error" role="alert" class="form-error"></p>
+      <button type="button" id="pr-reload" class="secondary">다시 확인</button>
+      <button type="button" id="pr-resume" class="primary" disabled>선택한 담당자로 재개</button>
+    </footer>
+  </dialog>
   <dialog id="project-rename-dialog" aria-labelledby="project-rename-title">
     <div class="dialog-header"><h2 id="project-rename-title">프로젝트 이름 변경</h2><button type="button" class="icon-button" data-close="project-rename-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="project-rename-form" class="dialog-content">

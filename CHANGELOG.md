@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- **Project overview and handoff** — Sessions in one workspace share versioned goals, decisions and acceptance criteria. Review recorded output hashes, reassign unfinished steps, and import a portable handoff as a local plan for approval.
+- **Dependent sessions** — Require verified inputs, protect shared output paths, and approve a single follow-up request or local plan. Waiting jobs require renewed approval after a restart.
+- **Release verification** — `npm run verify:release` checks each module and runs the suite with temporary data. The project integration test covers reassignment, two dependent runs, handoff and restart.
 - **Parallel Git Worktree Swarm & Cross-Model Escalation**: Added `parallelWorktrees` workspace setting to execute multi-task runs concurrently in isolated Git worktrees with conflict-checked auto-merge (`lib/git-checkpoints.js`, `lib/collaboration.js`), plus automatic peer-model escalation on repeated verify failures (`pickEscalationAgent`).
 - **Project Hooks & Room Artifacts**: Added allowlisted `.quorum/hooks.json` `postEdit` hook execution (`lib/project-hooks.js`), persistent plan/verify/review/summary artifacts (`lib/artifacts.js`, `GET /api/rooms/:id/artifacts`, `POST /api/rooms/:id/artifacts/delete`), one-click **Ask/Fix** composer prefill from the **Code** tab, and live `room-daemons` SSE log streaming.
 - **Background Daemon / Dev Server MCP (`quorum_daemon_*`)**: Added `quorum_daemon_start`, `quorum_daemon_logs`, `quorum_daemon_stop`, and `quorum_daemon_list` with ready-pattern/URL probing, approval gating for custom commands, UI panel monitoring, and automatic cleanup (`lib/daemon-service.js`, `POST /api/daemon`, `/api/rooms/:id/daemons`).

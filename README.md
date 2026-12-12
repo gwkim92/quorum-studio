@@ -24,6 +24,10 @@
 
 ## Key Features
 
+- **Cross-session dependencies** — Open **프로젝트 현황 → 세션 연결** to require upstream sessions to finish before work begins. Quorum checks recorded output hashes at launch, flags stale dependencies and can block concurrent work on matching declared output paths. Start manually or use **후속 작업 예약** on this Mac to approve one request or a complete local plan in advance. Choose whether to accept current results or wait for new ones. Pending reservations require approval again after a server restart.
+
+- **[Project overview and handoff](docs/project-overview.md)** — Open **프로젝트 현황** in the sidebar to share a goal, decisions and completion criteria across sessions in one folder. Review each agent's progress, compare recorded outputs with the primary folder and export a versioned JSON handoff. **인수인계 가져오기** compares that file against another workspace and creates a pending plan for local review. **남은 단계 재배정** lets you transfer unfinished work to another agent or start a fresh CLI session after a model change.
+
 - **Consensus v2 Protocol (`consensus` Mode, Verdict Card & SHA-256 Decision Chain)**
   - Moves beyond noisy multi-AI group chats: every quorum run enforces **(1) Blind Independent Drafts** → **(2) Anonymized & Shuffled Cross-Critique with Designated Skeptic & Binding Vote (`approve` / `concern` / `block`)** → **(3) Weighted Quorum Tally & Synthesis** (`Fast-Path 1R` on risk-free unanimous approvals excluding `redteam`, `Weighted Quorum`, `Conditional`, or `Deadlock`).
   - **Dynamic `model.id` Reputation & Calibration**: Tracks each observed model identifier (`model.id`, never hardcoded by vendor) across real outcomes—verification passes/failures, escalations, adopted critiques (`adoptedCritiqueAgents`), rollbacks, and human overrides—with high-confidence error calibration (1.5×), domain scores, decay, telemetry, and reset controls (`0.50`–`2.00` weights).
@@ -53,7 +57,7 @@
   - Instead of manually picking a mode on every turn, the coordinator analyzes your request, room settings, and `recentSoloStreak` to choose `answer`, `consult`, `consensus`, `work`, `team`, `plan`, `approve`, `resume`, or `ask`.
   - Auto mode can plan and execute multi-step requests with a single agent. Use **계획 검토** to review a plan before execution.
   - **계획 보기** opens the current plan in the Tasks tab. Select a previous plan or all session tasks in the dropdown. Each step links to unfinished prerequisites.
-  - **자동 배정** uses observations from the last 30 days in the current room. For each role, it scores the most recent 30 attempts using success (60 points), median successful duration (15), reported context use (10) and remaining quota (15). Quota and CLI availability use cached connection checks up to five minutes old. Context tokens are a usage proxy, not a billing measure. Missing observations receive neutral defaults. An explicit mention, selected plan, or retry keeps its assignment. Disable performance-based routing in room settings. The Tasks panel shows the evidence used.
+  - **자동 배정** uses observations from the last 30 days in the current room. For each agent, model ID and role, it scores the most recent 30 matching attempts using success (60 points), median successful duration (15), reported context use (10) and remaining quota (15). Quota and CLI availability use cached connection checks up to five minutes old. Context tokens are a usage proxy, not a billing measure. Missing observations receive neutral defaults. An explicit mention, selected plan, or retry keeps its assignment. Disable performance-based routing in room settings. The Tasks panel shows the evidence used.
   - A blocked step holds dependent work while independent steps can continue. **남은 단계 이어서 실행** resumes unfinished steps across restarts.
   - Enable parallel Git worktrees to run independent implementation steps with different owners concurrently. Quorum applies the changes in plan order, preserves conflicting copies for inspection, and falls back to sequential execution when it cannot isolate the work. Retries run sequentially.
   - **에이전트 세부 계획** displays checklist events from Codex, Claude Code and Antigravity when available. The provider checklist is separate from the workflow completion count.
@@ -172,7 +176,12 @@ lib/
   remote-access.js             # Cloudflare / Tailscale / ngrok remote tunnel, pairing & signed sessions
   qr-svg.js                    # Dependency-free QR code SVG generator for remote pairing
   gh-accounts.js               # Per-room GitHub CLI (`gh`) account discovery & masked token injection
-  workflow-routing.js          # Per-role routing history and scoring
+  workflow-routing.js          # Per-model and per-role routing history and scoring
+  project-board.js             # Shared project criteria, session overview and read-only comparison
+  project-recovery.js          # Pending steps, candidate selection and checked reassignment
+  project-transfer.js          # Handoff comparison, pending local plan and approval checks
+  project-coordination.js      # Session dependencies, input validation and output conflicts
+  project-followups.js         # Local one-shot approvals for dependent sessions
   output-checks.js             # Required project files and digest validation
   step-recovery.js             # Guarded single-step reverse patch
   mcp-health.js                # Local presets and on-demand MCP diagnostics
@@ -247,13 +256,18 @@ node scripts/cli.js consensus --preset=arch "Should we split auth into a separat
 
 ```sh
 # Syntax check all server, library, frontend & script modules
-node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
+npm run check
 
 # Run the full unit and integration test suite (unset data-dir overrides)
 env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test
 
+# Verify a clean source candidate with isolated local data and simulated providers
+npm run verify:release
+
 # Run live Codex + Claude CLI smoke verification against running server
 npm run smoke:live
 ```
+
+For the release checklist, backup and rollback steps see [Project release verification](docs/project-release.md).
 
 See [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md), and [docs/agent-guide.md](docs/agent-guide.md) for release notes and agent onboarding.

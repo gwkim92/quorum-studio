@@ -9,7 +9,7 @@ Deep technical guide: read [docs/agent-guide.md](docs/agent-guide.md). Index man
 ```sh
 npm start                                                  # Start HTTP/SSE server on 127.0.0.1:4387
 env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test        # Run full test suite (required unset env)
-node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
+npm run check
 npm run doctor                                             # Check Node, Git, gh, Chrome, CLIs
 npm run smoke:live                                         # Live Codex + Claude CLI e2e verification
 ```

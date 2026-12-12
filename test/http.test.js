@@ -43,7 +43,7 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(await page.text(), /새 세션/);
-  for (const path of ['/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/page-title.js', '/favicon.svg']) {
+  for (const path of ['/project-followups.js', '/project-coordination.js', '/project-board.js', '/project-transfer.js', '/project-recovery.js', '/markdown.js', '/markdown-text.js', '/markdown-it.js', '/diff.js', '/page-title.js', '/favicon.svg']) {
     const script = await fetch(base + path);
     assert.equal(script.status, 200);
     assert.ok((await script.text()).length > 0);
@@ -87,6 +87,13 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   const beforeSummary = (await fetch(base + '/api/rooms').then(r => r.json())).find(r => r.id === gitRoom.id);
   assert.equal(beforeSummary?.projectName, '');
   assert.equal(typeof beforeSummary?.updatedAt, 'string');
+  const projectPost = (path, body) => fetch(base + '/api/projects/' + path, {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: gitRoom.id, workspace: gitRoom.workspace, ...body }),
+  });
+  const fields = { goal: '결제 검증', decisions: '', criteria: '회귀 테스트', revision: 0 };
+  assert.equal((await projectPost('brief', fields)).status, 200);
+  assert.equal((await projectPost('brief', fields)).status, 409);
   const renamed = await fetch(base + '/api/projects/rename', {
     method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ workspace: gitRoom.workspace, name: '결제 포털' }),
@@ -101,6 +108,24 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   assert.equal(cleared.status, 200);
   const revertedSummary = (await fetch(base + '/api/rooms').then(r => r.json())).find(r => r.id === gitRoom.id);
   assert.equal(revertedSummary?.projectName, '');
+  const board = await fetch(base + '/api/projects/board?roomId=' + gitRoom.id).then(r => r.json());
+  assert.equal(board.brief.goal, fields.goal);
+  assert.equal((await projectPost('inspect', { comparisonKey: board.comparisonKey })).status, 200);
+  const transfer = { sourceIndex: 0, document: { schemaVersion: 1, name: '이전 프로젝트', brief: fields, rooms: [] } };
+  const view = await projectPost('transfer-preview', transfer).then(r => r.json());
+  assert.equal(view.digest, undefined);
+  const saveTransfer = () => projectPost('transfer-plan', { ...transfer, fields: [], assignments: view.tasks.map(t => t.agent), key: view.key });
+  const draft = await saveTransfer();
+  assert.equal(draft.status, 201);
+  assert.equal((await saveTransfer()).status, 409);
+  const pending = await fetch(base + '/api/rooms/' + gitRoom.id).then(r => r.json());
+  assert.equal(pending.plan.status, 'pending');
+  assert.equal(pending.run, null);
+  const dismissed = await fetch(base + '/api/rooms/' + gitRoom.id + '/dismiss-plan', {
+    method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ planId: pending.plan.id }),
+  });
+  assert.equal(dismissed.status, 200);
   const missingProject = await fetch(base + '/api/projects/rename', {
     method: 'POST', headers: { origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ workspace: '/nonexistent/project', name: '테스트' }),
@@ -225,6 +250,25 @@ test('server binds local and rejects foreign writes before creating rooms', asyn
   const restoredDiff = await fetch(base + '/api/rooms/' + gitRoom.id + '/diff?path=app.txt').then(r => r.json());
   assert.equal(restoredDiff.kind, 'empty');
 
+  const predecessor = await create(base, { name: '선행 자료', workspace: repoDir }).then(r => r.json());
+  const connections = await fetch(base + '/api/projects/board?roomId=' + gitRoom.id).then(r => r.json());
+  const editLinks = { version: connections.coordination.version, prerequisites: [predecessor.id], protectOutputs: true };
+  assert.equal((await projectPost('coordination', editLinks)).status, 200);
+  assert.equal((await projectPost('coordination', editLinks)).status, 409);
+  assert.equal((await projectPost('readiness', {})).status, 409);
+  const preview = await projectPost('followup-preview', {}).then(r => r.json());
+  assert.equal(preview.required[0].id, predecessor.id);
+  const reserve = () => projectPost('followup-schedule', { key: preview.key, trigger: 'ready', text: '비공개 예약 지시' });
+  const booked = await reserve();
+  assert.equal(booked.status, 201);
+  const receipt = await booked.json();
+  assert.equal((await reserve()).status, 409);
+  const queued = await fetch(base + '/api/projects/board?roomId=' + gitRoom.id).then(r => r.json());
+  assert.equal(queued.rooms.find(r => r.id === gitRoom.id).followup.status, 'waiting');
+  assert.ok(!JSON.stringify(queued).includes('비공개 예약 지시'));
+  assert.equal((await fetch(base + '/api/rooms/' + gitRoom.id).then(r => r.json())).followup, undefined);
+  assert.equal((await projectPost('followup-cancel', { id: 'stale' })).status, 409);
+  assert.equal((await projectPost('followup-cancel', { id: receipt.id })).status, 200);
   const delRes = await fetch(base + '/api/rooms/' + gitRoom.id + '/delete', {
     method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: '{}',
   });

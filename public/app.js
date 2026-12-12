@@ -33,6 +33,7 @@ import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
+import { connectProjectBoard } from './project-board.js';
 import { createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
@@ -3126,7 +3127,7 @@ function rebuildInlinePlanTasks(plan) {
   const list = $('inline-plan-tasks');
   if (!list || !plan) return;
   const countEl = $('inline-plan-count');
-  if (countEl) countEl.textContent = '하위 작업 ' + plan.tasks.length + '개';
+  if (countEl) countEl.textContent = (plan.transfer ? '가져온 계획 · 지시 확인 필요 · ' : '') + '하위 작업 ' + plan.tasks.length + '개';
   list.replaceChildren(...(plan.tasks || []).map((task, idx) => {
     const item = node('li', 'inline-plan-item');
     item.dataset.planTask = task.id;
@@ -3360,7 +3361,9 @@ function showPlan() {
   if (plan?.status !== 'pending') return;
   planViewId = plan.id;
   $('plan-workspace').textContent = room.demo ? '협업 예시 · 데모' : room.workspace;
-  $('plan-hint').textContent = room.demo
+  $('plan-hint').textContent = plan.transfer
+    ? '인수인계에서 만든 초안입니다. 각 지시와 담당자를 확인하세요. 실행하면 현재 프로젝트 파일을 수정할 수 있습니다.'
+    : room.demo
     ? '실행할 항목을 선택하고 필요한 지시를 다듬어 보세요.'
     : '선택한 작업은 승인한 지시로 프로젝트 파일을 수정할 수 있습니다.';
   $('plan-error').textContent = '';
@@ -5122,11 +5125,13 @@ const mcpUi = createMcpController({
   getRoom: () => room,
   connectionLabel, $, node, button, openModal, togglePanel, statusText, api,
 });
+const projectBoard = connectProjectBoard({ $, node, button, openModal, api, selectRoom, getRooms: () => rooms, getRoom: () => room });
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
   getRooms: () => rooms,
   getQuickActions: () => {
     const actions = [
+      { label: '프로젝트 현황', hint: '목표 · 담당자 · 사본과 결과물 비교', keywords: '프로젝트 현황 기준 인수인계 project board', run: projectBoard.open },
       { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
       { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },
       { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => activateConsensusPreset('redteam', { prefill: true }) },

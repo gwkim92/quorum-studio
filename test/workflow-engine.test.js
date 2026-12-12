@@ -1,3 +1,4 @@
+import { saveProjectBrief, projectBoard } from '../lib/project-board.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -46,7 +47,7 @@ async function setup(t, work, settings = {}, extra = {}) {
     for (let n = 0; app.isActive(room.id) && n < 1200; n++) await wait(10);
     assert.equal(app.isActive(room.id), false);
   }
-  return { room, app, calls, git, workspace, base, settle, async run(selection) {
+  return { room, app, calls, git, workspace, base, store, settle, async run(selection) {
     app.start(room, { mode: 'work', text: '기능 구현 후 검증해 줘', selection });
     await settle();
   } };
@@ -486,4 +487,213 @@ test('실행 통계와 장기 기록은 저장되고 다른 작업 폴더나 공
   assert.deepEqual(relevantJournal([old],{...next,workspace:ctx.base}),[]);
   old.autoSessionMemory = false;
   assert.deepEqual(relevantJournal([old],next),[]);
+});
+
+test('다중 에이전트 실행 중 기준이 수정돼도 모든 단계는 시작 시점의 기준과 보고된 모델을 기록한다', async t => {
+  const ctx = await setup(t, (id, opts, index) => {
+    opts.onModel({ id: 'new-' + id, basis: 'reported' });
+    if (index === 1) saveProjectBrief(ctx.store, ctx.room, { ...input, revision: 1, goal: '수정된 목표' });
+    return done;
+  }, { lastObservedModels: { codex: 'old-codex' } });
+  const input = { workspace: ctx.workspace, revision: 0, goal: '초기 목표', decisions: '', criteria: '검증' };
+  saveProjectBrief(ctx.store, ctx.room, input);
+  await ctx.run([step('a'), step('b', 'claude', ['a'])]);
+  assert.equal(ctx.calls.length, 2);
+  for (const call of ctx.calls) {
+    assert.match(call.prompt, /초기 목표/);
+    assert.doesNotMatch(call.prompt, /수정된 목표/);
+  }
+  const state = projectBoard(ctx.store.data, ctx.room).rooms.find(item => item.id === ctx.room.id);
+  assert.equal(state.stale, true);
+  assert.equal(state.revision, 1);
+  assert.ok(state.steps.every(step => step.revision === 1));
+  assert.equal(state.agents.find(a => a.id === 'codex').changed.from, 'old-codex');
+});
+
+test('프로젝트에서 비활성 담당자를 교체해도 완료 단계는 유지되고 세션과 이전 답변은 재사용하지 않는다', async t => {
+  let retry = false;
+  const ctx = await setup(t, (id, opts) => {
+    if (!retry && id === 'claude') {
+      opts.onSession('old-session');
+      opts.onModel({ id: 'legacy', basis: 'reported' });
+      return '이전 실패 내용\nHABLYU_RESULT blocked external';
+    }
+    return retry ? done : '이전 작업의 본문\nHABLYU_RESULT done';
+  });
+  await ctx.run([step('준비'), step('작성', 'claude', ['준비']), step('마감', 'codex', ['작성'])]);
+  const { room, app } = ctx;
+  const workflowId = room.run.workflowId;
+  assert.deepEqual(room.tasks.map(t => t.status), ['done', 'blocked', 'blocked']);
+  const original = structuredClone(room.tasks[0]);
+  room.tasks[1].accountSessions = { alt: 'other-account' };
+  room.enabledAgents = ['codex'];
+  room.run = { id: 'later-chat', status: 'done' };
+  const state = projectBoard(ctx.store.data, room).rooms.find(r => r.id === room.id);
+  assert.equal(state.unfinished[0].id, workflowId);
+  const preview = app.previewRecovery(room, workflowId);
+  assert.equal(preview.steps[1].suggested, 'codex');
+  assert.deepEqual(preview.steps[2].waiting, ['작성']);
+  assert.doesNotMatch(JSON.stringify(preview), /old-session|other-account|이전 실패 내용|이전 작업의 본문/);
+  retry = true;
+  const assignments = preview.steps.filter(s => !s.fixed).map(s => ({ id: s.id, agent: s.suggested, fresh: false }));
+  const input = { workflowId, key: preview.key, assignments };
+  app.resumeWorkflow(room, input);
+  assert.throws(() => app.resumeWorkflow(room, input), { status: 409 });
+  await ctx.settle();
+  assert.deepEqual(room.tasks.map(t => t.status), ['done','done','done']);
+  assert.deepEqual(room.tasks[0], original);
+  assert.equal(ctx.calls.length, 4);
+  assert.equal(ctx.calls[2].id, 'codex');
+  assert.ok(!ctx.calls[2].session);
+  assert.match(ctx.calls[2].prompt, /준비/);
+  assert.doesNotMatch(ctx.calls[2].prompt, /이전 작업의 본문|이전 실패 내용/);
+  assert.equal(room.tasks[1].accountSessions, undefined);
+  assert.equal(room.tasks[1].transfers[0].from, 'claude');
+  assert.equal(room.tasks[1].transfers[0].previousModel, 'legacy');
+  assert.equal(room.run.projectRecovery, true);
+  assert.throws(() => app.resumeWorkflow(room, input), { status: 409 });
+});
+
+test('재배정 확인 뒤 기준 변경, 임의 담당자, 완료 단계 변경과 저장 실패는 원래 상태를 보존한다', async t => {
+  const ctx = await setup(t, id => id === 'claude' ? '보류\nHABLYU_RESULT blocked external' : done);
+  await ctx.run([step('a'), step('b', 'claude', ['a'])]);
+  const { room, app, store } = ctx;
+  const workflowId = room.run.workflowId;
+  const preview = app.previewRecovery(room, workflowId);
+  const input = { workflowId, key: preview.key, assignments: [{ id: room.tasks[1].id, agent: 'codex', fresh: true }] };
+  saveProjectBrief(store, room, { workspace: ctx.workspace, revision: 0, goal: '새 기준', decisions: '', criteria: '' });
+  assert.throws(() => app.resumeWorkflow(room, input), { status: 409 });
+  const newer = app.previewRecovery(room, workflowId);
+  assert.equal(newer.steps[0].stale, true);
+  input.key = newer.key;
+  const before = structuredClone(room.tasks);
+  for (const change of [{agent:'fake'}, {id: room.tasks[0].id}, {fresh:'yes'}]) {
+    assert.throws(() => app.resumeWorkflow(room, { ...input, assignments: [{ ...input.assignments[0], ...change }] }), { status: 400 });
+  }
+  const save = store.save;
+  store.save = () => { throw Error('disk full'); };
+  try { assert.throws(() => app.resumeWorkflow(room, input), /disk full/); }
+  finally { store.save = save; }
+  assert.deepEqual(room.tasks, before);
+  assert.equal(app.isActive(room.id), false);
+  room.tasks[1].pendingIntegration = true;
+  assert.throws(() => app.previewRecovery(room, workflowId), /사본/);
+});
+
+test('새 CLI 세션을 선택하면 같은 담당자의 오래된 모델 세션도 비우고 새 모델로 재개한다', async t => {
+  const ctx = await setup(t, (id, opts, n) => {
+    if (n === 1) {
+      opts.onSession('session-before');
+      opts.onModel({id: 'before', basis:'reported'});
+      return '보류\nHABLYU_RESULT blocked external';
+    }
+    opts.onModel({id:'after', basis:'reported'});
+    return done;
+  });
+  await ctx.run([step('작성')]);
+  const { room, app } = ctx;
+  room.preferredModels = { codex: 'after' };
+  const workflowId = room.run.workflowId;
+  const preview = app.previewRecovery(room, workflowId);
+  app.resumeWorkflow(room, { key: preview.key, workflowId, assignments: [{ id: room.tasks[0].id, agent: 'codex', fresh: true }] });
+  await ctx.settle();
+  assert.ok(!ctx.calls[1].session);
+  assert.equal(ctx.calls[1].preferredModel, 'after');
+  assert.equal(room.tasks[0].model.id, 'after');
+  assert.equal(room.tasks[0].transfers[0].selectedModel, 'after');
+});
+
+test('재개 전에 컴퓨터 사용을 끄면 이전 단계의 허용 기록으로 다시 켜지지 않는다', async t => {
+  const ctx = await setup(t, (id, opts, index) => index === 1 ? '외부 조건\nHABLYU_RESULT blocked external' : done);
+  await ctx.run([step('검수')]);
+  const { app, room } = ctx;
+  room.computerUse = false;
+  room.tasks[0].computerUse = true;
+  const workflowId = room.run.workflowId;
+  const preview = app.previewRecovery(room, workflowId);
+  assert.equal(preview.computerUse, false);
+  app.resumeWorkflow(room, { workflowId, key: preview.key, assignments: [{ id: room.tasks[0].id, agent: 'codex', fresh: false }] });
+  await ctx.settle();
+  assert.equal(ctx.calls[1].computerUse, false);
+  assert.equal(room.run.status, 'done');
+});
+
+test('선행 세션 완료 전 쓰기는 거절하고 대화는 허용하며 변경된 파일은 작업자 호출 전에 차단한다',async t=>{
+  const {checkOutputs}=await import('../lib/output-checks.js');
+  const ctx=await setup(t,null,{prerequisites:['source']});
+  const {room,app,store,workspace}=ctx;
+  const parent={id:'source',name:'데이터 가공',workspace,tasks:[],messages:[],outputFiles:['input.txt'],
+    run:{id:'p1',mode:'work',status:'running'}};
+  store.data.rooms.push(parent);
+  assert.throws(()=>app.start(room,{mode:'work',text:'보고서 작성'}),/작업 중/);
+  assert.equal(room.run,null);
+  app.start(room,{mode:'discuss',text:'보고서 구성 논의'});
+  await ctx.settle();
+  assert.equal(room.run.status,'done');
+  const file=join(workspace,'input.txt');
+  await writeFile(file,'verified');
+  parent.run.status='done';
+  parent.run.quality=await checkOutputs(workspace,parent.outputFiles);
+  await writeFile(file,'changed');
+  room.plan={id:'pending',workspace,status:'pending',request:'보고서 작성',tasks:[{...step('write'),id:'draft'}]};
+  const approve=()=>app.approvePlan(room,{planId:'pending',tasks:[{id:'draft',instruction:'보고서 작성'}]});
+  approve();
+  await ctx.settle();
+  assert.equal(room.run.inputBlocked,true);
+  assert.equal(room.plan.status,'pending');
+  assert.equal(ctx.calls.length,0);
+  await writeFile(file,'verified');
+  approve();
+  await ctx.settle();
+  assert.equal(room.run.status,'done');
+  assert.deepEqual(room.run.inputRuns,[{id:'source',runId:'p1'}]);
+  assert.equal(ctx.calls.length,1);
+});
+
+test('후속 계획은 검사 중 변조된 파일을 보류하고 재승인한 한 건만 실행 기록과 함께 저장한다', async t => {
+  const { createFollowupQueue } = await import('../lib/project-followups.js');
+  const { checkOutputs } = await import('../lib/output-checks.js');
+  const { room, app, store, workspace, settle, calls, base } = await setup(t, null, { prerequisites: ['a'] });
+  const file = join(workspace, 'source.txt');
+  await writeFile(file, 'expected');
+  store.data.rooms.push({ id: 'a', workspace, outputFiles: ['source.txt'], tasks: [], messages: [],
+    run: { id: 'a1', mode: 'work', status: 'done', quality: await checkOutputs(workspace, ['source.txt']) } });
+  room.plan = { id: 'p', workspace, status: 'pending', request: '보고서 작성', tasks: [{ ...step('write'), id: 't' }] };
+  const queue = createFollowupQueue({ store, collaboration: app, publish() {}, checkWorkspace() {}, profiles: () => [] });
+  const approve = () => queue.schedule(room, { key: queue.preview(room).key, trigger: 'ready', approvePlan: true });
+  approve();
+  await writeFile(file, 'drift');
+  await queue.tick();
+  assert.equal(room.followup.status, 'held');
+  assert.match(room.followup.reason, /내용 변경/);
+  assert.equal(room.run, null);
+  assert.equal(room.plan.status, 'pending');
+  assert.equal(calls.length, 0);
+  await writeFile(file, 'expected');
+  const job = approve();
+  await Promise.all([queue.tick(), queue.tick()]);
+  await settle();
+  await queue.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(room.run.followupId, job.id);
+  assert.equal(room.plan.executionId, room.run.id);
+  assert.equal(room.followup.status, 'done');
+  const saved = JSON.parse(await readFile(join(base, 'rooms.json'), 'utf8')).rooms.find(r => r.id === room.id);
+  assert.equal(saved.followup.runId, saved.run.id);
+  assert.deepEqual(saved.run.inputRuns, [{ id: 'a', runId: 'a1' }]);
+});
+
+test('직접 요청을 시작하면 같은 세션의 후속 예약을 함께 취소한다', async t => {
+  const { createFollowupQueue } = await import('../lib/project-followups.js');
+  const { room, app, store, workspace, settle, calls } = await setup(t, null, { prerequisites: ['a'] });
+  const source = { id: 'a', workspace, tasks: [], messages: [] };
+  store.data.rooms.push(source);
+  const queue = createFollowupQueue({ store, collaboration: app, publish() {}, checkWorkspace() {}, profiles: () => [] });
+  queue.schedule(room, { key: queue.preview(room).key, trigger: 'ready', text: '기존 작업' });
+  app.start(room, { mode: 'discuss', text: '방향 변경' });
+  await settle();
+  source.run = { id: 'a1', status: 'done', mode: 'work' };
+  await queue.tick();
+  assert.equal(room.followup.status, 'cancelled');
+  assert.equal(calls.length, 0);
 });

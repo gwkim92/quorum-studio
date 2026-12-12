@@ -1,5 +1,9 @@
 import { createServer } from 'node:http';
 import { blenderPreview, openBlenderPreview } from './lib/blender-preview.js';
+import { createFollowupQueue } from './lib/project-followups.js';
+import { checkCoordinationVersion, saveCoordination, verifyInputs, writeConditions } from './lib/project-coordination.js';
+import { checkTransferApproval, previewTransfer, saveTransfer } from './lib/project-transfer.js';
+import { inspectProject, projectBoard, saveProjectBrief } from './lib/project-board.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -98,7 +102,7 @@ let sessionPool;
 let keepAwake;
 let limitRecovery;
 let hangWatchdog;
-let automations;
+let automations, followups;
 let remote;
 let mcpRegistry;
 const probingMcp = new Set();
@@ -126,6 +130,11 @@ const staticFiles = new Map([
   ['/favicon.svg', [join(publicDir, 'favicon.svg'), 'image/svg+xml; charset=utf-8']],
   ['/og-image.png', [join(publicDir, 'og-image.png'), 'image/png']],
   ['/app.js', [join(publicDir, 'app.js'), 'text/javascript; charset=utf-8']],
+  ['/project-followups.js', [join(publicDir, 'project-followups.js'), 'text/javascript; charset=utf-8']],
+  ['/project-coordination.js', [join(publicDir, 'project-coordination.js'), 'text/javascript; charset=utf-8']],
+  ['/project-recovery.js', [join(publicDir, 'project-recovery.js'), 'text/javascript; charset=utf-8']],
+  ['/project-transfer.js', [join(publicDir, 'project-transfer.js'), 'text/javascript; charset=utf-8']],
+  ['/project-board.js', [join(publicDir, 'project-board.js'), 'text/javascript; charset=utf-8']],
   ['/diff.js', [join(publicDir, 'diff.js'), 'text/javascript; charset=utf-8']],
   ['/markdown.js', [join(publicDir, 'markdown.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-text.js', [join(publicDir, 'markdown-text.js'), 'text/javascript; charset=utf-8']],
@@ -212,6 +221,7 @@ function clientRoom(room) {
   const allowed = collaboration?.mcpAllowed(room.id) || [];
   const journal = relevantJournal(store.data.rooms, room, '', 30);
   const result = { ...room, ...(allowed.length && { mcpAllowed: allowed }) };
+  delete result.followup;
   if (journal.length) result.projectJournal = journal;
   else delete result.projectJournal;
   return result;
@@ -1006,6 +1016,78 @@ server.on('request', async (req, res) => {
       });
     }
 
+    if (['/api/projects/transfer-preview', '/api/projects/transfer-plan'].includes(url.pathname)) {
+      if (req.method !== 'POST') throw errorWith(405, 'POST 요청만 지원합니다.');
+      if (!isDirectLocal) throw errorWith(403, '인수인계 가져오기는 이 Mac에서 진행하세요.');
+      const input = await body(req, 1536 * 1024);
+      const target = store.data.rooms.find(r => r.id === input.roomId && !r.demo);
+      if (!target || !target.workspace || input.workspace !== target.workspace) throw errorWith(409, '대상 프로젝트를 다시 선택하세요.');
+      await checkWorkspace(target);
+      const preview = await previewTransfer(store.data, target, input, AbortSignal.timeout(30000));
+      if (url.pathname.endsWith('/transfer-preview')) {
+        const { digest, ...view } = preview;
+        return json(res, 200, view);
+      }
+      if (collaboration.isActive(target.id)) throw errorWith(409, '세션이 작업 중입니다.');
+      const plan = saveTransfer(store, target, preview, input);
+      broadcast(target);
+      return json(res, 201, { planId: plan.id, revision: plan.transfer.localRevision });
+    }
+
+    if (['/api/projects/board', '/api/projects/brief', '/api/projects/inspect', '/api/projects/recovery', '/api/projects/resume', '/api/projects/coordination', '/api/projects/readiness',
+      '/api/projects/followup-preview', '/api/projects/followup-schedule', '/api/projects/followup-cancel'].includes(url.pathname)) {
+      const read = url.pathname.endsWith('/board');
+      if (req.method !== (read ? 'GET' : 'POST')) throw errorWith(405, '지원하지 않는 요청입니다.');
+      if (!read && !isDirectLocal) throw errorWith(403, '프로젝트 변경과 파일 비교는 이 Mac에서 진행하세요.');
+      const input = read ? { roomId: url.searchParams.get('roomId') } : await body(req);
+      const target = store.data.rooms.find(r => r.id === input?.roomId && !r.demo);
+      if (!target) throw errorWith(404, '프로젝트를 찾을 수 없습니다.');
+      if (read) return json(res, 200, projectBoard(store.data, target));
+      if (url.pathname.endsWith('/followup-preview')) return json(res, 200, followups.preview(target));
+      if (url.pathname.endsWith('/followup-schedule')) return json(res, 201, followups.schedule(target, input));
+      if (url.pathname.endsWith('/followup-cancel')) return json(res, 200, followups.cancel(target, input.id));
+      if (url.pathname.endsWith('/coordination')) {
+        if (collaboration.isActive(target.id)) throw errorWith(409, '진행 중인 세션은 변경할 수 없습니다.');
+        saveCoordination(store, target, input);
+        broadcast(target);
+        return json(res, 200, projectBoard(store.data, target));
+      }
+      if (url.pathname.endsWith('/readiness')) {
+        await checkWorkspace(target);
+        if (!store.data.rooms.includes(target) || !target.workspace || input.workspace !== target.workspace) {
+          throw errorWith(409, '대상 프로젝트를 다시 확인하세요.');
+        }
+        const checkVersion = () => {
+          if (input.version !== undefined) checkCoordinationVersion(store.data, target, input.version);
+        };
+        checkVersion();
+        const expected = writeConditions(store.data, target);
+        if (!expected) throw errorWith(409, '선행 세션을 먼저 연결하세요.');
+        await verifyInputs(store.data, target, expected, target.workspace, AbortSignal.timeout(30000));
+        checkVersion();
+        return json(res, 200, { count: expected.state.files, at: new Date().toISOString() });
+      }
+      if (url.pathname.endsWith('/recovery') || url.pathname.endsWith('/resume')) {
+        if (typeof input.workflowId !== 'string' || !input.workflowId) throw errorWith(400, '계획을 선택하세요.');
+        if (url.pathname.endsWith('/recovery')) {
+          await checkConnections(input.refresh === true, false);
+          if (!store.data.rooms.includes(target)) throw errorWith(409, '세션이 삭제되었습니다.');
+          return json(res, 200, collaboration.previewRecovery(target, input.workflowId));
+        }
+        await checkWorkspace(target);
+        const preview = collaboration.previewRecovery(target, input.workflowId);
+        if (preview.workspace !== target.workspace) await checkWorktree(target, preview.workspace);
+        if (!store.data.rooms.includes(target)) throw errorWith(409, '세션이 삭제되었습니다.');
+        return json(res, 202, { runId: collaboration.resumeWorkflow(target, input) });
+      }
+      if (url.pathname.endsWith('/inspect')) {
+        if (typeof input.comparisonKey !== 'string') throw errorWith(400, '먼저 프로젝트 현황을 열어 주세요.');
+        await checkWorkspace(target);
+        return json(res, 200, await inspectProject(store.data, target, AbortSignal.timeout(30000), input.comparisonKey));
+      }
+      return json(res, 200, saveProjectBrief(store, target, input));
+    }
+
     if (url.pathname === '/api/projects/rename') {
       if (req.method !== 'POST') throw errorWith(405, 'POST 요청만 지원합니다.');
       const input = await body(req);
@@ -1016,7 +1098,10 @@ server.on('request', async (req, res) => {
       const name = typeof input.name === 'string' ? input.name.trim().slice(0, 48) : '';
       const prevProjects = store.data.projects ? structuredClone(store.data.projects) : undefined;
       const nextProjects = { ...(store.data.projects || {}) };
-      if (name) nextProjects[workspace] = { name };
+      const project = { ...nextProjects[workspace] };
+      if (name) project.name = name;
+      else delete project.name;
+      if (Object.keys(project).length) nextProjects[workspace] = project;
       else delete nextProjects[workspace];
       if (Object.keys(nextProjects).length) store.data.projects = nextProjects;
       else delete store.data.projects;
@@ -1411,6 +1496,10 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'approve-plan') {
       const input = await body(req);
       await checkWorkspace(room);
+      if (room.plan?.transfer) {
+        if (!isDirectLocal) throw errorWith(403, '가져온 계획은 이 Mac에서 검토하고 실행하세요.');
+        await checkTransferApproval(store.data, room, AbortSignal.timeout(30000));
+      }
       return json(res, 202, { runId: collaboration.approvePlan(room, input) });
     }
     if (req.method === 'POST' && action === 'dismiss-plan') {
@@ -1886,12 +1975,18 @@ server.listen(port, '127.0.0.1', async () => {
         const basic = lastAgentSnapshots.get(false)?.get(id);
         const snapshot = (details?.at ?? 0) > (basic?.at ?? 0) ? details : basic;
         if (!snapshot || Date.now() - snapshot.at > 300000) return [];
-        const quota = details && Date.now() - details.at < 300000 ? details.item.quota : undefined;
-        return [{ ...snapshot.item, quota }];
+        const profile = details && Date.now() - details.at < 300000 ? details.item : null;
+        return [{ ...snapshot.item, quota: profile?.quota, defaultModel: snapshot.item.defaultModel || profile?.defaultModel }];
       }),
       account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, projectMcpApprovals, keepAwake, hangWatchdog,
       onNotify: ev => notifier.notify(ev),
     });
+    followups = createFollowupQueue({
+      store, collaboration, publish: broadcast, checkWorkspace,
+      profiles: room => enabledAgentsOf(room).map(id => [id, accounts.runtime(id).profile]),
+      disabled: process.env.QUORUM_NO_AUTOMATIONS === '1',
+    });
+    await followups.start();
     limitRecovery = createUsageLimitRecoveryWorker({
       store,
       collaboration,
@@ -1927,6 +2022,7 @@ server.listen(port, '127.0.0.1', async () => {
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  followups?.close();
   remote?.shutdown();
   localAuth.close();
   stopAntigravityLogin();
