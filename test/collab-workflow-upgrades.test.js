@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import {
   createCollaboration, decisionInstructions, hasDeployIntent, recentDiscussionGap, stripInternalTags,
 } from '../lib/collaboration.js';
-import { cleanupCompletedWorktrees, createTaskWorktree } from '../lib/git-checkpoints.js';
+import { cleanupCompletedWorktrees, createTaskWorktree, removeTaskWorktree } from '../lib/git-checkpoints.js';
 import { snapshotProject } from '../lib/project-changes.js';
 import { openStore } from '../lib/store.js';
 import { parseReviewVerdict } from '../lib/verify-loop.js';
@@ -37,6 +37,31 @@ async function waitUntil(pred, timeoutMs = 12000) {
     await new Promise(r => setTimeout(r, 20));
   }
 }
+
+test('느린 체크아웃도 8초 후 중단하지 않고 격리된 사본에서 작업한다', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'quorum-slow-checkout-'));
+  let wt;
+  t.after(async () => {
+    if (wt) await removeTaskWorktree(repo, wt.root, wt.branch);
+    await rm(repo, { recursive: true, force: true });
+  });
+  await initRepo(repo);
+  await git(repo, 'config', 'core.hooksPath', join(repo, '.git', 'hooks'));
+  await writeFile(join(repo, '.git', 'hooks', 'post-checkout'),
+    '#!/bin/sh\nsleep 9\necho ready > checkout-ready\n', { mode: 0o755 });
+  wt = await createTaskWorktree(repo, 'slow');
+  assert.equal((await readFile(join(wt.path, 'checkout-ready'), 'utf8')).trim(), 'ready');
+  assert.equal(existsSync(join(repo, 'checkout-ready')), false);
+});
+
+test('중단한 요청은 작업 사본을 만들지 않고 잘못된 기준 커밋은 오류로 보고한다', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'quorum-cancel-checkout-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await initRepo(repo);
+  await assert.rejects(createTaskWorktree(repo, 'stop', { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  await assert.rejects(createTaskWorktree(repo, 'invalid', { baseCommit: 'deadbeef' }), /기준 스냅샷/);
+  assert.equal((await git(repo, 'branch', '--list', 'quorum/*')).trim(), '');
+});
 
 test('Part A: decisionInstructions promotes team/consensus, recentDiscussionGap, and pre-deploy rules', () => {
   assert.equal(hasDeployIntent('구현하고 dev 배포까지 해줘'), true);
