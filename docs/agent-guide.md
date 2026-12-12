@@ -81,7 +81,7 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 
 1. **Syntax verification**:
    ```sh
-   node --check server.js lib/*.js public/*.js scripts/*.js scripts/*.mjs
+   npm run check
    ```
 2. **Unit & Integration Tests**:
    ```sh

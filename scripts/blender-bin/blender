@@ -1,0 +1,18 @@
+#!/bin/bash
+# Pass through all user arguments verbatim. Never instrument an interactive Blender session.
+set -eu
+exe=/Applications/Blender.app/Contents/MacOS/Blender
+background=no
+modeling=no
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -b|--background) background=yes ;;
+    -P|--python|--python-expr|--python-text|-f|--render-frame|-a|--render-anim) modeling=yes ;;
+  esac
+done
+if [[ $background = yes && $modeling = yes && -n "${QUORUM_BLENDER_ROOM:-}" && "${QUORUM_BLENDER_PREVIEW:-1}" != 0 ]]; then
+  hook="$(cd "$(dirname "$0")/.." && pwd)/blender-preview.py"
+  exec "$exe" -P "$hook" "$@"
+fi
+exec "$exe" "$@"

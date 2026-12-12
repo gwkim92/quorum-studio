@@ -867,3 +867,16 @@ test('자동 계획이 구현만 제안하면 실제 결과 검증을 추가하�
   assert.equal(room.tasks.at(-1).status,'unverified');
   assert.equal(room.run.status,'partial');
 });
+
+test('자동 판단 후 쓰기 전환 시 선행 세션을 다시 확인하고 막힌 작업자를 호출하지 않는다',async t=>{
+  const args=await sandbox(t);
+  const parent=makeRoom(args.store,'inputs',{workspace:args.emptyWorkspace,run:{id:'parent',status:'partial',mode:'work'}});
+  const child=makeRoom(args.store,'draft',{workspace:args.emptyWorkspace,prerequisites:[parent.id]});
+  const {app,calls}=fake(args,decision({action:'work',message:'작성합니다.',tasks:[{agent:'claude',title:'작성',instruction:'보고서 작성'}]}));
+  app.start(child,{mode:'auto',text:'결과를 정리해 보고서를 작성해줘'});
+  await until(()=>!app.isActive(child.id));
+  assert.equal(child.run.inputBlocked,true);
+  assert.match(child.messages.at(-1).text,/선행 작업 미완료/);
+  assert.deepEqual(calls.map(c=>c.stage),['decide']);
+  assert.equal(child.tasks.length,0);
+});

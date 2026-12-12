@@ -28,7 +28,7 @@ function formatPairsText(map) {
   return Object.entries(map).map(([k, v]) => `${k}=${v}`).join('\n');
 }
 
-export function createMcpController({ connectionLabel, $, node, button, openModal, togglePanel, statusText, api }) {
+export function createMcpController({ connectionLabel, $, node, button, openModal, togglePanel, statusText, api, getRoom }) {
   let servers = [];
   let presets = [];
   let discovered = [];
@@ -140,6 +140,23 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     $('mcp-transport')?.focus();
   }
 
+  async function openPreview(roomId) {
+    if (busy) return;
+    setBusy(true);
+    statusText($('mcp-error'), '');
+    statusText($('mcp-status'), 'Blender 미리보기 확인 중…');
+    try {
+      const result = await api('/api/mcp/blender/preview', { roomId });
+      const time = new Date(result.updatedAt).toLocaleTimeString('ko-KR');
+      statusText($('mcp-status'), 'Blender의 Quorum 장면을 확인하세요. 마지막 갱신 ' + time);
+    } catch (error) {
+      statusText($('mcp-status'), '');
+      statusText($('mcp-error'), error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderServerList() {
     const list = $('mcp-server-list');
     const empty = $('mcp-server-empty');
@@ -175,6 +192,14 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
         check.disabled = busy;
         check.title = '등록한 서버를 실행해 도구 목록을 조회합니다. Blender는 현재 씬도 확인합니다.';
         actions.append(check);
+        const room = getRoom?.();
+        if (room && !room.demo && server.name === 'blender' && presets.some(p =>
+          p.name === 'blender' && p.preview && p.appInstalled && p.command === server.command)) {
+          const preview = button('secondary', '3D 미리보기 열기', () => openPreview(room.id));
+          preview.disabled = busy;
+          meta.append(node('span', 'field-hint', '이 방의 조형 결과가 별도 Blender 창에 갱신됩니다. 미리보기 창에서 직접 편집한 내용은 유지되지 않습니다.'));
+          actions.append(preview);
+        }
       }
       const toggleBtn = button('quiet-button', server.enabled ? '끄기' : '켜기', () => toggleServer(server.name, !server.enabled));
       const editBtn = button('quiet-button', '수정', () => startEdit(server));

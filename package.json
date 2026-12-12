@@ -32,7 +32,10 @@
   },
   "scripts": {
     "start": "node server.js",
+    "pretest": "npm run check",
     "test": "node --test --import ./scripts/local-auth-test-env.mjs",
+    "check": "node scripts/check-release.mjs",
+    "verify:release": "node scripts/check-release.mjs --test",
     "doctor": "node scripts/doctor.js",
     "cli": "node scripts/cli.js",
     "smoke:live": "node scripts/smoke-live.mjs"
