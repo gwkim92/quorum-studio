@@ -629,8 +629,9 @@ test('화면 다듬기: 보류가 여러 개면 채움 복구 버튼은 가장 �
   assert.match(app, /const latestHeldId = entries\.findLast\(/);
   assert.match(app, /feedTaskId, entry\.id === latestHeldId\);/);
   assert.match(app, /enableRetryButton\(task, 'task-enable-retry', task\.id === latestHeldTaskId\)/);
-  assert.match(app, /const isActiveTask = task => \['queued', 'running', 'error', 'stopped', 'unverified'\]\.includes/);
-  assert.match(app, /if \(taskFilter === 'held'\) return task\.status === 'blocked';/);
+  assert.match(app, /const isHeldTask = task => plan \? steps\.get\(task\.id\)\?\.attention : task\.status === 'blocked';/);
+  assert.match(app, /const isActiveTask = task => task\.status !== 'done' && !isHeldTask\(task\);/);
+  assert.match(app, /if \(taskFilter === 'held'\) return isHeldTask\(task\);/);
 });
 
 test('사이드바: 확인 필요의 까닭이 보류 작업이면 보류 수를 요약에 싣는다', async () => {

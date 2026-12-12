@@ -97,6 +97,14 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     const count = status => tasks.filter(task => task?.status === status).length;
     const parts = [];
     if (auto) parts.push({ text: '자동 · ' + auto[0] });
+    if (run.workflowId) {
+      const plan = workflowProgress(tasks);
+      parts.push({ text: '계획 ' + plan.done + '/' + plan.total + '단계 완료' });
+      if (plan.issues.length) parts.push({ text: plan.issues.length + '개 확인 필요', error: count('error') > 0 });
+      if (plan.waiting) parts.push({ text: plan.waiting + '개 선행 단계 대기' });
+      if (run.status === 'stopped') parts.push({ text: '중단함' });
+      return { text: parts.map(part => part.text).join(' · '), error: false, failed: count('error') > 0, held: plan.issues.length > 0, parts };
+    }
     // 이 줄은 방 전체가 아니라 이번 실행이 나눈 작업만 셉니다. 작업 패널(방 전체)과 숫자가 다를 수 있어 범위를 글자로 밝힙니다.
     parts.push({ text: '이번 실행: 작업 ' + count('done') + '개 완료' });
     if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
@@ -180,12 +188,50 @@ export function activityText(parts) {
 }
 
 // 이번 실행이 나눈 과제만 순서대로 고릅니다. 하위 세션에 이어서 지시한 실행(이미 있던 과제)은 빼고,
-// 실행을 시작한 뒤 만든 과제만 봅니다(서버 addTask가 실행 안에서 과제를 만듭니다).
+// 계획을 이어갈 때는 이전 실행에서 만든 같은 계획의 단계도 그대로 포함합니다.
 export function runTasks(run, tasks = []) {
   if (!run?.taskIds?.length) return [];
+  const byId = new Map(tasks.filter(Boolean).map(task => [task.id, task]));
+  const selected = run.taskIds.map(id => byId.get(id));
+  if (run.workflowId) return selected.filter(task => task?.workflowId === run.workflowId);
   const startedAt = run.startedAt || '';
-  return run.taskIds.map(id => tasks.find(task => task?.id === id))
+  return selected
     .filter(task => task && (!startedAt || String(task.createdAt || '') >= startedAt));
+}
+
+// 같은 stepId를 다른 계획에서 재사용할 수 있습니다. 순서와 의존 관계는 계획 안에서만 계산합니다.
+export function workflowProgress(tasks) {
+  const byStep = new Map(tasks.map(task => [task.stepId, task]));
+  const steps = tasks.map((task, index) => {
+    const pending = (task.dependsOn || []).filter(id => byStep.get(id)?.status !== 'done');
+    const waiting = pending.length > 0 && ['queued', 'stopped', 'blocked'].includes(task.status);
+    const ready = task.blockedReason === 'dependency' && task.status === 'blocked' && !pending.length;
+    const attention = !waiting && !ready && ['blocked', 'error', 'unverified', 'stopped'].includes(task.status);
+    const state = waiting ? 'waiting' : ready ? 'ready' : task.status;
+    return { task, number: index + 1, state, pending, attention };
+  });
+  const executing = steps.filter(step => step.state === 'running');
+  const current = executing[0];
+  const issues = steps.filter(step => step.attention);
+  const waiting = steps.filter(step => step.state === 'waiting').length;
+  const done = steps.filter(step => step.state === 'done').length;
+  const focus = current || issues[0] || steps.find(step => step.state === 'ready' || step.state === 'queued');
+  return { steps, executing, current, focus, issues, waiting, done, total: steps.length };
+}
+
+export function workflowGroups(tasks) {
+  const groups = new Map();
+  for (const task of tasks) {
+    if (!task.workflowId) continue;
+    if (!groups.has(task.workflowId)) groups.set(task.workflowId, []);
+    groups.get(task.workflowId).push(task);
+  }
+  return groups;
+}
+
+export function isTaskRunning(run, task) {
+  return ['running', 'stopping'].includes(run?.status) && Boolean(run.taskIds?.includes(task.id))
+    && (!run.workflowId || (task.workflowId === run.workflowId && task.status === 'running'));
 }
 
 // 과제의 화면 상태입니다. 실행이 끝났는데 시작하지 못한 과제(대기 중이거나 시도 없이 중단됨)는 'skipped'입니다.
@@ -333,4 +379,32 @@ export function taskCard({ task, order, total, next = false, live = true, progre
   })).filter(item => item.label);
   if (state === 'running' || state === 'stopped' || state === 'failed') card.preview = previewText(entry?.text);
   return card;
+}
+
+export function executionHealth(run) {
+  if (!run || run.status !== 'running') return [];
+  const permissions = run.mcpPermissions || [];
+  const agents = new Set([...Object.keys(run.progress || {}), ...permissions.map(item => item.agent)]);
+  const signals = [];
+  for (const agent of agents) {
+    const card = permissions.find(item => item.agent === agent);
+    const activity = run.progress?.[agent];
+    if (card) {
+      signals.push({ agent, state: 'approval', at: card.requestedAt,
+        label: card.capability === 'userAction' ? '사용자 확인 대기' : '권한 승인 대기', hint: '요청 카드를 확인하세요.' });
+      continue;
+    }
+    if (!activity || ['done', 'blocked', 'failed', 'stopped', 'queued'].includes(activity.kind)) continue;
+    const base = { agent, at: activity.updatedAt, hint: activity.label || '' };
+    if (activity.health === 'stalled') {
+      signals.push({ ...base, state: 'stalled', label: '장시간 무응답', hint: '마지막 작업을 확인하세요. 중단하면 완료한 단계는 유지됩니다.' });
+    } else if (activity.health === 'delayed') {
+      signals.push({ ...base, state: 'delayed', label: '응답 지연' });
+    } else if (['connecting', 'preparing', 'waiting', 'retrying'].includes(activity.kind)) {
+      signals.push({ ...base, state: 'waiting', label: activity.kind === 'retrying' ? '재연결 중' : '응답 대기' });
+    } else {
+      signals.push({ ...base, state: 'active', label: '작업 중' });
+    }
+  }
+  return signals;
 }

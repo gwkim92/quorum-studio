@@ -7,8 +7,8 @@ import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
 import {
-  activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
-  resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows,
+  executionHealth, activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
+  resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows, isTaskRunning, workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
@@ -506,6 +506,34 @@ document.addEventListener('click', event => {
   }
 });
 
+// A provider checklist is informational. Its state never increments Quorum's completion count.
+function renderAgentPlan(anchor, plan) {
+  let box = anchor.parentElement.querySelector(':scope > .agent-checklist');
+  if (!plan?.length) {
+    box?.remove();
+    return;
+  }
+  if (!box) {
+    box = node('details', 'agent-checklist');
+    box.append(node('summary'), node('ol'));
+    anchor.after(box);
+  }
+  const signature = JSON.stringify(plan);
+  if (box.dataset.signature === signature) return;
+  box.dataset.signature = signature;
+  const done = plan.filter(item => item.status === 'done').length;
+  const active = plan.find(item => item.status === 'running');
+  const summary = box.querySelector('summary');
+  statusText(summary, '에이전트 세부 계획 · ' + done + '/' + plan.length + (active ? ' · ' + active.title : ''));
+  const labels = { done: '완료', running: '진행 중', pending: '대기' };
+  box.querySelector('ol').replaceChildren(...plan.map(item => {
+    const line = node('li');
+    line.append(createStatusIcon(item.status), node('span', '', item.title), node('small', '', labels[item.status] || '대기'));
+    if (item.status === 'running') line.setAttribute('aria-current', 'step');
+    return line;
+  }));
+}
+
 function messageNode(item, enableActions = false) {
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
@@ -677,6 +705,7 @@ const capabilitySettings = { testShell: { allowTestShell: true }, fullAccess: { 
 const blockedReasonText = { permission: '권한이 꺼져 있음', external: '사용자나 바깥 조건이 필요함', tool: '도구 실패', conflict: '다른 변경과 충돌', other: '기타 이유' };
 // 보류 상태는 작업 카드·대화 메시지·상태 보드 모두 '보류'로 부릅니다. need는 작업에 남은 필요한 권한(blockedNeed)입니다.
 function blockedReasonLine(item, need = item.blockedNeed) {
+  if (item.waitingFor) return item.waitingFor;
   const capability = item.blockedReason === 'permission' && need !== 'userAction' && capabilityLabels[need];
   return '보류 이유: ' + (capability ? capability + ' 권한이 꺼져 있음' : blockedReasonText[item.blockedReason] || '분류 없음');
 }
@@ -1009,6 +1038,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       body.dataset.text = text;
     }
     body.dataset.copy = entry.text || '';
+    if (entry.agentPlan) renderAgentPlan(body, entry.agentPlan);
     body.classList.toggle('error', Boolean(entry.error) && !notice && result?.state !== 'blocked' && result?.state !== 'unverified');
     body.classList.toggle('pending', Boolean(entry.pending));
     renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
@@ -1750,19 +1780,189 @@ function renderMembers() {
   }
 }
 
+// 상태 필터를 바꿔도 단계 번호와 완료 수는 항상 선택한 계획 전체를 기준으로 합니다.
+let planScope = '';
+let lastPlanId;
+const planPicker = node('select', 'workflow-picker');
+planPicker.setAttribute('aria-label', '작업 계획 선택');
+$('task-filters').before(planPicker);
+planPicker.addEventListener('change', () => {
+  planScope = planPicker.value;
+  taskFilter = 'all';
+  renderTasks();
+});
+
+function syncPlanPicker(groups) {
+  const latest = groups.has(room?.run?.workflowId) ? room.run.workflowId : undefined;
+  if (latest !== lastPlanId || (planScope && !groups.has(planScope))) {
+    planScope = groups.has(latest) ? latest : '';
+    lastPlanId = latest;
+    taskFilter = 'all';
+  }
+  planPicker.hidden = !groups.size;
+  const choices = [...groups].map(([id, tasks], index) => {
+    const title = (tasks[0].request || tasks[0].title).replace(/\s+/gu, ' ').slice(0, 65);
+    const count = tasks.filter(task => task.status === 'done').length;
+    return [id, (id === latest ? '이번 계획' : '계획 ' + (index + 1)) + ' · ' + count + '/' + tasks.length + ' · ' + title];
+  }).reverse();
+  const sig = JSON.stringify(choices);
+  if (planPicker.dataset.signature !== sig) {
+    planPicker.dataset.signature = sig;
+    planPicker.replaceChildren(new Option('세션 전체 작업', ''), ...choices.map(([id, label]) => new Option(label, id)));
+  }
+  planPicker.value = planScope;
+  planPicker.title = planPicker.selectedOptions[0]?.textContent || '';
+}
+
+function showCurrentPlan() {
+  if (!room?.run?.workflowId) return;
+  planScope = room.run.workflowId;
+  taskFilter = 'all';
+  splitTaskId = '';
+  setStudioTab('tasks');
+  setInspectorOpen(true);
+  renderSplitTask();
+  renderTasks();
+  $('studio-pane-tasks').scrollTop = 0;
+  planPicker.focus({ preventScroll: true });
+}
+
+const planDetail = node('section', 'workflow-detail');
+const planFocus = button('workflow-focus', '', () => openTaskSplit(planFocus.dataset.taskId));
+const planNote = node('p', 'workflow-note');
+const planResume = button('primary workflow-resume', '남은 단계 이어서 실행', () => {
+  if (planResume.dataset.workflowId !== planScope) return;
+  retryActiveTask(planResume.dataset.taskId, planError);
+});
+const planError = node('p', 'form-error');
+planError.setAttribute('role', 'alert');
+planDetail.append(planFocus, planNote, planResume, planError);
+$('execution-progress').append(planDetail);
+
+function renderPlanDetail(plan) {
+  const step = plan?.focus;
+  planDetail.hidden = !step;
+  if (!step) return;
+  const { task, number } = step;
+  const label = plan.current ? '현재' : step.attention ? '확인' : step.state === 'ready' ? '재개 가능' : '대기';
+  const text = label + ' · ' + number + '단계 ' + task.title;
+  statusText(planFocus, text + ' ›');
+  planFocus.title = text + ' 대화 보기';
+  if (planFocus.dataset.taskId !== task.id) planError.textContent = '';
+  planFocus.dataset.taskId = task.id;
+  const notes = [];
+  if (plan.executing.length > 1) notes.push('병렬 실행 ' + plan.executing.length + '개');
+  if (plan.issues.length && (plan.current || plan.issues.length > 1)) notes.push('확인 필요 ' + plan.issues.length + '개');
+  if (plan.waiting) notes.push('선행 단계 대기 ' + plan.waiting + '개');
+  if (step.attention && task.status === 'blocked') notes.push(blockedReasonLine(task));
+  planNote.hidden = !notes.length;
+  statusText(planNote, notes.join(' · '));
+  planResume.dataset.workflowId = task.workflowId;
+  planResume.dataset.taskId = task.id;
+  planResume.hidden = plan.steps.some(item => item.task.pendingIntegration && item.task.worktree) || running() || !retryable.has(task.status) || !room.demo && !room.workspace || canEnableRetry(task);
+  planResume.disabled = taskRetrying || sending || awaitingRun() || Boolean(enablingTaskId);
+}
+
+const handoffPanel = node('details', 'workflow-handoff');
+handoffPanel.append(node('summary', '', '인수인계 기록'), node('ul'));
+$('execution-progress').after(handoffPanel);
+function renderHandoff(scope) {
+  const item = room?.autoSessionMemory !== false && scope && room?.handoffs?.find(h => h.workflowId === scope);
+  handoffPanel.hidden = !item;
+  if (!item) return;
+  const sig = JSON.stringify(item);
+  if (handoffPanel.dataset.signature === sig) return;
+  handoffPanel.dataset.signature = sig;
+  handoffPanel.open = false;
+  const lines = [
+    runDateSeconds(item.at),
+    item.completed.length && '완료 · ' + item.completed.join(', '),
+    item.blocked.length && '확인 필요 · ' + item.blocked.join(', '),
+    item.remaining.length && '남은 단계 · ' + item.remaining.join(', '),
+    item.check && '검증 명령 · ' + (item.check === 'passed' ? '통과' : '실패'),
+  ].filter(Boolean);
+  handoffPanel.querySelector('ul').replaceChildren(...lines.map(text => node('li', '', text)));
+}
+
+const workflowInfo = node('div', 'workflow-info');
+handoffPanel.after(workflowInfo);
+
+function renderWorkflowInfo(scope) {
+  const run = scope ? [room?.run, ...(room?.history || []).slice().reverse()].find(r => r?.workflowId === scope) : room?.run;
+  const journal = room?.autoSessionMemory === false ? [] : room?.projectJournal || [];
+  const recovery = run && run.id === room?.run?.id && !running() ? run.resumePoint : null;
+  const signature = JSON.stringify([room?.id, run?.id, run?.routing, run?.quality, journal, recovery]);
+  if (workflowInfo.dataset.signature === signature) return;
+  workflowInfo.dataset.signature = signature;
+  const sections = [];
+  function section(label, rows, expand = false) {
+    if (!rows.length) return;
+    const details = node('details', 'workflow-handoff');
+    details.open = expand;
+    const list = node('ul');
+    list.append(...rows.map(text => node('li', '', text)));
+    details.append(node('summary', '', label), list);
+    sections.push(details);
+    return details;
+  }
+  if (recovery) {
+    const files = recovery.files || [];
+    const panel = section(recovery.restoredAt ? '단계 복구 완료' : '중단된 작업 이어가기', [
+      '완료한 단계 ' + recovery.completed.length + '개 유지 · ' + recovery.title,
+      ...(recovery.interrupted ? ['앱이 종료되어 작업이 멈췄습니다. 현재 파일을 확인한 뒤 남은 단계부터 이어가세요.'] : []),
+      ...files,
+    ], true);
+    if (files.length && !recovery.restoredAt) {
+      const roomId = room.id;
+      const error = node('p', 'form-error');
+      const restore = button('secondary', '이 단계의 변경만 되돌리기', async () => {
+        if (!window.confirm('다음 파일을 단계 시작 시점으로 되돌릴까요? 새로 만든 파일은 삭제됩니다.\n\n' + files.join('\n'))) return;
+        restore.disabled = true;
+        try {
+          const data = await api(route(roomId) + '/restore-step', {runId:run.id, taskId:recovery.taskId, confirm:true});
+          if (room?.id !== roomId) return;
+          room = data;
+          render();
+        } catch (e) { error.textContent = e.message; }
+        finally { restore.disabled = false; }
+      });
+      panel.append(restore,error);
+    }
+  }
+  if (run?.quality) section(run.quality.ok ? '결과물 확인 완료' : '결과물 확인 필요',
+    run.quality.files.map(f => f.path + ' · ' + (f.error || quantity.format(f.bytes) + ' bytes · SHA-256 ' + f.sha256.slice(0,12))), !run.quality.ok);
+  if (run?.routing) section('에이전트 배정 근거', Object.entries(run.routing).flatMap(([phase, rows]) =>
+    rows.map(r => [phase === 'verify' ? '검증' : '구현', people[r.agent]?.name, r.score + '점',
+      r.count ? '성공 ' + r.successes + '/' + r.count : '이력 없음', r.ms != null && '중앙값 ' + elapsedLabel(r.ms),
+      r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + Math.round(r.remaining) + '%'].filter(Boolean).join(' · '))));
+  const labels = {decision:'결정', failure:'문제', result:'결과'};
+  section('프로젝트 장기 기록 · ' + journal.length, journal.map(row =>
+    [runDateSeconds(row.at), labels[row.kind], row.title, row.detail, row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
+  workflowInfo.hidden = !sections.length;
+  workflowInfo.replaceChildren(...sections);
+}
+
 function renderTasks() {
-  const tasks = room?.tasks || [];
-  $('task-count').textContent = String(tasks.length);
-  // 작업 패널은 방 전체 작업을 셉니다. 보류는 '진행·확인'에 섞지 않고 따로 셉니다(대화·상태 줄·알림과 같은 낱말).
-  const isActiveTask = task => ['queued', 'running', 'error', 'stopped', 'unverified'].includes(task.status);
+  const all = room?.tasks || [];
+  $('task-count').textContent = String(all.length);
+  const groups = workflowGroups(all);
+  syncPlanPicker(groups);
+  const tasks = groups.get(planScope) || all;
+  const plan = planScope ? workflowProgress(tasks) : null;
+  renderHandoff(planScope);
+  renderWorkflowInfo(planScope);
+  const steps = new Map(plan?.steps.map(step => [step.task.id, step]));
+  const byStep = new Map(plan?.steps.map(step => [step.task.stepId, step]));
+  const isHeldTask = task => plan ? steps.get(task.id)?.attention : task.status === 'blocked';
+  const isActiveTask = task => task.status !== 'done' && !isHeldTask(task);
   const activeCount = tasks.filter(isActiveTask).length;
-  const heldCount = tasks.filter(task => task.status === 'blocked').length;
+  const heldCount = tasks.filter(isHeldTask).length;
   const doneCount = tasks.filter(task => task.status === 'done').length;
   if (taskFilter === 'held' && !heldCount) taskFilter = 'all';
   const filterCounts = { all: tasks.length, active: activeCount, held: heldCount, done: doneCount };
-  const filterLabels = { all: '전체', active: '진행·확인', held: '보류', done: '완료' };
+  const filterLabels = { all: '전체', active: plan ? '진행·대기' : '진행·확인', held: plan ? '확인' : '보류', done: '완료' };
   const filtered = tasks.filter(task => {
-    if (taskFilter === 'held') return task.status === 'blocked';
+    if (taskFilter === 'held') return isHeldTask(task);
     if (taskFilter === 'active') return isActiveTask(task);
     if (taskFilter === 'done') return task.status === 'done';
     return true;
@@ -1770,13 +1970,16 @@ function renderTasks() {
   $('tasks-empty').hidden = filtered.length > 0;
   statusText($('tasks-empty'), tasks.length && !filtered.length ? '선택한 필터에 맞는 작업이 없습니다.' : '작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.');
 
-  const active = running() && (!['discuss', 'auto'].includes(room.run.mode) || room.run.taskIds?.length);
-  $('execution-progress').hidden = !active;
-  if (active) {
-    const ids = room.run.taskIds || [];
-    const processed = tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
-    $('execution-stage').textContent = room.run.stage;
-    $('execution-count').textContent = ids.length ? processed + '/' + ids.length + '개' : '';
+  const workflowId = planScope || room?.run?.workflowId;
+  const showRun = !room?.run?.workflowId && running() && (!['discuss', 'auto'].includes(room.run.mode) || room.run.taskIds?.length);
+  $('execution-progress').hidden = !plan && !showRun;
+  $('execution-progress').classList.toggle('has-issue', Boolean(plan?.issues.length));
+  renderPlanDetail(plan);
+  if (plan || showRun) {
+    const ids = plan ? tasks.map(task => task.id) : room.run.taskIds || [];
+    const processed = plan ? plan.done : tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
+    $('execution-stage').textContent = plan ? (plan.done === plan.total ? '계획 완료' : plan.current ? '계획 진행 중' : plan.issues.length ? '계획 확인 필요' : '계획 대기') : room.run.stage;
+    $('execution-count').textContent = ids.length ? processed + '/' + ids.length + (plan ? '단계 완료' : '개') : '';
     const bar = $('execution-bar');
     bar.hidden = !ids.length;
     if (ids.length) {
@@ -1788,10 +1991,11 @@ function renderTasks() {
   for (const pill of document.querySelectorAll('#task-filters .filter-pill')) {
     const key = pill.dataset.taskFilter;
     pill.classList.toggle('is-active', key === taskFilter);
+    pill.setAttribute('aria-pressed', String(key === taskFilter));
     // 보류 필터는 보류 작업이 있을 때만 보입니다.
     if (key === 'held') pill.hidden = !heldCount;
     const n = filterCounts[key] ?? 0;
-    const chipSig = `${key}:${n}`;
+    const chipSig = `${filterLabels[key]}:${n}`;
     if (pill.dataset.chipSig !== chipSig) {
       pill.dataset.chipSig = chipSig;
       pill.replaceChildren(
@@ -1802,9 +2006,11 @@ function renderTasks() {
   }
 
   const list = $('tasks');
-  const recent = filtered.map(task => ({ task, last: lastTaskMessage(task) }))
+  const older = filtered.filter(task => !workflowId || task.workflowId !== workflowId).map(task => ({ task, last: lastTaskMessage(task) }))
     .sort((a, b) => (b.last?.at || b.task.createdAt || '').localeCompare(a.last?.at || a.task.createdAt || ''));
-  const signature = JSON.stringify([taskFilter, splitTaskId, enablingTaskId, running(), sending, room.allowTestShell, room.fullAccess, room.computerUse, recent.map(({ task, last }) => [task.id, task.status, task.blockedReason, task.blockedNeed, task.model, last?.id, last?.text])]);
+  const current = workflowId ? filtered.filter(task => task.workflowId === workflowId).map(task => ({ task, last: lastTaskMessage(task) })) : [];
+  const recent = [...current, ...older];
+  const signature = JSON.stringify([planScope, workflowId, plan?.steps.map(step => [step.task.id, step.state]), taskFilter, splitTaskId, enablingTaskId, running(), sending, room.allowTestShell, room.fullAccess, room.computerUse, recent.map(({ task, last }) => [task.id, task.status, task.blockedReason, task.blockedNeed, task.waitingFor, task.model, last?.id, last?.text])]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   const focused = list.contains(document.activeElement) && document.activeElement.dataset.taskId
@@ -1817,21 +2023,30 @@ function renderTasks() {
   list.replaceChildren(...recent.map(({ task, last }) => {
     const row = button('task-card', undefined, () => openTaskSplit(task.id));
     row.dataset.taskId = task.id;
-    const mark = node('span', 'task-mark' + (retryable.has(task.status) ? ' needs-review' : ''));
+    const step = steps.get(task.id);
+    const waiting = step?.state === 'waiting';
+    const needsReview = step ? step.attention : retryable.has(task.status);
+    const mark = node('span', 'task-mark' + (needsReview ? ' needs-review' : ''));
     mark.setAttribute('aria-hidden', 'true');
-    mark.append(createStatusIcon(task.status, 14));
+    mark.append(createStatusIcon(step?.state || task.status, 14));
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
     // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
-    const metaText = [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
+    const metaText = step
+      ? [people[task.agent].name, waiting ? '선행 단계 대기' : step.state === 'ready' ? '재개 가능' : taskStates[task.status],
+        task.phase === 'verify' && '검증', task.recoveries > 0 && '자동 재연결 ' + task.recoveries + '회', task.attempts > 1 && task.attempts + '회 실행', modelText(task.model)].filter(Boolean).join(' · ')
+      : [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
     const at = last?.at || task.createdAt;
-    const when = titleCount.get(task.title) > 1 ? runDateSeconds(at) : runDate(at);
+    const when = step && !last ? '' : titleCount.get(task.title) > 1 ? runDateSeconds(at) : runDate(at);
     const meta = node('span', 'task-meta');
     meta.append(node('span', 'task-meta-text', metaText));
     if (when) meta.append(node('span', 'task-time', when));
     meta.title = [metaText, when].filter(Boolean).join(' · ');
-    info.append(node('span', 'task-title', task.title), meta);
-    const blocked = task.status === 'blocked';
+    const title = node('span', 'task-title');
+    if (step) title.append(node('span', 'workflow-number', step.number + '. '));
+    title.append(task.title);
+    info.append(title, meta);
+    const blocked = task.status === 'blocked' && !waiting && step?.state !== 'ready';
     if (blocked) info.append(node('span', 'task-reason', blockedReasonLine(task)));
     if (last) {
       const who = senderName(last);
@@ -1841,7 +2056,11 @@ function renderTasks() {
     }
     row.append(mark, info);
     // 확인이 필요한 줄(!: 실패·중단됨·확인 필요)은 넓은 화면에서도 이어서 지시를 늘 보입니다(5C2).
-    const li = node('li', 'task-item' + (retryable.has(task.status) ? ' needs-review' : '') + (blocked ? ' is-blocked' : '') + (splitTaskId === task.id ? ' is-selected' : ''));
+    const li = node('li', 'task-item' + (needsReview ? ' needs-review' : '') + (blocked ? ' is-blocked' : '') + (splitTaskId === task.id ? ' is-selected' : ''));
+    if (step) {
+      li.classList.add('workflow-item');
+      if (step.state === 'running') row.setAttribute('aria-current', 'step');
+    }
     const followup = button('quiet-button task-followup', '이어서 지시', () => selectTarget(task.id, true));
     followup.dataset.taskId = task.id;
     followup.setAttribute('aria-label', task.title + ' 이어서 지시');
@@ -1849,7 +2068,18 @@ function renderTasks() {
     // 사용자가 누를 때만 방 설정이 바뀜)을 둡니다.
     const actions = node('div', 'task-actions');
     if (blocked && canEnableRetry(task)) actions.append(enableRetryButton(task, 'task-enable-retry', task.id === latestHeldTaskId));
-    actions.append(followup);
+    if (waiting) {
+      for (const id of step.pending) {
+        const dep = byStep.get(id);
+        if (!dep) {
+          actions.append(node('span', 'task-reason', '선행 단계를 찾을 수 없습니다.'));
+          continue;
+        }
+        const link = button('workflow-deps', '↳ ' + dep.number + '단계 ' + dep.task.title, () => openTaskSplit(dep.task.id));
+        link.title = '선행 단계 보기 · ' + dep.task.title;
+        actions.append(link);
+      }
+    } else actions.append(followup);
     li.append(row, actions);
     return li;
   }));
@@ -2153,6 +2383,26 @@ function taskProgress(task) {
   return activity;
 }
 
+// 긴 계획은 실제 단계 수만큼 표시합니다. 클릭하면 같은 계획의 전체 목록을 엽니다.
+function renderWorkflowRail(host, plan) {
+  const sig = JSON.stringify(plan.steps.map(({ task, state }) => [task.id, task.title, state]));
+  if (host.dataset.signature === sig) return;
+  host.dataset.signature = sig;
+  const view = host.querySelector('.workflow-rail') || button('workflow-rail', '', showCurrentPlan);
+  const track = node('span', 'workflow-track');
+  track.setAttribute('aria-hidden', 'true');
+  for (const { task, number, state } of plan.steps) {
+    const segment = node('span', 'workflow-segment is-' + state);
+    const label = state === 'waiting' ? '선행 단계 대기' : state === 'ready' ? '재개 가능' : taskStates[state];
+    segment.title = number + '단계 · ' + task.title + ' · ' + label;
+    track.append(segment);
+  }
+  const label = plan.issues.length ? '확인 필요 ' + plan.issues.length + '개 · 계획 보기' : '계획 보기';
+  view.replaceChildren(track, node('span', 'workflow-link', label + ' ›'));
+  view.setAttribute('aria-label', plan.done + '/' + plan.total + '단계 완료 · ' + label);
+  if (view.parentNode !== host) host.replaceChildren(view);
+}
+
 function renderLiveProgress() {
   const panel = $('room-progress');
   const list = $('run-live-agents');
@@ -2164,23 +2414,48 @@ function renderLiveProgress() {
     if (railHost) railHost.hidden = true;
     return;
   }
-  statusText($('run-live-stage'), liveStageText(run?.stage) || (accepted ? '요청 접수 · 실행 상태 확인 중' : '요청 보내는 중'));
+  const monitor = $('run-health');
+  const healthSignals = executionHealth(run);
+  monitor.hidden = !healthSignals.length;
+  const signatureHealth = JSON.stringify(healthSignals);
+  if (monitor.dataset.signature !== signatureHealth) {
+    monitor.dataset.signature = signatureHealth;
+    monitor.replaceChildren(...healthSignals.map(({ agent, state, label, at, hint }) => {
+      const chip = node('span', 'run-health-chip');
+      chip.dataset.state = state;
+      chip.title = hint;
+      chip.append(node('strong', '', people[agent]?.name || agent), node('span', '', label));
+      if (at && ['approval', 'stalled', 'delayed'].includes(state)) {
+        const age = node('span', 'run-health-age');
+        age.dataset.age = state === 'approval' ? 'queued' : 'signal';
+        age.dataset.timestamp = at;
+        chip.append(age);
+      }
+      return chip;
+    }));
+  }
   const duration = $('run-live-elapsed');
   duration.dataset.age = 'run';
   duration.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
-  // 과제를 나눈 실행이면 과제마다 한 줄(담당 · 과제 제목 · 지금 하는 일)이고, 머리줄에 '과제 2/3'을 둡니다.
+  // 순차 계획에서는 현재 단계만 펼치고 전체 단계 수와 완료 수는 진행 막대에 표시합니다.
   const tasks = run ? runTasks(run, room.tasks) : [];
+  const plan = run?.workflowId && tasks.length ? workflowProgress(tasks) : null;
   if (railHost) {
     railHost.hidden = false;
-    renderGenerationRail(railHost, { run, tasks, active: Boolean(run || sending || accepted) });
+    if (plan) renderWorkflowRail(railHost, plan);
+    else renderGenerationRail(railHost, { run, tasks, active: Boolean(run || sending || accepted) });
   }
   const count = $('run-live-count');
-  statusText(count, taskCount(tasks));
+  const stage = plan?.current && run.status === 'running' && run.stage?.startsWith('단계 진행 중')
+    ? plan.current.number + '단계 진행 중' : liveStageText(run?.stage);
+  statusText($('run-live-stage'), stage || (accepted ? '요청 접수 · 실행 상태 확인 중' : '요청 보내는 중'));
+  statusText(count, plan ? plan.done + '/' + plan.total + '단계 완료' : taskCount(tasks));
   count.hidden = !count.textContent;
   const nextIndex = tasks.findIndex(task => task.status === 'queued');
-  const taskRows = tasks.map((task, index) => {
+  const visibleTasks = plan ? plan.executing.map(step => step.task) : tasks;
+  const taskRows = visibleTasks.map((task, index) => {
     const progress = taskProgress(task);
-    return { id: task.agent, task, progress, row: taskRow({ task, order: index + 1, next: index === nextIndex, progress, duration: taskDuration(task, run) }) };
+    return { id: task.agent, task, progress, row: taskRow({ task, order: index + 1, next: index === nextIndex, progress, duration: plan ? '' : taskDuration(task, run) }) };
   });
   const shown = visibleTaskRows(taskRows.map(item => item.row.state));
   // 과제와 상관없는 활동(진행자 판단·결과 정리·논의 답변)은 참여자 줄로 둡니다. 과제가 있으면 끝났거나 대기 중인 참여자 줄은 뺍니다.
@@ -2204,7 +2479,7 @@ function renderLiveProgress() {
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     const items = rows.map(item => item.task ? taskLiveRow(item) : agentLiveRow(item.id, item.activity));
-    if (shown.hidden) items.push(node('li', 'run-live-agent run-live-more', '끝난 과제 ' + shown.hidden + '개는 작업 탭에 있습니다'));
+    if (shown.hidden) items.push(node('li', 'run-live-agent run-live-more', '외 ' + shown.hidden + '개는 작업 탭에서 확인할 수 있습니다'));
     list.replaceChildren(...items);
   }
   renderProgressTimes();
@@ -2287,12 +2562,14 @@ function liveTaskNode(task) {
 function renderLiveTasks(follow = false) {
   const area = $('live-tasks');
   const scroll = $('scroll');
-  const before = area.offsetHeight;
+  const before = area.offsetHeight + ($('workflow-recovery')?.offsetHeight || 0);
   const run = room?.run;
   const live = running();
   const tasks = run ? runTasks(run, room.tasks) : [];
   const nextIndex = live ? tasks.findIndex(task => task.status === 'queued') : -1;
   const cards = tasks.map((task, index) => {
+    // 대기 단계는 계획에서 확인합니다. 재시도 때 건너뛴 완료 단계도 새 메시지처럼 반복하지 않습니다.
+    if (run.workflowId && task.status !== 'running') return null;
     const entry = taskTurn(task, run);
     const card = taskCard({
       task, order: index + 1, total: tasks.length, next: index === nextIndex, live, progress: live ? taskProgress(task) : undefined,
@@ -2300,6 +2577,21 @@ function renderLiveTasks(follow = false) {
     });
     return card && { task, card, entry };
   }).filter(Boolean);
+  const paused = !live && run?.workflowId && tasks.some(task => task.status !== 'done');
+  let recovery = $('workflow-recovery');
+  if (paused && !recovery) {
+    recovery = button('workflow-recovery', '', showCurrentPlan);
+    recovery.id = 'workflow-recovery';
+    area.after(recovery);
+  }
+  if (recovery) {
+    recovery.hidden = !paused;
+    if (paused) {
+      const plan = workflowProgress(tasks);
+      const reason = plan.focus ? plan.focus.number + '단계 · ' + plan.focus.task.title : '남은 단계 확인';
+      statusText(recovery, '계획 멈춤 · ' + plan.done + '/' + plan.total + ' 완료 · ' + reason + '  ›');
+    }
+  }
   const cached = new Map([...area.children].map(child => [child.dataset.taskId, child]));
   // 미리보기 폭을 재려면 칸이 화면에 있어야 하므로 먼저 보입니다.
   area.hidden = !cards.length;
@@ -2310,6 +2602,7 @@ function renderLiveTasks(follow = false) {
     const expected = previous ? previous.nextSibling : area.firstChild;
     if (expected !== item) area.insertBefore(item, expected);
     previous = item;
+    renderAgentPlan(item.querySelector('.live-task-box'), task.agentPlan);
     const signature = JSON.stringify([card, entry?.at]);
     if (item.dataset.signature === signature) continue;
     item.dataset.signature = signature;
@@ -2317,7 +2610,7 @@ function renderLiveTasks(follow = false) {
     // 620px 이하에서 대기 카드는 머리 줄 한 줄(담당 · 과제 n/3 · 대기 · 차례)만 보입니다(제목은 화면 읽기 프로그램용으로 남깁니다).
     item.classList.toggle('is-queued', card.state === 'queued');
     const order = item.querySelector('.live-task-order');
-    statusText(order, card.order ? '과제 ' + card.order : '');
+    statusText(order, card.order ? (run.workflowId ? '단계 ' : '과제 ') + card.order : '');
     order.hidden = !card.order;
     const state = item.querySelector('.live-task-state');
     statusText(state, card.badge);
@@ -2359,7 +2652,7 @@ function renderLiveTasks(follow = false) {
   renderProgressTimes();
   // 맨 아래를 따라가던 중이면 카드 높이가 바뀐 만큼 다시 맨 아래로 갑니다. 위로 올려 읽던 중이면 그대로 둡니다
   // (카드는 대화 맨 아래에만 있으므로 읽던 자리 위쪽 내용은 바뀌지 않습니다).
-  if (follow && area.offsetHeight !== before) scroll.scrollTop = scroll.scrollHeight;
+  if (follow && area.offsetHeight + (recovery?.offsetHeight || 0) !== before) scroll.scrollTop = scroll.scrollHeight;
 }
 
 setInterval(renderProgressTimes, 1000);
@@ -2414,11 +2707,12 @@ function renderSplitTask(force = false) {
   $('split-reset-session').disabled = running() || sending || taskRetrying;
   $('split-task-recovery').hidden = !retryable.has(task.status);
   $('split-retry-task').hidden = !room.demo && !room.workspace;
-  $('split-retry-task').disabled = taskRetrying || sending || running();
-  $('split-resolve-task').hidden = Boolean(room.demo);
+  $('split-retry-task').disabled = taskRetrying || sending || running() || Boolean(task.pendingIntegration);
+  $('split-retry-task').textContent = task.workflowId ? '남은 단계 이어서 실행' : '다시 시도';
+  $('split-resolve-task').hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   $('split-resolve-task').disabled = taskRetrying || sending || running();
   $('split-task-write-label').hidden = !room.demo && !room.workspace;
-  const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
+  const thisTaskRunning = isTaskRunning(room.run, task);
   renderComputerOption('split-task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('split-task-send').disabled = sending || running() || awaitingRun();
@@ -2473,11 +2767,12 @@ function renderTask(force = false) {
   statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
   $('task-recovery').hidden = !retryable.has(task.status);
   $('retry-task').hidden = !room.demo && !room.workspace;
-  $('retry-task').disabled = taskRetrying || sending || running();
-  $('resolve-task').hidden = Boolean(room.demo);
+  $('retry-task').disabled = taskRetrying || sending || running() || Boolean(task.pendingIntegration);
+  $('retry-task').textContent = task.workflowId ? '남은 단계 이어서 실행' : '다시 시도';
+  $('resolve-task').hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   $('resolve-task').disabled = taskRetrying || sending || running();
   $('task-write-label').hidden = !room.demo && !room.workspace;
-  const thisTaskRunning = running() && room.run.taskIds?.includes(task.id);
+  const thisTaskRunning = isTaskRunning(room.run, task);
   const computer = renderComputerOption('task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
   $('task-send').disabled = sending || running() || awaitingRun();
@@ -2737,6 +3032,20 @@ function inlinePlanExecutionMeta(plan) {
   const byId = new Map();
   const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
   const checked = tasks.filter(t => inlinePlanDrafts.get(t.id)?.checked !== false);
+  if (tasks.some(task => task.stepId)) {
+    const titles = new Map(tasks.map(task => [task.stepId, task.title]));
+    const selected = new Set(checked.map(task => task.stepId));
+    const missing = checked.some(task => (task.dependsOn || []).some(id => !selected.has(id)));
+    for (const task of checked) {
+      const deps = (task.dependsOn || []).map(id => titles.get(id) || id);
+      const parallel = Boolean(room?.parallelWorktrees && !room.demo && room.workspace && task.phase !== 'verify' && !task.computerUse);
+      byId.set(task.id, { label: deps.length ? '선행 · ' + deps.join(', ') : parallel ? '병렬 가능' : '순차' });
+    }
+    return {
+      byId, missing,
+      hint: missing ? '선택한 작업의 선행 단계도 함께 선택하세요.' : '선행 단계가 완료되면 후속 단계를 실행합니다.',
+    };
+  }
   const impl = checked.filter(t => t.phase !== 'verify');
   const ver = checked.filter(t => t.phase === 'verify');
   const implAgents = new Set(impl.map(t => t.agent));
@@ -2782,9 +3091,10 @@ function inlinePlanExecutionMeta(plan) {
 
 function refreshInlinePlanExecBadges(plan = room?.plan) {
   if (!plan || plan.status !== 'pending') return;
-  const { byId, hint } = inlinePlanExecutionMeta(plan);
+  const { byId, hint, missing } = inlinePlanExecutionMeta(plan);
   const hintEl = $('inline-plan-hint');
   if (hintEl) hintEl.textContent = hint;
+  if (missing) $('inline-approve-plan').disabled = true;
   const list = $('inline-plan-tasks');
   if (!list) return;
   for (const item of list.children) {
@@ -3982,6 +4292,9 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       stream = undefined;
       try { localStorage.setItem(localRoom, id); } catch {}
       composerTaskId = '';
+      planScope = '';
+      lastPlanId = undefined;
+      taskFilter = 'all';
       splitTaskId = '';
       selectedRunId = '';
       selectedDiffPath = '';
@@ -4790,6 +5103,7 @@ async function refreshConnections(refresh = false, details = false, { agent = ''
       $('refresh-connections').disabled = false;
       renderEngineStrip();
       renderConnections();
+      mcpUi.renderAgentState();
       renderRoomModels();
       renderMembers();
       renderComposer();
@@ -4805,7 +5119,7 @@ const remoteUi = createRemoteController({
   $, node, button, openModal, togglePanel, statusText, api, runDate, copyText,
 });
 const mcpUi = createMcpController({
-  $, node, button, openModal, togglePanel, statusText, api,
+  connectionLabel, $, node, button, openModal, togglePanel, statusText, api,
 });
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
@@ -5437,6 +5751,8 @@ function openSettingsModal() {
   loadGhAccounts();
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
   if (fields.fullAccess) fields.fullAccess.checked = Boolean(room.fullAccess);
+  if (fields.outputFiles) fields.outputFiles.value = (room.outputFiles || []).join('\n');
+  if (fields.smartRouting) fields.smartRouting.checked = room.smartRouting !== false;
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
@@ -5515,6 +5831,7 @@ $('settings-form').onsubmit = event => {
   const payload = Object.fromEntries(new FormData(form));
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
   if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
+  if (form.elements.smartRouting) payload.smartRouting = form.elements.smartRouting.checked;
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
   if (form.elements.autoResumeOnLimit) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
@@ -5623,16 +5940,19 @@ $('plan-form').onsubmit = event => {
 };
 
 async function retryActiveTask(taskId, errorEl) {
-  if (taskRetrying || running() || !taskId) return;
+  if (taskRetrying || sending || running() || awaitingRun() || !taskId) return;
+  const roomId = room.id;
   taskRetrying = true;
+  planResume.disabled = true;
   errorEl.textContent = '';
   renderTask();
   try {
-    await api(route() + '/retry-task', { taskId });
+    await api(route(roomId) + '/retry-task', { taskId });
   } catch (error) {
-    errorEl.textContent = error.message;
+    if (room?.id === roomId && (errorEl !== planError || planResume.dataset.taskId === taskId)) errorEl.textContent = error.message;
   } finally {
     taskRetrying = false;
+    renderTasks();
     renderTask();
   }
 }

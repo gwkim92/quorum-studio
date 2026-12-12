@@ -35,6 +35,18 @@ test('mentions are deduplicated and plan output cannot assign an unselected agen
   assert.deepEqual(plan, { visible: '정리했습니다.', tasks: [{ agent: 'anti', title: '범위', instruction: '검토' }], valid: true });
 });
 
+test('a stage plan accepts repeated agents but rejects missing, duplicate and cyclic step IDs', () => {
+  const first = { stepId: 'first', agent: 'codex', title: '확인', instruction: '상태 확인' };
+  const second = { stepId: 'second', agent: 'codex', title: '검증', instruction: '상태 검증', dependsOn: ['first'] };
+  const read = tasks => parsePlan(JSON.stringify({ tasks }), ['codex']);
+  assert.deepEqual(read([first, second]).tasks.map(task => task.stepId), ['first', 'second']);
+  for (const invalid of [[second], [first, first], [{ ...first, dependsOn: ['second'] }, second]]) {
+    const result = read(invalid);
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.tasks, []);
+  }
+});
+
 test('the coordinator uses only explicitly invited participants and closes their discussion with one conclusion', async t => {
   const args = await sandbox(t);
   const room = liveRoom(args.store, 'discussion', '');

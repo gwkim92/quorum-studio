@@ -249,6 +249,7 @@
             <span id="run-live-elapsed"></span>
             <span id="run-live-signal" class="run-live-signal" hidden></span>
           </div>
+          <div id="run-health" class="run-health" role="status" hidden></div>
           <div id="run-live-rail" class="us-gen-rail-host" hidden></div>
           <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
         </section>
@@ -709,10 +710,15 @@
         <button type="button" class="verify-preset-chip" data-verify-preset="go test ./...">go test ./...</button>
         <button type="button" class="verify-preset-chip" data-verify-preset="">비우기</button>
       </div>
+      <label class="field">필수 결과물
+        <textarea name="outputFiles" id="settings-output-files" rows="2" maxlength="5136" spellcheck="false" placeholder="dist/index.html&#10;reports/result.json"></textarea>
+        <span class="field-hint">프로젝트 기준 파일 경로를 한 줄에 하나씩 적으세요. 누락·빈 파일·잘못된 JSON은 자동 수정 후 다시 검사합니다.</span>
+      </label>
+      <label class="checkbox-field"><input name="smartRouting" id="settings-smart-routing" type="checkbox"> 자동 배정에 최근 성공률·처리 시간·사용량 반영</label>
       <label class="checkbox-field"><input name="autoReview" id="settings-auto-review" type="checkbox"> 작업 완료 후 다른 에이전트 자동 Diff 교차 리뷰</label>
       <label class="checkbox-field"><input name="parallelWorktrees" id="settings-parallel-worktrees" type="checkbox"> 다중 작업 시 격리된 Git Worktree 병렬 실행 후 자동 병합</label>
       <label class="checkbox-field"><input name="autoResumeOnLimit" id="settings-auto-resume-limit" type="checkbox"> 쿼터·사용 한도 해제 시 중단된 작업 자동 이어가기</label>
-      <label class="checkbox-field"><input name="autoSessionMemory" id="settings-auto-session-memory" type="checkbox"> 세션 대화 중 주요 결정·진행 자동 메모리 업데이트 (안티·클로·코덱 공유)</label>
+      <label class="checkbox-field"><input name="autoSessionMemory" id="settings-auto-session-memory" type="checkbox"> 주요 결정·진행 자동 저장 및 같은 프로젝트 세션 간 인수인계</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>
       <section class="settings-confirm" id="settings-attach-confirm" aria-labelledby="settings-attach-title" hidden>
         <h3 id="settings-attach-title">에이전트가 새 세션으로 시작합니다</h3>
@@ -1132,8 +1138,8 @@
   <dialog id="mcp-dialog" class="work-dialog mcp-dialog" aria-labelledby="mcp-dialog-title" tabindex="-1">
     <div class="dialog-header">
       <div>
-        <h2 id="mcp-dialog-title">공용 MCP 서버 · 3사 공통</h2>
-        <p class="field-hint">여기에 켜 둔 MCP 서버는 안티·클로·코덱 모든 에이전트 턴에 자동으로 함께 연결됩니다.</p>
+        <h2 id="mcp-dialog-title">공용 MCP</h2>
+        <p class="field-hint">켜 둔 설정은 다음 요청부터 세 에이전트에 전달됩니다.</p>
       </div>
       <div class="storage-header-actions">
         <button type="button" class="secondary" id="mcp-discover-btn">기존 CLI에서 불러오기</button>
@@ -1148,6 +1154,7 @@
       <button type="button" class="settings-hub-tab" data-hub-target="metrics">실행 결과</button>
     </nav>
     <div class="dialog-content mcp-content">
+      <div id="mcp-agent-state" class="mcp-agent-state" aria-label="CLI 연결 상태"></div>
       <p id="mcp-status" class="field-hint storage-status" role="status"></p>
       <p id="mcp-error" class="form-error" role="alert"></p>
 
@@ -1160,12 +1167,7 @@
         <p id="mcp-discover-empty" class="field-hint storage-empty" hidden>가져올 수 있는 로컬 MCP 설정이 없습니다.</p>
       </section>
 
-      <section id="mcp-presets-section" class="mcp-presets-section" aria-labelledby="mcp-presets-title" hidden>
-        <div class="section-header storage-backups-header">
-          <h3 id="mcp-presets-title">추천 무료 MCP · API 키 불필요</h3>
-        </div>
-        <ul id="mcp-presets-list" class="storage-backups" aria-label="추천 무료 MCP 목록"></ul>
-      </section>
+
 
       <section class="storage-backups-section" aria-labelledby="mcp-server-list-title">
         <div class="section-header storage-backups-header">
@@ -1176,6 +1178,13 @@
         </div>
         <ul id="mcp-server-list" class="storage-backups" aria-label="등록된 공용 MCP 목록"></ul>
         <p id="mcp-server-empty" class="field-hint storage-empty">아직 등록된 공용 MCP가 없습니다. 기존 CLI에서 불러오거나 아래에서 직접 추가하세요.</p>
+      </section>
+
+      <section id="mcp-presets-section" class="mcp-presets-section" aria-labelledby="mcp-presets-title" hidden>
+        <div class="section-header storage-backups-header">
+          <h3 id="mcp-presets-title">도구 설치 및 연결</h3>
+        </div>
+        <ul id="mcp-presets-list" class="storage-backups" aria-label="추천 MCP 목록"></ul>
       </section>
 
       <form id="mcp-server-form" class="mcp-form">

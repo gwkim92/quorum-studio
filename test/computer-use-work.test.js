@@ -66,7 +66,8 @@ test('스키마: 과제와 판단 결정의 computerUse는 required이고 추가
   assert.equal(schema.properties.computerUse.type, 'boolean');
   const item = schema.properties.tasks.items;
   assert.equal(item.additionalProperties, false);
-  assert.deepEqual(item.required, ['agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
+  assert.deepEqual(item.required, ['stepId', 'agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
+  assert.deepEqual([...item.required].sort(), Object.keys(item.properties).sort());
   // 모든 속성이 required에 있어야 코덱 strict 스키마가 받아들입니다.
   assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort());
 
@@ -75,7 +76,7 @@ test('스키마: 과제와 판단 결정의 computerUse는 required이고 추가
   assign.app.start(second, { text: '홈 문구 고쳐 줘', mode: 'work' });
   await until(settled(second));
   const assignSchema = assign.calls.find(call => call.stage === 'assign').outputSchema;
-  assert.deepEqual(assignSchema.properties.tasks.items.required, ['agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
+  assert.deepEqual(assignSchema.properties.tasks.items.required, ['stepId', 'agent', 'title', 'instruction', 'computerUse', 'phase', 'dependsOn']);
   assert.match(assign.calls.find(call => call.stage === 'assign').prompt, /"computerUse":false/);
 });
 

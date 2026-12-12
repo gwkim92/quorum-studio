@@ -14,7 +14,7 @@ import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgents
 import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import {
-  connections, continueAntigravityLogin, continueBrowserLogin, installProvider, profileProbe, runProvider,
+  accountEnv, connections, continueAntigravityLogin, continueBrowserLogin, installProvider, profileProbe, runProvider,
   startAntigravityLogin, startBrowserLogin, stopAntigravityLogin, stopBrowserLogins, stopProviderInstall,
 } from './lib/providers.js';
 import { accountSupport, openAccounts } from './lib/accounts.js';
@@ -26,6 +26,7 @@ import { createComputerUseService } from './lib/computer-use.js';
 import { createBrowserService } from './lib/browser-control.js';
 import { classifyCommand, createShellService } from './lib/command-policy.js';
 import { listGhAccounts, resolveGhToken, validGhAccount } from './lib/gh-accounts.js';
+import { localMcpPresets, probeMcp } from './lib/mcp-health.js';
 import { discoverLocalMcpServers, openMcpRegistry, RECOMMENDED_MCP_PRESETS, sanitizeServerForClient } from './lib/mcp-registry.js';
 import { createDaemonService } from './lib/daemon-service.js';
 import { createTurnProtocolService } from './lib/turn-protocol-mcp.js';
@@ -38,11 +39,12 @@ import {
   attachmentFilePattern, backupDownload, body, createAssetRegistry, errorWith,
   imageMimeFromExt, imageTypes, json, security, streamFileHandle, validImageBuffer,
 } from './lib/http-assets.js';
+import { releaseTaskWorktree } from './lib/workflow-execution.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
 import { builtInConsensusCommands, consensusPresetIds, matchConsensusSlash, verifyDecisionChain } from './lib/consensus.js';
 import { listReputation, resetReputation } from './lib/reputation.js';
 import {
-  appendSessionMemoryNote, loadProjectContext, readWorkspaceMarkdownDocs, resolveSlashCommand,
+  appendSessionMemoryNote, relevantJournal, loadProjectContext, readWorkspaceMarkdownDocs, resolveSlashCommand,
   saveProjectMemory, saveProjectRule, syncSessionMemoryToWorkspace, updateRoomSessionMemory, writeWorkspaceMarkdownDoc,
 } from './lib/project-memory.js';
 import { listExternalSessions, readExternalSessionTranscript } from './lib/session-adoption.js';
@@ -98,6 +100,11 @@ let hangWatchdog;
 let automations;
 let remote;
 let mcpRegistry;
+const probingMcp = new Set();
+function mcpCatalog() {
+  return { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(),
+    presets: [...localMcpPresets(root), ...RECOMMENDED_MCP_PRESETS] };
+}
 let notifier;
 let billingStore;
 let shuttingDown = false;
@@ -202,7 +209,11 @@ function roomSummary(room) {
 // 보낼 때만 붙이고 store의 room 객체에는 넣지 않습니다(rooms.json에 저장되지 않습니다).
 function clientRoom(room) {
   const allowed = collaboration?.mcpAllowed(room.id) || [];
-  return allowed.length ? { ...room, mcpAllowed: allowed } : room;
+  const journal = relevantJournal(store.data.rooms, room, '', 30);
+  const result = { ...room, ...(allowed.length && { mcpAllowed: allowed }) };
+  if (journal.length) result.projectJournal = journal;
+  else delete result.projectJournal;
+  return result;
 }
 
 const publishedSummaries = new Map();
@@ -739,7 +750,7 @@ server.on('request', async (req, res) => {
       return json(res, 200, await listGhAccounts());
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
+      return json(res, 200, mcpCatalog());
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/discover') {
       const { servers: found } = await discoverLocalMcpServers();
@@ -751,7 +762,21 @@ server.on('request', async (req, res) => {
       const input = await body(req);
       await requireStepUp(remoteDevice, 'mcpServers');
       mcpRegistry.upsert(input);
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
+      return json(res, 200, mcpCatalog());
+    }
+    const probeRoute = /^\/api\/mcp\/servers\/([a-zA-Z0-9_-]{1,48})\/probe$/u.exec(url.pathname);
+    if (req.method === 'POST' && probeRoute) {
+      if (!isDirectLocal) throw errorWith(403, '이 Mac에서만 연결을 검사할 수 있습니다.');
+      const name = probeRoute[1];
+      const server = mcpRegistry.enabledServers().find(item => item.name === name);
+      if (!server) throw errorWith(404, '활성화된 공용 MCP가 없습니다.');
+      if (probingMcp.has(name) || probingMcp.size >= 3) throw errorWith(409, '연결 검사가 진행 중입니다.');
+      probingMcp.add(name);
+      try {
+        return json(res, 200, await probeMcp(server, { path: accountEnv().PATH }));
+      } finally {
+        probingMcp.delete(name);
+      }
     }
     const mcpAction = /^\/api\/mcp\/servers\/([a-zA-Z0-9_-]{1,48})\/(toggle|delete)$/u.exec(url.pathname);
     if (mcpAction && req.method === 'POST') {
@@ -763,7 +788,7 @@ server.on('request', async (req, res) => {
       } else {
         mcpRegistry.remove(name);
       }
-      return json(res, 200, { servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
+      return json(res, 200, mcpCatalog());
     }
     if (req.method === 'POST' && url.pathname === '/api/mcp/import') {
       const input = await body(req);
@@ -772,7 +797,7 @@ server.on('request', async (req, res) => {
       const names = Array.isArray(input.names) ? new Set(input.names.map(v => String(v))) : null;
       const picked = names ? found.filter(item => names.has(item.name)) : found;
       const imported = mcpRegistry.importMany(picked);
-      return json(res, 200, { imported, servers: mcpRegistry.listForClient(), enabledCount: mcpRegistry.enabledCount(), presets: RECOMMENDED_MCP_PRESETS });
+      return json(res, 200, { imported, ...mcpCatalog() });
     }
     if (req.method === 'GET' && url.pathname === '/api/computer/status') {
       if (!computer) throw errorWith(503, '앱을 시작하거나 종료하는 중입니다.');
@@ -1014,7 +1039,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|restore-step|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -1525,7 +1550,7 @@ server.on('request', async (req, res) => {
         allowTestShell: input.allowTestShell,
         fullAccess: input.fullAccess,
         ...(ghAccount !== undefined && { ghAccount }),
-        verifyCommand,
+        verifyCommand, outputFiles: input.outputFiles, smartRouting: input.smartRouting,
         autoReview: input.autoReview,
         parallelWorktrees: input.parallelWorktrees,
         autoResumeOnLimit: input.autoResumeOnLimit,
@@ -1546,6 +1571,14 @@ server.on('request', async (req, res) => {
     if (req.method === 'POST' && action === 'steer') {
       const { text } = await body(req);
       return json(res, 202, collaboration.steer(room, text));
+    }
+    if (req.method === 'POST' && action === 'restore-step') {
+      if (!isDirectLocal) throw errorWith(403, '이 Mac에서만 단계 변경을 되돌릴 수 있습니다.');
+      const {runId, taskId, confirm} = await body(req);
+      if (!taskId || taskId !== room.run?.resumePoint?.taskId || confirm !== true) throw errorWith(409, '복구할 단계를 확인하세요.');
+      await assertCheckoutIdle({targetDir:room.workspace, activeRuns:collaboration.activeRuns(), operation:'단계 복구'});
+      await collaboration.restoreStep(room,runId);
+      return json(res,200,clientRoom(room));
     }
     if (req.method === 'POST' && action === 'rollback') {
       if (room.demo || !room.workspace) throw errorWith(400, '실제 프로젝트 방에서만 체크포인트를 되돌릴 수 있습니다.');
@@ -1579,7 +1612,7 @@ server.on('request', async (req, res) => {
       if (cleanup !== false && out.branch.startsWith('quorum/task-')) {
         await removeTaskWorktree(room.workspace, targetDir, out.branch);
         for (const t of room.tasks || []) {
-          if (t.worktree === targetDir) delete t.worktree;
+          if (t.worktree === targetDir) releaseTaskWorktree(t);
         }
         cleaned = true;
       }
@@ -1599,7 +1632,7 @@ server.on('request', async (req, res) => {
       const branchToDelete = status.worktreeBranch?.startsWith('quorum/task-') ? status.worktreeBranch : '';
       await removeTaskWorktree(room.workspace, targetDir, branchToDelete);
       for (const t of room.tasks || []) {
-        if (t.worktree === targetDir) delete t.worktree;
+        if (t.worktree === targetDir) releaseTaskWorktree(t);
       }
       room.messages.push({ id: randomUUID(), author: 'system', text: `작업 사본(${status.worktreeBranch || targetDir})을 정리했습니다.`, at: new Date().toISOString() });
       store.save();
@@ -1836,6 +1869,14 @@ server.listen(port, '127.0.0.1', async () => {
     captures.prune().catch(() => {});
     collaboration = createCollaboration({
       store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
+      routingLinks: () => agentIds.flatMap(id => {
+        const details = lastAgentSnapshots.get(true)?.get(id);
+        const basic = lastAgentSnapshots.get(false)?.get(id);
+        const snapshot = (details?.at ?? 0) > (basic?.at ?? 0) ? details : basic;
+        if (!snapshot || Date.now() - snapshot.at > 300000) return [];
+        const quota = details && Date.now() - details.at < 300000 ? details.item.quota : undefined;
+        return [{ ...snapshot.item, quota }];
+      }),
       account: agent => accounts.runtime(agent), captures, computer, computerReady: nativeComputerReady, browser, shell, daemon, protocol, mcpRegistry, projectMcpApprovals, keepAwake, hangWatchdog,
       onNotify: ev => notifier.notify(ev),
     });

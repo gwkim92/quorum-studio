@@ -148,6 +148,7 @@ test('single-turn steering triggers automatic steer-followup turn so instruction
 
   const store = openStore(dir);
   const prompts = [];
+  const started = Promise.withResolvers();
   let releaseTurn;
   const gate = new Promise(r => { releaseTurn = r; });
   const collab = createCollaboration({
@@ -157,7 +158,10 @@ test('single-turn steering triggers automatic steer-followup turn so instruction
     snapshot: async () => ({ kind: 'not-git' }),
     async provider(id, opts) {
       prompts.push({ id, stage: opts.stage, prompt: opts.prompt });
-      if (prompts.length === 1) await gate;
+      if (prompts.length === 1) {
+        started.resolve();
+        await gate;
+      }
       return '후속 지시 반영 완료';
     },
   });
@@ -166,7 +170,7 @@ test('single-turn steering triggers automatic steer-followup turn so instruction
   store.data.rooms.push(room);
   collab.start(room, { text: '@클로 파일 하나 설명해줘', mode: 'discuss' });
 
-  await new Promise(r => setTimeout(r, 20));
+  await started.promise;
   collab.steer(room, '핵심 함수 이름도 같이 적어줘');
   releaseTurn();
 

@@ -237,6 +237,76 @@ test('plan: 결정한 tasks로 검토 대기 계획을 만든다', async t => {
   assert.equal(room.run.stage, '검토할 계획 준비됨');
 });
 
+test('자동 계획: 같은 에이전트의 여러 단계를 기록하고, 선행 실패 후 저장된 단계부터 재시도한다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store, 'one-agent-workflow', { enabledAgents: ['codex'] });
+  const tasks = [
+    { stepId: 'inspect', agent: 'codex', title: '환경 확인', instruction: 'STEP_INSPECT', dependsOn: [] },
+    { stepId: 'build', agent: 'codex', title: '빌드', instruction: 'STEP_BUILD', dependsOn: ['inspect'] },
+    { stepId: 'launch', agent: 'codex', title: '실행 확인', instruction: 'STEP_LAUNCH', phase: 'verify', dependsOn: ['build'] },
+    { stepId: 'inventory', agent: 'codex', title: '도구 목록', instruction: 'STEP_INVENTORY', dependsOn: [] },
+  ];
+  const calls = [];
+  let ready = false;
+  let firstPlan;
+  const executor = (_agent, options) => {
+    if (options.stage !== 'work') return undefined;
+    const stage = /배정된 작업은 "STEP_([A-Z]+)"/u.exec(options.prompt)?.[1];
+    assert(stage);
+    calls.push(stage);
+    if (!ready) {
+      firstPlan ??= room.messages.find(item => item.text.startsWith('자동 작업 계획 · 4단계'));
+    }
+    if (stage === 'BUILD' && !ready) {
+      options.onSession('build-session');
+      return 'SDK가 필요합니다.\nHABLYU_RESULT blocked external';
+    }
+    if (stage === 'BUILD') assert.equal(options.session, 'build-session');
+    if (stage === 'LAUNCH') return '빌드 실행 후 첫 화면 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    return '확인 근거입니다.\nHABLYU_RESULT done';
+  };
+  const first = fake(args, decision({ action: 'work', message: '계획을 세워 진행합니다.', tasks }), { others: executor });
+  first.app.start(room, { text: '환경 확인하고 빌드한 뒤 실제로 실행까지 검증해 줘', mode: 'auto', requestedMode: 'auto' });
+  await until(settled(room));
+  assert(firstPlan, '쓰기 턴을 시작하기 전에 자동 계획이 보인다');
+  assert.deepEqual(calls, ['INSPECT', 'BUILD', 'INVENTORY']);
+  assert.equal(room.run.status, 'partial');
+  assert.deepEqual(room.tasks.map(step => step.status), ['done', 'blocked', 'blocked', 'done']);
+  assert.equal(room.tasks[2].blockedReason, 'dependency');
+  assert.match(room.tasks[2].waitingFor, /빌드/u);
+  assert.throws(() => first.app.start(room, { text: '바로 실행해', mode: 'work', taskId: room.tasks[2].id }), /선행 단계/u);
+  const stepIds = room.tasks.map(step => step.id);
+
+  ready = true;
+  const store = openStore(args.emptyWorkspace);
+  const restored = store.data.rooms.find(item => item.id === room.id);
+  const second = fake({ ...args, store }, undefined, { others: executor });
+  second.app.retryTask(restored, restored.tasks[2].id);
+  await until(settled(restored));
+  assert.equal(restored.run.status, 'done');
+  assert.deepEqual(calls, ['INSPECT', 'BUILD', 'INVENTORY', 'BUILD', 'LAUNCH']);
+  assert.deepEqual(restored.tasks.map(step => step.id), stepIds);
+  assert.deepEqual(restored.tasks.map(step => step.attempts), [1, 2, 1, 1]);
+  assert.deepEqual(restored.run.taskResults.map(item => item.status), ['done', 'done', 'done', 'done']);
+});
+
+test('명시적으로 지목한 한 명에게 복잡한 일을 요청해도 먼저 단계를 배정한다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store, 'direct-plan');
+  const { app, stages } = fake(args, undefined, { others(_agent, { stage }) {
+    if (stage === 'work') return '실행 검사 2개 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (stage === 'assign') return JSON.stringify({ message: '두 단계로 진행합니다.', tasks: [
+      { stepId: 'build', agent: 'codex', title: '빌드', instruction: '컴파일', dependsOn: [] },
+      { stepId: 'test', agent: 'codex', title: '테스트', instruction: '검증', dependsOn: ['build'] },
+    ] });
+  } });
+  app.start(room, { text: '@코덱 빌드하고 테스트까지 해 줘', mode: 'work', requestedMode: 'auto' });
+  await until(settled(room));
+  assert.deepEqual(stages().slice(0, 3), [['codex', 'assign'], ['codex', 'work'], ['codex', 'work']]);
+  assert(room.messages.some(item => item.text.startsWith('자동 작업 계획 · 2단계')));
+  assert.equal(room.run.status, 'done');
+});
+
 function pendingPlanRoom(store, id) {
   return makeRoom(store, id, {
     plan: {
@@ -766,4 +836,34 @@ test('작업 방 회귀: consult 질문 답변("~만들어도 될까요? → 허
   assert.equal(room.tasks.length, 1);
   assert.equal(room.tasks[0].status, 'done');
   assert.equal(calls.filter(c => c.stage === 'work').length, 1);
+});
+
+test('최근 작업 기록으로 자동 배정하고 사용자가 지정한 계획은 유지한다', async t => {
+  const args = await sandbox(t);
+  const sample = (agent,ok,ms,tokens) => ({agent,ok,ms,tokens,phase:'implement',at:Date.now()});
+  const room = makeRoom(args.store,'scored',{ enabledAgents:['codex','claude'], routingSamples:
+    Array.from({length:5},()=>[sample('codex',false,50000,400),sample('claude',true,1000,120)]).flat() });
+  const items = [{agent:'codex',title:'문구',instruction:'홈 문구 수정'}];
+  const { app } = fake(args,decision({action:'work',message:'수정합니다.',tasks:items}));
+  app.start(room,{mode:'auto',requestedMode:'auto',text:'문구 변경해줘'});
+  await until(settled(room));
+  assert.equal(room.tasks[0].agent,'claude');
+  assert.equal(room.run.routing.implement[0].successes,5);
+  app.start(room,{mode:'work',text:'직접 배정',selection:items});
+  await until(settled(room));
+  assert.equal(room.tasks.at(-1).agent,'codex');
+});
+
+test('자동 계획이 구현만 제안하면 실제 결과 검증을 추가하고 누락된 근거를 보류한다', async t => {
+  const args = await sandbox(t);
+  const room = makeRoom(args.store,'check-end',{enabledAgents:['codex']});
+  const { app } = fake(args,decision({action:'work',message:'수정합니다.',tasks:[
+    {agent:'codex',stepId:'a',title:'초안',instruction:'초안 작성',dependsOn:[]},
+    {agent:'codex',stepId:'b',title:'수정',instruction:'수정',dependsOn:['a']},
+  ]}));
+  app.start(room,{mode:'auto',requestedMode:'auto',text:'두 모듈을 수정해 줘'});
+  await until(settled(room));
+  assert.equal(room.tasks.at(-1).phase,'verify');
+  assert.equal(room.tasks.at(-1).status,'unverified');
+  assert.equal(room.run.status,'partial');
 });

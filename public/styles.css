@@ -5294,3 +5294,102 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   .run-metrics-rate-value { font-size: 32px; }
   .run-metrics-meter { width: 36px; }
 }
+
+/* 실제 실행 계획과 연결되는 대화창 진행 표시 및 작업 탭 */
+.workflow-rail {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 28px;
+  border: 0; padding: 0; background: transparent; color: var(--accent-ink);
+  font-size: var(--text-min); font-weight: 650;
+}
+.workflow-track { display: flex; flex: 1; gap: 3px; min-width: 0; overflow: hidden; }
+.workflow-segment { flex: 1; height: 6px; border-radius: 3px; background: var(--line-strong); }
+.workflow-segment.is-done { background: var(--accent); }
+.workflow-segment.is-running { box-shadow: inset 0 0 0 2px var(--accent-ink); background: var(--paper); }
+.workflow-segment:is(.is-blocked, .is-unverified, .is-stopped) { background: var(--amber); }
+.workflow-segment.is-error { background: var(--red); }
+.workflow-rail:hover .workflow-link { text-decoration: underline; }
+.workflow-recovery {
+  display: block; width: 100%; padding: 10px 12px; margin-block: 8px; border: 1px solid var(--amber-border);
+  border-radius: 9px; background: var(--amber-wash); color: var(--ink); overflow-wrap: anywhere;
+  text-align: left; font-size: 13px; font-weight: 600;
+}
+.tasks-list-view { grid-template-columns: minmax(0, 1fr); }
+.task-filters { flex-wrap: wrap; }
+.task-filters .filter-pill { padding-inline: 7px; gap: 3px; }
+.workflow-detail { display: grid; gap: 5px; margin-top: 7px; }
+.workflow-focus {
+  border: 0; background: transparent; text-align: left; padding: 2px 0;
+  color: var(--ink); font-size: 13px; font-weight: 650; overflow-wrap: anywhere;
+}
+.workflow-focus:hover { color: var(--accent-ink); }
+.workflow-note, .workflow-deps { display: block; font-size: var(--text-min); color: var(--muted); overflow-wrap: anywhere; }
+.workflow-detail .form-error:empty { display: none; }
+.workflow-resume { margin-top: 3px; font-size: 13px; }
+.workflow-number { font-variant-numeric: tabular-nums; color: var(--muted); }
+.workflow-item .task-card[aria-current="step"] { background: var(--accent-wash); }
+.workflow-item .task-card[aria-current="step"] .task-title { color: var(--accent-ink); }
+.workflow-item .task-actions:empty { display: none; }
+@media (max-width: 620px) {
+  .workflow-rail { min-height: var(--touch-h-sub); }
+}
+.workflow-picker {
+  width: 100%; min-width: 0; font-weight: 600; font-size: 13px; text-overflow: ellipsis;
+  min-height: 34px; color: var(--ink); background: var(--paper); padding-inline: 9px;
+  border: 1px solid var(--line-strong); border-radius: 8px;
+}
+.execution-progress.has-issue { background: var(--amber-wash); border-color: var(--amber-border); }
+.workflow-item .task-actions { margin-block: 0 3px; }
+.workflow-deps {
+  padding: 2px 0; background: transparent; border: 0; text-align: left; text-overflow: ellipsis;
+  overflow: hidden; white-space: nowrap; max-width: 100%;
+}
+.workflow-deps:hover { color: var(--accent-ink); text-decoration: underline; }
+@media (min-width: 621px) and (hover: hover) {
+  .workflow-item:not(.needs-review) .task-actions:has(.task-followup) { margin-block: -2px 1px; }
+  .workflow-item:not(.needs-review) .task-followup { min-height: 20px; padding-block: 0; }
+}
+
+.agent-checklist, .workflow-handoff {
+  margin-block: 6px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--body); font-size: var(--text-min); overflow-wrap: anywhere;
+}
+.agent-checklist summary, .workflow-handoff summary { cursor: pointer; font-weight: 650; padding: 8px 10px; color: var(--ink); }
+.agent-checklist ol, .workflow-handoff ul {
+  max-height: 250px; overflow: auto; list-style: none; margin: 0; padding: 0 10px 6px;
+}
+.agent-checklist li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; }
+.agent-checklist small { color: var(--muted); font-size: var(--text-min); }
+.agent-checklist li[aria-current="step"] { color: var(--accent-ink); font-weight: 650; }
+.workflow-handoff li { padding-block: 3px; }
+
+.run-health { display: flex; flex-wrap: wrap; gap: 6px; }
+.run-health[hidden] { display: none; }
+.run-health-chip {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 3px 8px; border-radius: 7px; font-size: 12px;
+  background: var(--accent-wash); color: var(--accent-ink);
+}
+.run-health-chip[data-state="waiting"] { background: var(--surface-2); color: var(--muted); }
+.run-health-chip:is([data-state="approval"], [data-state="delayed"]) { background: var(--amber-wash); color: var(--amber); }
+.run-health-chip[data-state="stalled"] { background: var(--red-wash); color: var(--red); }
+.run-health-age { font-variant-numeric: tabular-nums; }
+.mcp-server-item { flex-wrap: wrap; }
+.mcp-server-item .mcp-server-meta { flex: 1 1 250px; min-width: 0; }
+.mcp-server-item .mcp-server-actions { flex-wrap: wrap; max-width: 100%; }
+.mcp-check { display: grid; gap: 4px; margin-top: 4px; padding: 8px 10px; border-radius: 8px; font-size: 12px; background: var(--amber-wash); color: var(--amber); }
+.mcp-check[data-state="ok"] { background: var(--accent-wash); color: var(--accent-ink); }
+.mcp-check small { font-size: 12px; }
+.mcp-install-help { font-size: 13px; color: var(--body); }
+.mcp-install-help summary, .mcp-install-help a { cursor: pointer; color: var(--accent-ink); }
+.mcp-agent-state { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-agent-state .tag, .mcp-server-head .tag { font-size: 12px; }
+@media (max-width: 620px) {
+  .mcp-dialog .dialog-header { flex-wrap: wrap; gap: 8px; }
+  .mcp-dialog .storage-header-actions { width: 100%; justify-content: space-between; }
+  .mcp-dialog .mcp-server-actions button { min-height: 44px; }
+}
+.workflow-info { min-width: 0; }
+.workflow-info .workflow-handoff { font-size: 12px; }
+.workflow-info .workflow-handoff li + li { border-top: 1px solid var(--line); }
+.workflow-info .secondary { margin: 0 10px 8px; }
+.workflow-info .form-error { margin: 0 10px; }

@@ -133,7 +133,8 @@ test('작업 카드 메타는 [담당 · 상태 · 모델] 줄과 시각 줄로 
 
 test('5C2: 이어서 지시는 621px 이상에서 올린 줄·초점 줄·확인 필요 줄에만 보이고(opacity), 620px 이하는 늘 보인다', () => {
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
-  assert.match(render, /node\('li', 'task-item' \+ \(retryable\.has\(task\.status\) \? ' needs-review' : ''\)/);
+  assert.match(render, /const needsReview = step \? step\.attention : retryable\.has\(task\.status\);/);
+  assert.match(render, /node\('li', 'task-item' \+ \(needsReview \? ' needs-review' : ''\)/);
   const wide = css.slice(css.indexOf('@media (min-width: 621px) and (hover: hover)'));
   assert.notEqual(css.indexOf('@media (min-width: 621px) and (hover: hover)'), -1);
   assert.match(wide, /\.task-followup \{ opacity: 0;/);
