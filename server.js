@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { blenderPreview, openBlenderPreview } from './lib/blender-preview.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -751,6 +752,17 @@ server.on('request', async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/servers') {
       return json(res, 200, mcpCatalog());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/mcp/blender/preview') {
+      if (!isDirectLocal) throw errorWith(403, '이 Mac에서만 미리보기를 열 수 있습니다.');
+      const { roomId } = await body(req);
+      const room = store.data.rooms.find(item => item.id === roomId);
+      if (!room || room.demo || !blenderPreview({ roomId, writable: true, servers: mcpRegistry.enabledServers(room) })) {
+        throw errorWith(400, '작업할 방을 선택하고 로컬 Blender 연결을 켜세요.');
+      }
+      const result = await openBlenderPreview(roomId);
+      if (!result) throw errorWith(404, '아직 이 방에서 생성한 미리보기가 없습니다. 첫 조형 결과가 나오면 자동으로 열립니다.');
+      return json(res, 202, result);
     }
     if (req.method === 'GET' && url.pathname === '/api/mcp/discover') {
       const { servers: found } = await discoverLocalMcpServers();

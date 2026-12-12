@@ -5119,6 +5119,7 @@ const remoteUi = createRemoteController({
   $, node, button, openModal, togglePanel, statusText, api, runDate, copyText,
 });
 const mcpUi = createMcpController({
+  getRoom: () => room,
   connectionLabel, $, node, button, openModal, togglePanel, statusText, api,
 });
 const searchUi = createSearchController({
