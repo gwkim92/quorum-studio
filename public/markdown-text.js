@@ -214,3 +214,24 @@ export function fileRefSuffix(title, label) {
   }
   return base;
 }
+
+// Resolve only project-relative media references. A message never
+// supplies a network address, an absolute file path or an attachment name.
+export const videoExtension = /\.(?:mp4|m4v|webm|mov)$/iu;
+export function projectMediaPath(href) {
+  if (!href || typeof href !== 'string' || href.length > 2048) return '';
+  let path;
+  try { path = decodeURIComponent(href).replace(/^\.\//u, ''); } catch { return ''; }
+  if (path.length > 512 || /[\x00-\x1f\x7f\\:?#]/u.test(path) || (!/\.(?:png|jpe?g|gif|webp)$/iu.test(path) && !videoExtension.test(path))) return '';
+  if (path.split('/').some(p => !p || p.startsWith('.') || p === 'node_modules')) return '';
+  return path;
+}
+
+// Identical in the browser and Node. Multiple copies of a task reply share
+// the snapshot from that run, including after its Git worktree is removed.
+export async function projectMediaFile(roomId, runId, path) {
+  const bytes = new TextEncoder().encode(JSON.stringify([videoExtension.test(path) ? 'video-v1' : 'image-v1', roomId, runId, path]));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hex = Array.from(hash.slice(0, 18), n => n.toString(16).padStart(2, '0')).join('');
+  return hex + path.slice(path.lastIndexOf('.')).toLowerCase();
+}

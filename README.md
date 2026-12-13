@@ -24,6 +24,10 @@
 
 ## Key Features
 
+- **[Ask another session](docs/project-overview.md#세션-메시지로-협의하기)** — In two sessions using the same project folder on your Mac, ask “디자인 방에 검토가 끝났는지 물어봐” or open **세션 메시지**. A direct question can start a read-only reply using the receiving session's model. The reply appears in the original chat, even if it arrives later. Work requests require separate approval.
+
+- **Review files in chat** — Open project images and play or download videos linked in agent replies. Use **협의 보기** to inspect a session's request, reply and shared files. If a session reply fails, use **다시 요청** in that conversation to preserve its original scope.
+
 - **Cross-session dependencies** — Open **프로젝트 현황 → 세션 연결** to require upstream sessions to finish before work begins. Quorum checks recorded output hashes at launch, flags stale dependencies and can block concurrent work on matching declared output paths. Start manually or use **후속 작업 예약** on this Mac to approve one request or a complete local plan in advance. Choose whether to accept current results or wait for new ones. Pending reservations require approval again after a server restart.
 
 - **[Project overview and handoff](docs/project-overview.md)** — Open **프로젝트 현황** in the sidebar to share a goal, decisions and completion criteria across sessions in one folder. Review each agent's progress, compare recorded outputs with the primary folder and export a versioned JSON handoff. **인수인계 가져오기** compares that file against another workspace and creates a pending plan for local review. **남은 단계 재배정** lets you transfer unfinished work to another agent or start a fresh CLI session after a model change.

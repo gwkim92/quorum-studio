@@ -33,6 +33,7 @@ import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
+import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard } from './project-board.js';
 import { createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
@@ -536,6 +537,17 @@ function renderAgentPlan(anchor, plan) {
 }
 
 function messageNode(item, enableActions = false) {
+  if (item.author === 'system' && item.threadId) {
+    const card = node('article','mail-receipt');
+    const head = node('header','mail-receipt-head');
+    head.append(node('strong','',item.direction), node('span','',item.status),
+      node('time','message-time',clock.format(new Date(item.at))),
+      button('secondary','협의 보기',() => sessionMail.open(item.threadId)));
+    const text = node('div','mail-receipt-text');
+    renderMarkdown(text,item.text);
+    card.append(head,text);
+    return card;
+  }
   if (item.author === 'system') return node('p', 'system-message' + (item.error ? ' error' : ''), item.text);
   const person = people[item.author] || people.user;
   const article = node('article', 'message ' + item.author + (item.steering ? ' is-steering' : ''));
@@ -1034,8 +1046,12 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     const notice = failure?.notice || '';
     const text = notice ? failure.body : entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
     body.hidden = !text;
-    if (body.dataset.text !== text) {
-      renderMarkdown(body, text);
+    const imageRun = agentIds.includes(entry.author) && !entry.pending && entry.runId && text.includes('[') ? entry.runId : '';
+    const imagePhase = imageRun && running() && room.run?.id === imageRun ? 'live' : 'saved';
+    if (body.dataset.text !== text || body.dataset.imageRun !== imageRun || body.dataset.imagePhase !== imagePhase) {
+      body.dataset.imagePhase = imagePhase;
+      renderMarkdown(body, text, imageRun ? { roomId: room.id, runId: imageRun, open: composerExtras.openImageModal } : null);
+      body.dataset.imageRun = imageRun;
       body.dataset.text = text;
     }
     body.dataset.copy = entry.text || '';
@@ -1069,7 +1085,15 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
           img.className = 'message-attachment-img';
           img.src = authUrl(url);
           img.alt = att.name || '첨부 이미지';
-          img.loading = 'lazy';
+          img.loading = 'eager';
+          img.addEventListener('error', () => {
+            if (img.dataset.retry) {
+              btn.append(node('span','attachment-error','미리보기 실패 · 눌러서 다시 열기'));
+              return;
+            }
+            img.dataset.retry = '1';
+            img.src = authUrl(url + (url.includes('?') ? '&' : '?') + 'retry=1');
+          });
           btn.append(img);
           return btn;
         });
@@ -3795,7 +3819,12 @@ function showRun(run) {
 }
 
 function roomFeedEntries() {
-  const entries = room.messages;
+  const receipts = sessionMail.feed();
+  const entries = receipts.length ? room.messages.slice() : room.messages;
+  for (const item of receipts) {
+    const after = entries.findLastIndex(m => m.at <= item.at);
+    entries.splice(after + 1,0,item);
+  }
   if (!running() || room.run.taskIds?.length !== 1) return entries;
   const task = taskById(room.run.taskIds[0]);
   const reply = task?.messages.at(-1);
@@ -3904,6 +3933,7 @@ function render(force = false) {
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
+  sessionMail.sync();
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
   renderFullAccessToggle();
@@ -4228,7 +4258,10 @@ function connectRoom(id) {
     }
   });
   connection.addEventListener('room-summary', event => {
-    if (stream === connection) updateRoomSummary(JSON.parse(event.data));
+    if (stream === connection) {
+      updateRoomSummary(JSON.parse(event.data));
+      sessionMail.sync();
+    }
   });
   connection.addEventListener('room-deleted', event => {
     if (stream !== connection) return;
@@ -5125,12 +5158,14 @@ const mcpUi = createMcpController({
   getRoom: () => room,
   connectionLabel, $, node, button, openModal, togglePanel, statusText, api,
 });
+const sessionMail = connectSessionMail({ $, node, button, onFeed: () => render(), openImage: (...args) => composerExtras.openImageModal(...args), openModal, api, authUrl, selectRoom, getRooms: () => rooms, getRoom: () => room });
 const projectBoard = connectProjectBoard({ $, node, button, openModal, api, selectRoom, getRooms: () => rooms, getRoom: () => room });
 const searchUi = createSearchController({
   $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
   getRooms: () => rooms,
   getQuickActions: () => {
     const actions = [
+      { label: '세션 메시지', hint: '질문 · 작업 요청 · 결과물 전달', keywords: '협의 답장 회신 메시지 mail', run: sessionMail.open },
       { label: '프로젝트 현황', hint: '목표 · 담당자 · 사본과 결과물 비교', keywords: '프로젝트 현황 기준 인수인계 project board', run: projectBoard.open },
       { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
       { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },

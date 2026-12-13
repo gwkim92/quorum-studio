@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
+- **Session messages** — Ask questions across sessions in one project, approve work requests, follow the direction of each call and receive replies in the originating chat. Retry failed calls inside their original conversation.
+- **Image and video previews** — Save copies of linked project media with each run. Open images, play videos, seek and download from chat. Existing replies can recover media when their original files and run records are available.
 - **Project overview and handoff** — Sessions in one workspace share versioned goals, decisions and acceptance criteria. Review recorded output hashes, reassign unfinished steps, and import a portable handoff as a local plan for approval.
 - **Dependent sessions** — Require verified inputs, protect shared output paths, and approve a single follow-up request or local plan. Waiting jobs require renewed approval after a restart.
 - **Release verification** — `npm run verify:release` checks each module and runs the suite with temporary data. The project integration test covers reassignment, two dependent runs, handoff and restart.

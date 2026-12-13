@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { projectMediaFile } from '../public/markdown-text.js';
 import { portableProject } from '../public/project-board.js';
 
-async function fixture(t) {
+async function fixture(t, messages = []) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'quorum-project-integration-')));
   const workspace = join(root, 'source'), other = join(root, 'copy'), data = join(root, 'store');
   const cli = join(root, 'mock-claude');
@@ -35,7 +36,7 @@ console.log(JSON.stringify({type:'result',session_id:'fresh-session',result:'pro
     messages: [], tasks: [], run: null, autoReview: false, autoSessionMemory: true });
   const step = (id, status, dependsOn) => ({ id, stepId: id, title: id, workflowId: 'prior', status, dependsOn,
     agent: 'codex', request: '보고서 정리', instruction: '원본 검토', attempts: 1, messages: [], projectRevision: 1 });
-  const source = { ...room('source'), outputFiles: ['proof.txt'],
+  const source = { ...room('source'), messages, outputFiles: ['proof.txt'],
     run: { id: 'old', workflowId: 'prior', status: 'stopped', mode: 'work', projectRevision: 1 },
     tasks: [step('prepare', 'done', []), { ...step('write', 'blocked', ['prepare']), blockedReason: 'external', session: 'obsolete-session' }] };
   const analysis = { ...room('analysis'), plan: { id: 'analysis-plan', status: 'pending', workspace,
@@ -76,7 +77,7 @@ console.log(JSON.stringify({type:'result',session_id:'fresh-session',result:'pro
       ...(view.plan ? { approvePlan: true } : { text: '@클로 보고서를 작성해 줘' }) }, 201);
   }
   await start();
-  return { workspace, other, api, post, board, connect, book, restart: async () => { await stop(); await start(); } };
+  return { workspace, other, api, post, board, connect, book, get:(path,opts) => fetch(base + '/api/' + path,opts), restart: async () => { await stop(); await start(); } };
 }
 
 async function untilDone(api, id) {
@@ -146,4 +147,100 @@ test('기존 세션에서 담당자 교체 → 결과물 검증 → 두 후속 �
   await post('report', 'followup-cancel', { id: held.id });
   await writeFile(join(workspace, 'proof.txt'), 'changed');
   await post('report', 'readiness', { workspace }, 409);
+});
+
+test('세션 메시지 전달, 수락, 자동 회신 및 재시작 후 협의 이력', {timeout:60000}, async t => {
+  const { api, get, restart, workspace } = await fixture(t);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  await writeFile(join(workspace,'preview.png'),png);
+  const preview = await get('rooms/source/mail?preview=preview.png');
+  assert.equal(preview.headers.get('content-type'),'image/png');
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()),png);
+  const uploaded = await api('rooms/source/attachments',{name:'썸네일.png',mimeType:'image/png',dataBase64:png.toString('base64')},201);
+  const box = id => api('rooms/' + id + '/mail');
+  const post = (id, body, status) => api('rooms/' + id + '/mail', body, status);
+  const q = { action:'send', to:'report', kind:'question', text:'수치를 검토해 주세요.', paths:['proof.txt'] };
+  await post('source', {...q,to:'copy'},400);
+  await post('source', {...q,to:'source'},400);
+  await post('source', {...q,paths:['../proof.txt']},400);
+  const sent = await post('source', {...q,uploads:[uploaded]});
+  assert.equal(sent.state,'waiting');
+  const thread = (await box('report')).threads[0];
+  assert.equal(thread.unread,'report');
+  assert.equal(thread.posts[0].files[0].bytes,8);
+  const image = thread.posts[0].files[1];
+  assert.equal(image.mime,'image/png');
+  const inline = await get('rooms/report/mail/'+image.id+'?inline=1');
+  assert.equal(inline.headers.get('content-type'),'image/png');
+  assert.deepEqual(Buffer.from(await inline.arrayBuffer()),png);
+  assert.equal((await get('rooms/copy/mail/'+image.id+'?inline=1')).status,404);
+  await writeFile(join(workspace,'proof.txt'),'changed');
+  assert.equal((await box('copy')).threads.length,0);
+  await post('copy',{action:'run',...sent,mode:'discuss'},404);
+  await post('report',{action:'run',...sent,mode:'work'},409);
+  await post('report',{action:'run',...sent,mode:'discuss'});
+  await post('report',{action:'run',...sent,mode:'discuss'},409);
+  const r = await untilDone(api,'report');
+  assert.equal(r.run.mailId,sent.id);
+  assert.equal(r.run.mode,'discuss');
+  const answered = (await box('source')).threads[0];
+  assert.equal(answered.state,'replied');
+  assert.equal(answered.posts.length,2);
+  assert.equal(answered.posts[1].auto,true);
+  assert.match(answered.posts[1].text,/검토 완료/u);
+  assert.equal((await api('rooms/source')).mailVersion,answered.rev);
+  const receipts = await api('rooms/source/mail?feed=1');
+  assert.equal(receipts.at(-1).text,answered.posts[1].text);
+  assert.equal(receipts.at(-1).status,'회신 도착');
+  assert.equal((await api('rooms/source')).run.id,'old');
+  await post('source',{action:'read',id:sent.id,postId:answered.posts[1].id});
+  const task = await post('source',{action:'send',id:sent.id,rev:answered.rev,kind:'task',text:'검토 결과를 정리해 주세요.'});
+  await post('report',{action:'run',...task,mode:'work'});
+  await untilDone(api,'report');
+  await restart();
+  const done = (await box('source')).threads[0];
+  assert.equal(done.posts.length,4);
+  assert.deepEqual(done.calls.map(c=>[c.fromName,c.toName,c.mode,c.outcome]),
+    [['source','report','discuss','done'],['source','report','work','done']]);
+  assert.equal(done.state,'replied');
+  assert.equal(done.unread,'source');
+  await post('source',{action:'close',id:done.id,rev:done.rev});
+  assert.equal((await box('report')).threads[0].state,'closed');
+});
+
+test('기존 답변 영상 재생·탐색·다운로드 및 세션 전달에 같은 영상 사본을 사용한다', async t => {
+  const {get,api,workspace,restart} = await fixture(t,[{id:'reply',runId:'old',author:'codex',text:'[전투 영상](raid.mp4)'}]);
+  const data = Buffer.from('000000206674797069736f6d0000020069736f6d69736f32617663316d703431','hex');
+  await writeFile(join(workspace,'raid.mp4'),data);
+  const file = await projectMediaFile('source','old','raid.mp4');
+  const path = 'rooms/source/attachments/'+file+'?runId=old';
+  const partial = async (url,range) => get(url,{headers:{Range:'bytes='+range}});
+  assert.equal((await get(path.replace('=old','=other'))).status,404);
+  const head = await partial(path,'0-1');
+  assert.equal(head.status,206);
+  assert.equal(head.headers.get('content-type'),'video/mp4');
+  assert.equal(head.headers.get('accept-ranges'),'bytes');
+  assert.equal(head.headers.get('content-range'),'bytes 0-1/32');
+  assert.equal(head.headers.get('content-length'),'2');
+  assert.deepEqual(Buffer.from(await head.arrayBuffer()),data.subarray(0,2));
+  const bad = await partial(path,'33-');
+  assert.equal(bad.status,416);
+  assert.equal(bad.headers.get('content-range'),'bytes */32');
+  assert.equal((await get(path.replace('source','report'))).status,404);
+  await api('rooms/source/mail',{action:'send',to:'report',kind:'result',text:'영상',paths:['raid.mp4']});
+  const attachment = (await api('rooms/report/mail')).threads[0].posts[0].files[0];
+  assert.equal(attachment.mime,'video/mp4');
+  const mail = await partial('rooms/report/mail/'+attachment.id+'?inline=1','4-7');
+  assert.equal(mail.status,206);
+  assert.equal(await mail.text(),'ftyp');
+  await rm(join(workspace,'raid.mp4'));
+  await restart();
+  for (const range of ['-4','28-','28-400']) {
+    const part = await partial(path,range);
+    assert.equal(part.status,206);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()),data.subarray(-4));
+  }
+  const all = await get(path);
+  assert.equal(all.status,200);
+  assert.deepEqual(Buffer.from(await all.arrayBuffer()),data);
 });

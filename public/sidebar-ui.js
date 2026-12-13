@@ -61,6 +61,7 @@ export function createSidebarController({
     const statusIcon = createStatusIcon(sidebarStatusKind(value), 13);
     const title = node('span', 'room-name', value.name);
     link.append(statusIcon, title);
+    if (value.mail?.unread) link.append(node('span', 'mail-dot', '새 글 ' + value.mail.unread));
     // 확인 필요(review)의 까닭이 보류 작업이면 작업 패널·대화와 같은 낱말 '보류'로 적습니다.
     const attention = value.attention === 'review' && value.held ? '보류' : attentionLabels[value.attention];
     if (['running', 'stopping'].includes(value.status)) {

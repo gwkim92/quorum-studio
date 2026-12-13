@@ -1,6 +1,7 @@
 import MarkdownIt from './markdown-it.js';
 import { configureMarkdown, pathBreakParts } from './markdown-text.js';
-import { fileRefSuffix } from './markdown-text.js';
+import { authUrl } from './api-client.js';
+import { fileRefSuffix, projectMediaFile, projectMediaPath, videoExtension } from './markdown-text.js';
 import { createCopyIconButton } from './uistacks-ui.js';
 
 export async function copyText(source) {
@@ -23,8 +24,95 @@ export async function copyText(source) {
 
 const markdown = configureMarkdown(new MarkdownIt({ html: false, breaks: true }));
 
-markdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
-  markdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children, options, env));
+markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index];
+  const label = markdown.utils.escapeHtml(renderer.renderInlineAsText(token.children, options, env));
+  const path = projectMediaPath(token.attrGet('src'));
+  if (!path || !env.images) return label;
+  const i = env.images.push(path) - 1;
+  return '<span data-inline-image="' + i + '">' + label + '</span>';
+};
+
+export function videoPlayer(url, name) {
+  const video = document.createElement('video');
+  video.controls = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  video.className = 'reply-player';
+  video.setAttribute('aria-label',name + ' 재생');
+  video.addEventListener('error', () => {
+    const error = document.createElement('span');
+    error.className = 'reply-video-error';
+    error.textContent = '영상을 재생할 수 없습니다. 원본 파일과 코덱을 확인하세요.';
+    video.replaceWith(error);
+  }, { once:true });
+  video.src = authUrl(url);
+  return video;
+}
+
+async function mediaUrl(context,path) {
+  const file = await projectMediaFile(context.roomId,context.runId,path);
+  return '/api/rooms/' + encodeURIComponent(context.roomId) + '/attachments/' + file + '?runId=' + encodeURIComponent(context.runId);
+}
+
+function videoCard(placeholder, path, context) {
+  const name = placeholder.textContent.trim() || path.split('/').at(-1);
+  const card = document.createElement('span');
+  card.className = 'reply-video';
+  const title = document.createElement('strong');
+  title.textContent = name;
+  const download = document.createElement('a');
+  download.textContent = '다운로드';
+  download.download = path.split('/').at(-1);
+  download.setAttribute('aria-label', name + ' 다운로드');
+  card.append(title,download);
+  placeholder.replaceWith(card);
+  mediaUrl(context,path).then(url => {
+    download.href = authUrl(url);
+    card.append(videoPlayer(url,name));
+  }).catch(() => { download.replaceWith('미리보기 없음'); });
+}
+
+function mediaPreview(placeholder, path, context, inline) {
+  if (videoExtension.test(path)) {
+    for (const sibling of [placeholder.previousSibling,placeholder.nextSibling]) {
+      if (sibling?.nodeType === Node.TEXT_NODE && /^\s*[·|•]\s*$/u.test(sibling.textContent)) sibling.remove();
+    }
+    videoCard(placeholder,path,context);
+    return;
+  }
+  const name = placeholder.textContent.trim() || path.split('/').at(-1);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = inline ? 'reply-image' : 'reply-image-link';
+  btn.setAttribute('aria-label', name + ' 크게 보기');
+  btn.textContent = name;
+  btn.disabled = true;
+  placeholder.replaceWith(btn);
+  function unavailable() {
+    btn.disabled = true;
+    btn.className = 'reply-image-missing';
+    btn.textContent = name + ' · 미리보기 없음';
+    btn.title = path;
+    btn.setAttribute('aria-label', btn.textContent);
+  }
+  mediaUrl(context,path).then(url => {
+    btn.addEventListener('click', () => context.open(url, name));
+    if (!inline) { btn.disabled = false; return; }
+    const img = document.createElement('img');
+    img.alt = name;
+    img.loading = 'eager';
+    img.decoding = 'async';
+    img.addEventListener('error', () => {
+      if (img.dataset.retry) { unavailable(); return; }
+      img.dataset.retry = '1';
+      img.src = authUrl(url + '&retry=1');
+    });
+    img.addEventListener('load', () => { btn.disabled = false; });
+    btn.replaceChildren(img);
+    img.src = authUrl(url);
+  }).catch(unavailable);
+}
 
 for (const rule of ['th_open', 'td_open']) {
   markdown.renderer.rules[rule] = (tokens, index, options, _env, renderer) => {
@@ -35,13 +123,16 @@ for (const rule of ['th_open', 'td_open']) {
   };
 }
 
-export function renderMarkdown(container, text) {
-  const fragment = document.createElement('template');
-  fragment.innerHTML = markdown.render(text);
+export function renderMarkdown(container, text, context) {
+  const images = context ? [] : null;
+  const fragment = document.createRange().createContextualFragment(markdown.render(text, { images }));
 
-  for (const link of fragment.content.querySelectorAll('a')) {
+  for (const link of fragment.querySelectorAll('a')) {
     const href = link.getAttribute('href');
-    if (/^https?:\/\//i.test(href)) {
+    const path = context && projectMediaPath(href);
+    if (path && !link.querySelector('[data-inline-image]')) {
+      mediaPreview(link, path, context, false);
+    } else if (!link.querySelector('[data-inline-image]') && /^https?:\/\//i.test(href)) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
     } else {
@@ -49,7 +140,11 @@ export function renderMarkdown(container, text) {
     }
   }
 
-  for (const pre of fragment.content.querySelectorAll('pre')) {
+  for (const marker of fragment.querySelectorAll('[data-inline-image]')) {
+    mediaPreview(marker, images[Number(marker.dataset.inlineImage)], context, true);
+  }
+
+  for (const pre of fragment.querySelectorAll('pre')) {
     const block = document.createElement('div');
     block.className = 'code-block';
     const code = pre.querySelector('code');
@@ -71,7 +166,7 @@ export function renderMarkdown(container, text) {
     block.append(header, pre);
   }
 
-  for (const fileSpan of fragment.content.querySelectorAll('.markdown-file[title]')) {
+  for (const fileSpan of fragment.querySelectorAll('.markdown-file[title]')) {
     const fullPath = fileSpan.getAttribute('title') || '';
     if (!fullPath) continue;
     const label = fileSpan.textContent.trim();
@@ -104,7 +199,7 @@ export function renderMarkdown(container, text) {
 
   // 코드 칩·파일 참조(파일 경로 등)는 '/', '-', '.', '_' 뒤에서만 줄이 바뀌도록 그 자리에 <wbr>을 넣습니다(5차 A).
   // 복사는 원문(data-copy)을 쓰고, <wbr>은 글자가 아니라서 화면에서 골라 복사해도 원문과 같습니다.
-  for (const chip of fragment.content.querySelectorAll(':is(code, .markdown-file):not(pre code)')) {
+  for (const chip of fragment.querySelectorAll(':is(code, .markdown-file):not(pre code)')) {
     const walker = document.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
     const texts = [];
     for (let text = walker.nextNode(); text; text = walker.nextNode()) texts.push(text);
@@ -115,12 +210,12 @@ export function renderMarkdown(container, text) {
     }
   }
 
-  for (const table of fragment.content.querySelectorAll('table')) {
+  for (const table of fragment.querySelectorAll('table')) {
     const wrapper = document.createElement('div');
     wrapper.className = 'markdown-table';
     table.replaceWith(wrapper);
     wrapper.append(table);
   }
 
-  container.replaceChildren(fragment.content);
+  container.replaceChildren(fragment);
 }

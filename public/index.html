@@ -49,6 +49,11 @@
         </button>
       </div>
 
+      <button type="button" id="open-session-mail" aria-haspopup="dialog" hidden>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="16" height="12" rx="3"/><path d="m3 6 7 5 7-5"/></svg>
+        세션 메시지 <span id="mail-count" hidden></span>
+        <span id="mail-active" hidden></span>
+      </button>
       <section id="needs-you-inbox" class="needs-you-inbox" aria-label="확인이 필요한 세션" hidden></section>
       <div class="rooms-header project-nav"><span data-i18n="sidebar.projects">프로젝트</span>
         <button type="button" id="open-project-board" aria-haspopup="dialog">프로젝트 현황 ↗</button>
@@ -99,6 +104,7 @@
           <div class="workspace-title">
             <div class="title-line">
               <h1 id="room-title">Quorum</h1>
+              <button type="button" id="mail-direction" class="mail-state" hidden></button>
               <span id="demo-tag" class="tag tag-demo" hidden>데모</span>
               <span id="remote-client-pill" class="tag remote-client-pill" hidden></span>
               <button type="button" id="git-branch-pill" class="git-branch-pill" popovertarget="git-quickbar-popover" aria-haspopup="true" title="Git 브랜치 · 빠른 작업 열기" hidden></button>
@@ -663,6 +669,53 @@
       <p class="form-error" id="create-error" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">세션 만들기</button></div>
     </form>
+  </dialog>
+
+  <dialog id="session-mail" aria-labelledby="mail-title">
+    <header class="dialog-header">
+      <h2 id="mail-title">세션 메시지</h2>
+      <select id="mail-room" aria-label="메시지함을 열 세션"></select>
+      <button type="button" class="secondary" data-close="session-mail">닫기</button>
+    </header>
+    <div class="mail-grid">
+      <div class="mail-nav">
+        <button type="button" class="secondary" id="mail-new">＋ 새 대화</button>
+        <div id="mail-list" aria-label="협의 이력"></div>
+        <details id="mail-auto">
+          <summary id="mail-auto-title">자동 회신 설정</summary>
+          <p class="field-hint">이 Mac에서 직접 요청한 질문은 별도 허용 없이 답합니다. 그 밖의 실행에서도 선택한 세션이 10분 안에 보내는 새 질문 한 건에 답하도록 허용할 수 있습니다.</p>
+          <select id="mail-from" aria-label="질문을 보낼 세션"></select>
+          <button class="secondary" id="mail-arm" type="button">한 번 허용</button>
+        </details>
+      </div>
+      <div class="mail-main">
+        <div id="mail-head"></div>
+        <div id="mail-log" aria-live="polite"></div>
+        <div id="mail-actions"></div>
+        <form id="mail-compose">
+          <div class="mail-row">
+            <select id="mail-to" required aria-label="받는 세션"></select>
+            <select id="mail-kind" aria-label="메시지 유형"></select>
+          </div>
+          <textarea id="mail-text" rows="3" required maxlength="4000" aria-label="메시지 내용" placeholder="전달할 내용이나 검토할 질문을 입력하세요"></textarea>
+          <div id="mail-previews" aria-label="전송할 이미지"></div>
+          <div class="mail-upload">
+            <button type="button" class="secondary" id="mail-pick">이미지 첨부</button>
+            <input type="file" id="mail-images" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+            <span class="field-hint">붙여넣기 또는 드래그 · 이미지당 6MB</span>
+          </div>
+          <details id="mail-files">
+            <summary>결과물 첨부</summary>
+            <select id="mail-root" aria-label="결과물 기준 폴더"></select>
+            <select id="mail-recent" aria-label="최근 결과물 추가"></select>
+            <textarea id="mail-paths" rows="2" aria-label="결과물 경로" placeholder="상대 경로를 한 줄에 하나씩 입력하세요"></textarea>
+            <p class="field-hint">최대 6개 · 합계 128MB. 전송 시점의 파일 사본을 보관합니다.</p>
+          </details>
+          <div class="mail-row"><span class="field-hint" id="mail-help"></span><button class="primary" type="submit" id="mail-send">보내기</button></div>
+        </form>
+        <p role="alert" id="mail-error" hidden></p>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="project-board" aria-labelledby="project-board-title">

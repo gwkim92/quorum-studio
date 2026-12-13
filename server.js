@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 import { blenderPreview, openBlenderPreview } from './lib/blender-preview.js';
+import { archiveMessageImages, recoverMessageImage, openVideo } from './lib/message-images.js';
+import { createSessionMail } from './lib/session-mail.js';
 import { createFollowupQueue } from './lib/project-followups.js';
 import { checkCoordinationVersion, saveCoordination, verifyInputs, writeConditions } from './lib/project-coordination.js';
 import { checkTransferApproval, previewTransfer, saveTransfer } from './lib/project-transfer.js';
@@ -42,7 +44,7 @@ import { buildRuntimeDiagnostics, createEventLoopMonitor, createStreamBudget } f
 import { createUsageLimitRecoveryWorker } from './lib/usage-limit-recovery.js';
 import {
   attachmentFilePattern, backupDownload, body, createAssetRegistry, errorWith,
-  imageMimeFromExt, imageTypes, json, security, streamFileHandle, validImageBuffer,
+  imageMimeFromExt, imageTypes, json, security, streamFileHandle, streamVideo, validImageBuffer,
 } from './lib/http-assets.js';
 import { releaseTaskWorktree } from './lib/workflow-execution.js';
 import { mergeWorktree, removeTaskWorktree, rollbackCheckpoint, worktreeMergeStatus } from './lib/git-checkpoints.js';
@@ -90,7 +92,7 @@ const projectMcpApprovals = openProjectMcpApprovals({ file: localAuth.paths.proj
 
 const server = createServer();
 let store;
-let collaboration;
+let collaboration, mail;
 let accounts;
 let captures;
 let computer;
@@ -130,6 +132,7 @@ const staticFiles = new Map([
   ['/favicon.svg', [join(publicDir, 'favicon.svg'), 'image/svg+xml; charset=utf-8']],
   ['/og-image.png', [join(publicDir, 'og-image.png'), 'image/png']],
   ['/app.js', [join(publicDir, 'app.js'), 'text/javascript; charset=utf-8']],
+  ['/session-mail.js', [join(publicDir, 'session-mail.js'), 'text/javascript; charset=utf-8']],
   ['/project-followups.js', [join(publicDir, 'project-followups.js'), 'text/javascript; charset=utf-8']],
   ['/project-coordination.js', [join(publicDir, 'project-coordination.js'), 'text/javascript; charset=utf-8']],
   ['/project-recovery.js', [join(publicDir, 'project-recovery.js'), 'text/javascript; charset=utf-8']],
@@ -202,7 +205,7 @@ function roomSummary(room) {
   const lastMessageAt = Array.isArray(room.messages) && room.messages.length ? room.messages[room.messages.length - 1]?.at : '';
   const updatedAt = room.run?.endedAt || room.run?.startedAt || lastMessageAt || '';
   return {
-    id, name, workspace, demo,
+    id, name, workspace, demo, mail: mail?.summary(room),
     coordinator: agentIds.includes(room.coordinator) ? room.coordinator : 'codex',
     status: room.run?.status,
     pendingPlan: room.plan?.status === 'pending',
@@ -222,6 +225,8 @@ function clientRoom(room) {
   const journal = relevantJournal(store.data.rooms, room, '', 30);
   const result = { ...room, ...(allowed.length && { mcpAllowed: allowed }) };
   delete result.followup;
+  const version = mail?.summary(room)?.version;
+  if (version) result.mailVersion = version;
   if (journal.length) result.projectJournal = journal;
   else delete result.projectJournal;
   return result;
@@ -1136,7 +1141,7 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|restore-step|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|mail|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|restore-step|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif|mp4|m4v|mov|webm))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     const room = store.data.rooms.find(item => item.id === route[1]);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
@@ -1147,19 +1152,59 @@ server.on('request', async (req, res) => {
     if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (subAction === 'delete' && !['artifacts', 'automations'].includes(action)) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (subAction === 'toggle' && action !== 'automations') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
+    if (action === 'attachments' && subAction && /\.(?:mp4|m4v|mov|webm)$/iu.test(subAction)) {
+      if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
+      const lookup = () => openVideo(attachmentsRoot,room,subAction).catch(() => null);
+      let clip = await lookup();
+      if (!clip && await recoverMessageImage(attachmentsRoot,room,url.searchParams.get('runId'),subAction).catch(() => false)) {
+        clip = await lookup();
+      }
+      if (!clip) throw errorWith(404, '첨부 영상을 찾을 수 없습니다.');
+      streamVideo(clip.handle,req,res,clip.mime,clip.size);
+      return;
+    }
     const isAttachment = subAction && /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(subAction);
     const attachmentFile = isAttachment ? subAction : undefined;
     if (attachmentFile) {
       if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
       const mime = imageMimeFromExt[ext];
-      const file = await open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
+      const openAttachment = () => open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
+      let file = await openAttachment();
+      if (!file && mime && await recoverMessageImage(attachmentsRoot, room, url.searchParams.get('runId'), attachmentFile).catch(() => false)) {
+        file = await openAttachment();
+      }
       if (!file || !mime) {
         if (file) await file.close().catch(() => {});
         throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
       }
       streamFileHandle(file, res, mime);
       return;
+    }
+    if (action === 'mail') {
+      if (!isDirectLocal) throw errorWith(403, '세션 메시지는 이 Mac에서 사용하세요.');
+      if (req.method === 'GET' && subAction) {
+        const { name, handle, mime, size } = await mail.download(room, subAction);
+        if (mime && url.searchParams.get('inline') === '1') {
+          if (mime.startsWith('video/')) streamVideo(handle,req,res,mime,size);
+          else streamFileHandle(handle,res,mime);
+          return;
+        }
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name));
+        streamFileHandle(handle, res, 'application/octet-stream');
+        return;
+      }
+      if (req.method === 'GET' && url.searchParams.has('preview')) {
+        const {handle,mime} = await mail.preview(room,url.searchParams.get('preview'),url.searchParams.get('tree'));
+        streamFileHandle(handle,res,mime);
+        return;
+      }
+      if (req.method === 'GET') return json(res, 200, url.searchParams.has('feed') ? mail.feed(room) : mail.view(room));
+      if (req.method === 'POST' && !subAction) {
+        const thread = await mail.action(room, await body(req));
+        return json(res, 200, { id:thread.id, rev:thread.rev, state:thread.state });
+      }
+      throw errorWith(405, '지원하지 않는 요청입니다.');
     }
     if (req.method === 'GET' && !action) return json(res, 200, clientRoom(room));
     if (req.method === 'GET' && action === 'git-info') {
@@ -1459,7 +1504,7 @@ server.on('request', async (req, res) => {
       const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
       // 자동 방식은 진행자 LLM이 먼저 의도(이어가기 resume 포함)를 판단하도록 정규식 선점을 건너뜁니다.
       if (auto && usesCoordinator(room, { taskId, computerUse: effectiveComputerUse, mentioned: mentions })) {
-        const runId = collaboration.start(room, { text: effectiveText, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir });
+        const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
@@ -1490,7 +1535,7 @@ server.on('request', async (req, res) => {
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      const runId = collaboration.start(room, { text: effectiveText, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse: effectiveComputerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse: effectiveComputerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
       return json(res, 202, { runId, mode: actualMode, ...(effectivePreset && { preset: effectivePreset }), ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {
@@ -1968,7 +2013,11 @@ server.listen(port, '127.0.0.1', async () => {
       platform: process.env.QUORUM_NO_KEEP_AWAKE === '1' || process.env.PORT === '0' ? 'disabled' : process.platform,
     });
     captures.prune().catch(() => {});
+    mail = createSessionMail({ store, attachmentsRoot, root: join(dataDir, 'session-files'), publish: broadcast,
+      checkWorkspace, checkWorktree, engine: () => collaboration, disabled: process.env.QUORUM_NO_AUTOMATIONS === '1' });
     collaboration = createCollaboration({
+      mail,
+      archiveImages: (room, run, workspace) => archiveMessageImages(attachmentsRoot, room, run, workspace),
       store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
       routingLinks: () => agentIds.flatMap(id => {
         const details = lastAgentSnapshots.get(true)?.get(id);
@@ -1986,6 +2035,7 @@ server.listen(port, '127.0.0.1', async () => {
       profiles: room => enabledAgentsOf(room).map(id => [id, accounts.runtime(id).profile]),
       disabled: process.env.QUORUM_NO_AUTOMATIONS === '1',
     });
+    mail.recover();
     await followups.start();
     limitRecovery = createUsageLimitRecoveryWorker({
       store,

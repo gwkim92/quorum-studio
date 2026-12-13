@@ -1,7 +1,7 @@
 // 작성창 이미지 첨부 미리보기·업로드 및 @멘션 자동완성 팝오버 컨트롤러입니다.
 import { authUrl } from './api-client.js';
 
-function fileToBase64(file) {
+export function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -164,7 +164,10 @@ export function createComposerExtras({
     const room = getRoom();
     const show = Boolean(room && !room.demo && !getComposerTaskId() && pendingAttachments.length);
     strip.hidden = !show;
+    const key = show ? JSON.stringify(pendingAttachments.map(a => a.url)) : '';
     if (draft) draft.required = !show;
+    if (strip.dataset.files === key) return;
+    strip.dataset.files = key;
     if (!show) {
       strip.replaceChildren();
       return;
