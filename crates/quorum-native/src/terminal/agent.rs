@@ -222,8 +222,9 @@ fn safe_test_args(args: &[&str], allow_package_flag: bool) -> bool {
         if arg == "--" {
             continue;
         }
-        if let Some((_, val)) = arg.split_once('=')
-            && !safe_test_token(val)
+        if arg
+            .split_once('=')
+            .is_some_and(|(_, val)| !safe_test_token(val))
         {
             return false;
         }
