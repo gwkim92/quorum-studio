@@ -174,6 +174,61 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
     Ok(true)
 }
 
+// Only a reviewer can separate deferred, out-of-scope checks from the
+// evidence for this step. A generic "미검증" heading is not such a declaration.
+// Actual failures still count anywhere in the report.
+fn conflicting_review(evidence: &str) -> bool {
+    let mut supported = false;
+    for raw in evidence.lines() {
+        let normalized = raw.replace("실패 0건", "").replace("실패 없음", "");
+        let line = normalized.trim_start_matches([' ', '\t', '-', '*', '•']);
+        if [
+            "tests failed",
+            "build failed",
+            "exit 1",
+            "테스트 실패",
+            "실행 실패",
+            "검증 실패",
+        ]
+        .iter()
+        .any(|failure| line.contains(failure))
+        {
+            return true;
+        }
+        if line.starts_with("[검토 범위 밖] ") || line.starts_with("[out of scope] ") {
+            continue;
+        }
+        // Match a zero count as a token, not the tail of "10 unverified".
+        let line = format!(" {line}")
+            .replace(" 0 unverified", "")
+            .replace("미검증 항목 없음", "")
+            .replace("미검증 없음", "")
+            .replace("미검증 0건", "");
+        if [
+            "not run",
+            "not executed",
+            "not verified",
+            "not tested",
+            "cannot verify",
+            "unverified",
+            "tests skipped",
+            "미검증",
+            "미실행",
+            "검증하지 못",
+            "확인하지 못",
+            "실행하지 않",
+            "실행하지 못",
+        ]
+        .iter()
+        .any(|missing| line.contains(missing))
+        {
+            return true;
+        }
+        supported |= line.chars().filter(|c| c.is_alphanumeric()).take(4).count() == 4;
+    }
+    !supported
+}
+
 pub(crate) fn verification_verdict(text: &str, strict: bool) -> Option<bool> {
     let d = reply::decode(text);
     if matches!(d["status"].as_str(), Some("blocked" | "unverified")) {
@@ -216,38 +271,7 @@ pub(crate) fn verification_verdict(text: &str, strict: bool) -> Option<bool> {
     match verdict.as_str() {
         "FIX" | "BLOCKED" => Some(false),
         "PASS" => {
-            let cleaned = evidence
-                .replace("0 failed", "")
-                .replace("failed: 0", "")
-                .replace("0 failures", "")
-                .replace("0 skipped", "")
-                .replace("실패 0", "")
-                .replace("실패 없음", "");
-            if strict
-                && [
-                    "not run",
-                    "not executed",
-                    "not verified",
-                    "not tested",
-                    "cannot verify",
-                    "unverified",
-                    "tests failed",
-                    "build failed",
-                    "tests skipped",
-                    "exit 1",
-                    "미검증",
-                    "미실행",
-                    "검증하지 못",
-                    "확인하지 못",
-                    "테스트 실패",
-                    "실행 실패",
-                    "검증 실패",
-                    "실행하지 않",
-                    "실행하지 못",
-                ]
-                .iter()
-                .any(|p| cleaned.contains(p))
-            {
+            if strict && conflicting_review(&evidence) {
                 return None;
             }
             Some(true)

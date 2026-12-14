@@ -213,9 +213,13 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             s.file.clone(),
         )
     };
-    if project.canonicalize().ok().as_deref() != Some(project.as_path()) {
-        return Err("PROJECT");
-    }
+    let project = super::project_read(move || {
+        if project.canonicalize().ok().as_ref() != Some(&project) {
+            return Err("PROJECT");
+        }
+        Ok(project)
+    })
+    .await?;
     let term = &c.entry.terminal;
     match (c.method, c.action) {
         ("GET", "git-info" | "git-workflow") => {

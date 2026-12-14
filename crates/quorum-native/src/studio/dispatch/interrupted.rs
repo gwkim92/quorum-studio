@@ -89,7 +89,13 @@ pub(in crate::studio) fn recover_partials(room: &mut Value) -> Result<()> {
     let count = room["nativeRun"]["steps"].as_array().map_or(0, Vec::len);
     for index in 0..count {
         if room["nativeTurnPartials"][index.to_string()].is_object() {
-            save(room, index, "INTERRUPTED")?;
+            let step = &room["nativeRun"]["steps"][index];
+            let reason = step["error"]
+                .as_str()
+                .filter(|_| step["status"] == "failed")
+                .unwrap_or("INTERRUPTED")
+                .to_owned();
+            save(room, index, &reason)?;
         }
     }
     room.as_object_mut()
@@ -133,6 +139,27 @@ mod tests {
         assert_eq!(r["tasks"][0]["messages"][0], *msg);
         assert_eq!(r["messages"].as_array().unwrap().len(), 1);
         assert!(r.get("nativeTurnPartials").is_none());
+    }
+
+    #[test]
+    fn restart_keeps_a_failed_peers_checkpoint_distinct_from_the_interrupted_peer() {
+        let mut r = room();
+        r["nativeRun"]["classic"] = json!(true);
+        r["nativeRun"]["status"] = json!("running");
+        r["nativeRun"]["steps"][0]["status"] = json!("failed");
+        r["nativeRun"]["steps"][0]["error"] = json!("TIMEOUT");
+        checkpoint(&mut r, 0, "timed out");
+        checkpoint(&mut r, 1, "unfinished");
+        for _ in 0..2 {
+            settle_interrupted(&mut r, "INTERRUPTED", Path::new("."), Path::new("store")).unwrap();
+        }
+        assert_eq!(r["nativeRun"]["status"], "stopped");
+        assert_eq!(r["tasks"][0]["status"], "error");
+        assert_eq!(r["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(r["messages"][0]["failure"]["kind"], "timeout");
+        assert_eq!(r["messages"][0]["error"], true);
+        assert_eq!(r["messages"][1]["failure"]["kind"], "stopped");
+        assert_eq!(r["messages"][1]["interrupted"], true);
     }
 
     #[test]

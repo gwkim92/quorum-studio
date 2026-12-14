@@ -319,3 +319,46 @@ impl Projects {
         Ok(json!({"id":id}))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn terminal_only_activity_marks_projects_busy_until_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let project = root.join("workspace");
+        std::fs::create_dir(&project).unwrap();
+        let projects = Projects::from_args(&root.join("state"), vec![project], true, None).unwrap();
+        let entry = projects.resolve(None).unwrap();
+        assert!(projects.idle());
+        assert_eq!(projects.activity(), Ok((0, 0)));
+
+        let started = entry
+            .terminal
+            .request(
+                &entry.app,
+                json!({"action":"start","confirmed":true,"command":"/bin/sleep 10"}),
+            )
+            .unwrap();
+        let id = started["entries"][0]["id"].as_str().unwrap().to_owned();
+        assert!(!projects.idle());
+        assert_eq!(projects.activity(), Ok((0, 1)));
+
+        entry
+            .terminal
+            .request(&entry.app, json!({"action":"stop","id":id}))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while entry.terminal.running() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(projects.idle());
+        assert_eq!(projects.activity(), Ok((0, 0)));
+    }
+}

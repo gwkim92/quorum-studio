@@ -30,41 +30,95 @@ fn now() -> String {
         .unwrap_or_default()
 }
 
+struct StatusSnapshot {
+    stats: Value,
+    backups: Vec<Value>,
+    catalog_error: &'static str,
+    combined_error: bool,
+    cloud: Arc<Mutex<&'static str>>,
+}
+impl StatusSnapshot {
+    fn render(&self) -> Value {
+        let cloud = cloud::state_text(&self.cloud);
+        let mut stats = self.stats.clone();
+        stats["backups"] = json!(self.backups);
+        stats["backupError"] = json!(if cloud == "failed" {
+            "클라우드 백업을 확인하지 못했습니다. 연결과 백업 설정을 확인하세요."
+        } else if self.combined_error {
+            "통합 기록을 갱신하지 못했습니다. 저장 공간과 폴더 권한을 확인하세요."
+        } else {
+            self.catalog_error
+        });
+        stats["cloudBackup"] = json!(cloud);
+        stats["mirrorError"] = json!(self.combined_error);
+        stats
+    }
+}
+
+struct HostEntry {
+    group: Weak<Mutex<Group>>,
+    status: Weak<Mutex<StatusSnapshot>>,
+}
+
 type Shared = Arc<Mutex<Group>>;
-static HOSTS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<Group>>>>> =
-    LazyLock::new(Default::default);
+static HOSTS: LazyLock<Mutex<HashMap<PathBuf, HostEntry>>> = LazyLock::new(Default::default);
 
 fn host(root: &Path) -> Option<Shared> {
-    HOSTS.lock().ok()?.get(root)?.upgrade()
+    HOSTS.lock().ok()?.get(root)?.group.upgrade()
 }
 
 pub(crate) struct Group {
     root: PathBuf,
     members: Vec<(PathBuf, PathBuf)>,
     ready: HashSet<PathBuf>,
+    latest: HashMap<PathBuf, Value>,
     imports: HashMap<PathBuf, Value>,
     interrupted: HashMap<PathBuf, Value>,
     seen_rooms: bool,
     mirror: Option<sqlite::Mirror>,
+    mirror_stats: Value,
     catalog: snapshots::Catalog,
     cloud: cloud::Driver,
+    status: Arc<Mutex<StatusSnapshot>>,
     combined_error: bool,
     preserve_combined: bool,
 }
 impl Group {
     fn new(root: &Path) -> Self {
+        let catalog = snapshots::Catalog::open(root);
+        let cloud = cloud::Driver::default();
+        let mirror_stats = json!({"engine":"json"});
+        let status = Arc::new(Mutex::new(StatusSnapshot {
+            stats: mirror_stats.clone(),
+            backups: catalog.status(),
+            catalog_error: catalog.error,
+            combined_error: false,
+            cloud: cloud.handle(),
+        }));
         Self {
             root: root.to_owned(),
             members: vec![],
             ready: HashSet::new(),
+            latest: HashMap::new(),
             imports: HashMap::new(),
             interrupted: HashMap::new(),
             seen_rooms: false,
             mirror: None,
-            catalog: snapshots::Catalog::open(root),
-            cloud: Default::default(),
+            mirror_stats,
+            catalog,
+            cloud,
+            status,
             combined_error: false,
             preserve_combined: false,
+        }
+    }
+
+    fn publish_status(&self) {
+        if let Ok(mut snap) = self.status.lock() {
+            snap.stats = self.mirror_stats.clone();
+            snap.backups = self.catalog.status();
+            snap.catalog_error = self.catalog.error;
+            snap.combined_error = self.combined_error;
         }
     }
 
@@ -82,7 +136,10 @@ impl Group {
         for (project, file) in &self.members {
             let mut data = match originals.remove(file) {
                 Some(data) => data,
-                None => crate::load(file)?,
+                None => match self.latest.get(file) {
+                    Some(data) => data.clone(),
+                    None => crate::load(file)?,
+                },
             };
             let path = project.to_str().ok_or("PROJECT")?;
             if data["nativeProject"] != path {
@@ -133,6 +190,7 @@ impl Group {
         let combined;
         let data = if grouped {
             self.ready.insert(file.to_owned());
+            self.latest.insert(file.to_owned(), data.clone());
             if self.ready.len() != self.members.len() {
                 return Ok(());
             }
@@ -158,6 +216,11 @@ impl Group {
         {
             self.mirror = None;
         }
+        self.mirror_stats = self
+            .mirror
+            .as_mut()
+            .and_then(|db| db.request("stats", Value::Null).ok())
+            .unwrap_or_else(|| json!({"engine":"json"}));
         // As in the original host, preserve the interrupted run independently
         // of the hourly timer. Wait until every project has its store lock.
         if !self.interrupted.is_empty() {
@@ -191,12 +254,22 @@ impl Group {
     fn checkpoint(&mut self, text: &str) -> Result<()> {
         if self.mirror.is_none() {
             self.catalog.error = "복구 기록을 저장할 수 없습니다. SQLite 저장소를 확인하세요.";
+            self.publish_status();
             return Err("SAVE_FAILED");
         }
-        if self.catalog.create(&self.root, text)? || self.cloud.status() == "failed" {
-            self.cloud.submit(text);
+        match self.catalog.create(&self.root, text) {
+            Ok(created) => {
+                if created || self.cloud.status() == "failed" {
+                    self.cloud.submit(text);
+                }
+                self.publish_status();
+                Ok(())
+            }
+            Err(e) => {
+                self.publish_status();
+                Err(e)
+            }
         }
-        Ok(())
     }
 }
 
@@ -257,12 +330,19 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         group.imports = import::split(path, selections)?;
     }
     let mut hosts = HOSTS.lock().map_err(|_| "STATE")?;
-    hosts.retain(|_, entry| entry.strong_count() != 0);
+    hosts.retain(|_, entry| entry.group.strong_count() != 0);
     if hosts.contains_key(root) {
         return Err("IN_USE");
     }
+    let status = group.status.clone();
     let shared = Arc::new(Mutex::new(group));
-    hosts.insert(root.to_owned(), Arc::downgrade(&shared));
+    hosts.insert(
+        root.to_owned(),
+        HostEntry {
+            group: Arc::downgrade(&shared),
+            status: Arc::downgrade(&status),
+        },
+    );
     Ok(shared)
 }
 
@@ -502,28 +582,21 @@ impl Store {
         self.save_error = "";
         if let Ok(mut group) = self.group.lock() {
             group.combined_error = group.sync(&self.file, data).is_err();
+            group.publish_status();
         }
     }
 }
 pub(crate) fn status(root: &Path) -> Result<Value> {
-    let shared = host(root).ok_or("STATE")?;
-    let mut group = shared.lock().map_err(|_| "STATE")?;
-    let mut stats = group
-        .mirror
-        .as_mut()
-        .and_then(|db| db.request("stats", Value::Null).ok())
-        .unwrap_or_else(|| json!({"engine":"json"}));
-    stats["backups"] = json!(group.catalog.status());
-    stats["backupError"] = json!(if group.cloud.status() == "failed" {
-        "클라우드 백업을 확인하지 못했습니다. 연결과 백업 설정을 확인하세요."
-    } else if group.combined_error {
-        "통합 기록을 갱신하지 못했습니다. 저장 공간과 폴더 권한을 확인하세요."
-    } else {
-        group.catalog.error
-    });
-    stats["cloudBackup"] = json!(group.cloud.status());
-    stats["mirrorError"] = json!(group.combined_error);
-    Ok(stats)
+    let snapshot = {
+        let hosts = HOSTS.lock().map_err(|_| "STATE")?;
+        let entry = hosts
+            .get(root)
+            .filter(|entry| entry.group.strong_count() != 0)
+            .ok_or("STATE")?;
+        entry.status.upgrade().ok_or("STATE")?
+    };
+    let snap = snapshot.lock().map_err(|_| "STATE")?;
+    Ok(snap.render())
 }
 pub(crate) fn backup(root: &Path, text: &str) -> Result<()> {
     let shared = host(root).ok_or("STATE")?;

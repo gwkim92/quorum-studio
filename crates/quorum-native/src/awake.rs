@@ -50,3 +50,11 @@ impl Awake {
         HOLDING.store(self.child.is_some(), Relaxed);
     }
 }
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        if self.child.is_some() {
+            HOLDING.store(false, Relaxed);
+        }
+    }
+}

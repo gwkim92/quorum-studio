@@ -451,15 +451,19 @@ fn gh_is_data(command: &str) -> bool {
                 "--run",
             ],
         ),
+        ["go", "test", args @ ..] => {
+            !has_option(args, &["-exec", "--exec", "-toolexec", "--toolexec"])
+        }
         ["pytest", args @ ..] | ["python" | "python3", "-m", "pytest", args @ ..] => {
             !has_option(args, &["-p", "--pdbcls"])
         }
         ["cargo", "test", args @ ..] => !has_option(args, &["--config"]),
         ["rg", args @ ..] => !has_option(args, &["--pre"]),
+        ["git", "grep", args @ ..] => !has_option(args, &["-O", "--open-files-in-pager"]),
         [
             "git",
-            "add" | "checkout" | "switch" | "branch" | "commit" | "grep" | "log" | "show" | "diff"
-            | "status" | "ls-files",
+            "add" | "checkout" | "switch" | "branch" | "commit" | "log" | "show" | "diff"
+            | "status" | "ls-files" | "mv" | "rm" | "restore" | "blame",
             ..,
         ]
         | [
@@ -616,12 +620,17 @@ mod tests {
             "pytest -k gh",
             "python3 -m pytest -k 'gh'",
             "cargo test gh",
+            "go test -run gh ./...",
             "rg gh crates/",
             "rg --pretty gh crates/",
             r#"git commit -m "fix gh""#,
             "git checkout gh",
             "git add docs/gh",
             "git switch -c gh",
+            "git mv docs/gh docs/github",
+            "git rm docs/gh",
+            "git restore docs/gh",
+            "git blame docs/gh",
             "cd gh",
             "mkdir -p docs/gh",
             "mkdir gh",
@@ -661,7 +670,11 @@ mod tests {
             "node -e 'gh pr list'",
             "pytest -p gh",
             "cargo test --config target.test.runner=gh",
+            "go test -exec gh ./...",
+            "go test -toolexec=gh ./...",
             "git rebase --exec gh",
+            "git grep -O gh pattern",
+            "git grep --open-files-in-pager=gh pattern",
             "rg --pre gh pattern",
             "rg --pre=gh pattern",
             "npm test -- gh && gh issue list",

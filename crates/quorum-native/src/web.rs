@@ -858,6 +858,12 @@ async fn listen_at(
     tokio::pin!(window);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|_| "SIGNAL")?;
+    #[cfg(not(test))]
+    let reaper = archive.projects.as_ref().and_then(|_| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| quorum_process::child::reaper::start(&exe, "watch-children"))
+    });
     if let (Some(projects), Some(host)) = (&archive.projects, &archive.installed) {
         if let Some(root) = host.browsers.parent() {
             quorum_files::write(&root.join("host.pid"), &std::process::id().to_string())?;
@@ -971,6 +977,8 @@ async fn listen_at(
             result.map_err(|_| "STATE")?;
         }
     }
+    #[cfg(not(test))]
+    drop(reaper);
     Ok(())
 }
 

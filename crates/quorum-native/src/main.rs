@@ -183,6 +183,14 @@ async fn run() -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("watch-children"))
+        && std::env::args_os().nth(2).is_none()
+    {
+        return match quorum_process::child::reaper::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     use tokio::runtime::Builder;
     let mut builder = if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("host"))
     {

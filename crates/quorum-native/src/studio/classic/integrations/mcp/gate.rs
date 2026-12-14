@@ -4,7 +4,7 @@ use crate::{
     Result,
     studio::{
         Shared, Studio,
-        classic::{Call, accounts, rooms},
+        classic::{Call, accounts, rooms, workflow},
         find, now, uuid,
     },
 };
@@ -34,6 +34,7 @@ impl Grant {
 struct Pending {
     id: String,
     batch: Value,
+    run_id: Value,
     index: usize,
     key: Grant,
     request: Value,
@@ -43,8 +44,15 @@ struct Pending {
 pub(crate) struct ToolAccess {
     pending: Vec<Pending>,
     grants: Vec<Grant>,
+    // Only one direct writer can run in a project. This permits asking for a
+    // new decision, never executing a command or restoring a prior decision.
+    shell_retry: Option<(String, String, String)>,
 }
 impl ToolAccess {
+    pub(crate) fn retry_shell(&mut self, room: &str, run: &str, task: &str) {
+        self.shell_retry = Some((room.into(), run.into(), task.into()));
+    }
+
     pub(crate) fn project(&self, room: &Value, run: &mut Value) {
         if run["status"] != "running" {
             return;
@@ -55,6 +63,7 @@ impl ToolAccess {
                 .filter(|p| {
                     p.key.matches(room)
                         && p.batch == room["nativeRun"]["batch"]
+                        && p.run_id == room["nativeRun"]["id"]
                         && !p.sender.is_closed()
                 })
                 .map(|p| p.request.clone())
@@ -95,7 +104,20 @@ fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
         .ok_or("ROOM_NOT_FOUND")
 }
 
-fn eligible(s: &Studio, r: &Value, index: usize) -> bool {
+fn opens_browser(command: &str) -> bool {
+    command
+        .to_ascii_lowercase()
+        .replace(['\'', '"', '\\'], "")
+        .split(|c: char| c.is_ascii_whitespace() || ";&|()`".contains(c))
+        .any(|word| {
+            matches!(
+                word.rsplit('/').next(),
+                Some("open" | "xdg-open" | "osascript" | "sensible-browser" | "webbrowser")
+            )
+        })
+}
+
+fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
     let run = &r["nativeRun"];
     let step = &run["steps"][index];
     s.edits
@@ -114,16 +136,25 @@ fn eligible(s: &Studio, r: &Value, index: usize) -> bool {
         && ["automationId", "followupId", "mailId", "mailCall"]
             .iter()
             .all(|k| run[*k].is_null())
-        && [
-            "remote",
-            "isolated",
-            "demo",
-            "transfer",
-            "computerUse",
-            "retry",
-        ]
-        .iter()
-        .all(|k| run[*k] != true)
+        && ["remote", "isolated", "demo", "transfer", "computerUse"]
+            .iter()
+            .all(|k| run[*k] != true)
+        && (run["retry"] != true
+            || (shell && workflow::step_access(r, step, &s.project, true).0)
+            || (shell
+                && step["write"] == true
+                && step["agent"] == "anti"
+                && run["selectedWorktree"].is_null()
+                && run["mcp"].is_null()
+                && run["nativeAccess"]["allowTestShell"] == true
+                && run["nativeAccess"]["workspace"] == r["workspace"]
+                && rooms::access(r, &s.project, "allowTestShell")
+                && s.tool_access
+                    .shell_retry
+                    .as_ref()
+                    .is_some_and(|(room, attempt, task)| {
+                        r["id"] == *room && run["id"] == *attempt && step["taskId"] == *task
+                    })))
         && s.active
             .get(r["id"].as_str().unwrap_or(""))
             .is_some_and(|live| !*live.stop.borrow())
@@ -159,7 +190,11 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
         .ok_or("APPROVAL_EXPIRED")?;
     let p = &s.tool_access.pending[pos];
     let r = room(&s, c.room)?;
-    if !eligible(&s, r, p.index) || !p.key.matches(r) || r["nativeRun"]["batch"] != p.batch {
+    if !eligible(&s, r, p.index, p.request["kind"] == "shell")
+        || !p.key.matches(r)
+        || r["nativeRun"]["batch"] != p.batch
+        || r["nativeRun"]["id"] != p.run_id
+    {
         return Err("APPROVAL_EXPIRED");
     }
     if remember && (!allow || p.request["rememberable"] != true) {
@@ -205,7 +240,9 @@ pub(crate) struct Gate {
     room: String,
     index: usize,
     batch: Value,
+    run_id: Value,
     write: bool,
+    shell: bool,
 }
 
 struct Waiting(Shared, String);
@@ -251,7 +288,8 @@ impl Gate {
             }
             return Ok(None);
         }
-        let writable = write && s.project == project && eligible(&s, r, index);
+        let writable = write && s.project == project && eligible(&s, r, index, false);
+        let shell = write && s.project == project && eligible(&s, r, index, true);
         if n["mcp"].is_string() && write && !writable {
             return Err("PERMISSION_REQUIRED");
         }
@@ -260,13 +298,22 @@ impl Gate {
             room: id.into(),
             index,
             batch: n["batch"].clone(),
+            run_id: n["id"].clone(),
             write: writable,
+            shell,
         }))
     }
 
     fn current<'a>(&self, s: &'a Studio) -> Result<&'a Value> {
+        self.current_for(s, false)
+    }
+    fn current_for<'a>(&self, s: &'a Studio, shell: bool) -> Result<&'a Value> {
         let r = room(s, &self.room)?;
-        if !self.write || !eligible(s, r, self.index) || r["nativeRun"]["batch"] != self.batch {
+        if !(self.write || shell && self.shell)
+            || !eligible(s, r, self.index, shell)
+            || r["nativeRun"]["batch"] != self.batch
+            || r["nativeRun"]["id"] != self.run_id
+        {
             return Err("PERMISSION_REQUIRED");
         }
         Ok(r)
@@ -291,7 +338,7 @@ impl Gate {
         let Ok(s) = self.shared.lock() else {
             return false;
         };
-        self.current(&s).is_ok()
+        self.current_for(&s, true).is_ok()
             && [
                 "cwd",
                 "Cwd",
@@ -323,7 +370,7 @@ impl Gate {
         let Ok(r) = find(&mut s.data, &self.room) else {
             return;
         };
-        if r["nativeRun"]["batch"] != self.batch {
+        if r["nativeRun"]["batch"] != self.batch || r["nativeRun"]["id"] != self.run_id {
             return;
         }
         let step = &mut r["nativeRun"]["steps"][self.index];
@@ -387,12 +434,21 @@ impl Gate {
         }
         let id = uuid();
         let (sender, receiver) = oneshot::channel();
+        let shell = command && why.is_none() && server == "명령 실행";
         {
             let mut s = self.shared.lock().map_err(|_| "STATE")?;
-            let r = self.current(&s)?;
+            let r = self.current_for(&s, shell)?;
             let n = &r["nativeRun"];
             let step = &n["steps"][self.index];
             let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
+            // A provider's own shell uses the same local, step-scoped grant
+            // as the managed terminal. Never reuse a previous one-shot reply.
+            // Browser launches and capability changes still need confirmation.
+            if shell && workflow::step_access(r, step, &s.project, true).0 && !opens_browser(tool) {
+                drop(s);
+                self.trace("approval", "전체 권한으로 명령 실행", "");
+                return Ok(true);
+            }
             let key = Grant {
                 room: self.room.clone(),
                 workspace: r["workspace"].as_str().unwrap_or("").into(),
@@ -433,6 +489,7 @@ impl Gate {
             s.tool_access.pending.push(Pending {
                 id: id.clone(),
                 batch: self.batch.clone(),
+                run_id: self.run_id.clone(),
                 index: self.index,
                 key,
                 request,
@@ -441,14 +498,12 @@ impl Gate {
             s.revision += 1;
         }
         let _wait = Waiting(self.shared.clone(), id);
-        let allowed = matches!(
-            timeout(Duration::from_secs(600), receiver).await,
-            Ok(Ok(true))
-        );
+        let response = timeout(Duration::from_secs(600), receiver).await;
+        let allowed = matches!(response, Ok(Ok(true)));
         if allowed {
             if command {
                 let s = self.shared.lock().map_err(|_| "STATE")?;
-                self.current(&s)?;
+                self.current_for(&s, shell)?;
             } else {
                 self.validate_server(server)?;
             }
@@ -457,6 +512,8 @@ impl Gate {
             "approval",
             if allowed {
                 "실행 허용"
+            } else if response.is_err() {
+                "승인 대기 시간 만료"
             } else {
                 "실행 거절"
             },

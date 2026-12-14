@@ -48,8 +48,18 @@ pub struct Studio {
     shared_rooms: Vec<String>,
     revision: u64,
     fault: bool,
+    last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
     checkout: Arc<tokio::sync::RwLock<()>>,
+}
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
 }
 fn uuid() -> String {
     Uuid::new_v4().to_string()
@@ -255,6 +265,7 @@ impl Studio {
         classic::media::settle(&mut data);
         persist(&data, &file)?;
         storage.saved(&data);
+        let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
         Ok(Arc::new(Mutex::new(Self {
             storage,
             tool_access: Default::default(),
@@ -268,6 +279,7 @@ impl Studio {
             shared_rooms: Vec::new(),
             revision: 1,
             fault: false,
+            last_saved,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
             checkout: Default::default(),
         })))
@@ -314,28 +326,28 @@ impl Studio {
         classic::media::settle(&mut next);
         // Keep the project lock and the original durability order. Let the
         // installed host schedule unrelated requests during fsync and SQLite.
-        let mut save = || {
+        let result = blocking(|| {
             persist(&next, &self.file)?;
             self.storage.saved(&next);
-            Ok(())
-        };
-        let result = if tokio::runtime::Handle::try_current()
-            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        {
-            tokio::task::block_in_place(save)
-        } else {
-            save()
-        };
-        if let Err(e) = result {
-            self.storage.failed(e);
-            self.fault = true;
-            for live in self.active.values() {
-                let _ = live.stop.send(true);
+            Ok(fs::symlink_metadata(&self.file)
+                .and_then(|f| f.modified())
+                .ok()
+                .or_else(|| Some(std::time::SystemTime::now())))
+        });
+        let saved_at = match result {
+            Ok(saved_at) => saved_at,
+            Err(e) => {
+                self.storage.failed(e);
+                self.fault = true;
+                for live in self.active.values() {
+                    let _ = live.stop.send(true);
+                }
+                self.revision += 1;
+                return Err(e);
             }
-            self.revision += 1;
-            return Err(e);
-        }
+        };
         self.fault = false;
+        self.last_saved = saved_at;
         self.data = next;
         self.revision += 1;
         Ok(())

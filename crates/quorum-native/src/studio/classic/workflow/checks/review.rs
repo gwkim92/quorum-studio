@@ -92,10 +92,17 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
 fn render(store: &Path, records: &[Value]) -> String {
     let mut changes: Vec<(String, String, String)> = vec![];
     for record in records {
-        let indices: Vec<_> = rows(&record["changes"])
+        // Continue the files already selected from newer checkpoints before
+        // spending the four-file limit on unrelated paths in this record.
+        let eligible = rows(&record["changes"])
             .iter()
             .enumerate()
-            .filter(|(_, c)| c["undone"] == false && c["path"].as_str().is_some_and(permitted))
+            .filter(|(_, c)| c["undone"] == false && c["path"].as_str().is_some_and(permitted));
+        let selected = |c: &Value| changes.iter().any(|(path, _, _)| c["path"] == *path);
+        let indices: Vec<_> = eligible
+            .clone()
+            .filter(|(_, c)| selected(c))
+            .chain(eligible.filter(|(_, c)| !selected(c)))
             .map(|(idx, _)| idx)
             .take(4)
             .collect();
@@ -167,13 +174,46 @@ mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
     fn record(store: &Path, before: &str, after: &str) -> Value {
+        multi_record(store, &["src/main.rs"], before, after)
+    }
+
+    fn multi_record(store: &Path, paths: &[&str], before: &str, after: &str) -> Value {
         let id = uuid();
         let image = |s: &str| json!({"mode":420,"data":STANDARD.encode(s)});
-        let data =
-            json!({"rows":[{"path":"src/main.rs","before":image(before),"after":image(after)}]})
-                .to_string();
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| json!({"path":path,"before":image(before),"after":image(after)}))
+            .collect();
+        let changes: Vec<_> = paths
+            .iter()
+            .map(|path| json!({"path":path,"undone":false}))
+            .collect();
+        let data = json!({"rows":files}).to_string();
         quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &data).unwrap();
-        json!({"id":id,"hash":format!("{:x}",Sha256::digest(&data)),"changes":[{"path":"src/main.rs","undone":false}]})
+        json!({"id":id,"hash":format!("{:x}",Sha256::digest(&data)),"changes":changes})
+    }
+
+    #[test]
+    fn continued_edits_take_priority_over_unrelated_files_in_older_checkpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().canonicalize().unwrap().join("native-rooms.json");
+        let older = multi_record(
+            &file,
+            &["a.rs", "b.rs", "c.rs", "d.rs", "src/main.rs"],
+            "original",
+            "middle",
+        );
+        let latest = record(&file, "middle", "final");
+        let rendered = render(&file, &[latest, older]);
+        let snippets: Value = serde_json::from_str(rendered.lines().last().unwrap()).unwrap();
+        assert_eq!(rows(&snippets).len(), 4);
+        assert_eq!(snippets[0]["path"], "src/main.rs");
+        let diff = snippets[0]["diff"].as_str().unwrap();
+        assert!(
+            diff.contains("-original") && diff.contains("+final"),
+            "{diff}"
+        );
+        assert!(!diff.contains("middle"));
     }
 
     #[test]

@@ -231,7 +231,7 @@ impl Link {
             _ => None,
         }
     }
-    async fn command_permission(&self, row: &Value) -> Option<Value> {
+    async fn command_permission(&mut self, row: &Value) -> Option<Value> {
         let gate = self.options.gate.as_ref()?;
         let session = self.session.as_deref()?;
         let p = &row["params"];
@@ -272,7 +272,12 @@ impl Link {
             (Some(option), true) => {
                 json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}})
             }
-            (Some(_), false) => acp_denial(row),
+            (Some(_), false) => {
+                // Keep a subsequent report, but don't prompt again if the
+                // provider ends the turn silently after a user denial.
+                self.anti.denied = true;
+                acp_denial(row)
+            }
             (None, _) => {
                 json!({"id":id,"result":{"decision":if allowed {"accept"} else {"decline"}}})
             }
@@ -352,11 +357,30 @@ impl Link {
                         .is_some_and(|id| row["params"]["sessionId"] == *id)
                 {
                     self.send(acp_denial(&row)).await?;
-                    // Unknown writable requests remain fatal. A read-only peer
-                    // can finish its answer using the evidence it already has.
-                    if !read_only {
+                    // A denied read must not discard unrelated work. No path
+                    // is granted here, including in a writable session.
+                    let lookup = matches!(
+                        row["params"]["toolCall"]["kind"].as_str(),
+                        Some("read" | "search")
+                    );
+                    if let Some(gate) = &self.options.gate {
+                        let label = if lookup {
+                            "파일 조회 거절"
+                        } else {
+                            "도구 권한 거절"
+                        };
+                        gate.trace("failed", label, "");
+                    }
+                    // The rejection has already been sent. A recognized shell
+                    // request may be too long or outside the command policy.
+                    // Let the same turn report its work, without replaying it.
+                    let call = &row["params"]["toolCall"];
+                    let command =
+                        call["kind"] == "execute" && activity::command(&call["rawInput"]).is_some();
+                    if !read_only && !lookup && !command {
                         return Err("PERMISSION_REQUIRED");
                     }
+                    self.anti.denied |= !read_only && command;
                     continue;
                 }
                 let id = &row["id"];
@@ -1768,6 +1792,54 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"error":{"message":"Session exp
             assert_eq!(result, Err(expected));
             assert_eq!(prompts(&requests).len(), sent);
             assert!(shown.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_denied_read_does_not_abort_the_active_edit_or_grant_access() {
+        for kind in ["read", "search"] {
+            let ask = json!({"method":"session/request_permission","id":99,"params":{
+                "sessionId":"s1","toolCall":{"kind":kind},
+                "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}});
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n{}",
+                sq(ask),
+                reply(3, "s1", Some("ok"))
+            );
+            let (result, requests, _) = scripted("anti", true, &script).await;
+            assert_eq!(result.as_deref(), Ok("ok"));
+            assert_eq!(prompts(&requests).len(), 1);
+            assert_eq!(
+                requests.last().unwrap()["result"]["outcome"]["optionId"],
+                "no"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_rejected_command_preserves_the_report_but_never_runs_or_replays() {
+        for (session, text, expected) in [
+            ("s1", Some("report"), Ok("report")),
+            ("s1", None, Err("PERMISSION_REQUIRED")),
+            ("other", Some("report"), Err("PERMISSION_REQUIRED")),
+        ] {
+            let ask = json!({"method":"session/request_permission","id":99,"params":{
+                "sessionId":session,"toolCall":{"kind":"execute","rawInput":{"CommandLine":"git push"}},
+                "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}});
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n{}",
+                sq(ask),
+                reply(3, "s1", text)
+            );
+            let (result, requests, _) = scripted("anti", true, &script).await;
+            assert_eq!(result, expected.map(str::to_owned));
+            assert_eq!(prompts(&requests).len(), 1);
+            if session == "s1" {
+                assert_eq!(
+                    requests.last().unwrap()["result"]["outcome"]["optionId"],
+                    "no"
+                );
+            }
         }
     }
 

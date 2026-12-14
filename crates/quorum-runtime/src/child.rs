@@ -1,6 +1,7 @@
 //! Own one CLI and its private Unix process group. The bridge supplies the
 //! provider's environment and keeps exclusive control of the three pipes.
 
+pub mod reaper;
 pub mod watchdog;
 
 use std::io;
@@ -57,6 +58,7 @@ pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::R
         group: Some(Pid::from_raw(pid)),
         kill_at: None,
     };
+    reaper::track(pid);
     let missing = || io::Error::other("missing CLI pipe");
     Ok(AgentChild {
         stdin: guard.child.stdin.take().ok_or_else(missing)?,
@@ -72,6 +74,12 @@ impl ChildGuard {
         self.child.id()
     }
 
+    fn disarm(&mut self) {
+        if let Some(group) = self.group.take() {
+            reaper::untrack(group.as_raw());
+        }
+    }
+
     // Once a group disappears its numeric ID could be reused. Disarm on
     // ESRCH instead of scheduling an unconditional delayed kill.
     fn signal(&mut self, signal: Option<Signal>) -> io::Result<bool> {
@@ -81,7 +89,7 @@ impl ChildGuard {
         match killpg(group, signal) {
             Ok(()) => Ok(true),
             Err(Errno::ESRCH) => {
-                self.group = None;
+                self.disarm();
                 Ok(false)
             }
             Err(err) => Err(err.into()),
@@ -140,7 +148,7 @@ impl ChildGuard {
                 }
             }
             self.signal(Some(Signal::SIGKILL))?;
-            self.group = None;
+            self.disarm();
         }
         timeout_at(deadline + REAP_LIMIT, self.child.wait())
             .await
@@ -153,6 +161,7 @@ impl Drop for ChildGuard {
         // Abnormal shutdown cannot await a timer. Tokio's kill_on_drop also
         // handles the direct child if the process group is unavailable.
         let _ = self.signal(Some(Signal::SIGKILL));
+        self.disarm();
         let _ = self.child.try_wait();
     }
 }

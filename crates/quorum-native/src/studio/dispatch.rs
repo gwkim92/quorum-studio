@@ -656,34 +656,39 @@ async fn run_steps(
                 jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
             owners.insert(job.id(), index);
         }
-        let mut failures = Vec::new();
+        let mut failure = None;
+        let mut saved = Ok(());
         while let Some(result) = jobs.join_next_with_id().await {
             let (job, reason) = match result {
                 Ok((_, Ok(()))) => continue,
                 Ok((job, Err(reason))) => (job, reason),
                 Err(error) => (error.id(), "STEP_FAILED"),
             };
-            failures.push((owners[&job], reason));
-        }
-        if *rx.borrow() {
-            return Err("STOPPED");
-        }
-        if let Some(&(_, e)) = failures.first() {
-            // Keep the first error for run-level recovery. A sibling may have
-            // failed for a different reason after exhausting its own retries.
-            if run["classic"] == true && failures.len() > 1 {
-                update(shared, id, |room| {
+            failure.get_or_insert(reason);
+            // A sibling may still be running when the user stops the room or
+            // the host exits. Persist a definite failure as soon as it arrives.
+            // Even if the save fails, drain the wave before releasing its trees.
+            if saved.is_ok() && run["classic"] == true && owners.len() > 1 && reason != "STOPPED" {
+                saved = update(shared, id, |room| {
                     let current = &mut room["nativeRun"];
                     if current["id"] != run["id"] {
                         return Err("STALE_RUN");
                     }
-                    for (index, reason) in failures {
-                        current["steps"][index]["error"] = json!(reason);
+                    let step = &mut current["steps"][owners[&job]];
+                    if step["status"] == "running" {
+                        step["error"] = json!(reason);
+                        step["status"] = json!("failed");
                     }
                     Ok(())
-                })?;
+                });
             }
-            return Err(e);
+        }
+        saved?;
+        if *rx.borrow() {
+            return Err("STOPPED");
+        }
+        if let Some(reason) = failure {
+            return Err(reason);
         }
     }
 }
@@ -852,6 +857,12 @@ async fn execute_attempt(
         }
     }
     workflow::prompt(&run, step, &mut prompt);
+    if agent == "anti" && write && has_project {
+        if run["retry"] == true {
+            prompt.push_str("\n이전 단계의 결과를 유지한 재시도입니다. 현재 작업 폴더 안의 소스와 테스트만 확인하세요. 홈 폴더의 스킬, 설정, 다른 작업 사본과 .git은 열지 마세요. 접근할 수 없는 자료는 생략하고 해당 제약을 보고하세요. 이미 반영된 변경은 다시 작성할 필요가 없습니다.");
+        }
+        prompt.push_str("\n먼저 내장 검색과 파일 읽기로 담당 소스를 확인하세요. 셸 명령과 파일 읽기를 동시에 요청하지 마세요. 셸이 꼭 필요하면 사용 가능한 경우 quorum_run_command를 이용하세요. 명령이 거절되거나 승인 시간이 만료되면 같은 명령을 반복하지 말고 허용된 읽기와 편집을 계속하세요. 검사를 수행하지 못했다면 결과에 명확히 남기세요.");
+    }
     if agent == "anti" && !write && has_project {
         prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
         if run["retry"] == true && step["opinion"] == true {
@@ -1101,8 +1112,13 @@ async fn execute_attempt(
         return Err("TIMEOUT");
     }
     if let Err(reason) = &result {
+        let acp_startup = resumed.is_none()
+            && !has_external_tools
+            && !browser
+            && !private_session
+            && reconnect::acp_startup(&run, step, reason);
         if unchanged
-            && scoped_retry
+            && (scoped_retry || acp_startup)
             && !*rx.borrow()
             && latest.is_none()
             && watch.can_reconnect(reason)

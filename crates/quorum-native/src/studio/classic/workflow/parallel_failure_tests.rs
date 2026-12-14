@@ -75,3 +75,20 @@ fn message_retry_retires_sibling_buttons_only_for_the_same_run() {
     assert_eq!(r["tasks"][0]["messages"][0]["failure"]["retryable"], true);
     assert_eq!(r["tasks"][0]["messages"][1]["failure"]["retryable"], false);
 }
+
+#[test]
+fn successful_handoff_retires_only_its_own_retry_notices() {
+    let mut r = json!({"messages":[
+        {"runId":"old","failure":{"retryable":true}},
+        {"runId":"run","author":"anti","error":true,"text":"partial","failure":{"kind":"quota","retryable":true}}
+    ],"tasks":[{"id":"t","messages":[]}],"nativeRun":{"classic":true,"id":"run","status":"done","mode":"team",
+        "steps":[{"taskId":"t","status":"done","agent":"claude","handoffFrom":"anti"}]}});
+    r["tasks"][0]["messages"] = r["messages"].clone();
+    sync(&mut r).unwrap();
+    assert_eq!(r["tasks"][0]["status"], "done");
+    for messages in [&r["messages"], &r["tasks"][0]["messages"]] {
+        assert_eq!(messages[0]["failure"]["retryable"], true);
+        assert_eq!(messages[1]["failure"]["retryable"], false);
+        assert_eq!(messages[1]["text"], "partial");
+    }
+}

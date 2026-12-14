@@ -701,3 +701,200 @@ printf '%s\n' '{"type":"result","result":"확인"}'
   assert.ok(calls.includes('--resume '+taskSession));
   assert.doesNotMatch(calls,/bypassPermissions|Edit,Write/u);
 });
+
+test('a blocked Antigravity task can ask for a fresh one-shot command on explicit retry', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace=projects[0].root, name='Shell retry';
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0',...data}));
+const sessionId='local';
+let prompt;
+function finish(text) {
+  emit({method:'session/update',params:{sessionId,update:{
+    sessionUpdate:'agent_message_chunk',content:{type:'text',text}
+  }}});
+  emit({id:prompt,result:{stopReason:'end_turn'}});
+}
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,params,result} = JSON.parse(line);
+  if (method==='initialize') return emit({id,result:{agentCapabilities:{sessionCapabilities:{resume:{}}}}});
+  if (method==='session/resume') throw Error('A blocked command must not resume the stale ACP connection');
+  if (method==='session/new') return emit({id,result:{sessionId}});
+  if (method==='session/prompt') {
+    prompt=id;
+    if (JSON.stringify(params).includes('VERIFY_VERDICT')) return finish('검토 완료\nVERIFY_VERDICT PASS');
+    const toolCall={kind:'execute',toolCallId:'job',rawInput:{CommandLine:'git status -sb',Cwd:process.cwd()}};
+    return emit({id:'ask',method:'session/request_permission',params:{sessionId,toolCall,options:[
+      {kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}
+    ]}});
+  }
+  if (method) return emit({id,result:{}});
+  if (id==='ask') return finish(result.outcome.optionId==='yes'
+    ? '명령 확인 완료\nHABLYU_RESULT done'
+    : '명령 권한이 필요합니다.\nHABLYU_RESULT blocked permission testShell');
+});
+`, {mode:0o700});
+  const {classic}=await start();
+  const {id}=await classic('rooms',{body:{name,workspace},status:201});
+  const path='rooms/'+id;
+  await classic(path+'/settings',{body:{name,workspace,enabledAgents:['anti'],
+    allowTestShell:true,nativeConfirmAccess:id}});
+  const card=async runId=>{
+    for (let i=0;i<120;i++) {
+      const room=await classic(path);
+      assert.equal(room.run.id,runId);
+      assert.equal(room.run.status,'running',room.run.error||room.messages.at(-1)?.text);
+      const pending=room.run.mcpPermissions?.[0];
+      if (pending) {
+        assert.equal(pending.kind,'shell');
+        assert.equal(pending.tool,'git status -sb');
+        assert.equal(pending.rememberable,false);
+        return pending;
+      }
+      await delay(40);
+    }
+    assert.fail('No command prompt');
+  };
+  const first=await classic(path+'/message',{body:{mode:'work',text:'@안티 변경 확인'},status:202});
+  const denied=await card(first.runId);
+  const decide=(id,allow,remember=false,status=200)=>classic(path+'/mcp-permission',{body:{id,allow,remember},status});
+  await decide(denied.id,false);
+  const blocked=await finished(classic,path,first.runId,'error');
+  assert.equal(blocked.run.error,'TASK_BLOCKED');
+  const taskId=denied.taskId;
+  assert.equal(blocked.tasks.find(t=>t.id===taskId).blockedNeed,'testShell');
+  const next=await classic(path+'/retry-task',{body:{taskId},status:202});
+  const again=await card(next.runId);
+  assert.notEqual(again.id,denied.id);
+  assert.equal(again.taskId,taskId);
+  await decide(denied.id,true,false,409);
+  await decide(again.id,true,true,400);
+  await decide(again.id,true);
+  const done=await finished(classic,path,next.runId);
+  assert.equal(done.tasks.find(t=>t.id===taskId).status,'done');
+  const approvals=runId=>done.messages.filter(m=>m.runId===runId)
+    .flatMap(m=>m.trace||[]).filter(e=>e.kind==='approval').map(e=>e.label);
+  assert.deepEqual(approvals(first.runId),['실행 거절']);
+  assert.deepEqual(approvals(next.runId),['실행 허용']);
+  assert.ok(!JSON.stringify(done).includes('git status -sb'));
+});
+
+test('an empty Antigravity answer after explicit shell denial ends without a second prompt', async t => {
+  const {home,projects,start}=fixture(t);
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const fs=require('node:fs');
+const emit=data=>console.log(JSON.stringify({jsonrpc:'2.0',...data}));
+const sessionId='denied';
+let prompt;
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,result}=JSON.parse(line);
+  if(method==='initialize')return emit({id,result:{agentCapabilities:{}}});
+  if(method==='session/new')return emit({id,result:{sessionId}});
+  if(method==='session/prompt'){
+    fs.appendFileSync(process.env.HOME+'/events','prompt\n');
+    if(prompt!==undefined)return emit({id,result:{stopReason:'end_turn'}});
+    prompt=id;
+    return emit({method:'session/request_permission',id:'ask',params:{sessionId,
+      toolCall:{kind:'execute',rawInput:{CommandLine:'git status -sb',Cwd:process.cwd()}},
+      options:[{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]}});
+  }
+  if(method)return emit({id,result:{}});
+  if(id==='ask'){
+    fs.appendFileSync(process.env.HOME+'/events',result.outcome.optionId+'\n');
+    emit({id:prompt,result:{stopReason:'end_turn'}});
+  }
+});
+`,{mode:0o700});
+  const {classic}=await start();
+  const {id}=await classic('rooms',{body:{name:'Empty denial',workspace:projects[0].root},status:201});
+  const path='rooms/'+id;
+  const {runId}=await classic(path+'/message',{body:{mode:'work',text:'@안티 변경 확인'},status:202});
+  for(let i=0;i<120;i++){
+    const room=await classic(path);
+    assert.equal(room.run.id,runId);
+    const card=room.run.mcpPermissions?.[0];
+    if(card){
+      assert.equal(card.kind,'shell');
+      await classic(path+'/mcp-permission',{body:{id:card.id,allow:false,remember:false}});
+      const failed=await finished(classic,path,runId,'error');
+      assert.equal(failed.run.error,'PERMISSION_REQUIRED');
+      assert.equal(readFileSync(join(home,'events'),'utf8'),'prompt\nno\n');
+      return;
+    }
+    await delay(40);
+  }
+  assert.fail('Expected a command prompt');
+});
+
+test('full access authorizes only current local shell requests, including a retried task', async t => {
+  const {home,projects,start}=fixture(t);
+  const workspace=projects[0].root, name='Local shell';
+  const commandFile=join(home,'mock-command');
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const fs=require('node:fs');
+const sessionId='test-shell';
+const emit=data=>console.log(JSON.stringify({jsonrpc:'2.0',...data}));
+let prompt;
+function finish(text){
+  emit({method:'session/update',params:{sessionId,update:{
+    sessionUpdate:'agent_message_chunk',content:{type:'text',text}
+  }}});
+  emit({id:prompt,result:{stopReason:'end_turn'}});
+}
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params,result}=JSON.parse(line);
+  if(method==='initialize')return emit({id,result:{agentCapabilities:{}}});
+  if(method==='session/new')return emit({id,result:{sessionId}});
+  if(method==='session/prompt'){
+    prompt=id;
+    if(JSON.stringify(params).includes('VERIFY_VERDICT'))return finish('검토 완료\nVERIFY_VERDICT PASS');
+    const rawInput={CommandLine:fs.readFileSync(process.env.HOME+'/mock-command','utf8'),Cwd:process.cwd()};
+    return emit({method:'session/request_permission',id:'execute',params:{sessionId,
+      toolCall:{kind:'execute',toolCallId:'task',rawInput},
+      options:[{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]}});
+  }
+  if(method)return emit({id,result:{}});
+  if(id==='execute'){
+    fs.appendFileSync(process.env.HOME+'/mock-decisions',result.outcome.optionId+'\n');
+    return finish(result.outcome.optionId==='yes'
+      ? '확인 완료\nHABLYU_RESULT done'
+      : '실행 거절\nHABLYU_RESULT blocked permission testShell');
+  }
+});
+`,{mode:0o700});
+  const {classic}=await start();
+  const {id}=await classic('rooms',{body:{name,workspace},status:201});
+  const path='rooms/'+id;
+  await classic(path+'/settings',{body:{name,workspace,enabledAgents:['anti'],
+    fullAccess:true,allowTestShell:true,nativeConfirmAccess:id}});
+  const send=async command=>{
+    writeFileSync(commandFile,command);
+    return classic(path+'/message',{body:{mode:'work',text:'@안티 변경 확인'},status:202});
+  };
+  const first=await send('git status -sb');
+  const done=await finished(classic,path,first.runId);
+  assert.ok(done.messages.some(m=>m.trace?.some(e=>e.label==='전체 권한으로 명령 실행')));
+  const denied=await send('sudo echo blocked');
+  const blocked=await finished(classic,path,denied.runId,'error');
+  assert.equal(blocked.run.error,'TASK_BLOCKED');
+  const taskId=blocked.tasks.find(t=>t.runId===denied.runId && t.blockedNeed==='testShell').id;
+  writeFileSync(commandFile,'cargo test --locked');
+  const next=await classic(path+'/retry-task',{body:{taskId},status:202});
+  const retried=await finished(classic,path,next.runId);
+  assert.equal(retried.tasks.find(t=>t.id===taskId).status,'done');
+  assert.equal(readFileSync(join(home,'mock-decisions'),'utf8'),'yes\nno\nyes\n');
+  const external=await send('/usr/bin/open https://example.test/');
+  for(let i=0;i<100;i++){
+    const room=await classic(path);
+    assert.equal(room.run.id,external.runId);
+    const card=room.run.mcpPermissions?.[0];
+    if(card){
+      assert.equal(card.tool,'/usr/bin/open https://example.test/');
+      await classic(path+'/mcp-permission',{body:{id:card.id,allow:false,remember:false}});
+      await finished(classic,path,external.runId,'error');
+      return;
+    }
+    await delay(40);
+  }
+  assert.fail('Expected a prompt for an external browser launch');
+});

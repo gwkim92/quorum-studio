@@ -137,3 +137,81 @@ async fn mock_cli_lifetime_is_bound_to_the_approved_room() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn scoped_gh_agent_commands_keep_data_arguments_isolated_and_block_exec() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let projects =
+        Projects::from_args(&root.join("state"), vec![project.clone()], true, None).unwrap();
+    let entry = projects.resolve(None).unwrap();
+    let terminal = &entry.terminal;
+    let shared = &entry.app;
+    let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":false});
+    {
+        let mut s = shared.lock().unwrap();
+        s.data["rooms"] = json!([{"id":"room","name":"Room","workspace":project,"ghAccount":"room-reader",
+        "nativeClassicAccess":grant,"messages":[],"tasks":[],"nativeRun":{
+            "id":"run","batch":"batch","classic":true,"write":true,"mode":"work","status":"running","nativeAccess":grant,
+            "steps":[{"role":"work","write":true,"agent":"codex","status":"running"}]
+        }}]);
+        let (stop, _) = watch::channel(false);
+        s.active.insert(
+            "room".into(),
+            Live {
+                stop,
+                partial: String::new(),
+                streams: Default::default(),
+            },
+        );
+    }
+    let allowed = terminal
+        .agent_call(
+            shared,
+            "room",
+            0,
+            &project,
+            "quorum_run_command",
+            &json!({"command":r#"printf '%s:%s:%s:%s:%s' "$GH_CONFIG_DIR" "$GH_PROMPT_DISABLED" "$GH_TOKEN" "$GITHUB_TOKEN" gh"#}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed["exitCode"], 0);
+    assert_eq!(allowed["stdout"], "/dev/null:1:::gh");
+    for command in [
+        "npm exec -- gh pr list",
+        "go test -exec gh ./...",
+        "git grep -O gh pattern",
+        "gh pr create",
+    ] {
+        assert_eq!(
+            terminal
+                .agent_call(
+                    shared,
+                    "room",
+                    0,
+                    &project,
+                    "quorum_run_command",
+                    &json!({"command":command}),
+                )
+                .await,
+            Err("TERMINAL_BLOCKED"),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        terminal
+            .agent_call(
+                shared,
+                "room",
+                0,
+                &project,
+                "quorum_daemon_start",
+                &json!({"name":"gh-daemon","command":"gh pr list"}),
+            )
+            .await,
+        Err("TERMINAL_BLOCKED")
+    );
+}
