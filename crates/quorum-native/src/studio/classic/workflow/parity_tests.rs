@@ -105,6 +105,58 @@ fn turn(r: &mut Value, text: &str) -> Value {
     r["nativeRun"] = n.clone();
     n
 }
+#[test]
+fn short_continuations_recover_a_misrouted_user_instruction_only_in_its_local_scope() {
+    let mut base = room();
+    base["nativeClassicAccess"] =
+        json!({"roomId":"r","workspace":"/project","fullAccess":true,"allowTestShell":true});
+    let previous = json!({"id":"reply","classic":true,"mode":"discuss","requestedMode":"auto",
+        "status":"done","autoReason":"default","autoFallback":"invalid","projectRevision":3,"write":false});
+    base["nativeRun"] = previous.clone();
+    base["history"] = json!([previous]);
+    base["history"][0]["id"] = json!("original");
+    base["messages"] = json!([
+        {"author":"user","runId":"original","text":"그래 해결해"},
+        {"author":"user","runId":"original","text":"문제의 원인부터 찾아줘","steering":true},
+        {"author":"codex","runId":"original","text":"읽기 전용입니다."},
+        {"author":"user","runId":"reply","text":"진행"},
+        {"author":"codex","runId":"reply","text":"이번 단계는 읽기 전용입니다."}
+    ]);
+    for text in ["진행", "계속", "그래 계속 진행!", "이어서 진행", "go ahead"] {
+        let mut r = base.clone();
+        let n = turn(&mut r, text);
+        assert_eq!(n["mode"], "work", "{text}");
+        assert_eq!(n["write"], true);
+        assert_eq!(n["priorRequest"], "그래 해결해");
+        assert_eq!(n["carriedFrom"], "reply");
+        assert_eq!(n["steps"][0]["role"], "plan");
+        assert_eq!(n["steps"][0]["write"], false);
+    }
+    for (path, value) in [
+        ("/nativeClassicAccess/fullAccess", json!(false)),
+        ("/nativeClassicAccess/roomId", json!("stale")),
+        ("/nativeClassicAccess/workspace", json!("/other")),
+        ("/history/0/projectRevision", json!(2)),
+        ("/messages/0/author", json!("codex")),
+        ("/messages/0/text", json!("변경하지 말고 검토만 해줘")),
+        ("/messages/1/text", json!("수정하지 말고 분석만 해줘")),
+        ("/nativeRun/status", json!("failed")),
+    ] {
+        let mut r = base.clone();
+        *r.pointer_mut(path).unwrap() = value;
+        assert_eq!(turn(&mut r, "진행")["write"], false, "{path}");
+    }
+    for text in [
+        "진행?",
+        "진행 상황",
+        "계속 읽기전용이라는데?",
+        "진행은 보류",
+        "‘진행’",
+    ] {
+        assert_eq!(turn(&mut base.clone(), text)["write"], false, "{text}");
+    }
+}
+
 fn ensure_strict(v: &Value) {
     if v["type"] == "object" {
         assert_eq!(v["additionalProperties"], false);

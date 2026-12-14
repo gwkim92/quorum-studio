@@ -1,5 +1,39 @@
 //! Korean imperative endings used by the native automatic-mode fallback.
 
+// These replies refer to an earlier instruction. By themselves they do
+// not authorize a write or approve a pending plan.
+pub(super) fn continuation(text: &str) -> bool {
+    let compact = text.split_whitespace().collect::<String>().to_lowercase();
+    let request = compact.trim_end_matches(['.', '!', '~', '。', '！']);
+    let request = [
+        "그래",
+        "응",
+        "네",
+        "좋아",
+        "그럼",
+        "이어서",
+        "그대로",
+        "마저",
+    ]
+    .iter()
+    .find_map(|s| request.strip_prefix(s))
+    .unwrap_or(request);
+    matches!(
+        request,
+        "진행"
+            | "계속"
+            | "계속진행"
+            | "작업진행"
+            | "다음단계진행"
+            | "진행부탁"
+            | "이어서진행"
+            | "ㄱㄱ"
+            | "goahead"
+            | "continue"
+            | "proceed"
+    )
+}
+
 pub(super) fn question_or_negation(normalized: &str) -> bool {
     let text = normalized.trim_end_matches(['.', '!', '~', '。', '！']);
     if text.ends_with(['?', '？']) {
