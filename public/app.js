@@ -1,5 +1,5 @@
 import { copyText, renderMarkdown } from './markdown.js';
-import { api, authUrl } from './api-client.js';
+import { api, authUrl, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage } from './api-client.js';
 import { createLocalAuthGate } from './local-auth-ui.js';
 import { createProjectMcpController } from './project-mcp-ui.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
@@ -50,7 +50,7 @@ import {
 
 const $ = id => document.getElementById(id);
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
-createLocalAuthGate();
+if (!studioPage) createLocalAuthGate();
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
 const narrowScreen = matchMedia('(max-width: 620px)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
@@ -69,7 +69,7 @@ let messageActionSeq = 0;
 let ghAccountUi;
 const populateGhSelect = (select, defaultLabel) => ghAccountUi?.populateGhSelect(select, defaultLabel);
 const renderGhAccountControls = () => ghAccountUi?.renderGhAccountControls();
-const loadGhAccounts = () => ghAccountUi?.loadGhAccounts();
+const loadGhAccounts = () => !studioPage && ghAccountUi?.loadGhAccounts();
 
 // + 버튼 뒤에 모은 입력 도구 목록(멘션·이미지·컴퓨터 사용)이 열려 있으면 닫습니다.
 // 4차(D)부터 모든 폭에서 + 버튼 뒤에 두므로, 입력 상자 폭에 따라 펼치고 접던 확인은 없앴습니다.
@@ -100,6 +100,30 @@ const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeri
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
+const nativeAccessHint = '작업이 끝난 뒤 편집이 허용된 로컬 프로젝트에서 변경하세요. 공유 중인 세션에서는 사용할 수 없습니다.';
+const nativeFullHint = 'Claude Code와 Codex가 이 세션의 로컬 편집 작업에서 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. Antigravity는 격리를 유지합니다.';
+const nativeAccessLocked = () => Boolean(studioPage || (window.quorumNativeClassic && !room?.nativeEditable));
+const nativeBrowserHint = '이 Mac에서 /work로 직접 요청할 때마다 새 임시 프로필로 전용 Chrome 창을 엽니다. 에이전트가 이 창의 화면을 읽고 조작할 수 있습니다. 기존 Chrome 프로필은 사용하지 않습니다. Mac 창을 읽거나 입력하려면 작업마다 Mac에서 별도로 승인해야 합니다. 요청이 끝나면 창을 닫고 임시 프로필을 삭제합니다.';
+let savingComputerUse = false;
+
+function confirmNativeAccess(payload) {
+  if (!window.quorumNativeClassic) return true;
+  const full = payload.fullAccess && !room.fullAccess;
+  const shell = payload.allowTestShell && !room.allowTestShell;
+  const browser = payload.computerUse === true && !room.computerUse;
+  if (!full && !shell && !browser) return true;
+  if (nativeAccessLocked() || (payload.workspace !== undefined && payload.workspace !== room.workspace)) return false;
+  if (browser && !nativeBrowserAvailable(room)) return false;
+  const detail = [
+    full && nativeFullHint,
+    shell && !full && '에이전트가 이 작업 폴더에서 빌드와 테스트를 실행하고 미리보기 서버를 열 수 있습니다. 프로젝트에 포함된 코드가 실행됩니다.',
+    browser && nativeBrowserHint,
+  ].filter(Boolean).join('\n\n');
+  if (!window.confirm(detail + '\n\n‘' + room.name + '’ 세션에서 해제할 때까지 허용할까요?')) return false;
+  payload.nativeConfirmAccess = room.id;
+  payload.workspace = room.workspace;
+  return true;
+}
 const notifyKey = 'hablyu:notify';
 const sidebarKey = 'quorum:sidebar-collapsed';
 const inspectorKey = 'quorum:inspector-open';
@@ -153,6 +177,8 @@ let knownServerVersion = '';
 let lastStreamBeat = 0;
 let lastRecoverAt = 0;
 let notifyEnabled = (() => { try { return localStorage.getItem(notifyKey) === 'on'; } catch { return false; } })();
+let nativeNotificationsOn = false;
+let notifyRevision = 0;
 const drafts = new Map();
 
 function savedTheme() {
@@ -332,6 +358,10 @@ function enabledAgentIds(targetRoom = room) {
 async function saveRoomSettings(patch) {
   if (!room || room.demo || sending) return { ok: false, error: '지금은 설정을 변경할 수 없습니다.' };
   const id = room.id;
+  if (!confirmNativeAccess(patch)) {
+    renderMembers();
+    return { ok: false, error: '권한을 변경하지 않았습니다.' };
+  }
   try {
     composerError = '';
     const updated = await api(route(id) + '/settings', {
@@ -531,7 +561,7 @@ function messageNode(item, enableActions = false) {
     const card = node('article','mail-receipt');
     const head = node('header','mail-receipt-head');
     head.append(node('strong','',item.direction), node('span','',item.status),
-      node('time','message-time',clock.format(new Date(item.at))),
+      node('time','message-time',dayKey(item.at) ? clock.format(new Date(item.at)) : ''),
       button('secondary','협의 보기',() => sessionMail.open(item.threadId)));
     const text = node('div','mail-receipt-text');
     renderMarkdown(text,item.text);
@@ -545,7 +575,7 @@ function messageNode(item, enableActions = false) {
   if (item.runId) article.dataset.runId = item.runId;
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
-  const time = node('time', 'message-time', clock.format(new Date(item.at)));
+  const time = node('time', 'message-time', dayKey(item.at) ? clock.format(new Date(item.at)) : '');
   time.dateTime = item.at;
   head.append(node('span', 'message-author', person.name));
   // 머리 줄에 늘 보이는 것은 이름·진행자 표시·시각입니다(4차 A). 도구 이름과 모델 칩은 renderFeed가 headMeta로
@@ -679,7 +709,12 @@ function messageNode(item, enableActions = false) {
   return article;
 }
 
+function assignedName(task) {
+  return people[task.agent]?.name || '담당자 미지정';
+}
+
 function dayKey(at) {
+  if (at == null || at === '') return '';
   const d = new Date(at);
   return Number.isFinite(d.getTime()) ? `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` : '';
 }
@@ -715,6 +750,7 @@ function blockedReasonLine(item, need = item.blockedNeed) {
 // 응답은 왔지만 작업이 보류된 메시지입니다. 실패 안내 대신 보류 이유와 복구 버튼을 보입니다.
 const heldEntry = entry => Boolean(entry && !entry.pending && entry.taskStatus === 'blocked' && blockedReasonText[entry.blockedReason]);
 function canEnableRetry(task) {
+  if (window.quorumNativeClassic && task?.blockedNeed === 'computerUse') return false;
   return Boolean(task?.status === 'blocked' && task.blockedReason === 'permission' && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '다시 실행'만 말합니다.
@@ -1713,14 +1749,16 @@ function renderMembers() {
   if (shellWrap && shellInput) {
     shellWrap.hidden = !room || room.demo || !room.workspace || !enabled.includes('claude');
     shellInput.checked = Boolean(room?.allowTestShell);
-    shellInput.disabled = sending;
+    shellInput.disabled = sending || nativeAccessLocked();
+    if (window.quorumNativeClassic) shellInput.title = nativeAccessLocked() ? nativeAccessHint : '';
   }
   const fullWrap = $('team-full-access-wrap');
   const fullInput = $('team-full-access');
   if (fullWrap && fullInput) {
     fullWrap.hidden = !room || room.demo || !room.workspace;
     fullInput.checked = Boolean(room?.fullAccess);
-    fullInput.disabled = sending;
+    fullInput.disabled = sending || nativeAccessLocked();
+    if (window.quorumNativeClassic) fullInput.title = nativeAccessLocked() ? nativeAccessHint : '';
   }
   renderFullAccessToggle();
   renderGhAccountControls();
@@ -2048,9 +2086,9 @@ function renderTasks() {
     const info = node('span', 'task-info');
     // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
     const metaText = step
-      ? [people[task.agent].name, waiting ? '선행 단계 대기' : step.state === 'ready' ? '재개 가능' : taskStates[task.status],
+      ? [assignedName(task), waiting ? '선행 단계 대기' : step.state === 'ready' ? '재개 가능' : taskStates[task.status],
         task.phase === 'verify' && '검증', task.recoveries > 0 && '자동 재연결 ' + task.recoveries + '회', task.attempts > 1 && task.attempts + '회 실행', modelText(task.model)].filter(Boolean).join(' · ')
-      : [people[task.agent].name, taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
+      : [assignedName(task), taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
     const at = last?.at || task.createdAt;
     const when = step && !last ? '' : titleCount.get(task.title) > 1 ? runDateSeconds(at) : runDate(at);
     const meta = node('span', 'task-meta');
@@ -2065,7 +2103,7 @@ function renderTasks() {
     if (blocked) info.append(node('span', 'task-reason', blockedReasonLine(task)));
     if (last) {
       const who = senderName(last);
-      const preview = node('span', 'task-preview', (who === people[task.agent].name ? '' : who + ': ') + last.text.replace(/\s+/gu, ' ').slice(0, 160));
+      const preview = node('span', 'task-preview', (who === assignedName(task) ? '' : who + ': ') + last.text.replace(/\s+/gu, ' ').slice(0, 160));
       preview.title = who + ' · ' + runDate(last.at);
       info.append(preview);
     }
@@ -2157,6 +2195,7 @@ function renderMcpPermissions(container, taskId) {
           : '실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.')));
       }
       const onceHints = {
+        'local-command': '이 명령은 이번만 허용할 수 있습니다.',
         'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
         'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
         outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
@@ -2300,6 +2339,20 @@ function renderComputerOption(id, eligible, active) {
   const label = $(id + '-label');
   const available = links.some(item => item.installed);
   const savedOn = Boolean(room && !room.demo && room.computerUse);
+  if (window.quorumNativeClassic) {
+    const main = id === 'computer-use' && !composerTaskId;
+    const canSet = main && eligible && nativeBrowserAvailable(room);
+    const inUse = main && active;
+    label.hidden = !canSet && !inUse;
+    label.classList.toggle('active', inUse);
+    label.title = nativeBrowserHint;
+    input.setAttribute('aria-description', nativeBrowserHint);
+    input.hidden = inUse;
+    input.checked = canSet && savedOn;
+    input.disabled = !canSet || inUse || savingComputerUse || sending || running() || awaitingRun();
+    statusText($(id + '-text'), inUse ? '전용 Chrome 사용 중' : '컴퓨터 사용');
+    return input.checked && !input.disabled;
+  }
   const needsApproval = active && room.run.mcpPermissions?.some(request => request.kind === 'computer');
   label.hidden = !eligible && !active;
   label.classList.toggle('active', active);
@@ -2551,7 +2604,7 @@ function liveTaskNode(task) {
   const content = node('div', 'message-content');
   const head = node('div', 'message-head');
   head.append(
-    node('strong', 'message-author', people[task.agent].name),
+    node('strong', 'message-author', assignedName(task)),
     node('span', 'message-role live-task-order'),
     node('span', 'message-activity live-task-state'),
     node('span', 'message-time live-task-age'),
@@ -2706,7 +2759,7 @@ function renderSplitTask(force = false) {
   if (!task) return;
   renderMcpPermissions('split-task-mcp-permissions', task.id);
   statusText($('split-task-title'), task.title);
-  statusText($('split-task-meta'), people[task.agent].name + ' · ' + (taskStates[task.status] || task.status) +
+  statusText($('split-task-meta'), assignedName(task) + ' · ' + (taskStates[task.status] || task.status) +
     (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : ''));
   statusText($('split-task-model'), modelText(task.model));
   $('split-task-model').hidden = !modelText(task.model);
@@ -2756,7 +2809,7 @@ function renderTask(force = false) {
   if (!task) return;
   renderMcpPermissions('task-mcp-permissions', task.id);
   $('task-dialog-title').textContent = task.title;
-  $('task-dialog-meta').textContent = people[task.agent].name + ' · ' + taskStateLabel(task.status, sessionRunStatus) +
+  $('task-dialog-meta').textContent = assignedName(task) + ' · ' + taskStateLabel(task.status, sessionRunStatus) +
     (task.computerUse ? ' · 컴퓨터 사용' : '') +
     (task.attempts > 1 ? ' · ' + task.attempts + '회 실행' : '') + (room.demo ? ' · 데모' : '');
   statusText($('task-dialog-model'), modelText(task.model));
@@ -2779,7 +2832,7 @@ function renderTask(force = false) {
     $('task-worktree-merge').disabled = running() || sending || taskRetrying;
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
   }
-  statusText($('task-draft-label'), people[task.agent].name + '에게 후속 지시');
+  statusText($('task-draft-label'), assignedName(task) + '에게 후속 지시');
   $('task-recovery').hidden = !retryable.has(task.status);
   $('retry-task').hidden = !room.demo && !room.workspace;
   $('retry-task').disabled = taskRetrying || sending || running() || Boolean(task.pendingIntegration);
@@ -2852,7 +2905,7 @@ function renderTargets(task) {
   $('clear-target-task').hidden = !task;
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
-  $('draft').placeholder = draftPlaceholder({ agentName: task ? people[task.agent].name : '', narrow: narrowScreen.matches });
+  $('draft').placeholder = draftPlaceholder({ agentName: task ? assignedName(task) : '', narrow: narrowScreen.matches });
 }
 
 function renderWorktrees(modeValue, task) {
@@ -2901,9 +2954,12 @@ function renderRequestTools(task) {
   const request = composerRequest($('draft').value, { room, taskId: task?.id, commands: roomCommands(), readOnly });
   renderWorktrees(request.mode, task);
   const computerActive = Boolean(running() && room.run.computerUse);
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && request.allowComputer), computerActive);
+  const browserWork = window.quorumNativeClassic && !task && nativeBrowserRequest(room, request);
+  const allowComputer = request.allowComputer && (!window.quorumNativeClassic || (!task && ['auto', 'work'].includes(request.mode)));
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && allowComputer), computerActive);
   const hint = needsWorkspace ? folderHint
     : readOnly ? '읽기 전용 · + 메뉴에서 변경'
+    : computer && window.quorumNativeClassic ? (browserWork ? '작업에 전용 Chrome 창을 사용합니다.' : '전용 Chrome을 사용하려면 /work 뒤에 요청을 입력하세요.')
     : request.hint || (waitingForTeamAnswer && !task ? '질문에 답하면 원래 협업 작업을 이어갑니다.'
       : computer ? '전용 브라우저를 사용합니다.'
       : task ? '이 작업 세션에서 이어갑니다.'
@@ -2933,7 +2989,7 @@ function renderComposer() {
   const isRunningNow = running();
   const busy = !room || sending || isRunningNow || awaitingRun();
   $('show-commands').disabled = busy;
-  $('send').disabled = busy || uploadingAttachment;
+  $('send').disabled = busy || uploadingAttachment || savingComputerUse;
   $('stop').hidden = !isRunningNow;
   $('stop').disabled = room?.run?.status === 'stopping';
   const steerBtn = $('steer');
@@ -3353,7 +3409,7 @@ function showPlan() {
     checkbox.type = 'checkbox';
     checkbox.checked = true;
     pick.append(checkbox, node('strong', 'plan-task-title', task.title),
-      node('span', 'plan-agent', people[task.agent].name + (task.computerUse ? ' · 컴퓨터 사용' : '')));
+      node('span', 'plan-agent', assignedName(task) + (task.computerUse ? ' · 컴퓨터 사용' : '')));
     const instruction = node('textarea', 'plan-instruction');
     instruction.rows = 2;
     instruction.maxLength = 2000;
@@ -3477,7 +3533,7 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     });
     row.dataset.taskId = id;
     if (pastStatus) row.dataset.pastStatus = pastStatus;
-    row.append(node('span', '', task.title), node('small', '', people[task.agent].name + ' · ' + taskStateLabel(task.status, pastStatus)));
+    row.append(node('span', '', task.title), node('small', '', assignedName(task) + ' · ' + taskStateLabel(task.status, pastStatus)));
     return row;
   });
   if (rows.length) {
@@ -3529,7 +3585,18 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
       if (!window.confirm('이 작업 실행 전의 Git 체크포인트 상태로 되돌릴까요? 이후 수정 사항이 사라집니다.')) return;
       rbBtn.disabled = true;
       try {
-        const res = await api(route() + '/rollback', { runId: run.id });
+        const endpoint = route(room.id);
+        let res;
+        try {
+          res = await api(endpoint + '/rollback', { runId: run.id });
+        } catch (error) {
+          if (error.code !== 'UNDO_GIT_CHANGED' || run.worktree || studioPage) throw error;
+          const git = await api(endpoint + '/git-info');
+          if (!git.head || git.hasChanges || !git.branch || ['main', 'master', 'HEAD'].includes(git.branch)) throw error;
+          if (!window.confirm(git.branch + ' 브랜치의 마지막 로컬 커밋 ' + git.head.slice(0, 12) +
+            '도 되돌릴까요? 이 실행에서 기록한 파일만 담은 커밋 한 개에 한해 이전 커밋으로 이동하고 파일을 복원합니다.')) return;
+          res = await api(endpoint + '/rollback', { runId: run.id, confirmedHead: git.head });
+        }
         if (res.room) room = res.room;
         await fetchGitInfo(room.id);
         render();
@@ -3750,7 +3817,7 @@ function renderRunTaskStates() {
     const task = byId(room.tasks || [], row.dataset.taskId);
     row.disabled = !task;
     statusText(row.lastElementChild, task
-      ? people[task.agent].name + ' · ' + taskStateLabel(task.status, row.dataset.pastStatus)
+      ? assignedName(task) + ' · ' + taskStateLabel(task.status, row.dataset.pastStatus)
       : '작업 세션 기록을 찾을 수 없습니다.');
   }
 }
@@ -3804,7 +3871,13 @@ function renderFullAccessToggle() {
   for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
     const isSelected = (item.dataset.permission === 'full') === on;
     item.setAttribute('aria-checked', String(isSelected));
-    item.disabled = !hasWorkspace || sending;
+    const unavailable = nativeAccessLocked() && item.dataset.permission === 'full';
+    item.disabled = !hasWorkspace || sending || Boolean(unavailable);
+    if (window.quorumNativeClassic) {
+      item.title = unavailable ? nativeAccessHint : '';
+      statusText(item.querySelector('.permission-menu-hint'), item.dataset.permission === 'full'
+        ? nativeFullHint : '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.');
+    }
   }
   renderPermissionMenuExtras();
 }
@@ -3835,7 +3908,7 @@ function renderPermissionMenuExtras() {
       key: 'allowTestShell',
       label: '셸 허용',
       active: Boolean(room.allowTestShell),
-      disabled: !hasWorkspace || busy,
+      disabled: !hasWorkspace || busy || nativeAccessLocked(),
       onClick: () => saveRoomSettings({ allowTestShell: !room.allowTestShell }),
     },
     {
@@ -4229,6 +4302,28 @@ function connectRoom(id) {
   });
   connection.onerror = () => {
     if (stream !== connection) return;
+    if (window.quorumNativeClassic && connection.readyState === EventSource.CLOSED) {
+      refreshNativeSession().then(async ok => {
+        if (stream !== connection) return;
+        if (ok && room?.id === id) {
+          const current = await api('/api/rooms');
+          if (stream !== connection || room?.id !== id) return;
+          rooms = current;
+          renderRooms();
+          if (byId(rooms, id)) connectRoom(id);
+          else if (rooms[0]) await selectRoom(rooms[0].id);
+          else {
+            stream = null;
+            room = null;
+            composerError = '';
+            render();
+          }
+        } else {
+          composerError = '브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.';
+          renderComposer();
+        }
+      }).catch(() => {});
+    }
     composerError = '채팅 연결을 복구하는 중입니다…';
     renderComposer();
   };
@@ -4441,7 +4536,7 @@ function askContinuation(error, text) {
       input.focus();
       sendMessage({ textarea: input, mode, taskId: task.id });
     });
-    choice.append(node('span', 'continuation-agent', people[task.agent].name), node('span', '', task.title));
+    choice.append(node('span', 'continuation-agent', assignedName(task)), node('span', '', task.title));
     return choice;
   }));
   panel.hidden = false;
@@ -4449,7 +4544,7 @@ function askContinuation(error, text) {
 }
 
 async function sendMessage({ textarea, mode, preset, taskId }) {
-  if (!room || sending || running() || awaitingRun()) return;
+  if (!room || sending || running() || awaitingRun() || savingComputerUse) return;
   const roomId = room.id;
   const inRoom = textarea === $('draft');
   const inSplit = textarea === $('split-task-draft');
@@ -4470,13 +4565,16 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     return;
   }
   mode = request.mode;
-  const computerUse = request.allowComputer && computerOption.checked && !computerOption.disabled;
   const worktreeOption = inRoom && !taskId && mode === 'team' && !$('worktree-picker').hidden
     ? $('worktree-select').value || undefined : undefined;
   const staged = inRoom && !taskId ? composerExtras.getOutgoingAttachments() : [];
   const outgoingAttachments = staged.length ? staged : undefined;
   if (!content && !outgoingAttachments?.length && !stagedCitations.length) return;
   const outgoingText = request.text || '첨부 이미지를 확인해 주세요.';
+  const computerUse = request.allowComputer && computerOption.checked && !computerOption.disabled
+    && (!window.quorumNativeClassic || (inRoom && !sourceTask && nativeBrowserRequest(room, {
+      mode, text: outgoingText, taskId, preset, worktree: worktreeOption,
+    })));
   if (inRoom) {
     clearContinuation();
     composerExtras.hideMentionPopover();
@@ -4654,7 +4752,7 @@ const {
 const earliestBillingAlert = () => pickEarliestBillingAlert({ agentIds, links, people, billingState, byId });
 
 async function refreshBilling() {
-  if (staticPreview) return;
+  if (staticPreview || studioPage) return;
   try {
     const res = await api('/api/billing');
     if (res && typeof res === 'object') {
@@ -5107,6 +5205,8 @@ const storageUi = createStorageController({
   $, node, openModal, togglePanel, statusText, api, runDate, quantity,
 });
 const remoteUi = createRemoteController({
+  studioPage,
+  getRoom: () => room,
   $, node, button, openModal, togglePanel, statusText, api, runDate, copyText,
 });
 const mcpUi = createMcpController({
@@ -5126,7 +5226,7 @@ const searchUi = createSearchController({
       { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => prefillCommand('arch') },
       { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => prefillCommand('redteam') },
       { label: '새 세션 만들기', hint: '프로젝트 또는 일반 세션 추가', keywords: 'new room session create 프로젝트 세션 방 만들기', run: () => $('open-create')?.click() },
-      { label: '리모트 접속 · 폰 연결', hint: 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
+      { label: studioPage ? '원격 세션' : '리모트 접속 · 폰 연결', hint: studioPage ? '접속 기기 확인 · 세션 종료' : 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
       { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
       { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 · 지원 능력 확인', keywords: 'usage accounts connections capabilities 사용량 계정', run: () => showUsage() },
       { label: '데이터 백업 · 런타임 진단', hint: 'SQLite WAL · 세션 풀 · 이벤트 루프', keywords: 'storage backup diagnostics sqlite 데이터 백업 진단', run: () => storageUi.showStorage() },
@@ -5205,6 +5305,8 @@ sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, attentionLabels,
   sessionDotClass, agentIds, collapsedProjects, saveCollapsedProjects,
   projectKeyForRoom, renderNeedsYouInbox,
+  chooseProject: window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
+    ? () => api('/api/projects/choose', { action: 'choose' }) : null,
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
@@ -5660,6 +5762,13 @@ function openSettingsModal() {
     fields.ghAccount.disabled = !room.workspace || sending;
   }
   loadGhAccounts();
+  if (window.quorumNativeClassic) {
+    for (const control of [fields.allowTestShell, fields.fullAccess]) {
+      if (!control) continue;
+      control.disabled = busy || nativeAccessLocked();
+      control.title = nativeAccessLocked() ? nativeAccessHint : '';
+    }
+  }
   if (fields.allowTestShell) fields.allowTestShell.checked = Boolean(room.allowTestShell);
   if (fields.fullAccess) fields.fullAccess.checked = Boolean(room.fullAccess);
   if (fields.outputFiles) fields.outputFiles.value = (room.outputFiles || []).join('\n');
@@ -5667,7 +5776,10 @@ function openSettingsModal() {
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
-  if (fields.autoResumeOnLimit) fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
+  if (fields.autoResumeOnLimit) {
+    fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
+    if (window.quorumNativeClassic) fields.autoResumeOnLimit.disabled = busy || !room.nativeResumeAvailable;
+  }
   if (fields.autoSessionMemory) fields.autoSessionMemory.checked = room.autoSessionMemory !== false;
   $('settings-path-hint').textContent = editable ? '첫 요청 전에 프로젝트 경로를 바꿀 수 있습니다.'
     : attachable ? busy ? '진행 중인 요청이 끝나면 폴더를 붙일 수 있습니다.'
@@ -5704,14 +5816,46 @@ $('delete-room').onclick = async () => {
   }
 };
 
+if (window.quorumNativeClassic) {
+  for (const [id, label] of [
+    ['team-full-access', '전체 권한 모드 (Claude Code·Codex)'],
+    ['settings-full-access', '전체 권한 모드 (Claude Code·Codex)'],
+    ['settings-allow-shell', '에이전트의 빌드·테스트와 미리보기 서버 실행 허용'],
+    ['settings-auto-resume-limit', '한도가 회복되면 대기 중이거나 중단된 작업 자동으로 이어가기'],
+  ]) {
+    const control = $(id);
+    if (control) control.closest('label').replaceChildren(control, ' ' + label);
+  }
+  statusText(document.querySelector('.settings-full-access-hint'), nativeFullHint);
+}
+
 let settingsPayload;
+
+// A typed path is resolved by the installed host before the room is changed.
+// Existing projects do not need another grant or another native dialog.
+async function resolveSessionFolder(payload) {
+  if (studioPage || !window.quorumNativeClassic || !navigator.platform.startsWith('Mac') || typeof payload.workspace !== 'string') return;
+  const workspace = payload.workspace.trim();
+  if (rooms.some(item => item.workspace === workspace && !item.demo)) {
+    payload.workspace = workspace;
+    return;
+  }
+  const resolved = await api('/api/projects/choose', { action: 'register', workspace });
+  if (resolved.cancelled) throw Error('폴더 연결을 취소했습니다.');
+  payload.workspace = resolved.workspace;
+}
 
 async function saveSettingsForm(payload, submit) {
   const id = room.id;
   const attaching = Boolean(payload.confirmNewSessions);
+  if (!confirmNativeAccess(payload)) {
+    $('settings-error').textContent = '권한을 변경하지 않았습니다.';
+    return;
+  }
   submit.disabled = true;
   $('settings-error').textContent = '';
   try {
+    await resolveSessionFolder(payload);
     const updated = await api(route(id) + '/settings', payload);
     if (room.id === id) {
       room = updated;
@@ -5745,7 +5889,7 @@ $('settings-form').onsubmit = event => {
   if (form.elements.smartRouting) payload.smartRouting = form.elements.smartRouting.checked;
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
-  if (form.elements.autoResumeOnLimit) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
+  if (form.elements.autoResumeOnLimit && !form.elements.autoResumeOnLimit.disabled) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
   if (form.elements.autoSessionMemory) payload.autoSessionMemory = Boolean(form.elements.autoSessionMemory.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.
   if (attachableRoom() && typeof payload.workspace === 'string' && payload.workspace.trim()) {
@@ -5910,7 +6054,9 @@ $('create-form').onsubmit = async event => {
   submit.disabled = true;
   $('create-error').textContent = '';
   try {
-    const selected = await api('/api/rooms', Object.fromEntries(new FormData(form)));
+    const payload = Object.fromEntries(new FormData(form));
+    await resolveSessionFolder(payload);
+    const selected = await api('/api/rooms', payload);
     const existingProject = selected.workspace ? collectProjects().find(p => p.workspace === selected.workspace) : null;
     updateRoomSummary({
       id: selected.id, name: selected.name, workspace: selected.workspace, demo: false,
@@ -5955,7 +6101,19 @@ $('project-rename-form').onsubmit = async event => {
 };
 
 async function toggleRoomComputerUse(checked) {
-  await saveRoomSettings({ computerUse: Boolean(checked) });
+  if (!window.quorumNativeClassic) return saveRoomSettings({ computerUse: Boolean(checked) });
+  if (savingComputerUse || !nativeBrowserAvailable(room) || composerTaskId || running() || awaitingRun()) {
+    renderComposer();
+    return;
+  }
+  savingComputerUse = true;
+  renderComposer();
+  try {
+    await saveRoomSettings({ computerUse: Boolean(checked) });
+  } finally {
+    savingComputerUse = false;
+    renderComposer();
+  }
 }
 $('computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
 $('task-computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
@@ -6028,7 +6186,7 @@ function renderNotifyButton() {
   if (!buttonEl) return;
   const hasDesktop = typeof Notification === 'function';
   buttonEl.hidden = false;
-  const active = hasDesktop ? (notifyEnabled && Notification.permission === 'granted') : notifyEnabled;
+  const active = nativeNotificationsOn || (hasDesktop ? (notifyEnabled && Notification.permission === 'granted') : notifyEnabled);
   buttonEl.setAttribute('aria-pressed', String(active));
   buttonEl.classList.toggle('is-active', active);
   // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 621px 이상 상단 바에서는 글자가 숨으므로 이름은 aria-label과 title로 보입니다(5차 보정 B).
@@ -6045,7 +6203,7 @@ function selectLocaleChoice(choice, { syncServer = true } = {}) {
   renderEngineStrip();
   if ($('connection-dialog')?.open) renderConnections();
   if (room) render();
-  if (syncServer && !staticPreview) {
+  if (syncServer && !staticPreview && !studioPage) {
     api('/api/preferences/locale', { locale: clean }).catch(() => {});
   }
 }
@@ -6069,13 +6227,31 @@ for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
   });
 }
 
+function showNotificationChoice(result, revision) {
+  if (!window.quorumNativeClassic || notifyRevision !== revision) return;
+  nativeNotificationsOn = Boolean(result.supported && result.osNotify && result.nativeNotifyConsent);
+  renderNotifyButton();
+}
+
+// Only an explicit click can opt a native installation into macOS alerts.
+// Loading a previously saved browser or server preference is not consent.
+function saveNotificationChoice() {
+  if (staticPreview || studioPage) return;
+  const revision = ++notifyRevision;
+  api('/api/preferences/notify', { osNotify: notifyEnabled }, {
+    nativeNotifyConsent: notifyEnabled,
+    nativeNotifyLocale: getActiveLocale(),
+  }).then(result => showNotificationChoice(result, revision)).catch(() => {});
+}
+
 $('toggle-notify').onclick = async () => {
   const hasDesktop = typeof Notification === 'function';
-  if (!hasDesktop) {
-    notifyEnabled = !notifyEnabled;
+  // Native consent must remain revocable if browser permissions change.
+  if (nativeNotificationsOn || !hasDesktop) {
+    notifyEnabled = !nativeNotificationsOn && !notifyEnabled;
     try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
     renderNotifyButton();
-    if (!staticPreview) api('/api/preferences/notify', { osNotify: notifyEnabled }).catch(() => {});
+    saveNotificationChoice();
     return;
   }
   if (Notification.permission === 'denied') {
@@ -6088,14 +6264,14 @@ $('toggle-notify').onclick = async () => {
     notifyEnabled = false;
     try { localStorage.setItem(notifyKey, 'off'); } catch {}
     renderNotifyButton();
-    if (!staticPreview) api('/api/preferences/notify', { osNotify: false }).catch(() => {});
+    saveNotificationChoice();
     return;
   }
   const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
   notifyEnabled = permission === 'granted';
   try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
   renderNotifyButton();
-  if (!staticPreview) api('/api/preferences/notify', { osNotify: notifyEnabled }).catch(() => {});
+  saveNotificationChoice();
 };
 
 $('reset-task-session').onclick = () => resetSession({ taskId: sessionTaskId });
@@ -6249,11 +6425,15 @@ renderNotifyButton();
 refreshConnections();
 refreshBilling();
 fetchReputation();
-storageUi.refreshStorage();
-if (!staticPreview) {
-  remoteUi.refreshRemote();
+if (!studioPage) storageUi.refreshStorage();
+if (!staticPreview) remoteUi.refreshRemote();
+if (!staticPreview && !studioPage) {
   mcpUi.refreshMcp();
   loadGhAccounts();
+  if (window.quorumNativeClassic) {
+    const revision = notifyRevision;
+    api('/api/preferences/notify').then(result => showNotificationChoice(result, revision)).catch(() => {});
+  }
   api('/api/preferences/locale').then(res => {
     let hasLocal = false;
     try { hasLocal = Boolean(localStorage.getItem(localeKey)); } catch {}

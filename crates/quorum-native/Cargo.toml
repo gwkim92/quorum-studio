@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rusqlite = "0.34"
+md-5 = "0.10"
 base64 = "0.22.1"
 quorum-runtime = { path = "../quorum-runtime" }
 serde.workspace = true
@@ -24,3 +26,6 @@ uuid = { version = "1", features = ["v4"] }
 subtle = "2.6"
 
 tempfile = "3"
+
+[build-dependencies]
+sha2.workspace = true

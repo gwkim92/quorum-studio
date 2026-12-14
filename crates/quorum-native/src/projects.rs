@@ -160,11 +160,11 @@ impl Projects {
             Uuid::new_v4().simple().to_string()
         };
         let entry = Arc::new(Project {
-            app,
+            terminal: app.lock().map_err(|_| "STATE")?.terminal.clone(),
+            app: app.clone(),
             id: id.clone(),
             root,
             data,
-            terminal: Default::default(),
             remote: Default::default(),
         });
         self.list.lock().map_err(|_| "STATE")?.push(entry);
@@ -184,6 +184,111 @@ impl Projects {
     pub fn idle(&self) -> bool {
         self.entries()
             .is_ok_and(|v| v.iter().all(|p| p.app.lock().is_ok_and(|s| s.idle())))
+    }
+    #[cfg(target_os = "macos")]
+    pub async fn choose_installed(self: &Arc<Self>, dir: &Path, body: &Value) -> Result<Value> {
+        if !self.persistent {
+            return Err("INVALID_INPUT");
+        }
+        let _permit = self.chooser.try_lock().map_err(|_| "BUSY")?;
+        let typed = body["action"] == "register";
+        let general = typed && body["workspace"] == "";
+        let root = if typed {
+            let input = body["workspace"]
+                .as_str()
+                .filter(|v| v.len() <= 2500 && !v.chars().any(char::is_control))
+                .ok_or("INVALID_INPUT")?;
+            let target = if general {
+                dir.parent().ok_or("HOST_DIR")?.join("general")
+            } else if let Some(path) = input.strip_prefix("~/") {
+                crate::tools::home()?.join(path)
+            } else {
+                PathBuf::from(input)
+            };
+            if !target.is_absolute() {
+                return Err("PROJECT_MISSING");
+            }
+            let canonical = tokio::task::spawn_blocking(move || {
+                if general && !target.try_exists().map_err(|_| "DATA_DIR")? {
+                    use std::os::unix::fs::DirBuilderExt;
+                    std::fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&target)
+                        .map_err(|_| "DATA_DIR")?;
+                }
+                let actual = target.canonicalize().map_err(|_| "PROJECT_MISSING")?;
+                if general && actual != target {
+                    return Err("PROJECT_OVERLAP");
+                }
+                Ok(actual)
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(4), canonical)
+                .await
+                .map_err(|_| "PROJECT_MISSING")?
+                .map_err(|_| "STATE")??
+        } else if body == &json!({"action":"choose"}) {
+            crate::desktop::choose_root().await?
+        } else {
+            return Err("INVALID_INPUT");
+        };
+        let open = self.entries()?;
+        if open.iter().any(|p| p.root == root) {
+            return Ok(if general {
+                json!({"workspace":""})
+            } else {
+                json!({"workspace":root})
+            });
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME")?);
+        let data = dir.join("projects").join(folder_key(&root));
+        if home.starts_with(&root)
+            || overlaps(dir, &root)
+            || !root.is_dir()
+            || open.iter().any(|p| overlaps(&p.root, &root))
+            || destination(&data)? != data
+        {
+            return Err("PROJECT_OVERLAP");
+        }
+        let edits = if general {
+            if std::fs::read_dir(&root)
+                .map_err(|_| "DATA_DIR")?
+                .next()
+                .is_some()
+            {
+                return Err("PROJECT_OVERLAP");
+            }
+            false
+        } else if typed {
+            if crate::installed::active_port() == Some(0) {
+                return Err("PROJECT_MISSING");
+            }
+            crate::desktop::typed_permission(&root).await?
+        } else {
+            crate::desktop::edit_permission().await?
+        };
+        // Never publish a project before both its store and grant are durable.
+        let store = self.clone();
+        let dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let new = Projects::installed();
+            new.add(Selection {
+                root: root.clone(),
+                data,
+                edits,
+                import: None,
+            })?;
+            let entry = new.resolve(None)?;
+            crate::installed::add_grant(&dir, &root, edits)?;
+            entry.app.lock().map_err(|_| "STATE")?.attach_host(&dir)?;
+            store.list.lock().map_err(|_| "STATE")?.push(entry);
+            Ok(if general {
+                json!({"workspace":""})
+            } else {
+                json!({"workspace":root})
+            })
+        })
+        .await
+        .map_err(|_| "DATA_DIR")?
     }
     #[cfg(target_os = "macos")]
     pub async fn choose(self: &Arc<Self>, body: Value) -> Result<Value> {

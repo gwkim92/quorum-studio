@@ -1,0 +1,462 @@
+//! Only the local, authenticated room API can resolve a live prompt. Neither
+//! the prompt nor the grant is loaded from, or persisted in, a room document.
+use crate::{
+    Result,
+    studio::{
+        Shared, Studio,
+        classic::{Call, accounts, rooms},
+        find, now, uuid,
+    },
+};
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use tokio::{sync::oneshot, time::timeout};
+
+#[derive(PartialEq, Clone)]
+struct Grant {
+    room: String,
+    workspace: String,
+    profile: String,
+    selection: String,
+    agent: String,
+    server: String,
+    tool: String,
+}
+impl Grant {
+    fn matches(&self, room: &Value) -> bool {
+        room["id"] == self.room && room["workspace"] == self.workspace && room["demo"] != true
+    }
+    fn public(&self) -> Value {
+        json!({"agent":self.agent,"server":self.server,"tool":self.tool})
+    }
+}
+
+struct Pending {
+    id: String,
+    batch: Value,
+    index: usize,
+    key: Grant,
+    request: Value,
+    sender: oneshot::Sender<bool>,
+}
+#[derive(Default)]
+pub(crate) struct ToolAccess {
+    pending: Vec<Pending>,
+    grants: Vec<Grant>,
+}
+impl ToolAccess {
+    pub(crate) fn project(&self, room: &Value, run: &mut Value) {
+        if run["status"] != "running" {
+            return;
+        }
+        run["mcpPermissions"] = Value::Array(
+            self.pending
+                .iter()
+                .filter(|p| {
+                    p.key.matches(room)
+                        && p.batch == room["nativeRun"]["batch"]
+                        && !p.sender.is_closed()
+                })
+                .map(|p| p.request.clone())
+                .collect(),
+        );
+        for step in room["nativeRun"]["steps"].as_array().into_iter().flatten() {
+            if step["status"] != "running" {
+                continue;
+            }
+            let Some(agent) = step["agent"].as_str() else {
+                continue;
+            };
+            let Some(last) = step["trace"].as_array().and_then(|a| a.last()) else {
+                continue;
+            };
+            if run["progress"][agent].is_object() && last["kind"].is_string() {
+                run["progress"][agent]["kind"] = last["kind"].clone();
+                run["progress"][agent]["label"] = last["label"].clone();
+                run["progress"][agent]["updatedAt"] = last["at"].clone();
+            }
+        }
+    }
+    pub(crate) fn allowed(&self, room: &Value) -> Value {
+        Value::Array(
+            self.grants
+                .iter()
+                .filter(|g| g.matches(room))
+                .map(Grant::public)
+                .collect(),
+        )
+    }
+}
+
+fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
+    s.data["rooms"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == id))
+        .ok_or("ROOM_NOT_FOUND")
+}
+
+fn eligible(s: &Studio, r: &Value, index: usize) -> bool {
+    let run = &r["nativeRun"];
+    let step = &run["steps"][index];
+    s.edits
+        && !s.fault
+        && !s.remote_room(r)
+        && r["demo"] != true
+        && run["classic"] == true
+        && run["write"] == true
+        && run["status"] == "running"
+        && run["stopping"] != true
+        && step["role"] == "work"
+        && step["status"] == "running"
+        && step["write"] != false
+        && r["workspace"].as_str() == s.project.to_str()
+        && r["followup"]["status"] != "started"
+        && ["automationId", "followupId", "mailId", "mailCall"]
+            .iter()
+            .all(|k| run[*k].is_null())
+        && [
+            "remote",
+            "isolated",
+            "demo",
+            "transfer",
+            "computerUse",
+            "retry",
+        ]
+        .iter()
+        .all(|k| run[*k] != true)
+        && s.active
+            .get(r["id"].as_str().unwrap_or(""))
+            .is_some_and(|live| !*live.stop.borrow())
+}
+
+pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
+    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+    let b = c.body;
+    if c.action == "mcp-allowed" {
+        let n = s.tool_access.grants.len();
+        s.tool_access.grants.retain(|g| {
+            !(g.room == c.room
+                && b["agent"] == g.agent
+                && b["server"] == g.server
+                && b["tool"] == g.tool)
+        });
+        if s.tool_access.grants.len() == n {
+            return Err("APPROVAL_EXPIRED");
+        }
+        s.revision += 1;
+        return rooms::view(&s, c.room);
+    }
+    let allow = b["allow"].as_bool().ok_or("INVALID_INPUT")?;
+    let remember = match b.get("remember") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("INVALID_INPUT")?,
+    };
+    let pos = s
+        .tool_access
+        .pending
+        .iter()
+        .position(|p| b["id"] == p.id && p.key.room == c.room && !p.sender.is_closed())
+        .ok_or("APPROVAL_EXPIRED")?;
+    let p = &s.tool_access.pending[pos];
+    let r = room(&s, c.room)?;
+    if !eligible(&s, r, p.index) || !p.key.matches(r) || r["nativeRun"]["batch"] != p.batch {
+        return Err("APPROVAL_EXPIRED");
+    }
+    if remember && (!allow || p.request["rememberable"] != true) {
+        return Err("INVALID_INPUT");
+    }
+    let capability = p.request["kind"] == "capability";
+    if remember && capability {
+        let mut next = s.data.clone();
+        let room = find(&mut next, c.room)?;
+        let key = match p.request["capability"].as_str() {
+            Some("testShell") => "allowTestShell",
+            Some("fullAccess") => "fullAccess",
+            Some("computerUse") if cfg!(target_os = "macos") => "computerUse",
+            _ => return Err("INVALID_INPUT"),
+        };
+        let mut grant = json!({"workspace":s.project,"roomId":room["id"]});
+        for field in ["allowTestShell", "fullAccess", "computerUse"] {
+            grant[field] = json!(field == key || rooms::access(room, &s.project, field));
+        }
+        room["nativeClassicAccess"] = grant;
+        // Persist only the explicit room choice. A one-shot grant lives
+        // exclusively in the awaiting invocation and cannot survive restart.
+        s.commit(next)?;
+    }
+    if remember && !capability && s.tool_access.grants.len() >= 512 {
+        return Err("CUSTOM_LIMIT");
+    }
+    let p = s.tool_access.pending.remove(pos);
+    s.revision += 1;
+    p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
+    if remember && !capability {
+        s.tool_access
+            .grants
+            .retain(|g| g.room != p.key.room || g.public() != p.key.public());
+        s.tool_access.grants.push(p.key);
+    }
+    Ok(json!({"decided":true}))
+}
+
+#[derive(Clone)]
+pub(crate) struct Gate {
+    shared: Shared,
+    room: String,
+    index: usize,
+    batch: Value,
+    write: bool,
+}
+
+struct Waiting(Shared, String);
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.lock() {
+            let n = s.tool_access.pending.len();
+            s.tool_access.pending.retain(|p| p.id != self.1);
+            if n != s.tool_access.pending.len() {
+                s.revision += 1;
+            }
+        }
+    }
+}
+
+pub(crate) fn tool_id(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        && !name.starts_with("sk-")
+        && !name.starts_with("ghp_")
+}
+
+impl Gate {
+    pub(crate) fn open(
+        shared: &Shared,
+        id: &str,
+        index: usize,
+        project: &Path,
+        write: bool,
+    ) -> Result<Option<Self>> {
+        let s = shared.lock().map_err(|_| "STATE")?;
+        let r = room(&s, id)?;
+        let n = &r["nativeRun"];
+        if n["classic"] != true {
+            return Ok(None);
+        }
+        if n["remote"] == true || n["demo"] == true || s.remote_room(r) {
+            if n["mcp"].is_string() && write {
+                return Err("PERMISSION_REQUIRED");
+            }
+            return Ok(None);
+        }
+        let writable = write && s.project == project && eligible(&s, r, index);
+        if n["mcp"].is_string() && write && !writable {
+            return Err("PERMISSION_REQUIRED");
+        }
+        Ok(Some(Self {
+            shared: shared.clone(),
+            room: id.into(),
+            index,
+            batch: n["batch"].clone(),
+            write: writable,
+        }))
+    }
+
+    fn current<'a>(&self, s: &'a Studio) -> Result<&'a Value> {
+        let r = room(s, &self.room)?;
+        if !self.write || !eligible(s, r, self.index) || r["nativeRun"]["batch"] != self.batch {
+            return Err("PERMISSION_REQUIRED");
+        }
+        Ok(r)
+    }
+
+    pub(crate) fn interactive(&self) -> bool {
+        self.write
+    }
+
+    pub(crate) fn permits_command(&self, raw: &Value) -> bool {
+        let Ok(s) = self.shared.lock() else {
+            return false;
+        };
+        self.current(&s).is_ok()
+            && [
+                "cwd",
+                "Cwd",
+                "workingDirectory",
+                "WorkingDirectory",
+                "working_directory",
+            ]
+            .iter()
+            .all(|k| {
+                raw.get(*k)
+                    .is_none_or(|v| v == "." || v == "" || v.as_str() == s.project.to_str())
+            })
+    }
+
+    pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let run = &self.current(&s)?["nativeRun"];
+        let key = run["mcp"].as_str().ok_or("CUSTOM_CHANGED")?;
+        if !s.resolve_mcp(&self.room, key, &s.project)?.contains(server) {
+            return Err("CUSTOM_CHANGED");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn trace(&self, kind: &str, label: &str, detail: &str) {
+        let Ok(mut s) = self.shared.lock() else {
+            return;
+        };
+        let Ok(r) = find(&mut s.data, &self.room) else {
+            return;
+        };
+        if r["nativeRun"]["batch"] != self.batch {
+            return;
+        }
+        let step = &mut r["nativeRun"]["steps"][self.index];
+        if step["status"] != "running" {
+            return;
+        }
+        if !step["trace"].is_array() {
+            step["trace"] = json!([])
+        }
+        let trace = step["trace"].as_array_mut().unwrap();
+        if trace.len() >= 80 {
+            trace.remove(0);
+        }
+        trace.push(json!({"kind":kind,"label":label,"detail":detail,"at":now()}));
+        if let Some(live) = s.active.get_mut(&self.room) {
+            live.streams.entry(self.index).or_default();
+        }
+        s.revision += 1;
+    }
+
+    pub(crate) async fn capability(&self, key: &str, why: &str) -> Result<bool> {
+        {
+            let s = self.shared.lock().map_err(|_| "STATE")?;
+            let r = self.current(&s)?;
+            let n = &r["nativeRun"];
+            let step = &n["steps"][self.index];
+            match key {
+                "userAction" => (),
+                "testShell" | "fullAccess"
+                    if !n["mcp"].is_string() && n["selectedWorktree"].is_null() => {}
+                "computerUse"
+                    if cfg!(target_os = "macos")
+                        && n["mode"] == "work"
+                        && step["stepId"] == "execute"
+                        && step["write"] == true
+                        && !n["mcp"].is_string()
+                        && n["selectedWorktree"].is_null() => {}
+                _ => return Err("PERMISSION_REQUIRED"),
+            }
+        }
+        self.request("Quorum", key, true, Some(why)).await
+    }
+    pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
+        self.request(server, tool, command, None).await
+    }
+    async fn request(
+        &self,
+        server: &str,
+        tool: &str,
+        command: bool,
+        why: Option<&str>,
+    ) -> Result<bool> {
+        if command && (crate::terminal::denied_command(tool) || !crate::custom::safe_arg(tool)) {
+            return Err("PERMISSION_REQUIRED");
+        }
+        if !command {
+            if !tool_id(tool) {
+                return Err("PERMISSION_REQUIRED");
+            }
+            self.validate_server(server)?;
+        }
+        let id = uuid();
+        let (sender, receiver) = oneshot::channel();
+        {
+            let mut s = self.shared.lock().map_err(|_| "STATE")?;
+            let r = self.current(&s)?;
+            let n = &r["nativeRun"];
+            let step = &n["steps"][self.index];
+            let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
+            let key = Grant {
+                room: self.room.clone(),
+                workspace: r["workspace"].as_str().unwrap_or("").into(),
+                profile: n["profiles"][agent].as_str().unwrap_or_default().into(),
+                selection: n["mcp"].as_str().unwrap_or_default().into(),
+                agent: agent.into(),
+                server: server.into(),
+                tool: tool.into(),
+            };
+            if !command && s.tool_access.grants.contains(&key) {
+                drop(s);
+                self.trace(
+                    "approval",
+                    "계속 허용한 도구 실행",
+                    &format!("{server} / {tool}"),
+                );
+                return Ok(true);
+            }
+            if s.tool_access.pending.len() >= 64 {
+                return Err("CUSTOM_BUSY");
+            }
+            let kind = match (command, server) {
+                (false, _) => "mcp",
+                (true, "백그라운드 서버") => "daemon",
+                _ => "shell",
+            };
+            let mut request = json!({"id":id,"agent":agent,"taskId":step["taskId"],"kind":kind,
+                "server":server,"tool":tool,"rememberable":!command});
+            if let Some(why) = why {
+                request["kind"] = json!("capability");
+                request["capability"] = json!(tool);
+                request["rememberable"] = json!(tool != "userAction");
+                request["why"] = json!(why);
+            } else if command {
+                request["onceReason"] = json!("local-command")
+            }
+            accounts::notify_approval(r);
+            s.tool_access.pending.push(Pending {
+                id: id.clone(),
+                batch: self.batch.clone(),
+                index: self.index,
+                key,
+                request,
+                sender,
+            });
+            s.revision += 1;
+        }
+        let _wait = Waiting(self.shared.clone(), id);
+        let allowed = matches!(
+            timeout(Duration::from_secs(600), receiver).await,
+            Ok(Ok(true))
+        );
+        if allowed {
+            if command {
+                let s = self.shared.lock().map_err(|_| "STATE")?;
+                self.current(&s)?;
+            } else {
+                self.validate_server(server)?;
+            }
+        }
+        self.trace(
+            "approval",
+            if allowed {
+                "실행 허용"
+            } else {
+                "실행 거절"
+            },
+            if why.is_some() {
+                "사용자 확인"
+            } else if command {
+                "명령 실행"
+            } else {
+                tool
+            },
+        );
+        Ok(allowed)
+    }
+}

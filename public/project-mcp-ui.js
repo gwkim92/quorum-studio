@@ -182,7 +182,13 @@ export function createProjectMcpController({ api, container, route }) {
       const names = info.servers.map(server => (server.transport === 'stdio' ? server.name : `${server.name}(${addressLabel(server)} 주소)`)).join(', ');
       head.append(el('p', 'project-mcp-names', `서버 ${info.servers.length}개: ${names}`));
     }
-    head.append(el('p', 'project-mcp-lead', shape.lead));
+    const lead = window.quorumNativeClassic === true
+      ? '승인하면 이 프로젝트의 편집 작업에서 아래 서버를 함께 사용합니다. 세션별 선택은 공용 MCP 설정에서 바꿀 수 있습니다. '
+        + (info.servers.some(s => s.transport === 'stdio') ? '로컬 명령은 내 권한으로 실행됩니다. ' : '')
+        + (info.servers.some(s => s.transport !== 'stdio') ? '등록된 주소로 요청을 보냅니다. ' : '')
+        + '도구를 실행할 때 참여자별로 승인합니다. 계속 허용한 도구는 이 세션에서 앱을 종료할 때까지 다시 묻지 않습니다.'
+      : shape.lead;
+    head.append(el('p', 'project-mcp-lead', lead));
 
     // 목록은 키보드로도 스크롤할 수 있게 초점을 받습니다(Tab으로 들어와 ↓·PageDown).
     const scrollWrap = el('div', 'project-mcp-scroll-wrap');

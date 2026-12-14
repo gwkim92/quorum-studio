@@ -1,6 +1,6 @@
-//! Explicit public tunnels. Accept a provider-owned hostname only from the
-//! current child, never from local discovery ports, room data, or the browser.
-use super::Provider;
+//! Temporary names must come from the current child and belong to the chosen
+//! provider. Fixed origins require explicit local approval and exact matching.
+use super::{Options, Provider};
 use crate::Result;
 use serde_json::Value;
 use std::{io::Write, process::Stdio};
@@ -18,7 +18,7 @@ pub(super) fn check_host(provider: Provider, host: &str) -> Result<()> {
             suffix,
             "ngrok-free.app" | "ngrok-free.dev" | "ngrok.app" | "ngrok.io" | "ngrok.dev"
         ),
-        Provider::Tailscale => false,
+        Provider::Tailscale | Provider::Custom => false,
     };
     if !accepted
         || label.is_empty()
@@ -47,7 +47,7 @@ fn reported_host(provider: Provider, line: &str, target: &str) -> Option<String>
             }
             vec![log["url"].as_str()?]
         }
-        Provider::Tailscale => return None,
+        Provider::Tailscale | Provider::Custom => return None,
     };
     urls.into_iter()
         .filter_map(|word| word.strip_prefix("https://"))
@@ -74,15 +74,81 @@ async fn read_logs(source: impl AsyncRead + Unpin, tx: mpsc::Sender<String>) {
     let _ = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
 }
 
-async fn announce(provider: Provider, target: &str, mut rx: mpsc::Receiver<String>) -> Result<()> {
+// Older cloudflared versions report a per-connection identifier instead
+// of "Registered tunnel connection". A published URL alone is not readiness.
+fn registered(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower
+        .match_indices("registered tunnel connection")
+        .any(|(i, _)| {
+            lower[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+    {
+        return true;
+    }
+    lower.split("connection ").skip(1).any(|text| {
+        text.split_once(" registered").is_some_and(|(id, rest)| {
+            uuid::Uuid::parse_str(id).is_ok()
+                && rest
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+    })
+}
+
+fn limited(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    text.contains("too many requests")
+        || text.contains("rate limit")
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|s| s == "429")
+}
+
+async fn announce(
+    provider: Provider,
+    target: &str,
+    expected: &str,
+    mut rx: mpsc::Receiver<String>,
+) -> Result<()> {
     let mut host = None;
     let mut connected = provider == Provider::Ngrok;
     while let Some(line) = rx.recv().await {
-        if provider == Provider::Cloudflared && line.contains("Registered tunnel connection") {
+        if provider == Provider::Cloudflared && limited(&line) {
+            // A zero-length hostname is reserved for rate limiting.
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(&[0])
+                .and_then(|_| stdout.flush())
+                .map_err(|_| "REMOTE_PUBLIC")?;
+            return Err("REMOTE_RATE_LIMIT");
+        }
+        if provider == Provider::Cloudflared && registered(&line) {
             connected = true;
         }
         if host.is_none() {
-            host = reported_host(provider, &line, target)
+            host = if expected.is_empty() {
+                reported_host(provider, &line, target)
+            } else if provider == Provider::Cloudflared {
+                Some(expected.to_owned())
+            } else {
+                serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .filter(|v| {
+                        v["msg"] == "started tunnel"
+                            && v["addr"]
+                                .as_str()
+                                .is_some_and(|a| a.trim_end_matches('/') == target)
+                            && v["url"].as_str().is_some_and(|a| {
+                                a.trim_end_matches('/') == format!("https://{expected}")
+                            })
+                    })
+                    .map(|_| expected.to_owned())
+            };
         }
         if let (true, Some(host)) = (connected, &host) {
             let mut stdout = std::io::stdout().lock();
@@ -101,6 +167,7 @@ pub(super) async fn watch(
     provider: Provider,
     port: u16,
     closed: oneshot::Receiver<()>,
+    options: Options,
 ) -> Result<()> {
     let target = format!("http://127.0.0.1:{port}");
     let mut cmd = Command::new(provider.binary()?);
@@ -108,7 +175,12 @@ pub(super) async fn watch(
         Provider::Cloudflared => {
             // Never load a named tunnel from the user's home directory.
             cmd.env("HOME", "/var/empty")
-                .args(["tunnel", "--no-autoupdate", "--url", &target]);
+                .args(["tunnel", "--no-autoupdate"]);
+            if options.token.is_empty() {
+                cmd.args(["--url", &target]);
+            } else {
+                cmd.env("TUNNEL_TOKEN", &options.token).arg("run");
+            }
         }
         Provider::Ngrok => {
             // Use the CLI's existing login. Disable capture of pairing codes,
@@ -120,8 +192,11 @@ pub(super) async fn watch(
                 "--log=stdout",
                 "--log-format=json",
             ]);
+            if !options.host.is_empty() {
+                cmd.arg(format!("--url={}", options.host));
+            }
         }
-        Provider::Tailscale => return Err("REMOTE_PUBLIC"),
+        Provider::Tailscale | Provider::Custom => return Err("REMOTE_PUBLIC"),
     };
     let mut child = cmd
         .stdin(Stdio::null())
@@ -137,14 +212,19 @@ pub(super) async fn watch(
     ));
     tokio::spawn(read_logs(child.stderr.take().ok_or("REMOTE_PUBLIC")?, tx));
     let ready = async {
-        announce(provider, &target, rx).await?;
+        announce(provider, &target, &options.host, rx).await?;
         std::future::pending::<Result<()>>().await
     };
+    tokio::pin!(ready);
     let result = tokio::select! {
         biased;
         _=closed=>Ok(()),
-        _=child.wait()=>return Ok(()),
-        result=ready=>result,
+        result=&mut ready=>result,
+        _=child.wait()=>{
+            // Drain the final diagnostic when the CLI exits on a 429.
+            let _=tokio::time::timeout(std::time::Duration::from_millis(150),ready).await;
+            return Ok(());
+        }
     };
     let _ = child.kill().await;
     result
@@ -153,6 +233,23 @@ pub(super) async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_limit_is_not_a_tunnel_url_or_random_identifier() {
+        assert!(limited("ERR statusCode=429"));
+        assert!(limited("HTTP 429 Too Many Requests"));
+        assert!(!limited("connected, id=14299"));
+    }
+    #[test]
+    fn require_current_or_legacy_registration_confirmation() {
+        assert!(registered("INF Registered tunnel connection connIndex=0"));
+        assert!(registered(
+            "INF Connection 12345678-1234-4123-8123-123456789abc registered"
+        ));
+        assert!(!registered("INF Connection is not registered"));
+        assert!(!registered("INF Unregistered tunnel connection"));
+        assert!(!registered("INF https://quick.trycloudflare.com"));
+    }
+
     #[test]
     fn only_https_on_the_selected_provider_and_target() {
         let target = "http://127.0.0.1:45321";

@@ -1,6 +1,12 @@
 //! Foreground tunnels only. Never edit background routes or start Funnel.
-//! An isolated random loopback listener is the only destination passed to a CLI.
+//! The remote listener is always separate from the desktop API.
+mod options;
 mod public;
+pub(super) use options::Options;
+pub(super) fn valid_origin(url: &str) -> bool {
+    options::hostname(url).is_ok()
+}
+use super::{Access, Store};
 use crate::{Result, tools};
 use quorum_process::child::{self, AgentChild, ChildGuard};
 use serde_json::Value;
@@ -21,6 +27,7 @@ pub(super) enum Provider {
     Tailscale = 0,
     Cloudflared = 1,
     Ngrok = 2,
+    Custom = 3,
 }
 impl Provider {
     pub(super) fn requested(v: &Value) -> Result<Self> {
@@ -28,7 +35,14 @@ impl Provider {
             obj.keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "action" | "provider" | "confirmed" | "publicConfirmed"
+                    "action"
+                        | "provider"
+                        | "confirmed"
+                        | "publicConfirmed"
+                        | "customUrl"
+                        | "tunnelToken"
+                        | "clearTunnelToken"
+                        | "installCloudflared"
                 )
             })
         }) {
@@ -40,6 +54,7 @@ impl Provider {
                 Some("tailscale") => Self::Tailscale,
                 Some("cloudflared") => Self::Cloudflared,
                 Some("ngrok") => Self::Ngrok,
+                Some("custom") => Self::Custom,
                 _ => return Err("INVALID_INPUT"),
             },
         };
@@ -54,6 +69,7 @@ impl Provider {
             Self::Tailscale => "tailscale",
             Self::Cloudflared => "cloudflared",
             Self::Ngrok => "ngrok",
+            Self::Custom => "custom",
         }
     }
 
@@ -69,8 +85,44 @@ impl Provider {
         serde_json::json!({
             "tailscale": Self::Tailscale.binary().is_ok(),
             "cloudflared":Self::Cloudflared.binary().is_ok(),
-            "ngrok":Self::Ngrok.binary().is_ok()
+            "ngrok":Self::Ngrok.binary().is_ok(),"custom":true
         })
+    }
+}
+
+async fn install_cloudflared() -> Result<()> {
+    use std::process::Stdio;
+    if !cfg!(all(target_os = "macos", not(test))) || !crate::web::studio_available() {
+        return Err("REMOTE_INSTALL");
+    }
+    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .ok_or("REMOTE_INSTALL")?;
+    let mut command = Command::new(brew);
+    command
+        .args(["install", "--formula", "cloudflared"])
+        .current_dir("/")
+        .env_clear()
+        .env("HOME", tools::home()?)
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .env("NONINTERACTIVE", "1")
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
+        .env("HOMEBREW_NO_ANALYTICS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if matches!(timeout(Duration::from_secs(180),command.status()).await,Ok(Ok(status)) if status.success())
+        && Provider::Cloudflared.binary().is_ok()
+    {
+        Ok(())
+    } else {
+        Err("REMOTE_INSTALL")
     }
 }
 
@@ -154,36 +206,80 @@ fn public_host(status: &Value) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{name}:8444"))
+    Some(name)
 }
 
-// All status checks use Serve's actual routing table, never a success banner.
-// Fail closed on competing foreground routes, public ingress or other handlers.
-fn available(config: &Value, host: &str, target: Option<&str>) -> bool {
-    if config.is_null() {
-        return target.is_none();
+// A registration binds the browser and the selected project to a precise
+// authority. Do not strand it on another port when the routing table changes.
+fn choose_port(store: &Store, dns: &str, config: &Value) -> Result<u16> {
+    let legacy = format!("{dns}:8444");
+    let registered = Access::load(store.clone(), "")?.view();
+    let bound = |name: &str| {
+        registered["devices"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|d| d["host"] == name))
+    };
+    let port = match (bound(dns), bound(&legacy)) {
+        (true, true) => return Err("REMOTE_BUSY"),
+        (false, true) => 8444,
+        (true, false) => 443,
+        (false, false) if config.is_object() && available(config, &format!("{dns}:443"), None) => {
+            443
+        }
+        (false, false) => 8444,
+    };
+    if available(config, &format!("{dns}:{port}"), None) {
+        Ok(port)
+    } else {
+        Err("REMOTE_BUSY")
     }
-    if !config.is_object() {
+}
+
+// Only a valid Serve table is evidence that the requested port is free.
+// Include foreground and background handlers, Funnel and all virtual hosts.
+// Require our own single private foreground route after the CLI starts.
+fn available(config: &Value, host: &str, target: Option<&str>) -> bool {
+    let Some((_, port @ ("443" | "8444"))) = host.rsplit_once(':') else {
+        return false;
+    };
+    if config.is_null() {
+        return port == "8444" && target.is_none();
+    }
+    if !(config.is_object() && (config["Foreground"].is_null() || config["Foreground"].is_object()))
+    {
         return false;
     }
-    let applies = |key: &str| key.ends_with(":8444");
+    let applies = |key: &str| {
+        key.rsplit_once(':')
+            .map_or(port == "443", |(_, p)| p == port)
+    };
     let mut matched = false;
     let foreground = config["Foreground"]
         .as_object()
         .into_iter()
         .flat_map(|o| o.values());
     for (index, row) in std::iter::once(config).chain(foreground).enumerate() {
-        if row["AllowFunnel"].as_object().is_some_and(|o| {
-            o.iter()
-                .any(|(name, value)| applies(name) && value != false)
-        }) {
+        if !row.is_object()
+            || (port == "443"
+                && row.as_object().is_some_and(|fields| {
+                    fields.keys().any(|k| {
+                        !matches!(k.as_str(), "TCP" | "Web" | "AllowFunnel" | "Foreground")
+                    })
+                }))
+            || ["TCP", "Web", "AllowFunnel"]
+                .iter()
+                .any(|key| !row[*key].is_null() && !row[*key].is_object())
+            || index != 0 && !row["Foreground"].is_null()
+            || row["AllowFunnel"]
+                .as_object()
+                .is_some_and(|o| o.iter().any(|(name, v)| applies(name) && v != false))
+        {
             return false;
         }
-        if row["TCP"].get("8444").is_none()
-            && !row["Web"]
-                .as_object()
-                .is_some_and(|o| o.keys().any(|k| applies(k)))
-        {
+        let count = row["Web"]
+            .as_object()
+            .map_or(0, |o| o.keys().filter(|k| applies(k)).count());
+        if row["TCP"].get(port).is_none() && count == 0 {
             continue;
         }
         let Some(destination) = target else {
@@ -192,7 +288,8 @@ fn available(config: &Value, host: &str, target: Option<&str>) -> bool {
         let handlers = &row["Web"][host]["Handlers"];
         if index == 0
             || matched
-            || row["TCP"]["8444"]["HTTPS"] != true
+            || count != 1
+            || row["TCP"][port]["HTTPS"] != true
             || handlers.as_object().is_none_or(|o| o.len() != 1)
             || handlers["/"]["Proxy"]
                 .as_str()
@@ -207,13 +304,36 @@ fn available(config: &Value, host: &str, target: Option<&str>) -> bool {
 
 pub struct Tunnel {
     pub host: String,
-    pub guard: ChildGuard,
+    pub guard: Option<ChildGuard>,
     pub listener: TcpListener,
-    pub lifetime: ChildStdin,
+    pub lifetime: Option<ChildStdin>,
 }
 
 impl Tunnel {
-    pub(super) async fn start(provider: Provider) -> Result<Self> {
+    pub(super) async fn start(
+        provider: Provider,
+        options: &Options,
+        store: &Store,
+    ) -> Result<Self> {
+        let port = if provider == Provider::Custom || !options.token.is_empty() {
+            options::FIXED_PORT
+        } else {
+            0
+        };
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|_| "REMOTE_SERVE")?;
+        if provider == Provider::Custom {
+            return Ok(Self {
+                host: options.host.clone(),
+                listener,
+                guard: None,
+                lifetime: None,
+            });
+        }
+        if options.install && provider == Provider::Cloudflared && provider.binary().is_err() {
+            install_cloudflared().await?;
+        }
         let exe = provider.binary()?;
         let private_host = if provider == Provider::Tailscale {
             let state = query(&exe, &["status", "--json"])
@@ -221,16 +341,11 @@ impl Tunnel {
                 .map_err(|_| "REMOTE_OFFLINE")?;
             let host = public_host(&state).ok_or("REMOTE_OFFLINE")?;
             let current = query(&exe, &["serve", "status", "--json"]).await?;
-            if !available(&current, &host, None) {
-                return Err("REMOTE_BUSY");
-            }
-            Some(host)
+            let port = choose_port(store, &host, &current)?;
+            Some((host, port))
         } else {
             None
         };
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|_| "REMOTE_SERVE")?;
         let target = format!(
             "http://{}",
             listener.local_addr().map_err(|_| "REMOTE_SERVE")?
@@ -246,18 +361,26 @@ impl Tunnel {
         )?;
         // The private pipe carries the ephemeral port and a nonce. Require
         // proof that the listening socket is ours before publishing it.
+        let settings = serde_json::to_vec(options).map_err(|_| "REMOTE_CONFIG")?;
         let mut nonce = [0; 16];
         timeout(Duration::from_secs(3), async {
             stdin.write_u16(listener.local_addr()?.port()).await?;
             stdin.write_u8(provider as u8).await?;
             stdout.read_exact(&mut nonce).await?;
             let (mut peer, _) = listener.accept().await?;
-            peer.write_all(&nonce).await
+            peer.write_all(&nonce).await?;
+            stdin.write_u16(settings.len() as u16).await?;
+            stdin.write_all(&settings).await?;
+            if let Some((_, port)) = &private_host {
+                stdin.write_u16(*port).await?;
+            }
+            Ok::<(), std::io::Error>(())
         })
         .await
         .map_err(|_| "REMOTE_SERVE")?
         .map_err(|_| "REMOTE_SERVE")?;
-        let host = if let Some(host) = private_host {
+        let host = if let Some((dns, port)) = private_host {
+            let host = format!("{dns}:{port}");
             let ready = async {
                 loop {
                     sleep(Duration::from_millis(160)).await;
@@ -272,30 +395,37 @@ impl Tunnel {
                 _=guard.leader()=>return Err("REMOTE_SERVE"),
                 result=timeout(Duration::from_secs(8),ready)=>result.map_err(|_|"REMOTE_SERVE")??,
             }
-            host
+            if port == 443 { dns } else { host }
         } else {
             let ready = async {
                 let len = stdout.read_u8().await.map_err(|_| "REMOTE_PUBLIC")?;
+                if len == 0 && provider == Provider::Cloudflared {
+                    return Err("REMOTE_RATE_LIMIT");
+                }
                 let mut data = vec![0; usize::from(len)];
                 stdout
                     .read_exact(&mut data)
                     .await
                     .map_err(|_| "REMOTE_PUBLIC")?;
                 let host = String::from_utf8(data).map_err(|_| "REMOTE_PUBLIC")?;
-                public::check_host(provider, &host)?;
+                if options.host.is_empty() {
+                    public::check_host(provider, &host)?;
+                } else if options.host != host {
+                    return Err("REMOTE_PUBLIC");
+                }
                 Ok(host)
             };
             tokio::select! {
                 biased;
-                _=guard.leader()=>return Err("REMOTE_PUBLIC"),
                 result=timeout(Duration::from_secs(30),ready)=>result.map_err(|_|"REMOTE_PUBLIC")??,
+                _=guard.leader()=>return Err("REMOTE_PUBLIC"),
             }
         };
         Ok(Self {
             host,
-            guard,
+            guard: Some(guard),
             listener,
-            lifetime: stdin,
+            lifetime: Some(stdin),
         })
     }
 }
@@ -343,20 +473,46 @@ pub async fn watch_serve() -> Result<()> {
     if &challenge != nonce.as_bytes() {
         return Err("REMOTE_SERVE");
     }
+    let mut len = [0; 2];
+    input.read_exact(&mut len).map_err(|_| "REMOTE_SERVE")?;
+    let mut data = vec![0; usize::from(u16::from_be_bytes(len))];
+    input.read_exact(&mut data).map_err(|_| "REMOTE_SERVE")?;
+    let options: Options = serde_json::from_slice(&data).map_err(|_| "REMOTE_SERVE")?;
+    options.validate(provider)?;
+    if !options.token.is_empty() && addr.1 != options::FIXED_PORT {
+        return Err("REMOTE_SERVE");
+    }
+    let mut selected = [0; 2];
+    if provider == Provider::Tailscale {
+        input
+            .read_exact(&mut selected)
+            .map_err(|_| "REMOTE_SERVE")?;
+    }
     let (notify, closed) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         let _ = input.read_exact(&mut [0; 1]);
         drop(notify);
     });
     if provider != Provider::Tailscale {
-        return public::watch(provider, addr.1, closed).await;
+        return public::watch(provider, addr.1, closed, options).await;
+    }
+    let port = u16::from_be_bytes(selected);
+    if !matches!(port, 443 | 8444) {
+        return Err("REMOTE_SERVE");
+    }
+    let exe = executable()?;
+    // Recheck after the ownership handshake. A concurrent Serve change
+    // must never be "fixed" by removing or reconfiguring a competing route.
+    let current = query(&exe, &["serve", "status", "--json"]).await?;
+    if !available(&current, &format!("local:{port}"), None) {
+        return Err("REMOTE_BUSY");
     }
     // Inherit the helper's process group. All three streams must be
     // disconnected from the parent lifetime pipe.
-    let mut process = Command::new(executable()?)
+    let mut process = Command::new(exe)
         .args([
             "serve",
-            "--https=8444",
+            &format!("--https={port}"),
             &format!("http://127.0.0.1:{}", addr.1),
         ])
         .stdin(Stdio::null())
@@ -399,9 +555,57 @@ mod tests {
             );
         }
         let mut status = json!({"BackendState":"Running","Self":{"DNSName":"Node.demo.ts.net."}});
-        assert_eq!(public_host(&status).unwrap(), "node.demo.ts.net:8444");
+        assert_eq!(public_host(&status).unwrap(), "node.demo.ts.net");
         status["BackendState"] = json!("NeedsLogin");
         assert!(public_host(&status).is_none());
+    }
+
+    #[test]
+    fn default_https_respects_existing_registrations_and_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::fixture(dir.path());
+        let dns = "mac.mock.ts.net";
+        let free = json!({});
+        let occupied = json!({"TCP":{"443":{"HTTPS":true}}});
+        let other = json!({"Foreground":{"q":{"Web":{"other.ts.net:443":{"Handlers":{}}}}}});
+        let funnel = json!({"AllowFunnel":{"mac.mock.ts.net:443":true}});
+        assert_eq!(choose_port(&store, dns, &free), Ok(443));
+        for table in [&occupied, &other, &funnel] {
+            assert_eq!(choose_port(&store, dns, table), Ok(8444));
+        }
+        assert_eq!(
+            choose_port(&store, dns, &json!({"TCP":[]})),
+            Err("REMOTE_BUSY")
+        );
+        assert_eq!(
+            choose_port(&store, dns, &json!({"TCP":{"443":{},"8444":{}}})),
+            Err("REMOTE_BUSY")
+        );
+        let mut access = Access::load(store.clone(), "mac.mock.ts.net:8444").unwrap();
+        let code = access.issue("shared", false).unwrap();
+        access.redeem(&json!({"code":code,"name":"phone"})).unwrap();
+        assert_eq!(choose_port(&store, dns, &free), Ok(8444));
+        assert_eq!(
+            choose_port(&store, dns, &json!({"TCP":{"8444":{}}})),
+            Err("REMOTE_BUSY")
+        );
+        access.revoke_all().unwrap();
+        let mut access = Access::load(store.clone(), dns).unwrap();
+        let code = access.issue("shared", false).unwrap();
+        access.redeem(&json!({"code":code,"name":"phone"})).unwrap();
+        assert_eq!(choose_port(&store, dns, &occupied), Err("REMOTE_BUSY"));
+        assert_eq!(choose_port(&store, dns, &free), Ok(443));
+    }
+
+    #[test]
+    fn default_port_requires_one_private_foreground_destination() {
+        let host = "mac.mock.ts.net:443";
+        let target = "http://127.0.0.1:46782";
+        let mut table = json!({"Foreground":{"one":{"TCP":{"443":{"HTTPS":true}},"Web":{(host):{"Handlers":{"/":{"Proxy":target}}}}}}});
+        assert!(available(&table, host, Some(target)));
+        assert!(!available(&table, host, None));
+        table["Foreground"]["one"]["Web"]["another.ts.net:443"] = json!({});
+        assert!(!available(&table, host, Some(target)));
     }
 
     #[test]

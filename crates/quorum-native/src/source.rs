@@ -9,7 +9,7 @@ const MAX_PATHS: usize = 10_000;
 const MAX_LIST: u64 = 4 * 1024 * 1024;
 const MAX_TEXT: u64 = 512 * 1024;
 
-fn allowed(name: &str) -> bool {
+pub(crate) fn allowed(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 4096
         && !name.contains('\\')
@@ -31,7 +31,7 @@ fn allowed(name: &str) -> bool {
         )
 }
 
-fn regular(record: &[u8]) -> Option<&str> {
+pub(crate) fn regular(record: &[u8]) -> Option<&str> {
     let (info, name) = std::str::from_utf8(record).ok()?.split_once('\t')?;
     if !(info.starts_with("100644 ") || info.starts_with("100755 "))
         || !info.ends_with(" 0")

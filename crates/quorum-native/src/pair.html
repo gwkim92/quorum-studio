@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1117">
+  <title>Quorum · 리모트 기기 연결</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css?v=${appVersion}">
+</head>
+<body class="pair-body">
+  <main class="pair-shell">
+    <section class="pair-card" aria-labelledby="pair-title">
+      <div class="pair-brand">
+        <img src="/icons/icon-192.png" alt="" width="40" height="40">
+        <div>
+          <h1 id="pair-title">Quorum 리모트 연결</h1>
+          <p class="field-hint">한 번 연결하면 앱을 껐다 켜도 재승인 없이 바로 열립니다.</p>
+        </div>
+      </div>
+      ${errorLine}
+      <form method="GET" action="/pair" class="pair-form">
+        <label for="pair-code">1회용 페어링 코드</label>
+        <input id="pair-code" name="code" type="text" required autocomplete="one-time-code" placeholder="맥 화면의 페어링 코드를 입력하세요">
+        <button type="submit" class="primary">이 기기 연결하기</button>
+      </form>
+      <p class="field-hint pair-tip">맥의 Quorum 앱 사이드바 하단 <strong>리모트 접속</strong>에서 QR 코드를 생성해 카메라로 스캔하세요.</p>
+    </section>
+  </main>
+</body>
+</html>

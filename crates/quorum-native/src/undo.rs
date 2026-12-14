@@ -80,6 +80,9 @@ fn parent<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> {
     if !eligible(path) {
         return Err(CONFLICT);
     }
+    parent_no_links(project, path)
+}
+fn parent_no_links<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_RDONLY;
     let mut dir = Dir::open(project, flags, Mode::empty()).map_err(|_| CONFLICT)?;
     let mut iter = Path::new(path).components().peekable();
@@ -211,7 +214,41 @@ pub struct Snapshot {
     key: String,
     files: BTreeMap<String, Option<Image>>,
     skipped: BTreeSet<String>,
+    skipped_stats: Option<[u8; 32]>,
     ignored: BTreeSet<String>,
+}
+impl Snapshot {
+    pub(crate) fn complete(&self) -> bool {
+        self.skipped_stats.is_some()
+    }
+}
+
+// Hidden and oversized files must never enter a checkpoint. For deciding
+// whether a silent step can be resumed, compare metadata only in memory.
+// Never follow a link, open a skipped file, or persist its name or digest.
+fn skipped_stats(project: &Path, paths: &BTreeSet<String>) -> Option<[u8; 32]> {
+    if paths.len() > 20_000 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for path in paths {
+        let (dir, name) = parent_no_links(project, path).ok()?;
+        let st = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
+        if SFlag::from_bits_truncate(st.st_mode) != SFlag::S_IFREG || st.st_nlink != 1 {
+            return None;
+        }
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        hash.update(st.st_dev.to_le_bytes());
+        hash.update(st.st_ino.to_le_bytes());
+        hash.update(st.st_mode.to_le_bytes());
+        hash.update(st.st_size.to_le_bytes());
+        hash.update(st.st_mtime.to_le_bytes());
+        hash.update(st.st_mtime_nsec.to_le_bytes());
+        hash.update(st.st_ctime.to_le_bytes());
+        hash.update(st.st_ctime_nsec.to_le_bytes());
+    }
+    Some(hash.finalize().into())
 }
 fn priority(name: &str) -> u8 {
     let ext = Path::new(name)
@@ -301,6 +338,7 @@ pub async fn snapshot(project: &Path) -> Result<Snapshot> {
         Ok(Snapshot {
             key,
             files,
+            skipped_stats: skipped_stats(&project, &skipped),
             skipped,
             ignored,
         })
@@ -309,7 +347,11 @@ pub async fn snapshot(project: &Path) -> Result<Snapshot> {
     .map_err(|_| IO)?
 }
 
-pub async fn finish(before: Result<Snapshot>, project: &Path, store: &Path) -> Result<Value> {
+pub async fn finish(
+    before: Result<Snapshot>,
+    project: &Path,
+    store: &Path,
+) -> Result<(Value, bool)> {
     let before = before?;
     let after = snapshot(project).await?;
     if before.key != after.key {
@@ -352,9 +394,15 @@ pub async fn finish(before: Result<Snapshot>, project: &Path, store: &Path) -> R
     if !changes.is_empty() {
         quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &text)?;
     }
-    Ok(
+    let unchanged = changes.is_empty()
+        && before.complete()
+        && before.skipped_stats == after.skipped_stats
+        && before.files == after.files
+        && before.ignored == after.ignored;
+    Ok((
         json!({"id":id,"hash":hash,"changes":changes,"skipped":before.skipped.union(&after.skipped).count()}),
-    )
+        unchanged,
+    ))
 }
 
 fn checkpoint(store: &Path, record: &Value, index: usize, redo: bool) -> Result<Value> {
@@ -388,6 +436,72 @@ pub fn preview(store: &Path, record: &Value, index: usize, redo: bool) -> Result
     Ok(
         json!({"before":describe(Image::decode(&row["before"])?),"after":describe(Image::decode(&row["after"])?) }),
     )
+}
+
+// Use exactly this step's verified before/after bytes. Reading the live tree
+// against HEAD would also attribute pre-existing user changes to the writer.
+pub(crate) fn review_files(
+    store: &Path,
+    record: &Value,
+    indices: &[usize],
+) -> Result<Vec<(String, String, String)>> {
+    let Some(&first) = indices.first() else {
+        return Ok(vec![]);
+    };
+    let data = checkpoint(store, record, first, false)?;
+    fn text(image: &Value) -> Option<String> {
+        if image.is_null() {
+            return Some(String::new());
+        }
+        if image["data"].as_str()?.len() > (512 * 1024usize).div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = Image::decode(image).ok()??.bytes;
+        if bytes.len() > 512 * 1024 || bytes.contains(&0) {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
+    let mut result = Vec::new();
+    for &index in indices.iter().take(4) {
+        let change = &record["changes"][index];
+        let row = &data["rows"][index];
+        let name = row["path"].as_str().ok_or(IO)?;
+        if change["undone"] != false || change["path"] != name || !crate::source::allowed(name) {
+            return Err(CONFLICT);
+        }
+        if let (Some(before), Some(after)) = (text(&row["before"]), text(&row["after"])) {
+            result.push((name.to_owned(), before, after));
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) fn verify_parent(
+    project: &Path,
+    store: &Path,
+    record: &Value,
+    identity: &str,
+) -> Result<()> {
+    let data = checkpoint(store, record, 0, false)?;
+    if data["key"] != format!("{:x}", Sha256::digest(identity.as_bytes())) {
+        return Err("UNDO_GIT_CHANGED");
+    }
+    let rows = data["rows"].as_array().ok_or(IO)?;
+    if rows.len() != record["changes"].as_array().ok_or(IO)?.len() {
+        return Err(CONFLICT);
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let path = row["path"].as_str().ok_or(IO)?;
+        if record["changes"][index]["path"] != path {
+            return Err(CONFLICT);
+        }
+        let (dir, name) = parent(project, path)?;
+        if read(&dir, name)? != Image::decode(&row["after"])? {
+            return Err(CONFLICT);
+        }
+    }
+    Ok(())
 }
 
 pub async fn apply(
@@ -432,6 +546,23 @@ mod tests {
         let (parent, name) = parent(dir.path(), "sample").unwrap();
         assert!(read_limited(&parent, name, 3).is_err());
         assert!(read_limited(&parent, name, 4).is_ok());
+    }
+
+    #[test]
+    fn hidden_files_can_block_resumption_without_reading_or_restoring_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".gitignore");
+        let paths = BTreeSet::from([".gitignore".to_string()]);
+        std::fs::write(&file, "target/").unwrap();
+        let original = skipped_stats(dir.path(), &paths).unwrap();
+        assert_eq!(Some(original), skipped_stats(dir.path(), &paths));
+        assert!(parent(dir.path(), ".gitignore").is_err());
+        std::fs::write(&file, "new-target/").unwrap();
+        assert_ne!(original, skipped_stats(dir.path(), &paths).unwrap());
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("other", &file).unwrap();
+        assert!(skipped_stats(dir.path(), &paths).is_none());
+        assert!(skipped_stats(dir.path(), &BTreeSet::from(["../other".into()])).is_none());
     }
 
     #[test]

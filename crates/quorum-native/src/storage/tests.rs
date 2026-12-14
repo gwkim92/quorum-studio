@@ -1,0 +1,259 @@
+use super::*;
+use tempfile::tempdir;
+
+fn selection(root: &Path, name: &str) -> Selection {
+    let project = root.join(name);
+    let data = root.join("projects").join(folder_key(&project));
+    fs::create_dir_all(&data).unwrap();
+    Selection {
+        root: project,
+        data,
+        edits: false,
+        import: None,
+    }
+}
+fn row(id: &str, path: &Path) -> Value {
+    json!({"id":id,"name":id,"messages":[],"tasks":[],"workspace":path})
+}
+fn store(root: &Path, id: &str) -> Value {
+    json!({"version":1,"nativeProject":root,"rooms":[row(id,root)]})
+}
+
+#[test]
+fn normal_write_retries_do_not_initialize_a_db_on_an_unopened_target() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let file = root.join("native-rooms.json");
+    let mut state = Store::new(&file);
+    assert_eq!(state.open(&root, false), Ok(None));
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    state.failed("ENOSPC");
+    assert!(!state.save_error.is_empty());
+    let data = store(&root, "r");
+    quorum_files::write(&file, &crate::encode(data.clone(), false).unwrap()).unwrap();
+    state.saved(&data);
+    assert!(state.save_error.is_empty());
+    assert_eq!(state.verify_retry(&data), Ok(()));
+    assert_eq!(
+        state.verify_retry(&store(&root, "other")),
+        Err("SAVE_FAILED")
+    );
+    assert_eq!(crate::load(&file).unwrap(), data);
+    assert!(root.join("quorum.sqlite").exists());
+    assert!(!root.join("backups").exists());
+    assert_eq!(state.open(&root, true), Err("NOT_EMPTY"));
+    fs::write(&file, "broken").unwrap();
+    let recovered = state.open(&root, false).unwrap().unwrap();
+    assert_eq!(recovered["rooms"], data["rooms"]);
+    assert!(recovered["recoveredBackupAt"].is_string());
+    assert!(fs::read_dir(&root).unwrap().flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("native-rooms.corrupt-")
+            && fs::read_to_string(e.path()).unwrap() == "broken"
+    }));
+    fs::write(&file, r#"{"version":2,"rooms":[]}"#).unwrap();
+    assert_eq!(state.open(&root, false), Err("STORE_VERSION"));
+}
+#[test]
+fn group_mirrors_only_registered_projects_and_recovers_the_matching_slice() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let selections = [selection(&root, "one"), selection(&root, "two")];
+    let _group = register_host(&root, &selections).unwrap();
+    let mut states = vec![];
+    for (i, s) in selections.iter().enumerate() {
+        let file = s.data.join("native-rooms.json");
+        let data = store(&s.root, &format!("room-{i}"));
+        quorum_files::write(&file, &crate::encode(data.clone(), false).unwrap()).unwrap();
+        let mut state = Store::new(&file);
+        state.saved(&data);
+        states.push(state);
+    }
+    let v = status(&root).unwrap();
+    assert_eq!(v["engine"], "sqlite-wal");
+    assert_eq!(v["journalMode"], "wal");
+    assert_eq!(v["roomCount"], 2);
+    assert_eq!(v["cloudBackup"], "disabled");
+    assert_eq!(
+        crate::load(&root.join("rooms.json")).unwrap()["rooms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(v["backups"].as_array().unwrap().len(), 1);
+    let first = v["backups"][0]["name"].as_str().unwrap();
+    let raw = download(&root, first).unwrap();
+    backup(&root, &raw).unwrap();
+    assert_eq!(
+        status(&root).unwrap()["backups"].as_array().unwrap().len(),
+        1
+    );
+    let second = &selections[1];
+    fs::remove_file(second.data.join("native-rooms.json")).unwrap();
+    assert!(recoverable(&second.data, &second.root));
+    assert!(!recoverable(&second.data, &selections[0].root));
+    let restored = states[1].open(&second.root, false).unwrap().unwrap();
+    assert_eq!(restored["rooms"], json!([row("room-1", &second.root)]));
+}
+#[test]
+fn journal_rotates_hourly_and_ignores_corrupt_or_unrelated_data() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let _mirror = sqlite::Mirror::open(&root.join("quorum.sqlite")).unwrap();
+    let mut catalog = snapshots::Catalog::open(&root);
+    let now = OffsetDateTime::now_utc();
+    assert!(catalog.due(now));
+    assert!(!catalog.due(now + time::Duration::minutes(59)));
+    assert!(catalog.due(now + time::Duration::hours(1)));
+    for i in 0..5 {
+        let raw = crate::encode(store(&root, &format!("r{i}")), true).unwrap();
+        assert!(catalog.create(&root, &raw).unwrap());
+        assert!(!catalog.create(&root, &raw).unwrap());
+    }
+    assert_eq!(catalog.status().len(), 3);
+    let db = rusqlite::Connection::open(root.join("quorum.sqlite")).unwrap();
+    db.execute(
+        "UPDATE native_revisions SET body='bad' WHERE seq=(SELECT MAX(seq) FROM native_revisions)",
+        [],
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let name = format!(
+            "rooms-2026-12-14T12-33-44-123Z-{}.json",
+            uuid::Uuid::new_v4()
+        );
+        db.execute(
+            "INSERT INTO native_revisions(name,body) VALUES (?,'bad')",
+            [&name],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        snapshots::recover(&root, &root).unwrap()["rooms"][0]["id"],
+        "r3"
+    );
+    assert!(snapshots::recover(&root, Path::new("/other")).is_none());
+    for i in 5..8 {
+        let raw = crate::encode(store(&root, &format!("r{i}")), true).unwrap();
+        assert!(catalog.create(&root, &raw).unwrap());
+    }
+    let bad: i64 = db
+        .query_row(
+            "SELECT count(*) FROM native_revisions WHERE body='bad'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bad, 3);
+    assert_eq!(catalog.status().len(), 3);
+}
+
+#[test]
+fn size_preflight_includes_legacy_bytes_and_precedes_rotation() {
+    let legacy = [("damaged".to_owned(), 5)];
+    let used = snapshots::BUDGET - 15;
+    assert_eq!(snapshots::preflight(used, &legacy, 10), Ok(()));
+    assert_eq!(
+        snapshots::preflight(used, &legacy, 11),
+        Err("BACKUP_BUDGET")
+    );
+    assert_eq!(
+        snapshots::preflight(u64::MAX, &legacy, 11),
+        Err("BACKUP_BUDGET")
+    );
+}
+
+#[test]
+fn restart_retains_interrupted_run_even_with_a_recent_revision() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let selections = [selection(&root, "one"), selection(&root, "two")];
+    let group = register_host(&root, &selections).unwrap();
+    {
+        let mut state = group.lock().unwrap();
+        assert!(state.catalog.due(OffsetDateTime::now_utc()));
+    }
+    for (i, project) in selections.iter().enumerate() {
+        let file = project.data.join("native-rooms.json");
+        let mut data = store(&project.root, &format!("r{i}"));
+        if i == 0 {
+            data["rooms"][0]["nativeRun"] = json!({"status":"running","id":"in-progress"});
+        }
+        quorum_files::write(&file, &crate::encode(data, false).unwrap()).unwrap();
+        let mut state = Store::new(&file);
+        let mut settled = state.open(&project.root, false).unwrap().unwrap();
+        if i == 0 {
+            settled["rooms"][0]["nativeRun"]["status"] = json!("stopped");
+        }
+        quorum_files::write(&file, &crate::encode(settled.clone(), false).unwrap()).unwrap();
+        state.saved(&settled);
+    }
+    let live = crate::load(&root.join("rooms.json")).unwrap();
+    assert_eq!(live["rooms"][0]["nativeRun"]["status"], "stopped");
+    let before = snapshots::recover(&root, &selections[0].root).unwrap();
+    assert_eq!(before["rooms"][0]["nativeRun"]["status"], "running");
+    assert_eq!(
+        snapshots::recover(&root, &selections[1].root).unwrap()["rooms"][0]["id"],
+        "r1"
+    );
+}
+#[test]
+fn split_is_preflighted_and_does_not_activate_interrupted_records() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut selections = [
+        selection(&root, "one"),
+        selection(&root, "two"),
+        selection(&root, "general"),
+    ];
+    let source = root.join("input.json");
+    prepare_import(&source, &mut selections).unwrap();
+    let mut data = json!({"version":1,"rooms":[row("a",&selections[0].root),row("b",&selections[1].root),row("demo",Path::new(""))]});
+    data["rooms"][0]["run"] = json!({"id":"turn","mode":"work","status":"running"});
+    data["rooms"][0]["messages"] = json!([{"pending":true,"text":"","partialText":"part"}]);
+    fs::write(&source, crate::encode(data.clone(), false).unwrap()).unwrap();
+    let mut split = import::split(&source, &selections).unwrap();
+    assert_eq!(split[&selections[2].root]["rooms"][0]["id"], "demo");
+    let mut first = split.remove(&selections[0].root).unwrap();
+    let r = &mut first["rooms"][0];
+    import_room(r).unwrap();
+    assert_eq!(r["history"][0]["status"], "stopped");
+    assert!(
+        r["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("part")
+    );
+    data["rooms"][0]["workspace"] = json!("/unapproved");
+    fs::write(&source, crate::encode(data, false).unwrap()).unwrap();
+    assert_eq!(import::split(&source, &selections), Err("WRONG_PROJECT"));
+    assert!(
+        selections
+            .iter()
+            .all(|s| s.data.read_dir().unwrap().next().is_none())
+    );
+    fs::write(selections[1].data.join("unrelated"), "keep").unwrap();
+    assert_eq!(prepare_import(&source, &mut selections), Err("NOT_EMPTY"));
+}
+
+#[test]
+fn an_unrelated_sqlite_file_is_never_replaced_or_pruned() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let path = root.join("quorum.sqlite");
+    let mut prior = sqlite::Mirror::open(&path).unwrap();
+    prior.sync_all(&store(&root, "foreign"), &now()).unwrap();
+    drop(prior);
+    let mut group = Group::new(&root);
+    group
+        .sync(&root.join("native-rooms.json"), &store(&root, "new"))
+        .unwrap();
+    assert!(group.mirror.is_none());
+    let rows = sqlite::Mirror::open(&path)
+        .unwrap()
+        .request("readRooms", Value::Null)
+        .unwrap();
+    assert_eq!(rows["rooms"][0]["id"], "foreign");
+}

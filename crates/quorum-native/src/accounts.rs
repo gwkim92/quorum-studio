@@ -1,5 +1,5 @@
 //! Default and named CLI accounts. Never put CLI output, codes or OAuth links in the store.
-use crate::{Result, agent, profiles};
+use crate::{Result, agent, profiles, tools};
 use quorum_process::child::{self, AgentChild};
 use serde_json::{Value, json};
 use std::{
@@ -16,13 +16,19 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct Accounts {
     login: Arc<Mutex<Option<Login>>>,
+    pub(crate) snapshots: tokio::sync::Mutex<ConnectionSnapshots>,
 }
+pub(crate) type ConnectionSnapshots =
+    std::collections::HashMap<(&'static str, bool), (std::time::Instant, Value, Value)>;
 struct Login {
     id: String,
+    owner: String,
     provider: String,
     profile: String,
     state: &'static str,
     link: Option<String>,
+    device_auth: bool,
+    device_code: Option<String>,
     tx: mpsc::Sender<Action>,
 }
 enum Action {
@@ -30,10 +36,27 @@ enum Action {
     Code(String),
 }
 
-fn spawn(provider: &str, profile: &str, args: &[&str]) -> Result<(AgentChild, tempfile::TempDir)> {
-    let mut cmd = agent::command(provider)?;
-    profiles::apply(provider, Some(profile), &mut cmd)?;
-    cmd.env("NO_COLOR", "1");
+pub(crate) fn spawn(
+    provider: &str,
+    profile: &str,
+    args: &[&str],
+) -> Result<(AgentChild, tempfile::TempDir)> {
+    let mut cmd = if provider == "gh" {
+        let mut cmd = tokio::process::Command::new(tools::locate("gh")?);
+        cmd.env_clear()
+            .env("HOME", tools::home()?)
+            .env("PATH", tools::cli_path())
+            .env("GH_PROMPT_DISABLED", "1");
+        if let Some(dir) = std::env::var_os("GH_CONFIG_DIR") {
+            cmd.env("GH_CONFIG_DIR", dir);
+        }
+        cmd
+    } else {
+        let mut cmd = agent::command(provider)?;
+        profiles::apply(provider, Some(profile), &mut cmd)?;
+        cmd
+    };
+    cmd.env("NO_COLOR", "1").env("BROWSER", "/usr/bin/false");
     let dir = tempfile::tempdir().map_err(|_| "CLI_START")?;
     let child = child::spawn_command(
         cmd,
@@ -43,7 +66,7 @@ fn spawn(provider: &str, profile: &str, args: &[&str]) -> Result<(AgentChild, te
     .map_err(|_| "CLI_START")?;
     Ok((child, dir))
 }
-fn classify(provider: &str, ok: bool, out: &str, err: &str) -> &'static str {
+pub(crate) fn classify(provider: &str, ok: bool, out: &str, err: &str) -> &'static str {
     let text = format!("{out}\n{err}").to_ascii_lowercase();
     if provider == "claude" {
         return match serde_json::from_str::<Value>(out)
@@ -101,14 +124,32 @@ fn classify(provider: &str, ok: bool, out: &str, err: &str) -> &'static str {
     }
 }
 pub(crate) async fn check(provider: &str, profile: &str) -> Result<Value> {
-    static LIMIT: Semaphore = Semaphore::const_new(3);
-    let _permit = LIMIT.acquire().await.map_err(|_| "BUSY")?;
     let args: &[&str] = match provider {
         "codex" => &["login", "status"],
         "claude" => &["auth", "status", "--json"],
         "anti" => &["models"],
         _ => return Err("UNKNOWN_AGENT"),
     };
+    let state = match capture(provider, profile, args, 8).await {
+        Ok((ok, out, err)) => classify(provider, ok, &out, &err),
+        Err("CLI_MISSING") => "missing",
+        Err("TIMEOUT") => "timeout",
+        Err("INVALID_RESPONSE") => "unknown",
+        Err(e) => return Err(e),
+    };
+    Ok(json!({"state":state}))
+}
+
+// Never serialize the raw result. Login status and gh may include account
+// identifiers and other private fields even in error output.
+pub(crate) async fn capture(
+    provider: &str,
+    profile: &str,
+    args: &[&str],
+    seconds: u64,
+) -> Result<(bool, String, String)> {
+    static LIMIT: Semaphore = Semaphore::const_new(6);
+    let _permit = LIMIT.acquire().await.map_err(|_| "BUSY")?;
     let (
         AgentChild {
             stdin,
@@ -117,10 +158,7 @@ pub(crate) async fn check(provider: &str, profile: &str) -> Result<Value> {
             mut guard,
         },
         _dir,
-    ) = match spawn(provider, profile, args) {
-        Err("CLI_MISSING") => return Ok(json!({"state":"missing"})),
-        other => other?,
-    };
+    ) = spawn(provider, profile, args)?;
     drop(stdin);
     async fn read(stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<String> {
         let mut data = String::new();
@@ -130,17 +168,46 @@ pub(crate) async fn check(provider: &str, profile: &str) -> Result<Value> {
         }
         Ok(data)
     }
-    let result = timeout(Duration::from_secs(8), async {
+    let result = timeout(Duration::from_secs(seconds), async {
         tokio::try_join!(guard.leader(), read(stdout), read(stderr))
     })
     .await;
     guard.stop().await.map_err(|_| "CLEANUP")?;
-    let state = match result {
-        Ok(Ok((status, out, err))) => classify(provider, status.success(), &out, &err),
-        Ok(Err(_)) => "unknown",
-        Err(_) => "timeout",
-    };
-    Ok(json!({"state":state}))
+    let (status, out, err) = result
+        .map_err(|_| "TIMEOUT")?
+        .map_err(|_| "INVALID_RESPONSE")?;
+    Ok((status.success(), out, err))
+}
+
+pub(crate) fn valid_gh(account: &str) -> bool {
+    (1..=39).contains(&account.len())
+        && !account.starts_with('-')
+        && !account.ends_with('-')
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub(crate) async fn bind_gh(cmd: &mut tokio::process::Command, account: &str) -> Result<()> {
+    if account.is_empty() {
+        return Ok(());
+    }
+    if !valid_gh(account) {
+        return Err("GH_ACCOUNT");
+    }
+    let (success, out, _) = capture(
+        "gh",
+        profiles::DEFAULT,
+        &["auth", "token", "--hostname", "github.com", "-u", account],
+        4,
+    )
+    .await?;
+    let token = out.trim();
+    if !success || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("GH_ACCOUNT");
+    }
+    cmd.env_remove("GITHUB_TOKEN").env("GH_TOKEN", token);
+    Ok(())
 }
 
 // Only publish complete, allowlisted authorization links. Never join two streams.
@@ -191,9 +258,53 @@ fn link(provider: &str, bytes: &[u8]) -> Option<String> {
     }
     None
 }
+fn device_login(bytes: &[u8]) -> Option<(String, String)> {
+    // Codex may wrap both lines in ANSI colors. Only accept whole lines,
+    // with a fixed origin/path and the separate, short device code.
+    let output = std::str::from_utf8(bytes).ok()?;
+    let mut chars = output.chars().peekable();
+    let mut clean = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.next_if_eq(&'[').is_some() {
+            while chars.next_if(|c| c.is_ascii_digit() || *c == ';').is_some() {}
+            chars.next_if_eq(&'m')?;
+        } else {
+            clean.push(ch);
+        }
+    }
+    let mut url = None;
+    let mut code = None;
+    for line in clean
+        .split_inclusive('\n')
+        .filter(|s| s.ends_with('\n'))
+        .map(str::trim)
+    {
+        if matches!(
+            line,
+            "https://auth.openai.com/codex/device" | "https://chatgpt.com/codex/device"
+        ) {
+            url = Some(line);
+        }
+        if let Some((left, right)) = line.split_once('-') {
+            if [left, right].iter().all(|part| {
+                (4..=5).contains(&part.len())
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            }) {
+                code = Some(line);
+            }
+        }
+    }
+    Some((url?.to_owned(), code?.to_owned()))
+}
 impl Login {
     fn view(&self) -> Value {
-        json!({"id":self.id,"provider":self.provider,"profile":self.profile,"state":self.state,"url":self.link})
+        let mut view = json!({"id":self.id,"provider":self.provider,"profile":self.profile,"state":self.state,"url":self.link});
+        if self.device_auth && self.state == "pending" {
+            view["deviceCode"] = json!(self.device_code);
+        }
+        view
     }
     fn active(&self) -> bool {
         matches!(
@@ -204,6 +315,9 @@ impl Login {
 }
 impl Accounts {
     pub async fn request(&self, v: Value) -> Result<Value> {
+        self.request_as("", v).await
+    }
+    pub(crate) async fn request_as(&self, owner: &str, v: Value) -> Result<Value> {
         let action = v["action"].as_str().ok_or("INVALID_INPUT")?;
         let provider = v["provider"].as_str().unwrap_or("");
         let profile = match v.get("profile") {
@@ -240,16 +354,29 @@ impl Accounts {
         }
         let mut slot = self.login.lock().map_err(|_| "STATE")?;
         if matches!(action, "start" | "install") {
-            if slot.as_ref().is_some_and(Login::active) {
+            if let Some(job) = slot.as_ref().filter(|job| job.active()) {
+                if action == "start"
+                    && !owner.is_empty()
+                    && owner == job.owner
+                    && job.provider == provider
+                    && job.profile == profile
+                    && matches!(job.state, "pending" | "submitted")
+                    && job.device_auth == (provider == "codex" && v["deviceAuth"] == true)
+                {
+                    return Ok(job.view());
+                }
                 return Err("LOGIN_BUSY");
             }
             let (tx, rx) = mpsc::channel(2);
             let mut job = Login {
                 id: Uuid::new_v4().to_string(),
+                owner: owner.to_owned(),
                 provider: provider.to_owned(),
                 profile: profile.to_owned(),
                 state: "pending",
                 link: None,
+                device_auth: provider == "codex" && v["deviceAuth"] == true,
+                device_code: None,
                 tx,
             };
             if action == "install" {
@@ -261,6 +388,7 @@ impl Accounts {
                 tokio::spawn(install_cli(install, self.login.clone(), rx));
             } else {
                 let args: &[&str] = match provider {
+                    "codex" if job.device_auth => &["login", "--device-auth"],
                     "codex" => &["login"],
                     "claude" => &["auth", "login"],
                     "anti" => &["acp", "--login"],
@@ -276,7 +404,11 @@ impl Accounts {
         let Some(job) = slot.as_mut() else {
             return Err("LOGIN_EXPIRED");
         };
-        if v["id"] != job.id || provider != job.provider || profile != job.profile {
+        if owner != job.owner
+            || v["id"] != job.id
+            || provider != job.provider
+            || profile != job.profile
+        {
             return Err("LOGIN_EXPIRED");
         }
         match action {
@@ -286,6 +418,7 @@ impl Accounts {
                     .try_send(Action::Cancel)
                     .map_err(|_| "LOGIN_EXPIRED")?;
                 job.link = None;
+                job.device_code = None;
                 job.state = "cancelling";
             }
             "code" if job.state == "pending" && job.link.is_some() && provider != "codex" => {
@@ -357,7 +490,14 @@ async fn run(
             if buf.len() > 65536 {
                 break "failed";
             }
-            job.link = link(&job.provider, buf);
+            if job.device_auth {
+                if let Some((url, code)) = device_login(buf) {
+                    job.link = Some(url);
+                    job.device_code = Some(code);
+                }
+            } else {
+                job.link = link(&job.provider, buf);
+            }
             if job.link.is_some() {
                 out.clear();
                 err.clear()
@@ -375,6 +515,7 @@ async fn run(
                 state
             };
             job.link = None;
+            job.device_code = None;
         }
     }
 }
@@ -411,5 +552,68 @@ async fn install_cli(
                 state
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_the_initiating_browser_can_poll_a_login() {
+        let accounts = Accounts::default();
+        let (tx, _rx) = mpsc::channel(1);
+        *accounts.login.lock().unwrap() = Some(Login {
+            id: "fixture".into(),
+            owner: "first".into(),
+            provider: "codex".into(),
+            profile: "default".into(),
+            state: "pending",
+            link: Some("https://auth.openai.com/codex/device".into()),
+            device_auth: true,
+            device_code: Some("ABCD-1234".into()),
+            tx,
+        });
+        let status = json!({"action":"status","provider":"codex","id":"fixture"});
+        assert_eq!(
+            accounts.request_as("second", status.clone()).await,
+            Err("LOGIN_EXPIRED")
+        );
+        assert_eq!(accounts.request(status.clone()).await, Err("LOGIN_EXPIRED"));
+        assert_eq!(
+            accounts.request_as("first", status).await.unwrap()["deviceCode"],
+            "ABCD-1234"
+        );
+    }
+
+    #[test]
+    fn device_auth_only_returns_verified_complete_lines() {
+        let text = b"\x1b[36mhttps://auth.openai.com/codex/device\x1b[0m\n  A7BC-12345\n";
+        assert_eq!(
+            device_login(text),
+            Some((
+                "https://auth.openai.com/codex/device".into(),
+                "A7BC-12345".into()
+            ))
+        );
+        assert!(device_login(&text[..text.len() - 1]).is_none());
+        assert!(
+            device_login(b"https://auth.openai.com.attacker/codex/device\nA7BC-12345\n").is_none()
+        );
+        assert!(device_login(b"https://auth.openai.com/codex/device\nABCD-EFGH extra\n").is_none());
+    }
+    #[test]
+    fn failed_or_ambiguous_cli_checks_never_imply_login() {
+        assert_eq!(
+            classify("claude", false, r#"{"loggedIn":true}"#, ""),
+            "unknown"
+        );
+        assert_eq!(classify("codex", true, "", "Not logged in"), "signedOut");
+        assert_eq!(
+            classify("codex", true, "", "Logged in using ChatGPT"),
+            "connected"
+        );
+        assert_eq!(classify("anti", true, "Model\tName", ""), "unknown");
+        assert_eq!(classify("anti", true, "demo\tDemo", ""), "models");
     }
 }

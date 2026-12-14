@@ -1,0 +1,422 @@
+//! Original Studio HTTP contracts over native, project-scoped stores. Only
+//! installed, locally authenticated clients can reach this module.
+pub(crate) mod accounts;
+pub(crate) mod devtools;
+pub(crate) mod events;
+pub(crate) mod integrations;
+pub(crate) mod media;
+pub(crate) mod projects;
+pub(crate) mod recovery;
+pub(crate) mod rooms;
+mod storage;
+pub(crate) mod workflow;
+
+use crate::{
+    Result,
+    accounts::Accounts,
+    projects::{Project, Projects},
+    web::{Reply, reply},
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub(crate) struct Call<'a> {
+    pub owner: &'a str,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub room: &'a str,
+    pub action: &'a str,
+    pub range: &'a str,
+    pub body: &'a Value,
+    pub projects: &'a Projects,
+    pub entry: &'a Project,
+    pub accounts: &'a Accounts,
+    pub root: &'a Path,
+}
+
+// A protected folder may wait indefinitely for a macOS access dialog.
+// Keep optional filesystem reads off the current-thread HTTP runtime. No
+// project mutex, write or external process may be captured by these jobs.
+// Detached bounded readers also cannot block runtime shutdown on that dialog.
+pub(crate) async fn project_read<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let permit = PERMITS.try_acquire().map_err(|_| "PROJECT_ACCESS")?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("quorum-project-read".into())
+        .spawn(move || {
+            let _permit = permit;
+            let _ = send.send(read());
+        })
+        .map_err(|_| "PROJECT_ACCESS")?;
+    tokio::time::timeout(std::time::Duration::from_secs(4), receive)
+        .await
+        .map_err(|_| "PROJECT_ACCESS")?
+        .map_err(|_| "STATE")?
+}
+
+fn decode(text: &str) -> String {
+    super::decode_id(&text.replace('+', " ")).unwrap_or_default()
+}
+pub(crate) fn param(query: &str, key: &str) -> String {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(k, v)| (decode(k) == key).then(|| decode(v)))
+        .unwrap_or_default()
+}
+impl Call<'_> {
+    fn param(&self, name: &str) -> String {
+        param(self.query, name)
+    }
+}
+pub(crate) fn downloadable(path: &str, query: &str) -> bool {
+    if path.starts_with("/api/captures/") {
+        return true;
+    }
+    if path == "/api/storage/export" || path.starts_with("/api/storage/backups/") {
+        return true;
+    }
+    path.strip_prefix("/api/rooms/")
+        .and_then(|s| s.split_once('/'))
+        .is_some_and(|(_, action)| {
+            (action == "mail" && query.split('&').any(|v| v.starts_with("preview=")))
+                || action == "events"
+                || ["attachments/", "mail/", "captures/", "images/", "videos/"]
+                    .iter()
+                    .any(|p| action.starts_with(p))
+        })
+}
+
+fn fail(code: &str) -> Reply {
+    let (status, msg) = match code {
+        "ROOM_NOT_FOUND" => (404, "이 세션을 찾지 못했습니다. 목록을 새로고침하세요."),
+        "UNKNOWN_ROUTE" => (404, "이 기능은 현재 호스트에서 지원하지 않습니다."),
+        "PROJECT_ACCESS" => (
+            503,
+            "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
+        ),
+        "PROJECT_MISSING" => (409, "이 호스트에 등록된 프로젝트를 선택하세요."),
+        "EDIT_DISABLED" => (
+            403,
+            "이 프로젝트에는 편집 권한이 없습니다. 편집을 허용한 프로젝트에서 실행하세요.",
+        ),
+        "PREREQUISITES_BLOCKED" => (
+            409,
+            "선행 작업이 완료되지 않았습니다. 프로젝트 현황에서 확인하세요.",
+        ),
+        "OUTPUT_CHANGED" => (
+            409,
+            "결과 파일이 달라졌습니다. 변경 내용을 다시 확인하세요.",
+        ),
+        "WRONG_PROJECT" => (409, "현재 세션과 일치하는 프로젝트 폴더를 선택하세요."),
+        "CUSTOM_CHANGED" => (
+            409,
+            "MCP 설정이 달라졌습니다. 설정을 확인한 뒤 다시 연결하세요.",
+        ),
+        "CUSTOM_CONFIRM" => (403, "MCP 연결 대상을 확인하고 다시 시도하세요."),
+        "PROFILE_DIR" => (
+            400,
+            "홈 폴더 안에 본인만 접근할 수 있는 전용 설정 폴더를 지정하세요.",
+        ),
+        "PROFILE_ACTIVE" => (409, "사용 중인 계정입니다. 다른 계정으로 전환하세요."),
+        "APPROVAL_EXPIRED" => (409, "이미 처리했거나 만료된 승인 요청입니다."),
+        "REMOTE_LIMIT" => (
+            409,
+            "원격 기기는 최대 50대까지 등록할 수 있습니다. 사용하지 않는 기기를 해제하세요.",
+        ),
+        "REMOTE_URL" => (400, "원격 접속에 사용할 HTTPS 주소를 확인하세요."),
+        "REMOTE_TOKEN" => (400, "고정 터널 주소와 토큰을 확인하세요."),
+        "REMOTE_SERVE" => (409, "원격 접속용 포트 4388과 터널 연결을 확인하세요."),
+        "REMOTE_CONFIG" => (409, "저장한 원격 연결 설정을 확인하세요."),
+        "REMOTE_RATE_LIMIT" => (
+            429,
+            "Cloudflare가 임시 주소 발급을 제한했습니다. 잠시 후 다시 시도하거나 고정 터널 또는 Tailscale을 사용하세요.",
+        ),
+        "REMOTE_INSTALL" => (
+            400,
+            "cloudflared를 설치하지 못했습니다. Homebrew 상태를 확인하거나 직접 설치한 뒤 다시 시도하세요.",
+        ),
+        "BILLING_DATE" => (400, "결제일을 확인하세요."),
+        "LOGIN_EXPIRED" => (409, "로그인 요청이 만료됐습니다. 다시 연결하세요."),
+        "AUTOMATION_APPROVAL_REQUIRED" => {
+            (409, "이전 예약의 시간과 내용을 확인한 뒤 새로 등록하세요.")
+        }
+        "AUTOMATION_NOT_FOUND" => (404, "예약을 찾지 못했습니다."),
+        "AUTOMATIONS_DISABLED" => (409, "예약 실행이 꺼져 있습니다."),
+        "AUTOMATION_READ_ONLY" => (
+            403,
+            "작업·팀 예약은 편집 가능한 프로젝트에서 파일 수정에 동의한 뒤 등록하세요.",
+        ),
+        "LOGIN_BUSY" => (
+            409,
+            "계정 연결이 진행 중입니다. 연결이 끝나면 다시 시도하세요.",
+        ),
+        "LOGIN_CODE" => (400, "인증 코드를 다시 확인하세요."),
+        "PROFILE_MISSING" => (404, "등록된 계정을 선택하세요."),
+        "PROFILE_DUPLICATE" => (409, "이미 등록된 계정입니다."),
+        "PROFILE_NAME" => (400, "계정 이름을 확인하세요."),
+        "PROFILE_LIMIT" => (409, "등록 가능한 계정 수를 초과했습니다."),
+        "TASK_NOT_FOUND" => (404, "작업을 찾지 못했습니다. 세션을 새로고침하세요."),
+        "INVALID_PLAN" => (400, "실행 계획을 확인하세요."),
+        "PREVIEW_UNAVAILABLE" => (404, "미리 볼 파일이나 Blender 앱을 찾지 못했습니다."),
+        "UNSUPPORTED_PERMISSION" => (403, "이 호스트에서는 해당 권한을 지원하지 않습니다."),
+        "SOURCE_UNAVAILABLE" => (403, "프로젝트에서 이 파일을 열 수 없습니다."),
+        "CONFIRM_REQUIRED" => (409, "실행할 작업을 확인한 후 다시 시도하세요."),
+        "DIAGNOSTICS_UNAVAILABLE" => (409, "이 파일을 검사할 도구가 없습니다."),
+        "NO_CHANGES" => (409, "저장할 변경 사항이 없습니다."),
+        "GIT_IDENTITY" => (409, "Git 사용자 이름과 이메일을 설정하세요."),
+        "GIT_COMMIT" => (409, "커밋에 실패했습니다. 저장소 상태를 확인하세요."),
+        "GH_BRANCH" | "GH_REMOTE" => (409, "현재 브랜치와 원격 저장소를 확인하세요."),
+        "GH_PUSH" => (409, "원격 저장소에 변경 사항을 올리지 못했습니다."),
+        "GH_CREATE" | "GH_CREATE_AFTER_PUSH" | "GH_URL" => (
+            409,
+            "PR을 확인하지 못했습니다. 다시 시도하기 전에 GitHub에서 생성 여부를 확인하세요.",
+        ),
+        "WORKTREE_GRANT" | "WORKTREE_UNMERGED" | "WORKTREE_PENDING" => {
+            (409, "작업 사본의 권한과 병합 상태를 확인하세요.")
+        }
+        "REVIEW_BLOCKED" => (409, "리뷰 결과를 확인하고 문제를 해결하세요."),
+        "UNDO_GIT_CHANGED" => (
+            409,
+            "Git 커밋이나 스테이징 상태가 달라졌습니다. 마지막 커밋과 작업 폴더를 확인하세요.",
+        ),
+        "UNDO_CONFLICT" | "UNDO_PARTIAL" => (
+            409,
+            "일부 변경을 되돌릴 수 없습니다. 현재 파일 내용을 확인하세요.",
+        ),
+        "PROJECT_OVERLAP" => (
+            409,
+            "기존 프로젝트 또는 데이터 폴더와 겹치지 않는 폴더를 선택하세요.",
+        ),
+        "BUSY"
+        | "STALE_RUN"
+        | "STALE_PLAN"
+        | "NOT_RUNNING"
+        | "PENDING_DEPENDENCIES"
+        | "AMBIGUOUS_TASK" => (
+            409,
+            "다른 작업이 진행 중이거나 실행 상태가 바뀌었습니다. 작업 상태를 확인하세요.",
+        ),
+        "BACKUP_BUDGET" => (503, "복구 기록의 저장 한도에 도달했습니다."),
+        "SAVE_FAILED" | "ENOSPC" => (
+            503,
+            "저장하지 못했습니다. 저장 공간과 폴더 권한을 확인하세요.",
+        ),
+        "AUTH" => (401, "이 브라우저를 다시 연결하세요."),
+        "LOGIN_REQUIRED" => (
+            409,
+            "연결된 에이전트가 없습니다. 계정을 연결한 뒤 다시 시도하세요.",
+        ),
+        "METHOD" => (405, "지원하지 않는 요청 방식입니다."),
+        "INVALID_INPUT" => (400, "입력 내용을 확인하세요."),
+        "TERMINAL_BLOCKED" | "FORBIDDEN" | "PERMISSION_REQUIRED" => {
+            (403, "실행 권한을 확인하세요.")
+        }
+        _ => (400, code),
+    };
+    reply(
+        status,
+        "application/json",
+        json!({"error":msg,"code":code}).to_string(),
+    )
+}
+
+async fn dispatch(c: &Call<'_>) -> Result<Value> {
+    if let Some(response) = accounts::route(c).await {
+        return response;
+    }
+    if let Some(response) = projects::route(c).await {
+        return response;
+    }
+    if let Some(response) = integrations::route(c).await {
+        return response;
+    }
+    if let Some(response) = devtools::route(c).await {
+        return response;
+    }
+    if let Some(response) = media::route(c).await {
+        return response;
+    }
+    if let Some(response) = workflow::route(c).await {
+        return response;
+    }
+    if let Some(response) = rooms::route(c).await {
+        return response;
+    }
+    if let Some(response) = storage::route(c).await {
+        return response;
+    }
+    Err("UNKNOWN_ROUTE")
+}
+
+pub(crate) struct Request<'a> {
+    pub last_event_id: Option<u64>,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub range: &'a str,
+    pub body: &'a Value,
+    pub projects: &'a Arc<Projects>,
+    pub accounts: &'a Accounts,
+    pub host: &'a crate::installed::Host,
+    pub pass: &'a str,
+    pub active_device: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub key: &'a str,
+    pub version: &'a str,
+}
+impl Request<'_> {
+    fn resolve(&self, id: &str, root: &Path) -> Result<Arc<Project>> {
+        if !id.is_empty() {
+            let mut found = None;
+            for p in self.projects.entries()? {
+                let matches = p.app.lock().map_err(|_| "STATE")?.data["rooms"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|v| v["id"] == id));
+                if matches {
+                    if found.is_some() {
+                        return Err("AMBIGUOUS_ROOM");
+                    }
+                    found = Some(p);
+                }
+            }
+            return found.ok_or("ROOM_NOT_FOUND");
+        }
+        if self.method == "POST" && self.path == "/api/rooms" {
+            let ws = self.body["workspace"].as_str().unwrap_or("").trim();
+            let target = if ws.is_empty() {
+                root.parent().ok_or("PROJECT_MISSING")?.join("general")
+            } else if let Some(s) = ws.strip_prefix("~/") {
+                PathBuf::from(std::env::var_os("HOME").ok_or("PROJECT_MISSING")?).join(s)
+            } else {
+                PathBuf::from(ws)
+            };
+            if !target.is_absolute() {
+                return Err("PROJECT_MISSING");
+            }
+            for p in self.projects.entries()? {
+                if p.app.lock().map_err(|_| "STATE")?.project() == target {
+                    return Ok(p);
+                }
+            }
+            return Err("PROJECT_MISSING");
+        }
+        self.projects.resolve(None)
+    }
+
+    pub async fn serve(self) -> Reply {
+        let Some(root) = self.host.browsers.parent() else {
+            return fail("HOST_DIR");
+        };
+        if !matches!(self.method, "GET" | "POST") {
+            return fail("METHOD");
+        }
+        #[cfg(target_os = "macos")]
+        if self.method == "POST" && self.path == "/api/projects/choose" {
+            return match self.projects.choose_installed(root, self.body).await {
+                Ok(v) => reply(200, "application/json", v.to_string()),
+                Err("CANCELLED") => reply(200, "application/json", r#"{"cancelled":true}"#),
+                Err(code) => fail(code),
+            };
+        }
+        let (id, action) = self
+            .path
+            .strip_prefix("/api/rooms/")
+            .map(|s| s.split_once('/').unwrap_or((s, "")))
+            .unwrap_or(("", ""));
+        let Ok(room) = super::decode_id(id) else {
+            return fail("INVALID_INPUT");
+        };
+        if room.contains(['/', '\0']) || (room.is_empty() && self.path.starts_with("/api/rooms/")) {
+            return fail("ROOM_NOT_FOUND");
+        }
+        let entry = match self.resolve(&room, root) {
+            Ok(p) => p,
+            Err(e) => return fail(e),
+        };
+        let c = Call {
+            method: self.method,
+            path: self.path,
+            owner: self.pass.split('.').nth(1).unwrap_or(""),
+            query: self.query,
+            range: self.range,
+            body: self.body,
+            projects: self.projects,
+            entry: &entry,
+            accounts: self.accounts,
+            root,
+            room: &room,
+            action,
+        };
+        if self.method == "GET" && action == "events" {
+            return events::open(&self, entry, room);
+        }
+        if self.method == "GET" {
+            if let Some(res) = media::binary(&c).await {
+                return res;
+            }
+            if let Some(res) = storage::download(&c) {
+                return res;
+            }
+        }
+        match dispatch(&c).await {
+            Ok(value) => {
+                let status = match (c.method, c.path, c.action) {
+                    (
+                        "POST",
+                        "/api/accounts/codex/profiles"
+                        | "/api/accounts/claude/profiles"
+                        | "/api/rooms"
+                        | "/api/projects/followup-schedule"
+                        | "/api/remote/pair-code"
+                        | "/api/projects/transfer-plan",
+                        _,
+                    )
+                    | ("POST", _, "attachments" | "automations") => 201,
+                    ("POST", "/api/projects/resume" | "/api/mcp/blender/preview", _) => 202,
+                    (
+                        "POST",
+                        _,
+                        "messages" | "message" | "approve-plan" | "retry-task" | "retry-message"
+                        | "steer" | "continue",
+                    ) => 202,
+                    _ => 200,
+                };
+                reply(status, "application/json", value.to_string())
+            }
+            Err("AMBIGUOUS_TASK") => reply(
+                409,
+                "application/json",
+                workflow::continuation(&c).to_string(),
+            ),
+            Err(e) => fail(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocked_project_lookup_cannot_stall_an_unrelated_request() {
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, permission) = std::sync::mpsc::channel();
+        let pending = tokio::spawn(project_read(move || {
+            let _ = entered.send(());
+            permission
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .map_err(|_| "STALL")
+        }));
+        started.await.unwrap();
+        let other = project_read(|| Ok(42)).await;
+        assert_eq!(other, Ok(42));
+        release.send(()).unwrap();
+        assert_eq!(pending.await.unwrap(), Ok(()));
+    }
+}

@@ -3,7 +3,41 @@
 // authUrl()로 읽기 표(qa=)를 붙입니다. 토큰은 이 출처(주소+포트)의 localStorage에만 두어 다른 포트의 페이지가 읽지 못합니다.
 const storageKey = 'quorum.localAuth.v1';
 const authListeners = new Set();
-let credentials = loadCredentials();
+// A studio tab uses the remote host's HttpOnly cookie. Never load or mutate
+// browser pairing credentials, even before its bootstrap module runs.
+export const studioPage = globalThis.location?.pathname === '/studio';
+let studioMarker = '';
+let credentials = studioPage ? null : loadCredentials();
+let nativeSession = false;
+
+export function startStudioSession(deviceId) {
+  if (!studioPage || studioMarker || typeof deviceId !== 'string' || !/^[a-f0-9]{32}$/u.test(deviceId)) {
+    throw Error('원격 기기 정보를 확인할 수 없습니다.');
+  }
+  studioMarker = 'studio.' + deviceId;
+}
+
+// Installed Rust uses the same client but never replaces the legacy browser
+// entry. Only requests with the full browser credential can obtain a read pass.
+export async function startNativeSession(token) {
+  if (studioPage) return false;
+  const response = await fetch('/api/local-auth/status', {
+    headers: { 'x-quorum-auth': token, 'x-quorum-classic': '1' },
+    credentials: 'omit', redirect: 'error',
+  });
+  if (!response.ok) throw Error('브라우저 연결 상태를 확인할 수 없습니다.');
+  const result = await response.json();
+  if (!result.authenticated || !result.ticket) return false;
+  nativeSession = true;
+  credentials = { token, ticket: result.ticket };
+  probe = Promise.resolve(false);
+  return true;
+}
+
+export async function refreshNativeSession() {
+  if (studioPage) return (await api('/api/remote/status')).isRemoteClient === true;
+  return nativeSession && startNativeSession(credentials.token);
+}
 
 function loadCredentials() {
   try {
@@ -18,11 +52,13 @@ export function hasLocalCredentials() {
 }
 
 export function saveLocalCredentials({ token, ticket }) {
+  if (studioPage) return;
   credentials = { token, ticket };
   try { localStorage.setItem(storageKey, JSON.stringify(credentials)); } catch {}
 }
 
 export function clearLocalCredentials() {
+  if (studioPage) return;
   credentials = null;
   try { localStorage.removeItem(storageKey); } catch {}
 }
@@ -40,6 +76,15 @@ function announceLocalAuth() {
 
 // 같은 출처의 /api GET 주소에 읽기 표를 붙입니다. 다른 주소(data:, blob:, 외부)는 그대로 둡니다.
 export function authUrl(path) {
+  if (studioPage) {
+    if (!studioMarker || typeof path !== 'string' || !path.startsWith('/api/')) return path;
+    const url = new URL(path, location.origin);
+    const media = /^\/api\/(?:captures\/.+|rooms\/[^/]+\/(?:events|(?:attachments|mail|captures|images|videos)\/.+))$/u;
+    const preview = /^\/api\/rooms\/[^/]+\/mail$/u.test(url.pathname) && url.searchParams.has('preview');
+    if (url.origin !== location.origin || !(media.test(url.pathname) || preview)) return path;
+    url.searchParams.set('qa', studioMarker);
+    return url.pathname + url.search + url.hash;
+  }
   if (!credentials?.ticket || typeof path !== 'string' || !path.startsWith('/api/')) return path;
   return path + (path.includes('?') ? '&' : '?') + 'qa=' + encodeURIComponent(credentials.ticket);
 }
@@ -64,22 +109,71 @@ function localAuthError() {
   return Object.assign(Error('이 창을 Quorum에 연결해야 합니다.'), { status: 401, localAuthRequired: true });
 }
 
+// The installed host grants a dedicated Chrome profile only to a direct
+// /work in the main conversation. Never upgrade an automatic turn to a write.
+export function nativeBrowserAvailable(room) {
+  return Boolean(!studioPage && room?.nativeBrowserAvailable === true && room.nativeEditable === true
+    && room.workspace && !room.demo);
+}
+
+const otherWorkScopes = ['taskId', 'fromRoom', 'worktree', 'automationId', 'followupId', 'planId', 'mailId', 'mailCall', 'retry', 'mcp', 'remote', 'preset'];
+
+export function nativeBrowserRequest(room, request) {
+  return nativeBrowserAvailable(room) && room.computerUse === true
+    && request.mode === 'work' && !request.isolate && request.write !== false
+    && otherWorkScopes.every(key => request[key] === undefined)
+    && typeof request.text === 'string' && request.text.trim() !== '' && !request.text.trimStart().startsWith('/');
+}
+
 export async function api(path, data, options = {}) {
-  if (!path.startsWith('/api/local-auth/') && await needsLocalConnect()) {
+  if (studioPage) {
+    const url = new URL(path, location.origin);
+    if (!studioMarker || !path.startsWith('/api/') || url.origin !== location.origin ||
+        !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/local-auth/')) {
+      throw Object.assign(Error('이 요청은 원격 세션에서 사용할 수 없습니다.'), { status: 403 });
+    }
+  } else if (!path.startsWith('/api/local-auth/') && await needsLocalConnect()) {
     announceLocalAuth();
     throw localAuthError();
   }
   const method = options.method || (data === undefined ? 'GET' : 'POST');
   const hasBody = data !== undefined && data !== null;
   const headers = {};
+  const pairing = globalThis.window?.quorumNativeClassic && /^\/api\/local-auth\/(request|redeem)$/u.test(path);
+  if (studioPage) headers['x-quorum-auth'] = studioMarker;
+  if (studioPage || nativeSession || pairing) {
+    headers['x-quorum-classic'] = '1';
+    if (nativeSession && method === 'POST' && path === '/api/preferences/notify'
+        && data?.osNotify === true && options.nativeNotifyConsent === true) {
+      data = { ...data, nativeNotifyConsent: true, nativeNotifyLocale: options.nativeNotifyLocale };
+    }
+    if (method === 'POST' && path.endsWith('/terminal') && data?.command) {
+      if (!confirm('현재 프로젝트에서 다음 명령을 실행할까요?\n\n' + data.command)) {
+        throw Error('명령 실행을 취소했습니다.');
+      }
+      data = { ...data, confirmed: true };
+    }
+  }
   if (hasBody) headers['content-type'] = 'application/json';
-  if (credentials?.token) headers['x-quorum-auth'] = credentials.token;
+  if (!pairing && credentials?.token) headers['x-quorum-auth'] = credentials.token;
   const response = await fetch(path, {
     method,
     headers,
+    ...(studioPage ? { credentials: 'same-origin', redirect: 'error', cache: 'no-store' } : {}),
+    ...(nativeSession || pairing ? { redirect: 'error', credentials: 'omit' } : {}),
     ...(hasBody ? { body: JSON.stringify(data) } : {}),
   });
   const result = await response.json().catch(() => ({}));
+  if (studioPage && (response.status === 401 || (response.status === 403 && result?.error === 'AUTH'))) {
+    if (studioMarker) {
+      studioMarker = '';
+      location.replace('/');
+    }
+    throw Object.assign(Error('원격 세션이 끝났습니다.'), { status: 401 });
+  }
+  if (nativeSession && response.status === 401) {
+    throw Object.assign(Error('브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.'), {status: 401});
+  }
   if (response.status === 401 && result?.localAuthRequired) {
     clearLocalCredentials();
     probe = Promise.resolve(true);
@@ -90,6 +184,6 @@ export async function api(path, data, options = {}) {
     location.reload();
     throw Object.assign(Error(result.error || '원격 기기 인증이 필요합니다.'), { status: 401 });
   }
-  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, continuation: result.continuation });
+  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, code: result.code, continuation: result.continuation });
   return result;
 }

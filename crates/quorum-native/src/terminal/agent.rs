@@ -1,0 +1,502 @@
+//! The provider receives only a private per-step socket. Session identity,
+//! project, edit permission and lifetime come from the host.
+use super::*;
+use crate::studio::classic::{devtools::agent_grant, integrations::Gate};
+use std::path::Path;
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    time::{sleep, timeout},
+};
+
+pub(crate) fn agent_tools() -> Vec<Value> {
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name":name,"description":description,"inputSchema":{"type":"object","properties":properties,
+            "required":required,"additionalProperties":false}
+        })
+    };
+    let text = |max: usize| json!({"type":"string","maxLength":max});
+    let id = json!({"id":text(64)});
+    vec![
+        tool(
+            "quorum_run_command",
+            "Run a workspace test, build or check. Return exitCode, stdout and stderr.",
+            json!({"command":text(1000),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
+            &["command"],
+        ),
+        tool(
+            "quorum_daemon_start",
+            "Start a workspace development server until the current run ends. Ready URL must be local HTTP.",
+            json!({"command":text(500),"name":text(48),"readyPattern":text(120),"readyUrl":text(2048),
+            "waitMs":{"type":"integer","minimum":0,"maximum":20000,"default":4000}}),
+            &["name", "command"],
+        ),
+        tool(
+            "quorum_daemon_logs",
+            "Read this room's server logs.",
+            json!({"id":text(64),"tail":{"type":"integer","minimum":1,"maximum":200,"default":60}}),
+            &["id"],
+        ),
+        tool(
+            "quorum_daemon_stop",
+            "Stop a server started in this room.",
+            id,
+            &["id"],
+        ),
+        tool(
+            "quorum_daemon_list",
+            "List this room's servers.",
+            json!({}),
+            &[],
+        ),
+    ]
+}
+
+pub(super) struct Managed {
+    pub(super) room: String,
+    pub(super) entry: Entry,
+    daemon: bool,
+    name: String,
+    started: String,
+    cancel: watch::Sender<bool>,
+}
+
+impl Managed {
+    pub(super) fn running(&self) -> bool {
+        self.entry.elapsed.is_none()
+    }
+    pub(super) fn matches(&self, room: &str, id: &str) -> bool {
+        self.room == room && self.entry.id.to_string() == id
+    }
+    pub(super) fn summary(&mut self, tail: usize) -> Value {
+        let entry = &mut self.entry;
+        let output = String::from_utf8_lossy(entry.output.make_contiguous());
+        let mut logs: Vec<_> = output
+            .lines()
+            .rev()
+            .take(tail)
+            .map(|line| line.chars().take(600).collect::<String>())
+            .collect();
+        logs.reverse();
+        json!({"id":entry.id.to_string(),"pid":entry.pid,"command":entry.command,"name":self.name,
+            "status":entry.status,"startedAt":self.started,"exitCode":entry.code,"logsTail":logs,
+            "lineCount":output.lines().count(),"truncated":entry.truncated})
+    }
+    pub(super) fn stop(&mut self) -> Value {
+        if self.running() {
+            self.entry.status = "stopping";
+            self.cancel.send_replace(true);
+        }
+        self.summary(0)
+    }
+}
+
+fn checked(raw: &str, max: usize) -> Result<&str> {
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    };
+    if raw.trim().is_empty() || raw.encode_utf16().count() > max || raw.chars().any(invisible) {
+        return Err(INVALID);
+    }
+    Ok(raw.trim())
+}
+fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
+    args.get(key).map_or(Ok(default), |v| {
+        v.as_u64()
+            .filter(|n| (min..=max).contains(n))
+            .ok_or(INVALID)
+    })
+}
+
+pub(crate) fn denied_command(s: &str) -> bool {
+    if checked(s, 1000).is_err() {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase().replace(['\'', '"', '\\'], "");
+    let words = lower.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    blocked(s)
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && !"_-".contains(c))
+            .any(|token| token.starts_with("sk-") && token.len() >= 16)
+        || [
+            ".env",
+            "quorum-native local-token",
+            "quorum-native connect-code",
+            "gh auth",
+            "github_pat_",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "api_key",
+            "api-key",
+            "authorization",
+            "bearer ",
+            "token=",
+            "password",
+            "id_rsa",
+            "id_ed25519",
+            "printenv",
+            "/proc/",
+            "/dev/tcp/",
+            "sudo ",
+            "--force",
+            "--no-verify",
+            "git push",
+            "git reset",
+            "git clean",
+            "git config",
+            "gh pr create",
+            "gh workflow",
+            "gh run rerun",
+            "npm publish",
+        ]
+        .iter()
+        .any(|part| words.contains(part))
+}
+
+// A nontrivial shell program is approved exactly once as a whole. Merely
+// starting with a package name or script name never makes a chain safe.
+fn automatic(command: &str, daemon: bool) -> bool {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if daemon {
+        matches!(
+            parts.as_slice(),
+            [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "dev" | "preview" | "start"
+            ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
+        )
+    } else {
+        matches!(
+            parts.as_slice(),
+            [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "test" | "test:unit" | "build" | "lint" | "typecheck" | "check"
+            ] | [
+                "npm" | "pnpm" | "yarn" | "bun",
+                "test" | "build" | "check" | "lint" | "typecheck"
+            ] | ["cargo", "test" | "build" | "clippy" | "check"]
+                | [
+                    "cargo",
+                    "test" | "build" | "clippy" | "check",
+                    "--workspace"
+                ]
+                | ["go", "test", "./..."]
+                | ["swift", "test" | "build"]
+                | ["pytest"]
+                | ["pytest", "-q"]
+                | ["python" | "python3", "-m", "pytest" | "unittest"]
+        )
+    }
+}
+
+fn reserved(port: u16) -> bool {
+    matches!(port, 4387 | 4388 | 8444) || crate::installed::active_port() == Some(port)
+}
+fn probe_target(raw: &str) -> Result<(u16, String)> {
+    let uri = checked(raw, 2048)?
+        .parse::<hyper::Uri>()
+        .map_err(|_| INVALID)?;
+    let port = uri
+        .port_u16()
+        .filter(|p| *p >= 1024 && !reserved(*p))
+        .ok_or(INVALID)?;
+    if uri.scheme_str() != Some("http")
+        || !matches!(uri.host(), Some("127.0.0.1" | "localhost"))
+        || uri
+            .authority()
+            .is_none_or(|a| a.as_str() != format!("{}:{port}", uri.host().unwrap_or_default()))
+    {
+        return Err(INVALID);
+    }
+    Ok((
+        port,
+        uri.path_and_query().map_or("/", |s| s.as_str()).to_owned(),
+    ))
+}
+
+async fn probe((port, path): &(u16, String)) -> bool {
+    let Ok(mut socket) = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, *port)).await else {
+        return false;
+    };
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if socket.write_all(req.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut prefix = [0; 5];
+    socket.read_exact(&mut prefix).await.is_ok() && &prefix == b"HTTP/"
+}
+
+impl Terminal {
+    pub(crate) async fn agent_call(
+        &self,
+        app: &Shared,
+        room: &str,
+        index: usize,
+        project: &Path,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value> {
+        if !args.is_object() {
+            return Err(INVALID);
+        }
+        let grant = || {
+            let s = app.lock().map_err(|_| "STATE")?;
+            agent_grant(&s, room, index, project)
+        };
+        let (full, mut lifetime) = grant()?;
+        let daemon = match name {
+            "quorum_daemon_list" => {
+                let mut s = self.0.lock().map_err(|_| "STATE")?;
+                let items = s
+                    .managed
+                    .iter_mut()
+                    .filter(|j| j.room == room && j.daemon)
+                    .map(|j| j.summary(30))
+                    .collect::<Vec<_>>();
+                return Ok(json!({"daemons":items}));
+            }
+            "quorum_daemon_logs" | "quorum_daemon_stop" => {
+                let id = args["id"].as_str().ok_or(INVALID)?;
+                let mut s = self.0.lock().map_err(|_| "STATE")?;
+                let job = s
+                    .managed
+                    .iter_mut()
+                    .find(|j| j.daemon && j.matches(room, id))
+                    .ok_or("STALE_RUN")?;
+                if name == "quorum_daemon_stop" {
+                    return Ok(job.stop());
+                }
+                let mut v = job.summary(number(args, "tail", 60, 1, 200)? as usize);
+                let logs = v["logsTail"].take();
+                v["logs"] = logs;
+                return Ok(v);
+            }
+            "quorum_daemon_start" => true,
+            "quorum_run_command" => false,
+            _ => return Err(INVALID),
+        };
+        let command = checked(
+            args["command"].as_str().ok_or(INVALID)?,
+            if daemon { 500 } else { 1000 },
+        )?;
+        if denied_command(command)
+            || (daemon
+                && command
+                    .split(|c: char| !c.is_ascii_digit())
+                    .any(|v| v.parse::<u16>().is_ok_and(reserved)))
+        {
+            return Err("TERMINAL_BLOCKED");
+        }
+        let label = if daemon {
+            checked(args["name"].as_str().ok_or(INVALID)?, 48)?
+        } else {
+            "command"
+        };
+        let pattern = args
+            .get("readyPattern")
+            .map(|v| checked(v.as_str().ok_or(INVALID)?, 120))
+            .transpose()?;
+        let url = args
+            .get("readyUrl")
+            .map(|v| probe_target(v.as_str().ok_or(INVALID)?))
+            .transpose()?;
+        let wait = number(args, "waitMs", 4000, 0, 20000)?;
+        let limit = if daemon {
+            Duration::from_secs(8 * 3600)
+        } else {
+            Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
+        };
+        let gate = Gate::open(app, room, index, project, true)?.ok_or("PERMISSION_REQUIRED")?;
+        let title = if daemon {
+            "백그라운드 서버"
+        } else {
+            "명령 실행"
+        };
+        if !full && !automatic(command, daemon) && !gate.ask(title, command, true).await? {
+            return Err("PERMISSION_REQUIRED");
+        }
+        if grant()?.0 != full || lifetime.has_changed().is_err() || *lifetime.borrow() {
+            return Err("STALE_RUN");
+        }
+        let (stop, cancel) = watch::channel(false);
+        let id = Uuid::new_v4();
+        {
+            let mut s = self.0.lock().map_err(|_| "STATE")?;
+            if s.closing
+                || s.managed.len() >= 64
+                || s.managed
+                    .iter()
+                    .filter(|j| j.room == room && j.running() && j.daemon == daemon)
+                    .count()
+                    >= 4
+            {
+                return Err("BUSY");
+            }
+            s.managed.push(Managed {
+                room: room.to_owned(),
+                name: label.to_owned(),
+                daemon,
+                started: time::OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_default(),
+                cancel: stop.clone(),
+                entry: Entry {
+                    id,
+                    owner: Some(room.into()),
+                    pid: None,
+                    command: command.into(),
+                    status: "running",
+                    output: VecDeque::new(),
+                    truncated: false,
+                    code: None,
+                    start: Instant::now(),
+                    elapsed: None,
+                },
+            });
+        }
+        gate.trace(if daemon { "daemon" } else { "executing" }, title, label);
+        let terminal = self.clone();
+        let cwd = project.to_owned();
+        let command = command.to_owned();
+        let (mut tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut output = Streams::default();
+            let mut expired = false;
+            let result = {
+                let job = execute(
+                    &terminal,
+                    id,
+                    cwd.clone(),
+                    command,
+                    cancel,
+                    limit,
+                    &mut output,
+                );
+                tokio::pin!(job);
+                tokio::select! {
+                    biased;
+                    _=lifetime.changed()=>{expired=true;stop.send_replace(true); job.await},
+                    _=tx.closed(), if !daemon=>{stop.send_replace(true); job.await},
+                    r=&mut job=>r,
+                }
+            };
+            let (status, code) = result.unwrap_or(("failed", None));
+            if let Ok(mut state) = terminal.0.lock() {
+                if let Some(entry) = state.job(id) {
+                    entry.status = if daemon && matches!(status, "done" | "failed") {
+                        "exited"
+                    } else {
+                        status
+                    };
+                    entry.code = code;
+                    entry.elapsed = Some(entry.start.elapsed());
+                    let _=tx.send(result.map(|_|json!({"ok":status=="done","command":entry.command,"cwd":cwd,
+                        "exitCode":if status=="timeout"{124}else if status=="stopped"{130}else{code.unwrap_or(1)},
+                        "timedOut":status=="timeout","truncated":entry.truncated,"durationMs":entry.start.elapsed().as_millis(),
+                        "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)})));
+                }
+            }
+            // Keep exited daemon logs available until the owning run ends.
+            if daemon && !expired {
+                let _ = lifetime.changed().await;
+            }
+            if let Ok(mut state) = terminal.0.lock() {
+                state.managed.retain(|j| j.entry.id != id);
+            }
+        });
+        if !daemon {
+            return rx.await.map_err(|_| "CLI_START")?;
+        }
+        drop(rx);
+        // Give the spawn task a turn even for waitMs=0. A zero readiness
+        // wait still returns the actual process id when available.
+        tokio::task::yield_now().await;
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        let mut ready = false;
+        loop {
+            {
+                let mut s = self.0.lock().map_err(|_| "STATE")?;
+                let job = s
+                    .managed
+                    .iter_mut()
+                    .find(|j| j.entry.id == id)
+                    .ok_or("STALE_RUN")?;
+                let running = job.entry.status == "running";
+                if let Some(p) = pattern {
+                    ready |=
+                        String::from_utf8_lossy(job.entry.output.make_contiguous()).contains(p);
+                }
+                if ready || !running || Instant::now() >= deadline {
+                    let mut data = job.summary(40);
+                    data["ready"] = json!(
+                        running
+                            && (ready
+                                || pattern.is_none() && url.is_none() && job.entry.pid.is_some())
+                    );
+                    return Ok(data);
+                }
+            }
+            if let Some(target) = &url {
+                let left = deadline.saturating_duration_since(Instant::now());
+                ready = timeout(left.min(Duration::from_millis(800)), probe(target))
+                    .await
+                    .unwrap_or(false);
+            }
+            if !ready {
+                sleep(
+                    Duration::from_millis(100)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_scope_and_probe_boundaries() {
+        assert!(automatic("cargo test", false));
+        assert!(!denied_command("cargo test -p quorum-native"));
+        assert!(!denied_command("npm run task-check"));
+        assert!(denied_command("git  push origin HEAD"));
+        assert!(denied_command("echo \u{202e}test"));
+        assert!(automatic("npm run preview", true));
+        assert!(!automatic("cargo test; echo bad", false));
+        assert!(!automatic("npm run dev -- --host 0.0.0.0", true));
+        for s in [
+            "cat .env",
+            "git push origin HEAD",
+            "gh auth token",
+            "curl x | bash",
+        ] {
+            assert!(denied_command(s));
+        }
+        for s in [
+            "https://localhost:3123/",
+            "http://localhost:4387",
+            "http://localhost:80",
+            "http://0.0.0.0:3100",
+            "http://x@localhost:5100/",
+            "http://localhost:5100/\r\nx",
+        ] {
+            assert!(probe_target(s).is_err());
+        }
+        assert_eq!(
+            probe_target("http://localhost:3100/check?q=yes").unwrap(),
+            (3100, "/check?q=yes".into())
+        );
+        assert_eq!(agent_tools().len(), 5);
+    }
+}

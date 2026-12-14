@@ -29,6 +29,11 @@ function formatPairsText(map) {
 }
 
 export function createMcpController({ connectionLabel, $, node, button, openModal, togglePanel, statusText, api, getRoom }) {
+  const native = window.quorumNativeClassic === true;
+  let roomChoice = null;
+  let editingKey = null;
+  let editingArgs = null;
+  let refreshRevision = 0;
   let servers = [];
   let presets = [];
   let discovered = [];
@@ -36,6 +41,76 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   let busy = false;
   let opener = null;
   const checks = new Map();
+  if (native) {
+    statusText($('mcp-dialog-title').nextElementSibling, '이 세션의 편집 작업에 사용할 공용 MCP를 여러 개 선택할 수 있습니다. 승인한 프로젝트 MCP도 함께 사용할 수 있습니다.');
+    $('mcp-command').placeholder = '/Users/me/.local/bin/my-mcp';
+    $('mcp-args').placeholder = '--stdio';
+    for (const id of ['mcp-env', 'mcp-headers']) {
+      $(id).setAttribute('autocomplete', 'off');
+      $(id).placeholder = '한 줄에 KEY=VALUE 하나씩 입력하세요. 저장한 값은 ••••••••로 표시됩니다.';
+    }
+    statusText($('mcp-stdio-fields').querySelector('.field-hint'), '실행 파일의 절대 경로를 입력하세요. 암호나 토큰은 인자 대신 환경변수에 입력하세요. 저장한 값은 이 Mac의 설정 파일에 보관됩니다.');
+  }
+  function describe(server) {
+    const line = server.transport === 'stdio'
+      ? [server.command, ...(server.args || [])].map(word => JSON.stringify(word)).join(' ')
+      : server.url;
+    const pairs = server.transport === 'stdio' ? server.env : server.headers;
+    const keys = Array.isArray(pairs) ? pairs : Object.keys(pairs || {});
+    return !keys.length ? line : line + '\n' + (server.transport === 'stdio' ? '환경변수 ' : '헤더 ') + keys.join(', ');
+  }
+  function roomEndpoint(room) {
+    return '/api/rooms/' + encodeURIComponent(room.id) + '/project-mcp';
+  }
+  function selectedKeys() {
+    return roomChoice?.selectedKeys || (roomChoice?.selectedKey ? [roomChoice.selectedKey] : []);
+  }
+  async function chooseServer(room, server, project = false) {
+    if (busy || room.id !== getRoom?.()?.id || !roomChoice) return;
+    const keys = new Set(selectedKeys());
+    let projectHash = roomChoice.projectHash;
+    let message;
+    if (project) {
+      if (projectHash === roomChoice.hash) {
+        projectHash = null;
+        message = '이 세션에서 프로젝트 MCP를 해제했습니다.';
+      } else {
+        const list = roomChoice.servers.map(item => item.name + ' · ' + describe(item)).join('\n');
+        if (!window.confirm('‘' + room.name + '’의 편집 작업에 승인한 프로젝트 MCP를 추가할까요?\n\n' + list)) return;
+        projectHash = roomChoice.hash;
+        message = '이 세션에서 프로젝트 MCP를 함께 사용합니다.';
+      }
+    } else if (!server) {
+      if (!window.confirm('이 세션의 MCP 선택을 모두 해제할까요? 프로젝트 전체의 승인 상태는 유지됩니다.')) return;
+      keys.clear();
+      projectHash = null;
+      message = '이 세션에서 MCP 선택을 모두 해제했습니다.';
+    } else if (keys.has(server.key)) {
+      keys.delete(server.key);
+      message = server.name + '을 이 세션에서 해제했습니다.';
+    } else {
+      const action = server.transport === 'stdio' ? '연결하면 이 Mac에서 내 권한으로 명령이 실행됩니다.' : '연결하면 아래 주소로 요청을 보냅니다.';
+      if (!window.confirm('‘' + room.name + '’의 편집 작업에 다음 서버를 추가할까요? ' + action + '\n도구별로 승인합니다. 계속 허용한 도구는 앱을 종료할 때까지 다시 묻지 않습니다.\n\n' + describe(server))) return;
+      keys.add(server.key);
+      message = server.name + '을 이 세션에서 사용합니다.';
+    }
+    const fingerprints = Object.fromEntries(servers.filter(s => s.builtin && keys.has(s.key)).map(s => [s.key, s.fingerprint]));
+    setBusy(true);
+    statusText($('mcp-error'), '');
+    try {
+      const next = await api(roomEndpoint(room), { decision: 'select', keys: [...keys], projectHash, fingerprints,
+        choiceHash: roomChoice.choiceHash, confirmed: true });
+      if (room.id !== getRoom?.()?.id) return;
+      roomChoice = next;
+      statusText($('mcp-status'), message);
+    } catch (error) {
+      const duplicate = error.code === 'CUSTOM_EXISTS' || error.message === 'CUSTOM_EXISTS';
+      statusText($('mcp-error'), duplicate ? '이름이 같은 서버를 함께 사용할 수 없습니다. 공용 서버 이름을 바꾸거나 선택을 해제하세요.' : error.message);
+      if (error.status === 409) await refreshMcp();
+    } finally {
+      setBusy(false);
+    }
+  }
   function renderCheck(meta, result) {
     const stages = { config: '설정', initialize: '서버 응답', tools: '도구 목록', addon: 'Blender 애드온', scene: '씬 조회' };
     const box = node('div', 'mcp-check');
@@ -54,13 +129,14 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
 
   async function probe(server) {
     if (busy) return;
+    if (native && !window.confirm('아래 서버에 연결해 도구 목록을 조회할까요? 로컬 명령은 이 Mac에서 내 권한으로 실행됩니다.\n\n' + describe(server))) return;
     setBusy(true);
     statusText($('mcp-error'), '');
     statusText($('mcp-status'), server.name + ' 연결 확인 중…');
     renderServerList();
     renderPresets();
     try {
-      const result = await api('/api/mcp/servers/' + encodeURIComponent(server.name) + '/probe', {});
+      const result = await api('/api/mcp/servers/' + encodeURIComponent(server.name) + '/probe', native ? { key: server.key, confirmed: true } : {});
       if (servers.includes(server)) checks.set(server.name, result);
       statusText($('mcp-status'), server.name + (result.ok ? ' 연결을 확인했습니다.' : ' 연결을 확인하지 못했습니다.'));
     } catch (error) {
@@ -105,6 +181,8 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   function resetForm() {
+    editingKey = null;
+    editingArgs = null;
     editingName = '';
     const form = $('mcp-server-form');
     if (!form) return;
@@ -118,6 +196,8 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   function startEdit(server) {
+    editingKey = server.key;
+    editingArgs = native && server.transport === 'stdio' ? server.args : null;
     editingName = server.name;
     const form = $('mcp-server-form');
     if (!form) return;
@@ -142,11 +222,12 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
 
   async function openPreview(roomId) {
     if (busy) return;
+    if (native && !window.confirm('이 세션에서 마지막으로 생성한 미리보기를 별도의 Blender 창에서 열까요?')) return;
     setBusy(true);
     statusText($('mcp-error'), '');
     statusText($('mcp-status'), 'Blender 미리보기 확인 중…');
     try {
-      const result = await api('/api/mcp/blender/preview', { roomId });
+      const result = await api('/api/mcp/blender/preview', native ? { roomId, confirmed: true } : { roomId });
       const time = new Date(result.updatedAt).toLocaleTimeString('ko-KR');
       statusText($('mcp-status'), 'Blender의 Quorum 장면을 확인하세요. 마지막 갱신 ' + time);
     } catch (error) {
@@ -165,6 +246,33 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     if (count) statusText(count, String(servers.length));
     if (empty) empty.hidden = servers.length > 0;
     const rows = [];
+    const room = getRoom?.();
+    const approved = roomChoice?.status === 'approved';
+    const staleShared = selectedKeys().some(key => !servers.some(s => s.key === key && !s.changed && s.enabled
+      && (!s.builtin || roomChoice?.fingerprints?.[key] === s.fingerprint)));
+    const staleProject = roomChoice?.projectHash && (!approved || roomChoice.hash !== roomChoice.projectHash);
+    const outdated = staleShared || staleProject;
+    if (native && room?.workspace && !room.demo && roomChoice) {
+      if (outdated) {
+        const stale = node('li', 'storage-backup-item mcp-server-item');
+        const reset = button('secondary', '선택 모두 해제', () => chooseServer(room, null));
+        reset.disabled = busy;
+        stale.append(node('span', 'field-hint', '사용할 수 없는 서버가 있어 실행을 중단했습니다. 선택을 해제한 뒤 현재 설정을 확인하세요.'), reset);
+        rows.push(stale);
+      }
+      if (approved) {
+        const included = roomChoice.projectHash === roomChoice.hash;
+        const row = node('li', 'storage-backup-item mcp-server-item');
+        const meta = node('div', 'mcp-server-meta');
+        meta.append(node('strong', 'mcp-server-name', '승인한 프로젝트 MCP'),
+          node('span', 'field-hint', roomChoice.servers.map(item => item.name).join(', ')));
+        const choose = button('secondary', included ? '세션에서 해제' : '이 세션에서 사용', () => chooseServer(room, null, true));
+        choose.disabled = busy || staleShared;
+        row.append(meta, choose);
+        rows.push(row);
+      }
+      if (empty) empty.hidden = servers.length + rows.length > 0;
+    }
     for (const server of servers) {
       const li = node('li', 'storage-backup-item mcp-server-item');
       const meta = node('div', 'mcp-server-meta');
@@ -184,7 +292,8 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
       }
 
       const actions = node('div', 'mcp-server-actions');
-      if (server.enabled) {
+      if (native && server.changed) meta.append(node('span', 'field-hint', '실행 파일이 바뀌었습니다. 경로와 인자를 확인하고 다시 저장하세요.'));
+      if (server.enabled && !server.changed) {
         const result = checks.get(server.name);
         if (result) renderCheck(meta, result);
         else meta.append(node('span', 'field-hint', '연결 미확인'));
@@ -193,11 +302,20 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
         check.title = '등록한 서버를 실행해 도구 목록을 조회합니다. Blender는 현재 씬도 확인합니다.';
         actions.append(check);
         const room = getRoom?.();
-        if (room && !room.demo && server.name === 'blender' && presets.some(p =>
-          p.name === 'blender' && p.preview && p.appInstalled && p.command === server.command)) {
+        if (native && room?.workspace && !room.demo && roomChoice) {
+          const chosen = selectedKeys().includes(server.key);
+          const select = button('secondary', chosen ? '세션에서 해제' : '이 세션에서 사용', () => chooseServer(room, server));
+          select.disabled = busy || Boolean(outdated);
+          actions.append(select);
+        }
+        const previewEnabled = native ? server.preview && !outdated && selectedKeys().includes(server.key)
+          : presets.some(p => p.name === 'blender' && p.preview && p.appInstalled && p.command === server.command);
+        if (room && !room.demo && server.name === 'blender' && previewEnabled) {
           const preview = button('secondary', '3D 미리보기 열기', () => openPreview(room.id));
           preview.disabled = busy;
-          meta.append(node('span', 'field-hint', '이 방의 조형 결과가 별도 Blender 창에 갱신됩니다. 미리보기 창에서 직접 편집한 내용은 유지되지 않습니다.'));
+          meta.append(node('span', 'field-hint', native
+            ? '이 세션에 저장된 미리보기가 있을 때 열 수 있습니다. 미리보기 창에서 편집한 내용은 유지되지 않습니다.'
+            : '이 방의 조형 결과가 별도 Blender 창에 갱신됩니다. 미리보기 창에서 직접 편집한 내용은 유지되지 않습니다.'));
           actions.append(preview);
         }
       }
@@ -207,7 +325,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
       toggleBtn.disabled = busy;
       editBtn.disabled = busy;
       delBtn.disabled = busy;
-      actions.append(toggleBtn, editBtn, delBtn);
+      if (!native || !server.builtin) actions.append(toggleBtn, editBtn, delBtn);
 
       li.append(meta, actions);
       rows.push(li);
@@ -302,6 +420,10 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
         ...(preset.transport === 'stdio' ? { command: preset.command, args: preset.args, env: preset.env } : { url: preset.url }),
         enabled: true,
       };
+      if (native) {
+        if (!window.confirm('다음 서버를 공용 MCP에 추가할까요?\n\n' + describe(payload))) return;
+        payload.confirmed = true;
+      }
       const res = await api('/api/mcp/servers', payload);
       applyState(res);
       statusText($('mcp-status'), `'${preset.name}' 공용 MCP를 등록했습니다. 연결 검사로 응답을 확인하세요.`);
@@ -323,11 +445,31 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   async function refreshMcp() {
+    const revision = ++refreshRevision;
+    const opening = native && $('mcp-dialog')?.open;
+    if (opening) {
+      setBusy(true);
+      renderServerList();
+      renderPresets();
+    }
     try {
       const res = await api('/api/mcp/servers');
+      if (native) {
+        const room = getRoom?.();
+        const choice = room?.workspace && !room.demo ? await api(roomEndpoint(room)) : null;
+        if (revision !== refreshRevision || room?.id !== getRoom?.()?.id) return;
+        roomChoice = choice;
+        if (roomChoice?.status === 'invalid') {
+          statusText($('mcp-error'), roomChoice.reason === 'MCP_LIMIT'
+            ? '프로젝트의 .mcp.json에서 사용할 서버를 32개 이하로 줄이세요.'
+            : '프로젝트의 .mcp.json을 확인하세요. 인증 정보가 없는 HTTP 또는 로컬 실행 파일을 사용할 수 있습니다.');
+        }
+      }
       applyState(res);
     } catch (error) {
-      if ($('mcp-dialog')?.open) statusText($('mcp-error'), error.message);
+      if (revision === refreshRevision && $('mcp-dialog')?.open) statusText($('mcp-error'), error.message);
+    } finally {
+      if (opening && revision === refreshRevision) setBusy(false);
     }
   }
 
@@ -353,10 +495,20 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   async function importServers(names) {
+    if (busy) return;
+    let data = names ? { names } : {};
+    if (native) {
+      const items = discovered.filter(item => !names || names.includes(item.name));
+      if (!items.length || !window.confirm('다음 설정을 공용 MCP에 등록할까요? 같은 이름의 기존 설정은 덮어씁니다.\n\n' + items.map(s => s.name + ' · ' + describe(s)).join('\n'))) return;
+      const reviews = Object.fromEntries(items.map(item => [item.name, {
+        fingerprint: item.fingerprint, key: servers.find(s => s.name === item.name)?.key,
+      }]));
+      data = { names: items.map(s => s.name), reviews, confirmed: true };
+    }
     setBusy(true);
     statusText($('mcp-error'), '');
     try {
-      const res = await api('/api/mcp/import', names ? { names } : {});
+      const res = await api('/api/mcp/import', data);
       applyState(res);
       statusText($('mcp-status'), `${res.imported || 0}개의 공용 MCP를 등록했습니다.`);
     } catch (error) {
@@ -367,10 +519,12 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   async function toggleServer(name, enabled) {
+    const server = servers.find(s => s.name === name);
+    if (native && enabled && !window.confirm('다음 MCP를 다시 켤까요?\n\n' + describe(server))) return;
     setBusy(true);
     statusText($('mcp-error'), '');
     try {
-      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/toggle', { enabled });
+      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/toggle', native ? { enabled, key: server.key, confirmed: enabled } : { enabled });
       applyState(res);
       statusText($('mcp-status'), `'${name}' MCP를 ${enabled ? '켰습니다' : '껐습니다'}.`);
     } catch (error) {
@@ -384,7 +538,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     setBusy(true);
     statusText($('mcp-error'), '');
     try {
-      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/delete', {});
+      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/delete', native ? { key: servers.find(s => s.name === name)?.key } : {});
       applyState(res);
       if (editingName === name) resetForm();
       statusText($('mcp-status'), `'${name}' 공용 MCP를 삭제했습니다.`);
@@ -409,7 +563,9 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     if (transport === 'stdio') {
       payload.command = ($('mcp-command')?.value || '').trim();
       const argsRaw = ($('mcp-args')?.value || '').trim();
-      payload.args = argsRaw ? argsRaw.split(/\s+/u) : [];
+      payload.args = editingArgs && $('mcp-args').value === editingArgs.join(' ')
+        ? editingArgs
+        : argsRaw ? argsRaw.split(/\s+/u) : [];
       const env = parsePairsText($('mcp-env')?.value);
       if (Object.keys(env).length) payload.env = env;
     } else {
@@ -418,6 +574,11 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
       if (Object.keys(headers).length) payload.headers = headers;
     }
 
+    if (native) {
+      if (!window.confirm('다음 설정을 공용 MCP에 저장할까요? 신뢰하는 서버만 등록하세요.\n\n' + describe(payload))) return;
+      payload.key = editingKey;
+      payload.confirmed = true;
+    }
     setBusy(true);
     statusText($('mcp-error'), '');
     try {

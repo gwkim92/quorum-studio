@@ -1,6 +1,8 @@
-//! Project-local, human-operated, noninteractive commands. The terminal
-//! has no provider bindings or on-disk log. A reload does not start or stop jobs.
+//! Project-local noninteractive commands. Human history and the scoped
+//! agent process registry are separate. A reload never starts a job.
+mod agent;
 use crate::{Result, studio::Shared};
+pub(crate) use agent::{agent_tools, denied_command};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +14,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
-    sync::watch,
+    sync::{oneshot, watch},
 };
 use uuid::Uuid;
 
@@ -29,10 +31,13 @@ struct Session {
     revision: u64,
     cancel: Option<watch::Sender<bool>>,
     entries: VecDeque<Entry>,
+    managed: Vec<agent::Managed>,
 }
 
 struct Entry {
     id: Uuid,
+    owner: Option<String>,
+    pid: Option<u32>,
     command: String,
     status: &'static str,
     output: VecDeque<u8>,
@@ -59,6 +64,16 @@ impl Entry {
     }
 }
 impl Session {
+    fn job(&mut self, id: Uuid) -> Option<&mut Entry> {
+        if let Some(job) = self.entries.back_mut().filter(|job| job.id == id) {
+            return Some(job);
+        }
+        self.managed
+            .iter_mut()
+            .find(|job| job.entry.id == id)
+            .map(|job| &mut job.entry)
+    }
+
     fn state(&mut self, after: Option<u64>, latest: Option<&str>) -> Value {
         let mut result = json!({"revision":self.revision,"running":self.cancel.is_some()});
         if after == Some(self.revision) {
@@ -81,13 +96,67 @@ impl Session {
 
 impl Terminal {
     pub(crate) fn running(&self) -> bool {
-        self.0.lock().is_ok_and(|s| s.cancel.is_some())
+        self.0
+            .lock()
+            .is_ok_and(|s| s.cancel.is_some() || s.managed.iter().any(agent::Managed::running))
     }
 
     pub(crate) fn request(&self, app: &Shared, body: Value) -> Result<Value> {
+        self.scoped(app, body, None, None)
+    }
+
+    pub(crate) fn room_jobs(&self, room: &str) -> Result<Value> {
+        let mut state = self.0.lock().map_err(|_| "STATE")?;
+        let mut jobs: Vec<_> = state.entries.back_mut().filter(|job| {
+            job.owner.as_deref()==Some(room) && job.elapsed.is_none()
+        }).into_iter().map(|job| {
+            let output = String::from_utf8_lossy(job.output.make_contiguous());
+            let mut tail:Vec<_> = output.lines().rev().take(30).collect();
+            tail.reverse();
+            json!({"id":job.id.to_string(), "pid":job.pid,"name":job.command.split_whitespace().next(),
+                   "command":job.command,"status":job.status,"logsTail":tail})
+        }).collect();
+        jobs.extend(
+            state
+                .managed
+                .iter_mut()
+                .filter(|job| job.room == room)
+                .map(|job| job.summary(30)),
+        );
+        Ok(json!({"daemons":jobs}))
+    }
+
+    pub(crate) fn stop_room_job(&self, app: &Shared, room: &str, id: &str) -> Result<Value> {
+        if let Ok(mut s) = self.0.lock() {
+            if let Some(job) = s.managed.iter_mut().find(|job| job.matches(room, id)) {
+                return Ok(job.stop());
+            }
+        }
+        self.scoped(app, json!({"action":"stop","id":id}), Some(room), None)?;
+        Ok(json!({"id":id,"status":"stopping"}))
+    }
+
+    pub(crate) async fn command(&self, app: &Shared, room: &str, body: &Value) -> Result<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.scoped(
+            app,
+            json!({"action":"start","command":body["command"],"confirmed":body["confirmed"]}),
+            Some(room),
+            Some(tx),
+        )?;
+        rx.await.map_err(|_| "CLI_START")?
+    }
+
+    fn scoped(
+        &self,
+        app: &Shared,
+        body: Value,
+        owner: Option<&str>,
+        completion: Option<oneshot::Sender<Result<Value>>>,
+    ) -> Result<Value> {
         let action = body["action"].as_str().ok_or(INVALID)?;
+        let studio = app.lock().map_err(|_| "STATE")?;
         let project = {
-            let studio = app.lock().map_err(|_| "STATE")?;
             if !studio.edits_enabled() {
                 return Err("EDIT_DISABLED");
             }
@@ -97,6 +166,7 @@ impl Terminal {
             studio.project()
         };
         let mut state = self.0.lock().map_err(|_| "STATE")?;
+        drop(studio);
         if state.closing {
             return Err("BUSY");
         }
@@ -131,6 +201,8 @@ impl Terminal {
                 }
                 state.entries.push_back(Entry {
                     id,
+                    owner: owner.map(str::to_owned),
+                    pid: None,
                     command: command.clone(),
                     status: "running",
                     output: VecDeque::new(),
@@ -142,14 +214,31 @@ impl Terminal {
                 state.cancel = Some(tx);
                 let terminal = self.clone();
                 tokio::spawn(async move {
-                    let (status, code) = execute(&terminal, project, command, rx)
-                        .await
-                        .unwrap_or(("failed", None));
+                    let mut output = Streams::default();
+                    let limit = if completion.is_some() { 30 } else { 8 * 3600 };
+                    let result = execute(
+                        &terminal,
+                        id,
+                        project.clone(),
+                        command,
+                        rx,
+                        Duration::from_secs(limit),
+                        &mut output,
+                    )
+                    .await;
+                    let (status, code) = result.unwrap_or(("failed", None));
                     if let Ok(mut state) = terminal.0.lock() {
                         if let Some(job) = state.entries.back_mut().filter(|job| job.id == id) {
                             job.status = status;
                             job.code = code;
                             job.elapsed = Some(job.start.elapsed());
+                            if let Some(tx) = completion {
+                                let _=tx.send(result.map(|_|json!({"ok":status=="done","command":job.command,
+                                    "exitCode":if status=="timeout" {124} else if status=="stopped" {130} else {code.unwrap_or(1)},
+                                    "timedOut":status=="timeout","durationMs":job.start.elapsed().as_millis(),
+                                    "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr),
+                                    "truncated":job.truncated,"cwd":project})));
+                            }
                         }
                         state.cancel = None;
                         state.revision += 1;
@@ -161,7 +250,11 @@ impl Terminal {
                 let job = state
                     .entries
                     .back_mut()
-                    .filter(|e| e.id.to_string() == id && e.elapsed.is_none())
+                    .filter(|e| {
+                        e.id.to_string() == id
+                            && e.elapsed.is_none()
+                            && owner.is_none_or(|room| e.owner.as_deref() == Some(room))
+                    })
                     .ok_or("STALE_RUN")?;
                 job.status = "stopping";
                 if let Some(cancel) = &state.cancel {
@@ -183,6 +276,9 @@ impl Terminal {
     pub(crate) async fn shutdown(&self) {
         if let Ok(mut state) = self.0.lock() {
             state.closing = true;
+            for job in &mut state.managed {
+                job.stop();
+            }
             if let Some(cancel) = &state.cancel {
                 cancel.send_replace(true);
             }
@@ -279,14 +375,21 @@ fn blocked(source: &str) -> bool {
     })
 }
 
-async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal) {
+#[derive(Default)]
+struct Streams {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal, id: Uuid, output: &mut Vec<u8>) {
     let mut buffer = [0; 8192];
     while let Ok(n) = pipe.read(&mut buffer).await {
         if n == 0 {
             break;
         }
+        output.extend_from_slice(&buffer[..n.min(OUTPUT_BYTES - output.len())]);
         if let Ok(mut state) = term.0.lock() {
-            if let Some(job) = state.entries.back_mut() {
+            if let Some(job) = state.job(id) {
                 job.append(&buffer[..n]);
                 state.revision += 1;
             }
@@ -296,9 +399,12 @@ async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal) {
 
 async fn execute(
     term: &Terminal,
+    id: Uuid,
     project: PathBuf,
     command: String,
     mut cancel: watch::Receiver<bool>,
+    limit: Duration,
+    output: &mut Streams,
 ) -> Result<(&'static str, Option<i32>)> {
     if *cancel.borrow() {
         return Ok(("stopped", None));
@@ -325,6 +431,7 @@ async fn execute(
             shell.env(name, value);
         }
     }
+    shell.env("PATH", crate::tools::cli_path());
     let child::AgentChild {
         stdin,
         stdout,
@@ -332,15 +439,23 @@ async fn execute(
         mut guard,
     } = child::spawn_command(shell, &["-c".into(), command], &project).map_err(|_| "CLI_START")?;
     drop(stdin);
+    if let Ok(mut state) = term.0.lock() {
+        if let Some(job) = state.job(id) {
+            job.pid = guard.pid();
+        }
+    }
     let streams = async {
-        tokio::join!(pump(stdout, term.clone()), pump(stderr, term.clone()));
+        tokio::join!(
+            pump(stdout, term.clone(), id, &mut output.stdout),
+            pump(stderr, term.clone(), id, &mut output.stderr)
+        );
     };
     tokio::pin!(streams);
     let execution = async {
         let reason = tokio::select! {
             biased;
             _=cancel.changed()=>Some("stopped"),
-            _=tokio::time::sleep(Duration::from_secs(8*3600))=>Some("timeout"),
+            _=tokio::time::sleep(limit)=>Some("timeout"),
             _=guard.leader()=>None,
         };
         (reason, guard.stop().await)
@@ -369,6 +484,8 @@ mod tests {
     fn output_is_a_bounded_tail() {
         let mut entry = Entry {
             id: Uuid::new_v4(),
+            owner: None,
+            pid: None,
             command: String::new(),
             status: "running",
             output: VecDeque::new(),

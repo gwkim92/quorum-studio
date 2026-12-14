@@ -9,7 +9,6 @@ import {configureMarkdown,projectMediaFile,projectMediaPath} from '../public/mar
 
 const markdown=configureMarkdown(new MarkdownIt({html:false,breaks:true}));
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const limit=128*1024*1024;
 const requireValid=ok=>{if(!ok)throw Error('Invalid import snapshot');};
 
 // A source path in Markdown is never read. Only an existing digest-named
@@ -52,9 +51,10 @@ function importMail(data,root,threads){
       const mail={id:post.id,kind,from:from.id,to:to.id,sender:from.name,recipient:to.name};
       if(previous?.from===to.id&&['reply','result'].includes(post.kind))mail.replyTo=previous.id;
       const row={id:post.id,author:'mail',text:post.text,at:post.at};
-      // Legacy shared files live outside the room attachment tree.
-      if(post.files?.length)row.mediaMissing=true;
+      // The mail importer verifies the sessionFiles copy and records missing
+      // items per descriptor. A mirrored text row is not a missing attachment.
       for(const room of [from,to]){
+        if(room.messages.some(m=>m.author==='mail'&&m.mail?.id===post.id))continue;
         const unread=room===to&&thread.unread===to.id&&post===thread.posts.at(-1);
         room.messages.push({...row,mail:{...mail,unread}});
       }
@@ -68,10 +68,14 @@ function importMail(data,root,threads){
 
 async function split(path){
   const stat=lstatSync(path);
-  requireValid(stat.isFile()&&stat.size<=limit);
+  requireValid(stat.isFile());
   const base=dirname(realpathSync(path));
-  const {checksum,...source}=JSON.parse(readFileSync(path,'utf8'));
-  requireValid(source.version===1&&checksum===digest(source)&&Array.isArray(source.rooms)&&source.rooms.length);
+  // The 128 MiB rotation budget does not apply to the primary store.
+  const {checksum,...record}=JSON.parse(readFileSync(path,'utf8'));
+  const backup=record.backupVersion===1;
+  const source=backup?record.data:record;
+  if(backup)requireValid(Number.isFinite(Date.parse(record.createdAt))&&!Object.hasOwn(source,'checksum'));
+  requireValid(source.version===1&&(backup?record.sha256:checksum)===digest(source)&&Array.isArray(source.rooms)&&source.rooms.length);
   const groups=new Map(), ids=new Set();
   for(const room of source.rooms){
     const root=room.workspace??'';
@@ -85,11 +89,11 @@ async function split(path){
   try{
     for(const [root,rooms] of groups){
       const data={version:1,rooms};
+      for(const key of ['nextId','recoveredAt','recoveredBackupAt'])if(Object.hasOwn(source,key))data[key]=source[key];
       if(root&&Object.hasOwn(source.projects||{},root))data.projects={[root]:source.projects[root]};
       for(const room of rooms)await addSnapshots(base,room);
       importMail(data,root,source.sessionThreads||[]);
       const bytes=JSON.stringify({...data,checksum:digest(data)});
-      requireValid(Buffer.byteLength(bytes)<=limit);
       const file=join(base,'import-'+manifest.length+'.json');
       const fd=openSync(file,'wx',0o600);
       created.push(file);

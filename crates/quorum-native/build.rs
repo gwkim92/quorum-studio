@@ -1,10 +1,72 @@
-// The standalone server can be built without Node. Embed the same locked
-// Markdown renderer as the web app when npm dependencies are installed.
-fn main() {
-    let markdown = "../../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs";
-    println!("cargo:rustc-check-cfg=cfg(bundled_markdown)");
-    println!("cargo:rerun-if-changed={markdown}");
-    if std::path::Path::new(markdown).is_file() {
-        println!("cargo:rustc-cfg=bundled_markdown");
+// Keep cache invalidation compatible with lib/http-assets.js without a
+// Node runtime. Build inputs are relative to the root, including their names.
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
+fn hash_dir(root: &Path, dir: &Path, hash: &mut Sha256) {
+    let mut children: Vec<_> = fs::read_dir(dir)
+        .expect("public directory")
+        .map(|e| e.expect("asset"))
+        .collect();
+    children.sort_by_key(|item| item.file_name());
+    for item in children {
+        let kind = item.file_type().expect("asset type");
+        let path = item.path();
+        if kind.is_dir() {
+            hash_dir(root, &path, hash)
+        } else if kind.is_file() {
+            hash.update(
+                path.strip_prefix(root)
+                    .expect("asset path")
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            );
+            hash.update(b"\n");
+            hash.update(fs::read(&path).expect("asset content"));
+        }
     }
+}
+#[path = "src/studio/classic/integrations/computer/build.rs"]
+mod computer;
+fn main() {
+    computer::build();
+    let root = Path::new("../..");
+    println!("cargo:rerun-if-changed=../../package.json");
+    println!("cargo:rerun-if-changed=../../public");
+    let mut hash = Sha256::new();
+    hash.update(fs::read(root.join("package.json")).expect("package.json"));
+    hash_dir(root, &root.join("public"), &mut hash);
+    let version = format!("{:x}", hash.finalize());
+    println!("cargo:rustc-env=QUORUM_ASSET_VERSION={}", &version[..12]);
+    let html = fs::read_to_string(root.join("public/index.html"))
+        .expect("classic HTML")
+        .replace(
+            "href=\"/styles.css\"",
+            &format!("href=\"/styles.css?v={}\"", &version[..12]),
+        )
+        .replace(
+            "src=\"/app.js\"",
+            &format!("src=\"/app.js?v={}\"", &version[..12]),
+        );
+    fs::write(
+        Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("classic.html"),
+        html,
+    )
+    .expect("classic HTML");
+    let markdown = "../../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs";
+    println!("cargo:rerun-if-changed={markdown}");
+    // Browser code runs in the authenticated origin. Pin the package-lock
+    // version's ESM bytes, even for a build that lacks node_modules.
+    let pin = "d5432491790141da046b1197353705db03264f40b5727f3b4b591f5aba193e30";
+    println!("cargo:rustc-env=QUORUM_MARKDOWN_PIN={pin}");
+    let script = fs::symlink_metadata(markdown)
+        .ok()
+        .filter(|s| s.is_file() && s.len() <= 2 * 1024 * 1024)
+        .and_then(|_| fs::read(markdown).ok())
+        .filter(|bytes| format!("{:x}", Sha256::digest(bytes)) == pin)
+        .unwrap_or_default();
+    fs::write(
+        Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("markdown-it.mjs"),
+        script,
+    )
+    .expect("verified Markdown fallback");
 }

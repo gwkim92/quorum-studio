@@ -1,0 +1,463 @@
+//! An already authenticated, locally approved app session is required upstream.
+//! A positive dialog result applies only to this immutable request. The caller
+//! rechecks the device and session after the wait, before entering classic.
+use crate::studio::classic;
+use serde_json::Value;
+
+#[derive(Debug, PartialEq)]
+enum Access {
+    Session,
+    Once(String),
+}
+
+fn visible(text: &str) -> bool {
+    !text.chars().any(|c| {
+        c.is_control() || (c.is_whitespace() && c != ' ')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+               | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+    })
+}
+
+fn id(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+// Keep the decoder identical to classic's. Reject aliases, duplicate keys,
+// empty fields with an invalid escape, and read tickets on this channel.
+fn parameters(query: &str, allowed: &[&str]) -> Option<Value> {
+    let mut fields = serde_json::Map::new();
+    if !query.is_empty() {
+        for field in query.split('&') {
+            let (key, raw) = field.split_once('=')?;
+            if !allowed.contains(&key) || fields.contains_key(key) {
+                return None;
+            }
+            let value = classic::param(field, key);
+            if (value.is_empty() && !raw.is_empty()) || !visible(&value) {
+                return None;
+            }
+            fields.insert(key.into(), Value::String(value));
+        }
+    }
+    Some(Value::Object(fields))
+}
+
+fn review(name: &str, action: &str, path: &str, data: &Value) -> Option<Access> {
+    // Never approve a preview with a hidden suffix. Bound the entire rendered
+    // payload, including option values, and escape newlines as JSON text.
+    let details = data.to_string();
+    if name.trim().is_empty()
+        || name.chars().count() > 60
+        || !visible(name)
+        || !visible(&details)
+        || details.encode_utf16().count() > 320
+    {
+        return None;
+    }
+    let device = Value::String(name.to_owned());
+    Some(Access::Once(format!(
+        "원격 기기 요청을 한 번만 허용할까요?\n{action}\n\n기기  {device}\n대상  {path}\n요청  {details}\n\n직접 요청한 내용과 다르면 거부하세요."
+    )))
+}
+
+fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> Option<Access> {
+    if query.len() > 4096 || path.len() > 192 {
+        return None;
+    }
+    let get = match method {
+        "GET" if body.is_null() || body.as_object().is_some_and(|v| v.is_empty()) => true,
+        "POST" if query.is_empty() && body.is_object() => false,
+        _ => return None,
+    };
+    let session = |keys: &[&str]| parameters(query, keys).map(|_| Access::Session);
+    if get {
+        match path {
+            "/api/version" | "/api/rooms" | "/api/reputation" => return session(&[]),
+            "/api/connections" => return session(&["agent", "refresh", "details"]),
+            "/api/metrics" => return session(&["days"]),
+            "/api/search" | "/api/runs/search" => return session(&["q"]),
+            "/api/projects/board" => return session(&["roomId"]),
+            _ => (),
+        }
+    }
+    let route = path.strip_prefix("/api/rooms/")?;
+    let Some((room, action)) = route.split_once('/') else {
+        return (get && id(route) && query.is_empty()).then_some(Access::Session);
+    };
+    if !id(room) {
+        return None;
+    }
+    if get {
+        let (label, keys): (&str, &[&str]) = match action {
+            "artifacts" | "decisions" | "git-info" | "git-workflow" => return session(&[]),
+            "tree" => return session(&["dir"]),
+            "files" => return session(&["q", "limit"]),
+            "file" => (
+                "프로젝트 파일 내용을 원격 기기로 보냅니다.",
+                &["path", "start", "end"],
+            ),
+            "diff" => (
+                "파일의 변경 전후 내용을 원격 기기로 보냅니다.",
+                &["path", "worktree"],
+            ),
+            "symbols" => (
+                "소스 코드를 검색해 일치하는 줄을 원격 기기로 보냅니다.",
+                &["q", "limit"],
+            ),
+            "memory" | "markdown-memory" => ("프로젝트 지침과 메모를 원격 기기로 보냅니다.", &[]),
+            "worktree-merge" => ("작업 사본의 병합 가능 여부를 확인합니다.", &["worktree"]),
+            _ => return None,
+        };
+        let args = parameters(query, keys)?;
+        if matches!(action, "file" | "diff") && !crate::source::allowed(args["path"].as_str()?) {
+            return None;
+        }
+        return review(name, label, path, &args);
+    }
+
+    // Explicit field lists prevent a client from smuggling another operation
+    // (including tool selection or a privilege grant) into an approved action.
+    let (label, keys): (&str, &[&str]) = match action {
+        "message" | "messages" => {
+            if body["text"].as_str()?.trim().is_empty()
+                || body.get("computerUse").is_some_and(|v| v != false)
+            {
+                return None;
+            }
+            (
+                "에이전트에게 메시지를 보냅니다. 세션 권한에 따라 파일을 편집하거나 도구를 실행할 수 있습니다.",
+                &[
+                    "text",
+                    "mode",
+                    "preset",
+                    "taskId",
+                    "fromRoom",
+                    "computerUse",
+                    "worktree",
+                ],
+            )
+        }
+        "steer" => (
+            "진행 중인 에이전트 작업에 지시를 추가합니다.",
+            &["text", "runId"],
+        ),
+        "stop" => ("진행 중인 작업을 중단합니다.", &["runId"]),
+        "continue" => (
+            "기존 작업을 이어서 실행합니다. 프로젝트가 변경될 수 있습니다.",
+            &["taskId", "text"],
+        ),
+        "retry-task" => (
+            "기존 작업을 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
+            &["taskId"],
+        ),
+        "retry-message" => (
+            "기존 메시지를 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
+            &["messageId"],
+        ),
+        "terminal" => {
+            if body["confirmed"] != true
+                || crate::terminal::denied_command(body["command"].as_str()?)
+            {
+                return None;
+            }
+            (
+                "Mac의 프로젝트 폴더에서 터미널 명령을 실행하고 결과를 원격 기기로 보냅니다.",
+                &["command", "confirmed"],
+            )
+        }
+        "git-commit" => (
+            "현재 프로젝트의 커밋 가능한 모든 변경 사항을 Git에 커밋합니다.",
+            &["message"],
+        ),
+        "git-pr" => (
+            "현재 브랜치를 원격 저장소에 푸시하고 GitHub에 검토 가능한 일반 풀 리퀘스트를 만듭니다.",
+            &["title", "body"],
+        ),
+        "restore-file" if crate::source::allowed(body["path"].as_str()?) => (
+            "파일을 Git HEAD 상태로 되돌립니다. 이 파일의 커밋하지 않은 변경 사항이 사라집니다.",
+            &["path", "worktree"],
+        ),
+        "worktree-merge" => (
+            "작업 사본의 변경 사항을 현재 프로젝트에 병합합니다.",
+            &["worktree"],
+        ),
+        "memory" => (
+            "프로젝트 메모 파일에 내용을 기록합니다.",
+            &["heading", "content"],
+        ),
+        "markdown-memory" => (
+            "프로젝트 지침 또는 메모 파일의 내용을 덮어씁니다.",
+            &["kind", "content"],
+        ),
+        "diagnostics" => ("이 Mac에서 프로젝트 구문 진단을 실행합니다.", &[]),
+        _ => return None,
+    };
+    if body.as_object()?.iter().any(|(k, v)| {
+        !keys.contains(&k.as_str()) || !(v.is_string() || v.is_boolean() || v.is_null())
+    }) {
+        return None;
+    }
+    review(name, label, path, body)
+}
+
+pub(super) async fn authorize(
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &Value,
+    name: &str,
+) -> bool {
+    match classify(method, path, query, body, name) {
+        Some(Access::Session) => true,
+        Some(Access::Once(prompt)) => confirm(&prompt).await,
+        None => false,
+    }
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+async fn confirm(_: &str) -> bool {
+    false
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn accepted(success: bool, output: &[u8]) -> bool {
+    success && output == b"APPROVED_ONCE\n"
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+async fn confirm(prompt: &str) -> bool {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, time::timeout};
+    static DISPLAY: Semaphore = Semaphore::const_new(1);
+    if ["QUORUM_LOCAL_AUTH_DIALOG", "QUORUM_REMOTE_STEP_UP_DIALOG"]
+        .iter()
+        .any(|key| std::env::var(key).as_deref() == Ok("0"))
+    {
+        return false;
+    }
+    // Never queue stale requests or share a decision between concurrent calls.
+    let Ok(_permit) = DISPLAY.try_acquire() else {
+        return false;
+    };
+    // Only the static program is an argument. Input goes through a private
+    // pipe as UTF-8 data, never as source, shell arguments, or a log entry.
+    const SCRIPT: &str = r#"
+        ObjC.import('Foundation');
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const message = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding));
+        if (!message) throw Error('empty');
+        const app = Application.currentApplication();
+        app.includeStandardAdditions = true;
+        const result = app.displayDialog(message, {withTitle:'Quorum Studio · 원격 요청',
+          buttons:['거부','한 번 허용'],defaultButton:1,cancelButton:1,withIcon:'caution',givingUpAfter:40});
+        result.gaveUp === false && result.buttonReturned === '한 번 허용' ? 'APPROVED_ONCE' : 'DENIED';
+    "#;
+    let request = async {
+        let mut child = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", SCRIPT])
+            .current_dir("/")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let mut input = child.stdin.take()?;
+        input.write_all(prompt.as_bytes()).await.ok()?;
+        drop(input);
+        let out = child.wait_with_output().await.ok()?;
+        Some(accepted(out.status.success(), &out.stdout))
+    };
+    matches!(
+        timeout(Duration::from_secs(43), request).await,
+        Ok(Some(true))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn get(path: &str, query: &str) -> Option<Access> {
+        classify("GET", path, query, &Value::Null, "Phone")
+    }
+
+    fn post(action: &str, body: Value) -> Option<Access> {
+        classify(
+            "POST",
+            &format!("/api/rooms/r/{action}"),
+            "",
+            &body,
+            "Phone",
+        )
+    }
+
+    #[test]
+    fn session_lists_do_not_authorize_local_administration_or_path_aliases() {
+        for (path, query) in [
+            ("/api/rooms", ""),
+            ("/api/rooms/r", ""),
+            ("/api/rooms/r/files", "q=a"),
+            ("/api/rooms/r/tree", "dir=src"),
+            ("/api/connections", "details=yes&agent=claude"),
+            ("/api/metrics", "days=7"),
+            ("/api/search", "q=hello+world"),
+        ] {
+            assert_eq!(get(path, query), Some(Access::Session));
+        }
+        for path in [
+            "/api/remote/status",
+            "/api/remote/enable",
+            "/api/storage/export",
+            "/api/storage/backups/private",
+            "/api/accounts",
+            "/api/local-auth/status",
+            "/api/preferences/notify",
+            "/api/mcp/servers",
+            "/api/rooms/r/project-mcp",
+            "/api/rooms/r/settings",
+            "/api/rooms/r/mail",
+            "/api/rooms/r/events",
+            "/api/rooms/r/attachments/a",
+            "/api/rooms/..",
+            "/api/rooms/r%2Fsettings",
+            "/api/rooms/r//files",
+            "/api/rooms/r/tree/../config",
+            "/api/rooms/r/files/",
+            "/api/rooms//files",
+            "/api/rooms/r/unknown",
+        ] {
+            assert_eq!(get(path, ""), None, "{path}");
+            assert_eq!(
+                classify("POST", path, "", &json!({}), "Phone"),
+                None,
+                "{path}"
+            );
+        }
+        for action in [
+            "settings",
+            "approve-tool",
+            "approve-plan",
+            "delete",
+            "automations",
+            "project-mcp",
+            "worktree-remove",
+        ] {
+            assert_eq!(post(action, json!({"confirmed":true})), None);
+        }
+        assert_eq!(
+            classify("POST", "/api/rooms", "", &json!({}), "Phone"),
+            None
+        );
+        assert_eq!(
+            classify("PUT", "/api/rooms/r", "", &Value::Null, "Phone"),
+            None
+        );
+        assert_eq!(get("/api/rooms/r", "qa=read"), None);
+    }
+
+    #[test]
+    fn shared_form_discloses_the_default_ready_pr_and_push() {
+        let Some(Access::Once(prompt)) = post("git-pr", json!({"title":"Review","body":"Fix"}))
+        else {
+            panic!()
+        };
+        assert!(prompt.contains("일반 풀 리퀘스트") && prompt.contains("푸시"));
+        assert!(!prompt.contains("초안"));
+        for flag in ["draft", "push"] {
+            assert_eq!(post("git-pr", json!({"title":"Review",(flag):true})), None);
+        }
+    }
+
+    #[test]
+    fn sensitive_reads_and_writes_have_individual_complete_prompts() {
+        let file = "/api/rooms/r/file";
+        let Some(Access::Once(prompt)) = get(file, "path=src%2Fmain.rs&start=10&end=21") else {
+            panic!()
+        };
+        assert!(prompt.contains("src/main.rs") && prompt.contains("21") && prompt.contains(file));
+        for query in [
+            "path=.env",
+            "path=..%2Fhidden",
+            "path=a&path=b",
+            "path=a&p%61th=b",
+            "path=a%00b",
+            "path=a%FF",
+            "path=a&qa=secret",
+            "path=%E2%80%AEtest",
+        ] {
+            assert_eq!(get(file, query), None, "{query}");
+        }
+        for (action, body) in [
+            ("terminal", json!({"command":"pwd","confirmed":true})),
+            (
+                "message",
+                json!({"text":"hello \"quoted\"\nsecond line","mode":"work","computerUse":false}),
+            ),
+            ("git-commit", json!({"message":"test"})),
+            ("restore-file", json!({"path":"src/main.rs"})),
+            ("memory", json!({"content":"memo"})),
+        ] {
+            let Some(Access::Once(prompt)) = post(action, body.clone()) else {
+                panic!("{action}")
+            };
+            assert!(
+                prompt.contains(&body.to_string())
+                    && prompt.contains("Phone")
+                    && prompt.contains(action)
+            );
+        }
+    }
+
+    #[test]
+    fn no_hidden_payload_or_implicit_grant() {
+        for body in [
+            json!({"text":"x","fullAccess":true}),
+            json!({"text":"x","mcp":"a"}),
+            json!({"text":"x","computerUse":true}),
+            json!({"text":"x","preset":{"command":"x"}}),
+            json!({"text":"a\u{2066}b"}),
+            json!({"text":"x".repeat(321)}),
+        ] {
+            assert_eq!(post("message", body), None);
+        }
+        assert_eq!(post("terminal", json!({"command":"pwd"})), None);
+        assert_eq!(
+            post("terminal", json!({"command":"pwd\nls","confirmed":true})),
+            None
+        );
+        let body = json!({"text":"ok"});
+        assert_eq!(
+            classify("POST", "/api/rooms/r/message", "", &body, "name\nforged"),
+            None
+        );
+        assert_eq!(
+            classify("POST", "/api/rooms/r/message", "x=1", &body, "Phone"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn dialog_failure_or_non_exact_result_never_grants_a_request() {
+        assert!(accepted(true, b"APPROVED_ONCE\n"));
+        assert!(!accepted(false, b"APPROVED_ONCE\n"));
+        for output in ["", "DENIED\n", "APPROVED_ONCE\nDENIED\n", "gave up:true"] {
+            assert!(!accepted(true, output.as_bytes()));
+        }
+        // Test builds have no system dialog presenter.
+        assert!(
+            !authorize(
+                "POST",
+                "/api/rooms/r/message",
+                "",
+                &json!({"text":"hello"}),
+                "Phone"
+            )
+            .await
+        );
+    }
+}

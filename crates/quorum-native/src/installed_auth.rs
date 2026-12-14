@@ -1,12 +1,16 @@
 //! Read-only migration bridge for a trusted copy of the installed browser
-//! device list. Never discover a path, mint tokens or consult CLI credentials.
+//! device list. Owner-issued terminal grants use a separate private file.
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use subtle::ConstantTimeEq;
 
 pub(crate) fn authorized(file: &Path, header: &str) -> bool {
-    let Some((id, secret)) = header.strip_prefix("qa1.").and_then(|s| s.split_once('.')) else {
+    let cli = header.starts_with("qc1.");
+    let Some((id, secret)) = header
+        .strip_prefix(if cli { "qc1." } else { "qa1." })
+        .and_then(|s| s.split_once('.'))
+    else {
         return false;
     };
     if id.len() != 36
@@ -18,28 +22,12 @@ pub(crate) fn authorized(file: &Path, header: &str) -> bool {
     {
         return false;
     }
-    // Re-read on every request so removing a browser takes effect immediately.
-    // The legacy host stores at most 40 entries with short device labels.
-    let Ok(data) = quorum_files::read_bounded(file, 64 * 1024) else {
-        return false;
-    };
-    let Ok(state) = serde_json::from_str::<Value>(&data) else {
-        return false;
-    };
-    let Some(devices) = state["devices"]
-        .as_array()
-        .filter(|_| state["version"] == 1)
-    else {
-        return false;
-    };
-    let mut matches = devices.iter().filter(|d| d["id"] == id);
-    let Some(device) = matches.next() else {
-        return false;
-    };
-    if matches.next().is_some() || device["kind"] != "browser" {
-        return false;
-    }
-    let Some(stored) = device["tokenHash"].as_str().filter(|s| s.len() == 64) else {
+    let Some(stored) = (if cli {
+        file.parent()
+            .and_then(|dir| crate::installed_cli::verifier(dir, id))
+    } else {
+        browser_hash(file, id)
+    }) else {
         return false;
     };
     // lib/local-auth.js hashes the base64url text itself, not decoded bytes.
@@ -49,6 +37,50 @@ pub(crate) fn authorized(file: &Path, header: &str) -> bool {
             .as_bytes()
             .ct_eq(stored.to_ascii_lowercase().as_bytes()),
     )
+}
+
+fn browser_hash(file: &Path, id: &str) -> Option<String> {
+    let data = quorum_files::read_bounded(file, 64 * 1024).ok()?;
+    let state: Value = serde_json::from_str(&data).ok()?;
+    let devices = state["devices"]
+        .as_array()
+        .filter(|_| state["version"] == 1)?;
+    let mut matches = devices.iter().filter(|d| d["id"] == id);
+    let device = matches.next()?;
+    if matches.next().is_some() || device["kind"] != "browser" {
+        return None;
+    }
+    let hash = device["tokenHash"].as_str()?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+// A process-specific, read-only pass for EventSource and embedded media.
+// Hash fixed-size fields only. No bearer is retained by the host. Re-reading
+// the verifier also revokes existing streams after device deletion.
+pub(crate) fn ticket(file: &Path, key: &str, id: &str) -> Option<String> {
+    if id.len() != 36 || !uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id) {
+        return None;
+    }
+    let verifier =
+        browser_hash(file, id).or_else(|| crate::installed_cli::verifier(file.parent()?, id))?;
+    let digest = Sha256::new()
+        .chain_update(b"quorum/read/v1")
+        .chain_update(key)
+        .chain_update(id)
+        .chain_update(verifier)
+        .finalize();
+    Some(format!("qr1.{id}.{digest:x}"))
+}
+pub(crate) fn readable(file: &Path, key: &str, pass: &str) -> bool {
+    let Some(id) = pass
+        .strip_prefix("qr1.")
+        .and_then(|v| v.split_once('.'))
+        .map(|v| v.0)
+    else {
+        return false;
+    };
+    ticket(file, key, id).is_some_and(|v| bool::from(v.as_bytes().ct_eq(pass.as_bytes())))
 }
 
 #[cfg(test)]

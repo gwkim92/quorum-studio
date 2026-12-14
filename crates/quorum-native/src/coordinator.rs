@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MAX_TASKS: usize = 8;
-const MAX_STEPS: usize = 16; // Includes the plan, review and host-added repairs.
+const MAX_STEPS: usize = 24; // Includes the plan, review and host-added repairs.
 const INVALID: &str = "INVALID_PLAN";
 
 pub struct Decision {
@@ -184,7 +184,7 @@ fn valid_text(text: &str, max: usize) -> bool {
 
 // Preserve dependency-first encounter order (including forward references),
 // just like orderPlanSteps. The depth is bounded by MAX_STEPS even on disk.
-fn order(rows: &[Value]) -> Result<Vec<usize>> {
+pub(crate) fn order(rows: &[Value]) -> Result<Vec<usize>> {
     if rows.is_empty() || rows.len() > MAX_STEPS {
         return Err(INVALID);
     }
@@ -273,6 +273,7 @@ fn parse(raw: &str, agents: &[String], write: bool) -> Option<Proposal> {
     for t in &p.tasks {
         if matches!(t.step_id.as_str(), "plan" | "review")
             || t.step_id.starts_with("repair")
+            || t.step_id.starts_with("steer-")
             || !valid_text(&t.title, 100)
             || !valid_text(&t.instruction, 2000)
             || !agents.contains(&t.agent)
@@ -340,12 +341,147 @@ fn expand(p: Proposal, agents: &[String], fallback: bool) -> Result<Decision> {
     })
 }
 
+// Node's structured coordinator protocol has phase instead of write. Accept
+// only its documented fields, then construct permissions and review locally.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClassicTask {
+    step_id: Option<String>,
+    agent: String,
+    title: String,
+    instruction: String,
+    #[serde(default)]
+    depends_on: Vec<String>,
+    phase: Option<String>,
+    #[serde(default)]
+    computer_use: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClassicPlan {
+    message: String,
+    tasks: Vec<ClassicTask>,
+    #[serde(default)]
+    questions: Vec<String>,
+    #[serde(default, rename = "questionOptions")]
+    _question_options: Vec<Vec<String>>,
+    #[serde(rename = "brief")]
+    _brief: Option<Value>,
+}
+fn classic_plan(raw: &str, agents: &[String], write: bool) -> Option<Decision> {
+    if raw.len() > 64 * 1024 {
+        return None;
+    }
+    let source = raw.trim();
+    let (summary, items) = if let Some((body, line)) = source
+        .rsplit_once('\n')
+        .filter(|(_, line)| line.starts_with("HABLYU_TASKS "))
+    {
+        (
+            body.trim().to_owned(),
+            serde_json::from_str::<Vec<ClassicTask>>(line.strip_prefix("HABLYU_TASKS ")?).ok()?,
+        )
+    } else {
+        let raw = source
+            .strip_prefix("```json")
+            .or_else(|| source.strip_prefix("```"))
+            .and_then(|s| s.strip_suffix("```"))
+            .unwrap_or(source)
+            .trim();
+        if !raw.starts_with('{') {
+            return None;
+        }
+        let p: ClassicPlan = serde_json::from_str(raw).ok()?;
+        if !p.questions.is_empty() {
+            return None;
+        }
+        (p.message, p.tasks)
+    };
+    if !valid_text(&summary, 800) || !(1..=MAX_TASKS).contains(&items.len()) {
+        return None;
+    }
+    let staged = items.iter().any(|t| t.step_id.is_some());
+    let mut verify = Vec::new();
+    let mut tasks = Vec::new();
+    for t in items {
+        if t.computer_use
+            || !agents.contains(&t.agent)
+            || !valid_text(&t.title, 100)
+            || !valid_text(&t.instruction, 2000)
+            || !matches!(t.phase.as_deref(), None | Some("implement" | "verify"))
+        {
+            return None;
+        }
+        let id = if staged { t.step_id? } else { t.agent.clone() };
+        if matches!(id.as_str(), "review" | "plan" | "decide" | "final-review")
+            || id.starts_with("repair")
+            || id.starts_with("steer-")
+        {
+            return None;
+        }
+        let check = t.phase.as_deref() == Some("verify");
+        if check {
+            verify.push(id.clone());
+        }
+        tasks.push(Task {
+            step_id: id,
+            title: t.title,
+            instruction: t.instruction,
+            agent: t.agent,
+            depends_on: t.depends_on,
+            write: write && !check,
+        });
+    }
+    if tasks
+        .iter()
+        .any(|t| !verify.contains(&t.step_id) && t.depends_on.iter().any(|id| verify.contains(id)))
+    {
+        return None;
+    }
+    let mut plan = expand(
+        Proposal {
+            summary,
+            tasks,
+            reviewer: agents.first()?.clone(),
+        },
+        agents,
+        false,
+    )
+    .ok()?;
+    if !verify.is_empty() {
+        plan.steps.pop();
+        plan.steps
+            .sort_by_key(|st| verify.iter().any(|id| st["stepId"] == id.as_str()));
+        let implementation: Vec<_> = plan
+            .steps
+            .iter()
+            .filter(|st| !verify.iter().any(|id| st["stepId"] == id.as_str()))
+            .map(|st| st["stepId"].clone())
+            .collect();
+        for st in &mut plan.steps {
+            if verify.iter().any(|id| st["stepId"] == id.as_str()) {
+                st["role"] = json!("review");
+                st["approvalStep"] = json!(true);
+                let deps = st["dependsOn"].as_array_mut()?;
+                for id in &implementation {
+                    if !deps.contains(id) {
+                        deps.push(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    Some(plan)
+}
 pub fn decide(raw: &str, agents: &[String], write: bool) -> Result<Decision> {
     lead(agents)?;
     if let Some(p) = parse(raw, agents, write) {
         if let Ok(plan) = expand(p, agents, false) {
             return Ok(plan);
         }
+    }
+    if let Some(plan) = classic_plan(raw, agents, write) {
+        return Ok(plan);
     }
     // Never splice a partially trusted plan or raw response into the queue.
     expand(fallback(agents, write), agents, true)

@@ -9,8 +9,22 @@ use std::{path::PathBuf, process::Stdio};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 async fn dialog(source: &str) -> Result<String> {
+    dialog_with_args(source, &[]).await
+}
+pub(crate) async fn typed_permission(path: &std::path::Path) -> Result<bool> {
+    let source = r#"on run argv
+    activate
+    set thePath to item 1 of argv
+    set prompt to "이 Mac의 쿠우룸에 작업 폴더를 연결할까요?" & return & return & thePath & return & return & "편집을 허용하면 파일을 바꾸고 터미널 명령을 실행할 수 있습니다."
+    return button returned of (display dialog prompt buttons {"취소","편집 허용","읽기 전용"} default button "읽기 전용" cancel button "취소" with title "Quorum Studio")
+end run"#;
+    let choice = dialog_with_args(source, &[path.to_str().ok_or("PROJECT_MISSING")?]).await?;
+    Ok(choice == "편집 허용")
+}
+async fn dialog_with_args(source: &str, args: &[&str]) -> Result<String> {
     let mut child = Command::new("/usr/bin/osascript")
         .arg("-")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -46,14 +60,19 @@ pub async fn choose_root() -> Result<PathBuf> {
 return POSIX path of (choose folder with prompt "Quorum Native에서 작업할 프로젝트를 선택하세요.")"#).await?;
     PathBuf::from(folder).canonicalize().map_err(|_| "PROJECT")
 }
+pub(crate) async fn edit_permission() -> Result<bool> {
+    let choice=dialog(r#"activate
+return button returned of (display dialog "편집을 허용하면 이 폴더에서 터미널 명령을 직접 실행할 수 있습니다. 에이전트 편집은 채팅에서 요청마다 추가로 허용해야 합니다." buttons {"취소", "편집 허용", "읽기 전용"} default button "읽기 전용" cancel button "취소" with title "Quorum Native")"#).await?;
+    Ok(choice == "편집 허용")
+}
+
 pub async fn select(project: PathBuf) -> Result<Selection> {
     let home = std::env::var_os("HOME").ok_or("HOME")?;
     let id = folder_key(&project);
     let dir = PathBuf::from(home)
         .join("Library/Application Support/Quorum Native/projects")
         .join(id);
-    let choice=dialog(r#"activate
-return button returned of (display dialog "편집을 허용하면 이 폴더에서 터미널 명령을 직접 실행할 수 있습니다. 에이전트 편집은 채팅에서 요청마다 추가로 허용해야 합니다." buttons {"취소", "편집 허용", "읽기 전용"} default button "읽기 전용" cancel button "취소" with title "Quorum Native")"#).await?;
+    let edits = edit_permission().await?;
     let import = if dir.join("native-rooms.json").exists() {
         None
     } else {
@@ -66,7 +85,7 @@ return "" "#).await?;
     Ok(Selection {
         root: project,
         data: dir,
-        edits: choice == "편집 허용",
+        edits,
         import,
     })
 }

@@ -7,3 +7,15 @@ export async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; }
   catch { return false; }
 }
+
+import { authUrl } from './api-client.js';
+export function videoPlayer(url, name) {
+  const video = document.createElement('video');
+  video.controls = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  video.className = 'reply-player';
+  video.setAttribute('aria-label', name + ' 재생');
+  video.src = authUrl(url);
+  return video;
+}

@@ -1,0 +1,3393 @@
+//! Browser projections for the legacy workspace UI. Keep the imported records
+//! intact on disk. Neither a snapshot nor a browser field grants project access.
+use super::{Call, media, projects, workflow};
+use crate::{
+    Result,
+    projects::Projects,
+    studio::{Studio, find, message, now, preference, uuid},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+mod briefs;
+
+const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
+const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
+const CLI_PERMISSIONS: [&str; 2] = ["allowTestShell", "fullAccess"];
+const INVALID: &str = "INVALID_INPUT";
+
+// Only the host's initial, empty general workspace calls this. No opening or
+// listing operation should seed a room or rewrite an imported conversation.
+pub(crate) fn seed_demo() -> Value {
+    let at = now();
+    json!({
+        "id":"demo","name":"협업 예시","workspace":"","demo":true,"createdAt":at,
+        "sessions":{},"run":null,"history":[],
+        "messages":[
+            message("user","카드 이동 기능을 배포하기 전에 셋이 한 번 점검해 줘. 어디부터 볼까?"),
+            message("anti","드래그로 옮긴 카드가 새로고침 뒤에도 같은 열에 남는지 확인하겠습니다. 키보드로 옮길 때도 같은 동작을 기대할 수 있어야 해요."),
+            message("claude","안티 의견에 동의해요. 이동 요청이 실패했을 때 카드 위치를 되돌리고, 사용자에게 다시 시도할 방법을 보여 주는지도 함께 보겠습니다."),
+            message("codex","저는 카드 이동을 저장하는 코드와 테스트를 확인할게요. 안티가 찾은 재현 조건을 받으면 실패 상황을 테스트에도 추가하겠습니다.")
+        ],
+        "tasks":[
+            {"id":"demo-flow","title":"카드 이동 흐름 확인","agent":"anti","status":"done","createdAt":at,
+                "instruction":"이동 후 새로고침과 키보드 동작을 확인하는 예시",
+                "messages":[message("anti","예시 결과입니다. 카드 이동 후 새로고침과 키보드 이동을 검증 항목으로 정리했습니다.")]},
+            {"id":"demo-tests","title":"실패 상황 테스트 검토","agent":"codex","status":"done","createdAt":at,
+                "instruction":"이동 저장과 실패 복구 테스트를 정리하는 예시",
+                "messages":[message("codex","예시 결과입니다. 저장 실패 시 원래 위치로 돌아오는지 확인하는 테스트가 필요합니다.")]}
+        ]
+    })
+}
+
+fn rows(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
+    rows(&s.data["rooms"])
+        .iter()
+        .find(|r| r["id"] == id)
+        .ok_or("ROOM_NOT_FOUND")
+}
+
+fn workspace<'a>(s: &'a Studio, r: &Value) -> &'a str {
+    if r["demo"] == true || r["workspace"] == "" {
+        ""
+    } else {
+        s.project.to_str().unwrap_or_default()
+    }
+}
+
+pub(crate) fn verification(r: &Value) -> &str {
+    if r["demo"] == true || r["workspace"] == "" {
+        return "";
+    }
+    r["nativeClassicVerify"]
+        .as_str()
+        .filter(|command| {
+            !command.is_empty()
+                && r["verifyCommand"] == *command
+                && workflow::verification_command(command)
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn parallel(r: &Value) -> bool {
+    r["demo"] != true
+        && r["workspace"] != ""
+        && r["nativeClassicParallel"] == true
+        && r["parallelWorktrees"] == true
+}
+
+// Only the authenticated local settings route can mint an access record.
+// The caller additionally checks the current project edit grant, sharing,
+// and which kind of run is being requested.
+pub(crate) fn access(r: &Value, project: &Path, key: &str) -> bool {
+    let grant = &r["nativeClassicAccess"];
+    // The first native grant format had only the two CLI switches. It can
+    // never authorize a browser session. New approvals also bind the room.
+    let bound = r["id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && grant["roomId"] == id);
+    let prior_cli = grant.get("roomId").is_none() && grant.get("computerUse").is_none();
+    LOCAL_PERMISSIONS.contains(&key)
+        && (bound || prior_cli)
+        && (key != "computerUse" || (cfg!(target_os = "macos") && bound))
+        && project.is_absolute()
+        && project
+            .to_str()
+            .is_some_and(|path| r["workspace"] == path && grant["workspace"] == path)
+        && r["demo"] != true
+        && r["nativeRun"]["remote"] != true
+        && CLI_PERMISSIONS.iter().all(|k| grant[*k].is_boolean())
+        && grant[key] == true
+}
+
+fn local_workspace(s: &Studio, r: &Value) -> bool {
+    r["demo"] != true
+        && !s.remote_room(r)
+        && s.project.is_absolute()
+        && s.project
+            .to_str()
+            .is_some_and(|path| r["workspace"] == path)
+}
+
+fn local_project(s: &Studio, r: &Value) -> bool {
+    s.edits && local_workspace(s, r)
+}
+
+// Each period of consent has its own ID. The runner binds the pending turn
+// to this ID, so turning the option back on cannot revive an earlier retry.
+// The caller checks live sharing as well as the run's own eligibility.
+pub(crate) fn auto_resume(r: &Value, project: &Path) -> bool {
+    let marker = &r["nativeClassicResume"];
+    project.is_absolute()
+        && project
+            .to_str()
+            .is_some_and(|path| r["workspace"] == path && marker["workspace"] == path)
+        && r["demo"] != true
+        && r["nativeRun"]["remote"] != true
+        && r["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && marker["roomId"] == id)
+        && marker["id"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+fn coordinator(r: &Value) -> &str {
+    let agent = preference(r);
+    if AGENTS.contains(&agent) {
+        agent
+    } else {
+        "codex"
+    }
+}
+
+fn visible(v: &Value) -> bool {
+    v["hidden"] != true && v["internal"] != true && v["private"] != true && v["author"] != "mail"
+}
+
+// Nested records such as histories, plans and activity cards may contain
+// bookkeeping of their own. They must never re-introduce a session capability.
+fn public_value(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => {
+            Value::Array(a.iter().filter(|v| visible(v)).map(public_value).collect())
+        }
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, v)| {
+                    !k.starts_with("native")
+                        && !matches!(
+                            k.as_str(),
+                            "session"
+                                | "sessionId"
+                                | "sessions"
+                                | "previousSessions"
+                                | "accountSessions"
+                                | "token"
+                                | "accessToken"
+                                | "refreshToken"
+                                | "secret"
+                                | "apiKey"
+                                | "authorization"
+                                | "env"
+                                | "raw"
+                                | "internal"
+                                | "hidden"
+                                | "private"
+                                | "profiles"
+                                | "mail"
+                                | "followup"
+                                | "messages"
+                        )
+                        && visible(v)
+                })
+                .map(|(k, v)| (k.clone(), public_value(v)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
+fn fields(v: &Value, keys: &str) -> Value {
+    let mut output = json!({});
+    for key in keys.split_ascii_whitespace() {
+        if let Some(value) = v.get(key).filter(|item| visible(item)) {
+            output[key] = public_value(value);
+        }
+    }
+    output
+}
+
+fn archived_run(record: &Value) -> Value {
+    if !record.is_object() || !visible(record) {
+        return Value::Null;
+    }
+    let mut out = fields(
+        record,
+        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
+    );
+    // A legacy flag has no running provider or pending permission after a move.
+    if matches!(out["status"].as_str(), Some("running" | "stopping")) {
+        out["status"] = json!("stopped");
+        out["mcpPermissions"] = json!([]);
+        out["awaitingReply"] = json!(false);
+    }
+    if out["changes"]["kind"] == "git" {
+        let files = rows(&out["changes"]["files"])
+            .iter()
+            .filter(|f| f["path"].is_string())
+            .cloned()
+            .collect();
+        out["changes"]["files"] = Value::Array(files);
+    }
+    if out["resumePoint"].is_object() {
+        for key in ["completed", "files"] {
+            if !out["resumePoint"][key].is_array() {
+                out["resumePoint"][key] = json!([]);
+            }
+        }
+    } else {
+        out.as_object_mut().unwrap().shift_remove("resumePoint");
+    }
+    if !out["quality"]["files"].as_array().is_some_and(|files| {
+        files.iter().all(|file| {
+            file["path"].is_string()
+                && (file["sha256"].is_string()
+                    || file["error"].as_str().is_some_and(|v| !v.is_empty()))
+        })
+    }) {
+        out.as_object_mut().unwrap().shift_remove("quality");
+    }
+    if let Some(groups) = out.get_mut("routing").and_then(Value::as_object_mut) {
+        groups.retain(|_, list| {
+            list.as_array()
+                .is_some_and(|list| list.iter().all(Value::is_object))
+        });
+    } else {
+        out.as_object_mut().unwrap().shift_remove("routing");
+    }
+    out
+}
+
+fn run(r: &Value) -> Value {
+    let native = &r["nativeRun"];
+    if native["classic"] == true {
+        return workflow::run(r);
+    }
+    if native["id"].is_string() {
+        let mut out = fields(
+            native,
+            "id mode stage startedAt endedAt taskIds workflowId mailId mailCall",
+        );
+        out["status"] = match native["status"].as_str() {
+            Some("failed") => json!("error"),
+            _ => native["status"].clone(),
+        };
+        out["request"] = json!(native["text"].as_str().unwrap_or_default());
+        out["mode"] = json!(
+            native["mode"]
+                .as_str()
+                .unwrap_or(if native["automatic"] == true {
+                    "auto"
+                } else {
+                    "work"
+                })
+        );
+        if let Some(path) = native["worktree"]["path"].as_str() {
+            out["worktree"] = json!(path);
+        }
+        return out;
+    }
+    archived_run(&r["run"])
+}
+
+fn pending_plan(r: &Value) -> bool {
+    let plan = &r["plan"];
+    let tasks = rows(&plan["tasks"]);
+    visible(plan)
+        && plan["status"] == "pending"
+        && plan["id"].is_string()
+        && !tasks.is_empty()
+        && tasks.iter().all(|t| {
+            visible(t)
+                && t["id"].is_string()
+                && t["agent"].as_str().is_some_and(|a| AGENTS.contains(&a))
+        })
+}
+
+fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
+    let status = current["status"].as_str();
+    if matches!(status, Some("running" | "stopping")) {
+        return (
+            (!rows(&current["mcpPermissions"]).is_empty()).then_some("approval"),
+            0,
+        );
+    }
+    if current["awaitingReply"] == true {
+        return (Some("reply"), 0);
+    }
+    if status == Some("stopped")
+        || r["acknowledgedFailureRunId"] == current["id"].as_str().unwrap_or("legacy")
+    {
+        return (None, 0);
+    }
+    let mut held = 0;
+    let mut review = false;
+    let mut only_review = true;
+    let mut all_done = true;
+    let mut count = 0;
+    for t in rows(&r["tasks"]).iter().filter(|t| {
+        visible(t)
+            && t["recoveredByHandoff"] != true
+            && (current.is_null() || rows(&current["taskIds"]).contains(&t["id"]))
+    }) {
+        count += 1;
+        all_done &= t["status"] == "done";
+        match t["status"].as_str() {
+            Some("error" | "failed") => return (Some("failed"), 0),
+            Some("blocked") => {
+                held += 1;
+                review = true;
+            }
+            Some("unverified") => review = true,
+            Some("done") => {}
+            _ => only_review = false,
+        }
+    }
+    if status == Some("error") {
+        return (Some("failed"), 0);
+    }
+    if status == Some("partial") {
+        let quota_done = current["lastErrorClass"] == "usage_limit"
+            && ((count > 0 && all_done)
+                || (count == 0
+                    && current["mode"] == "discuss"
+                    && rows(&r["messages"]).iter().any(|m| {
+                        visible(m)
+                            && m["runId"] == current["id"]
+                            && m["error"] != true
+                            && m["opinion"] != true
+                            && m["relayed"] != true
+                            && m["author"] != "user"
+                            && m["author"] != "system"
+                            && m["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                    })));
+        if !(review && only_review || quota_done || current["stage"] == "완료 · 일부 확인 필요")
+        {
+            return (Some("failed"), 0);
+        }
+        review = true;
+    }
+    (review.then_some("review"), held)
+}
+
+pub(super) fn summary(s: &Studio, r: &Value) -> Value {
+    let path = workspace(s, r);
+    let mut current = run(r);
+    s.tool_access.project(r, &mut current);
+    let (attention, held) = attention(r, &current);
+    let last = rows(&r["messages"]).iter().rev().find(|m| visible(m));
+    let at = current["endedAt"]
+        .as_str()
+        .or(current["startedAt"].as_str())
+        .or_else(|| last?["at"].as_str())
+        .or(r["createdAt"].as_str())
+        .unwrap_or_default();
+    let name = if path.is_empty() {
+        ""
+    } else {
+        s.data["nativePreferences"]["projectName"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .or(s.data["projects"][path]["name"].as_str())
+            .unwrap_or_default()
+    };
+    let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
+        "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
+        "pendingPlan":pending_plan(r),"attention":attention,"updatedAt":at,
+        "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+    if held > 0 {
+        out["held"] = json!(held);
+    }
+    out
+}
+
+pub(super) fn list(p: &Projects) -> Result<Value> {
+    let mut summaries = Vec::new();
+    for entry in p.entries()? {
+        let s = entry.app.lock().map_err(|_| "STATE")?;
+        summaries.extend(rows(&s.data["rooms"]).iter().map(|r| summary(&s, r)));
+    }
+    summaries.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+    Ok(Value::Array(summaries))
+}
+
+fn messages(id: &str, r: &Value, owner: &Value) -> Value {
+    let mut seen = HashSet::new();
+    let items = rows(&owner["messages"]).iter().filter(|m| visible(m)).enumerate().map(|(index,m)| {
+        let mut out = fields(m, "id author deviceName text at runId taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
+        if !out["id"].as_str().is_some_and(|v| !v.is_empty() && seen.insert(v.to_owned())) {
+            let mut generated = format!("legacy-{}-{index}", owner["id"].as_str().unwrap_or(id));
+            while !seen.insert(generated.clone()) { generated.push('-'); }
+            out["id"] = json!(generated);
+        }
+        match out["author"].as_str() {
+            Some("user" | "system" | "codex" | "claude" | "anti") => {},
+            Some("agy") => out["author"] = json!("anti"),
+            _ => out["author"] = json!("system"),
+        }
+        // The native runner streams from Studio.active only. A persisted
+        // pending row is an interrupted legacy turn, not a live stream.
+        if out["pending"] == true {
+            out["pending"] = json!(false);
+            out["interrupted"] = json!(true);
+        }
+        if m["computerUse"] == true { out["computerUse"] = json!(true); }
+        if !out["runId"].is_string() && m["nativeBatch"].is_string() && m["nativeBatch"] == r["nativeRun"]["batch"] {
+            out["runId"] = r["nativeRun"]["id"].clone();
+            out["stepId"] = m["nativeStep"].clone();
+        }
+        if !out["runId"].is_string() && m["nativeBatch"].is_string() {
+            out["runId"] = m["nativeBatch"].clone();
+        }
+        if let Some(usage) = crate::agent::project_usage(&m["nativeUsage"]) {
+            if let Some(model) = usage["model"].as_str() {
+                out["model"] = json!({"id":model,"basis":"reported"});
+            }
+            if let Some(limit) = usage["contextWindow"].as_u64() {
+                out["context"] = json!({"limit":limit,"used":usage["contextUsed"],"scope":"window"});
+            }
+            out["usage"] = usage;
+        }
+        if let Some(passed) = m["nativeReview"].as_bool() { out["reviewPassed"] = json!(passed); }
+        if m["trace"].is_array() {
+            out["trace"] = Value::Array(rows(&m["trace"]).iter().filter(|v| visible(v))
+                .map(|entry| fields(entry,"label detail kind at")).collect());
+        }
+        out["nativeMedia"] = m["nativeMedia"].clone();
+        out["mediaMissing"] = json!(m["mediaMissing"] == true);
+        media::project_message(id, &mut out);
+        out.as_object_mut().unwrap().shift_remove("nativeMedia");
+        out
+    }).collect();
+    Value::Array(items)
+}
+
+fn latest_output<'a>(owner: &'a Value, author: &str, task: bool) -> Option<&'a Value> {
+    rows(&owner["messages"]).iter().rev().find(|m| {
+        m["author"] == author && (task || !m["taskId"].is_string()) && m["usage"].is_object()
+    })
+}
+
+fn journal(s: &Studio, r: &Value) -> Vec<Value> {
+    let path = workspace(s, r);
+    if path.is_empty() || r["autoSessionMemory"] == false {
+        return vec![];
+    }
+    let mut items: Vec<_> = rows(&s.data["rooms"])
+        .iter()
+        .filter(|src| {
+            src["workspace"] == path && src["demo"] != true && src["autoSessionMemory"] != false
+        })
+        .flat_map(|src| rows(&src["projectJournal"]))
+        .filter(|row| {
+            visible(row)
+                && row["workspace"] == path
+                && row["title"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && !contains_credential(s))
+                && row["detail"]
+                    .as_str()
+                    .is_none_or(|s| !contains_credential(s))
+        })
+        .collect();
+    items.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|row| {
+            seen.insert((
+                row["kind"].as_str(),
+                row["title"].as_str(),
+                row["detail"].as_str(),
+            ))
+        })
+        .take(30)
+        .map(|row| fields(row, "kind title detail at count"))
+        .collect()
+}
+
+pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
+    let r = room(s, id)?;
+    let mut out = fields(
+        r,
+        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain",
+    );
+    out["workspace"] = json!(workspace(s, r));
+    out["demo"] = json!(r["demo"] == true);
+    out["coordinator"] = json!(coordinator(r));
+    let scoped = local_workspace(s, r);
+    let local = s.edits && scoped;
+    let available =
+        scoped && !s.active.contains_key(id) && !s.fault && s.recovery.available_permits() > 0;
+    out["nativeEditable"] = json!(s.edits && available);
+    out["nativeBrowserAvailable"] = json!(cfg!(target_os = "macos") && s.edits && available);
+    out["nativeResumeAvailable"] = json!(available);
+    out["autoResumeOnLimit"] = json!(scoped && auto_resume(r, &s.project));
+    if r["limitRecovery"].is_object() && visible(&r["limitRecovery"]) {
+        out["limitRecovery"] = fields(
+            &r["limitRecovery"],
+            "runId resetAt dispatchedAt recoveredAgents",
+        );
+    }
+    for key in LOCAL_PERMISSIONS {
+        out[key] = json!(local && access(r, &s.project, key));
+    }
+    out["parallelWorktrees"] = json!(local && parallel(r));
+    out["verifyCommand"] = json!(if local { verification(r) } else { "" });
+    if let Some(enabled) = r["nativeSmartRouting"].as_bool() {
+        out["smartRouting"] = json!(enabled);
+    }
+    out["sessions"] = json!({});
+    for agent in AGENTS {
+        if r["sessions"][agent].is_string()
+            || r["nativeSessions"][agent]["id"].is_string()
+            || r["accountSessions"][agent]
+                .as_object()
+                .is_some_and(|m| !m.is_empty())
+        {
+            out["sessions"][agent] = json!(true);
+        }
+    }
+    out["run"] = run(r);
+    s.tool_access.project(r, &mut out["run"]);
+    out["mcpAllowed"] = s.tool_access.allowed(r);
+    out["messages"] = messages(id, r, r);
+    for agent in AGENTS {
+        if let Some(m) = latest_output(&out, agent, false) {
+            let model = m["model"].clone();
+            let context = m["context"].clone();
+            if model["id"].is_string() {
+                if !out["models"].is_object() {
+                    out["models"] = json!({});
+                }
+                out["models"][agent] = model;
+            }
+            if context["limit"].is_number() && r["nativeSessions"][agent]["id"].is_string() {
+                if !out["contexts"].is_object() {
+                    out["contexts"] = json!({});
+                }
+                out["contexts"][agent] = context;
+            }
+        }
+    }
+    if out["plan"]["status"] == "pending" && !pending_plan(r) {
+        out["plan"] = Value::Null;
+    }
+    out["handoffs"] = Value::Array(
+        rows(&out["handoffs"])
+            .iter()
+            .filter(|h| h["workflowId"].is_string())
+            .map(|h| {
+                let mut record = h.clone();
+                for key in ["completed", "blocked", "remaining"] {
+                    if !record[key].is_array() {
+                        record[key] = json!([]);
+                    }
+                }
+                record
+            })
+            .collect(),
+    );
+    let mut history: Vec<_> = rows(&r["history"])
+        .iter()
+        .filter(|h| visible(h) && h["id"].is_string())
+        .map(archived_run)
+        .collect();
+    // The native store archives the latest run on the next submission. Make
+    // the same terminal record searchable and selectable immediately.
+    let current = &out["run"];
+    if current["id"].is_string()
+        && matches!(
+            current["status"].as_str(),
+            Some("done" | "partial" | "error" | "stopped")
+        )
+        && !history.iter().any(|h| h["id"] == current["id"])
+    {
+        history.push(current.clone());
+    }
+    super::devtools::filter_checkpoints(r, &mut history);
+    out["history"] = Value::Array(history);
+    out["tasks"] = Value::Array(rows(&r["tasks"]).iter().filter(|t| visible(t)).map(|t| {
+        let mut task = fields(t, "id title agent status phase description instruction request result summary worktree createdAt updatedAt startedAt endedAt resolvedAt runId taskId agentPlan attempts recoveries workflowId workflowTitle workflowIndex workflowTotal stepId dependsOn waitingFor dependencyIds context model usage blockedReason blockedNeed error failure commandGate pendingIntegration recoveredByHandoff computerUse readOnly canRetry changes checkpoint review");
+        task["messages"] = messages(id,r,t);
+        if task["agent"] == "agy" { task["agent"]=json!("anti"); }
+        if matches!(task["status"].as_str(),Some("running" | "queued"))
+            && !(s.active.contains_key(id) && rows(&r["nativeRun"]["steps"]).iter().any(|step| step["taskId"]==task["id"]))
+        {
+            task["status"]=json!("stopped");
+        }
+        if let Some(m) = latest_output(&task,task["agent"].as_str().unwrap_or_default(),true) {
+            let model = m["model"].clone();
+            let context = m["context"].clone();
+            if model["id"].is_string() {task["model"] = model;}
+            if context["limit"].is_number() && t["nativeSession"]["id"].is_string() {
+                task["context"] = context;
+            }
+        }
+        task["session"] = json!(t["session"].is_string() || t["nativeSession"]["id"].is_string() || t["accountSessions"].as_object().is_some_and(|m| !m.is_empty()));
+        task
+    }).collect());
+    out["automations"] = projects::automations(r);
+    out["artifacts"] = super::devtools::artifacts(r);
+    let mail = media::summary(&s.data, r);
+    if !mail["version"].is_null() {
+        out["mailVersion"] = mail["version"].clone();
+    }
+    let log = journal(s, r);
+    if !log.is_empty() {
+        out["projectJournal"] = Value::Array(log);
+    }
+    if let Some(live) = s.active.get(id) {
+        for (&index, text) in &live.streams {
+            let step = &r["nativeRun"]["steps"][index];
+            let mut pending = json!({"id":format!("{id}-{index}-stream"), "text":text, "pending":true,
+                "author":step["agent"].as_str().unwrap_or("system"),"runId":out["run"]["id"],"at":out["run"]["startedAt"]});
+            pending["trace"] = step["trace"].clone();
+            if step["computerUse"] == true
+                || (out["run"]["computerUse"] == true && step["write"] == true)
+            {
+                pending["computerUse"] = json!(true);
+            }
+            if let Some(agent) = step["agent"].as_str() {
+                if out["run"]["progress"][agent].is_object() {
+                    out["run"]["progress"][agent]["messageId"] = pending["id"].clone();
+                }
+            }
+            if let Some(task) = out["tasks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| t["id"] == step["taskId"])
+            {
+                pending["taskId"] = task["id"].clone();
+                task["messages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pending.clone());
+            }
+            if !r["nativeRun"]["target"].is_string() || r["nativeRun"]["fromRoom"] == true {
+                out["messages"].as_array_mut().unwrap().push(pending);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn text(v: &Value, max: usize) -> Result<&str> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.contains('\0') && s.encode_utf16().count() <= max)
+        .ok_or(INVALID)
+}
+
+fn outputs(v: &Value) -> Result<Value> {
+    let paths: Vec<&str> = if let Some(lines) = v.as_str() {
+        lines
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        v.as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .map(|p| p.as_str().ok_or(INVALID))
+            .collect::<Result<_>>()?
+    };
+    if paths.len() > 16 {
+        return Err(INVALID);
+    }
+    let mut result = Vec::new();
+    for path in paths {
+        if path.encode_utf16().count() > 320
+            || path.contains(['\\', ':'])
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|part| {
+                let part = part.to_ascii_lowercase();
+                matches!(
+                    part.as_str(),
+                    "" | "." | ".." | ".git" | ".quorum" | ".env" | ".ssh" | ".aws"
+                ) || part.starts_with(".env.")
+            })
+        {
+            return Err(INVALID);
+        }
+        if !result.contains(&path) {
+            result.push(path);
+        }
+    }
+    Ok(json!(result))
+}
+
+fn models(v: &Value, efforts: bool) -> Result<Value> {
+    if !v.is_object() {
+        return Err(INVALID);
+    }
+    let mut out = json!({});
+    for agent in AGENTS {
+        let Some(item) = v.get(agent) else {
+            continue;
+        };
+        let value = item.as_str().ok_or(INVALID)?;
+        if value.is_empty() {
+            continue;
+        }
+        if efforts {
+            let effort = value.trim().to_ascii_lowercase();
+            match effort.as_str() {
+                "low" | "medium" | "high" | "xhigh" => (),
+                "max" if agent != "anti" => (),
+                "ultra" if agent == "codex" => (),
+                _ => return Err(INVALID),
+            }
+            out[agent] = json!(effort);
+        } else {
+            if value.len() > 120
+                || !value.as_bytes()[0].is_ascii_alphanumeric()
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._:/@+".contains(&b))
+            {
+                return Err(INVALID);
+            }
+            out[agent] = json!(value);
+        }
+    }
+    Ok(out)
+}
+
+// Imported flags are historical data. Room creation, aliases and moves must
+// not grant access, even when a caller sends an entire settings form.
+fn check_permissions(body: &Value, can_edit: bool) -> Result<()> {
+    for key in LOCAL_PERMISSIONS {
+        if let Some(v) = body.get(key) {
+            if v.as_bool().ok_or(INVALID)? {
+                return Err(if can_edit {
+                    "UNSUPPORTED_PERMISSION"
+                } else {
+                    "EDIT_DISABLED"
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
+    let can_edit = local_project(s, r);
+    let mut ordinary = body.clone();
+    let fields = ordinary.as_object_mut().ok_or(INVALID)?;
+    let resume = fields
+        .shift_remove("autoResumeOnLimit")
+        .map(|v| v.as_bool().ok_or(INVALID))
+        .transpose()?;
+    if resume == Some(true) {
+        if !local_workspace(s, r)
+            || body
+                .get("workspace")
+                .is_some_and(|path| *path != r["workspace"])
+        {
+            return Err("WRONG_PROJECT");
+        }
+        require_project(&s.project)?;
+    }
+    let mut grant = json!({"workspace":s.project,"roomId":r["id"]});
+    let mut changed = false;
+    for key in LOCAL_PERMISSIONS {
+        let current = access(r, &s.project, key);
+        let desired = match fields.shift_remove(key) {
+            Some(v) => {
+                let enabled = v.as_bool().ok_or(INVALID)?;
+                if enabled && !can_edit {
+                    return Err("EDIT_DISABLED");
+                }
+                if enabled && key == "computerUse" && !cfg!(target_os = "macos") {
+                    return Err("UNSUPPORTED_PERMISSION");
+                }
+                // Explicit revocation must also remove a dormant grant, e.g.
+                // after a shared run suppressed its normal local projection.
+                changed |= !enabled && r["nativeClassicAccess"][key] == true;
+                enabled
+            }
+            None => current,
+        };
+        if desired && !current {
+            if body["nativeConfirmAccess"] != r["id"] || body["workspace"] != r["workspace"] {
+                return Err("UNSUPPORTED_PERMISSION");
+            }
+            require_project(&s.project)?;
+        }
+        grant[key] = json!(desired);
+        changed |= current != desired;
+    }
+    settings(r, &ordinary, can_edit)?;
+    match resume {
+        Some(true) if !auto_resume(r, &s.project) => {
+            r["nativeClassicResume"] = json!({"roomId":r["id"],"workspace":s.project,"id":uuid(),"continueInterrupted":true});
+        }
+        Some(false) => {
+            r.as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove("nativeClassicResume");
+        }
+        _ => (),
+    }
+    if changed {
+        if LOCAL_PERMISSIONS.iter().any(|k| grant[*k] == true) {
+            r["nativeClassicAccess"] = grant;
+        } else {
+            r.as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove("nativeClassicAccess");
+        }
+    }
+    Ok(())
+}
+
+fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
+    check_permissions(body, can_edit)?;
+    // /config and workspace transfer may reuse the settings parser. They
+    // cannot enable a background retry or adopt a legacy boolean.
+    if let Some(v) = body.get("autoResumeOnLimit") {
+        if v.as_bool().ok_or(INVALID)? {
+            return Err("UNSUPPORTED_PERMISSION");
+        }
+    }
+    if body
+        .get("confirmNewSessions")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(INVALID);
+    }
+    let name = text(&body["name"], 48)?;
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    r["name"] = json!(name);
+    if let Some(v) = body.get("notes") {
+        r["notes"] = json!(text(v, 4000)?);
+    }
+    if let Some(v) = body.get("ghAccount") {
+        let login = text(v, 39)?;
+        if login.starts_with('-')
+            || login.ends_with('-')
+            || !login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(INVALID);
+        }
+        r["ghAccount"] = json!(login);
+    }
+    if let Some(v) = body.get("coordinator") {
+        let agent = v.as_str().filter(|a| AGENTS.contains(a)).ok_or(INVALID)?;
+        r["coordinator"] = json!(agent);
+        r["nativeCoordinator"] = json!(agent);
+    }
+    if let Some(v) = body.get("enabledAgents") {
+        if rows(v).is_empty()
+            || !rows(v)
+                .iter()
+                .all(|a| a.as_str().is_some_and(|agent| AGENTS.contains(&agent)))
+        {
+            return Err(INVALID);
+        }
+        r["enabledAgents"] = json!(
+            AGENTS
+                .into_iter()
+                .filter(|a| rows(v).iter().any(|item| item == a))
+                .collect::<Vec<_>>()
+        );
+    }
+    for key in ["preferredModels", "preferredEfforts"] {
+        if let Some(v) = body.get(key) {
+            r[key] = models(v, key == "preferredEfforts")?;
+        }
+    }
+    if let Some(v) = body.get("outputFiles") {
+        r["outputFiles"] = outputs(v)?;
+    }
+    for key in ["autoReview", "autoSessionMemory", "smartRouting"] {
+        if let Some(v) = body.get(key) {
+            let enabled = v.as_bool().ok_or(INVALID)?;
+            r[key] = json!(enabled);
+            if key == "smartRouting" {
+                r["nativeSmartRouting"] = json!(enabled);
+            }
+        }
+    }
+    if let Some(v) = body.get("parallelWorktrees") {
+        let enabled = v.as_bool().ok_or(INVALID)?;
+        if enabled && !can_edit {
+            return Err("EDIT_DISABLED");
+        }
+        if enabled || r.get("nativeClassicParallel").is_some() {
+            r["parallelWorktrees"] = json!(enabled);
+            r["nativeClassicParallel"] = json!(enabled);
+        }
+    }
+    if let Some(v) = body.get("verifyCommand") {
+        let command = text(v, 300)?;
+        if !command.is_empty() {
+            if !can_edit {
+                return Err("EDIT_DISABLED");
+            }
+            if !workflow::verification_command(command) {
+                return Err(INVALID);
+            }
+        }
+        if !command.is_empty() || r.get("nativeClassicVerify").is_some() {
+            r["verifyCommand"] = json!(command);
+            r["nativeClassicVerify"] = json!(command);
+        }
+    }
+    Ok(())
+}
+
+fn create(s: &mut Studio, body: &Value) -> Result<Value> {
+    let requested = body
+        .get("workspace")
+        .map(|v| text(v, 2500))
+        .transpose()?
+        .unwrap_or_default();
+    let resolved = match requested.strip_prefix("~/") {
+        Some(rest) => crate::tools::home()?.join(rest),
+        None => PathBuf::from(requested),
+    };
+    if !requested.is_empty() && resolved != s.project {
+        return Err("WRONG_PROJECT");
+    }
+    let requested = resolved.to_str().ok_or(INVALID)?;
+    check_permissions(body, s.edits && !requested.is_empty())?;
+    let id = uuid();
+    let mut r = json!({"id":id, "createdAt":now(), "workspace":requested, "demo":false,
+        "coordinator":"codex", "notes":"", "messages":[], "tasks":[], "sessions":{}, "history":[], "run":null});
+    let allowed = fields(body, "name coordinator ghAccount");
+    settings(&mut r, &allowed, false)?;
+    let mut next = s.data.clone();
+    next["rooms"]
+        .as_array_mut()
+        .ok_or("INVALID_STORE")?
+        .insert(0, r);
+    s.commit(next)?;
+    view(s, &id)
+}
+
+fn log(owner: &mut Value, content: &str) -> Result<()> {
+    owner["messages"]
+        .as_array_mut()
+        .ok_or("INVALID_STORE")?
+        .push(message("system", content));
+    Ok(())
+}
+
+fn reset(r: &mut Value, input: &Value) -> Result<()> {
+    if let Some(task_id) = input.get("taskId") {
+        let task_id = task_id
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(INVALID)?;
+        let t = r["tasks"]
+            .as_array_mut()
+            .ok_or("INVALID_STORE")?
+            .iter_mut()
+            .find(|t| t["id"] == task_id && visible(t))
+            .ok_or("TASK_NOT_FOUND")?;
+        for key in ["session", "nativeSession", "accountSessions", "context"] {
+            t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
+        }
+        return log(
+            t,
+            "이 작업의 CLI 세션을 초기화했습니다. 다음 요청부터 새 세션으로 시작합니다.",
+        );
+    }
+    let agent = input["agent"]
+        .as_str()
+        .filter(|a| *a == "all" || AGENTS.contains(a))
+        .ok_or(INVALID)?;
+    for key in ["sessions", "accountSessions", "contexts", "nativeSessions"] {
+        if agent == "all" {
+            r[key] = json!({});
+        } else if let Some(map) = r.get_mut(key).and_then(Value::as_object_mut) {
+            map.shift_remove(agent);
+        }
+    }
+    log(
+        r,
+        match agent {
+            "anti" => "안티의 공용 CLI 세션을 초기화했습니다.",
+            "claude" => "클로의 공용 CLI 세션을 초기화했습니다.",
+            "codex" => "코덱의 공용 CLI 세션을 초기화했습니다.",
+            _ => "모든 참여자의 공용 CLI 세션을 초기화했습니다.",
+        },
+    )
+}
+
+fn compact(r: &mut Value) {
+    let history: Vec<_> = rows(&r["messages"]).iter().filter(|m| visible(m)).collect();
+    let count = history.len().saturating_sub(12);
+    if count == 0 {
+        return;
+    }
+    let mut lines = Vec::new();
+    if let Some(goal) = r["brief"]["goal"].as_str() {
+        lines.push(short(goal, 180));
+    }
+    for (heading, limit, group) in [
+        ("이전 사용자 요청", 5, 0),
+        ("이전 진행자 결론", 4, 1),
+        ("이전 오류와 주의 사항", 3, 2),
+    ] {
+        let mut seen = HashSet::new();
+        let items: Vec<_> = history[..count]
+            .iter()
+            .rev()
+            .filter(|m| match group {
+                0 => m["author"] == "user",
+                1 => {
+                    m["error"] != true
+                        && (m["coordinator"] == true || m["author"] == coordinator(r))
+                }
+                _ => m["error"] == true,
+            })
+            .filter_map(|m| m["text"].as_str())
+            .map(|line| short(line, 140))
+            .filter(|line| !line.is_empty() && seen.insert(line.clone()))
+            .take(limit)
+            .collect();
+        if !items.is_empty() {
+            lines.push(heading.to_owned());
+            lines.extend(items.into_iter().rev().map(|item| format!("- {item}")));
+        }
+    }
+    let paths: Vec<_> = rows(&r["history"])
+        .iter()
+        .filter(|h| visible(h))
+        .flat_map(|h| rows(&h["changes"]["files"]))
+        .filter_map(|f| f["path"].as_str())
+        .rev()
+        .take(12)
+        .collect();
+    if !paths.is_empty() {
+        lines.push(format!("변경 파일\n{}", paths.join(", ")));
+    }
+    if lines.is_empty() {
+        lines.push(format!("이전 대화 {count}건 요약"));
+    }
+    let summary: String = lines.join("\n").chars().take(2400).collect();
+    r["compactedMemory"] =
+        json!({"summary":summary,"coveredCount":count,"updatedAt":now(),"mode":"rule"});
+}
+
+fn shared_line(v: &Value) -> Option<String> {
+    let text = v.as_str()?.trim();
+    (!text.is_empty() && !contains_credential(text)).then(|| short(text, 120))
+}
+
+// Cross-room context only includes task titles, selected decisions and their
+// outcome. Keep transcripts, account IDs and command output in their owner.
+pub(crate) fn finish_memory(r: &mut Value) {
+    let n = &r["nativeRun"];
+    if !matches!(
+        n["status"].as_str(),
+        Some("done" | "failed" | "stopped" | "partial")
+    ) || !n["id"].is_string()
+        || n["id"] == r["nativeClassicMemoryRun"]
+        || n["mailId"].is_string()
+        || n["automationId"].is_string()
+        || n["target"].is_string() && n["fromRoom"] != true
+    {
+        return;
+    }
+    let current = run(r);
+    briefs::settle(r, &current);
+    if r["demo"] == true || r["autoSessionMemory"] == false || current["status"] != "done" {
+        return;
+    }
+    r["nativeClassicMemoryRun"] = current["id"].clone();
+    let total = rows(&r["messages"]).iter().filter(|m| visible(m)).count();
+    let covered = r["compactedMemory"]["coveredCount"]
+        .as_u64()
+        .unwrap_or_default() as usize;
+    if total.saturating_sub(covered) >= 24 {
+        compact(r);
+    }
+    let at = current["endedAt"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(now);
+    let path = r["workspace"].as_str().unwrap_or_default().to_owned();
+    let mut observations = vec![];
+    if !path.is_empty() {
+        let mut record = json!({"workflowId":current["workflowId"],"workspace":path,"at":at,
+            "status":current["status"],"revision":current["projectRevision"].as_u64().unwrap_or_default(),
+            "isolated":current["worktree"].is_string(),"completed":[],"verified":[],"remaining":[],"blocked":[],"priorCriteria":[]});
+        let mut has_steps = false;
+        for task in rows(&r["tasks"]).iter().filter(|t| visible(t)) {
+            let Some(title) = shared_line(&task["title"]) else {
+                continue;
+            };
+            let done = task["status"] == "done";
+            let verified = done && task["phase"] == "verify";
+            let blocked = matches!(
+                task["status"].as_str(),
+                Some("error" | "blocked" | "unverified")
+            ) && task["blockedReason"] != "dependency";
+            if current["workflowId"].is_string() && task["workflowId"] == current["workflowId"] {
+                has_steps = true;
+                for (key, add) in [
+                    ("completed", done),
+                    ("verified", verified),
+                    ("remaining", !done),
+                    ("blocked", blocked),
+                    (
+                        "priorCriteria",
+                        done && task["projectRevision"].as_u64().unwrap_or_default()
+                            != record["revision"].as_u64().unwrap_or_default(),
+                    ),
+                ] {
+                    if add {
+                        let list = record[key].as_array_mut().unwrap();
+                        list.push(json!(title));
+                        if list.len() > 12 {
+                            list.remove(0);
+                        }
+                    }
+                }
+            }
+            if done && rows(&current["taskIds"]).contains(&task["id"]) {
+                observations.push((
+                    "result",
+                    title,
+                    if verified {
+                        "검증 통과"
+                    } else {
+                        "구현 완료"
+                    },
+                ));
+            }
+        }
+        if has_steps {
+            if current["quality"]["files"].is_array() {
+                record["quality"] = current["quality"].clone();
+            }
+            if let Some(ok) = current["verification"]["ok"].as_bool() {
+                record["check"] = json!(if ok { "passed" } else { "failed" });
+            }
+            let mut handoffs: Vec<_> = rows(&r["handoffs"])
+                .iter()
+                .filter(|h| h["workflowId"] != current["workflowId"])
+                .cloned()
+                .collect();
+            handoffs.push(record);
+            handoffs.drain(..handoffs.len().saturating_sub(8));
+            r["handoffs"] = Value::Array(handoffs);
+        }
+        for decision in rows(&r["decisionChain"])
+            .iter()
+            .filter(|v| visible(v) && v["runId"] == current["id"] && v["type"] == "verdict")
+        {
+            if let Some(title) = shared_line(&decision["conclusion"]) {
+                observations.push(("decision", title, "합의 결과"));
+            }
+        }
+        let mut journal = rows(&r["projectJournal"]).to_vec();
+        for (kind, title, detail) in observations {
+            let mut count = 1;
+            journal.retain(|row| {
+                let matches = row["workspace"] == path
+                    && row["kind"] == kind
+                    && row["title"] == title
+                    && row["detail"] == detail;
+                if matches {
+                    count = row["count"].as_u64().unwrap_or_default().saturating_add(1);
+                }
+                !matches
+            });
+            journal.push(json!({"workspace":path,"kind":kind,"title":title,"detail":detail,"at":at,"runId":current["id"],"count":count}));
+        }
+        journal.drain(..journal.len().saturating_sub(160));
+        r["projectJournal"] = Value::Array(journal);
+    }
+    briefs::summarize(r, &at);
+}
+
+fn short(text: &str, limit: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(limit)
+        .collect()
+}
+
+pub(super) fn contains_credential(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let compact: String = lower.split_whitespace().collect();
+    secret(text)
+        || lower.contains("github_pat_")
+        || lower.contains("bearer ")
+        || lower.split_whitespace().any(|s| {
+            s.split_once("://")
+                .is_some_and(|(_, v)| v.split('/').next().is_some_and(|host| host.contains('@')))
+        })
+        || [
+            "password",
+            "api_key",
+            "apikey",
+            "api-key",
+            "token",
+            "secret",
+            "authorization",
+            "비밀번호",
+            "인증코드",
+        ]
+        .iter()
+        .any(|key| compact.contains(&format!("{key}=")) || compact.contains(&format!("{key}:")))
+}
+
+fn secret(text: &str) -> bool {
+    text.contains("PRIVATE KEY-----")
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .any(|word| {
+                (word.len() >= 15
+                    && ["ghp_", "ghs_", "gho_", "ghr_", "ghu_", "sk-"]
+                        .iter()
+                        .any(|p| word.starts_with(p)))
+                    || (word.starts_with("AKIA") && word.len() >= 20)
+            })
+}
+
+// All filenames below are constants. Reject a link at the project, .quorum,
+// or document component and retain the safe file writer's atomic publication.
+fn document(root: &Path, name: &str) -> Result<String> {
+    require_project(root)?;
+    let path = root.join(".quorum").join(name);
+    match root.join(".quorum").symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => return Err("UNSAFE"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(_) => return Err("IO"),
+        _ => (),
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() || meta.nlink() != 1 => return Err("UNSAFE"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(_) => return Err("IO"),
+        _ => (),
+    }
+    let content = quorum_files::read_bounded(&path, 64 * 1024)?;
+    if secret(&content) {
+        return Err("UNSAFE");
+    }
+    Ok(content)
+}
+
+fn save_doc(root: &Path, name: &str, content: &str) -> Result<()> {
+    require_project(root)?;
+    if content.len() > 64 * 1024 {
+        return Err("TOO_LARGE");
+    }
+    if secret(content) || content.contains('\0') {
+        return Err(INVALID);
+    }
+    let dir = root.join(".quorum");
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err("IO"),
+    }
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("UNSAFE");
+    }
+    quorum_files::write(&dir.join(name), content)
+}
+
+pub(super) fn require_project(root: &Path) -> Result<()> {
+    if root.canonicalize().as_deref().ok() != Some(root) || !root.is_dir() {
+        return Err("WRONG_PROJECT");
+    }
+    Ok(())
+}
+
+fn save_memory(root: &Path, content: &str, heading: &str) -> Result<Value> {
+    if content.trim().is_empty() || content.encode_utf16().count() > 8000 {
+        return Err(INVALID);
+    }
+    let old = document(root, "memory.md")?;
+    let header = if old.trim().is_empty() {
+        "# Project Memory"
+    } else {
+        old.trim_end()
+    };
+    let stamp = now().chars().take(16).collect::<String>().replace('T', " ");
+    let heading = short(&heading.replace('#', " "), 60);
+    let title = if heading.is_empty() {
+        stamp
+    } else {
+        format!("{heading} · {stamp}")
+    };
+    let data = format!("{header}\n\n## {title}\n\n{}\n", content.trim());
+    save_doc(root, "memory.md", &data)?;
+    Ok(json!({"saved":true,"path":".quorum/memory.md","bytes":data.len()}))
+}
+
+fn save_rule(root: Option<&Path>, r: &mut Value, input: &Value) -> Result<Value> {
+    let value = input["rule"]
+        .as_str()
+        .ok_or(INVALID)?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !(3..=300).contains(&value.encode_utf16().count())
+        || contains_credential(&value)
+        || value.contains("<!-- quorum:auto-memory:")
+    {
+        return Err(INVALID);
+    }
+    let (path, old) = if let Some(root) = root {
+        (".quorum/rules.md", document(root, "rules.md")?)
+    } else {
+        (
+            "room.notes",
+            r["notes"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let duplicate = old.lines().any(|line| {
+        line.trim_start_matches(['-', '*']).trim().to_lowercase() == value.to_lowercase()
+    });
+    if !duplicate {
+        let mut data = old.trim_end().to_string();
+        if root.is_some() && data.is_empty() {
+            data.push_str("# Quorum Project Rules\n");
+        }
+        if !data.is_empty() {
+            data.push('\n');
+        }
+        data.push_str(&format!("- {value}"));
+        if let Some(root) = root {
+            save_doc(root, "rules.md", &format!("{data}\n"))?;
+        } else {
+            r["notes"] = json!(text(&json!(data), 4000)?);
+        }
+        log(r, &format!("규칙을 {path}에 저장했습니다.\n{value}"))?;
+    }
+    let mut report = json!({"saved":true,"path":path,"rule":value,"duplicate":duplicate});
+    if r["autoSessionMemory"] != false && r["demo"] != true {
+        briefs::remember_rule(r, &value);
+        if let Some(root) = root {
+            // The rule itself has already been saved. A blocked optional
+            // memory update must not roll it back or report a false failure.
+            report["memorySynced"] = json!(briefs::sync_rule(root, &value).is_ok());
+        }
+    }
+    Ok(report)
+}
+
+// Metadata in /memory omits the body of a command or skill.
+pub(super) fn read_entry(root: &Path, relative: &str) -> Option<String> {
+    if !Path::new(relative)
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = root.join(relative);
+    if path.canonicalize().ok()? != path {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return None;
+    }
+    let body = quorum_files::read_bounded(&path, 64 * 1024).ok()?;
+    (!body.trim().is_empty() && !body.contains('\0') && !secret(&body))
+        .then(|| body.replace("\r\n", "\n"))
+}
+
+pub(super) fn header(body: &str) -> (Value, &str) {
+    let mut info = json!({});
+    let Some((head, rest)) = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))
+        .and_then(|b| b.split_once("\n---"))
+    else {
+        return (info, body);
+    };
+    for line in head.lines() {
+        if let Some((key, value)) = line
+            .split_once(':')
+            .filter(|(key, _)| matches!(*key, "name" | "description" | "mode" | "agent"))
+        {
+            let value = short(value.trim().trim_matches(['\'', '"']), 180);
+            info[key] = json!(if matches!(key, "mode" | "agent") {
+                value.to_ascii_lowercase()
+            } else {
+                value
+            });
+        }
+    }
+    (info, rest.trim())
+}
+
+pub(super) fn catalog(root: &Path, skills: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let dirs = if skills {
+        [".quorum/skills", ".agents/skills"]
+    } else {
+        [".quorum/commands", ".claude/commands"]
+    };
+    for dir in dirs {
+        let parent = root.join(dir);
+        if parent.canonicalize().as_deref().ok() != Some(&parent) {
+            continue;
+        }
+        for entry in fs::read_dir(&parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(100)
+        {
+            if out.len() >= 30 {
+                break;
+            }
+            let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(name) = (if skills {
+                Some(file.as_str())
+            } else {
+                file.rsplit_once('.')
+                    .filter(|(_, ext)| ext.eq_ignore_ascii_case("md"))
+                    .map(|(name, _)| name.trim())
+            }) else {
+                continue;
+            };
+            if name.is_empty() || name.starts_with('.') || name.chars().any(char::is_control) {
+                continue;
+            }
+            if !skills
+                && (name.len() > 40
+                    || !name.as_bytes()[0].is_ascii_alphanumeric()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            {
+                continue;
+            }
+            let source = if skills {
+                format!("{dir}/{file}/SKILL.md")
+            } else {
+                format!("{dir}/{file}")
+            };
+            let Some(raw) = read_entry(root, &source) else {
+                continue;
+            };
+            let (info, body) = header(&raw);
+            let name = if skills {
+                info["name"].as_str().unwrap_or(name).to_owned()
+            } else {
+                name.to_ascii_lowercase()
+            };
+            if body.is_empty() || !seen.insert(name.to_lowercase()) {
+                continue;
+            }
+            let mut item = json!({"name":name,"description":info["description"].as_str().unwrap_or_default(),"source":source});
+            if !skills {
+                item["mode"] = json!(
+                    info["mode"]
+                        .as_str()
+                        .filter(|v| matches!(*v, "auto" | "work" | "discuss" | "plan" | "team"))
+                        .unwrap_or_default()
+                );
+                item["agent"] = json!(
+                    info["agent"]
+                        .as_str()
+                        .filter(|a| AGENTS.contains(a))
+                        .unwrap_or_default()
+                );
+            }
+            out.push(item);
+        }
+    }
+    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    out
+}
+
+fn instructions(root: &Path) -> Vec<Value> {
+    [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "SOUL.md",
+        "MEMORY.md",
+        ".quorum/soul.md",
+        ".quorum/rules.md",
+        ".quorum/memory.md",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let body = read_entry(root, name)?;
+        Some(json!({"path":name,"content":body.trim().chars().take(2500).collect::<String>()}))
+    })
+    .collect()
+}
+
+pub(crate) fn project_context(root: &Path, text: &str, auto_memory: bool) -> String {
+    if require_project(root).is_err() {
+        return String::new();
+    }
+    let mut out = String::new();
+    if text.contains('$') {
+        for skill in catalog(root, true)
+            .into_iter()
+            .filter(|item| {
+                text.contains(&format!(
+                    "{}{}",
+                    '$',
+                    item["name"].as_str().unwrap_or_default()
+                ))
+            })
+            .take(2)
+        {
+            if let Some(raw) = read_entry(root, skill["source"].as_str().unwrap_or_default()) {
+                out.push_str(&format!(
+                    "\n[{}]\n",
+                    skill["name"].as_str().unwrap_or_default()
+                ));
+                out.extend(header(&raw).1.chars().take(2200));
+            }
+        }
+    }
+    for item in instructions(root) {
+        let mut content = item["content"].as_str().unwrap_or_default().to_owned();
+        if !auto_memory && item["path"] == ".quorum/memory.md" {
+            while let Some((before, rest)) = content.split_once("<!-- quorum:auto-memory:start -->")
+            {
+                let after = rest
+                    .split_once("<!-- quorum:auto-memory:end -->")
+                    .map_or("", |(_, tail)| tail);
+                content = format!("{before}{after}");
+            }
+        }
+        out.push_str(&format!(
+            "\n[{}]\n{}",
+            item["path"].as_str().unwrap_or_default(),
+            content
+        ));
+    }
+    out.chars().take(7200).collect()
+}
+
+fn memory(root: Option<&Path>, r: &Value) -> Value {
+    let mut commands = root.map(|p| catalog(p, false)).unwrap_or_default();
+    for (name, mode, preset, description) in [
+        (
+            "consensus",
+            "consensus",
+            "general",
+            "독립 판단과 교차 검토로 합의하기",
+        ),
+        ("review", "consensus", "review", "코드 변경 사항 교차 검토"),
+        ("arch", "consensus", "architecture", "아키텍처 설계 검증"),
+        (
+            "redteam",
+            "consensus",
+            "redteam",
+            "기획서와 사양의 위험 요소 점검",
+        ),
+        ("ship", "ship", "", "구현 후 교차 검토와 검증"),
+        (
+            "heal-ci",
+            "heal-ci",
+            "",
+            "GitHub Actions 실패 원인 분석 및 수정",
+        ),
+    ] {
+        if !commands.iter().any(|v| v["name"] == name) {
+            commands.push(json!({"name":name,"mode":mode,"preset":preset,"description":description,"builtIn":true,"source":"built-in"}));
+        }
+    }
+    json!({"files":root.map(instructions).unwrap_or_default(),"skills":root.map(|p| catalog(p,true)).unwrap_or_default(),
+        "commands":commands,"compactedMemory":public_value(&r["compactedMemory"])})
+}
+
+fn markdown(root: Option<&Path>, r: &Value) -> Result<Value> {
+    if r["demo"] == true {
+        return Err(INVALID);
+    }
+    let (soul, memory, path) = if let Some(root) = root {
+        (
+            document(root, "soul.md")?,
+            document(root, "memory.md")?,
+            ".quorum/memory.md",
+        )
+    } else {
+        (
+            String::new(),
+            r["sessionMemory"]["summary"]
+                .as_str()
+                .or(r["compactedMemory"]["summary"].as_str())
+                .unwrap_or_default()
+                .to_string(),
+            "세션 메모리 (방 저장)",
+        )
+    };
+    Ok(
+        json!({"workspace":root.and_then(Path::to_str).unwrap_or_default(),
+        "soul":{"path":".quorum/soul.md","content":soul}, "memory":{"path":path,"content":memory},
+        "sessionMemory":public_value(&r["sessionMemory"]), "autoSessionMemory":r["autoSessionMemory"]!=false}),
+    )
+}
+
+fn memory_change(root: Option<&Path>, r: &mut Value, action: &str, input: &Value) -> Result<Value> {
+    if action == "rules" {
+        return save_rule(root, r, input);
+    }
+    let root = root.ok_or("PROJECT_MISSING")?;
+    if action == "markdown-memory" {
+        let kind = input["kind"].as_str().ok_or(INVALID)?;
+        let name = match kind {
+            "soul" => "soul.md",
+            "memory" => "memory.md",
+            _ => return Err(INVALID),
+        };
+        let content = input["content"].as_str().ok_or(INVALID)?;
+        if content.len() > 32 * 1024 {
+            return Err("TOO_LARGE");
+        }
+        save_doc(root, name, content)?;
+        log(r, &format!(".quorum/{name} 문서를 업데이트했습니다."))?;
+        return Ok(
+            json!({"ok":true,"kind":kind,"path":format!(".quorum/{name}"),"bytes":content.len()}),
+        );
+    }
+    let content = input["content"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or(r["compactedMemory"]["summary"].as_str())
+        .ok_or(INVALID)?;
+    let heading = input["heading"]
+        .as_str()
+        .or(r["name"].as_str())
+        .unwrap_or_default();
+    let result = save_memory(root, content, heading)?;
+    log(r, "요약 메모리를 .quorum/memory.md에 저장했습니다.")?;
+    Ok(result)
+}
+
+fn selected_root(provider: &str) -> Result<(String, PathBuf)> {
+    let (env, dir, child) = match provider {
+        "codex" => ("CODEX_HOME", ".codex", "sessions"),
+        "claude" => ("CLAUDE_CONFIG_DIR", ".claude", "projects"),
+        _ => return Err(INVALID),
+    };
+    let (profile, path) = crate::profiles::active_dir(provider)?;
+    let root = path
+        .or_else(|| std::env::var_os(env).map(PathBuf::from))
+        .unwrap_or(crate::tools::home()?.join(dir))
+        .join(child);
+    if !root.is_absolute() || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("SESSION_MISSING");
+    }
+    Ok((profile, root.canonicalize().map_err(|_| "SESSION_MISSING")?))
+}
+
+fn candidates(root: &Path, depth: usize, paths: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+    for item in fs::read_dir(root).into_iter().flatten().flatten() {
+        if paths.len() >= 10_000 {
+            break;
+        }
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        if meta.is_dir() && depth > 0 {
+            candidates(&item.path(), depth - 1, paths);
+        } else if meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() <= 2 * 1024 * 1024
+            && item.path().extension().is_some_and(|ext| ext == "jsonl")
+        {
+            paths.push((
+                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                item.path(),
+            ));
+        }
+    }
+}
+
+fn parse_transcript(provider: &str, raw: &str, root: &Path) -> Result<Value> {
+    let mut session = None;
+    let mut directory = None;
+    let mut title = String::new();
+    let mut lines = std::collections::VecDeque::new();
+    for entry in raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        if !visible(&entry) {
+            continue;
+        }
+        let meta = if provider == "claude" {
+            &entry
+        } else if entry["type"] == "session_meta" {
+            &entry["payload"]
+        } else {
+            &Value::Null
+        };
+        if let Some(id) = meta[if provider == "claude" {
+            "sessionId"
+        } else {
+            "id"
+        }]
+        .as_str()
+        {
+            if uuid::Uuid::parse_str(id).is_err() || session.as_deref().is_some_and(|s| s != id) {
+                return Err(INVALID);
+            }
+            session = Some(id.to_owned());
+        }
+        if directory.is_none() {
+            directory = meta["cwd"].as_str().map(PathBuf::from);
+        }
+        let msg = if provider == "claude"
+            && matches!(entry["type"].as_str(), Some("user" | "assistant"))
+        {
+            &entry["message"]
+        } else if provider == "codex"
+            && entry["type"] == "response_item"
+            && entry["payload"]["type"] == "message"
+        {
+            &entry["payload"]
+        } else if provider == "codex" && entry["type"] == "message" {
+            &entry
+        } else {
+            continue;
+        };
+        if !visible(msg)
+            || !matches!(msg["role"].as_str(), Some("user" | "assistant"))
+            || entry["isMeta"] == true
+            || entry["isSidechain"] == true
+            || msg["channel"] == "analysis"
+        {
+            continue;
+        }
+        let parts = &msg["content"];
+        let body = parts.as_str().map(str::to_owned).unwrap_or_else(|| {
+            rows(parts)
+                .iter()
+                .filter(|v| {
+                    visible(v)
+                        && matches!(
+                            v["type"].as_str(),
+                            Some("text" | "input_text" | "output_text")
+                        )
+                })
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let body = body.trim();
+        if body.is_empty()
+            || contains_credential(body)
+            || body.starts_with('<')
+            || body.starts_with("# AGENTS.md instructions")
+            || body.starts_with("당신은 개인용 합류 채팅의 참여자")
+        {
+            continue;
+        }
+        if msg["role"] == "user" && title.is_empty() {
+            title = short(body, 72);
+        }
+        let who = if msg["role"] == "user" {
+            "사용자"
+        } else {
+            provider
+        };
+        if lines.len() == 10 {
+            lines.pop_front();
+        }
+        lines.push_back(format!("- **{who}** {}", short(body, 220)));
+    }
+    let cwd = directory.ok_or(INVALID)?;
+    if !cwd.is_absolute()
+        || !cwd.starts_with(root)
+        || !cwd.canonicalize().is_ok_and(|p| p.starts_with(root))
+    {
+        return Err("WRONG_PROJECT");
+    }
+    Ok(
+        json!({"provider":provider,"sessionId":session.ok_or(INVALID)?,"cwd":cwd,
+        "title":title,"matchesWorkspace":true,"messages":lines}),
+    )
+}
+
+// Browser-provided paths only select a transcript in the active account root.
+// Read below a descriptor and check cwd from CLI metadata, not user messages.
+fn transcript(provider: &str, dir: &Path, file: &Path, root: &Path) -> Result<Value> {
+    let relative = file.strip_prefix(dir).map_err(|_| "FORBIDDEN")?;
+    if relative.extension().is_none_or(|ext| ext != "jsonl") {
+        return Err(INVALID);
+    }
+    let raw = quorum_files::media(dir, relative, 2 * 1024 * 1024)?;
+    let mut parsed = parse_transcript(
+        provider,
+        std::str::from_utf8(&raw).map_err(|_| INVALID)?,
+        root,
+    )?;
+    parsed["sizeBytes"] = json!(raw.len());
+    parsed["filePath"] = json!(file);
+    Ok(parsed)
+}
+
+// Legacy session IDs are hints only. The user must select the transcript
+// from the active local account, and the host checks it again on selection.
+fn reconnect_target(r: &Value, provider: &str, profile: &str, id: &Value) -> Option<Value> {
+    if !id.is_string() || r["demo"] == true || r["workspace"] == "" {
+        return None;
+    }
+    let default = profile == crate::profiles::DEFAULT;
+    let shared = if default {
+        &r["sessions"][provider]
+    } else {
+        &r["accountSessions"][provider][profile]
+    };
+    if shared == id {
+        return Some(json!({"profile":profile,"sessionId":id}));
+    }
+    let mut matching = rows(&r["tasks"]).iter().filter(|t| {
+        visible(t)
+            && t["agent"] == provider
+            && t["id"].is_string()
+            && !t["worktree"].is_string()
+            && (if default {
+                &t["session"]
+            } else {
+                &t["accountSessions"][profile]
+            }) == id
+    });
+    let task = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    Some(json!({"profile":profile,"taskId":task["id"],"sessionId":id}))
+}
+
+fn external(root: &Path, room: &Value) -> Value {
+    let mut result = Vec::new();
+    for provider in ["claude", "codex"] {
+        let Ok((profile, dir)) = selected_root(provider) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        candidates(&dir, if provider == "codex" { 3 } else { 1 }, &mut files);
+        files.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
+        for (updated, file) in files.into_iter().take(48) {
+            let Ok(mut data) = transcript(provider, &dir, &file, root) else {
+                continue;
+            };
+            data.as_object_mut().unwrap().shift_remove("messages");
+            if data["cwd"].as_str() == root.to_str() {
+                if let Some(target) = reconnect_target(room, provider, &profile, &data["sessionId"])
+                {
+                    data["reconnect"] = target;
+                }
+            }
+            data["updatedAt"] = json!(
+                OffsetDateTime::from(updated)
+                    .format(&Rfc3339)
+                    .unwrap_or_default()
+            );
+            result.push(data);
+        }
+    }
+    result.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+    result.sort_by_key(|v| !v["reconnect"].is_object());
+    result.truncate(16);
+    json!({"sessions":result})
+}
+
+fn adopt(root: &Path, r: &mut Value, input: &Value) -> Result<Value> {
+    let provider = input["provider"].as_str().ok_or(INVALID)?;
+    let (profile, dir) = selected_root(provider)?;
+    let file = Path::new(input["filePath"].as_str().ok_or(INVALID)?);
+    let imported = transcript(provider, &dir, file, root)?;
+    let id = &imported["sessionId"];
+    let record = json!({"id":id,"profile":profile,"workspace":root,"write":false});
+    if let Some(target) = input.get("reconnect") {
+        if imported["cwd"].as_str() != root.to_str()
+            || r["workspace"].as_str() != root.to_str()
+            || reconnect_target(r, provider, &profile, id).as_ref() != Some(target)
+        {
+            return Err("SESSION_MISSING");
+        }
+        if let Some(task_id) = target["taskId"].as_str() {
+            let t = r["tasks"]
+                .as_array_mut()
+                .ok_or(INVALID)?
+                .iter_mut()
+                .find(|t| t["id"] == task_id && t["agent"] == provider && visible(t))
+                .ok_or(INVALID)?;
+            workflow::store_session(&mut t["nativeSession"], record);
+            return Ok(json!({"ok":true,"provider":provider,"taskId":task_id,"importedCount":0}));
+        }
+    }
+    if !r["nativeSessions"].is_object() {
+        r["nativeSessions"] = json!({});
+    }
+    workflow::store_session(&mut r["nativeSessions"][provider], record);
+    if !r["sessions"].is_object() {
+        r["sessions"] = json!({});
+    }
+    if profile == crate::profiles::DEFAULT {
+        r["sessions"][provider] = id.clone();
+    } else {
+        if !r["accountSessions"].is_object() {
+            r["accountSessions"] = json!({});
+        }
+        if !r["accountSessions"][provider].is_object() {
+            r["accountSessions"][provider] = json!({});
+        }
+        r["accountSessions"][provider][&profile] = id.clone();
+    }
+    let lines: Vec<_> = rows(&imported["messages"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if input["importMessages"] != false && !lines.is_empty() {
+        let name = if provider == "codex" {
+            "Codex"
+        } else {
+            "Claude Code"
+        };
+        log(
+            r,
+            &format!("외부 {name} 세션을 연결했습니다.\n{}", lines.join("\n")),
+        )?;
+    }
+    Ok(json!({"ok":true,"provider":provider,"sessionId":id,"importedCount":lines.len()}))
+}
+
+fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Value> {
+    let id = c.room;
+    if c.method == "GET" {
+        return match c.action {
+            "" | "settings" | "config" => view(s, id),
+            _ => Err("UNKNOWN_ROUTE"),
+        };
+    }
+    if s.recovery.available_permits() == 0 {
+        return Err("BUSY");
+    }
+    s.retry_persistence()?;
+    if c.path == "/api/rooms" {
+        return create(s, c.body);
+    }
+    if s.active.contains_key(id) {
+        return Err("BUSY");
+    }
+    let mut next = s.data.clone();
+    let r = find(&mut next, id)?;
+    if c.action == "ack-failure"
+        && (r["demo"] == true
+            || r["acknowledgedFailureRunId"] == run(r)["id"].as_str().unwrap_or("legacy"))
+    {
+        return Ok(json!({"room":view(s,id)?,"summary":summary(s,r)}));
+    }
+    if r["demo"] == true {
+        return Err(INVALID);
+    }
+    let root = (!workspace(s, r).is_empty()).then_some(s.project.as_path());
+    let mut details = None;
+    let mut saved = false;
+    let mut ack = false;
+    let input = c.body;
+    match c.action {
+        "delete" => {
+            if r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done" {
+                return Err("WORKTREE_PENDING");
+            }
+            media::remove(&mut next, id)?;
+            next["rooms"]
+                .as_array_mut()
+                .ok_or("INVALID_STORE")?
+                .retain(|r| r["id"] != id);
+            s.commit(next)?;
+            s.shared_rooms.retain(|v| v != id);
+            return Ok(json!({"deleted":id}));
+        }
+        "settings" | "config" | "rename" => {
+            if let Some(value) = input.get("workspace") {
+                let requested = text(value, 2500)?;
+                if requested != workspace(s, r)
+                    && requested
+                        .strip_prefix("~/")
+                        .map(|path| crate::tools::home().map(|dir| dir.join(path)))
+                        .transpose()?
+                        .as_deref()
+                        != Some(Path::new(workspace(s, r)))
+                {
+                    return Err("WRONG_PROJECT");
+                }
+            }
+            let clean;
+            let body = if c.action == "rename" {
+                clean = fields(input, "name");
+                &clean
+            } else {
+                input
+            };
+            if c.action == "settings" {
+                local_settings(s, r, body)?;
+            } else {
+                let editable = local_project(s, r);
+                settings(r, body, editable)?;
+            }
+        }
+        "reset-session" => reset(r, input)?,
+        "ack-failure" => {
+            let current = run(r);
+            r["acknowledgedFailureRunId"] = json!(current["id"].as_str().unwrap_or("legacy"));
+            ack = true;
+        }
+        "adopt-session" => {
+            if s.remote_room(r) {
+                return Err("FORBIDDEN");
+            }
+            let root = root.ok_or("PROJECT_MISSING")?;
+            require_project(root)?;
+            details = Some(adopt(root, r, input)?);
+        }
+        "compact" | "memory" | "markdown-memory" | "rules" => {
+            let writes = root.is_some() && (c.action != "compact" || input["saveToFile"] == true);
+            if writes {
+                if !s.edits {
+                    return Err("EDIT_DISABLED");
+                }
+                if !s.active.is_empty() {
+                    return Err("BUSY");
+                }
+                require_project(&s.project)?;
+            }
+            if c.action == "compact" {
+                if let Some((revision, summary)) = llm {
+                    if revision != s.revision {
+                        return Err("STALE_RUN");
+                    }
+                    r["compactedMemory"] = summary;
+                } else {
+                    compact(r);
+                }
+                if writes && r["compactedMemory"]["summary"].is_string() {
+                    save_memory(
+                        &s.project,
+                        r["compactedMemory"]["summary"].as_str().ok_or(INVALID)?,
+                        r["name"].as_str().ok_or(INVALID)?,
+                    )?;
+                    saved = true;
+                }
+            } else {
+                details = Some(memory_change(root, r, c.action, input)?);
+            }
+        }
+        _ => return Err("UNKNOWN_ROUTE"),
+    }
+    s.commit(next)?;
+    let mut output = view(s, id)?;
+    if ack {
+        return Ok(json!({"room":output,"summary":summary(s,room(s,id)?)}));
+    }
+    if let Some(mut result) = details {
+        result["room"] = output;
+        return Ok(result);
+    }
+    if c.action == "compact" {
+        output["savedToFile"] = json!(saved);
+    }
+    Ok(output)
+}
+
+async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
+    let (root, revision, agent, prompt, count) = {
+        let s = c.entry.app.lock().ok()?;
+        let r = room(&s, c.room).ok()?;
+        if r["demo"] == true
+            || s.active.contains_key(c.room)
+            || s.fault
+            || !s.idle()
+            || (c.body["saveToFile"] == true && !s.edits)
+        {
+            return None;
+        }
+        let messages: Vec<_> = rows(&r["messages"]).iter().filter(|m| visible(m)).collect();
+        let count = messages.len().saturating_sub(12);
+        if count == 0 {
+            return None;
+        }
+        let agent = coordinator(r);
+        let enabled = rows(&r["enabledAgents"]);
+        let agent = if enabled.is_empty() || enabled.iter().any(|v| v == agent) {
+            agent
+        } else {
+            enabled[0].as_str()?
+        };
+        if !matches!(agent, "codex" | "claude") {
+            return None;
+        }
+        let mut prompt = String::from(
+            "다음 대화 기록을 이전 맥락으로 쓸 수 있게 한국어로 요약하세요. 파일을 수정하거나 도구를 호출하지 마세요. 목표, 결정, 변경 파일과 남은 문제를 1800자 내로 정리하세요.\n",
+        );
+        for m in messages[..count].iter().rev().take(32).rev() {
+            prompt.push_str(&format!(
+                "[{}] {}\n",
+                m["author"].as_str().unwrap_or("system"),
+                short(m["text"].as_str()?, 240)
+            ));
+        }
+        (s.project(), s.revision, agent.to_owned(), prompt, count)
+    };
+    require_project(&root).ok()?;
+    let (profile, _) = crate::profiles::active_dir(&agent).ok()?;
+    let inputs = crate::media::Inputs::prepare(&root, &Value::Null).ok()?;
+    let resources = crate::agent::Resources {
+        registered: &root,
+        options: Default::default(),
+        inputs: &inputs,
+        mcp: None,
+        profile: Some(&profile),
+    };
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        crate::agent::execute(&agent, &root, false, &prompt, resources, rx, |_| {}),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let summary: String = reply.text.trim().chars().take(2400).collect();
+    if summary.is_empty() || secret(&summary) {
+        return None;
+    }
+    Some((
+        revision,
+        json!({"summary":summary,"coveredCount":count,"mode":"llm","author":agent,"updatedAt":now()}),
+    ))
+}
+
+pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
+    if c.path == "/api/rooms" {
+        if c.method == "GET" {
+            return Some(list(c.projects));
+        }
+        if c.method != "POST" {
+            return Some(Err("METHOD"));
+        }
+    } else if c.room.is_empty()
+        || !matches!(
+            (c.method, c.action),
+            (
+                "GET",
+                "" | "config" | "settings" | "memory" | "markdown-memory" | "external-sessions"
+            ) | (
+                "POST",
+                "config"
+                    | "settings"
+                    | "rename"
+                    | "reset-session"
+                    | "ack-failure"
+                    | "delete"
+                    | "adopt-session"
+                    | "memory"
+                    | "markdown-memory"
+                    | "rules"
+                    | "compact"
+            )
+        )
+    {
+        return None;
+    }
+    if c.method == "GET" && matches!(c.action, "memory" | "markdown-memory") {
+        let snapshot = c.entry.app.lock().map_err(|_| "STATE").and_then(|s| {
+            let r = room(&s, c.room)?;
+            let root = (!workspace(&s, r).is_empty()).then(|| s.project());
+            Ok((
+                root,
+                fields(r, "demo sessionMemory compactedMemory autoSessionMemory"),
+            ))
+        });
+        let (root, record) = match snapshot {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let summary = c.action == "memory";
+        let result = super::project_read(move || {
+            if let Some(dir) = &root {
+                require_project(dir)?;
+            }
+            if summary {
+                Ok(memory(root.as_deref(), &record))
+            } else {
+                markdown(root.as_deref(), &record)
+            }
+        })
+        .await;
+        return Some(result);
+    }
+    if c.action == "external-sessions" {
+        let root = c.entry.app.lock().map_err(|_| "STATE").and_then(|s| {
+            let r = room(&s, c.room)?;
+            if workspace(&s, r).is_empty() || s.remote_room(r) {
+                return Ok(None);
+            }
+            require_project(&s.project)?;
+            Ok(Some((s.project(), r.clone())))
+        });
+        return Some(match root {
+            Ok(Some((root, r))) => tokio::task::spawn_blocking(move || external(&root, &r))
+                .await
+                .map_err(|_| "STATE"),
+            Ok(None) => Ok(json!({"sessions":[]})),
+            Err(e) => Err(e),
+        });
+    }
+    if c.method == "POST" && matches!(c.action, "settings" | "config") {
+        if let Some(path) = c.body.get("workspace") {
+            return Some(change_workspace(c, path));
+        }
+    }
+    let llm = if c.action == "compact" && c.body["useLlm"] != false {
+        compact_llm(c).await
+    } else {
+        None
+    };
+    Some(
+        c.entry
+            .app
+            .lock()
+            .map_err(|_| "STATE")
+            .and_then(|mut s| handle(&mut s, c, llm)),
+    )
+}
+
+// Moving a general room into a project crosses two independent atomic stores.
+// Stage the complete destination first. Source deletion is the commit point.
+// Recovery never removes a source record or overwrites a destination room.
+const PENDING: &str = "nativePendingRoomMove";
+
+fn finish_move(s: &mut Studio, publish: bool) -> Result<()> {
+    let mut data = s.data.clone();
+    let pending = data
+        .as_object_mut()
+        .ok_or("INVALID_STORE")?
+        .shift_remove(PENDING)
+        .ok_or("INVALID_STORE")?;
+    if publish {
+        if pending["room"]["workspace"] != ""
+            && pending["room"]["workspace"].as_str() != s.project.to_str()
+        {
+            return Err("WRONG_PROJECT");
+        }
+        let list = data["rooms"].as_array_mut().ok_or("INVALID_STORE")?;
+        if list.iter().any(|r| r["id"] == pending["room"]["id"]) {
+            return Err("AMBIGUOUS_ROOM");
+        }
+        list.insert(0, pending["room"].clone());
+        quorum_store::validate_data(&data).map_err(|_| "INVALID_STORE")?;
+    }
+    s.commit(data)
+}
+
+pub(crate) fn recover_moves(projects: &Projects) -> Result<()> {
+    let all = projects.entries()?;
+    for entry in &all {
+        let (source, id) = {
+            let s = entry.app.lock().map_err(|_| "STATE")?;
+            let Some(pending) = s.data.get(PENDING) else {
+                continue;
+            };
+            (
+                pending["from"].as_str().ok_or("INVALID_STORE")?.to_owned(),
+                pending["room"]["id"]
+                    .as_str()
+                    .ok_or("INVALID_STORE")?
+                    .to_owned(),
+            )
+        };
+        let mut publish = None;
+        for other in &all {
+            if std::sync::Arc::ptr_eq(other, entry) {
+                continue;
+            }
+            let s = other.app.lock().map_err(|_| "STATE")?;
+            if s.project.to_str() == Some(&source) {
+                publish = Some(room(&s, &id).is_err());
+            }
+        }
+        let mut target = entry.app.lock().map_err(|_| "STATE")?;
+        finish_move(&mut target, publish.ok_or("PROJECT_MISSING")?)?;
+    }
+    Ok(())
+}
+
+fn copy_attachments(src: &Studio, dst: &Studio, r: &Value) -> Result<()> {
+    let mut seen = HashSet::new();
+    let media = std::iter::once(r)
+        .chain(rows(&r["tasks"]))
+        .flat_map(|owner| rows(&owner["messages"]))
+        .flat_map(|m| rows(&m["nativeMedia"]))
+        .chain(rows(&r["nativeUploads"]));
+    for attachment in media {
+        let id = attachment["id"].as_str().ok_or("MEDIA_ID")?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut file = crate::media::Source::native(&src.media_root(), id)?;
+        file.format(false)?;
+        let hash = file.digest()?;
+        let destination = dst.media_root();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&destination)
+            .map_err(|_| "MEDIA_DIR")?;
+        match quorum_files::create_from_reader(&destination.join(id), file.size, file) {
+            Ok(()) => (),
+            Err("NOT_EMPTY")
+                if crate::media::Source::native(&destination, id)?.digest()? == hash => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn transfer(
+    src: &mut Studio,
+    dst: &mut Studio,
+    id: &str,
+    body: &Value,
+    path: &str,
+) -> Result<Value> {
+    if !src.idle()
+        || !dst.idle()
+        || src.shared_rooms.iter().any(|v| v == id)
+        || src.data.get(PENDING).is_some()
+        || dst.data.get(PENDING).is_some()
+    {
+        return Err("BUSY");
+    }
+    src.retry_persistence()?;
+    dst.retry_persistence()?;
+    require_project(&dst.project)?;
+    if !path.is_empty() && dst.project.to_str() != Some(path) {
+        return Err("WRONG_PROJECT");
+    }
+    let mut r = room(src, id)?.clone();
+    if r["demo"] == true || room(dst, id).is_ok() {
+        return Err(INVALID);
+    }
+    let started = !rows(&r["messages"]).is_empty()
+        || !rows(&r["tasks"]).is_empty()
+        || r["plan"].is_object()
+        || r["nativeRun"].is_object()
+        || r["run"].is_object();
+    if started {
+        if !workspace(src, &r).is_empty() || path.is_empty() {
+            return Err("WRONG_PROJECT");
+        }
+        if body["confirmNewSessions"] != true {
+            return Err("CONFIRM_REQUIRED");
+        }
+    }
+    if !rows(&r["nativeAutomations"]).is_empty()
+        || !rows(&r["nativeCheckpoints"]).is_empty()
+        || !rows(&r["savedTrees"]).is_empty()
+        || r["nativeRun"]["worktree"].is_object()
+        || r["followup"].is_object()
+        || !rows(&r["prerequisites"]).is_empty()
+        || rows(&src.data["sessionThreads"])
+            .iter()
+            .any(|t| rows(&t["parties"]).iter().any(|v| v == id))
+        || rows(&r["messages"]).iter().any(|m| m["author"] == "mail")
+    {
+        return Err("BUSY");
+    }
+
+    if r["nativeRun"].is_object() {
+        r["run"] = run(&r);
+    }
+    let mut archived = json!({"workspace":workspace(src,&r),"at":now()});
+    for key in [
+        "allowTestShell",
+        "fullAccess",
+        "computerUse",
+        "sessions",
+        "contexts",
+        "accountSessions",
+        "nativeSessions",
+        "nativeRun",
+    ] {
+        if let Some(value) = r.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key) {
+            archived[key] = value;
+        }
+    }
+    let mut tasks = json!({});
+    for task in r["tasks"].as_array_mut().ok_or("INVALID_STORE")? {
+        let key = task["id"].as_str().ok_or("INVALID_STORE")?.to_owned();
+        for field in ["session", "accountSessions", "context", "nativeSession"] {
+            if let Some(saved) = task
+                .as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove(field)
+            {
+                tasks[&key][field] = saved;
+            }
+        }
+    }
+    archived["tasks"] = tasks;
+    if r["previousSessions"].is_null() {
+        r["previousSessions"] = json!([]);
+    }
+    r["previousSessions"]
+        .as_array_mut()
+        .ok_or("INVALID_STORE")?
+        .push(archived);
+    r["sessions"] = json!({});
+    r["workspace"] = json!(path);
+    for field in [
+        "verifyCommand",
+        "ghAccount",
+        "autoResumeOnLimit",
+        "parallelWorktrees",
+        "nativeClassicVerify",
+        "nativeClassicParallel",
+        "nativeClassicAccess",
+        "nativeClassicResume",
+        "nativeScheduleScope",
+    ] {
+        r.as_object_mut()
+            .ok_or("INVALID_STORE")?
+            .shift_remove(field);
+    }
+    // An old form may contain a grant for the source workspace. Moving the
+    // conversation never applies that authority to a different destination.
+    let mut changed = body.clone();
+    let fields = changed.as_object_mut().ok_or(INVALID)?;
+    fields.shift_remove("verifyCommand");
+    fields.shift_remove("parallelWorktrees");
+    fields.shift_remove("autoResumeOnLimit");
+    settings(&mut r, &changed, dst.edits && !path.is_empty())?;
+    copy_attachments(src, dst, &r)?;
+    let mut next = dst.data.clone();
+    next[PENDING] = json!({"from":src.project,"room":r});
+    dst.commit(next)?;
+    let mut from = src.data.clone();
+    from["rooms"]
+        .as_array_mut()
+        .ok_or("INVALID_STORE")?
+        .retain(|r| r["id"] != id);
+    src.commit(from)?;
+    finish_move(dst, true)?;
+    view(dst, id)
+}
+
+fn change_workspace(c: &Call<'_>, proposed: &Value) -> Result<Value> {
+    let input = text(proposed, 2500)?;
+    let target = if input.is_empty() {
+        c.root.parent().ok_or("PROJECT_MISSING")?.join("general")
+    } else if let Some(value) = input.strip_prefix("~/") {
+        crate::tools::home()?.join(value)
+    } else {
+        PathBuf::from(input)
+    };
+    let path = if input.is_empty() {
+        ""
+    } else {
+        target.to_str().ok_or(INVALID)?
+    };
+    if !target.is_absolute() {
+        return Err("PROJECT_MISSING");
+    }
+    let current = {
+        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        workspace(&s, room(&s, c.room)?).to_owned()
+    };
+    if current == path {
+        let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+        return handle(&mut s, c, None);
+    }
+    for p in c.projects.entries()? {
+        if std::sync::Arc::ptr_eq(&p.app, &c.entry.app) {
+            continue;
+        }
+        if p.app.lock().map_err(|_| "STATE")?.project != target {
+            continue;
+        }
+        let mut src = c.entry.app.lock().map_err(|_| "STATE")?;
+        let mut dst = p.app.try_lock().map_err(|_| "BUSY")?;
+        return transfer(&mut src, &mut dst, c.room, c.body, path);
+    }
+    Err("PROJECT_MISSING")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn fixture() -> (tempfile::TempDir, Projects) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let paths = [root.join("general"), root.join("project")];
+        for path in &paths {
+            fs::create_dir(path).unwrap();
+        }
+        let projects = Projects::from_args(&root.join("data"), paths.into(), false, None).unwrap();
+        (tmp, projects)
+    }
+
+    #[test]
+    fn projections_merge_activity_without_exposing_private_rows_or_profile_ids() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let general = &entries[0].app;
+        let project = &entries[1].app;
+        create(&mut general.lock().unwrap(), &json!({"name":"일반"})).unwrap();
+        {
+            let mut s = project.lock().unwrap();
+            let mut next = s.data.clone();
+            next["rooms"] = json!([{
+                "id":"r","name":"테스트","workspace":"/private-untrusted","coordinator":"claude","fullAccess":true,
+                "sessions":{"claude":"secret-value"},"accountSessions":{"codex":{"team":"secret-value"}},
+                "followup":{"content":"secret-value"},"nativeCheckpoints":[{"path":"secret-value"}],
+                "messages":[{"id":"1","author":"user","text":"a","at":"2026-10-20"},
+                    {"id":"2","author":"codex","text":"b","nativeBatch":"batch","nativeUsage":{"token":"secret-value"}},
+                    {"text":"secret-value","hidden":true},{"text":"secret-value","internal":true},
+                    {"author":"mail","text":"secret-value"}],
+                "tasks":[{"id":"job","status":"running","session":"secret-value","messages":[{"private":true,"text":"secret-value"}]}],
+                "nativeRun":{"id":"run","status":"running","batch":"batch","startedAt":"2026-10-21","profiles":{"claude":"secret-value"},
+                    "steps":[{"agent":"claude","taskId":"job"}]},
+                "history":[{"id":"old","sessionId":"secret-value"}]
+            }]);
+            s.commit(next).unwrap();
+            let (stop, _) = tokio::sync::watch::channel(false);
+            s.active.insert(
+                "r".to_string(),
+                crate::studio::Live {
+                    stop,
+                    partial: "stream".into(),
+                    streams: [(0, "stream".to_string())].into(),
+                },
+            );
+            let projected = view(&s, "r").unwrap();
+            assert!(!projected.to_string().contains("secret-value"));
+            assert_eq!(projected["workspace"], json!(s.project));
+            assert_eq!(projected["sessions"], json!({"claude":true,"codex":true}));
+            assert_eq!(projected["fullAccess"], false);
+            assert_eq!(rows(&projected["messages"]).len(), 3);
+            assert_eq!(projected["messages"][1]["runId"], "run");
+            assert_eq!(projected["messages"][2]["pending"], true);
+            assert_eq!(projected["tasks"][0]["messages"][0]["text"], "stream");
+            assert_eq!(s.data["rooms"][0]["sessions"]["claude"], "secret-value");
+            assert_eq!(s.data["rooms"][0]["workspace"], "/private-untrusted");
+        }
+        let summaries = list(&p).unwrap();
+        assert_eq!(rows(&summaries).len(), 2);
+        assert!(!summaries.to_string().contains("secret-value"));
+        assert!(
+            rows(&summaries)
+                .iter()
+                .any(|v| v["workspace"] == "" && v["name"] == "일반")
+        );
+        assert!(
+            rows(&summaries)
+                .iter()
+                .any(|v| v["status"] == "running" && v["coordinator"] == "claude")
+        );
+    }
+
+    #[test]
+    fn attention_matches_scope_and_ack_is_bound_to_one_run() {
+        let mut r = json!({"tasks":[{"id":"a","status":"error"},{"id":"b","status":"blocked"}]});
+        let mut current = json!({"id":"run","status":"partial","taskIds":["b"]});
+        assert_eq!(attention(&r, &current), (Some("review"), 1));
+        r["acknowledgedFailureRunId"] = json!("run");
+        assert_eq!(attention(&r, &current), (None, 0));
+        current["id"] = json!("other");
+        current["taskIds"] = json!(["a", "b"]);
+        assert_eq!(attention(&r, &current), (Some("failed"), 0));
+        current["status"] = json!("running");
+        current["mcpPermissions"] = json!([{"id":"approval"}]);
+        assert_eq!(attention(&r, &current), (Some("approval"), 0));
+        current["status"] = json!("stopped");
+        assert_eq!(attention(&r, &current), (None, 0));
+    }
+
+    #[test]
+    fn terminal_board_preserves_goals_and_replaces_automatic_notices() {
+        let mut r = json!({"messages":[
+            {"author":"user","runId":"a","text":"이번 주 카드 이동 기능 테스트를 점검해 주세요"},
+            {"author":"codex","runId":"a","questions":["데스크톱부터 점검할까요?","데스크톱부터 점검할까요"]},
+            {"author":"codex","runId":"a","questions":["비공개 질문"],"private":true}],
+            "tasks":[{"id":"t","title":"카드 테스트","status":"done"}],
+            "nativeRun":{"id":"a","classic":true,"status":"done","awaitingReply":true,"steps":[{"agent":"codex","taskId":"t","status":"done"}]}});
+        finish_memory(&mut r);
+        assert_eq!(r["brief"]["goal"], r["messages"][0]["text"]);
+        assert_eq!(r["brief"]["done"], json!(["카드 테스트"]));
+        assert_eq!(r["brief"]["next"], json!(["데스크톱부터 점검할까요?"]));
+        assert!(!r["sessionMemory"].to_string().contains("비공개"));
+        let prior = r["sessionMemory"].clone();
+        r["nativeRun"] = json!({"id":"b","classic":true,"status":"failed"});
+        finish_memory(&mut r);
+        assert_eq!(r["brief"]["next"], json!([]));
+        assert_eq!(rows(&r["brief"]["blocked"]).len(), 1);
+        assert_eq!(r["sessionMemory"], prior);
+        r["nativeRun"] = json!({"id":"c","classic":true,"status":"done"});
+        finish_memory(&mut r);
+        assert_eq!(r["brief"]["blocked"], json!([]));
+        let before = r.clone();
+        r["nativeRun"] = json!({"id":"d","classic":true,"status":"stopped","target":"t"});
+        finish_memory(&mut r);
+        assert_eq!(r["brief"], before["brief"]);
+        assert_eq!(r["sessionMemory"], before["sessionMemory"]);
+        r["nativeRun"] =
+            json!({"id":"e","classic":true,"status":"done","automationId":"scheduled"});
+        finish_memory(&mut r);
+        assert_eq!(r["brief"], before["brief"]);
+        assert_eq!(r["sessionMemory"], before["sessionMemory"]);
+    }
+
+    #[test]
+    fn demo_requires_explicit_seed_and_never_persists_shared_memory() {
+        let mut demo = seed_demo();
+        assert_eq!(demo["demo"], true);
+        assert_eq!(demo["workspace"], "");
+        assert_eq!(rows(&demo["tasks"]).len(), 2);
+        assert_eq!(rows(&demo["messages"]).len(), 4);
+        demo["nativeRun"] = json!({"id":"a","classic":true,"status":"stopped"});
+        finish_memory(&mut demo);
+        assert_eq!(demo["brief"]["runId"], "a");
+        assert!(demo.get("sessionMemory").is_none());
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        s.data["rooms"] = json!([demo]);
+        let snapshot = s.data.clone();
+        assert_eq!(view(&s, "demo").unwrap()["workspace"], "");
+        assert_eq!(summary(&s, &s.data["rooms"][0])["demo"], true);
+        assert_eq!(s.data, snapshot);
+    }
+
+    #[test]
+    fn explicit_rules_sync_only_user_supplied_text_and_respect_opt_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        save_doc(&root, "memory.md", "수동 기록").unwrap();
+        let mut r = json!({"id":"one","workspace":root,"messages":[],"sessionMemory":{"notes":[
+            {"text":"비공개","private":true},{"text":"이전 프로젝트"}]}});
+        let rule = json!({"rule":"문서에 점검 날짜를 기록해 주세요"});
+        assert_eq!(
+            save_rule(Some(&root), &mut r, &rule).unwrap()["memorySynced"],
+            true
+        );
+        let first = document(&root, "memory.md").unwrap();
+        assert!(first.starts_with("수동 기록"));
+        assert!(!first.contains("비공개") && !first.contains("이전 프로젝트"));
+        assert!(first.contains(rule["rule"].as_str().unwrap()));
+        assert_eq!(
+            save_rule(Some(&root), &mut r, &rule).unwrap()["duplicate"],
+            true
+        );
+        assert_eq!(document(&root, "memory.md").unwrap(), first);
+        assert_eq!(rows(&r["sessionMemory"]["notes"]).len(), 3);
+        assert_eq!(r["sessionMemory"]["notes"][2]["category"], "constraint");
+        assert!(
+            !r["sessionMemory"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("비공개")
+        );
+        r["autoSessionMemory"] = json!(false);
+        let previous = r["sessionMemory"].clone();
+        save_rule(Some(&root), &mut r, &json!({"rule":"다음 규칙"})).unwrap();
+        assert_eq!(r["sessionMemory"], previous);
+        assert_eq!(document(&root, "memory.md").unwrap(), first);
+        let mut general = json!({"workspace":"","messages":[]});
+        save_rule(None, &mut general, &rule).unwrap();
+        assert!(
+            markdown(None, &general).unwrap()["memory"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("점검 날짜")
+        );
+        assert_eq!(
+            save_rule(None, &mut general, &json!({"rule":"token=test"})),
+            Err(INVALID)
+        );
+    }
+
+    #[test]
+    fn project_commands_have_normalized_headers_and_single_expansion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dir = root.join(".quorum/commands");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Check.MD"),
+            "---\r\nmode: WoRK\r\nagent: CODEX\r\n---\r\n명령 본문",
+        )
+        .unwrap();
+        let commands = catalog(&root, false);
+        assert_eq!(commands[0]["name"], "check");
+        assert_eq!(commands[0]["agent"], "codex");
+        assert_eq!(commands[0]["mode"], "work");
+        assert!(!project_context(&root, "/check", true).contains("명령 본문"));
+        assert!(read_entry(&root, dir.join("Check.MD").to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    fn handoff_records_once_and_never_copies_private_or_disabled_history() {
+        let mut r = json!({"id":"one","name":"one","workspace":"/project","messages":[],
+            "nativeRun":{"classic":true,"id":"r","status":"done","endedAt":"2026-12-14","workflowId":"w",
+                "steps":[{"agent":"codex","taskId":"a","status":"done"},{"agent":"claude","taskId":"b","status":"done"}]},
+            "tasks":[{"id":"a","title":"파일 정리","status":"done","workflowId":"w","messages":[{"text":"private-content"}]},
+            {"id":"b","title":"password=private-content","status":"done","workflowId":"w","messages":[]} ]});
+        finish_memory(&mut r);
+        finish_memory(&mut r);
+        assert_eq!(r["handoffs"][0]["completed"], json!(["파일 정리"]));
+        assert_eq!(r["projectJournal"][0]["count"], 1);
+        assert!(!r["sessionMemory"].to_string().contains("private-content"));
+        r["autoSessionMemory"] = json!(false);
+        r["nativeRun"]["id"] = json!("next");
+        finish_memory(&mut r);
+        assert_eq!(r["projectJournal"][0]["count"], 1);
+        assert_eq!(r["nativeClassicMemoryRun"], "r");
+    }
+
+    #[tokio::test]
+    async fn classic_routes_persist_only_validated_mutations() {
+        let (tmp, projects) = fixture();
+        let entries = projects.entries().unwrap();
+        let entry = &entries[1];
+        let accounts = crate::accounts::Accounts::default();
+        let workspace = entry.app.lock().unwrap().project();
+        let create_body = json!({"name":"실험","workspace":workspace,"coordinator":"claude","fullAccess":false,"nativeSessions":{"claude":{"id":"untrusted"}}});
+        let request = Call {
+            owner: "local",
+            method: "POST",
+            path: "/api/rooms",
+            query: "",
+            room: "",
+            action: "",
+            range: "",
+            body: &create_body,
+            projects: &projects,
+            entry,
+            accounts: &accounts,
+            root: tmp.path(),
+        };
+        let data = route(&request).await.unwrap().unwrap();
+        let id = data["id"].as_str().unwrap();
+        assert_eq!(data["fullAccess"], false);
+        assert_eq!(data["sessions"], json!({}));
+        let path = format!("/api/rooms/{id}/settings");
+        let mut request = Call {
+            room: id,
+            path: &path,
+            action: "settings",
+            ..request
+        };
+        let original = entry.app.lock().unwrap().revision;
+        let fail = json!({"name":"invalid","workspace":workspace,"fullAccess":true});
+        request.body = &fail;
+        assert_eq!(route(&request).await.unwrap(), Err("EDIT_DISABLED"));
+        assert_eq!(entry.app.lock().unwrap().revision, original);
+        let update = json!({"name":"변경","workspace":workspace,"notes":"메모","fullAccess":false,"allowTestShell":false,"verifyCommand":""});
+        request.body = &update;
+        assert_eq!(route(&request).await.unwrap().unwrap()["name"], "변경");
+        let resume = json!({"name":"변경","autoResumeOnLimit":true});
+        request.body = &resume;
+        let enabled = route(&request).await.unwrap().unwrap();
+        assert_eq!(enabled["autoResumeOnLimit"], true);
+        assert!(enabled.get("nativeClassicResume").is_none());
+        let disabled = json!({"name":"변경","autoResumeOnLimit":false});
+        request.body = &disabled;
+        assert_eq!(
+            route(&request).await.unwrap().unwrap()["autoResumeOnLimit"],
+            false
+        );
+        request.action = "markdown-memory";
+        let memory = json!({"kind":"memory","content":"data"});
+        request.body = &memory;
+        assert_eq!(route(&request).await.unwrap(), Err("EDIT_DISABLED"));
+        assert!(!workspace.join(".quorum").exists());
+        request.action = "delete";
+        assert_eq!(route(&request).await.unwrap().unwrap()["deleted"], id);
+        assert_eq!(list(&projects).unwrap(), json!([]));
+        assert!(workspace.exists());
+    }
+
+    #[test]
+    fn latest_terminal_run_is_linkable_before_the_next_turn() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        s.data["rooms"] = json!([{
+            "id":"r","name":"방","messages":[
+                {"author":"user","text":"요청","pending":true},
+                {"id":"a","author":"agy","text":"메모"},
+                {"id":"a","author":"codex","text":"완료","nativeUsage":{"model":"test-model","contextWindow":5000,"contextUsed":12}}],
+            "tasks":[{"id":"t","agent":"agy","status":"running","messages":[]}],
+            "plan":{"id":"malformed","status":"pending"},
+            "handoffs":[{"workflowId":"w"}],
+            "history":[{"id":"old","changes":{"kind":"git"},"quality":{},"routing":{"verify":null}}],
+            "nativeSessions":{"codex":{"id":"secret"}},
+            "nativeRun":{"id":"last","classic":true,"status":"done","text":"요청","steps":[]}
+        }]);
+        let out = view(&s, "r").unwrap();
+        assert_eq!(out["history"][1]["id"], "last");
+        assert_eq!(out["history"][0]["changes"]["files"], json!([]));
+        assert_eq!(out["history"][0]["routing"], json!({}));
+        assert!(out["history"][0]["quality"].is_null());
+        assert_eq!(out["messages"][0]["interrupted"], true);
+        assert_eq!(out["messages"][1]["author"], "anti");
+        assert_ne!(out["messages"][1]["id"], out["messages"][2]["id"]);
+        assert_eq!(out["tasks"][0]["status"], "stopped");
+        assert_eq!(out["tasks"][0]["agent"], "anti");
+        assert!(out["plan"].is_null());
+        assert_eq!(out["handoffs"][0]["blocked"], json!([]));
+        assert_eq!(out["models"]["codex"]["id"], "test-model");
+        assert_eq!(out["contexts"]["codex"]["used"], 12);
+        assert_eq!(out["contexts"]["codex"]["limit"], 5000);
+        let raw = &mut s.data["rooms"][0];
+        assert_eq!(raw["tasks"][0]["status"], "running");
+        assert_eq!(rows(&raw["history"]).len(), 1);
+        workflow::archive(raw).unwrap();
+        reset(raw, &json!({"agent":"codex"})).unwrap();
+        let refreshed = view(&s, "r").unwrap();
+        assert_eq!(rows(&refreshed["history"]).len(), 2);
+        assert!(refreshed["contexts"]["codex"].is_null());
+    }
+
+    #[test]
+    fn imported_commands_and_parallel_settings_need_a_fresh_grant() {
+        let mut r = json!({"id":"r","workspace":"/project","name":"방","verifyCommand":"npm test","parallelWorktrees":true});
+        assert_eq!(verification(&r), "");
+        assert!(!parallel(&r));
+        let disabled = json!({"name":"방","verifyCommand":"","parallelWorktrees":false});
+        settings(&mut r, &disabled, true).unwrap();
+        assert_eq!(r["verifyCommand"], "npm test");
+        assert_eq!(r["parallelWorktrees"], true);
+        let enabled = json!({"name":"방","verifyCommand":"cargo test","parallelWorktrees":true});
+        assert_eq!(settings(&mut r, &enabled, false), Err("EDIT_DISABLED"));
+        assert!(
+            settings(
+                &mut r,
+                &json!({"name":"방","verifyCommand":"cargo test && pwd"}),
+                true
+            )
+            .is_err()
+        );
+        settings(&mut r, &enabled, true).unwrap();
+        assert_eq!(verification(&r), "cargo test");
+        assert!(parallel(&r));
+        r["verifyCommand"] = json!("npm test");
+        assert_eq!(verification(&r), "");
+        settings(&mut r, &disabled, true).unwrap();
+        assert_eq!(verification(&r), "");
+        assert!(!parallel(&r));
+    }
+
+    #[test]
+    fn auto_resume_uses_fresh_local_consent_not_imported_flags() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        assert!(!s.edits);
+        let mut r = json!({"id":"r","name":"방","workspace":s.project,"messages":[],"tasks":[],
+            "autoResumeOnLimit":true,"limitRecovery":{"runId":"old"}});
+        s.data["rooms"] = json!([r]);
+        let projected = view(&s, "r").unwrap();
+        assert_eq!(projected["autoResumeOnLimit"], false);
+        assert_eq!(projected["nativeResumeAvailable"], true);
+        assert_eq!(projected["nativeEditable"], false);
+        assert_eq!(s.data["rooms"][0], r);
+        let enable = json!({"name":"방","autoResumeOnLimit":true});
+        let disable = json!({"name":"방","autoResumeOnLimit":false});
+        let marker = json!({"id":uuid(),"roomId":"r","workspace":s.project});
+        local_settings(
+            &s,
+            &mut r,
+            &json!({"name":"방","nativeClassicResume":marker}),
+        )
+        .unwrap();
+        assert!(!auto_resume(&r, &s.project));
+        local_settings(&s, &mut r, &disable).unwrap();
+        assert_eq!(r["autoResumeOnLimit"], true);
+        assert!(r.get("nativeClassicResume").is_none());
+        assert!(settings(&mut r, &enable, true).is_err());
+        assert!(
+            local_settings(&s, &mut r, &json!({"name":"방","autoResumeOnLimit":"true"})).is_err()
+        );
+        local_settings(&s, &mut r, &enable).unwrap();
+        assert!(auto_resume(&r, &s.project));
+        let initial = r["nativeClassicResume"].clone();
+        assert_ne!(initial, marker);
+        local_settings(&s, &mut r, &enable).unwrap();
+        local_settings(&s, &mut r, &json!({"name":"이름 변경"})).unwrap();
+        assert_eq!(r["nativeClassicResume"], initial);
+        s.data["rooms"] = json!([r]);
+        let enabled = view(&s, "r").unwrap();
+        assert_eq!(enabled["autoResumeOnLimit"], true);
+        assert!(
+            !enabled
+                .to_string()
+                .contains(initial["id"].as_str().unwrap())
+        );
+        s.shared_rooms.push("r".to_owned());
+        let shared = view(&s, "r").unwrap();
+        assert_eq!(shared["nativeResumeAvailable"], false);
+        assert_eq!(shared["autoResumeOnLimit"], false);
+        assert!(local_settings(&s, &mut r, &enable).is_err());
+        s.shared_rooms.clear();
+        for (field, other) in [
+            ("id", json!("copy")),
+            ("workspace", json!("")),
+            ("demo", json!(true)),
+            ("nativeRun", json!({"remote":true})),
+        ] {
+            let mut copy = r.clone();
+            copy[field] = other;
+            assert!(!auto_resume(&copy, &s.project));
+        }
+        assert!(!auto_resume(&r, Path::new("/other")));
+        assert!(
+            local_settings(
+                &s,
+                &mut r,
+                &json!({"name":"방","workspace":"/other","autoResumeOnLimit":true})
+            )
+            .is_err()
+        );
+        local_settings(&s, &mut r, &disable).unwrap();
+        assert!(!auto_resume(&r, &s.project));
+        local_settings(&s, &mut r, &enable).unwrap();
+        assert_ne!(r["nativeClassicResume"]["id"], initial["id"]);
+    }
+
+    #[test]
+    fn imported_schedules_are_inert_and_never_echo_execution_records() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        let imported = json!({"id":"old","name":"이관","workspace":s.project,"messages":[],"tasks":[],
+            "autoResumeOnLimit":true,"limitRecovery":{"runId":"r1","dispatchedKey":"private-metadata"},
+            "automations":[{"id":"legacy-node-id","name":"일일 보고","prompt":"변경 사항 정리","schedule":"daily","mode":"discuss",
+                "enabled":true,"profiles":{"codex":"private-metadata"},"runCount":4},
+                {"id":"internal","private":true,"name":"private-metadata"}]});
+        s.data["rooms"] = json!([imported]);
+        let projected = view(&s, "old").unwrap();
+        assert_eq!(rows(&projected["automations"]).len(), 1);
+        let job = &projected["automations"][0];
+        assert_eq!(job["enabled"], false);
+        assert_eq!(job["imported"], true);
+        assert_eq!(job["requiresApproval"], true);
+        assert_eq!(job["name"], "일일 보고");
+        assert_eq!(job["runCount"], 4);
+        assert_ne!(job["id"], "legacy-node-id");
+        assert_eq!(projected["autoResumeOnLimit"], false);
+        assert_eq!(projected["limitRecovery"]["runId"], "r1");
+        assert!(!projected.to_string().contains("private-metadata"));
+        assert_eq!(s.data["rooms"][0], imported);
+    }
+
+    #[test]
+    fn new_rooms_and_moves_cannot_inherit_background_retry_consent() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut src = entries[1].app.lock().unwrap();
+        let mut dst = entries[0].app.lock().unwrap();
+        let project = src.project.clone();
+        let made = create(
+            &mut src,
+            &json!({"name":"방","workspace":project,"autoResumeOnLimit":true,
+            "nativeClassicResume":{"roomId":"fake","workspace":project,"id":uuid()}}),
+        )
+        .unwrap();
+        let id = made["id"].as_str().unwrap();
+        assert_eq!(made["autoResumeOnLimit"], false);
+        let mut r = room(&src, id).unwrap().clone();
+        let input = json!({"name":"방","autoResumeOnLimit":true});
+        local_settings(&src, &mut r, &input).unwrap();
+        assert!(auto_resume(&r, &src.project));
+        src.data["rooms"] = json!([r]);
+        let moved = transfer(&mut src, &mut dst, id, &input, "").unwrap();
+        assert_eq!(moved["autoResumeOnLimit"], false);
+        assert_eq!(moved["nativeResumeAvailable"], false);
+        let mut general = room(&dst, id).unwrap().clone();
+        assert!(general.get("nativeClassicResume").is_none());
+        assert!(local_settings(&dst, &mut general, &input).is_err());
+        let returned = transfer(&mut dst, &mut src, id, &input, project.to_str().unwrap()).unwrap();
+        assert_eq!(returned["autoResumeOnLimit"], false);
+        assert!(room(&src, id).unwrap().get("nativeClassicResume").is_none());
+    }
+
+    #[test]
+    fn browser_consent_is_mac_local_and_independent_of_older_cli_grants() {
+        let (tmp, projects) = fixture();
+        let entries = projects.entries().unwrap();
+        let entry = &entries[1];
+        let accounts = crate::accounts::Accounts::default();
+        let mut s = entry.app.lock().unwrap();
+        let workspace = s.project.clone();
+        let mut r = json!({"id":"r","name":"방","workspace":workspace,"tasks":[],
+            "messages":[{"author":"user","text":"이전 요청","computerUse":true}],
+            "computerUse":true,
+            "nativeClassicAccess":{"fullAccess":false,"allowTestShell":true,"workspace":workspace}});
+        assert!(access(&r, &workspace, "allowTestShell"));
+        assert!(!access(&r, &workspace, "computerUse"));
+        r["nativeClassicAccess"]["computerUse"] = json!(true);
+        assert!(!access(&r, &workspace, "computerUse"));
+        r["nativeClassicAccess"]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("computerUse");
+        s.data["rooms"] = json!([r]);
+        let grant =
+            json!({"name":"방","workspace":workspace,"nativeConfirmAccess":"r","computerUse":true});
+        let mut c = Call {
+            owner: "local",
+            method: "POST",
+            path: "/api/rooms/r/settings",
+            query: "",
+            room: "r",
+            action: "settings",
+            range: "",
+            body: &grant,
+            projects: &projects,
+            entry,
+            accounts: &accounts,
+            root: tmp.path(),
+        };
+        assert_eq!(view(&s, "r").unwrap()["nativeBrowserAvailable"], false);
+        assert_eq!(handle(&mut s, &c, None), Err("EDIT_DISABLED"));
+        s.edits = true;
+        let initial = view(&s, "r").unwrap();
+        assert_eq!(initial["nativeBrowserAvailable"], cfg!(target_os = "macos"));
+        assert_eq!(initial["computerUse"], false);
+        assert_eq!(initial["messages"][0]["computerUse"], true);
+        s.shared_rooms.push("r".to_owned());
+        assert_eq!(view(&s, "r").unwrap()["nativeBrowserAvailable"], false);
+        assert_eq!(handle(&mut s, &c, None), Err("EDIT_DISABLED"));
+        s.shared_rooms.clear();
+        let (stop, _) = tokio::sync::watch::channel(false);
+        s.active.insert(
+            "r".into(),
+            crate::studio::Live {
+                stop,
+                partial: String::new(),
+                streams: Default::default(),
+            },
+        );
+        assert_eq!(view(&s, "r").unwrap()["nativeBrowserAvailable"], false);
+        assert_eq!(handle(&mut s, &c, None), Err("BUSY"));
+        s.active.remove("r");
+        let stale = json!({"name":"방","workspace":workspace,"nativeConfirmAccess":"other","computerUse":true});
+        c.body = &stale;
+        assert_eq!(handle(&mut s, &c, None), Err("UNSUPPORTED_PERMISSION"));
+        c.body = &grant;
+        c.action = "config";
+        assert_eq!(handle(&mut s, &c, None), Err("UNSUPPORTED_PERMISSION"));
+        c.action = "settings";
+        assert_eq!(s.data["rooms"][0], r);
+        let approved = handle(&mut s, &c, None);
+        if !cfg!(target_os = "macos") {
+            assert_eq!(approved, Err("UNSUPPORTED_PERMISSION"));
+            assert_eq!(s.data["rooms"][0], r);
+            return;
+        }
+        let approved = approved.unwrap();
+        assert_eq!(approved["computerUse"], true);
+        assert_eq!(approved["allowTestShell"], true);
+        assert_eq!(approved["fullAccess"], false);
+        assert!(approved.get("nativeClassicAccess").is_none());
+        let mut copy = s.data["rooms"][0].clone();
+        assert!(access(&copy, &workspace, "computerUse"));
+        assert!(!access(&copy, Path::new("/different"), "computerUse"));
+        copy["id"] = json!("other");
+        assert!(!access(&copy, &workspace, "computerUse"));
+        s.shared_rooms.push("r".to_owned());
+        assert_eq!(view(&s, "r").unwrap()["computerUse"], false);
+        s.shared_rooms.clear();
+        let revoke = json!({"name":"방","computerUse":false});
+        c.body = &revoke;
+        let after = handle(&mut s, &c, None).unwrap();
+        assert_eq!(after["computerUse"], false);
+        assert_eq!(after["allowTestShell"], true);
+        assert_eq!(s.data["rooms"][0]["computerUse"], true);
+    }
+
+    #[test]
+    fn project_access_is_explicit_revocable_and_bound_to_one_workspace() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        let mut r = json!({"id":"r","name":"방","workspace":s.project,"messages":[],"tasks":[],"fullAccess":true});
+        let mut input =
+            json!({"name":"방","workspace":s.project,"nativeConfirmAccess":"r","fullAccess":true});
+        assert_eq!(local_settings(&s, &mut r, &input), Err("EDIT_DISABLED"));
+        s.edits = true;
+        s.shared_rooms.push("r".to_owned());
+        assert_eq!(local_settings(&s, &mut r, &input), Err("EDIT_DISABLED"));
+        s.shared_rooms.clear();
+        r["demo"] = json!(true);
+        assert_eq!(local_settings(&s, &mut r, &input), Err("EDIT_DISABLED"));
+        r["demo"] = json!(false);
+        input["nativeConfirmAccess"] = json!("other");
+        assert_eq!(
+            local_settings(&s, &mut r, &input),
+            Err("UNSUPPORTED_PERMISSION")
+        );
+        input["nativeConfirmAccess"] = json!("r");
+        input["workspace"] = json!("/different/project");
+        assert_eq!(
+            local_settings(&s, &mut r, &input),
+            Err("UNSUPPORTED_PERMISSION")
+        );
+        input["workspace"] = json!(s.project);
+        local_settings(&s, &mut r, &input).unwrap();
+        assert!(access(&r, &s.project, "fullAccess"));
+        assert!(!access(&r, &s.project, "computerUse"));
+        assert!(!access(&r, &s.project, "allowTestShell"));
+        assert!(!access(&r, Path::new("/different/project"), "fullAccess"));
+        s.data["rooms"] = json!([r]);
+        let projection = view(&s, "r").unwrap();
+        assert_eq!(projection["nativeEditable"], true);
+        assert_eq!(projection["fullAccess"], true);
+        assert!(projection.get("nativeClassicAccess").is_none());
+        s.shared_rooms.push("r".to_owned());
+        assert_eq!(view(&s, "r").unwrap()["fullAccess"], false);
+        s.shared_rooms.clear();
+        local_settings(&s, &mut r, &json!({"name":"새 이름","fullAccess":true})).unwrap();
+        assert!(access(&r, &s.project, "fullAccess"));
+        input["allowTestShell"] = json!(true);
+        local_settings(&s, &mut r, &input).unwrap();
+        assert!(access(&r, &s.project, "allowTestShell"));
+        local_settings(&s, &mut r, &json!({"name":"방","fullAccess":false})).unwrap();
+        assert!(access(&r, &s.project, "allowTestShell"));
+        assert!(!access(&r, &s.project, "fullAccess"));
+        local_settings(&s, &mut r, &json!({"name":"방","allowTestShell":false})).unwrap();
+        assert!(r.get("nativeClassicAccess").is_none());
+        assert_eq!(r["fullAccess"], true);
+    }
+
+    #[test]
+    fn legacy_permissions_are_inert_even_on_editable_projects() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        s.edits = true;
+        let mut r = json!({"id":"r","name":"방","workspace":s.project,"messages":[],"tasks":[]});
+        for key in LOCAL_PERMISSIONS {
+            r[key] = json!(true);
+            let mut input = json!({"name":"새 이름","workspace":s.project});
+            input[key] = json!(true);
+            assert_eq!(create(&mut s, &input), Err("UNSUPPORTED_PERMISSION"));
+            assert_eq!(
+                settings(&mut r, &input, true),
+                Err("UNSUPPORTED_PERMISSION")
+            );
+            assert_eq!(settings(&mut r, &input, false), Err("EDIT_DISABLED"));
+            input[key] = json!(false);
+            settings(&mut r, &input, true).unwrap();
+            assert_eq!(r[key], true);
+        }
+        s.data["rooms"] = json!([r]);
+        let projected = view(&s, "r").unwrap();
+        for key in LOCAL_PERMISSIONS {
+            assert_eq!(projected[key], false);
+            assert_eq!(s.data["rooms"][0][key], true);
+        }
+    }
+
+    #[test]
+    fn settings_reject_grant_changes_and_preserve_unmodified_fields() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        assert_eq!(
+            create(&mut s, &json!({"name":"x","workspace":"/untrusted"})),
+            Err("WRONG_PROJECT")
+        );
+        let mut r = json!({"followup":{"id":"still-present"}});
+        settings(&mut r,&json!({"name":"  이름  ","notes":" 규칙 ","coordinator":"anti","enabledAgents":["anti","anti"],
+            "preferredModels":{"codex":"model-1"},"preferredEfforts":{"codex":"HIGH"},
+            "outputFiles":"report.json\nreport.json","smartRouting":false,
+            "allowTestShell":false,"fullAccess":false,"verifyCommand":""}),false).unwrap();
+        assert_eq!(r["name"], "이름");
+        assert_eq!(r["preferredEfforts"]["codex"], "high");
+        assert_eq!(r["enabledAgents"], json!(["anti"]));
+        assert_eq!(r["outputFiles"], json!(["report.json"]));
+        assert_eq!(r["nativeSmartRouting"], false);
+        assert_eq!(r["followup"]["id"], "still-present");
+        for invalid in [
+            json!({"name":"n","fullAccess":true}),
+            json!({"name":"n","enabledAgents":[]}),
+            json!({"name":"n","preferredEfforts":{"anti":"max"}}),
+            json!({"name":"n","outputFiles":"../a"}),
+            json!({"name":"n","ghAccount":"-flag"}),
+            json!({"name":"n","preferredModels":{"codex":"--flag"}}),
+        ] {
+            assert!(settings(&mut r, &invalid, false).is_err());
+        }
+    }
+
+    #[test]
+    fn compact_and_reset_preserve_history_and_other_provider_sessions() {
+        let mut r = json!({"messages":[{"hidden":true,"text":"secret-value","author":"user"}],
+            "sessions":{"codex":"old","claude":"still-present"},"nativeSessions":{"codex":{"id":"old"}},
+            "accountSessions":{"codex":{"profile":"old"}},"contexts":{"codex":{"used":27}},
+            "tasks":[{"id":"a","messages":[],"nativeSession":{"id":"old"},"session":"old"}]});
+        for i in 0..14 {
+            r["messages"]
+                .as_array_mut()
+                .unwrap()
+                .push(message("user", &format!("prompt-{i}")));
+        }
+        compact(&mut r);
+        assert_eq!(r["compactedMemory"]["coveredCount"], 2);
+        assert!(!r["compactedMemory"].to_string().contains("secret-value"));
+        assert_eq!(rows(&r["messages"]).len(), 15);
+        reset(&mut r, &json!({"agent":"codex"})).unwrap();
+        assert_eq!(r["sessions"]["claude"], "still-present");
+        for k in ["sessions", "nativeSessions", "accountSessions", "contexts"] {
+            assert!(r[k]["codex"].is_null());
+        }
+        reset(&mut r, &json!({"taskId":"a"})).unwrap();
+        assert!(r["tasks"][0]["nativeSession"].is_null());
+        assert!(r["tasks"][0]["session"].is_null());
+    }
+
+    #[test]
+    fn documents_and_transcripts_are_scoped_and_skip_non_message_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let project = root.join("project");
+        let dir = root.join("sessions");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&dir).unwrap();
+        save_doc(&project, "soul.md", "기본 지침").unwrap();
+        assert_eq!(document(&project, "soul.md").unwrap(), "기본 지침");
+        assert!(project_context(&project, "", true).contains("기본 지침"));
+        save_doc(
+            &project,
+            "memory.md",
+            "manual<!-- quorum:auto-memory:start -->auto-note<!-- quorum:auto-memory:end -->tail",
+        )
+        .unwrap();
+        assert!(project_context(&project, "", true).contains("auto-note"));
+        assert!(!project_context(&project, "", false).contains("auto-note"));
+        assert!(project_context(&project, "", false).contains("manualtail"));
+        fs::remove_file(project.join(".quorum/memory.md")).unwrap();
+        fs::write(root.join("other"), "untouched").unwrap();
+        symlink(root.join("other"), project.join(".quorum/memory.md")).unwrap();
+        assert!(save_doc(&project, "memory.md", "unsafe").is_err());
+        assert!(document(&project, "memory.md").is_err());
+        assert_eq!(fs::read_to_string(root.join("other")).unwrap(), "untouched");
+
+        let content = [
+            json!({"type":"session_meta","payload":{"id":uuid(),"cwd":project}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"developer","content":"secret-value"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"사용자 질문"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"thinking","text":"secret-value"},{"type":"output_text","text":"답변"}]}}),
+        ].map(|v|v.to_string()).join("\n");
+        let file = dir.join("session.jsonl");
+        fs::write(&file, &content).unwrap();
+        let imported = transcript("codex", &dir, &file, &project).unwrap();
+        assert_eq!(imported["title"], "사용자 질문");
+        assert!(!imported.to_string().contains("secret-value"));
+        assert_eq!(rows(&imported["messages"]).len(), 2);
+        assert_eq!(transcript("codex", &dir, &file, &dir), Err("WRONG_PROJECT"));
+        symlink(&file, dir.join("alias.jsonl")).unwrap();
+        assert!(transcript("codex", &dir, &dir.join("alias.jsonl"), &project).is_err());
+        assert!(transcript("codex", &dir, &root.join("other"), &project).is_err());
+    }
+
+    #[test]
+    fn attaching_requires_confirmation_and_starts_new_sessions() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut src = entries[0].app.lock().unwrap();
+        let mut dst = entries[1].app.lock().unwrap();
+        let mut data = src.data.clone();
+        let image = b"GIF89a-example";
+        let attachment = crate::media::save(&src.media_root(), image).unwrap();
+        data["rooms"] = json!([{"id":"id","name":"general","workspace":"","sessions":{"codex":"secret-value"},
+            "nativeSessions":{"codex":{"id":"secret-value"}},"messages":[{"author":"user","text":"keep me","nativeMedia":[attachment]}],"tasks":[]}]);
+        src.commit(data).unwrap();
+        let path = dst.project.to_str().unwrap().to_owned();
+        assert_eq!(
+            transfer(&mut src, &mut dst, "id", &json!({"name":"target"}), &path),
+            Err("CONFIRM_REQUIRED")
+        );
+        assert!(room(&src, "id").is_ok());
+        assert!(room(&dst, "id").is_err());
+        let id = attachment["id"].as_str().unwrap();
+        assert!(!dst.media_root().join(id).exists());
+        copy_attachments(&src, &dst, room(&src, "id").unwrap()).unwrap();
+        let output = transfer(
+            &mut src,
+            &mut dst,
+            "id",
+            &json!({"name":"target","confirmNewSessions":true}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(output["messages"][0]["text"], "keep me");
+        assert_eq!(
+            crate::media::read(&dst.media_root(), id)
+                .unwrap()
+                .1
+                .as_slice(),
+            image
+        );
+        assert!(!output.to_string().contains("secret-value"));
+        assert_eq!(
+            room(&dst, "id").unwrap()["previousSessions"][0]["sessions"]["codex"],
+            "secret-value"
+        );
+        assert!(room(&src, "id").is_err());
+        assert!(dst.data.get(PENDING).is_none());
+    }
+
+    #[test]
+    fn recover_move_publishes_only_after_the_source_commit() {
+        for removed in [false, true] {
+            let (_tmp, p) = fixture();
+            let entries = p.entries().unwrap();
+            {
+                let mut src = entries[0].app.lock().unwrap();
+                let mut dst = entries[1].app.lock().unwrap();
+                let mut source = src.data.clone();
+                let mut item =
+                    json!({"id":"id","name":"test","workspace":"","messages":[],"tasks":[]});
+                if !removed {
+                    source["rooms"] = json!([item]);
+                    src.commit(source).unwrap();
+                }
+                item["workspace"] = json!(dst.project);
+                let mut stage = dst.data.clone();
+                stage[PENDING] = json!({"from":src.project,"room":item});
+                dst.commit(stage).unwrap();
+            }
+            recover_moves(&p).unwrap();
+            assert_eq!(rows(&list(&p).unwrap()).len(), 1);
+            assert_eq!(room(&entries[1].app.lock().unwrap(), "id").is_ok(), removed);
+            assert_eq!(
+                room(&entries[0].app.lock().unwrap(), "id").is_err(),
+                removed
+            );
+        }
+    }
+}

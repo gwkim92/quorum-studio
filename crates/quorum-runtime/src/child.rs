@@ -1,6 +1,8 @@
 //! Own one CLI and its private Unix process group. The bridge supplies the
 //! provider's environment and keeps exclusive control of the three pipes.
 
+pub mod watchdog;
+
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -65,6 +67,11 @@ pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::R
 }
 
 impl ChildGuard {
+    /// Display only. Cancellation always targets the owned group.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     // Once a group disappears its numeric ID could be reused. Disarm on
     // ESRCH instead of scheduling an unconditional delayed kill.
     fn signal(&mut self, signal: Option<Signal>) -> io::Result<bool> {
