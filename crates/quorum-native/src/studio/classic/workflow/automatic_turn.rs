@@ -238,6 +238,7 @@ fn execute(room: &mut Value, n: &mut Value, mut steps: Vec<Value>, pool: &[Strin
     materialize(room, n, &mut steps)?;
     n["mode"] = json!("work");
     n["steps"] = json!(steps);
+    inspection::narrow_access(n);
     Ok(())
 }
 

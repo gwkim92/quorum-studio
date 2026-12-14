@@ -12,6 +12,7 @@ use std::path::Path;
 // Reuse the pure session decisions without linking the Node-API wrapper.
 mod automatic_turn;
 mod checks;
+mod inspection;
 #[cfg(test)]
 mod parity_tests;
 mod reply;
@@ -1782,6 +1783,11 @@ pub(super) fn retry(
         {
             return Err("STALE_RUN");
         }
+        let reuse = !s.remote_room(r) && inspection::reuse_reports(r, &mut n, &t);
+        // A summary-only request must never silently invoke the other agents.
+        if body["reportsOnly"] == true && !reuse {
+            return Err("STALE_RUN");
+        }
         renew_task_access(r, &mut n, &t, &s.project, s.remote_room(r))?;
         for msg in array(&mut task(r, &body["taskId"])?["messages"])? {
             if msg["failure"]["retryable"] == true {
@@ -1809,6 +1815,7 @@ pub(super) fn retry(
         }
         messages[idx]["failure"]["retryable"] = json!(false);
     }
+    inspection::narrow_access(&mut n);
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
