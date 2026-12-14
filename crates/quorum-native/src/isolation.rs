@@ -26,6 +26,8 @@ const UNSAFE: &str = "WORKTREE_UNSAFE";
 const FAILED: &str = "WORKTREE_FAILED";
 const CONFLICT: &str = "WORKTREE_CONFLICT";
 const REVIEW: &str = "WORKTREE_REVIEW_CHANGED";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Copy)]
 struct Git<'a> {
@@ -37,6 +39,14 @@ impl<'a> Git<'a> {
         Self { cwd, index: None }
     }
     async fn exec(self, args: &[&str], stamp: Option<u64>) -> Result<(i32, String)> {
+        self.exec_timeout(args, stamp, DEFAULT_TIMEOUT).await
+    }
+    async fn exec_timeout(
+        self,
+        args: &[&str],
+        stamp: Option<u64>,
+        limit: Duration,
+    ) -> Result<(i32, String)> {
         const LIMIT: u64 = 16 * 1024 * 1024;
         let mut cmd = Command::new(tools::locate("git").map_err(|_| UNAVAILABLE)?);
         cmd.env_clear()
@@ -97,7 +107,7 @@ impl<'a> Git<'a> {
         let mut out = vec![];
         let mut source = stdout.take(LIMIT + 1);
         let mut sink = tokio::io::sink();
-        let result = timeout(Duration::from_secs(90), async {
+        let result = timeout(limit, async {
             tokio::try_join!(
                 guard.leader(),
                 source.read_to_end(&mut out),
@@ -114,7 +124,10 @@ impl<'a> Git<'a> {
         Ok((status.code().ok_or(FAILED)?, text))
     }
     async fn run(self, args: &[&str]) -> Result<String> {
-        match self.exec(args, None).await? {
+        self.run_timeout(args, DEFAULT_TIMEOUT).await
+    }
+    async fn run_timeout(self, args: &[&str], limit: Duration) -> Result<String> {
+        match self.exec_timeout(args, None, limit).await? {
             (0, text) => Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned()),
             _ => Err(FAILED),
         }
@@ -136,12 +149,19 @@ impl<'a> Git<'a> {
         }
     }
     async fn status(self, ignored: bool) -> Result<String> {
+        self.status_mode(ignored, true).await
+    }
+    async fn status_mode(self, ignored: bool, untracked: bool) -> Result<String> {
         self.run(&[
             "status",
             "--porcelain=v1",
             "-z",
             "--no-renames",
-            "--untracked-files=all",
+            if untracked {
+                "--untracked-files=all"
+            } else {
+                "--untracked-files=no"
+            },
             "--ignore-submodules=none",
             if ignored {
                 "--ignored=traditional"
@@ -277,14 +297,19 @@ async fn create(root: &Path, data: &Path, batch: &str, branch: &str, base: &str)
         .duration_since(UNIX_EPOCH)
         .map_err(|_| FAILED)?
         .as_secs();
-    git.run(&[
-        "worktree",
-        "add",
-        "--detach",
-        "--",
-        path.to_str().ok_or(UNSAFE)?,
-        base,
-    ])
+    git.run_timeout(
+        &[
+            "-c",
+            "checkout.workers=4",
+            "worktree",
+            "add",
+            "--detach",
+            "--",
+            path.to_str().ok_or(UNSAFE)?,
+            base,
+        ],
+        WORKTREE_TIMEOUT,
+    )
     .await?;
     Ok(json!({"id":batch,"path":path,"branch":branch,"base":base,"stamp":stamp}))
 }
@@ -368,6 +393,31 @@ pub(crate) fn safe(path: &str) -> bool {
     })
 }
 
+async fn seed_index(git: Git<'_>, index: &Path, source: Option<&str>, base: &str) -> Result<()> {
+    // Seeding from the checkout's existing index keeps Git's stat cache so large
+    // repositories do not re-hash every tracked file. Reject copies whose
+    // assume-unchanged/skip-worktree flags could hide local modifications.
+    if let Some(src) = source {
+        if Path::new(src).symlink_metadata().is_ok_and(|m| m.is_file())
+            && fs::copy(src, index).is_ok()
+        {
+            if git.run(&["read-tree", "--reset", base]).await.is_ok()
+                && git
+                    .run(&["ls-files", "-v", "-z"])
+                    .await
+                    .is_ok_and(|tracked| {
+                        tracked.split_terminator('\0').all(|s| s.starts_with("H "))
+                    })
+            {
+                return Ok(());
+            }
+            let _ = fs::remove_file(index);
+        }
+    }
+    git.run(&["read-tree", base]).await?;
+    Ok(())
+}
+
 // Building a second index from the base avoids staging anything in either
 // real checkout, including when the agent has already staged some files.
 async fn tree(path: &Path, base: &str) -> Result<String> {
@@ -376,12 +426,16 @@ async fn tree(path: &Path, base: &str) -> Result<String> {
 async fn tree_mode(path: &Path, base: &str, tracked_only: bool) -> Result<String> {
     let temp = tempfile::tempdir().map_err(|_| FAILED)?;
     let index = temp.path().join("index");
+    let source_index = Git::new(path)
+        .run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])
+        .await
+        .ok();
     let git = Git {
         cwd: path,
         index: Some(&index),
     };
-    git.run(&["read-tree", base]).await?;
-    let changes = git.status(false).await?;
+    seed_index(git, &index, source_index.as_deref(), base).await?;
+    let changes = git.status_mode(false, !tracked_only).await?;
     let mut args = vec!["add", "-A", "--"];
     let mut total = 0u64;
     for row in changes.split_terminator('\0') {
@@ -612,7 +666,10 @@ pub async fn cleanup(project: &Path, data: &Path, record: &Value) -> Result<()> 
         return Err(DIRTY);
     }
     source
-        .run(&["worktree", "remove", "--", path.to_str().ok_or(UNSAFE)?])
+        .run_timeout(
+            &["worktree", "remove", "--", path.to_str().ok_or(UNSAFE)?],
+            WORKTREE_TIMEOUT,
+        )
         .await?;
     Ok(())
 }
@@ -981,5 +1038,64 @@ mod tests {
             false
         );
         assert!(sibling.is_dir() && repo.root.join("feature").exists());
+    }
+    #[tokio::test]
+    async fn dirty_snapshot_ignores_large_untracked_tree_and_preserves_index() {
+        let repo = Repo::new().await;
+        let source = Git::new(&repo.root);
+        let head = source.oid("HEAD").await.unwrap();
+        let dir = repo.root.join("untracked_bulk_directory_with_long_name");
+        fs::create_dir(&dir).unwrap();
+        for i in 0..1_500 {
+            let name = format!("large_untracked_asset_filename_entry_padding_{i:04}.dat");
+            fs::write(dir.join(name), "").unwrap();
+        }
+        assert!(source.status(false).await.unwrap().len() > 100_000);
+        fs::write(repo.root.join("shared"), "staged\n").unwrap();
+        source.run(&["add", "shared"]).await.unwrap();
+        let index = source.run(&["write-tree"]).await.unwrap();
+        fs::write(repo.root.join("shared"), "local edit\n").unwrap();
+
+        let mut record = prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let path = resume(&repo.root, &repo.data, &record).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("shared")).unwrap(),
+            "local edit\n"
+        );
+        assert!(
+            !path
+                .join("untracked_bulk_directory_with_long_name")
+                .exists()
+        );
+
+        fs::write(path.join("shared"), "local edit\nagent edit\n").unwrap();
+        repo.review(&mut record).await;
+        assert_eq!(repo.publish(&record).await.unwrap()["patched"], true);
+        assert_eq!(repo.publish(&record).await.unwrap()["head"], head);
+        assert_eq!(source.run(&["write-tree"]).await.unwrap(), index);
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "local edit\nagent edit\n"
+        );
+        cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    }
+    #[tokio::test]
+    async fn seal_detects_edits_even_when_assume_unchanged_is_set_in_worktree() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        let wt_git = Git::new(&p);
+        wt_git
+            .run(&["update-index", "--assume-unchanged", "shared"])
+            .await
+            .unwrap();
+        fs::write(p.join("shared"), "sneaky edit\n").unwrap();
+        repo.review(&mut r).await;
+        repo.publish(&r).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "sneaky edit\n"
+        );
     }
 }
