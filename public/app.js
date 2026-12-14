@@ -3074,7 +3074,7 @@ function inlinePlanExecutionMeta(plan) {
     for (const task of checked) {
       const deps = (task.dependsOn || []).map(id => titles.get(id) || id);
       const parallel = Boolean(room?.parallelWorktrees && !room.demo && room.workspace && task.phase !== 'verify' && !task.computerUse);
-      byId.set(task.id, { label: deps.length ? '선행 · ' + deps.join(', ') : parallel ? '병렬 가능' : '순차' });
+      byId.set(task.id, { label: deps.length ? '선행 작업 · ' + deps.join(', ') : parallel ? '병렬 가능' : '순차' });
     }
     return {
       byId, missing,
@@ -3174,7 +3174,10 @@ function rebuildInlinePlanTasks(plan) {
     const checkbox = node('input');
     checkbox.type = 'checkbox';
     checkbox.checked = draft.checked;
-    pick.append(checkbox, node('span', 'inline-plan-num', String(idx + 1)), node('strong', 'inline-plan-task-title', task.title));
+    const number = String(idx + 1);
+    const prefix = number + '. ';
+    const title = task.title?.startsWith(prefix) ? task.title.slice(prefix.length).trimStart() : task.title;
+    pick.append(checkbox, node('span', 'inline-plan-num', number), node('strong', 'inline-plan-task-title', title || task.title));
 
     const meta = node('div', 'inline-plan-meta');
     const agentCls = task.agent === 'anti' || task.agent === 'claude' || task.agent === 'codex' ? ' is-' + task.agent : '';
@@ -3184,7 +3187,9 @@ function rebuildInlinePlanTasks(plan) {
     if (task.computerUse) meta.append(node('span', 'inline-plan-tag', '컴퓨터 사용'));
     const execBadge = node('span', 'inline-plan-exec', '');
     execBadge.hidden = true;
-    meta.append(execBadge);
+    // Step dependencies contain full titles and need the width of the task.
+    const hasDependencies = task.stepId && task.dependsOn?.length;
+    if (!hasDependencies) meta.append(execBadge);
     row.append(pick, meta);
 
     let bodyNode;
@@ -3212,6 +3217,7 @@ function rebuildInlinePlanTasks(plan) {
     });
 
     item.append(row, bodyNode);
+    if (hasDependencies) item.append(execBadge);
     return item;
   }));
   refreshInlinePlanExecBadges(plan);
