@@ -11,6 +11,54 @@ pub(super) fn content(raw: &str) -> &str {
     clean
 }
 
+pub(super) fn extract_review_json(raw: &str) -> Option<&str> {
+    let clean = content(raw);
+    if clean.starts_with('{') && clean.ends_with('}') {
+        return Some(clean);
+    }
+    let mut fence: Option<(char, usize, usize)> = None;
+    let mut found: Option<&str> = None;
+    let mut outside = String::new();
+    let mut offset = 0;
+    for chunk in raw.split_inclusive('\n') {
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start();
+        if let Some((marker, width, body_start)) = fence {
+            let count = trimmed.chars().take_while(|&c| c == marker).count();
+            if count >= width && trimmed[count..].trim().is_empty() {
+                let inner = raw[body_start..offset].trim();
+                if inner.starts_with('{') && inner.ends_with('}') {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(inner);
+                } else {
+                    return None;
+                }
+                fence = None;
+            }
+        } else if let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
+            let width = trimmed.chars().take_while(|&c| c == marker).count();
+            if width >= 3 && (marker == '~' || !trimmed[width..].contains('`')) {
+                if found.is_some() {
+                    return None;
+                }
+                fence = Some((marker, width, offset + chunk.len()));
+            } else {
+                outside.push_str(chunk);
+            }
+        } else {
+            outside.push_str(chunk);
+        }
+        offset += chunk.len();
+    }
+    if fence.is_some() || checks::has_marker(&outside) {
+        return None;
+    }
+    found
+}
+
 pub(super) fn decode(raw: &str) -> Value {
     let clean = content(raw);
     if let Ok(v) = serde_json::from_str::<Value>(clean) {
@@ -68,7 +116,8 @@ pub(super) fn decode(raw: &str) -> Value {
     out
 }
 
-// Only an absent report can be completed by a later independent reviewer.
+// In classic automatic runs, an absent edit report stops as TASK_UNVERIFIED;
+// manual CLI runs keep free-form answers unless explicit failures or markers appear.
 // Invalid reports, mixed protocols and repeated fields are explicit conflicts.
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -575,7 +624,9 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
                 &task_result(&raw),
             );
         } else if n["requiresEdit"] == true && st["role"] == "review" {
-            let d = decode(&raw);
+            let d = extract_review_json(&raw)
+                .map(decode)
+                .unwrap_or_else(|| decode(&raw));
             if d["message"].is_string() {
                 row["text"] = json!(bounded(&d["message"], 48000));
             }
@@ -590,6 +641,10 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     let n = &mut room["nativeRun"];
     let d = if st["write"] == true {
         task_result(&raw)
+    } else if st["role"] == "review" && n["requiresEdit"] == true {
+        extract_review_json(&raw)
+            .map(decode)
+            .unwrap_or_else(|| decode(&raw))
     } else {
         decode(&raw)
     };

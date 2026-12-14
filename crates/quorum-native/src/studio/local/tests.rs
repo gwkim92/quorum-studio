@@ -477,3 +477,53 @@ async fn renewed_check_runs_only_in_the_confirmed_step_and_reports_the_exit_code
         Err("PERMISSION_REQUIRED")
     );
 }
+
+#[tokio::test]
+async fn anti_post_edit_review_exposes_only_structured_review_tool() {
+    let (_tmp, app, project, mut run) = fixture();
+    run["requiresEdit"] = json!(true);
+    run["steps"] = json!([
+        {"stepId":"edit","role":"work","write":true,"status":"done","agent":"codex"},
+        {"stepId":"review","role":"review","write":false,"status":"running","agent":"anti","dependsOn":["edit"]}
+    ]);
+    app.lock().unwrap().data["rooms"][0]["nativeRun"] = run.clone();
+    let local = Local::open(&app, "one", 1, &project, &run, false)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    let names: Vec<_> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["quorum_submit_review"]);
+    for bad in [
+        json!({"message":"ok","verdict":"PASS","checks":[{"id":"other","status":"passed","evidence":"src/main.rs:10"}]}),
+        json!({"message":"ok","verdict":"PASS","checks":[{"id":"edit","status":"failed","evidence":"src/main.rs:10"}]}),
+        json!({"message":"ok","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10"}],"extra":1}),
+        json!({"message":"   ","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10"}]}),
+    ] {
+        assert_eq!(
+            local.call("one", "quorum_submit_review", &bad).await,
+            Err("INVALID_INPUT"),
+            "{bad}"
+        );
+    }
+    let valid = json!({
+        "message":"검증을 마쳤습니다.",
+        "verdict":"PASS",
+        "checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10 확인, 테스트 4건 통과"}]
+    });
+    local
+        .call("one", "quorum_submit_review", &valid)
+        .await
+        .unwrap();
+    assert!(local.reports().has_answer());
+    assert_eq!(
+        local.call("one", "quorum_submit_review", &valid).await,
+        Err("ALREADY_SUBMITTED")
+    );
+    let finished = local.reports().finish("".into(), |_| panic!()).unwrap();
+    assert_eq!(workflow::review_decision(&finished, &run, 1), Some("PASS"));
+}

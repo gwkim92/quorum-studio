@@ -1045,7 +1045,10 @@ async fn execute_attempt(
         && run["demo"] != true
         && run["isolated"] != true
         && !run["automationId"].is_string()
-        && (write || phase == "decide" || run["mailId"].is_string())
+        && (write
+            || phase == "decide"
+            || (review && options.output_schema.is_none())
+            || run["mailId"].is_string())
     {
         if let Some(local) = crate::browser::Local::open(shared, id, index, project, &run, write)? {
             let local = local

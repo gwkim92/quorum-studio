@@ -3,11 +3,70 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 const DECIDE: &str = "quorum_submit_decision";
+const REVIEW: &str = "quorum_submit_review";
 const RESULT: &str = "quorum_report_result";
 const PERMISSION: &str = "quorum_request_permission";
 const BRIEF: &str = "quorum_update_brief";
 pub(super) const MEMORY: &str = "quorum_save_memory";
 const INVALID: &str = "INVALID_INPUT";
+
+#[derive(Clone)]
+struct ReviewSpec {
+    ids: Vec<String>,
+}
+
+impl ReviewSpec {
+    fn accepts(&self, v: &Value) -> bool {
+        let Some(message) = v["message"].as_str() else {
+            return false;
+        };
+        let Some(verdict) = v["verdict"].as_str() else {
+            return false;
+        };
+        let Some(checks) = v["checks"].as_array() else {
+            return false;
+        };
+        if message.trim().is_empty()
+            || self.ids.is_empty()
+            || checks.len() != self.ids.len()
+            || !v.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "message" | "verdict" | "checks"))
+            })
+        {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut failed = false;
+        let mut incomplete = false;
+        for c in checks {
+            let Some(id) = c["id"].as_str() else {
+                return false;
+            };
+            if !c.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "id" | "status" | "evidence"))
+            }) || !self.ids.iter().any(|allowed| allowed == id)
+                || !seen.insert(id)
+                || c["evidence"].as_str().is_none_or(|e| e.trim().is_empty())
+            {
+                return false;
+            }
+            match c["status"].as_str() {
+                Some("passed") => (),
+                Some("failed") => failed = true,
+                Some("not_run") => incomplete = true,
+                _ => return false,
+            }
+        }
+        match verdict {
+            "PASS" => !failed && !incomplete,
+            "FIX" => failed && !incomplete,
+            "BLOCKED" => true,
+            _ => false,
+        }
+    }
+}
 #[derive(Clone)]
 struct Decision {
     actions: Vec<&'static str>,
@@ -36,7 +95,10 @@ impl Decision {
     }
 }
 
-pub(super) fn allowed(deciding: bool, name: &str) -> bool {
+pub(super) fn allowed(deciding: bool, reviewing: bool, name: &str) -> bool {
+    if reviewing {
+        return name == REVIEW;
+    }
     name == BRIEF
         || if deciding {
             name == DECIDE
@@ -58,6 +120,28 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
         json!({
         "name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"required":required,"properties":properties}})
     };
+    if let Some(spec) = &reports.review {
+        let check = json!({
+            "type":"object",
+            "additionalProperties":false,
+            "required":["id","status","evidence"],
+            "properties":{
+                "id":{"type":"string","enum":spec.ids},
+                "status":{"type":"string","enum":["passed","failed","not_run"]},
+                "evidence":text
+            }
+        });
+        return vec![tool(
+            REVIEW,
+            "Submit the final post-edit review verdict with per-step checks and concrete evidence.",
+            vec!["message", "verdict", "checks"],
+            json!({
+                "message":text,
+                "verdict":{"type":"string","enum":["PASS","FIX","BLOCKED"]},
+                "checks":{"type":"array","items":check}
+            }),
+        )];
+    }
     let mut tools = vec![
         json!({"name":BRIEF,"description":"Update this room's status board.","inputSchema":brief}),
     ];
@@ -141,6 +225,7 @@ struct State {
 pub(crate) struct Reports {
     state: Arc<Mutex<State>>,
     decision: Option<Decision>,
+    review: Option<ReviewSpec>,
 }
 impl Reports {
     pub(super) fn new(run: Option<&Value>) -> Self {
@@ -153,8 +238,21 @@ impl Reports {
             ..Self::default()
         }
     }
+    pub(super) fn for_review(run: &Value, step: &Value) -> Self {
+        let ids = crate::studio::classic::workflow::review_ids(run, step)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        Self {
+            review: Some(ReviewSpec { ids }),
+            ..Self::default()
+        }
+    }
     pub(super) fn deciding(&self) -> bool {
         self.decision.is_some()
+    }
+    pub(super) fn reviewing(&self) -> bool {
+        self.review.is_some()
     }
 
     #[cfg(test)]
@@ -209,6 +307,7 @@ impl Reports {
                 return Ok(json!({"ok":true}));
             }
             DECIDE if self.decision.as_ref().is_some_and(|d| d.accepts(v)) => v.clone(),
+            REVIEW if self.review.as_ref().is_some_and(|spec| spec.accepts(v)) => v.clone(),
             RESULT
                 if (v["status"] == "done" && v["reason"] == "none"
                     || v["status"] == "blocked"
@@ -255,7 +354,9 @@ impl Reports {
         let Some(mut row) = state.report.take() else {
             return Ok(raw);
         };
-        if !row["action"].is_string() && row["message"].as_str().is_none_or(|s| s.trim().is_empty())
+        if !row["action"].is_string()
+            && !row["verdict"].is_string()
+            && row["message"].as_str().is_none_or(|s| s.trim().is_empty())
         {
             let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_default();
             let body = parsed["message"].as_str().unwrap_or(&raw);
@@ -295,7 +396,8 @@ mod tests {
 
     #[test]
     fn protocol_limits_and_reports_are_scoped_to_one_step() {
-        assert!(!allowed(true, RESULT) && !allowed(false, DECIDE));
+        assert!(!allowed(true, false, RESULT) && !allowed(false, false, DECIDE));
+        assert!(allowed(false, true, REVIEW) && !allowed(false, true, BRIEF));
         let r = Reports::default();
         assert!(
             r.submit(RESULT, &json!({"status":"done","reason":"permission"}))

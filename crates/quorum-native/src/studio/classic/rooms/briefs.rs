@@ -25,35 +25,23 @@ fn add(lines: &mut Vec<String>, value: String) {
     }
 }
 
-fn goal(input: &Value) -> Option<String> {
+fn goal(input: &Value, run: &Value) -> Option<String> {
+    if matches!(run["action"].as_str(), Some("resume" | "approve"))
+        || !run["carriedFrom"].is_null()
+        || !run["planId"].is_null()
+    {
+        return None;
+    }
     let text = clean(input)?
         .split_whitespace()
         .filter(|w| !w.starts_with('@'))
         .collect::<Vec<_>>()
         .join(" ");
-    if text.chars().count() < 12 {
+    let count = text.chars().count();
+    if count < 12 {
         return None;
     }
-    let normalized = key(&text);
-    if text.chars().count() <= 40
-        && [
-            "다시해",
-            "다시시도",
-            "계속해",
-            "진행해",
-            "뭐시켰",
-            "뭐였",
-            "뭐야",
-            "다됐",
-            "됐어",
-            "됐냐",
-            "됐나",
-            "뭐해야",
-            "어디까지",
-        ]
-        .iter()
-        .any(|phrase| normalized.contains(*phrase))
-    {
+    if text.ends_with('?') && count <= 40 && rows(&run["taskIds"]).is_empty() {
         return None;
     }
     Some(text)
@@ -85,7 +73,7 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
     for m in rows(&room["messages"]).iter().filter(|m| visible(m)) {
         if m["runId"] == run["id"] {
             if m["author"] == "user" && request.is_none() {
-                request = goal(&m["text"]);
+                request = goal(&m["text"], run);
             }
             if m["error"] == true {
                 failure = clean(&m["text"]);
@@ -293,4 +281,37 @@ pub(super) fn sync_rule(root: &Path, rule: &str) -> Result<()> {
         _ => return Err("UNSAFE"),
     }
     save_doc(root, "memory.md", &existing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_goal_ignores_continuations_and_short_questions() {
+        let mut r = json!({
+            "messages": [
+                {"id": "m1", "runId": "r1", "author": "user", "text": "내가 아까 뭐시켰지?"},
+                {"id": "m2", "runId": "r2", "author": "user", "text": "아까 말한 대로 계속 진행해 주세요"},
+                {"id": "m3", "runId": "r3", "author": "user", "text": "로그인 실패 시 오류 메시지를 표시하도록 수정해 주세요"}
+            ],
+            "tasks": []
+        });
+        settle(&mut r, &json!({"id": "r1", "taskIds": []}));
+        assert!(r["brief"].is_null());
+        settle(
+            &mut r,
+            &json!({"id": "r2", "action": "resume", "taskIds": []}),
+        );
+        assert!(r["brief"].is_null());
+        settle(
+            &mut r,
+            &json!({"id": "r3", "action": "work", "taskIds": []}),
+        );
+        assert_eq!(
+            r["brief"]["goal"],
+            "로그인 실패 시 오류 메시지를 표시하도록 수정해 주세요"
+        );
+        assert_eq!(r["brief"]["goalAuto"], true);
+    }
 }

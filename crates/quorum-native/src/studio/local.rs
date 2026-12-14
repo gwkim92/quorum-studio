@@ -90,8 +90,13 @@ impl Local {
         let reply = run["mailId"].as_str().map(str::to_owned);
         let direct = write && run["classic"] == true && reply.is_none();
         let deciding = run["classic"] == true && run["steps"][index]["role"] == "decide";
+        let reviewing = run["classic"] == true
+            && run["requiresEdit"] == true
+            && !write
+            && run["steps"][index]["role"] == "review"
+            && run["steps"][index]["agent"] == "anti";
         let shell = direct && devtools::agent_grant(&s, room, index, project).is_ok();
-        if run["retry"] == true && !shell {
+        if run["retry"] == true && !shell && !reviewing {
             return Ok(None);
         }
         // A retry with a renewed grant exposes only the bound test tool.
@@ -106,9 +111,16 @@ impl Local {
                     && r["workspace"] == current["workspace"]
                     && !s.remote_room(r)
             });
-        if !(shell || deciding || direct || write && reply.is_some()) {
+        if !(shell || deciding || reviewing || direct || write && reply.is_some()) {
             return Ok(None);
         }
+        let reports = if deciding {
+            Reports::new(Some(run))
+        } else if reviewing {
+            Reports::for_review(run, &run["steps"][index])
+        } else {
+            Reports::default()
+        };
         Ok(Some(Self {
             app: app.clone(),
             delivery: None,
@@ -122,7 +134,7 @@ impl Local {
                 && current["ghAccount"]
                     .as_str()
                     .is_some_and(crate::accounts::valid_gh),
-            reports: Reports::new(deciding.then_some(run)),
+            reports,
             direct,
             memory,
             continued: false,
@@ -156,6 +168,9 @@ impl Local {
         if self.room_gh {
             prompt.push_str("\n사용자가 GitHub 조회를 요청한 경우에만 quorum_run_command에서 gh pr list, gh issue list, gh run list 또는 list 대신 view와 숫자 ID를 사용하세요. 추가 옵션 없이 현재 프로젝트의 origin을 방 계정으로 조회합니다. 계정 전환이나 토큰 출력은 금지합니다.");
         }
+        if self.reports.reviewing() {
+            prompt.push_str("\n검토 결과는 quorum_submit_review 도구로 제출하거나 위 형식의 JSON 객체 한 개로 반환하세요.");
+        }
     }
     pub(crate) fn tools(&self) -> Value {
         let mut tools = if self.shell {
@@ -184,7 +199,7 @@ impl Local {
                 "kind":{"type":"string","enum":["message","question","task","reply","result"]},"text":{"type":"string","maxLength":4000},
                 "paths":{"type":"array","maxItems":6,"items":{"type":"string"}}}}}));
         }
-        if self.reports.deciding() || self.direct {
+        if self.reports.deciding() || self.reports.reviewing() || self.direct {
             tools.extend(protocol::tools(&self.reports));
         }
         if self.memory {
@@ -248,8 +263,8 @@ impl Local {
             terminal
                 .agent_call(&self.app, room, self.index, &self.project, name, args)
                 .await?
-        } else if (self.reports.deciding() || self.direct)
-            && protocol::allowed(self.reports.deciding(), name)
+        } else if (self.reports.deciding() || self.reports.reviewing() || self.direct)
+            && protocol::allowed(self.reports.deciding(), self.reports.reviewing(), name)
         {
             if name == "quorum_request_permission" {
                 let key = args["capability"].as_str().ok_or("INVALID_INPUT")?;

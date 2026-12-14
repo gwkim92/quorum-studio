@@ -19,7 +19,7 @@ struct Check {
     evidence: String,
 }
 
-pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&'a str> {
+pub(crate) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&'a str> {
     // Manual CLI batches have ordered steps but no dependency graph.
     let manual = run["classic"] != true && run["automatic"] != true;
     let mut ids: Vec<_> = rows(&run["steps"])
@@ -49,13 +49,14 @@ message에는 요약을 적고 checks 배열에는 각 ID에 해당하는 객체
 }
 
 pub(in super::super) fn has_marker(text: &str) -> bool {
-    text.lines().any(|line| {
+    authored::direct_input(text).lines().any(|line| {
         let tag = line
             .trim()
             .trim_matches(['`', '*', '_'])
             .split_whitespace()
             .next()
-            .unwrap_or("");
+            .unwrap_or("")
+            .trim_matches(['`', '*', '_']);
         matches!(
             tag.to_ascii_uppercase().as_str(),
             "HABLYU_RESULT" | "VERIFY_VERDICT" | "REVIEW_VERDICT" | "SHIP_VERDICT"
@@ -83,7 +84,11 @@ fn structured(report: Review, ids: &[&str]) -> Option<&'static str> {
             return None;
         }
         match check.status.as_str() {
-            "passed" => (),
+            "passed" => {
+                if !super::super::verification::valid_pass_evidence(&check.evidence) {
+                    return None;
+                }
+            }
             "failed" => failed = true,
             "not_run" => incomplete = true,
             _ => return None,
@@ -118,6 +123,7 @@ pub(crate) fn review_decision(text: &str, run: &Value, index: usize) -> Option<&
     }
     // Deserialize the wire type directly. Missing, duplicate, mixed or
     // unknown fields must not fall back to a guess based on the prose.
-    let report: Review = serde_json::from_str(reply::content(text)).ok()?;
+    let json_text = reply::extract_review_json(text)?;
+    let report: Review = serde_json::from_str(json_text).ok()?;
     structured(report, &review_ids(run, step))
 }

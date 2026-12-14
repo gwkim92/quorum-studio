@@ -226,3 +226,91 @@ fn manually_ordered_cli_work_keeps_free_answers_but_not_explicit_failures() {
         Some("PASS")
     );
 }
+
+#[test]
+fn structured_pass_checks_enforce_shared_evidence_policy_across_all_56_fixtures() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../../../test/fixtures/verification-evidence.json"
+    ))
+    .unwrap();
+    let check = |evidence: &str| {
+        let report = json!({
+            "message": "파일 검토 결과입니다.",
+            "verdict": "PASS",
+            "checks": [{"id": "edit", "status": "passed", "evidence": evidence}]
+        });
+        review_decision(&report.to_string(), &editing_run(), 1)
+    };
+    for group in ["unsupported", "contradicted"] {
+        for evidence in rows(&cases[group]) {
+            let text = evidence.as_str().unwrap();
+            assert_eq!(check(text), None, "{group}: {text:?}");
+        }
+    }
+    for trivial in ["a", "ok"] {
+        assert_eq!(check(trivial), None, "trivial: {trivial:?}");
+    }
+    for evidence in rows(&cases["supported"]) {
+        let text = evidence.as_str().unwrap();
+        assert_eq!(check(text), Some("PASS"), "supported: {text:?}");
+    }
+}
+
+#[test]
+fn quoted_marker_citations_do_not_block_valid_structured_reviews() {
+    let pass = |message: &str, evidence: &str| {
+        let report = json!({
+            "message": message,
+            "verdict": "PASS",
+            "checks": [{"id": "edit", "status": "passed", "evidence": evidence}]
+        });
+        review_decision(&report.to_string(), &editing_run(), 1)
+    };
+    assert_eq!(
+        pass(
+            "verdict.rs:61 확인:\n`VERIFY_VERDICT` 제거 확인",
+            "checks/verdict.rs:61에서 `VERIFY_VERDICT PASS` 인용 처리 확인"
+        ),
+        Some("PASS")
+    );
+    assert_eq!(
+        pass(
+            "예시 코드 블록:\n```\nVERIFY_VERDICT PASS\n```",
+            "> VERIFY_VERDICT PASS\n실제 테스트 12건 통과"
+        ),
+        Some("PASS")
+    );
+    assert_eq!(
+        pass("검증 완료", "확인했습니다.\nVERIFY_VERDICT PASS"),
+        None
+    );
+    assert_eq!(
+        pass("검증 완료", "확인했습니다.\n**VERIFY_VERDICT PASS**"),
+        None
+    );
+}
+
+#[test]
+fn single_fenced_review_json_with_preamble_is_extracted_safely() {
+    let valid = r#"검토를 마쳤습니다. 아래 JSON으로 판정을 제출합니다.
+```json
+{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:12 테스트 5건 통과"}]}
+```
+"#;
+    assert_eq!(review_decision(valid, &editing_run(), 1), Some("PASS"));
+
+    let blocked_preamble = r#"VERIFY_VERDICT BLOCKED
+```json
+{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:12 테스트 5건 통과"}]}
+```
+"#;
+    assert_eq!(review_decision(blocked_preamble, &editing_run(), 1), None);
+
+    let two_fences = r#"```json
+{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:12 테스트 5건 통과"}]}
+```
+```json
+{"message":"두번째","verdict":"FIX","checks":[{"id":"edit","status":"failed","evidence":"src/main.rs:12 실패"}]}
+```"#;
+    assert_eq!(review_decision(two_fences, &editing_run(), 1), None);
+}

@@ -38,6 +38,98 @@ fn approval_limit(plan: &Value, selection: Option<&Value>) -> Vec<Value> {
     selected.to_vec()
 }
 
+fn agent_label(id: &str) -> &str {
+    match id {
+        "codex" => "코덱",
+        "claude" => "클로",
+        "anti" => "안티",
+        other => other,
+    }
+}
+
+fn run_participants(r: &Value, pool: &[String]) -> Vec<String> {
+    if let Some(map) = r["agents"].as_object() {
+        return pool
+            .iter()
+            .filter(|id| map.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+    }
+    let mut seen = Vec::new();
+    for st in rows(&r["steps"]) {
+        if let Some(agent) = st["agent"].as_str() {
+            if pool.iter().any(|p| p == agent) && !seen.iter().any(|s| s == agent) {
+                seen.push(agent.to_owned());
+            }
+        }
+    }
+    seen
+}
+
+fn has_tasks(r: &Value) -> bool {
+    !rows(&r["taskIds"]).is_empty() || rows(&r["steps"]).iter().any(|s| s["taskId"].is_string())
+}
+
+fn recent_solo_streak(runs: &[&Value], pool: &[String]) -> Option<Value> {
+    if pool.len() < 2 || runs.is_empty() {
+        return None;
+    }
+    let mut solo_agent: Option<String> = None;
+    let mut count = 0usize;
+    for entry in runs.iter().take(8) {
+        if !has_tasks(entry) {
+            continue;
+        }
+        let participants = run_participants(entry, pool);
+        if participants.len() != 1 {
+            break;
+        }
+        let agent = &participants[0];
+        if let Some(ref current) = solo_agent {
+            if current != agent {
+                break;
+            }
+        } else {
+            solo_agent = Some(agent.clone());
+        }
+        count += 1;
+    }
+    solo_agent
+        .filter(|_| count >= 2)
+        .map(|agent| json!({"agent": agent, "count": count}))
+}
+
+fn recent_discussion_gap(runs: &[&Value], pool: &[String]) -> Option<Value> {
+    if pool.len() < 2 || runs.is_empty() {
+        return None;
+    }
+    let recent: Vec<_> = runs
+        .iter()
+        .filter(|r| {
+            r["mode"].as_str().is_some_and(|s| !s.is_empty())
+                || r["action"].as_str().is_some_and(|s| !s.is_empty())
+        })
+        .take(4)
+        .collect();
+    if recent.len() < 3 {
+        return None;
+    }
+    let has_discussion = recent.iter().any(|r| {
+        matches!(
+            r["mode"].as_str(),
+            Some("team" | "consensus" | "discuss" | "consult")
+        ) || matches!(r["action"].as_str(), Some("team" | "consensus" | "consult"))
+    });
+    (!has_discussion).then(|| json!({"count": recent.len(), "missing": true}))
+}
+
+fn limited_agents<'a>(n: &Value, pool: &'a [String]) -> Vec<&'a str> {
+    pool.iter()
+        .filter(|agent| n["allowances"][agent.as_str()].as_f64() == Some(0.0))
+        .map(String::as_str)
+        .collect()
+}
+
 pub(super) fn arm(
     room: &Value,
     n: &mut Value,
@@ -114,18 +206,29 @@ pub(super) fn arm(
     }
     // The previous run is archived only after this point. Use its public
     // metadata as context, never a previous grant or a private task transcript.
-    n["recentRuns"] = json!(
-        std::iter::once(&room["nativeRun"])
-            .chain(rows(&room["history"]).iter().rev())
-            .filter(|r| r["id"].is_string()
+    let recent: Vec<&Value> = std::iter::once(&room["nativeRun"])
+        .chain(rows(&room["history"]).iter().rev())
+        .filter(|r| {
+            r["id"].is_string()
                 && !r["target"].is_string()
                 && r["remote"] != true
-                && !r["automationId"].is_string())
-            .take(8)
-            .map(
-                |r| json!({"mode":r["mode"],"action":r["action"],"status":r["status"],
-        "agents":r["agents"].as_object().map(|a|a.keys().collect::<Vec<_>>())})
-            )
+                && !r["automationId"].is_string()
+        })
+        .take(8)
+        .collect();
+    if let Some(solo) = recent_solo_streak(&recent, &pool) {
+        n["recentSolo"] = solo;
+    }
+    if let Some(gap) = recent_discussion_gap(&recent, &pool) {
+        n["discussionGap"] = gap;
+    }
+    n["recentRuns"] = json!(
+        recent
+            .into_iter()
+            .map(|r| {
+                let agents: Vec<_> = run_participants(r, &pool);
+                json!({"mode":r["mode"],"action":r["action"],"status":r["status"],"agents":agents})
+            })
             .collect::<Vec<_>>()
     );
     schedule(n, &pool)
@@ -159,9 +262,65 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
 }
 
 pub(super) fn prompt(n: &Value, base: &mut String) {
-    let facts = json!({"available":offered(n),"coordinator":n["coordinator"],"agents":n["pool"],
+    let pool: Vec<String> = rows(&n["pool"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let limited = limited_agents(n, &pool);
+    let mut facts = json!({"available":offered(n),"coordinator":n["coordinator"],"agents":n["pool"],
         "mayEdit":n["mayEdit"],"pendingPlan":n["pendingPlan"],"selectableTaskIds":n["approvalLimit"],"sessions":n["resumable"],
         "target":n["target"],"recentRuns":n["recentRuns"]});
+    if n["recentSolo"].is_object() {
+        facts["recentSolo"] = n["recentSolo"].clone();
+    }
+    if n["discussionGap"].is_object() {
+        facts["discussionGap"] = n["discussionGap"].clone();
+    }
+    if !limited.is_empty() {
+        facts["limitedAgents"] = json!(limited);
+    }
+    let mut hints = String::new();
+    if let (Some(solo_agent), Some(count)) = (
+        n["recentSolo"]["agent"].as_str(),
+        n["recentSolo"]["count"].as_u64(),
+    ) {
+        let peers: Vec<_> = pool
+            .iter()
+            .filter(|id| id.as_str() != solo_agent && !limited.contains(&id.as_str()))
+            .map(|id| agent_label(id))
+            .collect();
+        if !peers.is_empty() {
+            hints.push_str(&format!(
+                "\n- 주의(협업 균형): 최근 {count}회 연속으로 {} 단독 작업만 실행되었습니다. 단순 1파일 수정이나 짧은 사실 확인이 아니라면 {}에게 consult·team 또는 work 역할 분담(구현 implement + 검증 verify)을 포함하세요.",
+                agent_label(solo_agent),
+                peers.join("·")
+            ));
+        }
+    }
+    if let Some(count) = n["discussionGap"]["count"].as_u64() {
+        hints.push_str(&format!(
+            "\n- 주의(사전 논의 부족): 최근 {count}회 연속으로 사전 논의(team)나 합의(consensus) 없이 바로 실행만 진행했습니다. 단순 소규모 수정이 아니라면 이번에는 team 또는 consensus를 우선 고려하세요."
+        ));
+    }
+    if !limited.is_empty() {
+        let limited_names: Vec<_> = limited.iter().map(|id| agent_label(id)).collect();
+        let healthy: Vec<_> = pool
+            .iter()
+            .filter(|id| !limited.contains(&id.as_str()))
+            .map(|id| agent_label(id))
+            .collect();
+        let healthy_text = if healthy.is_empty() {
+            "없음".to_owned()
+        } else {
+            healthy.join("·")
+        };
+        hints.push_str(&format!(
+            "\n- 주의(사용 한도 도달): 현재 {}은(는) 계정 사용 한도에 도달해 응답할 수 없습니다. 한도가 해제되기 전까지 이 참여자에게 work·plan·consult·resume을 배정하지 말고, 남아 있는 건강한 참여자({})에게 작업을 배정하세요.",
+            limited_names.join(", "),
+            healthy_text
+        ));
+    }
     base.push_str(&format!(r#"
 진행자로서 사용자의 현재 의도와 이전 대화의 맥락을 해석해 available에서 행동 하나를 선택하세요.
 현재 단계에서 파일을 변경하지 마세요. 필요한 자료는 읽어도 됩니다. 후속 작업의 편집 가능 여부는 아래 mayEdit와 available에 따릅니다. 현재 판단 도구의 한계나 과거 답변의 권한 안내를 후속 작업에 적용하지 마세요.
@@ -169,7 +328,7 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
 answer는 추가 실행 없이 대화가 끝나는 최종 답변입니다. 질문이나 설명 요청은 필요한 파일과 근거를 지금 직접 조회하고 message에 구체적인 결과를 담으세요. 하겠다는 예고로 끝내지 마세요. 독립적인 조사와 검증이 필요하면 가능한 경우 work에 verify 과제만 지정하고 write는 false로 두세요. 사용자가 변경을 금지했거나 조회만 원하면 편집하지 마세요. 의도를 결정할 핵심 정보가 없을 때만 ask와 questions를 쓰세요. consult는 다른 참여자에게 구체적인 질문, consensus는 독립 검토와 투표입니다.
 실제 변경 요청은 work와 tasks에 구체적인 변경 범위와 완료 기준을 담으세요. 의견 수렴 후 구현은 team, 실행 전 검토할 계획은 plan과 tasks를 쓰세요. approve는 현재 사용자가 대기 중인 계획을 분명히 승인했을 때만 선택하세요. planTaskIds에는 selectableTaskIds 안에서 사용자가 승인한 작업의 id만 빠짐없이 한 번씩 넣으세요. 화면에서 선택하지 않은 항목은 실행할 수 없습니다. 전체 승인도 모든 id를 명시하세요. 대상이 불명확하면 ask를 선택하세요.
 resume은 실제로 연결되는 기존 세션 하나를 taskId로 지정하세요. 해당 세션의 canEdit가 false면 수정할 수 없습니다.
-write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.
+write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.{hints}
 {facts}
 "#));
     if let Some(error) = n["decisionRetry"].as_str() {
@@ -571,6 +730,39 @@ pub(crate) fn commit_decision(
             n["isolated"] = json!(true);
         }
         bind_settings(room, &mut n, &s.project, false, false)?;
+        if n["demo"] != true {
+            let pool_agents: Vec<String> = rows(&n["pool"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let missing = pool_agents
+                .iter()
+                .any(|a| n["profiles"].get(a).is_none_or(Value::is_null));
+            if missing {
+                if let Ok(active) = crate::profiles::active() {
+                    if !n["profiles"].is_object() {
+                        n["profiles"] = json!({});
+                    }
+                    let mut added = false;
+                    if let (Some(map), Some(src)) =
+                        (n["profiles"].as_object_mut(), active.as_object())
+                    {
+                        for agent in &pool_agents {
+                            if !map.contains_key(agent) {
+                                if let Some(val) = src.get(agent) {
+                                    map.insert(agent.clone(), val.clone());
+                                    added = true;
+                                }
+                            }
+                        }
+                    }
+                    if added {
+                        n["profiles"] = crate::profiles::validate(&n["profiles"])?;
+                    }
+                }
+            }
+        }
         let admission = projects::admission(&s.data, id, &s.project, true)?;
         if admission["brief"]["revision"] != n["projectRevision"] {
             return Err("STALE_RUN");
@@ -578,11 +770,21 @@ pub(crate) fn commit_decision(
         projects::pin(&mut n, admission);
     }
     if n["deciding"] != true {
+        let pool_agents: Vec<String> = rows(&n["pool"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if let Some(map) = n["profiles"].as_object_mut() {
+            map.retain(|k, _| pool_agents.iter().any(|p| p == k));
+        }
         for key in [
             "decisionScope",
             "isolateOnWrite",
             "mayEdit",
             "decisionRetry",
+            "recentSolo",
+            "discussionGap",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
         }

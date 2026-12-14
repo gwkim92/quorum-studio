@@ -1,6 +1,7 @@
 //! Project-local noninteractive commands. Human history and the scoped
 //! agent process registry are separate. A reload never starts a job.
 mod agent;
+mod gh_guard;
 use crate::{
     Result,
     studio::{
@@ -421,61 +422,9 @@ async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal, id: Uuid, output
     }
 }
 
-// Only known simple commands have data-only operand positions. A test name,
-// path or ref can be "gh", but a launcher, shell chain or executable option
-// must never qualify just because some other argument looks like data.
-fn gh_is_data(command: &str) -> bool {
-    if command.contains([';', '&', '|', '(', ')', '`', '<', '>', '\n']) {
-        return false;
-    }
-    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
-    let has_option = |args: &[&str], options: &[&str]| {
-        args.iter().any(|word| {
-            let name = word.split_once('=').map_or(*word, |(name, _)| name);
-            options.contains(&name)
-        })
-    };
-    match words.as_slice() {
-        ["npm" | "pnpm" | "yarn" | "bun", "test", "--", ..]
-        | ["npm" | "pnpm" | "yarn" | "bun", "run", "test", "--", ..] => true,
-        ["node", "--test", args @ ..] => !has_option(
-            args,
-            &[
-                "-e",
-                "--eval",
-                "-r",
-                "--require",
-                "--import",
-                "--loader",
-                "--experimental-loader",
-                "--run",
-            ],
-        ),
-        ["go", "test", args @ ..] => {
-            !has_option(args, &["-exec", "--exec", "-toolexec", "--toolexec"])
-        }
-        ["pytest", args @ ..] | ["python" | "python3", "-m", "pytest", args @ ..] => {
-            !has_option(args, &["-p", "--pdbcls"])
-        }
-        ["cargo", "test", args @ ..] => !has_option(args, &["--config"]),
-        ["rg", args @ ..] => !has_option(args, &["--pre"]),
-        ["git", "grep", args @ ..] => !has_option(args, &["-O", "--open-files-in-pager"]),
-        [
-            "git",
-            "add" | "checkout" | "switch" | "branch" | "commit" | "log" | "show" | "diff"
-            | "status" | "ls-files" | "mv" | "rm" | "restore" | "blame",
-            ..,
-        ]
-        | [
-            "cd" | "mkdir" | "ls" | "stat" | "echo" | "printf" | "grep" | "cat" | "head" | "tail"
-            | "wc",
-            ..,
-        ] => true,
-        _ => false,
-    }
-}
-
 // Route only the exact read grammar to the credential-bearing process.
+// Any shell invocation where `gh` is in command position (or a wrapper/substitution)
+// is blocked; ordinary operand/data uses run in the gh-isolated shell.
 fn scoped_gh<'a>(
     account: Option<&str>,
     command: &'a str,
@@ -484,15 +433,10 @@ fn scoped_gh<'a>(
     let Some(login) = account else {
         return Ok(None);
     };
-    if !daemon && command.split_ascii_whitespace().next() == Some("gh") {
+    if !daemon && gh_guard::is_direct_gh(command) {
         return GhRead::new(login.to_owned(), command).map(Some);
     }
-    let mentions_gh = |s: &str| {
-        s.split(|c: char| c.is_whitespace() || ";&|()\"'`<>=".contains(c))
-            .any(|word| word.rsplit('/').next() == Some("gh"))
-    };
-    let normalized = command.replace(['\'', '"', '\\'], "");
-    if (mentions_gh(command) || mentions_gh(&normalized)) && !gh_is_data(&normalized) {
+    if gh_guard::invokes_gh(command) {
         return Err("TERMINAL_BLOCKED");
     }
     Ok(None)
@@ -636,6 +580,13 @@ mod tests {
             "mkdir gh",
             "ls docs/gh",
             "printf '%s' gh",
+            "npm test -- gh 2>&1",
+            "npm test gh",
+            "npx vitest gh",
+            "touch gh",
+            "npm test -- gh && echo done",
+            "git diff docs/gh | head -n 10",
+            "cp docs/gh docs/gh2",
         ] {
             assert!(!denied_command(command), "{command}");
             assert!(
@@ -687,6 +638,11 @@ mod tests {
             "printf '%s' `gh pr list`",
             r#"g"h" pr list"#,
             r#"g\h pr list"#,
+            "npx gh pr list",
+            "env -i FOO=1 gh pr list",
+            "bash -lc 'gh pr list'",
+            "python3 -c 'import os; os.system(\"gh pr list\")'",
+            "gh pr list 2>&1",
         ] {
             assert!(
                 matches!(scoped_gh(account, command, false), Err("TERMINAL_BLOCKED")),

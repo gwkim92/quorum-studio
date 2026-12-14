@@ -67,6 +67,516 @@ pub(crate) fn pass(input: Value) -> Result<Value, &'static str> {
     ))
 }
 
+#[allow(dead_code)]
+mod evidence {
+    pub(crate) fn valid_pass_evidence(raw: &str) -> bool {
+        if contains_unquoted_marker(raw) {
+            return false;
+        }
+        let text = normalize_evidence(raw);
+        let alnum: String = text.chars().filter(|c| c.is_alphanumeric()).collect();
+        if alnum.chars().count() < 4 || is_generic_only(&alnum) {
+            return false;
+        }
+        let stripped = strip_zero_phrases(&text);
+        !stripped.lines().any(line_contradicts_pass)
+    }
+
+    fn contains_unquoted_marker(text: &str) -> bool {
+        let mut fence: Option<(char, usize)> = None;
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if let Some((marker, width)) = fence {
+                let count = trimmed.chars().take_while(|&c| c == marker).count();
+                if count >= width && trimmed[count..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            if trimmed.starts_with('>') || line.starts_with("    ") || line.starts_with('\t') {
+                continue;
+            }
+            if let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
+                let width = trimmed.chars().take_while(|&c| c == marker).count();
+                if width >= 3 && (marker == '~' || !trimmed[width..].contains('`')) {
+                    fence = Some((marker, width));
+                    continue;
+                }
+                if marker == '`' {
+                    continue;
+                }
+            }
+            let tag = trimmed
+                .trim_end()
+                .trim_matches(['*', '_'])
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(['*', '_']);
+            if matches!(
+                tag.to_ascii_uppercase().as_str(),
+                "HABLYU_RESULT" | "VERIFY_VERDICT" | "REVIEW_VERDICT" | "SHIP_VERDICT"
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn normalize_evidence(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut pending_space = false;
+        for ch in raw.chars() {
+            if matches!(ch, '`' | '*' | '_' | '#') {
+                continue;
+            }
+            if ch == '\n' {
+                pending_space = false;
+                out.push('\n');
+            } else if ch.is_whitespace() {
+                pending_space = true;
+            } else {
+                if pending_space {
+                    out.push(' ');
+                    pending_space = false;
+                }
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn is_generic_only(alnum: &str) -> bool {
+        if alnum.is_empty() {
+            return false;
+        }
+        const TOKENS: &[&str] = &[
+            "작업",
+            "완료",
+            "확인",
+            "검증",
+            "검사",
+            "테스트",
+            "성공",
+            "통과",
+            "정상",
+            "했습니다만",
+            "했습니다",
+            "되었습니다",
+            "모두",
+            "을",
+            "를",
+            "all",
+            "tests",
+            "test",
+            "checks",
+            "check",
+            "done",
+            "ok",
+            "passed",
+            "pass",
+            "verified",
+            "successfully",
+            "successful",
+            "success",
+        ];
+        let lower: String = alnum.chars().map(|c| c.to_ascii_lowercase()).collect();
+        let bytes = lower.as_bytes();
+        let mut dp = vec![false; bytes.len() + 1];
+        dp[0] = true;
+        for i in 0..bytes.len() {
+            if !dp[i] || !lower.is_char_boundary(i) {
+                continue;
+            }
+            let rest = &lower[i..];
+            for tok in TOKENS {
+                if rest.starts_with(tok) {
+                    dp[i + tok.len()] = true;
+                }
+            }
+        }
+        dp[bytes.len()]
+    }
+
+    fn is_word_char(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn is_word_start(s: &str, idx: usize) -> bool {
+        idx == 0 || !is_word_char(s.as_bytes()[idx - 1])
+    }
+
+    fn is_word_end(s: &str, idx: usize) -> bool {
+        idx == s.len() || !is_word_char(s.as_bytes()[idx])
+    }
+
+    fn skip_spaces(s: &str, mut idx: usize) -> usize {
+        while idx < s.len() && s.as_bytes()[idx] == b' ' {
+            idx += 1;
+        }
+        idx
+    }
+
+    fn strip_zero_phrases(text: &str) -> String {
+        let lower: String = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+        let mut cuts: Vec<(usize, usize)> = Vec::new();
+
+        for (i, _) in lower.char_indices() {
+            let rest = &lower[i..];
+            // Korean: (실패|오류|에러|생략|건너뜀|스킵) *[:=]? *(0(?!\d)|없)
+            for kw in ["실패", "오류", "에러", "생략", "건너뜀", "스킵"] {
+                if rest.starts_with(kw) {
+                    let mut pos = skip_spaces(&lower, i + kw.len());
+                    if lower[pos..].starts_with(':') || lower[pos..].starts_with('=') {
+                        pos = skip_spaces(&lower, pos + 1);
+                    }
+                    if lower[pos..].starts_with('0')
+                        && !lower
+                            .as_bytes()
+                            .get(pos + 1)
+                            .is_some_and(u8::is_ascii_digit)
+                    {
+                        cuts.push((i, pos + 1));
+                    } else if lower[pos..].starts_with("없") {
+                        cuts.push((i, pos + "없".len()));
+                    }
+                }
+            }
+            // Korean: (?<!\d)0 *(?:건|개)? *(?:실패|오류|에러|생략|건너뜀|스킵)
+            if rest.starts_with('0') && (i == 0 || !lower.as_bytes()[i - 1].is_ascii_digit()) {
+                let mut pos = skip_spaces(&lower, i + 1);
+                for unit in ["건", "개"] {
+                    if lower[pos..].starts_with(unit) {
+                        pos = skip_spaces(&lower, pos + unit.len());
+                        break;
+                    }
+                }
+                for kw in ["실패", "오류", "에러", "생략", "건너뜀", "스킵"] {
+                    if lower[pos..].starts_with(kw) {
+                        cuts.push((i, pos + kw.len()));
+                    }
+                }
+            }
+            // English: \b(fail|failed|failure|failures|error|errors|skipped) *[:=]? *0\b
+            if is_word_start(&lower, i) {
+                for kw in [
+                    "failures", "failure", "failed", "fail", "errors", "error", "skipped",
+                ] {
+                    if rest.starts_with(kw) && is_word_end(&lower, i + kw.len()) {
+                        let mut pos = skip_spaces(&lower, i + kw.len());
+                        if matches!(lower.as_bytes().get(pos), Some(b':' | b'=')) {
+                            pos = skip_spaces(&lower, pos + 1);
+                        }
+                        if lower.as_bytes().get(pos) == Some(&b'0') && is_word_end(&lower, pos + 1)
+                        {
+                            cuts.push((i, pos + 1));
+                        }
+                        break;
+                    }
+                }
+                // English: \b(0|no|zero) (fail|failed|failure|failures|error|errors|skipped)\b
+                for prefix in ["zero", "no", "0"] {
+                    if rest.starts_with(prefix) && is_word_end(&lower, i + prefix.len()) {
+                        let pos = skip_spaces(&lower, i + prefix.len());
+                        if pos > i + prefix.len() {
+                            for kw in [
+                                "failures", "failure", "failed", "fail", "errors", "error",
+                                "skipped",
+                            ] {
+                                if lower[pos..].starts_with(kw)
+                                    && is_word_end(&lower, pos + kw.len())
+                                {
+                                    cuts.push((i, pos + kw.len()));
+                                    break;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if cuts.is_empty() {
+            return lower;
+        }
+        cuts.sort_unstable();
+        let mut out = String::with_capacity(lower.len());
+        let mut cursor = 0;
+        for (start, end) in cuts {
+            if start < cursor {
+                if end > cursor {
+                    cursor = end;
+                }
+                continue;
+            }
+            out.push_str(&lower[cursor..start]);
+            out.push(' ');
+            cursor = end;
+        }
+        out.push_str(&lower[cursor..]);
+        out
+    }
+
+    fn is_nonzero_digit(b: Option<&u8>) -> bool {
+        matches!(b, Some(b'1'..=b'9'))
+    }
+
+    fn line_contradicts_pass(line: &str) -> bool {
+        for (i, _) in line.char_indices() {
+            let rest = &line[i..];
+
+            // 1. Korean non-execution / skip / inability
+            for subj in ["테스트", "검증", "검사", "빌드", "실행", "확인"] {
+                if rest.starts_with(subj) {
+                    let mut pos = i + subj.len();
+                    for particle in ["를", "을", "은", "는", "이", "가"] {
+                        if line[pos..].starts_with(particle) {
+                            pos += particle.len();
+                            break;
+                        }
+                    }
+                    pos = skip_spaces(line, pos);
+                    for mid in ["실행", "수행", "통과"] {
+                        if line[pos..].starts_with(mid) {
+                            pos = skip_spaces(line, pos + mid.len());
+                            break;
+                        }
+                    }
+                    for neg in [
+                        "하지 못",
+                        "하지 않",
+                        "되지 못",
+                        "되지 않",
+                        "못 함",
+                        "못 했",
+                        "못함",
+                        "못했",
+                        "안 함",
+                        "안 했",
+                        "안함",
+                        "안했",
+                        "불가",
+                        "할 수 없",
+                        "할수없",
+                        "건너뛰",
+                        "건너뛴",
+                    ] {
+                        if line[pos..].starts_with(neg) {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // 2. Korean failure / unverified / skipped tokens & 오류/에러 N
+            for kw in [
+                "실패",
+                "생략",
+                "건너뜀",
+                "미실행",
+                "미검증",
+                "미수행",
+                "스킵",
+            ] {
+                if rest.starts_with(kw) {
+                    let after = &line[i + kw.len()..];
+                    if ["하", "했", "됨", "함", "입니다"]
+                        .iter()
+                        .any(|s| after.starts_with(s))
+                    {
+                        return true;
+                    }
+                    let trimmed = after.trim_start_matches(' ');
+                    if trimmed.is_empty()
+                        || trimmed
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_digit() || ".,:;!()".contains(c))
+                    {
+                        return true;
+                    }
+                }
+            }
+            for kw in ["오류", "에러"] {
+                if rest.starts_with(kw) {
+                    let mut pos = skip_spaces(line, i + kw.len());
+                    if matches!(line.as_bytes().get(pos), Some(b':' | b'=')) {
+                        pos = skip_spaces(line, pos + 1);
+                    }
+                    if is_nonzero_digit(line.as_bytes().get(pos)) {
+                        return true;
+                    }
+                }
+            }
+
+            // 3-6. English & exit codes
+            if is_word_start(line, i) {
+                // 3. \b(fail|failed|failure|failures|skipped|unverified|untested)\b followed by end/punct/digit/to/tests/checks/build/validation
+                for kw in [
+                    "failures",
+                    "failure",
+                    "failed",
+                    "fail",
+                    "skipped",
+                    "unverified",
+                    "untested",
+                ] {
+                    if rest.starts_with(kw) && is_word_end(line, i + kw.len()) {
+                        let after = line[i + kw.len()..].trim_start_matches(' ');
+                        if after.is_empty()
+                            || after
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_digit() || ".,:;!()".contains(c))
+                            || after.starts_with("to ")
+                            || ["tests", "test", "checks", "check", "build", "validation"]
+                                .iter()
+                                .any(|w| after.starts_with(w) && is_word_end(after, w.len()))
+                        {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+
+                // 4a. \b(tests?|checks?|build|verification|validation|lint|[1-9]\d*) (failed|skipped|errors?)\b
+                let matched_head_len = [
+                    "verification",
+                    "validation",
+                    "checks",
+                    "check",
+                    "tests",
+                    "test",
+                    "build",
+                    "lint",
+                ]
+                .iter()
+                .find(|w| rest.starts_with(**w) && is_word_end(line, i + w.len()))
+                .map(|w| w.len())
+                .or_else(|| {
+                    if is_nonzero_digit(line.as_bytes().get(i)) {
+                        let len = rest.bytes().take_while(u8::is_ascii_digit).count();
+                        is_word_end(line, i + len).then_some(len)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(len) = matched_head_len {
+                    let pos = skip_spaces(line, i + len);
+                    if pos > i + len {
+                        for verb in ["failed", "skipped", "errors", "error"] {
+                            if line[pos..].starts_with(verb) && is_word_end(line, pos + verb.len())
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                // 4b. \berrors? *[:=]? *[1-9]
+                for kw in ["errors", "error"] {
+                    if rest.starts_with(kw) && is_word_end(line, i + kw.len()) {
+                        let mut pos = skip_spaces(line, i + kw.len());
+                        if matches!(line.as_bytes().get(pos), Some(b':' | b'=')) {
+                            pos = skip_spaces(line, pos + 1);
+                        }
+                        if is_nonzero_digit(line.as_bytes().get(pos)) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+
+                // 5. not (run|executed|verified|tested|checked|pass|passed) and (couldn't|can't|didn't|unable to|cannot) (run|verify|test|check)
+                if rest.starts_with("not") && is_word_end(line, i + 3) {
+                    let pos = skip_spaces(line, i + 3);
+                    if pos > i + 3 {
+                        for verb in [
+                            "run", "executed", "verified", "tested", "checked", "passed", "pass",
+                        ] {
+                            if line[pos..].starts_with(verb) && is_word_end(line, pos + verb.len())
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                for neg in [
+                    "couldn't",
+                    "couldn’t",
+                    "can't",
+                    "can’t",
+                    "didn't",
+                    "didn’t",
+                    "unable to",
+                    "cannot",
+                ] {
+                    if rest.starts_with(neg) && is_word_end(line, i + neg.len()) {
+                        let pos = skip_spaces(line, i + neg.len());
+                        if pos > i + neg.len() {
+                            for verb in ["run", "verify", "test", "check"] {
+                                if line[pos..].starts_with(verb)
+                                    && is_word_end(line, pos + verb.len())
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                // 6a. English exit code: \bexit(ed with)?( code| status)? *[:=]? *-?[1-9]
+                if rest.starts_with("exit") {
+                    let mut pos = i + 4;
+                    if line[pos..].starts_with("ed with") {
+                        pos += "ed with".len();
+                    }
+                    if is_word_end(line, pos) {
+                        if line[pos..].starts_with(" code") && is_word_end(line, pos + 5) {
+                            pos += 5;
+                        } else if line[pos..].starts_with(" status") && is_word_end(line, pos + 7) {
+                            pos += 7;
+                        }
+                        pos = skip_spaces(line, pos);
+                        if matches!(line.as_bytes().get(pos), Some(b':' | b'=')) {
+                            pos = skip_spaces(line, pos + 1);
+                        }
+                        if line.as_bytes().get(pos) == Some(&b'-') {
+                            pos += 1;
+                        }
+                        if is_nonzero_digit(line.as_bytes().get(pos)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // 6b. Korean exit code: 종료 *코드 *[:=]? *-?[1-9]
+            if rest.starts_with("종료") {
+                let mut pos = skip_spaces(line, i + "종료".len());
+                if line[pos..].starts_with("코드") {
+                    pos = skip_spaces(line, pos + "코드".len());
+                    if matches!(line.as_bytes().get(pos), Some(b':' | b'=')) {
+                        pos = skip_spaces(line, pos + 1);
+                    }
+                    if line.as_bytes().get(pos) == Some(&b'-') {
+                        pos += 1;
+                    }
+                    if is_nonzero_digit(line.as_bytes().get(pos)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+#[allow(unused_imports)]
+pub(crate) use evidence::valid_pass_evidence;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Attempt {
@@ -158,5 +668,31 @@ mod tests {
         assert_eq!(gate(request.clone()).unwrap(), "missing");
         request["requiresCommand"] = json!(false);
         assert_eq!(gate(request).unwrap(), "ready");
+    }
+
+    #[test]
+    fn evidence_fixtures_match_shared_pass_policy() {
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../../test/fixtures/verification-evidence.json"
+        ))
+        .unwrap();
+        for text in cases["unsupported"].as_array().unwrap() {
+            let s = text.as_str().unwrap();
+            assert!(!valid_pass_evidence(s), "unsupported passed: {s:?}");
+        }
+        for text in cases["contradicted"].as_array().unwrap() {
+            let s = text.as_str().unwrap();
+            assert!(!valid_pass_evidence(s), "contradicted passed: {s:?}");
+        }
+        for text in cases["supported"].as_array().unwrap() {
+            let s = text.as_str().unwrap();
+            assert!(valid_pass_evidence(s), "supported rejected: {s:?}");
+        }
+        assert!(!valid_pass_evidence("a"));
+        assert!(!valid_pass_evidence("ok"));
+        assert!(valid_pass_evidence(
+            "verdict.rs:61 확인:\n`VERIFY_VERDICT` 제거 확인"
+        ));
+        assert!(!valid_pass_evidence("확인했습니다.\nVERIFY_VERDICT PASS"));
     }
 }

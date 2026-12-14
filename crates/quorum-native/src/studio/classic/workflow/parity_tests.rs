@@ -966,3 +966,136 @@ fn stale_selection_never_opens_a_fresh_writer_or_resumes_work() {
         assert!(rows(&n["resumable"]).iter().all(|t| t["canEdit"] == false));
     }
 }
+
+#[tokio::test]
+async fn auto_mention_with_auto_review_preserves_cross_reviewer_profile_and_prunes_unused() {
+    let data = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), project_dir.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+    let setup = |action_json: &str| {
+        let mut s = app.lock().unwrap();
+        let mut r = json!({
+            "id": "r",
+            "name": "방",
+            "coordinator": "codex",
+            "workspace": project,
+            "autoReview": true,
+            "enabledAgents": ["codex", "claude"],
+            "messages": [],
+            "history": [],
+            "tasks": []
+        });
+        let body = json!({"text": "@codex 수정해줘", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        assert_eq!(n["deciding"], true);
+        assert_eq!(n["pool"], json!(["codex"]));
+        n["id"] = json!("run-1");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex": "prof-codex", "claude": "prof-claude"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+        automatic_turn::commit_decision(&mut s, "r", 0, action_json, None).unwrap();
+        s.data["rooms"][0]["nativeRun"].clone()
+    };
+
+    let work_decision = json!({
+        "action": "work",
+        "write": true,
+        "message": "수정합니다.",
+        "tasks": [{
+            "agent": "codex",
+            "stepId": "edit",
+            "title": "수정",
+            "instruction": "파일 수정",
+            "phase": "implement",
+            "scope": "workspace",
+            "dependsOn": [],
+            "computerUse": false
+        }]
+    })
+    .to_string();
+    let promoted = setup(&work_decision);
+    assert_eq!(promoted["write"], true);
+    let review_step = rows(&promoted["steps"]).last().unwrap();
+    assert_eq!(review_step["role"], "review");
+    assert_eq!(review_step["agent"], "claude");
+    assert_eq!(promoted["pool"], json!(["codex", "claude"]));
+    assert_eq!(promoted["profiles"]["codex"], "prof-codex");
+    assert_eq!(promoted["profiles"]["claude"], "prof-claude");
+
+    let answer_decision = json!({
+        "action": "answer",
+        "write": false,
+        "message": "설명만 드립니다."
+    })
+    .to_string();
+    let answered = setup(&answer_decision);
+    assert_eq!(answered["write"], false);
+    assert_eq!(answered["pool"], json!(["codex"]));
+    assert_eq!(answered["profiles"]["codex"], "prof-codex");
+    assert!(answered["profiles"].get("claude").is_none());
+}
+
+#[test]
+fn coordinator_hints_surface_solo_streak_discussion_gap_and_limited_agents() {
+    let mut r = room();
+    r["enabledAgents"] = json!(["codex", "claude"]);
+    r["history"] = json!([
+        {"id":"h1","mode":"work","action":"work","status":"done","taskIds":["t1"],"agents":{"codex":"완료"}},
+        {"id":"h2","mode":"work","action":"work","status":"done","taskIds":["t2"],"agents":{"codex":"완료"}}
+    ]);
+    r["nativeRun"] = json!({"id":"h3","mode":"work","action":"work","status":"done","taskIds":["t3"],"agents":{"codex":"완료"}});
+    let body = json!({"text":"새 기능을 추가해 줘","mode":"auto"});
+    let mut n = prepare(&r, &body, true, Path::new("/project")).unwrap();
+    automatic_turn::arm(&r, &mut n, &body, true, Path::new("/project")).unwrap();
+    assert_eq!(n["recentSolo"], json!({"agent":"codex","count":3}));
+    assert_eq!(n["discussionGap"], json!({"count":3,"missing":true}));
+    let mut prompt_before_limit = String::new();
+    automatic_turn::prompt(&n, &mut prompt_before_limit);
+    assert!(
+        prompt_before_limit.contains("주의(협업 균형)"),
+        "{prompt_before_limit}"
+    );
+    assert!(
+        prompt_before_limit.contains("주의(사전 논의 부족)"),
+        "{prompt_before_limit}"
+    );
+
+    n["allowances"] = json!({"claude":0,"codex":80});
+    let mut prompt_text = String::new();
+    automatic_turn::prompt(&n, &mut prompt_text);
+    assert!(!prompt_text.contains("주의(협업 균형)"));
+    assert!(
+        prompt_text.contains("주의(사전 논의 부족)"),
+        "{prompt_text}"
+    );
+    assert!(
+        prompt_text.contains("주의(사용 한도 도달)"),
+        "{prompt_text}"
+    );
+    assert!(
+        prompt_text.contains("\"limitedAgents\":[\"claude\"]"),
+        "{prompt_text}"
+    );
+
+    // No hints when there is recent team discussion, multiple participants, and healthy allowances
+    let mut calm = room();
+    calm["enabledAgents"] = json!(["codex", "claude"]);
+    calm["history"] = json!([
+        {"id":"h1","mode":"team","action":"team","status":"done","taskIds":["t1","t2"],"agents":{"codex":"완료","claude":"완료"}}
+    ]);
+    let mut n2 = prepare(&calm, &body, true, Path::new("/project")).unwrap();
+    automatic_turn::arm(&calm, &mut n2, &body, true, Path::new("/project")).unwrap();
+    assert!(n2["recentSolo"].is_null());
+    assert!(n2["discussionGap"].is_null());
+    let mut calm_prompt = String::new();
+    automatic_turn::prompt(&n2, &mut calm_prompt);
+    assert!(!calm_prompt.contains("주의(협업 균형)"));
+    assert!(!calm_prompt.contains("주의(사전 논의 부족)"));
+    assert!(!calm_prompt.contains("주의(사용 한도 도달)"));
+}
