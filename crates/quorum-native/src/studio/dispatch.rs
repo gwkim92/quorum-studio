@@ -61,6 +61,7 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
                     let _ = recover_partials(room);
                     automation::sync_status(room);
                     let _ = workflow::sync(room);
+                    let _ = workflow::restore_pending_worktree(room);
                     classic::recovery::arm_interrupted(&s, room);
                 }
                 let _ = s.commit(next);
@@ -468,7 +469,8 @@ fn finish_room(room: &mut Value, main: &Path, retained: Option<bool>) -> Result<
     run["stage"] = json!("done");
     automation::sync_status(room);
     classic::projects::finish(main, room);
-    workflow::sync(room)
+    workflow::sync(room)?;
+    workflow::restore_pending_worktree(room)
 }
 
 // Direct writers stay exclusive. Independent writers can share a wave only

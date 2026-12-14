@@ -560,6 +560,18 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             if c.action == "continue" && !body["taskId"].is_string() {
                 return Err(INVALID);
             }
+            if c.action == "continue" && !s.remote_room(r) {
+                if let Some(tid) = prepare_pending_continue(r, body)? {
+                    return retry(
+                        &mut s,
+                        shared,
+                        next,
+                        id,
+                        "retry-task",
+                        &json!({"taskId": tid}),
+                    );
+                }
+            }
             let mut b = body.clone();
             if c.action == "continue" && b.get("text").is_none() {
                 b["text"] = json!("이어서 진행해 주세요.");
@@ -1109,6 +1121,87 @@ pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn pending_worktree_run(r: &Value) -> Option<&Value> {
+    let n = &r["nativeRun"];
+    (n["classic"] == true
+        && n["worktree"].is_object()
+        && n["isolated"] == true
+        && matches!(n["status"].as_str(), Some("failed" | "stopped"))
+        && n["computerUse"] != true
+        && n["remote"] != true
+        && n["automationId"].is_null()
+        && n["followupId"].is_null()
+        && !(n["rollback"].is_object() && n["error"] != "RESTORED")
+        && rows(&n["steps"]).iter().any(|st| st["status"] != "done"))
+    .then_some(n)
+}
+
+pub(crate) fn restore_pending_worktree(room: &mut Value) -> Result<()> {
+    let Some(pending) = room["nativeRun"]
+        .as_object_mut()
+        .and_then(|run| run.shift_remove("pendingWorktreeRun"))
+        .filter(|v| v.is_object())
+    else {
+        return Ok(());
+    };
+    archive(room)?;
+    room["nativeRun"] = pending;
+    room["updatedAt"] = json!(now());
+    Ok(())
+}
+
+fn append_step_followup(step: &mut Value, text: &str) {
+    let extra = text.trim();
+    if extra.is_empty() {
+        return;
+    }
+    let base = step["instruction"].as_str().unwrap_or_default().trim();
+    let combined = if base.is_empty() {
+        extra.to_owned()
+    } else {
+        format!("{base}\n\n[사용자 추가 지시]\n{extra}")
+    };
+    step["instruction"] = json!(bounded(&Value::String(combined), 3500));
+}
+
+pub(super) fn prepare_pending_continue(r: &mut Value, body: &Value) -> Result<Option<Value>> {
+    if pending_worktree_run(r).is_none() {
+        return Ok(None);
+    }
+    let extra = body
+        .get("text")
+        .filter(|v| !v.is_null())
+        .map(|_| input(body, "text", 2000))
+        .transpose()?
+        .map(str::to_owned);
+    let tid = body["taskId"].clone();
+    let Some(step_idx) = rows(&r["nativeRun"]["steps"])
+        .iter()
+        .position(|st| st["taskId"] == tid && st["status"] != "done")
+    else {
+        return Ok(None);
+    };
+    if !task(r, &tid).is_ok_and(|t| {
+        matches!(
+            t["status"].as_str(),
+            Some("error" | "blocked" | "unverified" | "stopped")
+        )
+    }) {
+        return Ok(None);
+    }
+    if let Some(text) = extra.as_deref() {
+        let mut row = message("user", text);
+        row["runId"] = r["nativeRun"]["id"].clone();
+        row["taskId"] = tid.clone();
+        array(&mut task(r, &tid)?["messages"])?.push(row.clone());
+        if body["fromRoom"] == true {
+            array(&mut r["messages"])?.push(row);
+        }
+        append_step_followup(&mut r["nativeRun"]["steps"][step_idx], text);
+    }
+    Ok(Some(tid))
+}
+
 pub(crate) fn archive(r: &mut Value) -> Result<()> {
     let old = if r["nativeRun"]["classic"] == true {
         run(r)
@@ -1173,6 +1266,7 @@ pub(super) fn submit(
     if r["nativeRun"]["worktree"].is_object()
         && r["nativeRun"]["status"] != "done"
         && r["nativeRun"]["batch"] != n["batch"]
+        && !(n["deciding"] == true && n["pendingWorktreeRun"].is_object())
     {
         return Err("WORKTREE_PENDING");
     }
@@ -1254,7 +1348,9 @@ pub(super) fn submit(
     n["error"] = Value::Null;
     n["endedAt"] = Value::Null;
     n["stopping"] = json!(false);
-    archive(r)?;
+    if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
+        archive(r)?;
+    }
     if !retry
         && ((n["mode"] == "work" && n["named"] == true)
             || matches!(n["mode"].as_str(), Some("ship" | "heal-ci")))

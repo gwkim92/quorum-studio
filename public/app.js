@@ -751,7 +751,7 @@ function blockedReasonLine(item, need = item.blockedNeed) {
 const heldEntry = entry => Boolean(entry && !entry.pending && entry.taskStatus === 'blocked' && blockedReasonText[entry.blockedReason]);
 function canEnableRetry(task) {
   if (window.quorumNativeClassic && task?.blockedNeed === 'computerUse') return false;
-  return Boolean(task?.status === 'blocked' && task.blockedReason === 'permission' && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
+  return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '다시 실행'만 말합니다.
 const settingOn = task => Object.keys(capabilitySettings[task.blockedNeed] || {}).every(key => room?.[key] === true);

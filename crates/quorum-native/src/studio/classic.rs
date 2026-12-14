@@ -179,9 +179,18 @@ fn fail(code: &str) -> Reply {
             409,
             "PR을 확인하지 못했습니다. 다시 시도하기 전에 GitHub에서 생성 여부를 확인하세요.",
         ),
-        "WORKTREE_GRANT" | "WORKTREE_UNMERGED" | "WORKTREE_PENDING" => {
-            (409, "작업 사본의 권한과 병합 상태를 확인하세요.")
-        }
+        "WORKTREE_GRANT" => (
+            409,
+            "원래 요청과 같은 Git 작업 사본 설정에서 이어서 실행하세요.",
+        ),
+        "WORKTREE_UNMERGED" => (
+            409,
+            "병합되지 않은 작업 사본이 남아 있어 정리할 수 없습니다. 변경 사항을 병합하거나 따로 보관한 뒤 삭제하세요.",
+        ),
+        "WORKTREE_PENDING" => (
+            409,
+            "완료되지 않은 작업 사본(worktree)이 남아 있습니다. 진행 중인 작업을 이어서 완료하거나 사본을 따로 보관한 뒤 새 요청을 보내세요.",
+        ),
         "REVIEW_BLOCKED" => (409, "리뷰 결과를 확인하고 문제를 해결하세요."),
         "UNDO_GIT_CHANGED" => (
             409,

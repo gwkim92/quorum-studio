@@ -201,7 +201,55 @@ pub(super) fn arm(
         .map(|t|json!({"id":t["id"],"agent":t["agent"],"status":t["status"],"title":bounded(&t["title"],120),"phase":t["phase"],
         "canEdit":may_edit && !pending && t["phase"]!="verify" && check_deps(room,t).is_ok()})).collect();
     n["resumable"] = json!(tasks);
-    if pending {
+    if let Some(pending_wt) = pending_worktree_run(room).cloned() {
+        let enabled_pool = enabled(room);
+        let wt_parallel_ok = pending_wt["parallelWorktrees"] != true || rooms::parallel(room);
+        let pending_tasks: Vec<_> = rows(&pending_wt["steps"])
+            .iter()
+            .filter(|st| {
+                st["status"] != "done"
+                    && st["taskId"].is_string()
+                    && (!targeted || st["taskId"] == n["target"])
+                    && enabled_pool.iter().any(|p| st["agent"] == p.as_str())
+            })
+            .filter_map(|st| {
+                let tid = &st["taskId"];
+                let t = rows(&room["tasks"]).iter().find(|t| t["id"] == *tid)?;
+                let mut item = json!({
+                    "id": tid,
+                    "stepId": st["stepId"],
+                    "agent": st["agent"],
+                    "status": t["status"],
+                    "title": bounded(&t["title"], 120),
+                    "phase": t["phase"],
+                    "canEdit": may_edit
+                        && wt_parallel_ok
+                        && t["phase"] != "verify"
+                        && check_deps(room, t).is_ok(),
+                });
+                if t["blockedReason"].is_string() {
+                    item["blockedReason"] = t["blockedReason"].clone();
+                }
+                if t["blockedNeed"].is_string() {
+                    item["blockedNeed"] = t["blockedNeed"].clone();
+                }
+                Some(item)
+            })
+            .collect();
+        let remaining_steps = rows(&pending_wt["steps"])
+            .iter()
+            .filter(|st| st["status"] != "done")
+            .count();
+        n["pendingWorktreeRun"] = pending_wt.clone();
+        n["resumable"] = json!(pending_tasks);
+        n["pendingWorktree"] = json!({
+            "batch": pending_wt["batch"],
+            "error": pending_wt["error"],
+            "remainingSteps": remaining_steps,
+            "tasks": pending_tasks,
+        });
+        n["approvalOffered"] = json!(false);
+    } else if pending {
         n["pendingPlan"] = json!({"id":room["plan"]["id"],"request":bounded(&room["plan"]["request"],900),"tasks":rows(&room["plan"]["tasks"]).iter().take(14).map(|t|json!({"id":t["id"],"agent":t["agent"],"title":bounded(&t["title"],100),"stepId":t["stepId"],"phase":t["phase"],"scope":t["scope"],"instruction":bounded(&t["instruction"],500),"dependsOn":t["dependsOn"]})).collect::<Vec<_>>()});
     }
     // The previous run is archived only after this point. Use its public
@@ -239,7 +287,7 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
     if !rows(&n["resumable"]).is_empty() {
         list.push("resume");
     }
-    if n["target"].is_string() {
+    if n["target"].is_string() || n["pendingWorktreeRun"].is_object() {
         return list;
     }
     if rows(&n["pool"]).len() > 1 {
@@ -277,10 +325,16 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     if n["discussionGap"].is_object() {
         facts["discussionGap"] = n["discussionGap"].clone();
     }
+    if n["pendingWorktree"].is_object() {
+        facts["pendingWorktree"] = n["pendingWorktree"].clone();
+    }
     if !limited.is_empty() {
         facts["limitedAgents"] = json!(limited);
     }
     let mut hints = String::new();
+    if n["pendingWorktree"].is_object() {
+        hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
+    }
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
         n["recentSolo"]["count"].as_u64(),
@@ -610,6 +664,27 @@ fn apply(
             {
                 return Err(INVALID);
             }
+            if n["pendingWorktreeRun"].is_object() {
+                if !write {
+                    return Err(INVALID);
+                }
+                let pending_wt = &n["pendingWorktreeRun"];
+                if pending_wt["parallelWorktrees"] == true && !rooms::parallel(room) {
+                    return Err("WORKTREE_GRANT");
+                }
+                let enabled_pool = enabled(room);
+                if rows(&pending_wt["steps"])
+                    .iter()
+                    .filter(|st| st["status"] != "done")
+                    .any(|st| !enabled_pool.iter().any(|p| st["agent"] == p.as_str()))
+                {
+                    return Err("INVALID_AGENTS");
+                }
+                n["action"] = json!("resume");
+                n["write"] = json!(true);
+                n["resumeWorktreeTaskId"] = json!(tid);
+                return Ok(());
+            }
             let t = task(room, &d["taskId"])?.clone();
             let agent = input(&t, "agent", 12)?.to_owned();
             if !pool.contains(&agent)
@@ -717,7 +792,90 @@ pub(crate) fn commit_decision(
         s.validate_scheduled_retry(room)?;
     }
     let mut n = room["nativeRun"].take();
-    if n["deciding"] != true && n["write"] == true && n["automationId"].is_null() {
+    if n["deciding"] != true
+        && n["resumeWorktreeTaskId"].is_string()
+        && n["pendingWorktreeRun"].is_object()
+    {
+        if !s.edits
+            || n["mayEdit"] != true
+            || !local_write(room, &n, &s.project)
+            || s.remote_room(room)
+            || n["decisionScope"] != scope(room, &s.project)
+        {
+            return Err("RETRY_GRANT");
+        }
+        let mut resumed = n["pendingWorktreeRun"].take();
+        let tid = n["resumeWorktreeTaskId"].clone();
+        if resumed["parallelWorktrees"] == true && !rooms::parallel(room) {
+            return Err("WORKTREE_GRANT");
+        }
+        let pool_agents = enabled(room);
+        if rows(&resumed["steps"])
+            .iter()
+            .filter(|st| st["status"] != "done")
+            .any(|st| !pool_agents.iter().any(|p| st["agent"] == p.as_str()))
+        {
+            return Err("INVALID_AGENTS");
+        }
+        let t = task(room, &tid)?.clone();
+        renew_task_access(room, &mut resumed, &t, &s.project, false)?;
+        let old_id = resumed["id"].clone();
+        retire_retries(room, &old_id, Some(&tid))?;
+        room["nativeRun"] = resumed.clone();
+        archive(room)?;
+        let extra = n["text"].as_str().unwrap_or_default().to_owned();
+        if let Some(steps) = resumed["steps"].as_array_mut() {
+            for st in steps {
+                if st["status"] != "done" {
+                    for key in [
+                        "blockedNeed",
+                        "blockedReason",
+                        "error",
+                        "waitingFor",
+                        "resultStatus",
+                        "incomplete",
+                        "trace",
+                        "health",
+                    ] {
+                        st.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
+                    }
+                    st["status"] = json!("waiting");
+                    if st["taskId"] == tid {
+                        append_step_followup(st, &extra);
+                    }
+                }
+            }
+        }
+        if let Some(map) = resumed.as_object_mut() {
+            map.shift_remove("rollback");
+        }
+        resumed["id"] = n["id"].clone();
+        resumed["startedAt"] = n["startedAt"].clone();
+        resumed["status"] = json!("running");
+        resumed["stage"] = json!("queued");
+        resumed["error"] = Value::Null;
+        resumed["endedAt"] = Value::Null;
+        resumed["stopping"] = json!(false);
+        resumed["retry"] = json!(true);
+        resumed["deciding"] = json!(false);
+        resumed["steerClosed"] = json!(false);
+        bind_settings(room, &mut resumed, &s.project, false, false)?;
+        let admission = projects::admission(&s.data, id, &s.project, true)?;
+        if admission["brief"]["revision"] != n["projectRevision"] {
+            return Err("STALE_RUN");
+        }
+        projects::pin(&mut resumed, admission);
+        let mut notice = message(
+            "system",
+            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다.",
+        );
+        notice["runId"] = resumed["id"].clone();
+        notice["retryOf"] = old_id;
+        array(&mut room["messages"])?.push(notice);
+        room["nativeRun"] = resumed;
+        sync(room)?;
+        return s.commit(next);
+    } else if n["deciding"] != true && n["write"] == true && n["automationId"].is_null() {
         if !s.edits
             || n["mayEdit"] != true
             || !local_write(room, &n, &s.project)
@@ -785,6 +943,8 @@ pub(crate) fn commit_decision(
             "decisionRetry",
             "recentSolo",
             "discussionGap",
+            "pendingWorktree",
+            "resumeWorktreeTaskId",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
         }

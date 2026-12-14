@@ -1099,3 +1099,173 @@ fn coordinator_hints_surface_solo_streak_discussion_gap_and_limited_agents() {
     assert!(!calm_prompt.contains("주의(사전 논의 부족)"));
     assert!(!calm_prompt.contains("주의(사용 한도 도달)"));
 }
+
+#[test]
+fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
+    let data = tempfile::tempdir().unwrap();
+    let proj_dir = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), proj_dir.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+
+    let pending_room = || {
+        json!({
+            "id": "r",
+            "name": "아르고스",
+            "coordinator": "codex",
+            "workspace": project,
+            "parallelWorktrees": true,
+            "nativeClassicParallel": true,
+            "nativeClassicAccess": {
+                "workspace": project,
+                "roomId": "r",
+                "allowTestShell": true,
+                "fullAccess": true
+            },
+            "enabledAgents": ["codex", "claude"],
+            "messages": [],
+            "history": [],
+            "tasks": [
+                {"id":"t1","stepId":"t1","workflowId":"batch-wt","title":"1단계","agent":"codex","status":"done","phase":"implement","messages":[]},
+                {"id":"t2","stepId":"t2","workflowId":"batch-wt","title":"2단계","agent":"claude","status":"blocked","blockedReason":"tool","blockedNeed":"testShell","phase":"implement","dependsOn":["t1"],"messages":[]},
+                {"id":"t3","stepId":"t3","workflowId":"batch-wt","title":"3단계","agent":"claude","status":"queued","phase":"verify","dependsOn":["t2"],"messages":[]}
+            ],
+            "nativeRun": {
+                "id": "run-old",
+                "batch": "batch-wt",
+                "classic": true,
+                "mode": "work",
+                "status": "failed",
+                "error": "TASK_BLOCKED",
+                "write": true,
+                "requiresEdit": true,
+                "isolated": true,
+                "parallelWorktrees": true,
+                "worktree": {"id":"batch-wt","path":data.path().join("worktrees").join("batch-wt")},
+                "pool": ["codex", "claude"],
+                "coordinator": "codex",
+                "nativeAccess": null,
+                "profiles": {"codex":"default","claude":"default"},
+                "steps": [
+                    {"stepId":"t1","taskId":"t1","agent":"codex","role":"work","write":true,"status":"done","instruction":"1단계 구현"},
+                    {"stepId":"t2","taskId":"t2","agent":"claude","role":"work","write":true,"status":"failed","blockedReason":"tool","blockedNeed":"testShell","instruction":"2단계 구현"},
+                    {"stepId":"t3","taskId":"t3","agent":"claude","role":"review","write":false,"status":"waiting","instruction":"3단계 검토"}
+                ]
+            }
+        })
+    };
+
+    // 1. Auto chat arms pending worktree: offers answer/ask/resume; read-only answer restores pending worktree cleanly.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = pending_room();
+        let body = json!({"text": "지금 어디까지 진행됐어?", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        assert_eq!(automatic_turn::offered(&n), vec!["answer", "ask", "resume"]);
+        assert!(n["pendingWorktree"]["remainingSteps"] == 2);
+        assert_eq!(n["resumable"].as_array().unwrap().len(), 2);
+        assert_eq!(n["resumable"][0]["id"], "t2");
+        assert_eq!(n["resumable"][0]["canEdit"], true);
+        assert_eq!(n["resumable"][1]["id"], "t3");
+        assert_eq!(n["resumable"][1]["canEdit"], false);
+        let mut prompt = String::new();
+        automatic_turn::prompt(&n, &mut prompt);
+        assert!(prompt.contains("미완료 격리 작업 사본 보존 중"));
+
+        n["id"] = json!("run-qa");
+        n["startedAt"] = json!("2026-12-15T00:00:00Z");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let answer_json =
+            json!({"action":"answer","write":false,"message":"1단계까지 완료됐습니다."})
+                .to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &answer_json, None).unwrap();
+        let mut saved_room = s.data["rooms"][0].clone();
+        restore_pending_worktree(&mut saved_room).unwrap();
+        assert_eq!(saved_room["nativeRun"]["id"], "run-old");
+        assert_eq!(saved_room["nativeRun"]["batch"], "batch-wt");
+        assert!(saved_room["nativeRun"]["pendingWorktreeRun"].is_null());
+        assert_eq!(
+            saved_room["history"].as_array().unwrap().last().unwrap()["id"],
+            "run-qa"
+        );
+    }
+
+    // 2. Auto chat "resume" with write=false is rejected; write=true resumes same batch/worktree and renews allowTestShell.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = pending_room();
+        let body = json!({"text": "테스트까지 돌려서 t2 이어서 진행해", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        n["id"] = json!("run-resume");
+        n["startedAt"] = json!("2026-12-15T00:01:00Z");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+
+        let readonly_resume =
+            json!({"action":"resume","write":false,"taskId":"t2","message":"재개"}).to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &readonly_resume, None).unwrap();
+        assert_eq!(s.data["rooms"][0]["nativeRun"]["decisionRetry"], INVALID);
+        assert_eq!(s.data["rooms"][0]["nativeRun"]["deciding"], true);
+
+        let resume_json = json!({"action":"resume","write":true,"taskId":"t2","message":"2단계부터 다시 실행합니다."}).to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &resume_json, None).unwrap();
+        let resumed = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(resumed["id"], "run-resume");
+        assert_eq!(resumed["batch"], "batch-wt");
+        assert_eq!(resumed["isolated"], true);
+        assert_eq!(resumed["retry"], true);
+        assert_eq!(resumed["deciding"], false);
+        assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
+        assert_eq!(resumed["nativeAccess"]["fullAccess"], false);
+        assert_eq!(resumed["retryScope"]["key"], "allowTestShell");
+        assert_eq!(resumed["retryScope"]["taskId"], "t2");
+        assert_eq!(resumed["steps"][0]["status"], "done");
+        assert_eq!(resumed["steps"][1]["status"], "waiting");
+        assert!(resumed["steps"][1]["blockedReason"].is_null());
+        assert!(
+            resumed["steps"][1]["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("테스트까지 돌려서 t2 이어서 진행해")
+        );
+        assert_eq!(resumed["steps"][2]["status"], "waiting");
+        assert!(
+            s.data["rooms"][0]["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["id"] == "run-old")
+        );
+    }
+
+    // 3. Direct /continue on a pending isolated worktree task appends follow-up and prepares task retry without WORKTREE_PENDING.
+    {
+        let mut r = pending_room();
+        let body = json!({"taskId":"t2","text":"단위 테스트까지 통과시켜서 완료해"});
+        let tid = prepare_pending_continue(&mut r, &body).unwrap();
+        assert_eq!(tid, Some(json!("t2")));
+        assert!(
+            r["nativeRun"]["steps"][1]["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("단위 테스트까지 통과시켜서 완료해")
+        );
+        assert_eq!(
+            r["tasks"][1]["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["text"],
+            "단위 테스트까지 통과시켜서 완료해"
+        );
+    }
+}

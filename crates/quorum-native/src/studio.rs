@@ -157,6 +157,7 @@ fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) 
         dispatch::recover_partials(r)?;
         automation::sync_status(r);
         classic::workflow::sync(r)?;
+        classic::workflow::restore_pending_worktree(r)?;
     }
     Ok(())
 }
