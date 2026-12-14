@@ -4,6 +4,77 @@ fn room() -> Value {
     json!({"id":"r","coordinator":"codex","workspace":"/project","messages":[],"history":[],"tasks":[{"id":"task","agent":"claude","title":"수정","messages":[],"status":"done"}]})
 }
 
+#[test]
+fn retry_reopens_only_a_confirmed_acp_failure_and_uses_the_completed_peer() {
+    let mut r = room();
+    let mut n = json!({"classic":true,"id":"old","batch":"b","status":"done",
+    "mode":"discuss","action":"consult","write":false,"steps":[
+        {"stepId":"consult-claude","agent":"claude","write":false,"status":"done"},
+        {"stepId":"consult-anti","agent":"anti","write":false,"status":"done","usage":{"model":"old"}},
+        {"stepId":"conclude","agent":"codex","write":false,"status":"done","dependsOn":["consult-claude","consult-anti"]}
+    ]});
+    r["messages"] = json!([
+        {"id":"1","runId":"first","nativeBatch":"b","nativeStep":"consult-claude","stepId":"consult-claude","author":"claude","opinion":true,"text":"retained-peer"},
+        {"id":"2","runId":"old","nativeBatch":"b","nativeStep":"consult-anti","stepId":"consult-anti","author":"anti","opinion":true,"text":agent::ACP_NOT_FOUND},
+        {"id":"3","runId":"old","nativeBatch":"b","stepId":"conclude","author":"codex","text":"obsolete-result"}
+    ]);
+    let id = json!("2");
+    for (key, value) in [
+        ("status", json!("running")),
+        ("write", json!(true)),
+        ("mcp", json!("named")),
+        ("automationId", json!("timer")),
+        ("id", json!("another")),
+        ("batch", json!("other")),
+    ] {
+        let mut other = n.clone();
+        other[key] = value;
+        assert_eq!(
+            reopen_acp_consultation(&mut r, &mut other, &id),
+            Err("STALE_RUN")
+        );
+    }
+    let mut valid = r.clone();
+    valid["messages"][1]["text"] = json!("real opinion");
+    assert_eq!(
+        reopen_acp_consultation(&mut valid, &mut n, &id),
+        Err("STALE_RUN")
+    );
+    reopen_acp_consultation(&mut r, &mut n, &id).unwrap();
+    assert_eq!(n["steps"][0]["status"], "done");
+    assert_eq!(n["steps"][1]["status"], "waiting");
+    assert!(n["steps"][1]["usage"].is_null());
+    assert_eq!(n["steps"][2]["status"], "waiting");
+    assert_eq!(r["messages"][1]["error"], true);
+    assert_eq!(r["messages"][2]["text"], "obsolete-result");
+    n["id"] = json!("retry");
+    n["retry"] = json!(true);
+    n["steps"][1]["status"] = json!("done");
+    r["nativeRun"] = n.clone();
+    for (key, val) in [
+        ("nativeBatch", json!("x")),
+        ("private", json!(true)),
+        ("interrupted", json!(true)),
+        ("hidden", json!(true)),
+        ("error", json!(true)),
+        ("author", json!("other")),
+    ] {
+        let mut stray = r["messages"][0].clone();
+        stray[key] = val;
+        stray["text"] = json!("unrelated");
+        array(&mut r["messages"]).unwrap().push(stray);
+    }
+    array(&mut r["messages"]).unwrap().push(json!({"runId":"retry","nativeBatch":"b","nativeStep":"consult-anti","stepId":"consult-anti","author":"anti","opinion":true,"text":"fresh-peer"}));
+    let prompt = context(&r, &n["steps"][2], String::new());
+    for expected in ["retained-peer", "fresh-peer"] {
+        assert_eq!(prompt.matches(expected).count(), 1);
+    }
+    for excluded in ["unrelated", "NOT_FOUND", "obsolete-result"] {
+        assert!(!prompt.contains(excluded));
+    }
+    assert!(!context(&r, &n["steps"][1], String::new()).contains("retained-peer"));
+}
+
 fn turn(r: &mut Value, text: &str) -> Value {
     let body = json!({"text":text,"mode":"auto"});
     let project = Path::new("/project");

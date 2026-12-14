@@ -534,7 +534,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   ]);
 });
 
-test('Antigravity asks for a summary once on empty end_turn, never on cancellation', async t => {
+test('Antigravity recovers empty replies and transport warnings after reads without treating CLI errors as answers', async t => {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
   writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
@@ -547,23 +547,37 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (method === 'session/new') return emit({id,result:{sessionId:'first'}});
   if (method !== 'session/prompt') return emit({id,result:{}});
   appendFileSync('prompts',JSON.stringify({id,params})+'\n');
-  if (++count === 2 && scenario === 'summary') {
-    emit({method:'session/update',params:{sessionId:'first',update:{
-      sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Summary received'}}}});
+  const update = update => emit({method:'session/update',params:{sessionId:'first',update}});
+  const chunk = text => update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+  ++count;
+  if (count === 2 && ['summary','recover'].includes(scenario)) {
+    chunk('Summary received');
+  } else if (['recover','missing','repeat'].includes(scenario)) {
+    if (scenario !== 'missing') update({sessionUpdate:'tool_call',kind:'read',toolCallId:'r'});
+    chunk('\n⚠ NOT_FOUND (code 404): ');
+    chunk('Requested entity was not found.\n');
+  } else if (scenario === 'quota') {
+    chunk('⚠ RESOURCE_EXHAUSTED (code 429): Limit reached.');
+  } else if (scenario === 'quoted') {
+    chunk('분석 결과\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n예시입니다.');
   }
   emit({id,result:{stopReason:scenario === 'cancel' ? 'cancelled' : 'end_turn'}});
 });
 `, {mode:0o700});
   const {classic} = await start();
-  for (const scenario of ['summary','empty','cancel']) {
+  for (const [scenario, error, attempts] of [
+    ['recover',null,2], ['repeat','PROVIDER_ERROR',2], ['missing','PROVIDER_ERROR',1],
+    ['quota','QUOTA_LIMIT',1], ['quoted',null,1], ['summary',null,2],
+    ['empty','EMPTY_RESPONSE',2], ['cancel','INCOMPLETE',1],
+  ]) {
     writeFileSync(join(workspace,'scenario'),scenario);
     writeFileSync(join(workspace,'prompts'),'');
     const {id} = await classic('rooms',{body:{name:scenario,workspace},status:201});
     const path = 'rooms/' + id;
     const {runId} = await classic(path+'/message',{body:{mode:'discuss',text:'@안티 original-check'},status:202});
-    const room = await finished(classic,path,runId,scenario === 'summary' ? 'done' : 'error');
+    const room = await finished(classic,path,runId,error ? 'error' : 'done');
     const prompts = readFileSync(join(workspace,'prompts'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
-    assert.equal(prompts.length,scenario === 'cancel' ? 1 : 2);
+    assert.equal(prompts.length,attempts,scenario);
     assert.equal(prompts[0].params.sessionId,'first');
     assert.match(prompts[0].params.prompt[0].text,/original-check/);
     if (prompts.length === 2) {
@@ -572,8 +586,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       assert.doesNotMatch(prompts[1].params.prompt[0].text,/original-check/);
       assert.equal(prompts[1].params.prompt.length,1);
     }
-    if (scenario === 'summary') assert.equal(room.messages.at(-1).text,'Summary received');
-    else assert.equal(room.run.error,scenario === 'empty' ? 'EMPTY_RESPONSE' : 'INCOMPLETE');
+    if (error) {
+      assert.equal(room.run.error,error);
+      assert.ok(!room.messages.some(m => m.author === 'anti' && !m.error));
+    } else if (scenario === 'quoted') assert.match(room.messages.at(-1).text,/예시입니다/);
+    else assert.equal(room.messages.at(-1).text,'Summary received');
   }
 });
 

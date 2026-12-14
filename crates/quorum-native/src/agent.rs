@@ -145,6 +145,29 @@ fn acp_denial(row: &Value) -> Value {
     json!({"id":row["id"],"result":{"outcome":outcome}})
 }
 
+// Some ACP versions deliver transport failures as a single warning line
+// followed by end_turn. Do not classify a quoted diagnostic in a report.
+pub(crate) const ACP_NOT_FOUND: &str = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
+fn acp_failure(text: &str) -> Option<&'static str> {
+    let warning = text.trim().strip_prefix('⚠')?.trim_start();
+    if warning.starts_with("Individual quota reached.") {
+        return Some("QUOTA_LIMIT");
+    }
+    if warning.contains(['\r', '\n']) {
+        return None;
+    }
+    let (name, rest) = warning.split_once(" (code ")?;
+    let (code, _) = rest.split_once("):")?;
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') {
+        return None;
+    }
+    match code.parse::<u16>().ok()? {
+        429 => Some("QUOTA_LIMIT"),
+        400..=599 => Some("PROVIDER_ERROR"),
+        _ => None,
+    }
+}
+
 // Match the browser's UTF-16 budget without leaving an unpaired surrogate.
 fn append_answer(answer: &mut String, remaining: &mut usize, text: &str) {
     let mut end = 0;
@@ -412,6 +435,7 @@ impl Link {
         const ACP_PROMPT: u32 = 3;
         const ACP_SUMMARY: u32 = 7;
         let mut acp_request = ACP_PROMPT;
+        let mut acp_read = false;
         let mut session = match agent {
             "claude" => {
                 self.close_retry_window();
@@ -568,6 +592,11 @@ impl Link {
                     if method == Some("session/update")
                         && p["sessionId"].as_str() == session.as_deref() =>
                 {
+                    let update = &p["update"];
+                    acp_read |= matches!(
+                        update["sessionUpdate"].as_str(),
+                        Some("tool_call" | "tool_call_update")
+                    ) && matches!(update["kind"].as_str(), Some("read" | "search"));
                     usage.acp(&p["update"])
                 }
                 "codex" if p["threadId"].as_str() == session.as_deref() => usage.codex(method, p),
@@ -599,10 +628,13 @@ impl Link {
                     if row["result"]["stopReason"] != "end_turn" {
                         return Err("INCOMPLETE");
                     }
-                    // ACP may finish without text after a denied read. Ask
-                    // for a report in this same session, without replaying
-                    // the request, attachments or any write operation.
-                    if !write && acp_request == ACP_PROMPT && answer.trim().is_empty() {
+                    // Recover available evidence in this session only. Never
+                    // repeat the original request, attachments or writes.
+                    if !write
+                        && acp_request == ACP_PROMPT
+                        && (answer.trim().is_empty()
+                            || (acp_read && answer.trim() == ACP_NOT_FOUND))
+                    {
                         acp_request = ACP_SUMMARY;
                         answer.clear();
                         remaining = 120_000;
@@ -614,6 +646,9 @@ impl Link {
                             }]}
                         })).await?;
                         continue;
+                    }
+                    if let Some(error) = acp_failure(&answer) {
+                        return Err(error);
                     }
                     done = true;
                     None
@@ -654,7 +689,13 @@ impl Link {
                 }
                 if remaining > 0 {
                     append_answer(&mut answer, &mut remaining, text);
-                    stream(&answer);
+                    // Hold a possible warning until its status is known, so a
+                    // split diagnostic is not checkpointed as a partial answer.
+                    if agent != "anti"
+                        || (!answer.trim().is_empty() && !answer.trim_start().starts_with('⚠'))
+                    {
+                        stream(&answer);
+                    }
                 }
             }
             if done {

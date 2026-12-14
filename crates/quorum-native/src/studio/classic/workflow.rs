@@ -1677,6 +1677,75 @@ pub(crate) fn approve(
     submit(s, shared, next, id, n, &json!({}), mcp)
 }
 
+// Older hosts saved a transport diagnostic as a successful opinion. Only
+// repair it on an explicit retry of that exact message in the latest local
+// read-only consultation. The original messages and other opinions stay put.
+fn reopen_acp_consultation(r: &mut Value, n: &mut Value, message_id: &Value) -> Result<()> {
+    let stale = "STALE_RUN";
+    if !message_id.is_string()
+        || n["classic"] != true
+        || n["status"] != "done"
+        || n["action"] != "consult"
+        || n["mode"] != "discuss"
+        || n["write"] != false
+        || n["demo"] == true
+        || n["computerUse"] == true
+        || !n["batch"].is_string()
+        || !n["id"].is_string()
+        || [
+            "target",
+            "automationId",
+            "mcp",
+            "rollback",
+            "nativeAccess",
+            "verifyCommand",
+        ]
+        .iter()
+        .any(|key| !n[*key].is_null())
+        || rows(&n["steps"])
+            .iter()
+            .any(|s| s["status"] != "done" || s["write"] != false || !s["taskId"].is_null())
+    {
+        return Err(stale);
+    }
+    let msg = array(&mut r["messages"])?
+        .iter_mut()
+        .find(|m| {
+            m["id"] == *message_id
+                && m["runId"] == n["id"]
+                && m["nativeBatch"] == n["batch"]
+                && m["author"] == "anti"
+                && m["stepId"] == "consult-anti"
+                && m["opinion"] == true
+                && m["error"] != true
+                && m["taskId"].is_null()
+                && m["text"].as_str().map(str::trim) == Some(agent::ACP_NOT_FOUND)
+        })
+        .ok_or(stale)?;
+    let steps = array(&mut n["steps"])?;
+    let Some((last, opinions)) = steps.split_last_mut() else {
+        return Err(stale);
+    };
+    if last["stepId"] != "conclude" || !rows(&last["dependsOn"]).iter().any(|v| v == "consult-anti")
+    {
+        return Err(stale);
+    }
+    let anti = opinions
+        .iter_mut()
+        .find(|s| s["agent"] == "anti" && s["stepId"] == "consult-anti")
+        .ok_or(stale)?;
+    for step in [anti, last] {
+        step["status"] = json!("waiting");
+        for key in ["trace", "usage", "health"] {
+            step.as_object_mut().ok_or(stale)?.shift_remove(key);
+        }
+    }
+    msg["error"] = json!(true);
+    msg["failure"] = json!({"kind":"connection","retryable":true});
+    n["status"] = json!("failed");
+    Ok(())
+}
+
 pub(super) fn retry(
     s: &mut Studio,
     shared: &Shared,
@@ -1689,6 +1758,9 @@ pub(super) fn retry(
     let mut n = r["nativeRun"].clone();
     if n["computerUse"] == true {
         return Err("PERMISSION_REQUIRED");
+    }
+    if n["status"] == "done" && action == "retry-message" && !s.remote_room(r) {
+        reopen_acp_consultation(r, &mut n, &body["messageId"])?;
     }
     if n["classic"] != true
         || !matches!(n["status"].as_str(), Some("failed" | "stopped"))

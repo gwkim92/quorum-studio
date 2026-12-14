@@ -178,10 +178,32 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             st["steering"]
         ));
     }
-    let exchanges:Vec<_>=rows(&room["messages"]).iter().rev().filter(|m|m["private"]!=true && m["hidden"]!=true && m["internal"]!=true && m["author"]!="mail"
-        && (m["runId"]==n["id"] && (m["opinion"]==true || m["stepId"].as_str().is_some_and(|s|s.starts_with("consult-")) || (st["role"]=="review" && m["steering"]==true))
-        || n["carriedFrom"].is_string() && m["runId"]==n["carriedFrom"] && m["taskId"].is_null()))
-        .take(12).map(|m|json!({"agent":m["author"],"text":bounded(&m["text"],2600),"questions":m["questions"],"questionOptions":m["questionOptions"],"observations":m["observations"]})).collect();
+    // Retries have a fresh run ID but retain their batch and completed
+    // prerequisites. Relay each earlier opinion only to its own conclusion.
+    let completed_opinion = |m: &Value| {
+        n["retry"] == true
+            && st["stepId"] == "conclude"
+            && n["batch"].is_string()
+            && m["nativeBatch"] == n["batch"]
+            && m["opinion"] == true
+            && m["nativeStep"] == m["stepId"]
+            && m["taskId"].is_null()
+            && rows(&st["dependsOn"]).contains(&m["stepId"])
+            && rows(&n["steps"]).iter().any(|s| {
+                s["status"] == "done" && s["stepId"] == m["stepId"] && s["agent"] == m["author"]
+            })
+    };
+    let exchanges: Vec<_> = rows(&room["messages"]).iter().rev().filter(|m| {
+        if ["private","hidden","internal","error","pending","interrupted"].iter().any(|k| m[*k] == true)
+            || m["author"] == "mail" {
+            return false;
+        }
+        m["runId"] == n["id"] && (m["opinion"] == true
+            || m["stepId"].as_str().is_some_and(|s| s.starts_with("consult-"))
+            || (st["role"] == "review" && m["steering"] == true))
+            || completed_opinion(m)
+            || n["carriedFrom"].is_string() && m["runId"] == n["carriedFrom"] && m["taskId"].is_null()
+    }).take(12).map(|m|json!({"agent":m["author"],"text":bounded(&m["text"],2600),"questions":m["questions"],"questionOptions":m["questionOptions"],"observations":m["observations"]})).collect();
     if n["mode"] == "team"
         && (!rows(&n["priorOpinions"]).is_empty() || n["priorObservation"].is_string())
     {
@@ -218,6 +240,9 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
         return automatic_turn::prompt(n, base);
     }
     if n["mode"] == "discuss" && n["target"].is_null() {
+        if n["retry"] == true && st["stepId"] == "conclude" {
+            base.push_str("\n이전 실행의 결론은 자문이 누락됐을 수 있습니다. 이번에 전달된 참여자별 의견과 근거를 각각 확인하고 누락된 내용을 보완하여 결론을 다시 정리하세요.");
+        }
         base.push_str("\n선택이 꼭 필요할 때만 마지막 줄에 HABLYU_QUESTIONS [{\"question\":\"질문\",\"options\":[\"후보1\",\"후보2\"]}]를 쓰세요. 질문별로 최대 세 가지 후보를 제안하세요.");
         if st["stepId"] == "answer" && rows(&n["steps"]).len() == 1 && rows(&n["pool"]).len() > 1 {
             base.push_str(&format!("\n필요하면 진행자를 제외한 참여자 {} 중 자문할 사람을 골라 마지막 줄에 HABLYU_CONSULT [{{\"agent\":\"ID\",\"question\":\"질문\"}}]를 쓰세요.",n["pool"]));
