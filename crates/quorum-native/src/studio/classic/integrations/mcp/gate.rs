@@ -150,11 +150,7 @@ fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
         && (run["retry"] != true
             || (shell && {
                 let access = workflow::step_access(r, step, &s.project, true);
-                access.0
-                    || (access.1
-                        && run["retryScope"]["key"] == "allowTestShell"
-                        && step["taskId"].is_string()
-                        && run["retryScope"]["taskId"] == step["taskId"])
+                access.0 || access.1
             })
             || (shell
                 && step["write"] == true
@@ -360,7 +356,6 @@ impl Gate {
         let Ok(s) = self.shared.lock() else {
             return false;
         };
-        let expected = self.cwd.to_str();
         self.current_for(&s, true).is_ok()
             && [
                 "cwd",
@@ -370,9 +365,31 @@ impl Gate {
                 "working_directory",
             ]
             .iter()
-            .all(|k| {
-                raw.get(*k)
-                    .is_none_or(|v| v == "." || v == "" || v.as_str() == expected)
+            .all(|k| match raw.get(*k) {
+                None | Some(Value::Null) => true,
+                Some(Value::String(v)) if v == "." || v.is_empty() => true,
+                Some(Value::String(v)) => {
+                    let p = Path::new(v);
+                    if p.components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return false;
+                    }
+                    let candidate = if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        self.cwd.join(p)
+                    };
+                    self.cwd
+                        .canonicalize()
+                        .and_then(|base| {
+                            candidate
+                                .canonicalize()
+                                .map(|resolved| resolved.starts_with(&base))
+                        })
+                        .unwrap_or(false)
+                }
+                Some(_) => false,
             })
     }
 
@@ -475,9 +492,18 @@ impl Gate {
             // A provider's own shell uses the same local, step-scoped grant
             // as the managed terminal. Never reuse a previous one-shot reply.
             // Browser launches and capability changes still need confirmation.
-            if shell && workflow::step_access(r, step, &s.project, true).0 && !opens_browser(tool) {
+            let access = workflow::step_access(r, step, &s.project, true);
+            if shell
+                && !opens_browser(tool)
+                && (access.0 || (access.1 && crate::terminal::is_automatic_check(tool)))
+            {
+                let label = if access.0 {
+                    "전체 권한으로 명령 실행"
+                } else {
+                    "테스트 셸 권한으로 명령 실행"
+                };
                 drop(s);
-                self.trace("approval", "전체 권한으로 명령 실행", "");
+                self.trace("approval", label, "");
                 return Ok(true);
             }
             let key = Grant {

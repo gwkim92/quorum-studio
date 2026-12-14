@@ -114,20 +114,15 @@ pub(crate) fn agent_grant(
     if !options.full_access && !options.test_shell {
         return Err("PERMISSION_REQUIRED");
     }
-    // Reopening the relay after a denial is only for the exact test
-    // permission renewed by the user, never an arbitrary retry.
-    if run["retry"] == true
-        && !(!options.full_access
-            && options.test_shell
-            && run["retryScope"]["key"] == "allowTestShell"
-            && step["taskId"].is_string()
-            && run["retryScope"]["taskId"] == step["taskId"])
-    {
+    // A retry step gets shell access only when step_access admits it (either via
+    // a batch-wide allowTestShell grant or the matching retryScope). Never
+    // re-enable CommandScope::Full automatically on a retry.
+    if run["retry"] == true && !options.test_shell {
         return Err("PERMISSION_REQUIRED");
     }
     let scope = if options.workspace_only {
         CommandScope::ChecksOnly
-    } else if options.full_access {
+    } else if options.full_access && run["retry"] != true {
         CommandScope::Full
     } else {
         CommandScope::Confirm

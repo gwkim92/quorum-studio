@@ -9,7 +9,7 @@ use crate::{
         classic::devtools::{GhRead, terminal_account},
     },
 };
-pub(crate) use agent::{agent_tools, denied_command};
+pub(crate) use agent::{agent_tools, denied_command, is_automatic_check};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{

@@ -323,6 +323,10 @@ fn automatic(command: &str, daemon: bool) -> bool {
     }
 }
 
+pub(crate) fn is_automatic_check(command: &str) -> bool {
+    automatic(command, false)
+}
+
 fn reserved(port: u16) -> bool {
     matches!(port, 4387 | 4388 | 8444) || crate::installed::active_port() == Some(port)
 }

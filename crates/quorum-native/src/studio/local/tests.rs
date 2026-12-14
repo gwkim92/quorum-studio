@@ -580,13 +580,42 @@ async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
         .collect();
     assert_eq!(names, ["quorum_run_command"]);
 
-    // Gate keeps interactive writable tools disabled, allows shell, and hides room ghAccount.
+    // Gate keeps interactive writable tools disabled, allows shell, hides room ghAccount,
+    // permits subdirectories inside the worktree, and auto-approves verified test commands.
+    let subdir = wt.join("apps").join("web");
+    std::fs::create_dir_all(&subdir).unwrap();
     let gate = crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
         .unwrap()
         .unwrap();
     assert!(!gate.interactive());
     assert_eq!(gate.gh_account().unwrap(), None);
     assert!(gate.permits_command(&json!({})));
+    assert!(gate.permits_command(&json!({"cwd":"apps/web"})));
+    assert!(gate.permits_command(&json!({"Cwd":subdir})));
+    assert!(!gate.permits_command(&json!({"cwd":project})));
+    assert!(!gate.permits_command(&json!({"cwd":"../escape"})));
+    assert!(
+        gate.ask("명령 실행", "node --test tests/foo.test.mjs", true)
+            .await
+            .unwrap()
+    );
+
+    // Retry steps without retryScope keep allowTestShell when upgraded as an isolated batch.
+    {
+        let mut s = app.lock().unwrap();
+        s.data["rooms"][0]["nativeRun"]["retry"] = json!(true);
+    }
+    let retried_run = app.lock().unwrap().data["rooms"][0]["nativeRun"].clone();
+    assert!(
+        Local::open(&app, "one", 0, &wt, &retried_run, true)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
+            .unwrap()
+            .is_some()
+    );
 
     // Non-command tools remain blocked even inside the bound worktree.
     assert_eq!(

@@ -2194,6 +2194,27 @@ fn renew_task_access(
     project: &Path,
     shared: bool,
 ) -> Result<()> {
+    if !shared
+        && n["isolated"] == true
+        && n["mcp"].is_null()
+        && n["planId"].is_string()
+        && n["action"].is_null()
+        && n["autoReason"].is_null()
+        && matches!(
+            n["error"].as_str(),
+            Some("TASK_BLOCKED" | "PERMISSION_REQUIRED")
+        )
+        && matches!(t["status"].as_str(), Some("blocked" | "error"))
+    {
+        let grant = current_access(room, n, project);
+        if grant["allowTestShell"] == true {
+            n["nativeAccess"] = grant;
+            if let Some(obj) = n.as_object_mut() {
+                obj.shift_remove("retryScope");
+            }
+            return Ok(());
+        }
+    }
     if shared
         || t["status"] != "blocked"
         || !matches!(t["blockedReason"].as_str(), Some("permission" | "tool"))
@@ -3983,11 +4004,15 @@ mod tests {
         let opts = options(&live_room, &st, root, true);
         assert!(opts.test_shell && !opts.full_access && !opts.workspace_only);
 
-        // 3. Legacy UI-approved plans with requestedMode == "auto" and blockedReason == "tool" can retry with testShell.
+        // 3. Legacy UI-approved isolated plans upgrade cleanly so all remaining steps keep
+        // allowTestShell (clearing stale retryScope) on retry after TASK_BLOCKED or PERMISSION_REQUIRED.
         let mut legacy = n;
         legacy["requestedMode"] = json!("auto");
         legacy["nativeAccess"] = Value::Null;
-        legacy["error"] = json!("TASK_BLOCKED");
+        legacy["retry"] = json!(true);
+        legacy["retryScope"] = json!({"taskId":"t2","key":"allowTestShell","prior":Value::Null});
+        legacy["error"] = json!("PERMISSION_REQUIRED");
+        legacy["steps"][0]["status"] = json!("done");
         legacy["steps"][1]["status"] = json!("failed");
         legacy["steps"][1]["blockedNeed"] = json!("testShell");
         legacy["steps"][1]["blockedReason"] = json!("tool");
@@ -3995,14 +4020,19 @@ mod tests {
         let blocked_task = json!({
             "id": "t2",
             "agent": "claude",
-            "status": "blocked",
+            "status": "error",
             "blockedReason": "tool",
             "blockedNeed": "testShell"
         });
         renew_task_access(&live_room, &mut legacy, &blocked_task, root, false).unwrap();
-        assert_eq!(legacy["retryScope"]["key"], "allowTestShell");
+        assert!(legacy["retryScope"].is_null());
         assert_eq!(legacy["nativeAccess"]["allowTestShell"], true);
         assert_eq!(legacy["nativeAccess"]["fullAccess"], false);
         assert_eq!(legacy["nativeAccess"]["isolated"], true);
+        live_room["nativeRun"] = legacy.clone();
+        for idx in [0, 1] {
+            let step_opts = options(&live_room, &legacy["steps"][idx], root, true);
+            assert!(step_opts.test_shell && !step_opts.full_access);
+        }
     }
 }
