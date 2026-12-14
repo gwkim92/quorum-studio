@@ -106,55 +106,172 @@ fn turn(r: &mut Value, text: &str) -> Value {
     n
 }
 #[test]
-fn short_continuations_recover_a_misrouted_user_instruction_only_in_its_local_scope() {
+fn wording_never_selects_an_action_or_grants_a_writer() {
     let mut base = room();
     base["nativeClassicAccess"] =
         json!({"roomId":"r","workspace":"/project","fullAccess":true,"allowTestShell":true});
-    let previous = json!({"id":"reply","classic":true,"mode":"discuss","requestedMode":"auto",
+    base["nativeRun"] = json!({"id":"reply","classic":true,"mode":"discuss","requestedMode":"auto",
         "status":"done","autoReason":"default","autoFallback":"invalid","projectRevision":3,"write":false});
-    base["nativeRun"] = previous.clone();
-    base["history"] = json!([previous]);
-    base["history"][0]["id"] = json!("original");
     base["messages"] = json!([
         {"author":"user","runId":"original","text":"그래 해결해"},
-        {"author":"user","runId":"original","text":"문제의 원인부터 찾아줘","steering":true},
+        {"author":"user","runId":"original","text":"hidden-instruction","hidden":true},
         {"author":"codex","runId":"original","text":"읽기 전용입니다."},
         {"author":"user","runId":"reply","text":"진행"},
         {"author":"codex","runId":"reply","text":"이번 단계는 읽기 전용입니다."}
     ]);
-    for text in ["진행", "계속", "그래 계속 진행!", "이어서 진행", "go ahead"] {
+    for text in [
+        "진행",
+        "계속해",
+        "ㄱㄱ",
+        "이대로 마저 부탁해",
+        "Explica primero",
+        "아까 얘기한 방식이면 좋겠어",
+        "이걸 어떻게 해결해?",
+        "‘수정하지 마’ 문구를 지워 줄래?",
+        "수정하지 말고 확인만 해줘",
+        "왜 쓰기 금지야?",
+        "계획만",
+        "그래 해결해",
+    ] {
         let mut r = base.clone();
         let n = turn(&mut r, text);
-        assert_eq!(n["mode"], "work", "{text}");
-        assert_eq!(n["write"], true);
-        assert_eq!(n["priorRequest"], "그래 해결해");
-        assert_eq!(n["carriedFrom"], "reply");
-        assert_eq!(n["steps"][0]["role"], "plan");
+        assert_eq!(n["deciding"], true, "{text}");
+        assert_eq!(n["write"], false);
+        assert_eq!(n["requiresEdit"], false);
+        assert_eq!(n["steps"][0]["role"], "decide");
         assert_eq!(n["steps"][0]["write"], false);
+        assert!(n["nativeAccess"].is_null());
+        assert!(n["action"].is_null());
+        assert_eq!(
+            offered(&n),
+            vec![
+                "answer",
+                "ask",
+                "resume",
+                "consult",
+                "consensus",
+                "plan",
+                "work",
+                "team"
+            ]
+        );
+        let st = &n["steps"][0];
+        let history = context(&r, st, crate::studio::context(&r, st));
+        assert!(history.contains("그래 해결해"));
+        assert!(!history.contains("hidden-instruction"));
+        decision(
+            &mut r,
+            0,
+            r#"{"action":"answer","write":false,"message":"answer"}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert_eq!(r["nativeRun"]["action"], "answer");
     }
-    for (path, value) in [
-        ("/nativeClassicAccess/fullAccess", json!(false)),
-        ("/nativeClassicAccess/roomId", json!("stale")),
-        ("/nativeClassicAccess/workspace", json!("/other")),
-        ("/history/0/projectRevision", json!(2)),
-        ("/messages/0/author", json!("codex")),
-        ("/messages/0/text", json!("변경하지 말고 검토만 해줘")),
-        ("/messages/1/text", json!("수정하지 말고 분석만 해줘")),
-        ("/nativeRun/status", json!("failed")),
+}
+
+#[test]
+fn a_task_decision_cannot_switch_sessions_or_publish_a_private_reply() {
+    let project = Path::new("/project");
+    let mut r = room();
+    let body = json!({"text":"같은 방식으로","mode":"auto","taskId":"task"});
+    let mut n = prepare(&r, &body, true, project).unwrap();
+    automatic_turn::arm(&r, &mut n, &body, true, project).unwrap();
+    assert_eq!(offered(&n), vec!["answer", "ask", "resume"]);
+    n["id"] = json!("new");
+    r["nativeRun"] = n;
+    decision(
+        &mut r,
+        0,
+        r#"{"action":"resume","taskId":"unknown","write":true}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r["nativeRun"]["deciding"], true);
+    decision(
+        &mut r,
+        0,
+        r#"{"action":"answer","message":"private","write":false}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r["tasks"][0]["messages"][0]["text"], "private");
+    assert!(rows(&r["messages"]).is_empty());
+}
+
+#[test]
+fn action_and_write_intent_must_agree_and_invalid_responses_never_create_tasks() {
+    for bad in [
+        json!({"action":"work","write":false,"tasks":[{"agent":"codex","phase":"implement","title":"x","instruction":"x"}]}),
+        json!({"action":"team","write":false}),
+        json!({"action":"answer","write":true,"message":"x"}),
+        json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x"}]}),
     ] {
-        let mut r = base.clone();
-        *r.pointer_mut(path).unwrap() = value;
-        assert_eq!(turn(&mut r, "진행")["write"], false, "{path}");
+        let mut r = room();
+        turn(&mut r, "마저 부탁합니다");
+        decision(&mut r, 0, &bad.to_string(), None).unwrap();
+        assert!(r["nativeRun"]["decisionRetry"].is_string());
+        assert_eq!(
+            decision(&mut r, 0, &bad.to_string(), None),
+            Err("INVALID_RESPONSE")
+        );
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert_eq!(rows(&r["tasks"]).len(), 1);
+        assert_eq!(rows(&r["messages"]).len(), 1);
     }
-    for text in [
-        "진행?",
-        "진행 상황",
-        "계속 읽기전용이라는데?",
-        "진행은 보류",
-        "‘진행’",
-    ] {
-        assert_eq!(turn(&mut base.clone(), text)["write"], false, "{text}");
+}
+
+#[test]
+fn explicit_write_limits_apply_before_commands_and_auto_decisions() {
+    for text in ["/ship", "/heal-ci"] {
+        assert_eq!(
+            prepare(
+                &room(),
+                &json!({"mode":"auto","text":text,"write":false}),
+                true,
+                Path::new("/project")
+            ),
+            Err("EDIT_DISABLED")
+        );
     }
+    assert_eq!(
+        prepare(
+            &room(),
+            &json!({"mode":"auto","text":"anything","write":"true"}),
+            true,
+            Path::new("/project")
+        ),
+        Err(INVALID)
+    );
+}
+
+#[test]
+fn isolated_question_ends_before_checkout_and_late_steering_keeps_review() {
+    let mut r = room();
+    r["nativeRun"] = json!({"classic":true,"id":"a","mode":"team","isolated":true,"write":true,"requiresEdit":true,
+        "steps":[{"stepId":"plan","agent":"codex","role":"plan","status":"running","write":false}]});
+    ask_plan(
+        &mut r,
+        0,
+        r#"{"message":"clarify","questions":["which?"]}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r["nativeRun"]["awaitingReply"], true);
+    assert_eq!(r["nativeRun"]["isolated"], false);
+    assert_eq!(r["nativeRun"]["write"], false);
+    r["nativeRun"] = json!({"classic":true,"id":"b","coordinator":"codex","mode":"work","isolated":true,"write":true,
+        "steeringQueue":["상태는?"],"steps":[
+        {"stepId":"edit","role":"work","agent":"codex","write":true,"status":"done","dependsOn":[]},
+        {"stepId":"review","role":"review","agent":"claude","write":false,"status":"done","dependsOn":["edit"]}]});
+    assert!(follow_steering(&mut r["nativeRun"]).unwrap());
+    r["nativeRun"]["steps"][2]["status"] = json!("running");
+    steer_decision(&mut r, 2, r#"{"message":"report","write":false}"#, None).unwrap();
+    let steps = rows(&r["nativeRun"]["steps"]);
+    assert_eq!(steps[3]["role"], "review");
+    assert_eq!(steps[3]["agent"], "claude");
+    assert_eq!(coordinator::ready(steps).unwrap(), vec![3]);
 }
 
 fn ensure_strict(v: &Value) {
@@ -201,7 +318,7 @@ fn all_nine_coordinator_actions_validate_before_scheduling() {
         assert_eq!(n["steps"][0]["role"], "decide");
         assert_eq!(n["steps"][0]["write"], false);
         ensure_strict(&reply::schema(&n, &n["steps"][0]).unwrap());
-        let d = json!({"action":action,"message":"답변","tasks":[item],"consultations":[{"agent":"claude","question":"변경 범위는?"}],"questions":["어떤 문서인가요?"],"questionOptions":[["A","B"]],"taskId":"task","planTaskIds":["a"],"write":false,"computerUse":false});
+        let d = json!({"action":action,"message":"답변","tasks":[item],"consultations":[{"agent":"claude","question":"변경 범위는?"}],"questions":["어떤 문서인가요?"],"questionOptions":[["A","B"]],"taskId":"task","planTaskIds":["a"],"write":matches!(action,"work"|"team"|"approve"),"computerUse":false});
         decision(&mut r, 0, &d.to_string(), None).unwrap();
         let n = &r["nativeRun"];
         assert_eq!(n["action"], action, "{n}");
@@ -227,16 +344,23 @@ fn all_nine_coordinator_actions_validate_before_scheduling() {
 fn no_forged_authority_or_pending_transfer_approval() {
     for text in ["문서를 수정하지 마", "수정해도 될까요?", "검토만 해줘"] {
         let mut r = room();
-        let n = turn(&mut r, text);
-        assert!(!automatic_turn::offered(&n).contains(&"work"));
-        decision(&mut r,0,r#"{"action":"work","message":"응답","tasks":[{"agent":"claude","stepId":"q","title":"실행","instruction":"실행","write":true}]}"#,None).unwrap();
+        let b = json!({"text":text,"mode":"auto","write":false});
+        let root = Path::new("/project");
+        let mut n = prepare(&r, &b, true, root).unwrap();
+        automatic_turn::arm(&r, &mut n, &b, true, root).unwrap();
+        assert!(!offered(&n).contains(&"work"));
+        r["nativeRun"] = n;
+        decision(&mut r,0,r#"{"action":"work","write":true,"message":"응답","tasks":[{"agent":"claude","stepId":"q","title":"실행","instruction":"실행","phase":"implement"}]}"#,None).unwrap();
         assert_eq!(r["nativeRun"]["write"], false);
         assert_eq!(rows(&r["tasks"]).len(), 1);
     }
     let mut r = room();
     r["plan"] = json!({"id":"pending","workspace":"/project","transfer":{},"status":"pending"});
     let n = turn(&mut r, "승인");
-    assert!(!automatic_turn::offered(&n).contains(&"approve"));
+    for blocked in ["approve", "work", "team"] {
+        assert!(!offered(&n).contains(&blocked));
+    }
+    assert_eq!(n["resumable"][0]["canEdit"], false);
 }
 
 #[test]
@@ -472,12 +596,25 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     n["steps"][3]["status"] = json!("done");
     n["steeringQueue"] = json!(["문서를 수정해줘"]);
     assert!(follow_steering(&mut n).unwrap());
+    assert_eq!(n["steps"][4]["write"], false);
+    assert_eq!(n["steps"][4]["role"], "steer");
+    n["steps"][4]["status"] = json!("running");
+    let mut r = json!({"nativeRun":n,"messages":[]});
+    steer_decision(&mut r, 4, r#"{"write":true,"message":"문서 변경"}"#, None).unwrap();
+    let n = &mut r["nativeRun"];
     assert_eq!(n["steps"][4]["write"], true);
     assert_eq!(n["steps"][5]["role"], "review");
+    n["steps"][4]["status"] = json!("done");
+    n["steps"][5]["status"] = json!("done");
     n["steeringQueue"] = json!(["고치지 말고 검토만 해줘"]);
-    assert!(follow_steering(&mut n).unwrap());
+    assert!(follow_steering(n).unwrap());
     assert_eq!(n["steps"][6]["write"], false);
-    assert!(!follow_steering(&mut n).unwrap());
+    n["steps"][6]["status"] = json!("running");
+    steer_decision(&mut r, 6, r#"{"write":false,"message":"검토 결과"}"#, None).unwrap();
+    assert_eq!(r["messages"][1]["text"], "검토 결과");
+    let n = &mut r["nativeRun"];
+    assert_eq!(n["steps"][6]["status"], "done");
+    assert!(!follow_steering(n).unwrap());
     assert_eq!(n["steerClosed"], true);
     assert_eq!(
         verification_verdict("버튼 2개가 잘립니다.\nSHIP_VERDICT FIX", true),

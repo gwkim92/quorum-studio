@@ -790,7 +790,7 @@ impl Studio {
                     Vec::new()
                 };
                 let plan = if automatic {
-                    coordinator::start(text, &pool, write)?
+                    coordinator::start(&pool, write)?
                 } else {
                     steps(&body, write)?
                 };

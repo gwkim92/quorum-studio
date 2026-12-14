@@ -53,7 +53,6 @@ pub(crate) struct Local {
     shell: bool,
     room_gh: bool,
     reports: Reports,
-    deciding: bool,
     direct: bool,
     memory: bool,
     continued: bool,
@@ -114,8 +113,7 @@ impl Local {
                 && current["ghAccount"]
                     .as_str()
                     .is_some_and(crate::accounts::valid_gh),
-            reports: Reports::default(),
-            deciding,
+            reports: Reports::new(deciding.then_some(run)),
             direct,
             memory,
             continued: false,
@@ -163,8 +161,8 @@ impl Local {
                 "kind":{"type":"string","enum":["message","question","task","reply","result"]},"text":{"type":"string","maxLength":4000},
                 "paths":{"type":"array","maxItems":6,"items":{"type":"string"}}}}}));
         }
-        if self.deciding || self.direct {
-            tools.extend(protocol::tools(self.deciding));
+        if self.reports.deciding() || self.direct {
+            tools.extend(protocol::tools(&self.reports));
         }
         if self.memory {
             tools.push(protocol::memory_tool());
@@ -227,7 +225,9 @@ impl Local {
             terminal
                 .agent_call(&self.app, room, self.index, &self.project, name, args)
                 .await?
-        } else if (self.deciding || self.direct) && protocol::allowed(self.deciding, name) {
+        } else if (self.reports.deciding() || self.direct)
+            && protocol::allowed(self.reports.deciding(), name)
+        {
             if name == "quorum_request_permission" {
                 let key = args["capability"].as_str().ok_or("INVALID_INPUT")?;
                 if key != "userAction" && self.continued {

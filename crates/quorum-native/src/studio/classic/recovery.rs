@@ -84,6 +84,7 @@ pub(super) fn check_named(
 fn eligible(s: &Studio, r: &Value, n: &Value) -> bool {
     n["classic"] == true
         && n["discover"] == true
+        && n["mayEdit"] != true
         && match n["mode"].as_str() {
             Some("discuss" | "plan" | "consensus") => {
                 n["write"] == false && n["requiresEdit"] == false
@@ -473,6 +474,10 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let app = Studio::open(data.path(), project.path(), true, None).unwrap();
         let s = app.lock().unwrap();
+        let mut draft = request(&s);
+        draft["nativeRun"]["deciding"] = json!(true);
+        draft["nativeRun"]["mayEdit"] = json!(true);
+        assert!(!eligible(&s, &draft, &draft["nativeRun"]));
         for mode in ["work", "team"] {
             let mut r = request(&s);
             let mut n = r["nativeRun"].take();

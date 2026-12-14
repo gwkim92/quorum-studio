@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
-mod auto_directive;
 mod automatic_turn;
 mod checks;
 mod inspection;
@@ -22,7 +21,9 @@ mod reply;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
-pub(crate) use automatic_turn::decision;
+#[cfg(test)]
+use automatic_turn::decision;
+pub(crate) use automatic_turn::{commit_decision, offered};
 #[cfg(test)]
 use checks::verification_verdict;
 pub(crate) use checks::{hooks, project_hooks, quality_repair, review_decision, review_diff};
@@ -631,108 +632,6 @@ fn check_deps(room: &Value, t: &Value) -> Result<()> {
     coordinator::ready(&graph).map(|_| ()).map_err(|_| PENDING)
 }
 
-pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static str, &'static str) {
-    let normalized = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    let clean = normalized.replace(' ', "");
-    let contains = |tokens: &[&str]| tokens.iter().any(|s| clean.contains(s));
-    if contains(&["계획만", "플랜만", "작업목록만", "planonly"]) {
-        return if pending {
-            ("discuss", "read-only")
-        } else {
-            ("plan", "plan-cue")
-        };
-    }
-    if !pending
-        && contains(&[
-            "계획세워",
-            "계획을세워",
-            "계획작성",
-            "작업계획",
-            "플랜짜",
-            "계획부터",
-            "makeaplan",
-        ])
-    {
-        return ("plan", "plan-cue");
-    }
-    if !can_edit
-        || auto_directive::question_or_negation(&normalized)
-        || contains(&[
-            "하지마",
-            "하지말",
-            "금지",
-            "읽기만",
-            "읽기전용",
-            "설명만",
-            "확인만",
-            "진단만",
-            "의견만",
-            "리뷰만",
-            "점검만",
-            "편집없이",
-            "수정하면안",
-            "변경하면안",
-            "수정없이",
-            "변경없이",
-            "검토만",
-            "분석만",
-            "조사만",
-            "검토해",
-            "검토해줘",
-            "가능해",
-            "말했",
-            "하라고",
-            "해라고",
-            "말고",
-            "알려",
-            "readonly",
-            "read-only",
-            "donot",
-            "don't",
-            "never",
-            "without",
-            "\"",
-            "'",
-            "\x60",
-            "“",
-            "”",
-            "‘",
-            "’",
-            "「",
-            "」",
-            "『",
-            "』",
-        ])
-    {
-        return ("discuss", "read-only");
-    }
-    let last = normalized
-        .split_whitespace()
-        .last()
-        .unwrap_or_default()
-        .trim_end_matches(['.', '!']);
-    if auto_directive::korean(&clean)
-        || [
-            "fix ",
-            "implement ",
-            "create ",
-            "add ",
-            "update ",
-            "refactor ",
-        ]
-        .iter()
-        .any(|s| normalized.starts_with(s))
-            && !last.is_empty()
-    {
-        return ("work", "directive");
-    }
-    ("discuss", "default")
-}
-
 fn continuation_candidates<'a>(
     room: &'a Value,
     text: &str,
@@ -794,6 +693,9 @@ fn prepare_turn(
         .get("mode")
         .map_or(Some("auto"), Value::as_str)
         .ok_or(INVALID)?;
+    if body.get("write").is_some_and(|v| !v.is_boolean()) {
+        return Err(INVALID);
+    }
     let mut mode = requested;
     let mut text = input(body, "text", 9000)?;
     let mut preset = body["preset"].as_str().unwrap_or("general");
@@ -904,13 +806,10 @@ fn prepare_turn(
     if named.iter().any(|a| !pool.contains(a)) {
         return Err("INVALID_AGENTS");
     }
+    // Explicit discussion mode keeps its read-only task picker. Ordinary
+    // auto turns (including a single mention) are routed by the coordinator.
     if target.is_none()
-        && (mode == "discuss"
-            || mode == "auto"
-                && (named.len() == 1
-                    || demo
-                    || room["nativeRun"]["mode"] == "team"
-                        && room["nativeRun"]["awaitingReply"] == true))
+        && mode == "discuss"
         && ["이어서", "이어가", "이전 작업", "continue", "resume"]
             .iter()
             .any(|k| text.to_lowercase().contains(k))
@@ -922,16 +821,12 @@ fn prepare_turn(
             return Err("AMBIGUOUS_TASK");
         }
     }
-    let mut reason = "";
     if mode == "auto" {
-        (mode, reason) = automatic(
-            text,
-            demo || (edits && room["workspace"] != ""),
-            room["plan"]["status"] == "pending" || target.is_some(),
-        );
+        // No execution authority at preparation. Only a validated decision
+        // can promote a local request. Remote and demo turns stay read-only.
+        mode = "discuss";
     }
-    // Text classification may request an editable plan but cannot grant
-    // edits. A real write requires an explicit action or approval.
+    // A project command may propose a plan but cannot grant itself edits.
     if requested == "auto" && matches!(mode, "work" | "team") && body["write"] != true && !demo {
         mode = if target.is_none() && room["plan"]["status"] != "pending" {
             "plan"
@@ -951,6 +846,9 @@ fn prepare_turn(
         return Err("WORKTREE_GRANT");
     }
     let write = matches!(mode, "work" | "team" | "ship" | "heal-ci");
+    if write && body["write"] == false {
+        return Err("EDIT_DISABLED");
+    }
     if mode == "plan" && room["plan"]["status"] == "pending" {
         return Err("STALE_PLAN");
     }
@@ -1071,7 +969,6 @@ fn prepare_turn(
         && command.is_none_or(|cmd| cmd.mode.is_empty() || cmd.mode == "auto" || cmd.mode != mode)
     {
         n["requestedMode"] = json!("auto");
-        n["autoReason"] = json!(reason);
     }
     if mode == "heal-ci" {
         n["ghAccount"] = room["ghAccount"].clone();
@@ -1110,6 +1007,9 @@ fn step(id: &str, agent: &str, role: &str, note: &str, deps: &[String], write: b
 pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
     let lead = pool.first().ok_or("INVALID_AGENTS")?;
     if n["deciding"] == true {
+        if let Some(tasks) = n["resumable"].as_array_mut() {
+            tasks.retain(|t| pool.iter().any(|p| t["agent"] == p.as_str()));
+        }
         n["coordinator"] = json!(lead);
         n["steps"] = json!([step(
             "decide",
@@ -1119,6 +1019,9 @@ pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
             &[],
             false
         )]);
+        if n["target"].is_string() {
+            n["steps"][0]["taskId"] = n["target"].clone();
+        }
         return Ok(());
     }
     let mut plan = Vec::new();
@@ -1605,7 +1508,10 @@ fn selected(room: &Value, body: &Value) -> Result<Vec<Value>> {
         } else {
             agent
         };
-        if matches!(id, "plan" | "final-review") || id.starts_with("repair") {
+        if matches!(id, "plan" | "final-review")
+            || id.starts_with("repair")
+            || id.starts_with("steer-")
+        {
             return Err("INVALID_PLAN");
         }
         let mut st = step(
@@ -1861,12 +1767,21 @@ pub(super) fn retry(
     let mut retry_shell = None;
     if action == "retry-task" {
         let t = task(r, &body["taskId"])?.clone();
-        if !matches!(
-            t["status"].as_str(),
-            Some("error" | "blocked" | "unverified" | "stopped")
-        ) || !rows(&n["steps"])
-            .iter()
-            .any(|st| st["taskId"] == body["taskId"] && st["status"] != "done")
+        let retry_decision = n["deciding"] == true
+            && n["target"] == body["taskId"]
+            && rows(&n["steps"]).iter().any(|st| {
+                st["role"] == "decide"
+                    && st["taskId"] == body["taskId"]
+                    && matches!(st["status"].as_str(), Some("failed" | "stopped"))
+            });
+        if (!retry_decision
+            && !matches!(
+                t["status"].as_str(),
+                Some("error" | "blocked" | "unverified" | "stopped")
+            ))
+            || !rows(&n["steps"])
+                .iter()
+                .any(|st| st["taskId"] == body["taskId"] && st["status"] != "done")
         {
             return Err("STALE_RUN");
         }
@@ -1936,6 +1851,11 @@ pub(super) fn retry(
     n.as_object_mut()
         .ok_or("INVALID_STORE")?
         .shift_remove("rollback");
+    if n["deciding"] == true {
+        n.as_object_mut()
+            .ok_or("INVALID_STORE")?
+            .shift_remove("decisionRetry");
+    }
     n["retry"] = json!(true);
     let mcp = n["mcp"].as_str().map(String::from);
     let result = submit(s, shared, next, id, n, &json!({}), mcp)?;
@@ -2033,6 +1953,10 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         "TASK_UNVERIFIED" => (
             "unknown",
             "작업 완료를 확인하지 못했습니다. 작업 결과를 검토하세요.",
+        ),
+        "INVALID_RESPONSE" => (
+            "unknown",
+            "참여자의 응답 형식을 확인할 수 없어 실행을 중단했습니다.",
         ),
         "INVALID_PLAN" => (
             "approval",
@@ -2328,6 +2252,11 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
     let n = &room["nativeRun"];
     if n["classic"] != true || n["demo"] == true || n["automationId"].is_string() {
         return agent::Options {
+            output_schema: if n["classic"] == true && st["role"] == "decide" {
+                reply::schema(n, st)
+            } else {
+                None
+            },
             isolate_gh: rooms::has_gh_account(room),
             ..Default::default()
         };
@@ -2594,7 +2523,7 @@ pub(crate) fn prompt(n: &Value, st: &Value, base: &mut String) {
     }
 }
 pub(crate) fn protocol_step(n: &Value, st: &Value) -> bool {
-    st["role"] == "decide"
+    matches!(st["role"].as_str(), Some("decide" | "steer"))
         || n["mode"] == "consensus"
             && st["stepId"]
                 .as_str()
@@ -2720,14 +2649,7 @@ pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
         return Ok(false);
     }
     let lead = input(n, "coordinator", 12)?.to_owned();
-    let can_write = n["write"] == true
-        && n["computerUse"] != true
-        && n["mode"] != "consensus"
-        && rows(&n["steeringQueue"])
-            .iter()
-            .filter_map(Value::as_str)
-            .all(|text| !matches!(automatic(text, true, false).1, "read-only" | "plan-cue"));
-    let isolated = n["isolated"] == true;
+    let can_write = n["write"] == true && n["computerUse"] != true && n["mode"] != "consensus";
     let steps = array(&mut n["steps"])?;
     let key = format!("steer-{}", turn + 1);
     let last = steps.last().ok_or("INVALID_PLAN")?;
@@ -2740,37 +2662,78 @@ pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
     let mut st = step(
         &key,
         owner,
-        "work",
-        "개입 지시를 기존 범위 안에서 반영하고 결과와 남은 조치를 알려 주세요.",
+        if writer.is_some() { "steer" } else { "work" },
+        "추가 요청의 범위 안에서 답변하세요.",
         &[input(last, "stepId", 40)?.to_owned()],
-        writer.is_some(),
+        false,
     );
     if let Some(w) = writer {
-        st["taskId"] = w["taskId"].clone();
+        st["priorTask"] = w["taskId"].clone();
+        st["reviewer"] = steps
+            .iter()
+            .rev()
+            .find(|s| s["role"] == "review")
+            .unwrap_or(last)["agent"]
+            .clone();
     }
-    let review = if writer.is_some() || isolated {
-        Some(step(
-            &format!("steer-check-{}", turn + 1),
-            last["agent"].as_str().unwrap_or(&lead),
-            "review",
-            "추가 지시가 제대로 반영되었는지 검증하세요.",
-            &[key],
-            false,
-        ))
-    } else {
-        None
-    };
-    let editing = writer.is_some();
     steps.push(st);
-    if let Some(review) = review {
-        steps.push(review);
-    }
-    if editing {
-        n["verification"] = Value::Null;
-        n["quality"] = Value::Null;
-    }
     n["steerTurns"] = json!(turn + 1);
     Ok(true)
+}
+
+// Only the same previously admitted writer may continue, and only after a
+// read-only decision on the new user input. Reuse the original review gate.
+pub(crate) fn steer_decision(
+    room: &mut Value,
+    index: usize,
+    raw: &str,
+    usage: Option<Value>,
+) -> Result<()> {
+    let d = reply::decode(raw);
+    let write = d["write"].as_bool().ok_or("INVALID_RESPONSE")?;
+    let text = input(&d, "message", 48000).map_err(|_| "INVALID_RESPONSE")?;
+    let n = &mut room["nativeRun"];
+    if n["write"] != true
+        || n["steps"][index]["role"] != "steer"
+        || n["steps"][index]["status"] != "running"
+    {
+        return Err("STALE_RUN");
+    }
+    let mut row = message(input(&n["steps"][index], "agent", 12)?, text);
+    row["runId"] = n["id"].clone();
+    row["nativeBatch"] = n["batch"].clone();
+    row["nativeStep"] = n["steps"][index]["stepId"].clone();
+    if let Some(usage) = usage {
+        row["nativeUsage"] = usage;
+    }
+    let isolated = n["isolated"] == true;
+    let st = &mut n["steps"][index];
+    if write || isolated {
+        let key = input(st, "stepId", 40)?.to_owned();
+        let review = step(
+            &format!("{key}-check"),
+            input(st, "reviewer", 12)?,
+            "review",
+            "추가 지시가 제대로 반영되었는지 검증하세요.",
+            std::slice::from_ref(&key),
+            false,
+        );
+        array(&mut n["steps"])?.push(review);
+    }
+    let st = &mut n["steps"][index];
+    if write {
+        st["role"] = json!("work");
+        st["status"] = json!("waiting");
+        st["instruction"] = json!("추가로 요청한 변경만 기존 범위 안에서 반영하고 검증하세요.");
+        st["taskId"] = st["priorTask"].clone();
+        st["write"] = json!(true);
+        n["verification"] = Value::Null;
+        n["quality"] = Value::Null;
+    } else {
+        st["status"] = json!("done");
+    }
+    array(&mut room["messages"])?.push(row);
+    sync(room)
 }
 
 fn list(value: &Value) -> Vec<String> {
@@ -3048,7 +3011,9 @@ fn bind_settings(
         return Ok(());
     }
     let command = Some(rooms::verification(room)).filter(|v| local && !v.is_empty());
-    if n["retry"] == true {
+    // Retrying the decision is still a first admission for its writer.
+    // commit_decision compares the original permission snapshot first.
+    if n["retry"] == true && n["decisionScope"].is_null() {
         if !n["nativeAccess"].is_null()
             && (!local || n["nativeAccess"] != current_access(room, n, project))
         {
@@ -3226,7 +3191,7 @@ mod tests {
         }
         assert_eq!(
             request(&r, json!({"text":"고쳐줘"})).unwrap()["mode"],
-            "plan"
+            "discuss"
         );
         assert_eq!(
             request(&r, json!({"text":"고쳐줘","mode":"work"})).unwrap()["write"],
