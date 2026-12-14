@@ -1,4 +1,18 @@
-# Rust 개발 사본 검증 기록
+# Rust 개발 사본의 통합 전 검증 기록
+
+아래 입력과 결과는 개발 사본의 최초 검토 시점에 한정된다. 통합 전 코드는 `e33f83a`에 보존했다. 이후 `c2acc18`까지의 수정과 추가 회귀 검사를 통합했으므로 현재 체크아웃에는 아래 해시를 적용하지 않는다. 현재 버전은 저장소 루트에서 다음과 같이 검증한다.
+
+```sh
+unset QUORUM_DATA_DIR HABLYU_DATA_DIR
+npm ci --ignore-scripts
+npm test -- --test-concurrency=3
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+npm run test:rust
+# Chrome을 설치한 macOS에서 임시 프로필로 실행
+npm run test:rust:ui
+QUORUM_TEST_PRIVATE_CHROME=1 node --test --test-name-pattern='private Chrome opens' scripts/rust-classic-browser-checks.mjs
+```
 
 2026-12-14 KST · macOS · 기준 커밋 `ab5793c`에 아래 미커밋 소스가 적용된 상태. Node v22.22.3, Cargo 1.95.0. 이 기록은 독립 검토 전에 로컬에서 실행한 결과다.
 

@@ -445,6 +445,182 @@ esac
   assert.equal(readFileSync(join(workspace,'changes.log'),'utf8').trim().split('\n').length,3);
 });
 
+test('Antigravity negotiates effort after model selection and sends each question once', async t => {
+  const {home, projects, start} = fixture(t);
+  const workspace = projects[0].root;
+  const name = 'ACP';
+  writeFileSync(join(home, 'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync} = require('node:fs');
+const {createInterface} = require('node:readline');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const level = {id:'thought_level', options:[{value:'high'}]};
+let model;
+createInterface({input:process.stdin}).on('line', line => {
+  const {id, method, params:p} = JSON.parse(line);
+  appendFileSync('events', (p.configId ? p.configId + '=' + p.value : method) + '\n');
+  const fail = code => emit({id,error:{code,message:'rejected'}});
+  const reply = result => emit({id,result});
+  if (method === 'initialize') return reply({agentCapabilities:{sessionCapabilities:{resume:{}}}});
+  if (method === 'session/new' || method === 'session/resume') return reply({
+    sessionId:'local', configOptions:[{id:'model',currentValue:'initial'},level],
+    modes:{currentModeId:'default',availableModes:[{id:'plan'}]},
+  });
+  if (p.configId === 'model') {
+    model = p.value;
+    if (model === 'invalid') return fail(-32602);
+    const configOptions = [{id:'model',currentValue:model}];
+    if (model !== 'orchestrator') configOptions.push(level);
+    return reply({configOptions});
+  }
+  if (p.configId === 'thought_level') {
+    if (model === 'quota') return fail(429);
+    if (model !== 'adjustable' || p.value !== 'high') return fail(-32602);
+  }
+  if (method === 'session/prompt') {
+    emit({method:'session/update',params:{sessionId:'local',
+      update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'OK'}}}});
+    return reply({stopReason:'end_turn'});
+  }
+  reply({});
+});`, {mode:0o700});
+  const {classic} = await start();
+  const {id} = await classic('rooms', {body:{name,workspace},status:201});
+  const path = 'rooms/' + id;
+  const events = join(workspace, 'events');
+  async function turn(model, effort, expected = 'done') {
+    writeFileSync(events, '');
+    await classic(path + '/settings', {body:{name, workspace, enabledAgents:['anti'],
+      preferredModels:{anti:model}, preferredEfforts:{anti:effort}}});
+    const {runId} = await classic(path + '/message', {body:{mode:'discuss',text:'@안티 확인'},status:202});
+    const room = await finished(classic, path, runId, expected);
+    assert.equal(room.preferredEfforts.anti, effort);
+    const calls = readFileSync(events,'utf8').trim().split('\n');
+    if (expected === 'done') {
+      assert.equal(room.messages.at(-1).text, 'OK');
+      assert.deepEqual(calls, ['initialize',model === 'orchestrator' ? 'session/new' : 'session/resume','model=' + model,
+        ...(model === 'orchestrator' || effort === 'xhigh' ? [] : ['thought_level=' + effort]),
+        'session/set_mode','session/prompt']);
+    } else {
+      assert.ok(!calls.includes('session/prompt'));
+    }
+    return room;
+  }
+  await turn('orchestrator', 'high');
+  await turn('adjustable', 'high');
+  await turn('adjustable', 'xhigh');
+  await turn('stale', 'high');
+  await turn('invalid', 'high', 'error');
+  const quota = await turn('quota', 'high', 'error');
+  assert.match(quota.run.error, /QUOTA_LIMIT/);
+});
+
+test('Antigravity can continue a read-only discussion after a denied tool without replaying the prompt', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace = projects[0].root;
+  const name = 'ACP permissions';
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync} = require('node:fs');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const sessionId = 'local';
+const reject = {kind:'reject_once',optionId:'deny-1'};
+const allow = {kind:'allow_once',optionId:'allow-1'};
+let prompt;
+function ask(id, kind, options) {
+  const toolCall = {kind,toolCallId:id,rawInput:{CommandLine:'pwd',Cwd:process.cwd()}};
+  emit({method:'session/request_permission',id,params:{sessionId,toolCall,options}});
+}
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,result} = JSON.parse(line);
+  if (method === 'session/new') return emit({id,result:{sessionId,
+    modes:{currentModeId:'default',availableModes:[{id:'plan'}]}}});
+  if (method === 'session/prompt') {
+    appendFileSync('events','prompt\n');
+    prompt = id;
+    return ask('shell','execute',[allow,{kind:'reject_always',optionId:'permanent'},reject]);
+  }
+  if (method) return emit({id,result:{}});
+  appendFileSync('events',JSON.stringify(result.outcome)+'\n');
+  if (id === 'shell') return ask('edit','edit',[allow]);
+  emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',
+    content:{type:'text',text:'읽기 도구로 확인했습니다.'}}}});
+  emit({id:prompt,result:{stopReason:'end_turn'}});
+});
+`, {mode:0o700});
+  const {classic} = await start();
+  const {id} = await classic('rooms',{body:{name,workspace},status:201});
+  const path = 'rooms/' + id;
+  const {runId} = await classic(path+'/message',{body:{mode:'discuss',text:'@안티 코드 검토'},status:202});
+  const room = await finished(classic,path,runId);
+  assert.equal(room.run.write,false);
+  assert.equal(room.messages.at(-1).author,'anti');
+  assert.equal(room.messages.at(-1).text,'읽기 도구로 확인했습니다.');
+  const [prompt,...responses] = readFileSync(join(workspace,'events'),'utf8').trim().split('\n');
+  assert.equal(prompt,'prompt');
+  assert.deepEqual(responses.map(line=>JSON.parse(line)),[
+    {outcome:'selected',optionId:'deny-1'}, {outcome:'cancelled'},
+  ]);
+});
+
+test('Antigravity recovers empty replies and transport warnings after reads without treating CLI errors as answers', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace = projects[0].root;
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync, readFileSync} = require('node:fs');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const scenario = readFileSync('scenario','utf8');
+let count = 0;
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,params} = JSON.parse(line);
+  if (method === 'session/new') return emit({id,result:{sessionId:'first'}});
+  if (method !== 'session/prompt') return emit({id,result:{}});
+  appendFileSync('prompts',JSON.stringify({id,params})+'\n');
+  const update = update => emit({method:'session/update',params:{sessionId:'first',update}});
+  const chunk = text => update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+  ++count;
+  if (count === 2 && ['summary','recover'].includes(scenario)) {
+    chunk('Summary received');
+  } else if (['recover','missing','repeat'].includes(scenario)) {
+    if (scenario !== 'missing') update({sessionUpdate:'tool_call',kind:'read',toolCallId:'r'});
+    chunk('\n⚠ NOT_FOUND (code 404): ');
+    chunk('Requested entity was not found.\n');
+  } else if (scenario === 'quota') {
+    chunk('⚠ RESOURCE_EXHAUSTED (code 429): Limit reached.');
+  } else if (scenario === 'quoted') {
+    chunk('분석 결과\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n예시입니다.');
+  }
+  emit({id,result:{stopReason:scenario === 'cancel' ? 'cancelled' : 'end_turn'}});
+});
+`, {mode:0o700});
+  const {classic} = await start();
+  for (const [scenario, error, attempts] of [
+    ['recover',null,2], ['repeat','PROVIDER_ERROR',2], ['missing','PROVIDER_ERROR',1],
+    ['quota','QUOTA_LIMIT',1], ['quoted',null,1], ['summary',null,2],
+    ['empty','EMPTY_RESPONSE',2], ['cancel','INCOMPLETE',1],
+  ]) {
+    writeFileSync(join(workspace,'scenario'),scenario);
+    writeFileSync(join(workspace,'prompts'),'');
+    const {id} = await classic('rooms',{body:{name:scenario,workspace},status:201});
+    const path = 'rooms/' + id;
+    const {runId} = await classic(path+'/message',{body:{mode:'discuss',text:'@안티 original-check'},status:202});
+    const room = await finished(classic,path,runId,error ? 'error' : 'done');
+    const prompts = readFileSync(join(workspace,'prompts'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
+    assert.equal(prompts.length,attempts,scenario);
+    assert.equal(prompts[0].params.sessionId,'first');
+    assert.match(prompts[0].params.prompt[0].text,/original-check/);
+    if (prompts.length === 2) {
+      assert.notEqual(prompts[0].id,prompts[1].id);
+      assert.equal(prompts[1].params.sessionId,'first');
+      assert.doesNotMatch(prompts[1].params.prompt[0].text,/original-check/);
+      assert.equal(prompts[1].params.prompt.length,1);
+    }
+    if (error) {
+      assert.equal(room.run.error,error);
+      assert.ok(!room.messages.some(m => m.author === 'anti' && !m.error));
+    } else if (scenario === 'quoted') assert.match(room.messages.at(-1).text,/예시입니다/);
+    else assert.equal(room.messages.at(-1).text,'Summary received');
+  }
+});
+
 test('a folderless room can discuss in an empty directory and cannot plan or write', async t => {
   const {home,projects,start,config}=fixture(t);
   for(const {root} of projects) writeFileSync(join(root,'.project-marker'),'private');

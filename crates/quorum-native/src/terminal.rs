@@ -421,21 +421,52 @@ async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal, id: Uuid, output
     }
 }
 
-// Recognize data arguments only for simple commands. Unknown launchers,
-// shell substitutions and chains still go through the wrapper check.
+// Only known simple commands have data-only operand positions. A test name,
+// path or ref can be "gh", but a launcher, shell chain or executable option
+// must never qualify just because some other argument looks like data.
 fn gh_is_data(command: &str) -> bool {
     if command.contains([';', '&', '|', '(', ')', '`', '<', '>', '\n']) {
         return false;
     }
-    let mut words = command.split_ascii_whitespace();
-    match words.next() {
-        Some("cargo") => words.next() == Some("test"),
-        Some("git") => matches!(
-            words.next(),
-            Some("commit" | "grep" | "log" | "show" | "diff" | "status" | "ls-files")
+    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
+    let has_option = |args: &[&str], options: &[&str]| {
+        args.iter().any(|word| {
+            let name = word.split_once('=').map_or(*word, |(name, _)| name);
+            options.contains(&name)
+        })
+    };
+    match words.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "test", "--", ..]
+        | ["npm" | "pnpm" | "yarn" | "bun", "run", "test", "--", ..] => true,
+        ["node", "--test", args @ ..] => !has_option(
+            args,
+            &[
+                "-e",
+                "--eval",
+                "-r",
+                "--require",
+                "--import",
+                "--loader",
+                "--experimental-loader",
+                "--run",
+            ],
         ),
-        Some("rg") => !words.any(|word| word == "--pre" || word.starts_with("--pre=")),
-        Some("ls" | "echo" | "printf" | "grep" | "cat" | "head" | "tail" | "wc") => true,
+        ["pytest", args @ ..] | ["python" | "python3", "-m", "pytest", args @ ..] => {
+            !has_option(args, &["-p", "--pdbcls"])
+        }
+        ["cargo", "test", args @ ..] => !has_option(args, &["--config"]),
+        ["rg", args @ ..] => !has_option(args, &["--pre"]),
+        [
+            "git",
+            "add" | "checkout" | "switch" | "branch" | "commit" | "grep" | "log" | "show" | "diff"
+            | "status" | "ls-files",
+            ..,
+        ]
+        | [
+            "cd" | "mkdir" | "ls" | "stat" | "echo" | "printf" | "grep" | "cat" | "head" | "tail"
+            | "wc",
+            ..,
+        ] => true,
         _ => false,
     }
 }
@@ -577,10 +608,23 @@ mod tests {
     #[test]
     fn scoped_gh_keeps_ordinary_arguments_in_the_isolated_shell() {
         for command in [
+            "npm test -- gh",
+            "npm test -- --grep=gh",
+            "npm run test -- --grep 'gh'",
+            "node --test --test-name-pattern=gh",
+            "node --test tests/gh",
+            "pytest -k gh",
+            "python3 -m pytest -k 'gh'",
             "cargo test gh",
             "rg gh crates/",
             "rg --pretty gh crates/",
             r#"git commit -m "fix gh""#,
+            "git checkout gh",
+            "git add docs/gh",
+            "git switch -c gh",
+            "cd gh",
+            "mkdir -p docs/gh",
+            "mkdir gh",
             "ls docs/gh",
             "printf '%s' gh",
         ] {
@@ -611,8 +655,19 @@ mod tests {
             "command gh run list",
             "sh -c 'gh pr list'",
             "xargs gh pr view",
+            "npm exec -- gh pr list",
+            "npm test --script-shell=gh",
+            "node --test --require gh",
+            "node -e 'gh pr list'",
+            "pytest -p gh",
+            "cargo test --config target.test.runner=gh",
+            "git rebase --exec gh",
             "rg --pre gh pattern",
             "rg --pre=gh pattern",
+            "npm test -- gh && gh issue list",
+            "cd gh; env gh pr list",
+            "git add docs/gh | gh run list",
+            "pytest -k \"$(gh pr list)\"",
             "cargo test gh && gh pr list",
             "ls docs/gh;gh run list",
             "echo $(gh issue list)",

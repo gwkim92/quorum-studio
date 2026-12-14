@@ -107,6 +107,40 @@ fn turn_timeout(value: Option<&str>) -> Duration {
     Duration::from_millis(ms)
 }
 
+// ACP can change the entire option list after a model switch. Older peers
+// without a list still get a chance to apply the user's preference.
+fn acp_offers_effort(config: &Value, effort: &str) -> bool {
+    let Some(options) = config["configOptions"].as_array() else {
+        return true;
+    };
+    options.iter().any(|option| {
+        option["id"] == "thought_level"
+            && option["options"].as_array().is_none_or(|values| {
+                values.iter().any(|v| {
+                    v["value"] == effort
+                        || v["options"]
+                            .as_array()
+                            .is_some_and(|group| group.iter().any(|item| item["value"] == effort))
+                })
+            })
+    })
+}
+
+// Reject just this ACP tool call. Never select a persistent choice, even
+// if the CLI omits a one-shot refusal.
+fn acp_denial(row: &Value) -> Value {
+    let reject = anti_edit::once(&row["params"], "reject_once");
+    let outcome = match reject {
+        Some(id) => json!({"outcome":"selected","optionId":id}),
+        None => json!({"outcome":"cancelled"}),
+    };
+    json!({"id":row["id"],"result":{"outcome":outcome}})
+}
+
+// Some ACP versions deliver transport failures as a single warning line
+// followed by end_turn. Do not classify a quoted diagnostic in a report.
+pub(crate) const ACP_NOT_FOUND: &str = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
+
 // Match the browser's UTF-16 budget without leaving an unpaired surrogate.
 fn append_answer(answer: &mut String, remaining: &mut usize, text: &str) {
     let mut end = 0;
@@ -138,6 +172,7 @@ struct Link {
     selected: Vec<String>,
     servers: Value,
     local_scope: Option<crate::browser::Scope>,
+    has_attachments: bool,
     images: Vec<Value>,
     options: Options,
 }
@@ -190,11 +225,7 @@ impl Link {
                         })
                     })
                 });
-                let option = params["options"]
-                    .as_array()?
-                    .iter()
-                    .find(|o| o["kind"] == "allow_once")?["optionId"]
-                    .as_str()?;
+                let option = anti_edit::once(params, "allow_once")?;
                 allowed.then(||json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}}))
             }
             _ => None,
@@ -228,13 +259,7 @@ impl Link {
             return None;
         };
         let once = if self.acp {
-            Some(
-                p["options"]
-                    .as_array()?
-                    .iter()
-                    .find(|o| o["kind"] == "allow_once")?["optionId"]
-                    .as_str()?,
-            )
+            Some(anti_edit::once(p, "allow_once")?)
         } else {
             None
         };
@@ -247,7 +272,7 @@ impl Link {
             (Some(option), true) => {
                 json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}})
             }
-            (Some(_), false) => json!({"id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+            (Some(_), false) => acp_denial(row),
             (None, _) => {
                 json!({"id":id,"result":{"decision":if allowed {"accept"} else {"decline"}}})
             }
@@ -267,7 +292,11 @@ impl Link {
             .await
             .map_err(|_| "DISCONNECTED")
     }
-    async fn read(&mut self, edits: Option<&anti_edit::Scope<'_>>) -> Result<Value> {
+    async fn read(
+        &mut self,
+        edits: Option<&anti_edit::Scope<'_>>,
+        read_only: bool,
+    ) -> Result<Value> {
         loop {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -288,6 +317,7 @@ impl Link {
                     watch.tool_started();
                 }
                 if self.acp && row["method"] == "session/request_permission" {
+                    self.anti.tool_started = true;
                     if let Some((outcome, allowed)) =
                         anti_edit::permission(&row["params"], self.session.as_deref(), edits)
                     {
@@ -302,10 +332,7 @@ impl Link {
                         continue;
                     }
                     if self.anti.summary_only {
-                        self.send(
-                            json!({"id":row["id"],"result":{"outcome":{"outcome":"cancelled"}}}),
-                        )
-                        .await?;
+                        self.send(acp_denial(&row)).await?;
                         continue;
                     }
                 }
@@ -315,6 +342,21 @@ impl Link {
                 }
                 if let Some(reply) = self.command_permission(&row).await {
                     self.send(reply).await?;
+                    continue;
+                }
+                if self.acp
+                    && row["method"] == "session/request_permission"
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|id| row["params"]["sessionId"] == *id)
+                {
+                    self.send(acp_denial(&row)).await?;
+                    // Unknown writable requests remain fatal. A read-only peer
+                    // can finish its answer using the evidence it already has.
+                    if !read_only {
+                        return Err("PERMISSION_REQUIRED");
+                    }
                     continue;
                 }
                 let id = &row["id"];
@@ -344,12 +386,24 @@ impl Link {
             .map_err(|_| "TIMEOUT")?
     }
     async fn handshake(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+        let effort_request = (self.acp
+            && method == "session/set_config_option"
+            && params["configId"] == "thought_level")
+            .then_some(id);
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
         loop {
-            let row = self.read(None).await?;
+            let row = self.read(None, false).await?;
             if !row["error"].is_null() || row["is_error"] == true {
                 let reason = row_failure(&row);
+                // Tolerate only explicit refusals of the optional ACP effort.
+                // Model and quota errors, including stale request IDs, stay fatal.
+                if effort_request.is_some_and(|expected| row["id"] == expected)
+                    && reason == "PROVIDER_ERROR"
+                    && matches!(row["error"]["code"].as_i64(), Some(-32601 | -32602))
+                {
+                    return Ok(Value::Null);
+                }
                 if row["id"] == id
                     && reason == "PROVIDER_ERROR"
                     && matches!(method, "thread/resume" | "session/load" | "session/resume")
@@ -408,18 +462,34 @@ impl Link {
             None => identifier(&init["sessionId"])?,
         };
         usage.acp_model(&init);
-        for (request, key, value) in [
-            (base + 2, "model", self.options.model.clone()),
-            (base + 3, "thought_level", self.options.effort.clone()),
-        ] {
-            if let Some(value) = value {
-                self.rpc(
-                    request,
+        let selected = if let Some(model) = &self.options.model {
+            let config = self
+                .rpc(
+                    base + 2,
                     "session/set_config_option",
-                    json!({"sessionId":id,"configId":key,"value":value}),
+                    json!({"sessionId":id,"configId":"model","value":model}),
                 )
                 .await?;
-            }
+            usage.acp_model(&config);
+            Some(config)
+        } else {
+            None
+        };
+        let config = selected.as_ref().unwrap_or(&init);
+        if let Some(value) = self
+            .options
+            .effort
+            .as_deref()
+            .filter(|effort| acp_offers_effort(config, effort))
+        {
+            let updated = self
+                .rpc(
+                    base + 3,
+                    "session/set_config_option",
+                    json!({"sessionId":id,"configId":"thought_level","value":value}),
+                )
+                .await?;
+            usage.acp_model(&updated);
         }
         if !write
             && init["modes"]["availableModes"]
@@ -489,9 +559,18 @@ impl Link {
                     .acp_session(2, method, resume, cwd, write, &mut usage)
                     .await
                 {
-                    Err("SESSION_UNAVAILABLE") => {
-                        self.acp_session(20, "session/new", None, cwd, write, &mut usage)
-                            .await?
+                    // Only the local MCP endpoint can be recreated here.
+                    // A browser or external relay may have been consumed by load.
+                    Err("SESSION_UNAVAILABLE")
+                        if self.servers.as_array().is_some_and(Vec::is_empty) =>
+                    {
+                        let fresh = self
+                            .acp_session(20, "session/new", None, cwd, write, &mut usage)
+                            .await?;
+                        if self.options.resume.as_ref() == Some(&fresh) {
+                            return Err("SESSION_UNAVAILABLE");
+                        }
+                        fresh
                     }
                     other => other?,
                 };
@@ -562,18 +641,17 @@ impl Link {
         }
         let mut answer = String::new();
         let mut remaining = 120_000;
-        // Anti state: the prompt awaiting its stop reason, the latest plan
-        // outline and how many empty-turn recoveries have been spent.
+        // The request ID distinguishes the original turn, its one summary,
+        // and the optional new-session retry after a completely silent turn.
         let mut prompt_id = ANTI_PROMPT;
         let mut outline: Vec<String> = Vec::new();
-        let mut recoveries = 0;
         loop {
             let scope = if self.anti.summary_only {
                 None
             } else {
                 edits.as_ref()
             };
-            let row = self.read(scope).await?;
+            let row = self.read(scope, !write).await?;
             if !row["error"].is_null() || row["is_error"] == true {
                 let reason = row_failure(&row);
                 if self.claude_start
@@ -717,8 +795,16 @@ impl Link {
                     .as_ref()
                     .is_some_and(|r| r.has_answer());
             if done && agent == "anti" && !reported {
-                if let Some(reason) = anti_failure(&answer) {
-                    return Err(reason);
+                // A bare 404 after a read can still be summarized in this session.
+                // A partial answer, a quota error or a second warning stays fatal.
+                let summarize_read = !write
+                    && prompt_id == ANTI_PROMPT
+                    && self.anti.read_activity
+                    && answer.trim() == ACP_NOT_FOUND;
+                if !summarize_read {
+                    if let Some(reason) = anti_failure(&answer) {
+                        return Err(reason);
+                    }
                 }
                 if answer.trim().is_empty() && !outline.is_empty() {
                     answer.clear();
@@ -762,26 +848,52 @@ impl Link {
                         stream(&answer);
                     }
                 }
-                // Only read-only turns may repeat the original prompt.
-                if answer.trim().is_empty() && !write && recoveries < 2 {
-                    recoveries += 1;
+                if !write
+                    && prompt_id == ANTI_PROMPT
+                    && (answer.trim().is_empty() || summarize_read)
+                {
+                    if summarize_read {
+                        if let Some(reports) = &self.options.reports {
+                            reports.begin_summary()?;
+                        }
+                        self.anti.summary_only = true;
+                    }
                     answer.clear();
                     remaining = 120_000;
                     outline.clear();
-                    if recoveries == 1 {
-                        let id = session.clone().ok_or("INVALID_RESPONSE")?;
-                        prompt_id = ANTI_FOLLOW_UP;
-                        self.acp_prompt(prompt_id, &id, ANTI_EMPTY_FOLLOW_UP)
-                            .await?;
-                    } else {
-                        let id = self
-                            .acp_session(ANTI_FRESH, "session/new", None, cwd, write, &mut usage)
-                            .await?;
-                        session = Some(id.clone());
-                        self.session = session.clone();
-                        prompt_id = ANTI_FRESH + 1;
-                        self.acp_prompt(prompt_id, &id, prompt).await?;
+                    prompt_id = ANTI_FOLLOW_UP;
+                    let id = session.as_deref().ok_or("INVALID_RESPONSE")?;
+                    self.acp_prompt(prompt_id, id, ANTI_EMPTY_FOLLOW_UP).await?;
+                    continue;
+                }
+                // Never replay after tool activity (including a read before a 404),
+                // attachments, or use of a one-shot external MCP endpoint. The local
+                // endpoint is rebuilt by acp_session, sharing the original reports.
+                if !write
+                    && prompt_id == ANTI_FOLLOW_UP
+                    && answer.trim().is_empty()
+                    && !self.anti.tool_started
+                    && self
+                        .options
+                        .watchdog
+                        .as_ref()
+                        .is_none_or(|w| w.can_continue_quota())
+                    && !self.has_attachments
+                    && self.servers.as_array().is_some_and(Vec::is_empty)
+                {
+                    let id = self
+                        .acp_session(ANTI_FRESH, "session/new", None, cwd, write, &mut usage)
+                        .await?;
+                    if session.as_ref() == Some(&id) {
+                        return Err("EMPTY_RESPONSE");
                     }
+                    answer.clear();
+                    remaining = 120_000;
+                    outline.clear();
+                    session = Some(id.clone());
+                    self.session = session.clone();
+                    prompt_id = ANTI_FRESH + 1;
+                    self.acp_prompt(prompt_id, &id, prompt).await?;
                     continue;
                 }
                 if maybe_notice(&answer) {
@@ -906,6 +1018,9 @@ fn anti_failure(text: &str) -> Option<&'static str> {
         let rest = notice_line(body)?;
         if rest.to_lowercase().starts_with("individual quota reached") {
             return Some("QUOTA_LIMIT");
+        }
+        if rest.contains(['\r', '\n']) {
+            return None;
         }
         let (status, tail) = rest.split_once(" (code ")?;
         let (code, _) = tail.split_once("):")?;
@@ -1198,6 +1313,7 @@ async fn execute_once(
         options,
         servers,
         local_scope,
+        has_attachments: !inputs.paths.is_empty(),
         images: inputs
             .paths
             .iter()
@@ -1273,6 +1389,21 @@ pub fn command(agent: &str) -> Result<Command> {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+    #[test]
+    fn acp_denial_cancels_ambiguous_or_persistent_options() {
+        for options in [
+            json!([{"kind":"reject_once","optionId":"x"},{"kind":"allow_once","optionId":"x"}]),
+            json!([{"kind":"reject_always","optionId":"x"}]),
+            json!([{"kind":"reject_once","optionId":""}]),
+            Value::Null,
+        ] {
+            let row = json!({"id":7,"params":{"options":options}});
+            assert_eq!(
+                acp_denial(&row),
+                json!({"id":7,"result":{"outcome":{"outcome":"cancelled"}}})
+            );
+        }
+    }
     #[test]
     fn bounded_utf16_stream_and_timeout() {
         let mut answer = String::new();
@@ -1363,6 +1494,7 @@ mod transport_tests {
             "⚠ 주의: 이 함수는 404를 반환할 수 있습니다.",
             "결론: `NOT_FOUND (code 404)`는 정상 경로입니다.",
             "⚠ NOT_FOUND 처리 누락",
+            "⚠ NOT_FOUND (code 404): Requested entity was not found.\n예시입니다.",
             &format!("⚠ NOT_FOUND (code 404): {}", "가".repeat(400)),
         ] {
             assert_eq!(anti_failure(answer), None, "{answer}");
@@ -1387,6 +1519,16 @@ mod transport_tests {
         script: &str,
         options: Options,
     ) -> (Result<String>, Vec<Value>, Vec<String>) {
+        scripted_link(agent, write, script, options, |_| {}).await
+    }
+
+    async fn scripted_link(
+        agent: &str,
+        write: bool,
+        script: &str,
+        options: Options,
+        configure: impl FnOnce(&mut Link),
+    ) -> (Result<String>, Vec<Value>, Vec<String>) {
         let mut child = Command::new("/bin/sh")
             .args(["-c", script])
             .stdin(std::process::Stdio::piped())
@@ -1407,9 +1549,11 @@ mod transport_tests {
             selected: vec![],
             servers: json!([]),
             local_scope: None,
+            has_attachments: false,
             images: vec![],
             options,
         };
+        configure(&mut link);
         let mut shown = Vec::new();
         let result = timeout(
             Duration::from_secs(10),
@@ -1565,6 +1709,92 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"result":{"sessionId":"s1"}}'
                 .count(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn anti_empty_replay_requires_a_distinct_session_and_no_attachments_or_relays() {
+        let empty = format!("{OPEN}{}{}", reply(3, "s1", None), reply(7, "s1", None));
+        let repeated = format!(
+            "{empty}read -r l; printf '%s\\n' \"$l\" >&2; echo '{{\"id\":10,\"result\":{{\"sessionId\":\"s1\"}}}}'\n{}",
+            reply(11, "s1", Some("unexpected replay")),
+        );
+        let (result, requests, _) = scripted("anti", false, &repeated).await;
+        assert_eq!(result, Err("EMPTY_RESPONSE"));
+        assert_eq!(prompts(&requests).len(), 2);
+        for attached in [true, false] {
+            let (result, requests, _) =
+                scripted_link("anti", false, &empty, Options::default(), |link| {
+                    if attached {
+                        link.has_attachments = true;
+                    } else {
+                        link.servers = json!([{"name":"external"}]);
+                    }
+                })
+                .await;
+            assert_eq!(result, Err("EMPTY_RESPONSE"));
+            assert_eq!(prompts(&requests).len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_expired_load_does_not_reuse_a_one_shot_relay() {
+        let script = r#"read -r l; echo '{"id":1,"result":{"agentCapabilities":{"loadSession":true}}}'
+read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"error":{"message":"Session expired"}}'"#;
+        let (result, requests, _) = scripted_link("anti", true, script, resume_options(), |link| {
+            link.servers = json!([{"name":"quorum_browser"}]);
+        })
+        .await;
+        assert_eq!(result, Err("SESSION_UNAVAILABLE"));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "session/load");
+    }
+
+    #[tokio::test]
+    async fn anti_404_recovery_requires_own_read_and_never_replays_after_a_summary() {
+        for (session, write, expected, sent) in [
+            ("s1", false, "EMPTY_RESPONSE", 2),
+            ("s1", true, "PROVIDER_ERROR", 1),
+            ("other", false, "PROVIDER_ERROR", 1),
+        ] {
+            let search = json!({"method":"session/update","params":{"sessionId":session,
+                "update":{"sessionUpdate":"tool_call_update","kind":"search"}}});
+            let script = format!(
+                "{OPEN}printf '%s\\n' {}\n{}{}",
+                sq(search),
+                reply(3, "s1", Some(ACP_NOT_FOUND)),
+                reply(7, "s1", None)
+            );
+            let (result, requests, shown) = scripted("anti", write, &script).await;
+            assert_eq!(result, Err(expected));
+            assert_eq!(prompts(&requests).len(), sent);
+            assert!(shown.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_unsupported_tools_only_continue_in_the_active_read_only_session() {
+        for (session, write, expected) in [
+            ("s1", false, Ok("ok")),
+            ("s1", true, Err("PERMISSION_REQUIRED")),
+            ("other", false, Err("PERMISSION_REQUIRED")),
+        ] {
+            let ask = json!({"method":"session/request_permission","id":99,"params":{
+                "sessionId":session,"toolCall":{"kind":"execute"},
+                "options":[{"optionId":"run","kind":"allow_once"}]}});
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\\n' {}\n{}",
+                sq(ask),
+                reply(3, "s1", Some("ok"))
+            );
+            let (result, requests, _) = scripted("anti", write, &script).await;
+            assert_eq!(result, expected.map(str::to_owned));
+            if expected.is_ok() {
+                assert_eq!(
+                    requests.last().unwrap()["result"]["outcome"]["outcome"],
+                    "cancelled"
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -12,6 +12,8 @@ use std::{
 pub(super) struct Turn {
     pub summary_only: bool,
     pub denied: bool,
+    pub tool_started: bool,
+    pub read_activity: bool,
     edits: HashMap<String, bool>,
 }
 
@@ -30,13 +32,15 @@ impl Turn {
         }
     }
     pub fn observe(&mut self, update: &Value) {
-        if self.summary_only
-            || update["status"] != "completed"
-            || !matches!(
-                update["sessionUpdate"].as_str(),
-                Some("tool_call" | "tool_call_update")
-            )
-        {
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        self.tool_started = true;
+        self.read_activity |= matches!(update["kind"].as_str(), Some("read" | "search"));
+        if self.summary_only || update["status"] != "completed" {
             return;
         }
         if let Some(completed) = update["toolCallId"]
@@ -183,7 +187,7 @@ fn safe_dot_path(relative: &Path) -> bool {
     }
 }
 
-fn once<'a>(params: &'a Value, kind: &str) -> Option<&'a str> {
+pub(super) fn once<'a>(params: &'a Value, kind: &str) -> Option<&'a str> {
     let options = params["options"].as_array()?;
     let id = options.iter().find(|o| o["kind"] == kind)?["optionId"].as_str()?;
     (!id.trim().is_empty() && options.iter().filter(|o| o["optionId"] == id).count() == 1)

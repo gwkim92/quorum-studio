@@ -174,48 +174,59 @@ pub(crate) fn ask_plan(
 // Peer reports share one prompt budget. A few long reports get more room; a
 // cut report is marked and the stored message keeps the full text.
 const RELAY_BUDGET: usize = 24000;
-const RELAY_MIN: usize = 2600;
+const RELAY_COUNT: usize = 12;
 const RELAY_MAX: usize = 12000;
-
-pub(super) fn relay_limit(count: usize) -> usize {
-    (RELAY_BUDGET / count.max(1)).clamp(RELAY_MIN, RELAY_MAX)
-}
 
 /// A stored opinion counts only if it carries an answer, not a provider
 /// failure notice saved by an older host.
 pub(super) fn received(m: &Value) -> bool {
-    m["text"].as_str().is_some_and(|t| {
-        !t.trim().is_empty() && (m["author"] == "user" || !agent::failure_notice(t))
-    })
+    m["received"] != false
+        && m["text"].as_str().is_some_and(|t| {
+            !t.trim().is_empty() && (m["author"] == "user" || !agent::failure_notice(t))
+        })
+}
+
+fn omission(count: usize) -> String {
+    format!("\n…(이하 {count}자 생략. 원본은 대화 기록에 보존됩니다)")
 }
 
 pub(super) fn relay(m: &Value, limit: usize) -> Value {
-    let full = m["text"].as_str().unwrap_or_default().trim();
+    // A second clarification can carry a previously shortened report. Keep
+    // its original length and replace the notice instead of nesting notices.
+    let mut full = m["text"].as_str().unwrap_or_default().trim();
     let ok = received(m);
-    let mut out = json!({"agent":m["author"],"received":ok});
+    let agent = m.get("author").unwrap_or(&m["agent"]);
+    let mut out = json!({"agent":agent,"received":ok});
     if !ok {
         out["text"] = json!(bounded(&m["text"], 300));
         return out;
     }
-    let length = full.chars().count();
-    if length <= limit {
+    let cached = m["author"].is_null() && m["truncated"] == true;
+    if cached {
+        full = full
+            .rsplit_once("\n…(이하 ")
+            .map_or(full, |(prefix, _)| prefix);
+    }
+    let available = full.chars().count();
+    let length = if cached {
+        available.max(m["length"].as_u64().unwrap_or_default() as usize)
+    } else {
+        available
+    };
+    let keep = available.min(limit);
+    if length == keep {
         out["text"] = json!(full);
         return out;
     }
-    let mut text: String = full.chars().take(limit).collect();
-    text.push_str(&format!(
-        "\n…(이하 {}자 생략. 원본은 대화 기록에 보존됩니다)",
-        length - limit
-    ));
+    let mut text: String = full.chars().take(keep).collect();
+    text.push_str(&omission(length - keep));
     out["text"] = json!(text);
     out["truncated"] = json!(true);
     out["length"] = json!(length);
     out
 }
 
-fn relay_note(items: &[Value]) -> &'static str {
-    let failed = items.iter().any(|v| v["received"] == false);
-    let cut = items.iter().any(|v| v["truncated"] == true);
+fn relay_note(failed: bool, cut: bool) -> &'static str {
     match (failed, cut) {
         (true, true) => {
             "\nreceived가 false인 항목은 응답을 받지 못한 참여자이므로 그 의견으로 인용하지 마세요. truncated가 true인 항목은 일부만 전달됐으니 생략된 부분을 추측하지 마세요."
@@ -228,6 +239,84 @@ fn relay_note(items: &[Value]) -> &'static str {
         }
         (false, false) => "",
     }
+}
+
+// Charge short reports and failure notices first. Longer reports then split
+// the remaining space equally, regardless of their position in the history.
+fn reports(picked: &[&Value]) -> (Vec<Value>, &'static str) {
+    let mut items: Vec<_> = picked.iter().map(|m| relay(m, RELAY_MAX)).collect();
+    let failed = items.iter().any(|v| v["received"] == false);
+    let cut = items.iter().any(|v| v["truncated"] == true);
+    let note = relay_note(failed, cut);
+    let mut order: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item["text"].as_str().unwrap_or_default().chars().count(), i))
+        .collect();
+    if order.iter().map(|(len, _)| len).sum::<usize>() + note.chars().count() <= RELAY_BUDGET {
+        return (items, note);
+    }
+    let note = relay_note(failed, true);
+    let mut remaining = RELAY_BUDGET - note.chars().count();
+    order.sort_unstable();
+    for (pos, (len, index)) in order.into_iter().enumerate() {
+        let slot = remaining / (items.len() - pos);
+        if len > slot {
+            let item = &mut items[index];
+            let length = item["length"].as_u64().map_or(len, |n| n as usize);
+            // The digit count of the full length bounds that of the omitted tail.
+            *item = relay(item, slot.saturating_sub(omission(length).chars().count()));
+        }
+        remaining -= items[index]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .count();
+    }
+    (items, note)
+}
+
+fn completed_peer(n: &Value, m: &Value) -> bool {
+    m["opinion"] == true
+        && m["nativeStep"] == m["stepId"]
+        && m["taskId"].is_null()
+        && rows(&n["steps"]).iter().any(|s| {
+            s["status"] == "done" && s["stepId"] == m["stepId"] && s["agent"] == m["author"]
+        })
+}
+
+// Keep only successful opinions for deciding whether the next plan can skip
+// consultations. A question-only turn can inherit the previous snapshot.
+pub(super) fn prior_opinions(room: &Value) -> Value {
+    let prior = &room["nativeRun"];
+    let mut current = rows(&room["messages"])
+        .iter()
+        .rev()
+        .filter(|m| {
+            m["opinion"] == true
+                && m["taskId"].is_null()
+                && request_message(prior, m)
+                && (m["runId"] == prior["id"] || completed_peer(prior, m))
+        })
+        .peekable();
+    let consulted = current.peek().is_some()
+        || rows(&prior["steps"]).iter().any(|s| {
+            s["stepId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("consult-"))
+        });
+    let mut peers: Vec<_> = current
+        .chain(
+            rows(&prior["priorOpinions"])
+                .iter()
+                .rev()
+                .filter(|_| !consulted),
+        )
+        .filter(|m| completed_exchange(m) && received(m))
+        .take(RELAY_COUNT)
+        .collect();
+    peers.reverse();
+    Value::Array(reports(&peers).0)
 }
 
 /// Peers whose consult step finished with a received opinion in this request.
@@ -265,7 +354,8 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             st["steering"]
         ));
     }
-    let picked: Vec<_> = rows(&room["messages"])
+    let carried_team = n["mode"] == "team" && n["priorOpinions"].is_array();
+    let mut picked: Vec<_> = rows(&room["messages"])
         .iter()
         .rev()
         .filter(|m| completed_exchange(m))
@@ -274,49 +364,52 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                 || m["stepId"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("consult-"));
-            let review_instruction = st["role"] == "review" && m["steering"] == true;
-            if (opinion || review_instruction) && request_message(n, m) {
-                return true;
+            if request_message(n, m) {
+                if st["role"] == "review" && m["steering"] == true {
+                    return true;
+                }
+                // Earlier attempts' peers belong only to the conclusion or
+                // plan that depends on them, never a re-run peer's own prompt.
+                return opinion
+                    && (m["runId"] == n["id"]
+                        || ((st["stepId"] == "conclude" || st["role"] == "plan")
+                            && rows(&st["dependsOn"]).contains(&m["stepId"])
+                            && completed_peer(n, m)));
             }
-            // An explicit answer to a question starts a new batch. Only carry
-            // earlier attempts' opinions, never their task output or edits.
+            // A team answer uses its bounded snapshot below. Do not also
+            // inject those same opinions from the preceding run or batch.
             n["carriedFrom"].is_string()
                 && m["taskId"].is_null()
+                && !(carried_team && opinion)
                 && (m["runId"] == n["carriedFrom"]
                     || (opinion
                         && n["carriedBatch"].is_string()
                         && m["nativeBatch"] == n["carriedBatch"]))
         })
-        .take(12)
+        .chain(
+            rows(&n["priorOpinions"])
+                .iter()
+                .rev()
+                .filter(|m| carried_team && completed_exchange(m) && received(m)),
+        )
+        .take(RELAY_COUNT)
         .collect();
-    let limit = relay_limit(picked.len());
-    let exchanges: Vec<_> = picked
-        .into_iter()
-        .rev()
-        .map(|m| {
-            let mut item = relay(m, limit);
-            if item["received"] == true {
-                item["questions"] = m["questions"].clone();
-                item["questionOptions"] = m["questionOptions"].clone();
-            }
+    picked.reverse();
+    let (mut exchanges, note) = reports(&picked);
+    for (item, m) in exchanges.iter_mut().zip(picked) {
+        if item["received"] == true {
+            item["questions"] = m["questions"].clone();
+            item["questionOptions"] = m["questionOptions"].clone();
             item["observations"] = m["observations"].clone();
-            item
-        })
-        .collect();
-    if n["mode"] == "team"
-        && (!rows(&n["priorOpinions"]).is_empty() || n["priorObservation"].is_string())
-    {
-        previous.push_str(&format!(
-            "\n앞서 받은 팀 의견과 관찰 결과입니다. 현재 요청에 맞는 범위에서만 참고하세요.{}\n{}",
-            relay_note(rows(&n["priorOpinions"])),
-            json!({"opinions":n["priorOpinions"],"observation":n["priorObservation"]})
-        ));
+        }
     }
-    if !exchanges.is_empty() || n["priorRequest"].is_string() {
+    let observation = n["priorObservation"]
+        .as_str()
+        .filter(|_| n["mode"] == "team");
+    if !exchanges.is_empty() || n["priorRequest"].is_string() || observation.is_some() {
         previous.push_str(&format!(
-            "\n이전 요청, 팀 의견과 관찰 기록입니다. 이번 사용자 답변을 반영하고 이미 받은 답을 다시 묻지 마세요.{}\n{}",
-            relay_note(&exchanges),
-            json!({"request":n["priorRequest"],"answers":n["priorAnswers"],"exchanges":exchanges})
+            "\n이전 요청, 팀 의견과 관찰 기록입니다. 이번 사용자 답변을 반영하고 이미 받은 답을 다시 묻지 마세요.{note}\n{}",
+            json!({"request":n["priorRequest"],"answers":n["priorAnswers"],"observation":observation,"exchanges":exchanges})
         ));
     }
     if st["role"] == "review" && (n["autoReview"] == true || n["mode"] == "ship") {
@@ -342,6 +435,9 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
         return automatic_turn::prompt(n, base);
     }
     if n["mode"] == "discuss" && n["target"].is_null() {
+        if n["retry"] == true && st["stepId"] == "conclude" {
+            base.push_str("\n이전 실행의 결론은 자문이 누락됐을 수 있습니다. 이번에 전달된 참여자별 의견과 근거를 각각 확인하고 누락된 내용을 보완하여 결론을 다시 정리하세요.");
+        }
         base.push_str("\n선택이 꼭 필요할 때만 마지막 줄에 HABLYU_QUESTIONS [{\"question\":\"질문\",\"options\":[\"후보1\",\"후보2\"]}]를 쓰세요. 질문별로 최대 세 가지 후보를 제안하세요.");
         if st["stepId"] == "answer" && rows(&n["steps"]).len() == 1 && rows(&n["pool"]).len() > 1 {
             base.push_str(&format!("\n필요하면 진행자를 제외한 참여자 {} 중 자문할 사람을 골라 마지막 줄에 HABLYU_CONSULT [{{\"agent\":\"ID\",\"question\":\"질문\"}}]를 쓰세요.",n["pool"]));
@@ -370,6 +466,7 @@ pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
         .as_str()
         .is_some_and(|s| s.starts_with("consult-"))
     {
+        row["nativeStep"] = st["stepId"].clone();
         row["opinion"] = json!(true);
         row["relayed"] = json!(true);
     } else if n["mode"] == "discuss" && n["target"].is_null() {
@@ -563,4 +660,135 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
         ));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_len(item: &Value) -> usize {
+        item["text"].as_str().unwrap().chars().count()
+    }
+
+    #[test]
+    fn relay_budget_includes_notices_for_one_to_twelve_reports() {
+        for count in [1, 2, 3, 10, 11, 12] {
+            let source: Vec<_> = (0..count)
+                .map(|i| json!({"author":format!("peer-{i}"),"text":"한🌏".repeat(7500)}))
+                .collect();
+            let (items, note) = reports(&source.iter().collect::<Vec<_>>());
+            let total = items.iter().map(text_len).sum::<usize>() + note.chars().count();
+            assert_eq!(items.len(), count);
+            assert!(total <= RELAY_BUDGET, "{count} reports: {total}");
+            if count > 1 {
+                assert!(total >= RELAY_BUDGET - count);
+            }
+            for (i, item) in items.iter().enumerate() {
+                assert_eq!(item["agent"], source[i]["author"]);
+                assert_eq!(item["length"], 15000);
+                let text = item["text"].as_str().unwrap();
+                let (prefix, _) = text.split_once("\n…(이하 ").unwrap();
+                let kept = prefix.chars().count();
+                assert_eq!(text, format!("{prefix}{}", omission(15000 - kept)));
+                assert!(kept.abs_diff((RELAY_BUDGET / count).min(RELAY_MAX)) < 100);
+                assert_eq!(text_len(&source[i]), 15000);
+            }
+        }
+    }
+
+    #[test]
+    fn relay_redistributes_unused_short_and_failed_shares() {
+        let long = json!({"author":"claude","text":"긴".repeat(15000)});
+        let mut source = vec![long.clone()];
+        source.extend((0..9).map(|_| json!({"author":"anti","text":"짧은 답변"})));
+        source.push(json!({"author":"anti","text":"⚠ Individual quota reached. Try later."}));
+        source.push(long);
+        let (items, note) = reports(&source.iter().collect::<Vec<_>>());
+        assert!(items.iter().map(text_len).sum::<usize>() + note.chars().count() <= RELAY_BUDGET);
+        assert!(text_len(&items[0]) > 11500 && text_len(&items[11]) > 11500);
+        assert!(text_len(&items[0]).abs_diff(text_len(&items[11])) <= 2);
+        assert!(items[1..10].iter().all(|m| m["text"] == "짧은 답변"));
+        assert_eq!(items[10]["received"], false);
+        assert!(note.contains("received") && note.contains("truncated"));
+    }
+
+    #[test]
+    fn team_answer_shares_one_budget_with_cached_opinions_and_new_exchanges() {
+        let mut room = json!({"id":"r","coordinator":"codex","workspace":"/project",
+            "messages":[],"history":[],"tasks":[],
+            "nativeRun":{"classic":true,"id":"prior","batch":"b","mode":"team",
+                "text":"팀 작업","status":"done","awaitingReply":true}});
+        let messages = array(&mut room["messages"]).unwrap();
+        for i in 0..14 {
+            messages.push(
+                json!({"author":"claude","opinion":true,"runId":"prior","nativeBatch":"b",
+                "text":format!("peer-{i:02}|{}", "동".repeat(15000))}),
+            );
+        }
+        messages.extend([
+            json!({"author":"anti","opinion":true,"runId":"prior","nativeBatch":"b",
+                "text":"⚠ NOT_FOUND (code 404): Requested entity was not found."}),
+            json!({"author":"codex","runId":"prior","nativeBatch":"b","text":"질문",
+                "questions":["어느 쪽인가요?"],"questionOptions":[["첫째","둘째"]]}),
+        ]);
+        let original = room["messages"].clone();
+        let mut next = prepare(
+            &room,
+            &json!({"mode":"team","text":"둘째"}),
+            true,
+            Path::new("/project"),
+        )
+        .unwrap();
+        assert_eq!(room["messages"], original);
+        let prior = rows(&next["priorOpinions"]);
+        assert_eq!(prior.len(), RELAY_COUNT);
+        assert!(prior.iter().map(text_len).sum::<usize>() <= RELAY_BUDGET);
+        assert!(prior[0]["text"].as_str().unwrap().starts_with("peer-02|"));
+        assert!(
+            prior
+                .iter()
+                .all(|m| m["received"] == true && m["length"] == 15008)
+        );
+        next["id"] = json!("next");
+        array(&mut room["messages"])
+            .unwrap()
+            .push(json!({"runId":"next","nativeBatch":next["batch"],
+            "author":"anti","opinion":true,"text":format!("fresh|{}", "새".repeat(15000))}));
+        room["nativeRun"] = next;
+        let mut prompt = String::new();
+        context(&room, &json!({"role":"plan"}), &mut prompt);
+        let payload: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        let items = rows(&payload["exchanges"]);
+        assert_eq!(items.len(), RELAY_COUNT);
+        assert!(items.iter().map(text_len).sum::<usize>() <= RELAY_BUDGET);
+        assert!(prompt.contains("어느 쪽인가요?") && prompt.contains("둘째"));
+        assert!(!prompt.contains("NOT_FOUND") && !prompt.contains("peer-03|"));
+        assert_eq!(prompt.matches("fresh|").count(), 1);
+        for i in 4..14 {
+            assert_eq!(prompt.matches(&format!("peer-{i:02}|")).count(), 1);
+        }
+        for item in &items[..10] {
+            assert_eq!(item["length"], 15008);
+            assert_eq!(item["text"].as_str().unwrap().matches("이하 ").count(), 1);
+        }
+    }
+
+    #[test]
+    fn question_only_turn_rebounds_legacy_opinions_without_reviving_failures() {
+        let mut room = json!({"nativeRun":{"id":"prior","batch":"b","priorOpinions":[]},
+            "messages":[]});
+        let snapshot = array(&mut room["nativeRun"]["priorOpinions"]).unwrap();
+        snapshot.extend((0..13).map(|_| json!({"agent":"claude","text":"장".repeat(3000)})));
+        snapshot.push(json!({"agent":"anti","received":false,"text":"failed"}));
+        snapshot.push(json!({"agent":"anti","text":"⚠ Individual quota reached. Try later."}));
+        let prior = prior_opinions(&room);
+        assert_eq!(rows(&prior).len(), RELAY_COUNT);
+        assert!(rows(&prior).iter().all(|m| m["agent"] == "claude"));
+        assert!(rows(&prior).iter().map(text_len).sum::<usize>() <= RELAY_BUDGET);
+        room["nativeRun"]["priorOpinions"] = prior.clone();
+        assert_eq!(prior_opinions(&room), prior);
+        room["messages"] = json!([{"author":"claude","opinion":true,"runId":"prior",
+            "nativeBatch":"b","error":true,"text":"failed"}]);
+        assert!(rows(&prior_opinions(&room)).is_empty());
+    }
 }

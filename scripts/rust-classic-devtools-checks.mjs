@@ -180,6 +180,36 @@ test('classic terminal uses explicit confirmation, split streams, room ownership
   assert.ok(!JSON.stringify(await classic(path.slice(0,-1))).includes('problem'));
 });
 
+test('a selected GitHub account leaves test filters named gh in the isolated shell',async t=>{
+  const {home,projects,start}=fixture(t,{env:{
+    GH_TOKEN:'ambient-only',GITHUB_TOKEN:'ambient-only',GH_CONFIG_DIR:'/fixture/gh',
+  }});
+  const root=projects[0].root;
+  mkdirSync(join(root,'gh'));
+  for(const tool of ['npm','node','pytest']){
+    writeFileSync(join(home,tool),[
+      '#!/bin/sh',
+      'test "$GH_CONFIG_DIR:$GH_PROMPT_DISABLED" = "/dev/null:1" || exit 71',
+      'test -z "$GH_TOKEN$GITHUB_TOKEN" || exit 72',
+      'printf "%s" "$*"',
+    ].join('\n'),{mode:0o700});
+  }
+  writeFileSync(join(home,'gh'),'#!/bin/sh\n: > "$HOME/gh-invoked"\nexit 73\n',{mode:0o700});
+  const {classic}=await start();
+  const created=await classic('rooms',{body:{name:'Filters',workspace:root,ghAccount:'room-reader'},status:201});
+  const run=(command,status=200)=>classic('rooms/'+created.id+'/terminal',{body:{command,confirmed:true},status});
+  for(const command of ['npm test -- gh','npm test -- --grep=gh','node --test --test-name-pattern=gh','pytest -k gh']){
+    const result=await run(command);
+    assert.equal(result.exitCode,0,command);
+    assert.equal(result.stdout,command.slice(command.indexOf(' ')+1));
+  }
+  assert.equal((await run('cd gh')).exitCode,0);
+  for(const command of ['npm exec -- gh pr list','npm test -- gh && gh pr list','command gh run list','gh auth token']){
+    assert.equal((await run(command,403)).code,'TERMINAL_BLOCKED');
+  }
+  assert.equal(existsSync(join(home,'gh-invoked')),false);
+});
+
 test('the shared browser API confirms the exact command and supplies the native grant',async t=>{
   const {projects,start,token}=fixture(t);
   const {classic,address}=await start();

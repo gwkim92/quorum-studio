@@ -2,6 +2,8 @@
 //! permissions come only from startup arguments, never from an imported room.
 mod automation;
 pub(crate) mod classic;
+#[cfg(test)]
+mod cleanup_tests;
 mod dispatch;
 mod listing;
 pub(crate) mod local;
@@ -132,14 +134,9 @@ fn persist(data: &Value, path: &Path) -> Result<()> {
     quorum_files::write(path, &text)
 }
 
-fn settle_interrupted(r: &mut Value, reason: &str) -> Result<()> {
-    if r["nativeRun"]["status"] == "running" {
+fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
+    if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
         let run = &mut r["nativeRun"];
-        if run["stage"] == "cleanup" && run["merge"]["head"].is_string() {
-            run["status"] = json!("done");
-            run["stage"] = json!("done");
-            return Ok(());
-        }
         run["status"] = json!("stopped");
         run["error"] = json!(reason);
         for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
@@ -250,8 +247,9 @@ impl Studio {
             data
         };
         for r in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
+            // Settle a committed merge before reopen disarms unfinished follow-ups.
+            settle_interrupted(r, "INTERRUPTED", &project, &file)?;
             automation::reopen(r, &file, &project)?;
-            settle_interrupted(r, "INTERRUPTED")?;
         }
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
@@ -309,12 +307,26 @@ impl Studio {
                                 && old["nativeRun"]["id"] == room["nativeRun"]["id"]
                         })
                 {
-                    settle_interrupted(room, "SAVE_FAILED")?;
+                    settle_interrupted(room, "SAVE_FAILED", &self.project, &self.file)?;
                 }
             }
         }
         classic::media::settle(&mut next);
-        if let Err(e) = persist(&next, &self.file) {
+        // Keep the project lock and the original durability order. Let the
+        // installed host schedule unrelated requests during fsync and SQLite.
+        let mut save = || {
+            persist(&next, &self.file)?;
+            self.storage.saved(&next);
+            Ok(())
+        };
+        let result = if tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(save)
+        } else {
+            save()
+        };
+        if let Err(e) = result {
             self.storage.failed(e);
             self.fault = true;
             for live in self.active.values() {
@@ -323,7 +335,6 @@ impl Studio {
             self.revision += 1;
             return Err(e);
         }
-        self.storage.saved(&next);
         self.fault = false;
         self.data = next;
         self.revision += 1;
@@ -897,6 +908,18 @@ fn context(room: &Value, step: &Value) -> String {
                 && m["error"] != true
                 && m["interrupted"] != true
                 && m["relayed"] != true
+                // Legacy consultations can predate the relayed flag. The
+                // classic prompt selects peers by request and dependency.
+                && !(run["classic"] == true
+                    && run["mode"] != "consensus"
+                    && !run["automationId"].is_string()
+                    && (m["opinion"] == true
+                        || (run["retry"] == true
+                            && run["mode"] == "discuss"
+                            && run["batch"].is_string()
+                            && m["nativeBatch"] == run["batch"]
+                            && m["runId"] != run["id"]
+                            && m["stepId"] == "conclude")))
                 && (run["mode"] != "consensus"
                     || m["nativeBatch"] != run["batch"]
                     || deps.iter().any(|id| *id == m["nativeStep"]))

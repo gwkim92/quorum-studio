@@ -41,23 +41,28 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
         if let Err(e) = result {
             let mut next = s.data.clone();
             if let Ok(room) = find(&mut next, &id) {
-                let run = &mut room["nativeRun"];
-                let status = if e == "STOPPED" { "stopped" } else { "failed" };
-                run["status"] = json!(status);
-                run["error"] = json!(e);
-                if let Some(steps) = run["steps"].as_array_mut() {
-                    for step in steps {
-                        if step["status"] == "running"
-                            || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
-                        {
-                            step["status"] = json!(status);
+                let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
+                    return;
+                };
+                if !merged {
+                    let run = &mut room["nativeRun"];
+                    let status = if e == "STOPPED" { "stopped" } else { "failed" };
+                    run["status"] = json!(status);
+                    run["error"] = json!(e);
+                    if let Some(steps) = run["steps"].as_array_mut() {
+                        for step in steps {
+                            if step["status"] == "running"
+                                || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
+                            {
+                                step["status"] = json!(status);
+                            }
                         }
                     }
+                    let _ = recover_partials(room);
+                    automation::sync_status(room);
+                    let _ = workflow::sync(room);
+                    classic::recovery::arm_interrupted(&s, room);
                 }
-                let _ = recover_partials(room);
-                automation::sync_status(room);
-                let _ = workflow::sync(room);
-                classic::recovery::arm_interrupted(&s, room);
                 let _ = s.commit(next);
             }
         }
@@ -388,20 +393,37 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
 }
 fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
     let main = shared.lock().map_err(|_| "STATE")?.project();
-    update(shared, id, |room| {
-        let run = &mut room["nativeRun"];
-        if run["stopping"] == true && retained.is_none() {
-            return Err("STOPPED");
-        }
-        if let Some(retained) = retained {
-            run["merge"]["retained"] = json!(retained);
-        }
-        run["status"] = json!("done");
-        run["stage"] = json!("done");
-        automation::sync_status(room);
-        classic::projects::finish(&main, room);
-        workflow::sync(room)
-    })
+    update(shared, id, |room| finish_room(room, &main, retained))
+}
+
+// Once publication is durable, a crash or failed cleanup save must never
+// turn the batch into a retryable failure. Do not replay Git on recovery.
+pub(super) fn recover_cleanup(room: &mut Value, project: &Path, file: &Path) -> Result<bool> {
+    let run = &mut room["nativeRun"];
+    if run["status"] != "running"
+        || run["stage"] != "cleanup"
+        || run["merge"]["head"].as_str().is_none_or(str::is_empty)
+    {
+        return Ok(false);
+    }
+    let retained = trees::reconcile(run, file.parent().ok_or("DATA_DIR")?);
+    finish_room(room, project, Some(retained))?;
+    Ok(true)
+}
+
+fn finish_room(room: &mut Value, main: &Path, retained: Option<bool>) -> Result<()> {
+    let run = &mut room["nativeRun"];
+    if run["stopping"] == true && retained.is_none() {
+        return Err("STOPPED");
+    }
+    if let Some(retained) = retained {
+        run["merge"]["retained"] = json!(retained);
+    }
+    run["status"] = json!("done");
+    run["stage"] = json!("done");
+    automation::sync_status(room);
+    classic::projects::finish(main, room);
+    workflow::sync(room)
 }
 
 // Direct writers stay exclusive. Independent writers can share a wave only
@@ -622,6 +644,7 @@ async fn run_steps(
         }
         let mut paths = trees::allocate(shared, id, &run, data, &indices).await?;
         let mut jobs = JoinSet::new();
+        let mut owners = std::collections::HashMap::new();
         for index in indices {
             let (shared, id, project, rx) = (
                 shared.clone(),
@@ -629,19 +652,37 @@ async fn run_steps(
                 paths.remove(&index).unwrap_or_else(|| project.to_owned()),
                 rx.clone(),
             );
-            jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
+            let job =
+                jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
+            owners.insert(job.id(), index);
         }
-        let mut failure = None;
-        while let Some(result) = jobs.join_next().await {
-            if let Err(e) = result.unwrap_or(Err("STEP_FAILED")) {
-                failure.get_or_insert(e);
-            }
+        let mut failures = Vec::new();
+        while let Some(result) = jobs.join_next_with_id().await {
+            let (job, reason) = match result {
+                Ok((_, Ok(()))) => continue,
+                Ok((job, Err(reason))) => (job, reason),
+                Err(error) => (error.id(), "STEP_FAILED"),
+            };
+            failures.push((owners[&job], reason));
         }
         if *rx.borrow() {
             return Err("STOPPED");
         }
-        if let Some(e) = failure {
-            // Scoped recovery is handled inside the affected step.
+        if let Some(&(_, e)) = failures.first() {
+            // Keep the first error for run-level recovery. A sibling may have
+            // failed for a different reason after exhausting its own retries.
+            if run["classic"] == true && failures.len() > 1 {
+                update(shared, id, |room| {
+                    let current = &mut room["nativeRun"];
+                    if current["id"] != run["id"] {
+                        return Err("STALE_RUN");
+                    }
+                    for (index, reason) in failures {
+                        current["steps"][index]["error"] = json!(reason);
+                    }
+                    Ok(())
+                })?;
+            }
             return Err(e);
         }
     }
@@ -811,6 +852,12 @@ async fn execute_attempt(
         }
     }
     workflow::prompt(&run, step, &mut prompt);
+    if agent == "anti" && !write && has_project {
+        prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
+        if run["retry"] == true && step["opinion"] == true {
+            prompt.push_str("\n앞서 전송이 중단된 자문입니다. 큰 파일을 통째로 다시 읽지 말고 담당 범위의 핵심 구간을 검색해 대조하세요. 확인된 차이와 근거를 먼저 답하고 미확인 항목을 구분하세요.");
+        }
+    }
     if step["silentRecovery"] == true {
         prompt.push_str("\n연결이 끊겼습니다. 현재 파일과 이전 진행 기록을 먼저 확인하고 이미 한 작업이나 외부 동작을 반복하지 마세요.");
     }
@@ -1005,7 +1052,7 @@ async fn execute_attempt(
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let mut next = s.data.clone();
         let room = find(&mut next, id)?;
-        let mut expired = None;
+        let mut expired = Vec::new();
         match snapshot {
             Ok((mut record, no_changes)) => {
                 unchanged = no_changes;
@@ -1028,20 +1075,13 @@ async fn execute_attempt(
                     let history = room["nativeCheckpoints"]
                         .as_array_mut()
                         .ok_or("INVALID_STORE")?;
-                    history.insert(0, record);
-                    if history.len() > 8 {
-                        expired = history.pop();
-                    }
+                    expired = undo::remember(history, record);
                 }
             }
             Err(reason) => room["nativeRun"]["steps"][index]["undo"] = json!(reason),
         }
         s.commit(next)?;
-        if let Some(id) = expired
-            .as_ref()
-            .and_then(|e| e["id"].as_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-        {
+        for id in expired {
             let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
         }
     }

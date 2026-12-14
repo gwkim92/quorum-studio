@@ -182,9 +182,24 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    use tokio::runtime::Builder;
+    let mut builder = if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("host"))
+    {
+        let mut host = Builder::new_multi_thread();
+        host.worker_threads(2);
+        host
+    } else {
+        Builder::new_current_thread()
+    };
+    let runtime = match builder.enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

@@ -147,7 +147,10 @@ pub(crate) async fn review_diff(shared: &Shared, id: &str, n: &Value, st: &Value
         {
             return String::new();
         }
-        let records: Vec<_> = review_checkpoints(room, n).take(8).cloned().collect();
+        let records: Vec<_> = review_checkpoints(room, n)
+            .take(crate::undo::REVIEW_HISTORY)
+            .cloned()
+            .collect();
         (s.file.clone(), records)
     };
     if records.is_empty() {
@@ -222,10 +225,17 @@ mod tests {
             let mut other_tree = foreign.clone();
             other_tree["batch"] = json!("b");
             other_tree["worktree"] = json!("another");
-            let room = json!({"id":"r","workspace":s.project,"nativeRun":n,
+            let mut room = json!({"id":"r","workspace":s.project,"nativeRun":n,
                 "nativeCheckpoints":[second,first,foreign,other_tree,
                     {"batch":"other","runId":"third","worktree":"tree","changes":[{"path":"foreign.rs"}]},
                     {"batch":"b","runId":"first","worktree":"tree","changes":[{"path":"undone.rs","undone":true}]}]});
+            // Enough later edits to push the original out of the normal undo window.
+            for _ in 0..8 {
+                room["nativeCheckpoints"].as_array_mut().unwrap().insert(
+                    0,
+                    json!({"batch":"b","runId":"second","worktree":"tree","changes":[]}),
+                );
+            }
             s.data["rooms"] = json!([room]);
             room
         };
