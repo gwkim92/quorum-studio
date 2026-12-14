@@ -1,5 +1,4 @@
-//! Room board and session notes. Called only by an explicit rule save or a
-//! terminal native turn. Projection and import are read-only.
+//! Room board and session notes. Projection and import are read-only.
 use super::{
     contains_credential, document, now, rows, save_doc, shared_line, short, uuid, visible,
 };
@@ -221,22 +220,39 @@ pub(super) fn remember_rule(r: &mut Value, value: &str) {
     if !visible(&r["sessionMemory"]) {
         return;
     }
+    remember(r, &short(value, 280), "constraint", "user");
+}
+
+pub(super) fn remember(r: &mut Value, text: &str, category: &str, author: &str) {
     let at = now();
     let mut notes = rows(&r["sessionMemory"]["notes"]).to_vec();
-    let text = short(value, 280);
     if let Some(note) = notes.iter_mut().find(|v| {
         visible(v)
             && v["text"]
                 .as_str()
                 .is_some_and(|s| s.to_lowercase() == text.to_lowercase())
     }) {
-        note["category"] = json!("constraint");
+        // A duplicate from an agent must not reclassify a user's rule.
+        if author == "user" || note["author"] != "user" {
+            note["category"] = json!(category);
+        }
         note["at"] = json!(at);
     } else {
-        notes
-            .push(json!({"id":uuid(),"text":text,"at":at,"author":"user","category":"constraint"}));
+        notes.push(json!({"id":uuid(),"text":text,"at":at,"author":author,"category":category}));
     }
-    notes.drain(..notes.len().saturating_sub(24));
+    let mut excess = notes
+        .iter()
+        .filter(|v| visible(v))
+        .count()
+        .saturating_sub(24);
+    notes.retain(|v| {
+        if excess > 0 && visible(v) {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
     if !r["sessionMemory"].is_object() {
         r["sessionMemory"] = json!({});
     }

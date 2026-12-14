@@ -1003,7 +1003,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   // 하위 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
   const layout = feedTaskId
     ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
-    : opinionGroups(entries, { activeRunId: running() ? room?.run?.id : undefined });
+    : opinionGroups(entries, running() ? { activeRunId: room?.run?.id, activeLineageId: room?.run?.lineageId } : {});
   // 공용 채팅에서 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접습니다(의견 묶음에 든 메시지는 그대로 둡니다).
   const retry = feedTaskId ? null : retryGroups(entries, { skip: layout.groupOf });
   const units = feedTaskId ? layout.units : withRetryGroups(layout.units, retry);

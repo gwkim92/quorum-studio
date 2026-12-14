@@ -1,0 +1,339 @@
+use super::*;
+use crate::{
+    projects::Projects,
+    studio::{Live, classic::workflow},
+};
+
+fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let projects =
+        Projects::from_args(&root.join("state"), vec![project.clone()], true, None).unwrap();
+    let app = projects.resolve(None).unwrap().app.clone();
+    let run = json!({"id":"run","batch":"b","classic":true,"status":"running","mode":"work","write":true,
+        "steps":[{"role":"work","write":true,"status":"running","agent":"codex"}]});
+    let mut s = app.lock().unwrap();
+    s.data["rooms"] = json!([{"id":"one","name":"one","workspace":project,"messages":[],"tasks":[],"nativeRun":run},
+        {"id":"two","name":"two","workspace":project,"messages":[],"tasks":[]}]);
+    s.active.insert(
+        "one".to_owned(),
+        Live {
+            stop: tokio::sync::watch::channel(false).0,
+            partial: String::new(),
+            streams: Default::default(),
+        },
+    );
+    drop(s);
+    (tmp, app, project, run)
+}
+
+#[tokio::test]
+async fn memory_is_durable_room_only_and_rechecked_at_call_time() {
+    let (_tmp, app, project, run) = fixture();
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    assert!(
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == protocol::MEMORY)
+    );
+    for args in [
+        json!({"note":" "}),
+        json!({"note":"😀".repeat(141)}),
+        json!({"note":"sk-123456789012"}),
+        json!({"note":"GH_TOKEN = mock"}),
+        json!({"note":"{\"password\":\"mock\"}"}),
+        json!({"note":"-----BEGIN OPENSSH PRIVATE KEY-----"}),
+        json!({"note":"test","category":"bad"}),
+        json!({"note":"test","author":"user"}),
+    ] {
+        assert_eq!(
+            local.call("one", protocol::MEMORY, &args).await,
+            Err("INVALID_INPUT")
+        );
+    }
+    for note in [" API  공유\n규칙 ", "api 공유 규칙"] {
+        let result = local
+            .call(
+                "one",
+                protocol::MEMORY,
+                &json!({"note":note,"category":"decision"}),
+            )
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains("규칙"));
+    }
+    {
+        let mut s = app.lock().unwrap();
+        let data =
+            quorum_store::validate_store(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+        let room = &data["rooms"][0];
+        let notes = room["sessionMemory"]["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["author"], "codex");
+        assert_eq!(notes[0]["category"], "decision");
+        for peer in ["anti", "claude"] {
+            assert!(
+                workflow::context(room, &json!({"agent":peer}), String::new())
+                    .contains("API 공유 규칙")
+            );
+        }
+        assert!(data["rooms"][1]["sessionMemory"].is_null());
+        assert!(!project.join(".quorum").exists());
+        s.data["rooms"][0]["autoSessionMemory"] = json!(false);
+    }
+    let args = json!({"note":"new note"});
+    assert_eq!(
+        local.call("one", protocol::MEMORY, &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    app.lock().unwrap().data["rooms"][0]["nativeRun"]["id"] = json!("another");
+    assert_eq!(
+        local.call("one", protocol::MEMORY, &args).await,
+        Err("STALE_RUN")
+    );
+}
+
+#[tokio::test]
+async fn summary_only_follow_up_cannot_call_local_tools() {
+    let (_tmp, app, project, run) = fixture();
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    local.reports().begin_summary().unwrap();
+    for (name, args) in [
+        (
+            "quorum_report_result",
+            json!({"status":"done","reason":"none"}),
+        ),
+        ("quorum_save_memory", json!({"note":"ignored"})),
+    ] {
+        assert_eq!(
+            local.call("one", name, &args).await,
+            Err("PERMISSION_REQUIRED")
+        );
+    }
+    assert!(!local.reports().has_answer());
+}
+
+#[test]
+fn scoped_protocol_tools_do_not_grant_shell_browser_or_external_tools() {
+    let (_tmp, app, project, mut run) = fixture();
+    let catalog = |run: &Value, write| {
+        Local::open(&app, "one", 0, &project, run, write)
+            .unwrap()
+            .map(|l| {
+                l.tools()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let tools = catalog(&run, true);
+    assert!(tools.contains(&"quorum_report_result".into()));
+    assert!(tools.contains(&protocol::MEMORY.into()));
+    assert!(
+        !tools
+            .iter()
+            .any(|n| n.contains("browser") || n.contains("screenshot") || n.contains("command"))
+    );
+    for key in [
+        "retry",
+        "computerUse",
+        "remote",
+        "isolated",
+        "demo",
+        "automationId",
+        "followupId",
+        "mailId",
+        "transfer",
+    ] {
+        let mut other = run.clone();
+        other[key] = if key.ends_with("Id") {
+            json!("id")
+        } else {
+            json!(true)
+        };
+        assert!(
+            !catalog(&other, true).contains(&protocol::MEMORY.into()),
+            "{key}"
+        );
+    }
+    run["steps"][0]["role"] = json!("review");
+    assert!(catalog(&run, false).is_empty());
+    run["steps"][0]["role"] = json!("decide");
+    assert_eq!(
+        catalog(&run, false),
+        [
+            "quorum_update_brief",
+            "quorum_submit_decision",
+            protocol::MEMORY
+        ]
+    );
+    app.lock().unwrap().data["rooms"][0]["autoSessionMemory"] = json!(false);
+    assert_eq!(
+        catalog(&run, false),
+        ["quorum_update_brief", "quorum_submit_decision"]
+    );
+}
+
+// Run the transport against a private PATH, without mutating the test process
+// environment or using the developer's git config, credential store or network.
+#[tokio::test]
+async fn room_gh_only_binds_the_selected_account_to_the_approved_read() {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    const FLAG: &str = "QUORUM_TEST_PRIVATE_GH";
+    if std::env::var_os(FLAG).is_none() {
+        let bin = tempfile::tempdir().unwrap();
+        let stub = |name: &str, script: &str| {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o700)
+                .open(bin.path().join(name))
+                .unwrap();
+            writeln!(file, "#!/bin/sh\n{script}").unwrap();
+        };
+        stub(
+            "git",
+            r#"case "$*" in
+            *--show-toplevel) echo "$PWD";;
+            *--name-only*) exit 0;;
+            *get-url*) echo https://github.com/fixture/project.git;;
+            *) exit 1;;
+        esac"#,
+        );
+        stub(
+            "gh",
+            r#"test "$GH_CONFIG_DIR" = "$HOME/fixture-config" || exit 1
+            case "$*" in
+            "auth token --hostname github.com -u room-reader")
+                test -z "$GH_TOKEN" && echo fixture-only-value;;
+            "pr list --limit 20 --json number,state,title --repo fixture/project")
+                test "$GH_HOST" = github.com || exit 1
+                test "$GH_TOKEN" = fixture-only-value || exit 1
+                printf '[{"number":7,"title":"%s"}]' "$GH_TOKEN";;
+            *) exit 1;;
+        esac"#,
+        );
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env_clear()
+            .env(FLAG, "1")
+            .env("HOME", bin.path())
+            .env("PATH", bin.path())
+            .env("GH_TOKEN", "ambient-test-value")
+            .env("GH_CONFIG_DIR", bin.path().join("fixture-config"))
+            .env("CODEX_BIN", "/bin/sh")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert!(
+        crate::agent::command("codex")
+            .unwrap()
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "GH_TOKEN" && value.is_none())
+    );
+    let (_tmp, app, project, mut run) = fixture();
+    std::fs::create_dir(project.join(".git")).unwrap();
+    let args = json!({"command":"gh pr list"});
+    let open = |run: &Value| {
+        Local::open(&app, "one", 0, &project, run, true)
+            .unwrap()
+            .unwrap()
+    };
+    app.lock().unwrap().data["rooms"][0]["ghAccount"] = json!("room-reader");
+    assert_eq!(
+        open(&run).call("one", "quorum_run_command", &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":false});
+        room["nativeClassicAccess"] = grant.clone();
+        run["nativeAccess"] = grant;
+        room["nativeRun"] = run.clone();
+    }
+    let local = open(&run);
+    let result = local
+        .call("one", "quorum_run_command", &args)
+        .await
+        .unwrap();
+    let data: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["stdout"], r#"[{"number":7,"title":"[redacted]"}]"#);
+    assert!(
+        !app.lock()
+            .unwrap()
+            .data
+            .to_string()
+            .contains("fixture-only-value")
+    );
+    let terminal = crate::terminal::Terminal::default();
+    let request = |command: &str| json!({"confirmed":true, "command":command});
+    let result = terminal
+        .command(&app, "one", &request("gh pr list"))
+        .await
+        .unwrap();
+    assert_eq!(result["stdout"], data["stdout"]);
+    for command in [
+        "env gh pr list",
+        "/opt/homebrew/bin/gh issue list",
+        "cd . && gh run list",
+    ] {
+        assert_eq!(
+            terminal.command(&app, "one", &request(command)).await,
+            Err("TERMINAL_BLOCKED")
+        );
+        assert_eq!(
+            local
+                .call("one", "quorum_run_command", &json!({"command":command}))
+                .await,
+            Err("TERMINAL_BLOCKED")
+        );
+    }
+    let result = terminal
+        .command(
+            &app,
+            "one",
+            &request(r#"printf "%s" "$GH_CONFIG_DIR:$GH_TOKEN""#),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["stdout"], "/dev/null:");
+    app.lock().unwrap().data["rooms"][0]["ghAccount"] = json!("other-reader");
+    assert_eq!(
+        local.call("one", "quorum_run_command", &args).await,
+        Err("GH_ACCOUNT")
+    );
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        let tests = json!({"workspace":project,"fullAccess":false,"allowTestShell":true});
+        room["nativeClassicAccess"] = tests.clone();
+        room["nativeRun"]["nativeAccess"] = tests;
+    }
+    let invalid = json!({"command":"gh pr list --repo elsewhere/project"});
+    assert_eq!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            local.call("one", "quorum_run_command", &invalid)
+        )
+        .await
+        .unwrap(),
+        Err("TERMINAL_BLOCKED")
+    );
+}

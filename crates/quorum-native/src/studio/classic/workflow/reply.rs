@@ -160,6 +160,7 @@ pub(crate) fn ask_plan(
         return Err("INVALID_PLAN");
     }
     row["runId"] = n["id"].clone();
+    row["nativeBatch"] = n["batch"].clone();
     row["coordinator"] = json!(true);
     if let Some(usage) = usage {
         row["nativeUsage"] = usage;
@@ -170,6 +171,92 @@ pub(crate) fn ask_plan(
     sync(room)
 }
 
+// Peer reports share one prompt budget. A few long reports get more room; a
+// cut report is marked and the stored message keeps the full text.
+const RELAY_BUDGET: usize = 24000;
+const RELAY_MIN: usize = 2600;
+const RELAY_MAX: usize = 12000;
+
+pub(super) fn relay_limit(count: usize) -> usize {
+    (RELAY_BUDGET / count.max(1)).clamp(RELAY_MIN, RELAY_MAX)
+}
+
+/// A stored opinion counts only if it carries an answer, not a provider
+/// failure notice saved by an older host.
+pub(super) fn received(m: &Value) -> bool {
+    m["text"].as_str().is_some_and(|t| {
+        !t.trim().is_empty() && (m["author"] == "user" || !agent::failure_notice(t))
+    })
+}
+
+pub(super) fn relay(m: &Value, limit: usize) -> Value {
+    let full = m["text"].as_str().unwrap_or_default().trim();
+    let ok = received(m);
+    let mut out = json!({"agent":m["author"],"received":ok});
+    if !ok {
+        out["text"] = json!(bounded(&m["text"], 300));
+        return out;
+    }
+    let length = full.chars().count();
+    if length <= limit {
+        out["text"] = json!(full);
+        return out;
+    }
+    let mut text: String = full.chars().take(limit).collect();
+    text.push_str(&format!(
+        "\n…(이하 {}자 생략. 원본은 대화 기록에 보존됩니다)",
+        length - limit
+    ));
+    out["text"] = json!(text);
+    out["truncated"] = json!(true);
+    out["length"] = json!(length);
+    out
+}
+
+fn relay_note(items: &[Value]) -> &'static str {
+    let failed = items.iter().any(|v| v["received"] == false);
+    let cut = items.iter().any(|v| v["truncated"] == true);
+    match (failed, cut) {
+        (true, true) => {
+            "\nreceived가 false인 항목은 응답을 받지 못한 참여자이므로 그 의견으로 인용하지 마세요. truncated가 true인 항목은 일부만 전달됐으니 생략된 부분을 추측하지 마세요."
+        }
+        (true, false) => {
+            "\nreceived가 false인 항목은 응답을 받지 못한 참여자이므로 그 의견으로 인용하지 마세요."
+        }
+        (false, true) => {
+            "\ntruncated가 true인 항목은 일부만 전달됐으니 생략된 부분을 추측하지 마세요."
+        }
+        (false, false) => "",
+    }
+}
+
+/// Peers whose consult step finished with a received opinion in this request.
+fn reviewers(room: &Value) -> Vec<Value> {
+    let n = &room["nativeRun"];
+    let mut peers = Vec::new();
+    for s in rows(&n["steps"]) {
+        if s["status"] != "done"
+            || !s["stepId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("consult-"))
+            || peers.contains(&s["agent"])
+        {
+            continue;
+        }
+        let answered = rows(&room["messages"]).iter().any(|m| {
+            m["author"] == s["agent"]
+                && m["stepId"] == s["stepId"]
+                && completed_exchange(m)
+                && request_message(n, m)
+                && received(m)
+        });
+        if answered {
+            peers.push(s["agent"].clone());
+        }
+    }
+    peers
+}
+
 pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
     let n = &room["nativeRun"];
     if !rows(&st["steering"]).is_empty() {
@@ -178,34 +265,71 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             st["steering"]
         ));
     }
-    let exchanges:Vec<_>=rows(&room["messages"]).iter().rev().filter(|m|m["private"]!=true && m["hidden"]!=true && m["internal"]!=true && m["author"]!="mail"
-        && (m["runId"]==n["id"] && (m["opinion"]==true || m["stepId"].as_str().is_some_and(|s|s.starts_with("consult-")) || (st["role"]=="review" && m["steering"]==true))
-        || n["carriedFrom"].is_string() && m["runId"]==n["carriedFrom"] && m["taskId"].is_null()))
-        .take(12).map(|m|json!({"agent":m["author"],"text":bounded(&m["text"],2600),"questions":m["questions"],"questionOptions":m["questionOptions"],"observations":m["observations"]})).collect();
+    let picked: Vec<_> = rows(&room["messages"])
+        .iter()
+        .rev()
+        .filter(|m| completed_exchange(m))
+        .filter(|m| {
+            let opinion = m["opinion"] == true
+                || m["stepId"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("consult-"));
+            let review_instruction = st["role"] == "review" && m["steering"] == true;
+            if (opinion || review_instruction) && request_message(n, m) {
+                return true;
+            }
+            // An explicit answer to a question starts a new batch. Only carry
+            // earlier attempts' opinions, never their task output or edits.
+            n["carriedFrom"].is_string()
+                && m["taskId"].is_null()
+                && (m["runId"] == n["carriedFrom"]
+                    || (opinion
+                        && n["carriedBatch"].is_string()
+                        && m["nativeBatch"] == n["carriedBatch"]))
+        })
+        .take(12)
+        .collect();
+    let limit = relay_limit(picked.len());
+    let exchanges: Vec<_> = picked
+        .into_iter()
+        .rev()
+        .map(|m| {
+            let mut item = relay(m, limit);
+            if item["received"] == true {
+                item["questions"] = m["questions"].clone();
+                item["questionOptions"] = m["questionOptions"].clone();
+            }
+            item["observations"] = m["observations"].clone();
+            item
+        })
+        .collect();
     if n["mode"] == "team"
         && (!rows(&n["priorOpinions"]).is_empty() || n["priorObservation"].is_string())
     {
         previous.push_str(&format!(
-            "\n앞서 받은 팀 의견과 관찰 결과입니다. 현재 요청에 맞는 범위에서만 참고하세요.\n{}",
+            "\n앞서 받은 팀 의견과 관찰 결과입니다. 현재 요청에 맞는 범위에서만 참고하세요.{}\n{}",
+            relay_note(rows(&n["priorOpinions"])),
             json!({"opinions":n["priorOpinions"],"observation":n["priorObservation"]})
         ));
     }
     if !exchanges.is_empty() || n["priorRequest"].is_string() {
-        previous.push_str(&format!("\n이전 요청, 팀 의견과 관찰 기록입니다. 이번 사용자 답변을 반영하고 이미 받은 답을 다시 묻지 마세요.\n{}",json!({"request":n["priorRequest"],"answers":n["priorAnswers"],"exchanges":exchanges})));
+        previous.push_str(&format!(
+            "\n이전 요청, 팀 의견과 관찰 기록입니다. 이번 사용자 답변을 반영하고 이미 받은 답을 다시 묻지 마세요.{}\n{}",
+            relay_note(&exchanges),
+            json!({"request":n["priorRequest"],"answers":n["priorAnswers"],"exchanges":exchanges})
+        ));
     }
     if st["role"] == "review" && (n["autoReview"] == true || n["mode"] == "ship") {
-        let paths: Vec<_> = rows(&room["nativeCheckpoints"])
-            .iter()
-            .filter(|c| {
-                c["batch"] == n["batch"]
-                    && c["runId"] == n["id"]
-                    && c["worktree"] == n["selectedWorktree"]
-            })
+        let mut seen = std::collections::HashSet::new();
+        let paths: Vec<_> = review_checkpoints(room, n)
             .flat_map(|c| rows(&c["changes"]))
             .filter(|v| v["undone"] != true)
             .filter_map(|v| v["path"].as_str())
             .filter(|p| {
-                crate::source::allowed(p) && p.len() <= 320 && !rooms::contains_credential(p)
+                crate::source::allowed(p)
+                    && p.len() <= 320
+                    && !rooms::contains_credential(p)
+                    && seen.insert(*p)
             })
             .take(8)
             .collect();
@@ -238,16 +362,9 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     }
 }
 
-pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Result<()> {
-    let n = &mut room["nativeRun"];
+pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
     if n["classic"] != true || n["demo"] == true || n["mode"] == "consensus" {
-        return Ok(());
-    }
-    let st = n["steps"][index].clone();
-    let raw = row["text"].as_str().unwrap_or("").trim().to_owned();
-    let d = decode(&raw);
-    if d["message"].is_string() {
-        row["text"] = json!(bounded(&d["message"], 48000));
+        return;
     }
     if st["stepId"]
         .as_str()
@@ -255,9 +372,27 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     {
         row["opinion"] = json!(true);
         row["relayed"] = json!(true);
-    }
-    if n["mode"] == "discuss" && n["target"].is_null() && row["opinion"] != true {
+    } else if n["mode"] == "discuss" && n["target"].is_null() {
         row["coordinator"] = json!(true);
+    }
+}
+
+pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Result<()> {
+    let n = &mut room["nativeRun"];
+    if n["classic"] != true || n["demo"] == true || n["mode"] == "consensus" {
+        return Ok(());
+    }
+    let st = n["steps"][index].clone();
+    // A failed or empty consult is not a review, even if its step finished.
+    let peers = reviewers(room);
+    let n = &mut room["nativeRun"];
+    let raw = row["text"].as_str().unwrap_or("").trim().to_owned();
+    let d = decode(&raw);
+    if d["message"].is_string() {
+        row["text"] = json!(bounded(&d["message"], 48000));
+    }
+    mark_discussion(n, &st, row);
+    if row["coordinator"] == true {
         if st["stepId"] == "answer"
             && rows(&n["steps"]).len() == 1
             && !rows(&d["consultations"]).is_empty()
@@ -267,16 +402,6 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
         } else {
             questions(row, &d);
             n["awaitingReply"] = json!(!rows(&row["questions"]).is_empty());
-            let peers: Vec<_> = rows(&n["steps"])
-                .iter()
-                .filter(|s| {
-                    s["status"] == "done"
-                        && s["stepId"]
-                            .as_str()
-                            .is_some_and(|s| s.starts_with("consult-"))
-                })
-                .map(|s| s["agent"].clone())
-                .collect();
             if !peers.is_empty() {
                 row["reviewedBy"] = json!(peers);
             }

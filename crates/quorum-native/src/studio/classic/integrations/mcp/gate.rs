@@ -276,6 +276,17 @@ impl Gate {
         self.write
     }
 
+    pub(crate) fn gh_account(&self) -> Result<Option<String>> {
+        let s = self.shared.lock().map_err(|_| "STATE")?;
+        let room = self.current(&s)?;
+        match &room["ghAccount"] {
+            Value::Null => Ok(None),
+            Value::String(login) if login.is_empty() => Ok(None),
+            Value::String(login) => Ok(Some(login.clone())),
+            _ => Err("GH_ACCOUNT"),
+        }
+    }
+
     pub(crate) fn permits_command(&self, raw: &Value) -> bool {
         let Ok(s) = self.shared.lock() else {
             return false;

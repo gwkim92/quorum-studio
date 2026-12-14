@@ -1,7 +1,13 @@
 //! Project-local noninteractive commands. Human history and the scoped
 //! agent process registry are separate. A reload never starts a job.
 mod agent;
-use crate::{Result, studio::Shared};
+use crate::{
+    Result,
+    studio::{
+        Shared,
+        classic::devtools::{GhRead, terminal_account},
+    },
+};
 pub(crate) use agent::{agent_tools, denied_command};
 use quorum_process::child;
 use serde_json::{Value, json};
@@ -165,6 +171,14 @@ impl Terminal {
             }
             studio.project()
         };
+        let account = if action == "start" {
+            owner
+                .map(|id| terminal_account(&studio, id))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         let mut state = self.0.lock().map_err(|_| "STATE")?;
         drop(studio);
         if state.closing {
@@ -194,6 +208,16 @@ impl Terminal {
                     return Err("TERMINAL_BLOCKED");
                 }
                 let command = command.trim().to_owned();
+                let job_command = match scoped_gh(account.as_deref(), &command, false)? {
+                    Some(read) => JobCommand::Github {
+                        login: read.login,
+                        command: command.clone(),
+                    },
+                    None => JobCommand::Shell {
+                        command: command.clone(),
+                        isolate_gh: account.is_some(),
+                    },
+                };
                 let (tx, rx) = watch::channel(false);
                 let id = Uuid::new_v4();
                 if state.entries.len() >= HISTORY {
@@ -220,7 +244,7 @@ impl Terminal {
                         &terminal,
                         id,
                         project.clone(),
-                        command,
+                        job_command,
                         rx,
                         Duration::from_secs(limit),
                         &mut output,
@@ -397,11 +421,58 @@ async fn pump(mut pipe: impl AsyncRead + Unpin, term: Terminal, id: Uuid, output
     }
 }
 
+// Recognize data arguments only for simple commands. Unknown launchers,
+// shell substitutions and chains still go through the wrapper check.
+fn gh_is_data(command: &str) -> bool {
+    if command.contains([';', '&', '|', '(', ')', '`', '<', '>', '\n']) {
+        return false;
+    }
+    let mut words = command.split_ascii_whitespace();
+    match words.next() {
+        Some("cargo") => words.next() == Some("test"),
+        Some("git") => matches!(
+            words.next(),
+            Some("commit" | "grep" | "log" | "show" | "diff" | "status" | "ls-files")
+        ),
+        Some("rg") => !words.any(|word| word == "--pre" || word.starts_with("--pre=")),
+        Some("ls" | "echo" | "printf" | "grep" | "cat" | "head" | "tail" | "wc") => true,
+        _ => false,
+    }
+}
+
+// Route only the exact read grammar to the credential-bearing process.
+fn scoped_gh<'a>(
+    account: Option<&str>,
+    command: &'a str,
+    daemon: bool,
+) -> Result<Option<GhRead<'a>>> {
+    let Some(login) = account else {
+        return Ok(None);
+    };
+    if !daemon && command.split_ascii_whitespace().next() == Some("gh") {
+        return GhRead::new(login.to_owned(), command).map(Some);
+    }
+    let mentions_gh = |s: &str| {
+        s.split(|c: char| c.is_whitespace() || ";&|()\"'`<>=".contains(c))
+            .any(|word| word.rsplit('/').next() == Some("gh"))
+    };
+    let normalized = command.replace(['\'', '"', '\\'], "");
+    if (mentions_gh(command) || mentions_gh(&normalized)) && !gh_is_data(&normalized) {
+        return Err("TERMINAL_BLOCKED");
+    }
+    Ok(None)
+}
+
+enum JobCommand {
+    Github { login: String, command: String },
+    Shell { command: String, isolate_gh: bool },
+}
+
 async fn execute(
     term: &Terminal,
     id: Uuid,
     project: PathBuf,
-    command: String,
+    command: JobCommand,
     mut cancel: watch::Receiver<bool>,
     limit: Duration,
     output: &mut Streams,
@@ -412,6 +483,25 @@ async fn execute(
     if project.canonicalize().ok().as_ref() != Some(&project) {
         return Err("PROJECT");
     }
+    let (command, isolate_gh) = match command {
+        JobCommand::Github { login, command } => {
+            let read = GhRead::new(login, &command)?;
+            let data = tokio::select! {
+                biased;
+                _ = cancel.changed() => return Ok(("stopped", None)),
+                result = tokio::time::timeout(limit, read.execute(&project)) => result.map_err(|_| "TIMEOUT")??,
+            };
+            output.stdout.extend_from_slice(data.as_bytes());
+            if let Some(job) = term.0.lock().map_err(|_| "STATE")?.job(id) {
+                job.append(data.as_bytes());
+            }
+            return Ok(("done", Some(0)));
+        }
+        JobCommand::Shell {
+            command,
+            isolate_gh,
+        } => (command, isolate_gh),
+    };
     let mut shell = Command::new("/bin/sh");
     shell.env_clear().env("NO_COLOR", "1").env("TERM", "dumb");
     for name in [
@@ -432,6 +522,9 @@ async fn execute(
         }
     }
     shell.env("PATH", crate::tools::cli_path());
+    if isolate_gh {
+        crate::accounts::isolate_gh(&mut shell);
+    }
     let child::AgentChild {
         stdin,
         stdout,
@@ -480,6 +573,60 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_gh_keeps_ordinary_arguments_in_the_isolated_shell() {
+        for command in [
+            "cargo test gh",
+            "rg gh crates/",
+            "rg --pretty gh crates/",
+            r#"git commit -m "fix gh""#,
+            "ls docs/gh",
+            "printf '%s' gh",
+        ] {
+            assert!(!denied_command(command), "{command}");
+            assert!(
+                matches!(scoped_gh(Some("room-reader"), command, false), Ok(None)),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_gh_only_routes_direct_foreground_reads() {
+        let account = Some("room-reader");
+        let read = scoped_gh(account, "gh pr list", false).unwrap().unwrap();
+        assert_eq!(read.login, "room-reader");
+        assert!(matches!(scoped_gh(None, "gh pr list", false), Ok(None)));
+        assert!(matches!(
+            scoped_gh(account, "gh pr list", true),
+            Err("TERMINAL_BLOCKED")
+        ));
+        for command in [
+            "gh pr create",
+            "gh issue list --repo other/repo",
+            "gh pr list | cat",
+            "/opt/homebrew/bin/gh issue list",
+            "env gh pr list",
+            "command gh run list",
+            "sh -c 'gh pr list'",
+            "xargs gh pr view",
+            "rg --pre gh pattern",
+            "rg --pre=gh pattern",
+            "cargo test gh && gh pr list",
+            "ls docs/gh;gh run list",
+            "echo $(gh issue list)",
+            "printf '%s' `gh pr list`",
+            r#"g"h" pr list"#,
+            r#"g\h pr list"#,
+        ] {
+            assert!(
+                matches!(scoped_gh(account, command, false), Err("TERMINAL_BLOCKED")),
+                "{command}"
+            );
+        }
+    }
+
     #[test]
     fn output_is_a_bounded_tail() {
         let mut entry = Entry {

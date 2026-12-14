@@ -179,6 +179,13 @@ pub(crate) async fn capture(
     Ok((status.success(), out, err))
 }
 
+// A general shell must not silently use the host gh profile in a room
+// with a selected account. Only the mediated gh process receives a token.
+pub(crate) fn isolate_gh(cmd: &mut tokio::process::Command) {
+    cmd.env("GH_CONFIG_DIR", "/dev/null")
+        .env("GH_PROMPT_DISABLED", "1");
+}
+
 pub(crate) fn valid_gh(account: &str) -> bool {
     (1..=39).contains(&account.len())
         && !account.starts_with('-')

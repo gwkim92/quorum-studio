@@ -17,7 +17,7 @@ use crate::{
     Result,
     studio::{Studio, field, find, message, now},
 };
-pub(crate) use ci::ci;
+pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
 pub(crate) use recovery::filter_checkpoints;
 use serde_json::{Value, json};
@@ -30,6 +30,23 @@ fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
         .iter()
         .find(|r| r["id"] == id)
         .ok_or("ROOM_NOT_FOUND")
+}
+
+pub(crate) fn terminal_account(s: &Studio, id: &str) -> Result<Option<String>> {
+    let r = room(s, id)?;
+    match &r["ghAccount"] {
+        Value::Null => Ok(None),
+        Value::String(login) if login.is_empty() => Ok(None),
+        Value::String(login)
+            if !s.remote_room(r)
+                && r["workspace"].as_str() == s.project.to_str()
+                && r["demo"] != true
+                && crate::accounts::valid_gh(login) =>
+        {
+            Ok(Some(login.clone()))
+        }
+        _ => Err("GH_ACCOUNT"),
+    }
 }
 
 // The stdio relay is scoped to the live local write step. A receiver closes
@@ -56,7 +73,7 @@ pub(crate) fn agent_grant(
         || run["retry"] == true
         || run["remote"] == true
         || run["automationId"].is_string()
-        || run["selectedWorktree"].is_object()
+        || !run["selectedWorktree"].is_null()
     {
         return Err("PERMISSION_REQUIRED");
     }

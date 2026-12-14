@@ -1,6 +1,7 @@
 //! A bounded, single-turn provider transport. Requests from a CLI never
 //! authorize tools on the host, and no model can change the permission grant.
 mod activity;
+mod anti_edit;
 mod usage;
 use crate::Result;
 use quorum_process::child;
@@ -131,9 +132,12 @@ struct Link {
     stdout: BufReader<ChildStdout>,
     remaining: u64,
     acp: bool,
+    anti: anti_edit::Turn,
+    claude_start: bool,
     session: Option<String>,
     selected: Vec<String>,
     servers: Value,
+    local_scope: Option<crate::browser::Scope>,
     images: Vec<Value>,
     options: Options,
 }
@@ -263,7 +267,7 @@ impl Link {
             .await
             .map_err(|_| "DISCONNECTED")
     }
-    async fn read(&mut self) -> Result<Value> {
+    async fn read(&mut self, edits: Option<&anti_edit::Scope<'_>>) -> Result<Value> {
         loop {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -282,6 +286,28 @@ impl Link {
             if row.get("method").is_some() && !row["id"].is_null() {
                 if let Some(watch) = &self.options.watchdog {
                     watch.tool_started();
+                }
+                if self.acp && row["method"] == "session/request_permission" {
+                    if let Some((outcome, allowed)) =
+                        anti_edit::permission(&row["params"], self.session.as_deref(), edits)
+                    {
+                        self.send(json!({"id":row["id"],"result":{"outcome":outcome}}))
+                            .await?;
+                        if self.session.is_none()
+                            || self.session.as_deref() != row["params"]["sessionId"].as_str()
+                        {
+                            return Err("PERMISSION_REQUIRED");
+                        }
+                        self.anti.record(&row["params"], allowed);
+                        continue;
+                    }
+                    if self.anti.summary_only {
+                        self.send(
+                            json!({"id":row["id"],"result":{"outcome":{"outcome":"cancelled"}}}),
+                        )
+                        .await?;
+                        continue;
+                    }
                 }
                 if let Some(reply) = self.relay_permission(&row) {
                     self.send(reply).await?;
@@ -307,19 +333,6 @@ impl Link {
                 self.send(reply).await?;
                 return Err("PERMISSION_REQUIRED");
             }
-            if !row["error"].is_null() || row["is_error"] == true {
-                if row["error"]["code"] == 429
-                    || row["error"]["code"] == "usage_limit_reached"
-                    || row["error"] == "rate_limit"
-                    || matches!(
-                        row["error"]["type"].as_str(),
-                        Some("rate_limit_error" | "usage_limit_reached")
-                    )
-                {
-                    return Err("QUOTA_LIMIT");
-                }
-                return Err("PROVIDER_ERROR");
-            }
             return Ok(row);
         }
     }
@@ -334,11 +347,97 @@ impl Link {
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
         loop {
-            let row = self.read().await?;
+            let row = self.read(None).await?;
+            if !row["error"].is_null() || row["is_error"] == true {
+                let reason = row_failure(&row);
+                if row["id"] == id
+                    && reason == "PROVIDER_ERROR"
+                    && matches!(method, "thread/resume" | "session/load" | "session/resume")
+                {
+                    let text = row["error"]["message"].as_str().unwrap_or_default();
+                    if method == "thread/resume" && text.to_ascii_lowercase().contains("archived") {
+                        return Err("THREAD_ARCHIVED");
+                    }
+                    if expired_session(text)
+                        || expired_session(row["error"]["data"].as_str().unwrap_or_default())
+                    {
+                        return Err("SESSION_UNAVAILABLE");
+                    }
+                }
+                return Err(reason);
+            }
             if row["id"] == id {
                 return Ok(row["result"].clone());
             }
         }
+    }
+    // Request ids: `base` opens the session, `base + 2..=base + 4` configure it.
+    async fn acp_session(
+        &mut self,
+        base: u32,
+        method: &str,
+        resume: Option<String>,
+        cwd: &Path,
+        write: bool,
+        usage: &mut usage::Usage,
+    ) -> Result<String> {
+        self.session = None;
+        let mut params = json!({"cwd":cwd,"mcpServers":self.servers});
+        // A new ACP session may run in the same process after a failed load
+        // or an empty read. Retire the previous one-client socket first.
+        if let Some((room, local)) = &self.options.local {
+            self.local_scope = None;
+            let (scope, bundle) = crate::browser::listen(room, "anti", Some(local.clone()))?;
+            let endpoint = bundle.configure("anti", &mut Vec::new(), None);
+            let servers = params["mcpServers"].as_array_mut().ok_or("INVALID_INPUT")?;
+            if servers.iter().any(|s| s["name"] == "quorum_local") {
+                return Err("CUSTOM_EXISTS");
+            }
+            servers.push(endpoint[0].clone());
+            if self.options.gate.is_some() && !self.selected.iter().any(|s| s == "quorum_local") {
+                self.selected.push("quorum_local".into());
+            }
+            self.local_scope = Some(scope);
+        }
+        if let Some(session) = &resume {
+            params["sessionId"] = json!(session);
+        }
+        let init = self.rpc(base, method, params).await?;
+        let id = match resume {
+            Some(id) => id,
+            None => identifier(&init["sessionId"])?,
+        };
+        usage.acp_model(&init);
+        for (request, key, value) in [
+            (base + 2, "model", self.options.model.clone()),
+            (base + 3, "thought_level", self.options.effort.clone()),
+        ] {
+            if let Some(value) = value {
+                self.rpc(
+                    request,
+                    "session/set_config_option",
+                    json!({"sessionId":id,"configId":key,"value":value}),
+                )
+                .await?;
+            }
+        }
+        if !write
+            && init["modes"]["availableModes"]
+                .as_array()
+                .is_some_and(|modes| modes.iter().any(|m| m["id"] == "plan"))
+            && init["modes"]["currentModeId"] != "plan"
+        {
+            self.rpc(
+                base + 4,
+                "session/set_mode",
+                json!({"sessionId":id,"modeId":"plan"}),
+            )
+            .await?;
+        }
+        Ok(id)
+    }
+    async fn acp_prompt(&mut self, request: u32, session: &str, text: &str) -> Result<()> {
+        self.send(json!({"id":request,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":text}]}})).await
     }
     async fn turn(
         &mut self,
@@ -349,6 +448,11 @@ impl Link {
         mut stream: impl FnMut(&str),
     ) -> Result<Answer> {
         let mut usage = usage::Usage::default();
+        let edits = if agent == "anti" && write {
+            anti_edit::Scope::new(cwd, self.options.full_access)
+        } else {
+            None
+        };
         let mut session = match agent {
             "claude" => {
                 self.close_retry_window();
@@ -369,55 +473,30 @@ impl Link {
                         json!({"protocolVersion":1,"clientCapabilities":{}}),
                     )
                     .await?;
-                let mut params = json!({"cwd":cwd,"mcpServers":self.servers});
-                let method = if let Some(session) = &self.options.resume {
-                    params["sessionId"] = json!(session);
-                    let caps = &capabilities["agentCapabilities"];
-                    if !caps["sessionCapabilities"]["resume"].is_null() {
-                        "session/resume"
-                    } else if caps["loadSession"] == true {
-                        "session/load"
-                    } else {
-                        return Err("SESSION_UNAVAILABLE");
-                    }
+                let mut resume = self.options.resume.clone();
+                let caps = &capabilities["agentCapabilities"];
+                let method = if resume.is_none() {
+                    "session/new"
+                } else if !caps["sessionCapabilities"]["resume"].is_null() {
+                    "session/resume"
+                } else if caps["loadSession"] == true {
+                    "session/load"
                 } else {
+                    resume = None;
                     "session/new"
                 };
-                let init = self.rpc(2, method, params).await?;
-                let id = if let Some(id) = &self.options.resume {
-                    id.clone()
-                } else {
-                    identifier(&init["sessionId"])?
-                };
-                usage.acp_model(&init);
-                for (request, key, value) in [
-                    (4, "model", self.options.model.clone()),
-                    (5, "thought_level", self.options.effort.clone()),
-                ] {
-                    if let Some(value) = value {
-                        self.rpc(
-                            request,
-                            "session/set_config_option",
-                            json!({"sessionId":id,"configId":key,"value":value}),
-                        )
-                        .await?;
-                    }
-                }
-                if !write
-                    && init["modes"]["availableModes"]
-                        .as_array()
-                        .is_some_and(|modes| modes.iter().any(|m| m["id"] == "plan"))
-                    && init["modes"]["currentModeId"] != "plan"
+                let id = match self
+                    .acp_session(2, method, resume, cwd, write, &mut usage)
+                    .await
                 {
-                    self.rpc(
-                        6,
-                        "session/set_mode",
-                        json!({"sessionId":id,"modeId":"plan"}),
-                    )
-                    .await?;
-                }
+                    Err("SESSION_UNAVAILABLE") => {
+                        self.acp_session(20, "session/new", None, cwd, write, &mut usage)
+                            .await?
+                    }
+                    other => other?,
+                };
                 self.close_retry_window();
-                self.send(json!({"id":3,"method":"session/prompt","params":{"sessionId":id,"prompt":[{"type":"text","text":prompt}]}})).await?;
+                self.acp_prompt(ANTI_PROMPT, &id, prompt).await?;
                 Some(id)
             }
             _ => {
@@ -433,15 +512,30 @@ impl Link {
                 if let Some(model) = &self.options.model {
                     params["model"] = json!(model);
                 }
-                let method = if let Some(id) = &self.options.resume {
-                    params["threadId"] = json!(id);
-                    params["excludeTurns"] = json!(true);
-                    "thread/resume"
+                let init = if let Some(id) = self.options.resume.clone() {
+                    let mut resume = params.clone();
+                    resume["threadId"] = json!(id);
+                    resume["excludeTurns"] = json!(true);
+                    let result = match self.rpc(2, "thread/resume", resume.clone()).await {
+                        Err("THREAD_ARCHIVED") => {
+                            self.rpc(4, "thread/unarchive", json!({"threadId":id}))
+                                .await?;
+                            self.rpc(5, "thread/resume", resume).await
+                        }
+                        other => other,
+                    };
+                    match result {
+                        Err("SESSION_UNAVAILABLE") => {
+                            params["ephemeral"] = json!(false);
+                            self.rpc(6, "thread/start", params).await?
+                        }
+                        Err("THREAD_ARCHIVED") => return Err("SESSION_UNAVAILABLE"),
+                        other => other?,
+                    }
                 } else {
                     params["ephemeral"] = json!(!self.options.persist);
-                    "thread/start"
+                    self.rpc(2, "thread/start", params).await?
                 };
-                let init = self.rpc(2, method, params).await?;
                 let id = identifier(&init["thread"]["id"])?;
                 usage.model(&init["model"]);
                 let mut input = vec![json!({"type":"text","text":prompt})];
@@ -468,8 +562,35 @@ impl Link {
         }
         let mut answer = String::new();
         let mut remaining = 120_000;
+        // Anti state: the prompt awaiting its stop reason, the latest plan
+        // outline and how many empty-turn recoveries have been spent.
+        let mut prompt_id = ANTI_PROMPT;
+        let mut outline: Vec<String> = Vec::new();
+        let mut recoveries = 0;
         loop {
-            let row = self.read().await?;
+            let scope = if self.anti.summary_only {
+                None
+            } else {
+                edits.as_ref()
+            };
+            let row = self.read(scope).await?;
+            if !row["error"].is_null() || row["is_error"] == true {
+                let reason = row_failure(&row);
+                if self.claude_start
+                    && reason == "PROVIDER_ERROR"
+                    && [&row["result"], &row["error"]["message"], &row["error"]]
+                        .into_iter()
+                        .chain(row["errors"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .any(expired_session)
+                {
+                    return Err("SESSION_UNAVAILABLE");
+                }
+                return Err(reason);
+            }
+            // Claude can initialize MCP before reporting a missing conversation.
+            // A later init must never reopen the retry window after actual output.
+            self.claude_start &= row["type"] == "system" && row["subtype"] == "init";
             if let Some(watch) = &self.options.watchdog {
                 watch.observe(agent, session.as_deref(), &row);
             }
@@ -489,6 +610,16 @@ impl Link {
                     if method == Some("session/update")
                         && p["sessionId"].as_str() == session.as_deref() =>
                 {
+                    if p["update"]["sessionUpdate"] == "plan" {
+                        if let Some(entries) = p["update"]["entries"].as_array() {
+                            outline = entries
+                                .iter()
+                                .filter_map(|e| e["content"].as_str())
+                                .map(str::to_owned)
+                                .collect();
+                        }
+                    }
+                    self.anti.observe(&p["update"]);
                     usage.acp(&p["update"])
                 }
                 "codex" if p["threadId"].as_str() == session.as_deref() => usage.codex(method, p),
@@ -516,7 +647,7 @@ impl Link {
                 {
                     row["event"]["delta"]["text"].as_str()
                 }
-                "anti" if row["id"] == 3 => {
+                "anti" if row["id"] == prompt_id => {
                     if row["result"]["stopReason"] != "end_turn" {
                         return Err("INCOMPLETE");
                     }
@@ -538,9 +669,15 @@ impl Link {
                     }
                     Some("turn/completed") => {
                         if p["turn"]["status"] == "failed"
-                            && p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
+                            && (p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
+                                || p["turn"]["error"]["message"]
+                                    .as_str()
+                                    .is_some_and(quota_text))
                         {
                             return Err("QUOTA_LIMIT");
+                        }
+                        if p["turn"]["status"] == "failed" {
+                            return Err("PROVIDER_ERROR");
                         }
                         if p["turn"]["status"] != "completed" {
                             return Err("INCOMPLETE");
@@ -559,11 +696,100 @@ impl Link {
                 }
                 if remaining > 0 {
                     append_answer(&mut answer, &mut remaining, text);
+                    // Hold a possible Anti error notice so it is never shown
+                    // or checkpointed as a partial answer.
+                    if agent == "anti" && maybe_notice(&answer) {
+                        if let Some((prefix, _)) = answer.trim_end().rsplit_once('\n') {
+                            if !prefix.trim().is_empty() && notice_line(&answer).is_none() {
+                                stream(prefix);
+                            }
+                        }
+                    } else if !answer.trim().is_empty() {
+                        stream(&answer);
+                    }
+                }
+            }
+            let reported = done
+                && answer.trim().is_empty()
+                && self
+                    .options
+                    .reports
+                    .as_ref()
+                    .is_some_and(|r| r.has_answer());
+            if done && agent == "anti" && !reported {
+                if let Some(reason) = anti_failure(&answer) {
+                    return Err(reason);
+                }
+                if answer.trim().is_empty() && !outline.is_empty() {
+                    answer.clear();
+                    remaining = 120_000;
+                    let text = outline
+                        .iter()
+                        .map(|line| format!("- {line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    append_answer(&mut answer, &mut remaining, &text);
+                    stream(&answer);
+                }
+                if answer.trim().is_empty() && self.anti.denied && !self.anti.summary_only {
+                    return Err("PERMISSION_REQUIRED");
+                }
+                // Never replay a writable prompt. Deny every permission request
+                // during the single same-session request for a summary.
+                if answer.trim().is_empty() && write {
+                    let local_only = self.servers.as_array().is_some_and(|servers| {
+                        servers
+                            .iter()
+                            .all(|s| s["name"] == "quorum_local" && self.options.reports.is_some())
+                    });
+                    if !self.anti.summary_only && local_only {
+                        if let Some(reports) = &self.options.reports {
+                            reports.begin_summary()?;
+                        }
+                        self.anti.summary_only = true;
+                        prompt_id = ANTI_FOLLOW_UP;
+                        answer.clear();
+                        remaining = 120_000;
+                        let id = session.as_deref().ok_or("INVALID_RESPONSE")?;
+                        self.acp_prompt(prompt_id, id, ANTI_SUMMARY).await?;
+                        continue;
+                    }
+                    let count = self.anti.completed();
+                    if count > 0 {
+                        answer = format!(
+                            "안티가 파일 편집 {count}건을 마쳤습니다. 검증 결과는 받지 못했습니다."
+                        );
+                        stream(&answer);
+                    }
+                }
+                // Only read-only turns may repeat the original prompt.
+                if answer.trim().is_empty() && !write && recoveries < 2 {
+                    recoveries += 1;
+                    answer.clear();
+                    remaining = 120_000;
+                    outline.clear();
+                    if recoveries == 1 {
+                        let id = session.clone().ok_or("INVALID_RESPONSE")?;
+                        prompt_id = ANTI_FOLLOW_UP;
+                        self.acp_prompt(prompt_id, &id, ANTI_EMPTY_FOLLOW_UP)
+                            .await?;
+                    } else {
+                        let id = self
+                            .acp_session(ANTI_FRESH, "session/new", None, cwd, write, &mut usage)
+                            .await?;
+                        session = Some(id.clone());
+                        self.session = session.clone();
+                        prompt_id = ANTI_FRESH + 1;
+                        self.acp_prompt(prompt_id, &id, prompt).await?;
+                    }
+                    continue;
+                }
+                if maybe_notice(&answer) {
                     stream(&answer);
                 }
             }
             if done {
-                return if answer.trim().is_empty() {
+                return if answer.trim().is_empty() && !reported {
                     Err("EMPTY_RESPONSE")
                 } else {
                     Ok(Answer {
@@ -576,6 +802,159 @@ impl Link {
         }
     }
 }
+// Anti prompt request ids: the turn, the same-session follow-up and the
+// fresh-session retry (`ANTI_FRESH` opens it, `ANTI_FRESH + 1` prompts).
+const ANTI_PROMPT: u32 = 3;
+const ANTI_FOLLOW_UP: u32 = 7;
+const ANTI_FRESH: u32 = 10;
+const ANTI_SUMMARY: &str = "도구 사용이나 추가 편집 없이 이미 수행한 작업과 확인 결과만 알려 주세요. 마지막 줄에 HABLYU_RESULT done 또는 HABLYU_RESULT blocked <reason>을 쓰세요.";
+const ANTI_EMPTY_FOLLOW_UP: &str =
+    "도구를 전혀 사용하지 말고 방금 확인한 내용과 결론을 한국어로 간결하게 답하세요.";
+// Antigravity reports upstream failures as a short `⚠` notice inside an
+// otherwise normal `end_turn`. Longer text is a real answer.
+const NOTICE_LIMIT: usize = 1000;
+
+/// The JS host's quota pattern (`QUOTA_LIMIT_PATTERN` in lib/providers.js),
+/// applied only to text that the provider already marked as a failure.
+pub(crate) fn quota_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let t = lower.as_str();
+    let after = |word: &'static str| t.match_indices(word).map(move |(i, w)| &t[i + w.len()..]);
+    let sep = |c: char| matches!(c, ' ' | '.' | '_' | '-');
+    let spaced_limit = |rest: &str| {
+        let tail = rest.trim_start();
+        tail.len() < rest.len() && tail.starts_with("limit")
+    };
+    t.contains("quota")
+        || t.contains("credit balance")
+        || ["rate", "usage"].iter().any(|w| {
+            after(w).any(|rest| rest.strip_prefix(sep).unwrap_or(rest).starts_with("limit"))
+        })
+        || after("hit your ").any(|rest| {
+            let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            if digits.len() == rest.len() {
+                return rest.starts_with("limit");
+            }
+            let unit = digits.strip_prefix(['-', ' ']).unwrap_or(digits);
+            ["hour", "hr", "day", "week"]
+                .iter()
+                .any(|u| unit.strip_prefix(u).is_some_and(spaced_limit))
+        })
+        || ["5-hour", "hourly", "daily", "weekly", "session", "token"]
+            .iter()
+            .any(|w| after(w).any(spaced_limit))
+        || after("limit").any(|rest| {
+            rest.trim_start()
+                .strip_prefix(['·', '•', '-'])
+                .is_some_and(|r| r.trim_start().starts_with("resets"))
+        })
+        || after("429").any(|rest| {
+            !rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
+/// Classify a row the provider marked as an error. Structured fields win;
+/// otherwise the error text decides between a quota limit and a failure.
+fn row_failure(row: &Value) -> &'static str {
+    let error = &row["error"];
+    if error["code"] == 429
+        || error["code"] == "usage_limit_reached"
+        || *error == "rate_limit"
+        || row["api_error_status"] == 429
+        || matches!(
+            error["type"].as_str(),
+            Some("rate_limit_error" | "usage_limit_reached")
+        )
+    {
+        return "QUOTA_LIMIT";
+    }
+    let content = row["message"]["content"].as_array();
+    let texts = [&row["result"], error, &error["message"], &error["data"]]
+        .into_iter()
+        .chain(row["errors"].as_array().into_iter().flatten())
+        .chain(content.into_iter().flatten().map(|c| &c["text"]));
+    if texts.filter_map(Value::as_str).any(quota_text) {
+        "QUOTA_LIMIT"
+    } else {
+        "PROVIDER_ERROR"
+    }
+}
+
+fn notice_line(text: &str) -> Option<&str> {
+    let line = text.trim();
+    (line.len() <= NOTICE_LIMIT).then_some(())?;
+    let rest = line.strip_prefix('⚠')?;
+    Some(rest.trim_start_matches(|c: char| c == '\u{fe0f}' || c.is_whitespace()))
+}
+
+/// Text that may still become an Anti error notice. Held back from streaming.
+fn maybe_notice(text: &str) -> bool {
+    notice_line(text).is_some()
+        || text
+            .trim_end()
+            .rsplit_once('\n')
+            .is_some_and(|(_, line)| notice_line(line).is_some())
+}
+
+/// `⚠ NOT_FOUND (code 404): …` or `⚠ Individual quota reached. …`, as the
+/// whole answer or as the last line after partial output.
+fn anti_failure(text: &str) -> Option<&'static str> {
+    let classify = |body: &str| -> Option<&'static str> {
+        let rest = notice_line(body)?;
+        if rest.to_lowercase().starts_with("individual quota reached") {
+            return Some("QUOTA_LIMIT");
+        }
+        let (status, tail) = rest.split_once(" (code ")?;
+        let (code, _) = tail.split_once("):")?;
+        if status.is_empty()
+            || !status.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            || code.is_empty()
+            || !code.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(
+            if code == "429" || status == "RESOURCE_EXHAUSTED" || quota_text(rest) {
+                "QUOTA_LIMIT"
+            } else {
+                "PROVIDER_ERROR"
+            },
+        )
+    };
+    classify(text).or_else(|| classify(text.trim_end().rsplit('\n').next()?))
+}
+
+/// A stored answer that is only a provider error notice. Rows saved before
+/// these notices failed the turn must not count as a received opinion.
+pub(crate) fn failure_notice(text: &str) -> bool {
+    anti_failure(text).is_some()
+}
+
+// Only used for a failed resume RPC or a Claude startup failure before
+// the first event. Never infer a restart from an in-progress turn's text.
+fn expired_session(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "no conversation found",
+        "no rollout found",
+        "could not resume",
+        "cannot resume",
+        "resume is unavailable",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+        || ["session", "thread", "conversation"].iter().any(|noun| {
+            text.split_once(noun).is_some_and(|(_, rest)| {
+                ["not found", "expired", "invalid", "unknown", "missing"]
+                    .iter()
+                    .any(|p| rest.contains(p))
+            })
+        })
+}
+
 fn identifier(v: &Value) -> Result<String> {
     v.as_str()
         .filter(|id| !id.is_empty())
@@ -585,13 +964,16 @@ fn identifier(v: &Value) -> Result<String> {
 
 // Reuse is opt-in. The caller selects records only from this host and
 // matches the exact workspace, profile and permission scope first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Options {
+    pub isolate_gh: bool,
     pub full_access: bool,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
     pub gate: Option<crate::studio::classic::integrations::Gate>,
     pub watchdog: Option<std::sync::Arc<child::watchdog::TurnWatch>>,
+    pub(crate) reports: Option<crate::studio::local::Reports>,
+    pub(crate) local: Option<(String, crate::browser::Local)>,
     pub persist: bool,
     pub resume: Option<String>,
     pub model: Option<String>,
@@ -643,6 +1025,7 @@ impl Options {
     }
 }
 
+#[derive(Clone)]
 pub struct Resources<'a> {
     pub registered: &'a Path,
     pub options: Options,
@@ -656,9 +1039,45 @@ pub async fn execute(
     cwd: &Path,
     write: bool,
     prompt: &str,
+    mut resources: Resources<'_>,
+    stop: watch::Receiver<bool>,
+    mut stream: impl FnMut(&str),
+) -> Result<Answer> {
+    if agent == "claude" && resources.options.resume.is_some() {
+        match execute_once(
+            agent,
+            cwd,
+            write,
+            prompt,
+            resources.clone(),
+            stop.clone(),
+            &mut stream,
+        )
+        .await
+        {
+            Err("SESSION_UNAVAILABLE")
+                if resources
+                    .options
+                    .watchdog
+                    .as_ref()
+                    .is_none_or(|w| w.can_continue_quota()) =>
+            {
+                resources.options.resume = None
+            }
+            other => return other,
+        }
+    }
+    execute_once(agent, cwd, write, prompt, resources, stop, &mut stream).await
+}
+
+async fn execute_once(
+    agent: &str,
+    cwd: &Path,
+    write: bool,
+    prompt: &str,
     resources: Resources<'_>,
     mut stop: watch::Receiver<bool>,
-    stream: impl FnMut(&str),
+    stream: &mut impl FnMut(&str),
 ) -> Result<Answer> {
     if *stop.borrow() {
         return Err("STOPPED");
@@ -672,6 +1091,9 @@ pub async fn execute(
     } = resources;
     let mut cmd = command(agent)?;
     crate::profiles::apply(agent, profile, &mut cmd)?;
+    if options.isolate_gh {
+        crate::accounts::isolate_gh(&mut cmd);
+    }
     use crate::studio::classic::integrations::unity;
     let project = unity::Project::detect(registered, cwd);
     if let Some(server) = mcp {
@@ -693,6 +1115,21 @@ pub async fn execute(
         flags.push("--allowedTools".into());
         flags.extend(TEST_COMMANDS.iter().map(|cmd| format!("Bash({cmd}*)")));
     }
+    // Claude starts a new process on resume failure. Each invocation needs
+    // its own single-use endpoint, sharing the original step's grants and reports.
+    let mut local_scope = None;
+    let combined;
+    let mcp = if let Some((room, local)) = options.local.as_ref().filter(|_| agent != "anti") {
+        let (scope, extra) = crate::browser::listen(room, agent, Some(local.clone()))?;
+        local_scope = Some(scope);
+        combined = match mcp {
+            Some(existing) => crate::tools::Bundle(existing.0.clone()).join(extra)?,
+            None => extra,
+        };
+        Some(&combined)
+    } else {
+        mcp
+    };
     // Classic runs use private turn-scoped relays. The original native
     // single-server grant still passes the reviewed, credential-free config
     // directly. Credential-bearing configurations require mediation.
@@ -733,14 +1170,26 @@ pub async fn execute(
             "CLI_START"
         }
     })?;
-    tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    // Keep only a bounded tail. It is read solely to classify a Claude exit
+    // and is never stored or shown.
+    let errors = tokio::spawn(async move {
+        let mut tail = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len() > STDERR_TAIL {
+                tail.drain(..tail.len() - STDERR_TAIL);
+            }
+        }
+        tail
     });
     let mut link = Link {
         stdin: Some(stdin),
         stdout: BufReader::new(stdout),
         remaining: 16 * 1024 * 1024,
         acp: agent == "anti",
+        anti: Default::default(),
+        claude_start: agent == "claude" && options.resume.is_some(),
         session: None,
         selected: protected
             .as_ref()
@@ -748,6 +1197,7 @@ pub async fn execute(
             .unwrap_or_default(),
         options,
         servers,
+        local_scope,
         images: inputs
             .paths
             .iter()
@@ -779,14 +1229,38 @@ pub async fn execute(
             }
         }=>Err("SILENT_STALL"),
     };
+    let claude_start = link.claude_start;
     drop(link);
     guard.stop().await.map_err(|_| "CLEANUP")?;
+    if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED" | "PROVIDER_ERROR")) {
+        if let Ok(Ok(tail)) = timeout(Duration::from_millis(500), errors).await {
+            let diagnostic = String::from_utf8_lossy(&tail);
+            if quota_text(&diagnostic) {
+                return Err("QUOTA_LIMIT");
+            }
+            if claude_start && expired_session(&diagnostic) {
+                return Err("SESSION_UNAVAILABLE");
+            }
+        }
+    } else {
+        errors.abort();
+    }
     result
 }
+const STDERR_TAIL: usize = 8192;
 
 pub fn command(agent: &str) -> Result<Command> {
     let mut cmd = Command::new(crate::tools::locate(program(agent)?)?);
     cmd.env("PATH", crate::tools::cli_path());
+    // Host credentials must not leak to a provider or one of its MCP children.
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ] {
+        cmd.env_remove(name);
+    }
     for (name, _) in std::env::vars_os() {
         let k = name.to_string_lossy();
         if k.starts_with("QUORUM_") || k.starts_with("HABLYU_") {
@@ -813,6 +1287,533 @@ mod transport_tests {
         }
         assert_eq!(turn_timeout(Some("1500")), Duration::from_millis(1500));
     }
+    #[test]
+    fn quota_text_matches_the_js_pattern() {
+        for text in [
+            "You've hit your limit · resets 3pm (Asia/Seoul)",
+            "You've hit your 5-hour limit",
+            "Claude AI usage limit reached|1736000000",
+            "5-hour limit reached ∙ resets 2pm",
+            "Weekly limit reached",
+            "Session limit reached • resets 11pm",
+            "Credit balance is too low",
+            "API Error: 429 Too Many Requests",
+            "rate_limit_error",
+            "Individual quota reached.",
+        ] {
+            assert!(quota_text(text), "{text}");
+        }
+        for text in [
+            "API Error: 500 Internal server error",
+            "Invalid API key · Please run /login",
+            "port 4290 refused",
+            "the limit is 10",
+            "",
+        ] {
+            assert!(!quota_text(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn provider_error_rows_separate_quota_from_failure() {
+        let quota = [
+            json!({"type":"result","is_error":true,"result":"You've hit your limit · resets 3pm"}),
+            json!({"type":"result","is_error":true,"errors":["Claude AI usage limit reached|1736000000"]}),
+            json!({"type":"result","is_error":true,"api_error_status":429,"result":"x"}),
+            json!({"type":"assistant","error":"rate_limit","message":{"content":[]}}),
+            json!({"type":"assistant","error":"unknown","message":{"content":[{"type":"text","text":"Weekly limit reached"}]}}),
+            json!({"id":2,"error":{"code":-32000,"message":"Quota exceeded for this account"}}),
+        ];
+        for row in quota {
+            assert_eq!(row_failure(&row), "QUOTA_LIMIT", "{row}");
+        }
+        let failed = [
+            json!({"type":"result","is_error":true,"result":"API Error: 500 Internal server error"}),
+            json!({"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key"}]}}),
+            json!({"id":2,"error":{"code":-32603,"message":"Internal error"}}),
+        ];
+        for row in failed {
+            assert_eq!(row_failure(&row), "PROVIDER_ERROR", "{row}");
+        }
+    }
+
+    #[test]
+    fn anti_notices_are_failures_but_answers_are_not() {
+        assert_eq!(
+            anti_failure("\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"),
+            Some("PROVIDER_ERROR")
+        );
+        assert_eq!(
+            anti_failure(
+                "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 46h20m15s."
+            ),
+            Some("QUOTA_LIMIT")
+        );
+        assert_eq!(
+            anti_failure("⚠️ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted."),
+            Some("QUOTA_LIMIT")
+        );
+        assert_eq!(
+            anti_failure(
+                "파일을 확인했습니다.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable."
+            ),
+            Some("PROVIDER_ERROR")
+        );
+        for answer in [
+            "⚠ 주의: 이 함수는 404를 반환할 수 있습니다.",
+            "결론: `NOT_FOUND (code 404)`는 정상 경로입니다.",
+            "⚠ NOT_FOUND 처리 누락",
+            &format!("⚠ NOT_FOUND (code 404): {}", "가".repeat(400)),
+        ] {
+            assert_eq!(anti_failure(answer), None, "{answer}");
+        }
+        assert!(maybe_notice("\n⚠ NOT_"));
+        assert!(!maybe_notice("결론"));
+    }
+
+    // A scripted ACP or stream-json peer. Each `read` consumes one request
+    // and the request lines are echoed to stderr for inspection.
+    async fn scripted(
+        agent: &str,
+        write: bool,
+        script: &str,
+    ) -> (Result<String>, Vec<Value>, Vec<String>) {
+        scripted_with_options(agent, write, script, Options::default()).await
+    }
+
+    async fn scripted_with_options(
+        agent: &str,
+        write: bool,
+        script: &str,
+        options: Options,
+    ) -> (Result<String>, Vec<Value>, Vec<String>) {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let mut link = Link {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            remaining: 1 << 20,
+            acp: agent == "anti",
+            anti: Default::default(),
+            claude_start: agent == "claude" && options.resume.is_some(),
+            session: None,
+            selected: vec![],
+            servers: json!([]),
+            local_scope: None,
+            images: vec![],
+            options,
+        };
+        let mut shown = Vec::new();
+        let result = timeout(
+            Duration::from_secs(10),
+            link.turn(agent, Path::new("/tmp"), write, "질문", |t| {
+                shown.push(t.to_owned())
+            }),
+        )
+        .await
+        .expect("turn hung")
+        .map(|a| a.text);
+        drop(link);
+        let _ = child.kill().await;
+        let mut log = String::new();
+        let _ = stderr.read_to_string(&mut log).await;
+        let requests = log
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        (result, requests, shown)
+    }
+
+    fn prompts(requests: &[Value]) -> Vec<(u64, String, String)> {
+        requests
+            .iter()
+            .filter(|r| r["method"] == "session/prompt")
+            .map(|r| {
+                (
+                    r["id"].as_u64().unwrap(),
+                    r["params"]["sessionId"].as_str().unwrap().to_owned(),
+                    r["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn sq(value: impl std::fmt::Display) -> String {
+        format!("'{}'", value.to_string().replace('\'', r"'\''"))
+    }
+
+    const OPEN: &str = r#"read -r l; printf '%s\n' "$l" >&2; echo '{"id":1,"result":{}}'
+read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"result":{"sessionId":"s1"}}'
+"#;
+    fn reply(id: u32, session: &str, text: Option<&str>) -> String {
+        let chunk = text.map_or(String::new(), |t| {
+            format!(
+                "printf '%s\\n' {}; ",
+                sq(json!({"method":"session/update","params":{"sessionId":session,
+                    "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":t}}}}))
+            )
+        });
+        format!(
+            "read -r l; printf '%s\\n' \"$l\" >&2; {chunk}echo '{{\"id\":{id},\"result\":{{\"stopReason\":\"end_turn\"}}}}'\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn tool_only_report_requires_a_successful_turn_and_rejects_explicit_blanks() {
+        let script = format!("{OPEN}{}", reply(3, "s1", None));
+        let reports = crate::studio::local::Reports::test_result("checked");
+        let options = || Options {
+            reports: Some(reports.clone()),
+            ..Default::default()
+        };
+        let (failed, _, _) = scripted_with_options(
+            "anti",
+            true,
+            &format!(
+                "{OPEN}{}",
+                reply(3, "s1", Some("⚠ NOT_FOUND (code 404): missing"))
+            ),
+            options(),
+        )
+        .await;
+        assert_eq!(failed, Err("PROVIDER_ERROR"));
+        let (raw, requests, _) = scripted_with_options("anti", true, &script, options()).await;
+        assert_eq!(prompts(&requests).len(), 1);
+        let text = reports.finish(raw.unwrap(), |_| unreachable!()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["message"],
+            "checked"
+        );
+        assert!(!reports.has_answer());
+        let blank = Options {
+            reports: Some(crate::studio::local::Reports::test_result(" ")),
+            ..Default::default()
+        };
+        assert_eq!(
+            scripted_with_options("anti", true, &script, blank).await.0,
+            Err("EMPTY_RESPONSE")
+        );
+    }
+
+    #[tokio::test]
+    async fn anti_edit_permission_is_limited_to_the_writable_prompt() {
+        let dir = tempfile::Builder::new()
+            .prefix("quorum-acp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let request = json!({"id":91,"method":"session/request_permission","params":{
+            "sessionId":"s1","toolCall":{"kind":"edit","rawInput":{"TargetFile":dir.path().join("src/new.rs")}},
+            "options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]
+        }});
+        let script = format!(
+            "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n{}",
+            sq(&request),
+            reply(ANTI_PROMPT, "s1", Some("ok"))
+        );
+        let (result, requests, _) = scripted("anti", true, &script).await;
+        assert_eq!(result.as_deref(), Ok("ok"));
+        assert_eq!(
+            requests.last(),
+            Some(&json!({"jsonrpc":"2.0","id":91,
+            "result":{"outcome":{"outcome":"selected","optionId":"yes"}}}))
+        );
+        let (result, requests, _) = scripted("anti", false, &script).await;
+        assert_eq!(result.as_deref(), Ok("ok"));
+        assert_eq!(
+            requests.last().unwrap()["result"]["outcome"]["optionId"],
+            "no"
+        );
+        let early = format!("read -r l; printf '%s\\n' {}", sq(request));
+        let (result, _, _) = scripted("anti", true, &early).await;
+        assert_eq!(result, Err("PERMISSION_REQUIRED"));
+    }
+
+    #[tokio::test]
+    async fn anti_read_only_empty_turn_asks_again_then_opens_a_fresh_session() {
+        let script = format!(
+            "{OPEN}{}{}read -r l; printf '%s\\n' \"$l\" >&2; echo '{{\"id\":10,\"result\":{{\"sessionId\":\"s2\"}}}}'\n{}",
+            reply(3, "s1", None),
+            reply(7, "s1", None),
+            reply(11, "s2", Some("새 세션 결론")),
+        );
+        let (result, requests, shown) = scripted("anti", false, &script).await;
+        assert_eq!(result.unwrap(), "새 세션 결론");
+        assert_eq!(shown.last().map(String::as_str), Some("새 세션 결론"));
+        let sent = prompts(&requests);
+        assert_eq!(
+            sent,
+            vec![
+                (3, "s1".into(), "질문".into()),
+                (7, "s1".into(), ANTI_EMPTY_FOLLOW_UP.into()),
+                (11, "s2".into(), "질문".into()),
+            ]
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r["method"] == "session/new")
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn anti_follow_up_answer_ends_recovery_in_the_same_session() {
+        let script = format!(
+            "{OPEN}{}{}",
+            reply(3, "s1", Some("  ")),
+            reply(7, "s1", Some("확인한 결론")),
+        );
+        let (result, requests, _) = scripted("anti", false, &script).await;
+        assert_eq!(result.unwrap(), "확인한 결론");
+        assert_eq!(prompts(&requests).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn anti_empty_recovery_is_bounded_and_never_repeats_edits() {
+        // Read-only: three prompts in total, then a plain empty response.
+        let script = format!(
+            "{OPEN}{}{}read -r l; printf '%s\\n' \"$l\" >&2; echo '{{\"id\":10,\"result\":{{\"sessionId\":\"s2\"}}}}'\n{}cat >/dev/null",
+            reply(3, "s1", None),
+            reply(7, "s1", None),
+            reply(11, "s2", None),
+        );
+        let (result, requests, _) = scripted("anti", false, &script).await;
+        assert_eq!(result.err(), Some("EMPTY_RESPONSE"));
+        assert_eq!(prompts(&requests).len(), 3);
+        let script = format!("{OPEN}{}{}", reply(3, "s1", None), reply(7, "s1", None));
+        let (result, requests, _) = scripted("anti", true, &script).await;
+        assert_eq!(result.err(), Some("EMPTY_RESPONSE"));
+        assert_eq!(
+            prompts(&requests),
+            vec![
+                (3, "s1".into(), "질문".into()),
+                (7, "s1".into(), ANTI_SUMMARY.into())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_rejects_new_edits_and_counts_only_completed_approved_calls() {
+        let ask = |id| {
+            sq(
+                json!({"id":id,"method":"session/request_permission","params":{
+            "sessionId":"s1","toolCall":{"kind":"edit","toolCallId":format!("edit{id}"),
+            "rawInput":{"path":"/tmp/quorum-test-file"}},
+            "options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+            )
+        };
+        let script = format!(
+            r#"{OPEN}read -r l; printf '%s\n' "$l" >&2; printf '%s\n' {}
+read -r l; printf '%s\n' "$l" >&2
+echo '{{"method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"edit1","status":"completed"}}}}}}'
+echo '{{"id":3,"result":{{"stopReason":"end_turn"}}}}'
+read -r l; printf '%s\n' "$l" >&2; printf '%s\n' {}
+{}"#,
+            ask(1),
+            ask(2),
+            reply(7, "s1", None)
+        );
+        let (result, requests, _) = scripted("anti", true, &script).await;
+        let answer = result.unwrap();
+        assert!(answer.contains("1건") && answer.contains("검증 결과는 받지 못"));
+        let outcomes: Vec<_> = requests
+            .iter()
+            .filter_map(|r| r["result"]["outcome"]["optionId"].as_str())
+            .collect();
+        assert_eq!(outcomes, ["yes", "no"]);
+        assert_eq!(prompts(&requests).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn trailing_error_is_held_across_chunks() {
+        let chunks = ["부분 응답", "\n⚠ NOT_", "FOUND (code 404): missing\n"];
+        let mut script = format!("{OPEN}read -r l\n");
+        for part in chunks {
+            script.push_str(&format!(
+                "printf '%s\\n' {}\n",
+                sq(json!({"method":"session/update","params":{"sessionId":"s1",
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"text":part}}}}))
+            ));
+        }
+        script.push_str("echo '{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}'\n");
+        let (result, _, shown) = scripted("anti", true, &script).await;
+        assert_eq!(result, Err("PROVIDER_ERROR"));
+        assert!(!shown.is_empty() && shown.iter().all(|s| s == "부분 응답"));
+    }
+
+    fn resume_options() -> Options {
+        Options {
+            persist: true,
+            resume: Some("old".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_expiry_after_init_never_replays_started_work_or_quota_errors() {
+        for (event, status, expected) in [
+            ("", 404, "SESSION_UNAVAILABLE"),
+            (r#"echo '{"type":"stream_event"}'"#, 404, "PROVIDER_ERROR"),
+            (
+                r#"echo '{"type":"assistant"}'
+echo '{"type":"system","subtype":"init"}'"#,
+                404,
+                "PROVIDER_ERROR",
+            ),
+            ("", 429, "QUOTA_LIMIT"),
+        ] {
+            let script = format!(
+                r#"/bin/cat >/dev/null
+echo '{{"type":"system","subtype":"init"}}'
+{event}
+echo '{{"type":"result","is_error":true,"api_error_status":{status},"errors":["No conversation found with session ID: old"]}}'"#
+            );
+            let (result, _, _) =
+                scripted_with_options("claude", true, &script, resume_options()).await;
+            assert_eq!(result, Err(expected), "{event}");
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_expired_session_is_replaced_before_prompt() {
+        let script = format!(
+            r#"read -r l; echo '{{"id":1,"result":{{"agentCapabilities":{{"loadSession":true}}}}}}'
+read -r l; printf '%s\n' "$l" >&2; echo '{{"id":2,"error":{{"message":"Session expired"}}}}'
+read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}}}}'
+{}"#,
+            reply(3, "new", Some("ok"))
+        );
+        let (result, requests, _) =
+            scripted_with_options("anti", true, &script, resume_options()).await;
+        assert_eq!(result.as_deref(), Ok("ok"));
+        assert_eq!(requests[0]["method"], "session/load");
+        assert_eq!(requests[1]["method"], "session/new");
+        assert_eq!(prompts(&requests), vec![(3, "new".into(), "질문".into())]);
+    }
+
+    #[tokio::test]
+    async fn codex_recovers_only_failed_resume_and_sends_one_prompt() {
+        for archived in [false, true] {
+            let mut script =
+                String::from("read -r l; echo '{\"id\":1,\"result\":{}}'\nread -r l\n");
+            let mut send = |row: Value| {
+                script.push_str(&format!(
+                    "read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n",
+                    sq(row)
+                ))
+            };
+            let id = if archived {
+                send(json!({"id":2,"error":{"message":"thread is archived"}}));
+                send(json!({"id":4,"result":{}}));
+                send(json!({"id":5,"result":{"thread":{"id":"old"}}}));
+                "old"
+            } else {
+                send(json!({"id":2,"error":{"message":"no rollout found for thread"}}));
+                send(json!({"id":6,"result":{"thread":{"id":"new"}}}));
+                "new"
+            };
+            send(json!({"method":"item/agentMessage/delta","params":{"threadId":id,"delta":"ok"}}));
+            script.push_str(&format!("printf '%s\\n' {}\n",sq(json!({"method":"turn/completed","params":{"threadId":id,"turn":{"status":"completed"}}}))));
+            let (result, requests, _) =
+                scripted_with_options("codex", false, &script, resume_options()).await;
+            assert_eq!(result.as_deref(), Ok("ok"));
+            let methods: Vec<_> = requests
+                .iter()
+                .filter_map(|r| r["method"].as_str())
+                .collect();
+            if archived {
+                assert_eq!(
+                    methods,
+                    [
+                        "thread/resume",
+                        "thread/unarchive",
+                        "thread/resume",
+                        "turn/start"
+                    ]
+                );
+                assert_eq!(requests[1]["params"]["threadId"], "old");
+            } else {
+                assert_eq!(methods, ["thread/resume", "thread/start", "turn/start"]);
+                assert!(requests[1]["params"]["threadId"].is_null());
+            }
+            assert_eq!(
+                requests[requests.len() - 2]["params"]["sandbox"],
+                "read-only"
+            );
+            assert_eq!(requests.last().unwrap()["params"]["threadId"], id);
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_plan_outline_answers_an_empty_read_only_turn() {
+        let plan = json!({"method":"session/update","params":{"sessionId":"s1",
+            "update":{"sessionUpdate":"plan","entries":[{"content":"A 확인"},{"content":"B 수정 필요"}]}}});
+        let script = format!(
+            "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}; echo '{{\"id\":3,\"result\":{{\"stopReason\":\"end_turn\"}}}}'\n",
+            sq(plan)
+        );
+        let (result, requests, _) = scripted("anti", false, &script).await;
+        assert_eq!(result.unwrap(), "- A 확인\n- B 수정 필요");
+        assert_eq!(prompts(&requests).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn anti_error_notice_fails_without_streaming_or_retrying() {
+        for (notice, reason) in [
+            (
+                "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+                "PROVIDER_ERROR",
+            ),
+            (
+                "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 46h20m15s.",
+                "QUOTA_LIMIT",
+            ),
+        ] {
+            let script = format!("{OPEN}{}cat >/dev/null", reply(3, "s1", Some(notice)));
+            let (result, requests, shown) = scripted("anti", false, &script).await;
+            assert_eq!(result.err(), Some(reason));
+            assert!(shown.is_empty(), "{shown:?}");
+            assert_eq!(prompts(&requests).len(), 1);
+        }
+        // A short legitimate warning is still delivered once the turn ends.
+        let script = format!("{OPEN}{}", reply(3, "s1", Some("⚠ 주의: 백업 먼저")));
+        let (result, _, shown) = scripted("anti", false, &script).await;
+        assert_eq!(result.unwrap(), "⚠ 주의: 백업 먼저");
+        assert_eq!(shown, vec!["⚠ 주의: 백업 먼저".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn claude_limit_result_is_a_quota_limit() {
+        let row = json!({"type":"result","subtype":"success","is_error":true,
+            "result":"You've hit your limit · resets 3pm (Asia/Seoul)","session_id":"c1"});
+        let (result, _, _) = scripted(
+            "claude",
+            false,
+            &format!("cat >/dev/null; printf '%s\\n' {}", sq(row)),
+        )
+        .await;
+        assert_eq!(result.err(), Some("QUOTA_LIMIT"));
+        let row = json!({"type":"result","is_error":true,"result":"API Error: 500"});
+        let (result, _, _) = scripted(
+            "claude",
+            false,
+            &format!("cat >/dev/null; printf '%s\\n' {}", sq(row)),
+        )
+        .await;
+        assert_eq!(result.err(), Some("PROVIDER_ERROR"));
+    }
+
     #[test]
     fn read_only_never_enables_an_approved_shell() {
         let permit = Options {

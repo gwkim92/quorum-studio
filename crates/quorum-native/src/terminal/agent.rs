@@ -316,6 +316,8 @@ impl Terminal {
             Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
         };
         let gate = Gate::open(app, room, index, project, true)?.ok_or("PERMISSION_REQUIRED")?;
+        let account = gate.gh_account()?;
+        let gh = scoped_gh(account.as_deref(), command, daemon)?;
         let title = if daemon {
             "백그라운드 서버"
         } else {
@@ -326,6 +328,26 @@ impl Terminal {
         }
         if grant()?.0 != full || lifetime.has_changed().is_err() || *lifetime.borrow() {
             return Err("STALE_RUN");
+        }
+        if gate.gh_account()? != account {
+            return Err("STALE_RUN");
+        }
+        if let Some(read) = gh {
+            gate.trace("executing", title, "gh");
+            let started = Instant::now();
+            let stdout = tokio::select! {
+                biased;
+                _ = lifetime.changed() => return Err("STALE_RUN"),
+                result = timeout(limit, read.execute(project)) => result.map_err(|_| "TIMEOUT")??,
+            };
+            if gate.gh_account()?.as_ref() != Some(&read.login) {
+                return Err("STALE_RUN");
+            }
+            return Ok(
+                json!({"ok":true,"command":command,"cwd":project,"exitCode":0,
+                "timedOut":false,"truncated":false,"durationMs":started.elapsed().as_millis(),
+                "stdout":stdout,"stderr":""}),
+            );
         }
         let (stop, cancel) = watch::channel(false);
         let id = Uuid::new_v4();
@@ -376,7 +398,10 @@ impl Terminal {
                     &terminal,
                     id,
                     cwd.clone(),
-                    command,
+                    JobCommand::Shell {
+                        command,
+                        isolate_gh: account.is_some(),
+                    },
                     cancel,
                     limit,
                     &mut output,

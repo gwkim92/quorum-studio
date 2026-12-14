@@ -44,6 +44,12 @@ pub(super) async fn exec(
         .map_err(|_| error)
 }
 
+fn apply_gh_config(cmd: &mut Command) {
+    if let Some(dir) = std::env::var_os("GH_CONFIG_DIR") {
+        cmd.env("GH_CONFIG_DIR", dir);
+    }
+}
+
 pub(super) fn command(name: &str) -> Result<Command> {
     let mut cmd = Command::new(tools::locate(name)?);
     cmd.env_clear()
@@ -54,6 +60,9 @@ pub(super) fn command(name: &str) -> Result<Command> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    if name == "gh" {
+        apply_gh_config(&mut cmd);
+    }
     Ok(cmd)
 }
 
@@ -312,8 +321,12 @@ pub(super) async fn pull_request(c: &Call<'_>, root: &Path, account: &str) -> Re
                 "-c",
                 "http.followRedirects=false",
             ]);
-        } else if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
-            cmd.env("SSH_AUTH_SOCK", socket);
+        } else {
+            // Git's gh credential helper must use the same login as gh pr create.
+            apply_gh_config(&mut cmd);
+            if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
+                cmd.env("SSH_AUTH_SOCK", socket);
+            }
         }
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
         exec(

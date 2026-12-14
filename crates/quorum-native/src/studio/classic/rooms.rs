@@ -416,7 +416,7 @@ pub(super) fn list(p: &Projects) -> Result<Value> {
 fn messages(id: &str, r: &Value, owner: &Value) -> Value {
     let mut seen = HashSet::new();
     let items = rows(&owner["messages"]).iter().filter(|m| visible(m)).enumerate().map(|(index,m)| {
-        let mut out = fields(m, "id author deviceName text at runId taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
+        let mut out = fields(m, "id author deviceName text at runId retryOf taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
         if !out["id"].as_str().is_some_and(|v| !v.is_empty() && seen.insert(v.to_owned())) {
             let mut generated = format!("legacy-{}-{index}", owner["id"].as_str().unwrap_or(id));
             while !seen.insert(generated.clone()) { generated.push('-'); }
@@ -434,6 +434,9 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["interrupted"] = json!(true);
         }
         if m["computerUse"] == true { out["computerUse"] = json!(true); }
+        if (out["opinion"] == true || out["coordinator"] == true) && m["nativeBatch"].is_string() {
+            out["lineageId"] = m["nativeBatch"].clone();
+        }
         if !out["runId"].is_string() && m["nativeBatch"].is_string() && m["nativeBatch"] == r["nativeRun"]["batch"] {
             out["runId"] = r["nativeRun"]["id"].clone();
             out["stepId"] = m["nativeStep"].clone();
@@ -645,6 +648,10 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
             let mut pending = json!({"id":format!("{id}-{index}-stream"), "text":text, "pending":true,
                 "author":step["agent"].as_str().unwrap_or("system"),"runId":out["run"]["id"],"at":out["run"]["startedAt"]});
             pending["trace"] = step["trace"].clone();
+            workflow::mark_discussion(&r["nativeRun"], step, &mut pending);
+            if pending["opinion"] == true || pending["coordinator"] == true {
+                pending["lineageId"] = r["nativeRun"]["batch"].clone();
+            }
             if step["computerUse"] == true
                 || (out["run"]["computerUse"] == true && step["write"] == true)
             {
@@ -1253,7 +1260,7 @@ fn secret(text: &str) -> bool {
         || text
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
             .any(|word| {
-                (word.len() >= 15
+                (word.len() >= 14
                     && ["ghp_", "ghs_", "gho_", "ghr_", "ghu_", "sk-"]
                         .iter()
                         .any(|p| word.starts_with(p)))
@@ -1332,6 +1339,53 @@ fn save_memory(root: &Path, content: &str, heading: &str) -> Result<Value> {
     let data = format!("{header}\n\n## {title}\n\n{}\n", content.trim());
     save_doc(root, "memory.md", &data)?;
     Ok(json!({"saved":true,"path":".quorum/memory.md","bytes":data.len()}))
+}
+
+// A room note never writes the project-wide rules or Markdown memory.
+pub(crate) fn remember_agent_note(r: &mut Value, index: usize, args: &Value) -> Result<()> {
+    let author = r["nativeRun"]["steps"][index]["agent"]
+        .as_str()
+        .filter(|a| AGENTS.contains(a))
+        .ok_or(INVALID)?
+        .to_owned();
+    if r["autoSessionMemory"] == false || r["demo"] == true || !visible(&r["sessionMemory"]) {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let obj = args.as_object().ok_or(INVALID)?;
+    if obj
+        .keys()
+        .any(|k| !matches!(k.as_str(), "note" | "category"))
+    {
+        return Err(INVALID);
+    }
+    let category = match args.get("category") {
+        None => "fact",
+        Some(v) => v
+            .as_str()
+            .filter(|c| {
+                matches!(
+                    *c,
+                    "decision" | "fact" | "constraint" | "preference" | "status"
+                )
+            })
+            .ok_or(INVALID)?,
+    };
+    let raw = args["note"].as_str().ok_or(INVALID)?;
+    if raw.len() > 4096 {
+        return Err(INVALID);
+    }
+    let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = text.replace(['\'', '"', '\\'], "");
+    if !(2..=280).contains(&text.encode_utf16().count())
+        || text.chars().any(char::is_control)
+        || contains_credential(&normalized)
+        || normalized.contains("PRIVATE KEY")
+        || normalized.contains("<!-- quorum:auto-memory:")
+    {
+        return Err(INVALID);
+    }
+    briefs::remember(r, &text, category, &author);
+    Ok(())
 }
 
 fn save_rule(root: Option<&Path>, r: &mut Value, input: &Value) -> Result<Value> {
@@ -2109,8 +2163,12 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     Ok(output)
 }
 
+pub(in crate::studio) fn has_gh_account(room: &Value) -> bool {
+    !room["ghAccount"].is_null() && room["ghAccount"] != ""
+}
+
 async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
-    let (root, revision, agent, prompt, count) = {
+    let (root, revision, agent, prompt, count, isolate_gh) = {
         let s = c.entry.app.lock().ok()?;
         let r = room(&s, c.room).ok()?;
         if r["demo"] == true
@@ -2146,14 +2204,24 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
                 short(m["text"].as_str()?, 240)
             ));
         }
-        (s.project(), s.revision, agent.to_owned(), prompt, count)
+        (
+            s.project(),
+            s.revision,
+            agent.to_owned(),
+            prompt,
+            count,
+            has_gh_account(r),
+        )
     };
     require_project(&root).ok()?;
     let (profile, _) = crate::profiles::active_dir(&agent).ok()?;
     let inputs = crate::media::Inputs::prepare(&root, &Value::Null).ok()?;
     let resources = crate::agent::Resources {
         registered: &root,
-        options: Default::default(),
+        options: crate::agent::Options {
+            isolate_gh,
+            ..Default::default()
+        },
         inputs: &inputs,
         mcp: None,
         profile: Some(&profile),

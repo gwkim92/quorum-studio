@@ -727,7 +727,10 @@ async fn execute_attempt(
             s.media_root(),
             s.file.clone(),
             if s.remote_room(room) {
-                agent::Options::default()
+                agent::Options {
+                    isolate_gh: classic::rooms::has_gh_account(room),
+                    ..Default::default()
+                }
             } else {
                 workflow::options(room, step, project, write)
             },
@@ -840,7 +843,7 @@ async fn execute_attempt(
     }
     let mut reports = super::local::Reports::default();
     let mut browser_scope = None;
-    let mut mcp = if browser {
+    let mcp = if browser {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = s.data["rooms"]
             .as_array()
@@ -904,14 +907,10 @@ async fn execute_attempt(
             let local = local
                 .continued(resumed.is_some())
                 .watch_delivery(watch.clone());
+            local.instructions(&mut prompt);
             reports = local.reports();
-            let (scope, extra) = crate::browser::listen(id, agent, Some(local))?;
-            mcp = Some(if let Some(existing) = mcp {
-                existing.join(extra)?
-            } else {
-                extra
-            });
-            browser_scope = Some(scope);
+            options.reports = Some(reports.clone());
+            options.local = Some((id.to_owned(), local));
         }
     }
     let registered = shared.lock().map_err(|_| "STATE")?.project();
@@ -1055,7 +1054,7 @@ async fn execute_attempt(
             && !*rx.borrow()
             && latest.is_none()
             && watch.silent_stall()
-            && reconnect::claim(shared, id, &run, index, "SILENT_STALL")?
+            && reconnect::claim(shared, id, &run, index, "SILENT_STALL", None)?
         {
             return Err("RESUME_SILENT");
         }
@@ -1070,7 +1069,7 @@ async fn execute_attempt(
             && (!private_session
                 || (step["reconnected"] != true
                     && matches!(*reason, "DISCONNECTED" | "TIMEOUT" | "CLI_START")))
-            && reconnect::claim(shared, id, &run, index, reason)?
+            && reconnect::claim(shared, id, &run, index, reason, None)?
         {
             return Err("RETRY_UNSENT");
         }
@@ -1085,9 +1084,9 @@ async fn execute_attempt(
             && scoped_retry
             && !private_session
             && !*rx.borrow()
-            && latest.is_none()
+            && (latest.is_none() || agent == "anti")
             && watch.can_continue_quota()
-            && reconnect::claim(shared, id, &run, index, failure)?
+            && reconnect::claim(shared, id, &run, index, failure, latest.as_deref())?
         {
             return Err("HANDOFF_INTERRUPTED");
         }
@@ -1180,6 +1179,7 @@ async fn execute_attempt(
             let mut msg = message(agent, &decision.summary);
             if run["classic"] == true {
                 msg["runId"] = run["id"].clone();
+                msg["coordinator"] = json!(true);
             }
             if !remote {
                 msg["trace"] = room["nativeRun"]["steps"][index]["trace"].clone();
@@ -1211,7 +1211,6 @@ async fn execute_attempt(
         media::collect(&root, project, &result)
     };
     let mut output = message(agent, &result);
-    output["nativeBatch"] = run["batch"].clone();
     output["nativeStep"] = step["stepId"].clone();
     output["nativeMedia"] = json!(files);
     output["mediaMissing"] = json!(missing);

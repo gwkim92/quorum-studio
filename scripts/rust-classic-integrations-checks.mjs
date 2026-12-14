@@ -417,12 +417,14 @@ test('multiple shared and project MCP grants survive restart and fail closed on 
 });
 
 test('tool relay waits for room approval, supports one-shot, recall, rejection, cancellation and traces', {timeout: 35000}, async t => {
-  const f = fixture(t);
+  const f = fixture(t, {env:{GH_TOKEN:'ambient-only',GH_CONFIG_DIR:'/fixture/default-gh'}});
   const command = join(f.home, 'approved-simulator');
   const log = join(f.home, 'observed-tools');
   writeFileSync(command, '#!' + process.execPath + '\n' + String.raw`
     const fs = require('node:fs');
     require('node:assert').equal(process.env.FIXTURE_KEY,'private-env-omitted');
+    require('node:assert').equal(process.env.GH_CONFIG_DIR,'/dev/null');
+    require('node:assert').ok(!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN);
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method,params}=JSON.parse(line);
       if(!id)return;
@@ -455,7 +457,7 @@ test('tool relay waits for room approval, supports one-shot, recall, rejection, 
   `,{mode:0o700});
   const first=await f.start();
   const api=first.classic;
-  const room=await newRoom(api,f.projects[0].root);
+  const room=await post(api,'rooms',{name:'Test',workspace:f.projects[0].root,ghAccount:'room-reader'},201);
   const other=await newRoom(api,f.projects[0].root);
   const path='rooms/'+room.id;
   const catalog=await post(api,'mcp/servers',{name:'vault',transport:'stdio',command,args:[],env:{FIXTURE_KEY:'private-env-omitted'},enabled:true,confirmed:true});

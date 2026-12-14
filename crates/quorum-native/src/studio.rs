@@ -894,6 +894,8 @@ fn context(room: &Value, step: &Value) -> String {
                 && m["internal"] != true
                 && m["private"] != true
                 && m["pending"] != true
+                && m["error"] != true
+                && m["interrupted"] != true
                 && m["relayed"] != true
                 && (run["mode"] != "consensus"
                     || m["nativeBatch"] != run["batch"]
@@ -972,7 +974,9 @@ mod tests {
             {"author":"codex","nativeStep":"b","nativeBatch":"current","text":format!("beta{long}last")},
             {"author":"mail","nativeStep":"a","nativeBatch":"current","text":"private"},
             {"author":"codex","nativeStep":"b","nativeBatch":"current","hidden":true,"text":"private"},
-            {"author":"codex","internal":true,"text":"private"}
+            {"author":"codex","internal":true,"text":"private"},
+            {"author":"anti","error":true,"text":"private","nativeStep":"b","nativeBatch":"current"},
+            {"author":"claude","interrupted":true,"text":"private"}
         ]});
         let history = context(&room, &json!({"dependsOn":["b","a"]}));
         assert!(history.len() <= 60_000 && !history.contains("private"));

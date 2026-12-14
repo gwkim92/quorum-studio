@@ -6,6 +6,7 @@ const DECIDE: &str = "quorum_submit_decision";
 const RESULT: &str = "quorum_report_result";
 const PERMISSION: &str = "quorum_request_permission";
 const BRIEF: &str = "quorum_update_brief";
+pub(super) const MEMORY: &str = "quorum_save_memory";
 const INVALID: &str = "INVALID_INPUT";
 const ACTIONS: [&str; 9] = [
     "answer",
@@ -26,6 +27,12 @@ pub(super) fn allowed(deciding: bool, name: &str) -> bool {
         } else {
             matches!(name, RESULT | PERMISSION)
         }
+}
+pub(super) fn memory_tool() -> Value {
+    json!({"name":MEMORY,"description":"Save a confirmed note for this room only. Never include credentials or personal data.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["note"],"properties":{
+            "note":{"type":"string","minLength":2,"maxLength":280},
+            "category":{"type":"string","enum":["decision","fact","constraint","preference","status"]}}}})
 }
 pub(super) fn tools(deciding: bool) -> Vec<Value> {
     let text = json!({"type":"string"});
@@ -103,6 +110,7 @@ pub(crate) fn apply_brief(room: &mut Value, v: Value) -> Result<()> {
 
 #[derive(Default)]
 struct State {
+    summary_only: bool,
     report: Option<Value>,
     approved: Option<String>,
     brief: Option<Value>,
@@ -110,6 +118,40 @@ struct State {
 #[derive(Clone, Default)]
 pub(crate) struct Reports(Arc<Mutex<State>>);
 impl Reports {
+    #[cfg(test)]
+    pub(crate) fn test_result(message: &str) -> Self {
+        let reports = Self::default();
+        reports
+            .submit(
+                RESULT,
+                &json!({"message":message, "status":"done", "reason":"none"}),
+            )
+            .unwrap();
+        reports
+    }
+    // A successful provider turn can finish with just a terminal MCP report.
+    // A validated result can omit its optional message. Decisions still need one.
+    pub(crate) fn has_answer(&self) -> bool {
+        self.0.lock().is_ok_and(|s| {
+            s.report.as_ref().is_some_and(|r| {
+                (r["status"].is_string() && r["message"].is_null())
+                    || r["message"]
+                        .as_str()
+                        .is_some_and(|m| !m.trim().is_empty() && !crate::agent::failure_notice(m))
+            })
+        })
+    }
+    pub(crate) fn begin_summary(&self) -> Result<()> {
+        let mut state = self.0.lock().map_err(|_| "STATE")?;
+        if state.report.is_some() || state.approved.is_some() {
+            return Err("EMPTY_RESPONSE");
+        }
+        state.summary_only = true;
+        Ok(())
+    }
+    pub(super) fn summary_only(&self) -> bool {
+        self.0.lock().map_or(true, |state| state.summary_only)
+    }
     pub(super) fn approve(&self, key: &str) -> Result<()> {
         self.0.lock().map_err(|_| "STATE")?.approved = Some(key.to_owned());
         Ok(())
@@ -140,7 +182,7 @@ impl Reports {
                             v["reason"].as_str(),
                             Some("permission" | "external" | "tool" | "conflict" | "other")
                         ))
-                    && (v["message"].is_null() || v["message"].is_string()) =>
+                    && (v.get("message").is_none() || v["message"].is_string()) =>
             {
                 json!({"status":v["status"],"reason":v["reason"],"message":v["message"]})
             }
@@ -182,7 +224,14 @@ impl Reports {
         if !row["action"].is_string() && row["message"].as_str().is_none_or(|s| s.trim().is_empty())
         {
             let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_default();
-            row["message"] = json!(parsed["message"].as_str().unwrap_or(&raw));
+            let body = parsed["message"].as_str().unwrap_or(&raw);
+            row["message"] = if !body.trim().is_empty() {
+                json!(body)
+            } else if row["status"] == "done" {
+                json!("담당자가 이 단계의 완료를 보고했습니다.")
+            } else {
+                json!("담당자가 이 단계를 진행할 수 없다고 보고했습니다.")
+            };
         }
         Ok(row.to_string())
     }
@@ -190,6 +239,26 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn result_without_message_keeps_status_and_prefers_provider_text() {
+        for (status, reason) in [("done", "none"), ("blocked", "external")] {
+            for body in ["", "보고 내용"] {
+                let r = Reports::default();
+                r.submit(RESULT, &json!({"status":status,"reason":reason}))
+                    .unwrap();
+                assert!(r.has_answer());
+                let raw = r.finish(body.into(), |_| unreachable!()).unwrap();
+                let result: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(result["status"], status);
+                assert_eq!(result["reason"], reason);
+                assert!(!result["message"].as_str().unwrap().is_empty());
+                if !body.is_empty() {
+                    assert_eq!(result["message"], body);
+                }
+            }
+        }
+    }
+
     #[test]
     fn protocol_limits_and_reports_are_scoped_to_one_step() {
         assert!(!allowed(true, RESULT) && !allowed(false, DECIDE));
@@ -200,6 +269,7 @@ mod tests {
         );
         assert!(r.submit(BRIEF, &json!({"nativeAccess":true})).is_err());
         r.submit(BRIEF, &json!({"done":["checked"]})).unwrap();
+        assert!(!r.has_answer());
         r.submit(
             PERMISSION,
             &json!({"capability":"testShell","why":"Please run checks"}),

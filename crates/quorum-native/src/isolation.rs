@@ -971,11 +971,13 @@ mod tests {
         );
         git.run(&["add", "feature"]).await.unwrap();
         git.run(&["commit", "-qm", "feature"]).await.unwrap();
-        let preview = sibling_merge(&repo.root, &sibling, false).await.unwrap();
+        let alias = repo.data.join("project-alias");
+        symlink(&repo.root, &alias).unwrap();
+        let preview = sibling_merge(&alias, &sibling, false).await.unwrap();
         assert_eq!(preview["aheadCount"], 1);
         assert_eq!(preview["canMerge"], true);
         assert_eq!(
-            sibling_merge(&repo.root, &sibling, true).await.unwrap()["cleaned"],
+            sibling_merge(&alias, &sibling, true).await.unwrap()["cleaned"],
             false
         );
         assert!(sibling.is_dir() && repo.root.join("feature").exists());

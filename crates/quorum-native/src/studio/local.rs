@@ -1,16 +1,49 @@
 //! The host exposes only approved, live tools for this exact work step.
 //! The MCP client never supplies a project, sender, command grant or run ID.
 mod protocol;
+#[cfg(test)]
+mod tests;
 use crate::Result;
 use crate::studio::{
     Shared,
-    classic::{devtools, media},
+    classic::{devtools, media, rooms},
 };
 pub(crate) use protocol::{Reports, apply_brief};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::path::PathBuf;
 
+fn memory_allowed(room: &Value, run: &Value, index: usize, project: &Path) -> bool {
+    let step = &run["steps"][index];
+    room["workspace"].as_str() == project.to_str()
+        && room["autoSessionMemory"] != false
+        && room["demo"] != true
+        && room["followup"]["status"] != "started"
+        && run["classic"] == true
+        && (step["role"] == "decide"
+            || (step["role"] == "work" && run["write"] == true && step["write"] != false))
+        && [
+            "mailId",
+            "mailCall",
+            "automationId",
+            "followupId",
+            "selectedWorktree",
+        ]
+        .iter()
+        .all(|k| run[*k].is_null())
+        && [
+            "retry",
+            "remote",
+            "isolated",
+            "demo",
+            "computerUse",
+            "transfer",
+        ]
+        .iter()
+        .all(|k| run[*k] != true)
+}
+
+#[derive(Clone)]
 pub(crate) struct Local {
     app: Shared,
     delivery: Option<std::sync::Arc<quorum_process::child::watchdog::TurnWatch>>,
@@ -18,9 +51,11 @@ pub(crate) struct Local {
     run_id: String,
     index: usize,
     shell: bool,
+    room_gh: bool,
     reports: Reports,
     deciding: bool,
     direct: bool,
+    memory: bool,
     continued: bool,
     mail: bool,
     reply: Option<String>,
@@ -42,6 +77,11 @@ impl Local {
             .ok_or("ROOM_NOT_FOUND")?;
         if s.project() != project
             || s.remote_room(current)
+            || current["demo"] == true
+            || run["demo"] == true
+            || run["remote"] == true
+            || run["isolated"] == true
+            || run["automationId"].is_string()
             || run["retry"] == true
             || run["computerUse"] == true
             || run["followupId"].is_string()
@@ -51,6 +91,7 @@ impl Local {
         let reply = run["mailId"].as_str().map(str::to_owned);
         let direct = write && run["classic"] == true && reply.is_none();
         let deciding = run["classic"] == true && run["steps"][index]["role"] == "decide";
+        let memory = (direct || deciding) && memory_allowed(current, run, index, project);
         let mail = direct
             && data.iter().any(|r| {
                 r["id"] != room
@@ -69,9 +110,14 @@ impl Local {
             run_id: run["id"].as_str().ok_or("STALE_RUN")?.into(),
             index,
             shell,
+            room_gh: shell
+                && current["ghAccount"]
+                    .as_str()
+                    .is_some_and(crate::accounts::valid_gh),
             reports: Reports::default(),
             deciding,
             direct,
+            memory,
             continued: false,
             mail,
             reply,
@@ -90,6 +136,14 @@ impl Local {
     }
     pub(crate) fn reports(&self) -> Reports {
         self.reports.clone()
+    }
+    pub(crate) fn instructions(&self, prompt: &mut String) {
+        if self.memory {
+            prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
+        }
+        if self.room_gh {
+            prompt.push_str("\n사용자가 GitHub 조회를 요청한 경우에만 quorum_run_command에서 gh pr list, gh issue list, gh run list 또는 list 대신 view와 숫자 ID를 사용하세요. 추가 옵션 없이 현재 프로젝트의 origin을 방 계정으로 조회합니다. 계정 전환이나 토큰 출력은 금지합니다.");
+        }
     }
     pub(crate) fn tools(&self) -> Value {
         let mut tools = if self.shell {
@@ -112,26 +166,46 @@ impl Local {
         if self.deciding || self.direct {
             tools.extend(protocol::tools(self.deciding));
         }
+        if self.memory {
+            tools.push(protocol::memory_tool());
+        }
         Value::Array(tools)
     }
     pub(crate) async fn call(&self, room: &str, name: &str, args: &Value) -> Result<Value> {
+        if self.reports.summary_only() {
+            return Err("PERMISSION_REQUIRED");
+        }
         if let Some(watch) = &self.delivery {
             watch.tool_started();
         }
         let terminal = {
-            let s = self.app.lock().map_err(|_| "STATE")?;
+            let mut s = self.app.lock().map_err(|_| "STATE")?;
             let current = s.data["rooms"]
                 .as_array()
                 .and_then(|list| list.iter().find(|r| r["id"] == room))
                 .ok_or("ROOM_NOT_FOUND")?;
             let n = &current["nativeRun"];
-            if n["id"] != self.run_id
+            if s.project() != self.project
+                || n["id"] != self.run_id
                 || n["status"] != "running"
                 || n["steps"][self.index]["status"] != "running"
                 || n["stopping"] == true
                 || s.remote_room(current)
             {
                 return Err("STALE_RUN");
+            }
+            if name == protocol::MEMORY {
+                if !self.memory
+                    || s.fault
+                    || s.active.get(room).is_none_or(|live| *live.stop.borrow())
+                    || !memory_allowed(current, n, self.index, &self.project)
+                {
+                    return Err("PERMISSION_REQUIRED");
+                }
+                let mut next = s.data.clone();
+                rooms::remember_agent_note(super::find(&mut next, room)?, self.index, args)?;
+                s.commit(next)?;
+                return Ok(json!({"content":[{"type":"text","text":"{\"ok\":true}"}]}));
             }
             s.terminal.clone()
         };
