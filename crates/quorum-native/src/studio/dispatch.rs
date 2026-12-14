@@ -808,6 +808,9 @@ async fn execute_attempt(
         }
     }
     workflow::prompt(&run, step, &mut prompt);
+    if agent == "anti" && !write && has_project {
+        prompt.push_str("\n이 단계는 읽기 전용입니다. 프로젝트 확인에는 내장 파일 조회와 검색 도구를 사용하세요. 셸 명령 실행과 파일 수정은 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
+    }
     if step["silentRecovery"] == true {
         prompt.push_str("\n연결이 끊겼습니다. 현재 파일과 이전 진행 기록을 먼저 확인하고 이미 한 작업이나 외부 동작을 반복하지 마세요.");
     }

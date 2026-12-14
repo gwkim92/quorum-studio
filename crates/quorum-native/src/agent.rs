@@ -125,6 +125,26 @@ fn acp_offers_effort(config: &Value, effort: &str) -> bool {
     })
 }
 
+// A refusal is a reply to one ACP tool call. Do not terminate the turn or
+// accept a persistent choice, even if the CLI omits a one-shot refusal.
+fn acp_denial(row: &Value) -> Value {
+    let options = row["params"]["options"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let reject = options
+        .iter()
+        .find(|option| option["kind"] == "reject_once")
+        .and_then(|option| option["optionId"].as_str())
+        .filter(|id| {
+            !id.is_empty() && options.iter().filter(|o| o["optionId"] == *id).count() == 1
+        });
+    let outcome = match reject {
+        Some(id) => json!({"outcome":"selected","optionId":id}),
+        None => json!({"outcome":"cancelled"}),
+    };
+    json!({"id":row["id"],"result":{"outcome":outcome}})
+}
+
 // Match the browser's UTF-16 budget without leaving an unpaired surrogate.
 fn append_answer(answer: &mut String, remaining: &mut usize, text: &str) {
     let mut end = 0;
@@ -262,7 +282,7 @@ impl Link {
             (Some(option), true) => {
                 json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}})
             }
-            (Some(_), false) => json!({"id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+            (Some(_), false) => acp_denial(row),
             (None, _) => {
                 json!({"id":id,"result":{"decision":if allowed {"accept"} else {"decline"}}})
             }
@@ -308,6 +328,16 @@ impl Link {
                 }
                 if let Some(reply) = self.command_permission(&row).await {
                     self.send(reply).await?;
+                    continue;
+                }
+                if self.acp
+                    && row["method"] == "session/request_permission"
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|id| row["params"]["sessionId"] == *id)
+                {
+                    self.send(acp_denial(&row)).await?;
                     continue;
                 }
                 let id = &row["id"];
@@ -845,6 +875,21 @@ pub fn command(agent: &str) -> Result<Command> {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+    #[test]
+    fn acp_denial_cancels_ambiguous_or_persistent_options() {
+        for options in [
+            json!([{"kind":"reject_once","optionId":"x"},{"kind":"allow_once","optionId":"x"}]),
+            json!([{"kind":"reject_always","optionId":"x"}]),
+            json!([{"kind":"reject_once","optionId":""}]),
+            Value::Null,
+        ] {
+            let row = json!({"id":7,"params":{"options":options}});
+            assert_eq!(
+                acp_denial(&row),
+                json!({"id":7,"result":{"outcome":{"outcome":"cancelled"}}})
+            );
+        }
+    }
     #[test]
     fn bounded_utf16_stream_and_timeout() {
         let mut answer = String::new();

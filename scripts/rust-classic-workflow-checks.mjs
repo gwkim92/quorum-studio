@@ -487,6 +487,53 @@ createInterface({input:process.stdin}).on('line', line => {
   assert.match(quota.run.error, /QUOTA_LIMIT/);
 });
 
+test('Antigravity can continue a read-only discussion after a denied tool without replaying the prompt', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace = projects[0].root;
+  const name = 'ACP permissions';
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync} = require('node:fs');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const sessionId = 'local';
+const reject = {kind:'reject_once',optionId:'deny-1'};
+const allow = {kind:'allow_once',optionId:'allow-1'};
+let prompt;
+function ask(id, kind, options) {
+  const toolCall = {kind,toolCallId:id,rawInput:{CommandLine:'pwd',Cwd:process.cwd()}};
+  emit({method:'session/request_permission',id,params:{sessionId,toolCall,options}});
+}
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,result} = JSON.parse(line);
+  if (method === 'session/new') return emit({id,result:{sessionId,
+    modes:{currentModeId:'default',availableModes:[{id:'plan'}]}}});
+  if (method === 'session/prompt') {
+    appendFileSync('events','prompt\n');
+    prompt = id;
+    return ask('shell','execute',[allow,{kind:'reject_always',optionId:'permanent'},reject]);
+  }
+  if (method) return emit({id,result:{}});
+  appendFileSync('events',JSON.stringify(result.outcome)+'\n');
+  if (id === 'shell') return ask('edit','edit',[allow]);
+  emit({method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',
+    content:{type:'text',text:'읽기 도구로 확인했습니다.'}}}});
+  emit({id:prompt,result:{stopReason:'end_turn'}});
+});
+`, {mode:0o700});
+  const {classic} = await start();
+  const {id} = await classic('rooms',{body:{name,workspace},status:201});
+  const path = 'rooms/' + id;
+  const {runId} = await classic(path+'/message',{body:{mode:'discuss',text:'@안티 코드 검토'},status:202});
+  const room = await finished(classic,path,runId);
+  assert.equal(room.run.write,false);
+  assert.equal(room.messages.at(-1).author,'anti');
+  assert.equal(room.messages.at(-1).text,'읽기 도구로 확인했습니다.');
+  const [prompt,...responses] = readFileSync(join(workspace,'events'),'utf8').trim().split('\n');
+  assert.equal(prompt,'prompt');
+  assert.deepEqual(responses.map(line=>JSON.parse(line)),[
+    {outcome:'selected',optionId:'deny-1'}, {outcome:'cancelled'},
+  ]);
+});
+
 test('a folderless room can discuss in an empty directory and cannot plan or write', async t => {
   const {home,projects,start,config}=fixture(t);
   for(const {root} of projects) writeFileSync(join(root,'.project-marker'),'private');
