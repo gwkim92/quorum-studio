@@ -2,6 +2,18 @@
 //! assignee, or hand off a definitively failed team task.
 use super::*;
 
+// Called only through the pre-delivery watchdog path. An ACP worker can
+// stall while opening a fresh session, before receiving the first prompt.
+pub(super) fn acp_startup(run: &Value, step: &Value, reason: &str) -> bool {
+    reason == "TIMEOUT"
+        && run["retry"] == true
+        && step["agent"] == "anti"
+        && step["taskId"].is_string()
+        && step["reconnected"] != true
+        && (step["role"] == "review" && step["write"] != true
+            || step["role"] == "work" && step["write"] == true && step["freshSession"] == true)
+}
+
 fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str> {
     let run = &room["nativeRun"];
     let step = &run["steps"][index];
@@ -11,7 +23,6 @@ fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str>
         || step["status"] != "running"
         || run["stopping"] == true
         || run["remote"] == true
-        || run["retry"] == true
         || run["demo"] == true
         || run["isolated"] == true
         || run["computerUse"] == true
@@ -26,7 +37,6 @@ fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str>
             "selectedWorktree",
             "worktree",
             "mcp",
-            "nativeAccess",
             "quotaRetryOf",
         ]
         .iter()
@@ -38,6 +48,10 @@ fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str>
         || room["nativeTurnPartials"][index.to_string()]["batch"] == run["batch"]
     {
         return None;
+    }
+    if run["retry"] == true || !run["nativeAccess"].is_null() {
+        // No handoff and no replay of a request sent to a provider.
+        return acp_startup(run, step, reason).then_some(agent);
     }
     if reason == "SILENT_STALL" {
         let clean = run["workflowId"].is_string()
@@ -234,6 +248,38 @@ pub(super) fn claim(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acp_start_timeout_on_retry_can_only_reconnect_the_same_step_once() {
+        let room = json!({"nativeRun":{"status":"running","mode":"work","classic":true,
+            "retry":true,"batch":"b","attachments":[],"nativeAccess":{"allowTestShell":true},
+            "steps":[{"agent":"anti","role":"work","write":true,"status":"running","taskId":"t","freshSession":true}]}});
+        assert_eq!(candidate(&room, 0, "TIMEOUT"), Some("anti"));
+        for reason in [
+            "DISCONNECTED",
+            "QUOTA_LIMIT",
+            "SILENT_STALL",
+            "PROVIDER_ERROR",
+        ] {
+            assert_eq!(candidate(&room, 0, reason), None);
+        }
+        for (key, value) in [
+            ("reconnected", json!(true)),
+            ("trace", json!([{}])),
+            ("agent", json!("codex")),
+            ("freshSession", json!(false)),
+        ] {
+            let mut copy = room.clone();
+            copy["nativeRun"]["steps"][0][key] = value;
+            assert_eq!(candidate(&copy, 0, "TIMEOUT"), None, "{key}");
+        }
+        let mut review = room;
+        review["nativeRun"]["steps"][0] =
+            json!({"agent":"anti","role":"review","status":"running","taskId":"r"});
+        assert_eq!(candidate(&review, 0, "TIMEOUT"), Some("anti"));
+        review["nativeRun"]["mcp"] = json!("external");
+        assert_eq!(candidate(&review, 0, "TIMEOUT"), None);
+    }
+
     #[test]
     fn only_an_untouched_local_workflow_step_can_resume_after_silence() {
         let room = json!({"tasks":[{"id":"t","agent":"codex","status":"running","workflowId":"b"}],

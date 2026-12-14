@@ -1,6 +1,6 @@
 //! The code panel also includes untracked, non-ignored files. The native
 //! index-only viewer deliberately keeps its narrower contract.
-use super::{Call, Result, Value, json};
+use super::{super::project_read, Call, Result, Value, json};
 use crate::{source, tools::git_bytes, undo};
 use nix::{
     dir::Dir,
@@ -164,9 +164,15 @@ async fn listing(root: &Path, scope: &str) -> Result<(Vec<String>, bool)> {
     if !scope.is_empty() && !allowed(scope) {
         return Err(UNAVAILABLE);
     }
-    if root.join(".git").symlink_metadata().is_ok() {
-        super::git::check_registration(root)?;
-    }
+    // A linked checkout can be readable while its backlink is inside a
+    // protected folder. Never hold the HTTP executor waiting for that dialog.
+    let checkout = root.to_owned();
+    project_read(move || match checkout.join(".git").symlink_metadata() {
+        Ok(_) => super::git::check_registration(&checkout),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("PROJECT_ACCESS"),
+    })
+    .await?;
     let path = if scope.is_empty() { "." } else { scope };
     let tracked = ["ls-files", "--stage", "-z", "--", path];
     let others = [
@@ -190,9 +196,12 @@ async fn listing(root: &Path, scope: &str) -> Result<(Vec<String>, bool)> {
             }
             Ok((paths, truncated))
         }
-        Err("GIT" | "CLI_MISSING") if plain_root(root) => {
+        Err(e @ ("GIT" | "CLI_MISSING")) => {
             let root = root.to_owned();
-            tokio::task::spawn_blocking(move || {
+            project_read(move || {
+                if !plain_root(&root) {
+                    return Err(e);
+                }
                 let mut names = Vec::new();
                 let mut budget = MAX_PATHS;
                 plain_folder(root_dir(&root)?, "", &mut names, &mut budget);
@@ -200,7 +209,6 @@ async fn listing(root: &Path, scope: &str) -> Result<(Vec<String>, bool)> {
                 Ok((names, budget == 0))
             })
             .await
-            .map_err(|_| UNAVAILABLE)?
         }
         Err(e) => Err(e),
     }
@@ -537,7 +545,12 @@ pub(super) async fn browse(c: &Call<'_>, root: PathBuf) -> Result<Value> {
     if !scope.is_empty() && !allowed(scope) {
         return Err(UNAVAILABLE);
     }
-    let read_plain = matches!(action.as_str(), "tree" | "file") && plain_root(&root);
+    let read_plain = if matches!(action.as_str(), "tree" | "file") {
+        let checkout = root.clone();
+        project_read(move || Ok(plain_root(&checkout))).await?
+    } else {
+        false
+    };
     let (paths, truncated) = if read_plain {
         (Vec::new(), false)
     } else {
@@ -554,7 +567,7 @@ pub(super) async fn browse(c: &Call<'_>, root: PathBuf) -> Result<Value> {
     let end = number("end", start.saturating_add(199));
     let files_limit = number("limit", 15).min(2000);
     let symbols_limit = number("limit", 40).min(100);
-    tokio::task::spawn_blocking(move || {
+    project_read(move || {
         let mut v = match action.as_str() {
             "tree" if read_plain => plain_tree(&root, &dir)?,
             "tree" => tree(&root, &paths, &dir)?,
@@ -578,12 +591,25 @@ pub(super) async fn browse(c: &Call<'_>, root: PathBuf) -> Result<Value> {
         Ok(v)
     })
     .await
-    .map_err(|_| UNAVAILABLE)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn listing_checks_linked_worktree_backlinks_before_invoking_git() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().canonicalize().unwrap();
+        let admin = checkout.join("worktrees").join("linked");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(
+            checkout.join(".git"),
+            format!("gitdir: {}", admin.display()),
+        )
+        .unwrap();
+        std::fs::write(admin.join("gitdir"), "/another/checkout/.git").unwrap();
+        assert_eq!(listing(&checkout, "").await, Err("WORKTREE_UNSAFE"));
+    }
     #[test]
     fn indexed_paths_exclude_links_hidden_keys_and_partial_records() {
         assert_eq!(

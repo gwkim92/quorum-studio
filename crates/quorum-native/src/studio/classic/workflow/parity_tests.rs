@@ -40,6 +40,19 @@ fn retry_reopens_only_a_confirmed_acp_failure_and_uses_the_completed_peer() {
         reopen_acp_consultation(&mut valid, &mut n, &id),
         Err("STALE_RUN")
     );
+    for (key, value) in [
+        ("nativeStep", json!("other")),
+        ("interrupted", json!(true)),
+        ("private", json!(true)),
+        ("pending", json!(true)),
+    ] {
+        let mut invalid = r.clone();
+        invalid["messages"][1][key] = value;
+        assert_eq!(
+            reopen_acp_consultation(&mut invalid, &mut n, &id),
+            Err("STALE_RUN")
+        );
+    }
     reopen_acp_consultation(&mut r, &mut n, &id).unwrap();
     assert_eq!(n["steps"][0]["status"], "done");
     assert_eq!(n["steps"][1]["status"], "waiting");
@@ -429,6 +442,69 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
 }
 
 #[test]
+fn explicit_scope_notes_do_not_hide_failed_or_missing_required_evidence() {
+    for report in [
+        "수정 후 253건 통과. 미검증 항목 없음\n[검토 범위 밖] 배포 후 기동은 미실행",
+        "Checked 16 cases, 0 unverified\n- [out of scope] Production restart not run",
+    ] {
+        assert_eq!(
+            verification_verdict(&format!("{report}\nVERIFY_VERDICT PASS"), true),
+            Some(true)
+        );
+        assert_eq!(verification_verdict(report, true), None);
+        assert_eq!(
+            verification_verdict(&format!("{report}\nVERIFY_VERDICT BLOCKED"), true),
+            Some(false)
+        );
+    }
+    for report in [
+        "검사 42건 통과\n## 미검증\n세션 복원",
+        "검사 42건 통과\n필수 검사 미실행\n[검토 범위 밖] 기동",
+        "[검토 범위 밖] 배포 확인은 미실행",
+        "검사 42건 통과\n[검토 범위 밖] 테스트 실패",
+        "16 tests passed\n[out of scope] build failed",
+        "16 tests passed, 10 unverified",
+        "16 tests passed\n[out of scope] future release\nnot verified",
+    ] {
+        assert_eq!(
+            verification_verdict(&format!("{report}\nVERIFY_VERDICT PASS"), true),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_review_can_describe_policy_strings_without_reporting_a_failure() {
+    let report = "원본 로그 253건 통과. Git을 다시 실행하지 않고 마감합니다.\n\
+        별도 범위는 미검증 판정에서만 제외합니다.\n\
+        미검증·실패를 숨기는 경우와 \"10 unverified\" 같은 경우가 통과로 처리되지 않음을 확인합니다.\n\
+        \"테스트 실패\" 같은 문구를 인용했습니다. `exit 1`은 `exit 10`에도 걸립니다.";
+    let check = |text: &str| verification_verdict(&format!("{text}\nVERIFY_VERDICT PASS"), true);
+    assert_eq!(check(report), Some(true));
+    for conflict in [
+        "테스트 실패",
+        "필수 검사를 다시 실행하지 않고 종료",
+        "미검증 판정입니다",
+        "\"10 unverified\" 같은 경우가 발생했습니다",
+        "미검증·실패를 숨기는 경우가 있습니다. 통과하지 않습니다.",
+        "배포를 다시 실행하지 않고 종료",
+        "CI 결과는 `exit 10`입니다",
+        "원본 출력에 \"테스트 실패\"가 있습니다",
+        "출력에 있는 \"테스트 실패\"가 실제 빌드 결과와 일치합니다.",
+        "실제 빌드에서 `exit 1`이 로그와 일치합니다.",
+        "결과는 \"테스트 실패\"라는 문구입니다.",
+        "CI에서 `exit 1`에도 걸립니다.",
+        "실제 결과가 `exit 1`은 `exit 10`과 일치합니다.",
+        "테스트가 종료됨. exit 2",
+        "[검토 범위 밖] tests failed",
+        "테스트를 실행하지 못했습니다",
+    ] {
+        assert_eq!(check(&format!("{report}\n{conflict}")), None, "{conflict}");
+    }
+    assert_eq!(verification_verdict(report, true), None);
+}
+
+#[test]
 fn node_plans_keep_the_verify_phase_and_ignore_no_missing_dependency() {
     let task = json!({"stepId":"edit","agent":"codex","title":"수정","instruction":"문서를 수정하세요","phase":"implement","computerUse":false,"dependsOn":[]});
     let check = json!({"stepId":"test","agent":"claude","title":"검증","instruction":"변경을 확인하세요","phase":"verify","computerUse":false,"dependsOn":["edit"]});
@@ -579,7 +655,7 @@ fn team_answer_reruns_a_peer_whose_prior_opinion_failed() {
         Path::new("/project"),
     )
     .unwrap();
-    let prior = rows(&n["priorOpinions"]);
+    let prior = rows(&n["priorOpinions"]).to_vec();
     assert_eq!(prior.len(), 1, "{prior:?}");
     assert_eq!(prior[0]["agent"], "claude");
     assert_eq!(prior[0]["truncated"], true);
@@ -590,5 +666,42 @@ fn team_answer_reruns_a_peer_whose_prior_opinion_failed() {
         .iter()
         .filter_map(|s| s["stepId"].as_str())
         .collect();
-    assert!(ids.contains(&"consult-anti"), "{ids:?}");
+    assert_eq!(ids, ["consult-anti", "plan"]);
+    n["id"] = json!("next");
+    r["nativeRun"] = n;
+    record_output(&mut r, 0, message("anti", "new-evidence")).unwrap();
+    r["nativeRun"]["steps"][0]["status"] = json!("done");
+    let renewed = reply::prior_opinions(&r);
+    assert_eq!(rows(&renewed).len(), 2);
+    assert_eq!(renewed[0], prior[0]);
+    assert_eq!(renewed[1]["text"], "new-evidence");
+}
+
+#[test]
+fn named_discussion_retry_relays_completed_peers_once_to_the_answer() {
+    let mut r = room();
+    let mut n = prepare(
+        &r,
+        &json!({"text":"@코덱 @클로 확인","mode":"discuss"}),
+        true,
+        Path::new("/project"),
+    )
+    .unwrap();
+    n["id"] = json!("first");
+    r["nativeRun"] = n;
+    record_output(&mut r, 1, message("claude", "completed-evidence")).unwrap();
+    r["nativeRun"]["steps"][1]["status"] = json!("done");
+    r["nativeRun"]["id"] = json!("second");
+    r["nativeRun"]["retry"] = json!(true);
+    let prompt = |room: &Value, index: usize| {
+        let step = &room["nativeRun"]["steps"][index];
+        context(room, step, crate::studio::context(room, step))
+    };
+    assert!(!prompt(&r, 0).contains("completed-evidence"));
+    record_output(&mut r, 0, message("codex", "new-evidence")).unwrap();
+    r["nativeRun"]["steps"][0]["status"] = json!("done");
+    let answer = prompt(&r, 2);
+    for evidence in ["completed-evidence", "new-evidence"] {
+        assert_eq!(answer.matches(evidence).count(), 1, "{answer}");
+    }
 }

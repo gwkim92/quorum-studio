@@ -257,3 +257,44 @@ fn an_unrelated_sqlite_file_is_never_replaced_or_pruned() {
         .unwrap();
     assert_eq!(rows["rooms"][0]["id"], "foreign");
 }
+
+#[test]
+fn status_reads_snapshot_without_group_lock_and_combined_uses_cached_stores() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let selections = [selection(&root, "one"), selection(&root, "two")];
+    let group = register_host(&root, &selections).unwrap();
+    let mut states = vec![];
+    for (i, s) in selections.iter().enumerate() {
+        let file = s.data.join("native-rooms.json");
+        let data = store(&s.root, &format!("room-{i}"));
+        quorum_files::write(&file, &crate::encode(data.clone(), false).unwrap()).unwrap();
+        let mut state = Store::new(&file);
+        state.saved(&data);
+        states.push(state);
+    }
+
+    let held = group.lock().unwrap();
+    let snap = status(&root).unwrap();
+    assert_eq!(snap["engine"], "sqlite-wal");
+    assert_eq!(snap["roomCount"], 2);
+    assert_eq!(snap["backups"].as_array().unwrap().len(), 1);
+    drop(held);
+
+    fs::remove_file(selections[1].data.join("native-rooms.json")).unwrap();
+    let updated = store(&selections[0].root, "room-0-updated");
+    quorum_files::write(
+        &selections[0].data.join("native-rooms.json"),
+        &crate::encode(updated.clone(), false).unwrap(),
+    )
+    .unwrap();
+    states[0].saved(&updated);
+    let combined = crate::load(&root.join("rooms.json")).unwrap();
+    let ids: Vec<_> = combined["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec!["room-0-updated", "room-1"]);
+}

@@ -656,34 +656,39 @@ async fn run_steps(
                 jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
             owners.insert(job.id(), index);
         }
-        let mut failures = Vec::new();
+        let mut failure = None;
+        let mut saved = Ok(());
         while let Some(result) = jobs.join_next_with_id().await {
             let (job, reason) = match result {
                 Ok((_, Ok(()))) => continue,
                 Ok((job, Err(reason))) => (job, reason),
                 Err(error) => (error.id(), "STEP_FAILED"),
             };
-            failures.push((owners[&job], reason));
-        }
-        if *rx.borrow() {
-            return Err("STOPPED");
-        }
-        if let Some(&(_, e)) = failures.first() {
-            // Keep the first error for run-level recovery. A sibling may have
-            // failed for a different reason after exhausting its own retries.
-            if run["classic"] == true && failures.len() > 1 {
-                update(shared, id, |room| {
+            failure.get_or_insert(reason);
+            // A sibling may still be running when the user stops the room or
+            // the host exits. Persist a definite failure as soon as it arrives.
+            // Even if the save fails, drain the wave before releasing its trees.
+            if saved.is_ok() && run["classic"] == true && owners.len() > 1 && reason != "STOPPED" {
+                saved = update(shared, id, |room| {
                     let current = &mut room["nativeRun"];
                     if current["id"] != run["id"] {
                         return Err("STALE_RUN");
                     }
-                    for (index, reason) in failures {
-                        current["steps"][index]["error"] = json!(reason);
+                    let step = &mut current["steps"][owners[&job]];
+                    if step["status"] == "running" {
+                        step["error"] = json!(reason);
+                        step["status"] = json!("failed");
                     }
                     Ok(())
-                })?;
+                });
             }
-            return Err(e);
+        }
+        saved?;
+        if *rx.borrow() {
+            return Err("STOPPED");
+        }
+        if let Some(reason) = failure {
+            return Err(reason);
         }
     }
 }
@@ -824,7 +829,7 @@ async fn execute_attempt(
                 "작업 전에 필요한 단계와 완료 기준, 검증 방법을 제안하세요. 아직 구현하지 마세요."
             }
             "review" if run["requiresEdit"] == true => {
-                "이전 작업을 독립적으로 검증하고 실제 확인한 근거를 보고하세요. 확인된 경우에만 마지막 줄에 VERIFY_VERDICT PASS, 미확인 또는 실패라면 VERIFY_VERDICT BLOCKED를 쓰세요. 판정은 마지막 한 줄에만 한 번 쓰세요."
+                "이전 작업을 독립적으로 검증하고 검사 대상과 실행 여부, 결과, 구체적인 근거를 보고하세요. 확인된 경우에만 VERIFY_VERDICT PASS, 구체적 결함의 수정이 필요하면 VERIFY_VERDICT FIX, 근거나 권한이 부족하면 VERIFY_VERDICT BLOCKED를 마지막 한 줄에 한 번만 쓰세요."
             }
             "review" => {
                 "마지막 검토자입니다. 이전 결과를 독립적으로 확인하고 검증하지 못한 부분을 밝혀 주세요."
@@ -852,6 +857,12 @@ async fn execute_attempt(
         }
     }
     workflow::prompt(&run, step, &mut prompt);
+    if agent == "anti" && write && has_project {
+        if run["retry"] == true {
+            prompt.push_str("\n이전 단계의 결과를 유지한 재시도입니다. 현재 작업 폴더 안의 소스와 테스트만 확인하세요. 홈 폴더의 스킬, 설정, 다른 작업 사본과 .git은 열지 마세요. 접근할 수 없는 자료는 생략하고 해당 제약을 보고하세요. 이미 반영된 변경은 다시 작성할 필요가 없습니다.");
+        }
+        prompt.push_str("\n먼저 내장 검색과 파일 읽기로 담당 소스를 확인하세요. 셸 명령과 파일 읽기를 동시에 요청하지 마세요. 셸이 꼭 필요하면 사용 가능한 경우 quorum_run_command를 이용하세요. 명령이 거절되거나 승인 시간이 만료되면 같은 명령을 반복하지 말고 허용된 읽기와 편집을 계속하세요. 검사를 수행하지 못했다면 결과에 명확히 남기세요.");
+    }
     if agent == "anti" && !write && has_project {
         prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
         if run["retry"] == true && step["opinion"] == true {
@@ -1101,8 +1112,13 @@ async fn execute_attempt(
         return Err("TIMEOUT");
     }
     if let Err(reason) = &result {
+        let acp_startup = resumed.is_none()
+            && !has_external_tools
+            && !browser
+            && !private_session
+            && reconnect::acp_startup(&run, step, reason);
         if unchanged
-            && scoped_retry
+            && (scoped_retry || acp_startup)
             && !*rx.borrow()
             && latest.is_none()
             && watch.can_reconnect(reason)
@@ -1272,10 +1288,10 @@ async fn execute_attempt(
     }
     let review = run["requiresEdit"] == true && phase == "review";
     let outcome = review
-        .then(|| verdict(&result, automatic || run["isolated"] == true))
+        .then(|| workflow::review_decision(&result, automatic || run["isolated"] == true))
         .flatten();
-    if let Some(ok) = outcome {
-        output["nativeReview"] = json!(ok);
+    if let Some(decision) = outcome {
+        output["nativeReview"] = json!(decision == "PASS");
     }
     update(shared, id, |room| {
         routing::observe(
@@ -1301,10 +1317,10 @@ async fn execute_attempt(
             return Ok(Err(reason));
         }
         let run = &mut room["nativeRun"];
-        if review && outcome != Some(true) {
+        if review && outcome != Some("PASS") {
             if automatic
                 && run["computerUse"] != true
-                && outcome == Some(false)
+                && outcome == Some("FIX")
                 && run["repaired"] != true
                 && repair(run, index)?
             {
@@ -1318,11 +1334,8 @@ async fn execute_attempt(
     })?
 }
 
-// Only an explicit negative verdict with evidence can authorize a single
-// repair of a previously granted write. Missing evidence pauses the batch.
-fn verdict(text: &str, strict: bool) -> Option<bool> {
-    workflow::verification_verdict(text, strict)
-}
+// Only FIX can authorize a single repair of an already granted write.
+// Missing evidence and BLOCKED always stop the batch.
 fn repair(run: &mut Value, index: usize) -> Result<bool> {
     let steps = run["steps"].as_array_mut().ok_or("INVALID_PLAN")?;
     let Some(writer) = steps

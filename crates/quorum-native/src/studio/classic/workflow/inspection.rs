@@ -55,6 +55,7 @@ pub(super) fn reuse_reports(room: &Value, n: &mut Value, task: &Value) -> bool {
                 && s["taskId"].is_string()
                 && rows(&last["dependsOn"]).contains(&s["stepId"])
                 && matches!(s["status"].as_str(), Some("failed" | "done"))
+                && (s["error"].is_null() || s["error"] == "REVIEW_BLOCKED")
                 && s["resultStatus"].is_null()
                 && rows(&room["messages"]).iter().any(|m| {
                     m["runId"] == n["id"]
@@ -63,7 +64,7 @@ pub(super) fn reuse_reports(room: &Value, n: &mut Value, task: &Value) -> bool {
                         && m["taskId"] == s["taskId"]
                         && m["author"] == s["agent"]
                         && m["nativeReview"].is_boolean()
-                        && m["text"].as_str().is_some_and(|v| !v.trim().is_empty())
+                        && reply::received(m)
                         && m["failure"].is_null()
                         && [
                             "error",
@@ -84,6 +85,9 @@ pub(super) fn reuse_reports(room: &Value, n: &mut Value, task: &Value) -> bool {
     let count = prior.len();
     for i in 0..count {
         n["steps"][i]["status"] = json!("done");
+        if let Some(step) = n["steps"][i].as_object_mut() {
+            step.shift_remove("error");
+        }
     }
     true
 }

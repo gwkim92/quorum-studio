@@ -7,7 +7,7 @@ use crate::{
     web::{Reply, reply},
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::SystemTime};
+use std::{path::Path, time::SystemTime};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 fn timestamp(t: SystemTime) -> String {
     OffsetDateTime::from(t).format(&Rfc3339).unwrap_or_default()
@@ -34,11 +34,7 @@ pub(super) fn status(projects: &Projects, root: &Path) -> Result<Value> {
                     .to_owned(),
             );
         }
-        latest = latest.max(
-            fs::symlink_metadata(&s.file)
-                .and_then(|f| f.modified())
-                .ok(),
-        );
+        latest = latest.max(s.last_saved);
     }
     let mut summary = crate::storage::status(root)?;
     summary["health"] = json!(if !save_error.is_empty() {
@@ -55,19 +51,21 @@ pub(super) fn status(projects: &Projects, root: &Path) -> Result<Value> {
     Ok(summary)
 }
 fn backup(c: &Call<'_>) -> Result<Value> {
-    let text = crate::storage::export(c.root)?;
-    crate::storage::backup(c.root, &text)?;
+    crate::studio::blocking(|| {
+        let text = crate::storage::export(c.root)?;
+        crate::storage::backup(c.root, &text)
+    })?;
     status(c.projects, c.root)
 }
 
 pub(super) fn download(c: &Call<'_>) -> Option<Reply> {
     let content = if c.path == "/api/storage/export" {
-        crate::storage::export(c.root)
+        crate::studio::blocking(|| crate::storage::export(c.root))
     } else if let Some(name) = c.path.strip_prefix("/api/storage/backups/") {
         if !quorum_files::is_backup_name(name) {
             return Some(super::fail("UNKNOWN_ROUTE"));
         }
-        crate::storage::download(c.root, name)
+        crate::studio::blocking(|| crate::storage::download(c.root, name))
     } else {
         return None;
     };
@@ -174,7 +172,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     Some(match (c.method,c.path) {
         ("GET","/api/storage")=>status(c.projects,c.root),
         ("POST","/api/storage/backup")=>backup(c),
-        ("GET","/api/diagnostics")=>status(c.projects,c.root).map(|s|json!({"ok":s["health"]!="error","storage":s,"sse":events::stats(),"hangWatchdog":quorum_process::child::watchdog::stats(),"limitRecovery":super::recovery::status(),"keepAwake":crate::awake::status(c.projects.activity().map(|v|v.0).unwrap_or_default())})),
+        ("GET","/api/diagnostics")=>status(c.projects,c.root).map(|s|json!({"ok":s["health"]!="error","storage":s,"sse":events::stats(),"hangWatchdog":quorum_process::child::watchdog::stats(),"limitRecovery":super::recovery::status(),"keepAwake":crate::awake::status(c.projects.activity().map(|(rooms,terminals)|rooms.saturating_add(terminals)).unwrap_or_default())})),
         ("GET","/api/doctor")=>doctor(c).await,
         (_,"/api/preferences/notify")=>preferences(c,"osNotify"),
         (_,"/api/preferences/locale")=>preferences(c,"locale"),
@@ -186,6 +184,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 mod tests {
     use super::*;
     use crate::studio::Studio;
+    use std::fs;
 
     #[test]
     fn retry_does_not_resurrect_a_run_or_commit_an_unsaved_rename() {

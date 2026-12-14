@@ -108,3 +108,35 @@ test('호스트를 종료하면 활성 셸도 중지하고 새 실행에는 기�
   const next=await nativeServer(t,dir,['--allow-edits']);
   assert.deepEqual((await next.api('terminal',status)).entries,[]);
 });
+
+test('호스트가 SIGKILL로 비정상 종료돼도 실행 중이던 터미널 자식 프로세스를 정리한다',async t=>{
+  const dir=workspace(t);
+  const {api,child,close}=await nativeServer(t,dir,['--allow-edits']);
+  await api('terminal',start('trap "" TERM; echo "pid=$$"; /bin/sleep 30'));
+  const running=await until(api,s=>s.running&&/pid=\d+/u.test(s.entries[0]?.output||''));
+  const pid=Number(running.entries[0].output.match(/pid=(\d+)/u)[1]);
+  assert.ok(pid>1);
+  const gone=target=>{
+    try{
+      process.kill(target,0);
+      return false;
+    }catch(err){
+      return err?.code==='ESRCH';
+    }
+  };
+  let reaped=false;
+  t.after(()=>{
+    if(reaped)return;
+    if(!gone(-pid)){try{process.kill(-pid,'SIGKILL');}catch{}}
+    if(!gone(pid)){try{process.kill(pid,'SIGKILL');}catch{}}
+  });
+  assert.equal(gone(-pid),false);
+  assert.equal(gone(pid),false);
+  child.kill('SIGKILL');
+  await close();
+  for(let i=0;i<200;i++){
+    if(gone(-pid)&&gone(pid)){reaped=true;break;}
+    await wait(25);
+  }
+  assert.equal(reaped,true,'orphan child process group was not reaped after host SIGKILL');
+});

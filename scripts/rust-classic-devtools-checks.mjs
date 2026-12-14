@@ -143,7 +143,7 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
 
 test('classic terminal uses explicit confirmation, split streams, room ownership and project grants',async t=>{
   const {projects,start}=fixture(t);
-  const {classic}=await start();
+  const {classic,request}=await start();
   const root=projects[0].root;
   const path=await room(classic,root,'Console');
   const other=await room(classic,root,'Other');
@@ -169,6 +169,9 @@ test('classic terminal uses explicit confirmation, split streams, room ownership
     await wait(25);
   }
   assert.ok(jobs[0].pid>1);
+  const activeVersion=await request('version',{key:null});
+  assert.deepEqual([activeVersion.runningRooms,activeVersion.runningTerminals],[0,1]);
+  assert.equal((await classic('diagnostics')).keepAwake.activeRuns,1);
   assert.deepEqual(extractLocalPorts(jobs),[3210]);
   assert.deepEqual((await classic(other+'daemons')).daemons,[]);
   const body={id:jobs[0].id};
@@ -177,6 +180,9 @@ test('classic terminal uses explicit confirmation, split streams, room ownership
   await classic(path+'daemons/stop',{body});
   assert.equal((await pending).exitCode,130);
   assert.deepEqual((await classic(path+'daemons')).daemons,[]);
+  const idleVersion=await request('version',{key:null});
+  assert.deepEqual([idleVersion.runningRooms,idleVersion.runningTerminals],[0,0]);
+  assert.equal((await classic('diagnostics')).keepAwake.activeRuns,0);
   assert.ok(!JSON.stringify(await classic(path.slice(0,-1))).includes('problem'));
 });
 
@@ -186,7 +192,7 @@ test('a selected GitHub account leaves test filters named gh in the isolated she
   }});
   const root=projects[0].root;
   mkdirSync(join(root,'gh'));
-  for(const tool of ['npm','node','pytest']){
+  for(const tool of ['npm','node','pytest','go']){
     writeFileSync(join(home,tool),[
       '#!/bin/sh',
       'test "$GH_CONFIG_DIR:$GH_PROMPT_DISABLED" = "/dev/null:1" || exit 71',
@@ -198,13 +204,13 @@ test('a selected GitHub account leaves test filters named gh in the isolated she
   const {classic}=await start();
   const created=await classic('rooms',{body:{name:'Filters',workspace:root,ghAccount:'room-reader'},status:201});
   const run=(command,status=200)=>classic('rooms/'+created.id+'/terminal',{body:{command,confirmed:true},status});
-  for(const command of ['npm test -- gh','npm test -- --grep=gh','node --test --test-name-pattern=gh','pytest -k gh']){
+  for(const command of ['npm test -- gh','npm test -- --grep=gh','node --test --test-name-pattern=gh','pytest -k gh','go test -run gh ./...']){
     const result=await run(command);
     assert.equal(result.exitCode,0,command);
     assert.equal(result.stdout,command.slice(command.indexOf(' ')+1));
   }
   assert.equal((await run('cd gh')).exitCode,0);
-  for(const command of ['npm exec -- gh pr list','npm test -- gh && gh pr list','command gh run list','gh auth token']){
+  for(const command of ['npm exec -- gh pr list','npm test -- gh && gh pr list','go test -exec gh ./...','git grep -O gh pattern','command gh run list','gh auth token']){
     assert.equal((await run(command,403)).code,'TERMINAL_BLOCKED');
   }
   assert.equal(existsSync(join(home,'gh-invoked')),false);

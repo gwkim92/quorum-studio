@@ -46,10 +46,14 @@ pub(super) async fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub(super) async fn check(root: &Path) -> Result<()> {
-    if root.canonicalize().ok().as_deref() != Some(root) {
-        return Err("PROJECT");
-    }
-    check_registration(root)?;
+    let checkout = root.to_owned();
+    super::super::project_read(move || {
+        if checkout.canonicalize().ok().as_ref() != Some(&checkout) {
+            return Err("PROJECT");
+        }
+        check_registration(&checkout)
+    })
+    .await?;
     let top = git(root, &["rev-parse", "--show-toplevel"]).await?;
     if Path::new(&top) != root {
         return Err("GIT_ROOT_REQUIRED");

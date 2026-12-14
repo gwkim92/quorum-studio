@@ -402,52 +402,57 @@ pub async fn finish(
     if before.key != after.key {
         return Err("UNDO_GIT_CHANGED");
     }
-    let names: BTreeSet<_> = before.files.keys().chain(after.files.keys()).collect();
-    let mut changes = Vec::new();
-    let mut rows = Vec::new();
-    let mut total = 0;
-    for name in names {
-        let ignored = Path::new(name)
-            .ancestors()
-            .filter_map(Path::to_str)
-            .any(|path| before.ignored.contains(path) || after.ignored.contains(path));
-        if ignored || before.skipped.contains(name) || after.skipped.contains(name) {
-            continue;
+    let store = store.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let names: BTreeSet<_> = before.files.keys().chain(after.files.keys()).collect();
+        let mut changes = Vec::new();
+        let mut rows = Vec::new();
+        let mut total = 0;
+        for name in names {
+            let ignored = Path::new(name)
+                .ancestors()
+                .filter_map(Path::to_str)
+                .any(|path| before.ignored.contains(path) || after.ignored.contains(path));
+            if ignored || before.skipped.contains(name) || after.skipped.contains(name) {
+                continue;
+            }
+            let a = before.files.get(name).and_then(Option::as_ref);
+            let b = after.files.get(name).and_then(Option::as_ref);
+            if a == b {
+                continue;
+            }
+            total += a.map_or(0, |i| i.bytes.len()) + b.map_or(0, |i| i.bytes.len());
+            if total > CHANGED_LIMIT || changes.len() >= 250 {
+                return Err("UNDO_LIMIT");
+            }
+            let kind = if a.is_none() {
+                "add"
+            } else if b.is_none() {
+                "delete"
+            } else {
+                "modify"
+            };
+            changes.push(json!({"path":name,"kind":kind,"undone":false,"before":a.map(|i|i.bytes.len()),"after":b.map(|i|i.bytes.len())}));
+            rows.push(json!({"path":name,"before":Image::encode(a),"after":Image::encode(b)}));
         }
-        let a = before.files.get(name).and_then(Option::as_ref);
-        let b = after.files.get(name).and_then(Option::as_ref);
-        if a == b {
-            continue;
+        let id = Uuid::new_v4().to_string();
+        let text = json!({"key":before.key,"rows":rows}).to_string();
+        let hash = format!("{:x}", Sha256::digest(&text));
+        if !changes.is_empty() {
+            quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &text)?;
         }
-        total += a.map_or(0, |i| i.bytes.len()) + b.map_or(0, |i| i.bytes.len());
-        if total > CHANGED_LIMIT || changes.len() >= 250 {
-            return Err("UNDO_LIMIT");
-        }
-        let kind = if a.is_none() {
-            "add"
-        } else if b.is_none() {
-            "delete"
-        } else {
-            "modify"
-        };
-        changes.push(json!({"path":name,"kind":kind,"undone":false,"before":a.map(|i|i.bytes.len()),"after":b.map(|i|i.bytes.len())}));
-        rows.push(json!({"path":name,"before":Image::encode(a),"after":Image::encode(b)}));
-    }
-    let id = Uuid::new_v4().to_string();
-    let text = json!({"key":before.key,"rows":rows}).to_string();
-    let hash = format!("{:x}", Sha256::digest(&text));
-    if !changes.is_empty() {
-        quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &text)?;
-    }
-    let unchanged = changes.is_empty()
-        && before.complete()
-        && before.skipped_stats == after.skipped_stats
-        && before.files == after.files
-        && before.ignored == after.ignored;
-    Ok((
-        json!({"id":id,"hash":hash,"changes":changes,"skipped":before.skipped.union(&after.skipped).count()}),
-        unchanged,
-    ))
+        let unchanged = changes.is_empty()
+            && before.complete()
+            && before.skipped_stats == after.skipped_stats
+            && before.files == after.files
+            && before.ignored == after.ignored;
+        Ok((
+            json!({"id":id,"hash":hash,"changes":changes,"skipped":before.skipped.union(&after.skipped).count()}),
+            unchanged,
+        ))
+    })
+    .await
+    .map_err(|_| IO)?
 }
 
 fn checkpoint(store: &Path, record: &Value, index: usize, redo: bool) -> Result<Value> {

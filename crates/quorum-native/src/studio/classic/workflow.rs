@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
+mod auto_directive;
 mod automatic_turn;
 mod checks;
 mod inspection;
@@ -22,7 +23,9 @@ mod reply;
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
 pub(crate) use automatic_turn::decision;
-pub(crate) use checks::{hooks, project_hooks, quality_repair, review_diff, verification_verdict};
+#[cfg(test)]
+use checks::verification_verdict;
+pub(crate) use checks::{hooks, project_hooks, quality_repair, review_decision, review_diff};
 pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error};
 
 const INVALID: &str = "INVALID_INPUT";
@@ -636,27 +639,43 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
         .to_lowercase();
     let clean = normalized.replace(' ', "");
     let contains = |tokens: &[&str]| tokens.iter().any(|s| clean.contains(s));
+    if contains(&["계획만", "플랜만", "작업목록만", "planonly"]) {
+        return if pending {
+            ("discuss", "read-only")
+        } else {
+            ("plan", "plan-cue")
+        };
+    }
     if !pending
         && contains(&[
-            "계획만",
             "계획세워",
             "계획을세워",
             "계획작성",
             "작업계획",
             "플랜짜",
-            "planonly",
+            "계획부터",
             "makeaplan",
         ])
     {
         return ("plan", "plan-cue");
     }
     if !can_edit
-        || normalized.ends_with(['?', '？'])
+        || auto_directive::question_or_negation(&normalized)
         || contains(&[
             "하지마",
             "하지말",
             "금지",
             "읽기만",
+            "읽기전용",
+            "설명만",
+            "확인만",
+            "진단만",
+            "의견만",
+            "리뷰만",
+            "점검만",
+            "편집없이",
+            "수정하면안",
+            "변경하면안",
             "수정없이",
             "변경없이",
             "검토만",
@@ -666,6 +685,8 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
             "검토해줘",
             "가능해",
             "말했",
+            "하라고",
+            "해라고",
             "말고",
             "알려",
             "readonly",
@@ -681,6 +702,10 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
             "”",
             "‘",
             "’",
+            "「",
+            "」",
+            "『",
+            "』",
         ])
     {
         return ("discuss", "read-only");
@@ -690,37 +715,18 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
         .last()
         .unwrap_or_default()
         .trim_end_matches(['.', '!']);
-    if [
-        "수정해",
-        "고쳐",
-        "바꿔",
-        "만들어",
-        "구현해",
-        "추가해",
-        "적용해",
-        "삭제해",
-        "리팩터링해",
-        "완성해",
-        "진행해",
-    ]
-    .iter()
-    .any(|s| {
-        ["", "줘", "주세요", "라"].iter().any(|suffix| {
-            clean
-                .trim_end_matches(['.', '!'])
-                .ends_with(&format!("{s}{suffix}"))
-        })
-    }) || [
-        "fix ",
-        "implement ",
-        "create ",
-        "add ",
-        "update ",
-        "refactor ",
-    ]
-    .iter()
-    .any(|s| normalized.starts_with(s))
-        && !last.is_empty()
+    if auto_directive::korean(&clean)
+        || [
+            "fix ",
+            "implement ",
+            "create ",
+            "add ",
+            "update ",
+            "refactor ",
+        ]
+        .iter()
+        .any(|s| normalized.starts_with(s))
+            && !last.is_empty()
     {
         return ("work", "directive");
     }
@@ -1209,15 +1215,18 @@ pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
         }
         Some("plan" | "work" | "team") => {
             let mut deps = Vec::new();
-            let received = n["mode"] == "team"
-                && !rows(&n["priorOpinions"]).is_empty()
-                && pool.iter().filter(|p| *p != lead).all(|p| {
-                    rows(&n["priorOpinions"])
-                        .iter()
-                        .any(|op| op["agent"] == p.as_str() && reply::received(op))
-                });
-            if !received && (n["mode"] == "team" || (n["named"] == true && pool.len() > 1)) {
-                for p in pool.iter().filter(|p| n["mode"] != "team" || *p != lead) {
+            if n["mode"] == "team" || (n["named"] == true && pool.len() > 1) {
+                for p in pool {
+                    if n["mode"] == "team"
+                        && (p == lead
+                            || rows(&n["priorOpinions"]).iter().any(|op| {
+                                op["agent"] == p.as_str()
+                                    && completed_exchange(op)
+                                    && reply::received(op)
+                            }))
+                    {
+                        continue;
+                    }
                     let id = format!("consult-{p}");
                     plan.push(step(
                         &id,
@@ -1312,6 +1321,10 @@ pub(super) fn submit(
     }
     let retry = n["retry"] == true;
     if retry {
+        // Automatic quota recovery also has task-local copies of the notice.
+        if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
+            retire_retries(r, &n["quotaRetryOf"], None)?;
+        }
         n["steerClosed"] = json!(false);
         for st in array(&mut n["steps"])? {
             if st["status"] != "done" {
@@ -1322,6 +1335,8 @@ pub(super) fn submit(
                     "waitingFor",
                     "resultStatus",
                     "incomplete",
+                    "trace",
+                    "health",
                 ] {
                     st.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
                 }
@@ -1741,8 +1756,10 @@ fn reopen_acp_consultation(r: &mut Value, n: &mut Value, message_id: &Value) -> 
                 && m["nativeBatch"] == n["batch"]
                 && m["author"] == "anti"
                 && m["stepId"] == "consult-anti"
+                && (m["nativeStep"].is_null() || m["nativeStep"] == m["stepId"])
                 && m["opinion"] == true
-                && m["error"] != true
+                && completed_exchange(m)
+                && m["failure"].is_null()
                 && m["taskId"].is_null()
                 && m["text"].as_str().map(str::trim) == Some(agent::ACP_NOT_FOUND)
         })
@@ -1794,6 +1811,28 @@ fn retire_retries(r: &mut Value, run_id: &Value, selected: Option<&Value>) -> Re
     Ok(())
 }
 
+// An older host could time out in ACP session/resume immediately after
+// retrying a blocked command. Only accept the same task's adjacent failure
+// records. A timeout on its own must never open a command prompt.
+fn timed_out_shell_retry(n: &Value, t: &Value) -> bool {
+    let [.., prior, last] = rows(&t["messages"]) else {
+        return false;
+    };
+    n["retry"] == true
+        && n["error"] == "TIMEOUT"
+        && t["status"] == "error"
+        && t["workflowId"] == n["batch"]
+        && t["runId"] == n["id"]
+        && last["runId"] == n["id"]
+        && last["taskId"] == t["id"]
+        && last["failure"]["kind"] == "timeout"
+        && prior["taskId"] == t["id"]
+        && prior["author"] == "anti"
+        && prior["failure"]["kind"] == "approval"
+        && prior["blockedReason"] == "permission"
+        && prior["blockedNeed"] == "testShell"
+}
+
 pub(super) fn retry(
     s: &mut Studio,
     shared: &Shared,
@@ -1819,6 +1858,7 @@ pub(super) fn retry(
     if n["automationId"].is_string() {
         s.validate_scheduled_retry(r)?;
     }
+    let mut retry_shell = None;
     if action == "retry-task" {
         let t = task(r, &body["taskId"])?.clone();
         if !matches!(
@@ -1836,6 +1876,31 @@ pub(super) fn retry(
             return Err("STALE_RUN");
         }
         renew_task_access(r, &mut n, &t, &s.project, s.remote_room(r))?;
+        let timed_out = timed_out_shell_retry(&n, &t);
+        let interrupted = n["retry"] == true
+            && matches!(n["error"].as_str(), Some("PERMISSION_REQUIRED" | "TIMEOUT"))
+            && t["status"] == "error"
+            && t["workflowId"] == n["batch"]
+            && t["runId"] == n["id"];
+        let blocked = n["error"] == "TASK_BLOCKED"
+            && t["status"] == "blocked"
+            && t["blockedReason"] == "permission"
+            && t["blockedNeed"] == "testShell";
+        if !s.remote_room(r)
+            && t["agent"] == "anti"
+            && rows(&n["steps"]).iter().any(|st| {
+                st["taskId"] == t["id"]
+                    && st["agent"] == "anti"
+                    && st["role"] == "work"
+                    && st["write"] == true
+                    && st["status"] == "failed"
+                    && (timed_out
+                        || blocked && st["blockedNeed"] == "testShell"
+                        || interrupted && st["freshSession"] == true)
+            })
+        {
+            retry_shell = t["id"].as_str().map(String::from);
+        }
         retire_retries(r, &n["id"], Some(&body["taskId"]))?;
     } else {
         let messages = array(&mut r["messages"])?;
@@ -1860,6 +1925,11 @@ pub(super) fn retry(
             if !pool.iter().any(|p| st["agent"] == p.as_str()) {
                 return Err("INVALID_AGENTS");
             }
+            // The cancelled ACP conversation can hang before accepting any
+            // prompt. Keep the task history, and start only this CLI afresh.
+            if retry_shell.as_ref().is_some_and(|id| st["taskId"] == *id) {
+                st["freshSession"] = json!(true);
+            }
             st["status"] = json!("waiting");
         }
     }
@@ -1868,7 +1938,13 @@ pub(super) fn retry(
         .shift_remove("rollback");
     n["retry"] = json!(true);
     let mcp = n["mcp"].as_str().map(String::from);
-    submit(s, shared, next, id, n, &json!({}), mcp)
+    let result = submit(s, shared, next, id, n, &json!({}), mcp)?;
+    // The launch and this binding share the Studio lock. No approval is
+    // carried over or written to disk, even for a retry of the same batch.
+    if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
+        s.tool_access.retry_shell(id, run, &task);
+    }
+    Ok(result)
 }
 
 fn materialize(r: &mut Value, n: &mut Value, steps: &mut [Value]) -> Result<()> {
@@ -2013,6 +2089,16 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
     if terminal {
         n["endedAt"] = json!(now());
         n["stopping"] = json!(false);
+    }
+    // A completed handoff can leave the first assignee's partial reply in
+    // both histories. Preserve the evidence without offering a stale retry.
+    if n["status"] == "done"
+        && n["id"].is_string()
+        && rows(&n["steps"])
+            .iter()
+            .any(|st| st["handoffFrom"].is_string())
+    {
+        retire_retries(r, &n["id"], None)?;
     }
     let mut failed = Vec::new();
     for st in rows(&n["steps"]) {
@@ -2216,7 +2302,7 @@ fn renew_task_access(
     Ok(())
 }
 
-fn step_access(room: &Value, st: &Value, project: &Path, write: bool) -> (bool, bool) {
+pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool) -> (bool, bool) {
     let run = &room["nativeRun"];
     let grant = &run["nativeAccess"];
     if !write
@@ -2280,6 +2366,7 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
         project.to_str()
     };
     let resume = if persist
+        && st["freshSession"] != true
         && saved["workspace"].as_str() == workspace
         && saved["write"] == write
         && saved["profile"] == profile
@@ -3517,6 +3604,20 @@ mod tests {
             selected(&r, &json!({"planId":"p","tasks":[a,b]})),
             Err("STALE_PLAN")
         );
+    }
+
+    #[test]
+    fn timeout_only_recovers_a_preceding_blocked_command_for_the_same_task() {
+        let run = json!({"retry":true,"error":"TIMEOUT","batch":"b","id":"r"});
+        let mut task = json!({"status":"error","id":"t","workflowId":"b","runId":"r","messages":[
+            {"author":"anti","taskId":"t","failure":{"kind":"approval"},"blockedReason":"permission","blockedNeed":"testShell"},
+            {"taskId":"t","runId":"r","failure":{"kind":"timeout"}}
+        ]});
+        assert!(timed_out_shell_retry(&run, &task));
+        task["messages"][0]["taskId"] = json!("other");
+        assert!(!timed_out_shell_retry(&run, &task));
+        task["messages"].as_array_mut().unwrap().remove(0);
+        assert!(!timed_out_shell_retry(&run, &task));
     }
 
     #[test]

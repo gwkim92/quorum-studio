@@ -36,6 +36,9 @@ test('only the pending synthesis can reuse complete read-only audit findings', a
     if(kind==='missing')messages.pop();
     if(kind==='stale')messages[0].runId='stale';
     if(kind==='partial')messages[1].interrupted=true;
+    if(kind==='transport')messages[2].text='⚠ NOT_FOUND (code 404): Requested entity was not found.';
+    if(kind==='mixed')steps[1].error='QUOTA_LIMIT';
+    if(kind==='complete')steps[0].error='REVIEW_BLOCKED';
     if(kind==='editing')Object.assign(steps[0],{write:true,role:'work'});
     const tasks=steps.map((s,i)=>({id:s.taskId,stepId:s.stepId,agent:s.agent,workflowId:batch,
       dependsOn:s.dependsOn,phase:'verify',title:s.title,instruction:s.instruction,attempts:i===3?0:1,
@@ -45,7 +48,7 @@ test('only the pending synthesis can reuse complete read-only audit findings', a
       pool:['claude','codex','anti'],coordinator:'claude',profiles:{},attachments:[],status:'failed',error:'REVIEW_BLOCKED',steps};
     return {id,name:kind,workspace,history:[],sessions:{},messages,tasks,nativeRun};
   }
-  const rooms=['complete','missing','stale','partial','editing'].map(seed);
+  const rooms=['complete','missing','stale','partial','editing','transport','mixed'].map(seed);
   const data={version:1,rooms,nativeProject:workspace};
   const file=join(dir,'projects',digest(workspace),'native-rooms.json');
   writeFileSync(file,JSON.stringify({...data,checksum:digest(JSON.stringify(data))}));
@@ -70,6 +73,7 @@ echo '{"type":"result","result":"검토 완료. 개선 필요 사항이 있습�
   assert.doesNotMatch(prompt,/VERIFY_VERDICT PASS/);
   const stored=JSON.parse(readFileSync(file,'utf8')).rooms.find(r=>r.id===rooms[0].id);
   assert.equal(stored.messages.filter(m=>m.nativeReview===false).length,3);
+  assert.ok(stored.nativeRun.steps.every(s=>!s.error));
 });
 
 test('automatic inspection accepts a defect report without requiring edit approval', async t=>{
@@ -100,4 +104,47 @@ esac
   const prompts=readFileSync(join(home,'reviews'),'utf8');
   assert.match(prompts,/실제 결함을 확인했습니다/u);
   assert.doesNotMatch(prompts,/VERIFY_VERDICT PASS/);
+});
+
+test('stopping a parallel discussion preserves a peer failure and retry clears both notices', async t => {
+  const {dir, home, projects, start} = fixture(t);
+  const workspace = projects[1].root;
+  const scenario = join(workspace, '.fixture');
+  writeFileSync(scenario, 'hang');
+  const fake = readFileSync(new URL('./fixtures/provider-cli.mjs', import.meta.url), 'utf8')
+    .replace('#!/usr/bin/env node', '#!' + process.execPath);
+  writeFileSync(join(home, 'codex'), fake, {mode:0o700});
+  writeFileSync(join(home, 'claude'), `#!/bin/sh
+/bin/cat >/dev/null
+if [ "$(/bin/cat .fixture)" = hang ]; then
+  echo '{"type":"result","is_error":true,"error":{"type":"usage_limit_reached"}}'
+  exit 1
+fi
+echo '{"type":"result","result":"restored peer"}'
+`, {mode:0o700});
+  const {classic} = await start();
+  const room = await classic('rooms', {body:{name:'병렬 검토',workspace},status:201});
+  const path = 'rooms/' + room.id;
+  const {runId} = await classic(path+'/message', {body:{mode:'discuss',text:'@코덱 @클로 확인해줘'},status:202});
+  const file = join(dir,'projects',digest(workspace),'native-rooms.json');
+  const readRun = () => JSON.parse(readFileSync(file,'utf8')).rooms.find(r => r.id === room.id).nativeRun;
+  for (let i=0; i<125 && !readRun().steps.some(s=>s.error==='QUOTA_LIMIT'); i++) await wait(40);
+  const wave = readRun();
+  assert.equal(wave.steps.find(s=>s.agent==='claude')?.error,'QUOTA_LIMIT');
+  assert.equal(wave.steps[0].status,'running');
+  await classic(path+'/stop',{body:{runId}});
+  let stopped;
+  for (let i=0;i<125;i++) {
+    stopped = await classic(path);
+    if (stopped.run.status==='stopped') break;
+    await wait(40);
+  }
+  assert.equal(stopped.run.status,'stopped');
+  const failures = stopped.messages.filter(m=>m.runId===runId && m.failure);
+  assert.deepEqual(failures.map(m=>[m.author,m.failure.kind]),[['codex','stopped'],['claude','quota']]);
+  writeFileSync(scenario, 'normal');
+  const retry = await classic(path+'/retry-message',{body:{messageId:failures[0].id},status:202});
+  const done = await finish(classic,path,retry.runId);
+  assert.deepEqual(done.messages.filter(m=>m.runId===runId && m.failure).map(m=>m.failure.retryable),[false,false]);
+  assert.ok(readRun().steps.every(s=>s.status==='done' && !s.error));
 });

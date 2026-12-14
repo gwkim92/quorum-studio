@@ -11,19 +11,26 @@ use tokio::{
 };
 
 const DESTINATION: &str = "gdrive:mac-agent-backups";
+pub(super) fn state_text(state: &Mutex<&'static str>) -> &'static str {
+    state
+        .lock()
+        .map(|value| match *value {
+            "" => "disabled",
+            current => current,
+        })
+        .unwrap_or("failed")
+}
+
 #[derive(Default)]
 pub(super) struct Driver {
     state: Arc<Mutex<&'static str>>,
 }
 impl Driver {
     pub fn status(&self) -> &'static str {
-        self.state
-            .lock()
-            .map(|value| match *value {
-                "" => "disabled",
-                current => current,
-            })
-            .unwrap_or("failed")
+        state_text(&self.state)
+    }
+    pub(super) fn handle(&self) -> Arc<Mutex<&'static str>> {
+        self.state.clone()
     }
     pub fn submit(&mut self, text: &str) {
         let Some(path) = std::env::var_os("QUORUM_CLOUD_BACKUP_DRIVER").map(PathBuf::from) else {

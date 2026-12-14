@@ -43,3 +43,63 @@ fn isolated_binary_roundtrips_v1_without_a_runtime() {
         snapshot
     );
 }
+
+#[test]
+fn watch_children_subcommand_reaps_orphan_group_on_stdin_eof() {
+    use std::io::{Read, Write};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Stdio;
+
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let mut victim_guard = KillOnDrop(Some(
+        Command::new("/bin/sh")
+            .args(["-c", r#"trap "" TERM; printf ready; exec /bin/sleep 30"#])
+            .current_dir("/")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    let victim = victim_guard.0.as_mut().unwrap();
+    let pgid = victim.id();
+    let mut ready = [0u8; 5];
+    victim
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut ready)
+        .unwrap();
+    assert_eq!(&ready, b"ready");
+
+    let mut reaper = Command::new(env!("CARGO_BIN_EXE_quorum-native"))
+        .arg("watch-children")
+        .current_dir("/")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = reaper.stdin.take().unwrap();
+        writeln!(stdin, "+{pgid}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    let reaper_status = reaper.wait().unwrap();
+    assert!(reaper_status.success());
+
+    let victim_status = victim_guard.0.take().unwrap().wait().unwrap();
+    assert!(victim_status.signal().is_some());
+}

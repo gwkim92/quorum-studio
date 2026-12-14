@@ -118,3 +118,49 @@ async fn dropping_guard_releases_pipes_without_affecting_other_groups() {
     b.stdin.write_all(b"still alive\n").await.unwrap();
     assert_eq!(b.guard.wait().await.unwrap().code(), Some(9));
 }
+
+#[tokio::test]
+async fn reaper_terminates_active_groups_on_eof_and_skips_untracked_or_forbidden() {
+    let mut a = shell("trap '' TERM; printf ready; exec /bin/sleep 20");
+    let mut b = shell("printf ready; read -r line; exit 0");
+    let mut c = shell("printf ready; read -r line; exit 5");
+    ready(&mut a).await;
+    ready(&mut b).await;
+    ready(&mut c).await;
+
+    let pgid_a = a.guard.group.unwrap().as_raw();
+    let pgid_b = b.guard.group.unwrap().as_raw();
+    let pgid_c = c.guard.group.unwrap().as_raw();
+    let feed = format!("+{pgid_a}\n+{pgid_b}\n-{pgid_b}\n+{pgid_c}\n");
+    tokio::task::spawn_blocking(move || {
+        reaper::run_reader(std::io::Cursor::new(feed.into_bytes()), &[pgid_c]).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let status_a = timeout(TEST_LIMIT, a.guard.leader())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status_a.signal(), Some(Signal::SIGKILL as i32));
+    assert_eof(a.stdout).await;
+
+    b.stdin.write_all(b"done\n").await.unwrap();
+    assert_eq!(
+        timeout(TEST_LIMIT, b.guard.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+    c.stdin.write_all(b"done\n").await.unwrap();
+    assert_eq!(
+        timeout(TEST_LIMIT, c.guard.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .code(),
+        Some(5)
+    );
+}

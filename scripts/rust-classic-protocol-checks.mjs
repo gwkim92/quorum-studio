@@ -31,7 +31,7 @@ async function retryProvider(){
   if(args.includes('--mcp-config')){
     fs.readFileSync(0,'utf8');
     const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
-    if(!config)return emit({type:'result',result:'검증 완료\nVERIFY_VERDICT PASS'});
+    if(!config)return emit({type:'result',result:'모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS'});
     const resume=args.includes('--resume');
     await connect(config,resume?'resume':'new');
     emit({type:'system',subtype:'init'});
@@ -99,7 +99,7 @@ async function provider(){
   const tools=args[args.indexOf('--tools')+1];
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const done=result=>console.log(JSON.stringify({type:'result',result}));
-  if(!config)return done('검증 완료\nVERIFY_VERDICT PASS');
+  if(!config)return done('모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS');
   const record=value=>fs.appendFileSync(process.env.HOME+'/attempts',JSON.stringify(value)+'\n');
   record([tools,config.args[0]]);
   const p=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});

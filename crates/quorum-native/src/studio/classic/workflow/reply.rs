@@ -285,6 +285,22 @@ fn completed_peer(n: &Value, m: &Value) -> bool {
         })
 }
 
+// A team clarification can fill just one missing opinion. Never include
+// both a fresh consultation and an older snapshot for the same peer.
+fn consultations(n: &Value) -> impl Iterator<Item = &Value> {
+    rows(&n["steps"]).iter().filter(|s| {
+        s["stepId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("consult-"))
+    })
+}
+
+fn carried_opinions(n: &Value) -> impl Iterator<Item = &Value> {
+    rows(&n["priorOpinions"]).iter().rev().filter(|m| {
+        completed_exchange(m) && received(m) && !consultations(n).any(|s| s["agent"] == m["agent"])
+    })
+}
+
 // Keep only successful opinions for deciding whether the next plan can skip
 // consultations. A question-only turn can inherit the previous snapshot.
 pub(super) fn prior_opinions(room: &Value) -> Value {
@@ -299,20 +315,11 @@ pub(super) fn prior_opinions(room: &Value) -> Value {
                 && (m["runId"] == prior["id"] || completed_peer(prior, m))
         })
         .peekable();
-    let consulted = current.peek().is_some()
-        || rows(&prior["steps"]).iter().any(|s| {
-            s["stepId"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("consult-"))
-        });
+    // Older runs without step identities cannot safely merge snapshots.
+    let unknown_peers = consultations(prior).next().is_none() && current.peek().is_some();
     let mut peers: Vec<_> = current
-        .chain(
-            rows(&prior["priorOpinions"])
-                .iter()
-                .rev()
-                .filter(|_| !consulted),
-        )
         .filter(|m| completed_exchange(m) && received(m))
+        .chain(carried_opinions(prior).filter(|_| !unknown_peers))
         .take(RELAY_COUNT)
         .collect();
     peers.reverse();
@@ -323,13 +330,8 @@ pub(super) fn prior_opinions(room: &Value) -> Value {
 fn reviewers(room: &Value) -> Vec<Value> {
     let n = &room["nativeRun"];
     let mut peers = Vec::new();
-    for s in rows(&n["steps"]) {
-        if s["status"] != "done"
-            || !s["stepId"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("consult-"))
-            || peers.contains(&s["agent"])
-        {
+    for s in consultations(n) {
+        if s["status"] != "done" || peers.contains(&s["agent"]) {
             continue;
         }
         let answered = rows(&room["messages"]).iter().any(|m| {
@@ -372,7 +374,9 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                 // plan that depends on them, never a re-run peer's own prompt.
                 return opinion
                     && (m["runId"] == n["id"]
-                        || ((st["stepId"] == "conclude" || st["role"] == "plan")
+                        || ((st["stepId"] == "conclude"
+                            || st["role"] == "plan"
+                            || (n["mode"] == "discuss" && st["stepId"] == "answer"))
                             && rows(&st["dependsOn"]).contains(&m["stepId"])
                             && completed_peer(n, m)));
             }
@@ -386,12 +390,7 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                         && n["carriedBatch"].is_string()
                         && m["nativeBatch"] == n["carriedBatch"]))
         })
-        .chain(
-            rows(&n["priorOpinions"])
-                .iter()
-                .rev()
-                .filter(|m| carried_team && completed_exchange(m) && received(m)),
-        )
+        .chain(carried_opinions(n).filter(|_| carried_team))
         .take(RELAY_COUNT)
         .collect();
     picked.reverse();
@@ -452,6 +451,9 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if st["write"] == true {
         base.push_str("\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.");
         base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
+    }
+    if n["requiresEdit"] == true && st["role"] == "review" {
+        base.push_str("\n이번 단계의 필수 검토 항목, 현재 결과, 근거가 있는 파일과 줄 번호를 간결하게 보고하세요. 필수 검사가 빠졌거나 실패했다면 반드시 보류하고 이유를 적으세요. 이전 문제는 수정 후 결과와 함께 적으세요. 로그와 판정 코드 예시는 원문 대신 파일 위치를 인용하세요. 이번 검토에 포함되지 않는 후속 작업만 별도 줄에 [검토 범위 밖] 뒤에 적고, 필수 항목은 이 구분을 사용하지 마세요.");
     }
     if n["mode"] == "ship" && st["role"] == "review" {
         base.push_str("\nShip 교차 검토입니다. 회귀와 검증 누락을 확인하고 구체적 근거를 적으세요. 마지막 판정은 SHIP_VERDICT PASS 또는 수정이 필요하면 SHIP_VERDICT FIX 한 줄만 쓰세요.");

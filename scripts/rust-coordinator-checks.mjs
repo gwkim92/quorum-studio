@@ -43,8 +43,9 @@ async function simulatedProvider() {
     if (id === 'review') {
       const repaired = readFileSync(log,'utf8').includes('"id":"repair1"');
       if (spec.ambiguous) return '검토 근거 없음\nVERIFY_VERDICT BLOCKED\nVERIFY_VERDICT PASS';
+      if (spec.unverified) return '입력 파일을 읽을 권한이 없습니다.\nVERIFY_VERDICT BLOCKED';
       if (spec.block === 'always' || (spec.block === 'once' && !repaired)) {
-        return '완료 기준 하나가 남았습니다.\nVERIFY_VERDICT BLOCKED';
+        return '필수 검증 함수가 누락되었습니다.\nVERIFY_VERDICT FIX';
       }
       return '파일과 검증 결과를 확인했습니다.\nVERIFY_VERDICT PASS';
     }
@@ -154,7 +155,16 @@ test('a single provider resumes a failed dependency after restart without rewrit
   assert.deepEqual(ids(app.events().filter(c=>c.write)),['fix','fix']);
 });
 
-test('negative review permits one repair on the original writer and requires a second review', async t => {
+test('BLOCKED does not authorize a repair or a second write', async t => {
+  const app = await setup(t,{plan:proposal(task('edit','codex',[],true)),unverified:true});
+  await app.run({agents:['codex'],write:true});
+  const held = await app.until(r=>r.run.status==='failed');
+  assert.equal(held.run.error,'REVIEW_BLOCKED');
+  assert.deepEqual(ids(app.events()), ['plan','edit','review']);
+  assert.deepEqual(ids(app.events().filter(c=>c.write)), ['edit']);
+});
+
+test('FIX permits one repair on the original writer and requires a second review', async t => {
   const plan = proposal(task('edit','claude',[],true));
   const app = await setup(t,{plan,block:'once'});
   await app.run({agents:['codex','claude'],write:true});
