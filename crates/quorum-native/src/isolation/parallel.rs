@@ -6,14 +6,20 @@ use super::*;
 pub(crate) async fn prepare_shared(project: &Path, data: &Path, id: &str) -> Result<Value> {
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let git = Git::new(&root);
-    let (branch, head) = git.checkout(false).await?;
-    let state = git.status(false).await?;
+    let (branch, head) = git.checkout(false).await.inspect_err(|err| {
+        eprintln!("quorum-native isolation: prepare_shared failed at checkout: {err}");
+    })?;
+    let state = git.status(false).await.inspect_err(|err| {
+        eprintln!("quorum-native isolation: prepare_shared failed at status: {err}");
+    })?;
     if state.is_empty() {
         return prepare(project, data, id).await;
     }
     // Existing untracked files are kept out of scratch checkouts. Never stage
     // the user's index or introduce these snapshots into the branch history.
-    let baseline = tree_mode(&root, &head, true).await?;
+    let baseline = tree_mode(&root, &head, true).await.inspect_err(|err| {
+        eprintln!("quorum-native isolation: prepare_shared failed at tree_mode: {err}");
+    })?;
     let commit = git
         .run(&[
             "commit-tree",
@@ -23,8 +29,15 @@ pub(crate) async fn prepare_shared(project: &Path, data: &Path, id: &str) -> Res
             "-m",
             "Quorum working copy snapshot",
         ])
-        .await?;
-    let mut record = create(&root, data, id, &branch, object(&commit)?).await?;
+        .await
+        .inspect_err(|err| {
+            eprintln!("quorum-native isolation: prepare_shared failed at commit-tree: {err}");
+        })?;
+    let mut record = create(&root, data, id, &branch, object(&commit)?)
+        .await
+        .inspect_err(|err| {
+            eprintln!("quorum-native isolation: prepare_shared failed at create: {err}");
+        })?;
     record["sourceHead"] = json!(head);
     record["preexisting"] = json!(state.split_terminator('\0').count());
     Ok(record)

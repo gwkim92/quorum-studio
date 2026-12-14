@@ -102,26 +102,83 @@ impl<'a> Git<'a> {
             stdout,
             mut stderr,
             mut guard,
-        } = child::spawn_command(cmd, &args, self.cwd).map_err(|_| FAILED)?;
+        } = match child::spawn_command(cmd, &args, self.cwd) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!(
+                    "quorum-native isolation: spawn git {} failed: {e}",
+                    args.iter()
+                        .take(4)
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                return Err(FAILED);
+            }
+        };
         drop(stdin);
         let mut out = vec![];
+        let mut err_buf = vec![];
         let mut source = stdout.take(LIMIT + 1);
         let mut sink = tokio::io::sink();
+        let cmd_name = args
+            .iter()
+            .take(4)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
         let result = timeout(limit, async {
-            tokio::try_join!(
-                guard.leader(),
-                source.read_to_end(&mut out),
-                tokio::io::copy(&mut stderr, &mut sink)
-            )
+            tokio::try_join!(guard.leader(), source.read_to_end(&mut out), async {
+                (&mut stderr).take(4096).read_to_end(&mut err_buf).await?;
+                tokio::io::copy(&mut stderr, &mut sink).await
+            })
         })
         .await;
-        guard.stop().await.map_err(|_| FAILED)?;
-        let (status, count, _) = result.map_err(|_| FAILED)?.map_err(|_| FAILED)?;
+        if let Err(e) = guard.stop().await {
+            eprintln!("quorum-native isolation: git {cmd_name} stop failed: {e}");
+            return Err(FAILED);
+        }
+        let (status, count, _) = match result {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                eprintln!(
+                    "quorum-native isolation: git {cmd_name} io failed: {e}; stderr={}",
+                    String::from_utf8_lossy(&err_buf)
+                );
+                return Err(FAILED);
+            }
+            Err(_) => {
+                eprintln!(
+                    "quorum-native isolation: git {cmd_name} timed out after {limit:?}; stderr={}",
+                    String::from_utf8_lossy(&err_buf)
+                );
+                return Err(FAILED);
+            }
+        };
         if count as u64 > LIMIT {
             return Err(UNSAFE);
         }
         let text = String::from_utf8(out).map_err(|_| UNSAFE)?;
-        Ok((status.code().ok_or(FAILED)?, text))
+        let code = match status.code() {
+            Some(c) => c,
+            None => {
+                eprintln!(
+                    "quorum-native isolation: git {cmd_name} terminated by signal; stderr={}",
+                    String::from_utf8_lossy(&err_buf)
+                );
+                return Err(FAILED);
+            }
+        };
+        if code != 0 {
+            let err_text = String::from_utf8_lossy(&err_buf);
+            if !err_text.trim().is_empty() {
+                eprintln!(
+                    "quorum-native isolation: git {cmd_name} exited {code}: {}",
+                    err_text.trim()
+                );
+            }
+        }
+        Ok((code, text))
     }
     async fn run(self, args: &[&str]) -> Result<String> {
         self.run_timeout(args, DEFAULT_TIMEOUT).await
@@ -129,7 +186,11 @@ impl<'a> Git<'a> {
     async fn run_timeout(self, args: &[&str], limit: Duration) -> Result<String> {
         match self.exec_timeout(args, None, limit).await? {
             (0, text) => Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned()),
-            _ => Err(FAILED),
+            (code, _) => {
+                let cmd_name = args.iter().copied().take(4).collect::<Vec<_>>().join(" ");
+                eprintln!("quorum-native isolation: git run {cmd_name} failed with code {code}");
+                Err(FAILED)
+            }
         }
     }
     async fn oid(self, name: &str) -> Result<String> {
@@ -261,10 +322,17 @@ fn directory(data: &Path, id: &str, create: bool) -> Result<PathBuf> {
     if Uuid::parse_str(id).map(|v| v.to_string()).as_deref() != Ok(id) {
         return Err(CHANGED);
     }
-    let parent = data.canonicalize().map_err(|_| FAILED)?.join("worktrees");
+    let parent = data
+        .canonicalize()
+        .map_err(|e| {
+            eprintln!("quorum-native isolation: data.canonicalize failed: {e}");
+            FAILED
+        })?
+        .join("worktrees");
     if create {
         if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&parent) {
             if e.kind() != ErrorKind::AlreadyExists {
+                eprintln!("quorum-native isolation: create worktrees dir failed: {e}");
                 return Err(FAILED);
             }
         }
@@ -424,7 +492,10 @@ async fn tree(path: &Path, base: &str) -> Result<String> {
     tree_mode(path, base, false).await
 }
 async fn tree_mode(path: &Path, base: &str, tracked_only: bool) -> Result<String> {
-    let temp = tempfile::tempdir().map_err(|_| FAILED)?;
+    let temp = tempfile::tempdir().map_err(|e| {
+        eprintln!("quorum-native isolation: tempdir failed: {e}");
+        FAILED
+    })?;
     let index = temp.path().join("index");
     let source_index = Git::new(path)
         .run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])
