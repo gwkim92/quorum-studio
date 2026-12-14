@@ -1945,6 +1945,10 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "참여자의 사용 한도를 모두 소진했습니다. 한도가 갱신된 뒤 다시 시도하세요.",
         ),
         "PERMISSION_REQUIRED" => ("approval", "실행 권한을 확인하세요."),
+        "PROJECT_ACCESS" => (
+            "approval",
+            "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
+        ),
         "EMPTY_RESPONSE" => ("empty", "응답 내용이 없습니다. 같은 요청을 다시 보내세요."),
         "TASK_BLOCKED" => (
             "approval",
@@ -2024,6 +2028,19 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
     {
         retire_retries(r, &n["id"], None)?;
     }
+    let has_failed_step = rows(&n["steps"])
+        .iter()
+        .any(|st| matches!(st["status"].as_str(), Some("failed" | "stopped")));
+    let pre_step_target =
+        if terminal && n["status"] != "done" && !has_failed_step && n["stage"] == "preparing" {
+            rows(&n["steps"])
+                .iter()
+                .find(|st| st["status"] != "done")
+                .and_then(|st| st["taskId"].as_str())
+                .map(str::to_owned)
+        } else {
+            None
+        };
     let mut failed = Vec::new();
     for st in rows(&n["steps"]) {
         if st["status"] == "failed" || st["status"] == "stopped" {
@@ -2064,7 +2081,8 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                     t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(k);
                 }
             }
-            if terminal && st["status"] == "waiting" {
+            let is_pre_step = pre_step_target.as_deref() == st["taskId"].as_str();
+            if terminal && st["status"] == "waiting" && !is_pre_step {
                 t["blockedReason"] = json!("dependency");
                 t["waitingFor"] = json!("앞선 작업이 끝나면 이어서 진행합니다.");
             }
@@ -2075,6 +2093,13 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 Some("running") => "running",
                 Some("failed") => "error",
                 Some("stopped") => "stopped",
+                _ if terminal && is_pre_step => {
+                    if n["status"] == "stopped" {
+                        "stopped"
+                    } else {
+                        "error"
+                    }
+                }
                 _ if terminal => "blocked",
                 _ => "queued",
             });
@@ -2202,7 +2227,13 @@ fn renew_task_access(
         && n["autoReason"].is_null()
         && matches!(
             n["error"].as_str(),
-            Some("TASK_BLOCKED" | "PERMISSION_REQUIRED" | "STOPPED")
+            Some(
+                "TASK_BLOCKED"
+                    | "PERMISSION_REQUIRED"
+                    | "STOPPED"
+                    | "WORKTREE_FAILED"
+                    | "PROJECT_ACCESS"
+            )
         )
         && matches!(t["status"].as_str(), Some("blocked" | "error" | "stopped"))
     {
@@ -4041,6 +4072,58 @@ mod tests {
         for idx in [0, 1] {
             let step_opts = options(&live_room, &legacy["steps"][idx], root, true);
             assert!(step_opts.test_shell && step_opts.full_access);
+        }
+    }
+
+    #[test]
+    fn preparing_stage_errors_mark_first_waiting_task_as_error_and_allow_retry_upgrade() {
+        assert_eq!(failure_details("PROJECT_ACCESS").0, "approval");
+
+        let root = Path::new("/project");
+        for code in ["PROJECT_ACCESS", "WORKTREE_FAILED"] {
+            let mut r = room();
+            r["nativeClassicAccess"] =
+                json!({"fullAccess":true,"allowTestShell":true,"workspace":root});
+            r["tasks"] = json!([
+                {"id":"t1","status":"done","messages":[]},
+                {"id":"t2","status":"queued","messages":[]},
+                {"id":"t3","status":"queued","messages":[]}
+            ]);
+            r["nativeRun"] = json!({
+                "id": "run-prep",
+                "classic": true,
+                "mode": "work",
+                "write": true,
+                "status": "failed",
+                "stage": "preparing",
+                "error": code,
+                "isolated": true,
+                "planId": "plan-1",
+                "steps": [
+                    {"stepId":"t1","taskId":"t1","agent":"codex","role":"work","status":"done"},
+                    {"stepId":"t2","taskId":"t2","agent":"anti","role":"work","status":"waiting"},
+                    {"stepId":"t3","taskId":"t3","agent":"claude","role":"work","status":"waiting"}
+                ]
+            });
+            sync(&mut r).unwrap();
+
+            assert_eq!(r["tasks"][0]["status"], "done");
+            assert_eq!(r["tasks"][1]["status"], "error");
+            assert!(r["tasks"][1]["blockedReason"].is_null());
+            assert_eq!(r["tasks"][2]["status"], "blocked");
+            assert_eq!(r["tasks"][2]["blockedReason"], "dependency");
+
+            let mut run = r["nativeRun"].clone();
+            run["nativeAccess"] = json!({
+                "workspace": root,
+                "fullAccess": false,
+                "allowTestShell": true,
+                "isolated": true
+            });
+            let t2 = r["tasks"][1].clone();
+            renew_task_access(&r, &mut run, &t2, root, false).unwrap();
+            assert_eq!(run["nativeAccess"]["fullAccess"], true);
+            assert_eq!(run["nativeAccess"]["allowTestShell"], true);
         }
     }
 }

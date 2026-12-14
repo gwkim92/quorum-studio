@@ -34,6 +34,74 @@ fn stage(shared: &Shared, id: &str, name: &str) -> Result<()> {
     })
 }
 
+fn check_git_entry(path: &Path) -> Result<()> {
+    let root = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err("PROJECT_ACCESS");
+        }
+        Err(_) => return Ok(()),
+    };
+    let marker = root.join(".git");
+    let meta = match marker.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err("PROJECT_ACCESS");
+        }
+        Err(_) => return Ok(()),
+    };
+    if meta.is_dir() {
+        if let Err(e) = std::fs::read_dir(&marker) {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err("PROJECT_ACCESS");
+            }
+        }
+        return Ok(());
+    }
+    if meta.is_file() {
+        if let Err(e) = std::fs::File::open(&marker) {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err("PROJECT_ACCESS");
+            }
+            return Ok(());
+        }
+        if let Ok(raw) = quorum_files::read_bounded(&marker, 8192) {
+            if let Some(target) = raw.trim_end().strip_prefix("gitdir: ").map(Path::new) {
+                if target.is_absolute() {
+                    match target.canonicalize() {
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            return Err("PROJECT_ACCESS");
+                        }
+                        Err(_) => return Ok(()),
+                        Ok(_) => {}
+                    }
+                    for name in ["gitdir", "commondir"] {
+                        if let Err(e) = std::fs::File::open(target.join(name)) {
+                            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                                return Err("PROJECT_ACCESS");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()> {
+    let main_path = main.to_owned();
+    let wt_path = worktree_path.map(std::path::PathBuf::from);
+    super::classic::project_read(move || {
+        check_git_entry(&main_path)?;
+        if let Some(wt) = wt_path.as_deref() {
+            check_git_entry(wt)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
     let result = run_batch(&shared, &id, rx).await;
     if let Ok(mut s) = shared.lock() {
@@ -359,6 +427,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         }
     }
     stage(shared, id, "preparing")?;
+    probe_git_access(&main, initial["worktree"]["path"].as_str()).await?;
     let mut tree = initial["worktree"].clone();
     if tree.is_null() {
         let _guard = tokio::select! {
