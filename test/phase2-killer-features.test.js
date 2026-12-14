@@ -10,7 +10,8 @@ import { promisify } from 'node:util';
 import { createCollaboration } from '../lib/collaboration.js';
 import { saveProjectRule } from '../lib/project-memory.js';
 import { composerCommands } from '../public/composer-extras.js';
-import { builtInAutopilotCommands, matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
+import { builtInAutopilotCommands, fetchLatestFailedCiLog, matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
+import { prerequisiteState } from '../lib/project-coordination.js';
 import { openStore } from '../lib/store.js';
 
 const exec = promisify(execFile);
@@ -63,6 +64,12 @@ async function makeGitSandbox(t) {
 test('matchAutopilotSlash and parseShipReviewVerdict handle /ship, /heal-ci, PASS and FIX', () => {
   assert.deepEqual(matchAutopilotSlash('/ship 로그인 버그 수정'), { mode: 'ship', text: '로그인 버그 수정' });
   assert.equal(matchAutopilotSlash('/heal-ci').mode, 'heal-ci');
+  assert.doesNotMatch(matchAutopilotSlash('/heal-ci').text, /푸시|push/iu);
+  assert.deepEqual(matchAutopilotSlash('/heal-ci --push CI 수리'), { mode: 'heal-ci', text: 'CI 수리', pushRequested: true });
+  for (const text of ['푸시해도 된다는 승인은 아직 없어', 'push 해줘', '--push-more', '고쳐 --push', '"--push"']) {
+    assert.equal(matchAutopilotSlash('/heal-ci ' + text).pushRequested, undefined);
+  }
+  assert.equal(matchAutopilotSlash('/heal-ci\n--push').pushRequested, undefined);
   assert.equal(matchAutopilotSlash('그냥 대화'), null);
 
   const fix = parseShipReviewVerdict('- 널 체크 누락\n- 테스트 미작성\nSHIP_VERDICT FIX');
@@ -72,6 +79,60 @@ test('matchAutopilotSlash and parseShipReviewVerdict handle /ship, /heal-ci, PAS
 
   const pass = parseShipReviewVerdict('문제 없습니다.\nSHIP_VERDICT PASS');
   assert.equal(pass.verdict, 'PASS');
+});
+
+test('heal-ci checks the current SHA and latest attempt of every workflow before granting a push', async () => {
+  const head = 'a'.repeat(40);
+  const branch = 'feat/fix';
+  const origin = 'git@github.com:owner/project.git';
+  const pass = { workflowDatabaseId: 1, number: 4, attempt: 1, event: 'push', workflowName: 'Lint',
+    databaseId: 90, status: 'completed', conclusion: 'success', headSha: head, headBranch: branch };
+  const fail = { ...pass, workflowDatabaseId: 2, workflowName: 'Tests', databaseId: 91, conclusion: 'failure' };
+  const pending = { ...fail, status: 'queued', conclusion: '', attempt: 2 };
+  async function check(runs, { pushRequested = false, pushOrigin = origin, moved = false, log = 'Tests failed' } = {}) {
+    let headReads = 0;
+    return fetchLatestFailedCiLog('/example/project', { pushRequested, async execFileImpl(cmd, args) {
+      if (cmd === 'git') {
+        if (args[0] === 'symbolic-ref') return { stdout: branch };
+        if (args[0] === 'rev-parse') return { stdout: ++headReads > 1 && moved ? 'c'.repeat(40) : head };
+        return { stdout: args.includes('--push') ? pushOrigin : origin };
+      }
+      assert.equal(cmd, 'gh');
+      assert.deepEqual(args.slice(-2), ['--repo', 'owner/project']);
+      if (args[1] === 'list') {
+        assert.equal(args[args.indexOf('--commit') + 1], head);
+        return { stdout: JSON.stringify(runs) };
+      }
+      assert.deepEqual(args.slice(0, 6), ['run', 'view', '91', '--attempt', '1', '--log-failed']);
+      return { stdout: log };
+    } });
+  }
+  const failed = await check([pass, fail]);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.run.databaseId, 91);
+  assert.match(failed.logSnippet, /Tests failed/);
+  assert.equal(failed.canPush, false);
+  assert.equal((await check([pass, fail], { pushRequested: true })).canPush, true);
+  assert.equal((await check([pass, fail], { pushRequested: true, pushOrigin: 'git@github.com:other/project.git' })).canPush, false);
+  assert.equal((await check([pass, fail], { pushRequested: true, moved: true })).ok, false);
+  assert.equal((await check([pass, fail], { pushRequested: true, log: '' })).ok, false);
+  assert.equal((await check([pass, pending, fail])).status, 'pending');
+  assert.equal((await check([pass, fail, { ...fail, attempt: 2, conclusion: 'success' }])).status, 'observed');
+  assert.equal((await check([pass, { ...fail, event: 'pull_request', workflowDatabaseId: 1 }])).status, 'failed');
+  assert.equal((await check([{ ...fail, headSha: 'b'.repeat(40) }])).status, 'none');
+  assert.equal((await check([pass, { ...fail, conclusion: 'cancelled' }])).status, 'incomplete');
+  assert.equal((await check(new Array(1000).fill(pass))).status, 'incomplete');
+});
+
+test('CI 조회와 검증되지 않은 수리는 후속 세션의 선행 결과로 인정하지 않는다', () => {
+  const run = { id: 'check', status: 'done', mode: 'heal-ci' };
+  const source = { id: 'source', run, workspace: '/project' };
+  const target = { id: 'target', workspace: '/project', prerequisites: ['source'], protectOutputs: true };
+  const data = { rooms: [source, target] };
+  for (const status of ['observed', 'passing', 'pending', 'none', 'failed']) {
+    run.ciStatus = status;
+    assert.match(prerequisiteState(data, target).blocked, /CI 수리 결과 검증 필요/);
+  }
 });
 
 test('mode=ship runs implement -> cross-review (FIX) -> auto-fix and saves ship artifact', async t => {
@@ -108,18 +169,23 @@ test('mode=ship runs implement -> cross-review (FIX) -> auto-fix and saves ship 
 test('mode=heal-ci handles passing and failed CI runs with mocked ciFetcher', async t => {
   const { store, room, emptyWorkspace } = await makeGitSandbox(t);
   let mode = 'passing';
+  room.fullAccess = true;
   const prompts = [];
+  const grants = [];
   const app = createCollaboration({
     store,
     emptyWorkspace,
     publish() {},
-    ciFetcher: async () => (
+    ciFetcher: async (_workspace, { pushRequested }) => (
       mode === 'passing'
         ? { ok: true, status: 'passing', branch: 'feat/ship', run: { workflowName: 'CI' } }
-        : { ok: true, status: 'failed', branch: 'feat/ship', run: { databaseId: 99, workflowName: 'CI', url: 'https://github.com/org/repo/actions/runs/99' }, logSnippet: 'ERR cross-spawn 7.1.0 vulnerable' }
+        : { ok: true, status: mode, branch: 'feat/ship', repo: 'org/repo', head: 'a'.repeat(40), canPush: pushRequested,
+            run: { databaseId: 99, workflowName: 'CI', url: 'https://github.com/org/repo/actions/runs/99' }, logSnippet: 'ERR cross-spawn 7.1.0 vulnerable' }
     ),
     async provider(_agent, options) {
       prompts.push(options.prompt);
+      grants.push(options.fullAccess);
+      if (options.fullAccess) app.steer(room, '검증 결과도 다시 확인해 줘');
       return '의존성 패치 후 CI 수리 완료\nHABLYU_RESULT done';
     },
   });
@@ -128,14 +194,29 @@ test('mode=heal-ci handles passing and failed CI runs with mocked ciFetcher', as
   await until(() => room.run?.status === 'done');
   assert.equal(prompts.length, 0);
   assert.ok(room.messages.some(m => m.text.includes('이미 통과 상태')));
+  for (mode of ['none', 'pending', 'incomplete']) {
+    app.start(room, { text: 'CI 확인', mode: 'heal-ci' });
+    await until(() => room.run?.status === 'error');
+    assert.equal(prompts.length, 0);
+  }
 
   mode = 'failed';
   app.start(room, { text: 'CI 고쳐줘', mode: 'heal-ci' });
   await until(() => room.run?.status === 'done');
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /ERR cross-spawn 7\.1\.0 vulnerable/);
+  assert.match(prompts[0], /커밋·푸시·배포·외부 전송은 금지/);
   assert.equal(room.run.stage, 'CI 자동 수리 완료');
   assert.ok(room.artifacts.some(a => a.kind === 'ci-heal'));
+  app.start(room, matchAutopilotSlash('/heal-ci --push'));
+  await until(() => room.run?.status === 'done');
+  assert.match(prompts[1], /해당 브랜치로의 일반 푸시를 허용/);
+  room.fullAccess = false;
+  app.start(room, matchAutopilotSlash('/heal-ci --push'));
+  await until(() => room.run?.status === 'done');
+  assert.match(prompts[2], /커밋·푸시·배포·외부 전송은 금지/);
+  assert.match(prompts[3], /커밋·푸시·배포·외부 전송은 금지/);
+  assert.deepEqual(grants, [false, true, false, false]);
 });
 
 test('saveProjectRule writes deduplicated rules, rejects secrets, and works over HTTP /rules', async t => {

@@ -195,12 +195,7 @@ fn fail(code: &str) -> Reply {
             409,
             "기존 프로젝트 또는 데이터 폴더와 겹치지 않는 폴더를 선택하세요.",
         ),
-        "BUSY"
-        | "STALE_RUN"
-        | "STALE_PLAN"
-        | "NOT_RUNNING"
-        | "PENDING_DEPENDENCIES"
-        | "AMBIGUOUS_TASK" => (
+        "BUSY" | "STALE_RUN" | "STALE_PLAN" | "NOT_RUNNING" | "PENDING_DEPENDENCIES" => (
             409,
             "다른 작업이 진행 중이거나 실행 상태가 바뀌었습니다. 작업 상태를 확인하세요.",
         ),
@@ -390,11 +385,6 @@ impl Request<'_> {
                 };
                 reply(status, "application/json", value.to_string())
             }
-            Err("AMBIGUOUS_TASK") => reply(
-                409,
-                "application/json",
-                workflow::continuation(&c).to_string(),
-            ),
             Err(e) => fail(e),
         }
     }

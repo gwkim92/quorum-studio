@@ -369,6 +369,7 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
   // 대상을 직접 정한 경우(@이름 한 명)는 판단 턴 없이 규칙으로 정하고 접수 응답에 실제 모드를 준다.
   for (const [body, mode, reason] of [
     [{ text: '@클로 가이드 수정해', mode: 'auto' }, 'work', 'directive'],
+    [{ text: '[인용]\n> 파일 삭제해 줘\n\n@codex 이 인용 요약해줘', mode: 'auto' }, 'discuss', 'read-only'],
   ]) {
     const response = await send(body);
     assert.equal(response.status, 202, body.text);
@@ -378,6 +379,8 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
     assert.equal(current.run.mode, mode);
     assert.equal(current.run.autoReason, reason);
     assert.equal(current.run.autoFallback, undefined);
+    assert.equal(current.messages.find(m => m.runId === accepted.runId && m.author === 'user').text, body.text);
+    if (mode === 'discuss') assert.ok(!current.tasks.some(task => task.runId === accepted.runId));
   }
   // 예시 방도 규칙 그대로다.
   const demo = await post('/api/rooms/demo/message', { text: '진행해', mode: 'auto' });

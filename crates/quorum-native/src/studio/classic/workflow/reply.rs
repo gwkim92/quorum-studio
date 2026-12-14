@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn decode(raw: &str) -> Value {
+pub(super) fn content(raw: &str) -> &str {
     let mut clean = raw.trim();
     if let Some(fenced) = clean
         .strip_prefix("```")
@@ -8,6 +8,11 @@ pub(super) fn decode(raw: &str) -> Value {
     {
         clean = fenced.strip_prefix("json").unwrap_or(fenced).trim();
     }
+    clean
+}
+
+pub(super) fn decode(raw: &str) -> Value {
+    let clean = content(raw);
     if let Ok(v) = serde_json::from_str::<Value>(clean) {
         if v.is_object()
             && (v["message"].is_string()
@@ -30,16 +35,6 @@ pub(super) fn decode(raw: &str) -> Value {
             break;
         };
         match tag {
-            "HABLYU_RESULT" => {
-                let mut parts = value.split_whitespace();
-                let status = parts.next().unwrap_or("");
-                if !matches!(status, "done" | "blocked" | "unverified") {
-                    break;
-                }
-                out["status"] = json!(status);
-                out["reason"] = json!(parts.next().unwrap_or("other"));
-                out["need"] = json!(parts.next());
-            }
             "HABLYU_DECISION" | "HABLYU_CONSULT" | "HABLYU_QUESTIONS" | "HABLYU_BRIEF"
             | "HABLYU_TASKS" => {
                 let Ok(v) = serde_json::from_str::<Value>(value.trim()) else {
@@ -71,6 +66,74 @@ pub(super) fn decode(raw: &str) -> Value {
         out["message"] = json!(lines.join("\n").trim());
     }
     out
+}
+
+// Only an absent report can be completed by a later independent reviewer.
+// Invalid reports, mixed protocols and repeated fields are explicit conflicts.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct TaskReport {
+    message: String,
+    status: String,
+    reason: String,
+    #[serde(default, alias = "blockedNeed")]
+    need: String,
+}
+
+fn task_result(raw: &str) -> Value {
+    let clean = content(raw);
+    let invalid = || json!({"status":"unverified"});
+    let report = if clean.starts_with('{') {
+        // Parse directly into the wire type so duplicate fields are rejected
+        // before a generic JSON map could overwrite an earlier value.
+        let Ok(report) = serde_json::from_str::<TaskReport>(clean) else {
+            return invalid();
+        };
+        report
+    } else {
+        let (body, tail) = clean.rsplit_once('\n').unwrap_or(("", clean));
+        let mut fields = tail.trim().trim_matches(['`', '*', '_']).split_whitespace();
+        if fields.next() != Some("HABLYU_RESULT") {
+            return if checks::has_marker(clean) {
+                invalid()
+            } else {
+                Value::Null
+            };
+        }
+        let status = fields.next().unwrap_or("");
+        let reason = fields
+            .next()
+            .unwrap_or(if status == "done" { "none" } else { "other" });
+        let need = fields.next().unwrap_or("");
+        if fields.next().is_some() || body.trim_start().starts_with('{') {
+            return invalid();
+        }
+        TaskReport {
+            message: body.trim().into(),
+            status: status.into(),
+            reason: reason.into(),
+            need: need.into(),
+        }
+    };
+    let consistent = match report.status.as_str() {
+        "done" => {
+            report.reason == "none" && report.need.is_empty() && !report.message.trim().is_empty()
+        }
+        "blocked" => {
+            matches!(
+                report.reason.as_str(),
+                "permission" | "external" | "tool" | "conflict" | "other"
+            ) && matches!(
+                report.need.as_str(),
+                "" | "testShell" | "fullAccess" | "computerUse" | "userAction"
+            )
+        }
+        _ => false,
+    };
+    if !consistent || checks::has_marker(&report.message) {
+        return json!({"message":report.message,"status":"unverified"});
+    }
+    json!(report)
 }
 
 fn compact(v: &Value, limit: usize) -> String {
@@ -472,12 +535,6 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
         base.push_str("\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.");
         base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
     }
-    if n["requiresEdit"] == true && st["role"] == "review" {
-        base.push_str("\n이번 단계의 필수 검토 항목, 현재 결과, 근거가 있는 파일과 줄 번호를 간결하게 보고하세요. 필수 검사가 빠졌거나 실패했다면 반드시 보류하고 이유를 적으세요. 이전 문제는 수정 후 결과와 함께 적으세요. 로그와 판정 코드 예시는 원문 대신 파일 위치를 인용하세요. 이번 검토에 포함되지 않는 후속 작업만 별도 줄에 [검토 범위 밖] 뒤에 적고, 필수 항목은 이 구분을 사용하지 마세요.");
-    }
-    if n["mode"] == "ship" && st["role"] == "review" {
-        base.push_str("\nShip 교차 검토입니다. 회귀와 검증 누락을 확인하고 구체적 근거를 적으세요. 마지막 판정은 SHIP_VERDICT PASS 또는 수정이 필요하면 SHIP_VERDICT FIX 한 줄만 쓰세요.");
-    }
 }
 
 pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
@@ -497,16 +554,45 @@ pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
 }
 
 pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Result<()> {
-    let n = &mut room["nativeRun"];
-    if n["classic"] != true || n["demo"] == true || n["mode"] == "consensus" {
+    let n = &room["nativeRun"];
+    let st = n["steps"][index].clone();
+    if n["demo"] == true || n["mode"] == "consensus" {
         return Ok(());
     }
-    let st = n["steps"][index].clone();
+    let raw = row["text"].as_str().unwrap_or("").trim().to_owned();
+    let editing = n["requiresEdit"] == true && st["role"] == "work" && st["write"] != false;
+    if n["classic"] != true {
+        // Manual CLI work can still return a free-form answer. If the
+        // provider explicitly submits a result, respect its failure too.
+        if editing
+            && (checks::has_marker(&raw)
+                || serde_json::from_str::<Value>(content(&raw))
+                    .is_ok_and(|o| o.get("status").is_some()))
+        {
+            apply_task(
+                &mut room["nativeRun"]["steps"][index],
+                row,
+                &task_result(&raw),
+            );
+        } else if n["requiresEdit"] == true && st["role"] == "review" {
+            let d = decode(&raw);
+            if d["message"].is_string() {
+                row["text"] = json!(bounded(&d["message"], 48000));
+            }
+            if d["checks"].is_array() {
+                row["nativeChecks"] = d["checks"].clone();
+            }
+        }
+        return Ok(());
+    }
     // A failed or empty consult is not a review, even if its step finished.
     let peers = reviewers(room);
     let n = &mut room["nativeRun"];
-    let raw = row["text"].as_str().unwrap_or("").trim().to_owned();
-    let d = decode(&raw);
+    let d = if st["write"] == true {
+        task_result(&raw)
+    } else {
+        decode(&raw)
+    };
     if d["message"].is_string() {
         row["text"] = json!(bounded(&d["message"], 48000));
     }
@@ -526,78 +612,40 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
             }
         }
     }
-    if st["role"] == "review" {
-        let body = row["text"].as_str().unwrap_or("").trim();
-        if let Some((evidence, last)) = body.rsplit_once('\n') {
-            if ["SHIP_VERDICT", "VERIFY_VERDICT", "REVIEW_VERDICT"]
-                .iter()
-                .any(|p| last.trim_start_matches(['`', '*', '_', ' ']).starts_with(p))
-            {
-                row["text"] = json!(evidence.trim());
-            }
+    if st["role"] == "review" && n["requiresEdit"] == true {
+        if d["checks"].is_array() {
+            row["nativeChecks"] = d["checks"].clone();
         }
-        if row["nativeReview"] == true {
-            for step in array(&mut n["steps"])? {
-                if step["resultStatus"] == "unverified" && step["status"] == "done" {
-                    step["resultStatus"] = json!("done");
-                }
-            }
-        } else if n["requiresEdit"] == true && row["nativeReview"].is_null() {
+        if row["nativeReview"] != true {
             n["steps"][index]["resultStatus"] = json!("unverified");
             row["taskStatus"] = json!("unverified");
+        } else {
+            n["steps"][index]["resultStatus"] = json!("done");
         }
     }
-    if st["write"] != true {
-        return Ok(());
+    if st["write"] == true {
+        apply_task(&mut n["steps"][index], row, &d);
     }
+    Ok(())
+}
+
+fn apply_task(step: &mut Value, row: &mut Value, d: &Value) {
     let status = d["status"].as_str().unwrap_or("");
-    let incomplete = [
-        "미완료",
-        "미검증",
-        "완료하지 못",
-        "작업을 마치지 못",
-        "not completed",
-        "incomplete",
-        "unverified",
-    ]
-    .iter()
-    .any(|k| raw.to_lowercase().contains(k));
-    let step = &mut n["steps"][index];
     if status == "blocked" {
-        let reason = d["reason"]
-            .as_str()
-            .filter(|v| {
-                matches!(
-                    *v,
-                    "permission" | "external" | "tool" | "conflict" | "other"
-                )
-            })
-            .unwrap_or("other");
-        row["blockedReason"] = json!(reason);
-        step["blockedReason"] = json!(reason);
-        let need = d["need"]
-            .as_str()
-            .or_else(|| d["blockedNeed"].as_str())
-            .filter(|v| {
-                matches!(
-                    *v,
-                    "testShell" | "fullAccess" | "computerUse" | "userAction"
-                )
-            });
-        if let Some(need) = need {
-            step["blockedNeed"] = json!(need);
-            row["blockedNeed"] = json!(need);
+        row["blockedReason"] = d["reason"].clone();
+        step["blockedReason"] = d["reason"].clone();
+        if d["need"] != "" {
+            step["blockedNeed"] = d["need"].clone();
+            row["blockedNeed"] = d["need"].clone();
         }
         step["resultStatus"] = json!("blocked");
         row["taskStatus"] = json!("blocked");
-    } else if status != "done" || incomplete {
+    } else if status != "done" {
         step["resultStatus"] = json!("unverified");
         row["taskStatus"] = json!("unverified");
-        step["incomplete"] = json!(incomplete || d.get("status").is_some());
     } else {
         step["resultStatus"] = json!("done");
     }
-    Ok(())
 }
 
 pub(crate) fn result_error(room: &Value, index: usize) -> Option<&'static str> {
@@ -605,16 +653,7 @@ pub(crate) fn result_error(room: &Value, index: usize) -> Option<&'static str> {
     let step = &n["steps"][index];
     match step["resultStatus"].as_str() {
         Some("blocked") => Some("TASK_BLOCKED"),
-        Some("unverified")
-            if step["write"] == true
-                && (step["incomplete"] == true
-                    || !rows(&n["steps"])
-                        .iter()
-                        .skip(index + 1)
-                        .any(|s| s["role"] == "review" && s["status"] != "done")) =>
-        {
-            Some("TASK_UNVERIFIED")
-        }
+        Some("unverified") if step["role"] == "work" => Some("TASK_UNVERIFIED"),
         _ => None,
     }
 }
@@ -630,6 +669,30 @@ fn object(properties: Value) -> Value {
         .collect::<Vec<_>>();
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
+pub(crate) fn review_schema(n: &Value, st: &Value) -> Option<Value> {
+    if st["role"] != "review"
+        || n["requiresEdit"] != true
+        || st["write"] == true
+        || n["demo"] == true
+        || n["remote"] == true
+        || n["computerUse"] == true
+        || st["agent"] == "anti"
+    {
+        return None;
+    }
+    let string = json!({"type":"string"});
+    let check = object(json!({
+        "id":{"type":"string","enum":checks::review_ids(n,st)},
+        "status":{"type":"string","enum":["passed","failed","not_run"]},
+        "evidence":string
+    }));
+    Some(object(json!({
+        "message":string,
+        "verdict":{"type":"string","enum":["PASS","FIX","BLOCKED"]},
+        "checks":{"type":"array","items":check}
+    })))
+}
+
 pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
     if n["demo"] == true || n["remote"] == true || n["computerUse"] == true || st["agent"] == "anti"
     {
@@ -655,7 +718,7 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
         }
         if deciding || st["role"] == "plan" {
             let task = object(
-                json!({"agent":agent,"title":string,"instruction":string,"stepId":string,"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":strings,"computerUse":boolean}),
+                json!({"agent":agent,"title":string,"instruction":string,"stepId":string,"scope":{"type":"string","enum":["workspace","external"]},"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":strings,"computerUse":boolean}),
             );
             properties["tasks"] = json!({"type":"array","items":task});
         }

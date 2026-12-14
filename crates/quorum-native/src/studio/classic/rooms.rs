@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
@@ -743,20 +743,12 @@ fn models(v: &Value, efforts: bool) -> Result<Value> {
         }
         if efforts {
             let effort = value.trim().to_ascii_lowercase();
-            match effort.as_str() {
-                "low" | "medium" | "high" | "xhigh" => (),
-                "max" if agent != "anti" => (),
-                "ultra" if agent == "codex" => (),
-                _ => return Err(INVALID),
+            if !crate::agent::effort_levels(agent).contains(&effort.as_str()) {
+                return Err(INVALID);
             }
             out[agent] = json!(effort);
         } else {
-            if value.len() > 120
-                || !value.as_bytes()[0].is_ascii_alphanumeric()
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._:/@+".contains(&b))
-            {
+            if !crate::agent::valid_model(value) {
                 return Err(INVALID);
             }
             out[agent] = json!(value);
@@ -1589,21 +1581,20 @@ fn instructions(root: &Path) -> Vec<Value> {
     .collect()
 }
 
-pub(crate) fn project_context(root: &Path, text: &str, auto_memory: bool) -> String {
+pub(crate) fn project_context(root: &Path, skills: &Value, auto_memory: bool) -> String {
     if require_project(root).is_err() {
         return String::new();
     }
     let mut out = String::new();
-    if text.contains('$') {
-        for skill in catalog(root, true)
+    if !rows(skills).is_empty() {
+        let available: HashMap<_, _> = catalog(root, true)
             .into_iter()
-            .filter(|item| {
-                text.contains(&format!(
-                    "{}{}",
-                    '$',
-                    item["name"].as_str().unwrap_or_default()
-                ))
-            })
+            .filter_map(|v| Some((v["name"].as_str()?.to_lowercase(), v)))
+            .collect();
+        for skill in rows(skills)
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|name| available.get(name))
             .take(2)
         {
             if let Some(raw) = read_entry(root, skill["source"].as_str().unwrap_or_default()) {
@@ -1657,7 +1648,7 @@ fn memory(root: Option<&Path>, r: &Value) -> Value {
             "heal-ci",
             "heal-ci",
             "",
-            "GitHub Actions 실패 원인 분석 및 수정",
+            "CI 실패 원인 분석 및 수정 · 푸시까지 요청하려면 /heal-ci --push",
         ),
     ] {
         if !commands.iter().any(|v| v["name"] == name) {
@@ -2810,7 +2801,7 @@ mod tests {
         assert_eq!(commands[0]["name"], "check");
         assert_eq!(commands[0]["agent"], "codex");
         assert_eq!(commands[0]["mode"], "work");
-        assert!(!project_context(&root, "/check", true).contains("명령 본문"));
+        assert!(!project_context(&root, &json!(["check"]), true).contains("명령 본문"));
         assert!(read_entry(&root, dir.join("Check.MD").to_str().unwrap()).is_none());
     }
 
@@ -3347,16 +3338,16 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         save_doc(&project, "soul.md", "기본 지침").unwrap();
         assert_eq!(document(&project, "soul.md").unwrap(), "기본 지침");
-        assert!(project_context(&project, "", true).contains("기본 지침"));
+        assert!(project_context(&project, &Value::Null, true).contains("기본 지침"));
         save_doc(
             &project,
             "memory.md",
             "manual<!-- quorum:auto-memory:start -->auto-note<!-- quorum:auto-memory:end -->tail",
         )
         .unwrap();
-        assert!(project_context(&project, "", true).contains("auto-note"));
-        assert!(!project_context(&project, "", false).contains("auto-note"));
-        assert!(project_context(&project, "", false).contains("manualtail"));
+        assert!(project_context(&project, &Value::Null, true).contains("auto-note"));
+        assert!(!project_context(&project, &Value::Null, false).contains("auto-note"));
+        assert!(project_context(&project, &Value::Null, false).contains("manualtail"));
         fs::remove_file(project.join(".quorum/memory.md")).unwrap();
         fs::write(root.join("other"), "untouched").unwrap();
         symlink(root.join("other"), project.join(".quorum/memory.md")).unwrap();

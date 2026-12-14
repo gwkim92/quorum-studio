@@ -1,7 +1,11 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
 use super::*;
-use crate::studio::classic::{devtools::agent_grant, integrations::Gate};
+use crate::studio::classic::{
+    devtools::{CommandScope, agent_grant},
+    integrations::Gate,
+    workflow,
+};
 use std::path::Path;
 use tokio::{
     io::AsyncWriteExt,
@@ -252,7 +256,25 @@ impl Terminal {
             let s = app.lock().map_err(|_| "STATE")?;
             agent_grant(&s, room, index, project)
         };
-        let (full, mut lifetime) = grant()?;
+        let (scope, mut lifetime) = grant()?;
+        let gate = Gate::open(app, room, index, project, true)?.ok_or("PERMISSION_REQUIRED")?;
+        if scope == CommandScope::ChecksOnly {
+            if name != "quorum_run_command" {
+                return Err("PERMISSION_REQUIRED");
+            }
+            let command = checked(args["command"].as_str().ok_or(INVALID)?, 300)?;
+            let ms = number(args, "timeoutMs", 300000, 1000, 900000)?;
+            if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
+                return Err("STALE_RUN");
+            }
+            // Use the same argv validation, empty home and clean environment as
+            // required project checks. Never invoke the general shell here.
+            if !workflow::verification_command(command) {
+                return Err("PERMISSION_REQUIRED");
+            }
+            gate.trace("executing", "검증 명령", command);
+            return workflow::timed_check(project, command, lifetime, ms.div_ceil(1000)).await;
+        }
         let daemon = match name {
             "quorum_daemon_list" => {
                 let mut s = self.0.lock().map_err(|_| "STATE")?;
@@ -315,7 +337,6 @@ impl Terminal {
         } else {
             Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
         };
-        let gate = Gate::open(app, room, index, project, true)?.ok_or("PERMISSION_REQUIRED")?;
         let account = gate.gh_account()?;
         let gh = scoped_gh(account.as_deref(), command, daemon)?;
         let title = if daemon {
@@ -323,10 +344,13 @@ impl Terminal {
         } else {
             "명령 실행"
         };
-        if !full && !automatic(command, daemon) && !gate.ask(title, command, true).await? {
+        if scope != CommandScope::Full
+            && !automatic(command, daemon)
+            && !gate.ask(title, command, true).await?
+        {
             return Err("PERMISSION_REQUIRED");
         }
-        if grant()?.0 != full || lifetime.has_changed().is_err() || *lifetime.borrow() {
+        if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
             return Err("STALE_RUN");
         }
         if gate.gh_account()? != account {

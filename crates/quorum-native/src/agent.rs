@@ -51,7 +51,8 @@ pub fn program(agent: &str) -> Result<&'static str> {
 }
 fn args(agent: &str, write: bool, options: &Options) -> Vec<&'static str> {
     let full = write && options.full_access;
-    let tests = write && (options.test_shell || full);
+    // Restricted Claude writers use only the host check relay for shell work.
+    let tests = write && !options.workspace_only && (options.test_shell || full);
     match agent {
         "codex" => vec![
             "app-server",
@@ -608,6 +609,7 @@ impl Link {
                 let mut params = json!({"cwd":cwd,"approvalPolicy":"never","sandbox":if write && self.options.full_access {"danger-full-access"}else if write{"workspace-write"}else{"read-only"}});
                 if write
                     && !self.options.full_access
+                    && !self.options.workspace_only
                     && self.options.gate.as_ref().is_some_and(|g| g.interactive())
                 {
                     params["approvalPolicy"] = json!("on-request");
@@ -644,6 +646,9 @@ impl Link {
                 let mut input = vec![json!({"type":"text","text":prompt})];
                 input.append(&mut self.images);
                 let mut turn = json!({"threadId":id,"cwd":cwd,"input":input});
+                if self.options.workspace_only && write {
+                    turn["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[cwd],"networkAccess":false});
+                }
                 if let Some(schema) = &self.options.output_schema {
                     turn["outputSchema"] = schema.clone();
                 }
@@ -680,6 +685,7 @@ impl Link {
                 let reason = row_failure(&row);
                 if self.claude_start
                     && reason == "PROVIDER_ERROR"
+                    && (row["api_error_status"] == 404 || structured_quota(&row).is_none())
                     && [&row["result"], &row["error"]["message"], &row["error"]]
                         .into_iter()
                         .chain(row["errors"].as_array().into_iter().flatten())
@@ -770,16 +776,8 @@ impl Link {
                         p["item"]["text"].as_str()
                     }
                     Some("turn/completed") => {
-                        if p["turn"]["status"] == "failed"
-                            && (p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
-                                || p["turn"]["error"]["message"]
-                                    .as_str()
-                                    .is_some_and(quota_text))
-                        {
-                            return Err("QUOTA_LIMIT");
-                        }
                         if p["turn"]["status"] == "failed" {
-                            return Err("PROVIDER_ERROR");
+                            return Err(row_failure(&p["turn"]));
                         }
                         if p["turn"]["status"] != "completed" {
                             return Err("INCOMPLETE");
@@ -950,63 +948,105 @@ const ANTI_EMPTY_FOLLOW_UP: &str =
 // otherwise normal `end_turn`. Longer text is a real answer.
 const NOTICE_LIMIT: usize = 1000;
 
-/// The JS host's quota pattern (`QUOTA_LIMIT_PATTERN` in lib/providers.js),
-/// applied only to text that the provider already marked as a failure.
-pub(crate) fn quota_text(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let t = lower.as_str();
-    let after = |word: &'static str| t.match_indices(word).map(move |(i, w)| &t[i + w.len()..]);
-    let sep = |c: char| matches!(c, ' ' | '.' | '_' | '-');
-    let spaced_limit = |rest: &str| {
-        let tail = rest.trim_start();
-        tail.len() < rest.len() && tail.starts_with("limit")
-    };
-    t.contains("quota")
-        || t.contains("credit balance")
-        || ["rate", "usage"].iter().any(|w| {
-            after(w).any(|rest| rest.strip_prefix(sep).unwrap_or(rest).starts_with("limit"))
-        })
-        || after("hit your ").any(|rest| {
-            let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-            if digits.len() == rest.len() {
-                return rest.starts_with("limit");
-            }
-            let unit = digits.strip_prefix(['-', ' ']).unwrap_or(digits);
-            ["hour", "hr", "day", "week"]
-                .iter()
-                .any(|u| unit.strip_prefix(u).is_some_and(spaced_limit))
-        })
-        || ["5-hour", "hourly", "daily", "weekly", "session", "token"]
+/// Only used for untyped failures. Match complete phrases, never a port,
+/// a generic mention of quota, or an error fetching the limit itself.
+fn quota_text(text: &str) -> bool {
+    let mut words = String::from(" ");
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        words.push_str(word);
+        words.push(' ');
+    }
+    words.make_ascii_lowercase();
+    [
+        " api error 429 ",
+        " http 429 ",
+        " status 429 ",
+        " status code 429 ",
+        " 429 too many requests ",
+        " credit balance is too low ",
+        " insufficient credits ",
+        " rate limit error ",
+        " rate limited ",
+        " hit your limit ",
+        " hit your 5 hour limit ",
+        " limit resets ",
+        " individual quota reached ",
+        " usage quota exceeded ",
+        " account quota exceeded ",
+        " exceeded your current quota ",
+    ]
+    .into_iter()
+    .any(|phrase| words.contains(phrase))
+        || words.starts_with(" quota exceeded ")
+        || words.starts_with(" quota reached ")
+        || words.match_indices(" limit ").any(|(at, marker)| {
+            let kind = &words[..at];
+            let state = &words[at + marker.len()..];
+            [
+                " rate", " usage", " 5 hour", " hourly", " daily", " weekly", " session",
+            ]
             .iter()
-            .any(|w| after(w).any(spaced_limit))
-        || after("limit").any(|rest| {
-            rest.trim_start()
-                .strip_prefix(['·', '•', '-'])
-                .is_some_and(|r| r.trim_start().starts_with("resets"))
-        })
-        || after("429").any(|rest| {
-            !rest
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            .any(|period| kind.ends_with(period))
+                && ["reached ", "exceeded ", "hit "]
+                    .iter()
+                    .any(|word| state.starts_with(word))
         })
 }
 
-/// Classify a row the provider marked as an error. Structured fields win;
-/// otherwise the error text decides between a quota limit and a failure.
-fn row_failure(row: &Value) -> &'static str {
+/// Decide from the transport before consulting diagnostic prose. Generic
+/// JSON-RPC server failures and old CLIs may supply only a message.
+fn structured_quota(row: &Value) -> Option<bool> {
     let error = &row["error"];
-    if error["code"] == 429
-        || error["code"] == "usage_limit_reached"
-        || *error == "rate_limit"
-        || row["api_error_status"] == 429
-        || matches!(
-            error["type"].as_str(),
-            Some("rate_limit_error" | "usage_limit_reached")
-        )
-    {
-        return "QUOTA_LIMIT";
+    for status in [
+        &row["api_error_status"],
+        &error["code"],
+        &error["data"]["httpStatusCode"],
+    ] {
+        if let Some(code) = status.as_u64().filter(|code| (400..=599).contains(code)) {
+            return Some(code == 429);
+        }
     }
+    let info = &error["codexErrorInfo"];
+    if !info.is_null() && *info != "other" {
+        return Some(
+            *info == "usageLimitExceeded" || info["httpConnectionFailed"]["httpStatusCode"] == 429,
+        );
+    }
+    for kind in [&error["code"], &error["type"], error]
+        .into_iter()
+        .filter_map(Value::as_str)
+    {
+        match kind {
+            "429"
+            | "rate_limit"
+            | "rate_limit_error"
+            | "usage_limit_reached"
+            | "insufficient_quota" => return Some(true),
+            "" | "unknown" | "error" => continue,
+            _ if kind.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') => {
+                return Some(false);
+            }
+            _ => {}
+        }
+    }
+    match error["code"].as_i64() {
+        Some(-32603..=-32600 | -32700) => Some(false),
+        _ => None,
+    }
+}
+
+fn row_failure(row: &Value) -> &'static str {
+    if let Some(limited) = structured_quota(row) {
+        return if limited {
+            "QUOTA_LIMIT"
+        } else {
+            "PROVIDER_ERROR"
+        };
+    }
+    let error = &row["error"];
     let content = row["message"]["content"].as_array();
     let texts = [&row["result"], error, &error["message"], &error["data"]]
         .into_iter()
@@ -1056,7 +1096,7 @@ fn anti_failure(text: &str) -> Option<&'static str> {
             return None;
         }
         Some(
-            if code == "429" || status == "RESOURCE_EXHAUSTED" || quota_text(rest) {
+            if code == "429" || (status == "RESOURCE_EXHAUSTED" && code == "8") {
                 "QUOTA_LIMIT"
             } else {
                 "PROVIDER_ERROR"
@@ -1106,6 +1146,7 @@ fn identifier(v: &Value) -> Result<String> {
 #[derive(Clone, Default)]
 pub struct Options {
     pub isolate_gh: bool,
+    pub workspace_only: bool,
     pub full_access: bool,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
@@ -1118,6 +1159,29 @@ pub struct Options {
     pub model: Option<String>,
     pub effort: Option<String>,
 }
+// Model selection, discovery and recorded usage share one wire format.
+// Keep session IDs separate: the CLI accepts a narrower alphabet there.
+pub(crate) fn valid_model(model: &str) -> bool {
+    let id = model.strip_suffix("[1m]").unwrap_or(model);
+    model.len() <= 120
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && !id.ends_with([':', '/'])
+        && !id.contains("://")
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/@+".contains(&b))
+}
+
+pub(crate) fn effort_levels(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "codex" => &["low", "medium", "high", "xhigh", "max", "ultra"],
+        "claude" => &["low", "medium", "high", "xhigh", "max"],
+        "anti" => &["low", "medium", "high", "xhigh"],
+        _ => &[],
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() <= 160
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
@@ -1126,26 +1190,27 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 impl Options {
-    fn configure(&self, agent: &str, flags: &mut Vec<String>) -> Result<()> {
-        if self
-            .resume
-            .as_deref()
-            .is_some_and(|id| !self.persist || !valid_id(id))
-            || self.model.as_deref().is_some_and(|model| {
-                model.len() > 160
-                    || !model
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_alphanumeric)
-                    || !model.bytes().all(|b| {
-                        b.is_ascii_alphanumeric()
-                            || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'[' | b']')
-                    })
-            })
-            || self.effort.as_deref().is_some_and(|v| !valid_id(v))
+    fn validate(&self, agent: &str) -> Result<()> {
+        if self.workspace_only && self.full_access
+            || self
+                .resume
+                .as_deref()
+                .is_some_and(|id| !self.persist || !valid_id(id))
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|model| !valid_model(model))
+            || self
+                .effort
+                .as_deref()
+                .is_some_and(|v| !effort_levels(agent).contains(&v))
         {
             return Err("INVALID_INPUT");
         }
+        Ok(())
+    }
+    fn configure(&self, agent: &str, flags: &mut Vec<String>) -> Result<()> {
+        self.validate(agent)?;
         if agent == "claude" {
             if let Some(schema) = &self.output_schema {
                 flags.extend(["--json-schema".into(), schema.to_string()]);
@@ -1182,6 +1247,31 @@ pub async fn execute(
     stop: watch::Receiver<bool>,
     mut stream: impl FnMut(&str),
 ) -> Result<Answer> {
+    // Back-end enforcement includes saved preferences and alternate clients.
+    // ACP negotiates its options after selecting the model in the session.
+    if *stop.borrow() {
+        return Err("STOPPED");
+    }
+    if let Some(effort) = resources
+        .options
+        .effort
+        .as_deref()
+        .filter(|_| agent != "anti")
+    {
+        resources.options.validate(agent)?;
+        let profile = resources.profile.unwrap_or(crate::profiles::DEFAULT);
+        let mut cancelled = stop.clone();
+        let offered = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Err("STOPPED"),
+            offered = crate::studio::classic::accounts::offers_effort(
+                agent, profile, resources.options.model.as_deref(), effort
+            ) => offered,
+        };
+        if !offered {
+            resources.options.effort = None;
+        }
+    }
     if agent == "claude" && resources.options.resume.is_some() {
         match execute_once(
             agent,
@@ -1233,6 +1323,10 @@ async fn execute_once(
     if options.isolate_gh {
         crate::accounts::isolate_gh(&mut cmd);
     }
+    if options.workspace_only {
+        cmd.env_remove("SSH_AUTH_SOCK")
+            .env("GIT_TERMINAL_PROMPT", "0");
+    }
     use crate::studio::classic::integrations::unity;
     let project = unity::Project::detect(registered, cwd);
     if let Some(server) = mcp {
@@ -1250,7 +1344,11 @@ async fn execute_once(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     options.configure(agent, &mut flags)?;
-    if agent == "claude" && write && (options.test_shell || options.full_access) {
+    if agent == "claude"
+        && write
+        && !options.workspace_only
+        && (options.test_shell || options.full_access)
+    {
         flags.push("--allowedTools".into());
         flags.extend(TEST_COMMANDS.iter().map(|cmd| format!("Bash({cmd}*)")));
     }
@@ -1372,7 +1470,9 @@ async fn execute_once(
     let claude_start = link.claude_start;
     drop(link);
     guard.stop().await.map_err(|_| "CLEANUP")?;
-    if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED" | "PROVIDER_ERROR")) {
+    // A provider error row is authoritative. Stderr may contain unrelated
+    // warnings or a transcript from an earlier retry.
+    if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED")) {
         if let Ok(Ok(tail)) = timeout(Duration::from_millis(500), errors).await {
             let diagnostic = String::from_utf8_lossy(&tail);
             if quota_text(&diagnostic) {
@@ -1443,7 +1543,56 @@ mod transport_tests {
         assert_eq!(turn_timeout(Some("1500")), Duration::from_millis(1500));
     }
     #[test]
-    fn quota_text_matches_the_js_pattern() {
+    fn supported_model_ids_survive_launch_as_one_argument() {
+        for model in [
+            "demo@v1",
+            "demo+v2",
+            "opus[1m]",
+            "org/name:v1",
+            &"x".repeat(120),
+        ] {
+            let options = Options {
+                model: Some(model.into()),
+                ..Default::default()
+            };
+            let mut flags = Vec::new();
+            options.configure("claude", &mut flags).unwrap();
+            assert_eq!(flags, ["--model", model]);
+            assert_eq!(
+                project_usage(&json!({"model":model})).unwrap()["model"],
+                model
+            );
+        }
+        for invalid in [
+            "--model",
+            "WARNING:",
+            "name\nmodel",
+            "a/../b",
+            "https://host",
+            "a[bad]",
+            &"x".repeat(121),
+        ] {
+            let options = Options {
+                model: Some(invalid.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.configure("claude", &mut Vec::new()),
+                Err("INVALID_INPUT")
+            );
+        }
+        let invalid = Options {
+            effort: Some("ultra".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            invalid.configure("claude", &mut Vec::new()),
+            Err("INVALID_INPUT")
+        );
+    }
+
+    #[test]
+    fn only_rate_or_usage_failures_are_quota_text() {
         for text in [
             "You've hit your limit · resets 3pm (Asia/Seoul)",
             "You've hit your 5-hour limit",
@@ -1462,6 +1611,12 @@ mod transport_tests {
             "API Error: 500 Internal server error",
             "Invalid API key · Please run /login",
             "port 4290 refused",
+            "connect ECONNREFUSED 127.0.0.1:1429",
+            "connect ECONNREFUSED 127.0.0.1:429",
+            "Request failed: disk quota exceeded",
+            "Invalid API key, unable to check quota",
+            "Failed to query rate limits or credit balance",
+            "Maximum token limit exceeded",
             "the limit is 10",
             "",
         ] {
@@ -1475,6 +1630,8 @@ mod transport_tests {
             json!({"type":"result","is_error":true,"result":"You've hit your limit · resets 3pm"}),
             json!({"type":"result","is_error":true,"errors":["Claude AI usage limit reached|1736000000"]}),
             json!({"type":"result","is_error":true,"api_error_status":429,"result":"x"}),
+            json!({"error":{"codexErrorInfo":"usageLimitExceeded"}}),
+            json!({"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}}}),
             json!({"type":"assistant","error":"rate_limit","message":{"content":[]}}),
             json!({"type":"assistant","error":"unknown","message":{"content":[{"type":"text","text":"Weekly limit reached"}]}}),
             json!({"id":2,"error":{"code":-32000,"message":"Quota exceeded for this account"}}),
@@ -1486,6 +1643,12 @@ mod transport_tests {
             json!({"type":"result","is_error":true,"result":"API Error: 500 Internal server error"}),
             json!({"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key"}]}}),
             json!({"id":2,"error":{"code":-32603,"message":"Internal error"}}),
+            json!({"api_error_status":401,"error":"authentication_failed","result":"Invalid API key, unable to check quota"}),
+            json!({"api_error_status":401,"result":"HTTP 429 Too Many Requests"}),
+            json!({"error":"authentication_failed","result":"Usage limit reached"}),
+            json!({"error":{"code":403,"message":"rate_limit_error"}}),
+            json!({"error":{"codexErrorInfo":"unauthorized","message":"Usage limit reached"}}),
+            json!({"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}},"message":"HTTP 429"}}),
         ];
         for row in failed {
             assert_eq!(row_failure(&row), "PROVIDER_ERROR", "{row}");
@@ -1975,6 +2138,7 @@ echo '{"type":"system","subtype":"init"}'"#,
                 404,
                 "PROVIDER_ERROR",
             ),
+            ("", 401, "PROVIDER_ERROR"),
             ("", 429, "QUOTA_LIMIT"),
         ] {
             let script = format!(

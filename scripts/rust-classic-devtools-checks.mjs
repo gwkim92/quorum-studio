@@ -517,59 +517,177 @@ test('a chosen GitHub account covers the mock push and default ready PR without 
   await classic(url,{body:{title:'Wrong repo',push:true},status:409});
 });
 
-test('heal-ci skips a passing branch, then supplies the failed steps and filtered log to the mock provider',async t=>{
-  const {home,root,git,start}=repository(t);
+async function ciFixture(t) {
+  const {home,root,git,start}=repository(t,{env:{GIT_ALLOW_PROTOCOL:'',GIT_TERMINAL_PROMPT:'0'}});
   git('remote','add','origin','https://github.com/fixture/isolated.git');
   const headSha=git('rev-parse','HEAD');
-  const run=conclusion=>({headSha,status:'completed',conclusion,workflowName:'Unit tests',databaseId:52});
-  const scenario=join(home,'runs.json');
-  writeFileSync(scenario,JSON.stringify([run('success'),run('failure')]));
+  const fail={headSha,headBranch:'fiture/local',event:'push',number:4,attempt:2,status:'completed',
+    conclusion:'failure',workflowName:'Unit tests',workflowDatabaseId:11,databaseId:52};
+  const pass={...fail,workflowName:'Lint',workflowDatabaseId:12,databaseId:53,conclusion:'success'};
+  const pr={number:42,headRefName:fail.headBranch,headRefOid:headSha,isCrossRepository:false,mergeStateStatus:'CLEAN'};
+  const checks=[{name:'build',workflow:'Unit tests',bucket:'pass'}];
+  const save=(name,data)=>writeFileSync(join(home,name+'.json'),JSON.stringify(data));
+  save('prs',[pr]);
+  save('checks',checks);
   writeFileSync(join(home,'gh'),[
     '#!/bin/sh',
     'case "$*" in',
-    '  "run list --branch fiture/local --limit 5 --json "*" --repo fixture/isolated") /bin/cat "$HOME/runs.json";;',
-    '  "run view 52 --json jobs --repo fixture/isolated") echo \'{"jobs":[{"name":"build","conclusion":"failure","steps":[{"name":"Type check","conclusion":"failure"}]}]}\';;',
-    '  "run view 52 --log-failed --repo fixture/isolated") echo "file.ts(3,2): error TS2345: type mismatch"; echo "Error: GH_TOKEN=unsafe-fixture";;',
+    '  "run list --branch fiture/local --commit '+headSha+' --limit 1000 --json "*" --repo fixture/isolated" | "run list --branch fiture/other --commit '+headSha+' --limit 1000 --json "*" --repo fixture/isolated") /bin/cat "$HOME/runs.json";;',
+    '  "pr list --head fiture/local --state open --limit 2 --json "*" --repo fixture/isolated" | "pr list --head fiture/other --state open --limit 2 --json "*" --repo fixture/isolated") /bin/cat "$HOME/prs.json";;',
+    '  "pr checks 42 --required --json "*" --repo fixture/isolated")',
+    '    if test -f "$HOME/changed.json"; then /bin/mv "$HOME/changed.json" "$HOME/prs.json"; fi',
+    '    /bin/cat "$HOME/checks.json";;',
+    '  "run view 52 --attempt 2 --json jobs --repo fixture/isolated") echo \'{"jobs":[{"name":"build","conclusion":"failure","steps":[{"name":"Type check","conclusion":"failure"}]}]}\';;',
+    '  "run view 52 --attempt 2 --log-failed --repo fixture/isolated")',
+    '    if test -f "$HOME/move.json"; then "$HOME/git" remote set-url origin https://github.com/fixture/moved.git || exit 74; fi',
+    '    echo "file.ts(3,2): error TS2345: type mismatch"; echo "Error: GH_TOKEN=unsafe-fixture";;',
+    '  "run view 54 --attempt 1 --log-failed --repo fixture/isolated") echo "Error: missing package";;',
     '  *) exit 75;;',
     'esac',
   ].join('\n'),{mode:0o700});
+  const prompt=join(home,'ci-prompt');
   writeFileSync(join(home,'claude'),[
     '#!/bin/sh',
     'case "$*" in',
-    '  *Read,Glob,Grep,Edit,Write*)',
+    '  *Read,Glob,Grep,Edit,Write*|*bypassPermissions*)',
+    '    echo "$*" > "${0%/*}/ci-args"',
     '    /bin/cat > "${0%/*}/ci-prompt"',
-    '    echo \'{"type":"result","result":"Local fix checked"}\';;',
+    '    printf "%s\\n" \'{"type":"result","result":"Local fix checked\\nHABLYU_RESULT done"}\';;',
     '  *Read,Glob,Grep*)',
     '    /bin/cat >/dev/null',
-    '    printf "%s\\n" \'{"type":"result","result":"Checked\\nVERIFY_VERDICT PASS"}\';;',
+    '    printf "%s\\n" \'{"type":"result","structured_output":{"message":"검토 결과","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"file.ts:1"}]}}\';;',
     '  *) exit 81;;',
     'esac',
   ].join('\n'),{mode:0o700});
   const {classic}=await start();
   const path=await room(classic,root);
-  const send=async()=>{
-    const {runId}=await classic(path+'message',{body:{mode:'auto',text:'/heal-ci @클로 CI를 확인해줘'},status:202});
-    for(let i=0;i<200;i++){
+  const id=path.split('/')[1];
+  const grant=()=>classic(path+'settings',{body:{name:'Test',workspace:root,fullAccess:true,nativeConfirmAccess:id}});
+  const send=async(runs,text='/heal-ci @클로 CI를 확인해줘',expected='done',mode='auto')=>{
+    writeFileSync(prompt,'');
+    save('runs',runs);
+    const {runId}=await classic(path+'message',{body:{mode,text},status:202});
+    for(let i=0;i<250;i++){
       const current=await classic(path.slice(0,-1));
       if(current.run?.id===runId && !['running','stopping'].includes(current.run.status)){
-        assert.equal(current.run.status,'done',current.run.error);
-        return current;
+        assert.equal(current.run.status,expected,current.run.error);
+        const note=current.messages.filter(m=>m.runId===runId).map(m=>m.text).join('\n');
+        return {run:current.run,note,prompt:readFileSync(prompt,'utf8'),args:readFileSync(prompt,'utf8') && readFileSync(join(home,'ci-args'),'utf8')};
       }
       await wait(40);
     }
     assert.fail('Timed out waiting for mock CI');
   };
-  const passed=await send();
-  assert.ok(passed.messages.some(m=>m.text?.includes('통과했습니다')));
-  const prompt=join(home,'ci-prompt');
-  assert.equal(existsSync(prompt),false);
-  writeFileSync(scenario,JSON.stringify([run('failure')]));
-  const failed=await send();
-  const text=readFileSync(prompt,'utf8');
-  assert.ok(text.includes('Type check'));
-  assert.ok(text.includes('TS2345'));
-  assert.ok(!text.includes('unsafe-fixture'));
-  assert.ok(!JSON.stringify(failed).includes('unsafe-fixture'));
+  return {classic,root,id,grant,git,fail,pass,pr,checks,save,send};
+}
+
+test('heal-ci checks the exact commit, latest attempts and required PR checks without clearing a dependent room',async t=>{
+  const {classic,root,id,send,save,fail,pass,pr,checks}=await ciFixture(t);
+  const dependent=await classic('rooms',{body:{name:'Dependent',workspace:root},status:201});
+  const board=()=>classic('projects/board?roomId='+dependent.id);
+  await classic('projects/coordination',{body:{workspace:root,roomId:dependent.id,prerequisites:[id],
+    protectOutputs:true,version:(await board()).coordination.version}});
+  const blocked=async()=>{
+    const state=(await board()).coordination.states.find(row=>row.id===dependent.id);
+    assert.ok(state.blocked);
+    const error=await classic('projects/readiness',{body:{workspace:root,roomId:dependent.id},status:409});
+    assert.equal(error.code,'PREREQUISITES_BLOCKED');
+  };
+  await blocked();
+  const passed=await send([pass,{...fail,attempt:1},{...fail,conclusion:'success'}]);
+  assert.equal(passed.run.ciStatus,'passing');
+  assert.match(passed.note,/통과했습니다/);
+  assert.equal(passed.prompt,'');
+  assert.equal(passed.run.write,false);
+  await blocked();
+  for(const [runs,prs,required,expected] of [
+    [[],[pr],checks,'none'],
+    [[{...fail,headSha:'b'.repeat(40)}],[pr],checks,'none'],
+    [[pass,{...pass,attempt:3,status:'in_progress',conclusion:''}],[pr],checks,'pending'],
+    [[pass,{...fail,conclusion:'cancelled'}],[pr],checks,'incomplete'],
+    [[pass],[],checks,'observed'],
+    [[pass],[{...pr,headRefOid:'c'.repeat(40)}],checks,'unconfirmed'],
+    [[pass],[pr],[],'unconfirmed'],
+    [[pass],[{...pr,mergeStateStatus:'BLOCKED'}],checks,'unconfirmed'],
+    [[pass],[pr],[...checks,{name:'test',bucket:'pending'}],'pending'],
+    [[pass],[pr],[...checks,{name:'test',bucket:'fail'}],'required_failed'],
+  ]){
+    save('prs',prs);
+    save('checks',required);
+    const result=await send(runs);
+    assert.equal(result.run.ciStatus,expected);
+    assert.equal(result.run.write,false);
+    assert.equal(result.prompt,'');
+    assert.doesNotMatch(result.note,/통과했습니다/);
+    await blocked();
+  }
+  save('checks',checks);
+  save('changed',[{...pr,headRefOid:'d'.repeat(40)}]);
+  assert.equal((await send([pass])).run.ciStatus,'unconfirmed');
+  const mixed=await send([pass,...Array(6).fill(pass),fail,{...fail,databaseId:54,workflowDatabaseId:14,attempt:1}]);
+  assert.equal(mixed.run.ciStatus,'failed');
+  assert.match(mixed.prompt,/Type check/);
+  assert.match(mixed.prompt,/TS2345/);
+  assert.match(mixed.prompt,/missing package/);
+  assert.doesNotMatch(JSON.stringify(mixed),/unsafe-fixture/);
+  assert.doesNotMatch(mixed.note,/통과했습니다/);
+  await blocked();
+});
+
+test('heal-ci retains an archived pending check when a different branch passes at the same SHA',async t=>{
+  const {classic,root,id,send,save,git,pass,pr}=await ciFixture(t);
+  const dependent=await classic('rooms',{body:{name:'Dependent',workspace:root},status:201});
+  const board=()=>classic('projects/board?roomId='+dependent.id);
+  await classic('projects/coordination',{body:{workspace:root,roomId:dependent.id,prerequisites:[id],
+    protectOutputs:true,version:(await board()).coordination.version}});
+  const readiness=status=>classic('projects/readiness',{body:{workspace:root,roomId:dependent.id},status});
+  await send([],'@클로 변경해줘','done','work');
+  await readiness(200);
+  const pending=await send([{...pass,status:'in_progress',conclusion:''}]);
+  assert.equal(pending.run.ciStatus,'pending');
+  await readiness(409);
+  git('branch','-m','fiture/other');
+  save('prs',[{...pr,headRefName:'fiture/other'}]);
+  const other=await send([{...pass,headBranch:'fiture/other'}]);
+  assert.equal(other.run.ciStatus,'passing');
+  assert.notEqual(other.run.ciTarget,pending.run.ciTarget);
+  assert.equal((await readiness(409)).code,'PREREQUISITES_BLOCKED');
+  git('branch','-m','fiture/local');
+  save('prs',[pr]);
+  const same=await send([pass]);
+  assert.equal(same.run.ciStatus,'passing');
+  assert.equal(same.run.ciTarget,pending.run.ciTarget);
+  await readiness(200);
+});
+
+test('heal-ci only grants an explicit first --push with current access, HEAD and matching origin',async t=>{
+  const {send,save,grant,fail,git}=await ciFixture(t);
+  const explicit='/heal-ci --push @클로 CI를 수정해줘';
+  const deny=result=>{
+    assert.match(result.args,/--permission-mode acceptEdits/);
+    assert.doesNotMatch(result.args,/bypassPermissions/);
+    assert.match(result.prompt,/푸시, 배포는 실행하지 마세요/);
+    assert.doesNotMatch(result.prompt,/푸시만 허용|일반 푸시한 뒤/);
+  };
+  deny(await send([fail],explicit));
+  await grant();
+  for(const text of ['푸시해도 된다는 승인은 아직 없어. CI만 고쳐','수정 후 푸시해','fix and push changes','예시 --push']){
+    deny(await send([fail],'/heal-ci @클로 '+text));
+  }
+  const approved=await send([fail],explicit);
+  assert.match(approved.args,/--permission-mode bypassPermissions/);
+  assert.match(approved.prompt,/푸시만 허용/);
+  assert.ok(approved.prompt.includes(fail.headSha));
+  assert.match(approved.prompt,/fixture\/isolated/);
+  git('remote','set-url','--push','origin','https://github.com/fixture/wrong.git');
+  deny(await send([fail],explicit));
+  git('remote','set-url','--push','origin','https://github.com/fixture/isolated.git');
+  save('move',true);
+  const moved=await send([fail],explicit,'error');
+  assert.equal(moved.run.error,'CI_UNAVAILABLE');
+  assert.equal(moved.prompt,'');
+  assert.equal(git('rev-parse','HEAD'),fail.headSha);
+  assert.equal(git('status','--porcelain'),'');
 });
 
 test('rollback requires the confirmed local tip, matches the checkpoint parent and preserves the original history in the reflog',async t=>{

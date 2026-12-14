@@ -15,15 +15,7 @@ fn sum(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 }
 
 fn model_id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|id| {
-        id.len() <= 120
-            && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-._:/@+".contains(&c))
-            && !id.contains("://")
-            && !id.contains("..")
-    })
+    value.as_str().filter(|id| super::valid_model(id))
 }
 
 // A backup can contain untrusted extra fields. Construct an allow-listed

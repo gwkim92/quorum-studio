@@ -66,8 +66,36 @@ pub(crate) fn spawn(
     .map_err(|_| "CLI_START")?;
     Ok((child, dir))
 }
+// agy models prints a two-column table. Use exactly the same rows for
+// the account state and the picker, even when diagnostics share stdout.
+pub(crate) fn anti_model_rows(out: &str) -> impl Iterator<Item = (&str, &str)> {
+    out.lines().filter_map(|line| {
+        let line = line.trim();
+        let (id, label) = line.split_once('\t').or_else(|| line.split_once("  "))?;
+        let label = label.trim();
+        if !agent::valid_model(id)
+            || label.is_empty()
+            || label.chars().any(char::is_control)
+            || matches!(
+                id.to_ascii_lowercase().as_str(),
+                "id" | "model"
+                    | "name"
+                    | "warn"
+                    | "warning"
+                    | "error"
+                    | "info"
+                    | "debug"
+                    | "notice"
+                    | "fatal"
+            )
+        {
+            return None;
+        }
+        Some((id, label))
+    })
+}
+
 pub(crate) fn classify(provider: &str, ok: bool, out: &str, err: &str) -> &'static str {
-    let text = format!("{out}\n{err}").to_ascii_lowercase();
     if provider == "claude" {
         return match serde_json::from_str::<Value>(out)
             .ok()
@@ -78,48 +106,33 @@ pub(crate) fn classify(provider: &str, ok: bool, out: &str, err: &str) -> &'stat
             _ => "unknown",
         };
     }
-    if [
-        "not logged in",
-        "unauthenticated",
-        "login required",
-        "sign in required",
-        "not authenticated",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-    {
-        return "signedOut";
+    // Codex prints its own status on stderr. Optional integrations can
+    // append warnings on either stream, so only match standalone statuses.
+    let mut positive = provider == "anti" && anti_model_rows(out).next().is_some();
+    let mut negative = false;
+    for line in out.lines().chain(err.lines()) {
+        let line = line.trim().to_ascii_lowercase();
+        positive |= provider == "codex"
+            && line
+                .strip_prefix("logged in using ")
+                .is_some_and(|mode| !mode.trim().is_empty());
+        negative |= match provider {
+            "codex" => line == "not logged in",
+            "anti" => matches!(
+                line.trim_end_matches('.'),
+                "not logged in"
+                    | "unauthenticated"
+                    | "login required"
+                    | "sign in required"
+                    | "not authenticated"
+            ),
+            _ => false,
+        };
     }
-    if !ok {
-        return "unknown";
-    }
-    match provider {
-        "codex"
-            if text
-                .lines()
-                .any(|l| l.trim().starts_with("logged in using ")) =>
-        {
-            "connected"
-        }
-        "anti"
-            if out.lines().any(|l| {
-                let Some((id, name)) = l
-                    .trim()
-                    .split_once('\t')
-                    .or_else(|| l.trim().split_once("  "))
-                else {
-                    return false;
-                };
-                !id.is_empty()
-                    && !name.trim().is_empty()
-                    && !["id", "model", "name"].contains(&id.to_ascii_lowercase().as_str())
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".-_:/@+".contains(&b))
-            }) =>
-        {
-            "models"
-        }
+    match (positive, negative) {
+        (true, false) if ok && provider == "anti" => "models",
+        (true, false) if ok => "connected",
+        (false, true) => "signedOut",
         _ => "unknown",
     }
 }
@@ -609,6 +622,45 @@ mod tests {
         );
         assert!(device_login(b"https://auth.openai.com/codex/device\nABCD-EFGH extra\n").is_none());
     }
+    #[test]
+    fn status_lines_ignore_incidental_warnings_and_conflicts() {
+        let warning = "Optional integration not logged in";
+        assert_eq!(
+            classify(
+                "codex",
+                true,
+                "",
+                &format!("Logged in using ChatGPT\n{warning}")
+            ),
+            "connected"
+        );
+        assert_eq!(classify("codex", true, warning, ""), "unknown");
+        assert_eq!(
+            classify("codex", false, "", "Logged in using ChatGPT"),
+            "unknown"
+        );
+        assert_eq!(
+            classify("codex", true, "Logged in using ChatGPT", "Not logged in"),
+            "unknown"
+        );
+        for warning in [
+            "WARNING:  Could not retrieve models",
+            "WARN\tNot logged in",
+            "error:  failed",
+            "Model\tName",
+        ] {
+            assert_eq!(classify("anti", true, warning, ""), "unknown");
+            assert_eq!(anti_model_rows(warning).count(), 0);
+        }
+        let out = "Warning:  Failed to read optional config\ngemini-demo  Demo";
+        assert_eq!(classify("anti", true, out, warning), "models");
+        assert_eq!(
+            anti_model_rows(out).collect::<Vec<_>>(),
+            [("gemini-demo", "Demo")]
+        );
+        assert_eq!(classify("anti", true, out, "Not logged in"), "unknown");
+    }
+
     #[test]
     fn failed_or_ambiguous_cli_checks_never_imply_login() {
         assert_eq!(

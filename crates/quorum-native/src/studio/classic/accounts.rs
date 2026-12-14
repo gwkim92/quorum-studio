@@ -1,12 +1,15 @@
 //! Installed UI account adapters. Private CLI output never leaves the host.
+mod allowance;
 mod notifications;
 mod probes;
 mod quota;
 use super::Call;
 use crate::{Result, accounts, profiles, tools};
+pub(in crate::studio) use allowance::Evidence;
 pub(crate) use notifications::{
     enable_notifications, notifications_supported, notify_approval, notify_finished,
 };
+pub(crate) use probes::offers_effort;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -65,12 +68,25 @@ pub(super) async fn connections(c: &Call<'_>) -> Result<Value> {
     };
     let (anti, claude, codex) = tokio::join!(probe("anti"), probe("claude"), probe("codex"));
     let mut rows = vec![];
-    for (id, (item, changed)) in AGENTS.into_iter().zip([anti, claude, codex]) {
+    for (id, (mut item, changed)) in AGENTS.into_iter().zip([anti, claude, codex]) {
         if changed {
             cache.insert(
                 (id, details),
                 (Instant::now(), accounts[id].clone(), item.clone()),
             );
+        }
+        // Private comparison keys belong to the cache, not the connections API.
+        if let Some(account) = item.get_mut("account").and_then(Value::as_object_mut) {
+            account.shift_remove("quotaIdentity");
+        }
+        if let Some(quota) = item.get_mut("quota").and_then(Value::as_array_mut) {
+            quota.retain(|row| row["conflict"] != true);
+            for row in quota {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.shift_remove("scope");
+                    fields.shift_remove("windowId");
+                }
+            }
         }
         rows.push(item);
     }
@@ -101,75 +117,132 @@ pub(crate) async fn refresh_allowances(accounts: &accounts::Accounts) -> Value {
         return json!({});
     };
     let mut values = json!({});
-    let mut cache = accounts.snapshots.try_lock().ok();
+    // If a newer login or UI probe is in progress its result takes priority.
+    let Ok(mut cache) = accounts.snapshots.try_lock() else {
+        return values;
+    };
     for (id, link) in AGENTS.into_iter().zip([reports.0, reports.1, reports.2]) {
         if before[id] != after[id] {
             continue;
         }
-        let Some(left) = remaining(&link) else {
+        if cache
+            .get(&(id, true))
+            .is_some_and(|(at, _, _)| *at > started)
+        {
             continue;
-        };
-        values[id] = json!(left);
+        }
+        if link["loggedIn"] != true || !link["connectionIssue"].is_null() {
+            cache.remove(&(id, true));
+            continue;
+        }
+        // A single probe can serve rooms with different model preferences.
+        // Keep these reports in memory until the pending room is locked.
+        values[id] = json!({"profile":after[id]["active"],"account":link["account"],
+            "defaultModel":link["defaultModel"],"availableModels":link["availableModels"],
+            "quota":link["quota"],"loggedIn":true});
         // Do not extend the TTL of model, identity or inactive profile data.
-        if let Some((at, view, item)) = cache.as_mut().and_then(|c| c.get_mut(&(id, true))) {
-            if *at <= started
-                && *view == after[id]
+        if let Some((_, view, item)) = cache.get_mut(&(id, true)) {
+            if *view == after[id]
+                && item["defaultModel"] == link["defaultModel"]
+                && item["availableModels"] == link["availableModels"]
                 && item["account"] == link["account"]
                 && item["loggedIn"] == true
             {
                 item["quota"] = link["quota"].clone();
+            } else {
+                cache.remove(&(id, true));
             }
         }
     }
     values
 }
 
-fn remaining(link: &Value) -> Option<f64> {
-    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-    if link["loggedIn"] != true || !link["connectionIssue"].is_null() {
-        return None;
-    }
-    let now = OffsetDateTime::now_utc();
-    let mut left: Option<f64> = None;
-    for row in link["quota"].as_array()? {
-        if row["disabled"] == true {
-            continue;
-        }
-        if let Some(reset) = row.get("resetAt") {
-            if OffsetDateTime::parse(reset.as_str()?, &Rfc3339).ok()? <= now {
-                return None;
-            }
-        }
-        let value = row["remaining"]
-            .as_f64()
-            .filter(|n| (0.0..=100.0).contains(n))?;
-        left = Some(left.map_or(value, |previous| previous.min(value)));
-    }
-    left
-}
+pub(super) const ALLOWANCE_TTL_MS: i64 = 60_000;
 
-// Only carry the numeric headroom for the current profile into a new run.
-// A slow refresh must never block a user message or leak CLI account fields.
-pub(super) fn allowances(accounts: &accounts::Accounts) -> Value {
-    let mut values = json!({});
+// Admission must not wait for a slow connection probe. A missing, expired
+// or unrelated snapshot gives no reason to block a user-initiated turn.
+pub(super) fn bind_allowances(run: &mut Value, accounts: &accounts::Accounts, preferred: &Value) {
+    run["allowances"] = json!({});
+    run["quotaEvidence"] = json!({});
     let Ok(cache) = accounts.snapshots.try_lock() else {
-        return values;
+        return;
     };
     let Ok(current) = profiles::account_list() else {
-        return values;
+        return;
     };
     for id in AGENTS {
+        if !run["pool"]
+            .as_array()
+            .is_some_and(|pool| pool.iter().any(|p| p == id))
+        {
+            continue;
+        }
         let Some((at, profile, link)) = cache.get(&(id, true)) else {
             continue;
         };
-        if at.elapsed() >= Duration::from_secs(60) || *profile != current[id] {
+        let Some(ttl) = Duration::from_millis(ALLOWANCE_TTL_MS as u64).checked_sub(at.elapsed())
+        else {
+            continue;
+        };
+        if *profile != current[id] {
             continue;
         }
-        if let Some(left) = remaining(link) {
-            values[id] = json!(left);
+        let Some(active) = profile["active"].as_str() else {
+            continue;
+        };
+        if let Some(snapshot) =
+            Evidence::capture(id, active, preferred, link, ttl.as_millis() as i64)
+        {
+            snapshot.store(run, id);
         }
     }
-    values
+}
+
+// Profiles are pinned during submit, after the cache was sampled.
+pub(super) fn validate_allowances(run: &mut Value) {
+    for id in AGENTS {
+        if run["quotaEvidence"][id].is_object()
+            && !Evidence::read(run, id)
+                .is_some_and(|v| v.matches_run(run, id) && v.remaining().is_some())
+        {
+            for key in ["allowances", "quotaEvidence"] {
+                if let Some(entries) = run[key].as_object_mut() {
+                    entries.shift_remove(id);
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::studio) fn limited(run: &Value, agent: &str) -> bool {
+    Evidence::read(run, agent)
+        .is_some_and(|v| v.matches_run(run, agent) && v.remaining() == Some(0.0))
+}
+
+// An in-flight quota error names no particular window. Observe the actual
+// exhausted windows before arming a continuation. A positive-only report
+// cannot prove what blocked this turn.
+pub(in crate::studio) async fn interruption(run: &Value, agent: &str) -> Option<Evidence> {
+    let prior = Evidence::read(run, agent)?;
+    let profile = run["profiles"][agent].as_str().unwrap_or(profiles::DEFAULT);
+    if !prior.identified()
+        || !prior.matches_run(run, agent)
+        || profiles::active().ok()?[agent] != run["profiles"][agent]
+    {
+        return None;
+    }
+    let link = probes::active(agent, profile, true).await;
+    let fresh = Evidence::capture(
+        agent,
+        profile,
+        &run["preferredModels"],
+        &link,
+        ALLOWANCE_TTL_MS,
+    )?;
+    (fresh.confirms(&prior)
+        && fresh.remaining() == Some(0.0)
+        && profiles::active().ok()?[agent] == run["profiles"][agent])
+        .then_some(fresh)
 }
 
 fn check_idle(c: &Call<'_>, agent: &str) -> Result<()> {
@@ -320,6 +393,7 @@ async fn action(c: &Call<'_>, parts: &[&str]) -> Result<Value> {
         .lock()
         .await
         .retain(|(provider, _), _| *provider != id);
+    probes::clear_catalog(id);
     Ok(result)
 }
 
@@ -503,32 +577,6 @@ fn billing(root: &Path, body: Option<&Value>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn allowance_requires_known_current_windows_and_ignores_disabled_limits() {
-        let mut link =
-            json!({"loggedIn":true,"quota":[{"remaining":42.5},{"remaining":0},{"disabled":true}]});
-        assert_eq!(remaining(&link), Some(0.0));
-        link["quota"][1]["remaining"] = json!(55);
-        assert_eq!(remaining(&link), Some(42.5));
-        for invalid in [
-            json!({"remaining":99,"resetAt":"2000-01-01T00:00:00Z"}),
-            json!({"remaining":99,"resetAt":"bad"}),
-            json!({"remaining":101}),
-            json!({}),
-        ] {
-            link["quota"][1] = invalid;
-            assert_eq!(remaining(&link), None);
-        }
-        link["quota"] = json!([{"disabled":true}]);
-        assert_eq!(remaining(&link), None);
-        link["quota"] = json!([{"remaining":100}]);
-        link["loggedIn"] = json!(false);
-        assert_eq!(remaining(&link), None);
-        link["loggedIn"] = json!(true);
-        link["connectionIssue"] = json!("cli-start");
-        assert_eq!(remaining(&link), None);
-    }
 
     #[test]
     fn billing_dates_are_checked_and_persist_by_agent_and_profile() {

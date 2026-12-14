@@ -99,7 +99,7 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
         let (order, provider, probe) = result.map_err(|_| "CLI_START")?;
         // Direct assignments bypass discovery. A missing or stale allowance is
         // unknown, not evidence of an exhausted subscription.
-        if run["classic"] == true && run["allowances"][&provider].as_f64() == Some(0.0) {
+        if run["classic"] == true && classic::accounts::limited(run, &provider) {
             limited = true;
             continue;
         }
@@ -273,21 +273,38 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             }
         }
         if initial["mode"] == "heal-ci" {
-            let failed = tokio::select! {
+            let ci = tokio::select! {
                _=rx.changed()=>return Err("STOPPED"),
                result=classic::devtools::ci(&main,&initial)=>result?,
             };
-            let skipped = matches!(failed["status"].as_str(), Some("passing" | "none"));
+            let notice = match ci["status"].as_str() {
+                Some("failed") => None,
+                Some("passing") => {
+                    Some("현재 커밋의 GitHub Actions와 PR 필수 검사가 모두 통과했습니다.")
+                }
+                Some("observed") => Some(
+                    "현재 커밋에서 조회한 GitHub Actions 실행은 모두 성공했습니다. 열린 PR이 없어 필수 검사는 확인하지 못했습니다.",
+                ),
+                Some("pending") => Some(
+                    "현재 커밋에 대기 중이거나 실행 중인 검사가 있습니다. 검사가 끝나면 다시 확인하세요.",
+                ),
+                Some("none") => Some(
+                    "현재 브랜치의 이 커밋에 해당하는 GitHub Actions 실행을 찾지 못했습니다. 브랜치와 커밋을 확인하세요.",
+                ),
+                Some("required_failed") => {
+                    Some("PR 필수 검사에 실패했습니다. GitHub의 PR에서 실패한 검사를 확인하세요.")
+                }
+                Some("unconfirmed") => Some(
+                    "현재 커밋의 PR 필수 검사 통과 여부를 확인하지 못했습니다. GitHub에서 PR의 검사 상태를 확인하세요.",
+                ),
+                Some("incomplete") => Some(
+                    "현재 커밋의 CI 결과가 불완전합니다. GitHub Actions에서 각 워크플로의 최신 실행을 확인하세요.",
+                ),
+                _ => return Err("CI_UNAVAILABLE"),
+            };
             update(shared, id, |room| {
-                if skipped {
-                    let mut row = message(
-                        "system",
-                        if failed["status"] == "passing" {
-                            "현재 브랜치의 최근 CI 검사가 통과했습니다."
-                        } else {
-                            "현재 브랜치에서 실패한 CI 실행을 찾지 못했습니다."
-                        },
-                    );
+                if let Some(notice) = notice {
+                    let mut row = message("system", notice);
                     row["runId"] = initial["id"].clone();
                     room["messages"]
                         .as_array_mut()
@@ -302,10 +319,12 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
                     room["nativeRun"]["write"] = json!(false);
                     room["nativeRun"]["requiresEdit"] = json!(false);
                 }
-                room["nativeRun"]["ci"] = failed;
+                room["nativeRun"]["ciStatus"] = ci["status"].clone();
+                room["nativeRun"]["ciTarget"] = json!(workflow::ci_target(&ci)?);
+                room["nativeRun"]["ci"] = ci;
                 Ok(())
             })?;
-            if skipped {
+            if notice.is_some() {
                 return finish(shared, id, None);
             }
         }
@@ -638,7 +657,9 @@ async fn run_steps(
                     }
                 }
                 stage(shared, id, "verification")?;
-                let result = workflow::verify_project(project, command, rx.clone()).await?;
+                let mut result = workflow::verify_project(project, command, rx.clone()).await?;
+                result["runId"] = run["id"].clone();
+                result["stepId"] = run["steps"][first]["stepId"].clone();
                 let ok = result["ok"] == true;
                 update(shared, id, |room| {
                     let mut row = message(
@@ -833,6 +854,7 @@ async fn execute_attempt(
     };
     if let Some(prior) = resumed {
         if !write
+            || (workflow::workspace_only(&run, step) && prior.key != "testShell")
             || prior.run_id != run["id"]
             || prior.agent != agent
             || step["status"] != "running"
@@ -856,9 +878,11 @@ async fn execute_attempt(
     }
     if !browser && run["classic"] == true && has_project && !run["automationId"].is_string() {
         let dir = project.to_owned();
-        let query = text.to_owned();
+        // Use the request's explicit references, never the expanded command,
+        // quoted material, generated instructions or file names.
+        let skills = run["nativeSkills"].clone();
         let context = classic::project_read(move || {
-            Ok(classic::rooms::project_context(&dir, &query, auto_memory))
+            Ok(classic::rooms::project_context(&dir, &skills, auto_memory))
         })
         .await?;
         history.push_str(&context);
@@ -886,7 +910,7 @@ async fn execute_attempt(
                 "작업 전에 필요한 단계와 완료 기준, 검증 방법을 제안하세요. 아직 구현하지 마세요."
             }
             "review" if run["requiresEdit"] == true => {
-                "이전 작업을 독립적으로 검증하고 검사 대상과 실행 여부, 결과, 구체적인 근거를 보고하세요. 확인된 경우에만 VERIFY_VERDICT PASS, 구체적 결함의 수정이 필요하면 VERIFY_VERDICT FIX, 근거나 권한이 부족하면 VERIFY_VERDICT BLOCKED를 마지막 한 줄에 한 번만 쓰세요."
+                "이전 작업을 독립적으로 검증하고 검사 대상과 결과를 보고하세요."
             }
             "review" => {
                 "마지막 검토자입니다. 이전 결과를 독립적으로 확인하고 검증하지 못한 부분을 밝혀 주세요."
@@ -914,6 +938,11 @@ async fn execute_attempt(
         }
     }
     workflow::prompt(&run, step, &mut prompt);
+    let review = phase == "review" && run["requiresEdit"] == true;
+    if review {
+        options.output_schema = workflow::review_schema(&run, step);
+        prompt.push_str(&workflow::review_prompt(&run, step));
+    }
     if agent == "anti" && write && has_project {
         if run["retry"] == true {
             prompt.push_str("\n이전 단계의 결과를 유지한 재시도입니다. 현재 작업 폴더 안의 소스와 테스트만 확인하세요. 홈 폴더의 스킬, 설정, 다른 작업 사본과 .git은 열지 마세요. 접근할 수 없는 자료는 생략하고 해당 제약을 보고하세요. 이미 반영된 변경은 다시 작성할 필요가 없습니다.");
@@ -942,7 +971,7 @@ async fn execute_attempt(
     };
     let inputs = media::Inputs::prepare(&root, &run["attachments"])?;
     let remote = run["remote"] == true;
-    if !remote && !planning && !workflow::protocol_step(&run, step) {
+    if !remote && !planning && !review && !workflow::protocol_step(&run, step) {
         prompt.push_str("\n이미지나 영상 결과물이 있으면 한 줄에 QUORUM_MEDIA 뒤에 공백과 프로젝트 기준 상대 경로 한 개를 적으세요. 최대 네 개입니다.");
     }
     for (path, mime) in &inputs.paths {
@@ -1210,10 +1239,33 @@ async fn execute_attempt(
         && watch.can_continue_quota()
         && !*rx.borrow()
     {
+        let opted_in = {
+            let s = shared.lock().map_err(|_| "STATE")?;
+            !automation::disabled()
+                && s.data["rooms"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["id"] == id)
+                    .is_some_and(|r| {
+                        r["nativeClassicResume"]["continueInterrupted"] == true
+                            && classic::rooms::auto_resume(r, &s.project)
+                            && !s.remote_room(r)
+                    })
+        };
+        let observed = if opted_in {
+            classic::accounts::interruption(&run, agent).await
+        } else {
+            None
+        };
         update(shared, id, |room| {
             if room["nativeRun"]["id"] == run["id"]
                 && room["nativeRun"]["steps"][index]["status"] == "running"
             {
+                room["nativeRun"]["steps"][index]["quotaObserved"] = json!(observed.is_some());
+                if let Some(snapshot) = observed {
+                    snapshot.store(&mut room["nativeRun"], agent);
+                }
                 room["nativeRun"]["steps"][index]["quotaInterrupted"] = json!(true);
             }
             Ok(())
@@ -1351,9 +1403,8 @@ async fn execute_attempt(
     if remote {
         output["remoteResult"] = json!(true);
     }
-    let review = run["requiresEdit"] == true && phase == "review";
     let outcome = review
-        .then(|| workflow::review_decision(result, automatic || run["isolated"] == true))
+        .then(|| workflow::review_decision(result, &run, index))
         .flatten();
     if let Some(decision) = outcome {
         output["nativeReview"] = json!(decision == "PASS");

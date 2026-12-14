@@ -12,7 +12,7 @@ import {fixture} from './rust-classic-fixture.mjs';
 async function host(t, mode = 'discuss') {
   const {home, config, start, projects} = fixture(t);
   const workspace = projects[mode === 'discuss' ? 1 : 0].root;
-  const step = { stepId: 'edit', agent: 'claude', title: '문서 수정', instruction: '문서 수정', write: true, dependsOn: [] };
+  const step = { stepId: 'edit', scope: 'workspace', agent: 'claude', title: '문서 수정', instruction: '문서 수정', scope:'workspace', write: true, dependsOn: [] };
   const plan = JSON.stringify({type:'result',result:JSON.stringify({summary:'수정',tasks:[step],reviewer:'claude'})});
   const server = createServer();
   server.listen(0, '127.0.0.1');
@@ -24,14 +24,27 @@ async function host(t, mode = 'discuss') {
   writeFileSync(join(home, 'claude'), String.raw`#!/bin/sh
 case "$*" in
   "--version") printf 'fixture 1.0.0\n' ;;
-  "auth status --json") printf '%s\n' '{"loggedIn":true,"planTier":"max"}' ;;
+  "auth status --json")
+    if [ -f "$HOME/other-account" ]; then
+      printf '%s\n' '{"loggedIn":true,"planTier":"max","email":"second@example.org"}'
+    else
+      printf '%s\n' '{"loggedIn":true,"planTier":"max","email":"first@example.org"}'
+    fi ;;
   "--print --input-format stream-json "*)
     IFS= read -r first || exit 1
-    printf '%s\n' '{"type":"control_response","response":{"request_id":"1","subtype":"success","response":{"models":[{"value":"demo"}]}}}'
+    printf '%s\n' '{"type":"control_response","response":{"request_id":"1","subtype":"success","response":{"models":[{"value":"default","resolvedModel":"sonnet"},{"value":"sonnet"},{"value":"opus"}]}}}'
     IFS= read -r second || exit 1
     used=100
     if [ -f "$HOME/restored" ]; then used=2; fi
+    if [ -f "$HOME/first-prompt" ] && [ ! -f "$HOME/observed" ] && [ ! -f "$HOME/no-limit" ]; then
+      used=100
+      printf '%s\n' observed > "$HOME/observed"
+    fi
     printf '%s\n' "$used" >> "$HOME/probes"
+    if [ -f "$HOME/limits" ]; then
+      /bin/cat "$HOME/limits"
+      exit 0
+    fi
     printf '{"type":"control_response","response":{"request_id":"2","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":%s}}}}}\n' "$used"
     ;;
   "--print --verbose "*)
@@ -43,9 +56,12 @@ case "$*" in
       printf '%s\n' '{"type":"result","is_error":true,"error":{"type":"usage_limit_reached"}}'
       exit 1
     fi
+    case "$*" in
+      *'"verdict"'*) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 변경 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"README.md:1"}]}}'; exit 0;;
+      *Read,Glob,Grep,Edit,Write*) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 수정 완료","status":"done","reason":"none","need":""}}'; exit 0;;
+    esac
     case "$(/bin/cat "$HOME/prompt")" in
       *"작업 계획만 작성"*) printf '%s\n' '${plan}';;
-      *"VERIFY_VERDICT"*) printf '%s\n' '{"type":"result","result":"문서 변경 확인\nVERIFY_VERDICT PASS"}';;
       *) printf '%s\n' '{"type":"result","result":"처음 전송한 답변"}';;
     esac
     ;;
@@ -57,8 +73,8 @@ esac
   const room = await classic('rooms', {body: {name, workspace, autoResumeOnLimit: true}, status: 201});
   assert.equal(room.autoResumeOnLimit, false);
   const path = 'rooms/' + room.id;
-  const settings = autoResumeOnLimit => classic(path + '/settings', {
-    body: {name, workspace, enabledAgents: ['claude'], autoResumeOnLimit},
+  const settings = (autoResumeOnLimit, preferredModels = {}) => classic(path + '/settings', {
+    body: {name, workspace, enabledAgents: ['claude'], autoResumeOnLimit, preferredModels},
   });
   const details = await classic('connections?details=yes&refresh=yes');
   assert.equal(details.find(a => a.id === 'claude').quota[0].remaining, 0);
@@ -68,7 +84,11 @@ esac
   };
   const restore = () => writeFileSync(join(home, 'restored'), '1');
   const calls = () => existsSync(join(home, 'calls')) ? readFileSync(join(home, 'calls'), 'utf8').trim().split('\n') : [];
-  return {classic, close, start, home, path, settings, dispatch, restore, calls};
+  const limits = rate_limits => writeFileSync(join(home, 'limits'), JSON.stringify({
+    type:'control_response', response:{request_id:'2',subtype:'success',
+      response:{rate_limits_available:true,rate_limits}},
+  }) + '\n');
+  return {classic, close, start, home, path, settings, dispatch, restore, calls, limits};
 }
 
 async function poll(classic, path, done) {
@@ -210,4 +230,77 @@ test('an interrupted quota-limited turn receives a fresh continuation once', asy
   assert.doesNotMatch(second, /한도를 모두 소진했습니다/u);
   assert.equal(calls().length, 2);
   assert.doesNotMatch(calls().join(' '), /Bash|Write|Edit|bypassPermissions/u);
+});
+
+for (const [scenario, update] of [
+  ['missing original week', ({limits}) => limits({five_hour:{utilization:30}})],
+  ['conflicting weekly views', ({limits}) => limits({
+    five_hour:{utilization:30}, seven_day:{utilization:100}, limits:[{kind:'weekly_all',percent:20}],
+  })],
+  ['expired original week', ({limits}) => limits({five_hour:{utilization:30}, seven_day:{utilization:30, resets_at:1}})],
+  ['different user in the same profile', ({limits,home}) => {
+    limits({five_hour:{utilization:30}, seven_day:{utilization:30}});
+    writeFileSync(join(home,'other-account'), '1');
+  }],
+]) {
+  test('quota recovery needs the original window and account · ' + scenario, async t => {
+    const h = await host(t);
+    await h.settings(true);
+    h.limits({five_hour:{utilization:30},seven_day:{utilization:100}});
+    const initial = await h.classic('connections?details=yes&refresh=yes');
+    assert.deepEqual(initial.find(a => a.id === 'claude').quota.map(q => q.remaining), [70,0]);
+    assert.doesNotMatch(JSON.stringify(initial), /quotaIdentity|windowId/);
+    const id = await h.dispatch();
+    update(h);
+    const failed = await poll(h.classic, h.path, r => r.run?.id === id && r.run.status === 'error');
+    assert.equal(failed.run.error, 'QUOTA_LIMIT');
+    await poll(h.classic, h.path, () => readFileSync(join(h.home,'probes'),'utf8').trim().split('\n').length >= 3);
+    await delay(250);
+    const pending = await h.classic(h.path);
+    assert.equal(pending.run.id, id);
+    assert.ok(!pending.limitRecovery?.dispatchedAt);
+    assert.deepEqual(h.calls(), []);
+  });
+}
+
+test('an exhausted Opus window does not block Sonnet with a positive fraction left', async t => {
+  const h = await host(t);
+  await h.settings(true, {claude:'sonnet'});
+  h.limits({five_hour:{utilization:50},seven_day_sonnet:{utilization:100,utilization_precise:99.96},seven_day_opus:{utilization:100}});
+  const links = await h.classic('connections?details=yes&refresh=yes');
+  const remaining = links.find(a => a.id === 'claude').quota[1].remaining;
+  assert.ok(Math.abs(remaining - 0.04) < 1e-8);
+  const id = await h.dispatch();
+  const room = await poll(h.classic,h.path,r => r.run?.id === id && r.run.status === 'done');
+  assert.equal(h.calls().length, 1);
+  assert.ok(!room.limitRecovery?.dispatchedAt);
+});
+
+test('an interrupted quota error alone cannot resume on an unchanged positive report', async t => {
+  const h = await host(t);
+  await h.settings(true);
+  h.restore();
+  await h.classic('connections?details=yes&refresh=yes');
+  writeFileSync(join(h.home, 'pause-once'), '1');
+  writeFileSync(join(h.home, 'no-limit'), '1');
+  const id = await h.dispatch('@클로 문서를 검토해 줘');
+  await poll(h.classic, h.path, r => r.run?.id === id && r.run.status === 'error');
+  await delay(1300);
+  assert.equal((await h.classic(h.path)).run.id, id);
+  assert.equal(h.calls().length, 1);
+});
+
+test('both originally exhausted windows must recover before a single automatic send', async t => {
+  const h = await host(t);
+  await h.settings(true, {claude:'sonnet'});
+  h.limits({five_hour:{utilization:100}, seven_day:{utilization:100}, seven_day_opus:{utilization:100}});
+  await h.classic('connections?details=yes&refresh=yes');
+  h.limits({seven_day:{utilization:50},limits:[
+    {kind:'weekly_all',percent:50}, {kind:'session',percent:92}, {kind:'seven_day_opus',percent:100},
+  ]});
+  const id = await h.dispatch();
+  const done = await poll(h.classic,h.path,r => r.run?.id !== id && r.run.status === 'done');
+  assert.equal(done.limitRecovery.runId, id);
+  assert.equal(h.calls().length, 1);
+  assert.doesNotMatch(JSON.stringify(done), /quotaEvidence|quotaIdentity|first@example.org/);
 });

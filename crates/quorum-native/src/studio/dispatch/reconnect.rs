@@ -65,10 +65,8 @@ fn candidate<'a>(room: &'a Value, index: usize, reason: &str) -> Option<&'a str>
             && step["result"].is_null()
             && step["taskId"].is_string()
             && run["steeringCount"].as_u64().unwrap_or(0) == 0
-            && ![&run["text"], &step["instruction"], &step["title"]]
-                .into_iter()
-                .filter_map(Value::as_str)
-                .any(workflow::has_deploy_intent)
+            && step["scope"] == "workspace"
+            && run["pushRequested"] != true
             && room["tasks"].as_array().is_some_and(|tasks| {
                 tasks.iter().any(|t| {
                     t["id"] == step["taskId"]
@@ -285,10 +283,10 @@ mod tests {
         let room = json!({"tasks":[{"id":"t","agent":"codex","status":"running","workflowId":"b"}],
             "nativeRun":{"batch":"b","workflowId":"b","status":"running","mode":"team","classic":true,
                 "write":true,"text":"검색 수정","attachments":[],"verifyCommand":"cargo test",
-                "steps":[{"agent":"codex","role":"work","write":true,"status":"running","taskId":"t"}]}});
+                "steps":[{"agent":"codex","role":"work","scope":"workspace","write":true,"status":"running","taskId":"t"}]}});
         assert_eq!(candidate(&room, 0, "SILENT_STALL"), Some("codex"));
         for (k, v) in [
-            ("text", json!("구현하고 dev 배포까지 해줘")),
+            ("pushRequested", json!(true)),
             ("steeringCount", json!(1)),
             ("mode", json!("ship")),
             ("workflowId", json!("prior")),
@@ -304,7 +302,8 @@ mod tests {
             ("partialText", json!("part")),
             ("role", json!("review")),
             ("taskId", json!("other")),
-            ("instruction", json!("deploy to staging")),
+            ("scope", json!("external")),
+            ("scope", Value::Null),
         ] {
             let mut r = room.clone();
             r["nativeRun"]["steps"][0][k] = v;

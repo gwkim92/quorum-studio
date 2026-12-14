@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { claudeArgs, codexConfigArgs, extractAntiEditPaths, isAllowedAntiEditPath } from '../lib/providers.js';
 import { openStore } from '../lib/store.js';
 import { createCollaboration } from '../lib/collaboration.js';
-import { createShellService } from '../lib/command-policy.js';
+import { classifyCommand, createShellService, scrubbedEnv } from '../lib/command-policy.js';
 import { createDaemonService } from '../lib/daemon-service.js';
 
 const until = async (fn, ms = 4000) => {
@@ -24,6 +24,11 @@ test('claudeArgs and codexConfigArgs switch cleanly between safe sandbox and ful
   const safeClaude = claudeArgs({ writable: true, allowTestShell: false, fullAccess: false });
   assert.equal(safeClaude[safeClaude.indexOf('--permission-mode') + 1], 'acceptEdits');
   assert.ok(!safeClaude[safeClaude.indexOf('--tools') + 1].includes('Bash'));
+
+  const localClaude = claudeArgs({ writable: true, allowTestShell: true, fullAccess: false, workspaceOnly: true });
+  assert.ok(localClaude.includes('--strict-mcp-config'));
+  assert.ok(!localClaude[localClaude.indexOf('--tools') + 1].includes('Bash'));
+  assert.ok(!localClaude.includes('bypassPermissions'));
 
   const fullClaude = claudeArgs({ writable: true, allowTestShell: false, fullAccess: true });
   assert.equal(fullClaude[fullClaude.indexOf('--permission-mode') + 1], 'bypassPermissions');
@@ -41,6 +46,20 @@ test('claudeArgs and codexConfigArgs switch cleanly between safe sandbox and ful
   assert.ok(fullCodex.includes('sandbox_mode="danger-full-access"'));
   assert.ok(fullCodex.includes('shell_environment_policy.inherit="all"'));
   assert.ok(!fullCodex.some(arg => arg.includes('permissions.hablyu_local')));
+});
+
+test('workspace checks keep local test commands but exclude GitHub access and inherited credentials', () => {
+  const local = { workspaceOnly: true };
+  assert.equal(classifyCommand('npm test', local).decision, 'allow');
+  assert.equal(classifyCommand('git status', local).decision, 'allow');
+  assert.equal(classifyCommand('git push', local).decision, 'block');
+  assert.equal(classifyCommand('git status && gh run list', local).decision, 'block');
+  const parent = { GH_TOKEN: 'a', GITHUB_TOKEN: 'b', SSH_AUTH_SOCK: '/test', PATH: '/usr/bin' };
+  const child = scrubbedEnv(parent, true);
+  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']) assert.equal(child[key], undefined);
+  assert.equal(child.GH_CONFIG_DIR, '/dev/null');
+  assert.equal(child.PATH, parent.PATH);
+  assert.deepEqual(scrubbedEnv(parent), parent);
 });
 
 test('room fullAccess auto-approves non-blocked shell & daemon calls while keeping catastrophic command blocks', async t => {

@@ -41,7 +41,8 @@
   - **Architecture Verification (`/arch`)**: Stress-tests scalability, failure modes, and operational complexity into an actionable ADR decision.
   - **Spec / PRD Red-Team (`/redteam`)**: Aggressively attacks ambiguities, hidden assumptions, and failure scenarios before implementation.
   - **One-Click Autopilot (`/ship`)**: Chains **implement → cross-model review (`SHIP_VERDICT PASS/FIX`) → auto-fix → auto-verify** and records a persistent `ship` artifact in one run.
-  - **CI Failure Auto-Heal (`/heal-ci`)**: Fetches the latest failed GitHub Actions log for the current branch using the room's configured `ghAccount`, diagnoses root cause, applies the fix, and verifies locally (`ci-heal` artifact).
+  - **CI repair** uses `/heal-ci` to check the current branch and commit across workflows and verify repairs locally. Request a push with `/heal-ci --push` as the first option. Only the initial repair step can use this grant, with full access and a matching remote, branch and commit.
+  - Automatic jobs and CI repairs without push authorization keep file editing and local checks within the workspace. Direct work mode retains the room's configured permissions. Use a trusted project because verification can run its build scripts.
 - **Zero-Friction Remote Access (QR Pairing + Cloudflare / Tailscale)**
   - One-click QR pairing for mobile browsers/PWAs with auto-installed `cloudflared`, optional custom-domain Named Tunnel, DNS & HTTPS edge readiness verification before exposing the QR, Cloudflare `429` smart backoff, and 180-day signed device sessions.
 - **Unified 3-Agent MCP Registry (`공용 MCP`) & Per-Room GitHub (`gh`) Accounts**
@@ -68,7 +69,8 @@
   - **에이전트 세부 계획** displays checklist events from Codex, Claude Code and Antigravity when available. The provider checklist is separate from the workflow completion count.
   - The activity panel shows work, model waits, approval requests, delayed responses (90 seconds) and prolonged silence (four minutes). Approval waits are excluded. A fresh signal clears the warning.
   - A silent initial connection gets one retry after four minutes. Quorum avoids replaying work after output or tool activity, during approvals, or after a user stop.
-  - Planned verification steps require a concrete observation and an explicit `VERIFY_VERDICT PASS` in the result message. Missing or contradictory evidence keeps dependent steps waiting, including on retry. This validates the agent report. Use `verifyCommand` for an independent executable check.
+  - The standalone Rust host requires a structured post-edit verdict with one status and observation for each required step. A configured verification command must also succeed in the current run. See the [Rust host guide](docs/rust-migration.md).
+  - On the Node host, planned verification steps require a concrete observation and an explicit `VERIFY_VERDICT PASS` in the result message. Missing or contradictory evidence keeps dependent steps waiting, including on retry. This validates the agent report. Use `verifyCommand` for an independent executable check.
   - A scoped repair invalidates prior checks downstream of its writer. Repairs from a failed command or cross-review refresh all completed verification steps in the plan. Completed implementation steps are retained.
   - A verification step can report `VERIFY_VERDICT FIX` to request one scoped repair and a fresh check. A configured verification command adds a final step. If it fails, resume the plan to retry that check.
   - With automatic memory enabled, Quorum stores up to eight local handoffs per room and supplies recent milestones and saved notes to other sessions with the same workspace path.

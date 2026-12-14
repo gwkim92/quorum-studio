@@ -1469,7 +1469,7 @@ server.on('request', async (req, res) => {
       const input = await body(req);
       const denial = sessionPolicy.message(messageFacts(input, consensusPresetIds));
       if (denial) throw errorWith(400, messageErrors[denial]);
-      const { text, mode = 'auto', preset, taskId, fromRoom, computerUse, worktree, attachments } = input;
+      const { text, mode = 'auto', preset, taskId, fromRoom, computerUse, worktree, attachments, planSelection } = input;
       if (computerUse === true && !room.computerUse) await requireStepUp(remoteDevice, 'computerUse');
       let resolvedAttachments;
       let attachmentDir;
@@ -1504,6 +1504,9 @@ server.on('request', async (req, res) => {
         effectivePreset = builtInSlash.preset;
         effectiveText = builtInSlash.bodyText;
       } else if (autopilotSlash) {
+        if (autopilotSlash.mode === 'heal-ci' && ['discuss', 'plan', 'consensus'].includes(mode)) {
+          throw errorWith(400, 'CI 수리는 자동 또는 작업 모드에서 요청하세요.');
+        }
         effectiveMode = autopilotSlash.mode;
         effectiveText = autopilotSlash.text;
       } else if (!room.demo && room.workspace && !taskId && typeof text === 'string' && text.trim().startsWith('/')) {
@@ -1525,14 +1528,25 @@ server.on('request', async (req, res) => {
       }) : auto && usesCoordinator(room, { taskId, mentioned: mentions }) ? 'coordinator'
         : !effectiveComputerUse && !taskId && (effectiveMode === 'discuss' || auto) ? 'continuation' : 'direct';
       if (entry === 'coordinator') {
-        const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir });
+        const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir, planSelection });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
       const followup = entry === 'continuation' ? resolveContinuation(room, effectiveText, sessionPolicy) : null;
-      const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
+      // 프로젝트 명령이 자동 모드를 작업 모드로 바꿔도 사용자가 직접 선택한 작업 권한을 부여하지 않습니다.
+      const automaticRequest = auto || (mode === 'auto' && !autopilotSlash && ['work', 'team', 'plan'].includes(effectiveMode));
+      const autoInfo = automaticRequest ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
+      // 한 명을 지목하거나 협업 질문에 답하면 진행자 판단을 거치지 않습니다.
+      // 자동 모드에서는 이 경로도 계획 승인 없이 변경을 시작할 수 없습니다.
+      function checkPendingPlan(nextMode) {
+        if (automaticRequest && !taskId && !room.demo && (room.plan?.status === 'pending' || planSelection !== undefined) &&
+            ['work', 'team', 'plan'].includes(nextMode)) {
+          throw errorWith(409, '검토할 계획을 먼저 확인하세요. 실행할 작업을 선택하거나 계획을 닫은 뒤 다시 보내세요.');
+        }
+      }
       if (followup && (effectiveMode === 'discuss' || writeBlocked(effectiveText))) followup.mode = 'discuss';
       if (followup) {
+        checkPendingPlan(followup.mode);
         if (followup.ambiguous) {
           const error = followup.taskIds.length ? '어떤 작업을 이어갈까요?' : '이어갈 작업 세션을 찾지 못했습니다.';
           return json(res, 409, { error, continuation: { taskIds: followup.taskIds, mode: followup.mode } });
@@ -1557,7 +1571,9 @@ server.on('request', async (req, res) => {
       if (resumingTeam && worktree !== undefined && checkout !== (savedWorktree || room.workspace)) {
         throw errorWith(409, '원래 작업 사본에서 협업을 이어갑니다.');
       }
-      const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse: effectiveComputerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir, ...autoInfo });
+      checkPendingPlan(actualMode);
+      const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: actualMode, preset: effectivePreset, taskId, fromRoom, computerUse: effectiveComputerUse, worktree: checkout, attachments: resolvedAttachments, attachmentDir,
+        pushRequested: isDirectLocal && autopilotSlash?.pushRequested === true, ...autoInfo });
       return json(res, 202, { runId, mode: actualMode, ...(effectivePreset && { preset: effectivePreset }), ...(auto && { requestedMode: 'auto' }) });
     }
     if (req.method === 'POST' && action === 'approve-plan') {

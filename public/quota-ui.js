@@ -21,6 +21,10 @@ export function contextSummary(ctx) {
   return { text, percent, level, title };
 }
 
+export function formatRemaining(remaining, quantity) {
+  return remaining > 0 && remaining < 0.1 ? '0.1% 미만' : quantity.format(remaining) + '%';
+}
+
 export function renderQuota(link, person, { checking, node, quantity, shortDate }) {
   const panels = node('div', 'quota-panels');
   const quotas = link?.quota || [];
@@ -46,7 +50,7 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
         }
         if (quota.label) labelWrap.append(node('span', '', quota.label));
         info.append(labelWrap);
-        const state = quota.disabled ? '사용 불가' : quantity.format(quota.remaining) + '% 남음';
+        const state = quota.disabled ? '사용 불가' : formatRemaining(pct, quantity) + ' 남음';
         const stateEl = node('strong', 'quota-pct is-' + level, state);
         info.append(stateEl);
         row.append(info);

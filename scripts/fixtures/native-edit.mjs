@@ -22,7 +22,7 @@ if(plan) result=JSON.stringify({
   summary:'작업 범위를 확인한 뒤 수정합니다.',
   tasks:[
     {stepId:'inspect',agent:'claude',title:'변경 범위 확인',instruction:'기존 파일 확인',write:false,dependsOn:[]},
-    {stepId:'edit',agent:'claude',title:'파일 수정',instruction:'요청한 파일만 편집',write:true,dependsOn:['inspect']},
+    {stepId:'edit',agent:'claude',title:'파일 수정',instruction:'요청한 파일만 편집',scope:'workspace',write:true,dependsOn:['inspect']},
   ],reviewer:'claude',
 });
 else if(write){
@@ -32,6 +32,8 @@ else if(write){
   result='파일을 수정했습니다.';
 }else if(review){
   if(existsSync(join(home,'change-review')))writeFileSync('extra.txt','changed during review');
-  result='파일 내용을 직접 확인했습니다.\nVERIFY_VERDICT PASS';
+  const schema=JSON.parse(process.argv[process.argv.indexOf('--json-schema')+1]);
+  const checks=schema.properties.checks.items.properties.id.enum.map(id=>({id,status:'passed',evidence:'edited file'}));
+  result=JSON.stringify({message:'파일 내용을 직접 확인했습니다.',verdict:'PASS',checks});
 }
 console.log(JSON.stringify({type:'result',result}));

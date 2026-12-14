@@ -40,11 +40,11 @@ case "$*" in
       exec /bin/sleep 300
     fi
     echo "edit" >> output.txt
-    printf '%s\n' '{"type":"result","session_id":"work","result":"변경 완료"}'
+    printf '%s\n' '{"type":"result","session_id":"work","structured_output":{"message":"변경 완료","status":"done","reason":"none","need":""}}'
     ;;
   *Read,Glob,Grep*)
     /bin/cat >/dev/null
-    printf '%s\n' '{"type":"result","session_id":"review","result":"파일 확인 완료\nVERIFY_VERDICT PASS"}'
+    printf '%s\n' '{"type":"result","session_id":"review","structured_output":{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}}'
     ;;
   *) exit 2;;
 esac

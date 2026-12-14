@@ -399,6 +399,9 @@ impl Gate {
             let step = &n["steps"][self.index];
             match key {
                 "userAction" => (),
+                "fullAccess" | "computerUse" if workflow::workspace_only(n, step) => {
+                    return Err("PERMISSION_REQUIRED");
+                }
                 "testShell" | "fullAccess"
                     if !n["mcp"].is_string() && n["selectedWorktree"].is_null() => {}
                 "computerUse"
@@ -441,6 +444,11 @@ impl Gate {
             let n = &r["nativeRun"];
             let step = &n["steps"][self.index];
             let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
+            if command && why.is_none() && workflow::workspace_only(n, step) {
+                // The restricted terminal path already admits known checks.
+                // No arbitrary command or background service can be promoted.
+                return Err("PERMISSION_REQUIRED");
+            }
             // A provider's own shell uses the same local, step-scoped grant
             // as the managed terminal. Never reuse a previous one-shot reply.
             // Browser launches and capability changes still need confirmation.

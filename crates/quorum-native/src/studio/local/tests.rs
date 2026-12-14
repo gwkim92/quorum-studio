@@ -386,3 +386,94 @@ async fn room_gh_only_binds_the_selected_account_to_the_approved_read() {
         Err("TERMINAL_BLOCKED")
     );
 }
+
+#[tokio::test]
+async fn automatic_writer_cannot_expand_the_check_relay_or_request_full_access() {
+    let (_tmp, app, project, mut run) = fixture();
+    run["requestedMode"] = json!("auto");
+    let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":true});
+    run["nativeAccess"] = grant.clone();
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["nativeRun"] = run.clone();
+        room["nativeClassicAccess"] = grant;
+    }
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    assert!(
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "quorum_run_command")
+    );
+    assert!(!tools.to_string().contains("quorum_daemon"));
+    for (name, args) in [
+        (
+            "quorum_run_command",
+            json!({"command":"git push origin main"}),
+        ),
+        (
+            "quorum_run_command",
+            json!({"command":"npm test && git push"}),
+        ),
+        ("quorum_daemon_start", json!({"command":"npm run dev"})),
+        (
+            "quorum_request_permission",
+            json!({"capability":"fullAccess","why":"testing"}),
+        ),
+        (
+            "quorum_request_permission",
+            json!({"capability":"computerUse","why":"testing"}),
+        ),
+    ] {
+        assert_eq!(
+            local.call("one", name, &args).await,
+            Err("PERMISSION_REQUIRED")
+        );
+    }
+}
+
+#[tokio::test]
+async fn renewed_check_runs_only_in_the_confirmed_step_and_reports_the_exit_code() {
+    let (_tmp, app, project, mut run) = fixture();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname='sample'\nversion='0.0.1'\nedition='2021'\n[lib]\npath='lib.rs'",
+    )
+    .unwrap();
+    std::fs::write(project.join("lib.rs"), "pub fn valid() {}").unwrap();
+    run["requestedMode"] = json!("auto");
+    run["retry"] = json!(true);
+    run["steps"][0]["taskId"] = json!("retry");
+    run["retryScope"] = json!({"taskId":"retry","key":"allowTestShell"});
+    let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":true});
+    run["nativeAccess"] = grant.clone();
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["nativeRun"] = run.clone();
+        room["nativeClassicAccess"] = grant;
+    }
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.tools().as_array().unwrap().len(), 1);
+    let args = json!({"command":"cargo check"});
+    let result = local
+        .call("one", "quorum_run_command", &args)
+        .await
+        .unwrap();
+    let report: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["exitCode"], 0);
+    assert!(report["stdout"].is_null());
+    app.lock().unwrap().data["rooms"][0]["nativeRun"]["retryScope"]["taskId"] = json!("different");
+    assert_eq!(
+        local.call("one", "quorum_run_command", &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+}

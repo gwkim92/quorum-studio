@@ -102,7 +102,7 @@ test('automatic planning keeps usage on each attempt and retry cannot inherit an
     "const {readFileSync,existsSync}=require('node:fs');",
     "if(require('node:path').dirname(process.argv[1])!==process.env.HOME || !existsSync('.fixture')) process.exit(2);",
     'readFileSync(0);',
-    "console.log(JSON.stringify({type:'result',result:'재검토를 마쳤습니다.\\nVERIFY_VERDICT PASS'}));",
+    `console.log(JSON.stringify({type:'result',structured_output:{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}}));`,
   ].join('\n'));
   await api(path+'retry',{runId,write:true});
   const done = await until(r=>r.run?.status!=='running');
