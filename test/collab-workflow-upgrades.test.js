@@ -426,6 +426,11 @@ test('Part D: deploy intent injects pre-deploy commit/merge/cleanup instructions
       }
       if (opts.stage === 'work') {
         workPrompts.push(opts.prompt);
+        if (opts.taskPhase === 'verify') {
+          const merged = await git(opts.cwd, 'show', 'HEAD:m.js');
+          assert.equal(merged, 'export const m = 1;\n');
+          return 'HEAD의 m.js에서 병합된 m = 1 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+        }
         return JSON.stringify({ message: '배포 완료', status: 'done' });
       }
       return 'ok';
@@ -442,9 +447,13 @@ test('Part D: deploy intent injects pre-deploy commit/merge/cleanup instructions
   collab.start(room, { text: '지금 dev 배포해줘', mode: 'auto', requestedMode: 'auto' });
   await waitUntil(() => !collab.isActive(room.id));
 
-  assert.equal(workPrompts.length, 1);
+  assert.equal(room.run.status, 'done');
+  assert.equal(workPrompts.length, 2);
   assert.match(workPrompts[0], /\[배포 직전 필수 절차\]/);
   assert.match(workPrompts[0], /커밋하고.*병합\(merge\).*워크트리/);
+  assert.doesNotMatch(workPrompts[1], /\[배포 직전 필수 절차\]/);
+  assert.match(workPrompts[1], /외부로 전송·배포하지 마세요/);
+  assert.equal(room.tasks.at(-1).phase, 'verify');
 
   assert.equal(existsSync(join(repoDir, '.worktrees/merged-wt')), false, '병합 완료된 깨끗한 워크트리는 자동 삭제된다');
   assert.equal(existsSync(join(repoDir, '.worktrees/unmerged-wt')), true, '미병합 워크트리는 보존된다');
@@ -551,6 +560,11 @@ test('Cross-room write isolation: concurrent second write room auto-isolates in 
           consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
         });
       }
+      if (opts.taskPhase === 'verify') {
+        cwds.verifyB = opts.cwd;
+        assert.equal(await readFile(join(opts.cwd, 'b-room.js'), 'utf8'), 'export const b = 2;\n');
+        return '격리 사본의 b-room.js에서 b = 2 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+      }
       if (opts.writable) {
         if (opts.request.includes('방 A')) {
           cwds.A = opts.cwd;
@@ -595,6 +609,7 @@ test('Cross-room write isolation: concurrent second write room auto-isolates in 
   releaseB();
   await waitUntil(() => !collab.isActive(roomB.id));
   assert.equal(roomB.run.status, 'done');
+  assert.equal(cwds.verifyB, cwds.B, '검증은 병합 전의 같은 작업 사본에서 진행한다');
   assert.equal(existsSync(join(repoDir, 'b-room.js')), true, '앞선 방 종료 후 격리 작업 사본이 자동 병합·반영된다');
   assert.equal(roomB.run.worktree, undefined, '자동 병합 후 run.worktree 참조가 정리된다');
   const wtList = await git(repoDir, 'worktree', 'list', '--porcelain');
@@ -768,6 +783,12 @@ test('Shared quota limit + no auto-switch + cross-room peer handoff (discuss, wo
       if (opts.stage === 'consult') {
         return JSON.stringify({ message: `${id} 의견 분석`, questions: [] });
       }
+      if (opts.taskPhase === 'verify') {
+        const writer = roomB.tasks.find(task => task.phase !== 'verify').agent;
+        assert.notEqual(writer, 'claude');
+        assert.equal(await readFile(join(opts.cwd, 'shared.js'), 'utf8'), `export const by = ${JSON.stringify(writer)};\n`);
+        return `shared.js에서 인계 담당자 ${writer} 일치 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done`;
+      }
       if (opts.writable) {
         await writeFile(join(opts.cwd, 'shared.js'), `export const by = ${JSON.stringify(id)};\n`);
         return JSON.stringify({ message: `${id} 인계 구현 완료`, status: 'done' });
@@ -807,6 +828,8 @@ test('Shared quota limit + no auto-switch + cross-room peer handoff (discuss, wo
   assert.equal(claudeCalls, callsAfterRoomA);
   assert.equal(roomB.run.status, 'done');
   assert.equal(existsSync(join(repoDir, 'shared.js')), true);
+  assert.equal(roomB.tasks.at(-1).phase, 'verify');
+  assert.notEqual(roomB.tasks.at(-1).agent, 'claude');
 
   // 3) Manual profile switch to 7cc4d74b unblocks claude immediately without auto-switching
   activeClaudeProfile = '7cc4d74b';

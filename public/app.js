@@ -13,7 +13,7 @@ import {
 import { contextSummary, formatTokens, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
-import { createComposerExtras } from './composer-extras.js';
+import { commandBodyStart, composerCommands, composerRequest, createComposerExtras } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
@@ -27,7 +27,7 @@ import {
 } from './billing-ui.js';
 import { createAccountController } from './account-ui.js';
 import { formatCapabilitiesSummary } from './diagnostics-ui.js';
-import { createCitationsController, formatOutgoingWithCitations } from './citations-ui.js';
+import { createCitationsController } from './citations-ui.js';
 import { createDiffReviewController, isTestFilePath } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
@@ -92,18 +92,6 @@ const activityPhases = {
   'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', 'steer-followup': '개입 반영', summary: '결과 정리', conclude: '결론',
   'consensus-draft': '독립 분석', 'consensus-critique': '교차 반박', 'consensus-synthesize': '정족수 판정',
 };
-const quorumPresetHints = {
-  general: '정족수 합의 모드: 3개 AI가 독립 분석 → 교차 반박 → 찬성·반대 투표로 판정합니다.',
-  review: '코드 · Diff 리뷰 정족수: 현재 Git 변경분과 코드를 보안/버그 관점으로 교차 판정합니다.',
-  architecture: '아키텍처 설계 검증: 확장성·장애·운영 관점 반박 후 결정안(ADR)을 도출합니다.',
-  redteam: '기획서 레드팀 모드: 모호함과 실패 시나리오를 집중 공격해 리스크를 검증합니다.',
-};
-const quorumStarters = {
-  review: '현재 변경된 Git Diff를 리뷰하고 머지 가능 여부를 판정해 주세요.',
-  architecture: '제안하는 아키텍처의 확장성, 장애 포인트, 더 단순한 대안을 검증해 주세요: ',
-  redteam: '아래 기획/스펙의 모호함과 실패 시나리오를 레드팀 관점으로 공격해 주세요: ',
-  general: '다음 주제에 대해 3-AI 정족수 합의 판정을 내려 주세요: ',
-};
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
 const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', review: '확인 필요' };
@@ -141,7 +129,6 @@ let memoryRoomId = '';
 let composerTaskId = '';
 let studioTab = 'tasks';
 let compacting = false;
-let activeConsensusPreset = '';
 let taskFilter = 'all';
 let splitTaskId = '';
 let selectedRunId = '';
@@ -162,7 +149,6 @@ let inlinePlanEditing = false;
 let inlinePlanDrafts = new Map();
 let taskRetrying = false;
 let composerError = '';
-let noticedTeamQuestion;
 let knownServerVersion = '';
 let lastStreamBeat = 0;
 let lastRecoverAt = 0;
@@ -292,6 +278,10 @@ function renderStatusParts(element, parts, held = false) {
   const key = JSON.stringify([list, held]);
   if (element.dataset.parts === key) return;
   element.dataset.parts = key;
+  if (!list.length) {
+    element.replaceChildren();
+    return;
+  }
   const pieces = list.flatMap((part, index) => {
     const piece = part.error ? node('span', 'status-failure', part.text) : document.createTextNode(part.text);
     return index ? [' · ', piece] : [piece];
@@ -2736,7 +2726,7 @@ function renderSplitTask(force = false) {
   $('split-retry-task').textContent = task.workflowId ? '남은 단계 이어서 실행' : '다시 시도';
   $('split-resolve-task').hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   $('split-resolve-task').disabled = taskRetrying || sending || running();
-  $('split-task-write-label').hidden = !room.demo && !room.workspace;
+  renderTaskReadOnly('split-task', task);
   const thisTaskRunning = isTaskRunning(room.run, task);
   renderComputerOption('split-task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
@@ -2796,7 +2786,7 @@ function renderTask(force = false) {
   $('retry-task').textContent = task.workflowId ? '남은 단계 이어서 실행' : '다시 시도';
   $('resolve-task').hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   $('resolve-task').disabled = taskRetrying || sending || running();
-  $('task-write-label').hidden = !room.demo && !room.workspace;
+  renderTaskReadOnly('task', task);
   const thisTaskRunning = isTaskRunning(room.run, task);
   const computer = renderComputerOption('task-computer-use', !room.demo,
     Boolean(thisTaskRunning && room.run.computerUse));
@@ -2823,6 +2813,22 @@ function renderTask(force = false) {
   }
 }
 
+// 같은 과제의 초안이 세 입력창에 공유되므로 읽기 전용 선택도 같은 범위에 유지합니다.
+const readOnlyTasks = new Map();
+const taskReadOnlyKey = id => 'quorum:task-readonly:' + draftScope(room.id, id);
+function readOnlyTask(id) {
+  if (!room || !id) return false;
+  const key = taskReadOnlyKey(id);
+  if (!readOnlyTasks.has(key)) {
+    try { readOnlyTasks.set(key, localStorage.getItem(key) === '1'); } catch {}
+  }
+  return readOnlyTasks.get(key) === true;
+}
+function renderTaskReadOnly(prefix, task) {
+  $(prefix + '-readonly-label').hidden = !task || (!room.demo && !room.workspace);
+  $(prefix + '-readonly').checked = readOnlyTask(task?.id);
+}
+
 function renderTargets(task) {
   const select = $('target-task');
   const tasks = room?.tasks || [];
@@ -2845,6 +2851,7 @@ function renderTargets(task) {
   $('open-target-task').hidden = !task;
   $('clear-target-task').hidden = !task;
   $('mentions').hidden = Boolean(task);
+  renderTaskReadOnly('target', task);
   $('draft').placeholder = draftPlaceholder({ agentName: task ? people[task.agent].name : '', narrow: narrowScreen.matches });
 }
 
@@ -2854,7 +2861,10 @@ function renderWorktrees(modeValue, task) {
   const worktrees = gitInfo?.worktrees || [];
   const eligible = Boolean(room && !room.demo && !task && modeValue === 'team' && worktrees.length > 1);
   picker.hidden = !eligible;
-  if (!eligible) return;
+  if (!eligible) {
+    select.value = '';
+    return;
+  }
   const sig = JSON.stringify(worktrees.map(w => [w.path, w.branch]));
   if (select.dataset.signature !== sig) {
     select.dataset.signature = sig;
@@ -2870,11 +2880,37 @@ function renderWorktrees(modeValue, task) {
   }
 }
 
-// 폴더 없는 방에서 협업·계획·작업이 꺼진 이유입니다(모드 안내와 꺼진 모드 버튼의 title에 씁니다).
-const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다.';
-// 작업을 보낼 대상으로 고른 때 협업·계획이 꺼진 이유입니다(꺼진 모드 버튼의 title). 390px에서는 그 버튼이 화면에서 빠지고
-// 화면 읽기 프로그램에만 남으므로, 꺼짐과 함께 이 설명이 읽힙니다(5차 D).
-const taskModeHint = '작업 세션에 보낼 때는 쓸 수 없습니다. 공용으로 바꾸면 고를 수 있습니다.';
+const folderHint = '파일을 수정하거나 테스트하려면 프로젝트 폴더를 지정하세요.';
+const roomCommands = () => memoryRoomId === room?.id ? roomMemory?.commands || [] : [];
+
+function prefillCommand(name) {
+  if (!room || running() || sending || awaitingRun()) return;
+  if (composerTaskId) selectTarget('');
+  const draft = $('draft');
+  const start = commandBodyStart(draft.value, composerCommands(room, roomCommands()));
+  draft.value = '/' + name + ' ' + draft.value.slice(start);
+  draft.focus();
+  draft.setSelectionRange(draft.value.length, draft.value.length);
+  draft.dispatchEvent(new Event('input'));
+}
+
+function renderRequestTools(task) {
+  const needsWorkspace = Boolean(room && !room.demo && !room.workspace);
+  const waitingForTeamAnswer = room?.run?.mode === 'team' && room.run.awaitingReply;
+  const readOnly = readOnlyTask(task?.id);
+  const request = composerRequest($('draft').value, { room, taskId: task?.id, commands: roomCommands(), readOnly });
+  renderWorktrees(request.mode, task);
+  const computerActive = Boolean(running() && room.run.computerUse);
+  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && request.allowComputer), computerActive);
+  const hint = needsWorkspace ? folderHint
+    : readOnly ? '읽기 전용 · + 메뉴에서 변경'
+    : request.hint || (waitingForTeamAnswer && !task ? '질문에 답하면 원래 협업 작업을 이어갑니다.'
+      : computer ? '전용 브라우저를 사용합니다.'
+      : task ? '이 작업 세션에서 이어갑니다.'
+      : !room?.run ? t('composer.shortcuts') : '');
+  statusText($('composer-hint'), hint);
+  $('set-folder').hidden = !needsWorkspace;
+}
 
 function renderComposer() {
   const task = taskById(composerTaskId);
@@ -2895,7 +2931,9 @@ function renderComposer() {
     statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지 첨부');
   }
   const isRunningNow = running();
-  $('send').disabled = !room || sending || isRunningNow || awaitingRun() || uploadingAttachment;
+  const busy = !room || sending || isRunningNow || awaitingRun();
+  $('show-commands').disabled = busy;
+  $('send').disabled = busy || uploadingAttachment;
   $('stop').hidden = !isRunningNow;
   $('stop').disabled = room?.run?.status === 'stopping';
   const steerBtn = $('steer');
@@ -2903,91 +2941,7 @@ function renderComposer() {
     steerBtn.hidden = !(isRunningNow && !room?.demo);
     steerBtn.disabled = sending || !$('draft').value.trim();
   }
-  const mode = $('mode');
-  const needsWorkspace = Boolean(room && !room.demo && !room.workspace);
-  const waitingForTeamAnswer = room?.run?.mode === 'team' && room.run.awaitingReply ? room.run.id : undefined;
-  if (waitingForTeamAnswer && waitingForTeamAnswer !== noticedTeamQuestion && !task && !needsWorkspace && mode.value === 'discuss') {
-    mode.value = 'team';
-  }
-  noticedTeamQuestion = waitingForTeamAnswer;
-  mode.querySelector('[value="plan"]').disabled = Boolean(task) || needsWorkspace || room?.plan?.status === 'pending';
-  mode.querySelector('[value="team"]').disabled = Boolean(task) || needsWorkspace;
-  const workOption = mode.querySelector('[value="work"]');
-  workOption.disabled = needsWorkspace;
-  statusText(workOption, task ? '작업 이어가기' : '새 작업');
-  if (mode.selectedOptions[0]?.disabled) mode.value = 'auto';
-
-  const consensusSelected = Boolean(activeConsensusPreset && !task);
-  $('composer')?.classList.toggle('is-consensus', consensusSelected);
-  for (const btn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
-    const opt = mode.querySelector(`[value="${btn.dataset.mode}"]`);
-    btn.disabled = Boolean(opt?.disabled);
-    btn.title = !btn.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
-    btn.classList.toggle('is-active', mode.value === btn.dataset.mode);
-    btn.setAttribute('aria-pressed', String(mode.value === btn.dataset.mode));
-    if (consensusSelected) {
-      btn.classList.remove('is-active');
-      btn.setAttribute('aria-pressed', 'false');
-    }
-    if (btn.dataset.mode === 'work') statusText(btn, task ? '이어가기' : '작업');
-  }
-
-  // 좁은 화면의 접은 모드 버튼과 아래 시트(자동 방식): 칸과 같은 선택·꺼짐을 따릅니다. 시트 설명은 아래 hints의 공용 문구입니다.
-  const shortNames = { auto: '자동', discuss: '논의', team: '협업', plan: '계획', work: task ? '이어가기' : '작업' };
-  const presetShortNames = { general: '합의', review: '리뷰', architecture: '설계', redteam: '레드팀' };
-  const activeShortLabel = consensusSelected
-    ? (presetShortNames[activeConsensusPreset] || '합의')
-    : shortNames[mode.value];
-  statusText($('mode-menu-current'), activeShortLabel);
-  $('mode-menu-trigger').setAttribute('aria-label', '실행 방식: ' + activeShortLabel);
-  for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
-    const opt = mode.querySelector(`[value="${item.dataset.mode}"]`);
-    item.disabled = Boolean(opt?.disabled);
-    item.title = !item.disabled ? '' : needsWorkspace ? folderHint : task ? taskModeHint : '';
-    item.setAttribute('aria-checked', String(!consensusSelected && mode.value === item.dataset.mode));
-  }
-
-  renderWorktrees(mode.value, task);
-
-  const busy = !room || sending || isRunningNow || awaitingRun();
-  const presetsBar = $('quorum-preset-bar');
-  if (presetsBar) {
-    presetsBar.hidden = Boolean(task);
-    for (const chip of presetsBar.querySelectorAll('.quorum-preset-chip')) {
-      const on = activeConsensusPreset === chip.dataset.quorumPreset;
-      chip.classList.toggle('is-active', on);
-      chip.setAttribute('aria-pressed', String(on));
-      chip.disabled = busy;
-    }
-  }
-  const emptyPresets = $('empty-presets');
-  if (emptyPresets) {
-    for (const card of emptyPresets.querySelectorAll('.empty-preset-card')) {
-      card.disabled = busy;
-    }
-  }
-  const computerActive = Boolean(running() && room.run.computerUse);
-  const computerModes = ['auto', 'discuss', 'team', 'work'];
-  const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && !activeConsensusPreset && computerModes.includes(mode.value)),
-    computerActive);
-  $('composer-tools-btn')?.classList.toggle('is-active', Boolean(room && !room.demo && room.computerUse));
-  const hints = {
-    auto: task ? '보낸 내용에 맞춰 답만 하거나 이 작업 세션에서 이어서 작업합니다.'
-      : waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.',
-    discuss: task ? '기존 작업 세션에서 파일 수정 없이 답합니다.'
-      : '진행자가 답하고 필요한 참여자를 부릅니다.',
-    team: waitingForTeamAnswer ? '질문에 답하면 원래 협업 작업을 이어갑니다.' : '세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.',
-    plan: '역할과 작업 범위를 정한 뒤 검토를 기다립니다.',
-    work: task ? '기존 작업 세션에서 파일을 수정할 수 있습니다.' : '담당자마다 새 작업 세션을 시작합니다.',
-  };
-  for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) statusText(item.querySelector('.mode-menu-hint'), hints[item.dataset.mode]);
-  $('mode-hint').textContent = activeConsensusPreset
-    ? quorumPresetHints[activeConsensusPreset] || hints.discuss
-    : computerActive ? '' : computer
-    ? '전용 브라우저 켜짐 — 끌 때까지 에이전트 전용 Chrome 창(독립 마우스)을 사용합니다.'
-    : needsWorkspace ? folderHint : hints[mode.value];
-  // 폴더 없는 방(S1): 꺼진 모드의 이유 바로 옆에서 설정을 열어 폴더를 지정합니다.
-  $('set-folder').hidden = $('mode-hint').textContent !== folderHint;
+  renderRequestTools(task);
   renderPermissionMenuExtras();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
@@ -4335,14 +4289,11 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       selectedRunId = '';
       selectedDiffPath = '';
       composerExtras.resetRoom();
-      activeConsensusPreset = '';
       gitInfo = null;
       $('worktree-select').dataset.signature = '';
       $('computer-use').checked = Boolean(!selected.demo && selected.computerUse);
       clearContinuation();
       $('draft').value = savedDraft(id);
-      $('mode').value = 'auto';
-      noticedTeamQuestion = undefined;
       togglePanel(null);
       if ($('task-dialog').open) $('task-dialog').close();
       for (const dialog of ['plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
@@ -4415,13 +4366,13 @@ function mention(id) {
 function selectTarget(id, focus = false) {
   if (!room || (id && !taskById(id))) return;
   if (composerTaskId !== id) {
+    composerExtras.hideMentionPopover();
     const input = $('draft');
     keepDraft(draftScope(room.id, composerTaskId), input.value);
     composerTaskId = id;
     $('computer-use').checked = Boolean(room && !room.demo && room.computerUse);
     clearContinuation();
     input.value = savedDraft(draftScope(room.id, id));
-    $('mode').value = 'auto';
     composerError = '';
     renderComposer();
   }
@@ -4437,7 +4388,6 @@ function openTaskSplit(id) {
   splitTaskId = id;
   $('split-task-draft').value = savedDraft(draftScope(room.id, id));
   fitDraft($('split-task-draft'));
-  $('split-task-write').checked = false;
   $('split-task-computer-use').checked = Boolean(room && !room.demo && room.computerUse);
   $('split-task-error').textContent = '';
   setStudioTab('tasks');
@@ -4453,7 +4403,6 @@ function showTask(id, trigger, pastStatus) {
   taskReturnFocus = trigger;
   $('task-draft').value = savedDraft(draftScope(room.id, id));
   fitDraft($('task-draft'));
-  $('task-write').checked = false;
   $('task-computer-use').checked = Boolean(room && !room.demo && room.computerUse);
   $('task-error').textContent = '';
   openModal($('task-dialog'));
@@ -4509,17 +4458,25 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   const computerId = inRoom ? 'computer-use' : inSplit ? 'split-task-computer-use' : 'task-computer-use';
   const errorId = inRoom ? null : inSplit ? 'split-task-error' : 'task-error';
   const computerOption = $(computerId);
-  const computerUse = computerOption.checked && !computerOption.disabled;
+  const content = textarea.value.trim();
+  const stagedCitations = inRoom && !taskId ? (citationsUi?.getCitations(roomId) || []) : [];
+  const request = composerRequest(content, { room, taskId, citations: stagedCitations, override: mode, commands: roomCommands(), readOnly: readOnlyTask(taskId) });
+  if (request.error) {
+    if (errorId) $(errorId).textContent = request.error;
+    else {
+      composerError = request.error;
+      renderComposer();
+    }
+    return;
+  }
+  mode = request.mode;
+  const computerUse = request.allowComputer && computerOption.checked && !computerOption.disabled;
   const worktreeOption = inRoom && !taskId && mode === 'team' && !$('worktree-picker').hidden
     ? $('worktree-select').value || undefined : undefined;
-  const content = textarea.value.trim();
   const staged = inRoom && !taskId ? composerExtras.getOutgoingAttachments() : [];
   const outgoingAttachments = staged.length ? staged : undefined;
-  const stagedCitations = inRoom && !taskId ? (citationsUi?.getCitations(roomId) || []) : [];
   if (!content && !outgoingAttachments?.length && !stagedCitations.length) return;
-  const outgoingText = stagedCitations.length
-    ? formatOutgoingWithCitations(stagedCitations, content || '첨부한 인용 · 터미널 출력을 확인해 주세요.')
-    : (content || '첨부 이미지를 확인해 주세요.');
+  const outgoingText = request.text || '첨부 이미지를 확인해 주세요.';
   if (inRoom) {
     clearContinuation();
     composerExtras.hideMentionPopover();
@@ -4542,7 +4499,6 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
       attachments: outgoingAttachments,
       fromRoom: taskId && inRoom ? true : undefined,
     });
-    if (inRoom && activeConsensusPreset) activeConsensusPreset = '';
     if (outgoingAttachments && room?.id === roomId) {
       composerExtras.clearAttachments();
     }
@@ -4550,7 +4506,6 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
     if (room.id === roomId) {
       if (composerTaskId === (sourceTask || '') && $('draft').value.trim() === content) $('draft').value = '';
-      if (inRoom && !taskId && !composerTaskId && ['work', 'team'].includes(mode) && $('mode').value === mode) $('mode').value = 'auto';
       if ($('task-dialog').open && sessionTaskId === taskId && $('task-draft').value.trim() === content) $('task-draft').value = '';
       if (splitTaskId === taskId && $('split-task-draft').value.trim() === content) $('split-task-draft').value = '';
       if (room.run?.id !== runId) {
@@ -5167,9 +5122,9 @@ const searchUi = createSearchController({
     const actions = [
       { label: '세션 메시지', hint: '질문 · 작업 요청 · 결과물 전달', keywords: '협의 답장 회신 메시지 mail', run: sessionMail.open },
       { label: '프로젝트 현황', hint: '목표 · 담당자 · 사본과 결과물 비교', keywords: '프로젝트 현황 기준 인수인계 project board', run: projectBoard.open },
-      { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => activateConsensusPreset('review', { prefill: true }) },
-      { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => activateConsensusPreset('architecture', { prefill: true }) },
-      { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => activateConsensusPreset('redteam', { prefill: true }) },
+      { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => prefillCommand('review') },
+      { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => prefillCommand('arch') },
+      { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => prefillCommand('redteam') },
       { label: '새 세션 만들기', hint: '프로젝트 또는 일반 세션 추가', keywords: 'new room session create 프로젝트 세션 방 만들기', run: () => $('open-create')?.click() },
       { label: '리모트 접속 · 폰 연결', hint: 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
       { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
@@ -5308,7 +5263,7 @@ const gitQuickbarUi = createGitQuickbarController({
   onOpenChanges: () => { setInspectorOpen(true); setStudioTab('history'); },
   onOpenGitPanel: () => { setInspectorOpen(true); setStudioTab('code'); },
   onOpenTerminal: () => terminalUi?.open?.(),
-  onStartReview: () => activateConsensusPreset('review', { prefill: true }),
+  onStartReview: () => prefillCommand('review'),
 });
 const terminalUi = createTerminalDrawerController({
   $, node, button, api, route,
@@ -5328,7 +5283,8 @@ const composerExtras = createComposerExtras({
   closeComposerTools, renderComposer, people, enabledAgentIds,
   getRoom: () => room,
   getComposerTaskId: () => composerTaskId,
-  getCommands: () => roomMemory?.commands || [],
+  getCommands: roomCommands,
+  isTaskReadOnly: readOnlyTask,
   isRunning: running,
   isSending: () => sending,
   setComposerError: err => { composerError = err; },
@@ -5469,9 +5425,7 @@ const quorumUi = createQuorumController({
   },
   onPrefillWork(text) {
     if (composerTaskId) selectTarget('');
-    activeConsensusPreset = '';
-    $('mode').value = 'work';
-    $('draft').value = text;
+    $('draft').value = '/work ' + text;
     fitDraft($('draft'));
     renderComposer();
     $('draft').focus();
@@ -5480,11 +5434,10 @@ const quorumUi = createQuorumController({
   onRerunConsensus({ preset, text }) {
     if (!room || sending || running() || awaitingRun() || !text) return;
     if (composerTaskId) selectTarget('');
-    activeConsensusPreset = preset || 'general';
     $('draft').value = text;
     fitDraft($('draft'));
     renderComposer();
-    sendMessage({ textarea: $('draft'), mode: 'consensus', preset: activeConsensusPreset });
+    sendMessage({ textarea: $('draft'), mode: 'consensus', preset: preset || 'general' });
   },
   onComposerError(msg) {
     composerError = msg;
@@ -5553,89 +5506,6 @@ $('studio-run-popout').onclick = () => {
   const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
   if (run) showRun(run);
 };
-
-// 좁은 화면의 모드 시트(자동 방식): 열면 지금 방식에 초점을 두고, 위아래 화살표·Home·End로 옮기며, 고르거나 Esc로 닫으면 버튼으로 초점을 돌립니다.
-const modeMenuItems = () => [...$('mode-menu').querySelectorAll('.mode-menu-item')].filter(item => !item.disabled);
-$('mode-menu').addEventListener('toggle', event => {
-  const open = event.newState === 'open';
-  $('mode-menu-trigger').setAttribute('aria-expanded', String(open));
-  if (open) {
-    const items = modeMenuItems();
-    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
-  } else if (document.activeElement === document.body || $('mode-menu').contains(document.activeElement)) {
-    $('mode-menu-trigger').focus();
-  }
-});
-$('mode-menu').addEventListener('keydown', event => {
-  const items = modeMenuItems();
-  const index = items.indexOf(document.activeElement);
-  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
-  if (next === undefined || !items.length) return;
-  event.preventDefault();
-  items[(next + items.length) % items.length].focus();
-});
-for (const item of document.querySelectorAll('#mode-menu .mode-menu-item')) {
-  item.addEventListener('click', () => {
-    if (item.disabled) return;
-    activeConsensusPreset = '';
-    $('mode').value = item.dataset.mode;
-    clearContinuation();
-    renderComposer();
-    $('mode-menu').hidePopover();
-    $('mode-menu-trigger').focus();
-  });
-}
-// 넓은 화면으로 바뀌면 접은 버튼이 사라지므로 열린 시트도 닫습니다.
-narrowScreen.addEventListener('change', () => { if (!narrowScreen.matches && $('mode-menu').matches(':popover-open')) $('mode-menu').hidePopover(); });
-
-for (const segBtn of document.querySelectorAll('#mode-segment .mode-seg-btn')) {
-  segBtn.addEventListener('click', () => {
-    if (segBtn.disabled) return;
-    activeConsensusPreset = '';
-    $('mode').value = segBtn.dataset.mode;
-    clearContinuation();
-    renderComposer();
-  });
-}
-
-function activateConsensusPreset(presetId, { prefill = false } = {}) {
-  if (running() || sending || composerTaskId) return;
-  const togglingOff = !prefill && activeConsensusPreset === presetId;
-  activeConsensusPreset = togglingOff ? '' : presetId;
-  if (!togglingOff) {
-    const draft = $('draft');
-    if (draft && !draft.value.trim() && (prefill || presetId === 'review')) {
-      draft.value = quorumStarters[presetId] || '';
-      fitDraft(draft);
-    }
-    draft?.focus();
-  }
-  renderComposer();
-}
-
-for (const btn of document.querySelectorAll('[data-quorum-preset]')) {
-  btn.addEventListener('click', () => {
-    activateConsensusPreset(btn.dataset.quorumPreset, { prefill: btn.classList.contains('empty-preset-card') });
-  });
-}
-
-for (const btn of document.querySelectorAll('[data-autopilot-cmd]')) {
-  btn.addEventListener('click', () => {
-    if (running() || sending || composerTaskId) return;
-    const cmd = btn.dataset.autopilotCmd;
-    const draft = $('draft');
-    if (!draft) return;
-    activeConsensusPreset = '';
-    const prefix = `/${cmd} `;
-    if (!draft.value.trim().startsWith(prefix.trim())) {
-      draft.value = draft.value.trim() ? `${prefix}${draft.value.trim()}` : prefix;
-    }
-    fitDraft(draft);
-    draft.focus();
-    draft.setSelectionRange(draft.value.length, draft.value.length);
-    renderComposer();
-  });
-}
 
 for (const chip of document.querySelectorAll('[data-verify-preset]')) {
   chip.addEventListener('click', () => {
@@ -6084,18 +5954,27 @@ $('project-rename-form').onsubmit = async event => {
   }
 };
 
-$('mode').onchange = () => {
-  clearContinuation();
-  renderComposer();
-};
 async function toggleRoomComputerUse(checked) {
   await saveRoomSettings({ computerUse: Boolean(checked) });
 }
 $('computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
 $('task-computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
-$('task-write').onchange = () => renderTask();
 $('split-task-computer-use').onchange = event => toggleRoomComputerUse(event.currentTarget.checked);
-$('split-task-write').onchange = () => renderSplitTask();
+for (const prefix of ['target', 'task', 'split-task']) {
+  $(prefix + '-readonly').onchange = event => {
+    const id = prefix === 'target' ? composerTaskId : prefix === 'task' ? sessionTaskId : splitTaskId;
+    if (!room || !id) return;
+    const key = taskReadOnlyKey(id);
+    const checked = event.currentTarget.checked;
+    readOnlyTasks.set(key, checked);
+    try {
+      if (checked) localStorage.setItem(key, '1');
+      else localStorage.removeItem(key);
+    } catch {}
+    renderComposer();
+    renderTask();
+  };
+}
 $('target-task').onchange = event => selectTarget(event.currentTarget.value);
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
 $('clear-target-task').onclick = () => selectTarget('', true);
@@ -6110,21 +5989,15 @@ $('composer').onsubmit = event => {
     sendSteer();
     return;
   }
-  const useConsensus = Boolean(activeConsensusPreset && !composerTaskId);
-  sendMessage({
-    textarea: $('draft'),
-    mode: useConsensus ? 'consensus' : $('mode').value,
-    ...(useConsensus && { preset: activeConsensusPreset }),
-    taskId: composerTaskId || undefined,
-  });
+  sendMessage({ textarea: $('draft'), taskId: composerTaskId || undefined });
 };
 $('task-form').onsubmit = event => {
   event.preventDefault();
-  sendMessage({ textarea: $('task-draft'), mode: $('task-write').checked ? 'work' : 'discuss', taskId: sessionTaskId });
+  sendMessage({ textarea: $('task-draft'), taskId: sessionTaskId });
 };
 $('split-task-form').onsubmit = event => {
   event.preventDefault();
-  sendMessage({ textarea: $('split-task-draft'), mode: $('split-task-write').checked ? 'work' : 'discuss', taskId: splitTaskId });
+  sendMessage({ textarea: $('split-task-draft'), taskId: splitTaskId });
 };
 
 async function resetSession({ agent, taskId }) {
@@ -6327,12 +6200,6 @@ $('draft').addEventListener('paste', event => {
 for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form']]) {
   $(textareaId).addEventListener('keydown', event => {
     if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
-    if (textareaId === 'draft' && event.key === 'Escape' && activeConsensusPreset && !event.isComposing) {
-      event.preventDefault();
-      activeConsensusPreset = '';
-      renderComposer();
-      return;
-    }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       $(formId).requestSubmit();
@@ -6345,7 +6212,10 @@ $('draft').addEventListener('input', () => {
   clearContinuation();
   if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
   composerExtras.refreshMentionPopover();
-  if (running() && $('steer')) renderComposer();
+  if (running() || composerError) {
+    composerError = '';
+    renderComposer();
+  } else renderRequestTools(taskById(composerTaskId));
 });
 $('task-draft').addEventListener('input', () => {
   fitDraft($('task-draft'));

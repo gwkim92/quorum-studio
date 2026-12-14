@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/quorum-compat", "crates/quorum-http", "crates/quorum-runtime", "crates/quorum-storage", "crates/quorum-store", "crates/quorum-wire", "crates/quorum-workflow"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+license = "MIT"
+
+[workspace.dependencies]
+quorum-wire = { path = "crates/quorum-wire" }
+quorum-store = { path = "crates/quorum-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.10"
+ryu-js = "1"
+time = { version = "0.3.44", default-features = false, features = ["parsing"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time", "sync", "signal", "net"] }
+nix = { version = "0.30", features = ["process", "signal"] }
+napi = { version = "2.16", default-features = false, features = ["napi6"] }
+napi-derive = { version = "2.16", default-features = false }
+napi-build = "=2.2.3"

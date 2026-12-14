@@ -30,18 +30,13 @@ const dictionaries = {
     'tab.code': '코드',
     'tab.preview': '프리뷰',
     'tab.team': '팀',
-    'mode.auto': '자동',
-    'mode.discuss': '논의',
-    'mode.team': '협업',
-    'mode.plan': '계획',
-    'mode.work': '작업',
+    'composer.startTitle': '무엇을 도와드릴까요?',
+    'composer.startHint': '질문이나 원하는 결과를 알려주세요. 여러 단계가 필요하면 계획을 세우고 작업한 뒤 결과를 확인합니다.',
+    'composer.shortcuts': '@로 참여자 지정 · /로 명령 검색',
+    'composer.commands': '명령 목록',
+    'composer.readOnly': '읽기 전용',
     'composer.placeholder': '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈',
     'composer.sharedTarget': '공용 채팅',
-    'composer.verifyEngines': '검증 엔진',
-    'composer.consensus': '정족수 합의',
-    'composer.review': '코드 리뷰',
-    'composer.designVerify': '설계 검증',
-    'composer.redteam': '레드팀',
     'composer.fullAccess': '전체 권한',
     'composer.setFolder': '폴더 지정',
     'hub.connection': '연결 · 사용량',
@@ -159,18 +154,13 @@ const dictionaries = {
     'tab.code': 'Code',
     'tab.preview': 'Preview',
     'tab.team': 'Team',
-    'mode.auto': 'Auto',
-    'mode.discuss': 'Discuss',
-    'mode.team': 'Team',
-    'mode.plan': 'Plan',
-    'mode.work': 'Work',
+    'composer.startTitle': 'What would you like to do?',
+    'composer.startHint': 'Ask a question or describe the result you want. For larger tasks, Quorum plans the steps, carries them out and checks the result.',
+    'composer.shortcuts': '@ to mention an agent · / for commands',
+    'composer.commands': 'Commands',
+    'composer.readOnly': 'Read only',
     'composer.placeholder': 'Message or @mention an agent · Shift+Enter for newline',
     'composer.sharedTarget': 'Shared chat',
-    'composer.verifyEngines': 'Verify Engines',
-    'composer.consensus': 'Consensus',
-    'composer.review': 'Code Review',
-    'composer.designVerify': 'Design Check',
-    'composer.redteam': 'Red Team',
     'composer.fullAccess': 'Full Access',
     'composer.setFolder': 'Set folder',
     'hub.connection': 'Connections · Usage',
@@ -339,13 +329,6 @@ export function applyI18n(root = globalThis.document) {
       btn.setAttribute('aria-label', text);
       btn.title = text;
     }
-  }
-  for (const btn of root.querySelectorAll('#mode-segment .mode-seg-btn')) {
-    if (btn.dataset.mode) btn.textContent = t('mode.' + btn.dataset.mode, {}, choice);
-  }
-  for (const btn of root.querySelectorAll('#mode-menu .mode-menu-item')) {
-    const nameEl = btn.querySelector('.mode-menu-name');
-    if (nameEl && btn.dataset.mode) nameEl.textContent = t('mode.' + btn.dataset.mode, {}, choice);
   }
   for (const el of root.querySelectorAll('[data-i18n-placeholder]')) {
     el.placeholder = t(el.dataset.i18nPlaceholder, {}, choice);

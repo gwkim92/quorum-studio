@@ -14,6 +14,7 @@ const folderNotice = '프로젝트 폴더를 지정한 뒤 작업을 요청하�
 const busyNotice = '이 프로젝트에서 진행 중인 요청을 마친 뒤 다시 보내세요.';
 const blank = { tasks: [], consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false };
 const decision = extra => JSON.stringify({ ...blank, message: '', ...extra });
+const pass = '로컬 화면 테스트 3건 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
 
 async function until(check, label = 'Run did not settle in time') {
   for (let i = 0; i < 200; i++) {
@@ -53,6 +54,7 @@ function fake(args, decide, { others } = {}) {
       if (options.stage === 'coordinate' || options.stage === 'conclude') return JSON.stringify({ message: '정리했습니다.', questions: [], consultations: [] });
       if (options.stage === 'team-assign') return JSON.stringify({ message: '나눴습니다.', tasks: [{ agent: 'claude', title: '문구', instruction: '홈 문구' }], questions: [] });
       if (options.stage === 'summary') return JSON.stringify({ message: '모았습니다.' });
+      if (options.taskPhase === 'verify') return pass;
       return options.writable ? '완료했습니다.\nHABLYU_RESULT done' : '답했습니다.';
     },
   });
@@ -187,13 +189,14 @@ test('work: 결정한 tasks를 그대로 실행하고 의견·배정 턴은 돌�
   ] }));
   app.start(room, { text: '홈 화면 문구 정리해 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
-  assert.deepEqual(stages(), [['codex', 'decide'], ['claude', 'work'], ['codex', 'work'], ['codex', 'summary']]);
+  assert.deepEqual(stages(), [['codex', 'decide'], ['claude', 'work'], ['codex', 'work'], ['anti', 'work'], ['codex', 'summary']]);
   assert(!calls.some(call => ['propose', 'assign', 'team-assign', 'consult'].includes(call.stage)));
   assert(calls.filter(call => call.writable).every(call => call.prompt.includes(safety)), '쓰기 턴 안전 문장');
   assert.equal(room.run.mode, 'work');
   assert.equal(room.run.action, 'work');
   assert.equal(room.run.status, 'done');
-  assert.deepEqual(room.tasks.map(item => [item.agent, item.title, item.status]), [['claude', '홈 문구', 'done'], ['codex', '테스트', 'done']]);
+  assert.deepEqual(room.tasks.map(item => [item.agent, item.title, item.status]), [['claude', '홈 문구', 'done'], ['codex', '테스트', 'done'], ['anti','최종 결과 확인','done']]);
+  assert.deepEqual(room.tasks.at(-1).dependsOn, ['claude', 'codex']);
   assert.equal(room.history.at(-1).requestedMode, 'auto');
   assert.equal(room.history.at(-1).action, 'work');
 
@@ -201,7 +204,10 @@ test('work: 결정한 tasks를 그대로 실행하고 의견·배정 턴은 돌�
   const single = fake(args, decision({ action: 'work', message: '클로에게 맡깁니다.', tasks: [{ agent: 'claude', title: '문구', instruction: '문구 수정' }] }));
   single.app.start(one, { text: '문구 고쳐', mode: 'auto', requestedMode: 'auto' });
   await until(settled(one));
-  assert.deepEqual(single.stages(), [['codex', 'decide'], ['claude', 'work']], '한 명이면 판단 + 작업 두 번');
+  assert.deepEqual(single.stages(), [['codex', 'decide'], ['claude', 'work'], ['codex','work']]);
+  assert.equal(single.calls.at(-1).taskPhase, 'verify');
+  assert.equal(one.run.status, 'done');
+  assert(!one.messages.some(m => m.text.startsWith('자동 작업 계획')), '단순 작업은 장황한 계획을 생략');
 });
 
 test('team: 기존 협업 흐름(의견 → 배정 → 작업)으로 넘긴다', async t => {
@@ -214,7 +220,8 @@ test('team: 기존 협업 흐름(의견 → 배정 → 작업)으로 넘긴다',
   assert.deepEqual(list[0], ['codex', 'decide']);
   assert.deepEqual(list.filter(([, stage]) => stage === 'consult').map(([agent]) => agent).sort(), ['anti', 'claude']);
   assert(list.some(([, stage]) => stage === 'team-assign'));
-  assert.deepEqual(list.at(-1), ['claude', 'work']);
+  assert.deepEqual(list.slice(-2), [['claude', 'work'], ['codex', 'work']]);
+  assert.equal(room.tasks.at(-1).phase, 'verify');
   assert.equal(room.run.mode, 'team');
   assert.equal(room.run.action, 'team');
   assert.equal(room.run.status, 'done');
@@ -326,10 +333,10 @@ test('approve: 검토 대기 계획을 전부 또는 사용자가 가리킨 일�
   });
   first.app.start(all, { text: '진행해', mode: 'auto', requestedMode: 'auto' });
   await until(settled(all));
-  assert.deepEqual(first.stages(), [['codex', 'decide'], ['claude', 'work'], ['codex', 'work'], ['codex', 'summary']]);
+  assert.deepEqual(first.stages(), [['codex', 'decide'], ['claude', 'work'], ['codex', 'work'], ['codex','work'], ['codex', 'summary']]);
   assert.equal(all.plan.status, 'approved');
   assert.equal(all.plan.executionId, all.run.id);
-  assert.deepEqual(all.tasks.map(item => item.request), ['홈 개편 계획', '홈 개편 계획'], '하위 작업의 원래 요청은 계획 요청');
+  assert.deepEqual(all.tasks.map(item => item.request), ['홈 개편 계획', '홈 개편 계획', '홈 개편 계획'], '하위 작업의 원래 요청은 계획 요청');
   assert(first.calls.find(call => call.stage === 'work').prompt.includes('사용자가 직접 검토한 작업 지시입니다'));
   assert(all.messages.some(item => item.author === 'system' && item.text === '검토한 계획에서 2개 작업을 시작합니다.'));
   assert.equal(all.run.mode, 'work');
@@ -339,7 +346,8 @@ test('approve: 검토 대기 계획을 전부 또는 사용자가 가리킨 일�
   const second = fake(args, decision({ action: 'approve', message: '테스트만 먼저 진행합니다.', planTaskIds: ['p2'] }));
   second.app.start(some, { text: '테스트만 먼저 해', mode: 'auto', requestedMode: 'auto' });
   await until(settled(some));
-  assert.deepEqual(second.stages(), [['codex', 'decide'], ['codex', 'work']]);
+  assert.deepEqual(second.stages(), [['codex', 'decide'], ['codex', 'work'], ['codex','work']]);
+  assert.equal(some.tasks.at(-1).phase, 'verify');
   assert.deepEqual(some.plan.approvedTasks.map(item => item.id), ['p2']);
 });
 
@@ -402,13 +410,15 @@ test('resume: 기존 작업 세션을 사용자의 말로 이어간다(쓰기·�
   const { app, calls } = fake(args, decision({ action: 'resume', message: '클로의 로그인 작업에서 이어갑니다.', taskId: 't1', write: true }));
   app.start(room, { text: '로그인 그거 마저 끝내', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
-  assert.deepEqual(calls.map(call => [call.agent, call.stage, call.writable]), [['codex', 'decide', false], ['claude', 'direct', true]]);
+  assert.deepEqual(calls.map(call => [call.agent, call.stage, call.writable]), [['codex', 'decide', false], ['claude', 'direct', true], ['claude','work',true]]);
   assert(calls[1].prompt.includes(safety));
   assert.equal(room.run.mode, 'work');
-  assert.deepEqual(room.run.taskIds, ['t1']);
+  assert.deepEqual(room.run.taskIds, ['t1', room.tasks[1].id]);
   assert.equal(room.tasks[0].messages[0].text, '로그인 그거 마저 끝내');
   assert.equal(room.messages.find(item => item.author === 'user').taskId, 't1');
-  assert.equal(room.messages.at(-1).taskId, 't1');
+  assert.equal(room.messages.at(-2).taskId, 't1');
+  assert.equal(room.messages.at(-1).taskId, room.tasks[1].id);
+  assert.equal(room.tasks[1].phase, 'verify');
 
   const readOnly = makeRoom(args.store, 'resume-read', { tasks: [task()] });
   const second = fake(args, decision({ action: 'resume', message: '작업 세션에 물어봅니다.', taskId: 't1', write: false }));
@@ -488,6 +498,7 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
       if (options.stage === 'propose') return '의견';
       if (options.stage === 'assign') return JSON.stringify({ message: '배정', tasks: [{ agent: 'claude', title: 'o', instruction: 'i' }] });
       if (options.stage === 'decide') return decision({ action: 'work', message: '고칩니다.', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] });
+      if (options.taskPhase === 'verify') return pass;
       return options.writable ? '완료\nHABLYU_RESULT done' : '답';
     },
   });
@@ -511,7 +522,8 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
   app.start(room, { text: '고쳐줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
   assert.equal(room.run.status, 'done');
-  assert.equal(room.tasks.length, 1);
+  assert.equal(room.tasks.length, 2);
+  assert.equal(room.tasks[1].phase, 'verify');
 });
 
 test('판단 턴 중에도 중단을 즉시 듣는다', async t => {
@@ -561,7 +573,7 @@ test('상태 줄: 판단 중이면 진행자가 판단 중, 정해지면 고른 
   assert.deepEqual(composeStage({ run: { ...run, status: 'stopped', stage: '중단됨' } }), { text: '중단됨', error: false });
 });
 
-test('안전장치: 명시적 writeBlocked 컨텍스트는 쓰기를 막고, 실제 auto 판단 턴은 진행자 LLM 결정을 신뢰한다', async t => {
+test('자동 판단은 읽기 전용 경계를 지키고 명시적인 변경은 검증까지 진행한다', async t => {
   const ctx = { coordinator: 'codex', enabled: ['claude', 'codex'], mentioned: [], hasWorkspace: true, workspace: '/w', plan: null, tasks: [], writeBlocked: 'question' };
   const work = { action: 'work', tasks: [{ agent: 'claude', title: 't', instruction: 'i' }] };
   assert.equal(checkDecision(work, ctx).detail, 'write-blocked');
@@ -585,7 +597,7 @@ test('안전장치: 명시적 writeBlocked 컨텍스트는 쓰기를 막고, 실
     app.start(room, { text, mode: 'auto', requestedMode: 'auto' });
     await until(settled(room));
     assert.equal(room.run.action, 'work', text);
-    assert.equal(room.tasks.length, 1, text);
+    assert.deepEqual(room.tasks.map(item => item.phase || 'implement'), ['implement','verify'], text);
   }
   assert.equal(
     stripInternalTags('결과입니다.\n\nHABLYU_DECISION {"action":"work","tasks":[]}'),
@@ -668,7 +680,8 @@ test('판단 턴의 진행자 message는 쓰이는 대로 보류 중 메시지�
   assert(!tagged.published.flat().some(item => item.text.includes('HAB')), '태그 줄과 그 앞부분이 보이지 않는다');
   tagged.release();
   await until(settled(plain));
-  assert.deepEqual(tagged.calls.map(call => call.stage), ['decide', 'work'], '작업은 의견·배정 턴 없이');
+  assert.deepEqual(tagged.calls.map(call => call.stage), ['decide', 'work', 'work'], '작업과 검증은 의견·배정 턴 없이');
+  assert.equal(tagged.calls.at(-1).taskPhase, 'verify');
   assert.equal(plain.messages.filter(item => item.author === 'codex' && item.coordinator).length, 1);
   assert.equal(plain.messages.find(item => item.coordinator).text, '클로에게 맡깁니다.');
 });
@@ -833,9 +846,9 @@ test('작업 방 회귀: consult 질문 답변("~만들어도 될까요? → 허
   await until(settled(room));
   assert.equal(room.run.mode, 'work');
   assert.equal(room.run.action, 'work');
-  assert.equal(room.tasks.length, 1);
+  assert.equal(room.tasks.length, 2);
   assert.equal(room.tasks[0].status, 'done');
-  assert.equal(calls.filter(c => c.stage === 'work').length, 1);
+  assert.deepEqual(calls.filter(c => c.stage === 'work').map(c => c.taskPhase), ['implement','verify']);
 });
 
 test('최근 작업 기록으로 자동 배정하고 사용자가 지정한 계획은 유지한다', async t => {
@@ -860,7 +873,7 @@ test('자동 계획이 구현만 제안하면 실제 결과 검증을 추가하�
   const { app } = fake(args,decision({action:'work',message:'수정합니다.',tasks:[
     {agent:'codex',stepId:'a',title:'초안',instruction:'초안 작성',dependsOn:[]},
     {agent:'codex',stepId:'b',title:'수정',instruction:'수정',dependsOn:['a']},
-  ]}));
+  ]}), { others: (_id, opts) => opts.taskPhase === 'verify' ? '완료\nHABLYU_RESULT done' : undefined });
   app.start(room,{mode:'auto',requestedMode:'auto',text:'두 모듈을 수정해 줘'});
   await until(settled(room));
   assert.equal(room.tasks.at(-1).phase,'verify');

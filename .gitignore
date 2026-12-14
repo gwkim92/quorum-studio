@@ -4,4 +4,5 @@
 .env
 .env.*
 node_modules/
+/target/
 .DS_Store

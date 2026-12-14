@@ -42,6 +42,12 @@ function fake(args, stages = {}, { computerReady = async () => true } = {}) {
       calls.push({ agent, ...options });
       const answer = stages[options.stage];
       if (answer !== undefined) return typeof answer === 'function' ? answer(agent, options) : answer;
+      if (options.taskPhase === 'verify') {
+        const implementations = calls.filter(c => c.taskPhase === 'implement' && c.request === options.request);
+        assert.ok(implementations.length);
+        assert.match(options.prompt, /앞서 끝난 작업 결과/);
+        return `선행 과제 ${implementations.length}건의 컴퓨터 사용 기록 대조 완료\nVERIFY_VERDICT PASS\nHABLYU_RESULT done`;
+      }
       if (options.stage === 'summary') return JSON.stringify({ message: '모았습니다.' });
       return options.writable ? '완료했습니다.\nHABLYU_RESULT done' : '답했습니다.';
     },
@@ -239,8 +245,11 @@ test('자동: work 결정의 과제에 컴퓨터 사용이 넘어가고, 사용�
   assert.equal(room.run.status, 'done');
   assert.equal(room.run.mode, 'work');
   assert.match(calls[0].prompt, /이 방은 전용 브라우저/);
-  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.computerUse]), [['codex', true], ['claude', true]]);
-  assert.deepEqual(room.tasks.map(item => item.computerUse), [true, true]);
+  assert.deepEqual(calls.filter(call => call.stage === 'work').map(call => [call.agent, call.taskPhase, call.computerUse]), [
+    ['codex', 'implement', true], ['claude', 'implement', true], ['anti', 'verify', false],
+  ]);
+  assert.deepEqual(room.tasks.map(item => item.computerUse), [true, true, undefined]);
+  assert.equal(room.tasks.at(-1).automaticCheck, true);
 });
 
 test('코덱 연결에서 컴퓨터 사용을 쓸 수 없으면 켜지 않고 이유를 한 번 남긴다', async t => {
@@ -338,6 +347,8 @@ test('협업: 방에서 컴퓨터 사용이 켜져 있으면 배정 턴에 안�
 test('항시 ON/OFF: 방 설정이 꺼져 있으면 모델이 computerUse: true를 반환해도 무시하고, 켜두면 턴 간 유지된다', async t => {
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'persistent-cu');
+  const currentFlags = () => room.tasks.filter(item => room.run.taskIds.includes(item.id))
+    .map(item => [item.phase || 'implement', item.computerUse]);
   const { app, calls } = fake(args, {
     decide: decision({
       action: 'work',
@@ -348,15 +359,17 @@ test('항시 ON/OFF: 방 설정이 꺼져 있으면 모델이 computerUse: true�
   // 1) 꺼진 상태: 모델이 computerUse: true를 내도 절대 켜지지 않는다.
   app.start(room, { text: '화면 확인하고 고쳐 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
+  assert.equal(room.run.status, 'done');
   assert.equal(calls.filter(c => c.computerUse).length, 0);
-  assert.equal(room.tasks[0].computerUse, undefined);
+  assert.deepEqual(currentFlags(), [['implement', undefined], ['verify', undefined]]);
 
   // 2) 방 설정으로 켜두면 이후 턴에서 파라미터 없이도 항시 켜진다.
   app.saveSettings(room, { name: room.name, workspace: room.workspace, notes: '', computerUse: true });
   assert.equal(room.computerUse, true);
   app.start(room, { text: '또 한 번 화면 확인해 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
-  assert.equal(room.tasks[1].computerUse, true);
+  assert.equal(room.run.status, 'done');
+  assert.deepEqual(currentFlags(), [['implement', true], ['verify', undefined]]);
   assert.equal(calls.filter(c => c.stage === 'work' && c.computerUse).length, 1);
 
   // 3) 방 설정으로 끄면 즉시 꺼진다.
@@ -364,8 +377,10 @@ test('항시 ON/OFF: 방 설정이 꺼져 있으면 모델이 computerUse: true�
   assert.equal(room.computerUse, undefined);
   app.start(room, { text: '이번엔 코드만 고쳐 줘', mode: 'auto', requestedMode: 'auto' });
   await until(settled(room));
-  assert.equal(room.tasks[2].computerUse, undefined);
+  assert.equal(room.run.status, 'done');
+  assert.deepEqual(currentFlags(), [['implement', undefined], ['verify', undefined]]);
   assert.equal(calls.filter(c => c.stage === 'work' && c.computerUse).length, 1);
+  assert.deepEqual(calls.filter(c => c.taskPhase === 'verify').map(c => c.computerUse), [false, false, false]);
 });
 
 test('turn-policy: 기본 컴퓨터 사용은 전용 Chrome 창(headed browser)으로 돌고, computerMode === os일 때만 OS 제어를 연다', () => {

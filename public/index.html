@@ -221,26 +221,8 @@
             </section>
             <div id="empty-state" class="empty-state" hidden>
               <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
-              <h2>3-AI 정족수 합의 · 검증 스튜디오</h2>
-              <p>구독 중인 Antigravity · Claude Code · Codex 로컬 CLI를 붙여 독립 분석 → 교차 반박 → 정족수 판정으로 결론을 냅니다.</p>
-              <div class="empty-presets" id="empty-presets">
-                <button type="button" class="empty-preset-card" data-quorum-preset="review">
-                  <div class="empty-preset-head"><strong>코드 · Diff 리뷰</strong><code class="preset-slash">/review</code></div>
-                  <span>보안·버그·회귀 위험을 3개 모델이 교차 검증하고 머지 가능 여부를 판정합니다.</span>
-                </button>
-                <button type="button" class="empty-preset-card" data-quorum-preset="architecture">
-                  <div class="empty-preset-head"><strong>아키텍처 설계 검증</strong><code class="preset-slash">/arch</code></div>
-                  <span>확장성·장애·운영 트레이드오프를 반박하고 결정안(ADR)으로 압축합니다.</span>
-                </button>
-                <button type="button" class="empty-preset-card" data-quorum-preset="redteam">
-                  <div class="empty-preset-head"><strong>기획서 · 스펙 레드팀</strong><code class="preset-slash">/redteam</code></div>
-                  <span>숨은 가정, 모호한 요구사항, 실패 시나리오만 공격적으로 찾아냅니다.</span>
-                </button>
-                <button type="button" class="empty-preset-card" data-quorum-preset="general">
-                  <div class="empty-preset-head"><strong>3-AI 정족수 합의</strong><code class="preset-slash">/consensus</code></div>
-                  <span>찬성·조건부·반대 투표와 소수 의견을 분리해 한 장의 판정 카드로 요약합니다.</span>
-                </button>
-              </div>
+              <h2 data-i18n="composer.startTitle">무엇을 도와드릴까요?</h2>
+              <p data-i18n="composer.startHint">질문이나 원하는 결과를 알려주세요. 여러 단계가 필요하면 계획을 세우고 작업한 뒤 결과를 확인합니다.</p>
             </div>
           </div>
         </div>
@@ -265,16 +247,6 @@
         <div id="selection-quote-bar" class="selection-quote-bar" role="region" aria-label="선택 텍스트 인용" hidden></div>
         <div id="diff-review-bar" class="diff-review-bar" role="region" aria-label="Diff 인라인 리뷰 모음" hidden></div>
 
-        <div class="quorum-preset-bar" id="quorum-preset-bar" role="group" aria-label="정족수 합의 검증 모드">
-          <span class="quorum-bar-label" data-i18n="composer.verifyEngines">검증 엔진</span>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="general" aria-pressed="false" data-i18n="composer.consensus">정족수 합의</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="review" aria-pressed="false" data-i18n="composer.review">코드 리뷰</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="architecture" aria-pressed="false" data-i18n="composer.designVerify">설계 검증</button>
-          <button type="button" class="quorum-preset-chip" data-quorum-preset="redteam" aria-pressed="false" data-i18n="composer.redteam">레드팀</button>
-          <button type="button" class="quorum-preset-chip autopilot-chip" data-autopilot-cmd="ship" title="/ship 원클릭 구현·교차리뷰·검증 오토파일럿">/ship</button>
-          <button type="button" class="quorum-preset-chip autopilot-chip" data-autopilot-cmd="heal-ci" title="/heal-ci 실패한 CI 자동 분석·수정">/heal-ci</button>
-        </div>
-
         <form id="composer" class="composer">
           <section id="continuation-choice" class="continuation-choice" aria-labelledby="continuation-question" tabindex="-1" hidden>
             <p id="continuation-question" role="status"></p>
@@ -293,28 +265,30 @@
             <span id="voice-live-text" class="voice-live-text">음성을 듣고 있습니다…</span>
             <button type="button" id="voice-stop-btn" class="quiet-button">종료</button>
           </div>
-          <div id="mention-popover" class="mention-popover" role="listbox" aria-label="참여자 및 파일 추천" hidden></div>
+          <div id="mention-popover" class="mention-popover" role="listbox" aria-label="참여자, 파일 및 명령 추천" hidden></div>
           <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 
           <label for="draft" class="sr-only">메시지</label>
-          <textarea id="draft" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
+          <textarea id="draft" aria-describedby="composer-hint" aria-controls="mention-popover" aria-autocomplete="list" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
 
           <div class="composer-toolbar">
             <!-- 보낼 대상(C1): 도구 줄 맨 앞의 작은 선택입니다. 작업을 고르면 스플릿 보기·공용으로 버튼이 바로 옆에 붙습니다. -->
             <div id="composer-target" class="composer-target" hidden>
               <label for="target-task" class="sr-only">보낼 대상</label>
-              <span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="mode-hint"></select></span>
+              <span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="composer-hint"></select></span>
               <button type="button" id="open-target-task" class="quiet-button" hidden>스플릿 보기</button>
               <button type="button" id="clear-target-task" class="quiet-button" hidden>공용으로</button>
             </div>
             <div class="composer-left-tools">
               <!-- 모든 폭에서 멘션·이미지·컴퓨터 사용을 이 + 버튼 뒤의 목록(popover)에 둡니다(4차 D). 컴퓨터 사용을 켜면 + 버튼이 강조색이 됩니다. -->
-              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
-              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용">
+              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
+              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용">
                 <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
                 <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 ⌘V로 붙여넣어도 첨부됩니다.">이미지 첨부</button>
                 <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden>음성으로 입력</button>
-                <label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용</span><input id="computer-use" type="checkbox" role="switch" aria-describedby="mode-hint"></label>
+                <button type="button" id="show-commands" class="mention-chip" aria-controls="mention-popover" data-i18n="composer.commands">명령 목록</button>
+                <label class="computer-option" id="target-readonly-label" hidden><span data-i18n="composer.readOnly">읽기 전용</span><input id="target-readonly" type="checkbox" role="switch"></label>
+                <label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용</span><input id="computer-use" type="checkbox" role="switch" aria-describedby="composer-hint"></label>
               </div>
             </div>
             <button type="button" id="composer-full-access" class="full-access-toggle" popovertarget="permission-menu" aria-haspopup="menu" aria-expanded="false" title="에이전트 권한 모드 선택" hidden>
@@ -341,35 +315,14 @@
             </button>
             <div id="gh-account-menu" class="gh-account-menu" popover role="menu" aria-label="GitHub (gh) 계정 선택"></div>
             <div class="send-controls">
-              <!-- 620px 이하에서 공용 채팅으로 보낼 때는 모드 칸 다섯 개 대신 지금 방식을 보여 주는 버튼 하나를 두고, 누르면 아래 시트에서 고릅니다(자동 방식). -->
-              <div class="mode-segment mode-menu-wrap">
-                <button type="button" id="mode-menu-trigger" class="mode-menu-trigger mode-seg-btn is-active" popovertarget="mode-menu" aria-haspopup="menu" aria-expanded="false" aria-label="실행 방식: 자동"><span id="mode-menu-current">자동</span><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg></button>
-              </div>
-              <div id="mode-menu" class="mode-menu" popover role="menu" aria-label="실행 방식">
-                <p class="mode-menu-title" aria-hidden="true">실행 방식</p>
-                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="true" data-mode="auto"><span class="mode-menu-name">자동</span><span class="mode-menu-hint">진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.</span></button>
-                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="discuss"><span class="mode-menu-name">논의</span><span class="mode-menu-hint">진행자가 답하고 필요한 참여자를 부릅니다.</span></button>
-                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="team"><span class="mode-menu-name">협업</span><span class="mode-menu-hint">세 명이 논의하고 역할을 나눠 이 프로젝트에서 작업합니다.</span></button>
-                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="plan"><span class="mode-menu-name">계획</span><span class="mode-menu-hint">역할과 작업 범위를 정한 뒤 검토를 기다립니다.</span></button>
-                <button type="button" class="mode-menu-item" role="menuitemradio" aria-checked="false" data-mode="work"><span class="mode-menu-name">작업</span><span class="mode-menu-hint">담당자마다 새 작업 세션을 시작합니다.</span></button>
-              </div>
-              <div class="mode-segment" id="mode-segment" role="group" aria-label="실행 모드 선택">
-                <button type="button" class="mode-seg-btn is-active" data-mode="auto" aria-pressed="true">자동</button>
-                <button type="button" class="mode-seg-btn" data-mode="discuss" aria-pressed="false">논의</button>
-                <button type="button" class="mode-seg-btn" data-mode="team" aria-pressed="false">협업</button>
-                <button type="button" class="mode-seg-btn" data-mode="plan" aria-pressed="false">계획</button>
-                <button type="button" class="mode-seg-btn" data-mode="work" aria-pressed="false">작업</button>
-              </div>
-              <label class="sr-only" for="mode">요청 방식</label>
-              <select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="auto" selected>자동</option><option value="discuss">논의</option><option value="team">협업 작업</option><option value="plan">계획 검토</option><option value="work">새 작업</option></select>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
               <button id="stop" class="secondary stop" type="button" hidden>중단</button>
             </div>
           </div>
         </form>
         <div class="composer-meta">
-          <!-- 폴더 없는 방(S1)에서는 모드 안내 자리에 꺼진 모드의 이유를 적고, 바로 옆 버튼으로 설정을 엽니다. -->
-          <span class="mode-hint-line"><span id="mode-hint">진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다.</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
+          <span class="composer-hint-line"><span id="composer-hint">@로 참여자 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
           <button id="steer" class="quiet-button steer" type="button" hidden>개입 전달</button>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
@@ -491,7 +444,7 @@
             <textarea id="split-task-draft" rows="1" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
             <p class="form-error" id="split-task-error" role="alert"></p>
             <div class="split-task-actions">
-              <label class="checkbox-field" id="split-task-write-label"><input id="split-task-write" type="checkbox"> 파일 수정</label>
+              <label class="checkbox-field" id="split-task-readonly-label"><input id="split-task-readonly" type="checkbox"> <span data-i18n="composer.readOnly">읽기 전용</span></label>
               <label class="computer-option" id="split-task-computer-use-label" hidden><input id="split-task-computer-use" type="checkbox" role="switch"><span id="split-task-computer-use-text">컴퓨터 사용</span></label>
               <button type="button" id="split-task-stop" class="secondary stop" hidden>중단</button>
               <button type="submit" id="split-task-send" class="primary send split-send" aria-label="작업 후속 지시 보내기" title="보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
@@ -1005,7 +958,7 @@
       <textarea id="task-draft" rows="1" maxlength="9000" placeholder="앞 작업에서 이어갈 내용을 입력하세요" aria-describedby="task-send-status" required></textarea>
       <p class="form-error" id="task-error" role="alert"></p>
       <div class="dialog-actions">
-        <label class="checkbox-field" id="task-write-label"><input id="task-write" type="checkbox"> 파일 수정 허용</label>
+        <label class="checkbox-field" id="task-readonly-label"><input id="task-readonly" type="checkbox"> <span data-i18n="composer.readOnly">읽기 전용</span></label>
         <label class="computer-option" id="task-computer-use-label" hidden><input id="task-computer-use" type="checkbox" role="switch" aria-describedby="task-send-status"><span id="task-computer-use-text">컴퓨터 사용</span></label>
         <button type="button" id="task-stop" class="secondary stop" hidden>중단</button>
         <button type="submit" id="task-send" class="primary">후속 지시 보내기</button>

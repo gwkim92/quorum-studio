@@ -1,0 +1,132 @@
+//! Own one CLI and its private Unix process group. The bridge supplies the
+//! provider's environment and keeps exclusive control of the three pipes.
+
+use std::io;
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::time::{Instant, sleep_until, timeout_at};
+
+const TERM_GRACE: Duration = Duration::from_millis(1200);
+const REAP_LIMIT: Duration = Duration::from_secs(1);
+const GROUP_POLL: Duration = Duration::from_millis(20);
+
+pub(crate) struct AgentChild {
+    pub(crate) stdin: ChildStdin,
+    pub(crate) stdout: ChildStdout,
+    pub(crate) stderr: ChildStderr,
+    pub(crate) guard: ChildGuard,
+}
+
+pub(crate) struct ChildGuard {
+    child: Child,
+    group: Option<Pid>,
+    // Survives cancellation of wait/stop by an outer select!.
+    kill_at: Option<Instant>,
+}
+
+pub(crate) fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .process_group(0)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Never accept a group ID from the request or signal the bridge's group.
+    let pid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|id| *id > 1)
+        .ok_or_else(|| io::Error::other("invalid CLI process ID"))?;
+    let mut guard = ChildGuard {
+        child,
+        group: Some(Pid::from_raw(pid)),
+        kill_at: None,
+    };
+    let missing = || io::Error::other("missing CLI pipe");
+    Ok(AgentChild {
+        stdin: guard.child.stdin.take().ok_or_else(missing)?,
+        stdout: guard.child.stdout.take().ok_or_else(missing)?,
+        stderr: guard.child.stderr.take().ok_or_else(missing)?,
+        guard,
+    })
+}
+
+impl ChildGuard {
+    // Once a group disappears its numeric ID could be reused. Disarm on
+    // ESRCH instead of scheduling an unconditional delayed kill.
+    fn signal(&mut self, signal: Option<Signal>) -> io::Result<bool> {
+        let Some(group) = self.group else {
+            return Ok(false);
+        };
+        match killpg(group, signal) {
+            Ok(()) => Ok(true),
+            Err(Errno::ESRCH) => {
+                self.group = None;
+                Ok(false)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
+        if self.kill_at.is_none() {
+            self.child.wait().await?;
+        }
+        // A child may exit before its helpers, leaving stdout or stderr open.
+        // Tokio caches the reaped status, including for a second wait().
+        self.stop().await
+    }
+
+    pub(crate) async fn stop(&mut self) -> io::Result<ExitStatus> {
+        let deadline = match self.kill_at {
+            Some(deadline) => deadline,
+            None => {
+                self.signal(Some(Signal::SIGTERM))?;
+                *self.kill_at.insert(Instant::now() + TERM_GRACE)
+            }
+        };
+        if self.group.is_some() {
+            if let Ok(result) = timeout_at(deadline, self.child.wait()).await {
+                let status = result?;
+                // The leader exited. Give its helpers the rest of the same
+                // grace period, returning immediately when the group is gone.
+                while self.signal(None)? {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    sleep_until(deadline.min(now + GROUP_POLL)).await;
+                }
+                if self.group.is_none() {
+                    return Ok(status);
+                }
+            }
+            self.signal(Some(Signal::SIGKILL))?;
+            self.group = None;
+        }
+        timeout_at(deadline + REAP_LIMIT, self.child.wait())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "CLI reap timed out"))?
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // Abnormal shutdown cannot await a timer. Tokio's kill_on_drop also
+        // handles the direct child if the process group is unavailable.
+        let _ = self.signal(Some(Signal::SIGKILL));
+        let _ = self.child.try_wait();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -77,7 +77,8 @@ test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상
 
 test('C1: 대상 선택이 있어도 도구 줄은 한 줄이고(4차 D: + 버튼은 늘 보임), 작업을 고르면 좁은 화면에서만 대상이 한 줄을 차지한다', () => {
   assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
-  assert.match(css, /\.composer-left-tools:not\(:has\(#mentions:not\(\[hidden\]\), #attach-image-btn:not\(\[hidden\]\), #computer-use-label:not\(\[hidden\]\)\)\) \{ display: none; \}/, '+ 묶음이 비면 + 버튼째 숨긴다');
+  assert.match(html, /id="composer-tools"[\s\S]*id="show-commands"/, '작업 대상을 고른 뒤에도 명령 목록은 + 뒤에 남는다');
+  assert.doesNotMatch(css, /\.composer-left-tools:not\(:has\([^}]*display: none;/);
   // 풀 리뉴얼: 좁은 화면 작업 대상 도구 줄은 gap·padding-top을 함께 주므로 flex-wrap 선언만 확인한다.
   assert.match(narrowCss(), /\.composer \.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \{ flex-wrap: wrap;/);
   assert.match(app, /\$\('open-target-task'\)\.hidden = !task;/);
@@ -182,12 +183,11 @@ test('S1: 한 줄 에이전트 메시지에는 세로선 토막을 두지 않고
   assert.doesNotMatch(rule(css, '.message-actions'), /transition/, '서서히 나타나는 중간 상태가 없다');
 });
 
-test('S1: 폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼(설정 열기)을 보인다', () => {
-  assert.match(html, /<span id="mode-hint">[^<]*<\/span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정<\/button>/);
-  assert.match(app, /const folderHint = '프로젝트 폴더를 지정하면 협업·계획·작업을 쓸 수 있습니다\.';/);
-  assert.match(app, /: needsWorkspace \? folderHint : hints\[mode\.value\];/);
-  assert.match(app, /\$\('set-folder'\)\.hidden = \$\('mode-hint'\)\.textContent !== folderHint;/);
-  assert.match(app, /btn\.title = !btn\.disabled \? '' : needsWorkspace \? folderHint : /);
+test('S1: 폴더 없는 방은 작업 폴더 안내와 폴더 지정 버튼(설정 열기)을 보인다', () => {
+  assert.match(html, /<span id="composer-hint">[^<]*<\/span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정<\/button>/);
+  assert.match(app, /const folderHint = '파일을 수정하거나 테스트하려면 프로젝트 폴더를 지정하세요\.';/);
+  assert.match(app, /const hint = needsWorkspace \? folderHint/);
+  assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
   const open = app.slice(app.indexOf("$('set-folder').onclick"), app.indexOf('};', app.indexOf("$('set-folder').onclick")));
   assert.match(open, /openSettingsModal\(\);/);
   assert.match(open, /field\.focus\(\)/, '설정을 열면 폴더 칸으로 바로 간다');

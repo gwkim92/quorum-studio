@@ -7,6 +7,7 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 ## 1. System Overview & Tech Stack
 
 - **Runtime**: Node.js `>= 22` (ESM `"type": "module"`), single npm runtime dependency (`markdown-it`), built-in `node --test` runner.
+- **Rust development** uses a separate [Cargo workspace](rust-migration.md). Run `env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm run test:rust` to check recordings, HTTP and SSE, simulated CLIs, workflows, crash recovery and backup compatibility. The opt-in `npm run dev:rust` server loads the Rust HTTP listener, CLI worker, workflow engine and storage backend with isolated temporary data. It can use installed accounts and modify the selected project.
 - **Frontend**: Zero-build vanilla ES modules under `public/` enforcing strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'`).
 - **Providers**: Invokes locally authenticated CLIs rather than direct API keys:
   - Antigravity: `agy acp`
@@ -21,7 +22,9 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 | Path | Responsibility |
 | --- | --- |
 | `server.js` | HTTP/SSE server, `/api/rooms/*`, `/api/doctor`, git/diff/terminal endpoints, shutdown recovery |
+| `lib/rust-app.js` / `lib/rust-http.js` / `crates/quorum-http` | Opt-in loopback listener, static asset snapshot, SSE framing and heartbeat. `--rust-app` uses packaged binaries and the regular data directory. `--rust-dev` isolates temporary data. Node handles API authorization and subscriptions over a private Unix socket. Use `httpPort()` for MCP endpoints and blocked ports. |
 | `lib/collaboration.js` | Core room lifecycle: `decide`, `executeTasks` (2-wave `implement`→`verify`), `runTeam`, `discuss`, `runAutoReview`, `steer` |
+| `lib/rust-workflow.js` / `crates/quorum-workflow` | Opt-in Node-API decisions for task routing, dependency order, review, retries and recovery. The host enforces permissions and schedules I/O. |
 | `lib/collab-decision.js` | Coordinator prompt (`decisionInstructions`), schema validation (`checkDecision`), solo-monopoly detector (`recentSoloStreak`) |
 | `lib/collab-protocol.js` | Strict `outputSchema` definitions, tag parsers, `unwrapProtocolJson`, `sanitizeVisibleReply`, `cleanTasks` |
 | `lib/collab-consensus.js` / `lib/consensus.js` | 3-stage Consensus v2 (Draft → Shuffled Blind Critique → Weighted Tally) + SHA-256 hash chain |
@@ -37,22 +40,21 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 | `lib/project-memory.js` | Discovers `AGENTS.md`, `CLAUDE.md`, `.quorum/rules.md`, `.quorum/memory.md`, skills & `/commands` |
 | `lib/verify-loop.js` / `lib/reputation.js` | Auto-verify + self-heal cross-model escalation and `model.id` reputation ledger |
 | `lib/store.js` / `lib/sqlite-store.js` | Atomic `rooms.json` persistence, SHA-256 backups, crash recovery |
+| `lib/rust-storage.js` / `crates/quorum-storage` | Opt-in persistence for the development server. Rust writes authoritative v1 snapshots, maintains SQLite WAL and event history, recovers interrupted replies, and verifies and restores backups. |
 
 ---
 
 ## 3. Execution Lifecycles
 
 ### 3.1 Auto Coordinator (`mode: "auto"`)
-1. `lib/auto-mode.js` (`usesCoordinator`) checks fast deterministic overrides (`@single-agent`, explicit `taskId`, `team` reply wait). Otherwise calls `decide()`.
-2. `decide()` injects `recentSoloStreak(room.history, enabled)` + available actions + room settings into `decisionInstructions()`.
-3. Selected `action` transitions seamlessly into `answer`, `consult`, `consensus`, `work`, `team`, `plan`, `approve`, `resume`, or `ask`.
+1. The main composer, task threads and `POST …/message` default to `auto`. Shortcuts apply to one message. `lib/auto-mode.js` (`usesCoordinator`) checks direct mentions, explicit tasks and pending team replies before calling `decide()`.
+2. `decide()` includes available agents, recent assignments and room settings in `decisionInstructions()`. The server checks `writeBlocked` when validating the decision and choosing a fallback. Questions, explicit read-only instructions and requests for a plan only must preserve those limits.
+3. Selected `action` transitions into `answer`, `consult`, `consensus`, `work`, `team`, `plan`, `approve`, `resume`, or `ask`.
 
-### 3.2 Two-Wave Task Execution (`implement` → `verify`)
-1. Each task carries `phase: "implement" | "verify"` (`cleanTasks` omits default `"implement"` for clean storage and preserves `"verify"`).
-2. **Wave 1 (`implement`)**:
-   - When `room.parallelWorktrees` is enabled, `implementItems.length > 1`, and a separate `verify` wave handles browser verification (`verifyItems.length > 0`), `implement` tasks automatically run concurrently in isolated Git worktrees without redundant Chrome attachment, then commit & auto-merge back into `workspace`.
-3. **Wave 2 (`verify`)**:
-   - Starts **after** Wave 1 merges complete, receives `앞서 끝난 작업 결과` in prompt, and executes sequentially in the main `workspace` with dedicated Chrome (`computerUse: true`).
+### 3.2 Task execution and verification
+1. `lib/completion-plan.js` converts fresh automatic assignments into ordered dependencies. It reuses or extends a final verification step that covers all writers or adds one, including for a single change. A configured command provides its own final gate.
+2. `executeTasks` runs ready steps and holds dependents of incomplete work. Independent steps can run in parallel in separate Git worktrees when enabled. A retry uses the stored steps and skips completed prerequisites.
+3. A verifier must return a passing verdict with evidence. A command gate must succeed. A repair invalidates affected checks so the changed result is checked again. An unverified task remains open.
 
 ### 3.3 Auto Cross-Review (`autoReview: true`)
 - Runs via `runAutoReview(writerAgents)` after `work`, `team`, and writable `resume` / direct-task turns.

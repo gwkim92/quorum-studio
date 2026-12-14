@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -18,6 +18,12 @@ const execFileAsync = promisify(execFile);
 async function git(cwd, ...args) {
   const { stdout } = await execFileAsync('git', args, { cwd });
   return stdout;
+}
+
+async function verifyOutput(cwd, filename, expected, { committed = false } = {}) {
+  assert.equal(await readFile(join(cwd, filename), 'utf8'), expected);
+  if (committed) assert.equal(await git(cwd, 'show', 'HEAD:' + filename), expected);
+  return JSON.stringify({ message: `${filename} 파일에서 ${expected.trim()} 확인\nVERIFY_VERDICT PASS`, status: 'done' });
 }
 
 async function initRepo(dir) {
@@ -145,8 +151,11 @@ test('autoReview triggers across direct git commits during work and write:true r
           taskId: room.tasks[0].id, write: true, computerUse: false, preset: '',
         });
       }
+      const filename = runPhase === 1 ? 'app.js' : 'patch.js';
+      if (opts.taskPhase === 'verify') {
+        return verifyOutput(opts.cwd, filename, `export const v = ${runPhase};\n`, { committed: true });
+      }
       if (opts.stage === 'work' || opts.stage === 'direct') {
-        const filename = runPhase === 1 ? 'app.js' : 'patch.js';
         await writeFile(join(opts.cwd, filename), `export const v = ${runPhase};\n`);
         await git(opts.cwd, 'add', filename);
         await git(opts.cwd, 'commit', '-m', `commit ${runPhase}`);
@@ -154,7 +163,7 @@ test('autoReview triggers across direct git commits during work and write:true r
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id} 교차 리뷰 완료`;
+        return `${id}이 ${filename} 커밋의 변경분 검토 완료\nREVIEW_VERDICT PASS`;
       }
       return 'ok';
     },
@@ -169,6 +178,7 @@ test('autoReview triggers across direct git commits during work and write:true r
 
   collab.start(room, { text: 'app.js 수정해서 커밋해줘', mode: 'auto', requestedMode: 'auto' });
   await waitUntil(() => !collab.isActive(room.id));
+  assert.equal(room.run.status, 'done');
   assert.equal(reviews.length, 1, '직접 커밋한 work도 autoReview가 돈다');
   assert.match(reviews[0].prompt, /app\.js/);
   assert.match(reviews[0].prompt, /Diff 발췌:/);
@@ -176,6 +186,7 @@ test('autoReview triggers across direct git commits during work and write:true r
   runPhase = 2;
   collab.start(room, { text: '방금 작업에 patch.js도 이어서 추가해', mode: 'auto', requestedMode: 'auto' });
   await waitUntil(() => !collab.isActive(room.id));
+  assert.equal(room.run.status, 'done');
   assert.equal(reviews.length, 2, 'write:true resume 완료 후에도 autoReview가 돈다');
   assert.match(reviews[1].prompt, /patch\.js/);
 });
@@ -293,6 +304,9 @@ test('autoReview & snapshotProject handle repos with >160 preexisting untracked 
           consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
         });
       }
+      if (opts.taskPhase === 'verify') {
+        return verifyOutput(opts.cwd, 'tracked.js', 'export const n = 2;\n', { committed: true });
+      }
       if (opts.stage === 'work') {
         await writeFile(join(opts.cwd, 'tracked.js'), 'export const n = 2;\n');
         await git(opts.cwd, 'add', 'tracked.js');
@@ -301,7 +315,7 @@ test('autoReview & snapshotProject handle repos with >160 preexisting untracked 
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id} 리뷰 통과`;
+        return `${id}이 tracked.js 변경분의 n = 2 확인\nREVIEW_VERDICT PASS`;
       }
       return 'ok';
     },
@@ -494,6 +508,9 @@ test('autoReview detects changes inside manual registered .worktrees/* mentioned
           consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
         });
       }
+      if (opts.taskPhase === 'verify') {
+        return verifyOutput(join(opts.cwd, '.worktrees/manual-fix'), 'fix.js', 'export const fixed = true;\n', { committed: true });
+      }
       if (opts.stage === 'work' && id === 'codex') {
         const wtFile = join(repoDir, '.worktrees/manual-fix', 'fix.js');
         await writeFile(wtFile, 'export const fixed = true;\n');
@@ -503,7 +520,7 @@ test('autoReview detects changes inside manual registered .worktrees/* mentioned
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id} 교차 리뷰 완료`;
+        return `${id}이 fix.js 변경분의 fixed = true 확인\nREVIEW_VERDICT PASS`;
       }
       return 'ok';
     },
@@ -519,6 +536,7 @@ test('autoReview detects changes inside manual registered .worktrees/* mentioned
   collab.start(room, { text: 'fix.js 수정해', mode: 'auto', requestedMode: 'auto' });
   await waitUntil(() => !collab.isActive(room.id));
 
+  assert.equal(room.run.status, 'done');
   assert.equal(reviews.length, 1, '에이전트 답변에 언급된 등록 .worktrees/* 변경도 autoReview가 검증한다');
   assert.match(reviews[0].prompt, /fix\.js/);
   assert.match(reviews[0].prompt, /Diff 발췌:/);
@@ -547,8 +565,10 @@ test('normal work run without verifyCommand records model reputation automatical
           consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
         });
       }
+      if (opts.taskPhase === 'verify') return verifyOutput(opts.cwd, 'report.txt', '완료 보고\n');
       if (opts.stage === 'work') {
         opts.onModel?.({ id: 'gpt-6.2-sol', basis: 'reported' });
+        await writeFile(join(opts.cwd, 'report.txt'), '완료 보고\n');
         return JSON.stringify({ message: '작업 완료', status: 'done' });
       }
       return 'ok';
@@ -717,11 +737,12 @@ test('activeRejoinedAgents emits coordinator rejoin prompt and notifyAgentRecove
       if (opts.stage === 'work' && id === 'claude' && !notifiedOnce) {
         notifiedOnce = true;
         assert.equal(collab.notifyAgentRecovered(room, ['anti']), true);
+        await writeFile(join(opts.cwd, 'rejoined.txt'), 'claude\n');
         return JSON.stringify({ message: '클로 완료', status: 'done' });
       }
-      if (opts.stage === 'work' && id === 'codex') {
+      if (opts.taskPhase === 'verify' && id === 'codex') {
         notifyPrompt = opts.prompt;
-        return JSON.stringify({ message: '코덱 완료', status: 'done' });
+        return verifyOutput(opts.cwd, 'rejoined.txt', 'claude\n');
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '모두 완료' });
       return 'ok';
@@ -769,6 +790,7 @@ test('advisory autoReview quota failure falls back or skips gracefully without f
           consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false, preset: '',
         });
       }
+      if (opts.taskPhase === 'verify') return verifyOutput(opts.cwd, 'app.js', 'export const ok = 1;\n');
       if (opts.stage === 'work' && id === 'codex') {
         await writeFile(join(repoDir, 'app.js'), 'export const ok = 1;\n');
         return JSON.stringify({ message: 'app.js 수정 완료', status: 'done' });
@@ -794,6 +816,8 @@ test('advisory autoReview quota failure falls back or skips gracefully without f
   await waitUntil(() => !collab.isActive(room.id));
 
   assert.equal(room.run.status, 'done', '작업이 모두 완료됐는데 부가 교차 리뷰 한도 때문에 partial 실패가 나지 않는다');
+  assert.equal(room.tasks.at(-1).phase, 'verify');
+  assert.equal(room.tasks.at(-1).status, 'done');
   assert.ok(room.messages.some(m => m.author === 'system' && m.text.includes('교차 리뷰를 건너뛰었습니다')));
 });
 

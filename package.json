@@ -32,8 +32,13 @@
   },
   "scripts": {
     "start": "node server.js",
+    "build:rust": "cargo build --release --locked --target-dir target -p quorum-http -p quorum-runtime -p quorum-workflow -p quorum-storage",
+    "start:rust": "node server.js --rust-app",
+    "dev:rust": "node server.js --rust-dev",
     "pretest": "npm run check",
     "test": "node --test --import ./scripts/local-auth-test-env.mjs",
+    "test:rust": "cargo test --workspace --locked && node --test --test-concurrency=1 scripts/rust-compat.mjs scripts/rust-http-checks.mjs scripts/rust-installed-checks.mjs scripts/rust-provider-checks.mjs scripts/rust-workflow-*.mjs scripts/rust-storage-*.mjs && npm run test:rust:sessions",
+    "test:rust:sessions": "QUORUM_TEST_RUST_WORKFLOW=1 node --test --test-concurrency=1 test/session-autonomy.test.js test/workflow-engine.test.js",
     "check": "node scripts/check-release.mjs",
     "verify:release": "node scripts/check-release.mjs --test",
     "doctor": "node scripts/doctor.js",

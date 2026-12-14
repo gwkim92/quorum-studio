@@ -57,9 +57,10 @@
 - **Zero-API-Tax Subscription CLI Integration**
   - Connects directly to your existing **Antigravity (`agy acp`)**, **Claude Code (`claude -p`)**, and **Codex (`codex app-server`)** local CLIs—including multi-account profile switching and real-time quota monitoring.
   - Mention individual agents with `@` to consult directly, or let the coordinator synthesize consensus or divide parallel work.
-- **Auto Coordinator & Anti-Monopoly Routing**
-  - Instead of manually picking a mode on every turn, the coordinator analyzes your request, room settings, and `recentSoloStreak` to choose `answer`, `consult`, `consensus`, `work`, `team`, `plan`, `approve`, `resume`, or `ask`.
-  - Auto mode can plan and execute multi-step requests with a single agent. Use **계획 검토** to review a plan before execution.
+- **One session for questions, changes and verification**
+  - Open a session and describe the result you want. Questions stay read-only. For a change, Quorum chooses available agents and plans longer work in the same thread, even when only one agent is connected.
+  - Use `/plan` to review a plan before execution or `/discuss` for a read-only response. These shortcuts apply to just one message.
+  - Changes requested in ordinary chat get a final check. If you configured a verification command, Quorum runs it. Otherwise an agent must report what it checked and what it observed. Missing evidence leaves the work unverified. A failed check can trigger a repair and another check.
   - **계획 보기** opens the current plan in the Tasks tab. Select a previous plan or all session tasks in the dropdown. Each step links to unfinished prerequisites.
   - **자동 배정** uses observations from the last 30 days in the current room. For each agent, model ID and role, it scores the most recent 30 matching attempts using success (60 points), median successful duration (15), reported context use (10) and remaining quota (15). Quota and CLI availability use cached connection checks up to five minutes old. Context tokens are a usage proxy, not a billing measure. Missing observations receive neutral defaults. An explicit mention, selected plan, or retry keeps its assignment. Disable performance-based routing in room settings. The Tasks panel shows the evidence used.
   - A blocked step holds dependent work while independent steps can continue. **남은 단계 이어서 실행** resumes unfinished steps across restarts.
@@ -258,12 +259,32 @@ node scripts/cli.js consensus --preset=arch "Should we split auth into a separat
 
 ## Testing & Changelog
 
+The [Rust workspace](docs/rust-migration.md) targets macOS and Linux and requires
+Rust 1.86+ and a C compiler for bundled SQLite. The default app and Node suite
+still use Node alone. The optional `npm run dev:rust` server uses Rust for
+loopback HTTP, public assets, SSE, CLI execution, workflow decisions and storage.
+Node handles authentication and application routes over a private Unix socket.
+This server can use real accounts and write to the selected project.
+
+For a persistent Rust-backed installation, build with `npm run build:rust`
+and launch with `npm run start:rust`. This uses the regular port, data
+directory and login scope. Follow the [release checklist](docs/project-release.md)
+before switching servers. Only one server can own a data directory at a time.
+
+With `npm run dev:rust`, data starts in a fresh temporary directory. Use the printed
+`--resume` command to reopen a development session or `npm run dev:rust -- --restore ./backup.json`
+to restore a backup into a new temporary directory. For offline backup checks
+and restores, pass `--rust` before `verify` or `restore` in `node scripts/data.js`.
+
 ```sh
 # Syntax check all server, library, frontend & script modules
 npm run check
 
 # Run the full unit and integration test suite (unset data-dir overrides)
 env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm test
+
+# Test Rust HTTP and SSE, simulated CLIs, workflows, crash recovery and backups
+env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm run test:rust
 
 # Verify a clean source candidate with isolated local data and simulated providers
 npm run verify:release

@@ -1,5 +1,76 @@
 // 작성창 이미지 첨부 미리보기·업로드 및 @멘션 자동완성 팝오버 컨트롤러입니다.
 import { authUrl } from './api-client.js';
+import { formatOutgoingWithCitations } from './citations-ui.js';
+
+// 요청별 명령은 입력에만 남긴다. 다음 메시지나 다른 세션에는 선택 상태가 없다.
+const shortcuts = [
+  { name: 'plan', description: '실행 전 검토할 계획만 작성' },
+  { name: 'discuss', description: '파일을 수정하지 않고 답변' },
+  { name: 'team', description: '참여자와 논의하고 협업 실행' },
+  { name: 'work', description: '작업 실행 요청' },
+];
+const consensusCommands = ['consensus', 'review', 'arch', 'redteam'];
+const pipelineCommands = ['ship', 'heal-ci'];
+
+export function composerCommands(room, commands = [], taskId, readOnly = false) {
+  const shared = taskId ? [] : commands.filter(c => c.builtIn || (!room.demo && room.workspace));
+  const available = shortcuts.filter(c => !shared.some(s => s.name === c.name));
+  return [...available, ...shared].filter(c =>
+    (room.demo || room.workspace || !['work', 'team', 'plan', ...pipelineCommands].includes(c.name)) &&
+    (!taskId || c.name === 'discuss' || (!readOnly && c.name === 'work')) &&
+    (c.name !== 'plan' || room.plan?.status !== 'pending'));
+}
+
+// 검색 팔레트와 + 목록에서 명령을 바꿔도 본문과 절대 경로는 보존한다.
+export function commandBodyStart(value, commands) {
+  const prefix = /^\/([a-z0-9_-]+)(?:\s+|$)/iu.exec(value);
+  if (!prefix) return 0;
+  const name = prefix[1].toLowerCase();
+  return commands.some(c => c.name === name) || consensusCommands.includes(name) ? prefix[0].length : 0;
+}
+
+// 협업·검증 필요 여부는 서버가 판단한다. 사용자가 직접 입력한 명령만 이번 요청에 한해 우선한다.
+export function composerRequest(value, { room, taskId, commands = [], citations = [], override, readOnly } = {}) {
+  const raw = value.trim();
+  const restricted = taskId && (readOnly || (!room?.demo && !room?.workspace));
+  // 사용자가 고른 이어가기 대상과 합의 재실행은 원래 범위를 유지한다.
+  if (override) return {
+    mode: restricted ? 'discuss' : override, text: formatOutgoingWithCitations(citations, raw),
+    allowComputer: !['plan', 'consensus'].includes(override),
+  };
+  const match = /^\/([a-z0-9_-]+)(?:\s+|$)/iu.exec(raw);
+  const name = match?.[1].toLowerCase();
+  const shortcut = shortcuts.find(c => c.name === name);
+  const noComputer = !taskId && (consensusCommands.includes(name) || pipelineCommands.includes(name));
+  const projectCommand = !taskId && room?.workspace && commands.some(c => !c.builtIn && c.name === name);
+  const mode = shortcut?.name || 'auto';
+  const body = match ? raw.slice(match[0].length) : raw;
+  if (shortcut) {
+    if (taskId && ['plan', 'team'].includes(mode)) return { error: '공용 채팅에서 이 명령을 사용하세요.' };
+    if (mode !== 'discuss' && !room?.demo && !room?.workspace) return { error: '프로젝트 폴더를 먼저 지정하세요.' };
+    if (restricted && mode === 'work') return { error: '이 작업은 읽기 전용입니다. 수정하려면 읽기 전용을 해제하세요.' };
+    if (mode === 'plan' && room?.plan?.status === 'pending') return { error: '검토 중인 계획을 먼저 확인하세요.' };
+    if (!body && !projectCommand) return { error: '/' + name + ' 뒤에 요청 내용을 입력하세요.' };
+    // 서버가 본문 첫 단어를 다시 명령으로 해석해 /discuss 또는 /plan을 무시하지 않게 한다.
+    const nested = /^\/([a-z0-9_-]+)(?:\s+|$)/iu.exec(body)?.[1].toLowerCase();
+    if (nested && (pipelineCommands.includes(nested) || consensusCommands.includes(nested) || shortcuts.some(s => s.name === nested))) {
+      return { error: '메시지 하나에 명령 하나만 입력하세요.' };
+    }
+  }
+  // 프로젝트 명령과 /review, /ship 등의 해석은 서버가 담당하므로 인용보다 앞에 둔다.
+  const keepPrefix = match && (!shortcut || projectCommand) && !taskId;
+  let text = shortcut && !projectCommand ? body : raw;
+  if (citations.length) {
+    text = keepPrefix
+      ? match[0].trim() + ' ' + formatOutgoingWithCitations(citations, body)
+      : formatOutgoingWithCitations(citations, text || '첨부한 인용 · 터미널 출력을 확인해 주세요.');
+  }
+  return {
+    mode: restricted ? 'discuss' : mode, text,
+    allowComputer: mode !== 'plan' && !noComputer,
+    hint: shortcut?.description || '',
+  };
+}
 
 export function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -17,7 +88,7 @@ export function fileToBase64(file) {
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
   closeComposerTools, renderComposer, people, enabledAgentIds, getRoom, getComposerTaskId,
-  getCommands = () => [], isRunning, isSending, setComposerError, onPinLocation,
+  getCommands = () => [], isTaskReadOnly = () => false, isRunning, isSending, setComposerError, onPinLocation,
 }) {
   let pendingAttachments = [];
   let uploadingAttachment = false;
@@ -239,6 +310,7 @@ export function createComposerExtras({
 
   function hideMentionPopover() {
     mentionState = null;
+    $('draft').removeAttribute('aria-activedescendant');
     const pop = $('mention-popover');
     if (pop) {
       pop.hidden = true;
@@ -261,6 +333,7 @@ export function createComposerExtras({
     hideMentionPopover();
     draft.focus();
     draft.setSelectionRange(nextPos, nextPos);
+    if (item.kind === 'command') draft.dispatchEvent(new Event('input'));
     return true;
   }
 
@@ -277,6 +350,7 @@ export function createComposerExtras({
     pop.replaceChildren(...mentionState.items.map((item, idx) => {
       const active = idx === mentionState.activeIndex;
       const option = button('mention-option' + (active ? ' is-active' : ''), undefined, () => applyMentionSelection(idx));
+      option.id = 'suggestion-' + idx;
       option.setAttribute('role', 'option');
       option.setAttribute('aria-selected', String(active));
       if (item.kind === 'agent') {
@@ -290,35 +364,38 @@ export function createComposerExtras({
       }
       return option;
     }));
+    const active = pop.children[mentionState.activeIndex];
+    $('draft').setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
   }
 
-  async function refreshMentionPopover() {
+  async function refreshMentionPopover({ browse = false } = {}) {
     const draft = $('draft');
     const room = getRoom();
-    if (!draft || !room || getComposerTaskId()) {
+    if (!draft || !room) {
       hideMentionPopover();
       return;
     }
     const pos = draft.selectionStart ?? draft.value.length;
     const headText = draft.value.slice(0, pos);
-    const slashMatch = headText.match(/^\/([^\s/]*)$/);
+    const slashMatch = !isRunning() && (browse ? '/' : headText).match(/^\/([^\s/]*)$/);
     if (slashMatch) {
       const qCmd = (slashMatch[1] || '').toLowerCase();
-      const allCmds = getCommands() || [];
+      const taskId = getComposerTaskId();
+      const allCmds = composerCommands(room, getCommands(), taskId, isTaskReadOnly(taskId));
       const cmds = allCmds
-        .filter(c => c.builtIn || (!room.demo && room.workspace))
         .filter(c => !qCmd || c.name.includes(qCmd) || (c.description || '').toLowerCase().includes(qCmd))
-        .slice(0, 10)
         .map(c => ({ kind: 'command', value: '/' + c.name, label: '/' + c.name, meta: c.description || '' }));
       if (!cmds.length) {
         hideMentionPopover();
         return;
       }
-      mentionState = { start: 0, end: pos, query: qCmd, items: cmds, activeIndex: 0 };
+      const end = browse ? commandBodyStart(draft.value, allCmds) : pos;
+      mentionState = { start: 0, end, query: qCmd, items: cmds, activeIndex: 0 };
       renderMentionPopover();
       return;
     }
-    const match = headText.match(/(?:^|\s)(@([^\s@]*))$/);
+    const match = !getComposerTaskId() && headText.match(/(?:^|\s)(@([^\s@]*))$/);
     if (!match) {
       hideMentionPopover();
       return;
@@ -392,6 +469,12 @@ export function createComposerExtras({
     return false;
   }
 
+  $('show-commands')?.addEventListener('click', () => {
+    closeComposerTools();
+    $('draft').focus();
+    refreshMentionPopover({ browse: true });
+  });
+
   $('attach-image-btn')?.addEventListener('click', () => {
     closeComposerTools();
     const room = getRoom();
@@ -418,7 +501,7 @@ export function createComposerExtras({
 
   $('draft').addEventListener('blur', () => {
     setTimeout(() => {
-      if (document.activeElement?.closest('#mention-popover')) return;
+      if (document.activeElement === $('draft') || document.activeElement?.closest('#mention-popover')) return;
       hideMentionPopover();
     }, 120);
   });

@@ -202,7 +202,7 @@ test('createCollaboration completes decide -> work -> brief via MCP protocol too
         tool: 'quorum_report_result',
         args: {
           status: 'done',
-          message: '테스트 수정 완료',
+          message: opts.taskPhase === 'verify' ? '로그인 회귀 테스트 2건 통과\nVERIFY_VERDICT PASS' : '테스트 수정 완료',
           brief: { goal: '테스트 수정', done: ['수정 및 통과'], next: [] },
         },
       });
@@ -214,7 +214,8 @@ test('createCollaboration completes decide -> work -> brief via MCP protocol too
   await until(() => room.run?.status === 'done');
 
   assert.equal(room.run.action, 'work');
-  assert.equal(room.tasks.length, 1);
+  assert.deepEqual(room.tasks.map(t => t.phase || 'implement'), ['implement','verify']);
+  assert.equal(room.tasks[1].messages.at(-1).text, '로그인 회귀 테스트 2건 통과');
   assert.equal(room.tasks[0].status, 'done');
   assert.equal(room.tasks[0].messages.at(-1).text, '모든 테스트를 통과했습니다.');
   assert.equal(room.brief.goal, '테스트 수정');
@@ -348,7 +349,7 @@ test('MCP 프로토콜 도구와 outputSchema JSON 응답이 겹쳐도 원본 JS
         tool: 'quorum_report_result',
         args: {
           status: 'done',
-          message: '짧은 요약',
+          message: opts.taskPhase === 'verify' ? 'Sandbox 응답 코드 200 확인\nVERIFY_VERDICT PASS' : '짧은 요약',
           brief: { goal: '검증', done: ['검증 완료'], next: [] },
         },
       });
@@ -517,6 +518,10 @@ test('quorum_save_memory rejects secrets and shares auto-updated session memory 
         });
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '전체 요약 완료' });
+      if (opts.taskPhase === 'verify') {
+        assert.match(opts.prompt, /API 응답은 항상 한국어 UTC ISO 형식으로 통일/);
+        return JSON.stringify({ message: '공용 세션 메모리의 API 응답 규칙 일치\nVERIFY_VERDICT PASS', status: 'done' });
+      }
       return JSON.stringify({ message: `${agent} 확인 완료`, status: 'done' });
     },
   });

@@ -9,7 +9,8 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { createCollaboration } from '../lib/collaboration.js';
 import { saveProjectRule } from '../lib/project-memory.js';
-import { matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
+import { composerCommands } from '../public/composer-extras.js';
+import { builtInAutopilotCommands, matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
 import { openStore } from '../lib/store.js';
 
 const exec = promisify(execFile);
@@ -182,8 +183,8 @@ test('Phase 2 UI assets preserve strict CSP (zero inline styles/handlers or .sty
   for (const id of ['voice-input-btn', 'voice-live-bar', 'image-compare-canvas', 'image-compare-slider', 'image-pin-toggle']) {
     assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
   }
-  assert.match(html, /data-autopilot-cmd="ship"/);
-  assert.match(html, /data-autopilot-cmd="heal-ci"/);
+  const commands = composerCommands({ workspace: '/project' }, builtInAutopilotCommands);
+  for (const name of ['ship', 'heal-ci']) assert.ok(commands.some(c => c.name === name));
   assert.doesNotMatch(html, /\sstyle=|\sonclick=/i);
 
   const publicDir = new URL('../public/', import.meta.url);

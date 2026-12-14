@@ -231,6 +231,7 @@ function discussedRoom(store, id) {
 }
 
 const safety = '이 실행은 승인받은 범위의 로컬 작업입니다. 외부 전송, 커밋, 푸시, 배포는 별도 요청이 있을 때 진행합니다.';
+const pass = '홈 화면 문구와 예상 문자열 일치\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
 
 test('직전 논의 결론은 원래 1,000자에서 잘려 전달되므로, 자동 짧은 지시의 배정 턴에 결론 전체를 따로 붙인다', async t => {
   const args = await sandbox(t);
@@ -242,6 +243,7 @@ test('직전 논의 결론은 원래 1,000자에서 잘려 전달되므로, 자�
     if (options.stage === 'team-assign') {
       return JSON.stringify({ message: '나눴습니다.', tasks: [{ agent: 'claude', title: '문구', instruction: '홈 화면 문구' }], questions: [] });
     }
+    if (options.taskPhase === 'verify') return pass;
     return options.writable ? '완료했습니다.\nHABLYU_RESULT done' : '정리했습니다.';
   } });
   app.start(room, { text: '진행해', mode: 'team', requestedMode: 'auto', autoReason: 'directive', carry: true });
@@ -270,6 +272,7 @@ test('자동이 고른 작업에도 협업과 같은 안전 문장이 들어가�
     const app = createCollaboration({ ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }), async provider(agent, options) {
       calls.push({ agent, ...options });
       if (options.stage === 'assign') return JSON.stringify({ message: '배정했습니다.', tasks: [{ agent: 'claude', title: '문구', instruction: '홈 화면 문구' }] });
+      if (options.taskPhase === 'verify') return pass;
       return options.writable ? '완료했습니다.\nHABLYU_RESULT done' : '정리했습니다.';
     } });
     app.start(room, { text: '진행해', mode: 'work', ...extra });
@@ -292,11 +295,11 @@ test('한 명만 지목한 자동 작업은 배정 턴이 없어 직전 논의 �
   const calls = [];
   const app = createCollaboration({ ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }), async provider(agent, options) {
     calls.push({ agent, ...options });
-    return '완료했습니다.\nHABLYU_RESULT done';
+    return options.taskPhase === 'verify' ? pass : '완료했습니다.\nHABLYU_RESULT done';
   } });
   app.start(room, { text: '@클로 진행해', mode: 'work', requestedMode: 'auto', autoReason: 'directive', carry: true });
   await until(() => room.run.status === 'done');
-  assert.deepEqual(calls.map(call => [call.agent, call.stage]), [['claude', 'work']]);
+  assert.deepEqual(calls.map(call => [call.agent, call.taskPhase]), [['claude', 'implement'], ['claude', 'verify']]);
   assert(calls[0].prompt.includes('직전 논의 결론 (참고 데이터)'));
   assert(calls[0].prompt.includes(safety));
 });
@@ -331,14 +334,14 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
     assert.fail('run did not settle');
   };
 
-  for (const mode of ['automatic', '', undefined, 'AUTO']) {
+  for (const mode of ['automatic', '', null, 'AUTO']) {
     assert.equal((await send({ text: '진행해', mode })).status, 400, String(mode));
   }
   // CLI를 막아 판단 턴이 실패하므로 규칙 결과로 이어서 진행하고, 대체 경로를 탔다는 표시(autoFallback)를 남긴다.
   // 접수 응답은 판단 전이라 mode가 'auto'다.
   const expected = [['진행해', 'team', 'directive'], ['이거 왜 이래?', 'discuss', 'question'], ['계획 세워줘', 'plan', 'plan-cue']];
   for (const [text, mode, reason] of expected) {
-    const response = await send({ text, mode: 'auto' });
+    const response = await send({ text });
     assert.equal(response.status, 202, text);
     const accepted = await response.json();
     assert.equal(accepted.mode, 'auto', text);
@@ -403,39 +406,27 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
   assert.equal(bareRoom.tasks.length, 0);
 });
 
-test('화면: 자동 칸이 맨 앞이고 기본 선택이며, 방을 바꾸거나 대상을 고르면 자동으로 돌아간다', async () => {
+test('새 세션과 기존 세션 모두 한 입력창으로 보내며 모드나 검증 엔진을 미리 고르지 않는다', async () => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const segment = html.slice(html.indexOf('<div class="mode-segment"'), html.indexOf('</div>', html.indexOf('<div class="mode-segment"')));
-  const buttons = [...segment.matchAll(/data-mode="([a-z]+)"/g)].map(m => m[1]);
-  assert.deepEqual(buttons, ['auto', 'discuss', 'team', 'plan', 'work']);
-  assert.match(segment, /<button type="button" class="mode-seg-btn is-active" data-mode="auto" aria-pressed="true">자동<\/button>/);
-  assert.match(html, /<select id="mode" class="sr-only" aria-describedby="mode-hint"><option value="auto" selected>자동<\/option>/);
-  assert.match(html, /<span id="mode-hint">진행자가 내용을 보고 답하거나 일을 나눠 맡깁니다\.<\/span>/);
-  assert.doesNotMatch(app, /\$\('mode'\)\.value = 'discuss'/, '기본값으로 되돌리는 곳은 모두 자동');
-  assert.equal([...app.matchAll(/\$\('mode'\)\.value = 'auto'/g)].length, 3);
-  assert.match(app, /if \(mode\.selectedOptions\[0\]\?\.disabled\) mode\.value = 'auto';/);
-  assert.match(app, /btn\.setAttribute\('aria-pressed', String\(mode\.value === btn\.dataset\.mode\)\);/);
+  const composer = html.slice(html.indexOf('id="empty-state"'), html.indexOf('id="terminal-drawer"'));
+  assert.doesNotMatch(composer, /id="mode"|data-mode=|mode-segment|mode-menu|empty-presets|quorum-preset-bar/);
+  assert.match(composer, /id="draft" aria-describedby="composer-hint"/);
+  assert.match(composer, /id="room-progress"[\s\S]*id="run-live-rail"/);
+  assert.match(app, /sendMessage\(\{ textarea: \$\('draft'\), taskId: composerTaskId \|\| undefined \}\);/);
+  assert.match(app, /const request = composerRequest\(content,[\s\S]*mode = request\.mode;/);
+  assert.doesNotMatch(app, /\$\('mode'\)|activeConsensusPreset/);
 });
 
-test('회귀 방지: 620px 이하 공용 대상에서는 모드 칸 다섯 개를 버튼 하나로 접어 보낼 대상 자리를 지킨다', async () => {
+test('좁은 화면도 같은 입력창을 쓰고 폴더·수신 대상·권한은 유지한다', async () => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
-  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const narrow = css.slice(css.indexOf('@media (max-width: 620px)'));
-  const shared = '.composer-toolbar:not(:has(#clear-target-task:not([hidden])))';
-  // 다섯 칸(44px × 5)이 그대로 보이면 390px에서 '공용 채팅' 선택이 36px로 줄어 글자가 잘렸습니다(main 77px).
-  assert(narrow.includes(shared + ' #mode-segment { display: none; }'), '좁은 화면 공용 대상에서는 모드 칸 묶음을 숨긴다');
-  assert(narrow.includes(shared + ' .mode-menu-wrap { display: inline-flex; }'), '대신 접은 버튼 하나를 보인다');
-  assert.match(css.slice(0, css.indexOf('@media (max-width: 620px)')), /\.mode-menu-wrap, \.mode-menu-title \{ display: none; \}/, '넓은 화면은 다섯 칸 그대로');
-  assert.doesNotMatch(narrow, /:has\(#clear-target-task:not\(\[hidden\]\)\) #mode-segment \{ display: none/, '작업 세션 대상에서는 칸을 그대로 둔다');
-  assert.match(html, /<button type="button" id="mode-menu-trigger" class="mode-menu-trigger mode-seg-btn is-active" popovertarget="mode-menu" aria-haspopup="menu" aria-expanded="false" aria-label="실행 방식: 자동">/);
-  assert.match(html, /<div id="mode-menu" class="mode-menu" popover role="menu" aria-label="실행 방식">/);
-  const items = [...html.matchAll(/class="mode-menu-item" role="menuitemradio" aria-checked="(true|false)" data-mode="([a-z]+)"/g)].map(m => [m[2], m[1]]);
-  assert.deepEqual(items, [['auto', 'true'], ['discuss', 'false'], ['team', 'false'], ['plan', 'false'], ['work', 'false']]);
-  assert.match(narrow, /\.mode-menu:popover-open \{ position: fixed; inset: auto 10px calc\(10px \+ env\(safe-area-inset-bottom, 0px\)\);/, '입력 도구 목록과 같은 아래 시트');
-  assert.match(app, /\$\('mode-menu-trigger'\)\.setAttribute\('aria-expanded', String\(open\)\);/);
-  assert.match(app, /\$\('mode-menu'\)\.hidePopover\(\);\n    \$\('mode-menu-trigger'\)\.focus\(\);/, '고르면 닫고 버튼으로 초점을 돌린다');
+  assert.doesNotMatch(narrow, /#mode-segment|\.mode-menu|\.mode-seg-btn/);
+  assert.match(narrow, /\.composer-toolbar:has\(#clear-target-task:not\(\[hidden\]\)\) \.composer-target \{ flex: 1 1 100%;/);
+  for (const id of ['composer-tools', 'set-folder', 'permission-menu', 'target-task', 'worktree-picker']) {
+    assert.ok(html.includes('id="' + id + '"'));
+  }
 });
 
 test('자동 규칙 폴백: 명시적 리뷰·설계검증·레드팀·정족수 합의 요청은 consensus + 해당 preset으로 라우팅한다', () => {

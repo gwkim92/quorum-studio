@@ -18,7 +18,7 @@ import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
-import { resolveAutoMode, usesCoordinator } from './lib/auto-mode.js';
+import { resolveAutoMode, usesCoordinator, writeBlocked } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import {
   accountEnv, connections, continueAntigravityLogin, continueBrowserLogin, installProvider, profileProbe, runProvider,
@@ -76,6 +76,18 @@ import { openProjectMcpApprovals } from './lib/project-mcp-approval.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = join(root, 'public');
+// Select the host before opening a store or taking the data lock.
+async function launchOptions() {
+  if (process.argv[2] === '--rust-dev') {
+    return (await import('./scripts/rust-dev.mjs')).prepareRustDev(process.argv.slice(3));
+  }
+  if (process.argv[2] === '--rust-app') {
+    if (process.argv.length !== 3) throw Error('Unexpected installed app options');
+    return (await import('./lib/rust-app.js')).installedApp(root);
+  }
+  return { provider: runProvider, openStore };
+}
+const { provider: executeProvider, workflow, openStore: openRoomStore, httpExecutable } = await launchOptions();
 const dataDir = resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(root, '.data'));
 const emptyWorkspace = join(dataDir, 'conversation');
 const attachmentsRoot = join(dataDir, 'attachments');
@@ -232,6 +244,13 @@ function clientRoom(room) {
   return result;
 }
 
+// On the private socket Rust frames these records as SSE and adds pings.
+// JSON.stringify escapes CR/LF, so a record can span chunks without ambiguity.
+function eventFrame(name, data, seq = 0) {
+  if (httpExecutable) return seq + '\t' + name + '\t' + data + '\n';
+  return (seq ? 'id: ' + seq + '\n' : '') + 'event: ' + name + '\ndata: ' + data + '\n\n';
+}
+
 const publishedSummaries = new Map();
 function closeStream(stream) {
   if (!stream) return;
@@ -255,11 +274,11 @@ function sendStream(stream, frame) {
 function broadcast(room) {
   const roomData = JSON.stringify(clientRoom(room));
   const seq = store.appendEvent?.(room.id, 'room', roomData) || 0;
-  const event = (seq ? `id: ${seq}\n` : '') + 'event: room\ndata: ' + roomData + '\n\n';
+  const event = eventFrame('room', roomData, seq);
   const summary = JSON.stringify(roomSummary(room));
   const changed = publishedSummaries.get(room.id) !== summary;
   if (changed) publishedSummaries.set(room.id, summary);
-  const summaryEvent = changed ? 'event: room-summary\ndata: ' + summary + '\n\n' : '';
+  const summaryEvent = changed ? eventFrame('room-summary', summary) : '';
   for (const stream of [...streams]) {
     if (stream.roomId === room.id && !sendStream(stream, event)) continue;
     if (summaryEvent) sendStream(stream, summaryEvent);
@@ -269,7 +288,7 @@ function broadcast(room) {
 function broadcastDelta(roomId, payload) {
   const data = JSON.stringify(payload);
   const seq = store.appendEvent?.(roomId, 'room-delta', data) || 0;
-  const event = (seq ? `id: ${seq}\n` : '') + 'event: room-delta\ndata: ' + data + '\n\n';
+  const event = eventFrame('room-delta', data, seq);
   for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
     sendStream(stream, event);
@@ -277,7 +296,7 @@ function broadcastDelta(roomId, payload) {
 }
 
 function broadcastDaemons(roomId, daemons) {
-  const event = 'event: room-daemons\ndata: ' + JSON.stringify({ daemons }) + '\n\n';
+  const event = eventFrame('room-daemons', JSON.stringify({ daemons }));
   for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
     sendStream(stream, event);
@@ -294,7 +313,7 @@ function broadcastBrowser(roomId, payload) {
       ? { ...prev, ...payload, imageUrl: prev.imageUrl, width: prev.width, height: prev.height }
       : payload;
   if (next) latestBrowserLive.set(roomId, next);
-  const event = 'event: room-browser\ndata: ' + JSON.stringify(next || payload) + '\n\n';
+  const event = eventFrame('room-browser', JSON.stringify(next || payload));
   for (const stream of [...streams]) {
     if (stream.roomId !== roomId) continue;
     sendStream(stream, event);
@@ -304,14 +323,14 @@ function broadcastBrowser(roomId, payload) {
 function broadcastRoomDeleted(id) {
   publishedSummaries.delete(id);
   latestBrowserLive.delete(id);
-  const event = 'event: room-deleted\ndata: ' + JSON.stringify({ id }) + '\n\n';
+  const event = eventFrame('room-deleted', JSON.stringify({ id }));
   for (const stream of [...streams]) {
     sendStream(stream, event);
   }
 }
 
 function broadcastStorage(state) {
-  const event = 'event: storage\ndata: ' + JSON.stringify(state) + '\n\n';
+  const event = eventFrame('storage', JSON.stringify(state));
   for (const stream of [...streams]) {
     sendStream(stream, event);
   }
@@ -507,7 +526,8 @@ async function handleLocalAuth(req, res, url) {
 server.on('request', async (req, res) => {
   security(res);
   try {
-    const currentPort = server.address().port;
+    if (rustHttp && !rustHttp.accepts(req)) return json(res, 403, { error: '요청을 처리할 수 없습니다.' });
+    const currentPort = httpPort();
     const rawHost = String(req.headers.host || '').trim();
     const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
     const hasProxyHeader = proxyHeaderNames.some(name => req.headers[name]);
@@ -1393,9 +1413,10 @@ server.on('request', async (req, res) => {
       res.on('error', cleanup);
       res.on('close', cleanup);
       req.on('close', cleanup);
-      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' });
+      const mediaType = httpExecutable ? 'application/x-quorum-events' : 'text/event-stream; charset=utf-8';
+      res.writeHead(200, { 'content-type': mediaType, 'x-accel-buffering': 'no' });
       const writeInit = frame => streamBudget.write(res, frame);
-      if (!writeInit('event: server-info\ndata: ' + JSON.stringify({ version: appVersion, startedAt }) + '\n\n')) return;
+      if (!writeInit(eventFrame('server-info', JSON.stringify({ version: appVersion, startedAt })))) return;
       const rawLastEventId = req.headers['last-event-id'] || url.searchParams.get('lastEventId') || '';
       const lastEventId = Number(rawLastEventId);
       const replay = Number.isInteger(lastEventId) && lastEventId > 0 && store.eventsSince
@@ -1403,22 +1424,22 @@ server.on('request', async (req, res) => {
         : { ok: false, events: [] };
       if (replay.ok) {
         for (const item of replay.events) {
-          if (!writeInit(`id: ${item.seq}\nevent: ${item.event}\ndata: ${item.data}\n\n`)) return;
+          if (!writeInit(eventFrame(item.event, item.data, item.seq))) return;
         }
       } else {
-        if (!writeInit('event: room\ndata: ' + JSON.stringify(clientRoom(room)) + '\n\n')) return;
+        if (!writeInit(eventFrame('room', JSON.stringify(clientRoom(room))))) return;
       }
-      if (!writeInit('event: storage\ndata: ' + JSON.stringify(store.status()) + '\n\n')) return;
+      if (!writeInit(eventFrame('storage', JSON.stringify(store.status())))) return;
       if (daemon) {
         const list = daemon.listByRoom(room.id);
-        if (list.length && !writeInit('event: room-daemons\ndata: ' + JSON.stringify({ daemons: list }) + '\n\n')) return;
+        if (list.length && !writeInit(eventFrame('room-daemons', JSON.stringify({ daemons: list })))) return;
       }
       const liveBrowser = latestBrowserLive.get(room.id);
-      if (liveBrowser && !writeInit('event: room-browser\ndata: ' + JSON.stringify(liveBrowser) + '\n\n')) return;
+      if (liveBrowser && !writeInit(eventFrame('room-browser', JSON.stringify(liveBrowser)))) return;
       if (res.writableEnded || res.destroyed) return;
       streams.add(stream);
-      stream.ping = setInterval(() => {
-        sendStream(stream, 'event: ping\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n');
+      if (!httpExecutable) stream.ping = setInterval(() => {
+        sendStream(stream, eventFrame('ping', JSON.stringify({ at: Date.now() })));
       }, 20000);
       return;
     }
@@ -1444,8 +1465,8 @@ server.on('request', async (req, res) => {
     }
 
     if (req.method === 'POST' && action === 'message') {
-      const { text, mode, preset, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
-      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus', 'ship', 'heal-ci'].includes(mode)) throw errorWith(400, '메시지의 실행 방식을 선택하세요.');
+      const { text, mode = 'auto', preset, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
+      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus', 'ship', 'heal-ci'].includes(mode)) throw errorWith(400, '지원하지 않는 실행 요청입니다.');
       if (preset !== undefined && !consensusPresetIds.includes(preset)) throw errorWith(400, '합의 검증 프리셋을 확인하세요.');
       if (preset !== undefined && mode !== 'consensus' && mode !== 'auto') throw errorWith(400, '프리셋은 정족수 합의 실행에서만 사용할 수 있습니다.');
       if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
@@ -1510,6 +1531,7 @@ server.on('request', async (req, res) => {
       // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
       const followup = !effectiveComputerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
       const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
+      if (followup && (effectiveMode === 'discuss' || writeBlocked(effectiveText))) followup.mode = 'discuss';
       if (followup) {
         if (followup.ambiguous) {
           const error = followup.taskIds.length ? '어떤 작업을 이어갈까요?' : '이어갈 작업 세션을 찾지 못했습니다.';
@@ -1525,7 +1547,7 @@ server.on('request', async (req, res) => {
         const picked = resolveAutoMode(room, effectiveText, {
           mentioned: mentions, taskId, computerUse: effectiveComputerUse, enabled: enabledAgentsOf(room),
         });
-        actualMode = picked.mode;
+        actualMode = ['work', 'team'].includes(picked.mode) && writeBlocked(effectiveText) ? 'discuss' : picked.mode;
         autoInfo.autoReason = picked.reason;
         if (picked.carry) autoInfo.carry = true;
       }
@@ -1956,16 +1978,30 @@ server.on('request', async (req, res) => {
   }
 });
 
+const rustHttp = httpExecutable
+  ? await (await import('./lib/rust-http.js')).startRustHttp({
+      executable: httpExecutable, port, staticFiles, versionedIndexHtml, proxyHeaderNames,
+      onLost() {
+        console.error('Rust HTTP 서버 연결이 종료됐습니다.');
+        process.exitCode = 1;
+        shutdown();
+      },
+    })
+  : null;
+const httpPort = () => rustHttp?.port ?? server.address().port;
+
 server.on('error', error => {
+  rustHttp?.close();
   console.error(error.code === 'EADDRINUSE' ? '이 포트를 사용하는 앱이 있습니다.' : error.message);
   process.exitCode = 1;
 });
 
 const lockFile = join(dataDir, 'server.lock');
-server.listen(port, '127.0.0.1', async () => {
+const listenArgs = rustHttp ? [rustHttp.socket] : [port, '127.0.0.1'];
+server.listen(...listenArgs, async () => {
   try {
     await lock(lockFile);
-    store = openStore(dataDir, { onState: broadcastStorage });
+    store = openRoomStore(dataDir, { onState: broadcastStorage });
     mcpRegistry = openMcpRegistry(dataDir);
     billingStore = openBillingStore(dataDir);
     notifier = createNotificationManager({
@@ -1976,7 +2012,7 @@ server.listen(port, '127.0.0.1', async () => {
     const proxyCheckBase = process.env.QUORUM_REMOTE_PROXY_CHECK_BASE || '';
     remote = createRemoteAccess({
       dataDir,
-      port: server.address().port,
+      port: httpPort(),
       ...(proxyCheckBase && {
         proxyCheckImpl: proxyCheckBase === 'off' ? async () => {} : async url => {
           const target = new URL(url);
@@ -1988,24 +2024,24 @@ server.listen(port, '127.0.0.1', async () => {
     remote.restoreOnBoot().catch(err => console.error('Remote boot:', err?.message || err));
     accounts = openAccounts({ dataDir, appRoot: root, onWarning: message => console.error(message) });
     captures = createCaptureService({
-      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/capture`, blockedPorts: () => [server.address().port],
+      dataDir, endpoint: () => `http://127.0.0.1:${httpPort()}/api/capture`, blockedPorts: () => [httpPort()],
     });
     computer = createComputerUseService({
-      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/computer`, blockedPorts: () => [server.address().port],
+      dataDir, endpoint: () => `http://127.0.0.1:${httpPort()}/api/computer`, blockedPorts: () => [httpPort()],
     });
     browser = createBrowserService({
-      dataDir, endpoint: () => `http://127.0.0.1:${server.address().port}/api/browser`, blockedPorts: () => [server.address().port],
+      dataDir, endpoint: () => `http://127.0.0.1:${httpPort()}/api/browser`, blockedPorts: () => [httpPort()],
     });
     shell = createShellService({
-      endpoint: () => `http://127.0.0.1:${server.address().port}/api/shell`, blockedPorts: () => [server.address().port],
+      endpoint: () => `http://127.0.0.1:${httpPort()}/api/shell`, blockedPorts: () => [httpPort()],
     });
     daemon = createDaemonService({
-      endpoint: () => `http://127.0.0.1:${server.address().port}/api/daemon`,
-      blockedPorts: () => [server.address().port],
+      endpoint: () => `http://127.0.0.1:${httpPort()}/api/daemon`,
+      blockedPorts: () => [httpPort()],
       onUpdate: (roomId, daemons) => broadcastDaemons(roomId, daemons),
     });
     protocol = createTurnProtocolService({
-      endpoint: () => `http://127.0.0.1:${server.address().port}/api/protocol`,
+      endpoint: () => `http://127.0.0.1:${httpPort()}/api/protocol`,
     });
     sessionPool = createProviderSessionPool();
     hangWatchdog = createHangWatchdog();
@@ -2016,9 +2052,9 @@ server.listen(port, '127.0.0.1', async () => {
     mail = createSessionMail({ store, attachmentsRoot, root: join(dataDir, 'session-files'), publish: broadcast,
       checkWorkspace, checkWorktree, engine: () => collaboration, disabled: process.env.QUORUM_NO_AUTOMATIONS === '1' });
     collaboration = createCollaboration({
-      mail,
+      mail, workflow,
       archiveImages: (room, run, workspace) => archiveMessageImages(attachmentsRoot, room, run, workspace),
-      store, provider: (id, opts) => runProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
+      store, provider: (id, opts) => executeProvider(id, { ...opts, sessionPool }), emptyWorkspace, publish: broadcast, publishDelta: broadcastDelta, publishBrowser: broadcastBrowser,
       routingLinks: () => agentIds.flatMap(id => {
         const details = lastAgentSnapshots.get(true)?.get(id);
         const basic = lastAgentSnapshots.get(false)?.get(id);
@@ -2061,8 +2097,10 @@ server.listen(port, '127.0.0.1', async () => {
     if (process.env.QUORUM_NO_AUTOMATIONS !== '1' && process.env.PORT !== '0') {
       automations.start();
     }
-    console.log('Quorum  http://127.0.0.1:' + server.address().port);
+    rustHttp?.ready();
+    console.log('Quorum  http://127.0.0.1:' + httpPort());
   } catch (error) {
+    await rustHttp?.close();
     await release(lockFile);
     console.error(error.message);
     server.close(() => { process.exitCode = 1; });
@@ -2072,6 +2110,7 @@ server.listen(port, '127.0.0.1', async () => {
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  const httpClosed = rustHttp?.close();
   followups?.close();
   remote?.shutdown();
   localAuth.close();
@@ -2088,10 +2127,11 @@ async function shutdown() {
   server.closeIdleConnections?.();
   const force = setTimeout(() => {
     server.closeAllConnections?.();
-    release(lockFile).finally(() => process.exit(0));
+    release(lockFile).finally(() => process.exit(process.exitCode || 0));
   }, 5000);
   force.unref();
   server.close(async () => {
+    await httpClosed;
     clearTimeout(force);
     await stopped;
     await daemonsClosed;
@@ -2104,7 +2144,7 @@ async function shutdown() {
     sessionPool?.closeAll();
     store?.close?.();
     await release(lockFile);
-    process.exit(0);
+    process.exit(process.exitCode || 0);
   });
 }
 process.once('SIGINT', shutdown);

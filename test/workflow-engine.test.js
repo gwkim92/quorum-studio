@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createCollaboration } from '../lib/collaboration.js';
 import { createHangWatchdog } from '../lib/hang-watchdog.js';
-import { openStore } from '../lib/store.js';
 import { createClaudeWireHandler, createAntiWireHandler, createCodexWireHandler } from '../lib/provider-wire.js';
 import { projectHandoffPrompt, recordWorkflowHandoff } from '../lib/project-memory.js';
 import { removeTaskWorktree } from '../lib/git-checkpoints.js';
 import { parallelWave } from '../lib/workflow-execution.js';
+import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
 
 const step = (id, agent = 'codex', dependsOn = [], phase = 'implement') =>
   ({ stepId: id, title: id, instruction: id, agent, dependsOn, phase });
@@ -29,7 +29,7 @@ async function setup(t, work, settings = {}, extra = {}) {
   store.data.rooms.push(room);
   const calls = [];
   const app = createCollaboration({
-    store, emptyWorkspace: base, publish() {}, ...extra,
+    store, workflow, emptyWorkspace: base, publish() {}, ...extra,
     async provider(id, opts) {
       if (opts.stage === 'summary') return '{"message":"정리 완료"}';
       if (opts.stage !== 'work') return '확인했습니다.';
@@ -452,7 +452,7 @@ test('앱 재시작 시 중단된 단계를 찾아 완료한 단계 다음부터
   assert.equal(actual.run.interrupted,true);
   assert.equal(actual.run.resumePoint.taskId,actual.tasks[1].id);
   const calls = [];
-  const app = createCollaboration({store:restored,emptyWorkspace:ctx.base,publish(){},async provider(id,opts){
+  const app = createCollaboration({workflow,store:restored,emptyWorkspace:ctx.base,publish(){},async provider(id,opts){
     if (opts.stage === 'summary') return '{"message":"정리 완료"}';
     calls.push(opts.prompt);
     return done;
@@ -656,7 +656,7 @@ test('후속 계획은 검사 중 변조된 파일을 보류하고 재승인한 
   const { room, app, store, workspace, settle, calls, base } = await setup(t, null, { prerequisites: ['a'] });
   const file = join(workspace, 'source.txt');
   await writeFile(file, 'expected');
-  store.data.rooms.push({ id: 'a', workspace, outputFiles: ['source.txt'], tasks: [], messages: [],
+  store.data.rooms.push({ id: 'a', name: '원본', workspace, outputFiles: ['source.txt'], tasks: [], messages: [],
     run: { id: 'a1', mode: 'work', status: 'done', quality: await checkOutputs(workspace, ['source.txt']) } });
   room.plan = { id: 'p', workspace, status: 'pending', request: '보고서 작성', tasks: [{ ...step('write'), id: 't' }] };
   const queue = createFollowupQueue({ store, collaboration: app, publish() {}, checkWorkspace() {}, profiles: () => [] });
@@ -686,7 +686,7 @@ test('후속 계획은 검사 중 변조된 파일을 보류하고 재승인한 
 test('직접 요청을 시작하면 같은 세션의 후속 예약을 함께 취소한다', async t => {
   const { createFollowupQueue } = await import('../lib/project-followups.js');
   const { room, app, store, workspace, settle, calls } = await setup(t, null, { prerequisites: ['a'] });
-  const source = { id: 'a', workspace, tasks: [], messages: [] };
+  const source = { id: 'a', name: '원본', workspace, tasks: [], messages: [] };
   store.data.rooms.push(source);
   const queue = createFollowupQueue({ store, collaboration: app, publish() {}, checkWorkspace() {}, profiles: () => [] });
   queue.schedule(room, { key: queue.preview(room).key, trigger: 'ready', text: '기존 작업' });

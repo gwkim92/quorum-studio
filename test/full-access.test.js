@@ -232,8 +232,7 @@ test('fullAccess UI preserves strict CSP and exposes matching DOM IDs', async ()
   const saveFnMatch = app.match(/async function saveRoomSettings\(patch\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(saveFnMatch, 'saveRoomSettings function not found');
   assert.doesNotMatch(saveFnMatch[1], /running\(\)/, 'saveRoomSettings must allow toggling while a run is active');
-  const presetBar = html.slice(html.indexOf('id="quorum-preset-bar"'), html.indexOf('<form id="composer"'));
-  assert.doesNotMatch(presetBar, /composer-full-access/, '#composer-full-access must not live in the top preset bar');
+  assert.ok(!html.includes('id="quorum-preset-bar"'), 'permissions remain available without the old preset bar');
   const toolbar = html.slice(html.indexOf('<div class="composer-toolbar">'), html.indexOf('</form>', html.indexOf('<div class="composer-toolbar">')));
   assert.ok(
     toolbar.indexOf('id="composer-tools-trigger"') < toolbar.indexOf('id="composer-full-access"') &&

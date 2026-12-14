@@ -55,19 +55,10 @@ test('5D2: 켜진 상태(알림 켜짐, 복사됨)만 강조 테두리를 보이
   assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
 });
 
-const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const targeted = '.composer-toolbar:has(#clear-target-task:not([hidden]))';
-
-test('5D: 작업을 대상으로 고르면 좁은 화면에서 고를 수 없는 모드 칸은 자리를 비우되 화면 읽기 프로그램에는 이유와 함께 남는다', () => {
-  const gone = rule(narrowCss, targeted + ' .mode-seg-btn:disabled');
-  assert.match(gone, /position: absolute; width: 1px; height: 1px;/);
-  assert.match(gone, /clip-path: inset\(50%\);/, 'display: none이 아니라 화면에서만 뺀다');
-  assert.doesNotMatch(gone, /display: none|visibility: hidden/);
-  assert.match(rule(narrowCss, targeted + ' .mode-seg-btn'), /min-width: 56px; padding-inline: 10px;/);
-  assert.doesNotMatch(css.slice(0, css.indexOf('@media (max-width: 620px)')), /mode-seg-btn:disabled \{ position: absolute/, '넓은 화면의 모드 칸 배치는 그대로다');
-  assert.match(app, /const taskModeHint = '[^']+';/);
-  assert.match(app, /btn\.title = !btn\.disabled \? '' : needsWorkspace \? folderHint : task \? taskModeHint : '';/, '꺼진 칸의 title이 이유를 전한다');
-  assert.match(app, /btn\.disabled = Boolean\(opt\?\.disabled\);/, '꺼짐은 계속 disabled로 전한다');
+test('5D: 작업을 대상으로 고르면 좁은 화면에서 세션 이름을 읽을 수 있게 대상 칸을 넓힌다', () => {
+  const targeted = '.composer-toolbar:has(#clear-target-task:not([hidden]))';
+  assert.match(rule(narrowCss, targeted + ' .composer-target select'), /width: 100%; max-width: none;/);
+  assert.match(rule(narrowCss, targeted + ' .composer-target .select-chevron'), /flex: 1 1 auto;/);
 });
 
 test('5D: 작업을 대상으로 고른 입력 영역은 음수 여백 없이 구분선과 여백으로 두 줄을 나눈다', () => {
@@ -96,14 +87,10 @@ test('5D: + 목록의 에이전트 아이콘은 흐리게 하지 않고 에이�
   assert.doesNotMatch(css, /\.tiny-mark[^{]*\{[^}]*opacity/, '아이콘에 불투명도를 낮추는 규칙이 없다');
 });
 
-test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으로·+·모드 묶음은 보내기와 같은 32px 바깥 높이다', () => {
+test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으로·+는 보내기와 같은 32px 바깥 높이다', () => {
   assert.match(rule(css, '.composer-target select'), /height: 32px;/);
   assert.match(rule(css, '.composer-target button'), /min-height: 32px;/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /width: 32px; height: 32px;/);
-  const seg = rule(css, '.mode-segment');
-  assert.match(seg, /padding: 1px;/, '모드 칸 28px + 여백 1px×2 + 테두리 1px×2 = 32px');
-  assert.match(seg, /border: 1px solid var\(--line\);/);
-  assert.match(rule(css, '.mode-seg-btn'), /min-height: var\(--control-h\);/, '모드 칸 자체는 28px 그대로');
   assert.match(rule(css, '.primary.send'), /width: 32px; height: 32px;/);
 });
 
@@ -115,12 +102,9 @@ test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사
   assert.match(css, /\.composer:has\(#computer-use:checked, #computer-use-label\.active\) \.composer-tools-trigger \{ border-color: var\(--accent-border\);/);
 });
 
-test('5D2: 620px 이하 작업 대상 입력 영역의 둘째 줄은 모드 묶음을 왼쪽에, 보내기를 오른쪽 끝에 둔다', () => {
-  const row = rule(narrowCss, targeted + ' .send-controls');
-  assert.match(row, /flex: 1 1 auto;/);
-  assert.match(row, /justify-content: space-between;/);
-  assert.match(row, /margin-left: 0;/);
-  assert.doesNotMatch(css.slice(0, css.indexOf('@media (max-width: 620px)')), /:has\(#clear-target-task:not\(\[hidden\]\)\) \.send-controls/, '넓은 화면 도구 줄은 그대로');
+test('5D2: 620px 이하 작업 대상 입력 영역의 둘째 줄은 보내기를 오른쪽 끝에 둔다', () => {
+  assert.match(rule(css, '.send-controls'), /justify-content: flex-end;[\s\S]*margin-left: auto;/);
+  assert.doesNotMatch(narrowCss, /\.send-controls \{[^}]*margin-left: 0;/);
 });
 
 test('5D2: 입력 아래 상태 글은 본문 색이고 앞에 6px 강조색 점이 붙으며, 오류는 글자와 점 모두 빨강이다', () => {

@@ -79,6 +79,21 @@ export function splitPath(path) {
 const endedBadly = new Set(['partial', 'error', 'stopped']);
 // 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업으로 진행 중').
 const autoModes = { discuss: ['논의', '논의로'], consensus: ['정족수 합의', '정족수 합의로'], plan: ['계획', '계획으로'], work: ['작업', '작업으로'], team: ['협업', '협업으로'] };
+
+// 구현 단계를 끝낸 것만으로 검증 통과를 표시하지 않습니다. 이전 방식의 단순 검토는 판정 근거로 세지 않습니다.
+function verificationPart(run, tasks) {
+  const checks = tasks.filter(task => task?.phase === 'verify' && (run.workflowId || task.automaticCheck || task.commandGate));
+  const receipts = [run.verification, run.quality].filter(Boolean);
+  if (!checks.length && !receipts.length) return null;
+  if (receipts.some(item => item.ok === false) || checks.some(task => task.status === 'error')) {
+    return { text: '검증 실패', error: true };
+  }
+  if (run.status !== 'done' || tasks.some(task => task?.status !== 'done') || receipts.some(item => item.ok !== true)) {
+    return { text: '검증 미완료' };
+  }
+  return { text: '검증 통과' };
+}
+
 // tasks: 이번 실행이 나눈 과제(runTasks). 있으면 끝난 뒤의 단계 대신 '과제 3개 완료'처럼 대상을 적습니다.
 // 과제 요약은 parts(조각 목록, 실패 조각은 error)로도 돌려주어 화면이 실패 부분만 위험 색으로 칠합니다.
 export function composeStage({ run, entries = [], busy = false, tasks = [] } = {}) {
@@ -87,32 +102,39 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     // 진행 중에는 단계 대신 자동이 고른 방식만 알립니다. 보내는 중(아직 새 실행이 오기 전)에는 이전 실행을 쓰지 않습니다.
     // 진행자가 아직 할 일을 정하는 중이면(mode 'auto') 판단 중임을 알립니다.
     const live = ['running', 'stopping'].includes(run?.status);
+    if (run?.status === 'running' && tasks.some(task => task?.phase === 'verify' && task.status === 'running')) {
+      return { text: '결과 검증 중', error: false };
+    }
     if (live && run.requestedMode === 'auto' && run.mode === 'auto') return { text: '자동 · 진행자가 판단 중', error: false };
     return auto && live ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
   }
   if (!run?.stage) return { text: '', error: false };
+  const verification = verificationPart(run, tasks);
   // 과제를 나눈 실행은 성공·실패·중단 모두 같은 자리에 요약을 남깁니다('과제 2개 완료 · 1개 실패', '과제 0개 완료 · 중단함').
   // 실패가 대화에 이미 보인다고 비우던 아래 규칙은 과제가 없는 실행에만 씁니다.
   if (tasks.length) {
     const count = status => tasks.filter(task => task?.status === status).length;
     const parts = [];
-    if (auto) parts.push({ text: '자동 · ' + auto[0] });
+    if (auto && !verification) parts.push({ text: '자동 · ' + auto[0] });
     if (run.workflowId) {
       const plan = workflowProgress(tasks);
-      parts.push({ text: '계획 ' + plan.done + '/' + plan.total + '단계 완료' });
+      parts.push({ text: (verification ? '' : '계획 ') + plan.done + '/' + plan.total + '단계 완료' });
+      if (verification) parts.push(verification);
       if (plan.issues.length) parts.push({ text: plan.issues.length + '개 확인 필요', error: count('error') > 0 });
       if (plan.waiting) parts.push({ text: plan.waiting + '개 선행 단계 대기' });
       if (run.status === 'stopped') parts.push({ text: '중단함' });
-      return { text: parts.map(part => part.text).join(' · '), error: false, failed: count('error') > 0, held: plan.issues.length > 0, parts };
+      return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: plan.issues.length > 0, parts };
     }
     // 이 줄은 방 전체가 아니라 이번 실행이 나눈 작업만 셉니다. 작업 패널(방 전체)과 숫자가 다를 수 있어 범위를 글자로 밝힙니다.
     parts.push({ text: '이번 실행: 작업 ' + count('done') + '개 완료' });
+    if (verification) parts.push(verification);
     if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
     if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
     if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
     if (run.status === 'stopped') parts.push({ text: '중단함' });
     return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: count('blocked') > 0, parts };
   }
+  if (verification) return { text: verification.text, error: Boolean(verification.error) };
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
     && (entry.failure || entry.error === true || entry.interrupted === true))) {
     // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.

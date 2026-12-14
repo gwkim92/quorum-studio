@@ -21,17 +21,14 @@ const form = html.slice(html.indexOf('<form id="composer"'), html.indexOf('</for
 const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
 const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<button type="button" id="composer-full-access"'));
 
-test('D: 도구 줄에는 보낼 대상, +, 모드 4칸, 보내기(실행 중에는 중단)만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
+test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 보내기(실행 중에는 중단)만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
   const outside = toolbar.replace(tools, '');
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
-  // 자동 방식: 620px 이하 공용 대상에서 모드 칸을 접는 버튼(mode-menu-trigger)이 모드 칸 앞에 더해졌습니다. 시트 항목에는 id가 없습니다.
-  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'mode-menu-trigger', 'mode', 'send', 'stop'],
-    '스플릿 보기·공용으로는 작업을 골랐을 때만, mode 선택은 화면 읽기 프로그램용(sr-only), 중단은 실행 중에만 보인다');
-  // 자동 방식(자동 · 논의 · 협업 · 계획 · 작업)이 생겨 4칸에서 5칸이 됐습니다.
-  assert.equal([...outside.matchAll(/class="mode-seg-btn/g)].length, 5);
-  for (const id of ['mentions', 'attach-image-btn', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
+  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'send', 'stop']);
+  assert.doesNotMatch(outside, /data-mode=|mode-menu|mode-segment/);
+  for (const id of ['mentions', 'attach-image-btn', 'show-commands', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
   assert.match(tools, /^<div id="composer-tools" class="composer-tools" popover aria-label="[^"]+"/);
-  assert.match(html, /<button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 컴퓨터 사용 열기">/,
+  assert.match(html, /<button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용 열기">/,
     '+ 버튼은 popovertarget으로 목록과 이어져 키보드·화면 읽기 프로그램에서 열린다');
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
@@ -46,7 +43,7 @@ test('D: 컴퓨터 사용이 켜져 있거나 실행 중이면 목록을 닫아�
 });
 
 test('D: 컴퓨터 사용은 이름 왼쪽, 켜짐·꺼짐 스위치 오른쪽의 한 줄이고 의미는 체크박스(role=switch) 그대로다', () => {
-  assert.match(tools, /<label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용<\/span><input id="computer-use" type="checkbox" role="switch" aria-describedby="mode-hint"><\/label>/);
+  assert.match(tools, /<label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용<\/span><input id="computer-use" type="checkbox" role="switch" aria-describedby="composer-hint"><\/label>/);
   const track = rule(css, '.composer-tools .computer-option input');
   assert.match(track, /width: 30px;/);
   assert.match(track, /height: 18px;/);
@@ -65,7 +62,7 @@ test('D: 이미지 첨부는 목록 안 글자 버튼이고 ⌘V 붙여넣기 �
 });
 
 test('D: 보낼 대상 선택은 브라우저 기본 화살표 대신 12px 칸, 선 1.5px 꺾쇠(.select-chevron)다', () => {
-  assert.match(toolbar, /<span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="mode-hint"><\/select><\/span>/);
+  assert.match(toolbar, /<span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="composer-hint"><\/select><\/span>/);
   assert.match(rule(css, '.select-chevron > select'), /appearance: none;/);
   const icon = rule(css, '.select-chevron::after');
   assert.match(icon, /width: 12px;/);
@@ -95,15 +92,15 @@ test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 �
   assert.match(css, /\.header-more:popover-open > button > svg \{ display: none; \}/, '상단 ⋯ 목록 글자는 모두 같은 자리에서 시작한다(통합 검색 돋보기 제외)');
 });
 
-test('D: 620px 이하에서 모드 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 아래 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
-  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.mode-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
+test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 아래 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
+  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
   assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\):has\(#compose-status:empty\) \{ min-height: 0; padding: 0; \}/);
-  assert.match(html, /<select id="target-task"[^>]*aria-describedby="mode-hint"/, '화면 읽기 프로그램은 계속 모드 안내를 읽는다');
-  assert.match(html, /<span id="mode-hint">/);
-  assert.match(app, /\$\('set-folder'\)\.hidden = \$\('mode-hint'\)\.textContent !== folderHint;/);
+  assert.match(html, /<select id="target-task"[^>]*aria-describedby="composer-hint"/, '화면 읽기 프로그램은 계속 입력 안내를 읽는다');
+  assert.match(html, /<span id="composer-hint">/);
+  assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
 });
 
-test('D: 390px에서 모드 칸 하나는 44px 이상이다', () => {
-  assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\); min-width: 44px;/);
-  assert.match(narrowCss, /\.mode-segment \{ padding: 0; gap: 0; \}/);
+test('D: 390px에서 전송 버튼 너비와 높이는 44px을 유지한다', () => {
+  assert.match(rule(css, ':root'), /--touch-h: 44px;/);
+  assert.match(rule(narrowCss, '.primary.send'), /width: var\(--touch-h\); height: var\(--touch-h\);/);
 });

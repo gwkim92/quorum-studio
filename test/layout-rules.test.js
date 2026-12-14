@@ -40,7 +40,7 @@ test('입력란은 손잡이 없이 내용만큼 늘어나고 8줄에서 멈춘�
   assert.match(textarea, /min-height: calc\(1lh \+ 6px\);/);
   assert.match(textarea, /max-height: calc\(8lh \+ 6px\);/);
   assert.match(textarea, /overflow-y: auto;/);
-  assert.match(html, /<textarea id="draft" rows="1"/);
+  assert.match(html, /<textarea id="draft"[^>]* rows="1"/);
 });
 
 test('공용 값 토큰이 :root에 있다', () => {
@@ -50,9 +50,9 @@ test('공용 값 토큰이 :root에 있다', () => {
   }
 });
 
-test('전송 버튼은 모드 칸과 한 묶음이고, 멘션·이미지·컴퓨터 사용은 모든 폭에서 + 버튼 뒤로 모은다(4차 D)', () => {
+test('전송과 중단은 한 묶음이고, 멘션·이미지·컴퓨터 사용은 모든 폭에서 + 버튼 뒤로 모은다(4차 D)', () => {
   const send = html.slice(html.indexOf('<div class="send-controls">'), html.indexOf('</form>', html.indexOf('<div class="send-controls">')));
-  assert.match(send, /id="mode-segment"[\s\S]*id="send"/, '모드 칸과 전송 버튼이 같은 묶음에 있다');
+  assert.match(send, /id="send"[\s\S]*id="stop"/);
   assert.match(rule(css, '.send-controls'), /flex-wrap: nowrap;/);
   const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<div class="send-controls">'));
   assert.match(tools, /popover/);
@@ -128,7 +128,7 @@ test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40
   assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.room-link[^)]*\.theme-opt\) \{ min-height: var\(--touch-h-sub\); \}/);
   assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
   assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
-  assert.match(narrowCss, /\.mode-seg-btn \{ min-height: var\(--touch-h-sub\);/);
+  assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
 });
 
 test('입력 도구는 화면 폭과 상관없이 + 버튼 뒤에 있고 도구 막대는 늘 한 줄이다(보완 → 4차 D)', () => {

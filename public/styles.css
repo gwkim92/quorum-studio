@@ -78,7 +78,7 @@
   --text-min: 12px;     /* 화면에 보이는 글자의 최소 크기 */
   --control-h: 28px;    /* 넓은 화면의 보조 버튼·칩 최소 높이 */
   --touch-h: 44px;      /* 620px 이하 주 동작 버튼 최소 높이 */
-  --touch-h-sub: 40px;  /* 620px 이하 보조 버튼·모드 칸 최소 높이 */
+  --touch-h-sub: 40px;  /* 620px 이하 보조 버튼 최소 높이 */
   --head-h: 56px;       /* 넓은 화면에서 가운데 상단 바와 오른쪽 패널 탭 줄의 높이(5차 보정). 두 구분선이 한 줄로 이어집니다 */
 }
 
@@ -1754,12 +1754,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   font-size: 12.5px;
   text-overflow: ellipsis;
 }
-/* 넓은 화면 도구 줄(5차 D): 한 줄에 나란히 놓인 조작 요소(보낼 대상, 스플릿 보기·공용으로, +, 모드 묶음)의 바깥 높이를 보내기와 같은 32px로 맞춥니다.
+/* 넓은 화면 도구 줄(5차 D): 한 줄에 나란히 놓인 조작 요소(보낼 대상, 스플릿 보기·공용으로, +)의 바깥 높이를 보내기와 같은 32px로 맞춥니다.
    스플릿 보기·공용으로는 조용한 버튼이지만 이 줄에서만 28px 대신 32px입니다. 620px 이하는 아래 터치 높이(40px)가 이깁니다. */
 .composer-target button { flex: none; min-height: 32px; padding-block: 3px; white-space: nowrap; }
 
 /* 도구 줄은 늘 한 줄입니다(4차 D). 자리가 모자라면 보낼 대상 선택이 먼저 줄어들어 작업 이름을 말줄임합니다.
-   620px 이하에서 작업을 고른 때만 대상 줄과 모드·보내기 줄로 나눕니다(아래 @media). */
+   620px 이하에서 작업을 고른 때만 대상 줄과 보내기 줄로 나눕니다(아래 @media). */
 .composer-toolbar {
   display: flex;
   justify-content: space-between;
@@ -1771,16 +1771,14 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 .composer-left-tools { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; }
 .mention-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-/* 모드 칸과 전송 버튼은 한 덩어리로 묶어 어느 폭에서도 같은 줄에 둡니다. */
+/* 전송과 중단은 도구 줄 오른쪽에 유지합니다. */
 .send-controls { display: flex; flex: none; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; }
 
-/* 멘션·이미지·컴퓨터 사용 묶음(4차 D): 모든 폭에서 + 버튼 뒤의 목록(popover)입니다. 도구 줄에는 [보낼 대상][+][모드 4칸][보내기]만 둡니다.
+/* 멘션·이미지·컴퓨터 사용 묶음(4차 D): 모든 폭에서 + 버튼 뒤의 목록(popover)입니다.
    넓은 화면에서는 + 버튼 바로 위에 붙여 열고, 620px 이하 화면은 아래 @media 규칙이 이어받아 아래쪽 목록으로 엽니다.
    목록 항목의 모양은 아래 "팝오버 목록 공통 모양" 규칙을 씁니다. */
 .composer-tools:not(:popover-open) { display: none; }
-/* 작업을 골라 멘션·이미지가 숨으면 + 묶음이 비므로, 컴퓨터 사용도 없을 때는 + 버튼째 숨깁니다. */
-.composer-left-tools:not(:has(#mentions:not([hidden]), #attach-image-btn:not([hidden]), #computer-use-label:not([hidden]))) { display: none; }
-/* + 버튼(5차 보정 D): 테두리 없이 조용한 버튼과 같은 옅은 배경(--quiet-fill)입니다. 입력 상자 안에서 테두리가 보이는 것은 대상 선택·모드 묶음·보내기만 남깁니다. */
+/* + 버튼(5차 보정 D): 테두리 없이 조용한 버튼과 같은 옅은 배경(--quiet-fill)입니다. 입력 상자 안에서 테두리가 보이는 것은 대상 선택·보내기만 남깁니다. */
 .composer-toolbar .composer-tools-trigger { anchor-name: --composer-tools; display: inline-grid; place-items: center; width: 32px; height: 32px; border-color: transparent; background: var(--quiet-fill); font-size: 20px; font-weight: 400; color: var(--body); }
 .composer-toolbar .composer-tools-trigger:hover { background: var(--surface-hover); color: var(--ink); }
 /* 컴퓨터 사용이 켜져 있거나(체크) 실행 중이면 목록을 닫아도 + 버튼이 강조색입니다. */
@@ -1845,22 +1843,13 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])):is(:hover, :focus-visible),
 .header-more:popover-open > button:where(:not([hidden])):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
-/* 모드 시트(자동 방식)는 위 공통 모양과 같은 값을 씁니다(공통 규칙의 선택자 목록은 기존 테스트가 고정해 따로 둡니다).
-   행은 이름과 한 줄 설명 두 줄이라 높이 44px 이상으로 늘어나고, 설명은 줄을 바꿉니다. */
-.mode-menu:popover-open { display: grid; align-content: start; gap: 2px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg); opacity: 1; }
-.mode-menu:popover-open > .mode-menu-item {
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px;
-  width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 6px 12px; border: 0; border-radius: 9px;
-  background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 560; line-height: 1.3; text-align: left; white-space: normal; box-shadow: none;
-}
-.mode-menu:popover-open > .mode-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
-.mode-menu:popover-open > .mode-menu-item[aria-checked="true"] { background: var(--surface-2); }
 /* 상단 ⋯ 목록은 항목에 아이콘 칸이 없으므로, 통합 검색의 돋보기를 빼서 모든 글자를 같은 세로줄(왼쪽 12px)에서 시작합니다. */
 .header-more:popover-open > button > svg { display: none; }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .msg-action-btn):disabled,
 .composer-tools:popover-open .computer-option:has(input:disabled) { color: var(--muted); background: transparent; }
 .composer-tools:popover-open .mention-chip .tiny-mark { display: inline-grid; place-items: center; width: 16px; margin: 0; }
 .composer-tools:popover-open .attach-btn::before { content: "+"; display: inline-grid; place-items: center; width: 16px; color: var(--muted); font-size: 16px; font-weight: 400; }
+.composer-tools:popover-open #show-commands::before { content: "/"; display: inline-grid; place-items: center; width: 16px; color: var(--muted); }
 
 /* 컴퓨터 사용 스위치(단일 규격): 모든 컴퓨터 사용 토글(입력 도구·스플릿 보기·작업 창)이 같은 30×18 스위치를 씁니다. */
 input[type="checkbox"][role="switch"],
@@ -1913,39 +1902,6 @@ input[type="checkbox"][role="switch"]:disabled,
 .tiny-mark.anti { color: var(--anti); }
 .tiny-mark.claude { color: var(--claude); }
 .tiny-mark.codex { color: var(--codex); }
-
-.mode-segment {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  gap: 2px;
-}
-.mode-seg-btn {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  border-radius: 6px;
-  padding: 3px 9px;
-  font-size: 12px;
-  font-weight: 560;
-  min-height: var(--control-h);
-  white-space: nowrap;
-}
-.mode-seg-btn:hover:not(:disabled) { color: var(--ink); }
-.mode-seg-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 640; box-shadow: var(--shadow-sm); }
-.mode-seg-btn:disabled { opacity: .4; }
-/* 접은 모드 버튼과 아래 시트(자동 방식): 620px 이하 공용 대상에서만 보입니다(아래 @media). 넓은 화면은 모드 칸 다섯 개 그대로입니다. */
-.mode-menu-wrap, .mode-menu-title { display: none; }
-.mode-menu:not(:popover-open) { display: none; }
-.mode-menu-trigger { display: inline-flex; align-items: center; gap: 4px; }
-.mode-menu-trigger svg { flex: none; color: var(--muted); }
-.mode-menu-name { font-weight: 640; }
-.mode-menu-hint { color: var(--muted); font-size: 12.5px; font-weight: 450; white-space: normal; }
-.mode-menu-item[aria-checked="true"] .mode-menu-name::after { content: " ✓"; color: var(--accent-ink); }
-.mode-menu-item:disabled { opacity: .5; }
 
 .computer-option { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-h); padding-inline: 7px; color: var(--body); font-size: 12px; white-space: nowrap; border-radius: 7px; border: 1px solid transparent; }
 .computer-option:has(input:checked) { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); }
@@ -2894,7 +2850,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .request-text .is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .text-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control-h); border: 0; border-radius: 5px; padding: 2px 6px; margin-left: -6px; background: transparent; color: var(--accent-ink); font-size: 12px; font-weight: 600; }
 .text-toggle:hover { background: var(--accent-wash); }
-.mode-hint-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
+.composer-hint-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; }
 .set-folder { margin-block: -6px; }
 #run-dialog { width: min(960px, calc(100vw - 28px)); }
 #run-dialog .diff-lines { max-height: min(56dvh, 640px); }
@@ -3109,18 +3065,9 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   @media (prefers-color-scheme: dark) {
     :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
-  /* 모드 시트(자동 방식)도 세 목록과 같은 자리·가림막으로 아래쪽에 엽니다. */
-  .mode-menu:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px; }
-  .mode-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
-  :root[data-theme="dark"] .mode-menu::backdrop { background: rgba(7, 10, 15, 0.56); }
-  @media (prefers-color-scheme: dark) {
-    :root:is([data-theme="system"], :not([data-theme])) .mode-menu::backdrop { background: rgba(7, 10, 15, 0.56); }
-  }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { font-size: 15px; }
-  .mode-menu:popover-open > .mode-menu-item { font-size: 15px; }
-  .mode-menu:popover-open > .mode-menu-item .mode-menu-hint { font-size: 13px; }
-  .message-actions-title, .mode-menu-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
+  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
   .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
   /* 상태 배지는 넓은 화면과 같이 이름 바로 뒤 첫 줄에 둡니다(이름 · 과제 n/3 · 배지 · 시각). */
@@ -3136,32 +3083,18 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-target button { min-height: var(--touch-h-sub); }
   .composer-toolbar { flex-wrap: wrap; gap: 6px 4px; padding-top: 2px; }
   .composer-left-tools { flex: 0 1 auto; flex-wrap: wrap; gap: 4px; min-width: 0; }
-  /* 작업을 고르면 대상·스플릿 보기·공용으로가 위 줄(구분선으로 분리)을 차지하고, 모드·전송은 다음 줄로 내려갑니다. */
+  /* 작업을 고르면 대상·스플릿 보기·공용으로가 위 줄(구분선으로 분리)을 차지하고, 전송은 다음 줄로 내려갑니다. */
   .composer .composer-toolbar:has(#clear-target-task:not([hidden])) { flex-wrap: wrap; gap: 6px 4px; padding-top: 4px; }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target { flex: 1 1 100%; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target .select-chevron { flex: 1 1 auto; }
   .composer-toolbar:has(#clear-target-task:not([hidden])) .composer-target select { flex: 1 1 auto; width: 100%; max-width: none; }
-  /* 작업을 대상으로 고른 때: 고를 수 없는 모드 칸(협업·계획)은 자리에서 빼고 화면 읽기 프로그램에만 남깁니다. */
   .composer:has(#clear-target-task:not([hidden])) { padding-block: 6px; }
-  .composer-toolbar:has(#clear-target-task:not([hidden])) .mode-seg-btn { min-width: 56px; padding-inline: 10px; }
-  .composer-toolbar:has(#clear-target-task:not([hidden])) .mode-seg-btn:disabled { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  /* 둘째 줄(5차 보정 D): 모드 묶음을 왼쪽(+가 있으면 + 바로 뒤)에 붙이고 보내기는 오른쪽 끝에 둡니다. */
-  .composer-toolbar:has(#clear-target-task:not([hidden])) .send-controls { flex: 1 1 auto; justify-content: space-between; margin-left: 0; }
   .composer-toolbar .composer-tools-trigger { width: var(--touch-h-sub); height: var(--touch-h-sub); font-size: 22px; }
   .composer-toolbar .full-access-toggle,
   .composer-toolbar .gh-account-toggle { height: var(--touch-h-sub); padding: 0 9px; font-size: 12px; }
   .send-controls { gap: 4px; }
-  /* 모드 칸 하나는 44px 이상(4차 D)입니다. 칸 사이 틈을 없애 390px에서도 보낼 대상 자리를 남깁니다. */
-  .mode-segment { padding: 0; gap: 0; }
-  .mode-seg-btn { min-height: var(--touch-h-sub); min-width: 44px; padding-inline: 4px; font-size: 13px; }
-  /* 공용 채팅으로 보낼 때(자동 방식): 모드 칸 다섯 개(220px)가 보낼 대상 자리를 빼앗지 않게, 지금 방식을 보여 주는 버튼 하나로 접고 아래 시트에서 고릅니다.
-     작업 세션을 대상으로 고른 때는 둘째 줄에 칸이 들어가므로 칸 그대로 둡니다. */
-  .composer-toolbar:not(:has(#clear-target-task:not([hidden]))) .mode-menu-wrap { display: inline-flex; }
-  .composer-toolbar:not(:has(#clear-target-task:not([hidden]))) #mode-segment { display: none; }
-  .mode-menu-trigger { padding-inline: 10px 8px; }
-  /* 입력 아래 줄(4차 D): 모드 안내 문구는 화면에서 빼고(화면 읽기 프로그램 설명으로는 남김), 상태 글이 있을 때만 줄을 둡니다.
-     폴더 없는 방은 꺼진 모드의 이유와 폴더 지정 버튼을 그대로 보입니다(S1). */
-  .composer-meta:not(:has(#set-folder:not([hidden]))) .mode-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* 좁은 화면에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
+  .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .composer-meta:not(:has(#set-folder:not([hidden]))):has(#compose-status:empty) { min-height: 0; padding: 0; }
   /* 안내 줄 글자(5차 D)는 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 6px + 입력란 5px)에서 시작하고 끝납니다. */
   .composer-meta { padding-inline: 12px; }
@@ -3326,39 +3259,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .code-git-pr-box { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 .code-git-pr-actions { display: flex; justify-content: flex-end; }
 
-/* 3-AI 정족수 합의 엔진 · 프리셋 바 · 판정 카드 */
-.empty-presets {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
-  width: min(640px, 100%); margin-top: 16px;
-}
-.empty-preset-card {
-  display: grid; gap: 4px; text-align: left; padding: 12px 14px;
-  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
-  color: var(--body); cursor: pointer; transition: border-color .15s, background .15s;
-}
-.empty-preset-card:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-wash); }
-.empty-preset-card strong { font-size: 13.5px; font-weight: 700; color: var(--ink); }
-.empty-preset-card span { font-size: 12px; line-height: 1.45; color: var(--muted); }
-@media (max-width: 620px) {
-  .empty-presets { grid-template-columns: 1fr; }
-}
-
-.quorum-preset-bar {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  margin-bottom: 6px; padding: 0 2px;
-}
-.quorum-bar-label { font-size: 12px; font-weight: 650; color: var(--muted); margin-right: 2px; }
-.quorum-preset-chip {
-  min-height: 26px; padding: 2px 9px; border: 1px solid transparent; border-radius: 999px;
-  background: transparent; color: var(--muted); font-size: 12px; font-weight: 560; cursor: pointer;
-  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
-}
-.quorum-preset-chip:hover:not(:disabled) {
-  border-color: var(--line); background: var(--surface-2); color: var(--ink);
-}
-.quorum-preset-chip.is-active {
-  border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); font-weight: 650;
-}
+/* 에이전트 권한 */
 .full-access-toggle {
   anchor-name: --permission-trigger;
   display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap;
@@ -3621,12 +3522,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .reputation-model-id { font-family: var(--mono); font-size: 13px; color: var(--ink); margin-right: auto; }
 .reputation-meta { font-size: 12px; color: var(--muted); line-height: 1.45; }
 
-.composer.is-consensus { border-color: var(--accent-border); box-shadow: 0 0 0 1px var(--accent-border); }
-.empty-preset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.preset-slash {
-  font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius: 5px;
-  background: var(--surface-2); border: 1px solid var(--line); color: var(--muted);
-}
 .quorum-card.is-reached { border-left: 3px solid var(--accent-ink); }
 .quorum-card.is-conditional { border-left: 3px solid var(--amber); }
 .quorum-card.is-deadlock { border-left: 3px solid var(--red); }
@@ -3656,9 +3551,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .workspace { max-width: 100%; min-width: 0; overflow-x: clip; }
   .conversation-inner, .messages, .message, .message-content, .message-body { min-width: 0; max-width: 100%; }
   .message-body pre, .message-body .markdown-table { max-width: 100%; overflow-x: auto; }
-  .quorum-preset-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
-  .quorum-preset-bar::-webkit-scrollbar { display: none; }
-  .quorum-bar-label, .quorum-preset-chip { flex: 0 0 auto; white-space: nowrap; }
   .quorum-hitl-pick { min-height: 36px; padding: 4px 12px; }
 }
 
@@ -3886,8 +3778,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .app-toast-body span { font-size: 12.5px; color: var(--body); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
 .app-toast-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
-/* Autopilot chips, Voice Input, and Screenshot Compare / Pin */
-.quorum-preset-chip.autopilot-chip { border-color: transparent; color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+/* Voice Input and Screenshot Compare / Pin */
 .voice-live-bar {
   display: flex; align-items: center; gap: 8px;
   padding: 5px 10px; margin-bottom: 4px;
