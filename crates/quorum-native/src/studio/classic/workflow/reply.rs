@@ -167,6 +167,20 @@ pub(crate) fn ask_plan(
     }
     n["steps"][index]["status"] = json!("done");
     n["awaitingReply"] = json!(true);
+    if n["worktree"].is_null() && !rows(&n["steps"]).iter().any(|st| st["write"] == true) {
+        n["write"] = json!(false);
+        n["requiresEdit"] = json!(false);
+        n["isolated"] = json!(false);
+        for key in [
+            "nativeAccess",
+            "verifyCommand",
+            "projectHooks",
+            "mcp",
+            "parallelWorktrees",
+        ] {
+            n[key] = Value::Null;
+        }
+    }
     array(&mut room["messages"])?.push(row);
     sync(room)
 }
@@ -430,6 +444,12 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
 }
 
 pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
+    if st["role"] == "steer" {
+        base.push_str(r#"
+이전 작업은 끝났습니다. 이번에는 사용자의 추가 지시만 판단하세요. 기존 범위 안에서 추가 변경을 요청한 경우에만 write를 true로, 질문·검토·변경 금지 또는 불명확한 경우에는 false로 두세요. 지금은 실행하지 마세요. 아래 형식의 JSON 하나만 반환하세요.
+{"write":false,"message":"추가 변경이 필요한 경우 작업 범위, 그렇지 않으면 사용자에게 전달할 최종 답변"}"#);
+        return;
+    }
     if st["role"] == "decide" {
         return automatic_turn::prompt(n, base);
     }
@@ -616,6 +636,9 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
         return None;
     }
     let string = json!({"type":"string"});
+    if st["role"] == "steer" {
+        return Some(object(json!({"message":string,"write":{"type":"boolean"}})));
+    }
     let strings = json!({"type":"array","items":string});
     let boolean = json!({"type":"boolean"});
     let agent = json!({"type":"string","enum":n["pool"]});
@@ -639,8 +662,12 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
         if deciding {
             properties["action"] = json!({"type":"string","enum":automatic_turn::offered(n)});
             properties["taskId"] = string;
-            properties["write"] = boolean.clone();
-            properties["computerUse"] = boolean;
+            properties["write"] = if n["mayEdit"] == true {
+                boolean.clone()
+            } else {
+                json!({"type":"boolean","enum":[false]})
+            };
+            properties["computerUse"] = json!({"type":"boolean","enum":[false]});
             properties["planTaskIds"] = strings;
             properties["preset"] =
                 json!({"type":"string","enum":["","general","review","architecture","redteam"]});

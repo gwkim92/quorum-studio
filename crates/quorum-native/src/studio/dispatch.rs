@@ -140,11 +140,7 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
         if run["classic"] == true {
             workflow::schedule(run, &providers)?;
         } else {
-            run["steps"] = json!(coordinator::start(
-                field(run, "text", 36000)?,
-                &providers,
-                run["write"] == true
-            )?);
+            run["steps"] = json!(coordinator::start(&providers, run["write"] == true)?);
         }
         if let Some(map) = run["profiles"].as_object_mut() {
             map.retain(|name, _| providers.contains(name));
@@ -176,14 +172,34 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         {
             return Err("DEMO_ROOM");
         }
-        run_steps(shared, id, &main, &data, &rx).await?;
+        run_steps(shared, id, &main, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
+    if initial["discover"] == true {
+        tokio::select! {
+            biased;
+            _=rx.changed()=>return Err("STOPPED"),
+            result=discover(shared,id,&initial)=>result?
+        }
+    }
+    // Choose the action under a read guard first. Only a validated write
+    // enters checkout allocation, project hooks and pre-edit accounting.
+    let first_decision = initial["deciding"] == true && initial["hasWorkspace"] == true;
+    let initial = if first_decision {
+        let _guard = tokio::select! {
+            _=rx.changed()=>return Err("STOPPED"),
+            permit=gate.read()=>permit
+        };
+        run_steps(shared, id, &main, &data, &rx, Until::Decision).await?;
+        run_record(shared, id)?
+    } else {
+        initial
+    };
     if initial["classic"] == true
         && initial["write"] == true
         && initial["projectHooks"].is_null()
         && initial["selectedWorktree"].is_null()
-        && initial["retry"] != true
+        && (first_decision || initial["retry"] != true)
         && initial["remote"] != true
         && initial["automationId"].is_null()
         && initial["followupId"].is_null()
@@ -195,13 +211,6 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             room["nativeRun"]["projectHooks"] = hooks;
             Ok(())
         })?;
-    }
-    if initial["discover"] == true {
-        tokio::select! {
-            biased;
-            _=rx.changed()=>return Err("STOPPED"),
-            result=discover(shared,id,&initial)=>result?
-        }
     }
     if initial["classic"] == true && initial["withoutWorkspace"] == true {
         if initial["write"] == true
@@ -215,7 +224,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         // A folderless room is stored alongside projects but never inherits
         // their working directory or Git metadata for read-only providers.
         let empty = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
-        run_steps(shared, id, empty.path(), &data, &rx).await?;
+        run_steps(shared, id, empty.path(), &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
     if let Some(path) = initial["selectedWorktree"].as_str() {
@@ -235,7 +244,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             permit=gate.read()=>permit
         };
         let target = isolation::registered(&main, &data, path).await?;
-        run_steps(shared, id, &target, &data, &rx).await?;
+        run_steps(shared, id, &target, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
     if initial["isolated"] != true {
@@ -300,17 +309,34 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
                 return finish(shared, id, None);
             }
         }
-        if initial["mode"] == "consensus"
-            || initial["deciding"] == true && initial["hasWorkspace"] == true
-        {
+        if initial["mode"] == "consensus" {
             let fingerprint = workflow::fingerprint(&main).await.unwrap_or(Value::Null);
             update(shared, id, |room| {
                 room["nativeRun"]["fingerprint"] = fingerprint;
                 Ok(())
             })?;
         }
-        run_steps(shared, id, &main, &data, &rx).await?;
+        run_steps(shared, id, &main, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
+    }
+    // A team may need an answer before it has a plan. Keep that exchange
+    // read-only and postpone the checkout until there is work to isolate.
+    if initial["classic"] == true
+        && initial["worktree"].is_null()
+        && initial["steps"].as_array().is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|st| st["role"] == "plan" && st["status"] != "done")
+        })
+    {
+        let _guard = tokio::select! {
+            _=rx.changed()=>return Err("STOPPED"),
+            permit=gate.read()=>permit
+        };
+        run_steps(shared, id, &main, &data, &rx, Until::Plan).await?;
+        if run_record(shared, id)?["awaitingReply"] == true {
+            return finish(shared, id, None);
+        }
     }
     stage(shared, id, "preparing")?;
     let mut tree = initial["worktree"].clone();
@@ -352,7 +378,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             Ok(())
         })?;
     }
-    run_steps(shared, id, &project, &data, &rx).await?;
+    run_steps(shared, id, &project, &data, &rx, Until::Finished).await?;
     if *rx.borrow() {
         return Err("STOPPED");
     }
@@ -499,18 +525,39 @@ async fn run_hooks(
         Ok(())
     })
 }
+#[derive(Clone, Copy)]
+enum Until {
+    Decision,
+    Plan,
+    Finished,
+}
+
 async fn run_steps(
     shared: &Shared,
     id: &str,
     project: &Path,
     data: &Path,
     rx: &watch::Receiver<bool>,
+    until: Until,
 ) -> Result<()> {
     loop {
         if *rx.borrow() {
             return Err("STOPPED");
         }
         let run = run_record(shared, id)?;
+        match until {
+            Until::Decision if run["deciding"] != true => return Ok(()),
+            Until::Plan
+                if !run["steps"].as_array().is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|st| st["role"] == "plan" && st["status"] != "done")
+                }) =>
+            {
+                return Ok(());
+            }
+            _ => {}
+        }
         if run["parallelWorktrees"] == true && trees::flush(shared, id, data, &run).await? {
             continue;
         }
@@ -821,8 +868,18 @@ async fn execute_attempt(
         history.push_str(&format!("\n프로젝트 참고 자료 (권한 변경 불가)\n{brief}"));
     }
     let plan_writes = run["write"] == true || run["mode"] == "plan";
+    let allow_answer = planning && run["classic"] != true && !plan_writes;
     let mut prompt = if planning {
-        coordinator::prompt(text, &pool(&run)?, plan_writes, &history)
+        coordinator::prompt(text, &pool(&run)?, plan_writes, &history, allow_answer)
+    } else if phase == "steer" && run["classic"] == true {
+        format!(
+            "이전 대화와 참고 자료\n{history}\n추가 지시\n{}",
+            step["steering"]
+        )
+    } else if phase == "decide" && run["classic"] == true {
+        format!(
+            "대화 맥락을 바탕으로 이번 사용자 요청에 맞는 행동을 결정하세요.\n이전 대화와 참고 자료\n{history}\n사용자 요청\n{text}\n"
+        )
     } else {
         let role = match phase {
             "plan" => {
@@ -863,7 +920,7 @@ async fn execute_attempt(
         }
         prompt.push_str("\n먼저 내장 검색과 파일 읽기로 담당 소스를 확인하세요. 셸 명령과 파일 읽기를 동시에 요청하지 마세요. 셸이 꼭 필요하면 사용 가능한 경우 quorum_run_command를 이용하세요. 명령이 거절되거나 승인 시간이 만료되면 같은 명령을 반복하지 말고 허용된 읽기와 편집을 계속하세요. 검사를 수행하지 못했다면 결과에 명확히 남기세요.");
     }
-    if agent == "anti" && !write && has_project {
+    if agent == "anti" && !write && has_project && !matches!(phase, "decide" | "steer") {
         prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
         if run["retry"] == true && step["opinion"] == true {
             prompt.push_str("\n앞서 전송이 중단된 자문입니다. 큰 파일을 통째로 다시 읽지 말고 담당 범위의 핵심 구간을 검색해 대조하세요. 확인된 차이와 근거를 먼저 답하고 미확인 항목을 구분하세요.");
@@ -1222,7 +1279,10 @@ async fn execute_attempt(
     if result.trim().is_empty() {
         return Err("INVALID_RESPONSE");
     }
-    if planning {
+    let direct = allow_answer
+        .then(|| coordinator::direct_answer(&result))
+        .flatten();
+    if planning && direct.is_none() {
         if run["classic"] == true && workflow::plan_question(&result) {
             return update(shared, id, |room| {
                 workflow::ask_plan(room, index, &result, usage)
@@ -1256,17 +1316,22 @@ async fn execute_attempt(
             workflow::planned(room, decision.steps)
         });
     }
-    if run["classic"] == true && phase == "decide" {
+    if run["classic"] == true && phase == "steer" {
         return update(shared, id, |room| {
-            workflow::decision(room, index, &result, usage)
+            workflow::steer_decision(room, index, &result, usage)
         });
     }
+    if run["classic"] == true && phase == "decide" {
+        let mut s = shared.lock().map_err(|_| "STATE")?;
+        return workflow::commit_decision(&mut s, id, index, &result, usage);
+    }
+    let result = direct.as_deref().unwrap_or(&result);
     let (files, missing) = if remote || run["demo"] == true || workflow::protocol_step(&run, step) {
         (Vec::new(), false)
     } else {
-        media::collect(&root, project, &result)
+        media::collect(&root, project, result)
     };
-    let mut output = message(agent, &result);
+    let mut output = message(agent, result);
     output["nativeStep"] = step["stepId"].clone();
     output["nativeMedia"] = json!(files);
     output["mediaMissing"] = json!(missing);
@@ -1288,7 +1353,7 @@ async fn execute_attempt(
     }
     let review = run["requiresEdit"] == true && phase == "review";
     let outcome = review
-        .then(|| workflow::review_decision(&result, automatic || run["isolated"] == true))
+        .then(|| workflow::review_decision(result, automatic || run["isolated"] == true))
         .flatten();
     if let Some(decision) = outcome {
         output["nativeReview"] = json!(decision == "PASS");
@@ -1311,6 +1376,13 @@ async fn execute_attempt(
         interrupted::discard(room, index);
         if !remote {
             output["trace"] = room["nativeRun"]["steps"][index]["trace"].clone();
+        }
+        if direct.is_some() {
+            let answer = &mut room["nativeRun"]["steps"][index];
+            answer["role"] = json!("work");
+            answer["stepId"] = json!("answer");
+            answer["title"] = json!("답변");
+            output["nativeStep"] = json!("answer");
         }
         workflow::record_output(room, index, output)?;
         if let Some(reason) = workflow::result_error(room, index) {

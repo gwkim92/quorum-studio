@@ -420,15 +420,16 @@ esac
 });
 
 
-test('automatic schedules edit only on a confirmed directive and a validated worker decision', async t => {
+test('automatic schedules require explicit edit approval and a validated work decision regardless of phrasing', async t => {
   const f = fixture(t);
-  const task = { stepId: 'edit', title: '설명 수정', instruction: '설명 수정', agent: 'claude', dependsOn: [], phase: 'implement', write: true };
-  const decision = JSON.stringify({ type: 'result', result: JSON.stringify({ action: 'work', message: '문서 수정', tasks: [task] }) });
+  const task = { stepId: 'edit', title: '설명 수정', instruction: '설명 수정', agent: 'claude', dependsOn: [], phase: 'implement', computerUse: false };
+  const answer = { action: 'answer', message: '검토 완료', tasks: [], write: false };
+  const work = { action: 'work', message: '문서 수정', tasks: [task], write: true };
   writeFileSync(join(f.home, 'claude'), `#!/bin/sh
 prompt=$(/bin/cat)
 printf '%s\\n' "$*" >> "$HOME/flags"
 case "$prompt" in
-  *'"mayEdit":true'*) printf '%s\\n' '${decision}';;
+  *'"mayEdit":'*) printf '%s\\n' "$prompt" > "$HOME/prompt"; /bin/cat "$HOME/decision";;
   *"VERIFY_VERDICT"*) printf '%s\\n' '{"type":"result","result":"파일 내용 확인\\nVERIFY_VERDICT PASS"}';;
   *) printf '%s\\n' '{"type":"result","result":"결과 확인"}';;
 esac
@@ -440,19 +441,61 @@ esac
   assert.equal((await api(path)).canAutoEdit, true);
   await post(api, path, { ...body, autoEdit: true }, 403);
   await post(api, path, { ...body, mode: 'discuss', autoEdit: true, writeConfirmed: true }, 403);
-  for (const [opts, edit] of [[{}, false], [{ writeConfirmed: true }, false],
-    [{ autoEdit: true, writeConfirmed: true, prompt: '수정하지 말고 검토만 해 줘' }, false],
-    [{ autoEdit: true, writeConfirmed: true }, true]]) {
+  const approved = { autoEdit: true, writeConfirmed: true };
+  for (const [opts, mayEdit, decision] of [
+    [{}, false, answer],
+    [{ writeConfirmed: true }, false, answer],
+    [{ ...approved, prompt: '수정하지 말고 검토만 해 줘' }, true, answer],
+    [approved, true, answer],
+    [approved, true, work],
+    [{ ...approved, prompt: '안내서 맨 끝에 이번 주 날짜를 한 줄로 남겨 줘' }, true, work],
+  ]) {
     const { automation } = await post(api, path, { ...body, ...opts }, 201);
-    assert.equal(Boolean(automation.autoEdit), edit);
+    assert.equal(Boolean(automation.autoEdit), mayEdit);
+    writeFileSync(join(f.home, 'decision'), JSON.stringify({ type: 'result', result: JSON.stringify(decision) }) + '\n');
+    writeFileSync(join(f.home, 'flags'), '');
     await post(api, path + '/' + automation.id + '/trigger', {});
     const room = await until(() => api('rooms/auto'), r => ['done', 'error'].includes(r.run?.status));
     assert.equal(room.run.status, 'done', room.run.error);
-    assert.equal(room.run.write, edit);
-    assert.equal(room.run.mode, edit ? 'work' : 'discuss');
+    assert.equal(room.run.action, decision.action);
+    assert.equal(room.run.write, decision.write);
+    assert.equal(room.run.mode, decision.write ? 'work' : 'discuss');
+    const prompt = readFileSync(join(f.home, 'prompt'), 'utf8');
+    assert.ok(prompt.includes('"mayEdit":' + mayEdit));
+    assert.ok(prompt.includes(opts.prompt ?? body.prompt));
+    const flags = readFileSync(join(f.home, 'flags'), 'utf8').trim().split('\n');
+    assert.deepEqual(flags.map(v => v.includes('Edit,Write')), decision.write ? [false, true, false] : [false]);
+    assert.doesNotMatch(flags.join(' '), /Bash|bypassPermissions|--resume/);
   }
-  const flags = readFileSync(join(f.home, 'flags'), 'utf8').trim().split('\n');
-  assert.equal(flags.filter(v => v.includes('Edit,Write')).length, 1);
-  assert.equal(flags.length, 6);
-  assert.doesNotMatch(flags.join(' '), /Bash|bypassPermissions|--resume/);
+});
+
+test('auto reads an unfinished project but admission rejects a write without publishing tasks', async t => {
+  const f = fixture(t);
+  seed(f, [
+    {id:'source', name:'Source'},
+    {id:'target', name:'Target', enabledAgents:['claude'], prerequisites:['source']},
+  ]);
+  writeFileSync(join(f.home, 'claude'), `#!/bin/sh
+case "$*" in
+  "auth status --json") echo '{"loggedIn":true}';;
+  *--json-schema*) /bin/cat >/dev/null; /bin/cat "$HOME/choice";;
+  *) exit 4;;
+esac
+`, {mode:0o700});
+  const {classic:api} = await f.start();
+  async function decide(d) {
+    writeFileSync(join(f.home, 'choice'), JSON.stringify({type:'result', structured_output:d})+'\n');
+    const {runId} = await post(api, 'rooms/target/message', {mode:'auto',text:'그것도 부탁해'}, 202);
+    return until(() => api('rooms/target'), r => r.run?.id === runId && ['done','error'].includes(r.run.status));
+  }
+  const answer = await decide({action:'answer',message:'확인했습니다.',write:false});
+  assert.equal(answer.run.status, 'done');
+  assert.equal(answer.run.write, false);
+  const rejected = await decide({action:'work',message:'아직 시작하지 않은 작업',write:true,tasks:[
+    {stepId:'edit',agent:'claude',phase:'implement',title:'문서',instruction:'수정',dependsOn:[],computerUse:false}
+  ]});
+  assert.equal(rejected.run.error,'PREREQUISITES_BLOCKED');
+  assert.equal(rejected.run.write,false);
+  assert.equal(rejected.tasks.length,0);
+  assert.ok(!rejected.messages.some(m => m.text === '아직 시작하지 않은 작업'));
 });

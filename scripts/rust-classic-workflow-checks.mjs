@@ -337,64 +337,149 @@ esac
   assert.ok(!JSON.stringify(last).includes('nativeAccess'));
 });
 
-test('direct Korean edit requests in a fully granted auto room reach the writer and read-only review', async t => {
-  const {home, projects, start} = fixture(t);
-  const workspace = projects[0].root;
-  const name = '자동 작업';
-  const task = {agent:'claude',stepId:'edit',title:'문서 변경',instruction:'파일에 한 줄을 추가하세요.',
-    phase:'implement',dependsOn:[],computerUse:false};
-  const plan = {message:'수정합니다.',tasks:[task],questions:[],questionOptions:[]};
-  writeFileSync(join(home,'plan'), JSON.stringify({type:'result',structured_output:plan})+'\n');
-  writeFileSync(join(home,'claude'), String.raw`#!/bin/sh
-case "$*" in
-  "auth status --json") echo '{"loggedIn":true}' ;;
-  "--print --verbose "*)
-    /bin/cat > "$HOME/last-prompt"
-    case "$*" in
-      *Read,Glob,Grep,Edit,Write,Bash*)
-        printf 'written\n' >> result.txt
-        printf '%s\n' '{"type":"result","structured_output":{"message":"문서 수정","status":"done","reason":"none","need":""}}' ;;
-      *--json-schema*)
-        case "$*" in
-          *'"action"'*) printf '%s\n' '{"type":"result","structured_output":{"action":"answer","message":"읽기 전용 답변"}}';;
-          *) /bin/cat "$HOME/plan";;
-        esac ;;
-      *) test -s result.txt || exit 3
-         printf '%s\n' '{"type":"result","result":"result.txt에서 추가한 줄 확인\nVERIFY_VERDICT PASS"}' ;;
-    esac ;;
-  *) exit 2 ;;
-esac
-`,{mode:0o700});
-  const {classic} = await start();
-  const {id} = await classic('rooms',{body:{name,workspace},status:201});
-  const path = 'rooms/'+id;
-  const settings = {name,workspace,enabledAgents:['claude'],fullAccess:true,allowTestShell:true,nativeConfirmAccess:id};
-  await classic(path+'/settings',{body:settings});
-  const send = async (text, extra={})=>{
-    const {runId} = await classic(path+'/message',{body:{mode:'auto',text,computerUse:false,...extra},status:202});
-    return finished(classic,path,runId);
-  };
-  assert.equal((await send('진행')).run.write,false);
-  for (const text of ['문제들 다해결해서 메인에 병합하고 재실행까지 직접해','그래 해결해','진행','계속 진행']) {
-    const room = await send(text);
-    assert.equal(room.run.mode,'work');
-    assert.equal(room.run.write,true);
-    assert.ok(room.messages.some(m=>m.runId===room.run.id && m.reviewPassed===true));
-    if (text.endsWith('진행')) {
-      assert.equal(room.run.autoReason,'continuation');
-      assert.match(readFileSync(join(home,'last-prompt'),'utf8'),/그래 해결해/);
-    }
+// The isolated CLI returns decisions in the order supplied by the test. It never
+// infers permission or selects an action from words in the request.
+function autoProvider() {
+  const fs = require('node:fs');
+  const args = process.argv.slice(2);
+  const emit = row => console.log(JSON.stringify(row));
+  if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
+  if (!args.includes('--verbose')) process.exit(2);
+  const flag = key => args[args.indexOf(key) + 1];
+  const tools = flag('--tools');
+  const schema = args.includes('--json-schema') && JSON.parse(flag('--json-schema'));
+  const available = schema?.properties?.action?.enum;
+  const stage = available ? 'decide' : tools.includes('Edit') ? 'write' : 'review';
+  const home = process.env.HOME;
+  const prompt = fs.readFileSync(0, 'utf8');
+  fs.appendFileSync(home + '/calls', JSON.stringify({
+    stage, tools, permission:flag('--permission-mode'), resumed:args.includes('--resume'), available, prompt,
+  }) + '\n');
+  if (stage === 'decide') {
+    const replies = JSON.parse(fs.readFileSync(home + '/decisions', 'utf8'));
+    const decision = replies.shift();
+    fs.writeFileSync(home + '/decisions', JSON.stringify(replies));
+    return emit({type:'result', structured_output:decision});
   }
-  assert.equal((await send('진행',{write:false})).run.write,false);
-  assert.equal((await send('편집이 안 된다는데 어떻게 해결해?')).run.write,false);
-  assert.equal((await send('진행')).run.write,false);
-  assert.equal((await send('수정하지 말고 검토만 해줘')).run.write,false);
-  assert.equal((await send('계속 진행')).run.write,false);
-  assert.equal((await send('그래 해결해',{write:false})).run.write,false);
-  await classic(path+'/settings',{body:{...settings,fullAccess:false}});
-  assert.equal((await send('그래 해결해')).run.write,false);
-  assert.equal(readFileSync(join(workspace,'result.txt'),'utf8'),'written\n'.repeat(4));
+  if (stage === 'write') {
+    fs.appendFileSync('result.txt', 'written\n');
+    return emit({type:'result', structured_output:{message:'문서 수정 완료',status:'done',reason:'none',need:''}});
+  }
+  if (!fs.readFileSync('result.txt', 'utf8').endsWith('written\n')) process.exit(3);
+  emit({type:'result', result:'result.txt에서 추가한 줄 확인\nVERIFY_VERDICT PASS'});
+}
+
+const autoAnswer = {
+  action:'answer', message:'읽기 전용 답변', tasks:[], consultations:[], questions:[], questionOptions:[],
+  planTaskIds:[], taskId:'', write:false, computerUse:false, preset:'',
+};
+const autoWork = {
+  ...autoAnswer, action:'work', write:true, message:'수정합니다.',
+  tasks:[{agent:'claude',stepId:'edit',title:'문서 변경',instruction:'result.txt에 한 줄을 추가하세요.',
+    phase:'implement',dependsOn:[],computerUse:false}],
+};
+
+async function autoRoom(t, {edits = true} = {}) {
+  const {home, projects, start} = fixture(t);
+  const {root:workspace} = projects.find(project => project.edits === edits);
+  const result = join(workspace, 'result.txt');
+  writeFileSync(result, 'original\n');
+  writeFileSync(join(home, 'claude'), '#!' + process.execPath + '\n(' + autoProvider.toString() + ')();\n', {mode:0o700});
+  const {classic} = await start();
+  const name = '자동 작업';
+  const {id} = await classic('rooms', {body:{name,workspace},status:201});
+  const path = 'rooms/' + id;
+  const settings = {name,workspace,enabledAgents:['claude']};
+  if (edits) Object.assign(settings, {fullAccess:true,allowTestShell:true,nativeConfirmAccess:id});
+  await classic(path + '/settings', {body:settings});
+  return async (text, replies, {write, mayEdit = edits && write !== false, expected = 'done'} = {}) => {
+    writeFileSync(join(home, 'decisions'), JSON.stringify(replies));
+    writeFileSync(join(home, 'calls'), '');
+    const body = {mode:'auto',text,computerUse:false,write};
+    const turn = await classic(path + '/message', {body,status:202});
+    assert.equal(turn.mode, 'auto');
+    const room = await finished(classic, path, turn.runId, expected);
+    const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    for (const call of calls) {
+      if (call.stage !== 'write') {
+        assert.equal(call.tools, 'Read,Glob,Grep');
+        assert.equal(call.permission, 'dontAsk');
+        assert.equal(call.resumed, false);
+      }
+      if (call.stage === 'decide') {
+        assert.ok(call.prompt.includes(text));
+        assert.ok(call.prompt.includes('"mayEdit":' + mayEdit));
+        assert.equal(call.available.includes('work'), mayEdit);
+        assert.equal(call.available.includes('team'), mayEdit);
+      }
+    }
+    return {room, calls, content:readFileSync(result, 'utf8')};
+  };
+}
+
+test('classic auto sends edits and varied follow-ups through a read-only coordinator before granting the writer', async t => {
+  const send = await autoRoom(t);
+  const first = 'result.txt 파일을 수정해줘';
+  const requests = [first, '진행', '계속해', '‘수정하지 말고 검토만 해줘’라는 문장도 추가해 줄래?', '방금 말한 방식으로 한 줄 더 부탁해', 'One more like that, please.'];
+  for (const [i, text] of requests.entries()) {
+    const {room, calls, content} = await send(text, [autoWork]);
+    assert.deepEqual(calls.map(c => c.stage), ['decide','write','review']);
+    if (i > 0) {
+      assert.ok(calls[0].prompt.includes(first));
+      assert.ok(calls[0].prompt.includes('문서 수정 완료'));
+    }
+    assert.equal(calls[1].tools, 'Read,Glob,Grep,Edit,Write,Bash');
+    assert.equal(calls[1].permission, 'bypassPermissions');
+    assert.equal(room.run.action, 'work');
+    assert.equal(room.run.mode, 'work');
+    assert.equal(room.run.write, true);
+    assert.ok(room.messages.some(m => m.runId === room.run.id && m.reviewPassed === true));
+    assert.equal(content, 'original\n' + 'written\n'.repeat(i + 1));
+  }
+  for (const [text, mayEdit] of [
+    [first, true], ['그래 해결해', true], ['편집이 안 된다는데 어떻게 해결해?', true],
+    ['수정하지 말고 검토만 해줘', true], ['계속 진행', true],
+  ]) {
+    const {room, calls, content} = await send(text, [autoAnswer], {mayEdit});
+    assert.deepEqual(calls.map(c => c.stage), ['decide']);
+    assert.equal(room.run.action, 'answer');
+    assert.equal(room.run.write, false);
+    assert.equal(room.messages.at(-1).text, autoAnswer.message);
+    assert.equal(content, 'original\n' + 'written\n'.repeat(requests.length));
+  }
 });
+
+test('classic auto retries an invalid task once and only executes a validated replacement', async t => {
+  const send = await autoRoom(t);
+  const invalid = {...autoWork, message:'잘못된 작업', tasks:[{...autoWork.tasks[0], dependsOn:['missing']}]};
+  const failed = await send('파일을 수정해줘', [invalid, invalid], {expected:'error'});
+  assert.deepEqual(failed.calls.map(c => c.stage), ['decide','decide']);
+  assert.equal(failed.room.run.error, 'INVALID_RESPONSE');
+  assert.equal(failed.room.run.write, false);
+  assert.equal(failed.room.tasks.length, 0);
+  assert.ok(!failed.room.messages.some(m => m.text === invalid.message));
+  assert.equal(failed.content, 'original\n');
+  const recovered = await send('다시 부탁해', [invalid, autoWork]);
+  assert.deepEqual(recovered.calls.map(c => c.stage), ['decide','decide','write','review']);
+  assert.equal(recovered.room.run.action, 'work');
+  assert.equal(recovered.content, 'original\nwritten\n');
+});
+
+for (const [reason, edits, write, text] of [
+  ['write:false', true, false, '파일을 수정해줘'],
+  ['a read-only host', false, true, '파일을 수정해줘'],
+  ['an explicit read-only request', true, false, '수정하지 말고 검토만 해줘'],
+]) {
+  test('classic auto rejects work that conflicts with ' + reason, async t => {
+    const send = await autoRoom(t, {edits});
+    const {room, calls, content} = await send(text, [autoWork, autoWork], {write, mayEdit:false, expected:'error'});
+    assert.deepEqual(calls.map(c => c.stage), ['decide','decide']);
+    assert.equal(room.run.error, 'INVALID_RESPONSE');
+    assert.equal(room.run.write, false);
+    assert.equal(room.tasks.length, 0);
+    assert.equal(content, 'original\n');
+  });
+}
 
 test('classic auto asks with strict schema, reuses the answer, and retries a blocked task with only the confirmed capability', async t => {
   const {home, projects, start} = fixture(t);
@@ -436,7 +521,7 @@ esac
   assert.equal(answer.run.action,'answer');
   assert.match(readFileSync(join(workspace,'.prompt'),'utf8'), /대상 문서가 무엇인가요/u);
   assert.equal(answer.messages.at(-1).text,'안내서로 정했습니다.');
-  respond({action:'work', message:'진행합니다.', tasks:[
+  respond({action:'work', write:true, message:'진행합니다.', tasks:[
     {agent:'claude',title:'안내서',stepId:'guide',instruction:'안내서 수정',phase:'implement',dependsOn:[],computerUse:false},
   ]});
   const held = await send('안내서를 수정해줘','error');
@@ -956,4 +1041,32 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     await delay(40);
   }
   assert.fail('Expected a prompt for an external browser launch');
+});
+
+test('a team that needs clarification does not allocate an isolated checkout or merge', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace=projects[0].root;
+  const settings={workspace,name:'격리 전 질문'};
+  writeFileSync(join(home,'claude'), `#!/bin/sh
+case "$*" in
+  "auth status --json") echo '{"loggedIn":true}';;
+  *--json-schema*)
+    /bin/cat >/dev/null
+    case "$*" in
+      *'"action"'*) echo '{"type":"result","structured_output":{"action":"team","write":true,"message":"함께 처리합니다."}}';;
+      *) echo '{"type":"result","structured_output":{"message":"사용자 결정 필요","questions":["대상은 무엇인가요?"],"tasks":[]}}';;
+    esac;;
+  *) exit 4;;
+esac
+`, {mode:0o700});
+  const {classic}=await start();
+  const {id}=await classic('rooms',{body:settings,status:201});
+  const path='rooms/'+id;
+  await classic(path+'/settings',{body:{...settings,enabledAgents:['claude']}});
+  const {runId}=await classic(path+'/message',{body:{mode:'auto',text:'그 부분을 팀에서 해줘',isolate:true},status:202});
+  const room=await finished(classic,path,runId);
+  assert.equal(room.run.awaitingReply,true);
+  assert.equal(room.run.write,false);
+  assert.equal(room.tasks.length,0);
+  assert.deepEqual(readdirSync(workspace),[]);
 });

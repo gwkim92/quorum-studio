@@ -8,17 +8,29 @@ const PERMISSION: &str = "quorum_request_permission";
 const BRIEF: &str = "quorum_update_brief";
 pub(super) const MEMORY: &str = "quorum_save_memory";
 const INVALID: &str = "INVALID_INPUT";
-const ACTIONS: [&str; 9] = [
-    "answer",
-    "consult",
-    "consensus",
-    "work",
-    "team",
-    "plan",
-    "approve",
-    "resume",
-    "ask",
-];
+#[derive(Clone)]
+struct Decision {
+    actions: Vec<&'static str>,
+    agents: Value,
+    may_edit: bool,
+}
+
+impl Decision {
+    fn accepts(&self, v: &Value) -> bool {
+        let Some(action) = v["action"].as_str() else {
+            return false;
+        };
+        self.actions.contains(&action)
+            && v["message"].is_string()
+            && v.get("computerUse").is_none_or(|v| v == false)
+            && v.get("write").is_none_or(|v| {
+                v == false
+                    || v == true
+                        && matches!(action, "work" | "team" | "approve" | "resume")
+                        && self.may_edit
+            })
+    }
+}
 
 pub(super) fn allowed(deciding: bool, name: &str) -> bool {
     name == BRIEF
@@ -34,13 +46,10 @@ pub(super) fn memory_tool() -> Value {
             "note":{"type":"string","minLength":2,"maxLength":280},
             "category":{"type":"string","enum":["decision","fact","constraint","preference","status"]}}}})
 }
-pub(super) fn tools(deciding: bool) -> Vec<Value> {
+pub(super) fn tools(reports: &Reports) -> Vec<Value> {
     let text = json!({"type":"string"});
     let items = json!({"type":"array","items":text});
     let brief = json!({"type":"object","additionalProperties":false,"properties":{"goal":text,"done":items,"next":items,"blocked":items}});
-    let task = json!({"type":"object","required":["agent","title","instruction"],"properties":{
-        "stepId":text,"agent":{"type":"string","enum":["anti","claude","codex"]},"title":text,
-        "instruction":text,"computerUse":{"type":"boolean"},"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":items}});
     let tool = |name: &str, description: &str, required: Vec<&str>, properties: Value| {
         json!({
         "name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"required":required,"properties":properties}})
@@ -48,13 +57,22 @@ pub(super) fn tools(deciding: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({"name":BRIEF,"description":"Update this room's status board.","inputSchema":brief}),
     ];
-    if deciding {
-        tools.push(tool(DECIDE,"Submit one coordinator decision.",vec!["action","message"],json!({
-            "action":{"type":"string","enum":ACTIONS},"message":text,"tasks":{"type":"array","items":task},
-            "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":text,"question":text}}},
-            "preset":{"type":"string","enum":["general","review","architecture","redteam"]},
+    if let Some(decision) = &reports.decision {
+        let agent = json!({"type":"string","enum":decision.agents});
+        let no_computer = json!({"type":"boolean","enum":[false]});
+        let task = json!({"type":"object","required":["agent","title","instruction","phase","stepId","dependsOn","computerUse"],"properties":{
+            "stepId":text,"agent":agent,"title":text,
+            "instruction":text,"computerUse":no_computer,"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":items}});
+        let mut write = json!({"type":"boolean","description":"True only when the user requests an edit and the host allows it. False for an answer, plan or audit."});
+        if !decision.may_edit {
+            write["enum"] = json!([false]);
+        }
+        tools.push(tool(DECIDE,"Submit one decision from the available actions. The host executes approved work in a later step.",vec!["action","message","write"],json!({
+            "action":{"type":"string","enum":decision.actions},"message":text,"tasks":{"type":"array","items":task},
+            "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":agent,"question":text}}},
+            "preset":{"type":"string","enum":["","general","review","architecture","redteam"]},
             "questions":items,"questionOptions":{"type":"array","items":items},"planTaskIds":items,"taskId":text,
-            "write":{"type":"boolean"},"computerUse":{"type":"boolean"},"brief":brief})));
+            "write":write,"computerUse":no_computer,"brief":brief})));
     } else {
         tools.push(tool(RESULT,"Report the outcome of this work step.",vec!["status","reason"],json!({
             "status":{"type":"string","enum":["done","blocked"]},"reason":{"type":"string","enum":["none","permission","external","tool","conflict","other"]},"message":text,"brief":brief})));
@@ -116,8 +134,25 @@ struct State {
     brief: Option<Value>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct Reports(Arc<Mutex<State>>);
+pub(crate) struct Reports {
+    state: Arc<Mutex<State>>,
+    decision: Option<Decision>,
+}
 impl Reports {
+    pub(super) fn new(run: Option<&Value>) -> Self {
+        Self {
+            decision: run.map(|n| Decision {
+                actions: crate::studio::classic::workflow::offered(n),
+                agents: n["pool"].clone(),
+                may_edit: n["mayEdit"] == true,
+            }),
+            ..Self::default()
+        }
+    }
+    pub(super) fn deciding(&self) -> bool {
+        self.decision.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn test_result(message: &str) -> Self {
         let reports = Self::default();
@@ -132,7 +167,7 @@ impl Reports {
     // A successful provider turn can finish with just a terminal MCP report.
     // A validated result can omit its optional message. Decisions still need one.
     pub(crate) fn has_answer(&self) -> bool {
-        self.0.lock().is_ok_and(|s| {
+        self.state.lock().is_ok_and(|s| {
             s.report.as_ref().is_some_and(|r| {
                 (r["status"].is_string() && r["message"].is_null())
                     || r["message"]
@@ -142,7 +177,7 @@ impl Reports {
         })
     }
     pub(crate) fn begin_summary(&self) -> Result<()> {
-        let mut state = self.0.lock().map_err(|_| "STATE")?;
+        let mut state = self.state.lock().map_err(|_| "STATE")?;
         if state.report.is_some() || state.approved.is_some() {
             return Err("EMPTY_RESPONSE");
         }
@@ -150,31 +185,26 @@ impl Reports {
         Ok(())
     }
     pub(super) fn summary_only(&self) -> bool {
-        self.0.lock().map_or(true, |state| state.summary_only)
+        self.state.lock().map_or(true, |state| state.summary_only)
     }
     pub(super) fn approve(&self, key: &str) -> Result<()> {
-        self.0.lock().map_err(|_| "STATE")?.approved = Some(key.to_owned());
+        self.state.lock().map_err(|_| "STATE")?.approved = Some(key.to_owned());
         Ok(())
     }
     pub(crate) fn take_approval(&self) -> Result<Option<String>> {
-        Ok(self.0.lock().map_err(|_| "STATE")?.approved.take())
+        Ok(self.state.lock().map_err(|_| "STATE")?.approved.take())
     }
     pub(super) fn submit(&self, name: &str, v: &Value) -> Result<Value> {
         if !v.is_object() || v.to_string().len() > 48000 {
             return Err(INVALID);
         }
-        let mut state = self.0.lock().map_err(|_| "STATE")?;
+        let mut state = self.state.lock().map_err(|_| "STATE")?;
         let report = match name {
             BRIEF => {
                 state.brief = Some(brief(v)?);
                 return Ok(json!({"ok":true}));
             }
-            DECIDE
-                if v["message"].is_string()
-                    && v["action"].as_str().is_some_and(|a| ACTIONS.contains(&a)) =>
-            {
-                v.clone()
-            }
+            DECIDE if self.decision.as_ref().is_some_and(|d| d.accepts(v)) => v.clone(),
             RESULT
                 if (v["status"] == "done" && v["reason"] == "none"
                     || v["status"] == "blocked"
@@ -214,7 +244,7 @@ impl Reports {
         raw: String,
         save: impl FnOnce(Value) -> Result<()>,
     ) -> Result<String> {
-        let mut state = self.0.lock().map_err(|_| "STATE")?;
+        let mut state = self.state.lock().map_err(|_| "STATE")?;
         if let Some(board) = state.brief.take() {
             save(board)?;
         }

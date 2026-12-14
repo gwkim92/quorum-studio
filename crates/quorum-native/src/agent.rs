@@ -1701,7 +1701,9 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"result":{"sessionId":"s1"}}'
             requests.last().unwrap()["result"]["outcome"]["optionId"],
             "no"
         );
-        let early = format!("read -r l; printf '%s\\n' {}", sq(request));
+        // Wait for the denial before closing stdin. Otherwise a fast shell
+        // can turn this permission check into an unrelated broken pipe.
+        let early = format!("read -r l; printf '%s\\n' {}; read -r denial", sq(request));
         let (result, _, _) = scripted("anti", true, &early).await;
         assert_eq!(result, Err("PERMISSION_REQUIRED"));
     }

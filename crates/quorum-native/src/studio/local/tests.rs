@@ -186,6 +186,55 @@ fn scoped_protocol_tools_do_not_grant_shell_browser_or_external_tools() {
     );
 }
 
+#[tokio::test]
+async fn decision_catalog_and_submission_use_the_same_turn_scope() {
+    let (_tmp, app, project, mut run) = fixture();
+    run["steps"][0] = json!({"role":"decide","write":false,"status":"running","agent":"codex"});
+    run["deciding"] = json!(true);
+    run["pool"] = json!(["codex"]);
+    run["coordinator"] = json!("codex");
+    run["write"] = json!(false);
+    run["resumable"] = json!([{"id":"task","agent":"codex","phase":"implement"}]);
+    let name = "quorum_submit_decision";
+    for may_edit in [false, true] {
+        run["mayEdit"] = json!(may_edit);
+        app.lock().unwrap().data["rooms"][0]["nativeRun"] = run.clone();
+        let local = Local::open(&app, "one", 0, &project, &run, false)
+            .unwrap()
+            .unwrap();
+        let tools = local.tools();
+        let tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        let fields = &tool["inputSchema"]["properties"];
+        assert_eq!(fields["action"]["enum"], json!(workflow::offered(&run)));
+        assert_eq!(
+            fields["tasks"]["items"]["properties"]["agent"]["enum"],
+            run["pool"]
+        );
+        assert_eq!(fields["write"]["enum"].is_null(), may_edit);
+        for denied in [
+            json!({"action":"approve","message":"x"}),
+            json!({"action":"answer","message":"x","write":true}),
+            json!({"action":"answer","message":"x","computerUse":true}),
+        ] {
+            assert_eq!(local.call("one", name, &denied).await, Err("INVALID_INPUT"));
+        }
+        let mut resume =
+            json!({"action":"resume","message":"continue","taskId":"task","write":true});
+        if !may_edit {
+            assert_eq!(local.call("one", name, &resume).await, Err("INVALID_INPUT"));
+            resume["write"] = json!(false);
+        }
+        assert!(!local.reports().has_answer());
+        local.call("one", name, &resume).await.unwrap();
+        assert!(local.reports().has_answer());
+    }
+}
+
 // Run the transport against a private PATH, without mutating the test process
 // environment or using the developer's git config, credential store or network.
 #[tokio::test]

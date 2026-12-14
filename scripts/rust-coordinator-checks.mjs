@@ -39,7 +39,10 @@ async function simulatedProvider() {
       while (!existsSync(join(home,'continue'))) await delay(20);
     }
     if (id === spec.fail) process.exit(3);
-    if (id === 'plan') return JSON.stringify(spec.plan);
+    if (id === 'plan') {
+      if (spec.answer && fields.some(s => s.answer)) return JSON.stringify({answer:spec.answer});
+      return JSON.stringify(spec.plan);
+    }
     if (id === 'review') {
       const repaired = readFileSync(log,'utf8').includes('"id":"repair1"');
       if (spec.ambiguous) return '검토 근거 없음\nVERIFY_VERDICT BLOCKED\nVERIFY_VERDICT PASS';
@@ -107,11 +110,31 @@ test('login discovery recovers without sending to signed-out or unverified provi
   const failed = await app.until(r=>r.run.status==='failed');
   assert.equal(failed.run.error,'LOGIN_REQUIRED');
   assert.ok(!existsSync(join(app.dir,'events.jsonl')));
-  app.configure({online:['anti'],unknown:['claude']});
+  app.configure({online:['anti'],unknown:['claude'],answer:'안녕하세요!'});
   await app.api(app.path+'retry',{runId});
   const done = await app.until(r=>r.run.status==='done');
   assert.deepEqual(done.run.pool,['anti']);
-  assert.deepEqual(app.events(),[{provider:'anti',id:'answer',write:false}]);
+  assert.deepEqual(app.events(),[{provider:'anti',id:'plan',write:false}]);
+  assert.deepEqual(done.run.steps.map(s=>s.stepId),['answer']);
+  assert.equal(done.messages.at(-1).text,'안녕하세요!');
+});
+
+test('the lead can answer a long quote directly or delegate a short request without keywords', async t => {
+  const app = await setup(t,{answer:'review'});
+  const agents = ['codex','claude'];
+  const quote = '계획 분석 조사 비교 검토 검증 원인 점검\n'.repeat(30);
+  const first = await app.run({text:quote+'마지막 줄의 검토를 영어 한 단어로 옮겨 줘.',agents});
+  const direct = await app.until(r=>r.run.id===first.runId && r.run.status==='done');
+  assert.equal(direct.messages.at(-1).text,'review');
+  assert.deepEqual(direct.run.steps.map(s=>s.role),['work']);
+  assert.deepEqual(app.events(),[{provider:'codex',id:'plan',write:false}]);
+
+  app.configure({plan:proposal(task('inspect','codex'),task('trace','claude',['inspect']))});
+  const second = await app.run({text:'어디서 꼬였지?',agents});
+  const planned = await app.until(r=>r.run.id===second.runId && r.run.status==='done');
+  assert.equal(planned.run.fallback,false);
+  assert.deepEqual(ids(app.events()),['plan','plan','inspect','trace','review']);
+  assert.ok(app.events().every(call=>!call.write));
 });
 
 test('two independent read processes overlap before the writer, same-provider task and cross-review stay gated', async t => {

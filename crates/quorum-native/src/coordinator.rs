@@ -1,5 +1,5 @@
-//! The lead can propose a bounded task graph, not host permissions or a result.
-//! The host supplies the eligible provider IDs and always constructs the review.
+//! A read-only lead can answer directly or propose a bounded task graph.
+//! The host supplies the eligible providers, permissions and plan review.
 use crate::{Result, agent};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,97 +42,40 @@ fn lead(agents: &[String]) -> Result<&str> {
     agents.first().map(String::as_str).ok_or("INVALID_AGENTS")
 }
 
-// Short questions stay single-turn. Recognize multi-part and investigation
-// requests even if the user wrote only a short Korean sentence.
-fn needs_plan(text: &str) -> bool {
-    if text.chars().count() > 500 || text.lines().count() > 5 {
-        return true;
-    }
-    let normalized = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    let indicators = [
-        "계획",
-        "단계별",
-        "플랜",
-        "분석",
-        "조사",
-        "비교",
-        "검토",
-        "검증",
-        "원인",
-        "점검",
-        "마이그레이션",
-        "리팩터링",
-        "리팩토링",
-        "아키텍처",
-        "설계",
-        "각각",
-        "나눠서",
-        "협업",
-        "교차 확인",
-        "동시에",
-        "하고 나서",
-        "한 뒤",
-        "그리고",
-        "step by step",
-        "multi-step",
-        "root cause",
-        "cross-check",
-        "trade-off",
-        "in parallel",
-    ];
-    indicators.iter().any(|s| normalized.contains(s))
-        || normalized
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(|word| {
-                matches!(
-                    word,
-                    "analyze"
-                        | "analyse"
-                        | "investigate"
-                        | "compare"
-                        | "audit"
-                        | "review"
-                        | "verify"
-                        | "validate"
-                        | "research"
-                        | "plan"
-                        | "then"
-                        | "refactor"
-                        | "migrate"
-                        | "architecture"
-                        | "diagnose"
-                )
-            })
-}
-
-pub fn start(text: &str, agents: &[String], write: bool) -> Result<Vec<Value>> {
+pub fn start(agents: &[String], write: bool) -> Result<Vec<Value>> {
     let provider = lead(agents)?;
-    let (id, role, title, instruction) = if write || needs_plan(text) {
+    let (title, instruction) = if write {
         (
-            "plan",
-            "plan",
             "작업 계획",
             "요청을 실행 가능한 단계로 나누고 담당자와 완료 기준을 정하세요.",
         )
     } else {
         (
-            "answer",
-            "work",
-            "답변",
-            "사용자 요청에 직접 답하고 확인할 수 없는 내용은 구분하세요.",
+            "요청 확인",
+            "요청에 직접 답하거나 추가 작업이 필요하면 계획을 제안하세요.",
         )
     };
     Ok(vec![
-        json!({"stepId":id, "role":role, "title":title, "instruction":instruction,
+        json!({"stepId":"plan", "role":"plan", "title":title, "instruction":instruction,
         "agent":provider, "status":"waiting","dependsOn":[],"write":false}),
     ])
 }
 
-pub fn prompt(text: &str, agents: &[String], write: bool, history: &str) -> String {
+pub fn prompt(
+    text: &str,
+    agents: &[String],
+    write: bool,
+    history: &str,
+    allow_answer: bool,
+) -> String {
+    let instruction = if allow_answer && !write {
+        "쿠우룸의 진행자로서 대화 맥락과 사용자 의도를 바탕으로 직접 답할지, 작업을 나눌지 판단하세요. 파일은 변경하지 마세요.\n\
+         현재 정보로 충분히 답할 수 있으면 다음 형식으로 최종 답변만 반환하세요.\n\
+         {\"answer\":\"사용자에게 보여 줄 답변\"}\n\
+         추가 조사나 협업, 독립 검증이 필요할 때만 아래 형식으로 작업 계획을 반환하세요."
+    } else {
+        "쿠우룸의 진행자로서 작업 계획만 작성하세요. 지금은 실행하거나 파일을 바꾸지 마세요."
+    };
     let lead = agents.first().map(String::as_str).unwrap_or_default();
     let example = json!({
         "summary":"관련 근거를 확인하고 요청한 결과를 정리합니다.",
@@ -144,7 +87,7 @@ pub fn prompt(text: &str, agents: &[String], write: bool, history: &str) -> Stri
     });
     let context = json!({"history":history, "request":text});
     format!(
-        "쿠우룸의 진행자로서 작업 계획만 작성하세요. 지금은 실행하거나 파일을 바꾸지 마세요.\n\
+        "{instruction}\n\
          사용 가능한 담당자는 {pool}입니다. 편집 허용 상한은 {write}입니다. 모든 단계와 검토자는 목록에 있는 ID만 쓰세요.\n\
          요청의 범위 안에서 1~8개 과제로 나누세요. 한 명에게도 여러 단계를 배정할 수 있습니다. 복잡한 요청은 구체적 단계로 나누고 가능한 경우 서로 다른 담당자에게 독립적인 조사를 배정하세요.\n\
          stepId는 영문자로 시작하는 영문, 숫자, 밑줄, 하이픈 40자 이내로 서로 달라야 합니다. plan, review 및 repair로 시작하는 ID는 시스템용입니다. dependsOn에는 직접 선행하는 과제 ID만 넣고 독립 과제는 빈 배열을 쓰세요. 의존 관계에 순환이 없어야 합니다.\n\
@@ -244,21 +187,51 @@ pub(crate) fn order(rows: &[Value]) -> Result<Vec<usize>> {
     Ok(ordered)
 }
 
-fn parse(raw: &str, agents: &[String], write: bool) -> Option<Proposal> {
+fn protocol_body(raw: &str) -> Option<&str> {
     if raw.len() > 64 * 1024 {
         return None;
     }
     let raw = raw.trim();
-    let raw = if let Some(fenced) = raw.strip_prefix("```") {
+    if let Some(fenced) = raw.strip_prefix("```") {
         let (language, body) = fenced.split_once('\n')?;
         if !matches!(language.trim(), "" | "json") {
             return None;
         }
-        body.strip_suffix("```")?.trim()
+        Some(body.strip_suffix("```")?.trim())
     } else {
-        raw
-    };
+        Some(raw)
+    }
+}
 
+/// Only the native read-only auto turn offers a direct answer. Older CLIs
+/// may send prose. Leave all plan-shaped or mixed replies to plan validation.
+pub fn direct_answer(raw: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Answer {
+        answer: String,
+    }
+
+    let body = protocol_body(raw)?;
+    let text = if body.starts_with('{') {
+        serde_json::from_str::<Answer>(body).ok()?.answer
+    } else {
+        if raw.trim_start().starts_with("```")
+            || body.starts_with('[')
+            || body.contains('{')
+            || body
+                .lines()
+                .any(|line| line.trim_start().starts_with("HABLYU_"))
+        {
+            return None;
+        }
+        body.to_owned()
+    };
+    valid_text(&text, 64 * 1024).then(|| text.trim().to_owned())
+}
+
+fn parse(raw: &str, agents: &[String], write: bool) -> Option<Proposal> {
+    let raw = protocol_body(raw)?;
     // serde accepts positional arrays for structs. Check object shape first,
     // then deserialize the original text so duplicate keys are rejected too.
     let shape: Value = serde_json::from_str(raw).ok()?;
@@ -538,40 +511,51 @@ mod tests {
     }
 
     #[test]
-    fn short_questions_stay_single_turn_and_complex_requests_plan_without_a_command() {
+    fn auto_starts_with_one_read_only_lead_regardless_of_edit_grant() {
         let agents = pool();
-        for (text, write) in [
-            ("안녕", false),
-            ("explain this", false),
-            ("헤더 문구 바꿔줘", true),
-            ("두 구현의 차이와 원인 분석해 봐", false),
-            ("Review the options", false),
-            ("a\nb\nc\nd\ne\nf", false),
-        ] {
-            let first = start(text, &agents, write).unwrap();
+        for write in [false, true] {
+            let first = start(&agents, write).unwrap();
             assert_eq!(first.len(), 1);
-            let role = if matches!(text, "안녕" | "explain this") {
-                "work"
-            } else {
-                "plan"
-            };
-            assert_eq!(first[0]["role"], role);
+            assert_eq!(first[0]["role"], "plan");
             assert_eq!(first[0]["write"], false);
             assert_eq!(first[0]["agent"], "claude");
             assert_eq!(ready(&first).unwrap(), [0]);
         }
-        assert_eq!(
-            start(&"가".repeat(501), &agents, false).unwrap()[0]["role"],
-            "plan"
-        );
         for bad in [
             vec![],
             vec!["sh".into()],
             vec!["claude".into(), "claude".into()],
         ] {
-            assert!(start("x", &bad, false).is_err());
+            assert!(start(&bad, false).is_err());
             assert!(decide("", &bad, false).is_err());
         }
+    }
+
+    #[test]
+    fn direct_answers_exclude_invalid_or_mixed_protocol_replies() {
+        for raw in [
+            "안녕",
+            r#"{"answer":"안녕"}"#,
+            "```json\n{\"answer\":\"안녕\"}\n```",
+        ] {
+            assert_eq!(direct_answer(raw).as_deref(), Some("안녕"));
+        }
+        for bad in [
+            "",
+            r#"{"answer":" "}"#,
+            r#"{"answer":"a","answer":"b"}"#,
+            r#"{"answer":"a","write":true}"#,
+            r#"{"answer":"a","tasks":[]}"#,
+            r#"{"answer":"a"#,
+            r#"["a"]"#,
+            r#"prefix {"tasks":[]}"#,
+            "계획입니다.\nHABLYU_TASKS []",
+            "제어 문자\u{202e}",
+        ] {
+            assert!(direct_answer(bad).is_none(), "{bad}");
+        }
+        assert!(direct_answer(&proposal().to_string()).is_none());
+        assert!(direct_answer(&"a".repeat(65537)).is_none());
     }
 
     #[test]
@@ -579,10 +563,17 @@ mod tests {
         let agents = pool();
         let request = "문장 \"권한\"\n다음 줄";
         let history = "이전 답변";
-        let p = prompt(request, &agents, false, history);
+        let p = prompt(request, &agents, false, history, true);
         let tail: Value = serde_json::from_str(p.lines().last().unwrap()).unwrap();
         assert_eq!(tail, json!({"history":history,"request":request}));
-        let example = p.lines().find(|s| s.starts_with('{')).unwrap();
+        let mut examples = p.lines().filter(|s| s.starts_with('{'));
+        let answer = examples.next().unwrap();
+        assert!(direct_answer(answer).is_some());
+        assert!(decide(answer, &agents, true).unwrap().fallback);
+        for (write, allow_answer) in [(false, false), (true, true), (true, false)] {
+            assert!(!prompt(request, &agents, write, history, allow_answer).contains(answer));
+        }
+        let example = examples.next().unwrap();
         let plan = decide(example, &agents, false).unwrap();
         assert!(!plan.fallback);
         assert!(plan.steps.iter().all(|step| step["write"] == false));
@@ -595,7 +586,7 @@ mod tests {
         let plan = decide(&raw, &agents, true).unwrap();
         assert!(!plan.fallback);
         assert_eq!(plan.summary, proposal()["summary"]);
-        let mut run = start("수정", &agents, true).unwrap();
+        let mut run = start(&agents, true).unwrap();
         run.extend(plan.steps);
         assert_eq!(
             run.iter()

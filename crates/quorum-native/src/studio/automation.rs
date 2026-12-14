@@ -333,56 +333,9 @@ fn approved(room: &Value, job: &Value) -> bool {
         && job["classicGrant"].is_string()
         && job["classicGrant"] == approval(room, job)
 }
-fn automatic_edit(prompt: &str) -> bool {
-    // Approval is a ceiling. Keep questions, prohibitions, reviews and plans
-    // read-only, even when a coordinator suggests work.
-    let (_, reason) = classic::workflow::automatic(prompt, true, false);
-    if reason == "read-only" || reason == "plan-cue" {
-        return false;
-    }
-    let clean = prompt.to_lowercase().split_whitespace().collect::<String>();
-    if [
-        "설명만",
-        "리뷰만",
-        "확인만",
-        "보기만",
-        "의견만",
-        "답변만",
-        "편집없이",
-        "nochanges",
-        "reviewonly",
-        "explainonly",
-        "수정하면안",
-        "해도돼",
-        "해도될",
-    ]
-    .iter()
-    .any(|s| clean.contains(s))
-    {
-        return false;
-    }
-    reason == "directive"
-        || [
-            "수정",
-            "추가",
-            "구현",
-            "작성",
-            "변경",
-            "생성",
-            "업데이트",
-            "갱신",
-            "갱신해줘",
-            "작성해줘",
-            "업데이트해줘",
-        ]
-        .iter()
-        .any(|s| clean.trim_end_matches(['.', '!']).ends_with(s))
-}
 fn writes(job: &Value) -> bool {
     (matches!(job["mode"].as_str(), Some("work" | "team"))
-        || (job["mode"] == "auto"
-            && job["autoEdit"] == true
-            && job["prompt"].as_str().is_some_and(automatic_edit)))
+        || (job["mode"] == "auto" && job["autoEdit"] == true))
         && consensus_command(job["prompt"].as_str().unwrap_or_default()).is_none()
 }
 
@@ -438,6 +391,7 @@ pub(super) fn configure_run(room: &mut Value, id: &str) -> Result<()> {
     if mode == "auto" {
         // Reuse the classic coordinator without exposing room history,
         // resumable tasks, pending plans or any ability to approve edits.
+        n["mayEdit"] = json!(write);
         n["deciding"] = json!(true);
         n["requestedMode"] = json!("auto");
     }
@@ -599,9 +553,7 @@ impl Studio {
                 return Err("AUTOMATION_READ_ONLY");
             }
             job["mode"] = json!("auto");
-            if job["prompt"].as_str().is_some_and(automatic_edit)
-                && consensus_command(field(&job, "prompt", 16000)?).is_none()
-            {
+            if consensus_command(field(&job, "prompt", 16000)?).is_none() {
                 job["autoEdit"] = json!(true);
             }
         } else {
@@ -1145,6 +1097,14 @@ mod tests {
         assert_eq!(r["nativeRun"]["steps"][0]["write"], false);
         assert!(r["nativeRun"]["resumable"].is_null());
         for prompt in [
+            "나머지도 앞과 같은 방식으로 부탁해",
+            "Die zweite Datei auch, bitte.",
+        ] {
+            job["prompt"] = json!(prompt);
+            assert!(writes(&job));
+            assert!(!approved(&r, &job));
+        }
+        for prompt in [
             "계획만 작성해 줘",
             "내용을 수정해도 돼?",
             "수정하지 말고 검토만 해 줘",
@@ -1152,7 +1112,10 @@ mod tests {
             "/review 문서 수정",
         ] {
             job["prompt"] = json!(prompt);
-            assert!(!writes(&job), "{prompt}");
+            // The saved edit ceiling never changes with the wording, and
+            // changing the actual prompt invalidates the original grant.
+            assert_eq!(writes(&job), !prompt.starts_with('/'), "{prompt}");
+            assert!(!approved(&r, &job));
         }
         job["prompt"] = json!("문서를 수정해 줘");
         for mode in ["discuss", "consensus"] {
