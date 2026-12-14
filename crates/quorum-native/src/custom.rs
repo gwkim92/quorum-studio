@@ -13,8 +13,11 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod http;
+pub(crate) mod params;
+mod sse;
+use params::Pairs;
 
-const MAX_SERVERS: usize = 32;
+pub(crate) const MAX_SERVERS: usize = 32;
 const MAX_FILE: u64 = 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -28,6 +31,10 @@ struct Server {
     args: Vec<String>,
     enabled: bool,
     stamp: String,
+    #[serde(default)]
+    sse: bool,
+    #[serde(default, skip_serializing_if = "Pairs::is_empty")]
+    parameters: Pairs,
 }
 
 #[derive(Deserialize)]
@@ -43,19 +50,28 @@ enum Operation {
         program: String,
         #[serde(default)]
         args: Vec<String>,
+        #[serde(default)]
+        parameters: Pairs,
         enabled: bool,
         confirmed: bool,
     },
     Remove {
         key: String,
     },
+    Toggle {
+        key: String,
+        enabled: bool,
+        confirmed: bool,
+    },
+    #[serde(skip)]
+    Import(Vec<Operation>),
     Diagnose {
         key: String,
         confirmed: bool,
     },
 }
 
-fn safe_arg(value: &str) -> bool {
+pub(crate) fn safe_arg(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     !value
         .chars()
@@ -85,6 +101,10 @@ fn safe_arg(value: &str) -> bool {
 }
 impl Server {
     fn validate(&self) -> Result<()> {
+        params::validate(&self.parameters, self.url.is_some())?;
+        if self.sse && self.url.is_none() {
+            return Err("CUSTOM_INPUT");
+        }
         if self.name.len() > 48
             || !self
                 .name
@@ -97,7 +117,7 @@ impl Server {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             || matches!(
                 self.name.to_ascii_lowercase().as_str(),
-                "quorum" | "cua_repl" | "blender" | "unity"
+                "quorum" | "quorum_browser" | "quorum_local" | "cua_repl" | "blender" | "unity"
             )
         {
             return Err("CUSTOM_INPUT");
@@ -171,7 +191,13 @@ impl Server {
         Ok(format!("{:x}", hash.finalize()))
     }
     fn key(&self) -> String {
-        let config = json!([self.name, self.program, self.args, self.stamp, self.enabled]);
+        let mut config = json!([self.name, self.program, self.args, self.stamp, self.enabled]);
+        if self.sse {
+            config.as_array_mut().unwrap().push(json!("sse"));
+        }
+        if !self.parameters.is_empty() {
+            config.as_array_mut().unwrap().push(json!(self.parameters));
+        }
         format!(
             "custom:{}:{:x}",
             self.id,
@@ -182,14 +208,19 @@ impl Server {
         self.fingerprint().as_ref() != Ok(&self.stamp)
     }
     fn view(&self) -> Value {
-        json!({"name":self.name,"program":self.program,"args":self.args,
-               "transport":if self.url.is_some() {"http"} else {"stdio"}, "url":self.url,
-               "enabled":self.enabled,"key":self.key(),"changed":self.changed()})
+        let mut view = json!({"name":self.name,"program":self.program,"args":self.args,
+               "transport":if self.sse {"sse"} else if self.url.is_some() {"http"} else {"stdio"}, "url":self.url,
+               "enabled":self.enabled,"key":self.key(),"changed":self.changed()});
+        if !self.parameters.is_empty() {
+            view[if self.url.is_some() { "headers" } else { "env" }] =
+                params::masked(&self.parameters);
+        }
+        view
     }
 }
 
 fn directory() -> Result<PathBuf> {
-    Ok(tools::home()?.join(".quorum-native"))
+    crate::installed::settings_root()
 }
 
 fn load(dir: &Path) -> Result<Vec<Server>> {
@@ -221,17 +252,67 @@ fn load(dir: &Path) -> Result<Vec<Server>> {
     Ok(servers)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Endpoint {
     Stdio(PathBuf, Vec<String>),
     Http(String),
+    Sse(String),
 }
 
-fn resolve_at(dir: &Path, key: &str) -> Result<(String, Endpoint)> {
-    let s = load(dir)?
+// Project approvals and CLI discovery must apply exactly the same executable,
+// argument, credential and transport restrictions as a manual registration.
+// Reviewing a candidate never registers it or grants access to other projects.
+pub(crate) fn review(name: &str, endpoint: &Endpoint) -> Result<String> {
+    let (program, args, url) = match endpoint {
+        Endpoint::Http(url) | Endpoint::Sse(url) => (String::new(), vec![], Some(url.clone())),
+        Endpoint::Stdio(path, args) => (
+            path.to_str().ok_or("CUSTOM_INPUT")?.to_owned(),
+            args.clone(),
+            None,
+        ),
+    };
+    let candidate = Server {
+        id: String::new(),
+        name: name.to_owned(),
+        program,
+        args,
+        url,
+        enabled: true,
+        stamp: String::new(),
+        parameters: Pairs::new(),
+        sse: matches!(endpoint, Endpoint::Sse(_)),
+    };
+    candidate.validate()?;
+    candidate.fingerprint()
+}
+
+fn resolve_at(dir: &Path, key: &str) -> Result<(String, Endpoint, Pairs)> {
+    let server = load(dir)?
         .into_iter()
         .find(|s| s.key() == key)
         .ok_or("CUSTOM_CHANGED")?;
+    validated_endpoint(server)
+}
+
+// Resolve the whole selection from one registry snapshot. One stale member
+// fails the group, including after a delete / disable / fingerprint change.
+pub(crate) fn resolve_many(keys: &[&str]) -> Result<Vec<(String, Endpoint, Pairs)>> {
+    if keys.is_empty() {
+        return Ok(vec![]);
+    }
+    if keys.len() > MAX_SERVERS {
+        return Err("CUSTOM_LIMIT");
+    }
+    let mut servers = load(&directory()?)?
+        .into_iter()
+        .map(|s| (s.key(), s))
+        .collect::<std::collections::HashMap<_, _>>();
+    keys.iter()
+        .map(|key| validated_endpoint(servers.remove(*key).ok_or("CUSTOM_CHANGED")?))
+        .collect()
+}
+
+fn validated_endpoint(s: Server) -> Result<(String, Endpoint, Pairs)> {
     if !s.enabled {
         return Err("CUSTOM_DISABLED");
     }
@@ -239,12 +320,13 @@ fn resolve_at(dir: &Path, key: &str) -> Result<(String, Endpoint)> {
         return Err("CUSTOM_CHANGED");
     }
     let endpoint = match s.url {
+        Some(url) if s.sse => Endpoint::Sse(url),
         Some(url) => Endpoint::Http(url),
         None => Endpoint::Stdio(s.program.into(), s.args),
     };
-    Ok((s.name, endpoint))
+    Ok((s.name, endpoint, s.parameters))
 }
-pub fn resolve(key: &str) -> Result<(String, Endpoint)> {
+pub fn resolve(key: &str) -> Result<(String, Endpoint, Pairs)> {
     resolve_at(&directory()?, key)
 }
 
@@ -274,6 +356,25 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
     let _lock: Flock<File> =
         Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| "CUSTOM_BUSY")?;
     let mut servers = load(dir)?;
+    let response = apply(&mut servers, op)?;
+    let data = serde_json::to_string(&servers).map_err(|_| "CUSTOM_CONFIG")?;
+    if data.len() > MAX_FILE as usize {
+        return Err("CUSTOM_LIMIT");
+    }
+    quorum_files::write(&dir.join("mcp.json"), &data).map_err(|_| "CUSTOM_CONFIG")?;
+    Ok(response)
+}
+
+// A stale entry or invalid server aborts the whole import before publication.
+pub(crate) fn import(batch: Vec<Value>) -> Result<()> {
+    let ops = batch
+        .into_iter()
+        .map(|v| serde_json::from_value(v).map_err(|_| "CUSTOM_INPUT"))
+        .collect::<Result<Vec<Operation>>>()?;
+    manage(&directory()?, Operation::Import(ops)).map(|_| ())
+}
+
+fn apply(servers: &mut Vec<Server>, op: Operation) -> Result<Value> {
     let index = |key: &str| {
         servers
             .iter()
@@ -281,6 +382,30 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
             .ok_or("CUSTOM_CHANGED")
     };
     let response = match op {
+        Operation::Import(ops) => {
+            for op in ops {
+                if !matches!(op, Operation::Save { .. }) {
+                    return Err("CUSTOM_INPUT");
+                }
+                apply(servers, op)?;
+            }
+            json!({"ok":true})
+        }
+        Operation::Toggle {
+            key,
+            enabled,
+            confirmed,
+        } => {
+            let i = index(&key)?;
+            if enabled && !confirmed {
+                return Err("CUSTOM_CONFIRM");
+            }
+            if enabled && servers[i].changed() {
+                return Err("CUSTOM_CHANGED");
+            }
+            servers[i].enabled = enabled;
+            json!({"key":servers[i].key()})
+        }
         Operation::Remove { key } => {
             servers.remove(index(&key)?);
             json!({"ok":true})
@@ -292,6 +417,7 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
             url,
             program,
             args,
+            mut parameters,
             enabled,
             confirmed,
         } => {
@@ -299,9 +425,10 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
                 return Err("CUSTOM_CONFIRM");
             }
             match (transport.as_deref().unwrap_or("stdio"), &url) {
-                ("stdio", None) | ("http", Some(_)) => (),
+                ("stdio", None) | ("http" | "sse", Some(_)) => (),
                 _ => return Err("CUSTOM_URL"),
             }
+            let sse = transport.as_deref() == Some("sse");
             let at = key.as_deref().map(index).transpose()?;
             if at.is_none() && servers.len() >= MAX_SERVERS {
                 return Err("CUSTOM_LIMIT");
@@ -316,12 +443,30 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
             let id = at
                 .map(|i| servers[i].id.clone())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
+            for (key, value) in &mut parameters {
+                if value == params::MASK {
+                    let old = at.and_then(|i| servers.get(i)).ok_or("CUSTOM_CHANGED")?;
+                    // Never send a masked credential to a different target.
+                    if old.sse != sse
+                        || old.url != url
+                        || old.program != program
+                        || old.args != args
+                        || old.changed()
+                        || old.name != name
+                    {
+                        return Err("CUSTOM_CHANGED");
+                    }
+                    *value = old.parameters.get(key).ok_or("CUSTOM_CHANGED")?.clone();
+                }
+            }
             let mut server = Server {
                 id,
                 name,
                 url,
                 program,
                 args,
+                parameters,
+                sse,
                 enabled,
                 stamp: String::new(),
             };
@@ -337,11 +482,6 @@ fn manage(dir: &Path, op: Operation) -> Result<Value> {
         }
         _ => return Err("CUSTOM_INPUT"),
     };
-    let data = serde_json::to_string(&servers).map_err(|_| "CUSTOM_CONFIG")?;
-    if data.len() > MAX_FILE as usize {
-        return Err("CUSTOM_LIMIT");
-    }
-    quorum_files::write(&dir.join("mcp.json"), &data).map_err(|_| "CUSTOM_CONFIG")?;
     Ok(response)
 }
 
@@ -468,6 +608,31 @@ mod tests {
         draft["confirmed"] = json!(false);
         assert_eq!(change(&dir, &draft), Err("CUSTOM_CONFIRM"));
         assert!(load(&dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_toggle_and_invalid_batch_preserve_the_original_registry() {
+        let (_home, dir, spec) = fixture();
+        let key = change(&dir, &spec).unwrap()["key"].clone();
+        let mut off = json!({"action":"toggle","key":key,"enabled":false,"confirmed":false});
+        let disabled = change(&dir, &off).unwrap();
+        assert_eq!(change(&dir, &off), Err("CUSTOM_CHANGED"));
+        off["key"] = disabled["key"].clone();
+        off["enabled"] = json!(true);
+        assert_eq!(change(&dir, &off), Err("CUSTOM_CONFIRM"));
+        fs::write(spec["program"].as_str().unwrap(), "changed server").unwrap();
+        off["confirmed"] = json!(true);
+        assert_eq!(change(&dir, &off), Err("CUSTOM_CHANGED"));
+        let mut second = spec.clone();
+        second["name"] = json!("Another");
+        let ops = vec![
+            serde_json::from_value(second).unwrap(),
+            serde_json::from_value(spec).unwrap(),
+        ];
+        assert_eq!(manage(&dir, Operation::Import(ops)), Err("CUSTOM_EXISTS"));
+        let after = load(&dir).unwrap();
+        assert_eq!(after.len(), 1);
+        assert!(!after[0].enabled);
     }
 
     #[test]

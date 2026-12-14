@@ -91,16 +91,28 @@ fn exclusive(dir: &Dir, name: &str) -> Result<File> {
 }
 
 fn publish(dir: &Dir, name: &OsStr, text: &[u8], replace: bool) -> Result<()> {
+    publish_with(dir, name, text.len() as u64, replace, |file| {
+        file.write_all(text).map_err(io_code)
+    })
+}
+
+fn publish_with(
+    dir: &Dir,
+    name: &OsStr,
+    size: u64,
+    replace: bool,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     let space = fstatvfs(dir).map_err(code)?;
     let free = u128::from(space.blocks_available()) * u128::from(space.fragment_size());
-    if free < text.len() as u128 + RESERVE {
+    if free < u128::from(size) + RESERVE {
         return Err("ENOSPC");
     }
 
     let part = format!(".rooms-{}.part", Uuid::new_v4());
     let mut file = exclusive(dir, &part)?;
     let committed = (|| {
-        file.write_all(text).map_err(io_code)?;
+        write(&mut file)?;
         file.sync_all().map_err(io_code)?;
         if replace {
             renameat(dir, part.as_str(), dir, name).map_err(code)
@@ -122,9 +134,22 @@ pub fn create_bytes(path: &Path, data: &[u8]) -> Result<()> {
     publish(&dir, name, data, false)
 }
 
+/// Publish exactly `size` bytes without replacing an existing file. A short
+/// or growing source leaves no final file or unbounded temporary allocation.
+pub fn create_from_reader(path: &Path, size: u64, mut reader: impl Read) -> Result<()> {
+    let (dir, name) = parent(path)?;
+    publish_with(&dir, name, size, false, |out| {
+        let copied = io::copy(&mut reader.by_ref().take(size), out).map_err(io_code)?;
+        if copied != size || reader.read(&mut [0]).map_err(io_code)? != 0 {
+            return Err("CHANGED");
+        }
+        Ok(())
+    })
+}
+
 /// Open every component relative to the preceding directory. Never follow
 /// project links or traverse above the approved root when collecting results.
-pub fn media(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>> {
+pub fn open_media(root: &Path, relative: &Path, limit: u64) -> Result<File> {
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     let mut dir = directory(root)?;
@@ -152,16 +177,24 @@ pub fn media(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>> {
         if !info.is_file() || info.nlink() != 1 {
             return Err("UNSAFE");
         }
-        let mut bytes = Vec::new();
-        file.take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(io_code)?;
-        if bytes.len() as u64 > limit {
+        if info.len() > limit {
             return Err("TOO_LARGE");
         }
-        return Ok(bytes);
+        return Ok(file);
     }
     Err("UNSAFE")
+}
+
+pub fn media(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = open_media(root, relative, limit)?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io_code)?;
+    if bytes.len() as u64 > limit {
+        return Err("TOO_LARGE");
+    }
+    Ok(bytes)
 }
 
 pub fn create(path: &Path, text: &str) -> Result<()> {
@@ -282,6 +315,43 @@ mod tests {
 
     fn backup_name() -> String {
         format!("rooms-2026-12-14T12-33-44-123Z-{}.json", Uuid::new_v4())
+    }
+
+    #[test]
+    fn streamed_copies_enforce_exact_size_permissions_and_no_overwrite() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("copy");
+        for size in [2, 4] {
+            assert_eq!(
+                create_from_reader(&path, size, b"abc".as_slice()),
+                Err("CHANGED")
+            );
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        }
+        create_from_reader(&path, 3, b"abc".as_slice()).unwrap();
+        assert_eq!(
+            create_from_reader(&path, 3, b"xyz".as_slice()),
+            Err("NOT_EMPTY")
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"abc");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            open_media(root.path(), Path::new("copy"), 2).unwrap_err(),
+            "TOO_LARGE"
+        );
+        symlink(&path, root.path().join("link")).unwrap();
+        assert_eq!(
+            open_media(root.path(), Path::new("link"), 3).unwrap_err(),
+            "UNSAFE"
+        );
+        fs::hard_link(&path, root.path().join("hard")).unwrap();
+        assert_eq!(
+            open_media(root.path(), Path::new("hard"), 3).unwrap_err(),
+            "UNSAFE"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Resolve built-in presets and user-confirmed custom MCP IDs on the host.
 //! Agent turns cannot supply their own command line or arbitrary MCP method.
-use crate::{Result, custom::Endpoint};
+use crate::{Result, custom::Endpoint, studio::classic::integrations::unity};
 use quorum_process::{child, probe};
 use serde_json::{Value, json};
 use std::{
@@ -15,16 +15,65 @@ pub(crate) fn executable(p: &Path) -> bool {
         && p.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
+// LaunchAgents commonly inherit just /usr/bin:/bin. Also pass the expanded
+// search path to CLI wrappers that start other programs via /usr/bin/env.
+pub fn cli_path() -> std::ffi::OsString {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<_> = std::env::split_paths(&inherited)
+        .filter(|p| p.is_absolute())
+        .collect();
+    // Respect deliberately isolated PATHs used for private toolchains.
+    let system = inherited.is_empty()
+        || paths
+            .iter()
+            .any(|p| p == Path::new("/usr/bin") || p == Path::new("/bin"));
+    if let Ok(home) = home() {
+        paths.push(home.join(".local/bin"));
+        if system {
+            paths.push(home.join(".cargo/bin"));
+            paths.push(home.join(".bun/bin"));
+            paths.push(home.join(".unity/bin"));
+        }
+    }
+    if system {
+        paths
+            .extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+        #[cfg(target_os = "macos")]
+        for base in [
+            Some(PathBuf::from("/Applications")),
+            home().ok().map(|h| h.join("Applications")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            paths.push(
+                base.join("Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"),
+            );
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
+    std::env::join_paths(paths).unwrap_or(inherited)
+}
+
+pub fn configured_cli(name: &str) -> Option<PathBuf> {
+    let key = match name {
+        "codex" => "CODEX_BIN",
+        "claude" => "CLAUDE_BIN",
+        "agy" => "AGY_BIN",
+        _ => return None,
+    };
+    std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
 pub fn locate(name: &str) -> Result<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    if let Some(bin) = configured_cli(name) {
+        return executable(&bin).then_some(bin).ok_or("CLI_MISSING");
+    }
+    std::env::split_paths(&cli_path())
         .map(|dir| dir.join(name))
         .find(|p| executable(p))
-        .or_else(|| match name {
-            "codex" | "claude" | "agy" => {
-                Some(home().ok()?.join(".local/bin").join(name)).filter(|p| executable(p))
-            }
-            _ => None,
-        })
         .ok_or("CLI_MISSING")
 }
 pub fn home() -> Result<PathBuf> {
@@ -63,19 +112,94 @@ fn blender_default(root: &Path) -> PathBuf {
     }
     root.join(".local/bin/mcp-for-blender")
 }
+pub(crate) struct Bundle(pub(crate) Vec<Preset>);
+impl Bundle {
+    pub(crate) fn join(mut self, extra: Self) -> Result<Self> {
+        self.0.extend(extra.0);
+        Self::new(self.0)
+    }
+    pub(crate) fn has_direct_grant(&self) -> bool {
+        self.0.iter().any(|p| p.direct_grant)
+    }
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.iter().any(|p| p.name == name)
+    }
+    pub(crate) fn new(servers: Vec<Preset>) -> Result<Self> {
+        let mut names = std::collections::HashSet::new();
+        if servers.is_empty() || servers.len() > 2 * crate::custom::MAX_SERVERS + 4 {
+            return Err("CUSTOM_LIMIT");
+        }
+        for server in &servers {
+            if !names.insert(server.name.to_ascii_lowercase()) {
+                return Err("CUSTOM_EXISTS");
+            }
+        }
+        Ok(Self(servers))
+    }
+
+    pub(crate) fn validate_target(&self, project: Option<unity::Project<'_>>) -> Result<()> {
+        self.0.iter().try_for_each(|p| p.validate_target(project))
+    }
+
+    pub(crate) fn configure(
+        &self,
+        agent: &str,
+        flags: &mut Vec<String>,
+        project: Option<unity::Project<'_>>,
+    ) -> Value {
+        configure_many(&self.0, agent, flags, project)
+    }
+}
+
+fn configure_many(
+    servers: &[Preset],
+    agent: &str,
+    flags: &mut Vec<String>,
+    project: Option<unity::Project<'_>>,
+) -> Value {
+    let mut claude = serde_json::Map::new();
+    let mut acp = Vec::new();
+    for server in servers {
+        if let Some(value) = server.append(agent, flags, project, &mut claude) {
+            acp.push(value);
+        }
+    }
+    if agent == "claude" {
+        if let Some(index) = flags.iter().position(|s| s == "--mcp-config") {
+            flags[index + 1] = json!({"mcpServers":claude}).to_string();
+            let mut allowed = servers
+                .iter()
+                // The original native client explicitly grants a single
+                // reviewed custom:key for one writing turn. Classic room
+                // selections use private relays and prompt at tools/call.
+                .filter(|s| {
+                    s.relay() || (servers.len() == 1 && s.direct_grant && s.parameters.is_empty())
+                })
+                .map(|s| format!("mcp__{}__*", s.name))
+                .peekable();
+            if allowed.peek().is_some() {
+                flags.push("--allowedTools".into());
+                flags.extend(allowed);
+            }
+        }
+    }
+    Value::Array(acp)
+}
+
+#[derive(Clone)]
 pub struct Preset {
-    name: String,
-    endpoint: Endpoint,
-    env: Vec<(&'static str, &'static str)>,
+    direct_grant: bool,
+    pub(crate) name: String,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) parameters: crate::custom::params::Pairs,
+    pub(crate) env: Vec<(&'static str, &'static str)>,
 }
 pub fn preset(name: &str) -> Result<Preset> {
     if name.starts_with("custom:") {
-        let (name, endpoint) = crate::custom::resolve(name)?;
-        return Ok(Preset {
-            name,
-            endpoint,
-            env: vec![],
-        });
+        let (name, endpoint, parameters) = crate::custom::resolve(name)?;
+        let mut selected = Preset::registered(name, endpoint).with_parameters(parameters);
+        selected.direct_grant = true;
+        return Ok(selected);
     }
     let root = home()?;
     let (name, var, default, args, env) = match name {
@@ -117,6 +241,8 @@ pub fn preset(name: &str) -> Result<Preset> {
     Ok(Preset {
         name: name.to_owned(),
         endpoint: Endpoint::Stdio(program, args.into_iter().map(str::to_string).collect()),
+        direct_grant: false,
+        parameters: Default::default(),
         env,
     })
 }
@@ -125,18 +251,115 @@ pub fn available() -> Value {
     "blender":preset("blender").is_ok(),"unity":preset("unity").is_ok(),"git":locate("git").is_ok()})
 }
 impl Preset {
-    pub fn configure(&self, agent: &str, flags: &mut Vec<String>) -> Value {
+    pub(crate) fn registered(name: String, endpoint: Endpoint) -> Self {
+        Self {
+            name,
+            endpoint,
+            direct_grant: false,
+            parameters: Default::default(),
+            env: vec![],
+        }
+    }
+    pub(crate) fn with_parameters(mut self, parameters: crate::custom::params::Pairs) -> Self {
+        self.parameters = parameters;
+        self
+    }
+    pub(crate) fn builtin_fingerprint(&self) -> Result<String> {
+        let stamp = crate::custom::review("builtin", &self.endpoint)?;
+        let Endpoint::Stdio(path, args) = &self.endpoint else {
+            return Err("CUSTOM_INPUT");
+        };
+        use sha2::{Digest, Sha256};
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(json!([self.name, path, args, stamp]).to_string())
+        ))
+    }
+    pub(crate) fn local_view(&self) -> Option<Value> {
+        let Endpoint::Stdio(path, args) = &self.endpoint else {
+            return None;
+        };
+        Some(
+            json!({"name":self.name,"key":self.name,"command":path,"args":args,
+            "enabled":true,"transport":"stdio","builtin":true,"fingerprint":self.builtin_fingerprint().ok()?}),
+        )
+    }
+    fn relay(&self) -> bool {
+        matches!(&self.endpoint, Endpoint::Stdio(cmd,args) if
+            args.first().is_some_and(|arg| matches!(arg.as_str(),"tool-stdio"|"browser-stdio"|"local-stdio"))
+            && std::env::current_exe().ok().as_ref()==Some(cmd))
+    }
+
+    pub(crate) fn unity_args(&self) -> Option<&[String]> {
+        let Endpoint::Stdio(command, args) = &self.endpoint else {
+            return None;
+        };
+        (self.name == "unity"
+            || command
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| v.eq_ignore_ascii_case("unity")))
+        .then_some(args)
+    }
+
+    // A previously approved custom server can be shared across projects.
+    // A pinned target is valid only when it still denotes this exact root.
+    pub(crate) fn validate_target(&self, project: Option<unity::Project<'_>>) -> Result<()> {
+        if let Some(args) = self.unity_args() {
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                let path = if arg == "--project-path" {
+                    iter.next().ok_or("CUSTOM_INPUT")?.as_str()
+                } else if let Some(path) = arg.strip_prefix("--project-path=") {
+                    path
+                } else {
+                    continue;
+                };
+                let root = project.ok_or("CUSTOM_CHANGED")?.path();
+                if path != "." && path != root {
+                    return Err("CUSTOM_CHANGED");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn configure(
+        &self,
+        agent: &str,
+        flags: &mut Vec<String>,
+        project: Option<unity::Project<'_>>,
+    ) -> Value {
+        configure_many(std::slice::from_ref(self), agent, flags, project)
+    }
+
+    fn append(
+        &self,
+        agent: &str,
+        flags: &mut Vec<String>,
+        project: Option<unity::Project<'_>>,
+        claude: &mut serde_json::Map<String, Value>,
+    ) -> Option<Value> {
         let name = self.name.as_str();
+        let mut environment: Vec<(&'static str, &str)> = self.env.clone();
+        if let (Some(project), Some(args)) = (project, self.unity_args()) {
+            let explicit = args
+                .iter()
+                .any(|arg| arg == "--project-path" || arg.starts_with("--project-path="));
+            if !explicit && !environment.iter().any(|(k, _)| *k == unity::KEY) {
+                environment.push((unity::KEY, project.path()));
+            }
+        }
         match agent {
             "codex" => {
                 let options = match &self.endpoint {
-                    Endpoint::Http(url) => format!(
+                    Endpoint::Http(url) | Endpoint::Sse(url) => format!(
                         "url={},startup_timeout_sec=20,tool_timeout_sec=180",
                         json!(url)
                     ),
                     Endpoint::Stdio(command, args) => {
-                        let pairs = self
-                            .env
+                        let pairs = environment
                             .iter()
                             .map(|(k, v)| format!("{k}={}", json!(v)))
                             .collect::<Vec<_>>()
@@ -151,44 +374,45 @@ impl Preset {
                 flags.extend(["-c".into(), format!("mcp_servers.{name}={{{options}}}")]);
             }
             "claude" => {
-                if let Some(index) = flags.iter().position(|s| s == "--mcp-config") {
-                    let entry = match &self.endpoint {
-                        Endpoint::Http(url) => json!({"type":"http","url":url}),
-                        Endpoint::Stdio(command, args) => {
-                            let env: std::collections::BTreeMap<_, _> =
-                                self.env.iter().copied().collect();
-                            json!({"command":command,"args":args,"env":env})
-                        }
-                    };
-                    flags[index + 1] = json!({"mcpServers":{(name):entry}}).to_string();
-                    if !matches!(name, "blender" | "unity") {
-                        flags.extend(["--allowedTools".to_string(), format!("mcp__{name}__*")]);
+                let entry = match &self.endpoint {
+                    Endpoint::Http(url) => json!({"type":"http","url":url}),
+                    Endpoint::Sse(url) => json!({"type":"sse","url":url}),
+                    Endpoint::Stdio(command, args) => {
+                        let env: std::collections::BTreeMap<_, _> =
+                            environment.iter().copied().collect();
+                        json!({"command":command,"args":args,"env":env})
                     }
-                }
+                };
+                claude.insert(name.to_owned(), entry);
             }
             _ => {
-                return match &self.endpoint {
+                return Some(match &self.endpoint {
+                    Endpoint::Sse(url) => json!({"type":"sse","name":name,"url":url,"headers":[]}),
                     Endpoint::Http(url) => {
-                        json!([{"type":"http","name":name,"url":url,"headers":[]}])
+                        json!({"type":"http","name":name,"url":url,"headers":[]})
                     }
                     Endpoint::Stdio(command, args) => {
-                        let env = self
-                            .env
+                        let env = environment
                             .iter()
                             .map(|(k, v)| json!({"name":k,"value":v}))
                             .collect::<Vec<_>>();
-                        json!([{"name":name,"command":command,"args":args,"env":env}])
+                        json!({"name":name,"command":command,"args":args,"env":env})
                     }
-                };
+                });
             }
         }
-        json!([])
+        None
     }
 }
 pub async fn diagnose(name: &str) -> Result<Value> {
     let p = preset(name)?;
     let (program, args) = match p.endpoint {
-        Endpoint::Http(url) => return crate::custom::http::diagnose(&url).await,
+        Endpoint::Http(url) => {
+            return crate::custom::http::diagnose(&url, &p.parameters, false).await;
+        }
+        Endpoint::Sse(url) => {
+            return crate::custom::http::diagnose(&url, &p.parameters, true).await;
+        }
         Endpoint::Stdio(program, args) => (program, args),
     };
     let mut cmd = Command::new(program);
@@ -198,7 +422,7 @@ pub async fn diagnose(name: &str) -> Result<Value> {
             cmd.env(k, v);
         }
     }
-    cmd.envs(p.env);
+    cmd.envs(p.env).envs(p.parameters);
     let child::AgentChild {
         stdin,
         stdout,
@@ -304,23 +528,94 @@ pub async fn git_bytes(project: &Path, tail: &[&str], limit: u64) -> Result<(Vec
 mod custom_tests {
     use super::*;
     #[test]
+    fn combines_verified_servers_per_provider_without_expanding_builtin_permissions() {
+        let network = |name: &str| {
+            Preset::registered(
+                name.into(),
+                Endpoint::Http("https://example.org/mcp".into()),
+            )
+        };
+        assert!(Bundle::new(vec![network("A"), network("a")]).is_err());
+        let unity = Preset::registered(
+            "unity".into(),
+            Endpoint::Stdio("/opt/local/unity".into(), vec!["mcp".into()]),
+        );
+        let bundle = Bundle::new(vec![network("first"), network("second"), unity]).unwrap();
+        let mut flags = vec![
+            "--mcp-config".into(),
+            r#"{"mcpServers":{"untrusted":{}}}"#.into(),
+        ];
+        bundle.configure("claude", &mut flags, None);
+        let config: Value = serde_json::from_str(&flags[1]).unwrap();
+        let map = config["mcpServers"].as_object().unwrap();
+        assert_eq!(map.len(), 3);
+        assert!(!map.contains_key("untrusted"));
+        assert_eq!(map["unity"]["command"], "/opt/local/unity");
+        assert_eq!(flags.len(), 2);
+        flags.clear();
+        bundle.configure("codex", &mut flags, None);
+        assert_eq!(flags.len(), 6);
+        for (pair, name) in flags.chunks_exact(2).zip(["first", "second", "unity"]) {
+            assert_eq!(pair[0], "-c");
+            assert!(pair[1].starts_with(&format!("mcp_servers.{name}=")));
+        }
+        flags.clear();
+        let acp = bundle.configure("anti", &mut flags, None);
+        assert_eq!(acp.as_array().unwrap().len(), 3);
+        assert_eq!(acp[0]["name"], "first");
+        assert_eq!(acp[1]["name"], "second");
+        assert_eq!(acp[2]["name"], "unity");
+        assert!(flags.is_empty());
+    }
+
+    #[test]
+    fn direct_grant_cannot_expand_to_other_servers_or_carry_credentials() {
+        let mut server = Preset::registered(
+            "selected".into(),
+            Endpoint::Http("https://example.org/mcp".into()),
+        );
+        server.direct_grant = true;
+        let allowed = |servers: Vec<Preset>| {
+            let mut flags = vec!["--mcp-config".into(), "{}".into()];
+            let bundle = Bundle::new(servers).unwrap();
+            assert!(bundle.has_direct_grant());
+            bundle.configure("claude", &mut flags, None);
+            flags.into_iter().skip(2).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            allowed(vec![server.clone()]),
+            ["--allowedTools", "mcp__selected__*"]
+        );
+        let second = Preset::registered(
+            "other".into(),
+            Endpoint::Http("https://example.org/other".into()),
+        );
+        assert!(allowed(vec![server.clone(), second]).is_empty());
+        server
+            .parameters
+            .insert("Authorization".into(), "example".into());
+        assert!(allowed(vec![server]).is_empty());
+    }
+    #[test]
     fn http_servers_use_the_provider_transport_without_a_command() {
         let url = "https://mcp.example.org/mcp";
         let p = Preset {
             name: "sample".into(),
             endpoint: Endpoint::Http(url.into()),
+            direct_grant: false,
+            parameters: Default::default(),
             env: vec![],
         };
         let mut flags = vec!["--mcp-config".into(), "{}".into()];
-        p.configure("claude", &mut flags);
+        p.configure("claude", &mut flags, None);
         let config: Value = serde_json::from_str(&flags[1]).unwrap();
         assert_eq!(
             config["mcpServers"]["sample"],
             json!({"type":"http","url":url})
         );
-        assert_eq!(&flags[2..], ["--allowedTools", "mcp__sample__*"]);
+        assert_eq!(flags.len(), 2);
         flags.clear();
-        p.configure("codex", &mut flags);
+        p.configure("codex", &mut flags, None);
         assert_eq!(
             flags[1],
             format!(
@@ -330,7 +625,7 @@ mod custom_tests {
         );
         flags.clear();
         assert_eq!(
-            p.configure("anti", &mut flags),
+            p.configure("anti", &mut flags, None),
             json!([{"name":"sample","type":"http","url":url,"headers":[]}])
         );
         assert!(flags.is_empty());
@@ -342,6 +637,8 @@ mod custom_tests {
         let p = Preset {
             name: "sample".into(),
             endpoint: Endpoint::Stdio("/path to/server".into(), args.clone()),
+            direct_grant: false,
+            parameters: Default::default(),
             env: vec![],
         };
         let mut flags = vec![
@@ -349,17 +646,17 @@ mod custom_tests {
             "--mcp-config".into(),
             "{}".into(),
         ];
-        p.configure("claude", &mut flags);
+        p.configure("claude", &mut flags, None);
         let config: Value = serde_json::from_str(&flags[2]).unwrap();
         assert_eq!(config["mcpServers"]["sample"]["args"], json!(args));
-        assert_eq!(&flags[3..], ["--allowedTools", "mcp__sample__*"]);
+        assert_eq!(flags.len(), 3);
         flags.clear();
-        p.configure("codex", &mut flags);
+        p.configure("codex", &mut flags, None);
         assert_eq!(flags[0], "-c");
         assert!(flags[1].starts_with("mcp_servers.sample={command=\"/path to/server\","));
         assert!(flags[1].contains(&json!(args).to_string()));
         flags.clear();
-        let servers = p.configure("anti", &mut flags);
+        let servers = p.configure("anti", &mut flags, None);
         assert_eq!(servers[0]["args"], json!(args));
         assert!(flags.is_empty());
     }

@@ -1,0 +1,614 @@
+//! Resume an opted-in quota failure at most once. An unsent request may be
+//! started as approved. An interrupted step receives a fresh continuation
+//! instruction, preserving completed steps and the original admission.
+use super::{rooms, workflow};
+use crate::{
+    Result, profiles,
+    studio::{Shared, Studio, automation, find, now, uuid},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+static BOOT: LazyLock<String> = LazyLock::new(uuid);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static TICKS: AtomicU64 = AtomicU64::new(0);
+static RESUMED: AtomicU64 = AtomicU64::new(0);
+static LAST: AtomicI64 = AtomicI64::new(0);
+const DAY: i64 = 86_400_000;
+
+pub(crate) fn start() {
+    RUNNING.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn status() -> Value {
+    let at = LAST.load(Ordering::Relaxed);
+    let last = OffsetDateTime::from_unix_timestamp(at / 1000)
+        .ok()
+        .filter(|_| at > 0)
+        .and_then(|d| d.format(&Rfc3339).ok())
+        .unwrap_or_default();
+    json!({"running":RUNNING.load(Ordering::Relaxed) && !automation::disabled(),"pollMs":30000,"lastTickAt":last,
+        "ticks":TICKS.load(Ordering::Relaxed),"resumedCount":RESUMED.load(Ordering::Relaxed)})
+}
+
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+// Only previously admitted profiles can resume. ACP has no explicit
+// read-only grant, so a background retry never adds that transport.
+fn candidates(run: &Value) -> impl Iterator<Item = &str> {
+    rows(&run["pool"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|agent| matches!(*agent, "claude" | "codex"))
+}
+
+fn exhausted(run: &Value, agent: &str) -> bool {
+    run["allowances"][agent].as_f64() == Some(0.0)
+}
+
+fn direct_reader(n: &Value) -> bool {
+    n["named"] == true
+        && n["mode"] == "discuss"
+        && n["target"].is_null()
+        && n["write"] == false
+        && rows(&n["pool"]).len() == 1
+        && candidates(n).count() == 1
+}
+
+// An explicit mention never falls through to another provider. A confirmed
+// zero balance can still pause an opted-in request before its first send.
+pub(super) fn check_named(
+    r: &Value,
+    n: &mut Value,
+    accounts: &crate::accounts::Accounts,
+    project: &std::path::Path,
+) {
+    if !automation::disabled() && direct_reader(n) && rooms::auto_resume(r, project) {
+        let allowances = super::accounts::allowances(accounts);
+        if n["pool"][0]
+            .as_str()
+            .is_some_and(|agent| allowances[agent].as_f64() == Some(0.0))
+        {
+            n["discover"] = json!(true);
+        }
+    }
+}
+
+fn eligible(s: &Studio, r: &Value, n: &Value) -> bool {
+    n["classic"] == true
+        && n["discover"] == true
+        && match n["mode"].as_str() {
+            Some("discuss" | "plan" | "consensus") => {
+                n["write"] == false && n["requiresEdit"] == false
+            }
+            Some("work" | "team") => {
+                s.edits
+                    && n["write"] == true
+                    && n["requiresEdit"] == true
+                    && n["requestedMode"] != "auto"
+                    && n["steps"]
+                        .as_array()
+                        .is_some_and(|steps| steps.iter().any(|step| step["role"] == "plan"))
+            }
+            _ => false,
+        }
+        && base_scope(s, r, n)
+        && (n["named"] != true || direct_reader(n))
+        && !rows(&n["steps"]).is_empty()
+        && rows(&n["steps"]).iter().all(|step| {
+            step["status"] == "waiting" && step["write"] == false && step["taskId"].is_null()
+        })
+        && candidates(n).any(|agent| exhausted(n, agent))
+        && (n["mode"] != "consensus" || candidates(n).count() >= 2)
+}
+
+fn base_scope(s: &Studio, r: &Value, n: &Value) -> bool {
+    n["classic"] == true
+        && n["demo"] != true
+        && n["isolated"] != true
+        && n["remote"] != true
+        && n["retry"] != true
+        && [
+            "automationId",
+            "followupId",
+            "target",
+            "mailId",
+            "mailCall",
+            "worktree",
+            "planId",
+            "mcp",
+            "nativeAccess",
+            "verifyCommand",
+            "rollback",
+            "steeringCount",
+            "quotaRetryOf",
+            "selectedWorktree",
+            "computerUse",
+            "carriedFrom",
+            "parallelWorktrees",
+        ]
+        .iter()
+        .all(|k| n[*k].is_null())
+        && n["attachments"].as_array().is_some_and(Vec::is_empty)
+        && r["followup"]["status"] != "started"
+        && r["plan"]["status"] != "pending"
+        && !s.remote_room(r)
+        && rooms::auto_resume(r, &s.project)
+}
+
+// No replay of an old prompt, completed stage, approved plan, isolated
+// checkout or external tool. Ambiguous concurrent failures require review.
+fn interrupted(s: &Studio, r: &Value) -> Option<usize> {
+    let n = &r["nativeRun"];
+    if !base_scope(s, r, n)
+        || r["nativeClassicResume"]["continueInterrupted"] != true
+        || n["status"] != "failed"
+        || n["error"] != "QUOTA_LIMIT"
+        || n["discover"] != false
+        || n["projectHooks"].is_object()
+        || n["deciding"] == true
+        || n["transfer"] == true
+        || n["requestedMode"] == "auto"
+        || !matches!(
+            n["mode"].as_str(),
+            Some("work" | "team" | "discuss" | "plan")
+        )
+        || (n["write"] == true && (!s.edits || n["requiresEdit"] != true))
+        || candidates(n).count() != rows(&n["pool"]).len()
+    {
+        return None;
+    }
+    let mut failed = None;
+    for (index, step) in rows(&n["steps"]).iter().enumerate() {
+        if !candidates(n).any(|a| step["agent"] == a) {
+            return None;
+        }
+        match step["status"].as_str() {
+            Some("done" | "waiting") => (),
+            Some("failed") if failed.is_none() && step["quotaInterrupted"] == true => {
+                failed = Some(index)
+            }
+            _ => return None,
+        }
+    }
+    let index = failed?;
+    let failure = rows(&r["messages"]).last()?;
+    (failure["runId"] == n["id"]
+        && failure["failure"]["kind"] == "quota"
+        && failure["failure"]["retryable"] == true
+        && rows(&r["messages"])
+            .iter()
+            .any(|m| m["runId"] == n["id"] && m["author"] == "user" && m["text"] == n["text"]))
+    .then_some(index)
+}
+
+// The random process secret never enters a store. Restart, opt-out, moving the
+// room, a different prompt, a new account choice or a new run invalidate this.
+fn proof(r: &Value, n: &Value, at: i64, scope: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(BOOT.as_bytes());
+    hash.update(
+        json!([
+            at,
+            scope,
+            r["id"],
+            r["nativeClassicResume"],
+            r["enabledAgents"],
+            r["preferredModels"],
+            r["preferredEfforts"],
+            r["coordinator"],
+            r["notes"],
+            r["nativeClassicAccess"],
+            r["nativeSessions"],
+            r["autoReview"],
+            r["prerequisites"],
+            r["verifyCommand"],
+            n["id"],
+            n["write"],
+            n["requiresEdit"],
+            n["requestedMode"],
+            n["inputRuns"],
+            n["projectRevision"],
+            n["outputPolicy"],
+            n["batch"],
+            n["mode"],
+            n["text"],
+            n["steps"],
+            n["pool"],
+            n["profiles"],
+            n["startedAt"],
+            n["allowances"],
+            n["preset"],
+            n["quotaContinuation"],
+            r["messages"]
+                .as_array()
+                .and_then(|a| a.last())
+                .filter(|_| n["quotaContinuation"].is_number()),
+            r["tasks"]
+                .as_array()
+                .filter(|_| n["quotaContinuation"].is_number())
+        ])
+        .to_string(),
+    );
+    format!("{:x}", hash.finalize())
+}
+
+pub(super) fn arm(s: &Studio, r: &Value, n: &mut Value) {
+    if automation::disabled() || !eligible(s, r, n) {
+        return;
+    }
+    let Ok(scope) = automation::scope(&s.file, &s.project) else {
+        return;
+    };
+    let at = automation::clock();
+    n["nativeResumeRequest"] = json!({"at":at,"scope":scope,"proof":proof(r,n,at,&scope)});
+}
+
+fn waiting(s: &Studio, r: &Value) -> bool {
+    let n = &r["nativeRun"];
+    let tag = &n["nativeResumeRequest"];
+    let (Some(at), Some(scope)) = (tag["at"].as_i64(), tag["scope"].as_str()) else {
+        return false;
+    };
+    if n["status"] != "failed"
+        || n["error"] != "QUOTA_LIMIT"
+        || r["limitRecovery"]["runId"] == n["id"]
+        || r["acknowledgedFailureRunId"] == n["id"]
+        || !(0..=DAY).contains(&automation::clock().saturating_sub(at))
+    {
+        return false;
+    }
+    if let Some(index) = n["quotaContinuation"].as_u64() {
+        return interrupted(s, r) == Some(index as usize) && tag["proof"] == proof(r, n, at, scope);
+    }
+    if n["stage"] != "connecting" || !eligible(s, r, n) {
+        return false;
+    }
+    let [.., request, failure] = rows(&r["messages"]) else {
+        return false;
+    };
+    request["author"] == "user"
+        && request["runId"] == n["id"]
+        && request["text"] == n["text"]
+        && failure["runId"] == n["id"]
+        && failure["failure"]["kind"] == "quota"
+        && failure["failure"]["retryable"] == true
+        && tag["proof"] == proof(r, n, at, scope)
+}
+
+pub(crate) fn arm_interrupted(s: &Studio, r: &mut Value) {
+    if automation::disabled() {
+        return;
+    }
+    let Some(index) = interrupted(s, r) else {
+        return;
+    };
+    let Ok(scope) = automation::scope(&s.file, &s.project) else {
+        return;
+    };
+    let at = automation::clock();
+    r["nativeRun"]["quotaContinuation"] = json!(index);
+    let signature = proof(r, &r["nativeRun"], at, &scope);
+    r["nativeRun"]["nativeResumeRequest"] = json!({"at":at,"scope":scope,"proof":signature});
+}
+
+pub(crate) fn pending(shared: &Shared) -> bool {
+    !automation::disabled()
+        && shared.lock().is_ok_and(|s| {
+            !s.fault && s.idle() && rows(&s.data["rooms"]).iter().any(|r| waiting(&s, r))
+        })
+}
+
+fn recovered(r: &Value, allowances: &Value, active: &Value) -> Option<Vec<String>> {
+    let run = &r["nativeRun"];
+    if let Some(index) = run["quotaContinuation"].as_u64() {
+        let agent = run["steps"][index as usize]["agent"].as_str()?;
+        if !candidates(run).all(|a| active[a] == run["profiles"][a])
+            || !allowances[agent]
+                .as_f64()
+                .is_some_and(|n| n > 0. && n <= 100.)
+        {
+            return None;
+        }
+        return Some(vec![agent.to_owned()]);
+    }
+    let agents: Vec<_> = candidates(run)
+        .filter(|agent| {
+            (exhausted(run, agent) || run["mode"] == "consensus")
+                && active[*agent] == run["profiles"][*agent]
+                && allowances[*agent]
+                    .as_f64()
+                    .is_some_and(|n| n > 0. && n <= 100.)
+        })
+        .map(str::to_owned)
+        .collect();
+    if run["mode"] == "consensus"
+        && !(agents.iter().any(|a| a == "codex") && agents.iter().any(|a| a == "claude"))
+    {
+        return None;
+    }
+    (!agents.is_empty()).then_some(agents)
+}
+
+// A refresh may finish before we acquire the target room lock. Bind its
+// numbers to the exact account selection used for the probe.
+pub(crate) async fn probe(accounts: &crate::accounts::Accounts) -> Value {
+    let Ok(active) = profiles::active() else {
+        return Value::Null;
+    };
+    let remaining = super::accounts::refresh_allowances(accounts).await;
+    json!({"active":active,"remaining":remaining})
+}
+
+pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
+    if automation::disabled() {
+        return Ok(false);
+    }
+    TICKS.fetch_add(1, Ordering::Relaxed);
+    LAST.store(automation::clock(), Ordering::Relaxed);
+    let mut s = shared.lock().map_err(|_| "STATE")?;
+    if s.fault || !s.idle() {
+        return Ok(false);
+    }
+    let active = profiles::active()?;
+    if report["active"] != active {
+        return Ok(false);
+    }
+    let allowances = &report["remaining"];
+    let scope = automation::scope(&s.file, &s.project)?;
+    let Some((id, agents)) = rows(&s.data["rooms"]).iter().find_map(|r| {
+        if !waiting(&s, r) || r["nativeRun"]["nativeResumeRequest"]["scope"] != scope {
+            return None;
+        }
+        let id = r["id"].as_str()?;
+        let agents = recovered(r, allowances, &active)?;
+        let n = &r["nativeRun"];
+        if n["write"] == true {
+            // If the inputs changed, do not starve other eligible rooms.
+            let pin = super::projects::admission(&s.data, id, &s.project, true).ok()?;
+            if n["inputRuns"] != pin["inputRuns"]
+                || n["projectRevision"] != pin["brief"]["revision"]
+                || n["outputPolicy"] != pin["outputPolicy"]
+            {
+                return None;
+            }
+        }
+        Some((id.to_owned(), agents))
+    }) else {
+        return Ok(false);
+    };
+    let mut next = s.data.clone();
+    let r = find(&mut next, &id)?;
+    let mut n = r["nativeRun"].clone();
+    let old = n["id"].clone();
+    let at = now();
+    let recovered_agents: Vec<_> = agents
+        .iter()
+        .filter(|a| n["quotaContinuation"].is_number() || exhausted(&n, a))
+        .collect();
+    r["limitRecovery"] = json!({"runId":old,"resetAt":at,"dispatchedAt":at,
+        "dispatchedKey":format!("{id}:{}:{at}",old.as_str().ok_or("INVALID_STORE")?),
+        "recoveredAgents":recovered_agents});
+    let last = r["messages"]
+        .as_array_mut()
+        .and_then(|m| m.last_mut())
+        .ok_or("INVALID_STORE")?;
+    last["failure"]["retryable"] = json!(false);
+    n["quotaRetryOf"] = old;
+    n["retry"] = json!(true);
+    n["allowances"] = allowances.clone();
+    if let Some(index) = n["quotaContinuation"].as_u64() {
+        n["steps"][index as usize]["status"] = json!("waiting");
+        n["text"] = json!(
+            "사용 한도가 회복됐습니다. 이전 결과와 현재 상태부터 확인하고 중단된 지점에서 남은 작업만 이어가세요. 완료된 작업이나 외부 요청은 반복하지 마세요. 처리 여부가 불분명하면 멈추고 사용자에게 확인하세요."
+        );
+    } else {
+        n["pool"] = json!(agents);
+        workflow::schedule(&mut n, &agents)?;
+    }
+    // The consumed identity and the new run commit atomically before spawn.
+    workflow::submit(&mut s, shared, next, &id, n, &json!({}), None)?;
+    RESUMED.fetch_add(1, Ordering::Relaxed);
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(s: &Studio) -> Value {
+        let mut r = json!({"id":"r","name":"R","workspace":s.project,"messages":[],"tasks":[],
+            "nativeClassicResume":{"id":uuid(),"roomId":"r","workspace":s.project}});
+        let mut n = workflow::prepare(
+            &r,
+            &json!({"mode":"discuss","text":"확인"}),
+            true,
+            &s.project,
+        )
+        .unwrap();
+        n["id"] = json!("blocked");
+        n["status"] = json!("failed");
+        n["stage"] = json!("connecting");
+        n["error"] = json!("QUOTA_LIMIT");
+        n["attachments"] = json!([]);
+        n["profiles"] = json!({"claude":"selected"});
+        n["allowances"] = json!({"claude":0,"anti":0});
+        let at = automation::clock();
+        let scope = automation::scope(&s.file, &s.project).unwrap();
+        n["nativeResumeRequest"] = json!({"at":at,"scope":scope,"proof":proof(&r,&n,at,&scope)});
+        r["messages"] = json!([{"author":"user","text":"확인","runId":"blocked"},
+            {"runId":"blocked","failure":{"retryable":true,"kind":"quota"}}]);
+        r["nativeRun"] = n;
+        r
+    }
+
+    #[test]
+    fn consensus_waits_for_both_original_accounts_even_when_only_one_was_limited() {
+        let room = json!({"nativeRun":{"mode":"consensus","pool":["claude","codex"],
+            "profiles":{"codex":"selected"},"allowances":{"claude":0,"codex":64}}});
+        let ok = json!({"claude":75,"codex":56});
+        let same = json!({"codex":"selected"});
+        assert_eq!(
+            recovered(&room, &ok, &same),
+            Some(vec!["claude".into(), "codex".into()])
+        );
+        assert_eq!(recovered(&room, &ok, &json!({})), None);
+        assert_eq!(
+            recovered(&room, &json!({"claude":50,"codex":0}), &same),
+            None
+        );
+        assert_eq!(recovered(&room, &json!({"codex":50}), &same), None);
+    }
+
+    #[test]
+    fn before_planning_an_explicit_local_writer_can_resume_without_tool_grants() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), true, None).unwrap();
+        let s = app.lock().unwrap();
+        for mode in ["work", "team"] {
+            let mut r = request(&s);
+            let mut n = r["nativeRun"].take();
+            n["mode"] = json!(mode);
+            n["write"] = json!(true);
+            n["requiresEdit"] = json!(true);
+            workflow::schedule(&mut n, &["claude".to_owned()]).unwrap();
+            assert!(eligible(&s, &r, &n));
+            for key in [
+                "computerUse",
+                "mcp",
+                "selectedWorktree",
+                "verifyCommand",
+                "nativeAccess",
+                "automationId",
+            ] {
+                let mut changed = n.clone();
+                changed[key] = json!(true);
+                assert!(!eligible(&s, &r, &changed), "{key}");
+            }
+            n["steps"][0]["status"] = json!("running");
+            assert!(!eligible(&s, &r, &n));
+        }
+    }
+
+    #[test]
+    fn interrupted_step_requires_its_own_consent_and_preserves_completed_peers() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), root.path(), true, None).unwrap();
+        let s = app.lock().unwrap();
+        let mut r = request(&s);
+        let n = &mut r["nativeRun"];
+        n["mode"] = json!("team");
+        n["write"] = json!(true);
+        n["requiresEdit"] = json!(true);
+        n["discover"] = json!(false);
+        n["stage"] = json!("work");
+        n["pool"] = json!(["codex", "claude"]);
+        n["steps"] = json!([
+            {"agent":"codex","status":"done","role":"plan"},
+            {"agent":"claude","status":"failed","role":"work","quotaInterrupted":true},
+            {"agent":"codex","status":"waiting","role":"review"}
+        ]);
+        assert_eq!(interrupted(&s, &r), None);
+        r["nativeClassicResume"]["continueInterrupted"] = json!(true);
+        assert_eq!(interrupted(&s, &r), Some(1));
+        r["nativeRun"]["quotaContinuation"] = json!(1);
+        let profile = json!({"claude":"selected"});
+        let quotas = json!({"claude":45});
+        assert_eq!(
+            recovered(&r, &quotas, &profile),
+            Some(vec![String::from("claude")])
+        );
+        assert_eq!(recovered(&r, &quotas, &json!({"claude":"other"})), None);
+        assert_eq!(recovered(&r, &json!({"codex":80}), &profile), None);
+        for key in [
+            "nativeAccess",
+            "verifyCommand",
+            "mcp",
+            "computerUse",
+            "retry",
+            "remote",
+            "automationId",
+        ] {
+            let mut changed = r.clone();
+            changed["nativeRun"][key] = json!(true);
+            assert_eq!(interrupted(&s, &changed), None, "{key}");
+        }
+        r["nativeRun"]["steps"][0]["status"] = json!("failed");
+        assert_eq!(interrupted(&s, &r), None);
+    }
+
+    #[test]
+    fn requires_fresh_quota_for_original_profile_and_an_unstarted_read_only_request() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shared = Studio::open(data.path(), root.path(), false, None).unwrap();
+        let mut s = shared.lock().unwrap();
+        let r = request(&s);
+        assert!(waiting(&s, &r));
+        let good = json!({"claude":10,"codex":100,"anti":100});
+        let profile = json!({"claude":"selected"});
+        assert_eq!(
+            recovered(&r, &good, &profile),
+            Some(vec!["claude".to_owned()])
+        );
+        assert_eq!(recovered(&r, &good, &json!({})), None);
+        for value in [
+            json!(null),
+            json!(0),
+            json!(101),
+            json!(-2),
+            json!("unknown"),
+        ] {
+            assert_eq!(recovered(&r, &json!({"claude":value}), &profile), None);
+        }
+        for (path, value) in [
+            ("/nativeRun/steps/0/status", json!("done")),
+            ("/nativeRun/steps/0/write", json!(true)),
+            ("/nativeRun/stage", json!("working")),
+            ("/nativeRun/write", json!(true)),
+            ("/nativeRun/nativeResumeRequest/proof", json!("old-host")),
+            ("/nativeRun/text", json!("altered")),
+            ("/nativeClassicResume/id", json!(uuid())),
+            ("/messages/1/failure/retryable", json!(false)),
+        ] {
+            let mut changed = r.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(!waiting(&s, &changed), "{path}");
+        }
+        for key in [
+            "mailId",
+            "mcp",
+            "remote",
+            "automationId",
+            "followupId",
+            "isolated",
+            "retry",
+            "nativeAccess",
+        ] {
+            let mut changed = r.clone();
+            changed["nativeRun"][key] = json!(true);
+            assert!(!waiting(&s, &changed), "{key}");
+        }
+        let mut old = r.clone();
+        old["nativeClassicResume"] = Value::Null;
+        old["autoResumeOnLimit"] = json!(true);
+        assert!(!waiting(&s, &old));
+        let mut consumed = r.clone();
+        consumed["limitRecovery"] = json!({"runId":"blocked"});
+        assert!(!waiting(&s, &consumed));
+        s.data["rooms"] = json!([r]);
+        s.set_shared(vec!["r".to_owned()]);
+        assert!(!waiting(&s, &r));
+        s.set_shared(Vec::new());
+        assert!(!waiting(&s, &s.data["rooms"][0]));
+    }
+}

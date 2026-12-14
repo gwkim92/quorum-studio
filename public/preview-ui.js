@@ -35,10 +35,33 @@ export function normalizeLocalPreviewUrl(raw) {
   } catch {
     return { ok: false, error: '유효한 localhost 주소를 입력하세요.' };
   }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHosts.has(parsed.hostname.toLowerCase())) {
+  if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol) || !allowedHosts.has(parsed.hostname.toLowerCase())) {
     return { ok: false, key: 'preview.onlyLocal', error: '보안상 localhost 또는 127.0.0.1 로컬 서버만 미리 볼 수 있습니다.' };
   }
   return { ok: true, url: parsed.toString() };
+}
+
+// The live feed can cross reconnects. Keep URLs free of credentials,
+// query parameters and fragments, and never display raw input arguments.
+function liveRoute(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//iu.test(value)) return '';
+  const local = normalizeLocalPreviewUrl(value);
+  if (!local.ok) return '';
+  const url = new URL(local.url);
+  return url.origin + (url.pathname === '/' ? '' : url.pathname);
+}
+
+function actionPoint(item) {
+  const { x, y, kind } = item.point || {};
+  if (!['click', 'type'].includes(kind) || item.tool !== 'quorum_browser_' + kind
+      || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= 2560 || y >= 2000) return null;
+  return { x, y, kind };
+}
+
+function actionLabel(item) {
+  const point = actionPoint(item);
+  const route = liveRoute(item.url);
+  return [toolVerbs[item.tool] || '브라우저', point && `(${point.x}, ${point.y})`, route].filter(Boolean).join(' · ');
 }
 
 export function extractLocalPorts(daemons = []) {
@@ -199,6 +222,20 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const point = liveState.point;
+    if (!point || point.x >= liveState.width || point.y >= liveState.height) return;
+    const x = point.x * canvas.width / liveState.width;
+    const y = point.y * canvas.height / liveState.height;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, 12, 0, Math.PI * 2);
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = getComputedStyle(canvas).getPropertyValue('--accent').trim() || 'black';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
   }
 
   function renderLiveHud() {
@@ -225,7 +262,7 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     if (errorsEl) {
       const totalErr = (liveState.consoleErrorCount || 0) + (liveState.networkErrorCount || 0);
       errorsEl.hidden = totalErr <= 0;
-      if (totalErr > 0) errorsEl.textContent = `오류 ${totalErr}`;
+      if (totalErr > 0) errorsEl.textContent = `콘솔 ${liveState.consoleErrorCount} · 네트워크 ${liveState.networkErrorCount}`;
     }
     if (handoff) {
       const localCheck = liveState.url ? normalizeLocalPreviewUrl(liveState.url) : { ok: false };
@@ -243,6 +280,8 @@ export function createPreviewController({ $, node, button, statusText, api, rout
   }
 
   function resetLiveState() {
+    const canvas = $('preview-live-canvas');
+    if (canvas) canvas.width = 0;
     liveState = {
       agent: '', agentName: '', phase: 'idle', url: '', detail: '',
       imageUrl: '', image: null,
@@ -253,20 +292,34 @@ export function createPreviewController({ $, node, button, statusText, api, rout
 
   function handleAgentBrowserEvent(payload) {
     if (!payload || typeof payload !== 'object') return;
+    if (payload.clear === true) {
+      resetLiveState();
+      if (payload.phase === 'closed') return;
+    }
+    if (payload.clearImage === true) {
+      liveState.image = null;
+      liveState.imageUrl = '';
+    }
     const prevImgUrl = liveState.imageUrl;
+    liveState.tool = payload.phase === 'closed' ? '' : payload.tool || liveState.tool;
     liveState.agent = payload.agent || liveState.agent;
     liveState.agentName = payload.agentName || liveState.agentName;
     liveState.phase = payload.phase || liveState.phase;
-    if (payload.url) liveState.url = payload.url;
-    if (payload.detail) liveState.detail = payload.detail;
+    if (payload.url) liveState.url = liveRoute(payload.url);
+    liveState.point = actionPoint(payload);
+    const point = liveState.point;
+    liveState.detail = [point && `(${point.x}, ${point.y})`, liveState.url].filter(Boolean).join(' · ');
     if (payload.width) liveState.width = payload.width;
     if (payload.height) liveState.height = payload.height;
     if (typeof payload.consoleErrorCount === 'number') liveState.consoleErrorCount = payload.consoleErrorCount;
     if (typeof payload.networkErrorCount === 'number') liveState.networkErrorCount = payload.networkErrorCount;
 
-    if (payload.phase === 'frame' || (payload.phase === 'acting' && payload.detail)) {
-      const verb = toolVerbs[payload.tool] || '브라우저';
-      const summary = `${verb}${payload.detail ? ' · ' + payload.detail : ''}`;
+    if (Array.isArray(payload.trail)) {
+      const names = { claude: 'Claude', codex: 'Codex', anti: 'Antigravity' };
+      liveState.trail = payload.trail.slice(0, 5).filter(item => item && Object.hasOwn(names, item.agent))
+        .map(item => ({ agentName: names[item.agent], summary: actionLabel(item) }));
+    } else if (payload.phase === 'frame') {
+      const summary = actionLabel(payload);
       if (liveState.trail[0]?.summary !== summary) {
         liveState.trail.unshift({ agent: liveState.agent, agentName: liveState.agentName, summary });
         if (liveState.trail.length > 5) liveState.trail.pop();
@@ -275,6 +328,7 @@ export function createPreviewController({ $, node, button, statusText, api, rout
 
     if (payload.imageUrl && payload.imageUrl !== prevImgUrl) {
       liveState.imageUrl = payload.imageUrl;
+      liveState.image = null;
       const img = new Image();
       img.onload = () => {
         if (liveState.imageUrl !== payload.imageUrl) return;

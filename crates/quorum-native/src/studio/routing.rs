@@ -65,6 +65,7 @@ struct Row<'a> {
     successes: usize,
     ms: Option<u64>,
     tokens: Option<u64>,
+    remaining: Option<f64>,
     score: i32,
 }
 
@@ -110,6 +111,9 @@ fn stats<'a>(room: &'a Value, agent: &'a str, role: &'a str, now: i64) -> Row<'a
         successes: successes.count(),
         ms,
         tokens,
+        remaining: room["nativeRun"]["allowances"][agent]
+            .as_f64()
+            .filter(|n| (0.0..=100.0).contains(n)),
         score: 0,
     }
 }
@@ -137,7 +141,8 @@ fn rank<'a>(room: &'a Value, pool: &'a [String], role: &'a str) -> Vec<Row<'a>> 
         let success = (row.successes + 2) as f64 / (row.count + 3) as f64;
         row.score = (60.0 * success
             + 15.0 * relative(times, row.ms)
-            + 10.0 * relative(context, row.tokens))
+            + 10.0 * relative(context, row.tokens)
+            + 0.15 * row.remaining.unwrap_or(60.0))
         .round() as i32;
     }
     rows.sort_by_key(|r| -r.score);
@@ -169,7 +174,10 @@ fn candidate(room: &Value, pool: &[String], step: &Value) -> Option<(String, Val
     let rows = rank(room, pool, role(step, run));
     let current = rows.iter().find(|r| step["agent"] == r.agent)?;
     let best = rows.first()?;
-    if best.count == 0 || best.count.max(current.count) < 3 || best.score < current.score + 7 {
+    let limited = current.remaining.is_some_and(|n| n <= 15.0);
+    if best.score < current.score + 7
+        || (!limited && (best.count == 0 || best.count.max(current.count) < 3))
+    {
         return None;
     }
     let note = json!({"stepId":step["stepId"],"from":current,"to":best});
@@ -296,6 +304,21 @@ mod tests {
             let mut agents = pool();
             lead(&mut r, &mut agents);
             assert_eq!(agents[0], "codex", "{flag}");
+        }
+    }
+    #[test]
+    fn remaining_capacity_breaks_a_cold_start_tie_only_when_low() {
+        let mut r =
+            json!({"nativeRun":{"routeByHistory":true,"steps":[{"role":"work","agent":"codex"}]}});
+        let mut agents = vec!["codex".to_owned(), "claude".to_owned()];
+        for (left, chosen) in [
+            (Value::Null, "codex"),
+            (json!(32), "codex"),
+            (json!(10), "claude"),
+        ] {
+            r["nativeRun"]["allowances"] = json!({"codex":left,"claude":100});
+            lead(&mut r, &mut agents);
+            assert_eq!(agents[0], chosen);
         }
     }
     #[test]

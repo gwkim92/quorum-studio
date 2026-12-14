@@ -1,4 +1,5 @@
 import installedHost from './host-mode.js';
+import {connectBrowser} from './browser-link.js';
 import {mountProjects,scopeHeaders,storageKey} from './projects.js';
 import {mountTerminal} from './terminal.js';
 import { mountNavigation } from './navigation.js';
@@ -20,11 +21,7 @@ const node = (tag, text = '', cls = '') => {
   el.className = cls;
   return el;
 };
-function browserKey(){
-  try{return JSON.parse(localStorage.getItem('quorum.localAuth.v1'))?.token;}
-  catch{return null;}
-}
-const key = installedHost ? browserKey() : location.hash.slice(1) || sessionStorage.getItem('native-key');
+let key = installedHost ? null : location.hash.slice(1) || sessionStorage.getItem('native-key');
 history.replaceState(null, '', '/');
 const labels = new Map(Object.entries({
   ...profileLabels, ...sharingLabels,
@@ -87,15 +84,15 @@ const labels = new Map(Object.entries({
   DISCONNECTED: 'CLI 연결이 끊겼습니다. 설치와 로그인을 확인해 주세요.',
   TIMEOUT: '응답 시간이 15분을 넘었습니다.', STOPPED: '작업을 중단했습니다.',
   INTERRUPTED: '이전 실행이 중단됐습니다.', BUSY: '다른 작업이 진행 중입니다. 동시 편집에는 Git 사본을 사용하세요.',
-  AUTH: installedHost?'연결된 Quorum 앱을 기존 Chrome 프로필에서 열어 주세요.':'터미널의 주소로 다시 연결해 주세요.', STALE_RUN: '실행 상태가 변경됐습니다.',
+  AUTH: installedHost?'브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.':'터미널의 주소로 다시 연결해 주세요.', STALE_RUN: '실행 상태가 변경됐습니다.',
   INVALID_INPUT: '입력 내용을 확인해 주세요.', SAVE_FAILED: '저장할 수 없어 중단했습니다. 저장 공간과 권한을 확인해 주세요.',
 }));
 const label = key => labels.get(key) || key;
-async function api(path, data, target) {
+async function api(path, data, target, credential = key) {
   const projectHeaders=target?{'x-quorum-project':target}:scopeHeaders;
   const response = await fetch(new URL('/api/' + path, location.origin), {
     method: data ? 'POST' : 'GET', redirect: 'error', credentials: 'omit',
-    headers: { ...projectHeaders,'x-quorum-auth': key || '', 'content-type': 'application/json' },
+    headers: { ...projectHeaders,'x-quorum-auth': credential || '', 'content-type': 'application/json' },
     body: data ? JSON.stringify(data) : undefined,
   });
   const result = await response.json();
@@ -206,7 +203,7 @@ function render() {
   $('stop').hidden = !running || ['merging','cleanup'].includes(r.run.stage);
   retry.textContent=r?.run?.isolated && r.run.steps.every(s=>s.status==='done')?'병합 재시도':'이어하기';
   $('send').hidden = running;
-  $('send').disabled = busy || state.fault;
+  $('send').disabled = busy;
   if(!state.fault && ['CLI_MISSING','CLI_START','DISCONNECTED','PROVIDER_ERROR','PROFILE_MISSING','LOGIN_REQUIRED'].includes(r?.run?.error)){
     const fix=node('button','계정 연결','quiet-button');
     fix.type='button';
@@ -214,7 +211,7 @@ function render() {
     status.append(' ',fix);
   }
   retry.hidden = !['failed','stopped'].includes(r?.run?.status);
-  retry.disabled = busy || state.fault;
+  retry.disabled = busy;
   permission.hidden = !state.edits;
   edit.disabled = !!running;
   if (!edit.checked) mcpPicker.hidden=true;
@@ -237,7 +234,7 @@ async function act(fn) {
   catch (error) { report(error); }
   finally {
     busy=false;
-    $('send').disabled=retry.disabled=!!state.fault;
+    $('send').disabled=retry.disabled=false;
     renderDelivery();
   }
 }
@@ -913,6 +910,10 @@ const actions={...commandsUI,create:controls.create,rename:controls.rename,searc
 const navigation=mountNavigation({node,label,renderOtherProjects:projects.render,getState,current,choose,composeMail,savePreferences,...actions});
 const editor=mountComposer({node,label,draft,composer,picker,edit,isolated,mcpPicker,permission,mergePermission,retry,recipients,kind,input,strip,actions});
 try {
+  if (installedHost) {
+    key = await connectBrowser(node, async token =>
+      (await api('local-auth/status',undefined,undefined,token)).authenticated === true);
+  }
   await projects.refresh();
   await refresh(true);
   if(!installedHost)sessionStorage.setItem('native-key',key);

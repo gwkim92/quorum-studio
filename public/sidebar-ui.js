@@ -62,6 +62,7 @@ export function createSidebarController({
   selectRoom,
   renderCreateCoordinatorHealth,
   renderOtherProjects,
+  chooseProject,
 }) {
   function renderSessionLink(value, isDemo = false) {
     const room = getRoom?.();
@@ -175,7 +176,7 @@ export function createSidebarController({
     const box = $('create-project-picks');
     if (!box) return;
     const projects = collectProjects().filter(g => g.workspace);
-    if (!projects.length) {
+    if (!projects.length && !chooseProject) {
       box.hidden = true;
       box.replaceChildren();
       return;
@@ -205,6 +206,21 @@ export function createSidebarController({
     });
     noneChip.dataset.workspace = '';
     box.replaceChildren(...chips, noneChip);
+    if (chooseProject) {
+      const pick = button('project-pick-chip', '폴더 선택…', async () => {
+        pick.disabled = true;
+        $('create-error').textContent = '';
+        try {
+          const result = await chooseProject();
+          if (result.workspace && pick.isConnected) setSelection(result.workspace, pathBase(result.workspace));
+        } catch (error) {
+          $('create-error').textContent = error.message;
+        } finally {
+          pick.disabled = false;
+        }
+      });
+      box.append(pick);
+    }
   }
 
   function openCreateSession({ workspace = '', coordinator = '', ghAccount = '', projectName = '' } = {}) {

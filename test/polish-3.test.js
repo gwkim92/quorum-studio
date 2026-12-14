@@ -103,7 +103,8 @@ test('T1: 작업 카드는 제목·메타 한 줄·마지막 메시지 한 줄�
   const render = app.slice(app.indexOf('function renderTasks()'), app.indexOf('function renderMcpPermissions'));
   assert.doesNotMatch(render, /task-arrow|task-preview-meta|'마지막 · '/, '화살표와 따로 된 마지막 줄을 없앤다');
   assert.match(render, /node\('span', 'task-time', when\)/, '시각은 메타 줄 안의 보조 글자다');
-  assert.match(render, /\[people\[task\.agent\]\.name, taskStates\[task\.status\], modelText\(task\.model\)\]\.filter\(Boolean\)\.join\(' · '\)/);
+  assert.match(app, /function assignedName\(task\) \{\s*return people\[task\.agent\]\?\.name \|\| '담당자 미지정';/);
+  assert.match(render, /\[assignedName\(task\), taskStates\[task\.status\], modelText\(task\.model\)\]\.filter\(Boolean\)\.join\(' · '\)/);
   assert.match(rule(css, '.task-card'), /grid-template-columns: 18px minmax\(0, 1fr\);[^}]*align-items: start;/);
   assert.match(rule(css, '.task-mark'), /height: 18px;/);
   assert.match(rule(css, '.task-title'), /line-height: 18px;/, '아이콘 높이와 제목 첫 줄 높이가 같다');

@@ -192,13 +192,26 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     if (btn) btn.disabled = true;
     if (summary) statusText(summary, '구문·타입 진단 실행 중…');
     try {
-      const data = await api(route(roomId) + '/diagnostics', {});
+      const url = route(roomId) + '/diagnostics';
+      let options = {};
+      if (room.nativeEditable === true && globalThis.window?.quorumNativeClassic) {
+        const { compiler } = await api(url, { probeProject: true });
+        if (getRoom()?.id !== roomId) return;
+        if (compiler && globalThis.confirm(
+          `이 프로젝트에 설치된 ${compiler.path}로 전체 타입을 검사할까요?\n신뢰하는 프로젝트에서만 실행하세요. 취소하면 기본 구문 검사를 진행합니다.`
+        )) {
+          options = { projectCompiler: compiler, confirmed: true };
+        }
+      }
+      const data = await api(url, options);
       if (getRoom()?.id !== roomId) return;
       const diags = data.diagnostics || [];
       if (summary) {
-        statusText(summary, data.ok
+        const detail = data.ok
           ? `${data.tool} · 오류 0건 (${data.checkedFiles}개 확인)`
-          : `${data.tool} · 오류 ${data.count}건`);
+          : `${data.tool} · 오류 ${data.count}건`;
+        statusText(summary, data.projectTypeChecked && data.skipped
+          ? `${detail} · 표시하지 않은 항목 ${data.skipped}건` : detail);
       }
       if (list) {
         list.hidden = !diags.length;

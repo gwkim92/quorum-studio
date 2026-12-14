@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod accounts;
 mod agent;
+mod awake;
+mod browser;
 mod coordinator;
 mod custom;
 #[cfg(target_os = "macos")]
@@ -9,12 +11,16 @@ mod desktop;
 mod install;
 mod installed;
 mod installed_auth;
+mod installed_cli;
+mod installed_pair;
 mod isolation;
 mod media;
 mod profiles;
 mod projects;
 mod remote;
+mod review_cli;
 mod source;
+mod storage;
 mod studio;
 mod terminal;
 mod tools;
@@ -26,11 +32,10 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, process::ExitCode};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 type Result<T> = std::result::Result<T, &'static str>;
-const LIMIT: u64 = 128 * 1024 * 1024;
-const USAGE: &str = "quorum-native run DATA_DIR PROJECT [--project DIRECTORY]... [--allow-edits] [--import FILE] | host PRIVATE_DIR | check FILE | serve FILE | bundle NATIVE_FILE NEW_DIRECTORY | backup FILE NEW_FILE | restore FILE NEW_DIRECTORY";
+const USAGE: &str = "quorum-native run DATA_DIR PROJECT [--project DIRECTORY]... [--allow-edits] [--import FILE] | host [PRIVATE_DIR] [--import FILE] | trust-browser PRIVATE_DIR | local-token PRIVATE_DIR | check FILE | serve FILE | bundle NATIVE_FILE NEW_DIRECTORY | backup FILE NEW_FILE | restore FILE NEW_DIRECTORY | review [OPTIONS] | consensus [OPTIONS]";
 
 fn load(path: &Path) -> Result<Value> {
-    let input = quorum_files::read_bounded(path, LIMIT)?;
+    let input = quorum_files::read(path)?;
     if let Ok(mut store) = validate_store(&input) {
         store
             .as_object_mut()
@@ -56,9 +61,6 @@ fn encode(mut data: Value, backup: bool) -> Result<String> {
         data["checksum"] = json!(hash);
         stringify(&data)
     };
-    if text.len() as u64 > LIMIT {
-        return Err("TOO_LARGE");
-    }
     Ok(text)
 }
 fn save(data: Value, path: &Path, backup: bool) -> Result<()> {
@@ -93,9 +95,46 @@ async fn run() -> Result<()> {
     if cmd == "watch-serve" && args.next().is_none() {
         return remote::watch_serve().await;
     }
+    if matches!(cmd.as_str(), "review" | "consensus") {
+        std::process::exit(review_cli::run(&cmd, args).await);
+    }
+    if cmd == "host" {
+        let mut other = args.peekable();
+        let explicit = other.peek().is_some_and(|p| p != "--import");
+        let dir = if explicit {
+            std::path::PathBuf::from(other.next().ok_or(USAGE)?)
+        } else {
+            std::path::PathBuf::from(
+                ["QUORUM_DATA_DIR", "HABLYU_DATA_DIR"]
+                    .into_iter()
+                    .find_map(|var| std::env::var_os(var).filter(|v| !v.is_empty()))
+                    .unwrap_or_else(|| ".data".into()),
+            )
+        };
+        let import = match other.next() {
+            None => None,
+            Some(flag) if flag == "--import" => {
+                Some(std::path::PathBuf::from(other.next().ok_or(USAGE)?))
+            }
+            _ => return Err(USAGE),
+        };
+        if other.next().is_some() {
+            return Err(USAGE);
+        }
+        return installed::start(&dir, import.as_deref(), !explicit).await;
+    }
     let source = args.next().ok_or(USAGE)?;
-    if cmd == "host" && args.len() == 0 {
-        return installed::start(Path::new(&source)).await;
+    if cmd == "tool-stdio" && args.len() == 0 {
+        return crate::studio::classic::integrations::relay(Path::new(&source));
+    }
+    if matches!(cmd.as_str(), "browser-stdio" | "local-stdio") && args.len() == 0 {
+        return browser::relay(Path::new(&source));
+    }
+    if cmd == "local-token" && args.len() == 0 {
+        return installed_cli::mint(Path::new(&source));
+    }
+    if cmd == "trust-browser" && args.len() == 0 {
+        return installed::trust_browser(Path::new(&source));
     }
     if cmd == "run" {
         let mut roots = vec![std::path::PathBuf::from(args.next().ok_or(USAGE)?)];

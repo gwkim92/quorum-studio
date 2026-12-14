@@ -1,5 +1,5 @@
-//! Opt-in, credential-free Streamable HTTP. Never follow redirects, execute a
-//! tool, expose response text to a model, or load per-user curl configuration.
+//! Streamable HTTP for bounded probes and mediated calls. Never follow redirects
+//! or load user curl configuration. Credentials pass only through private stdin.
 use crate::Result;
 use hyper::Uri;
 use serde_json::{Value, json};
@@ -77,8 +77,11 @@ pub(super) fn valid(url: &str) -> bool {
     scheme == "https" || (scheme == "http" && local)
 }
 
-struct Probe<'a> {
+pub(crate) struct Probe<'a> {
     url: &'a str,
+    headers: &'a super::params::Pairs,
+    legacy: bool,
+    stream: Option<super::sse::Stream>,
     session: Option<String>,
     version: Option<String>,
 }
@@ -162,12 +165,53 @@ async fn receive(
     }
 }
 
-impl Probe<'_> {
+impl<'a> Probe<'a> {
+    pub(crate) fn connect(url: &'a str, headers: &'a super::params::Pairs, legacy: bool) -> Self {
+        Self {
+            url,
+            headers,
+            legacy,
+            stream: None,
+            session: None,
+            version: None,
+        }
+    }
+    pub(crate) async fn exchange(&mut self, request: Value) -> Result<Value> {
+        let init = request["method"] == "initialize";
+        let result = self.send(Some(request)).await?;
+        if init {
+            let version = result["result"]["protocolVersion"]
+                .as_str()
+                .filter(|s| s.len() <= 24 && s.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
+                .ok_or("protocol")?;
+            self.version = Some(version.into());
+        }
+        Ok(result)
+    }
+
     async fn send(&mut self, message: Option<Value>) -> Result<Value> {
+        if self.legacy {
+            let Some(row) = message else {
+                self.stream = None;
+                return Ok(Value::Null);
+            };
+            if self.stream.is_none() {
+                self.stream = Some(super::sse::Stream::open(self.url, self.headers).await?);
+            }
+            return self
+                .stream
+                .as_mut()
+                .ok_or("CUSTOM_HTTP")?
+                .send(self.headers, &row)
+                .await;
+        }
         let id = message.as_ref().and_then(|v| v["id"].as_u64());
         // Secrets issued by the server and pagination cursors stay on the
         // private stdin pipe, never in argv, logs, error messages or the room.
         let mut config = format!("url = {}\n", json!(self.url));
+        for (key, value) in self.headers {
+            config.push_str(&format!("header = {}\n", json!(format!("{key}: {value}"))));
+        }
         for (key, value) in [
             ("Mcp-Session-Id", &self.session),
             ("MCP-Protocol-Version", &self.version),
@@ -176,7 +220,7 @@ impl Probe<'_> {
                 config.push_str(&format!("header = {}\n", json!(format!("{key}: {value}"))));
             }
         }
-        if let Some(message) = message {
+        if let Some(message) = &message {
             config.push_str(&format!("data-binary = {}\n", json!(message.to_string())));
         } else {
             config.push_str("request = DELETE\n");
@@ -191,7 +235,14 @@ impl Probe<'_> {
                 "--globoff",
                 "--include",
                 "--max-time",
-                "15",
+                if message
+                    .as_ref()
+                    .is_some_and(|m| m["method"] == "tools/call")
+                {
+                    "180"
+                } else {
+                    "15"
+                },
                 "--proto",
                 "=http,https",
                 "--noproxy",
@@ -308,15 +359,15 @@ impl Probe<'_> {
     }
 }
 
-pub(crate) async fn diagnose(url: &str) -> Result<Value> {
+pub(crate) async fn diagnose(
+    url: &str,
+    headers: &super::params::Pairs,
+    legacy: bool,
+) -> Result<Value> {
     if !valid(url) {
         return Err("CUSTOM_URL");
     }
-    let mut probe = Probe {
-        url,
-        session: None,
-        version: None,
-    };
+    let mut probe = Probe::connect(url, headers, legacy);
     let outcome = timeout(Duration::from_secs(15), probe.check()).await;
     if probe.session.is_some() {
         let _ = timeout(Duration::from_millis(1500), probe.send(None)).await;

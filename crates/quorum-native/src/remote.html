@@ -9,15 +9,24 @@
   <script src="/remote.js" type="module"></script>
 </head>
 <body>
-  <header><strong>Quorum</strong><span>원격 접속</span><button id="logout" hidden>연결 해제</button></header>
+  <header>
+    <strong>Quorum</strong><span id="device-info">원격 접속</span>
+    <button id="logout" hidden>연결 해제</button>
+    <nav id="switcher" aria-label="연결한 세션" hidden>
+      <select id="sessions" aria-label="연결한 세션 선택"></select>
+      <button id="add">세션 추가</button>
+      <button id="studio" hidden>전체 앱 열기</button>
+    </nav>
+    <small id="studio-status" role="status" hidden></small>
+  </header>
   <main>
-    <form id="pair">
+    <form id="pair" hidden>
       <h1>공유한 세션 열기</h1>
-      <p>쿠우룸의 원격 접속 화면에 표시된 일회용 코드를 입력하세요.</p>
-      <label>기기 이름<input id="device" required maxlength="48" autocomplete="off" placeholder="예) 내 휴대폰"></label>
+      <p>Mac의 Quorum 원격 접속 화면에서 발급한 일회용 코드를 입력하세요.</p>
+      <label>기기 이름(선택)<input id="device" maxlength="48" autocomplete="off" placeholder="예) 내 휴대폰"></label>
       <label>연결 코드<input id="code" required maxlength="16" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX"></label>
       <button type="submit">세션 연결</button>
-      <small>이 탭에서 최대 12시간 동안 연결됩니다.</small>
+      <small>개인 기기에서만 연결하세요. 각 세션의 연결은 180일간 유지되며 해당 세션에 접속하면 하루에 한 번 갱신됩니다.</small>
     </form>
     <section id="session" hidden>
       <h1 id="name"></h1>

@@ -1,0 +1,280 @@
+//! Installed host only. Notification preferences are never imported from a
+//! room, and a legacy osNotify boolean is not native delivery consent.
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+
+static PREFERENCES: OnceLock<PathBuf> = OnceLock::new();
+const DEDUPE: Duration = Duration::from_secs(3);
+
+pub(crate) fn enable_notifications(root: &Path, port: u16) {
+    if cfg!(all(target_os = "macos", not(test)))
+        && port != 0
+        && std::env::var("QUORUM_NO_OS_NOTIFY").as_deref() != Ok("1")
+        && std::env::var("NODE_ENV").as_deref() != Ok("test")
+        && std::env::var("PORT").as_deref() != Ok("0")
+    {
+        let _ = PREFERENCES.set(root.join("preferences.json"));
+    }
+}
+
+pub(crate) fn notifications_supported() -> bool {
+    PREFERENCES.get().is_some()
+}
+
+fn locale(prefs: &Value) -> Option<&'static str> {
+    if prefs["osNotify"] != true || prefs["nativeNotifyConsent"] != true {
+        return None;
+    }
+    Some(match prefs["locale"].as_str() {
+        Some("en") => "en",
+        Some("ko") => "ko",
+        _ if prefs["nativeNotifyLocale"] == "en" => "en",
+        _ => "ko",
+    })
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Kind {
+    Done,
+    Error,
+    Partial,
+    Question,
+    Approval,
+}
+
+fn finished(room: &Value) -> Option<Kind> {
+    let run = &room["nativeRun"];
+    if room["demo"] == true
+        || run["demo"] == true
+        || run["remote"] == true
+        || run["classic"] != true
+    {
+        return None;
+    }
+    let kind = match run["status"].as_str()? {
+        "done" => Kind::Done,
+        "failed" | "error" => Kind::Error,
+        "partial" => Kind::Partial,
+        _ => return None,
+    };
+    Some(if run["awaitingReply"] == true {
+        Kind::Question
+    } else {
+        kind
+    })
+}
+
+fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str) {
+    match (kind, lang) {
+        (Kind::Approval, "en") => (
+            "Approval needed",
+            "Review the tool request in the session.",
+            "Ping",
+        ),
+        (Kind::Approval, _) => (
+            "실행 승인 대기",
+            "세션에서 도구 실행 요청을 확인하세요.",
+            "Ping",
+        ),
+        (Kind::Done, "en") => ("Task complete", "The requested work is complete.", "Glass"),
+        (Kind::Question, "en") => (
+            "Reply needed",
+            "The coordinator is waiting for your reply.",
+            "Glass",
+        ),
+        (Kind::Error, "en") => (
+            "Task failed",
+            "Open the session to review the error.",
+            "Basso",
+        ),
+        (Kind::Partial, "en") => ("Review needed", "Some tasks are on hold.", "Ping"),
+        (Kind::Done, _) => ("작업 완료", "요청이 완료되었습니다.", "Glass"),
+        (Kind::Question, _) => (
+            "답변 대기",
+            "진행자가 사용자 확인을 기다리고 있습니다.",
+            "Glass",
+        ),
+        (Kind::Error, _) => ("실행 실패", "세션에서 오류 내용을 확인하세요.", "Basso"),
+        (Kind::Partial, _) => (
+            "확인 필요",
+            "일부 작업이 보류되었거나 확인이 필요합니다.",
+            "Ping",
+        ),
+    }
+}
+
+type Recent = VecDeque<(Instant, String, String, Kind)>;
+
+fn reserve(recent: &mut Recent, now: Instant, room: &str, run: &str, kind: Kind) -> bool {
+    recent.retain(|(at, ..)| now.saturating_duration_since(*at) < DEDUPE);
+    if recent
+        .iter()
+        .any(|(_, r, k, v)| r == room && k == run && *v == kind)
+    {
+        return false;
+    }
+    if recent.len() >= 100 {
+        recent.pop_front();
+    }
+    recent.push_back((now, room.to_owned(), run.to_owned(), kind));
+    true
+}
+
+fn subtitle(name: &str) -> String {
+    let clean = name
+        .replace(char::is_control, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return "Quorum".into();
+    }
+    clean.chars().take(80).collect()
+}
+
+// The program is constant. No room text, user messages, commands, tokens or
+// account information are interpolated into the script or its arguments.
+const SCRIPT: &str = r#"display notification (system attribute "QUORUM_NOTICE_BODY") with title (system attribute "QUORUM_NOTICE_TITLE") subtitle (system attribute "QUORUM_NOTICE_ROOM") sound name (system attribute "QUORUM_NOTICE_SOUND")
+"#;
+
+pub(crate) fn notify_finished(room: &Value) {
+    if let Some(kind) = finished(room) {
+        notify(room, kind);
+    }
+}
+
+pub(crate) fn notify_approval(room: &Value) {
+    let n = &room["nativeRun"];
+    if room["demo"] != true
+        && n["classic"] == true
+        && n["remote"] != true
+        && n["demo"] != true
+        && n["status"] == "running"
+    {
+        notify(room, Kind::Approval);
+    }
+}
+
+fn notify(room: &Value, kind: Kind) {
+    static RECENT: Mutex<Recent> = Mutex::new(VecDeque::new());
+    let Some(file) = PREFERENCES.get() else {
+        return;
+    };
+
+    let (Some(id), Some(run)) = (room["id"].as_str(), room["nativeRun"]["id"].as_str()) else {
+        return;
+    };
+    let name = subtitle(room["name"].as_str().unwrap_or_default());
+    let (id, run) = (id.to_owned(), run.to_owned());
+    tokio::spawn(async move {
+        let Ok(raw) = quorum_files::read_bounded(file, 65536) else {
+            return;
+        };
+        let Ok(prefs) = serde_json::from_str::<Value>(&raw) else {
+            return;
+        };
+        let Some(lang) = locale(&prefs) else { return };
+        if !RECENT
+            .lock()
+            .is_ok_and(|mut recent| reserve(&mut recent, Instant::now(), &id, &run, kind))
+        {
+            return;
+        }
+        let (title, body, sound) = content(kind, lang);
+        let send = async {
+            let mut child = Command::new("/usr/bin/osascript")
+                .arg("-")
+                .env_clear()
+                .env("QUORUM_NOTICE_BODY", body)
+                .env("QUORUM_NOTICE_TITLE", format!("Quorum · {title}"))
+                .env("QUORUM_NOTICE_ROOM", name)
+                .env("QUORUM_NOTICE_SOUND", sound)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .ok()?;
+            let mut input = child.stdin.take()?;
+            input.write_all(SCRIPT.as_bytes()).await.ok()?;
+            drop(input);
+            child.wait().await.ok()
+        };
+        let _ = timeout(Duration::from_secs(3), send).await;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_settings_cannot_enable_delivery() {
+        assert!(!notifications_supported());
+        for p in [
+            json!({}),
+            json!({"osNotify":true}),
+            json!({"osNotify":false,"nativeNotifyConsent":true}),
+            json!({"osNotify":true,"nativeNotifyConsent":"true"}),
+        ] {
+            assert_eq!(locale(&p), None);
+        }
+        let mut p = json!({"osNotify":true,"nativeNotifyConsent":true,"locale":"auto","nativeNotifyLocale":"en"});
+        assert_eq!(locale(&p), Some("en"));
+        p["locale"] = json!("ko");
+        assert_eq!(locale(&p), Some("ko"));
+        assert_eq!(content(Kind::Error, "ko").2, "Basso");
+        assert_eq!(content(Kind::Question, "en").0, "Reply needed");
+    }
+
+    #[test]
+    fn notifications_follow_committed_non_demo_terminal_runs_only() {
+        let mut room = json!({"name":"example","nativeRun":{"classic":true}});
+        for (status, kind) in [
+            ("running", None),
+            ("stopped", None),
+            ("failed", Some(Kind::Error)),
+            ("partial", Some(Kind::Partial)),
+            ("done", Some(Kind::Done)),
+        ] {
+            room["nativeRun"]["status"] = json!(status);
+            assert_eq!(finished(&room), kind);
+        }
+        room["nativeRun"]["awaitingReply"] = json!(true);
+        assert_eq!(finished(&room), Some(Kind::Question));
+        room["demo"] = json!(true);
+        assert_eq!(finished(&room), None);
+        room["demo"] = json!(false);
+        room["nativeRun"]["remote"] = json!(true);
+        assert_eq!(finished(&room), None);
+        assert_eq!(subtitle("  예시\n room\0 "), "예시 room");
+        assert_eq!(subtitle(&"가".repeat(100)).chars().count(), 80);
+        assert!(!SCRIPT.contains("예시"));
+    }
+
+    #[test]
+    fn duplicate_window_is_per_room_run_and_kind() {
+        let mut recent = Recent::new();
+        let t = Instant::now();
+        assert!(reserve(&mut recent, t, "r", "one", Kind::Done));
+        assert!(reserve(&mut recent, t, "other", "one", Kind::Done));
+        assert!(reserve(&mut recent, t, "r", "two", Kind::Done));
+        assert!(reserve(&mut recent, t, "r", "one", Kind::Error));
+        assert!(!reserve(
+            &mut recent,
+            t + Duration::from_millis(2999),
+            "r",
+            "one",
+            Kind::Done
+        ));
+        assert!(reserve(&mut recent, t + DEDUPE, "r", "one", Kind::Done));
+    }
+}

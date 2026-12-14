@@ -5,13 +5,23 @@
 * { box-sizing:border-box }
 [hidden] { display:none }
 body { margin:auto; max-width:780px; display:flex; flex-direction:column; min-height:100dvh; color:var(--ink); background:var(--paper); font:16px/1.6 system-ui,sans-serif; overflow-wrap:anywhere }
-header { position:sticky; top:0; padding:14px 20px; display:flex; align-items:center; gap:12px; background:var(--paper); border-bottom:1px solid var(--line); z-index:1 }
+header { position:sticky; top:0; padding:14px 20px; display:flex; flex-wrap:wrap; align-items:center; gap:12px; background:var(--paper); border-bottom:1px solid var(--line); z-index:1 }
+#device-info { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#switcher { display:flex; width:100%; align-items:center; gap:10px }
+#sessions { min-width:0; flex:1 }
+#add, #studio { font-size:14px; padding:6px 10px; white-space:nowrap }
+#studio-status { width:100% }
+@media(max-width:460px) {
+  #switcher { flex-wrap:wrap }
+  #sessions { flex-basis:100% }
+  #add, #studio { flex:1 }
+}
 header strong { font-size:20px; letter-spacing:-.6px }
 header span,small,#progress,#access { color:var(--muted); font-size:14px }
 main { flex:1; padding:20px; min-width:0 }
 h1 { margin:0; font-size:23px; line-height:1.4; letter-spacing:-.6px }
 #pair { max-width:390px; margin:8vh auto 0; display:grid; gap:18px }
-#pair[hidden] { display:none }
+#pair[hidden], #switcher[hidden] { display:none }
 #pair p, #access { margin:0 0 12px; color:var(--muted) }
 #pair label { font-size:14px; font-weight:600 }
 button,input,textarea,select { font:inherit; color:inherit; background:var(--box); border-radius:12px; border:1px solid var(--line); padding:10px 14px; min-height:44px }

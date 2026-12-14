@@ -697,7 +697,7 @@ test('private remote endpoint restricts pairing, rooms, media and message grants
   const visible=await attach(roomId);
   await until(r=>r.run?.status==='done');
   const result=await remote('start',{confirmed:true});
-  const host='mac.mock.ts.net:8444';
+  const host='mac.mock.ts.net';
   assert.equal(result.url,'https://'+host);
   const target=readFileSync(join(dir,'fake-target'),'utf8');
   const device=(path,token='',body,extra={})=>new Promise((resolve,reject)=>{
@@ -729,7 +729,10 @@ test('private remote endpoint restricts pairing, rooms, media and message grants
   const localCalls=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n')
     .map(line=>JSON.parse(line)).filter(c=>c.provider).slice(-3);
   assert.ok(localCalls.every(call=>call.profile.endsWith(profile.id)));
-  assert.ok(localCalls[1].args.includes('mcp__local_tools__*'));
+  assert.deepEqual(localCalls.map(call=>call.args.includes('mcp__local_tools__*')),[false,true,false]);
+  const config=JSON.parse(localCalls[1].args[localCalls[1].args.indexOf('--mcp-config')+1]);
+  assert.deepEqual(Object.keys(config.mcpServers),['local_tools']);
+  assert.equal(config.mcpServers.local_tools.command,join(dir,'codex'));
   const invite=await remote('pair',{roomId});
   assert.equal(invite.link,result.url+'/#'+invite.code);
   assert.ok(invite.pairExpiresIn>0);

@@ -1,0 +1,509 @@
+//! Active turns share a sweep cadence. A silent work-step timeout is
+//! separate from transport failures and never interrupts sibling turns.
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{collections::VecDeque, future::Future, sync::Mutex, time::Duration};
+use tokio::{
+    sync::watch,
+    time::{Instant, Interval, MissedTickBehavior, interval_at},
+};
+
+const CHECK: Duration = Duration::from_secs(15);
+const WARN: Duration = Duration::from_secs(90);
+const STALL: Duration = Duration::from_secs(240);
+
+#[derive(Clone, Copy)]
+struct Beat {
+    at: Instant,
+    note: &'static str,
+    paused: bool,
+    awaiting_first: bool,
+}
+
+impl Beat {
+    fn status(self, now: Instant) -> &'static str {
+        if self.paused {
+            ""
+        } else if now >= self.at + STALL {
+            "stalled"
+        } else if now >= self.at + WARN {
+            "delayed"
+        } else {
+            ""
+        }
+    }
+}
+
+fn timer(first: Instant) -> Interval {
+    let mut ticks = interval_at(first, CHECK);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    ticks
+}
+
+struct Stats {
+    active: usize,
+    first_sweep: Option<Instant>,
+    warnings: u64,
+    stalls: u64,
+    recent: VecDeque<Value>,
+}
+
+static STATS: Mutex<Stats> = Mutex::new(Stats {
+    active: 0,
+    first_sweep: None,
+    warnings: 0,
+    stalls: 0,
+    recent: VecDeque::new(),
+});
+
+pub fn stats() -> Value {
+    let s = STATS.lock().unwrap_or_else(|e| e.into_inner());
+    json!({"warnAfterMs":WARN.as_millis(),"stallAfterMs":STALL.as_millis(),
+        "activeTurns":s.active,"warnings":s.warnings,"stalls":s.stalls,"recentIncidents":s.recent})
+}
+
+struct Active;
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut stats = STATS.lock().unwrap_or_else(|e| e.into_inner());
+        stats.active -= 1;
+        if stats.active == 0 {
+            stats.first_sweep = None;
+        }
+    }
+}
+
+pub struct TurnWatch {
+    delivery_started: AtomicBool,
+    tool_started: AtomicBool,
+    beat: watch::Sender<Beat>,
+    stall: tokio::sync::Notify,
+    meta: Value,
+}
+
+impl TurnWatch {
+    pub fn new(room: &str, agent: &str, stage: &str, key: &str) -> Self {
+        let (beat, _) = watch::channel(Beat {
+            at: Instant::now(),
+            note: "",
+            paused: false,
+            awaiting_first: false,
+        });
+        Self {
+            delivery_started: AtomicBool::new(false),
+            tool_started: AtomicBool::new(false),
+            beat,
+            stall: tokio::sync::Notify::new(),
+            meta: json!({"roomId":room,"agent":agent,"stage":stage,"turnKey":key}),
+        }
+    }
+
+    // Close before the first prompt byte, not after a successful write.
+    // An interrupted pipe may already have delivered the entire request.
+    pub fn close_retry_window(&self) {
+        self.delivery_started.store(true, Ordering::Release);
+    }
+
+    /// Start the first-response clock only after a complete prompt write.
+    /// A partial write, EOF or arbitrary provider error never fires this path.
+    pub fn prompt_sent(&self) {
+        self.beat.send_modify(|b| {
+            b.at = Instant::now();
+            b.awaiting_first = b.note.is_empty() && !b.paused;
+        });
+    }
+
+    pub fn silent_stall(&self) -> bool {
+        let b = *self.beat.borrow();
+        b.awaiting_first && self.can_continue_quota() && b.status(Instant::now()) == "stalled"
+    }
+
+    /// Only the host can opt an eligible workflow step in at sweep time.
+    pub fn interrupt_silent_step(&self) {
+        if self.silent_stall() {
+            self.stall.notify_one();
+        }
+    }
+
+    pub async fn silent_interruption(&self) {
+        loop {
+            self.stall.notified().await;
+            if self.silent_stall() {
+                return;
+            }
+        }
+    }
+
+    pub fn tool_started(&self) {
+        self.close_retry_window();
+        self.tool_started.store(true, Ordering::Release);
+    }
+
+    pub fn can_continue_quota(&self) -> bool {
+        self.delivery_started.load(Ordering::Acquire) && !self.tool_started.load(Ordering::Acquire)
+    }
+
+    pub fn can_reconnect(&self, reason: &str) -> bool {
+        let beat = *self.beat.borrow();
+        !self.delivery_started.load(Ordering::Acquire)
+            && !beat.paused
+            && beat.note.is_empty()
+            && match reason {
+                "DISCONNECTED" | "CLI_START" | "CLI_MISSING" | "QUOTA_LIMIT" => true,
+                "TIMEOUT" => beat.at.elapsed() >= STALL,
+                _ => false,
+            }
+    }
+
+    /// Approval wait is human time. Resume with a fresh silence budget.
+    pub fn pause(&self, paused: bool) {
+        self.beat.send_if_modified(|beat| {
+            if paused == beat.paused {
+                return false;
+            }
+            beat.paused = paused;
+            beat.awaiting_first = false;
+            beat.at = Instant::now();
+            true
+        });
+    }
+
+    /// Ignore usage notifications, keepalives and traffic from another thread.
+    /// Only fixed event classes are retained. Never copy the CLI payload.
+    pub fn observe(&self, agent: &str, session: Option<&str>, row: &Value) {
+        let p = &row["params"];
+        let note = match agent {
+            "anti"
+                if row["method"] == "session/update"
+                    && session.is_some()
+                    && p["sessionId"].as_str() == session =>
+            {
+                match p["update"]["sessionUpdate"].as_str() {
+                    Some("agent_message_chunk" | "agent_thought_chunk") => "message",
+                    Some("tool_call" | "tool_call_update") => "tool",
+                    Some("plan") => "plan",
+                    _ => return,
+                }
+            }
+            "codex" if session.is_some() && p["threadId"].as_str() == session => {
+                match row["method"].as_str() {
+                    Some("turn/started" | "item/started" | "item/completed") => "item",
+                    Some(
+                        "item/agentMessage/delta"
+                        | "item/reasoning/summaryTextDelta"
+                        | "item/reasoning/textDelta"
+                        | "item/reasoning/summaryPartAdded",
+                    ) => "message",
+                    Some(
+                        "item/commandExecution/outputDelta"
+                        | "item/fileChange/outputDelta"
+                        | "item/mcpToolCall/progress"
+                        | "turn/diff/updated",
+                    ) => "tool",
+                    Some("turn/plan/updated" | "item/plan/delta") => "plan",
+                    _ => return,
+                }
+            }
+            "claude"
+                if session.is_none()
+                    || row["session_id"].is_null()
+                    || row["session_id"].as_str() == session =>
+            {
+                match row["type"].as_str() {
+                    Some("assistant" | "result") => "message",
+                    Some("stream_event")
+                        if matches!(
+                            row["event"]["type"].as_str(),
+                            Some(
+                                "content_block_start"
+                                    | "content_block_delta"
+                                    | "content_block_stop"
+                                    | "message_start"
+                                    | "message_delta"
+                                    | "message_stop"
+                            )
+                        ) =>
+                    {
+                        "message"
+                    }
+                    Some("tool_progress") => "tool",
+                    Some("system")
+                        if matches!(
+                            row["subtype"].as_str(),
+                            Some("init" | "task_started" | "task_progress")
+                        ) =>
+                    {
+                        "item"
+                    }
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        if note == "tool"
+            || (agent == "codex"
+                && matches!(
+                    p["item"]["type"].as_str(),
+                    Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall")
+                ))
+            || (agent == "claude"
+                && (row["event"]["content_block"]["type"] == "tool_use"
+                    || row["message"]["content"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|b| b["type"] == "tool_use"))))
+        {
+            self.tool_started();
+        }
+        self.beat.send_modify(|b| {
+            b.at = Instant::now();
+            b.note = note;
+            // CLI initialization announces the session, not an answer.
+            b.awaiting_first &= (agent == "codex" && row["method"] == "turn/started")
+                || (agent == "claude" && row["type"] == "system" && row["subtype"] == "init");
+        });
+    }
+
+    fn incident(&self, health: &str, beat: Beat, timestamp: String) {
+        let mut row = self.meta.clone();
+        let mut stats = STATS.lock().unwrap_or_else(|e| e.into_inner());
+        row["level"] = if health == "stalled" {
+            stats.stalls += 1;
+            json!("stall")
+        } else {
+            stats.warnings += 1;
+            json!("warn")
+        };
+        row["silenceMs"] = json!(beat.at.elapsed().as_millis());
+        row["note"] = json!(beat.note);
+        row["at"] = json!(timestamp);
+        stats.recent.push_back(row);
+        if stats.recent.len() > 30 {
+            stats.recent.pop_front();
+        }
+    }
+
+    pub async fn monitor<F: Future>(
+        &self,
+        run: F,
+        timestamp: fn() -> String,
+        on_change: impl FnMut(&'static str),
+    ) -> F::Output {
+        let first = {
+            let mut stats = STATS.lock().unwrap_or_else(|e| e.into_inner());
+            stats.active += 1;
+            *stats
+                .first_sweep
+                .get_or_insert_with(|| Instant::now() + CHECK)
+        };
+        let _active = Active;
+        self.monitor_ticks(run, timestamp, on_change, timer(first))
+            .await
+    }
+
+    async fn monitor_ticks<F: Future>(
+        &self,
+        run: F,
+        timestamp: fn() -> String,
+        mut on_change: impl FnMut(&'static str),
+        mut ticks: Interval,
+    ) -> F::Output {
+        let mut beats = self.beat.subscribe();
+        tokio::pin!(run);
+        let mut previous = "";
+        loop {
+            tokio::select! {
+                biased;
+                output = &mut run => {
+                    if !previous.is_empty() { on_change(""); }
+                    return output;
+                },
+                _ = beats.changed() => {
+                    // Activity or a permission wait clears a stale warning
+                    // immediately. Only a sweep can raise a new warning.
+                    if !previous.is_empty() {
+                        previous = "";
+                        on_change("");
+                    }
+                },
+                _ = ticks.tick() => {
+                    let beat = *beats.borrow_and_update();
+                    let health = beat.status(Instant::now());
+                    if previous != health {
+                        previous = health;
+                        if !health.is_empty() {
+                            self.incident(health, beat, timestamp());
+                        }
+                        on_change(health);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_recovery_stops_before_the_first_prompt_byte() {
+        let watch = TurnWatch::new("r", "codex", "work", "t");
+        assert!(watch.can_reconnect("DISCONNECTED"));
+        assert!(!watch.can_reconnect("TIMEOUT"));
+        assert!(!watch.can_reconnect("PERMISSION_REQUIRED"));
+        watch.beat.send_modify(|b| b.at = Instant::now() - STALL);
+        assert!(watch.can_reconnect("TIMEOUT"));
+        watch.close_retry_window();
+        assert!(watch.can_continue_quota());
+        watch.tool_started();
+        assert!(!watch.can_continue_quota());
+        for reason in ["DISCONNECTED", "TIMEOUT", "QUOTA_LIMIT", "CLI_START"] {
+            assert!(!watch.can_reconnect(reason));
+        }
+    }
+
+    #[test]
+    fn only_silence_after_a_complete_write_allows_one_scoped_interruption() {
+        for (agent, init, output) in [
+            (
+                "codex",
+                json!({"method":"turn/started","params":{"threadId":"s"}}),
+                json!({"method":"item/agentMessage/delta","params":{"threadId":"s"}}),
+            ),
+            (
+                "claude",
+                json!({"type":"system","subtype":"init"}),
+                json!({"type":"assistant"}),
+            ),
+            (
+                "anti",
+                json!({}),
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"plan"}}}),
+            ),
+        ] {
+            let watch = TurnWatch::new("r", agent, "work", "t");
+            let age = || watch.beat.send_modify(|b| b.at = Instant::now() - STALL);
+            watch.close_retry_window();
+            age();
+            assert!(!watch.silent_stall());
+            watch.prompt_sent();
+            watch.observe(agent, Some("s"), &init);
+            assert!(!watch.silent_stall());
+            age();
+            assert!(watch.silent_stall());
+            assert!(!watch.can_reconnect("DISCONNECTED"));
+            watch.observe(agent, Some("s"), &output);
+            watch.observe(agent, Some("s"), &init);
+            age();
+            assert!(!watch.silent_stall());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scoped_interruption_rechecks_the_live_turn_before_signalling() {
+        let watch = TurnWatch::new("r", "codex", "work", "t");
+        watch.close_retry_window();
+        watch.prompt_sent();
+        watch.beat.send_modify(|b| b.at = Instant::now() - STALL);
+        watch.interrupt_silent_step();
+        tokio::time::timeout(Duration::from_secs(1), watch.silent_interruption())
+            .await
+            .unwrap();
+        watch.interrupt_silent_step();
+        watch.tool_started();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(2), watch.silent_interruption())
+                .await
+                .is_err()
+        );
+        watch.pause(true);
+        watch.pause(false);
+        assert!(!watch.beat.borrow().awaiting_first);
+    }
+
+    #[test]
+    fn thresholds_pause_and_resume() {
+        let watch = TurnWatch::new("r", "codex", "work", "t");
+        let beat = *watch.beat.borrow();
+        assert_eq!(beat.status(beat.at + WARN - Duration::from_millis(1)), "");
+        assert_eq!(beat.status(beat.at + WARN), "delayed");
+        assert_eq!(beat.status(beat.at + STALL), "stalled");
+        watch.pause(true);
+        assert_eq!(watch.beat.borrow().status(beat.at + STALL), "");
+        watch.pause(false);
+        let reset = *watch.beat.borrow();
+        assert_eq!(reset.status(reset.at), "");
+    }
+
+    #[test]
+    fn only_session_activity_resets_silence() {
+        for (agent, valid, noise) in [
+            (
+                "codex",
+                json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"s"}}),
+                json!({"method":"thread/tokenUsage/updated","params":{"threadId":"s"}}),
+            ),
+            (
+                "anti",
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"plan"}}}),
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}}),
+            ),
+            (
+                "claude",
+                json!({"type":"stream_event","session_id":"s","event":{"type":"content_block_delta"}}),
+                json!({"type":"stream_event","session_id":"s","event":{"type":"ping"}}),
+            ),
+        ] {
+            let watch = TurnWatch::new("r", agent, "work", "t");
+            watch.observe(agent, Some("s"), &noise);
+            watch.observe(agent, Some("other"), &valid);
+            assert_eq!(watch.beat.borrow().note, "");
+            watch.observe(agent, Some("s"), &valid);
+            assert!(!watch.beat.borrow().note.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn monitor_recovers_without_restarting_the_turn() {
+        let watch = TurnWatch::new("room", "codex", "work", "test-monitor");
+        let regular = timer(Instant::now() + CHECK);
+        assert_eq!(regular.period(), Duration::from_secs(15));
+        assert_eq!(regular.missed_tick_behavior(), MissedTickBehavior::Skip);
+        assert_eq!(WARN, Duration::from_secs(90));
+        assert_eq!(STALL, Duration::from_secs(240));
+        watch.beat.send_modify(|b| b.at = Instant::now() - WARN);
+        // Accelerate the clock of the sweep alone. Changing the age silently
+        // simulates continued silence, without issuing an artificial heartbeat.
+        let ticks = interval_at(Instant::now(), Duration::from_millis(1));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let turn = async {
+            assert_eq!(rx.recv().await, Some("delayed"));
+            watch.beat.send_if_modified(|b| {
+                b.at = Instant::now() - STALL;
+                false
+            });
+            assert_eq!(rx.recv().await, Some("stalled"));
+            watch.observe(
+                "codex",
+                Some("s"),
+                &json!({"method":"item/started","params":{"threadId":"s","secret":"hidden"}}),
+            );
+            assert_eq!(rx.recv().await, Some(""));
+            7
+        };
+        let value = tokio::time::timeout(
+            Duration::from_secs(2),
+            watch.monitor_ticks(turn, String::new, |health| tx.send(health).unwrap(), ticks),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, 7);
+        assert!(!stats().to_string().contains("hidden"));
+        assert_eq!(
+            watch.monitor(async { 42 }, String::new, |_| panic!()).await,
+            42
+        );
+        assert_eq!(stats()["activeTurns"], 0);
+    }
+}

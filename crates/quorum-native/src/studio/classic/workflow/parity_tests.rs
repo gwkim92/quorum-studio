@@ -1,0 +1,267 @@
+use super::*;
+
+fn room() -> Value {
+    json!({"id":"r","coordinator":"codex","workspace":"/project","messages":[],"history":[],"tasks":[{"id":"task","agent":"claude","title":"수정","messages":[],"status":"done"}]})
+}
+
+fn turn(r: &mut Value, text: &str) -> Value {
+    let body = json!({"text":text,"mode":"auto"});
+    let project = Path::new("/project");
+    let mut n = prepare(r, &body, true, project).unwrap();
+    automatic_turn::arm(r, &mut n, &body, true, project).unwrap();
+    n["id"] = json!(uuid());
+    n["status"] = json!("running");
+    let mut m = message("user", text);
+    m["runId"] = n["id"].clone();
+    array(&mut r["messages"]).unwrap().push(m);
+    r["nativeRun"] = n.clone();
+    n
+}
+fn ensure_strict(v: &Value) {
+    if v["type"] == "object" {
+        assert_eq!(v["additionalProperties"], false);
+        let properties = v["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), rows(&v["required"]).len());
+        for (key, schema) in properties {
+            assert!(rows(&v["required"]).contains(&json!(key)));
+            ensure_strict(schema);
+        }
+    }
+    if v["type"] == "array" {
+        ensure_strict(&v["items"]);
+    }
+}
+
+#[test]
+fn all_nine_coordinator_actions_validate_before_scheduling() {
+    let item = json!({"agent":"codex","stepId":"change","phase":"implement","title":"수정","instruction":"문서 변경","dependsOn":[],"computerUse":false});
+    for (action, mode) in [
+        ("answer", "discuss"),
+        ("ask", "discuss"),
+        ("consult", "discuss"),
+        ("team", "team"),
+        ("consensus", "consensus"),
+        ("work", "work"),
+        ("plan", "plan"),
+        ("approve", "work"),
+        ("resume", "discuss"),
+    ] {
+        let mut r = room();
+        if action == "approve" {
+            r["plan"] = json!({"id":"p","workspace":"/project","request":"문서 수정","status":"pending","tasks":[{"agent":"codex","id":"a","stepId":"edit","title":"문서 수정","instruction":"문서 수정","write":true,"dependsOn":[]}]});
+        }
+        let n = turn(
+            &mut r,
+            if action == "approve" {
+                "승인"
+            } else {
+                "문서를 수정해줘"
+            },
+        );
+        assert_eq!(n["steps"][0]["role"], "decide");
+        assert_eq!(n["steps"][0]["write"], false);
+        ensure_strict(&reply::schema(&n, &n["steps"][0]).unwrap());
+        let d = json!({"action":action,"message":"답변","tasks":[item],"consultations":[{"agent":"claude","question":"변경 범위는?"}],"questions":["어떤 문서인가요?"],"questionOptions":[["A","B"]],"taskId":"task","planTaskIds":["a"],"write":false,"computerUse":false});
+        decision(&mut r, 0, &d.to_string(), None).unwrap();
+        let n = &r["nativeRun"];
+        assert_eq!(n["action"], action, "{n}");
+        assert_eq!(n["mode"], mode);
+        assert_eq!(n["write"], matches!(action, "team" | "work" | "approve"));
+        if action == "ask" {
+            assert_eq!(n["awaitingReply"], true);
+        }
+        if action == "plan" {
+            assert_eq!(r["plan"]["status"], "pending");
+        }
+        if action == "approve" {
+            assert_eq!(r["plan"]["status"], "approved");
+        }
+        if action == "resume" {
+            assert_eq!(r["tasks"][0]["messages"][0]["taskId"], "task");
+        }
+        coordinator::ready(rows(&n["steps"])).unwrap();
+    }
+}
+
+#[test]
+fn no_forged_authority_or_pending_transfer_approval() {
+    for text in ["문서를 수정하지 마", "수정해도 될까요?", "검토만 해줘"] {
+        let mut r = room();
+        let n = turn(&mut r, text);
+        assert!(!automatic_turn::offered(&n).contains(&"work"));
+        decision(&mut r,0,r#"{"action":"work","message":"응답","tasks":[{"agent":"claude","stepId":"q","title":"실행","instruction":"실행","write":true}]}"#,None).unwrap();
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert_eq!(rows(&r["tasks"]).len(), 1);
+    }
+    let mut r = room();
+    r["plan"] = json!({"id":"pending","workspace":"/project","transfer":{},"status":"pending"});
+    let n = turn(&mut r, "승인");
+    assert!(!automatic_turn::offered(&n).contains(&"approve"));
+}
+
+#[test]
+fn tags_preserve_choices_and_peer_context_and_blocked_capability() {
+    let mut r = room();
+    turn(&mut r, "일정을 정하자");
+    decision(
+        &mut r,
+        0,
+        r#"자문하겠습니다.
+HABLYU_DECISION {"action":"consult","consultations":[{"agent":"claude","question":"일정은?"}]}"#,
+        None,
+    )
+    .unwrap();
+    let mut answer = message("claude", "화요일에 가능합니다.");
+    answer["nativeStep"] = json!("consult-claude");
+    record_output(&mut r, 0, answer).unwrap();
+    r["nativeRun"]["steps"][0]["status"] = json!("done");
+    let conclude = message(
+        "codex",
+        r#"일정을 선택하세요.
+HABLYU_QUESTIONS [{"question":"어느 요일인가요?","options":["화","화","수","목","금"]}]"#,
+    );
+    record_output(&mut r, 1, conclude).unwrap();
+    let last = rows(&r["messages"]).last().unwrap();
+    assert_eq!(last["questionOptions"], json!([["화", "수", "목"]]));
+    assert_eq!(last["reviewedBy"], json!(["claude"]));
+    let next = turn(&mut r, "화요일");
+    let carried = context(&r, &next["steps"][0], String::new());
+    assert!(carried.contains("화요일에 가능합니다."));
+    assert!(carried.contains("어느 요일인가요?"));
+    let n = prepare(
+        &r,
+        &json!({"mode":"work","taskId":"task","text":"내용 수정"}),
+        true,
+        Path::new("/project"),
+    )
+    .unwrap();
+    r["nativeRun"] = n;
+    let held = message(
+        "claude",
+        "테스트 권한이 필요합니다.\nHABLYU_RESULT blocked permission testShell",
+    );
+    record_output(&mut r, 0, held).unwrap();
+    assert_eq!(result_error(&r, 0), Some("TASK_BLOCKED"));
+    r["nativeRun"]["status"] = json!("failed");
+    r["nativeRun"]["steps"][0]["status"] = json!("failed");
+    r["nativeRun"]["error"] = json!("TASK_BLOCKED");
+    sync(&mut r).unwrap();
+    let t = &r["tasks"][0];
+    assert_eq!(t["status"], "blocked");
+    assert_eq!(t["blockedNeed"], "testShell");
+    let mut n = r["nativeRun"].clone();
+    assert_eq!(
+        renew_task_access(&r, &mut n, t, Path::new("/project"), false),
+        Err("RETRY_GRANT")
+    );
+    r["nativeClassicAccess"] =
+        json!({"workspace":"/project","roomId":"r","fullAccess":true,"allowTestShell":true});
+    renew_task_access(&r, &mut n, &r["tasks"][0], Path::new("/project"), false).unwrap();
+    r["nativeRun"] = n;
+    let mut st = r["nativeRun"]["steps"][0].clone();
+    assert_eq!(
+        step_access(&r, &st, Path::new("/project"), true),
+        (false, true)
+    );
+    st["taskId"] = json!("different");
+    assert_eq!(
+        step_access(&r, &st, Path::new("/project"), true),
+        (false, false)
+    );
+}
+
+#[test]
+fn steering_and_repairs_are_bounded_and_recheck_edits() {
+    let mut n = json!({"coordinator":"codex","mode":"work","pool":["codex","claude"],"write":true,"steps":[
+        {"stepId":"work","agent":"codex","write":true,"role":"work","status":"done","dependsOn":[]},
+        {"stepId":"review","agent":"claude","write":false,"role":"review","status":"running","dependsOn":["work"]}]});
+    for i in 0..2 {
+        assert!(quality_repair(&mut n, 1 + i).unwrap());
+        assert_eq!(
+            n["steps"][1 + i]["agent"],
+            if i == 0 { "codex" } else { "claude" }
+        );
+        n["steps"][1 + i]["status"] = json!("done");
+    }
+    assert!(!quality_repair(&mut n, 3).unwrap());
+    n["steps"][3]["status"] = json!("done");
+    n["steeringQueue"] = json!(["문서를 수정해줘"]);
+    assert!(follow_steering(&mut n).unwrap());
+    assert_eq!(n["steps"][4]["write"], true);
+    assert_eq!(n["steps"][5]["role"], "review");
+    n["steeringQueue"] = json!(["고치지 말고 검토만 해줘"]);
+    assert!(follow_steering(&mut n).unwrap());
+    assert_eq!(n["steps"][6]["write"], false);
+    assert!(!follow_steering(&mut n).unwrap());
+    assert_eq!(n["steerClosed"], true);
+    assert_eq!(
+        verification_verdict("버튼 2개가 잘립니다.\nSHIP_VERDICT FIX", true),
+        Some(false)
+    );
+    assert_eq!(
+        verification_verdict("테스트 실패\nVERIFY_VERDICT PASS", true),
+        None
+    );
+    assert_eq!(
+        verification_verdict("신규 검사 42건 통과\nREVIEW_VERDICT PASS", true),
+        Some(true)
+    );
+}
+
+#[test]
+fn node_plans_keep_the_verify_phase_and_ignore_no_missing_dependency() {
+    let task = json!({"stepId":"edit","agent":"codex","title":"수정","instruction":"문서를 수정하세요","phase":"implement","computerUse":false,"dependsOn":[]});
+    let check = json!({"stepId":"test","agent":"claude","title":"검증","instruction":"변경을 확인하세요","phase":"verify","computerUse":false,"dependsOn":["edit"]});
+    let agents = vec!["codex".into(), "claude".into()];
+    for text in [json!({"message":"수정하고 검증합니다.","tasks":[task,check],"questions":[],"questionOptions":[]}).to_string(),format!("계획입니다.\nHABLYU_TASKS {}",json!([task,check]))]{
+        let d=coordinator::decide(&text,&agents,true).unwrap();
+        assert!(!d.fallback);
+        assert_eq!(d.steps[0]["write"],true);
+        assert_eq!(d.steps[1]["role"],"review");
+        assert_eq!(d.steps[1]["write"],false);
+        assert_eq!(d.steps[1]["dependsOn"],json!(["edit"]));
+    }
+}
+
+#[test]
+fn approved_read_only_checks_keep_their_own_dependencies() {
+    let mut r = room();
+    let tasks = json!([
+        {"id":"a","stepId":"inspect","phase":"implement","agent":"codex","title":"조사","instruction":"현재 상태 확인","write":false},
+        {"id":"b","stepId":"logic","phase":"verify","agent":"claude","title":"논리","instruction":"논리 검증","dependsOn":["inspect"]},
+        {"id":"c","stepId":"docs","phase":"verify","agent":"anti","title":"문서","instruction":"문서 검증","dependsOn":[]}
+    ]);
+    r["plan"] =
+        json!({"id":"p","workspace":"/project","request":"검증","status":"pending","tasks":tasks});
+    let mut steps = selected(&r, &json!({"planId":"p","tasks":tasks})).unwrap();
+    verification_dependencies(&mut steps).unwrap();
+    assert_eq!(coordinator::ready(&steps).unwrap(), vec![0]);
+    assert_eq!(steps[1]["dependsOn"], json!(["inspect"]));
+    assert_eq!(steps[2]["dependsOn"], json!(["inspect"]));
+    steps[0]["status"] = json!("done");
+    assert_eq!(coordinator::ready(&steps).unwrap(), vec![1, 2]);
+    steps[2]["dependsOn"] = json!(["logic"]);
+    verification_dependencies(&mut steps).unwrap();
+    assert_eq!(coordinator::ready(&steps).unwrap(), vec![1]);
+    steps[2]["dependsOn"] = json!([]);
+    steps[0]["write"] = json!(true);
+    verification_dependencies(&mut steps).unwrap();
+    assert_eq!(steps[2]["dependsOn"], json!(["inspect", "logic"]));
+    assert_eq!(coordinator::ready(&steps).unwrap(), vec![1]);
+
+    turn(&mut r, "승인");
+    decision(
+        &mut r,
+        0,
+        r#"{"action":"approve","message":"진행","planTaskIds":["a","b","c"]}"#,
+        None,
+    )
+    .unwrap();
+    let n = &r["nativeRun"];
+    assert_eq!(n["action"], "approve");
+    assert_eq!(n["steps"][2]["dependsOn"], json!(["inspect"]));
+    assert_eq!(
+        r["tasks"].as_array().unwrap().last().unwrap()["dependsOn"],
+        json!(["inspect"])
+    );
+}

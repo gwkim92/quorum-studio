@@ -1,83 +1,91 @@
 // Isolated installed-mode regression tests. Use a temporary HOME, fake browser
 // credentials, blank stores, a private config directory and ephemeral ports.
 import assert from 'node:assert/strict';
-import {spawn, spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {once} from 'node:events';
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {fixture} from './rust-classic-fixture.mjs';
+import {chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
+import {request as httpRequest} from 'node:http';
 import {join} from 'node:path';
-import {createInterface} from 'node:readline';
 import test from 'node:test';
 import {binary} from './rust-native-fixture.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const save=(path,value)=>writeFileSync(path,JSON.stringify(value),{mode:0o600});
 
-function fixture(t){
-  const home=realpathSync(mkdtempSync(join(tmpdir(),'quorum-installed-')));
-  const dir=join(home,'private host');
-  const auth=join(dir,'local-auth.json');
-  const config=join(dir,'host.json');
-  const options={cwd:home,env:{HOME:home,PATH:home}};
-  const shutdown=new Set();
-  t.after(async()=>{
-    await Promise.all([...shutdown].map(close=>close()));
-    rmSync(home,{recursive:true,force:true});
+test('Chrome can open the installed app from a link without granting cross-site API access',async t=>{
+  const {start,token}=fixture(t);
+  const {address,request}=await start();
+  // Use HTTP directly because fetch supplies its own Sec-Fetch-Mode.
+  const nav={'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate','sec-fetch-dest':'document','sec-fetch-user':'?1'};
+  const send=(method,path,headers)=>new Promise((resolve,reject)=>{
+    const req=httpRequest(address,{path,method,headers,signal:AbortSignal.timeout(3000)},res=>{
+      let text='';
+      res.setEncoding('utf8');
+      res.on('data',chunk=>{text+=chunk;});
+      res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+      res.on('error',reject);
+    });
+    req.on('error',reject);
+    req.end();
   });
-  mkdirSync(dir,{mode:0o700});
-  const projects=[true,false].map((edits,i)=>{
-    const root=join(home,'workspace '+i);
-    mkdirSync(root,{mode:0o700});
-    const store=join(dir,'projects',hash(root));
-    mkdirSync(store,{recursive:true,mode:0o700});
-    const data={version:1,rooms:[],nativeProject:root};
-    save(join(store,'native-rooms.json'),{...data,checksum:hash(JSON.stringify(data))});
-    return {root,edits};
-  });
-  save(config,{port:0,projects});
-  const id=randomUUID(),secret=randomBytes(32).toString('base64url');
-  const token='qa1.'+id+'.'+secret;
-  const device={kind:'browser',id,tokenHash:hash(secret),ticketHash:hash(secret)};
-  save(auth,{version:1,devices:[device]});
+  const page=await send('GET','/',nav);
+  assert.equal(page.status,200);
+  assert.match(page.headers['content-type'],/^text\/html/u);
+  assert.match(page.headers['content-security-policy'],/frame-ancestors 'none'/u);
+  const {version,runtimeVersion}=await request('version',{key:null});
+  assert.match(version,/^[0-9a-f]{12}$/);
+  assert.match(runtimeVersion,/^quorum-native-.+\+[a-f0-9]{12}$/);
+  assert.ok(page.text.includes('src="/app.js?v='+version+'"'));
+  assert.equal((await send('GET','/pair',nav)).status,401);
+  assert.equal((await send('GET','/pair?code=deadbeefdead',nav)).status,401);
+  assert.equal((await send('GET','/pair',{...nav,'sec-fetch-dest':'iframe'})).status,403);
+  assert.equal((await send('GET','/app.js?v='+version,{'sec-fetch-site':'same-origin'})).status,200);
+  assert.ok(!page.text.includes(token));
+  const linked='/?room='+randomUUID()+'&run='+randomUUID();
+  assert.equal((await send('GET',linked,nav)).status,200);
+  assert.equal((await send('GET',linked,{...nav,'sec-fetch-user':'?0'})).status,200);
+  const inert=await send('GET',linked+'&qa=other',nav);
+  assert.equal(inert.status,200);
+  assert.equal(inert.text,page.text);
+  assert.equal((await send('GET','/?room=test',nav)).text,page.text);
+  for(const [method,path,extra] of [
+    ['GET','/api/projects',{'x-quorum-auth':token}],
+    ['GET','/api/version'],['GET','/api/local-auth/status'],['GET','/app.js'],
+    ['POST','/pair'],['POST','/'],['GET','/',{host:'outside.invalid'}],
+    ['GET','/',{origin:'https://outside.invalid'}],
+    ['GET','/',{'sec-fetch-dest':'iframe'}],
+    ['GET','/',{'sec-fetch-mode':'cors'}],
+    ['GET','/',{'sec-fetch-site':'unknown'}],
+  ]){
+    const res=await send(method,path,{...nav,...extra});
+    assert.equal(res.status,403,method+' '+path);
+  }
+  await request('state',{key:null,status:403});
+  assert.deepEqual((await request('state')).rooms,[]);
+});
 
-  async function start(){
-    const child=spawn(binary,['host',dir],{...options,stdio:['ignore','pipe','pipe']});
-    const exit=once(child,'close');
-    const close=async()=>{
-      if(child.exitCode===null&&!child.signalCode)child.kill();
-      await exit;
-      shutdown.delete(close);
-    };
-    shutdown.add(close);
-    const lines=createInterface({input:child.stdout});
-    const [address]=await Promise.race([
-      once(lines,'line',{signal:AbortSignal.timeout(5000)}),
-      exit.then(()=>{throw Error('Host exited before binding its ephemeral port');}),
-    ]);
-    // Installed mode must never write a secret fragment to a service log.
-    assert.match(address,/^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/?$/u);
-    async function request(path,{key=token,scope,body,status=200}={}){
-      const headers={'content-type':'application/json'};
-      if(key)headers['x-quorum-auth']=key;
-      if(scope)headers['x-quorum-project']=scope;
-      const res=await fetch(new URL('/api/'+path,address),{
-        method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
-        redirect:'error',credentials:'omit',signal:AbortSignal.timeout(3000),
-      });
-      assert.equal(res.status,status,path);
-      if(status===200)return res.json();
-    }
-    return {request,close};
-  }
-  function expectRefusal(error){
-    const result=spawnSync(binary,['host',dir],{...options,encoding:'utf8',timeout:3000});
-    assert.ok(result.status>0);
-    assert.equal(result.stdout,'');
-    assert.equal(result.stderr.trim(),error);
-  }
-  return {dir,auth,config,projects,device,token,start,expectRefusal};
-}
+test('new browser grants require an independent terminal and are read live',async t=>{
+  const {dir,auth,device,start}=fixture(t);
+  const {request}=await start();
+  const id=randomUUID(),secret=randomBytes(32).toString('base64url');
+  const verifier=hash(secret);
+  const key='qa1.'+id+'.'+secret;
+  const initial=readFileSync(auth);
+  const result=spawnSync(binary,['trust-browser',dir],{encoding:'utf8',timeout:3000,input:'qb1.4387.1234.'+id+'.'+verifier+'\n'});
+  assert.ok(result.status>0);
+  assert.equal(result.stderr.trim(),'TERMINAL_REQUIRED');
+  assert.deepEqual(await request('local-auth/status',{key}),{authenticated:false});
+  await request('local-auth/redeem',{key,body:{id,verifier},status:403});
+  assert.deepEqual(readFileSync(auth),initial);
+  save(auth,{version:1,devices:[device,{kind:'browser',id,tokenHash:verifier}]});
+  assert.deepEqual(await request('local-auth/status',{key}),{authenticated:true});
+  assert.deepEqual(await request('rooms',{key}),[]);
+  assert.deepEqual(await request('rooms'),[]);
+  writeFileSync(auth,initial);
+  assert.deepEqual(await request('local-auth/status',{key}),{authenticated:false});
+  await request('rooms',{key,status:403});
+});
 
 test('installed host exposes a count without credentials and honors only active browser grants',async t=>{
   const {auth,device,token,start}=fixture(t);

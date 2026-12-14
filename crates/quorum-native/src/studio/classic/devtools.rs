@@ -1,0 +1,358 @@
+//! Local developer tools for an existing room. Never take a checkout or a
+//! storage directory from the HTTP payload or an imported room's workspace.
+#[cfg(test)]
+mod agent_checks;
+mod ci;
+mod code;
+mod diagnostics;
+mod git;
+mod publish;
+mod recovery;
+mod revision;
+mod script;
+mod typecheck;
+
+use super::{Call, rooms};
+use crate::{
+    Result,
+    studio::{Studio, field, find, message, now},
+};
+pub(crate) use ci::ci;
+pub(crate) use git::fingerprint;
+pub(crate) use recovery::filter_checkpoints;
+use serde_json::{Value, json};
+
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
+    rows(&s.data["rooms"])
+        .iter()
+        .find(|r| r["id"] == id)
+        .ok_or("ROOM_NOT_FOUND")
+}
+
+// The stdio relay is scoped to the live local write step. A receiver closes
+// when its Live record is removed, including failed and interrupted runs.
+pub(crate) fn agent_grant(
+    s: &Studio,
+    id: &str,
+    index: usize,
+    root: &std::path::Path,
+) -> Result<(bool, tokio::sync::watch::Receiver<bool>)> {
+    let r = room(s, id)?;
+    let run = &r["nativeRun"];
+    let step = &run["steps"][index];
+    let live = s.active.get(id).ok_or("STALE_RUN")?;
+    if !s.edits
+        || s.fault
+        || s.changing_checkout()
+        || s.remote_room(r)
+        || s.project != root
+        || run["status"] != "running"
+        || step["status"] != "running"
+        || *live.stop.borrow()
+        || run["stopping"] == true
+        || run["retry"] == true
+        || run["remote"] == true
+        || run["automationId"].is_string()
+        || run["selectedWorktree"].is_object()
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let options = super::workflow::options(r, step, root, true);
+    if !options.full_access && !options.test_shell {
+        return Err("PERMISSION_REQUIRED");
+    }
+    Ok((options.full_access, live.stop.subscribe()))
+}
+
+fn visible_artifact(a: &Value) -> bool {
+    a["id"].is_string()
+        && a["content"].is_string()
+        && a["hidden"] != true
+        && a["private"] != true
+        && a["internal"] != true
+}
+
+pub(super) fn artifacts(room: &Value) -> Value {
+    Value::Array(
+        rows(&room["artifacts"])
+            .iter()
+            .filter(|a| visible_artifact(a))
+            .map(|a| {
+                let mut item = json!({});
+                for key in [
+                    "id",
+                    "kind",
+                    "title",
+                    "content",
+                    "runId",
+                    "author",
+                    "updatedAt",
+                ] {
+                    if let Some(v) = a[key].as_str() {
+                        item[key] = json!(v);
+                    }
+                }
+                item
+            })
+            .collect(),
+    )
+}
+
+fn save(
+    c: &Call<'_>,
+    output: Value,
+    text: Option<&str>,
+    change: impl FnOnce(&mut Value) -> Result<()>,
+) -> Result<Value> {
+    save_room(&c.entry.app, c.room, output, text, change)
+}
+
+fn save_room(
+    app: &crate::studio::Shared,
+    id: &str,
+    mut output: Value,
+    text: Option<&str>,
+    change: impl FnOnce(&mut Value) -> Result<()>,
+) -> Result<Value> {
+    let mut s = app.lock().map_err(|_| "STATE")?;
+    let mut next = s.data.clone();
+    let r = find(&mut next, id)?;
+    change(r)?;
+    if let Some(text) = text {
+        r["messages"]
+            .as_array_mut()
+            .ok_or("INVALID_STORE")?
+            .push(message("system", text));
+    }
+    r["updatedAt"] = json!(now());
+    s.commit(next)?;
+    output["room"] = rooms::view(&s, id)?;
+    Ok(output)
+}
+
+fn controlled(c: &Call<'_>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    let s = c.entry.app.lock().map_err(|_| "STATE")?;
+    if !s.edits {
+        return Err("EDIT_DISABLED");
+    }
+    if s.fault {
+        return Err("SAVE_FAILED");
+    }
+    if !s.active.is_empty() || c.entry.terminal.running() {
+        return Err("BUSY");
+    }
+    s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")
+}
+
+fn without_project(c: &Call<'_>) -> Result<Value> {
+    Ok(match (c.method, c.action) {
+        ("GET", "git-info" | "git-workflow") => git::empty(),
+        ("GET", "tree") => json!({"dir":"","entries":[]}),
+        ("GET", "files") => json!({"files":[]}),
+        ("GET", "symbols") => json!({"query":"","matches":[]}),
+        ("GET", "diff") => git::no_diff(&c.param("path"), "unavailable"),
+        ("GET", "daemons") => json!({"daemons":[]}),
+        _ => return Err("PROJECT_MISSING"),
+    })
+}
+
+async fn handle(c: &Call<'_>) -> Result<Value> {
+    // Artifacts are room metadata. Deleting one never deletes project files
+    // or attachment blobs, including when other rooms reference them.
+    if c.action == "artifacts/delete" {
+        let id = field(c.body, "id", 128)?;
+        let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+        if s.recovery.available_permits() == 0 {
+            return Err("BUSY");
+        }
+        let mut data = s.data.clone();
+        let r = find(&mut data, c.room)?;
+        let items = r["artifacts"].as_array_mut().ok_or("ARTIFACT_NOT_FOUND")?;
+        let idx = items
+            .iter()
+            .position(|v| v["id"] == id && visible_artifact(v))
+            .ok_or("ARTIFACT_NOT_FOUND")?;
+        items.remove(idx);
+        r["updatedAt"] = json!(now());
+        s.commit(data)?;
+        return Ok(json!({"deleted":id,"room":rooms::view(&s,c.room)?}));
+    }
+    let (project, copy, account, store) = {
+        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        let r = room(&s, c.room)?;
+        if c.action == "artifacts" {
+            return Ok(json!({"artifacts":artifacts(r)}));
+        }
+        if r["workspace"] == "" || r["demo"] == true {
+            return without_project(c);
+        }
+        (
+            s.project(),
+            s.edits && !s.remote_room(r),
+            r["ghAccount"].as_str().unwrap_or_default().to_owned(),
+            s.file.clone(),
+        )
+    };
+    if project.canonicalize().ok().as_deref() != Some(project.as_path()) {
+        return Err("PROJECT");
+    }
+    let term = &c.entry.terminal;
+    match (c.method, c.action) {
+        ("GET", "git-info" | "git-workflow") => {
+            git::status(
+                &project,
+                c.action == "git-workflow",
+                copy.then(|| store.parent()).flatten(),
+            )
+            .await
+        }
+        ("GET", "tree" | "file" | "files" | "symbols") => code::browse(c, project).await,
+        ("GET", "daemons") => term.room_jobs(c.room),
+        ("POST", "daemons/stop") => {
+            term.stop_room_job(&c.entry.app, c.room, field(c.body, "id", 64)?)
+        }
+        ("POST", "terminal") => term.command(&c.entry.app, c.room, c.body).await,
+        ("POST", "diagnostics") if c.body["probeProject"] == true => {
+            let can_run = {
+                let s = c.entry.app.lock().map_err(|_| "STATE")?;
+                s.edits
+                    && !s.fault
+                    && !s.remote_room(room(&s, c.room)?)
+                    && s.idle()
+                    && !term.running()
+            };
+            let choice = if can_run {
+                typecheck::choice(&project).await?
+            } else {
+                None
+            };
+            Ok(json!({"compiler":choice}))
+        }
+        ("POST", "diagnostics") if c.body.get("projectCompiler").is_some() => {
+            let _guard = controlled(c)?;
+            {
+                let s = c.entry.app.lock().map_err(|_| "STATE")?;
+                if s.remote_room(room(&s, c.room)?) {
+                    return Err("EDIT_DISABLED");
+                }
+            }
+            typecheck::run(&project, c.body).await
+        }
+        ("POST", "diagnostics") => diagnostics::run(&project).await,
+        ("GET", "diff") => {
+            let target = recovery::target(c, &project, &store, &c.param("worktree")).await?;
+            git::diff(&target, &c.param("path")).await
+        }
+        ("GET", "worktree-merge") => recovery::worktree(c, &project, &store).await,
+        ("POST", action) => {
+            let _guard = controlled(c)?;
+            match action {
+                "git-commit" => publish::commit(c, &project).await,
+                "git-pr" => publish::pull_request(c, &project, &account).await,
+                "restore-file" => {
+                    let requested = match c.body.get("worktree") {
+                        None => "",
+                        Some(v) => v.as_str().ok_or("INVALID_INPUT")?,
+                    };
+                    let target = recovery::target(c, &project, &store, requested).await?;
+                    publish::restore(&target, c.body).await
+                }
+                "restore-step" | "rollback" => recovery::rollback(c, project, store, _guard).await,
+                "worktree-merge" | "worktree-remove" => {
+                    recovery::worktree(c, &project, &store).await
+                }
+                _ => Err("UNKNOWN_ROUTE"),
+            }
+        }
+        _ => Err("METHOD"),
+    }
+}
+
+pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
+    if c.room.is_empty() {
+        return None;
+    }
+    let (read, write) = match c.action {
+        "git-info" | "git-workflow" | "tree" | "file" | "files" | "symbols" | "diff"
+        | "daemons" | "artifacts" => (true, false),
+        "worktree-merge" => (true, true),
+        "worktree-remove" | "restore-step" | "restore-file" | "rollback" | "git-commit"
+        | "git-pr" | "diagnostics" | "terminal" | "daemons/stop" | "artifacts/delete" => {
+            (false, true)
+        }
+        _ => return None,
+    };
+    if !((read && c.method == "GET") || (write && c.method == "POST")) {
+        return Some(Err("METHOD"));
+    }
+    Some(handle(c).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accounts::Accounts, projects::Projects};
+
+    #[tokio::test]
+    async fn classic_writes_honor_the_native_grant_and_never_use_imported_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let projects =
+            Projects::from_args(&root.path().join("state"), vec![project], false, None).unwrap();
+        let entry = projects.resolve(None).unwrap();
+        let accounts = Accounts::default();
+        entry.app.lock().unwrap().data["rooms"] = json!([{
+            "id":"room","name":"Test","workspace":"/untrusted","messages":[],"tasks":[],
+            "artifacts":[{"id":"safe","content":"visible","token":"private"},{"id":"hidden","content":"secret","private":true}]
+        }]);
+        let body = json!({"command":"must-never-execute","confirmed":true});
+        let mut c = Call {
+            owner: "test",
+            method: "POST",
+            path: "/api/rooms/room/terminal",
+            query: "",
+            room: "room",
+            action: "terminal",
+            range: "",
+            body: &body,
+            projects: &projects,
+            entry: &entry,
+            accounts: &accounts,
+            root: root.path(),
+        };
+        for action in [
+            "terminal",
+            "git-pr",
+            "git-commit",
+            "worktree-merge",
+            "worktree-remove",
+            "restore-file",
+            "rollback",
+            "restore-step",
+        ] {
+            c.action = action;
+            assert_eq!(route(&c).await, Some(Err("EDIT_DISABLED")));
+        }
+        c.method = "GET";
+        c.action = "artifacts";
+        assert_eq!(
+            route(&c).await.unwrap().unwrap(),
+            json!({"artifacts":[{"id":"safe","content":"visible"}]})
+        );
+        c.action = "git-pr";
+        assert_eq!(route(&c).await, Some(Err("METHOD")));
+        c.action = "terminal";
+        c.method = "POST";
+        entry.app.lock().unwrap().edits = true;
+        c.body = &Value::Null;
+        assert_eq!(route(&c).await, Some(Err("CONFIRM_REQUIRED")));
+        let permit = controlled(&c).unwrap();
+        assert_eq!(route(&c).await, Some(Err("BUSY")));
+        drop(permit);
+        assert!(!entry.terminal.running());
+    }
+}
