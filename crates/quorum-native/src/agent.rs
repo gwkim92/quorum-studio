@@ -177,6 +177,12 @@ struct Link {
     images: Vec<Value>,
     options: Options,
 }
+enum CommandReply {
+    Reply(Value),
+    NotCommand,
+    Denied(&'static str),
+}
+
 impl Link {
     fn close_retry_window(&self) {
         if let Some(watch) = &self.options.watchdog {
@@ -232,9 +238,10 @@ impl Link {
             _ => None,
         }
     }
-    async fn command_permission(&mut self, row: &Value) -> Option<Value> {
-        let gate = self.options.gate.as_ref()?;
-        let session = self.session.as_deref()?;
+    async fn command_permission(&mut self, row: &Value) -> CommandReply {
+        let Some(session) = self.session.as_deref() else {
+            return CommandReply::NotCommand;
+        };
         let p = &row["params"];
         let id = &row["id"];
         let raw = if self.acp
@@ -257,19 +264,32 @@ impl Link {
         {
             p
         } else {
-            return None;
+            return CommandReply::NotCommand;
+        };
+        let Some(gate) = self.options.gate.as_ref() else {
+            return CommandReply::Denied("no-gate");
         };
         let once = if self.acp {
-            Some(anti_edit::once(p, "allow_once")?)
+            let Some(option) = anti_edit::once(p, "allow_once") else {
+                return CommandReply::Denied("no-option");
+            };
+            Some(option)
         } else {
             None
         };
-        let cmd = activity::command(raw)?;
-        if !gate.permits_command(raw) || crate::terminal::denied_command(cmd) {
-            return None;
+        let Some(cmd) = activity::command(raw) else {
+            return CommandReply::Denied("no-command");
+        };
+        if !gate.permits_command(raw) {
+            return CommandReply::Denied("cwd-outside");
         }
-        let allowed = gate.ask("명령 실행", cmd, true).await.ok()?;
-        Some(match (once, allowed) {
+        if crate::terminal::denied_agent_command(cmd) {
+            return CommandReply::Denied("denied-command");
+        }
+        let Ok(allowed) = gate.ask("명령 실행", cmd, true).await else {
+            return CommandReply::Denied("gate-error");
+        };
+        CommandReply::Reply(match (once, allowed) {
             (Some(option), true) => {
                 json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}})
             }
@@ -346,10 +366,14 @@ impl Link {
                     self.send(reply).await?;
                     continue;
                 }
-                if let Some(reply) = self.command_permission(&row).await {
-                    self.send(reply).await?;
-                    continue;
-                }
+                let command_reason = match self.command_permission(&row).await {
+                    CommandReply::Reply(reply) => {
+                        self.send(reply).await?;
+                        continue;
+                    }
+                    CommandReply::Denied(reason) => Some(reason),
+                    CommandReply::NotCommand => None,
+                };
                 if self.acp
                     && row["method"] == "session/request_permission"
                     && self
@@ -360,22 +384,38 @@ impl Link {
                     self.send(acp_denial(&row)).await?;
                     // A denied read must not discard unrelated work. No path
                     // is granted here, including in a writable session.
-                    let lookup = matches!(
-                        row["params"]["toolCall"]["kind"].as_str(),
-                        Some("read" | "search")
-                    );
+                    let call = &row["params"]["toolCall"];
+                    let lookup = matches!(call["kind"].as_str(), Some("read" | "search"));
                     if let Some(gate) = &self.options.gate {
                         let label = if lookup {
                             "파일 조회 거절"
                         } else {
                             "도구 권한 거절"
                         };
-                        gate.trace("failed", label, "");
+                        let detail = command_reason.unwrap_or_else(|| {
+                            call["kind"]
+                                .as_str()
+                                .filter(|k| {
+                                    matches!(
+                                        *k,
+                                        "execute"
+                                            | "read"
+                                            | "search"
+                                            | "write"
+                                            | "edit"
+                                            | "delete"
+                                            | "move"
+                                            | "fetch"
+                                            | "other"
+                                    )
+                                })
+                                .unwrap_or_default()
+                        });
+                        gate.trace("failed", label, detail);
                     }
                     // The rejection has already been sent. A recognized shell
                     // request may be too long or outside the command policy.
                     // Let the same turn report its work, without replaying it.
-                    let call = &row["params"]["toolCall"];
                     let command =
                         call["kind"] == "execute" && activity::command(&call["rawInput"]).is_some();
                     if !read_only && !lookup && !command {

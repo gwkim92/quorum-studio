@@ -466,7 +466,10 @@ impl Gate {
         command: bool,
         why: Option<&str>,
     ) -> Result<bool> {
-        if command && (crate::terminal::denied_command(tool) || !crate::custom::safe_arg(tool)) {
+        if command
+            && (crate::terminal::denied_agent_command(tool)
+                || (why.is_some() && !crate::custom::safe_arg(tool)))
+        {
             return Err("PERMISSION_REQUIRED");
         }
         if !command {

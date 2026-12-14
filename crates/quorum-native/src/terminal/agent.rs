@@ -118,10 +118,22 @@ fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u
     })
 }
 
-pub(crate) fn denied_command(s: &str) -> bool {
-    if checked(s, 1000).is_err() {
-        return true;
+fn checked_command(raw: &str, max: usize) -> Result<&str> {
+    let invisible = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(
+                c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    };
+    if raw.trim().is_empty() || raw.encode_utf16().count() > max || raw.chars().any(invisible) {
+        return Err(INVALID);
     }
+    Ok(raw.trim())
+}
+
+fn denied_body(s: &str) -> bool {
     let lower = s.to_ascii_lowercase().replace(['\'', '"', '\\'], "");
     let words = lower.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
     blocked(s)
@@ -162,6 +174,14 @@ pub(crate) fn denied_command(s: &str) -> bool {
         ]
         .iter()
         .any(|part| words.contains(part))
+}
+
+pub(crate) fn denied_command(s: &str) -> bool {
+    checked(s, 1000).is_err() || denied_body(s)
+}
+
+pub(crate) fn denied_agent_command(s: &str) -> bool {
+    checked_command(s, 2000).is_err() || denied_body(s)
 }
 
 // A nontrivial shell program is approved exactly once as a whole. Merely
@@ -431,11 +451,11 @@ impl Terminal {
             "quorum_run_command" => false,
             _ => return Err(INVALID),
         };
-        let command = checked(
+        let command = checked_command(
             args["command"].as_str().ok_or(INVALID)?,
-            if daemon { 500 } else { 1000 },
+            if daemon { 500 } else { 2000 },
         )?;
-        if denied_command(command)
+        if denied_agent_command(command)
             || (daemon
                 && command
                     .split(|c: char| !c.is_ascii_digit())
@@ -666,7 +686,12 @@ mod tests {
         }
         assert!(!denied_command("cargo test -p quorum-native"));
         assert!(!denied_command("npm run task-check"));
+        assert!(denied_command("pwd\nls"));
+        assert!(!denied_agent_command(
+            "node -e \"console.log('${HOME}')\"\necho ok"
+        ));
         assert!(denied_command("git  push origin HEAD"));
+        assert!(denied_agent_command("echo \0test"));
         assert!(denied_command("echo \u{202e}test"));
         assert!(automatic("npm run preview", true));
         assert!(!automatic("cargo test; echo bad", false));
