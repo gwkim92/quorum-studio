@@ -534,6 +534,49 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   ]);
 });
 
+test('Antigravity asks for a summary once on empty end_turn, never on cancellation', async t => {
+  const {home,projects,start} = fixture(t);
+  const workspace = projects[0].root;
+  writeFileSync(join(home,'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync, readFileSync} = require('node:fs');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const scenario = readFileSync('scenario','utf8');
+let count = 0;
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,params} = JSON.parse(line);
+  if (method === 'session/new') return emit({id,result:{sessionId:'first'}});
+  if (method !== 'session/prompt') return emit({id,result:{}});
+  appendFileSync('prompts',JSON.stringify({id,params})+'\n');
+  if (++count === 2 && scenario === 'summary') {
+    emit({method:'session/update',params:{sessionId:'first',update:{
+      sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Summary received'}}}});
+  }
+  emit({id,result:{stopReason:scenario === 'cancel' ? 'cancelled' : 'end_turn'}});
+});
+`, {mode:0o700});
+  const {classic} = await start();
+  for (const scenario of ['summary','empty','cancel']) {
+    writeFileSync(join(workspace,'scenario'),scenario);
+    writeFileSync(join(workspace,'prompts'),'');
+    const {id} = await classic('rooms',{body:{name:scenario,workspace},status:201});
+    const path = 'rooms/' + id;
+    const {runId} = await classic(path+'/message',{body:{mode:'discuss',text:'@안티 original-check'},status:202});
+    const room = await finished(classic,path,runId,scenario === 'summary' ? 'done' : 'error');
+    const prompts = readFileSync(join(workspace,'prompts'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
+    assert.equal(prompts.length,scenario === 'cancel' ? 1 : 2);
+    assert.equal(prompts[0].params.sessionId,'first');
+    assert.match(prompts[0].params.prompt[0].text,/original-check/);
+    if (prompts.length === 2) {
+      assert.notEqual(prompts[0].id,prompts[1].id);
+      assert.equal(prompts[1].params.sessionId,'first');
+      assert.doesNotMatch(prompts[1].params.prompt[0].text,/original-check/);
+      assert.equal(prompts[1].params.prompt.length,1);
+    }
+    if (scenario === 'summary') assert.equal(room.messages.at(-1).text,'Summary received');
+    else assert.equal(room.run.error,scenario === 'empty' ? 'EMPTY_RESPONSE' : 'INCOMPLETE');
+  }
+});
+
 test('a folderless room can discuss in an empty directory and cannot plan or write', async t => {
   const {home,projects,start,config}=fixture(t);
   for(const {root} of projects) writeFileSync(join(root,'.project-marker'),'private');

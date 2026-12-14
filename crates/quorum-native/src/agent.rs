@@ -409,6 +409,9 @@ impl Link {
         mut stream: impl FnMut(&str),
     ) -> Result<Answer> {
         let mut usage = usage::Usage::default();
+        const ACP_PROMPT: u32 = 3;
+        const ACP_SUMMARY: u32 = 7;
+        let mut acp_request = ACP_PROMPT;
         let mut session = match agent {
             "claude" => {
                 self.close_retry_window();
@@ -493,7 +496,7 @@ impl Link {
                     .await?;
                 }
                 self.close_retry_window();
-                self.send(json!({"id":3,"method":"session/prompt","params":{"sessionId":id,"prompt":[{"type":"text","text":prompt}]}})).await?;
+                self.send(json!({"id":acp_request,"method":"session/prompt","params":{"sessionId":id,"prompt":[{"type":"text","text":prompt}]}})).await?;
                 Some(id)
             }
             _ => {
@@ -592,9 +595,25 @@ impl Link {
                 {
                     row["event"]["delta"]["text"].as_str()
                 }
-                "anti" if row["id"] == 3 => {
+                "anti" if row["id"] == acp_request => {
                     if row["result"]["stopReason"] != "end_turn" {
                         return Err("INCOMPLETE");
+                    }
+                    // ACP may finish without text after a denied read. Ask
+                    // for a report in this same session, without replaying
+                    // the request, attachments or any write operation.
+                    if !write && acp_request == ACP_PROMPT && answer.trim().is_empty() {
+                        acp_request = ACP_SUMMARY;
+                        answer.clear();
+                        remaining = 120_000;
+                        self.send(json!({
+                            "id":acp_request, "method":"session/prompt",
+                            "params":{"sessionId":session,"prompt":[{
+                                "type":"text",
+                                "text":"도구를 더 사용하지 말고 지금까지 확인한 근거와 결론을 한국어로 답하세요. 확인하지 못한 부분은 구분하세요."
+                            }]}
+                        })).await?;
+                        continue;
                     }
                     done = true;
                     None
