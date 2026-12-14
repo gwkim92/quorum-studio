@@ -58,6 +58,33 @@ pub(crate) enum CommandScope {
 
 // The stdio relay is scoped to the live local write step. A receiver closes
 // when its Live record is removed, including failed and interrupted runs.
+pub(crate) fn step_cwd_matches(
+    s: &Studio,
+    run: &Value,
+    index: usize,
+    cwd: &std::path::Path,
+) -> bool {
+    if run["isolated"] != true {
+        return s.project == cwd;
+    }
+    let step = &run["steps"][index];
+    let expected = step["parallelTree"]["path"]
+        .as_str()
+        .filter(|_| step["parallelTree"]["integrated"] != true)
+        .or_else(|| run["worktree"]["path"].as_str());
+    let Some(expected) = expected else {
+        return false;
+    };
+    cwd.is_absolute()
+        && !cwd
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && s.file
+            .parent()
+            .is_some_and(|data| cwd.starts_with(data.join("worktrees")))
+        && cwd.to_str() == Some(expected)
+}
+
 pub(crate) fn agent_grant(
     s: &Studio,
     id: &str,
@@ -72,7 +99,7 @@ pub(crate) fn agent_grant(
         || s.fault
         || s.changing_checkout()
         || s.remote_room(r)
-        || s.project != root
+        || !step_cwd_matches(s, run, index, root)
         || run["status"] != "running"
         || step["status"] != "running"
         || *live.stop.borrow()
@@ -83,14 +110,14 @@ pub(crate) fn agent_grant(
     {
         return Err("PERMISSION_REQUIRED");
     }
-    let options = super::workflow::options(r, step, root, true);
+    let options = super::workflow::options(r, step, &s.project, true);
     if !options.full_access && !options.test_shell {
         return Err("PERMISSION_REQUIRED");
     }
     // Reopening the relay after a denial is only for the exact test
     // permission renewed by the user, never an arbitrary retry.
     if run["retry"] == true
-        && !(options.workspace_only
+        && !(!options.full_access
             && options.test_shell
             && run["retryScope"]["key"] == "allowTestShell"
             && step["taskId"].is_string()

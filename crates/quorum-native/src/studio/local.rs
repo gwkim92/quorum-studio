@@ -51,6 +51,7 @@ pub(crate) struct Local {
     run_id: String,
     index: usize,
     shell: bool,
+    isolated: bool,
     workspace_only: bool,
     room_gh: bool,
     reports: Reports,
@@ -75,12 +76,12 @@ impl Local {
             .iter()
             .find(|r| r["id"] == room)
             .ok_or("ROOM_NOT_FOUND")?;
-        if s.project() != project
+        let isolated = run["isolated"] == true;
+        if !devtools::step_cwd_matches(&s, run, index, project)
             || s.remote_room(current)
             || current["demo"] == true
             || run["demo"] == true
             || run["remote"] == true
-            || run["isolated"] == true
             || run["automationId"].is_string()
             || run["computerUse"] == true
             || run["followupId"].is_string()
@@ -88,6 +89,9 @@ impl Local {
             return Ok(None);
         }
         let reply = run["mailId"].as_str().map(str::to_owned);
+        if isolated && (!write || run["classic"] != true || reply.is_some()) {
+            return Ok(None);
+        }
         let direct = write && run["classic"] == true && reply.is_none();
         let deciding = run["classic"] == true && run["steps"][index]["role"] == "decide";
         let reviewing = run["classic"] == true
@@ -96,12 +100,13 @@ impl Local {
             && run["steps"][index]["role"] == "review"
             && run["steps"][index]["agent"] == "anti";
         let shell = direct && devtools::agent_grant(&s, room, index, project).is_ok();
-        if run["retry"] == true && !shell && !reviewing {
+        if (isolated && !shell) || (run["retry"] == true && !shell && !reviewing) {
             return Ok(None);
         }
-        // A retry with a renewed grant exposes only the bound test tool.
-        let direct = direct && run["retry"] != true;
-        let memory = (direct || deciding) && memory_allowed(current, run, index, project);
+        // A retry with a renewed grant or an isolated worktree exposes only the bound command tool.
+        let direct = direct && !isolated && run["retry"] != true;
+        let memory =
+            !isolated && (direct || deciding) && memory_allowed(current, run, index, project);
         let workspace_only = workflow::workspace_only(run, &run["steps"][index]);
         let mail = direct
             && !workspace_only
@@ -128,8 +133,10 @@ impl Local {
             run_id: run["id"].as_str().ok_or("STALE_RUN")?.into(),
             index,
             shell,
+            isolated,
             workspace_only,
             room_gh: shell
+                && !isolated
                 && !workspace_only
                 && current["ghAccount"]
                     .as_str()
@@ -178,13 +185,15 @@ impl Local {
         } else {
             vec![]
         };
-        if self.workspace_only {
+        if self.isolated || self.workspace_only {
             tools.retain(|t| t["name"] == "quorum_run_command");
-            for check in &mut tools {
-                check["description"] = json!(
-                    "Run a project test, build or check. Only approved verification commands are available. Returns exit code and duration without output."
-                );
-                check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+            if self.workspace_only {
+                for check in &mut tools {
+                    check["description"] = json!(
+                        "Run a project test, build or check. Only approved verification commands are available. Returns exit code and duration without output."
+                    );
+                    check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+                }
             }
         }
         if self.mail || self.reply.is_some() {
@@ -221,7 +230,7 @@ impl Local {
                 .and_then(|list| list.iter().find(|r| r["id"] == room))
                 .ok_or("ROOM_NOT_FOUND")?;
             let n = &current["nativeRun"];
-            if s.project() != self.project
+            if !crate::studio::classic::devtools::step_cwd_matches(&s, n, self.index, &self.project)
                 || n["id"] != self.run_id
                 || n["status"] != "running"
                 || n["steps"][self.index]["status"] != "running"
@@ -229,6 +238,9 @@ impl Local {
                 || s.remote_room(current)
             {
                 return Err("STALE_RUN");
+            }
+            if self.isolated && name != "quorum_run_command" {
+                return Err("PERMISSION_REQUIRED");
             }
             if name == protocol::MEMORY {
                 if !self.memory

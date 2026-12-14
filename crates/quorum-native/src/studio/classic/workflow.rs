@@ -1493,7 +1493,7 @@ pub(crate) fn approve(
     let write = steps.iter().any(|t| t["write"] == true);
     let mut n = json!({"classic":true,"demo":demo,"mode":"work","text":input(plan,"request",9000)?,"pool":pool,
         "coordinator":pool[0],"batch":uuid(),"automatic":true,"write":write,"requiresEdit":write,
-        "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":plan["requestedMode"],"attachments":[],"discover":false});
+        "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
     r["plan"]["status"] = json!("approved");
     r["plan"]["approvedTasks"] = json!(steps);
@@ -1702,7 +1702,7 @@ pub(super) fn retry(
             && t["runId"] == n["id"];
         let blocked = n["error"] == "TASK_BLOCKED"
             && t["status"] == "blocked"
-            && t["blockedReason"] == "permission"
+            && matches!(t["blockedReason"].as_str(), Some("permission" | "tool"))
             && t["blockedNeed"] == "testShell";
         if !s.remote_room(r)
             && t["agent"] == "anti"
@@ -2062,8 +2062,7 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     if !local_write(room, n, project)
         || n["selectedWorktree"].is_string()
         || n["computerUse"] == true
-        || n["isolated"] == true
-        || n["worktree"].is_object()
+        || (n["isolated"] != true && n["worktree"].is_object())
         || n["transfer"] == true
         || (n["deciding"] != true
             && !matches!(
@@ -2073,8 +2072,15 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     {
         return Value::Null;
     }
-    let full = rooms::access(room, project, "fullAccess");
     let tests = rooms::access(room, project, "allowTestShell");
+    if n["isolated"] == true {
+        return if tests {
+            json!({"workspace":project,"fullAccess":false,"allowTestShell":true,"isolated":true})
+        } else {
+            Value::Null
+        };
+    }
+    let full = rooms::access(room, project, "fullAccess");
     if full || tests {
         json!({"workspace":project,"fullAccess":full,"allowTestShell":tests})
     } else {
@@ -2094,7 +2100,7 @@ fn renew_task_access(
 ) -> Result<()> {
     if shared
         || t["status"] != "blocked"
-        || t["blockedReason"] != "permission"
+        || !matches!(t["blockedReason"].as_str(), Some("permission" | "tool"))
         || n["mcp"].is_string()
         || n["error"] != "TASK_BLOCKED"
         || !matches!(t["blockedNeed"].as_str(), Some("fullAccess" | "testShell"))
@@ -2149,6 +2155,9 @@ pub(crate) fn workspace_only(n: &Value, st: &Value) -> bool {
     // Only its own explicit, verified push grant overrides that default.
     if n["mode"] == "heal-ci" {
         return !ci_push_step(n, st);
+    }
+    if n["planId"].is_string() && n["action"].is_null() && n["autoReason"].is_null() {
+        return false;
     }
     n["requestedMode"] == "auto" || n["mode"] == "auto"
 }
@@ -3804,5 +3813,100 @@ mod tests {
         r["decisionChain"][0]["conclusion"] = json!("fake");
         assert_eq!(verify(rows(&r["decisionChain"]))["brokenAt"], 0);
         assert_eq!(std::fs::read_dir(project.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn isolated_runs_keep_test_shell_without_full_access_and_approved_plans_clear_auto() {
+        // 1. UI approve() clears requestedMode == "auto" so approved plans are not pinned workspaceOnly.
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), false, None).unwrap();
+        let mut demo_room = room();
+        demo_room["demo"] = json!(true);
+        demo_room["workspace"] = json!("");
+        demo_room["plan"] = json!({
+            "id": "plan-demo",
+            "workspace": "",
+            "status": "pending",
+            "request": "계획을 실행해줘",
+            "requestedMode": "auto",
+            "tasks": [{"id":"t1","title":"구현","agent":"codex","instruction":"수정","write":true}]
+        });
+        {
+            let mut s = app.lock().unwrap();
+            let mut next = s.data.clone();
+            next["rooms"] = json!([demo_room.clone()]);
+            let approval = json!({
+                "planId": "plan-demo",
+                "tasks": demo_room["plan"]["tasks"]
+            });
+            approve(&mut s, &app, next, "r", &approval, None).unwrap();
+        }
+        let persisted = {
+            let s = app.lock().unwrap();
+            run(&s.data["rooms"][0]).clone()
+        };
+        assert!(persisted["requestedMode"].is_null());
+        assert_eq!(persisted["planId"], "plan-demo");
+        assert!(!workspace_only(&persisted, &persisted["steps"][0]));
+        let _ = wait_for_demo(&app).await;
+
+        // 2. Isolated parallel worktree runs retain scoped allowTestShell (without fullAccess).
+        let mut r = room();
+        let root = Path::new("/project");
+        r["nativeClassicAccess"] =
+            json!({"fullAccess":true,"allowTestShell":true,"workspace":root});
+        r["parallelWorktrees"] = json!(true);
+        r["nativeClassicParallel"] = json!(true);
+        let mut n = json!({
+            "classic": true,
+            "mode": "work",
+            "text": "테스트까지 실행해서 수정",
+            "pool": ["claude", "codex"],
+            "coordinator": "claude",
+            "batch": "b1",
+            "automatic": true,
+            "write": true,
+            "requiresEdit": true,
+            "planId": "plan-1",
+            "requestedMode": Value::Null,
+            "steps": [
+                {"role":"work","agent":"codex","write":true,"taskId":"t1"},
+                {"role":"work","agent":"claude","write":true,"taskId":"t2"}
+            ]
+        });
+        bind_settings(&r, &mut n, root, false, false).unwrap();
+        assert_eq!(n["isolated"], true);
+        assert_eq!(n["nativeAccess"]["allowTestShell"], true);
+        assert_eq!(n["nativeAccess"]["fullAccess"], false);
+        assert_eq!(n["nativeAccess"]["isolated"], true);
+        let st = n["steps"][1].clone();
+        assert!(!workspace_only(&n, &st));
+        let mut live_room = r.clone();
+        live_room["nativeRun"] = n.clone();
+        let opts = options(&live_room, &st, root, true);
+        assert!(opts.test_shell && !opts.full_access && !opts.workspace_only);
+
+        // 3. Legacy UI-approved plans with requestedMode == "auto" and blockedReason == "tool" can retry with testShell.
+        let mut legacy = n;
+        legacy["requestedMode"] = json!("auto");
+        legacy["nativeAccess"] = Value::Null;
+        legacy["error"] = json!("TASK_BLOCKED");
+        legacy["steps"][1]["status"] = json!("failed");
+        legacy["steps"][1]["blockedNeed"] = json!("testShell");
+        legacy["steps"][1]["blockedReason"] = json!("tool");
+        assert!(!workspace_only(&legacy, &legacy["steps"][1]));
+        let blocked_task = json!({
+            "id": "t2",
+            "agent": "claude",
+            "status": "blocked",
+            "blockedReason": "tool",
+            "blockedNeed": "testShell"
+        });
+        renew_task_access(&live_room, &mut legacy, &blocked_task, root, false).unwrap();
+        assert_eq!(legacy["retryScope"]["key"], "allowTestShell");
+        assert_eq!(legacy["nativeAccess"]["allowTestShell"], true);
+        assert_eq!(legacy["nativeAccess"]["fullAccess"], false);
+        assert_eq!(legacy["nativeAccess"]["isolated"], true);
     }
 }

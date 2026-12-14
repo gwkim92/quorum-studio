@@ -166,39 +166,159 @@ pub(crate) fn denied_command(s: &str) -> bool {
 
 // A nontrivial shell program is approved exactly once as a whole. Merely
 // starting with a package name or script name never makes a chain safe.
+fn is_safe_test_script(name: &str) -> bool {
+    matches!(name, "test" | "build" | "lint" | "typecheck" | "check")
+        || name.strip_prefix("test:").is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
+        })
+}
+
+fn safe_test_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.bytes().any(|b| {
+            b.is_ascii_control()
+                || matches!(
+                    b,
+                    b'&' | b'|'
+                        | b';'
+                        | b'$'
+                        | b'`'
+                        | b'>'
+                        | b'<'
+                        | b'('
+                        | b')'
+                        | b'{'
+                        | b'}'
+                        | b'\\'
+                        | b'"'
+                        | b'\''
+                        | b'*'
+                        | b'?'
+                        | b'~'
+                )
+        })
+        && !token.starts_with('/')
+        && !token
+            .split('/')
+            .any(|seg| seg == ".." || seg.contains("\\.."))
+}
+
+fn safe_test_args(args: &[&str], allow_package_flag: bool) -> bool {
+    let mut expect_value = false;
+    for &arg in args {
+        if !safe_test_token(arg) {
+            return false;
+        }
+        if expect_value {
+            if arg.starts_with('-') {
+                return false;
+            }
+            expect_value = false;
+            continue;
+        }
+        if arg == "--" {
+            continue;
+        }
+        if let Some((_, val)) = arg.split_once('=')
+            && !safe_test_token(val)
+        {
+            return false;
+        }
+        let flag = arg.split_once('=').map_or(arg, |(k, _)| k);
+        let lower = flag.to_ascii_lowercase();
+        let blocked = matches!(
+            lower.as_str(),
+            "-e" | "-c"
+                | "-i"
+                | "-r"
+                | "-o"
+                | "-w"
+                | "--eval"
+                | "--print"
+                | "--exec"
+                | "--interactive"
+                | "--command"
+                | "--require"
+                | "--import"
+                | "--loader"
+                | "--experimental-loader"
+                | "--preload"
+                | "--plugin"
+                | "--script-shell"
+                | "--shell"
+                | "--pdbcls"
+                | "--inspect"
+                | "--inspect-brk"
+                | "--config"
+                | "--config-path"
+                | "--env"
+                | "--env-file"
+                | "--userconfig"
+                | "--globalconfig"
+                | "--prefix"
+                | "--cache"
+                | "--cwd"
+                | "--manifest-path"
+                | "--target-dir"
+                | "--git-dir"
+                | "--work-tree"
+                | "--exec-path"
+                | "--output"
+                | "--out-dir"
+                | "--out"
+                | "--fix"
+                | "--write"
+                | "--unsafe-perm"
+                | "--ext-diff"
+        );
+        if blocked || (!allow_package_flag && lower == "-p") {
+            return false;
+        }
+        if matches!(flag, "-p" | "--package" | "-k" | "-m" | "--filter") && !arg.contains('=') {
+            expect_value = true;
+        }
+    }
+    !expect_value
+}
+
 fn automatic(command: &str, daemon: bool) -> bool {
     let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
     if daemon {
-        matches!(
+        return matches!(
             parts.as_slice(),
             [
                 "npm" | "pnpm" | "yarn" | "bun",
                 "run",
                 "dev" | "preview" | "start"
             ] | ["pnpm" | "yarn" | "bun", "dev" | "preview" | "start"]
-        )
-    } else {
-        matches!(
-            parts.as_slice(),
-            [
-                "npm" | "pnpm" | "yarn" | "bun",
-                "run",
-                "test" | "test:unit" | "build" | "lint" | "typecheck" | "check"
-            ] | [
-                "npm" | "pnpm" | "yarn" | "bun",
-                "test" | "build" | "check" | "lint" | "typecheck"
-            ] | ["cargo", "test" | "build" | "clippy" | "check"]
-                | [
-                    "cargo",
-                    "test" | "build" | "clippy" | "check",
-                    "--workspace"
-                ]
-                | ["go", "test", "./..."]
-                | ["swift", "test" | "build"]
-                | ["pytest"]
-                | ["pytest", "-q"]
-                | ["python" | "python3", "-m", "pytest" | "unittest"]
-        )
+        );
+    }
+    match parts.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", script, rest @ ..] => {
+            is_safe_test_script(script) && safe_test_args(rest, false)
+        }
+        [
+            "npm" | "pnpm" | "yarn" | "bun",
+            "test" | "build" | "check" | "lint" | "typecheck",
+            rest @ ..,
+        ] => safe_test_args(rest, false),
+        ["cargo", "test" | "build" | "clippy" | "check", rest @ ..] => safe_test_args(rest, true),
+        ["node", "--test" | "--check", rest @ ..] => safe_test_args(rest, false),
+        ["npx", "vitest" | "jest" | "tsc" | "eslint", rest @ ..] => safe_test_args(rest, false),
+        ["npx", "prettier", "--check", rest @ ..] => safe_test_args(rest, false),
+        ["vitest" | "jest" | "pytest", rest @ ..] => safe_test_args(rest, false),
+        ["python" | "python3", "-m", "pytest" | "unittest", rest @ ..] => {
+            safe_test_args(rest, false)
+        }
+        ["go", "test" | "vet", rest @ ..] => safe_test_args(rest, false),
+        ["swift", "test" | "build", rest @ ..] => safe_test_args(rest, false),
+        ["git", "diff", "--check", rest @ ..] => rest
+            .iter()
+            .all(|a| !a.starts_with('-') && safe_test_token(a)),
+        _ => false,
     }
 }
 
@@ -517,6 +637,28 @@ mod tests {
     #[test]
     fn command_scope_and_probe_boundaries() {
         assert!(automatic("cargo test", false));
+        assert!(automatic("cargo test -p quorum-native", false));
+        assert!(automatic("node --test tests/foo.test.mjs", false));
+        assert!(automatic("npx tsc --noEmit", false));
+        assert!(automatic("npx vitest run tests/app.spec.ts", false));
+        assert!(automatic("npm test -- --test-name-pattern foo", false));
+        assert!(automatic("git diff --check", false));
+        assert!(automatic("git diff --check src/main.rs", false));
+        for blocked in [
+            "node -e 'process.exit(0)'",
+            "node --test --require ./evil.js",
+            "node --test --import=./evil.mjs",
+            "node --test ../outside.test.mjs",
+            "node --test /etc/passwd",
+            "npm test -- --script-shell=/bin/sh",
+            "npx prettier --write src/main.rs",
+            "pytest --pdbcls=os:system",
+            "cargo test && echo bad",
+            "cargo test -C /tmp",
+            "git diff --check --ext-diff",
+        ] {
+            assert!(!automatic(blocked, false), "{blocked}");
+        }
         assert!(!denied_command("cargo test -p quorum-native"));
         assert!(!denied_command("npm run task-check"));
         assert!(denied_command("git  push origin HEAD"));

@@ -9,7 +9,10 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{sync::oneshot, time::timeout};
 
 #[derive(PartialEq, Clone)]
@@ -136,11 +139,23 @@ fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
         && ["automationId", "followupId", "mailId", "mailCall"]
             .iter()
             .all(|k| run[*k].is_null())
-        && ["remote", "isolated", "demo", "transfer", "computerUse"]
+        && ["remote", "demo", "transfer", "computerUse"]
             .iter()
             .all(|k| run[*k] != true)
+        && (run["isolated"] != true
+            || (shell
+                && run["selectedWorktree"].is_null()
+                && run["mcp"].is_null()
+                && workflow::step_access(r, step, &s.project, true).1))
         && (run["retry"] != true
-            || (shell && workflow::step_access(r, step, &s.project, true).0)
+            || (shell && {
+                let access = workflow::step_access(r, step, &s.project, true);
+                access.0
+                    || (access.1
+                        && run["retryScope"]["key"] == "allowTestShell"
+                        && step["taskId"].is_string()
+                        && run["retryScope"]["taskId"] == step["taskId"])
+            })
             || (shell
                 && step["write"] == true
                 && step["agent"] == "anti"
@@ -239,6 +254,7 @@ pub(crate) struct Gate {
     shared: Shared,
     room: String,
     index: usize,
+    cwd: PathBuf,
     batch: Value,
     run_id: Value,
     write: bool,
@@ -288,8 +304,10 @@ impl Gate {
             }
             return Ok(None);
         }
-        let writable = write && s.project == project && eligible(&s, r, index, false);
-        let shell = write && s.project == project && eligible(&s, r, index, true);
+        let cwd_matches = crate::studio::classic::devtools::step_cwd_matches(&s, n, index, project);
+        let writable =
+            write && cwd_matches && s.project == project && eligible(&s, r, index, false);
+        let shell = write && cwd_matches && eligible(&s, r, index, true);
         if n["mcp"].is_string() && write && !writable {
             return Err("PERMISSION_REQUIRED");
         }
@@ -297,6 +315,7 @@ impl Gate {
             shared: shared.clone(),
             room: id.into(),
             index,
+            cwd: project.to_path_buf(),
             batch: n["batch"].clone(),
             run_id: n["id"].clone(),
             write: writable,
@@ -325,7 +344,10 @@ impl Gate {
 
     pub(crate) fn gh_account(&self) -> Result<Option<String>> {
         let s = self.shared.lock().map_err(|_| "STATE")?;
-        let room = self.current(&s)?;
+        let room = self.current_for(&s, !self.write)?;
+        if room["nativeRun"]["isolated"] == true {
+            return Ok(None);
+        }
         match &room["ghAccount"] {
             Value::Null => Ok(None),
             Value::String(login) if login.is_empty() => Ok(None),
@@ -338,6 +360,7 @@ impl Gate {
         let Ok(s) = self.shared.lock() else {
             return false;
         };
+        let expected = self.cwd.to_str();
         self.current_for(&s, true).is_ok()
             && [
                 "cwd",
@@ -349,7 +372,7 @@ impl Gate {
             .iter()
             .all(|k| {
                 raw.get(*k)
-                    .is_none_or(|v| v == "." || v == "" || v.as_str() == s.project.to_str())
+                    .is_none_or(|v| v == "." || v == "" || v.as_str() == expected)
             })
     }
 

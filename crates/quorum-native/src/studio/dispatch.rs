@@ -846,7 +846,7 @@ async fn execute_attempt(
                     ..Default::default()
                 }
             } else {
-                workflow::options(room, step, project, write)
+                workflow::options(room, step, &s.project, write)
             },
             room["workspace"] != "" && room["demo"] != true,
             room["autoSessionMemory"] != false,
@@ -1043,7 +1043,7 @@ async fn execute_attempt(
         && !remote
         && has_project
         && run["demo"] != true
-        && run["isolated"] != true
+        && (run["isolated"] != true || write)
         && !run["automationId"].is_string()
         && (write
             || phase == "decide"

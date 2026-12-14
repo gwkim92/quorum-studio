@@ -527,3 +527,92 @@ async fn anti_post_edit_review_exposes_only_structured_review_tool() {
     let finished = local.reports().finish("".into(), |_| panic!()).unwrap();
     assert_eq!(workflow::review_decision(&finished, &run, 1), Some("PASS"));
 }
+
+#[tokio::test]
+async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
+    let (_tmp, app, project, mut run) = fixture();
+    let wt = {
+        let mut s = app.lock().unwrap();
+        let data_dir = s.file.parent().unwrap().to_path_buf();
+        let wt = data_dir.join("worktrees").join("wt-1");
+        std::fs::create_dir_all(&wt).unwrap();
+        let access = json!({
+            "workspace": project,
+            "fullAccess": true,
+            "allowTestShell": true
+        });
+        let room = &mut s.data["rooms"][0];
+        room["ghAccount"] = json!("octocat");
+        room["fullAccess"] = json!(true);
+        room["allowTestShell"] = json!(true);
+        room["nativeClassicAccess"] = access;
+        run["isolated"] = json!(true);
+        run["parallelWorktrees"] = json!(true);
+        run["worktree"] = json!({"id":"wt-root","path":data_dir.join("worktrees").join("wt-root")});
+        run["steps"][0]["taskId"] = json!("t2");
+        run["steps"][0]["parallelTree"] = json!({"path":wt,"integrated":false});
+        run["nativeAccess"] = json!({
+            "workspace": project,
+            "fullAccess": false,
+            "allowTestShell": true,
+            "isolated": true
+        });
+        room["nativeRun"] = run.clone();
+        wt
+    };
+
+    // Main project root or wrong path must not open an isolated Local session.
+    assert!(
+        Local::open(&app, "one", 0, &project, &run, true)
+            .unwrap()
+            .is_none()
+    );
+
+    let local = Local::open(&app, "one", 0, &wt, &run, true)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    let names: Vec<_> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["quorum_run_command"]);
+
+    // Gate keeps interactive writable tools disabled, allows shell, and hides room ghAccount.
+    let gate = crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
+        .unwrap()
+        .unwrap();
+    assert!(!gate.interactive());
+    assert_eq!(gate.gh_account().unwrap(), None);
+    assert!(gate.permits_command(&json!({})));
+
+    // Non-command tools remain blocked even inside the bound worktree.
+    assert_eq!(
+        local
+            .call("one", protocol::MEMORY, &json!({"note":"isolated note"}))
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_daemon_start",
+                &json!({"command":"npm run dev","name":"dev"})
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_request_permission",
+                &json!({"capability":"fullAccess","why":"need full"})
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+}
