@@ -418,6 +418,75 @@ esac
   assert.equal(readFileSync(join(workspace,'changes.log'),'utf8').trim().split('\n').length,3);
 });
 
+test('Antigravity negotiates effort after model selection and sends each question once', async t => {
+  const {home, projects, start} = fixture(t);
+  const workspace = projects[0].root;
+  const name = 'ACP';
+  writeFileSync(join(home, 'agy'), '#!' + process.execPath + '\n' + String.raw`
+const {appendFileSync} = require('node:fs');
+const {createInterface} = require('node:readline');
+const emit = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
+const level = {id:'thought_level', options:[{value:'high'}]};
+let model;
+createInterface({input:process.stdin}).on('line', line => {
+  const {id, method, params:p} = JSON.parse(line);
+  appendFileSync('events', (p.configId ? p.configId + '=' + p.value : method) + '\n');
+  const fail = code => emit({id,error:{code,message:'rejected'}});
+  const reply = result => emit({id,result});
+  if (method === 'initialize') return reply({agentCapabilities:{sessionCapabilities:{resume:{}}}});
+  if (method === 'session/new' || method === 'session/resume') return reply({
+    sessionId:'local', configOptions:[{id:'model',currentValue:'initial'},level],
+    modes:{currentModeId:'default',availableModes:[{id:'plan'}]},
+  });
+  if (p.configId === 'model') {
+    model = p.value;
+    if (model === 'invalid') return fail(-32602);
+    const configOptions = [{id:'model',currentValue:model}];
+    if (model !== 'orchestrator') configOptions.push(level);
+    return reply({configOptions});
+  }
+  if (p.configId === 'thought_level') {
+    if (model === 'quota') return fail(429);
+    if (model !== 'adjustable' || p.value !== 'high') return fail(-32602);
+  }
+  if (method === 'session/prompt') {
+    emit({method:'session/update',params:{sessionId:'local',
+      update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'OK'}}}});
+    return reply({stopReason:'end_turn'});
+  }
+  reply({});
+});`, {mode:0o700});
+  const {classic} = await start();
+  const {id} = await classic('rooms', {body:{name,workspace},status:201});
+  const path = 'rooms/' + id;
+  const events = join(workspace, 'events');
+  async function turn(model, effort, expected = 'done') {
+    writeFileSync(events, '');
+    await classic(path + '/settings', {body:{name, workspace, enabledAgents:['anti'],
+      preferredModels:{anti:model}, preferredEfforts:{anti:effort}}});
+    const {runId} = await classic(path + '/message', {body:{mode:'discuss',text:'@안티 확인'},status:202});
+    const room = await finished(classic, path, runId, expected);
+    assert.equal(room.preferredEfforts.anti, effort);
+    const calls = readFileSync(events,'utf8').trim().split('\n');
+    if (expected === 'done') {
+      assert.equal(room.messages.at(-1).text, 'OK');
+      assert.deepEqual(calls, ['initialize',model === 'orchestrator' ? 'session/new' : 'session/resume','model=' + model,
+        ...(model === 'orchestrator' || effort === 'xhigh' ? [] : ['thought_level=' + effort]),
+        'session/set_mode','session/prompt']);
+    } else {
+      assert.ok(!calls.includes('session/prompt'));
+    }
+    return room;
+  }
+  await turn('orchestrator', 'high');
+  await turn('adjustable', 'high');
+  await turn('adjustable', 'xhigh');
+  await turn('stale', 'high');
+  await turn('invalid', 'high', 'error');
+  const quota = await turn('quota', 'high', 'error');
+  assert.match(quota.run.error, /QUOTA_LIMIT/);
+});
+
 test('a folderless room can discuss in an empty directory and cannot plan or write', async t => {
   const {home,projects,start,config}=fixture(t);
   for(const {root} of projects) writeFileSync(join(root,'.project-marker'),'private');

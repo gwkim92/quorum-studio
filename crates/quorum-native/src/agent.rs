@@ -106,6 +106,25 @@ fn turn_timeout(value: Option<&str>) -> Duration {
     Duration::from_millis(ms)
 }
 
+// ACP can change the entire option list after a model switch. Older peers
+// without a list still get a chance to apply the user's preference.
+fn acp_offers_effort(config: &Value, effort: &str) -> bool {
+    let Some(options) = config["configOptions"].as_array() else {
+        return true;
+    };
+    options.iter().any(|option| {
+        option["id"] == "thought_level"
+            && option["options"].as_array().is_none_or(|values| {
+                values.iter().any(|v| {
+                    v["value"] == effort
+                        || v["options"]
+                            .as_array()
+                            .is_some_and(|group| group.iter().any(|item| item["value"] == effort))
+                })
+            })
+    })
+}
+
 // Match the browser's UTF-16 budget without leaving an unpaired surrogate.
 fn append_answer(answer: &mut String, remaining: &mut usize, text: &str) {
     let mut end = 0;
@@ -263,7 +282,7 @@ impl Link {
             .await
             .map_err(|_| "DISCONNECTED")
     }
-    async fn read(&mut self) -> Result<Value> {
+    async fn read(&mut self, effort_request: Option<u32>) -> Result<Value> {
         loop {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -308,6 +327,13 @@ impl Link {
                 return Err("PERMISSION_REQUIRED");
             }
             if !row["error"].is_null() || row["is_error"] == true {
+                // Only an explicit refusal of this optional ACP setting is
+                // recoverable. Model, permission, quota and turn errors stay fatal.
+                if effort_request.is_some_and(|id| row["id"] == id)
+                    && matches!(row["error"]["code"].as_i64(), Some(-32601 | -32602))
+                {
+                    return Ok(json!({"id":row["id"],"result":null}));
+                }
                 if row["error"]["code"] == 429
                     || row["error"]["code"] == "usage_limit_reached"
                     || row["error"] == "rate_limit"
@@ -331,10 +357,14 @@ impl Link {
             .map_err(|_| "TIMEOUT")?
     }
     async fn handshake(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+        let effort_request = (self.acp
+            && method == "session/set_config_option"
+            && params["configId"] == "thought_level")
+            .then_some(id);
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
         loop {
-            let row = self.read().await?;
+            let row = self.read(effort_request).await?;
             if row["id"] == id {
                 return Ok(row["result"].clone());
             }
@@ -390,18 +420,34 @@ impl Link {
                     identifier(&init["sessionId"])?
                 };
                 usage.acp_model(&init);
-                for (request, key, value) in [
-                    (4, "model", self.options.model.clone()),
-                    (5, "thought_level", self.options.effort.clone()),
-                ] {
-                    if let Some(value) = value {
-                        self.rpc(
-                            request,
+                let selected = if let Some(model) = &self.options.model {
+                    let config = self
+                        .rpc(
+                            4,
                             "session/set_config_option",
-                            json!({"sessionId":id,"configId":key,"value":value}),
+                            json!({"sessionId":id,"configId":"model","value":model}),
                         )
                         .await?;
-                    }
+                    usage.acp_model(&config);
+                    Some(config)
+                } else {
+                    None
+                };
+                let config = selected.as_ref().unwrap_or(&init);
+                if let Some(value) = self
+                    .options
+                    .effort
+                    .as_deref()
+                    .filter(|effort| acp_offers_effort(config, effort))
+                {
+                    let updated = self
+                        .rpc(
+                            5,
+                            "session/set_config_option",
+                            json!({"sessionId":id,"configId":"thought_level","value":value}),
+                        )
+                        .await?;
+                    usage.acp_model(&updated);
                 }
                 if !write
                     && init["modes"]["availableModes"]
@@ -469,7 +515,7 @@ impl Link {
         let mut answer = String::new();
         let mut remaining = 120_000;
         loop {
-            let row = self.read().await?;
+            let row = self.read(None).await?;
             if let Some(watch) = &self.options.watchdog {
                 watch.observe(agent, session.as_deref(), &row);
             }
