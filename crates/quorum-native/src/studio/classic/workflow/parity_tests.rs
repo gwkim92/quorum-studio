@@ -291,7 +291,7 @@ fn ensure_strict(v: &Value) {
 
 #[test]
 fn all_nine_coordinator_actions_validate_before_scheduling() {
-    let item = json!({"agent":"codex","stepId":"change","phase":"implement","title":"수정","instruction":"문서 변경","dependsOn":[],"computerUse":false});
+    let item = json!({"agent":"codex","stepId":"change","scope":"workspace","phase":"implement","title":"수정","instruction":"문서 변경","dependsOn":[],"computerUse":false});
     for (action, mode) in [
         ("answer", "discuss"),
         ("ask", "discuss"),
@@ -305,7 +305,7 @@ fn all_nine_coordinator_actions_validate_before_scheduling() {
     ] {
         let mut r = room();
         if action == "approve" {
-            r["plan"] = json!({"id":"p","workspace":"/project","request":"문서 수정","status":"pending","tasks":[{"agent":"codex","id":"a","stepId":"edit","title":"문서 수정","instruction":"문서 수정","write":true,"dependsOn":[]}]});
+            r["plan"] = json!({"id":"p","workspace":"/project","request":"문서 수정","status":"pending","tasks":[{"agent":"codex","id":"a","stepId":"edit","scope":"workspace","title":"문서 수정","instruction":"문서 수정","write":true,"dependsOn":[]}]});
         }
         let n = turn(
             &mut r,
@@ -616,81 +616,6 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     assert_eq!(n["steps"][6]["status"], "done");
     assert!(!follow_steering(n).unwrap());
     assert_eq!(n["steerClosed"], true);
-    assert_eq!(
-        verification_verdict("버튼 2개가 잘립니다.\nSHIP_VERDICT FIX", true),
-        Some(false)
-    );
-    assert_eq!(
-        verification_verdict("테스트 실패\nVERIFY_VERDICT PASS", true),
-        None
-    );
-    assert_eq!(
-        verification_verdict("신규 검사 42건 통과\nREVIEW_VERDICT PASS", true),
-        Some(true)
-    );
-}
-
-#[test]
-fn explicit_scope_notes_do_not_hide_failed_or_missing_required_evidence() {
-    for report in [
-        "수정 후 253건 통과. 미검증 항목 없음\n[검토 범위 밖] 배포 후 기동은 미실행",
-        "Checked 16 cases, 0 unverified\n- [out of scope] Production restart not run",
-    ] {
-        assert_eq!(
-            verification_verdict(&format!("{report}\nVERIFY_VERDICT PASS"), true),
-            Some(true)
-        );
-        assert_eq!(verification_verdict(report, true), None);
-        assert_eq!(
-            verification_verdict(&format!("{report}\nVERIFY_VERDICT BLOCKED"), true),
-            Some(false)
-        );
-    }
-    for report in [
-        "검사 42건 통과\n## 미검증\n세션 복원",
-        "검사 42건 통과\n필수 검사 미실행\n[검토 범위 밖] 기동",
-        "[검토 범위 밖] 배포 확인은 미실행",
-        "검사 42건 통과\n[검토 범위 밖] 테스트 실패",
-        "16 tests passed\n[out of scope] build failed",
-        "16 tests passed, 10 unverified",
-        "16 tests passed\n[out of scope] future release\nnot verified",
-    ] {
-        assert_eq!(
-            verification_verdict(&format!("{report}\nVERIFY_VERDICT PASS"), true),
-            None
-        );
-    }
-}
-
-#[test]
-fn a_review_can_describe_policy_strings_without_reporting_a_failure() {
-    let report = "원본 로그 253건 통과. Git을 다시 실행하지 않고 마감합니다.\n\
-        별도 범위는 미검증 판정에서만 제외합니다.\n\
-        미검증·실패를 숨기는 경우와 \"10 unverified\" 같은 경우가 통과로 처리되지 않음을 확인합니다.\n\
-        \"테스트 실패\" 같은 문구를 인용했습니다. `exit 1`은 `exit 10`에도 걸립니다.";
-    let check = |text: &str| verification_verdict(&format!("{text}\nVERIFY_VERDICT PASS"), true);
-    assert_eq!(check(report), Some(true));
-    for conflict in [
-        "테스트 실패",
-        "필수 검사를 다시 실행하지 않고 종료",
-        "미검증 판정입니다",
-        "\"10 unverified\" 같은 경우가 발생했습니다",
-        "미검증·실패를 숨기는 경우가 있습니다. 통과하지 않습니다.",
-        "배포를 다시 실행하지 않고 종료",
-        "CI 결과는 `exit 10`입니다",
-        "원본 출력에 \"테스트 실패\"가 있습니다",
-        "출력에 있는 \"테스트 실패\"가 실제 빌드 결과와 일치합니다.",
-        "실제 빌드에서 `exit 1`이 로그와 일치합니다.",
-        "결과는 \"테스트 실패\"라는 문구입니다.",
-        "CI에서 `exit 1`에도 걸립니다.",
-        "실제 결과가 `exit 1`은 `exit 10`과 일치합니다.",
-        "테스트가 종료됨. exit 2",
-        "[검토 범위 밖] tests failed",
-        "테스트를 실행하지 못했습니다",
-    ] {
-        assert_eq!(check(&format!("{report}\n{conflict}")), None, "{conflict}");
-    }
-    assert_eq!(verification_verdict(report, true), None);
 }
 
 #[test]
@@ -892,5 +817,152 @@ fn named_discussion_retry_relays_completed_peers_once_to_the_answer() {
     let answer = prompt(&r, 2);
     for evidence in ["completed-evidence", "new-evidence"] {
         assert_eq!(answer.matches(evidence).count(), 1, "{answer}");
+    }
+}
+
+#[test]
+fn automatic_approval_requires_explicit_ids_for_the_same_plan() {
+    let mut initial = room();
+    initial["tasks"] = json!([]);
+    initial["plan"] = json!({"id":"p","workspace":"/project","request":"문서 수정","status":"pending","tasks":[
+        {"agent":"codex","id":"a","stepId":"first","title":"1번","instruction":"수정 A","write":true,"scope":"workspace"},
+        {"agent":"codex","id":"b","stepId":"second","title":"2번","instruction":"수정 B","write":true,"scope":"workspace"}
+    ]});
+    turn(&mut initial, "두 번째만 진행해 줘.");
+    let approve = json!({"action":"approve","write":true,"message":"두 번째만 진행합니다."});
+    for ids in [
+        None,
+        Some(json!([])),
+        Some(json!(null)),
+        Some(json!(["a", "a"])),
+        Some(json!(["unknown"])),
+    ] {
+        let mut r = initial.clone();
+        let mut d = approve.clone();
+        if let Some(ids) = ids {
+            d["planTaskIds"] = ids;
+        }
+        let _ = decision(&mut r, 0, &d.to_string(), None);
+        assert_eq!(r["plan"]["status"], "pending", "{d}");
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert!(rows(&r["tasks"]).is_empty());
+    }
+    let mut d = approve;
+    d["planTaskIds"] = json!(["b"]);
+    let mut changed = initial.clone();
+    changed["plan"]["tasks"][1]["instruction"] = json!("대체 지시");
+    let _ = decision(&mut changed, 0, &d.to_string(), None);
+    assert_eq!(changed["plan"]["status"], "pending");
+    assert!(rows(&changed["tasks"]).is_empty());
+    for ids in [json!(["b"]), json!(["a", "b"])] {
+        let mut r = initial.clone();
+        d["planTaskIds"] = ids.clone();
+        decision(&mut r, 0, &d.to_string(), None).unwrap();
+        assert_eq!(r["plan"]["status"], "approved");
+        let picked = rows(&r["plan"]["approvedTasks"]);
+        assert_eq!(picked.len(), rows(&ids).len());
+        assert_eq!(picked.last().unwrap()["instruction"], "수정 B");
+    }
+}
+
+#[test]
+fn automatic_scope_depends_on_task_effect_not_language() {
+    for (request, instruction, scope, accepted) in [
+        (
+            "배포해도 되는지 확인만 해줘",
+            "운영 서버에 배포한다.",
+            "external",
+            false,
+        ),
+        (
+            "Deploy now",
+            "Perform an external action",
+            "external",
+            false,
+        ),
+        (
+            "오타만 수정해",
+            "Deploy button label typo correction only",
+            "workspace",
+            true,
+        ),
+        (
+            "문구 확인",
+            "릴리스 문서를 검토하고 수정하세요",
+            "workspace",
+            true,
+        ),
+        ("변경 계획", "모호한 작업", "", false),
+    ] {
+        let mut r = room();
+        turn(&mut r, request);
+        let mut t = json!({"agent":"codex","stepId":"edit","title":"작업","phase":"implement","instruction":instruction,"dependsOn":[],"computerUse":false});
+        if !scope.is_empty() {
+            t["scope"] = json!(scope);
+        }
+        let d = json!({"action":"plan","message":"계획","write":false,"tasks":[t]});
+        let _ = decision(&mut r, 0, &d.to_string(), None);
+        assert_eq!(r["plan"]["status"] == "pending", accepted, "{d}");
+        assert_ne!(r["nativeRun"]["write"], true);
+    }
+}
+
+#[test]
+fn visible_selection_only_narrows_an_auto_approval() {
+    let mut base = room();
+    base["tasks"] = json!([]);
+    base["plan"] = json!({"id":"p","workspace":"/project","request":"수정","status":"pending","tasks":[
+        {"id":"a","agent":"codex","stepId":"first","title":"A","instruction":"first","scope":"workspace","write":true},
+        {"id":"b","agent":"claude","stepId":"second","title":"B","instruction":"second","scope":"workspace","write":true}
+    ]});
+    for (selection, ids, expected) in [
+        (json!({"planId":"p","taskIds":["b"]}), json!(["b"]), true),
+        (
+            json!({"planId":"p","taskIds":["b"]}),
+            json!(["a", "b"]),
+            false,
+        ),
+        (json!({"planId":"p","taskIds":[]}), json!(["b"]), false),
+        (json!({"planId":"old","taskIds":["b"]}), json!(["b"]), false),
+        (
+            json!({"planId":"p","taskIds":["b","b"]}),
+            json!(["b"]),
+            false,
+        ),
+        (
+            json!({"planId":"p","taskIds":["a","other"]}),
+            json!(["a"]),
+            false,
+        ),
+        (Value::Null, json!(["a"]), false),
+    ] {
+        let mut r = base.clone();
+        let mut n = turn(&mut r, "진행");
+        let body = json!({"text":"진행","mode":"auto","planSelection":selection});
+        automatic_turn::arm(&base, &mut n, &body, true, Path::new("/project")).unwrap();
+        r["nativeRun"] = n;
+        let d = json!({"action":"approve","message":"실행","write":true,"planTaskIds":ids});
+        let _ = decision(&mut r, 0, &d.to_string(), None);
+        assert_eq!(r["plan"]["status"] == "approved", expected, "{selection}");
+        assert_eq!(rows(&r["tasks"]).len(), usize::from(expected));
+    }
+}
+
+#[test]
+fn stale_selection_never_opens_a_fresh_writer_or_resumes_work() {
+    for status in ["dismissed", "approved", "missing"] {
+        let mut r = room();
+        if status != "missing" {
+            r["plan"] =
+                json!({"id":"stale","status":status,"workspace":"/project","tasks":[{"id":"b"}]});
+        }
+        let body = json!({"text":"선택한 작업만 진행","mode":"auto","planSelection":{"planId":"stale","taskIds":["b"]}});
+        let mut n = prepare(&r, &body, true, Path::new("/project")).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, Path::new("/project")).unwrap();
+        assert_eq!(n["mayEdit"], false);
+        for action in ["work", "team", "approve"] {
+            assert!(!offered(&n).contains(&action));
+        }
+        assert!(rows(&n["resumable"]).iter().all(|t| t["canEdit"] == false));
     }
 }

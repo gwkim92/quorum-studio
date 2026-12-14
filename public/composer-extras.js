@@ -12,6 +12,21 @@ const shortcuts = [
 const consensusCommands = ['consensus', 'review', 'arch', 'redteam'];
 const pipelineCommands = ['ship', 'heal-ci'];
 
+// A chat approval may only narrow the current selection. Edited instructions
+// must be submitted through the plan editor, which sends the edited text.
+export function inlinePlanSelection(plan, displayedId, drafts) {
+  if (plan?.status !== 'pending') return undefined;
+  const taskIds = [];
+  if (plan.id !== displayedId) return { planId: plan.id, taskIds };
+  for (const task of plan.tasks || []) {
+    const draft = drafts.get(task.id);
+    if (!draft?.checked) continue;
+    if (draft.instruction !== (task.instruction || '')) return { planId: plan.id, taskIds: [] };
+    taskIds.push(task.id);
+  }
+  return { planId: plan.id, taskIds };
+}
+
 export function composerCommands(room, commands = [], taskId, readOnly = false) {
   const shared = taskId ? [] : commands.filter(c => c.builtIn || (!room.demo && room.workspace));
   const available = shortcuts.filter(c => !shared.some(s => s.name === c.name));
@@ -61,9 +76,14 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   const keepPrefix = match && (!shortcut || projectCommand) && !taskId;
   let text = shortcut && !projectCommand ? body : raw;
   if (citations.length) {
-    text = keepPrefix
-      ? match[0].trim() + ' ' + formatOutgoingWithCitations(citations, body)
-      : formatOutgoingWithCitations(citations, text || '첨부한 인용 · 터미널 출력을 확인해 주세요.');
+    if (keepPrefix) {
+      // Only an explicit first option on the command line can request a push.
+      const push = name === 'heal-ci' && /^\/\S+[ \t]+--push(?=\s|$)/u.exec(raw);
+      const prefix = push ? push[0] : match[0];
+      text = prefix.trim() + ' ' + formatOutgoingWithCitations(citations, raw.slice(prefix.length));
+    } else {
+      text = formatOutgoingWithCitations(citations, text || '첨부한 인용 · 터미널 출력을 확인해 주세요.');
+    }
   }
   return {
     mode: restricted ? 'discuss' : mode, text,

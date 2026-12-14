@@ -145,7 +145,7 @@ async function simulatedClaude({ executable, home, url }) {
     }
   }
   console.log(JSON.stringify({ type: 'result', result: tools === 'Read,Glob,Grep'
-    ? '화면 검증을 완료했습니다\nVERIFY_VERDICT PASS' : '요청을 확인했습니다.' }));
+    ? '{"message":"화면 검증을 완료했습니다","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}' : '{"message":"요청을 확인했습니다.","status":"done","reason":"none","need":""}' }));
 }
 
 async function exercise(t, url = '') {

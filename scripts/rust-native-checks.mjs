@@ -10,6 +10,9 @@ import { tmpdir } from 'node:os';
 import { binary, nativeServer, workspace } from './rust-native-fixture.mjs';
 import { openStore, readBackup } from '../lib/store.js';
 
+const reviewedClaude = source => source.replace("structured_output: { message: chunks.join('') }",
+  `structured_output: args.includes('--json-schema') ? {"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"manual-1","status":"passed","evidence":"result.txt:1"}]} : {message:chunks.join('')}`);
+
 test('standalone app reads Node sessions, serves protected history and restores into a fresh store', { timeout: 15000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'quorum-native-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -142,7 +145,7 @@ test('native edit grant covers only the work step and never bypasses review', as
   assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false]);
   await api(path+'retry',{runId},400);
   const file=join(dir,'claude');
-  writeFileSync(file,readFileSync(file,'utf8').replace("const chunks = ['안녕 ', '🧭'];", "const chunks = ['근거\\n', 'VERIFY_VERDICT PASS'];"));
+  writeFileSync(file,reviewedClaude(readFileSync(file,'utf8')));
   await api(path+'retry',{runId,write:true});
   await until(r=>r.run?.status==='done');
   assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false,false]);
@@ -354,9 +357,9 @@ async function checkpointFixture(t) {
   writeFileSync(join(cwd,'keep'),'untracked');
   writeFileSync(join(cwd,'ignored'),'private');
   const cli=join(dir,'claude');
-  writeFileSync(cli,readFileSync(cli,'utf8').replace(
+  writeFileSync(cli,reviewedClaude(readFileSync(cli,'utf8')).replace(
     "const chunks = ['안녕 ', '🧭'];",`
-    const chunks=['검증 기록\\n','VERIFY_VERDICT PASS'];
+    const chunks=['검증 기록'];
     if (args.includes('acceptEdits')) {
       writeFileSync('source.txt','agent edit');
       writeFileSync('새 파일',Buffer.from([0,1,2]));
@@ -717,9 +720,8 @@ test('private remote endpoint restricts pairing, rooms, media and message grants
   // A local edit can use both a named account and a custom server. Neither
   // capability is inherited by a subsequent remote question in the same room.
   const claude=join(dir,'claude');
-  writeFileSync(claude,readFileSync(claude,'utf8')
-    .replace('profile: process.env.CODEX_HOME','profile: process.env.CLAUDE_CONFIG_DIR')
-    .replace("const chunks = ['안녕 ', '🧭'];",String.raw`const chunks = ['완료\nVERIFY_VERDICT PASS'];`));
+  writeFileSync(claude,reviewedClaude(readFileSync(claude,'utf8'))
+    .replace('profile: process.env.CODEX_HOME','profile: process.env.CLAUDE_CONFIG_DIR'));
   const profile=await api('accounts',{action:'create',provider:'claude',name:'local-account'});
   const preset=await api('custom',{action:'save',program:join(dir,'codex'),name:'local_tools',
     args:['--stdio'],enabled:true,confirmed:true});

@@ -74,18 +74,37 @@ pub(super) fn save(data: &mut Value, id: &str, body: &Value) -> Result<()> {
     Ok(())
 }
 fn writing(run: &Value) -> bool {
-    run["write"] == true || matches!(text(&run["mode"]), "work" | "team" | "ship" | "heal-ci")
+    run["write"] == true
+        || (run["write"].is_null() && matches!(text(&run["mode"]), "work" | "team" | "ship"))
 }
 fn last_write(r: &Value) -> &Value {
-    let run = current(r);
-    if writing(run) {
-        return run;
+    // A read-only CI observation cannot become a new output. A pending,
+    // failed or unknown check must not expose an older successful write
+    // either. A pass supersedes only earlier observations of the same
+    // repository, branch and commit. Never guess the target of legacy data.
+    let mut confirmed = BTreeSet::new();
+    for run in std::iter::once(current(r)).chain(arr(&r["history"]).iter().rev()) {
+        if writing(run) {
+            return run;
+        }
+        if run["mode"] == "heal-ci" {
+            let Some(target) = run["ciTarget"]
+                .as_str()
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            else {
+                return run;
+            };
+            if run["status"] != "done" {
+                return run;
+            }
+            if run["ciStatus"] == "passing" {
+                confirmed.insert(target);
+            } else if !confirmed.contains(target) {
+                return run;
+            }
+        }
     }
-    arr(&r["history"])
-        .iter()
-        .rev()
-        .find(|x| writing(x))
-        .unwrap_or(&Value::Null)
+    &Value::Null
 }
 fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     match text(&r["followup"]["status"]) {
@@ -104,6 +123,9 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     }
     if run["status"] != "done" {
         return "선행 작업 미완료";
+    }
+    if run["mode"] == "heal-ci" && run["write"] != true {
+        return "CI 필수 검사 확인 필요";
     }
     if run["worktree"].is_string() || run["merge"]["retained"] == true {
         return "별도 사본 확인 필요";
@@ -126,6 +148,15 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
         return "검증 설정 변경";
     }
     let command = rooms::verification(r);
+    // The Actions failure predates the local repair. A worker's reply is
+    // not evidence that CI passed or that any output was produced.
+    if run["mode"] == "heal-ci"
+        && (run["ciStatus"] != "failed"
+            || (command.is_empty()
+                && (arr(&r["outputFiles"]).is_empty() || run["quality"]["ok"] != true)))
+    {
+        return "CI 수정 결과 검증 필요";
+    }
     if run["verification"]["ok"] == false
         || (!command.is_empty()
             && (run["verification"]["ok"] != true || run["verification"]["command"] != command))
@@ -327,4 +358,87 @@ pub(crate) fn finish(root: &Path, r: &mut Value) {
         .collect();
     let ok = files.len() == paths.len() && files.iter().all(|f| f["sha256"].is_string());
     r["nativeRun"]["quality"] = json!({"ok":ok,"at":now(),"files":files});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::classic::workflow;
+
+    #[test]
+    fn heal_ci_observations_never_replace_work_or_expose_an_older_pass_while_pending() {
+        let mut r = json!({
+            "history":[{"id":"original","status":"done","mode":"work","write":true}],
+            "nativeRun":{"id":"check","status":"done","mode":"heal-ci","write":false}
+        });
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["nativeRun"]["ciStatus"] = json!("pending");
+        r["nativeRun"]["ciTarget"] = json!("a".repeat(64));
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        let check = r["nativeRun"].clone();
+        r["history"].as_array_mut().unwrap().push(check);
+        r["nativeRun"] = json!({"id":"later","status":"done","mode":"discuss","write":false});
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["nativeRun"] = json!({"id":"checked","status":"done","mode":"heal-ci","write":false,"ciStatus":"passing"});
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["nativeRun"]["ciTarget"] = json!("a".repeat(64));
+        assert_eq!(last_write(&r)["id"], "original");
+        assert_eq!(invalid(&r, last_write(&r), 0), "");
+        r["history"] = json!([]);
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+    }
+
+    #[test]
+    fn heal_ci_only_a_pass_for_the_exact_archived_target_supersedes_a_pending_check() {
+        let target = json!({"repo":"fixture/project","branch":"feature/a","head":"a".repeat(40)});
+        let check = |id: &str, status: &str, ci: &Value| {
+            json!({"id":id,"classic":true,"mode":"heal-ci","write":false,"status":"done",
+                "ciStatus":status,"ciTarget":workflow::ci_target(ci).unwrap(),"ci":ci})
+        };
+        let mut room = json!({
+            "history":[{"id":"work","status":"done","mode":"work","write":true}],
+            "nativeRun":check("pending","pending",&target)
+        });
+        workflow::archive(&mut room).unwrap();
+        assert!(room["history"][1]["ci"].is_null());
+        for (field, other) in [
+            ("repo", json!("fixture/other")),
+            ("branch", json!("feature/b")),
+            ("head", json!("b".repeat(40))),
+        ] {
+            let mut different = target.clone();
+            different[field] = other;
+            room["nativeRun"] = check(field, "passing", &different);
+            assert_eq!(last_write(&room)["id"], "pending", "{field}");
+            assert!(!invalid(&room, last_write(&room), 0).is_empty());
+            workflow::archive(&mut room).unwrap();
+            different[field] = Value::Null;
+            assert!(workflow::ci_target(&different).is_err());
+        }
+        room["nativeRun"] = check("matched", "passing", &target);
+        assert_eq!(last_write(&room)["id"], "work");
+        assert_eq!(invalid(&room, last_write(&room), 0), "");
+        room["history"][1]["ciTarget"] = Value::Null;
+        assert_eq!(last_write(&room)["id"], "pending");
+    }
+
+    #[test]
+    fn heal_ci_repair_needs_configured_verification_or_checked_output() {
+        let mut r = json!({"workspace":"/project","nativeRun":{
+            "id":"repair","status":"done","mode":"heal-ci","write":true,"ciStatus":"failed"
+        }});
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["verifyCommand"] = json!("npm test");
+        r["nativeClassicVerify"] = json!("npm test");
+        r["nativeRun"]["verification"] = json!({"command":"npm run lint","ok":true});
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["nativeRun"]["verification"]["command"] = json!("npm test");
+        assert_eq!(invalid(&r, last_write(&r), 0), "");
+        r["verifyCommand"] = json!("");
+        r["outputFiles"] = json!(["report.txt"]);
+        r["nativeRun"]["quality"] = json!({"ok":true,"files":[]});
+        assert!(!invalid(&r, last_write(&r), 0).is_empty());
+        r["nativeRun"]["quality"]["files"] = json!([{"path":"report.txt","sha256":"a".repeat(64)}]);
+        assert_eq!(invalid(&r, last_write(&r), 0), "");
+    }
 }

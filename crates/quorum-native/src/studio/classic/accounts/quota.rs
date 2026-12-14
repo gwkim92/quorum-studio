@@ -1,5 +1,5 @@
-//! Same allowance windows as lib/usage.js. Ignore unrecognized fields and
-//! malformed rows; no allowance data is different from 0% remaining.
+//! Normalize provider-specific quota windows independently of their UI labels.
+//! Only a matching scope contributes to routing or recovery.
 use serde_json::{Value, json};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
@@ -18,53 +18,78 @@ pub(super) fn timestamp(value: &Value) -> Option<String> {
 }
 
 fn row(
+    id: &str,
+    scope: &str,
     label: &str,
     period: &str,
     remaining: Option<f64>,
     disabled: bool,
     reset: &Value,
 ) -> Option<Value> {
-    let mut item = json!({"label":label,"period":period});
+    let mut item = json!({"windowId":id,"scope":scope,"label":label,"period":period});
     if disabled {
         item["disabled"] = json!(true);
     } else {
         let pct = remaining.filter(|n| (0.0..=100.0).contains(n))?;
-        let tenths = (10.0 * pct).round() as u32;
-        item["remaining"] = if tenths % 10 == 0 {
-            json!(tenths / 10)
+        // Rounding belongs in the UI. A positive fraction must never stop a turn.
+        item["remaining"] = if pct.fract() == 0.0 {
+            json!(pct as u32)
         } else {
-            json!(tenths as f64 / 10.0)
+            json!(pct)
         };
     }
-    if let Some(reset) = timestamp(reset) {
-        item["resetAt"] = json!(reset);
+    if !reset.is_null() && reset != "" {
+        item["resetAt"] = json!(timestamp(reset)?);
     }
     Some(item)
+}
+
+// Compare the list and legacy views after normalizing units and timestamps.
+// The same slot cannot describe two different durations in one snapshot.
+// Conflicts stay scoped so a disputed Opus counter cannot affect Sonnet.
+fn merge(rows: &mut Vec<Value>, item: Value) {
+    fn slot(row: &Value) -> Option<&str> {
+        row["windowId"].as_str()?.split(':').next()
+    }
+    if let Some(previous) = rows
+        .iter_mut()
+        .find(|v| v["scope"] == item["scope"] && slot(v) == slot(&item))
+    {
+        if *previous != item {
+            previous["conflict"] = json!(true);
+        }
+    } else if rows.len() < 12 {
+        // Keep checking later duplicates even after the display cap.
+        rows.push(item);
+    }
 }
 
 pub(super) fn anti(report: &Value) -> Vec<Value> {
     if report["status"] != "SUCCESS" {
         return vec![];
     }
-    report["response"]
+    let mut rows = vec![];
+    for item in report["response"]
         .as_str()
         .unwrap_or("")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t').map(str::trim);
-            let label = match fields.next()? {
-                "Gemini Models" => "Gemini 모델",
-                "Claude and GPT models" => "Claude·GPT 모델",
+            let (scope, label) = match fields.next()? {
+                "Gemini Models" => ("gemini", "Gemini 모델"),
+                "Claude and GPT models" => ("claude-gpt", "Claude·GPT 모델"),
                 _ => return None,
             };
-            let period = match fields.next()? {
-                "Weekly Limit Remaining" => "주간",
-                "Five Hour Limit Remaining" => "5시간",
+            let (id, period) = match fields.next()? {
+                "Weekly Limit Remaining" => ("week", "주간"),
+                "Five Hour Limit Remaining" => ("session", "5시간"),
                 _ => return None,
             };
             let value = fields.next()?;
             let pct = value.strip_suffix('%').and_then(|s| s.parse().ok());
             row(
+                id,
+                scope,
                 label,
                 period,
                 pct,
@@ -72,8 +97,10 @@ pub(super) fn anti(report: &Value) -> Vec<Value> {
                 &json!(fields.next()),
             )
         })
-        .take(12)
-        .collect()
+    {
+        merge(&mut rows, item);
+    }
+    rows
 }
 
 pub(super) fn claude(report: &Value) -> Vec<Value> {
@@ -82,43 +109,56 @@ pub(super) fn claude(report: &Value) -> Vec<Value> {
     }
     let limits = &report["rate_limits"];
     let window = |kind: &str, item: &Value| {
-        let (label, period) = match kind {
-            "session" | "five_hour" => ("", "5시간"),
-            "seven_day" | "weekly_all" => ("전체 모델", "주간"),
-            "seven_day_sonnet" => ("Sonnet", "주간"),
-            "seven_day_opus" => ("Opus", "주간"),
-            "weekly_scoped" => ("지정 모델", "주간"),
+        let (id, scope, label, period) = match kind {
+            "session" | "five_hour" => ("session", "", "", "5시간"),
+            "seven_day" | "weekly_all" => ("week", "", "전체 모델", "주간"),
+            "seven_day_sonnet" => ("week", "sonnet", "Sonnet", "주간"),
+            "seven_day_opus" => ("week", "opus", "Opus", "주간"),
+            // An unidentified group is display-only. It cannot be assumed universal.
+            "weekly_scoped" => ("week", "unknown", "지정 모델", "주간"),
             _ => return None,
         };
         let used = [
             "percent_precise",
-            "percent",
             "utilization_precise",
+            "percent",
             "utilization",
         ]
         .iter()
-        .find_map(|k| item[*k].as_f64())?;
-        row(label, period, Some(100.0 - used), false, &item["resets_at"])
+        .find_map(|k| item.get(*k).filter(|v| !v.is_null()))?
+        .as_f64()?;
+        row(
+            id,
+            scope,
+            label,
+            period,
+            Some(100.0 - used),
+            false,
+            &item["resets_at"],
+        )
     };
-    let rows: Vec<_> = limits["limits"]
+    let mut rows = vec![];
+    for item in limits["limits"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| window(item["kind"].as_str()?, item))
-        .take(12)
-        .collect();
-    if !rows.is_empty() {
-        return rows;
+    {
+        merge(&mut rows, item);
     }
-    [
+    // Some versions include legacy scoped counters alongside the list.
+    // Preserve missing windows without counting equivalent aliases twice.
+    for key in [
         "five_hour",
         "seven_day",
         "seven_day_sonnet",
         "seven_day_opus",
-    ]
-    .into_iter()
-    .filter_map(|key| window(key, &limits[key]))
-    .collect()
+    ] {
+        if let Some(item) = window(key, &limits[key]) {
+            merge(&mut rows, item);
+        }
+    }
+    rows
 }
 
 pub(super) fn codex(limits: &Value) -> Vec<Value> {
@@ -128,8 +168,11 @@ pub(super) fn codex(limits: &Value) -> Vec<Value> {
         .flatten()
         .map(|(key, item)| (key.as_str(), item))
         .collect();
-    if entries.is_empty() {
-        entries.push(("codex", &limits["rateLimits"]));
+    // The top-level ordinary plan and the model-specific map can coexist.
+    let primary = &limits["rateLimits"];
+    let main_id = primary["limitId"].as_str().unwrap_or("codex");
+    if primary.is_object() {
+        entries.insert(0, (main_id, primary));
     }
     let mut rows = vec![];
     for (id, limit) in entries {
@@ -142,7 +185,11 @@ pub(super) fn codex(limits: &Value) -> Vec<Value> {
             continue;
         }
         let label = if id == "codex" { "" } else { id };
-        for item in [&limit["primary"], &limit["secondary"]] {
+        let scope = label;
+        for slot in ["primary", "secondary"] {
+            let item = &limit[slot];
+            let minutes = item["windowDurationMins"].as_u64().unwrap_or(0);
+            let window = format!("{slot}:{minutes}");
             let period = match item["windowDurationMins"].as_u64() {
                 Some(10080) => "주간".into(),
                 Some(1440) => "일간".into(),
@@ -151,11 +198,16 @@ pub(super) fn codex(limits: &Value) -> Vec<Value> {
                 Some(min) => format!("{min}분"),
             };
             let remaining = item["usedPercent"].as_f64().map(|n| 100.0 - n);
-            if let Some(item) = row(label, &period, remaining, false, &item["resetsAt"]) {
-                rows.push(item);
-                if rows.len() >= 12 {
-                    return rows;
-                }
+            if let Some(item) = row(
+                &window,
+                scope,
+                label,
+                &period,
+                remaining,
+                false,
+                &item["resetsAt"],
+            ) {
+                merge(&mut rows, item);
             }
         }
     }
@@ -173,8 +225,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                json!({"label":"Gemini 모델","period":"주간","remaining":0,"resetAt":"2026-12-08T07:49:50.000Z"}),
-                json!({"label":"Claude·GPT 모델","period":"5시간","disabled":true})
+                json!({"windowId":"week","scope":"gemini","label":"Gemini 모델","period":"주간","remaining":0,"resetAt":"2026-12-08T07:49:50.000Z"}),
+                json!({"windowId":"session","scope":"claude-gpt","label":"Claude·GPT 모델","period":"5시간","disabled":true})
             ]
         );
     }

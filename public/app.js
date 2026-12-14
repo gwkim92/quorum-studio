@@ -10,10 +10,10 @@ import {
   executionHealth, activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
   resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows, isTaskRunning, workflowGroups, workflowProgress,
 } from './layout-rules.js';
-import { contextSummary, formatTokens, maybeNotify, renderQuota } from './quota-ui.js';
+import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
-import { commandBodyStart, composerCommands, composerRequest, createComposerExtras } from './composer-extras.js';
+import { commandBodyStart, composerCommands, composerRequest, createComposerExtras, inlinePlanSelection } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
@@ -398,7 +398,7 @@ function renderRoomModels() {
   coordSelect.disabled = running() || sending;
 
   const models = agentIds.map(id => roomModel(id) || byId(links, id)?.defaultModel);
-  const efforts = agentIds.map(id => room.preferredEfforts?.[id] || '');
+  const efforts = agentIds.map(id => selectedEffort(id));
   const contexts = agentIds.map(id => room.contexts?.[id] || null);
   const signature = JSON.stringify([models, efforts, contexts]);
   if (list.dataset.signature === signature) return;
@@ -1414,20 +1414,29 @@ const defaultEffortLevels = {
   anti: ['low', 'medium', 'high', 'xhigh'],
 };
 
-function agentEffortOptions(id) {
+function effortModel(id, preferred = room?.preferredModels?.[id]) {
   const link = byId(links, id);
-  const activeId = room?.preferredModels?.[id] || roomModel(id)?.id || link?.defaultModel?.id || '';
-  const modelEntry = (link?.availableModels || []).find(m => m.id === activeId);
-  const base = Array.isArray(modelEntry?.efforts) && modelEntry.efforts.length
-    ? modelEntry.efforts
-    : (defaultEffortLevels[id] || []);
-  const current = (!room?.demo && room?.preferredEfforts?.[id]) || '';
-  return current && !base.includes(current) ? [...base, current] : base;
+  const activeId = preferred && preferred !== 'default' ? preferred : link?.defaultModel?.id || '';
+  return (link?.availableModels || []).find(m => m.id === activeId || m.aliases?.includes(activeId));
+}
+
+function agentEffortOptions(id, preferred = room?.preferredModels?.[id]) {
+  const model = effortModel(id, preferred);
+  if (id !== 'anti' && !model && (!preferred || preferred === 'default')) return [];
+  if (model?.supportsEffort === false) return [];
+  if (Array.isArray(model?.efforts)) return model.efforts;
+  return byId(links, id)?.capabilities?.effortLevels || defaultEffortLevels[id] || [];
+}
+
+function selectedEffort(id) {
+  const value = !room?.demo && room?.preferredEfforts?.[id];
+  return value && agentEffortOptions(id).includes(value) ? value : '';
 }
 
 async function applyMemberEffort(id, effortValue) {
   if (!room || room.demo) return;
   const trimmed = String(effortValue || '').trim().toLowerCase();
+  if (trimmed && !agentEffortOptions(id).includes(trimmed)) return;
   const nextPreferred = { ...(room.preferredEfforts || {}) };
   nextPreferred[id] = trimmed;
   const result = await saveRoomSettings({ preferredEfforts: nextPreferred });
@@ -1444,7 +1453,12 @@ async function applyMemberModel(id, modelValue) {
   const nextPreferred = { ...(room.preferredModels || {}) };
   if (trimmed) nextPreferred[id] = trimmed;
   else nextPreferred[id] = '';
-  const result = await saveRoomSettings({ preferredModels: nextPreferred });
+  const patch = { preferredModels: nextPreferred };
+  const effort = room.preferredEfforts?.[id];
+  if (effort && !agentEffortOptions(id, trimmed).includes(effort)) {
+    patch.preferredEfforts = { ...room.preferredEfforts, [id]: '' };
+  }
+  const result = await saveRoomSettings(patch);
   if (result?.ok) {
     memberModelCustom.delete(id);
     setMemberModelFeedback(id, trimmed ? '적용됨' : '기본 모델로 변경됨', false);
@@ -1469,7 +1483,10 @@ function renderMembers() {
   const activeProfiles = agentIds.map(id => (!room?.demo && byId(links, id)?.profile?.name) || '');
   const contexts = agentIds.map(id => (!room?.demo ? room?.contexts?.[id] : null) || null);
   const sessions = agentIds.map(id => Boolean(!room?.demo && hasSharedSession(room, id)));
-  const linkCatalogKey = agentIds.map(id => (byId(links, id)?.availableModels?.length || 0) + ':' + (byId(links, id)?.defaultEffort || ''));
+  const linkCatalogKey = agentIds.map(id => {
+    const link = byId(links, id);
+    return [link?.availableModels, link?.defaultModel, link?.defaultEffort, link?.capabilities?.effortLevels];
+  });
   const customKey = [...memberModelCustom].sort();
   const feedbackKey = agentIds.map(id => memberModelFeedback[id] || null);
   const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, preferredEfforts, linkCatalogKey, customKey, feedbackKey, isRunning, sending, Boolean(room?.demo)]);
@@ -1491,7 +1508,7 @@ function renderMembers() {
       const person = people[id];
       const activeMember = enabled.includes(id);
       const state = activeMember ? states[index] : '비활성';
-      const effortVal = preferredEfforts[id] || '';
+      const effortVal = selectedEffort(id);
       const row = button('member', undefined, () => {
         if (activeMember) mention(id);
       });
@@ -1636,7 +1653,7 @@ function renderMembers() {
         modelInput.type = 'text';
         modelInput.className = 'member-model-input';
         modelInput.setAttribute('list', 'model-presets');
-        modelInput.maxLength = 80;
+        modelInput.maxLength = 120;
         modelInput.placeholder = '모델 ID 직접 입력';
         modelInput.value = preferred[id] || '';
         modelInput.disabled = isRunning || sending;
@@ -1669,19 +1686,20 @@ function renderMembers() {
         const effortSelect = document.createElement('select');
         effortSelect.id = effortSelectId;
         effortSelect.className = 'member-effort-select';
-        effortSelect.disabled = isRunning || sending;
+        const levels = agentEffortOptions(id);
+        effortSelect.disabled = isRunning || sending || !levels.length;
         effortSelect.setAttribute('aria-label', person.name + ' 추론 강도(Effort)');
         if (isRunning) effortSelect.title = '요청이 진행 중일 때는 Effort를 바꿀 수 없습니다.';
 
         const activeLink = byId(links, id);
-        const activeModelEntry = (activeLink?.availableModels || []).find(m => m.id === (models[index]?.id || ''));
-        const cliDefaultEffort = activeLink?.defaultEffort || activeModelEntry?.defaultEffort || '';
+        const activeModelEntry = effortModel(id);
+        const cliDefaultEffort = [activeLink?.defaultEffort, activeModelEntry?.defaultEffort].find(level => levels.includes(level));
         const defaultEffortOpt = document.createElement('option');
         defaultEffortOpt.value = '';
         defaultEffortOpt.textContent = cliDefaultEffort ? `기본 (${cliDefaultEffort})` : '기본 (자동)';
         effortSelect.append(defaultEffortOpt);
 
-        for (const level of agentEffortOptions(id)) {
+        for (const level of levels) {
           const el = document.createElement('option');
           el.value = level;
           el.textContent = effortLabels[level] || level;
@@ -1987,7 +2005,7 @@ function renderWorkflowInfo(scope) {
   if (run?.routing) section('에이전트 배정 근거', Object.entries(run.routing).flatMap(([phase, rows]) =>
     rows.map(r => [phase === 'verify' ? '검증' : '구현', people[r.agent]?.name, r.score + '점',
       r.count ? '성공 ' + r.successes + '/' + r.count : '이력 없음', r.ms != null && '중앙값 ' + elapsedLabel(r.ms),
-      r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + Math.round(r.remaining) + '%'].filter(Boolean).join(' · '))));
+      r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + formatRemaining(r.remaining, quantity)].filter(Boolean).join(' · '))));
   const labels = {decision:'결정', failure:'문제', result:'결과'};
   section('프로젝트 장기 기록 · ' + journal.length, journal.map(row =>
     [runDateSeconds(row.at), labels[row.kind], row.title, row.detail, row.count > 1 && row.count + '회'].filter(Boolean).join(' · ')));
@@ -4596,6 +4614,9 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
+      ...(inRoom && !taskId && mode === 'auto' && {
+        planSelection: inlinePlanSelection(room?.plan, inlinePlanId, inlinePlanDrafts),
+      }),
       ...(preset && { preset }),
       taskId,
       computerUse,

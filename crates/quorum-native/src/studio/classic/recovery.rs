@@ -1,7 +1,10 @@
 //! Resume an opted-in quota failure at most once. An unsent request may be
 //! started as approved. An interrupted step receives a fresh continuation
 //! instruction, preserving completed steps and the original admission.
-use super::{rooms, workflow};
+use super::{
+    accounts::{ALLOWANCE_TTL_MS, Evidence},
+    rooms, workflow,
+};
 use crate::{
     Result, profiles,
     studio::{Shared, Studio, automation, find, now, uuid},
@@ -64,20 +67,23 @@ fn direct_reader(n: &Value) -> bool {
 
 // An explicit mention never falls through to another provider. A confirmed
 // zero balance can still pause an opted-in request before its first send.
-pub(super) fn check_named(
+pub(super) fn bind_quota(
     r: &Value,
     n: &mut Value,
     accounts: &crate::accounts::Accounts,
     project: &std::path::Path,
 ) {
-    if !automation::disabled() && direct_reader(n) && rooms::auto_resume(r, project) {
-        let allowances = super::accounts::allowances(accounts);
-        if n["pool"][0]
+    let opted_in = !automation::disabled() && rooms::auto_resume(r, project);
+    if n["discover"] == true || opted_in {
+        super::accounts::bind_allowances(n, accounts, &r["preferredModels"]);
+    }
+    if opted_in
+        && direct_reader(n)
+        && n["pool"][0]
             .as_str()
-            .is_some_and(|agent| allowances[agent].as_f64() == Some(0.0))
-        {
-            n["discover"] = json!(true);
-        }
+            .is_some_and(|agent| exhausted(n, agent))
+    {
+        n["discover"] = json!(true);
     }
 }
 
@@ -106,7 +112,11 @@ fn eligible(s: &Studio, r: &Value, n: &Value) -> bool {
         && rows(&n["steps"]).iter().all(|step| {
             step["status"] == "waiting" && step["write"] == false && step["taskId"].is_null()
         })
-        && candidates(n).any(|agent| exhausted(n, agent))
+        && candidates(n).any(|agent| {
+            exhausted(n, agent)
+                && Evidence::read(n, agent)
+                    .is_some_and(|e| e.identified() && e.matches_run(n, agent))
+        })
         && (n["mode"] != "consensus" || candidates(n).count() >= 2)
 }
 
@@ -226,6 +236,8 @@ fn proof(r: &Value, n: &Value, at: i64, scope: &str) -> String {
             n["profiles"],
             n["startedAt"],
             n["allowances"],
+            n["quotaEvidence"],
+            n["preferredModels"],
             n["preset"],
             n["quotaContinuation"],
             r["messages"]
@@ -291,6 +303,14 @@ pub(crate) fn arm_interrupted(s: &Studio, r: &mut Value) {
     let Some(index) = interrupted(s, r) else {
         return;
     };
+    let Some(agent) = r["nativeRun"]["steps"][index]["agent"].as_str() else {
+        return;
+    };
+    if r["nativeRun"]["steps"][index]["quotaObserved"] != true
+        || !super::accounts::limited(&r["nativeRun"], agent)
+    {
+        return;
+    }
     let Ok(scope) = automation::scope(&s.file, &s.project) else {
         return;
     };
@@ -307,31 +327,53 @@ pub(crate) fn pending(shared: &Shared) -> bool {
         })
 }
 
-fn recovered(r: &Value, allowances: &Value, active: &Value) -> Option<Vec<String>> {
+fn confirmations(
+    r: &Value,
+    reports: &Value,
+    active: &Value,
+    ttl: i64,
+) -> Option<Vec<(String, Evidence)>> {
     let run = &r["nativeRun"];
-    if let Some(index) = run["quotaContinuation"].as_u64() {
-        let agent = run["steps"][index as usize]["agent"].as_str()?;
-        if !candidates(run).all(|a| active[a] == run["profiles"][a])
-            || !allowances[agent]
-                .as_f64()
-                .is_some_and(|n| n > 0. && n <= 100.)
-        {
+    let confirmed = |agent: &str| {
+        let prior = Evidence::read(run, agent)?;
+        if active[agent] != run["profiles"][agent] || !prior.matches_run(run, agent) {
             return None;
         }
-        return Some(vec![agent.to_owned()]);
+        let link = &reports[agent];
+        let current = Evidence::capture(
+            agent,
+            link["profile"].as_str()?,
+            &run["preferredModels"],
+            link,
+            ttl,
+        )?;
+        (current.confirms(&prior) && current.remaining()? > 0.0)
+            .then_some((agent.to_owned(), current))
+    };
+    if let Some(index) = run["quotaContinuation"].as_u64() {
+        let agent = run["steps"][index as usize]["agent"].as_str()?;
+        if !exhausted(run, agent) || !candidates(run).all(|a| active[a] == run["profiles"][a]) {
+            return None;
+        }
+        // A continuation also dispatches any unfinished peer steps. Check
+        // those accounts without requiring another call by a completed peer.
+        let mut checked = vec![confirmed(agent)?];
+        for peer in candidates(run).filter(|a| *a != agent) {
+            if rows(&run["steps"])
+                .iter()
+                .any(|s| s["agent"] == peer && s["status"] == "waiting")
+            {
+                checked.push(confirmed(peer)?);
+            }
+        }
+        return Some(checked);
     }
     let agents: Vec<_> = candidates(run)
-        .filter(|agent| {
-            (exhausted(run, agent) || run["mode"] == "consensus")
-                && active[*agent] == run["profiles"][*agent]
-                && allowances[*agent]
-                    .as_f64()
-                    .is_some_and(|n| n > 0. && n <= 100.)
-        })
-        .map(str::to_owned)
+        .filter(|agent| exhausted(run, agent) || run["mode"] == "consensus")
+        .filter_map(confirmed)
         .collect();
     if run["mode"] == "consensus"
-        && !(agents.iter().any(|a| a == "codex") && agents.iter().any(|a| a == "claude"))
+        && !(agents.iter().any(|(a, _)| a == "codex") && agents.iter().any(|(a, _)| a == "claude"))
     {
         return None;
     }
@@ -344,8 +386,9 @@ pub(crate) async fn probe(accounts: &crate::accounts::Accounts) -> Value {
     let Ok(active) = profiles::active() else {
         return Value::Null;
     };
-    let remaining = super::accounts::refresh_allowances(accounts).await;
-    json!({"active":active,"remaining":remaining})
+    let started = automation::clock();
+    let reports = super::accounts::refresh_allowances(accounts).await;
+    json!({"active":active,"reports":reports,"started":started})
 }
 
 pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
@@ -362,14 +405,22 @@ pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
     if report["active"] != active {
         return Ok(false);
     }
-    let allowances = &report["remaining"];
+    let Some(started) = report["started"].as_i64() else {
+        return Ok(false);
+    };
+    let age = automation::clock().saturating_sub(started);
+    if !(0..ALLOWANCE_TTL_MS).contains(&age) {
+        return Ok(false);
+    }
+    let reports = &report["reports"];
     let scope = automation::scope(&s.file, &s.project)?;
-    let Some((id, agents)) = rows(&s.data["rooms"]).iter().find_map(|r| {
-        if !waiting(&s, r) || r["nativeRun"]["nativeResumeRequest"]["scope"] != scope {
+    let Some((id, checked)) = rows(&s.data["rooms"]).iter().find_map(|r| {
+        let request = &r["nativeRun"]["nativeResumeRequest"];
+        if !waiting(&s, r) || request["scope"] != scope || request["at"].as_i64()? >= started {
             return None;
         }
         let id = r["id"].as_str()?;
-        let agents = recovered(r, allowances, &active)?;
+        let agents = confirmations(r, reports, &active, ALLOWANCE_TTL_MS - age)?;
         let n = &r["nativeRun"];
         if n["write"] == true {
             // If the inputs changed, do not starve other eligible rooms.
@@ -390,10 +441,8 @@ pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
     let mut n = r["nativeRun"].clone();
     let old = n["id"].clone();
     let at = now();
-    let recovered_agents: Vec<_> = agents
-        .iter()
-        .filter(|a| n["quotaContinuation"].is_number() || exhausted(&n, a))
-        .collect();
+    let agents: Vec<_> = checked.iter().map(|(a, _)| a.clone()).collect();
+    let recovered_agents: Vec<_> = agents.iter().filter(|a| exhausted(&n, a)).collect();
     r["limitRecovery"] = json!({"runId":old,"resetAt":at,"dispatchedAt":at,
         "dispatchedKey":format!("{id}:{}:{at}",old.as_str().ok_or("INVALID_STORE")?),
         "recoveredAgents":recovered_agents});
@@ -404,7 +453,14 @@ pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
     last["failure"]["retryable"] = json!(false);
     n["quotaRetryOf"] = old;
     n["retry"] = json!(true);
-    n["allowances"] = allowances.clone();
+    n["allowances"] = json!({});
+    n["quotaEvidence"] = json!({});
+    for (agent, fresh) in checked {
+        if !fresh.remaining().is_some_and(|v| v > 0.) {
+            return Ok(false);
+        }
+        fresh.store(&mut n, &agent);
+    }
     if let Some(index) = n["quotaContinuation"].as_u64() {
         n["steps"][index as usize]["status"] = json!("waiting");
         n["text"] = json!(
@@ -424,6 +480,32 @@ pub(crate) fn tick(shared: &Shared, report: &Value) -> Result<bool> {
 mod tests {
     use super::*;
 
+    fn recovered(r: &Value, reports: &Value, active: &Value) -> Option<Vec<String>> {
+        Some(
+            confirmations(r, reports, active, ALLOWANCE_TTL_MS)?
+                .into_iter()
+                .map(|(agent, _)| agent)
+                .collect(),
+        )
+    }
+
+    fn report(profile: &str, remaining: u8) -> Value {
+        json!({"profile":profile,"loggedIn":true,"account":{"email":"test@example.org"},
+            "defaultModel":{"id":"demo"},"quota":[{"windowId":"week","scope":"","remaining":remaining}]})
+    }
+
+    fn bind(run: &mut Value, agent: &str, link: Value) {
+        Evidence::capture(
+            agent,
+            link["profile"].as_str().unwrap(),
+            &run["preferredModels"],
+            &link,
+            60_000,
+        )
+        .unwrap()
+        .store(run, agent);
+    }
+
     fn request(s: &Studio) -> Value {
         let mut r = json!({"id":"r","name":"R","workspace":s.project,"messages":[],"tasks":[],
             "nativeClassicResume":{"id":uuid(),"roomId":"r","workspace":s.project}});
@@ -440,7 +522,7 @@ mod tests {
         n["error"] = json!("QUOTA_LIMIT");
         n["attachments"] = json!([]);
         n["profiles"] = json!({"claude":"selected"});
-        n["allowances"] = json!({"claude":0,"anti":0});
+        bind(&mut n, "claude", report("selected", 0));
         let at = automation::clock();
         let scope = automation::scope(&s.file, &s.project).unwrap();
         n["nativeResumeRequest"] = json!({"at":at,"scope":scope,"proof":proof(&r,&n,at,&scope)});
@@ -452,9 +534,11 @@ mod tests {
 
     #[test]
     fn consensus_waits_for_both_original_accounts_even_when_only_one_was_limited() {
-        let room = json!({"nativeRun":{"mode":"consensus","pool":["claude","codex"],
-            "profiles":{"codex":"selected"},"allowances":{"claude":0,"codex":64}}});
-        let ok = json!({"claude":75,"codex":56});
+        let mut room = json!({"nativeRun":{"mode":"consensus","pool":["claude","codex"],
+            "profiles":{"codex":"selected"}}});
+        bind(&mut room["nativeRun"], "claude", report("default", 0));
+        bind(&mut room["nativeRun"], "codex", report("selected", 64));
+        let ok = json!({"claude":report("default",75),"codex":report("selected",56)});
         let same = json!({"codex":"selected"});
         assert_eq!(
             recovered(&room, &ok, &same),
@@ -462,10 +546,17 @@ mod tests {
         );
         assert_eq!(recovered(&room, &ok, &json!({})), None);
         assert_eq!(
-            recovered(&room, &json!({"claude":50,"codex":0}), &same),
+            recovered(
+                &room,
+                &json!({"claude":report("default",50),"codex":report("selected",0)}),
+                &same
+            ),
             None
         );
-        assert_eq!(recovered(&room, &json!({"codex":50}), &same), None);
+        assert_eq!(
+            recovered(&room, &json!({"codex":report("selected",50)}), &same),
+            None
+        );
     }
 
     #[test]
@@ -527,11 +618,15 @@ mod tests {
         assert_eq!(interrupted(&s, &r), Some(1));
         r["nativeRun"]["quotaContinuation"] = json!(1);
         let profile = json!({"claude":"selected"});
-        let quotas = json!({"claude":45});
+        bind(&mut r["nativeRun"], "codex", report("default", 30));
+        let quotas = json!({"claude":report("selected",45),"codex":report("default",30)});
         assert_eq!(
             recovered(&r, &quotas, &profile),
-            Some(vec![String::from("claude")])
+            Some(vec![String::from("claude"), String::from("codex")])
         );
+        let mut changed = quotas.clone();
+        changed["codex"]["account"]["email"] = json!("other@example.org");
+        assert_eq!(recovered(&r, &changed, &profile), None);
         assert_eq!(recovered(&r, &quotas, &json!({"claude":"other"})), None);
         assert_eq!(recovered(&r, &json!({"codex":80}), &profile), None);
         for key in [
@@ -559,7 +654,7 @@ mod tests {
         let mut s = shared.lock().unwrap();
         let r = request(&s);
         assert!(waiting(&s, &r));
-        let good = json!({"claude":10,"codex":100,"anti":100});
+        let good = json!({"claude":report("selected",10),"codex":report("default",100),"anti":100});
         let profile = json!({"claude":"selected"});
         assert_eq!(
             recovered(&r, &good, &profile),
@@ -573,7 +668,9 @@ mod tests {
             json!(-2),
             json!("unknown"),
         ] {
-            assert_eq!(recovered(&r, &json!({"claude":value}), &profile), None);
+            let mut invalid = good.clone();
+            invalid["claude"]["quota"][0]["remaining"] = value;
+            assert_eq!(recovered(&r, &invalid, &profile), None);
         }
         for (path, value) in [
             ("/nativeRun/steps/0/status", json!("done")),
@@ -581,6 +678,8 @@ mod tests {
             ("/nativeRun/stage", json!("working")),
             ("/nativeRun/write", json!(true)),
             ("/nativeRun/nativeResumeRequest/proof", json!("old-host")),
+            ("/nativeRun/quotaEvidence/claude/subject", json!("changed")),
+            ("/nativeRun/quotaEvidence/claude/windows", json!({})),
             ("/nativeRun/text", json!("altered")),
             ("/nativeClassicResume/id", json!(uuid())),
             ("/messages/1/failure/retryable", json!(false)),

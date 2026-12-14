@@ -3,12 +3,16 @@
 use super::quota;
 use crate::{
     Result,
-    accounts::{capture, classify, spawn},
+    accounts::{anti_model_rows, capture, classify, spawn},
     agent, tools,
 };
 use quorum_process::child::AgentChild;
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     time::timeout,
@@ -43,46 +47,23 @@ fn version(text: &str) -> &str {
         })
         .unwrap_or("")
 }
-fn effort_levels(id: &str) -> &'static [&'static str] {
-    match id {
-        "codex" => &["low", "medium", "high", "xhigh", "max", "ultra"],
-        "claude" => &["low", "medium", "high", "xhigh", "max"],
-        _ => &["low", "medium", "high", "xhigh"],
-    }
-}
 fn capabilities(id: &str) -> Value {
     let (transport, shell) = match id {
         "codex" => ("cli-override", "sandbox"),
         "claude" => ("stdio-config", "allowedTools"),
         _ => ("settings-overlay", "approvalMode"),
     };
-    json!({"id":id,"streaming":true,"sessionResume":true,"effortLevels":effort_levels(id),
+    json!({"id":id,"streaming":true,"sessionResume":true,"effortLevels":agent::effort_levels(id),
         "mcpTransport":transport,"nativeStructuredOutput":id!="anti","nativeShellControl":shell,
         "nativeComputerUse":id=="codex","nativeBrowser":false,"supportsSkipPermissions":true,"supportsApprovalPrompt":id!="anti"})
 }
 
-fn model_id(s: &str) -> bool {
-    (1..=120).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._:/@+".contains(&b))
-}
 fn anti_models(out: &str) -> Vec<Value> {
     let mut seen = HashSet::new();
-    out.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let (id, label) = line.split_once('\t').or_else(|| line.split_once("  "))?;
-            if !model_id(id)
-                || ["id", "model", "name"].contains(&id.to_ascii_lowercase().as_str())
-                || label.trim().is_empty()
-                || !seen.insert(id)
-            {
-                return None;
-            }
-            Some(json!({"id":id,"label":clean(&json!(label),100)}))
-        })
+    anti_model_rows(out)
+        .filter(|(id, _)| seen.insert(*id))
         .take(256)
+        .map(|(id, label)| json!({"id":id,"label":clean(&json!(label),100)}))
         .collect()
 }
 
@@ -100,6 +81,7 @@ fn claude_account(status: &Value) -> Value {
         tier
     };
     let mut account = json!({"method":method,"email":email(&status["email"]),"workspace":clean(&status["orgName"],160),"plan":plan});
+    super::allowance::identify(&mut account, &status["accountUuid"], &status["orgId"]);
     if let Some(exp) = quota::timestamp(&status["loginExpiresAt"]) {
         account["loginExpiresAt"] = json!(exp);
     }
@@ -114,6 +96,7 @@ fn codex_account(account: &Value, limits: &Value) -> Option<Value> {
         "apiKey" => json!({"method":"API 키"}),
         _ => json!({"method":"Codex 계정"}),
     };
+    super::allowance::identify(&mut result, &limits["accountId"], &Value::Null);
     let credits = &limits["rateLimits"]["credits"];
     if credits["unlimited"] == true {
         result["creditsUnlimited"] = json!(true);
@@ -152,58 +135,88 @@ fn models(link: &mut Value, provider: &str, items: &Value, config: &Value) {
             .find(|v| v["value"] == "default")
             .and_then(|v| v["resolvedModel"].as_str())
     }
-    .filter(|s| model_id(s));
+    .filter(|s| agent::valid_model(s));
     if let Some(id) = default {
         link["defaultModel"] = json!({"id":id,"basis":"default"});
     }
-    let valid = effort_levels(provider);
+    let valid = agent::effort_levels(provider);
     if let Some(e) = config["model_reasoning_effort"]
         .as_str()
         .filter(|v| valid.contains(v))
     {
         link["defaultEffort"] = json!(e);
     }
-    let mut seen = HashSet::new();
-    let mut available = Vec::new();
+    let mut positions = HashMap::new();
+    let mut available = Vec::<Value>::new();
+    // Claude can describe the same resolved model as default, alias and
+    // explicit ID. Merge those entries without losing a restriction.
     for item in all {
-        if item["hidden"] == true || item["value"] == "default" {
+        if item["hidden"] == true {
             continue;
         }
-        let raw = if codex {
-            item["id"].as_str().or_else(|| item["model"].as_str())
+        let (primary, alias) = if codex {
+            (&item["id"], &item["model"])
         } else {
-            item["resolvedModel"]
-                .as_str()
-                .or_else(|| item["value"].as_str())
+            (&item["resolvedModel"], &item["value"])
         };
-        let Some(id) = raw.filter(|s| model_id(s) && seen.insert(*s)) else {
+        let Some(id) = primary
+            .as_str()
+            .or_else(|| alias.as_str())
+            .filter(|s| agent::valid_model(s))
+        else {
             continue;
         };
+        let index = *positions.entry(id).or_insert_with(|| {
+            available.push(json!({"id": id, "label":id}));
+            available.len() - 1
+        });
+        let row = &mut available[index];
         let label = clean(&item["displayName"], 100);
-        let label = if label.is_empty() { id } else { &label };
-        let mut row = json!({"id":id,"label":label});
+        if !label.is_empty() && row["label"] == id && item["value"] != "default" {
+            row["label"] = json!(label);
+        }
+        if let Some(alias) = alias
+            .as_str()
+            .filter(|s| *s != id && *s != "default" && agent::valid_model(s))
+        {
+            let aliases = row
+                .as_object_mut()
+                .unwrap()
+                .entry("aliases")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap();
+            if aliases.len() < 16 && !aliases.iter().any(|v| v == alias) {
+                aliases.push(json!(alias));
+            }
+        }
         let entries = if codex {
             &item["supportedReasoningEfforts"]
         } else {
             &item["supportedEffortLevels"]
         };
-        let efforts: Vec<_> = entries
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| {
-                if codex {
-                    v["reasoningEffort"].as_str()
-                } else {
-                    v.as_str()
-                }
-            })
-            .filter(|v| valid.contains(v))
-            .collect();
-        if !efforts.is_empty() {
+        if let Some(entries) = entries.as_array() {
+            let efforts: Vec<_> = valid
+                .iter()
+                .copied()
+                .filter(|level| {
+                    entries.iter().any(|v| {
+                        if codex {
+                            v["reasoningEffort"] == *level
+                        } else {
+                            v == *level
+                        }
+                    })
+                })
+                .filter(|level| {
+                    row["efforts"]
+                        .as_array()
+                        .is_none_or(|previous| previous.iter().any(|v| v == *level))
+                })
+                .collect();
             row["efforts"] = json!(efforts);
         }
-        if item["supportsEffort"] == false {
+        if item["supportsEffort"] == false || row["efforts"].as_array().is_some_and(Vec::is_empty) {
             row["supportsEffort"] = json!(false);
         }
         if let Some(e) = item["defaultReasoningEffort"]
@@ -212,16 +225,17 @@ fn models(link: &mut Value, provider: &str, items: &Value, config: &Value) {
         {
             row["defaultEffort"] = json!(e);
         }
-        if item["isDefault"] == true || (!codex && Some(id) == default) {
+        if item["isDefault"] == true
+            || (!codex && (Some(id) == default || item["value"] == "default"))
+        {
             row["isDefault"] = json!(true);
             if link["defaultModel"].is_null() {
-                link["defaultModel"] = json!({"id":id,"basis":"default","label":label});
+                link["defaultModel"] = json!({"id":id,"basis":"default","label":row["label"]});
             }
             if link["defaultEffort"].is_null() && row["defaultEffort"].is_string() {
                 link["defaultEffort"] = row["defaultEffort"].clone();
             }
         }
-        available.push(row);
         if available.len() >= 256 {
             break;
         }
@@ -229,6 +243,81 @@ fn models(link: &mut Value, provider: &str, items: &Value, config: &Value) {
     if !available.is_empty() {
         link["availableModels"] = json!(available);
     }
+}
+
+// Dispatch also covers retries, imported settings and requests from clients
+// that never opened the picker. Keep only each CLI's last model catalog, not
+// account data, and never use a catalog from a different profile.
+struct Catalog {
+    provider: String,
+    profile: String,
+    checked: Instant,
+    default: Option<String>,
+    models: Vec<Value>,
+}
+static CATALOGS: Mutex<Vec<Arc<Catalog>>> = Mutex::new(Vec::new());
+
+pub(super) fn clear_catalog(provider: &str) {
+    if let Ok(mut catalogs) = CATALOGS.lock() {
+        catalogs.retain(|c| c.provider != provider);
+    }
+}
+
+impl Catalog {
+    fn offers(&self, selected: Option<&str>, effort: &str) -> bool {
+        if self.models.is_empty() {
+            return false;
+        }
+        let explicit = selected.filter(|v| !v.is_empty() && *v != "default");
+        let Some(id) = explicit.or(self.default.as_deref()) else {
+            return false;
+        };
+        let mut matched = false;
+        for model in &self.models {
+            if model["id"] != id
+                && !model["aliases"]
+                    .as_array()
+                    .is_some_and(|aliases| aliases.iter().any(|alias| alias == id))
+            {
+                continue;
+            }
+            matched = true;
+            if model["supportsEffort"] == false
+                || model["efforts"]
+                    .as_array()
+                    .is_some_and(|levels| !levels.iter().any(|v| v == effort))
+            {
+                return false;
+            }
+        }
+        // A user may explicitly pin a custom model outside the picker.
+        // An unresolved CLI default has no such explicit selection.
+        matched || explicit.is_some()
+    }
+}
+
+pub(crate) async fn offers_effort(
+    provider: &str,
+    profile: &str,
+    model: Option<&str>,
+    effort: &str,
+) -> bool {
+    if let Ok(catalogs) = CATALOGS.lock() {
+        if let Some(catalog) = catalogs.iter().find(|c| {
+            c.provider == provider
+                && c.profile == profile
+                && c.checked.elapsed() < Duration::from_secs(60)
+        }) {
+            return catalog.offers(model, effort);
+        }
+    }
+    // This path only requests model metadata. Never send a user prompt,
+    // get_usage, account/read or account/rateLimits/read to discover efforts.
+    // Use our own response even if a simultaneous profile switch evicts it.
+    let mut link = json!({});
+    details(provider, profile, false, &mut link)
+        .await
+        .is_ok_and(|c| c.offers(model, effort))
 }
 
 fn request(codex: bool, id: u8, method: &str, params: Value) -> Value {
@@ -239,7 +328,13 @@ fn request(codex: bool, id: u8, method: &str, params: Value) -> Value {
     }
 }
 
-async fn details(provider: &str, profile: &str, full: bool, link: &mut Value) -> Result<()> {
+async fn details(
+    provider: &str,
+    profile: &str,
+    full: bool,
+    link: &mut Value,
+) -> Result<Arc<Catalog>> {
+    let checked = Instant::now();
     let codex = provider == "codex";
     let args: &[&str] = if codex {
         &[
@@ -285,7 +380,29 @@ async fn details(provider: &str, profile: &str, full: bool, link: &mut Value) ->
     let result = exchange(provider, full, link, &mut stdin, stdout, dir.path()).await;
     drop(stdin);
     guard.stop().await.map_err(|_| "CLEANUP")?;
-    result
+    result?;
+    let catalog = Arc::new(Catalog {
+        provider: provider.to_owned(),
+        profile: profile.to_owned(),
+        checked,
+        default: link["defaultModel"]["id"].as_str().map(str::to_owned),
+        models: link["availableModels"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    });
+    if let Ok(mut catalogs) = CATALOGS.lock() {
+        if !catalogs
+            .iter()
+            .any(|c| c.provider == provider && c.checked > checked)
+        {
+            catalogs.retain(|c| c.provider != provider);
+            if !catalog.models.is_empty() {
+                catalogs.push(catalog.clone());
+            }
+        }
+    }
+    Ok(catalog)
 }
 
 async fn exchange(
@@ -366,7 +483,7 @@ async fn exchange(
                         if full {
                             next.push((4, "account/read", json!({"refreshToken":false})));
                         }
-                    } else {
+                    } else if full {
                         next.push((2, "get_usage", json!({})));
                     }
                 }
@@ -405,7 +522,9 @@ async fn exchange(
         }
     } else {
         models(link, provider, &results["1"]["models"], &Value::Null);
-        link["quota"] = json!(quota::claude(&results["2"]));
+        if full {
+            link["quota"] = json!(quota::claude(&results["2"]));
+        }
     }
     Ok(())
 }
@@ -426,7 +545,7 @@ async fn status(provider: &str, profile: &str, full: bool) -> Value {
         "signedOut"=>Some(false),
         _=>None,
     }});
-    if provider == "anti" && ok {
+    if provider == "anti" && result["loggedIn"] == true {
         let models = anti_models(&out);
         if !models.is_empty() {
             result["availableModels"] = json!(models);
@@ -636,6 +755,22 @@ mod tests {
         assert_eq!(sent.lines().count(), 2);
         assert!(sent.contains("get_usage"));
         assert!(!sent.contains("prompt"));
+        let mut sent = Vec::new();
+        let mut link = json!({});
+        exchange(
+            "claude",
+            false,
+            &mut link,
+            &mut sent,
+            response.as_bytes(),
+            cwd,
+        )
+        .await
+        .unwrap();
+        assert!(link["quota"].is_null());
+        let sent = String::from_utf8(sent).unwrap();
+        assert_eq!(sent.lines().count(), 1);
+        assert!(!sent.contains("get_usage"));
     }
 
     #[test]
@@ -659,6 +794,67 @@ mod tests {
             anti_models("Model\tName\nmodel-1\tExample\nmodel-1  Another\nWarning").len(),
             1
         );
+    }
+
+    #[test]
+    fn unresolved_defaults_never_inherit_custom_model_efforts() {
+        let mut link = json!({});
+        let input = json!([{"value":"sonnet","supportsEffort":false}]);
+        models(&mut link, "claude", &input, &Value::Null);
+        let mut catalog = Catalog {
+            provider: "claude".into(),
+            profile: "default".into(),
+            checked: Instant::now(),
+            default: link["defaultModel"]["id"].as_str().map(str::to_owned),
+            models: link["availableModels"].as_array().unwrap().clone(),
+        };
+        for id in [None, Some(""), Some("default"), Some("sonnet")] {
+            assert!(!catalog.offers(id, "max"), "{id:?}");
+        }
+        catalog.default = Some("missing".into());
+        assert!(!catalog.offers(None, "max"));
+        assert!(catalog.offers(Some("custom"), "max"));
+    }
+
+    #[test]
+    fn catalog_honors_defaults_aliases_and_explicit_empty_levels() {
+        let input = json!([
+            {"value":"default","resolvedModel":"claude-demo","supportsEffort":false},
+            {"value":"sonnet","resolvedModel":"claude-demo"},
+            {"value":"demo@v1","supportedEffortLevels":["low","high"]},
+            {"value":"demo+v2","supportedEffortLevels":[]},
+            {"value":"opus[1m]","supportedEffortLevels":["unrecognized"]},
+            {"value":"--invalid"},
+            {"value":"https://example.org"},
+            {"value":"a/../private"}
+        ]);
+        let mut link = json!({});
+        models(&mut link, "claude", &input, &Value::Null);
+        let catalog = Catalog {
+            provider: "claude".into(),
+            profile: "default".into(),
+            checked: Instant::now(),
+            default: link["defaultModel"]["id"].as_str().map(str::to_owned),
+            models: link["availableModels"].as_array().unwrap().clone(),
+        };
+        assert_eq!(catalog.models.len(), 4);
+        for id in [
+            None,
+            Some("sonnet"),
+            Some("claude-demo"),
+            Some("default"),
+            Some("demo+v2"),
+            Some("opus[1m]"),
+        ] {
+            assert!(!catalog.offers(id, "high"), "{id:?}");
+        }
+        assert!(catalog.offers(Some("demo@v1"), "high"));
+        assert!(!catalog.offers(Some("demo@v1"), "max"));
+        assert!(catalog.offers(Some("custom"), "high"));
+        for row in catalog.models {
+            let id = row["id"].as_str().unwrap();
+            assert!(agent::valid_model(id));
+        }
     }
 
     #[test]

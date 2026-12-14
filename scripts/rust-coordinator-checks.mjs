@@ -46,11 +46,13 @@ async function simulatedProvider() {
     if (id === 'review') {
       const repaired = readFileSync(log,'utf8').includes('"id":"repair1"');
       if (spec.ambiguous) return '검토 근거 없음\nVERIFY_VERDICT BLOCKED\nVERIFY_VERDICT PASS';
-      if (spec.unverified) return '입력 파일을 읽을 권한이 없습니다.\nVERIFY_VERDICT BLOCKED';
+      const checks = fields.find(row=>row.requiredCheckIds)?.requiredCheckIds || [];
+      const report=(verdict,status,message)=>JSON.stringify({message,verdict,checks:checks.map(id=>({id,status,evidence:message}))});
+      if (spec.unverified) return report('BLOCKED','not_run','입력 파일을 읽을 권한이 없습니다.');
       if (spec.block === 'always' || (spec.block === 'once' && !repaired)) {
-        return '필수 검증 함수가 누락되었습니다.\nVERIFY_VERDICT FIX';
+        return report('FIX','failed','필수 검증 함수가 누락되었습니다.');
       }
-      return '파일과 검증 결과를 확인했습니다.\nVERIFY_VERDICT PASS';
+      return report('PASS','passed','파일과 검증 결과를 확인했습니다.');
     }
     return id+' completed';
   }

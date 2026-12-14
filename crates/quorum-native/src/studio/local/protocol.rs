@@ -22,6 +22,10 @@ impl Decision {
         };
         self.actions.contains(&action)
             && v["message"].is_string()
+            && (action != "approve"
+                || v["planTaskIds"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty()))
             && v.get("computerUse").is_none_or(|v| v == false)
             && v.get("write").is_none_or(|v| {
                 v == false
@@ -60,14 +64,14 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
     if let Some(decision) = &reports.decision {
         let agent = json!({"type":"string","enum":decision.agents});
         let no_computer = json!({"type":"boolean","enum":[false]});
-        let task = json!({"type":"object","required":["agent","title","instruction","phase","stepId","dependsOn","computerUse"],"properties":{
+        let task = json!({"type":"object","required":["agent","title","instruction","phase","scope","stepId","dependsOn","computerUse"],"properties":{
             "stepId":text,"agent":agent,"title":text,
-            "instruction":text,"computerUse":no_computer,"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":items}});
+            "instruction":text,"scope":{"type":"string","enum":["workspace","external"]},"computerUse":no_computer,"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":items}});
         let mut write = json!({"type":"boolean","description":"True only when the user requests an edit and the host allows it. False for an answer, plan or audit."});
         if !decision.may_edit {
             write["enum"] = json!([false]);
         }
-        tools.push(tool(DECIDE,"Submit one decision from the available actions. The host executes approved work in a later step.",vec!["action","message","write"],json!({
+        tools.push(tool(DECIDE,"Submit one decision. For approve, enumerate each selected ID in planTaskIds, including when selecting all. Only workspace tasks can run.",vec!["action","message","write"],json!({
             "action":{"type":"string","enum":decision.actions},"message":text,"tasks":{"type":"array","items":task},
             "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":agent,"question":text}}},
             "preset":{"type":"string","enum":["","general","review","architecture","redteam"]},

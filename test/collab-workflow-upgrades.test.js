@@ -95,7 +95,7 @@ test('Part A: decisionInstructions promotes team/consensus, recentDiscussionGap,
   assert.match(prompt, /consensus를 우선 선택/);
   assert.match(prompt, /team을 우선 선택해 3자 의견을 먼저 모은 뒤/);
   assert.match(prompt, /주의\(사전 논의 부족\): 최근 3회 연속으로/);
-  assert.match(prompt, /배포\(dev·staging·prod·릴리즈\)를 요청한 경우, 배포 직전에 반드시 \(1\) 검증된 모든 변경 커밋/);
+  assert.match(prompt, /커밋·푸시·배포·외부 전송은 작업 지시에 넣지 마세요/);
 });
 
 test('Part B: parseReviewVerdict and stripInternalTags handle FIX/PASS and untagged reviews safely', () => {
@@ -384,7 +384,7 @@ test('Part C: conflicting dirty-base parallel worktrees skip unsafe apply and pr
   assert.ok(codexTask.worktree, '충돌로 건너뛴 worktree는 수동 확인을 위해 보존된다');
 });
 
-test('Part D: deploy intent injects pre-deploy commit/merge/cleanup instructions and cleanupCompletedWorktrees deletes merged worktrees only', async t => {
+test('Part D: only explicit work mode injects pre-deploy instructions and cleans merged worktrees', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'quorum-d-data-'));
   const repoDir = await mkdtemp(join(tmpdir(), 'quorum-d-repo-'));
   t.after(async () => {
@@ -449,12 +449,18 @@ test('Part D: deploy intent injects pre-deploy commit/merge/cleanup instructions
 
   assert.equal(room.run.status, 'done');
   assert.equal(workPrompts.length, 2);
-  assert.match(workPrompts[0], /\[배포 직전 필수 절차\]/);
-  assert.match(workPrompts[0], /커밋하고.*병합\(merge\).*워크트리/);
+  assert.doesNotMatch(workPrompts[0], /\[배포 직전 필수 절차\]/);
+  assert.match(workPrompts[0], /작업 폴더 안의 편집과 로컬 검증만 허용/);
+  assert.equal(existsSync(join(repoDir, '.worktrees/merged-wt')), true);
   assert.doesNotMatch(workPrompts[1], /\[배포 직전 필수 절차\]/);
   assert.match(workPrompts[1], /외부로 전송·배포하지 마세요/);
   assert.equal(room.tasks.at(-1).phase, 'verify');
 
+  collab.start(room, { text: '@코덱 지금 dev 배포해줘', mode: 'work' });
+  await waitUntil(() => !collab.isActive(room.id));
+  assert.equal(room.run.status, 'done');
+  assert.match(workPrompts.at(-1), /\[배포 직전 필수 절차\]/);
+  assert.match(workPrompts.at(-1), /커밋하고.*병합\(merge\).*워크트리/);
   assert.equal(existsSync(join(repoDir, '.worktrees/merged-wt')), false, '병합 완료된 깨끗한 워크트리는 자동 삭제된다');
   assert.equal(existsSync(join(repoDir, '.worktrees/unmerged-wt')), true, '미병합 워크트리는 보존된다');
   assert.equal(existsSync(join(repoDir, '.worktrees/dirty-wt')), true, '미커밋 변경이 있는 워크트리는 보존된다');

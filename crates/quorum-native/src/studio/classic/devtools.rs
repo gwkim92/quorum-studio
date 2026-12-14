@@ -49,6 +49,13 @@ pub(crate) fn terminal_account(s: &Studio, id: &str) -> Result<Option<String>> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandScope {
+    Full,
+    Confirm,
+    ChecksOnly,
+}
+
 // The stdio relay is scoped to the live local write step. A receiver closes
 // when its Live record is removed, including failed and interrupted runs.
 pub(crate) fn agent_grant(
@@ -56,7 +63,7 @@ pub(crate) fn agent_grant(
     id: &str,
     index: usize,
     root: &std::path::Path,
-) -> Result<(bool, tokio::sync::watch::Receiver<bool>)> {
+) -> Result<(CommandScope, tokio::sync::watch::Receiver<bool>)> {
     let r = room(s, id)?;
     let run = &r["nativeRun"];
     let step = &run["steps"][index];
@@ -70,7 +77,6 @@ pub(crate) fn agent_grant(
         || step["status"] != "running"
         || *live.stop.borrow()
         || run["stopping"] == true
-        || run["retry"] == true
         || run["remote"] == true
         || run["automationId"].is_string()
         || !run["selectedWorktree"].is_null()
@@ -81,7 +87,25 @@ pub(crate) fn agent_grant(
     if !options.full_access && !options.test_shell {
         return Err("PERMISSION_REQUIRED");
     }
-    Ok((options.full_access, live.stop.subscribe()))
+    // Reopening the relay after a denial is only for the exact test
+    // permission renewed by the user, never an arbitrary retry.
+    if run["retry"] == true
+        && !(options.workspace_only
+            && options.test_shell
+            && run["retryScope"]["key"] == "allowTestShell"
+            && step["taskId"].is_string()
+            && run["retryScope"]["taskId"] == step["taskId"])
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let scope = if options.workspace_only {
+        CommandScope::ChecksOnly
+    } else if options.full_access {
+        CommandScope::Full
+    } else {
+        CommandScope::Confirm
+    };
+    Ok((scope, live.stop.subscribe()))
 }
 
 fn visible_artifact(a: &Value) -> bool {

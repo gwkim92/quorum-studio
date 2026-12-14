@@ -13,13 +13,17 @@ export function formatOutgoingWithCitations(citations, userText) {
   const list = Array.isArray(citations) ? citations.filter(c => c && typeof c.text === 'string' && c.text.trim()) : [];
   if (!list.length) return String(userText || '');
   const blocks = list.map(item => {
+    const text = item.text.trim().replace(/\r\n?/gu, '\n');
     if (item.kind === 'terminal') {
-      const cmd = String(item.command || '명령').trim();
+      const cmd = String(item.command || '명령').trim().replace(/[\r\n]+/gu, ' ');
+      // A terminal transcript may contain its own Markdown fences.
+      const width = (text.match(/`{3,}/gu) || []).reduce((n, run) => Math.max(n, run.length + 1), 3);
+      const fence = '`'.repeat(width);
       const exitLabel = Number.isInteger(item.exitCode) ? ` (exit ${item.exitCode})` : '';
-      return `[터미널 출력: \`${cmd}\`${exitLabel}]\n\`\`\`\n${item.text.trim()}\n\`\`\``;
+      return `[터미널 출력: \`${cmd}\`${exitLabel}]\n${fence}\n${text}\n${fence}`;
     }
-    const source = item.source ? ` · ${item.source}` : '';
-    const quoted = item.text.trim().split('\n').map(line => `> ${line}`).join('\n');
+    const source = item.source ? ` · ${String(item.source).replace(/[\r\n]+/gu, ' ')}` : '';
+    const quoted = text.split('\n').map(line => `> ${line}`).join('\n');
     return `[인용${source}]\n${quoted}`;
   });
   const body = String(userText || '').trim();

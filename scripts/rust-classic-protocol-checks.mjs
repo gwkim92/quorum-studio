@@ -31,12 +31,12 @@ async function retryProvider(){
   if(args.includes('--mcp-config')){
     fs.readFileSync(0,'utf8');
     const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
-    if(!config)return emit({type:'result',result:'모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS'});
+    if(!config)return emit({type:'result',structured_output:{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}});
     const resume=args.includes('--resume');
     await connect(config,resume?'resume':'new');
     emit({type:'system',subtype:'init'});
     if(resume)return emit({type:'result',is_error:true,errors:['No conversation found with session ID: writer']});
-    return emit({type:'result',session_id:'writer',result:'작업 확인'});
+    return emit({type:'result',session_id:'writer',structured_output:{"message":"작업 확인","status":"done","reason":"none","need":""}});
   }
   let sessions=0;
   for await(const line of createInterface({input:process.stdin})){
@@ -99,7 +99,7 @@ async function provider(){
   const tools=args[args.indexOf('--tools')+1];
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const done=result=>console.log(JSON.stringify({type:'result',result}));
-  if(!config)return done('모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS');
+  if(!config)return done('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
   const record=value=>fs.appendFileSync(process.env.HOME+'/attempts',JSON.stringify(value)+'\n');
   record([tools,config.args[0]]);
   const p=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});

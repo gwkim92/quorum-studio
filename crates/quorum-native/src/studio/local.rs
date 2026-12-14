@@ -6,7 +6,7 @@ mod tests;
 use crate::Result;
 use crate::studio::{
     Shared,
-    classic::{devtools, media, rooms},
+    classic::{devtools, media, rooms, workflow},
 };
 pub(crate) use protocol::{Reports, apply_brief};
 use serde_json::{Value, json};
@@ -51,6 +51,7 @@ pub(crate) struct Local {
     run_id: String,
     index: usize,
     shell: bool,
+    workspace_only: bool,
     room_gh: bool,
     reports: Reports,
     direct: bool,
@@ -81,7 +82,6 @@ impl Local {
             || run["remote"] == true
             || run["isolated"] == true
             || run["automationId"].is_string()
-            || run["retry"] == true
             || run["computerUse"] == true
             || run["followupId"].is_string()
         {
@@ -90,16 +90,23 @@ impl Local {
         let reply = run["mailId"].as_str().map(str::to_owned);
         let direct = write && run["classic"] == true && reply.is_none();
         let deciding = run["classic"] == true && run["steps"][index]["role"] == "decide";
+        let shell = direct && devtools::agent_grant(&s, room, index, project).is_ok();
+        if run["retry"] == true && !shell {
+            return Ok(None);
+        }
+        // A retry with a renewed grant exposes only the bound test tool.
+        let direct = direct && run["retry"] != true;
         let memory = (direct || deciding) && memory_allowed(current, run, index, project);
+        let workspace_only = workflow::workspace_only(run, &run["steps"][index]);
         let mail = direct
+            && !workspace_only
             && data.iter().any(|r| {
                 r["id"] != room
                     && r["demo"] != true
                     && r["workspace"] == current["workspace"]
                     && !s.remote_room(r)
             });
-        let shell = direct && devtools::agent_grant(&s, room, index, project).is_ok();
-        if !(deciding || direct || write && reply.is_some()) {
+        if !(shell || deciding || direct || write && reply.is_some()) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -109,7 +116,9 @@ impl Local {
             run_id: run["id"].as_str().ok_or("STALE_RUN")?.into(),
             index,
             shell,
+            workspace_only,
             room_gh: shell
+                && !workspace_only
                 && current["ghAccount"]
                     .as_str()
                     .is_some_and(crate::accounts::valid_gh),
@@ -139,6 +148,11 @@ impl Local {
         if self.memory {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
+        if self.workspace_only && self.shell {
+            prompt.push_str(
+                "\nquorum_run_command는 현재 프로젝트의 빌드와 테스트 명령에만 사용할 수 있습니다.",
+            );
+        }
         if self.room_gh {
             prompt.push_str("\n사용자가 GitHub 조회를 요청한 경우에만 quorum_run_command에서 gh pr list, gh issue list, gh run list 또는 list 대신 view와 숫자 ID를 사용하세요. 추가 옵션 없이 현재 프로젝트의 origin을 방 계정으로 조회합니다. 계정 전환이나 토큰 출력은 금지합니다.");
         }
@@ -149,6 +163,15 @@ impl Local {
         } else {
             vec![]
         };
+        if self.workspace_only {
+            tools.retain(|t| t["name"] == "quorum_run_command");
+            for check in &mut tools {
+                check["description"] = json!(
+                    "Run a project test, build or check. Only approved verification commands are available. Returns exit code and duration without output."
+                );
+                check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+            }
+        }
         if self.mail || self.reply.is_some() {
             let ops = if self.mail {
                 json!(["list", "read", "wait", "send"])
@@ -230,7 +253,9 @@ impl Local {
         {
             if name == "quorum_request_permission" {
                 let key = args["capability"].as_str().ok_or("INVALID_INPUT")?;
-                if key != "userAction" && self.continued {
+                if (self.workspace_only && matches!(key, "fullAccess" | "computerUse"))
+                    || key != "userAction" && self.continued
+                {
                     return Err("PERMISSION_REQUIRED");
                 }
                 let why = protocol::why(args)?;

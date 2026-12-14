@@ -31,6 +31,7 @@ struct Task {
     agent: String,
     depends_on: Vec<String>,
     write: bool,
+    scope: Option<String>,
 }
 
 fn lead(agents: &[String]) -> Result<&str> {
@@ -80,8 +81,8 @@ pub fn prompt(
     let example = json!({
         "summary":"관련 근거를 확인하고 요청한 결과를 정리합니다.",
         "tasks":[
-            {"stepId":"inspect","title":"범위 확인","instruction":"관련 자료에서 확인한 사실과 제약을 기록하세요.","agent":lead,"dependsOn":[],"write":false},
-            {"stepId":"deliver","title":"결과 정리","instruction":"확인한 근거로 요청을 수행하고 결과와 검증 근거를 보고하세요.","agent":agents.get(1).map_or(lead,String::as_str),"dependsOn":["inspect"],"write":write}
+            {"stepId":"inspect","scope":"workspace","title":"범위 확인","instruction":"관련 자료에서 확인한 사실과 제약을 기록하세요.","agent":lead,"dependsOn":[],"write":false},
+            {"stepId":"deliver","scope":"workspace","title":"결과 정리","instruction":"확인한 근거로 요청을 수행하고 결과와 검증 근거를 보고하세요.","agent":agents.get(1).map_or(lead,String::as_str),"dependsOn":["inspect"],"write":write}
         ],
         "reviewer":lead,
     });
@@ -264,14 +265,14 @@ fn fallback(agents: &[String], write: bool) -> Proposal {
         summary:"진행자의 계획 형식을 확인할 수 없어 요청을 직접 수행한 다음 별도 검토를 진행합니다.".into(),
         tasks:vec![Task{step_id:"execute".into(),title:"요청 수행".into(),
             instruction:"원래 요청 범위에서만 수행하고 확인한 근거를 남기세요. 설명이나 계획만 요청한 경우에는 파일을 변경하지 마세요.".into(),
-            agent:owner.clone(), depends_on:vec![],write}],
+            agent:owner.clone(), depends_on:vec![],write,scope:None}],
         reviewer:agents.get(1).cloned().unwrap_or(owner)
     }
 }
 
 fn expand(p: Proposal, agents: &[String], fallback: bool) -> Result<Decision> {
     let mut rows:Vec<_>=p.tasks.iter().map(|task|json!({
-        "stepId":task.step_id,"agent":task.agent,"role":"work","status":"waiting","write":task.write,
+        "stepId":task.step_id,"agent":task.agent,"role":"work","status":"waiting","write":task.write,"scope":task.scope,
         "title":task.title.trim(),"instruction":task.instruction.trim(),"dependsOn":task.depends_on
     })).collect();
     // Validate only the task graph before connecting host-owned plan/review.
@@ -326,6 +327,7 @@ struct ClassicTask {
     #[serde(default)]
     depends_on: Vec<String>,
     phase: Option<String>,
+    scope: Option<String>,
     #[serde(default)]
     computer_use: bool,
 }
@@ -403,6 +405,7 @@ fn classic_plan(raw: &str, agents: &[String], write: bool) -> Option<Decision> {
             agent: t.agent,
             depends_on: t.depends_on,
             write: write && !check,
+            scope: t.scope,
         });
     }
     if tasks

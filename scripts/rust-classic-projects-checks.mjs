@@ -183,7 +183,18 @@ test('one-shot followup runs once, retains its completed step across recovery, t
     .replace("if (dirname(file) !== process.env.HOME || !existsSync('.fixture')) process.exit(2);",
       "if (!existsSync('.fixture')) { for await (const line of createInterface({ input: process.stdin })) { const { id } = JSON.parse(line); if (id) console.log(JSON.stringify({ id, result: {} })); } process.exit(0); }")
     .replace("const chunks = ['안녕 ', '🧭'];",
-      "const chunks = scenario === 'checked' ? ['Local evidence checked\\nVERIFY_VERDICT PASS'] : ['No review yet'];");
+      "const chunks = ['No review yet'];")
+    .replace('log({ prompt });', `
+      log({ prompt });
+      if (params.outputSchema?.properties?.status) {
+        complete(id,session,['{"message":"저장 완료","status":"done","reason":"none","need":""}']);
+        continue;
+      }
+      if (scenario === 'checked' && params.outputSchema?.properties?.checks) {
+        const checks = params.outputSchema.properties.checks.items.properties.id.enum.map(id => ({id,status:'passed',evidence:'local'}));
+        complete(id,session,[JSON.stringify({message:'Local evidence checked',verdict:'PASS',checks})]);
+        continue;
+      }`);
   writeFileSync(join(f.home, 'codex'), fake, { mode: 0o700 });
   seed(f, [
     { id: 'source', name: 'Producer', run: { id: 'initial', mode: 'work', status: 'done' } },
@@ -382,7 +393,7 @@ test('restoring reviewed schedules keeps their modes and history, but never repl
 
 test('work and team schedules require an editable project and use only the approved editing tools', async t => {
   const f = fixture(t);
-  const step = { stepId: 'first', title: '파일 변경', instruction: '문서 수정', agent: 'claude', dependsOn: [], write: true };
+  const step = { stepId: 'first', title: '파일 변경', scope:'workspace', instruction: '문서 수정', agent: 'claude', dependsOn: [], write: true };
   const plan = JSON.stringify({ type: 'result', result: JSON.stringify({ summary: '갱신', tasks: [step], reviewer: 'claude' }) });
   writeFileSync(join(f.home, 'claude'), `#!/bin/sh
 prompt=$(/bin/cat)
@@ -390,8 +401,8 @@ printf '%s\\n' "$*" >> "$HOME/flags"
 case "$prompt" in
   *prior-secret*) exit 10;;
   *"작업 계획만 작성"*) printf '%s\\n' '${plan}';;
-  *"VERIFY_VERDICT"*) printf '%s\\n' '{"type":"result","result":"파일 내용 확인\\nVERIFY_VERDICT PASS"}';;
-  *) printf '%s\\n' '{"type":"result","result":"문서 수정 완료"}';;
+  *"requiredCheckIds"*) printf '%s\\n' '{"type":"result","structured_output":{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"first","status":"passed","evidence":"result.txt:1"}]}}';;
+  *) printf '%s\\n' '{"type":"result","result":"문서 수정 완료\\nHABLYU_RESULT done"}';;
 esac
 `, { mode: 0o700 });
   seed(f, [{ id: 'edit', name: '예약', enabledAgents: ['claude'], fullAccess: true, allowTestShell: true,
@@ -422,7 +433,7 @@ esac
 
 test('automatic schedules require explicit edit approval and a validated work decision regardless of phrasing', async t => {
   const f = fixture(t);
-  const task = { stepId: 'edit', title: '설명 수정', instruction: '설명 수정', agent: 'claude', dependsOn: [], phase: 'implement', computerUse: false };
+  const task = { stepId: 'edit', title: '설명 수정', instruction: '설명 수정', agent: 'claude', dependsOn: [], phase: 'implement', scope: 'workspace', computerUse: false };
   const answer = { action: 'answer', message: '검토 완료', tasks: [], write: false };
   const work = { action: 'work', message: '문서 수정', tasks: [task], write: true };
   writeFileSync(join(f.home, 'claude'), `#!/bin/sh
@@ -430,8 +441,8 @@ prompt=$(/bin/cat)
 printf '%s\\n' "$*" >> "$HOME/flags"
 case "$prompt" in
   *'"mayEdit":'*) printf '%s\\n' "$prompt" > "$HOME/prompt"; /bin/cat "$HOME/decision";;
-  *"VERIFY_VERDICT"*) printf '%s\\n' '{"type":"result","result":"파일 내용 확인\\nVERIFY_VERDICT PASS"}';;
-  *) printf '%s\\n' '{"type":"result","result":"결과 확인"}';;
+  *"requiredCheckIds"*) printf '%s\\n' '{"type":"result","structured_output":{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"result.txt:1"}]}}';;
+  *) printf '%s\\n' '{"type":"result","result":"결과 확인\\nHABLYU_RESULT done"}';;
 esac
 `, { mode: 0o700 });
   seed(f, [{ id: 'auto', name: '판단', enabledAgents: ['claude'], fullAccess: true, allowTestShell: true }]);
@@ -492,7 +503,7 @@ esac
   assert.equal(answer.run.status, 'done');
   assert.equal(answer.run.write, false);
   const rejected = await decide({action:'work',message:'아직 시작하지 않은 작업',write:true,tasks:[
-    {stepId:'edit',agent:'claude',phase:'implement',title:'문서',instruction:'수정',dependsOn:[],computerUse:false}
+    {stepId:'edit',agent:'claude',phase:'implement',scope:'workspace',title:'문서',instruction:'수정',dependsOn:[],computerUse:false}
   ]});
   assert.equal(rejected.run.error,'PREREQUISITES_BLOCKED');
   assert.equal(rejected.run.write,false);
