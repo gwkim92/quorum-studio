@@ -174,6 +174,166 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
     Ok(true)
 }
 
+// A review of the verifier itself may cite a literal diagnostic. Quotes
+// alone are not evidence that a failure was only an example.
+fn mentions_diagnostic(line: &str, from: usize, len: usize) -> bool {
+    let before = &line[..from];
+    let after = &line[from + len..];
+    // Include the count when checking the quote around e.g. "10 unverified".
+    let before = if &line[from..from + len] == "unverified" {
+        before.strip_suffix(' ').map_or(before, |prefix| {
+            let start = prefix.trim_end_matches(|ch: char| ch.is_ascii_digit());
+            if start.len() < prefix.len() {
+                start
+            } else {
+                before
+            }
+        })
+    } else {
+        before
+    };
+    let Some(delimiter @ ('"' | '\'' | '`' | '“' | '‘')) = before.chars().next_back() else {
+        return false;
+    };
+    let closing = match delimiter {
+        '“' => '”',
+        '‘' => '’',
+        other => other,
+    };
+    let Some(rest) = after.strip_prefix(closing) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    [
+        "같은 문구",
+        "라는 문구",
+        "문자열",
+        "라는 표현",
+        "같은 표현",
+        "패턴",
+        "literal",
+        "substring",
+    ]
+    .iter()
+    .any(|prefix| rest.starts_with(prefix))
+        || (rest.starts_with("같은 경우") && describes_rejection(rest))
+        || (rest.starts_with(['은', '는', '이', '가', '에'])
+            && rest.split(['.', '\n']).next().is_some_and(|s| {
+                ["걸립니다", "일치합니다", "매칭", "감지합니다"]
+                    .iter()
+                    .any(|p| s.contains(p))
+            }))
+}
+
+// Only use negative-test descriptions within the same sentence.
+fn describes_rejection(text: &str) -> bool {
+    let sentence = text.split(['.', '\n', '|']).next().unwrap_or_default();
+    [
+        "통과로 처리되지 않",
+        "통과하지 않",
+        "거부되는지",
+        "차단되는지",
+    ]
+    .iter()
+    .any(|term| sentence.contains(term))
+}
+
+fn failed_check(line: &str) -> bool {
+    for phrase in [
+        "tests failed",
+        "build failed",
+        "테스트 실패",
+        "실행 실패",
+        "검증 실패",
+    ] {
+        if line
+            .match_indices(phrase)
+            .any(|(at, _)| !mentions_diagnostic(line, at, phrase.len()))
+        {
+            return true;
+        }
+    }
+    // Examine the complete exit code. In particular, a comparison of
+    // two quoted strings must not match just the first digit of a code.
+    for (at, prefix) in line.match_indices("exit ") {
+        let digits = &line[at + prefix.len()..];
+        let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+        if digits[..len].bytes().any(|b| b != b'0')
+            && !mentions_diagnostic(line, at, prefix.len() + len)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// Keep incomplete checks distinct from descriptions of the verifier and
+// from an intentional no-replay invariant. Never exempt an omitted test.
+fn missing_check(line: &str) -> bool {
+    for phrase in [
+        "not run",
+        "not executed",
+        "not verified",
+        "not tested",
+        "cannot verify",
+        "unverified",
+        "tests skipped",
+        "미검증",
+        "미실행",
+        "검증하지 못",
+        "확인하지 못",
+        "실행하지 않",
+        "실행하지 못",
+    ] {
+        for (at, _) in line.match_indices(phrase) {
+            let tail = &line[at + phrase.len()..];
+            if mentions_diagnostic(line, at, phrase.len()) {
+                continue;
+            }
+            if matches!(phrase, "미검증" | "미실행")
+                && tail
+                    .trim_start_matches("·실패")
+                    .starts_with("를 숨기는 경우")
+                && describes_rejection(tail)
+            {
+                continue;
+            }
+            if matches!(phrase, "미검증" | "미실행")
+                && [" 판정", " 분류", " 처리", " 탐지"].iter().any(|term| {
+                    tail.strip_prefix(term).is_some_and(|rest| {
+                        [" 로직", " 규칙", " 기준", "에서", "으로 분류하는"]
+                            .iter()
+                            .any(|suffix| rest.starts_with(suffix))
+                    })
+                })
+            {
+                continue;
+            }
+            if phrase == "실행하지 않" && tail.starts_with('고') {
+                let before = line[..at].rsplit(['.', ',', '|']).next().unwrap_or("");
+                if (before.ends_with("git을 다시 ") || before.ends_with("git을 재"))
+                    && ![
+                        "테스트",
+                        "검증",
+                        "검사",
+                        "빌드",
+                        "필수",
+                        "test",
+                        "check",
+                        "build",
+                    ]
+                    .iter()
+                    .any(|word| before.contains(word))
+                {
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
 // Only a reviewer can separate deferred, out-of-scope checks from the
 // evidence for this step. A generic "미검증" heading is not such a declaration.
 // Actual failures still count anywhere in the report.
@@ -182,17 +342,7 @@ fn conflicting_review(evidence: &str) -> bool {
     for raw in evidence.lines() {
         let normalized = raw.replace("실패 0건", "").replace("실패 없음", "");
         let line = normalized.trim_start_matches([' ', '\t', '-', '*', '•']);
-        if [
-            "tests failed",
-            "build failed",
-            "exit 1",
-            "테스트 실패",
-            "실행 실패",
-            "검증 실패",
-        ]
-        .iter()
-        .any(|failure| line.contains(failure))
-        {
+        if failed_check(line) {
             return true;
         }
         if line.starts_with("[검토 범위 밖] ") || line.starts_with("[out of scope] ") {
@@ -204,24 +354,7 @@ fn conflicting_review(evidence: &str) -> bool {
             .replace("미검증 항목 없음", "")
             .replace("미검증 없음", "")
             .replace("미검증 0건", "");
-        if [
-            "not run",
-            "not executed",
-            "not verified",
-            "not tested",
-            "cannot verify",
-            "unverified",
-            "tests skipped",
-            "미검증",
-            "미실행",
-            "검증하지 못",
-            "확인하지 못",
-            "실행하지 않",
-            "실행하지 못",
-        ]
-        .iter()
-        .any(|missing| line.contains(missing))
-        {
+        if missing_check(&line) {
             return true;
         }
         supported |= line.chars().filter(|c| c.is_alphanumeric()).take(4).count() == 4;

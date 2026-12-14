@@ -474,6 +474,32 @@ fn explicit_scope_notes_do_not_hide_failed_or_missing_required_evidence() {
 }
 
 #[test]
+fn a_review_can_describe_policy_strings_without_reporting_a_failure() {
+    let report = "원본 로그 253건 통과. Git을 다시 실행하지 않고 마감합니다.\n\
+        별도 범위는 미검증 판정에서만 제외합니다.\n\
+        미검증·실패를 숨기는 경우와 \"10 unverified\" 같은 경우가 통과로 처리되지 않음을 확인합니다.\n\
+        \"테스트 실패\" 같은 문구를 인용했습니다. `exit 1`은 `exit 10`에도 걸립니다.";
+    let check = |text: &str| verification_verdict(&format!("{text}\nVERIFY_VERDICT PASS"), true);
+    assert_eq!(check(report), Some(true));
+    for conflict in [
+        "테스트 실패",
+        "필수 검사를 다시 실행하지 않고 종료",
+        "미검증 판정입니다",
+        "\"10 unverified\" 같은 경우가 발생했습니다",
+        "미검증·실패를 숨기는 경우가 있습니다. 통과하지 않습니다.",
+        "배포를 다시 실행하지 않고 종료",
+        "CI 결과는 `exit 10`입니다",
+        "원본 출력에 \"테스트 실패\"가 있습니다",
+        "테스트가 종료됨. exit 2",
+        "[검토 범위 밖] tests failed",
+        "테스트를 실행하지 못했습니다",
+    ] {
+        assert_eq!(check(&format!("{report}\n{conflict}")), None, "{conflict}");
+    }
+    assert_eq!(verification_verdict(report, true), None);
+}
+
+#[test]
 fn node_plans_keep_the_verify_phase_and_ignore_no_missing_dependency() {
     let task = json!({"stepId":"edit","agent":"codex","title":"수정","instruction":"문서를 수정하세요","phase":"implement","computerUse":false,"dependsOn":[]});
     let check = json!({"stepId":"test","agent":"claude","title":"검증","instruction":"변경을 확인하세요","phase":"verify","computerUse":false,"dependsOn":["edit"]});

@@ -453,7 +453,7 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
         base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
     }
     if n["requiresEdit"] == true && st["role"] == "review" {
-        base.push_str("\n이번 단계의 필수 검토 항목과 확인 근거를 먼저 보고하세요. 필수 검사가 빠졌거나 실패했다면 반드시 보류하세요. 과거 문제는 수정 후 확인한 결과와 함께 적으세요. 이번 검토에 포함되지 않는 후속 작업만 별도 줄에 [검토 범위 밖] 뒤에 적고, 필수 항목은 이 구분을 사용하지 마세요.");
+        base.push_str("\n이번 단계의 필수 검토 항목, 현재 결과, 근거가 있는 파일과 줄 번호를 간결하게 보고하세요. 필수 검사가 빠졌거나 실패했다면 반드시 보류하고 이유를 적으세요. 이전 문제는 수정 후 결과와 함께 적으세요. 로그와 판정 코드 예시는 원문 대신 파일 위치를 인용하세요. 이번 검토에 포함되지 않는 후속 작업만 별도 줄에 [검토 범위 밖] 뒤에 적고, 필수 항목은 이 구분을 사용하지 마세요.");
     }
     if n["mode"] == "ship" && st["role"] == "review" {
         base.push_str("\nShip 교차 검토입니다. 회귀와 검증 누락을 확인하고 구체적 근거를 적으세요. 마지막 판정은 SHIP_VERDICT PASS 또는 수정이 필요하면 SHIP_VERDICT FIX 한 줄만 쓰세요.");
