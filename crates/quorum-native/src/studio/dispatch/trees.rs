@@ -129,6 +129,42 @@ pub(super) async fn cleanup(
     Ok(())
 }
 
+// A removal can reach disk just before its status update. Only acknowledge
+// absence at the exact native path; never follow a saved path or remove a
+// checkout on startup. Existing, inaccessible and ambiguous copies stay held.
+pub(super) fn reconcile(run: &mut Value, data: &Path) -> bool {
+    let root = data.join("worktrees");
+    let batch = run["batch"].clone();
+    if !batch.is_string()
+        || run["worktree"]["id"] != batch
+        || !root.symlink_metadata().is_ok_and(|m| m.is_dir())
+    {
+        return true;
+    }
+    let missing = |tree: &Value| {
+        let Some(id) = tree["id"].as_str() else {
+            return false;
+        };
+        if Uuid::parse_str(id).map(|v| v.to_string()).as_deref() != Ok(id) {
+            return false;
+        }
+        let path = root.join(id);
+        tree["path"].as_str() == path.to_str()
+            && matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
+    for step in run["steps"].as_array_mut().into_iter().flatten() {
+        let tree = &step["parallelTree"];
+        if tree["integrated"] == true
+            && tree["parent"] == batch
+            && tree["removed"] != true
+            && missing(tree)
+        {
+            step["parallelTree"]["removed"] = json!(true);
+        }
+    }
+    !missing(&run["worktree"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

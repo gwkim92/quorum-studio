@@ -3,7 +3,7 @@
 // 의견 메시지: 서버가 opinion: true로 남긴 참여자 메시지입니다. 논의·협업 모드에서 진행자에게만 전달한 의견 턴의 결과와
 //   계획·작업 모드에서 여러 명을 불렀을 때의 첫 의견(propose)이 여기에 해당합니다.
 //   runId가 있어야 하고, 하위 작업 결과(taskId)·진행자 메시지(coordinator)·사용자·시스템 메시지는 의견이 아닙니다.
-// 진행자 결론: 같은 runId에서 마지막 의견보다 뒤에 있는, 오류 없는 마지막 진행자 메시지(coordinator: true)입니다.
+// 진행자 결론: 같은 요청에서 마지막 의견보다 뒤에 있는, 오류 없는 마지막 진행자 메시지(coordinator: true)입니다.
 //   계획·작업 모드에서는 담당 배정(assign) 메시지가 결론입니다.
 //   서버가 형식을 읽지 못했다고 표시한 진행자 메시지(unparsed: true)는 결론이 아닙니다. 이 표시가 없는 예전 메시지는 지금처럼 봅니다.
 //   진행자가 의견을 받기 전에 남긴 중간 메시지는 결론이 아니며 접지 않습니다.
@@ -16,34 +16,53 @@
 const isOpinion = entry => Boolean(entry && entry.opinion === true && typeof entry.runId === 'string' && entry.runId
   && !entry.taskId && !entry.coordinator && entry.author !== 'user' && entry.author !== 'system');
 
-const isConclusion = (entry, runId) => Boolean(entry && entry.runId === runId && entry.coordinator === true
+// Rust 호스트의 lineageId는 재시도해도 유지됩니다. 이전 기록은 실행 ID가 정확히 일치할 때만 묶습니다.
+const requestKey = (runId, lineageId) => typeof lineageId === 'string' && lineageId
+  ? 'lineage:' + lineageId : 'run:' + runId;
+
+const isConclusion = entry => Boolean(entry && entry.runId && entry.coordinator === true
   && !entry.error && !entry.interrupted && entry.unparsed !== true);
 
 // entries: 화면에 그릴 메시지 배열(순서 그대로). activeRunId: 지금 진행 중인 실행의 id(없으면 undefined).
 // 돌려주는 units는 그릴 순서입니다. { kind: 'entry', index } 또는
 // { kind: 'group', runId, indexes, concluded, conclusion, running, defaultOpen, total, failed, authors }.
 // conclusion은 결론 메시지의 index이고, 결론이 아직 없으면 -1입니다.
-export function opinionGroups(entries, { activeRunId } = {}) {
+export function opinionGroups(entries, { activeRunId, activeLineageId } = {}) {
   const list = Array.isArray(entries) ? entries : [];
-  const byRun = new Map();
+  // 예전 진행자 메시지는 같은 실행의 의견에만 계보가 남아 있을 수 있습니다.
+  const lineageByRun = new Map();
+  for (const entry of list) {
+    if (entry?.runId && typeof entry.lineageId === 'string' && entry.lineageId) {
+      lineageByRun.set(entry.runId, entry.lineageId);
+    }
+  }
+  if (activeRunId && activeLineageId) lineageByRun.set(activeRunId, activeLineageId);
+  const active = activeRunId && requestKey(activeRunId, lineageByRun.get(activeRunId));
+  const byRequest = new Map();
+  const conclusions = new Map();
   list.forEach((entry, index) => {
+    if (!entry?.runId) return;
+    const key = requestKey(entry.runId, entry.lineageId || lineageByRun.get(entry.runId));
+    if (isConclusion(entry)) conclusions.set(key, index);
     if (!isOpinion(entry)) return;
-    if (!byRun.has(entry.runId)) byRun.set(entry.runId, []);
-    byRun.get(entry.runId).push(index);
+    if (!byRequest.has(key)) byRequest.set(key, []);
+    byRequest.get(key).push(index);
   });
   const groups = new Map();
   const grouped = new Map();
   const anchors = new Map();
-  for (const [runId, indexes] of byRun) {
-    const last = indexes.at(-1);
-    let conclusion = -1;
-    for (let index = list.length - 1; index > last; index--) {
-      if (isConclusion(list[index], runId)) {
-        conclusion = index;
-        break;
-      }
-    }
-    const running = Boolean(activeRunId) && activeRunId === runId;
+  for (const [key, candidates] of byRequest) {
+    const running = active === key;
+    let conclusion = conclusions.get(key) ?? -1;
+    const runId = running ? activeRunId : list[conclusion]?.runId;
+    if (!runId) continue;
+    // 이전 시도에서 실패하거나 중단된 답은 원래 위치에 남깁니다.
+    const indexes = candidates.filter(index => {
+      const entry = list[index];
+      return entry.runId === runId || (!entry.error && !entry.interrupted && !entry.pending);
+    });
+    if (!indexes.length) continue;
+    if (conclusion <= indexes.at(-1)) conclusion = -1;
     if (conclusion === -1 && !running) continue;
     const authors = [];
     for (const index of indexes) if (!authors.includes(list[index].author)) authors.push(list[index].author);
@@ -72,11 +91,16 @@ export function opinionGroups(entries, { activeRunId } = {}) {
 // ---------------------------------------------------------------------------------------------
 // 다시 시도한 실패를 한 줄로 접는 판단입니다.
 //
-// 서버는 실패한 응답을 다시 시도할 때 공용 채팅에 아래 문구의 시스템 메시지를 남기고 같은 요청을 새 실행으로 다시 돌립니다
-// (lib/collaboration.js). 별도의 '무엇을 다시 시도했는지' 필드는 저장하지 않으므로 이 문구로 알아봅니다.
+// 새 기록은 이전 실행 ID로 연결하고, 기존 JS·Rust 기록은 시스템 문구로 판별합니다.
 export const retryNoteText = '실패한 응답을 같은 요청으로 다시 시도합니다.';
 
-const isRetryNote = entry => Boolean(entry && entry.author === 'system' && entry.text === retryNoteText);
+const retryTexts = new Set([
+  retryNoteText,
+  '이전 결과를 유지하고 남은 단계부터 다시 시작합니다.',
+  '사용 한도가 회복되어 중단된 단계부터 이어갑니다.',
+  '사용 한도가 회복되어 전송하지 못한 요청을 시작합니다.',
+]);
+const isRetryNote = entry => Boolean(entry?.author === 'system' && (entry.retryOf || retryTexts.has(entry.text)));
 
 // 실패한 응답: 실패 종류(failure)가 있고 오류(error) 또는 사용자 중단(interrupted)으로 끝난 참여자 메시지입니다.
 const isFailedReply = entry => Boolean(entry && entry.failure && (entry.error === true || entry.interrupted === true)
@@ -115,7 +139,8 @@ export function retryGroups(entries, { skip } = {}) {
       return;
     }
     if (isRetryNote(entry)) {
-      const failed = segment.filter(item => isFailedReply(list[item]) && !skipped(item));
+      const failed = segment.filter(item => isFailedReply(list[item]) && !skipped(item)
+        && (!entry.retryOf || list[item].runId === entry.retryOf));
       if (failed.length) {
         group ??= { indexes: [], attempts: 0 };
         group.indexes.push(...failed, index);

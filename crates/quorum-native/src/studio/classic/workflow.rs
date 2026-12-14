@@ -14,6 +14,8 @@ mod automatic_turn;
 mod checks;
 mod inspection;
 #[cfg(test)]
+mod parallel_failure_tests;
+#[cfg(test)]
 mod parity_tests;
 mod reply;
 #[allow(dead_code)]
@@ -21,7 +23,7 @@ mod reply;
 mod session;
 pub(crate) use automatic_turn::decision;
 pub(crate) use checks::{hooks, project_hooks, quality_repair, review_diff, verification_verdict};
-pub(crate) use reply::{ask_plan, plan_question, result_error};
+pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error};
 
 const INVALID: &str = "INVALID_INPUT";
 const AGENTS: [&str; 3] = ["codex", "claude", "anti"];
@@ -94,6 +96,40 @@ fn recipients(text: &str) -> Vec<String> {
     }
     names
 }
+
+// The host creates one batch per request and a fresh run ID per attempt.
+// Only the batch can link prior attempts. Never infer a retry from text or step IDs.
+fn same_request(n: &Value, run_id: &Value, batch: &Value) -> bool {
+    run_id.as_str().is_some_and(|id| !id.is_empty())
+        && batch.as_str().is_some_and(|id| !id.is_empty())
+        && *batch == n["batch"]
+        && (*run_id == n["id"] || n["retry"] == true)
+}
+
+fn request_message(n: &Value, m: &Value) -> bool {
+    if m["nativeBatch"].is_null() {
+        // Older messages without lineage belong only to their exact attempt.
+        return n["id"].is_string() && m["runId"] == n["id"];
+    }
+    same_request(n, &m["runId"], &m["nativeBatch"])
+}
+
+fn completed_exchange(m: &Value) -> bool {
+    m["private"] != true
+        && m["hidden"] != true
+        && m["internal"] != true
+        && m["author"] != "mail"
+        && m["pending"] != true
+        && m["error"] != true
+        && m["interrupted"] != true
+}
+
+fn review_checkpoints<'a>(room: &'a Value, n: &'a Value) -> impl Iterator<Item = &'a Value> {
+    rows(&room["nativeCheckpoints"]).iter().filter(move |c| {
+        same_request(n, &c["runId"], &c["batch"]) && c["worktree"] == n["selectedWorktree"]
+    })
+}
+
 fn status(run: &Value) -> &str {
     match run["status"].as_str() {
         Some("failed") => "error",
@@ -104,7 +140,7 @@ fn status(run: &Value) -> &str {
 }
 pub(super) fn run(room: &Value) -> Value {
     let n = &room["nativeRun"];
-    let mut out = json!({"id":n["id"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
+    let mut out = json!({"id":n["id"],"lineageId":n["batch"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
         "request":bounded(&n["text"],1000),"agents":{},"progress":{},"taskIds":[],"taskResults":[]});
     if n["error"] == "QUOTA_LIMIT" {
         out["lastErrorClass"] = json!("usage_limit");
@@ -437,6 +473,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
         let count = queue.len();
         let mut row = message("user", text);
         row["runId"] = n["id"].clone();
+        row["nativeBatch"] = n["batch"].clone();
         row["steering"] = json!(true);
         array(&mut r["messages"])?.push(row);
         s.commit(next)?;
@@ -986,6 +1023,9 @@ fn prepare_turn(
         n["answering"] = json!(true);
         n["carriedFrom"] = room["nativeRun"]["id"].clone();
         let prior = &room["nativeRun"];
+        if prior["retry"] == true {
+            n["carriedBatch"] = prior["batch"].clone();
+        }
         n["priorRequest"] = json!(bounded(
             if prior["priorRequest"].is_string() {
                 &prior["priorRequest"]
@@ -1002,25 +1042,7 @@ fn prepare_turn(
             && matches!(requested, "team" | "auto")
             && prior["status"] == "done"
         {
-            let peers: Vec<_> = rows(&room["messages"])
-                .iter()
-                .filter(|m| {
-                    m["runId"] == prior["id"]
-                        && m["opinion"] == true
-                        && m["private"] != true
-                        && m["hidden"] != true
-                        && m["internal"] != true
-                        && m["error"] != true
-                        && m["interrupted"] != true
-                        && m["author"] != "mail"
-                })
-                .map(|m| json!({"agent":m["author"],"text":bounded(&m["text"],2200)}))
-                .collect();
-            n["priorOpinions"] = if peers.is_empty() {
-                prior["priorOpinions"].clone()
-            } else {
-                json!(peers)
-            };
+            n["priorOpinions"] = reply::prior_opinions(room);
         }
     }
     if room["nativeRun"]["status"] == "done" && room["nativeRun"]["computerUse"] == true {
@@ -1192,7 +1214,7 @@ pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
                 && pool.iter().filter(|p| *p != lead).all(|p| {
                     rows(&n["priorOpinions"])
                         .iter()
-                        .any(|op| op["agent"] == p.as_str())
+                        .any(|op| op["agent"] == p.as_str() && reply::received(op))
                 });
             if !received && (n["mode"] == "team" || (n["named"] == true && pool.len() > 1)) {
                 for p in pool.iter().filter(|p| n["mode"] != "team" || *p != lead) {
@@ -1296,6 +1318,7 @@ pub(super) fn submit(
                 for key in [
                     "blockedNeed",
                     "blockedReason",
+                    "error",
                     "waitingFor",
                     "resultStatus",
                     "incomplete",
@@ -1403,6 +1426,7 @@ pub(super) fn submit(
             },
         );
         notice["runId"] = n["id"].clone();
+        notice["retryOf"] = r["nativeRun"]["id"].clone();
         if n["target"].is_string() && n["fromRoom"] != true {
             array(&mut task(r, &n["target"])?["messages"])?.push(notice);
         } else {
@@ -1747,6 +1771,29 @@ fn reopen_acp_consultation(r: &mut Value, n: &mut Value, message_id: &Value) -> 
     Ok(())
 }
 
+// A retry resumes all unfinished steps. A task retry also retires older
+// notices for the selected task, including legacy rows without a run ID.
+fn retire_retries(r: &mut Value, run_id: &Value, selected: Option<&Value>) -> Result<()> {
+    let retire = |msg: &mut Value, same_task: bool| {
+        if (same_task || msg["runId"] == *run_id) && msg["failure"]["retryable"] == true {
+            msg["failure"]["retryable"] = json!(false);
+        }
+    };
+    for msg in array(&mut r["messages"])? {
+        let same_task = selected == Some(&msg["taskId"]);
+        retire(msg, same_task);
+    }
+    for t in array(&mut r["tasks"])? {
+        let same_task = selected == Some(&t["id"]);
+        if let Some(messages) = t["messages"].as_array_mut() {
+            for msg in messages {
+                retire(msg, same_task);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn retry(
     s: &mut Studio,
     shared: &Shared,
@@ -1789,16 +1836,7 @@ pub(super) fn retry(
             return Err("STALE_RUN");
         }
         renew_task_access(r, &mut n, &t, &s.project, s.remote_room(r))?;
-        for msg in array(&mut task(r, &body["taskId"])?["messages"])? {
-            if msg["failure"]["retryable"] == true {
-                msg["failure"]["retryable"] = json!(false);
-            }
-        }
-        for msg in array(&mut r["messages"])? {
-            if msg["taskId"] == body["taskId"] && msg["failure"]["retryable"] == true {
-                msg["failure"]["retryable"] = json!(false);
-            }
-        }
+        retire_retries(r, &n["id"], Some(&body["taskId"]))?;
     } else {
         let messages = array(&mut r["messages"])?;
         let idx = messages
@@ -1813,7 +1851,7 @@ pub(super) fn retry(
         if messages[idx + 1..].iter().any(|m| m["author"] == "user") {
             return Err("STALE_RUN");
         }
-        messages[idx]["failure"]["retryable"] = json!(false);
+        retire_retries(r, &n["id"], None)?;
     }
     inspection::narrow_access(&mut n);
     let pool = enabled(r);
@@ -1944,32 +1982,42 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
     }
 }
 
+// A partial reply already reports its own failure. A different step or the
+// previous assignee before a handoff cannot stand in for this attempt.
+fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
+    rows(&r["messages"])
+        .iter()
+        .chain(
+            rows(&r["tasks"])
+                .iter()
+                .filter(|t| t["id"] == st["taskId"])
+                .flat_map(|t| rows(&t["messages"])),
+        )
+        .any(|m| {
+            m["runId"] == n["id"]
+                && (m["error"] == true || m["interrupted"] == true)
+                && m["author"] == author
+                && m["taskId"] == st["taskId"]
+                && m["stepId"] == st["stepId"]
+        })
+}
+
 // Run transitions are applied in the same transaction as visible messages.
 // Preserve the status of a completed task during a read-only follow-up.
 pub(crate) fn sync(r: &mut Value) -> Result<()> {
     if r["nativeRun"]["classic"] != true {
         return Ok(());
     }
-    let n = &r["nativeRun"];
-    let duplicate_error = rows(&r["messages"])
-        .iter()
-        .chain(
-            rows(&r["tasks"])
-                .iter()
-                .filter(|t| t["id"] == n["target"])
-                .flat_map(|t| rows(&t["messages"])),
-        )
-        .any(|m| m["runId"] == n["id"] && (m["error"] == true || m["interrupted"] == true));
     let mut n = r["nativeRun"].clone();
     let terminal = matches!(n["status"].as_str(), Some("done" | "failed" | "stopped"));
     if terminal {
         n["endedAt"] = json!(now());
         n["stopping"] = json!(false);
     }
-    let mut failed = None;
+    let mut failed = Vec::new();
     for st in rows(&n["steps"]) {
         if st["status"] == "failed" || st["status"] == "stopped" {
-            failed.get_or_insert(st);
+            failed.push(st);
         }
         if st["taskId"].is_string() && n["mode"] != "discuss" {
             if !rows(&n["steps"])
@@ -2023,36 +2071,48 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
             t["updatedAt"] = json!(now());
         }
     }
-    if (n["status"] == "failed" || n["status"] == "stopped")
-        && !duplicate_error
-        && n["error"] != "RESTORED"
-    {
-        let st = failed
-            .or_else(|| rows(&n["steps"]).iter().find(|s| s["status"] != "done"))
-            .unwrap_or(&Value::Null);
-        let error = n["error"].as_str().unwrap_or("STEP_FAILED");
-        let (kind, hint) = failure_details(error);
-        let mut row = message(
-            st["agent"]
+    if (n["status"] == "failed" || n["status"] == "stopped") && n["error"] != "RESTORED" {
+        if failed.is_empty() {
+            // Discovery or finalization can fail outside any step.
+            failed.push(
+                rows(&n["steps"])
+                    .iter()
+                    .find(|s| s["status"] != "done")
+                    .unwrap_or(&Value::Null),
+            );
+        }
+        for st in failed {
+            let author = st["agent"]
                 .as_str()
                 .or(n["coordinator"].as_str())
-                .unwrap_or("system"),
-            &format!("{hint} ({error})"),
-        );
-        row["error"] = json!(true);
-        row["runId"] = n["id"].clone();
-        row["failure"] =
-            json!({"kind":kind,"retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
-        if st["taskId"].is_string() {
-            row["taskId"] = st["taskId"].clone();
-            if st["blockedReason"].is_string() {
-                row["blockedReason"] = st["blockedReason"].clone();
-                row["blockedNeed"] = st["blockedNeed"].clone();
+                .unwrap_or("system");
+            if duplicate_error(r, &n, st, author) {
+                continue;
             }
-            array(&mut task(r, &st["taskId"])?["messages"])?.push(row.clone());
-        }
-        if n["target"].is_null() || n["fromRoom"] == true || n["mode"] != "discuss" {
-            array(&mut r["messages"])?.push(row);
+            let error = st["error"]
+                .as_str()
+                .filter(|_| st["status"] == "failed")
+                .or(n["error"].as_str())
+                .unwrap_or("STEP_FAILED");
+            let (kind, hint) = failure_details(error);
+            let mut row = message(author, &format!("{hint} ({error})"));
+            row["error"] = json!(kind != "stopped");
+            row["interrupted"] = json!(kind == "stopped");
+            row["runId"] = n["id"].clone();
+            row["stepId"] = st["stepId"].clone();
+            row["failure"] =
+                json!({"kind":kind,"retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
+            if st["taskId"].is_string() {
+                row["taskId"] = st["taskId"].clone();
+                if st["blockedReason"].is_string() {
+                    row["blockedReason"] = st["blockedReason"].clone();
+                    row["blockedNeed"] = st["blockedNeed"].clone();
+                }
+                array(&mut task(r, &st["taskId"])?["messages"])?.push(row.clone());
+            }
+            if n["target"].is_null() || n["fromRoom"] == true || n["mode"] != "discuss" {
+                array(&mut r["messages"])?.push(row);
+            }
         }
     }
     r["nativeRun"] = n;
@@ -2181,7 +2241,10 @@ fn step_access(room: &Value, st: &Value, project: &Path, write: bool) -> (bool, 
 pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> agent::Options {
     let n = &room["nativeRun"];
     if n["classic"] != true || n["demo"] == true || n["automationId"].is_string() {
-        return Default::default();
+        return agent::Options {
+            isolate_gh: rooms::has_gh_account(room),
+            ..Default::default()
+        };
     }
     let agent = st["agent"].as_str().unwrap_or_default();
     let saved = if st["taskId"].is_string() {
@@ -2228,9 +2291,12 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
         None
     };
     agent::Options {
+        isolate_gh: rooms::has_gh_account(room),
         full_access,
         test_shell,
         watchdog: None,
+        reports: None,
+        local: None,
         gate: None,
         output_schema: reply::schema(n, st),
         persist,
@@ -2301,6 +2367,50 @@ pub(crate) fn save_session(
     Ok(())
 }
 
+// Auto-resume has one public checkpoint immediately before its retry notice.
+// Keep that fragment separate from completed conversations and task history.
+fn quota_excerpt<'a>(room: &'a Value, st: &Value) -> Option<&'a str> {
+    let n = &room["nativeRun"];
+    let source = n["quotaRetryOf"].as_str()?;
+    let index = usize::try_from(n["quotaContinuation"].as_u64()?).ok()?;
+    if n["retry"] != true
+        || n["remote"] == true
+        || room["limitRecovery"]["runId"] != source
+        || st["quotaInterrupted"] != true
+        || !st["stepId"].is_string()
+        || n["steps"][index]["stepId"] != st["stepId"]
+    {
+        return None;
+    }
+    let pair = rows(&room["messages"]).windows(2).rev().find(|pair| {
+        pair[1]["author"] == "system" && pair[1]["runId"] == n["id"] && pair[1]["retryOf"] == source
+    })?;
+    let m = &pair[0];
+    if m["runId"] != source
+        || m["stepId"] != st["stepId"]
+        || m["taskId"] != st["taskId"]
+        || m["author"] != st["agent"]
+        || m["error"] != true
+        || m["failure"]["kind"] != "quota"
+        || [
+            "hidden",
+            "private",
+            "internal",
+            "pending",
+            "relayed",
+            "interrupted",
+        ]
+        .iter()
+        .any(|key| m[*key] == true)
+    {
+        return None;
+    }
+    m["text"]
+        .as_str()?
+        .strip_suffix(failure_details("QUOTA_LIMIT").1)?
+        .strip_suffix("\n\n")
+}
+
 pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
     let n = &room["nativeRun"];
     if n["computerUse"] == true && st["computerUse"] == true {
@@ -2311,6 +2421,11 @@ pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
     }
     let mut previous = history;
     reply::context(room, st, &mut previous);
+    if let Some(fragment) = quota_excerpt(room, st) {
+        previous
+            .push_str("\n한도 회복 전 같은 단계의 미완성 답변입니다. 진행 상황만 참고하세요.\n");
+        previous.extend(fragment.chars().take(4000));
+    }
     if st["taskId"].is_string() {
         if let Some(t) = rows(&room["tasks"])
             .iter()
@@ -2319,12 +2434,7 @@ pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
             let tail: Vec<_> = rows(&t["messages"])
                 .iter()
                 .rev()
-                .filter(|m| {
-                    m["author"] != "mail"
-                        && m["hidden"] != true
-                        && m["private"] != true
-                        && m["internal"] != true
-                })
+                .filter(|m| completed_exchange(m))
                 .take(12)
                 .map(|m| json!({"author":m["author"],"text":bounded(&m["text"],1200)}))
                 .collect();
@@ -2441,6 +2551,7 @@ pub(crate) fn demo(n: &Value, st: &Value) -> Result<agent::Answer> {
 pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> Result<()> {
     reply::interpret(room, index, &mut row)?;
     let n = &room["nativeRun"];
+    row["nativeBatch"] = n["batch"].clone();
     if n["classic"] == true {
         let st = &n["steps"][index];
         row["runId"] = n["id"].clone();
@@ -3464,6 +3575,95 @@ mod tests {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn live_consult_and_conclusion_keep_their_request_metadata() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), false, None).unwrap();
+        let mut s = app.lock().unwrap();
+        let mut r = room();
+        r["nativeRun"] = json!({"classic":true,"mode":"discuss","id":"run","batch":"original","status":"running",
+            "steps":[{"agent":"claude","stepId":"consult-claude","role":"work","status":"running"},
+            {"agent":"codex","stepId":"conclude","role":"work","status":"running"}]});
+        s.data["rooms"] = json!([r]);
+        s.active.insert(
+            "r".into(),
+            crate::studio::Live {
+                stop: tokio::sync::watch::channel(false).0,
+                partial: String::new(),
+                streams: [(0, "opinion".into()), (1, "conclusion".into())]
+                    .into_iter()
+                    .collect(),
+            },
+        );
+        let view = rooms::view(&s, "r").unwrap();
+        for row in rows(&view["messages"]) {
+            assert_eq!(row["pending"], true);
+            assert_eq!(row["lineageId"], "original");
+            assert_eq!(
+                row[if row["author"] == "claude" {
+                    "opinion"
+                } else {
+                    "coordinator"
+                }],
+                true
+            );
+        }
+        assert_eq!(rows(&view["messages"]).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn retry_message_projects_completed_opinions_with_new_plan_without_replaying() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), false, None).unwrap();
+        let mut r = room();
+        r["demo"] = json!(true);
+        r["workspace"] = json!("");
+        let mut n = request(&r, json!({"text":"@코덱 @클로 계획","mode":"plan"})).unwrap();
+        let batch = n["batch"].clone();
+        n["id"] = json!("first");
+        n["status"] = json!("failed");
+        n["error"] = json!("TIMEOUT");
+        for st in array(&mut n["steps"]).unwrap() {
+            if st["role"] == "plan" {
+                st["status"] = json!("failed");
+            } else {
+                st["status"] = json!("done");
+                array(&mut r["messages"]).unwrap().push(json!({"id":uuid(),"author":st["agent"],
+                    "text":"completed","opinion":true,"runId":"first","nativeBatch":batch,"stepId":st["stepId"]}));
+            }
+        }
+        r["nativeRun"] = n;
+        sync(&mut r).unwrap();
+        let body = json!({"messageId":rows(&r["messages"]).last().unwrap()["id"]});
+        let attempt = {
+            let mut s = app.lock().unwrap();
+            let mut next = s.data.clone();
+            next["rooms"] = json!([r]);
+            retry(&mut s, &app, next, "r", "retry-message", &body).unwrap()
+        };
+        assert_ne!(attempt["runId"], "first");
+        wait_for_demo(&app).await;
+        let s = app.lock().unwrap();
+        let view = rooms::view(&s, "r").unwrap();
+        assert_eq!(view["run"]["lineageId"], batch);
+        let messages = rows(&view["messages"]);
+        let opinions: Vec<_> = messages.iter().filter(|m| m["opinion"] == true).collect();
+        assert_eq!(opinions.len(), 2);
+        assert!(
+            opinions
+                .iter()
+                .all(|m| m["runId"] == "first" && m["lineageId"] == batch)
+        );
+        assert_eq!(messages[3]["retryOf"], "first");
+        let plan = messages.last().unwrap();
+        assert_eq!(plan["coordinator"], true);
+        assert_eq!(plan["runId"], attempt["runId"]);
+        assert_eq!(plan["lineageId"], batch);
+        assert_eq!(messages.len(), 5); // two opinions, failure, retry notice, plan
+    }
+
     #[tokio::test]
     async fn demo_plan_approval_vote_and_human_decision_use_no_provider() {
         let data = tempfile::tempdir().unwrap();

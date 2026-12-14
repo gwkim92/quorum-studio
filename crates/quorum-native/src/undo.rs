@@ -23,6 +23,51 @@ use uuid::Uuid;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;
 const CHANGED_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const REVIEW_HISTORY: usize = 24;
+
+// Keep the normal undo window, plus older edits from the current request so a
+// reviewer can follow an entire plan across retries. A new batch ages them out.
+pub(crate) fn remember(history: &mut Vec<Value>, record: Value) -> Vec<Uuid> {
+    history.insert(0, record);
+    let current = &history[0];
+    let depth = history
+        .iter()
+        .take(REVIEW_HISTORY)
+        .take_while(|r| {
+            current["batch"].as_str().is_some_and(|id| !id.is_empty())
+                && r["batch"] == current["batch"]
+                && r["worktree"] == current["worktree"]
+        })
+        .count();
+    let keep = depth.max(8).min(history.len());
+    let mut expired: Vec<_> = history
+        .drain(keep..)
+        .filter_map(|r| Uuid::parse_str(r["id"].as_str()?).ok())
+        .collect();
+    expired.retain(|id| {
+        !history
+            .iter()
+            .any(|r| r["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) == Some(*id))
+    });
+    expired
+}
+
+#[test]
+fn long_plans_keep_the_same_request_until_the_next_edit() {
+    let mut history = Vec::new();
+    let entry = |batch, run| json!({"batch":batch,"runId":run,"id":Uuid::new_v4().to_string()});
+    for i in 0..REVIEW_HISTORY {
+        assert!(remember(&mut history, entry("plan", i)).is_empty());
+    }
+    assert_eq!(history.last().unwrap()["runId"], 0);
+    assert_eq!(remember(&mut history, entry("plan", 24)).len(), 1);
+    assert_eq!(history.len(), REVIEW_HISTORY);
+    assert_eq!(
+        remember(&mut history, entry("next", 1)).len(),
+        REVIEW_HISTORY - 7
+    );
+    assert_eq!(history.len(), 8);
+}
 const CONFLICT: &str = "UNDO_CONFLICT";
 const IO: &str = "UNDO_IO";
 

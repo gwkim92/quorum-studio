@@ -182,8 +182,10 @@ impl Projects {
         Ok(json!({"canAdd":self.desktop,"projects":rows}))
     }
     pub fn idle(&self) -> bool {
-        self.entries()
-            .is_ok_and(|v| v.iter().all(|p| p.app.lock().is_ok_and(|s| s.idle())))
+        self.entries().is_ok_and(|v| {
+            v.iter()
+                .all(|p| !p.terminal.running() && p.app.lock().is_ok_and(|s| s.idle()))
+        })
     }
     #[cfg(target_os = "macos")]
     pub async fn choose_installed(self: &Arc<Self>, dir: &Path, body: &Value) -> Result<Value> {

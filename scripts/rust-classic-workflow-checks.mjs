@@ -123,6 +123,33 @@ test('classic provider sessions resume on the same host and reset without giving
   assert.deepEqual(calls.map(c => c.method).filter(m => m?.startsWith('thread/')), ['thread/start', 'thread/resume', 'thread/start']);
 });
 
+test('Claude recovers expiry before or after init once, without replay after output', async t => {
+  const {home, projects, start} = fixture(t);
+  const root = projects[1].root;
+  writeFileSync(join(home,'claude'), '#!/bin/sh\n' + [
+    '/bin/cat >/dev/null',
+    'test "$GH_CONFIG_DIR" = /dev/null && test -z "$GH_TOKEN" || exit 7',
+    'case "$*" in',
+    '  *"--resume expired"*) echo expired >> calls; echo "No conversation found with session ID expired" >&2; exit 1;;',
+    '  *"--resume fresh"*) echo fresh >> calls; echo \'{"type":"system","subtype":"init","session_id":"fresh"}\'; echo \'{"type":"result","is_error":true,"result":"Session expired"}\';;',
+    '  *"--resume latest"*) echo latest >> calls; echo \'{"type":"system","subtype":"init","session_id":"latest"}\';',
+    '    echo \'{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"작업 중"}}}\';',
+    '    echo \'{"type":"result","is_error":true,"result":"Session expired"}\';;',
+    '  *) if test -f renewed; then id=latest; elif test -f calls; then id=fresh; : > renewed; else id=expired; fi;',
+    '    echo start >> calls; printf \'{"type":"result","session_id":"%s","result":"ok"}\\n\' "$id";;',
+    'esac',
+  ].join('\n'),{mode:0o700});
+  const {classic} = await start();
+  const room = await classic('rooms', {body:{name:'세션 복구',workspace:root,ghAccount:'room-reader'},status:201});
+  const path = 'rooms/' + room.id;
+  for (const expected of ['done','done','done','error']) {
+    const {runId} = await classic(path + '/message',{body:{text:'@클로 답변해줘',mode:'discuss'},status:202});
+    const end = await finished(classic,path,runId,expected);
+    if (expected === 'error') assert.equal(end.run.error,'PROVIDER_ERROR');
+  }
+  assert.deepEqual(readFileSync(join(root,'calls'),'utf8').trim().split('\n'),['start','expired','start','fresh','start','latest']);
+});
+
 test('classic stop and retry preserve the preceding request, steering and permission scope', async t => {
   const {home, projects, start} = fixture(t);
   const root = projects[1].root;

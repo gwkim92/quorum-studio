@@ -11,8 +11,8 @@ import {extractLocalPorts} from '../public/preview-ui.js';
 import {api, startNativeSession} from '../public/api-client.js';
 import {fixture} from './rust-classic-fixture.mjs';
 
-function repository(t) {
-  const f = fixture(t);
+function repository(t, options) {
+  const f = fixture(t, options);
   const root = f.projects[0].root;
   const binary = execFileSync('/bin/sh', ['-c', 'command -v git'], {encoding:'utf8'}).trim();
   const git = (...args) => execFileSync(binary, args, {
@@ -178,6 +178,36 @@ test('classic terminal uses explicit confirmation, split streams, room ownership
   assert.equal((await pending).exitCode,130);
   assert.deepEqual((await classic(path+'daemons')).daemons,[]);
   assert.ok(!JSON.stringify(await classic(path.slice(0,-1))).includes('problem'));
+});
+
+test('a selected GitHub account leaves test filters named gh in the isolated shell',async t=>{
+  const {home,projects,start}=fixture(t,{env:{
+    GH_TOKEN:'ambient-only',GITHUB_TOKEN:'ambient-only',GH_CONFIG_DIR:'/fixture/gh',
+  }});
+  const root=projects[0].root;
+  mkdirSync(join(root,'gh'));
+  for(const tool of ['npm','node','pytest']){
+    writeFileSync(join(home,tool),[
+      '#!/bin/sh',
+      'test "$GH_CONFIG_DIR:$GH_PROMPT_DISABLED" = "/dev/null:1" || exit 71',
+      'test -z "$GH_TOKEN$GITHUB_TOKEN" || exit 72',
+      'printf "%s" "$*"',
+    ].join('\n'),{mode:0o700});
+  }
+  writeFileSync(join(home,'gh'),'#!/bin/sh\n: > "$HOME/gh-invoked"\nexit 73\n',{mode:0o700});
+  const {classic}=await start();
+  const created=await classic('rooms',{body:{name:'Filters',workspace:root,ghAccount:'room-reader'},status:201});
+  const run=(command,status=200)=>classic('rooms/'+created.id+'/terminal',{body:{command,confirmed:true},status});
+  for(const command of ['npm test -- gh','npm test -- --grep=gh','node --test --test-name-pattern=gh','pytest -k gh']){
+    const result=await run(command);
+    assert.equal(result.exitCode,0,command);
+    assert.equal(result.stdout,command.slice(command.indexOf(' ')+1));
+  }
+  assert.equal((await run('cd gh')).exitCode,0);
+  for(const command of ['npm exec -- gh pr list','npm test -- gh && gh pr list','command gh run list','gh auth token']){
+    assert.equal((await run(command,403)).code,'TERMINAL_BLOCKED');
+  }
+  assert.equal(existsSync(join(home,'gh-invoked')),false);
 });
 
 test('the shared browser API confirms the exact command and supplies the native grant',async t=>{
@@ -412,6 +442,37 @@ test('code search reaches symbols beyond the previous half-megabyte scan window'
   const results=await classic(path+'symbols?q=lastSymbol');
   assert.equal(results.matches[0].name,'lastSymbol');
   assert.equal(results.matches[0].line,2);
+});
+
+test('without a room account the mock HTTPS push helper and PR use the same gh config', async t => {
+  const {start,home,root,git}=repository(t,{env:{GH_CONFIG_DIR:'/fixture/gh config',GH_TOKEN:'ambient-only'}});
+  git('remote','add','origin','https://github.com/fixture/isolated.git');
+  const wrapper=join(home,'git');
+  const original=readFileSync(wrapper,'utf8');
+  const mockPush=[
+    '#!/bin/sh',
+    'for arg do',
+    '  if [ "$arg" = push ]; then',
+    '    case "$*" in *"credential.https://github.com.helper=!gh auth git-credential"*) exec gh auth git-credential get;; esac',
+    '    exit 75',
+    '  fi',
+    'done',
+  ].join('\n');
+  writeFileSync(wrapper,original.replace('#!/bin/sh',mockPush));
+  writeFileSync(join(home,'gh'),[
+    '#!/bin/sh',
+    'test "$GH_CONFIG_DIR" = "/fixture/gh config" && test -z "$GH_TOKEN" || exit 70',
+    'case "$*" in',
+    '  "auth git-credential get") exit 0;;',
+    '  "pr create "*) echo https://github.com/fixture/isolated/pull/42;;',
+    '  *) exit 72;;',
+    'esac',
+  ].join('\n'),{mode:0o700});
+  const {classic}=await start();
+  const path=await room(classic,root);
+  const result=await classic(path+'git-pr',{body:{title:'Mock only',push:true}});
+  assert.equal(result.url,'https://github.com/fixture/isolated/pull/42');
+  assert.equal(result.pushed,true);
 });
 
 test('a chosen GitHub account covers the mock push and default ready PR without changing the active login', async t => {

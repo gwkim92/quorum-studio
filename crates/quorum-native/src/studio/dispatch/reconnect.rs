@@ -134,6 +134,7 @@ pub(super) fn claim(
     original: &Value,
     index: usize,
     reason: &str,
+    partial: Option<&str>,
 ) -> Result<bool> {
     let mut s = shared.lock().map_err(|_| "STATE")?;
     let mut next = s.data.clone();
@@ -145,6 +146,22 @@ pub(super) fn claim(
         || room["nativeRun"]["steeringCount"] != original["steeringCount"]
     {
         return Ok(false);
+    }
+    // Preserve the failed provider's public text under its original identity.
+    // Commit it only if the existing handoff rules also permit a replacement.
+    if let Some(text) = partial {
+        if original["steps"][index]["agent"] != "anti"
+            || room["nativeRun"]["batch"] != original["batch"]
+        {
+            return Ok(false);
+        }
+        let error = match reason {
+            "QUOTA_INTERRUPTED" => "QUOTA_LIMIT",
+            "PROVIDER_REJECTED" => "PROVIDER_ERROR",
+            _ => return Ok(false),
+        };
+        interrupted::checkpoint(room, index, text);
+        interrupted::save(room, index, error)?;
     }
     let Some(agent) = candidate(room, index, reason).map(str::to_owned) else {
         return Ok(false);
@@ -248,6 +265,34 @@ mod tests {
             assert!(!can_interrupt(&r, 0), "{k}");
         }
     }
+    #[tokio::test]
+    async fn anti_partial_is_saved_only_with_an_eligible_handoff() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), true, None).unwrap();
+        let run = json!({"id":"run","batch":"b","status":"running","mode":"team","classic":true,"automatic":true,
+            "attachments":[],"pool":["codex","anti"],"steps":[{"agent":"anti","role":"work","status":"running","taskId":"t"}]});
+        let mut room = json!({"id":"r","name":"test","messages":[],"nativeRun":run,"tasks":[{"id":"t","agent":"anti","status":"running","messages":[]}]});
+        interrupted::checkpoint(&mut room, 0, "partial");
+        room["nativeRun"]["named"] = json!(true);
+        app.lock().unwrap().data["rooms"] = json!([room]);
+        assert!(!claim(&app, "r", &run, 0, "PROVIDER_REJECTED", Some("partial")).unwrap());
+        {
+            let mut s = app.lock().unwrap();
+            let room = &mut s.data["rooms"][0];
+            assert_eq!(room["messages"], json!([]));
+            assert_eq!(room["nativeTurnPartials"]["0"]["text"], "partial");
+            room["nativeRun"]["named"] = json!(false);
+        }
+        assert!(claim(&app, "r", &run, 0, "PROVIDER_REJECTED", Some("partial")).unwrap());
+        let s = app.lock().unwrap();
+        let room = &s.data["rooms"][0];
+        assert_eq!(room["messages"][0]["author"], "anti");
+        assert_eq!(room["messages"][0]["error"], true);
+        assert_eq!(room["nativeRun"]["steps"][0]["agent"], "codex");
+        assert!(room["nativeTurnPartials"].is_null());
+    }
+
     #[test]
     fn one_reconnect_then_one_admitted_replacement_without_widening_scope() {
         let mut room = json!({"enabledAgents":["codex","claude","anti"],"nativeRun":{

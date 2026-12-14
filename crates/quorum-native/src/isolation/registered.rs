@@ -148,7 +148,8 @@ pub(crate) async fn preview(project: &Path, data: &Path, record: &Value) -> Resu
 }
 
 pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) -> Result<Value> {
-    let root = Git::new(project);
+    let project = project.canonicalize().map_err(|_| UNAVAILABLE)?;
+    let root = Git::new(&project);
     let git = Git::new(path);
     root.settings().await?;
     git.settings().await?;
@@ -182,7 +183,7 @@ pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) ->
     if git.source().await? != (name.clone(), other) {
         return Err(CHANGED);
     }
-    publish_head(project, root, branch.clone(), head, &next).await?;
+    publish_head(&project, root, branch.clone(), head, &next).await?;
     Ok(
         json!({"merged":true,"head":next,"branch":name,"into":branch,"aheadCount":ahead,"cleaned":false}),
     )

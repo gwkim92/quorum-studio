@@ -147,14 +147,8 @@ pub(crate) async fn review_diff(shared: &Shared, id: &str, n: &Value, st: &Value
         {
             return String::new();
         }
-        let records: Vec<_> = rows(&room["nativeCheckpoints"])
-            .iter()
-            .filter(|r| {
-                r["batch"] == n["batch"]
-                    && r["runId"] == n["id"]
-                    && r["worktree"] == n["selectedWorktree"]
-            })
-            .take(8)
+        let records: Vec<_> = review_checkpoints(room, n)
+            .take(crate::undo::REVIEW_HISTORY)
             .cloned()
             .collect();
         (s.file.clone(), records)
@@ -204,6 +198,63 @@ mod tests {
         latest["changes"][0]["undone"] = json!(false);
         latest["hash"] = json!("mismatch");
         assert!(render(&file, &[latest]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_reviews_only_live_batch_and_worktree_across_attempts() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), false, None).unwrap();
+        let n = json!({"id":"third","batch":"b","retry":true,"classic":true,"write":true,
+            "selectedWorktree":"tree","autoReview":true});
+        let st = json!({"role":"review","status":"running","write":false});
+        let room = {
+            let mut s = app.lock().unwrap();
+            let mut first = record(&s.file, "original\n", "intermediate\n");
+            first["batch"] = json!("b");
+            first["runId"] = json!("first");
+            first["worktree"] = json!("tree");
+            let mut second = record(&s.file, "intermediate\n", "final\n");
+            second["batch"] = json!("b");
+            second["runId"] = json!("second");
+            second["worktree"] = json!("tree");
+            let mut foreign = record(&s.file, "foreign\n", "original\n");
+            foreign["batch"] = json!("other");
+            foreign["runId"] = json!("other");
+            foreign["worktree"] = json!("tree");
+            let mut other_tree = foreign.clone();
+            other_tree["batch"] = json!("b");
+            other_tree["worktree"] = json!("another");
+            let mut room = json!({"id":"r","workspace":s.project,"nativeRun":n,
+                "nativeCheckpoints":[second,first,foreign,other_tree,
+                    {"batch":"other","runId":"third","worktree":"tree","changes":[{"path":"foreign.rs"}]},
+                    {"batch":"b","runId":"first","worktree":"tree","changes":[{"path":"undone.rs","undone":true}]}]});
+            // Enough later edits to push the original out of the normal undo window.
+            for _ in 0..8 {
+                room["nativeCheckpoints"].as_array_mut().unwrap().insert(
+                    0,
+                    json!({"batch":"b","runId":"second","worktree":"tree","changes":[]}),
+                );
+            }
+            s.data["rooms"] = json!([room]);
+            room
+        };
+        let diff = review_diff(&app, "r", &n, &st).await;
+        assert!(
+            diff.contains("-original") && diff.contains("+final"),
+            "{diff}"
+        );
+        assert!(!diff.contains("intermediate") && !diff.contains("foreign"));
+        let mut prompt = String::new();
+        reply::context(&room, &st, &mut prompt);
+        assert!(
+            prompt.contains("src/main.rs")
+                && !prompt.contains("foreign.rs")
+                && !prompt.contains("undone.rs")
+        );
+        let mut stale = n.clone();
+        stale["id"] = json!("first");
+        assert!(review_diff(&app, "r", &stale, &st).await.is_empty());
     }
 
     #[test]

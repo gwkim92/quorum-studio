@@ -102,6 +102,32 @@ test('runId가 없는 예전 메시지, 하위 작업 결과, 사용자·시스�
   assert.deepEqual(shape(result, entries), entries.map(item => item.id));
 });
 
+test('재시도 중과 결론 후 모두 같은 요청에서 완료된 의견만 모으고 실행 ID를 보존한다', () => {
+  const lineage = { lineageId: 'request' };
+  const entries = [
+    opinion('other', 'anti', 'old', { lineageId: 'other' }),
+    opinion('a', 'claude', 'first', lineage),
+    opinion('failed', 'anti', 'first', { ...lineage, error: true }),
+    opinion('partial', 'anti', 'first', { ...lineage, interrupted: true }),
+    opinion('b', 'anti', 'second', lineage),
+    lead('unrelated', 'other-run', { lineageId: 'other' }),
+  ];
+  const live = opinionGroups(entries, { activeRunId: 'third', activeLineageId: 'request' });
+  assert.deepEqual(live.groups.get('third')?.indexes, [1, 4]);
+  assert.equal(live.groups.get('third').defaultOpen, true);
+  const done = [...entries, lead('end', 'third', lineage)];
+  const result = opinionGroups(done);
+  assert.deepEqual(shape(result, done), [
+    'failed', 'partial', ['group', 'other-run', ['other']], 'unrelated',
+    ['group', 'third', ['a', 'b']], 'end',
+  ]);
+  assert.equal(result.groups.get('third').defaultOpen, false);
+  assert.equal(entries[1].runId, 'first');
+  assert.equal(opinionGroups([entries[1], lead('legacy', 'request')]).groups.size, 0);
+  const mixed = [entries[1], lead('legacy', 'first')];
+  assert.deepEqual(opinionGroups(mixed).groups.get('first').indexes, [0]);
+});
+
 test('실행마다 따로 모으고, 다른 실행의 결론으로 묶지 않는다', () => {
   const entries = [
     user('u1', 'r1'), opinion('a1', 'anti', 'r1'), lead('end1', 'r1'),
@@ -133,6 +159,20 @@ test('형식을 읽지 못한 진행자 메시지(unparsed)는 결론이 아니�
 // Phase 5 G4: 이미 다시 시도한 실패를 한 줄로 접는 판단과 실패 글 나누기.
 const fail = (id, extra = {}) => ({ id, author: 'codex', text: '실패', error: true, failure: { kind: 'timeout', retryable: false }, ...extra });
 const stop = (id, extra = {}) => ({ id, author: 'claude', text: '받은 내용\n\n요청을 중단했습니다.', interrupted: true, failure: { kind: 'stopped', retryable: false }, ...extra });
+test('Rust 재시도는 이전 실행의 실패만 접고 예전 안내 문구도 인식한다', () => {
+  for (const text of [
+    '이전 결과를 유지하고 남은 단계부터 다시 시작합니다.',
+    '사용 한도가 회복되어 중단된 단계부터 이어갑니다.',
+    '사용 한도가 회복되어 전송하지 못한 요청을 시작합니다.',
+  ]) {
+    const entries = [fail('a'), { author: 'system', text }, fail('b')];
+    assert.deepEqual(retryGroups(entries).groups[0].indexes, [0, 1]);
+  }
+  const entries = [fail('a', { runId: 'old' }), fail('b', { runId: 'other' }),
+    { author: 'system', retryOf: 'old', text: '재시도' }, reply('ok')];
+  assert.deepEqual(retryGroups(entries).groups[0].indexes, [0, 2]);
+});
+
 const retry = id => ({ id, author: 'system', text: retryNoteText });
 const reply = id => ({ id, author: 'codex', text: '답변' });
 const unitShape = (units, entries) => units.map(unit => (unit.kind === 'retries'

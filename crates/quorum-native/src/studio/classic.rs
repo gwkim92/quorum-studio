@@ -39,7 +39,7 @@ pub(crate) struct Call<'a> {
 }
 
 // A protected folder may wait indefinitely for a macOS access dialog.
-// Keep optional filesystem reads off the current-thread HTTP runtime. No
+// Keep optional filesystem reads off the HTTP runtime. No
 // project mutex, write or external process may be captured by these jobs.
 // Detached bounded readers also cannot block runtime shutdown on that dialog.
 pub(crate) async fn project_read<T: Send + 'static>(

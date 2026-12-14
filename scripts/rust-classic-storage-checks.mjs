@@ -15,6 +15,28 @@ const parseStore = path => {
   return value;
 };
 
+test('parallel edits in two projects survive a restart in both stores and the shared mirror', async t => {
+  const f=fixture(t);
+  const {classic,close}=await f.start();
+  const rooms=await Promise.all(Array.from({length:12},(_,index)=>classic('rooms',{
+    body:{workspace:f.projects[index%2].root,name:'room-'+index},status:201,
+  })));
+  assert.equal(new Set(rooms.map(r=>r.id)).size,rooms.length);
+  await Promise.all(rooms.map((r,i)=>classic('rooms/'+r.id+'/rename',{body:{name:'saved-'+i}})));
+  const names=rows=>Object.fromEntries(rows.map(r=>[r.id,r.name]));
+  const expected=Object.fromEntries(rooms.map((r,i)=>[r.id,'saved-'+i]));
+  assert.deepEqual(names(f.projects.flatMap((_,i)=>parseStore(storePath(f,i)).rooms)),expected);
+  assert.deepEqual(names(parseStore(join(f.dir,'rooms.json')).rooms),expected);
+  const db=new DatabaseSync(join(f.dir,'quorum.sqlite'),{readOnly:true});
+  try {
+    assert.deepEqual(db.prepare('select id from rooms order by id').all().map(r=>r.id),Object.keys(expected).sort());
+  } finally {db.close();}
+  await close();
+  const restarted=await f.start();
+  assert.deepEqual(names(await restarted.classic('rooms')),expected);
+  assert.equal((await restarted.classic('storage')).health,'ok');
+});
+
 test('installed storage mirrors the approved projects and retries a failed save without a restart', async t => {
   const f=fixture(t);
   const {address,classic,close}=await f.start();

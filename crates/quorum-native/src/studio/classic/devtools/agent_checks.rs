@@ -49,6 +49,12 @@ async fn mock_cli_lifetime_is_bound_to_the_approved_room() {
             },
         );
     }
+    {
+        let mut s = shared.lock().unwrap();
+        s.data["rooms"][0]["nativeRun"]["selectedWorktree"] = json!("/another");
+        assert!(agent_grant(&s, "room", 0, &project).is_err());
+        s.data["rooms"][0]["nativeRun"]["selectedWorktree"] = Value::Null;
+    }
     let action = "quorum_run_command";
     let args = json!({"command":"./fixture-tool verify"});
     assert!(

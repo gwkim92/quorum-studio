@@ -7,6 +7,7 @@ const ERR: &str = "CI_UNAVAILABLE";
 
 async fn gh(project: &Path, account: &str, repo: &str, args: &[&str]) -> Result<String> {
     let mut cmd = publish::command("gh")?;
+    cmd.env("GH_HOST", "github.com");
     crate::accounts::bind_gh(&mut cmd, account).await?;
     let secret = cmd
         .as_std()
@@ -64,6 +65,74 @@ fn safe_text(raw: &str, cap: usize) -> String {
         return String::new();
     }
     raw.trim().chars().take(cap).collect()
+}
+
+// Only these read operations can use a room credential. No shell, aliases,
+// arbitrary flags, redirects, templates or caller-selected remote.
+fn read_args(command: &str) -> Result<Vec<&str>> {
+    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
+    let (noun, mut args) = match words.as_slice() {
+        ["gh", noun, "list"] => (*noun, vec![*noun, "list", "--limit", "20"]),
+        ["gh", noun, "view", id]
+            if id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|i| i > 0) =>
+        {
+            (*noun, vec![*noun, "view", *id])
+        }
+        _ => return Err("TERMINAL_BLOCKED"),
+    };
+    let fields = match noun {
+        "pr" | "issue" => "number,state,title",
+        "run" => "databaseId,status,conclusion,workflowName",
+        _ => return Err("TERMINAL_BLOCKED"),
+    };
+    args.extend(["--json", fields]);
+    Ok(args)
+}
+
+fn read_summary(raw: &str) -> Result<String> {
+    let mut data: Value = serde_json::from_str(raw).map_err(|_| ERR)?;
+    let items = match &mut data {
+        Value::Array(items) if items.len() <= 20 => items.as_mut_slice(),
+        Value::Object(_) => std::slice::from_mut(&mut data),
+        _ => return Err(ERR),
+    };
+    for item in items {
+        item.as_object_mut()
+            .ok_or(ERR)?
+            .retain(|key, value| match key.as_str() {
+                "number" | "databaseId" => value.is_u64(),
+                "state" | "title" | "status" | "conclusion" | "workflowName" => {
+                    *value = json!(safe_text(value.as_str().unwrap_or_default(), 200));
+                    true
+                }
+                _ => false,
+            });
+    }
+    Ok(data.to_string())
+}
+
+pub(crate) struct GhRead<'a> {
+    pub(crate) login: String,
+    args: Vec<&'a str>,
+}
+impl<'a> GhRead<'a> {
+    // Reject unknown arguments before the approval card can display them.
+    pub(crate) fn new(login: String, command: &'a str) -> Result<Self> {
+        if !crate::accounts::valid_gh(&login) {
+            return Err("GH_ACCOUNT");
+        }
+        Ok(Self {
+            login,
+            args: read_args(command)?,
+        })
+    }
+
+    pub(crate) async fn execute(&self, project: &Path) -> Result<String> {
+        git::check(project).await?;
+        let origin = git::git(project, &["remote", "get-url", "--all", "origin"]).await?;
+        let repo = publish::github_repo(&origin).ok_or(ERR)?;
+        read_summary(&gh(project, &self.login, repo, &self.args).await?)
+    }
 }
 
 // Include actionable failure excerpts, not adjacent environment or shell
@@ -240,6 +309,40 @@ async fn read(project: &Path, n: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn room_queries_limit_commands_and_drop_untrusted_fields() {
+        assert_eq!(
+            read_args("gh pr list").unwrap(),
+            [
+                "pr",
+                "list",
+                "--limit",
+                "20",
+                "--json",
+                "number,state,title"
+            ]
+        );
+        assert_eq!(
+            &read_args("gh run view 12").unwrap()[..3],
+            ["run", "view", "12"]
+        );
+        for cmd in [
+            "gh auth token",
+            "gh pr view 1 --repo foreign/repo",
+            "gh run view 1;env",
+            "gh issue view -1",
+            "gh issue create",
+            "gh api /user",
+            "gh pr list | cat",
+        ] {
+            assert_eq!(read_args(cmd), Err("TERMINAL_BLOCKED"));
+        }
+        let safe = read_summary(r#"[{"number":5,"title":"fix","extra":"sensitive"},{"number":6,"title":"ghp_fixture"}]"#).unwrap();
+        assert_eq!(
+            safe,
+            r#"[{"number":5,"title":"fix"},{"number":6,"title":""}]"#
+        );
+    }
     #[test]
     fn ignores_in_progress_and_never_repairs_an_old_failure_after_success() {
         let mut runs = json!([{"status":"in_progress"},{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"failure"}]);

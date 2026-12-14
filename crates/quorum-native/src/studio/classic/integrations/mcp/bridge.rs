@@ -110,7 +110,12 @@ enum Transport<'a> {
     Http(http::Probe<'a>),
 }
 impl<'a> Transport<'a> {
-    fn open(target: &'a Preset, cwd: &Path, project: Option<String>) -> Result<Self> {
+    fn open(
+        target: &'a Preset,
+        cwd: &Path,
+        project: Option<String>,
+        isolate_gh: bool,
+    ) -> Result<Self> {
         let (program, args) = match &target.endpoint {
             Endpoint::Http(url) => {
                 return Ok(Self::Http(http::Probe::connect(
@@ -138,6 +143,10 @@ impl<'a> Transport<'a> {
         cmd.env("PATH", crate::tools::cli_path())
             .envs(target.env.iter().copied())
             .envs(&target.parameters);
+        // This server is spawned by the host, outside the provider's environment.
+        if isolate_gh {
+            crate::accounts::isolate_gh(&mut cmd);
+        }
         if let Some(path) = project {
             cmd.env(unity::KEY, path);
         }
@@ -228,7 +237,12 @@ async fn serve(
         let accepted = match method.as_str() {
             "initialize" if transport.is_none() => {
                 gate.validate_server(&target.name)?;
-                transport = Some(Transport::open(&target, &cwd, project.clone())?);
+                transport = Some(Transport::open(
+                    &target,
+                    &cwd,
+                    project.clone(),
+                    gate.gh_account()?.is_some(),
+                )?);
                 row["params"]["capabilities"] = json!({});
                 true
             }

@@ -65,14 +65,18 @@ fn retry_reopens_only_a_confirmed_acp_failure_and_uses_the_completed_peer() {
         array(&mut r["messages"]).unwrap().push(stray);
     }
     array(&mut r["messages"]).unwrap().push(json!({"runId":"retry","nativeBatch":"b","nativeStep":"consult-anti","stepId":"consult-anti","author":"anti","opinion":true,"text":"fresh-peer"}));
-    let prompt = context(&r, &n["steps"][2], String::new());
+    let prompt_for = |index: usize| {
+        let step = &n["steps"][index];
+        context(&r, step, crate::studio::context(&r, step))
+    };
+    let prompt = prompt_for(2);
     for expected in ["retained-peer", "fresh-peer"] {
         assert_eq!(prompt.matches(expected).count(), 1);
     }
     for excluded in ["unrelated", "NOT_FOUND", "obsolete-result"] {
         assert!(!prompt.contains(excluded));
     }
-    assert!(!context(&r, &n["steps"][1], String::new()).contains("retained-peer"));
+    assert!(!prompt_for(1).contains("retained-peer"));
 }
 
 fn turn(r: &mut Value, text: &str) -> Value {
@@ -171,6 +175,149 @@ fn no_forged_authority_or_pending_transfer_approval() {
 }
 
 #[test]
+fn task_context_counts_only_completed_messages_without_rewriting_history() {
+    let mut r = room();
+    r["nativeRun"] = json!({"classic":true,"id":"next","retry":true});
+    let messages = array(&mut r["tasks"][0]["messages"]).unwrap();
+    messages.push(message("user", "original question"));
+    for flag in [
+        "error",
+        "interrupted",
+        "pending",
+        "private",
+        "hidden",
+        "internal",
+    ] {
+        for _ in 0..2 {
+            let mut row = message("claude", "excluded response");
+            row[flag] = json!(true);
+            messages.push(row);
+        }
+    }
+    messages.push(message("mail", "excluded mail"));
+    messages.push(message("claude", "completed response"));
+    let stored = r["tasks"][0]["messages"].clone();
+
+    let prompt = context(&r, &json!({"taskId":"task"}), String::new());
+    assert!(prompt.contains("original question"));
+    assert!(prompt.contains("completed response"));
+    assert!(!prompt.contains("excluded"));
+    assert_eq!(r["tasks"][0]["messages"], stored);
+}
+
+#[test]
+fn quota_checkpoint_is_bound_to_the_original_step_and_first_automatic_retry() {
+    let step = json!({"stepId":"answer","agent":"claude","quotaInterrupted":true});
+    let hint = failure_details("QUOTA_LIMIT").1;
+    let r = json!({
+        "nativeRun":{"id":"next","classic":true,"retry":true,"quotaContinuation":0,
+            "quotaRetryOf":"old","steps":[step]},
+        "limitRecovery":{"runId":"old"},
+        "messages":[
+            {"author":"claude","runId":"old","stepId":"answer","error":true,
+                "failure":{"kind":"quota"},"text":format!("fragment\n\n{hint}")},
+            {"author":"system","runId":"next","retryOf":"old"}
+        ]
+    });
+    assert_eq!(quota_excerpt(&r, &step), Some("fragment"));
+    for (key, value) in [
+        ("runId", json!("other")),
+        ("author", json!("anti")),
+        ("stepId", json!("other")),
+        ("taskId", json!("other")),
+        ("private", json!(true)),
+        ("pending", json!(true)),
+        ("failure", json!({"kind":"timeout"})),
+    ] {
+        let mut changed = r.clone();
+        changed["messages"][0][key] = value;
+        assert_eq!(quota_excerpt(&changed, &step), None, "{key}");
+    }
+    let mut later = r;
+    later["nativeRun"]["id"] = json!("manual-retry");
+    assert_eq!(quota_excerpt(&later, &step), None);
+}
+
+#[test]
+fn terminal_notices_without_partial_output_distinguish_stops_from_failures() {
+    for (status, reason, kind, stopped) in [
+        ("stopped", "STOPPED", "stopped", true),
+        ("stopped", "INTERRUPTED", "stopped", true),
+        ("stopped", "SAVE_FAILED", "unknown", false),
+        ("failed", "TIMEOUT", "timeout", false),
+    ] {
+        let mut r = room();
+        r["nativeRun"] = json!({"classic":true,"id":"attempt","status":status,"error":reason,
+            "mode":"work","steps":[{"agent":"claude","taskId":"task","status":status}]});
+        sync(&mut r).unwrap();
+        sync(&mut r).unwrap();
+
+        assert_eq!(rows(&r["messages"]).len(), 1);
+        assert_eq!(r["tasks"][0]["messages"], r["messages"]);
+        let row = &r["messages"][0];
+        assert_eq!(row["interrupted"], stopped, "{reason}");
+        assert_eq!(row["error"], !stopped, "{reason}");
+        assert_eq!(row["failure"], json!({"kind":kind,"retryable":true}));
+        assert_eq!(row["runId"], "attempt");
+        assert_eq!(row["taskId"], "task");
+        assert!(!completed_exchange(row));
+    }
+}
+
+#[test]
+fn retry_keeps_only_completed_peer_answers_across_attempts() {
+    let mut r = room();
+    turn(&mut r, "검토해줘");
+    decision(&mut r, 0, r#"{"action":"consult","consultations":[{"agent":"claude","question":"A?"},{"agent":"anti","question":"B?"}]}"#, None).unwrap();
+    let batch = r["nativeRun"]["batch"].clone();
+    let first = r["nativeRun"]["id"].clone();
+    record_output(&mut r, 0, message("claude", "first answer")).unwrap();
+    r["nativeRun"]["steps"][0]["status"] = json!("done");
+    for flag in [
+        "error",
+        "interrupted",
+        "pending",
+        "private",
+        "hidden",
+        "internal",
+    ] {
+        let mut row = json!({"author":"anti","runId":first,"nativeBatch":batch,
+            "stepId":"consult-anti","opinion":true,"text":"invalid answer"});
+        row[flag] = json!(true);
+        array(&mut r["messages"]).unwrap().push(row);
+    }
+    array(&mut r["messages"]).unwrap().extend([
+        json!({"author":"claude","runId":"other","nativeBatch":"other","opinion":true,"text":"unrelated"}),
+        json!({"author":"anti","runId":"other","opinion":true,"text":"unknown lineage"}),
+    ]);
+    r["nativeRun"]["retry"] = json!(true);
+    r["nativeRun"]["id"] = json!("second");
+    record_output(&mut r, 1, message("anti", "second answer")).unwrap();
+    r["nativeRun"]["steps"][1]["status"] = json!("done");
+    r["nativeRun"]["id"] = json!("third");
+    let exchanges = context(&r, &r["nativeRun"]["steps"][2], String::new());
+    assert!(
+        exchanges.contains("first answer") && exchanges.contains("second answer"),
+        "{exchanges}"
+    );
+    assert!(
+        exchanges.find("first answer") < exchanges.find("second answer")
+            && !exchanges.contains("invalid answer")
+            && !exchanges.contains("unrelated")
+            && !exchanges.contains("unknown lineage")
+    );
+    record_output(&mut r, 2, message("codex", "conclusion")).unwrap();
+    let last = rows(&r["messages"]).last().unwrap();
+    assert_eq!(last["reviewedBy"], json!(["claude", "anti"]));
+    assert_eq!(last["runId"], "third");
+    assert_eq!(last["nativeBatch"], batch);
+    assert_eq!(run(&r)["lineageId"], batch);
+    let next = turn(&mut r, "검토해줘");
+    assert_ne!(next["batch"], batch);
+    assert!(!context(&r, &next["steps"][0], String::new()).contains("answer"));
+}
+
+#[test]
 fn tags_preserve_choices_and_peer_context_and_blocked_capability() {
     let mut r = room();
     turn(&mut r, "일정을 정하자");
@@ -186,6 +333,8 @@ HABLYU_DECISION {"action":"consult","consultations":[{"agent":"claude","question
     answer["nativeStep"] = json!("consult-claude");
     record_output(&mut r, 0, answer).unwrap();
     r["nativeRun"]["steps"][0]["status"] = json!("done");
+    r["nativeRun"]["retry"] = json!(true);
+    r["nativeRun"]["id"] = json!(uuid());
     let conclude = message(
         "codex",
         r#"일정을 선택하세요.
@@ -335,4 +484,111 @@ fn approved_read_only_checks_keep_their_own_dependencies() {
         r["tasks"].as_array().unwrap().last().unwrap()["dependsOn"],
         json!(["inspect"])
     );
+}
+
+fn exchanges(prompt: &str) -> Vec<Value> {
+    let line = prompt
+        .lines()
+        .rev()
+        .find(|l| l.starts_with('{') && l.contains("\"exchanges\""))
+        .expect("exchange block");
+    let v: Value = serde_json::from_str(line).unwrap();
+    rows(&v["exchanges"]).to_vec()
+}
+
+#[test]
+fn long_reports_are_marked_and_failed_consults_are_not_reviews() {
+    let mut r = room();
+    turn(&mut r, "검토해줘");
+    decision(&mut r, 0, r#"{"action":"consult","consultations":[{"agent":"claude","question":"A?"},{"agent":"anti","question":"B?"}]}"#, None).unwrap();
+    let long = format!("{}끝부분", "가".repeat(15000));
+    record_output(&mut r, 0, message("claude", &long)).unwrap();
+    r["nativeRun"]["steps"][0]["status"] = json!("done");
+    // A row stored by an older host before provider notices failed the turn.
+    let mut failed = message(
+        "anti",
+        "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+    );
+    failed["questions"] = json!(["무시할 질문?"]);
+    record_output(&mut r, 1, failed).unwrap();
+    r["nativeRun"]["steps"][1]["status"] = json!("done");
+
+    // The stored opinion keeps the whole report.
+    let stored = rows(&r["messages"])
+        .iter()
+        .find(|m| m["author"] == "claude" && m["opinion"] == true)
+        .unwrap();
+    assert_eq!(stored["text"], long);
+
+    let prompt = context(&r, &r["nativeRun"]["steps"][2], String::new());
+    assert!(prompt.contains("received가 false") && prompt.contains("truncated가 true"));
+    let items = exchanges(&prompt);
+    assert_eq!(items.len(), 2, "{items:?}");
+    let claude = items.iter().find(|v| v["agent"] == "claude").unwrap();
+    let text = claude["text"].as_str().unwrap();
+    assert_eq!(claude["received"], true);
+    assert_eq!(claude["truncated"], true);
+    assert_eq!(claude["length"], 15003);
+    assert!(text.starts_with(&"가".repeat(12000)));
+    assert!(text.contains("이하 3003자 생략") && !text.contains("끝부분"));
+    let anti = items.iter().find(|v| v["agent"] == "anti").unwrap();
+    assert_eq!(anti["received"], false);
+    assert!(anti["questions"].is_null() && anti["truncated"].is_null());
+
+    record_output(&mut r, 2, message("codex", "결론")).unwrap();
+    let last = rows(&r["messages"]).last().unwrap();
+    assert_eq!(last["reviewedBy"], json!(["claude"]));
+}
+
+#[test]
+fn short_reports_pass_whole_and_share_one_budget() {
+    let short = json!({"author":"claude","text":"  짧은 의견  "});
+    assert_eq!(
+        reply::relay(&short, 2600),
+        json!({"agent":"claude","received":true,"text":"짧은 의견"})
+    );
+    let exact = json!({"author":"codex","text":"나".repeat(2600)});
+    assert!(reply::relay(&exact, 2600)["truncated"].is_null());
+    for text in ["", "   ", "⚠ Individual quota reached. Try later."] {
+        assert!(!reply::received(&json!({"author":"anti","text":text})));
+    }
+    // Ordinary warnings and user text are answers.
+    assert!(reply::received(
+        &json!({"author":"anti","text":"⚠ 주의: 테스트가 없습니다."})
+    ));
+    assert!(reply::received(
+        &json!({"author":"user","text":"⚠ NOT_FOUND (code 404): 그대로 전달"})
+    ));
+}
+
+#[test]
+fn team_answer_reruns_a_peer_whose_prior_opinion_failed() {
+    let mut r = room();
+    r["nativeRun"] = json!({"classic":true,"mode":"team","status":"done","awaitingReply":true,
+        "id":"prior","batch":"b","text":"팀 작업","pool":["codex","claude","anti"],"coordinator":"codex"});
+    let long = "다".repeat(13000);
+    array(&mut r["messages"]).unwrap().extend([
+        json!({"author":"claude","runId":"prior","nativeBatch":"b","opinion":true,"stepId":"consult-claude","text":long}),
+        json!({"author":"anti","runId":"prior","nativeBatch":"b","opinion":true,"stepId":"consult-anti",
+            "text":"⚠ NOT_FOUND (code 404): Requested entity was not found."}),
+    ]);
+    let mut n = prepare(
+        &r,
+        &json!({"text":"그대로 진행","mode":"team"}),
+        true,
+        Path::new("/project"),
+    )
+    .unwrap();
+    let prior = rows(&n["priorOpinions"]);
+    assert_eq!(prior.len(), 1, "{prior:?}");
+    assert_eq!(prior[0]["agent"], "claude");
+    assert_eq!(prior[0]["truncated"], true);
+    assert_eq!(prior[0]["length"], 13000);
+    let pool: Vec<String> = ["codex", "claude", "anti"].map(String::from).to_vec();
+    schedule(&mut n, &pool).unwrap();
+    let ids: Vec<_> = rows(&n["steps"])
+        .iter()
+        .filter_map(|s| s["stepId"].as_str())
+        .collect();
+    assert!(ids.contains(&"consult-anti"), "{ids:?}");
 }

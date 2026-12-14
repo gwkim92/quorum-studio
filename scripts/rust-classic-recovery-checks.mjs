@@ -207,6 +207,7 @@ test('an interrupted quota-limited turn receives a fresh continuation once', asy
   assert.notEqual(first, second);
   assert.match(second, /중단된 지점에서 남은 작업만/u);
   assert.match(second, /첫 단락을 검토했습니다/u);
+  assert.doesNotMatch(second, /한도를 모두 소진했습니다/u);
   assert.equal(calls().length, 2);
   assert.doesNotMatch(calls().join(' '), /Bash|Write|Edit|bypassPermissions/u);
 });

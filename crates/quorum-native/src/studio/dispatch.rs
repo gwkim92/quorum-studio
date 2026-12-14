@@ -41,23 +41,28 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
         if let Err(e) = result {
             let mut next = s.data.clone();
             if let Ok(room) = find(&mut next, &id) {
-                let run = &mut room["nativeRun"];
-                let status = if e == "STOPPED" { "stopped" } else { "failed" };
-                run["status"] = json!(status);
-                run["error"] = json!(e);
-                if let Some(steps) = run["steps"].as_array_mut() {
-                    for step in steps {
-                        if step["status"] == "running"
-                            || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
-                        {
-                            step["status"] = json!(status);
+                let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
+                    return;
+                };
+                if !merged {
+                    let run = &mut room["nativeRun"];
+                    let status = if e == "STOPPED" { "stopped" } else { "failed" };
+                    run["status"] = json!(status);
+                    run["error"] = json!(e);
+                    if let Some(steps) = run["steps"].as_array_mut() {
+                        for step in steps {
+                            if step["status"] == "running"
+                                || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
+                            {
+                                step["status"] = json!(status);
+                            }
                         }
                     }
+                    let _ = recover_partials(room);
+                    automation::sync_status(room);
+                    let _ = workflow::sync(room);
+                    classic::recovery::arm_interrupted(&s, room);
                 }
-                let _ = recover_partials(room);
-                automation::sync_status(room);
-                let _ = workflow::sync(room);
-                classic::recovery::arm_interrupted(&s, room);
                 let _ = s.commit(next);
             }
         }
@@ -388,20 +393,37 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
 }
 fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
     let main = shared.lock().map_err(|_| "STATE")?.project();
-    update(shared, id, |room| {
-        let run = &mut room["nativeRun"];
-        if run["stopping"] == true && retained.is_none() {
-            return Err("STOPPED");
-        }
-        if let Some(retained) = retained {
-            run["merge"]["retained"] = json!(retained);
-        }
-        run["status"] = json!("done");
-        run["stage"] = json!("done");
-        automation::sync_status(room);
-        classic::projects::finish(&main, room);
-        workflow::sync(room)
-    })
+    update(shared, id, |room| finish_room(room, &main, retained))
+}
+
+// Once publication is durable, a crash or failed cleanup save must never
+// turn the batch into a retryable failure. Do not replay Git on recovery.
+pub(super) fn recover_cleanup(room: &mut Value, project: &Path, file: &Path) -> Result<bool> {
+    let run = &mut room["nativeRun"];
+    if run["status"] != "running"
+        || run["stage"] != "cleanup"
+        || run["merge"]["head"].as_str().is_none_or(str::is_empty)
+    {
+        return Ok(false);
+    }
+    let retained = trees::reconcile(run, file.parent().ok_or("DATA_DIR")?);
+    finish_room(room, project, Some(retained))?;
+    Ok(true)
+}
+
+fn finish_room(room: &mut Value, main: &Path, retained: Option<bool>) -> Result<()> {
+    let run = &mut room["nativeRun"];
+    if run["stopping"] == true && retained.is_none() {
+        return Err("STOPPED");
+    }
+    if let Some(retained) = retained {
+        run["merge"]["retained"] = json!(retained);
+    }
+    run["status"] = json!("done");
+    run["stage"] = json!("done");
+    automation::sync_status(room);
+    classic::projects::finish(main, room);
+    workflow::sync(room)
 }
 
 // Direct writers stay exclusive. Independent writers can share a wave only
@@ -622,6 +644,7 @@ async fn run_steps(
         }
         let mut paths = trees::allocate(shared, id, &run, data, &indices).await?;
         let mut jobs = JoinSet::new();
+        let mut owners = std::collections::HashMap::new();
         for index in indices {
             let (shared, id, project, rx) = (
                 shared.clone(),
@@ -629,19 +652,37 @@ async fn run_steps(
                 paths.remove(&index).unwrap_or_else(|| project.to_owned()),
                 rx.clone(),
             );
-            jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
+            let job =
+                jobs.spawn(async move { execute_step(&shared, &id, &project, index, rx).await });
+            owners.insert(job.id(), index);
         }
-        let mut failure = None;
-        while let Some(result) = jobs.join_next().await {
-            if let Err(e) = result.unwrap_or(Err("STEP_FAILED")) {
-                failure.get_or_insert(e);
-            }
+        let mut failures = Vec::new();
+        while let Some(result) = jobs.join_next_with_id().await {
+            let (job, reason) = match result {
+                Ok((_, Ok(()))) => continue,
+                Ok((job, Err(reason))) => (job, reason),
+                Err(error) => (error.id(), "STEP_FAILED"),
+            };
+            failures.push((owners[&job], reason));
         }
         if *rx.borrow() {
             return Err("STOPPED");
         }
-        if let Some(e) = failure {
-            // Scoped recovery is handled inside the affected step.
+        if let Some(&(_, e)) = failures.first() {
+            // Keep the first error for run-level recovery. A sibling may have
+            // failed for a different reason after exhausting its own retries.
+            if run["classic"] == true && failures.len() > 1 {
+                update(shared, id, |room| {
+                    let current = &mut room["nativeRun"];
+                    if current["id"] != run["id"] {
+                        return Err("STALE_RUN");
+                    }
+                    for (index, reason) in failures {
+                        current["steps"][index]["error"] = json!(reason);
+                    }
+                    Ok(())
+                })?;
+            }
             return Err(e);
         }
     }
@@ -727,7 +768,10 @@ async fn execute_attempt(
             s.media_root(),
             s.file.clone(),
             if s.remote_room(room) {
-                agent::Options::default()
+                agent::Options {
+                    isolate_gh: classic::rooms::has_gh_account(room),
+                    ..Default::default()
+                }
             } else {
                 workflow::options(room, step, project, write)
             },
@@ -846,7 +890,7 @@ async fn execute_attempt(
     }
     let mut reports = super::local::Reports::default();
     let mut browser_scope = None;
-    let mut mcp = if browser {
+    let mcp = if browser {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = s.data["rooms"]
             .as_array()
@@ -910,14 +954,10 @@ async fn execute_attempt(
             let local = local
                 .continued(resumed.is_some())
                 .watch_delivery(watch.clone());
+            local.instructions(&mut prompt);
             reports = local.reports();
-            let (scope, extra) = crate::browser::listen(id, agent, Some(local))?;
-            mcp = Some(if let Some(existing) = mcp {
-                existing.join(extra)?
-            } else {
-                extra
-            });
-            browser_scope = Some(scope);
+            options.reports = Some(reports.clone());
+            options.local = Some((id.to_owned(), local));
         }
     }
     let registered = shared.lock().map_err(|_| "STATE")?.project();
@@ -1012,7 +1052,7 @@ async fn execute_attempt(
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let mut next = s.data.clone();
         let room = find(&mut next, id)?;
-        let mut expired = None;
+        let mut expired = Vec::new();
         match snapshot {
             Ok((mut record, no_changes)) => {
                 unchanged = no_changes;
@@ -1035,20 +1075,13 @@ async fn execute_attempt(
                     let history = room["nativeCheckpoints"]
                         .as_array_mut()
                         .ok_or("INVALID_STORE")?;
-                    history.insert(0, record);
-                    if history.len() > 8 {
-                        expired = history.pop();
-                    }
+                    expired = undo::remember(history, record);
                 }
             }
             Err(reason) => room["nativeRun"]["steps"][index]["undo"] = json!(reason),
         }
         s.commit(next)?;
-        if let Some(id) = expired
-            .as_ref()
-            .and_then(|e| e["id"].as_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-        {
+        for id in expired {
             let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
         }
     }
@@ -1061,7 +1094,7 @@ async fn execute_attempt(
             && !*rx.borrow()
             && latest.is_none()
             && watch.silent_stall()
-            && reconnect::claim(shared, id, &run, index, "SILENT_STALL")?
+            && reconnect::claim(shared, id, &run, index, "SILENT_STALL", None)?
         {
             return Err("RESUME_SILENT");
         }
@@ -1076,7 +1109,7 @@ async fn execute_attempt(
             && (!private_session
                 || (step["reconnected"] != true
                     && matches!(*reason, "DISCONNECTED" | "TIMEOUT" | "CLI_START")))
-            && reconnect::claim(shared, id, &run, index, reason)?
+            && reconnect::claim(shared, id, &run, index, reason, None)?
         {
             return Err("RETRY_UNSENT");
         }
@@ -1091,9 +1124,9 @@ async fn execute_attempt(
             && scoped_retry
             && !private_session
             && !*rx.borrow()
-            && latest.is_none()
+            && (latest.is_none() || agent == "anti")
             && watch.can_continue_quota()
-            && reconnect::claim(shared, id, &run, index, failure)?
+            && reconnect::claim(shared, id, &run, index, failure, latest.as_deref())?
         {
             return Err("HANDOFF_INTERRUPTED");
         }
@@ -1186,6 +1219,7 @@ async fn execute_attempt(
             let mut msg = message(agent, &decision.summary);
             if run["classic"] == true {
                 msg["runId"] = run["id"].clone();
+                msg["coordinator"] = json!(true);
             }
             if !remote {
                 msg["trace"] = room["nativeRun"]["steps"][index]["trace"].clone();
@@ -1217,7 +1251,6 @@ async fn execute_attempt(
         media::collect(&root, project, &result)
     };
     let mut output = message(agent, &result);
-    output["nativeBatch"] = run["batch"].clone();
     output["nativeStep"] = step["stepId"].clone();
     output["nativeMedia"] = json!(files);
     output["mediaMissing"] = json!(missing);
