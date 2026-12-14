@@ -115,14 +115,13 @@ pub(crate) fn agent_grant(
         return Err("PERMISSION_REQUIRED");
     }
     // A retry step gets shell access only when step_access admits it (either via
-    // a batch-wide allowTestShell grant or the matching retryScope). Never
-    // re-enable CommandScope::Full automatically on a retry.
-    if run["retry"] == true && !options.test_shell {
+    // a batch-wide fullAccess / allowTestShell grant or the matching retryScope).
+    if run["retry"] == true && !options.test_shell && !options.full_access {
         return Err("PERMISSION_REQUIRED");
     }
     let scope = if options.workspace_only {
         CommandScope::ChecksOnly
-    } else if options.full_access && run["retry"] != true {
+    } else if options.full_access {
         CommandScope::Full
     } else {
         CommandScope::Confirm

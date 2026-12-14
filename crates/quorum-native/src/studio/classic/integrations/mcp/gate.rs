@@ -143,10 +143,10 @@ fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
             .iter()
             .all(|k| run[*k] != true)
         && (run["isolated"] != true
-            || (shell
-                && run["selectedWorktree"].is_null()
-                && run["mcp"].is_null()
-                && workflow::step_access(r, step, &s.project, true).1))
+            || (shell && run["selectedWorktree"].is_null() && run["mcp"].is_null() && {
+                let access = workflow::step_access(r, step, &s.project, true);
+                access.0 || access.1
+            }))
         && (run["retry"] != true
             || (shell && {
                 let access = workflow::step_access(r, step, &s.project, true);

@@ -1119,7 +1119,7 @@ fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
                 "workspace": project,
                 "roomId": "r",
                 "allowTestShell": true,
-                "fullAccess": true
+                "fullAccess": false
             },
             "enabledAgents": ["codex", "claude"],
             "messages": [],

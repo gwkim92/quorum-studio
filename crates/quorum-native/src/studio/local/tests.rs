@@ -538,12 +538,12 @@ async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
         std::fs::create_dir_all(&wt).unwrap();
         let access = json!({
             "workspace": project,
-            "fullAccess": true,
+            "fullAccess": false,
             "allowTestShell": true
         });
         let room = &mut s.data["rooms"][0];
         room["ghAccount"] = json!("octocat");
-        room["fullAccess"] = json!(true);
+        room["fullAccess"] = json!(false);
         room["allowTestShell"] = json!(true);
         room["nativeClassicAccess"] = access;
         run["isolated"] = json!(true);
@@ -600,7 +600,7 @@ async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
             .unwrap()
     );
 
-    // Retry steps without retryScope keep allowTestShell when upgraded as an isolated batch.
+    // Retry steps without retryScope keep granted access when upgraded as an isolated batch.
     {
         let mut s = app.lock().unwrap();
         s.data["rooms"][0]["nativeRun"]["retry"] = json!(true);
@@ -615,6 +615,39 @@ async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
         crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
             .unwrap()
             .is_some()
+    );
+
+    // When room fullAccess is also granted on the isolated worktree, non-test shell commands
+    // run without prompting (including on retry) while worktree path bounds, ghAccount
+    // isolation, and non-command tool blocks stay intact.
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["fullAccess"] = json!(true);
+        room["nativeClassicAccess"]["fullAccess"] = json!(true);
+        room["nativeRun"]["nativeAccess"]["fullAccess"] = json!(true);
+    }
+    let full_run = app.lock().unwrap().data["rooms"][0]["nativeRun"].clone();
+    assert!(
+        Local::open(&app, "one", 0, &wt, &full_run, true)
+            .unwrap()
+            .is_some()
+    );
+    let full_gate = crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
+        .unwrap()
+        .unwrap();
+    assert!(!full_gate.interactive());
+    assert_eq!(full_gate.gh_account().unwrap(), None);
+    assert!(!full_gate.permits_command(&json!({"cwd":project})));
+    assert!(
+        full_gate
+            .ask(
+                "명령 실행",
+                "find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' -type f | sort",
+                true
+            )
+            .await
+            .unwrap()
     );
 
     // Non-command tools remain blocked even inside the bound worktree.
