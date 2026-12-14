@@ -57,6 +57,39 @@ pub(super) fn arm(
         n["requiresEdit"] = json!(true);
         return schedule(n, &pool);
     }
+    // For a direct edit instruction in a fully granted local room, use the
+    // normal work planner. A second mode decision can otherwise turn a
+    // malformed coordinator reply into a read-only answer. No model output
+    // or earlier turn may confer this permission.
+    if may_write
+        && body["mode"] == "auto"
+        && n["autoReason"] == "directive"
+        && !pending
+        && n["named"] != true
+        && room["nativeRun"]["awaitingReply"] != true
+        && room["nativeClassicAccess"]["roomId"] == room["id"]
+        && rooms::access(room, project, "fullAccess")
+        && [
+            "fromRoom",
+            "taskId",
+            "automationId",
+            "followupId",
+            "mailId",
+            "mailCall",
+            "mcp",
+            "remote",
+            "retry",
+            "worktree",
+        ]
+        .iter()
+        .all(|key| body.get(*key).is_none())
+    {
+        n["mode"] = json!("work");
+        n["write"] = json!(true);
+        n["requiresEdit"] = json!(true);
+        n["action"] = json!("work");
+        return schedule(n, &pool);
+    }
     // Reserve a writer before discovery. A decision can only reduce this grant.
     n["write"] = json!(may_write);
     n["requiresEdit"] = json!(may_write);

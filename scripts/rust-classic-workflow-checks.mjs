@@ -299,7 +299,7 @@ case "$*" in
     printf '%s\\n' '{"type":"result","session_id":"writer","result":"작업 확인"}'
     ;;
   *Read,Glob,Grep*)
-    printf '%s\\n' '{"type":"result","result":"검증 완료\\nVERIFY_VERDICT PASS"}'
+    printf '%s\\n' '{"type":"result","result":"모의 요청 1건의 실행 기록 확인\\nVERIFY_VERDICT PASS"}'
     ;;
   *) exit 2;;
 esac
@@ -335,6 +335,56 @@ esac
     assert.doesNotMatch(review, /Edit|Write|Bash|--resume|bypassPermissions/u);
   }
   assert.ok(!JSON.stringify(last).includes('nativeAccess'));
+});
+
+test('direct Korean edit requests in a fully granted auto room reach the writer and read-only review', async t => {
+  const {home, projects, start} = fixture(t);
+  const workspace = projects[0].root;
+  const name = '자동 작업';
+  const task = {agent:'claude',stepId:'edit',title:'문서 변경',instruction:'파일에 한 줄을 추가하세요.',
+    phase:'implement',dependsOn:[],computerUse:false};
+  const plan = {message:'수정합니다.',tasks:[task],questions:[],questionOptions:[]};
+  writeFileSync(join(home,'plan'), JSON.stringify({type:'result',structured_output:plan})+'\n');
+  writeFileSync(join(home,'claude'), String.raw`#!/bin/sh
+case "$*" in
+  "auth status --json") echo '{"loggedIn":true}' ;;
+  "--print --verbose "*)
+    /bin/cat > "$HOME/last-prompt"
+    case "$*" in
+      *Read,Glob,Grep,Edit,Write,Bash*)
+        printf 'written\n' >> result.txt
+        printf '%s\n' '{"type":"result","structured_output":{"message":"문서 수정","status":"done","reason":"none","need":""}}' ;;
+      *--json-schema*)
+        case "$*" in
+          *'"action"'*) printf '%s\n' '{"type":"result","structured_output":{"action":"answer","message":"읽기 전용 답변"}}';;
+          *) /bin/cat "$HOME/plan";;
+        esac ;;
+      *) test -s result.txt || exit 3
+         printf '%s\n' '{"type":"result","result":"result.txt에서 추가한 줄 확인\nVERIFY_VERDICT PASS"}' ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+`,{mode:0o700});
+  const {classic} = await start();
+  const {id} = await classic('rooms',{body:{name,workspace},status:201});
+  const path = 'rooms/'+id;
+  const settings = {name,workspace,enabledAgents:['claude'],fullAccess:true,allowTestShell:true,nativeConfirmAccess:id};
+  await classic(path+'/settings',{body:settings});
+  const send = async (text, extra={})=>{
+    const {runId} = await classic(path+'/message',{body:{mode:'auto',text,computerUse:false,...extra},status:202});
+    return finished(classic,path,runId);
+  };
+  for (const text of ['문제들 다해결해서 메인에 병합하고 재실행까지 직접해','그래 해결해']) {
+    const room = await send(text);
+    assert.equal(room.run.mode,'work');
+    assert.equal(room.run.write,true);
+    assert.ok(room.messages.some(m=>m.runId===room.run.id && m.reviewPassed===true));
+  }
+  assert.equal((await send('편집이 안 된다는데 어떻게 해결해?')).run.write,false);
+  assert.equal((await send('그래 해결해',{write:false})).run.write,false);
+  await classic(path+'/settings',{body:{...settings,fullAccess:false}});
+  assert.equal((await send('그래 해결해')).run.write,false);
+  assert.equal(readFileSync(join(workspace,'result.txt'),'utf8'),'written\nwritten\n');
 });
 
 test('classic auto asks with strict schema, reuses the answer, and retries a blocked task with only the confirmed capability', async t => {
@@ -722,7 +772,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (method==='session/new') return emit({id,result:{sessionId}});
   if (method==='session/prompt') {
     prompt=id;
-    if (JSON.stringify(params).includes('VERIFY_VERDICT')) return finish('검토 완료\nVERIFY_VERDICT PASS');
+    if (JSON.stringify(params).includes('VERIFY_VERDICT')) return finish('모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS');
     const toolCall={kind:'execute',toolCallId:'job',rawInput:{CommandLine:'git status -sb',Cwd:process.cwd()}};
     return emit({id:'ask',method:'session/request_permission',params:{sessionId,toolCall,options:[
       {kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}
@@ -847,7 +897,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(method==='session/new')return emit({id,result:{sessionId}});
   if(method==='session/prompt'){
     prompt=id;
-    if(JSON.stringify(params).includes('VERIFY_VERDICT'))return finish('검토 완료\nVERIFY_VERDICT PASS');
+    if(JSON.stringify(params).includes('VERIFY_VERDICT'))return finish('모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS');
     const rawInput={CommandLine:fs.readFileSync(process.env.HOME+'/mock-command','utf8'),Cwd:process.cwd()};
     return emit({method:'session/request_permission',id:'execute',params:{sessionId,
       toolCall:{kind:'execute',toolCallId:'task',rawInput},

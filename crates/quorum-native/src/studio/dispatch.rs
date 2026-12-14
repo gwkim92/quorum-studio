@@ -829,7 +829,7 @@ async fn execute_attempt(
                 "작업 전에 필요한 단계와 완료 기준, 검증 방법을 제안하세요. 아직 구현하지 마세요."
             }
             "review" if run["requiresEdit"] == true => {
-                "이전 작업을 독립적으로 검증하고 실제 확인한 근거를 보고하세요. 확인된 경우에만 마지막 줄에 VERIFY_VERDICT PASS, 미확인 또는 실패라면 VERIFY_VERDICT BLOCKED를 쓰세요. 판정은 마지막 한 줄에만 한 번 쓰세요."
+                "이전 작업을 독립적으로 검증하고 검사 대상과 실행 여부, 결과, 구체적인 근거를 보고하세요. 확인된 경우에만 VERIFY_VERDICT PASS, 구체적 결함의 수정이 필요하면 VERIFY_VERDICT FIX, 근거나 권한이 부족하면 VERIFY_VERDICT BLOCKED를 마지막 한 줄에 한 번만 쓰세요."
             }
             "review" => {
                 "마지막 검토자입니다. 이전 결과를 독립적으로 확인하고 검증하지 못한 부분을 밝혀 주세요."
@@ -1288,10 +1288,10 @@ async fn execute_attempt(
     }
     let review = run["requiresEdit"] == true && phase == "review";
     let outcome = review
-        .then(|| verdict(&result, automatic || run["isolated"] == true))
+        .then(|| workflow::review_decision(&result, automatic || run["isolated"] == true))
         .flatten();
-    if let Some(ok) = outcome {
-        output["nativeReview"] = json!(ok);
+    if let Some(decision) = outcome {
+        output["nativeReview"] = json!(decision == "PASS");
     }
     update(shared, id, |room| {
         routing::observe(
@@ -1317,10 +1317,10 @@ async fn execute_attempt(
             return Ok(Err(reason));
         }
         let run = &mut room["nativeRun"];
-        if review && outcome != Some(true) {
+        if review && outcome != Some("PASS") {
             if automatic
                 && run["computerUse"] != true
-                && outcome == Some(false)
+                && outcome == Some("FIX")
                 && run["repaired"] != true
                 && repair(run, index)?
             {
@@ -1334,11 +1334,8 @@ async fn execute_attempt(
     })?
 }
 
-// Only an explicit negative verdict with evidence can authorize a single
-// repair of a previously granted write. Missing evidence pauses the batch.
-fn verdict(text: &str, strict: bool) -> Option<bool> {
-    workflow::verification_verdict(text, strict)
-}
+// Only FIX can authorize a single repair of an already granted write.
+// Missing evidence and BLOCKED always stop the batch.
 fn repair(run: &mut Value, index: usize) -> Result<bool> {
     let steps = run["steps"].as_array_mut().ok_or("INVALID_PLAN")?;
     let Some(writer) = steps

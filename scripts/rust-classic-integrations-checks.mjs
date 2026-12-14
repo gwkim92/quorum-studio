@@ -157,7 +157,7 @@ function simulatedClaude(f) {
     const write=args.includes('Read,Glob,Grep,Edit,Write');
     fs.appendFileSync(process.env.HOME+'/mock-turns',JSON.stringify([write,Object.keys(config.mcpServers).filter(key=>key!=='quorum_local').sort()])+'\\n');
     console.log(JSON.stringify({type:'result',session_id:write?'fixture-edit':'fixture-read',
-      result:write?'완료':'검토 완료\\nVERIFY_VERDICT PASS'}));
+      result:write?'완료':'모의 요청 1건의 실행 기록 확인\\nVERIFY_VERDICT PASS'}));
   `, {mode: 0o700});
 }
 
@@ -257,7 +257,7 @@ test('Unity path follows physical markers in the registered workspace and never 
     const record = [write, process.env.UNITY_PROJECT_PATH, cfg.mcpServers.unity?.env?.UNITY_PROJECT_PATH];
     fs.appendFileSync(process.env.HOME + '/unity-turns', JSON.stringify(record) + '\\n');
     console.log(JSON.stringify({type:'result', session_id:write?'fixture-edit':'fixture-read',
-      result:write?'완료':'검토 완료\\nVERIFY_VERDICT PASS'}));
+      result:write?'완료':'모의 요청 1건의 실행 기록 확인\\nVERIFY_VERDICT PASS'}));
   `, {mode: 0o700});
   const { classic: api } = await f.start();
   const room = await newRoom(api, root);
@@ -438,7 +438,7 @@ test('tool relay waits for room approval, supports one-shot, recall, rejection, 
     const fs = require('node:fs'), args=process.argv.slice(2);
     const prompt = fs.readFileSync(0,'utf8');
     const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.vault;
-    const done=()=>console.log(JSON.stringify({type:'result',result:config?'완료':'검토 완료\nVERIFY_VERDICT PASS'}));
+    const done=()=>console.log(JSON.stringify({type:'result',result:config?'완료':'모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS'}));
     if(!config){done();process.exit(0);}
     require('node:assert').equal(config.args[0],'tool-stdio');
     require('node:assert').ok(!JSON.stringify(args).includes('private-env-omitted')&&!process.env.FIXTURE_KEY);
@@ -598,7 +598,7 @@ test('Codex command pauses once and resumes the same turn without persisting the
         send({id,result:{thread:{id:threadId}}});
       }
       if(method==='turn/start'){
-        if(!write)return finish('검토 완료\nVERIFY_VERDICT PASS');
+        if(!write)return finish('모의 요청 1건의 실행 기록 확인\nVERIFY_VERDICT PASS');
         send({id:'once',method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),command:'echo fixture-local-command'}});
       }
       if(id==='once'){

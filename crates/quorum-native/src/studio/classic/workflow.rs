@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
+mod auto_directive;
 mod automatic_turn;
 mod checks;
 mod inspection;
@@ -22,7 +23,9 @@ mod reply;
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
 pub(crate) use automatic_turn::decision;
-pub(crate) use checks::{hooks, project_hooks, quality_repair, review_diff, verification_verdict};
+#[cfg(test)]
+use checks::verification_verdict;
+pub(crate) use checks::{hooks, project_hooks, quality_repair, review_decision, review_diff};
 pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error};
 
 const INVALID: &str = "INVALID_INPUT";
@@ -636,27 +639,43 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
         .to_lowercase();
     let clean = normalized.replace(' ', "");
     let contains = |tokens: &[&str]| tokens.iter().any(|s| clean.contains(s));
+    if contains(&["계획만", "플랜만", "작업목록만", "planonly"]) {
+        return if pending {
+            ("discuss", "read-only")
+        } else {
+            ("plan", "plan-cue")
+        };
+    }
     if !pending
         && contains(&[
-            "계획만",
             "계획세워",
             "계획을세워",
             "계획작성",
             "작업계획",
             "플랜짜",
-            "planonly",
+            "계획부터",
             "makeaplan",
         ])
     {
         return ("plan", "plan-cue");
     }
     if !can_edit
-        || normalized.ends_with(['?', '？'])
+        || auto_directive::question_or_negation(&normalized)
         || contains(&[
             "하지마",
             "하지말",
             "금지",
             "읽기만",
+            "읽기전용",
+            "설명만",
+            "확인만",
+            "진단만",
+            "의견만",
+            "리뷰만",
+            "점검만",
+            "편집없이",
+            "수정하면안",
+            "변경하면안",
             "수정없이",
             "변경없이",
             "검토만",
@@ -666,6 +685,8 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
             "검토해줘",
             "가능해",
             "말했",
+            "하라고",
+            "해라고",
             "말고",
             "알려",
             "readonly",
@@ -681,6 +702,10 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
             "”",
             "‘",
             "’",
+            "「",
+            "」",
+            "『",
+            "』",
         ])
     {
         return ("discuss", "read-only");
@@ -690,37 +715,18 @@ pub(crate) fn automatic(text: &str, can_edit: bool, pending: bool) -> (&'static 
         .last()
         .unwrap_or_default()
         .trim_end_matches(['.', '!']);
-    if [
-        "수정해",
-        "고쳐",
-        "바꿔",
-        "만들어",
-        "구현해",
-        "추가해",
-        "적용해",
-        "삭제해",
-        "리팩터링해",
-        "완성해",
-        "진행해",
-    ]
-    .iter()
-    .any(|s| {
-        ["", "줘", "주세요", "라"].iter().any(|suffix| {
-            clean
-                .trim_end_matches(['.', '!'])
-                .ends_with(&format!("{s}{suffix}"))
-        })
-    }) || [
-        "fix ",
-        "implement ",
-        "create ",
-        "add ",
-        "update ",
-        "refactor ",
-    ]
-    .iter()
-    .any(|s| normalized.starts_with(s))
-        && !last.is_empty()
+    if auto_directive::korean(&clean)
+        || [
+            "fix ",
+            "implement ",
+            "create ",
+            "add ",
+            "update ",
+            "refactor ",
+        ]
+        .iter()
+        .any(|s| normalized.starts_with(s))
+            && !last.is_empty()
     {
         return ("work", "directive");
     }
