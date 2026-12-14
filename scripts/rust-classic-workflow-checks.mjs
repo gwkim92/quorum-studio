@@ -374,17 +374,26 @@ esac
     const {runId} = await classic(path+'/message',{body:{mode:'auto',text,computerUse:false,...extra},status:202});
     return finished(classic,path,runId);
   };
-  for (const text of ['문제들 다해결해서 메인에 병합하고 재실행까지 직접해','그래 해결해']) {
+  assert.equal((await send('진행')).run.write,false);
+  for (const text of ['문제들 다해결해서 메인에 병합하고 재실행까지 직접해','그래 해결해','진행','계속 진행']) {
     const room = await send(text);
     assert.equal(room.run.mode,'work');
     assert.equal(room.run.write,true);
     assert.ok(room.messages.some(m=>m.runId===room.run.id && m.reviewPassed===true));
+    if (text.endsWith('진행')) {
+      assert.equal(room.run.autoReason,'continuation');
+      assert.match(readFileSync(join(home,'last-prompt'),'utf8'),/그래 해결해/);
+    }
   }
+  assert.equal((await send('진행',{write:false})).run.write,false);
   assert.equal((await send('편집이 안 된다는데 어떻게 해결해?')).run.write,false);
+  assert.equal((await send('진행')).run.write,false);
+  assert.equal((await send('수정하지 말고 검토만 해줘')).run.write,false);
+  assert.equal((await send('계속 진행')).run.write,false);
   assert.equal((await send('그래 해결해',{write:false})).run.write,false);
   await classic(path+'/settings',{body:{...settings,fullAccess:false}});
   assert.equal((await send('그래 해결해')).run.write,false);
-  assert.equal(readFileSync(join(workspace,'result.txt'),'utf8'),'written\nwritten\n');
+  assert.equal(readFileSync(join(workspace,'result.txt'),'utf8'),'written\n'.repeat(4));
 });
 
 test('classic auto asks with strict schema, reuses the answer, and retries a blocked task with only the confirmed capability', async t => {

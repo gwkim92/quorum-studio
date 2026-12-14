@@ -2,6 +2,70 @@
 //! fields belong to the host, even when a provider returns a valid decision.
 use super::*;
 
+// Resolve short replies only against consecutive, local user turns. In
+// particular a provider's proposed next action is not an edit instruction.
+fn continued_edit(room: &Value) -> Option<&str> {
+    let previous = &room["nativeRun"];
+    if previous["classic"] != true
+        || previous["remote"] == true
+        || previous["target"].is_string()
+        || previous["isolated"] == true
+        || previous["automationId"].is_string()
+        || previous["mailId"].is_string()
+    {
+        return None;
+    }
+    let mut users = rows(&room["messages"])
+        .iter()
+        .rev()
+        .filter(|m| m["author"] == "user");
+    for run in std::iter::once(previous)
+        .chain(rows(&room["history"]).iter().rev())
+        .take(8)
+    {
+        let mut message = users.next()?;
+        while message["steering"] == true {
+            if message["runId"] != run["id"]
+                || !completed_exchange(message)
+                || matches!(
+                    automatic(message["text"].as_str()?, true, false).1,
+                    "read-only" | "plan-cue"
+                )
+            {
+                return None;
+            }
+            message = users.next()?;
+        }
+        let text = message["text"].as_str()?;
+        if !completed_exchange(message)
+            || message["taskId"].is_string()
+            || !run["id"].is_string()
+            || message["runId"] != run["id"]
+            || run["status"] != "done"
+            || run["requestedMode"] != "auto"
+            || run["projectRevision"] != previous["projectRevision"]
+            || run["followupId"].is_string()
+            || run["computerUse"] == true
+        {
+            return None;
+        }
+        if auto_directive::continuation(text)
+            && (run["write"] == true
+                || run["autoFallback"] == "invalid" && run["autoReason"] == "default")
+        {
+            continue;
+        }
+        // Re-evaluate earlier auto turns that were misclassified by older
+        // versions. Never reinterpret a read-only, question or planning turn.
+        let eligible = (run["mode"] == "work" && run["write"] == true)
+            || (run["mode"] == "discuss"
+                && run["autoReason"] == "default"
+                && run["autoFallback"] == "invalid");
+        return (eligible && automatic(text, true, false).1 == "directive").then_some(text);
+    }
+    None
+}
+
 pub(super) fn arm(
     room: &Value,
     n: &mut Value,
@@ -61,9 +125,10 @@ pub(super) fn arm(
     // normal work planner. A second mode decision can otherwise turn a
     // malformed coordinator reply into a read-only answer. No model output
     // or earlier turn may confer this permission.
-    if may_write
+    let local_grant = edits
+        && workspace
+        && body["write"] != false
         && body["mode"] == "auto"
-        && n["autoReason"] == "directive"
         && !pending
         && n["named"] != true
         && room["nativeRun"]["awaitingReply"] != true
@@ -82,8 +147,17 @@ pub(super) fn arm(
             "worktree",
         ]
         .iter()
-        .all(|key| body.get(*key).is_none())
-    {
+        .all(|key| body.get(*key).is_none());
+    let continuation =
+        (local_grant && n["autoReason"] == "default" && auto_directive::continuation(text))
+            .then(|| continued_edit(room))
+            .flatten();
+    if let Some(original) = continuation {
+        n["carriedFrom"] = room["nativeRun"]["id"].clone();
+        n["priorRequest"] = json!(utf16_prefix(original, 9000));
+        n["autoReason"] = json!("continuation");
+    }
+    if continuation.is_some() || (local_grant && may_write && n["autoReason"] == "directive") {
         n["mode"] = json!("work");
         n["write"] = json!(true);
         n["requiresEdit"] = json!(true);
