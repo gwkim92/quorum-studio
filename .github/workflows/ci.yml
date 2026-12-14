@@ -7,6 +7,22 @@ on:
     branches: [main]
 
 jobs:
+  rust-compat:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.86.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: rustup toolchain install 1.86.0 --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: env -u QUORUM_DATA_DIR -u HABLYU_DATA_DIR npm run test:rust
+
   test:
     runs-on: ubuntu-latest
     steps:
