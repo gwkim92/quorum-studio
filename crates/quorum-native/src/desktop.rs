@@ -1,0 +1,103 @@
+//! Finder entry point. A project must be explicitly selected. Never reuse
+//! the installed Node application's port, credentials or data directory.
+use crate::{
+    Result,
+    projects::{Projects, Selection, folder_key},
+    web,
+};
+use std::{path::PathBuf, process::Stdio};
+use tokio::{io::AsyncWriteExt, process::Command};
+
+async fn dialog(source: &str) -> Result<String> {
+    let mut child = Command::new("/usr/bin/osascript")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "DIALOG")?;
+    child
+        .stdin
+        .take()
+        .ok_or("DIALOG")?
+        .write_all(source.as_bytes())
+        .await
+        .map_err(|_| "DIALOG")?;
+    let result = child.wait_with_output().await.map_err(|_| "DIALOG")?;
+    if !result.status.success() {
+        return Err("CANCELLED");
+    }
+    let mut text = String::from_utf8(result.stdout).map_err(|_| "DIALOG")?;
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    Ok(text)
+}
+
+pub async fn start() -> Result<()> {
+    let projects = Projects::new(true);
+    projects.add(select(choose_root().await?).await?)?;
+    web::listen(Default::default(), Some(projects), true).await
+}
+
+pub async fn choose_root() -> Result<PathBuf> {
+    let folder=dialog(r#"activate
+return POSIX path of (choose folder with prompt "Quorum Native에서 작업할 프로젝트를 선택하세요.")"#).await?;
+    PathBuf::from(folder).canonicalize().map_err(|_| "PROJECT")
+}
+pub async fn select(project: PathBuf) -> Result<Selection> {
+    let home = std::env::var_os("HOME").ok_or("HOME")?;
+    let id = folder_key(&project);
+    let dir = PathBuf::from(home)
+        .join("Library/Application Support/Quorum Native/projects")
+        .join(id);
+    let choice=dialog(r#"activate
+return button returned of (display dialog "편집을 허용하면 이 폴더에서 터미널 명령을 직접 실행할 수 있습니다. 에이전트 편집은 채팅에서 요청마다 추가로 허용해야 합니다." buttons {"취소", "편집 허용", "읽기 전용"} default button "읽기 전용" cancel button "취소" with title "Quorum Native")"#).await?;
+    let import = if dir.join("native-rooms.json").exists() {
+        None
+    } else {
+        let path=dialog(r#"activate
+set answer to button returned of (display dialog "이 프로젝트에 기존 세션을 복사할까요? 가져온 세션에서 요청할 때는 현재 선택한 프로젝트로 실행합니다." buttons {"취소", "기록 가져오기", "새로 시작"} default button "새로 시작" cancel button "취소" with title "Quorum Native")
+if answer is "기록 가져오기" then return POSIX path of (choose file with prompt "rooms.json 사본이나 v1 백업을 선택하세요.")
+return "" "#).await?;
+        (!path.is_empty()).then(|| PathBuf::from(path))
+    };
+    Ok(Selection {
+        root: project,
+        data: dir,
+        edits: choice == "편집 허용",
+        import,
+    })
+}
+
+pub async fn window(url: &str) {
+    // The URL is generated from a numeric loopback port and hex UUID.
+    let _=dialog(&format!(r#"open location "{url}"
+with timeout of 2147483 seconds
+    repeat
+        set choice to button returned of (display dialog "브라우저에서 쿠우룸이 실행 중입니다. 종료하면 진행 중인 요청을 중단합니다." buttons {{"다시 열기", "종료"}} with title "Quorum Native")
+        if choice is "종료" then exit repeat
+        open location "{url}"
+    end repeat
+end timeout"#)).await;
+}
+pub async fn failure() {
+    let _=dialog(r#"display alert "Quorum Native를 열지 못했습니다." message "다른 창에서 같은 프로젝트를 사용 중인지, 폴더와 저장 공간을 사용할 수 있는지 확인하세요.""#).await;
+}
+
+pub async fn choose_blender() -> Result<PathBuf> {
+    let path=dialog(r#"activate
+set picked to (choose file with prompt "신뢰하는 mcp-for-blender 실행 파일을 선택하세요. 숨김 폴더 표시는 ⇧⌘. 입니다." with invisibles)
+return POSIX path of picked"#).await?;
+    Ok(PathBuf::from(path))
+}
+
+pub async fn export(source: PathBuf) -> Result<serde_json::Value> {
+    let target=dialog(r#"activate
+return POSIX path of (choose folder with prompt "세션 내용과 원본 미디어가 포함된 비공개 백업을 저장할 상위 폴더를 선택하세요.")"#).await?;
+    let dir = PathBuf::from(target).join(format!("Quorum-{}", uuid::Uuid::new_v4().simple()));
+    tokio::task::spawn_blocking(move || crate::media::bundle(&source, &dir))
+        .await
+        .map_err(|_| "COPY_FAILED")?
+}

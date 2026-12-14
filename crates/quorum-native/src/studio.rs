@@ -1,0 +1,864 @@
+//! One locked native store per project. The project path and maximum
+//! permissions come only from startup arguments, never from an imported room.
+mod automation;
+mod dispatch;
+mod listing;
+mod preferences;
+mod routing;
+use crate::{Result, agent, coordinator, load, media, undo, web::local_messages as messages};
+use nix::fcntl::{Flock, FlockArg};
+use preferences::{change_lead, preference, preferences};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub type Shared = Arc<Mutex<Studio>>;
+enum Origin<'a> {
+    Local,
+    Remote(&'a str),
+    Schedule(&'a str),
+}
+struct Live {
+    stop: watch::Sender<bool>,
+    partial: String,
+    streams: std::collections::BTreeMap<usize, String>,
+}
+pub struct Studio {
+    _lock: Flock<File>,
+    file: PathBuf,
+    project: PathBuf,
+    edits: bool,
+    data: Value,
+    active: HashMap<String, Live>,
+    shared_rooms: Vec<String>,
+    revision: u64,
+    fault: bool,
+    recovery: Arc<tokio::sync::Semaphore>,
+    checkout: Arc<tokio::sync::RwLock<()>>,
+}
+fn uuid() -> String {
+    Uuid::new_v4().to_string()
+}
+fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+fn message(author: &str, text: &str) -> Value {
+    json!({"id":uuid(),"author":author,"text":text,"at":now()})
+}
+fn field<'a>(v: &'a Value, k: &str, limit: usize) -> Result<&'a str> {
+    v[k].as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= limit && !s.contains('\0'))
+        .ok_or("INVALID_INPUT")
+}
+fn find<'a>(data: &'a mut Value, id: &str) -> Result<&'a mut Value> {
+    data["rooms"]
+        .as_array_mut()
+        .ok_or("INVALID_STORE")?
+        .iter_mut()
+        .find(|r| r["id"] == id)
+        .ok_or("ROOM_NOT_FOUND")
+}
+fn decode_id(input: &str) -> Result<String> {
+    let mut chars = input.bytes();
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        if c == b'%' {
+            let mut nibble = || {
+                chars
+                    .next()
+                    .and_then(|n| (n as char).to_digit(16))
+                    .ok_or("INVALID_INPUT")
+            };
+            out.push((nibble()? * 16 + nibble()?) as u8);
+        } else {
+            out.push(c);
+        }
+    }
+    String::from_utf8(out).map_err(|_| "INVALID_INPUT")
+}
+fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
+    let agents = body["agents"]
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= 8)
+        .ok_or("INVALID_AGENTS")?;
+    let mut plan = Vec::new();
+    let mut add = |agent: &Value, role: &str| -> Result<()> {
+        let name = agent.as_str().ok_or("INVALID_AGENTS")?;
+        agent::program(name)?;
+        plan.push(json!({"agent":name,"role":role,"status":"waiting"}));
+        Ok(())
+    };
+    let complex = write
+        || body["text"]
+            .as_str()
+            .is_some_and(|text| text.chars().count() > 500 || text.lines().count() > 5);
+    if complex {
+        add(&agents[0], "plan")?;
+    }
+    for (i, agent) in agents.iter().enumerate() {
+        add(
+            agent,
+            if i > 0 && i + 1 == agents.len() {
+                "review"
+            } else {
+                "work"
+            },
+        )?;
+    }
+    if complex && agents.len() == 1 {
+        add(&agents[0], "review")?;
+    }
+    Ok(plan)
+}
+fn persist(data: &Value, path: &Path) -> Result<()> {
+    quorum_store::validate_data(data).map_err(|_| "INVALID_STORE")?;
+    let text = crate::encode(data.clone(), false)?;
+    quorum_files::write(path, &text)
+}
+
+impl Studio {
+    pub(crate) fn edits_enabled(&self) -> bool {
+        self.edits
+    }
+    pub fn open(
+        dir: &Path,
+        workspace: &Path,
+        edits: bool,
+        import: Option<&Path>,
+    ) -> Result<Shared> {
+        let project = workspace.canonicalize().map_err(|_| "PROJECT")?;
+        if !project.is_dir() {
+            return Err("PROJECT");
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| "DATA_DIR")?;
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("DATA_DIR");
+        }
+        let dir = dir.canonicalize().map_err(|_| "DATA_DIR")?;
+        if dir.starts_with(&project) || project.starts_with(&dir) {
+            return Err("SEPARATE_DIRECTORIES");
+        }
+        let lock = Flock::lock(
+            File::open(&dir).map_err(|_| "DATA_DIR")?,
+            FlockArg::LockExclusiveNonblock,
+        )
+        .map_err(|_| "IN_USE")?;
+        let file = dir.join("native-rooms.json");
+        let mut data = if file.try_exists().map_err(|_| "DATA_DIR")? {
+            if import.is_some() {
+                return Err("NOT_EMPTY");
+            }
+            let data = load(&file)?;
+            if data["nativeProject"].as_str() != project.to_str() {
+                return Err("WRONG_PROJECT");
+            }
+            data
+        } else {
+            if fs::read_dir(&dir).map_err(|_| "DATA_DIR")?.next().is_some() {
+                return Err("NOT_EMPTY");
+            }
+            let mut data = if let Some(path) = import {
+                load(path)?
+            } else {
+                json!({"version":1,"rooms":[]})
+            };
+            for r in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
+                if let Some(path) = import {
+                    media::migrate(r, path, &media::root(&file));
+                }
+                let obj = r.as_object_mut().ok_or("INVALID_STORE")?;
+                for key in [
+                    "nativeRun",
+                    "nativeCheckpoints",
+                    "savedTrees",
+                    "nativeAutomations",
+                    "nativeScheduleScope",
+                    "nativeSamples",
+                    "nativeSmartRouting",
+                ] {
+                    obj.shift_remove(key);
+                }
+            }
+            data["nativeProject"] = json!(project.to_str().ok_or("PROJECT")?);
+            data
+        };
+        for r in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
+            automation::reopen(r, &file, &project)?;
+            if r["nativeRun"]["status"] == "running" {
+                let run = &mut r["nativeRun"];
+                if run["stage"] == "cleanup" && run["merge"]["head"].is_string() {
+                    run["status"] = json!("done");
+                    run["stage"] = json!("done");
+                    continue;
+                }
+                run["status"] = json!("stopped");
+                run["error"] = json!("INTERRUPTED");
+                for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
+                    if step["status"] == "running" {
+                        step["status"] = json!("stopped");
+                    }
+                }
+                automation::sync_status(r);
+            }
+        }
+        persist(&data, &file)?;
+        Ok(Arc::new(Mutex::new(Self {
+            _lock: lock,
+            file,
+            project,
+            edits,
+            data,
+            active: HashMap::new(),
+            shared_rooms: Vec::new(),
+            revision: 1,
+            fault: false,
+            recovery: Arc::new(tokio::sync::Semaphore::new(1)),
+            checkout: Default::default(),
+        })))
+    }
+
+    fn commit(&mut self, next: Value) -> Result<()> {
+        if self.fault {
+            return Err("SAVE_FAILED");
+        }
+        if let Err(e) = persist(&next, &self.file) {
+            self.fault = true;
+            for live in self.active.values() {
+                let _ = live.stop.send(true);
+            }
+            self.revision += 1;
+            return Err(e);
+        }
+        self.data = next;
+        self.revision += 1;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    pub fn snapshot(&self) -> PathBuf {
+        self.file.clone()
+    }
+    pub fn project(&self) -> PathBuf {
+        self.project.clone()
+    }
+    pub fn media_root(&self) -> PathBuf {
+        media::root(&self.file)
+    }
+    pub fn state(&self) -> Value {
+        let rows: Vec<_> = self.data["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let live = r["id"].as_str().and_then(|id| self.active.get(id));
+                let tasks:Vec<_>=r["tasks"].as_array().into_iter().flatten().map(|t|json!({
+                    "title":t["title"].as_str(),"agent":t["agent"].as_str(),"status":t["status"].as_str(),"messages":messages(t)
+                })).collect();
+                json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
+                    "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,"run":r["nativeRun"],
+              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(|l|l.partial.as_str())})
+            })
+            .collect();
+        json!({"rooms":rows,"preferences":preferences(&self.data),"project":self.project,"edits":self.edits,"revision":self.revision,"fault":self.fault})
+    }
+    pub fn revision(&self) -> Value {
+        json!({"revision":self.revision})
+    }
+    pub fn stop_all(&self) {
+        for live in self.active.values() {
+            let _ = live.stop.send(true);
+        }
+    }
+    pub fn idle(&self) -> bool {
+        self.active.is_empty() && self.recovery.available_permits() > 0
+    }
+    // A CLI can be interrupted. Publishing Git refs or changing the checkout
+    // must finish before the runtime drops its outstanding futures.
+    pub fn changing_checkout(&self) -> bool {
+        self.recovery.available_permits() == 0
+            || self.data["rooms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|room| {
+                    room["id"]
+                        .as_str()
+                        .is_some_and(|id| self.active.contains_key(id))
+                        && matches!(
+                            room["nativeRun"]["stage"].as_str(),
+                            Some("preparing" | "merging" | "cleanup")
+                        )
+                })
+    }
+    fn relay(&mut self, mut next: Value, from: &str, body: &Value) -> Result<Value> {
+        let target = field(body, "to", 512)?;
+        if target == from {
+            return Err("SAME_ROOM");
+        }
+        let kind = field(body, "kind", 32)?;
+        if !matches!(kind, "message" | "request" | "result") {
+            return Err("INVALID_INPUT");
+        }
+        let name = find(&mut next, from)?["name"].clone();
+        let other = find(&mut next, target)?["name"].clone();
+        let text = field(body, "text", 480000)?;
+        let files = media::resolve(&self.media_root(), body)?;
+        let id = uuid();
+        let mut row = message("mail", text);
+        row["nativeMedia"] = json!(files);
+        row["mail"] = json!({"id":id,"kind":kind,"from":from,"to":target,"sender":name,"recipient":other,"unread":true});
+        if let Some(reply) = body["replyTo"].as_str() {
+            let source = find(&mut next, from)?;
+            let original = source["messages"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|m| {
+                    m["mail"]["id"] == reply
+                        && m["mail"]["from"] == target
+                        && m["mail"]["to"] == from
+                })
+                .ok_or("UNKNOWN_MAIL")?;
+            original["mail"]["unread"] = json!(false);
+            row["mail"]["replyTo"] = json!(reply);
+        }
+        find(&mut next, target)?["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(row.clone());
+        row["mail"]["unread"] = json!(false);
+        find(&mut next, from)?["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(row);
+        self.commit(next)?;
+        Ok(json!({"id":id}))
+    }
+    pub async fn restore(shared: &Shared, body: Value, preview: bool) -> Result<Value> {
+        let id = field(&body, "room", 512)?;
+        let checkpoint = field(&body, "checkpoint", 64)?;
+        let file = body["index"]
+            .as_u64()
+            .filter(|n| *n < 250)
+            .ok_or("INVALID_INPUT")? as usize;
+        let redo = body["redo"].as_bool().ok_or("INVALID_INPUT")?;
+        if !preview && body["confirm"] != true {
+            return Err("CONFIRM_REQUIRED");
+        }
+        let (_permit, project, path, mut next, record_index) = {
+            let s = shared.lock().map_err(|_| "STATE")?;
+            if !preview && !s.edits {
+                return Err("EDIT_DISABLED");
+            }
+            if s.fault {
+                return Err("SAVE_FAILED");
+            }
+            if !s.active.is_empty() {
+                return Err("BUSY");
+            }
+            let permit = s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")?;
+            if body["revision"] != s.revision {
+                return Err("STALE_RUN");
+            }
+            let mut data = s.data.clone();
+            let room = find(&mut data, id)?;
+            let idx = room["nativeCheckpoints"]
+                .as_array()
+                .and_then(|rows| rows.iter().position(|r| r["id"] == checkpoint))
+                .ok_or("STALE_RUN")?;
+            (permit, s.project.clone(), s.file.clone(), data, idx)
+        };
+        let room = find(&mut next, id)?;
+        let record = &mut room["nativeCheckpoints"][record_index];
+        if preview {
+            return undo::preview(&path, record, file, redo);
+        }
+        undo::apply(&project, &path, record, file, redo).await?;
+        record["changes"][file]["undone"] = json!(!redo);
+        let batch = record["batch"].clone();
+        let step = record["index"].as_u64().unwrap_or_default() as usize;
+        let run = &mut room["nativeRun"];
+        if !batch.is_null() && batch == run["batch"] {
+            let token = format!("{checkpoint}/{file}");
+            if !redo {
+                if run["rollback"].is_null() {
+                    run["rollback"] = json!({"status":run["status"],"error":run["error"],"steps":run["steps"],"files":{}});
+                }
+                run["rollback"]["files"][&token] = json!(step);
+            } else if let Some(files) = run["rollback"]["files"].as_object_mut() {
+                files.shift_remove(&token);
+            }
+            if !run["rollback"].is_null() {
+                let saved = &run["rollback"];
+                let earliest = saved["files"]
+                    .as_object()
+                    .and_then(|files| files.values().filter_map(Value::as_u64).min());
+                let mut rows = saved["steps"].clone();
+                if let Some(index) = earliest {
+                    run["status"] = json!("stopped");
+                    run["error"] = json!("RESTORED");
+                    if let Some(rows) = rows.as_array_mut() {
+                        for row in rows.iter_mut().skip(index as usize) {
+                            row["status"] = json!("waiting");
+                        }
+                    }
+                } else {
+                    let saved = run["rollback"].take();
+                    run["status"] = saved["status"].clone();
+                    run["error"] = saved["error"].clone();
+                }
+                run["steps"] = rows;
+            }
+        }
+        shared.lock().map_err(|_| "STATE")?.commit(next)?;
+        Ok(json!({"ok":true}))
+    }
+    pub fn change(shared: &Shared, path: &str, body: Value) -> Result<Value> {
+        Self::change_from(shared, path, body, None)
+    }
+
+    // Remote clients can only submit a fresh message. They have no route
+    // to grant edits, select profiles, retry old work, attach files or set MCP.
+    pub fn remote_message(
+        shared: &Shared,
+        room_id: &str,
+        agent: &str,
+        text: &str,
+        device_name: &str,
+    ) -> Result<Value> {
+        let encoded = room_id.replace('%', "%25").replace('/', "%2F");
+        Self::change_from(
+            shared,
+            &format!("/api/rooms/{encoded}/message"),
+            json!({"text":text,"agents":[agent]}),
+            Some(device_name),
+        )
+    }
+    fn change_from(
+        shared: &Shared,
+        path: &str,
+        body: Value,
+        device: Option<&str>,
+    ) -> Result<Value> {
+        let mut s = shared.lock().map_err(|_| "STATE")?;
+        let mut next = s.data.clone();
+        if s.recovery.available_permits() == 0 {
+            return Err("BUSY");
+        }
+        if path == "/api/preferences" && device.is_none() {
+            next["nativePreferences"] = preferences::patch(&preferences(&next), &body)?;
+            s.commit(next)?;
+            return Ok(preferences(&s.data));
+        }
+        if path == "/api/rooms" {
+            let name = field(&body, "name", 240)?;
+            let id = uuid();
+            let mut room = json!({"id":id,"name":name,"messages":[],"tasks":[],"sessions":{},"createdAt":now()});
+            change_lead(&mut room, &body)?;
+            next["rooms"].as_array_mut().unwrap().insert(0, room);
+            s.commit(next)?;
+            return Ok(json!({"id":id}));
+        }
+        let (encoded, action) = path
+            .strip_prefix("/api/rooms/")
+            .and_then(|p| p.split_once('/'))
+            .ok_or("UNKNOWN_ROUTE")?;
+        let decoded = decode_id(encoded)?;
+        let id = decoded.as_str();
+        let r = find(&mut next, id)?;
+        if device.is_some()
+            && r["nativeRun"]["remote"] != true
+            && matches!(
+                r["nativeRun"]["status"].as_str(),
+                Some("stopped" | "failed")
+            )
+        {
+            return Err("BUSY");
+        }
+        if device.is_none() {
+            if action == "automation" {
+                return s.automation(shared, next, id, &body);
+            }
+            if action == "routing" {
+                if body.as_object().is_none_or(|fields| fields.len() != 1)
+                    || !body["enabled"].is_boolean()
+                {
+                    return Err("INVALID_INPUT");
+                }
+                r["nativeSmartRouting"] = body["enabled"].clone();
+                s.commit(next)?;
+                return Ok(json!({"ok":true}));
+            }
+        }
+        if action == "mail" {
+            return s.relay(next, id, &body);
+        }
+        if action == "read" {
+            let mail = field(&body, "mailId", 64)?;
+            let row = r["messages"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|m| m["mail"]["id"] == mail && m["mail"]["to"] == id)
+                .ok_or("UNKNOWN_MAIL")?;
+            row["mail"]["unread"] = json!(false);
+            s.commit(next)?;
+            return Ok(json!({"ok":true}));
+        }
+        if action == "stop" {
+            if r["nativeRun"]["id"] != body["runId"] {
+                return Err("STALE_RUN");
+            }
+            if matches!(
+                r["nativeRun"]["stage"].as_str(),
+                Some("merging" | "cleanup")
+            ) {
+                return Err("BUSY");
+            }
+            let live = s.active.get(id).ok_or("NOT_RUNNING")?;
+            let _ = live.stop.send(true);
+            return Ok(json!({"ok":true}));
+        }
+        if s.active.contains_key(id) {
+            return Err("BUSY");
+        }
+        if action == "keep" {
+            let run = &r["nativeRun"];
+            if !s.edits
+                || body["confirmed"] != true
+                || run["id"] != body["runId"]
+                || !run["worktree"].is_object()
+                || run["status"] == "done"
+            {
+                return Err("STALE_RUN");
+            }
+            let record =
+                json!({"path":run["worktree"]["path"],"base":run["worktree"]["base"],"at":now()});
+            if r["savedTrees"].is_null() {
+                r["savedTrees"] = json!([]);
+            }
+            r["savedTrees"]
+                .as_array_mut()
+                .ok_or("INVALID_STORE")?
+                .push(record);
+            r.as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove("nativeRun");
+            s.commit(next)?;
+            return Ok(json!({"ok":true}));
+        }
+        if action == "message"
+            && r["nativeRun"]["worktree"].is_object()
+            && r["nativeRun"]["status"] != "done"
+        {
+            return Err("WORKTREE_PENDING");
+        }
+        if action == "settings" && device.is_none() {
+            if !body.as_object().is_some_and(|fields| {
+                !fields.is_empty()
+                    && fields
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "name" | "coordinator"))
+            }) {
+                return Err("INVALID_INPUT");
+            }
+            if body.get("name").is_some() {
+                r["name"] = json!(field(&body, "name", 240)?);
+            }
+            change_lead(r, &body)?;
+            s.commit(next)?;
+            return Ok(json!({"id":id}));
+        }
+        if action == "rename" {
+            r["name"] = json!(field(&body, "name", 240)?);
+            s.commit(next)?;
+            return Ok(json!({"id":id}));
+        }
+        s.enqueue(
+            shared,
+            next,
+            id,
+            action,
+            body,
+            device.map_or(Origin::Local, Origin::Remote),
+        )
+    }
+    // The caller holds the project lock from admission through the durable claim.
+    fn enqueue(
+        &mut self,
+        shared: &Shared,
+        mut next: Value,
+        id: &str,
+        action: &str,
+        body: Value,
+        origin: Origin<'_>,
+    ) -> Result<Value> {
+        let s = self;
+        let r = find(&mut next, id)?;
+        let device = if let Origin::Remote(name) = origin {
+            Some(name)
+        } else {
+            None
+        };
+        if s.active.len() >= 4 {
+            return Err("BUSY");
+        }
+        let write = body["write"] == true;
+        if write && !s.edits {
+            return Err("EDIT_DISABLED");
+        }
+        let isolated = if action == "retry" {
+            r["nativeRun"]["isolated"] == true
+        } else {
+            body["isolate"] == true
+        };
+        if isolated && !write {
+            return Err("RETRY_GRANT");
+        }
+        if action == "retry" && isolated != (body["isolate"] == true) {
+            return Err("WORKTREE_GRANT");
+        }
+        if (write && !isolated && !s.active.is_empty())
+            || s.data["rooms"].as_array().unwrap().iter().any(|row| {
+                let run = &row["nativeRun"];
+                run["status"] == "running" && run["write"] == true && run["isolated"] != true
+            })
+        {
+            return Err("BUSY");
+        }
+        let mcp = body["mcp"].as_str().filter(|name| !name.is_empty());
+        if let Some(name) = mcp {
+            if !write {
+                return Err("EDIT_DISABLED");
+            }
+            crate::tools::preset(name)?;
+        }
+        let run_id = uuid();
+        match action {
+            "message" => {
+                if r["nativeRun"]["merge"]["retained"] == true {
+                    let entry = json!({"at":now(),"base":r["nativeRun"]["worktree"]["base"],"path":r["nativeRun"]["worktree"]["path"]});
+                    if r["savedTrees"].is_null() {
+                        r["savedTrees"] = json!([]);
+                    }
+                    r["savedTrees"]
+                        .as_array_mut()
+                        .ok_or("INVALID_STORE")?
+                        .push(entry);
+                }
+                let text = field(&body, "text", 36000)?;
+                let automatic = body["auto"] == true && device.is_none();
+                let discover = automatic && body.get("agents").is_none();
+                let pool = if discover {
+                    let mut providers =
+                        vec!["codex".to_owned(), "claude".to_owned(), "anti".to_owned()];
+                    // ACP has no explicit read-only grant on this transport.
+                    if matches!(origin, Origin::Schedule(_)) {
+                        providers.retain(|p| p != "anti");
+                    }
+                    // Prefer the session host, then use the remaining connected CLIs.
+                    providers.sort_by_key(|provider| provider != preference(r));
+                    providers
+                } else if automatic {
+                    let mut chosen = Vec::new();
+                    for provider in body["agents"]
+                        .as_array()
+                        .filter(|a| !a.is_empty() && a.len() <= 3)
+                        .ok_or("INVALID_AGENTS")?
+                    {
+                        let provider = provider.as_str().ok_or("INVALID_AGENTS")?.to_owned();
+                        agent::program(&provider)?;
+                        if chosen.contains(&provider) {
+                            return Err("INVALID_AGENTS");
+                        }
+                        chosen.push(provider);
+                    }
+                    chosen
+                } else {
+                    Vec::new()
+                };
+                let plan = if automatic {
+                    coordinator::start(text, &pool, write)?
+                } else {
+                    steps(&body, write)?
+                };
+                let mut profiles = crate::profiles::validate(&body["profiles"])?;
+                if let Some(map) = profiles.as_object_mut() {
+                    map.retain(|key, _| {
+                        pool.contains(key) || plan.iter().any(|step| step["agent"] == key.as_str())
+                    });
+                }
+                let attachments = media::resolve(&s.media_root(), &body)?;
+                let mut input = message("user", text);
+                if let Some(name) = device {
+                    input["deviceName"] = json!(name);
+                }
+                if let Origin::Schedule(job) = origin {
+                    input["text"] = json!(format!("[예약 작업] {text}"));
+                    input["automationId"] = json!(job);
+                }
+                input["nativeMedia"] = json!(attachments);
+                r["messages"].as_array_mut().unwrap().push(input);
+                r["nativeRun"] = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
+                    "routeByHistory":discover && r["nativeSmartRouting"] != false});
+                if let Origin::Schedule(job) = origin {
+                    r["nativeRun"]["automationId"] = json!(job);
+                }
+            }
+            "retry" => {
+                let run = &r["nativeRun"];
+                if run["automationId"].is_string() {
+                    s.validate_scheduled_retry(r)?;
+                }
+                if write != (run["requiresEdit"] == true) || mcp != run["mcp"].as_str() {
+                    return Err("RETRY_GRANT");
+                }
+                if !matches!(run["status"].as_str(), Some("failed" | "stopped"))
+                    || run["id"] != body["runId"]
+                {
+                    return Err("STALE_RUN");
+                }
+                if body.get("profiles").is_some() && body["profiles"] != run["profiles"] {
+                    return Err("RETRY_GRANT");
+                }
+                crate::profiles::validate(&run["profiles"])?;
+            }
+            _ => return Err("UNKNOWN_ROUTE"),
+        }
+        let run = &mut r["nativeRun"];
+        if let Some(fields) = run.as_object_mut() {
+            fields.shift_remove("rollback");
+        }
+        run["mcp"] = json!(mcp);
+        run["write"] = json!(write);
+        run["status"] = json!("running");
+        run["stage"] = json!("queued");
+        run["startedAt"] = json!(now());
+        run["id"] = json!(run_id);
+        run["error"] = Value::Null;
+        automation::sync_status(r);
+        s.commit(next)?;
+        let (stop, rx) = watch::channel(false);
+        s.active.insert(
+            id.into(),
+            Live {
+                stop,
+                partial: String::new(),
+                streams: Default::default(),
+            },
+        );
+        tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
+        Ok(json!({"runId":run_id}))
+    }
+}
+// Keep an excerpt from each prerequisite, even when another agent's
+// response alone exceeds the history budget. Never include hidden or mail rows.
+fn context(room: &Value, step: &Value) -> String {
+    let run = &room["nativeRun"];
+    let deps = step["dependsOn"].as_array().map_or(&[][..], Vec::as_slice);
+    let visible: Vec<_> = room["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            (!run["automationId"].is_string() || m["nativeBatch"] == run["batch"])
+                && m["author"] != "mail"
+                && m["hidden"] != true
+                && m["internal"] != true
+                && m["text"].is_string()
+        })
+        .collect();
+    let mut lines = Vec::new();
+    let mut remaining = 60_000;
+    let mut selected = vec![false; visible.len()];
+    for id in deps {
+        if let Some((i, m)) = visible.iter().enumerate().rev().find(|(_, m)| {
+            run["batch"].is_string() && m["nativeBatch"] == run["batch"] && m["nativeStep"] == *id
+        }) {
+            let prefix = format!(
+                "[선행 단계 {} · {}] ",
+                id.as_str().unwrap_or_default(),
+                m["author"].as_str().unwrap_or_default()
+            );
+            let text = m["text"].as_str().unwrap_or_default();
+            let cap = 40_000 / deps.len();
+            let excerpt = if text.len() > cap {
+                let mut head = cap / 2;
+                let mut tail = text.len() - head;
+                while !text.is_char_boundary(head) {
+                    head -= 1;
+                }
+                while !text.is_char_boundary(tail) {
+                    tail += 1;
+                }
+                format!("{} … {}", &text[..head], &text[tail..])
+            } else {
+                text.to_owned()
+            };
+            let line = prefix + &excerpt;
+            remaining -= line.len();
+            lines.push((i, line));
+            selected[i] = true;
+        }
+    }
+    for (i, m) in visible.iter().enumerate().rev() {
+        if selected[i] {
+            continue;
+        }
+        let text = m["text"].as_str().unwrap_or_default();
+        let line = format!("{}: {}", m["author"].as_str().unwrap_or("user"), text);
+        if line.len() > remaining {
+            if remaining > 256 {
+                let mut start = line.len() - remaining;
+                while !line.is_char_boundary(start) {
+                    start += 1;
+                }
+                lines.push((i, format!("…{}", &line[start..])));
+            }
+            break;
+        }
+        remaining -= line.len();
+        lines.push((i, line));
+    }
+    lines.sort_unstable_by_key(|row| row.0);
+    lines
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parallel_results_keep_both_ends_and_omit_private_rows() {
+        let long = "결과".repeat(20_000);
+        let room = json!({"nativeRun":{"batch":"current"},"messages":[
+            {"author":"claude","nativeStep":"a","nativeBatch":"current","text":format!("alpha{long}first")},
+            {"author":"codex","nativeStep":"b","nativeBatch":"current","text":format!("beta{long}last")},
+            {"author":"mail","nativeStep":"a","nativeBatch":"current","text":"private"},
+            {"author":"codex","nativeStep":"b","nativeBatch":"current","hidden":true,"text":"private"},
+            {"author":"codex","internal":true,"text":"private"}
+        ]});
+        let history = context(&room, &json!({"dependsOn":["b","a"]}));
+        assert!(history.len() <= 60_000 && !history.contains("private"));
+        assert!(history.starts_with("[선행 단계 a · claude] alpha"));
+        assert!(history.contains("first\n[선행 단계 b · codex] beta"));
+        assert!(history.ends_with("last"));
+    }
+}

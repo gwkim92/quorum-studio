@@ -1,0 +1,26 @@
+[package]
+name = "quorum-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22.1"
+quorum-runtime = { path = "../quorum-runtime" }
+serde.workspace = true
+nix = { workspace = true, features = ["fs"] }
+quorum-files = { path = "../quorum-files" }
+quorum-store.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time = { workspace = true, features = ["std", "formatting"] }
+tokio.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+uuid = { version = "1", features = ["v4"] }
+subtle = "2.6"
+
+tempfile = "3"

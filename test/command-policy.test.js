@@ -159,6 +159,16 @@ test('shellInstruction guides multi-account gh fallback on 404 without token lea
   assert.match(shellInstruction, /절대 출력 금지/);
 });
 
+test('runShellCommand drains both output pipes before masking and returning the exit status', async () => {
+  const result = await runShellCommand(
+    '(sleep 0.08; printf "late-stdout\n"; printf "late-stderr\n" >&2) & exit 7',
+    { timeoutMs: 3000 },
+  );
+  assert.equal(result.exitCode, 7);
+  assert.match(result.output, /late-stdout/);
+  assert.match(result.output, /late-stderr/);
+});
+
 test('runShellCommand extends sliding timeout while output flows and preserves head+tail over limit', async t => {
   const work = await mkdtemp(join(tmpdir(), 'quorum-shell-stream-'));
   t.after(() => rm(work, { recursive: true, force: true }));

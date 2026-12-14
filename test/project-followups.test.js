@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { workflow } from '../scripts/workflow-test-env.mjs';
 import assert from 'node:assert/strict';
 import { createFollowupQueue } from '../lib/project-followups.js';
 import { writeConditions } from '../lib/project-coordination.js';
@@ -22,7 +23,7 @@ function fixture(overrides = {}) {
       calls.push([target.id, text]);
     },
   };
-  const options = { store, collaboration, publish() {}, checkWorkspace: async () => {}, profiles: () => [], ...overrides };
+  const options = { sessionPolicy: workflow?.session, store, collaboration, publish() {}, checkWorkspace: async () => {}, profiles: () => [], ...overrides };
   const q = createFollowupQueue(options);
   const book = (room, trigger = 'ready') => q.schedule(room, { key: q.preview(room).key, trigger, text: room.id });
   return { a, b, c, calls, store, collaboration, options, q, book };

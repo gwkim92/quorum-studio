@@ -5,6 +5,7 @@
 mod plan;
 mod recovery;
 mod routing;
+mod session;
 mod verification;
 
 use serde_json::Value;
@@ -18,6 +19,15 @@ fn decide(op: &str, payload: &str) -> Result<Value, &'static str> {
         return Err("expected a workflow object");
     }
     match op {
+        "session-entry" => session::entry(input),
+        "session-approval" => session::approval(input),
+        "session-route" => session::route(input),
+        "session-message" => session::message(input),
+        "session-dispatch" => session::dispatch(input),
+        "session-resume" => session::resume(input),
+        "session-queue" => session::queue(input),
+        "session-ready" => session::ready(input),
+
         "rank" => routing::rank(input),
         "route" => routing::route(input),
         "order" => plan::order(input),

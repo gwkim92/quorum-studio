@@ -1,0 +1,98 @@
+//! Local, read-only project browser. Enumerate the index and then validate
+//! exact membership again on each read. Never interpret a user path as a glob.
+use crate::{Result, isolation, tools::git_bytes, undo};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const DENIED: &str = "SOURCE_UNAVAILABLE";
+const MAX_PATHS: usize = 10_000;
+const MAX_LIST: u64 = 4 * 1024 * 1024;
+const MAX_TEXT: u64 = 512 * 1024;
+
+fn allowed(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 4096
+        && !name.contains('\\')
+        && isolation::safe(name)
+        && !matches!(
+            name.rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "id_dsa"
+                | "id_xmss"
+                | "id_ecdsa_sk"
+                | "id_ed25519_sk"
+                | "service-account.json"
+                | "serviceaccount.json"
+                | "secrets"
+                | "netrc"
+        )
+}
+
+fn regular(record: &[u8]) -> Option<&str> {
+    let (info, name) = std::str::from_utf8(record).ok()?.split_once('\t')?;
+    if !(info.starts_with("100644 ") || info.starts_with("100755 "))
+        || !info.ends_with(" 0")
+        || !allowed(name)
+    {
+        return None;
+    }
+    Some(name)
+}
+
+pub async fn files(project: &Path) -> Result<Value> {
+    let (bytes, mut truncated) =
+        git_bytes(project, &["ls-files", "--stage", "-z", "--", "."], MAX_LIST).await?;
+    let mut paths = Vec::new();
+    for record in bytes.split_inclusive(|b| *b == 0) {
+        if let Some(name) = record.strip_suffix(&[0]).and_then(regular) {
+            if paths.len() == MAX_PATHS {
+                truncated = true;
+                break;
+            }
+            paths.push(name);
+        }
+    }
+    Ok(json!({"paths":paths,"truncated":truncated}))
+}
+
+pub async fn file(project: PathBuf, body: Value) -> Result<Value> {
+    let name = body["path"].as_str().filter(|p| allowed(p)).ok_or(DENIED)?;
+    let (entry, truncated) = git_bytes(
+        &project,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            name,
+        ],
+        8192,
+    )
+    .await?;
+    if truncated || entry.strip_suffix(&[0]).and_then(regular) != Some(name) {
+        return Err(DENIED);
+    }
+    let path = name.to_owned();
+    let text = tokio::task::spawn_blocking(move || undo::read_text(&project, &path, MAX_TEXT))
+        .await
+        .map_err(|_| DENIED)?
+        .map_err(|_| DENIED)?;
+    Ok(json!({"text":text}))
+}
+
+pub async fn branch(project: &Path) -> Result<Value> {
+    let (bytes, truncated) = git_bytes(
+        project,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        4096,
+    )
+    .await?;
+    if truncated {
+        return Err("GIT");
+    }
+    Ok(json!({"branch":String::from_utf8_lossy(&bytes).trim()}))
+}

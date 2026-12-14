@@ -34,6 +34,14 @@ function sidebarSvg(paths, className) {
   return svg;
 }
 
+export function projectIcons(hasWorkspace) {
+  const chevron = sidebarSvg(['M6 4.5 9.5 8 6 11.5'], 'project-chevron');
+  const folderIcon = hasWorkspace
+    ? sidebarSvg(['M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.3 1.5h5.1a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25z'], 'project-folder-icon')
+    : sidebarSvg(['M3 4.25h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H6.5L3.5 13.75v-2H3a1 1 0 0 1-1-1v-5.5a1 1 0 0 1 1-1Z'], 'project-folder-icon');
+  return [chevron, folderIcon];
+}
+
 export function createSidebarController({
   $,
   node,
@@ -53,6 +61,7 @@ export function createSidebarController({
   getRoom,
   selectRoom,
   renderCreateCoordinatorHealth,
+  renderOtherProjects,
 }) {
   function renderSessionLink(value, isDemo = false) {
     const room = getRoom?.();
@@ -244,10 +253,7 @@ export function createSidebarController({
       });
       toggle.setAttribute('aria-expanded', String(!collapsed));
       toggle.title = group.workspace ? `${group.name} (${group.workspace})` : group.name;
-      const chevron = sidebarSvg(['M6 4.5 9.5 8 6 11.5'], 'project-chevron');
-      const folderIcon = group.workspace
-        ? sidebarSvg(['M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.3 1.5h5.1a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25z'], 'project-folder-icon')
-        : sidebarSvg(['M3 4.25h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H6.5L3.5 13.75v-2H3a1 1 0 0 1-1-1v-5.5a1 1 0 0 1 1-1Z'], 'project-folder-icon');
+      const [chevron, folderIcon] = projectIcons(group.workspace);
       const label = node('span', 'project-name', group.name);
       toggle.append(chevron, folderIcon, label);
       if (collapsed && (group.hasRunning || group.urgent)) {
@@ -291,6 +297,7 @@ export function createSidebarController({
     }
 
     list.replaceChildren(...children);
+    renderOtherProjects?.();
     if (previousFocus) list.querySelector('[data-room-id="' + CSS.escape(previousFocus) + '"]')?.focus();
     const wsList = $('recent-workspaces');
     if (wsList) {

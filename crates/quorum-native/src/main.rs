@@ -1,0 +1,189 @@
+//! Standalone entry point. No discovery of installed Quorum data or services.
+#![forbid(unsafe_code)]
+mod accounts;
+mod agent;
+mod coordinator;
+mod custom;
+#[cfg(target_os = "macos")]
+mod desktop;
+mod install;
+mod installed;
+mod installed_auth;
+mod isolation;
+mod media;
+mod profiles;
+mod projects;
+mod remote;
+mod source;
+mod studio;
+mod terminal;
+mod tools;
+mod undo;
+mod web;
+use quorum_store::{stringify, validate_backup, validate_store};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{path::Path, process::ExitCode};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+type Result<T> = std::result::Result<T, &'static str>;
+const LIMIT: u64 = 128 * 1024 * 1024;
+const USAGE: &str = "quorum-native run DATA_DIR PROJECT [--project DIRECTORY]... [--allow-edits] [--import FILE] | host PRIVATE_DIR | check FILE | serve FILE | bundle NATIVE_FILE NEW_DIRECTORY | backup FILE NEW_FILE | restore FILE NEW_DIRECTORY";
+
+fn load(path: &Path) -> Result<Value> {
+    let input = quorum_files::read_bounded(path, LIMIT)?;
+    if let Ok(mut store) = validate_store(&input) {
+        store
+            .as_object_mut()
+            .ok_or("INVALID_STORE")?
+            .shift_remove("checksum");
+        return Ok(store);
+    }
+    let mut backup = validate_backup(&input).map_err(|_| "INVALID_STORE_OR_BACKUP")?;
+    if backup["data"].get("checksum").is_some() {
+        return Err("INVALID_BACKUP");
+    }
+    Ok(backup["data"].take())
+}
+
+fn encode(mut data: Value, backup: bool) -> Result<String> {
+    let hash = format!("{:x}", Sha256::digest(stringify(&data)));
+    let text = if backup {
+        let now = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|_| "TIME")?;
+        stringify(&json!({"backupVersion":1,"createdAt":now,"sha256":hash,"data":data}))
+    } else {
+        data["checksum"] = json!(hash);
+        stringify(&data)
+    };
+    if text.len() as u64 > LIMIT {
+        return Err("TOO_LARGE");
+    }
+    Ok(text)
+}
+fn save(data: Value, path: &Path, backup: bool) -> Result<()> {
+    let text = encode(data, backup)?;
+    if backup {
+        quorum_files::create(path, &text)
+    } else {
+        quorum_files::restore(path, &text)
+    }
+}
+
+async fn run() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("desktop")) {
+        match desktop::start().await {
+            Ok(()) | Err("CANCELLED") => return Ok(()),
+            Err(e) => {
+                desktop::failure().await;
+                return Err(e);
+            }
+        }
+    }
+    let mut args = std::env::args_os().skip(1);
+    let cmd = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .ok_or(USAGE)?;
+    if cmd == "--help" {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if cmd == "watch-serve" && args.next().is_none() {
+        return remote::watch_serve().await;
+    }
+    let source = args.next().ok_or(USAGE)?;
+    if cmd == "host" && args.len() == 0 {
+        return installed::start(Path::new(&source)).await;
+    }
+    if cmd == "run" {
+        let mut roots = vec![std::path::PathBuf::from(args.next().ok_or(USAGE)?)];
+        let mut edits = false;
+        let mut import = None;
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--project") => roots.push(args.next().ok_or(USAGE)?.into()),
+                Some("--allow-edits") => edits = true,
+                Some("--import") if import.is_none() => import = Some(args.next().ok_or(USAGE)?),
+                _ => return Err(USAGE),
+            }
+        }
+        let projects = projects::Projects::from_args(
+            Path::new(&source),
+            roots,
+            edits,
+            import.map(Into::into),
+        )?;
+        return web::listen(Default::default(), Some(projects), false).await;
+    }
+    let target = args.next();
+    if args.next().is_some() {
+        return Err(USAGE);
+    }
+    if cmd == "bundle" {
+        let target = target.ok_or(USAGE)?;
+        println!("{}", media::bundle(Path::new(&source), Path::new(&target))?);
+        return Ok(());
+    }
+    let data = load(Path::new(&source))?;
+    let rooms = data["rooms"].as_array().ok_or("INVALID_STORE")?;
+    let count = rooms.len();
+    match (cmd.as_str(), target) {
+        ("check", None) => {}
+        ("serve", None) => {
+            let projection = web::project(rooms);
+            drop(data);
+            return web::listen(projection, None, false).await;
+        }
+        ("backup" | "restore", Some(path)) => save(data, Path::new(&path), cmd == "backup")?,
+        _ => return Err(USAGE),
+    }
+    println!("{}", json!({"rooms":count,"ok":true}));
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn export_restore_preserves_unknown_fields_and_never_overwrites() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        let data = json!({"version":1,"rooms":[],"custom":{"1":"가","nested":[-0.1,1.0e-7]}});
+        save(data.clone(), &path, true).unwrap();
+        let first = fs::read(&path).unwrap();
+        assert!(save(data.clone(), &path, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), first);
+        let dest = dir.path().join("new");
+        save(load(&path).unwrap(), &dest, false).unwrap();
+        assert_eq!(load(&dest.join("rooms.json")).unwrap(), data);
+        assert_eq!(save(data, &dest, false), Err("NOT_EMPTY"));
+    }
+
+    #[test]
+    fn rejects_corrupt_oversized_and_symlinked_sources() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("rooms.json");
+        fs::write(&file, r#"{"version":1,"rooms":[],"checksum":"wrong"}"#).unwrap();
+        assert_eq!(load(&file), Err("INVALID_STORE_OR_BACKUP"));
+        let alias = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        assert_eq!(load(&alias), Err("UNSAFE"));
+        assert_eq!(quorum_files::read_bounded(&file, 3), Err("TOO_LARGE"));
+    }
+}

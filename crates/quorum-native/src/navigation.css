@@ -1,0 +1,12 @@
+.native-ready #rooms .project-group,
+.native-ready #rooms .project-sessions { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.native-ready #rooms > .project-toggle { justify-content: space-between; overflow-wrap: anywhere; }
+.native-ready #messages .native-jump { outline: 2px solid var(--accent-border); outline-offset: 4px; border-radius: 12px; }
+.native-ready #project-board .native-project-name { overflow-wrap: anywhere; }
+.native-ready #session-mail #mail-compose .mail-row > select { max-width: 100%; }
+.native-ready #session-mail #mail-log .mail-file { background: transparent; padding: 0; border: 0; }
+.native-ready #session-mail .mail-main { min-width: 0; }
+@media (max-width: 620px) {
+  .native-ready #session-mail #mail-compose .mail-row > select { flex-basis: 40%; }
+  .native-ready #session-mail #mail-compose .mail-row > button { width: 100%; }
+}

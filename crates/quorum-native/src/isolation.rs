@@ -1,0 +1,798 @@
+//! A detached checkout per edit. A review seals the exact tree using a
+//! throwaway index. Only a verified fast-forward ever touches the source.
+//! The caller serializes publication and persists success before cleanup.
+use crate::{Result, tools};
+use quorum_process::child;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use uuid::Uuid;
+
+const UNAVAILABLE: &str = "WORKTREE_UNAVAILABLE";
+const DIRTY: &str = "WORKTREE_DIRTY";
+const CHANGED: &str = "WORKTREE_CHANGED";
+const MISSING: &str = "WORKTREE_MISSING";
+const UNSAFE: &str = "WORKTREE_UNSAFE";
+const FAILED: &str = "WORKTREE_FAILED";
+const CONFLICT: &str = "WORKTREE_CONFLICT";
+const REVIEW: &str = "WORKTREE_REVIEW_CHANGED";
+
+#[derive(Clone, Copy)]
+struct Git<'a> {
+    cwd: &'a Path,
+    index: Option<&'a Path>,
+}
+impl<'a> Git<'a> {
+    fn new(cwd: &'a Path) -> Self {
+        Self { cwd, index: None }
+    }
+    async fn exec(self, args: &[&str], stamp: Option<u64>) -> Result<(i32, String)> {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut cmd = Command::new(tools::locate("git").map_err(|_| UNAVAILABLE)?);
+        cmd.env_clear()
+            .envs([
+                ("PATH", "/usr/bin:/bin"),
+                ("LANG", "C"),
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+                ("GIT_NO_REPLACE_OBJECTS", "1"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_ATTR_NOSYSTEM", "1"),
+                ("GIT_AUTHOR_NAME", "Quorum Native"),
+                ("GIT_COMMITTER_NAME", "Quorum Native"),
+                ("GIT_AUTHOR_EMAIL", "quorum@localhost"),
+                ("GIT_COMMITTER_EMAIL", "quorum@localhost"),
+            ])
+            .args([
+                "--no-pager",
+                "--literal-pathspecs",
+                "--no-optional-locks",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "merge.autoStash=false",
+                "-c",
+                "core.quotePath=false",
+            ]);
+        if let Some(index) = self.index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
+        if let Some(stamp) = stamp {
+            let date = format!("@{stamp} +0000");
+            cmd.env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date);
+        }
+        let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+        let child::AgentChild {
+            stdin,
+            stdout,
+            mut stderr,
+            mut guard,
+        } = child::spawn_command(cmd, &args, self.cwd).map_err(|_| FAILED)?;
+        drop(stdin);
+        let mut out = vec![];
+        let mut source = stdout.take(LIMIT + 1);
+        let mut sink = tokio::io::sink();
+        let result = timeout(Duration::from_secs(90), async {
+            tokio::try_join!(
+                guard.leader(),
+                source.read_to_end(&mut out),
+                tokio::io::copy(&mut stderr, &mut sink)
+            )
+        })
+        .await;
+        guard.stop().await.map_err(|_| FAILED)?;
+        let (status, count, _) = result.map_err(|_| FAILED)?.map_err(|_| FAILED)?;
+        if count as u64 > LIMIT {
+            return Err(UNSAFE);
+        }
+        let text = String::from_utf8(out).map_err(|_| UNSAFE)?;
+        Ok((status.code().ok_or(FAILED)?, text))
+    }
+    async fn run(self, args: &[&str]) -> Result<String> {
+        match self.exec(args, None).await? {
+            (0, text) => Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned()),
+            _ => Err(FAILED),
+        }
+    }
+    async fn oid(self, name: &str) -> Result<String> {
+        let result = self.run(&["rev-parse", "--verify", name]).await?;
+        object(&result)?;
+        Ok(result)
+    }
+    async fn ancestor(self, a: &str, b: &str) -> Result<bool> {
+        match self
+            .exec(&["merge-base", "--is-ancestor", a, b], None)
+            .await?
+            .0
+        {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ => Err(FAILED),
+        }
+    }
+    async fn status(self, ignored: bool) -> Result<String> {
+        self.run(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            if ignored {
+                "--ignored=traditional"
+            } else {
+                "--ignored=no"
+            },
+        ])
+        .await
+    }
+    async fn settings(self) -> Result<()> {
+        let keys = self.run(&["config", "--name-only", "--list", "-z"]).await?;
+        for key in keys.split_terminator('\0') {
+            let key = key.to_ascii_lowercase();
+            // Hooks are disabled above. Filters, merge drivers and branch
+            // options may also run programs or override the selected policy.
+            if key.starts_with("filter.")
+                || key.ends_with(".driver")
+                || key.ends_with(".mergeoptions")
+                || matches!(
+                    key.as_str(),
+                    "core.worktree"
+                        | "core.sparsecheckout"
+                        | "extensions.partialclone"
+                        | "core.alternaterefscommand"
+                        | "core.attributesfile"
+                )
+            {
+                return Err(UNSAFE);
+            }
+        }
+        let admin = PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"]).await?);
+        for name in [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+            "sequencer",
+            "BISECT_START",
+            "index.lock",
+            "HEAD.lock",
+            "ORIG_HEAD.lock",
+        ] {
+            if admin.join(name).try_exists().map_err(|_| FAILED)? {
+                return Err(DIRTY);
+            }
+        }
+        Ok(())
+    }
+    async fn source(self) -> Result<(String, String)> {
+        let root = self
+            .run(&["rev-parse", "--show-toplevel"])
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if Path::new(&root) != self.cwd {
+            return Err(UNAVAILABLE);
+        }
+        let branch = self
+            .run(&["symbolic-ref", "--quiet", "HEAD"])
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let branch = branch.strip_prefix("refs/heads/").ok_or(UNAVAILABLE)?;
+        let head = self.oid("HEAD^{commit}").await.map_err(|_| UNAVAILABLE)?;
+        self.settings().await?;
+        // Fast-forward updates files before the ref transaction. Do not
+        // begin if another process already has the branch locked.
+        let common = self
+            .run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .await?;
+        let lock = Path::new(&common).join(format!("refs/heads/{branch}.lock"));
+        if !matches!(lock.symlink_metadata(),Err(e) if e.kind()==ErrorKind::NotFound) {
+            return Err(DIRTY);
+        }
+        // A status check alone hides changes to assume-unchanged files.
+        let tracked = self.run(&["ls-files", "-v", "-z"]).await?;
+        if tracked.split_terminator('\0').any(|s| !s.starts_with("H ")) {
+            return Err(DIRTY);
+        }
+        if !self.status(false).await?.is_empty() {
+            return Err(DIRTY);
+        }
+        Ok((branch.to_owned(), head))
+    }
+}
+
+fn object(s: &str) -> Result<&str> {
+    if matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(s)
+    } else {
+        Err(CHANGED)
+    }
+}
+fn directory(data: &Path, id: &str, create: bool) -> Result<PathBuf> {
+    if Uuid::parse_str(id).map(|v| v.to_string()).as_deref() != Ok(id) {
+        return Err(CHANGED);
+    }
+    let parent = data.canonicalize().map_err(|_| FAILED)?.join("worktrees");
+    if create {
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&parent) {
+            if e.kind() != ErrorKind::AlreadyExists {
+                return Err(FAILED);
+            }
+        }
+    }
+    let m = parent.symlink_metadata().map_err(|_| MISSING)?;
+    if !m.is_dir() || m.mode() & 0o077 != 0 {
+        return Err(UNSAFE);
+    }
+    Ok(parent.join(id))
+}
+fn string<'a>(record: &'a Value, key: &str) -> Result<&'a str> {
+    record[key].as_str().ok_or(CHANGED)
+}
+
+pub async fn prepare(project: &Path, data: &Path, batch: &str) -> Result<Value> {
+    let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
+    let git = Git::new(&root);
+    let (branch, base) = git.source().await?;
+    let path = directory(data, batch, true)?;
+    if path.starts_with(&root)
+        || !matches!(path.symlink_metadata(),Err(e) if e.kind()==ErrorKind::NotFound)
+    {
+        return Err(UNSAFE);
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| FAILED)?
+        .as_secs();
+    git.run(&[
+        "worktree",
+        "add",
+        "--detach",
+        "--",
+        path.to_str().ok_or(UNSAFE)?,
+        &base,
+    ])
+    .await?;
+    Ok(json!({"id":batch,"path":path,"branch":branch,"base":base,"stamp":stamp}))
+}
+
+pub async fn resume(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
+    let id = string(record, "id")?;
+    let path = directory(data, id, false)?;
+    let base = object(string(record, "base")?)?;
+    if path != Path::new(string(record, "path")?)
+        || path.canonicalize().map_err(|_| MISSING)? != path
+    {
+        return Err(CHANGED);
+    }
+    let root = project.canonicalize().map_err(|_| MISSING)?;
+    let source = Git::new(&root);
+    let common = source
+        .run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .await?;
+    let admin = Path::new(&common).join("worktrees").join(id);
+    let gitfile = path.join(".git");
+    // Verify the bidirectional registration before running any command in a
+    // resumed checkout. Never trust a path supplied by imported JSON.
+    if !gitfile.symlink_metadata().is_ok_and(|m| m.is_file())
+        || admin.canonicalize().map_err(|_| MISSING)? != admin
+        || quorum_files::read_bounded(&gitfile, 8192)
+            .map_err(|_| MISSING)?
+            .trim_end()
+            != format!("gitdir: {}", admin.display())
+        || quorum_files::read_bounded(&admin.join("gitdir"), 8192)
+            .map_err(|_| MISSING)?
+            .trim_end()
+            != gitfile.to_str().ok_or(CHANGED)?
+    {
+        return Err(CHANGED);
+    }
+    let git = Git::new(&path);
+    if git.run(&["rev-parse", "--abbrev-ref", "HEAD"]).await? != "HEAD"
+        || git.oid("HEAD").await? != base
+        || git
+            .run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .await?
+            != common
+    {
+        return Err(CHANGED);
+    }
+    git.settings().await?;
+    Ok(path)
+}
+
+pub(crate) fn safe(path: &str) -> bool {
+    path.split('/').all(|part| {
+        let s = part.to_ascii_lowercase();
+        !s.is_empty()
+            && !s.starts_with('.')
+            && !s.chars().any(char::is_control)
+            && !matches!(
+                s.as_str(),
+                "node_modules"
+                    | "venv"
+                    | "id_rsa"
+                    | "id_ecdsa"
+                    | "id_ed25519"
+                    | "credentials"
+                    | "credentials.json"
+                    | "secrets.json"
+                    | "auth.json"
+                    | "token.json"
+            )
+            && ![
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+                ".keystore",
+                ".mobileprovision",
+                ".env",
+                ".jks",
+            ]
+            .iter()
+            .any(|suffix| s.ends_with(suffix))
+    })
+}
+
+// Building a second index from the base avoids staging anything in either
+// real checkout, including when the agent has already staged some files.
+async fn tree(path: &Path, base: &str) -> Result<String> {
+    let temp = tempfile::tempdir().map_err(|_| FAILED)?;
+    let index = temp.path().join("index");
+    let git = Git {
+        cwd: path,
+        index: Some(&index),
+    };
+    git.run(&["read-tree", base]).await?;
+    let changes = git.status(false).await?;
+    let mut args = vec!["add", "-A", "--"];
+    let mut total = 0u64;
+    for row in changes.split_terminator('\0') {
+        let name = row.get(3..).filter(|s| safe(s)).ok_or(UNSAFE)?;
+        if args.len() >= 515 || changes.len() > 100_000 {
+            return Err(UNSAFE);
+        }
+        match path.join(name).symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.len() <= 32 * 1024 * 1024 => {
+                total += meta.len();
+                if total > 128 * 1024 * 1024 {
+                    return Err(UNSAFE);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return Err(UNSAFE),
+        }
+        args.push(name);
+    }
+    if args.len() > 3 {
+        git.run(&args).await?;
+    }
+    let staged = git
+        .run(&[
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+            base,
+        ])
+        .await?;
+    let mut rows = staged.split_terminator('\0');
+    while let Some(meta) = rows.next() {
+        let modes = meta.strip_prefix(':').ok_or(UNSAFE)?.split(' ').take(2);
+        if !modes
+            .into_iter()
+            .all(|m| matches!(m, "100644" | "100755" | "000000"))
+            || !rows.next().is_some_and(safe)
+        {
+            return Err(UNSAFE);
+        }
+    }
+    let id = git.run(&["write-tree"]).await?;
+    object(&id)?;
+    Ok(id)
+}
+
+pub async fn seal(project: &Path, data: &Path, record: &Value) -> Result<String> {
+    let path = resume(project, data, record).await?;
+    tree(&path, string(record, "base")?).await
+}
+
+// A run's fixed identity, timestamp, tree and base produce the same detached
+// commit after a crash. An ancestry check recognizes an already applied merge
+// even if another session has since advanced the source.
+async fn candidate(git: Git<'_>, record: &Value, review: &str) -> Result<String> {
+    let base = object(string(record, "base")?)?;
+    if git.oid(&format!("{base}^{{tree}}")).await? == review {
+        return Ok(base.to_owned());
+    }
+    let stamp = record["stamp"].as_u64().ok_or(CHANGED)?;
+    let title = format!("Quorum Native edit {}", string(record, "id")?);
+    let (code, draft) = git
+        .exec(
+            &["commit-tree", review, "-p", base, "-m", &title],
+            Some(stamp),
+        )
+        .await?;
+    if code != 0 {
+        return Err(FAILED);
+    }
+    Ok(object(draft.trim_end())?.to_owned())
+}
+
+pub async fn merge(project: &Path, data: &Path, record: &Value) -> Result<Value> {
+    let path = resume(project, data, record).await?;
+    let base = object(string(record, "base")?)?;
+    let review = object(string(record, "reviewTree").map_err(|_| REVIEW)?).map_err(|_| REVIEW)?;
+    if tree(&path, base).await.map_err(|_| REVIEW)? != review {
+        return Err(REVIEW);
+    }
+    let root = project.canonicalize().map_err(|_| CHANGED)?;
+    let git = Git::new(&root);
+    let (branch, head) = git.source().await?;
+    if branch != string(record, "branch")? || !git.ancestor(base, &head).await? {
+        return Err(CHANGED);
+    }
+    let draft = candidate(git, record, review).await?;
+    if git.ancestor(&draft, &head).await? {
+        return Ok(json!({"head":head,"changed":draft!=base,"retained":true}));
+    }
+    let next = if head == base {
+        draft
+    } else {
+        let (status, merged) = git
+            .exec(
+                &["merge-tree", "--write-tree", "--no-messages", &head, &draft],
+                None,
+            )
+            .await?;
+        if status == 1 {
+            return Err(CONFLICT);
+        }
+        if status != 0 {
+            return Err(FAILED);
+        }
+        let tree = object(merged.trim_end())?;
+        let title = format!("Merge Quorum Native edit {}", string(record, "id")?);
+        let commit = git
+            .run(&["commit-tree", tree, "-p", &head, "-p", &draft, "-m", &title])
+            .await?;
+        object(&commit)?;
+        commit
+    };
+    // An ignored file is absent from normal status. Reject overwriting one,
+    // including a new path whose ancestor is a symlink, before invoking Git.
+    let additions = git
+        .run(&[
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--diff-filter=A",
+            "--name-only",
+            "-z",
+            &head,
+            &next,
+        ])
+        .await?;
+    for added in additions.split_terminator('\0') {
+        let mut dest = root.clone();
+        for part in added.split('/') {
+            dest.push(part);
+            match dest.symlink_metadata() {
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Ok(m) if m.is_dir() && dest != root.join(added) => {}
+                _ => return Err(DIRTY),
+            }
+        }
+    }
+    if git.source().await? != (branch, head) {
+        return Err(CHANGED);
+    }
+    // Never perform a three-way merge in the user's checkout. Git itself
+    // refuses non-fast-forward publication and dirty/ignored collisions.
+    git.run(&[
+        "merge",
+        "--ff-only",
+        "--no-overwrite-ignore",
+        "--no-autostash",
+        "--no-edit",
+        &next,
+    ])
+    .await?;
+    if git.oid("HEAD").await? != next {
+        return Err(CHANGED);
+    }
+    Ok(json!({"head":next,"changed":true,"retained":true}))
+}
+
+// Run only after success has been saved. Do not use force or prune. A dirty
+// index, late edits and ignored artifacts are all reasons to retain the copy.
+pub async fn cleanup(project: &Path, data: &Path, record: &Value) -> Result<()> {
+    let path = resume(project, data, record).await?;
+    let base = object(string(record, "base")?)?;
+    let review = object(string(record, "reviewTree")?)?;
+    let source = Git::new(project);
+    let git = Git::new(&path);
+    let head = source.oid("HEAD").await?;
+    let draft = candidate(source, record, review).await?;
+    if !source.ancestor(&draft, &head).await? || tree(&path, base).await? != review {
+        return Err(CHANGED);
+    }
+    if git
+        .status(true)
+        .await?
+        .split_terminator('\0')
+        .any(|s| s.starts_with("!! "))
+    {
+        return Err(DIRTY);
+    }
+    let current = git.run(&["write-tree"]).await?;
+    if current != review && current != git.oid("HEAD^{tree}").await? {
+        return Err(DIRTY);
+    }
+    if draft != base {
+        // Only align the detached HEAD and its index. No worktree files
+        // are rewritten. A concurrent modification stays visible to Git.
+        if current != review {
+            git.run(&["read-tree", review]).await?;
+        }
+        git.run(&["update-ref", "--no-deref", "HEAD", &draft, base])
+            .await?;
+    }
+    if !git.status(true).await?.is_empty() {
+        return Err(DIRTY);
+    }
+    source
+        .run(&["worktree", "remove", "--", path.to_str().ok_or(UNSAFE)?])
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct Repo {
+        _temp: tempfile::TempDir,
+        root: PathBuf,
+        data: PathBuf,
+    }
+    impl Repo {
+        async fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("test repo");
+            let data = tmp.path().join("private");
+            fs::create_dir(&root).unwrap();
+            fs::create_dir(&data).unwrap();
+            let git = Git::new(&root);
+            git.run(&["init", "--quiet", "--initial-branch=main"])
+                .await
+                .unwrap();
+            fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+            fs::write(root.join("shared"), "original\n").unwrap();
+            git.run(&["add", "."]).await.unwrap();
+            git.run(&["commit", "-qm", "start"]).await.unwrap();
+            Self {
+                _temp: tmp,
+                root,
+                data,
+            }
+        }
+        async fn start(&self) -> (Value, PathBuf) {
+            let record = prepare(&self.root, &self.data, &Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+            let path = resume(&self.root, &self.data, &record).await.unwrap();
+            (record, path)
+        }
+        async fn review(&self, r: &mut Value) {
+            r["reviewTree"] = json!(seal(&self.root, &self.data, r).await.unwrap());
+        }
+        async fn publish(&self, r: &Value) -> Result<Value> {
+            merge(&self.root, &self.data, r).await
+        }
+    }
+    #[tokio::test]
+    async fn disjoint_changes_merge_on_current_head_and_retry_does_not_replay() {
+        let repo = Repo::new().await;
+        let hook = repo.root.join(".git/hooks/post-checkout");
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}/ran'\n", repo.root.display()),
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+        let (mut a, p) = repo.start().await;
+        let (mut b, q) = repo.start().await;
+        fs::write(p.join("한글 file"), "new").unwrap();
+        fs::write(q.join("shared"), "edited").unwrap();
+        repo.review(&mut a).await;
+        repo.review(&mut b).await;
+        assert!(
+            Git::new(&p)
+                .run(&["diff", "--cached", "--name-only"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let first = repo.publish(&a).await.unwrap();
+        let second = repo.publish(&b).await.unwrap();
+        assert_ne!(first["head"], second["head"]);
+        assert_eq!(first["changed"], true);
+        let replay = repo.publish(&a).await.unwrap();
+        assert_eq!(replay["head"], second["head"]);
+        assert_eq!(
+            fs::read_to_string(repo.root.join("한글 file")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "edited"
+        );
+        assert!(!repo.root.join("ran").exists());
+        assert!(Git::new(&repo.root).status(false).await.unwrap().is_empty());
+        cleanup(&repo.root, &repo.data, &a).await.unwrap();
+        cleanup(&repo.root, &repo.data, &b).await.unwrap();
+        assert!(!p.exists() && !q.exists());
+    }
+
+    #[tokio::test]
+    async fn conflict_does_not_touch_source_index_or_discard_worktree() {
+        let repo = Repo::new().await;
+        let (mut a, p) = repo.start().await;
+        let (mut b, q) = repo.start().await;
+        fs::write(p.join("shared"), "first").unwrap();
+        fs::write(q.join("shared"), "second").unwrap();
+        repo.review(&mut a).await;
+        repo.review(&mut b).await;
+        repo.publish(&a).await.unwrap();
+        assert_eq!(repo.publish(&b).await, Err(CONFLICT));
+        assert!(Git::new(&repo.root).status(false).await.unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "first"
+        );
+        assert_eq!(fs::read_to_string(q.join("shared")).unwrap(), "second");
+        assert!(!repo.root.join(".git/MERGE_HEAD").exists());
+        assert!(cleanup(&repo.root, &repo.data, &b).await.is_err());
+        assert!(q.is_dir());
+    }
+
+    #[tokio::test]
+    async fn late_edit_and_changed_branch_block_publication() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        fs::write(p.join("shared"), "before").unwrap();
+        assert_eq!(repo.publish(&r).await, Err(REVIEW));
+        repo.review(&mut r).await;
+        fs::write(p.join("shared"), "later").unwrap();
+        assert_eq!(repo.publish(&r).await, Err(REVIEW));
+        repo.review(&mut r).await;
+        Git::new(&repo.root)
+            .run(&["switch", "-c", "other"])
+            .await
+            .unwrap();
+        assert_eq!(repo.publish(&r).await, Err(CHANGED));
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "original\n"
+        );
+        r["path"] = json!(repo.root);
+        assert_eq!(resume(&repo.root, &repo.data, &r).await, Err(CHANGED));
+    }
+
+    #[tokio::test]
+    async fn dirty_source_ignored_artifacts_and_unsafe_files_are_preserved() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        fs::write(p.join(".env"), "example").unwrap();
+        assert_eq!(seal(&repo.root, &repo.data, &r).await, Err(UNSAFE));
+        fs::remove_file(p.join(".env")).unwrap();
+        symlink("shared", p.join("link")).unwrap();
+        assert_eq!(seal(&repo.root, &repo.data, &r).await, Err(UNSAFE));
+        fs::remove_file(p.join("link")).unwrap();
+        fs::write(p.join("ignored"), "keep").unwrap();
+        fs::remove_file(p.join("shared")).unwrap();
+        repo.review(&mut r).await;
+        fs::write(repo.root.join("untracked"), "user").unwrap();
+        assert_eq!(repo.publish(&r).await, Err(DIRTY));
+        assert_eq!(
+            prepare(&repo.root, &repo.data, &Uuid::new_v4().to_string()).await,
+            Err(DIRTY)
+        );
+        fs::remove_file(repo.root.join("untracked")).unwrap();
+        repo.publish(&r).await.unwrap();
+        assert!(!repo.root.join("shared").exists());
+        assert_eq!(cleanup(&repo.root, &repo.data, &r).await, Err(DIRTY));
+        assert_eq!(fs::read_to_string(p.join("ignored")).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn ignored_collisions_and_untrusted_filters_fail_closed() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        fs::write(p.join("new"), "agent").unwrap();
+        repo.review(&mut r).await;
+        fs::write(repo.root.join(".git/info/exclude"), "new\n").unwrap();
+        fs::write(repo.root.join("new"), "user").unwrap();
+        // The checkout's new file now also matches the changed ignore rules.
+        assert_eq!(repo.publish(&r).await, Err(REVIEW));
+        assert_eq!(fs::read_to_string(repo.root.join("new")).unwrap(), "user");
+        Git::new(&repo.root)
+            .run(&["config", "filter.example.clean", "touch ran"])
+            .await
+            .unwrap();
+        assert_eq!(seal(&repo.root, &repo.data, &r).await, Err(UNSAFE));
+        assert!(!p.join("ran").exists());
+    }
+
+    #[tokio::test]
+    async fn branch_locks_and_source_only_ignore_rules_guard_local_files() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        fs::write(p.join("new"), "edit").unwrap();
+        repo.review(&mut r).await;
+        let lock = repo.root.join(".git/refs/heads/main.lock");
+        fs::write(&lock, "").unwrap();
+        assert_eq!(repo.publish(&r).await, Err(DIRTY));
+        assert!(!repo.root.join("new").exists());
+        fs::remove_file(lock).unwrap();
+        let source = Git::new(&repo.root);
+        fs::write(repo.root.join(".gitignore"), "ignored\nnew\n").unwrap();
+        source.run(&["add", ".gitignore"]).await.unwrap();
+        source
+            .run(&["commit", "-qm", "new local exclusion"])
+            .await
+            .unwrap();
+        fs::write(repo.root.join("new"), "local ignored").unwrap();
+        assert_eq!(repo.publish(&r).await, Err(DIRTY));
+        assert_eq!(
+            fs::read_to_string(repo.root.join("new")).unwrap(),
+            "local ignored"
+        );
+        assert_eq!(fs::read_to_string(p.join("new")).unwrap(), "edit");
+    }
+
+    #[tokio::test]
+    async fn unchanged_review_makes_no_commit_and_preserves_late_extra_files() {
+        let repo = Repo::new().await;
+        let (mut r, p) = repo.start().await;
+        repo.review(&mut r).await;
+        let result = repo.publish(&r).await.unwrap();
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["head"], r["base"]);
+        fs::write(p.join("extra"), "manual change").unwrap();
+        assert_eq!(cleanup(&repo.root, &repo.data, &r).await, Err(CHANGED));
+        assert_eq!(
+            fs::read_to_string(p.join("extra")).unwrap(),
+            "manual change"
+        );
+    }
+}

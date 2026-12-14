@@ -266,6 +266,63 @@ loopback HTTP, public assets, SSE, CLI execution, workflow decisions and storage
 Node handles authentication and application routes over a private Unix socket.
 This server can use real accounts and write to the selected project.
 
+For read-only session browsing, backup and recovery, the [standalone Rust
+tool](crates/quorum-native) runs without Node.js. Install it with
+`cargo install --locked --path crates/quorum-native` and run
+`quorum-native serve ./rooms.json` on a snapshot or backup. Open the private
+URL printed in your terminal. For a standalone chat workspace, use
+`quorum-native run ./native-data ./project` with a new data directory and an
+existing, separate project folder. The [native development build](docs/rust-migration.md)
+reuses the standard sidebar, search, Markdown, composer and inspector layout.
+Open additional projects from the sidebar on macOS, or pass one
+`--project ./second` argument per extra folder at launch. Use disjoint folders.
+The first project keeps its original store. Each additional project has
+its own sessions, media, permissions and running jobs. The app includes session editing,
+automatic planning, sequenced CLI turns, cancellation, retry, image and
+video attachments, inter-session requests, Git inspection, per-file undo and redo, and local Blender
+and Unity MCP diagnostics. Use `quorum-native bundle ./native-data/native-rooms.json ./export`
+to copy a snapshot with its referenced media into a new folder.
+Select the agent indicators in the sidebar to install missing CLIs and sign in. Installation
+runs the provider's current installer after confirmation and can change home
+and shell settings. Create named Codex and Claude profiles to separate CLI
+configurations. Antigravity uses the default account. Retries keep the original
+selection. Removing a profile preserves its CLI files.
+
+Create a session with a preferred coordinator, or type directly in the composer.
+Use **⌘K / Ctrl+K** to find conversations and attachments. The inspector shows
+task results, Git diffs, tracked source text, session media and the team roster.
+Model and token totals depend on what each CLI reports. Run `npm ci` before
+building to include Markdown support. Cargo-only builds use plain text instead.
+Run `npm run test:rust:ui` with Chrome available to exercise the interface.
+
+The native composer defaults to **자동 배정**. A longer, multi-part or edit
+request can trigger a plan and a separate review. Independent read steps can
+overlap across providers. Mention multiple agents to set their order explicitly.
+Open **읽기 전용** and select **이번 요청 편집 허용** to grant edits for one request. The additional Git checkbox
+runs the request in its own worktree and authorizes a local commit and merge
+after review. This requires a clean Git root on a branch. Conflicts retain the
+worktree. Retry with the same permissions to resume. No changes are pushed.
+
+On edit-enabled projects, **⌘J / Ctrl+J** opens a noninteractive shell drawer.
+Commands run as your local user. Open **프리뷰 → 개발 서버** to preview a
+loopback server in an isolated frame. **설정 → 예약 작업 · 자동 배정** lets you
+inspect routing history, change automatic assignment and set read-only Codex
+or Claude schedules. Keep the project open for schedules to run. Missed
+runs are skipped on restart.
+
+Use **MCP → 사용자 MCP** to register trusted local stdio programs or
+credential-free Streamable HTTP servers. Remote URLs require HTTPS.
+Diagnostics launch the selected program or contact the service. Keep secrets
+out of arguments and URLs. **리모트** shares a session using Tailscale Serve
+or, after explicit confirmation, a public Cloudflare or ngrok tunnel.
+A device needs a pairing code. Optional questions use the host's default
+CLI accounts and can consume quota. Only one tunnel may run at a time.
+
+Check installed CLI accounts with `npm run smoke:rust -- --accounts`.
+The optional `npm run smoke:rust -- --live` also sends a short request to each
+connected provider in its own empty project. It can consume real quota.
+See the [standalone guide](docs/rust-migration.md) for limits and test coverage.
+
 For a persistent Rust-backed installation, build with `npm run build:rust`
 and launch with `npm run start:rust`. This uses the regular port, data
 directory and login scope. Follow the [release checklist](docs/project-release.md)

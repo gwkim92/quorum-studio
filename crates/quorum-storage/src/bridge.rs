@@ -170,3 +170,27 @@ impl StorageV1 {
         self.mirror = None;
     }
 }
+
+#[derive(Default)]
+#[napi]
+pub struct AuthV1 {
+    codes: crate::auth::Codes,
+}
+
+#[napi]
+impl AuthV1 {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[napi]
+    pub fn decide(&mut self, request: String) -> String {
+        // Errors are denials, never include auth input in a diagnostic.
+        serde_json::from_str(&request)
+            .ok()
+            .and_then(|input| self.codes.run(&input))
+            .unwrap_or(Value::Null)
+            .to_string()
+    }
+}

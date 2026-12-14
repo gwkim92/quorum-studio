@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { usesCoordinator } from '../lib/auto-mode.js';
 import { autoActions, autoOffer, checkDecision, createCollaboration, decisionInstructions, parseDecision, stripInternalTags } from '../lib/collaboration.js';
-import { openStore } from '../lib/store.js';
+import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
 import { composeStage } from '../public/layout-rules.js';
 
 const safety = '이 실행은 승인받은 범위의 로컬 작업입니다. 외부 전송, 커밋, 푸시, 배포는 별도 요청이 있을 때 진행합니다.';
@@ -42,6 +42,7 @@ function makeRoom(store, id, extra = {}) {
 function fake(args, decide, { others } = {}) {
   const calls = [];
   const app = createCollaboration({
+    workflow,
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
       calls.push({ agent, ...options });
@@ -488,6 +489,7 @@ test('판단 뒤 쓰기로 넘어갈 때 같은 프로젝트의 진행 중 요�
   const held = new Promise(resolve => { hold = resolve; });
   const calls = [];
   const app = createCollaboration({
+    workflow,
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
       calls.push({ agent, ...options });
@@ -628,6 +630,7 @@ function streaming(args, chunks, final) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const app = createCollaboration({
+    workflow,
     ...args, snapshot: async () => ({ kind: 'not-git' }),
     publish(room) { published.push(room.messages.map(item => ({ id: item.id, text: item.text, pending: Boolean(item.pending) }))); },
     async provider(agent, options) {
@@ -727,6 +730,7 @@ test('프로젝트 사용 중 안내로 끝날 때도 판단 메시지를 지운
   let hold;
   const held = new Promise(resolve => { hold = resolve; });
   const app = createCollaboration({
+    workflow,
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     async provider(agent, options) {
       if (options.request?.includes('오래')) { await held; return options.writable ? '완료\nHABLYU_RESULT done' : '답'; }
@@ -748,6 +752,7 @@ test('판단 턴을 중단하면 다른 턴처럼 쓰던 글과 중단 표시를
   let started;
   const ready = new Promise(resolve => { started = resolve; });
   const app = createCollaboration({
+    workflow,
     ...args, publish() {}, snapshot: async () => ({ kind: 'not-git' }),
     provider(agent, options) {
       options.onText('{"action":"answer","message":"쓰던 답');

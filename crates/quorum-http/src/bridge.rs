@@ -1,7 +1,7 @@
 use crate::{
     Server, assets,
     events::{Events, MEDIA_TYPE},
-    ingress,
+    ingress, media,
 };
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -18,8 +18,8 @@ use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
-type Reply = Response<UnsyncBoxBody<Bytes, BoxError>>;
+pub(super) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub(super) type Reply = Response<UnsyncBoxBody<Bytes, BoxError>>;
 const RUST: HeaderValue = HeaderValue::from_static("rust");
 const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
 const MAX_REQUEST: usize = 9 * 1024 * 1024;
@@ -30,6 +30,7 @@ fn full(response: Response<Full<Bytes>>) -> Reply {
 
 fn error(status: StatusCode) -> Reply {
     let message = match status {
+        StatusCode::NOT_FOUND => "첨부 파일을 찾을 수 없습니다.",
         StatusCode::PAYLOAD_TOO_LARGE => "요청이 너무 큽니다.",
         StatusCode::REQUEST_TIMEOUT => "요청 시간이 초과되었습니다.",
         StatusCode::SERVICE_UNAVAILABLE => "잠시 후 다시 시도해 주세요.",
@@ -146,9 +147,18 @@ async fn forward(req: Request<Full<Bytes>>, server: &Server) -> Result<Reply, St
     let driver = Driver(tokio::spawn(async move {
         let _ = connection.await;
     }));
+    let uri = req.uri().clone();
+    let range = req.headers().get(hyper::header::RANGE).cloned();
+    let multi = req.headers().get_all(hyper::header::RANGE).iter().count() > 1;
     let response = sender.send_request(req).await.map_err(|_| BAD_GATEWAY)?;
     let (mut parts, source) = response.into_parts();
     remove_hop_headers(&mut parts.headers);
+    if let Some(grant) = parts.headers.remove(media::GRANT) {
+        let root = server.attachments.clone().ok_or(BAD_GATEWAY)?;
+        let result = media::send(root, uri.path(), grant, parts, range, multi).await;
+        drop(driver);
+        return result;
+    }
     let events = if parts
         .headers
         .get(CONTENT_TYPE)
@@ -218,6 +228,7 @@ async fn route(request: Request<Incoming>, server: &Server) -> Result<Reply, Sta
     }
     let data = data.to_bytes();
     remove_hop_headers(&mut parts.headers);
+    parts.headers.remove(media::GRANT);
     parts
         .headers
         .insert(CONTENT_LENGTH, HeaderValue::from(data.len()));

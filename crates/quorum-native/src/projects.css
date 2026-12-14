@@ -1,0 +1,14 @@
+#native-add-project {
+  color:var(--accent-ink); background:transparent; padding:5px 0;
+  font-size:var(--text-min); margin-left:auto;
+}
+#native-add-project:hover {text-decoration:underline}
+.native-other-projects {display:grid;min-width:0;gap:6px}
+.native-other-projects .project-group {min-width:0}
+.native-switch-project .session-time {margin-left:auto;white-space:nowrap}
+.native-switch-project.is-running .session-time {color:var(--accent-ink)}
+#native-add-project, .native-ready #open-project-board {border:0}
+.native-other-projects .native-fold-project {width:18px;height:26px}
+.native-other-projects .native-fold-project + .native-switch-project {padding-left:1px}
+.native-switch-project .session-time {max-width:48%;overflow:hidden;text-overflow:ellipsis}
+.native-other-projects .project-sessions {min-width:0}

@@ -84,7 +84,12 @@ async function start(t) {
     for (let i = 0; i < 100; i++) {
       const socket = createConnection({ host: '127.0.0.1', port: Number(new URL(base).port) });
       try { await once(socket, 'connect'); }
-      catch (error) { assert.equal(error.code, 'ECONNREFUSED'); return; }
+      catch (error) {
+        if (error.code === 'ECONNREFUSED') return;
+        // Termination can reset a connection accepted during shutdown.
+        // Keep probing until a fresh connection is actually refused.
+        if (error.code !== 'ECONNRESET') throw error;
+      }
       finally { socket.destroy(); }
       await delay(25);
     }
@@ -187,7 +192,11 @@ test('Rust HTTP가 인증·출처·프록시 구분을 유지하고 읽기 표�
 });
 
 test('모의 리모트 화면은 페어링 쿠키가 필요하고 기기 해제 즉시 접근이 차단된다', { timeout: 20_000 }, async t => {
-  const { request, json, stop } = await start(t);
+  const { request, json, room, stop } = await start(t);
+  const image = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  const { url } = await json((await room()) + '/attachments', 201, {
+    body: { name: 'mobile.png', mimeType: 'image/png', dataBase64: image.toString('base64') },
+  });
   // Only the loopback child is contacted. The custom proxy probe is disabled.
   const origin = 'https://remote.example.invalid';
   await json('/api/remote/enable', 200, { body: { provider: 'custom', customUrl: origin, preventSleep: false } });
@@ -196,6 +205,7 @@ test('모의 리모트 화면은 페어링 쿠키가 필요하고 기기 해제 
   const locked = await request('/', 401, { auth: false, headers });
   assert.equal(locked.headers.has('x-quorum-asset'), false);
   assert.equal((await json('/api/rooms', 401, { headers })).authRequired, true);
+  await request(url, 401, { auth: false, headers });
   const pair = await request('/pair?code=' + encodeURIComponent(code), 302, { auth: false, headers, redirect: 'manual' });
   assert.equal(pair.headers.get('location'), '/');
   const cookie = pair.headers.get('set-cookie');
@@ -204,8 +214,15 @@ test('모의 리모트 화면은 페어링 쿠키가 필요하고 기기 해제 
   headers.cookie = cookie.split(';')[0];
   await request('/api/rooms', 200, { auth: false, headers });
   await request('/api/protocol', 403, { auth: false, headers: { ...headers, origin }, body: {} });
+  const media = await request(url, 200, { auth: false, headers });
+  assert.equal(media.headers.get('x-quorum-media'), 'rust');
+  assert.ok(Buffer.from(await media.arrayBuffer()).equals(image));
+  const pending = await json('/api/remote/pair-code', 201, { body: { label: '대기 기기' } });
   await json('/api/remote/devices/revoke', 200, { body: { all: true } });
+  await request('/pair?code=' + encodeURIComponent(pending.code), 401, { auth: false, headers, redirect: 'manual' });
   await request('/api/rooms', 401, { auth: false, headers });
+  const revoked = await request(url, 401, { auth: false, headers });
+  assert.equal(revoked.headers.has('x-quorum-media'), false);
   await stop();
 });
 
@@ -269,11 +286,27 @@ test('Rust HTTP가 첨부 파일과 영상의 부분 요청을 유지하고 호�
     body: { name: '화면.png', mimeType: 'image/png', dataBase64: image.toString('base64') },
   });
   await request(url, 401, { auth: false });
-  assert.ok(Buffer.from(await (await request(url)).arrayBuffer()).equals(image));
+  const picture = await request(url, 200, { headers: { range: 'bytes=8-12', 'x-quorum-attachment': 'untrusted' } });
+  assert.equal(picture.headers.get('x-quorum-media'), 'rust');
+  assert.equal(picture.headers.has('x-quorum-attachment'), false);
+  assert.equal(picture.headers.get('content-type'), 'image/png');
+  assert.equal(picture.headers.get('cache-control'), 'no-store');
+  assert.ok(Buffer.from(await picture.arrayBuffer()).equals(image));
   const file = 'a'.repeat(36) + '.mp4';
   const movie = Buffer.from('000000106674797069736f6d00000000', 'hex');
   writeFileSync(join(data, 'attachments', path.split('/').at(-1), file), movie, { flag: 'wx' });
   const clip = path + '/attachments/' + file;
+  const denied = await request(clip, 401, { auth: false, headers: { 'x-quorum-attachment': 'untrusted' } });
+  assert.equal(denied.headers.has('x-quorum-media'), false);
+  const full = await request(clip);
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+  assert.equal(full.headers.get('x-quorum-media'), 'rust');
+  assert.ok(Buffer.from(await full.arrayBuffer()).equals(movie));
+  for (const [range, start, end] of [['bytes=-5',11,16], ['BYTES=3-',3,16], ['bytes=14-99',14,16], ['bytes=0-0',0,1]]) {
+    const res = await request(clip, 206, { headers: { range } });
+    assert.equal(res.headers.get('content-range'), 'bytes ' + start + '-' + (end - 1) + '/16');
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(movie.subarray(start,end)));
+  }
   const part = await request(clip, 206, { headers: { range: 'bytes=4-11' } });
   assert.equal(part.headers.get('content-type'), 'video/mp4');
   assert.equal(part.headers.get('content-range'), 'bytes 4-11/16');
@@ -281,5 +314,42 @@ test('Rust HTTP가 첨부 파일과 영상의 부분 요청을 유지하고 호�
   assert.equal(await part.text(), 'ftypisom');
   const invalid = await request(clip, 416, { headers: { range: 'bytes=100-' } });
   assert.equal(invalid.headers.get('content-range'), 'bytes */16');
+  assert.equal(await invalid.text(), '');
+  for (const range of ['items=0-1', 'bytes=0-1,4-5', 'bytes=-0', 'bytes=5-4']) {
+    const res = await request(clip, 416, { headers: { range } });
+    assert.equal(res.headers.get('x-quorum-media'), 'rust');
+    assert.equal(await res.text(), '');
+  }
+  const large = Buffer.concat([movie, randomBytes(2 * 1024 * 1024)]);
+  writeFileSync(join(data, 'attachments', path.split('/').at(-1), file), large);
+  const segment = await request(clip, 206, { headers: { range: 'bytes=65534-500000' } });
+  assert.ok(Buffer.from(await segment.arrayBuffer()).equals(large.subarray(65534,500001)));
+  await Promise.all([0, 63000, 78945, 1000100, 1800000].map(async start => {
+    const end = start + 180000;
+    const res = await request(clip, 206, { headers: { range: 'bytes=' + start + '-' + end } });
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(large.subarray(start, end + 1)));
+  }));
+  const reader = (await request(clip)).body.getReader();
+  await reader.read();
+  await reader.cancel();
+  assert.ok(Buffer.from(await (await request(clip)).arrayBuffer()).equals(large));
   await stop('SIGKILL');
+});
+
+test('Rust 세션 API는 잘못된 경로와 실행 옵션을 거부하고 기존 세션 상태를 유지한다', { timeout: 20_000 }, async t => {
+  const { room, request, json, stop } = await start(t);
+  const path = await room();
+  const before = await json(path);
+  const id = 'a'.repeat(36);
+  for (const action of ['message', 'delete', 'stop', 'settings', 'retry-task', 'approve-plan']) {
+    await request(path + '/' + action + '/' + id, 404, { body: { text: 'invalid', name: 'invalid' } });
+  }
+  for (const fields of [{ mode: 'other' }, { taskId: 1 }, { fromRoom: true },
+    { computerUse: 'on' }, { mode: 'work', worktree: '/tmp' }, { mode: 'consensus', computerUse: true }]) {
+    await request(path + '/message', 400, { body: { text: '잘못된 요청', ...fields } });
+  }
+  await request(path + '/approve-plan', 409, { body: { planId: id, tasks: [] } });
+  const after = await json(path);
+  for (const field of ['id', 'name', 'tasks', 'messages', 'run', 'plan']) assert.deepEqual(after[field], before[field]);
+  await stop();
 });

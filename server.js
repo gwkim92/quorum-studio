@@ -1,3 +1,5 @@
+import { installToolRuntime } from './lib/tool-runtime.js';
+import { nodeSession, messageErrors, messageFacts } from './lib/session-policy.js';
 import { createServer } from 'node:http';
 import { blenderPreview, openBlenderPreview } from './lib/blender-preview.js';
 import { archiveMessageImages, recoverMessageImage, openVideo } from './lib/message-images.js';
@@ -8,7 +10,7 @@ import { checkTransferApproval, previewTransfer, saveTransfer } from './lib/proj
 import { inspectProject, projectBoard, saveProjectBrief } from './lib/project-board.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { constants, existsSync, readFileSync } from 'node:fs';
 import { lock, release } from './lib/lock.js';
 import { open, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -87,7 +89,9 @@ async function launchOptions() {
   }
   return { provider: runProvider, openStore };
 }
-const { provider: executeProvider, workflow, openStore: openRoomStore, httpExecutable } = await launchOptions();
+const { provider: executeProvider, workflow, openStore: openRoomStore, createAuthPolicy, httpExecutable, toolRuntime } = await launchOptions();
+if (toolRuntime) installToolRuntime(toolRuntime);
+const sessionPolicy = workflow?.session ?? nodeSession;
 const dataDir = resolve(process.env.QUORUM_DATA_DIR || process.env.HABLYU_DATA_DIR || join(root, '.data'));
 const emptyWorkspace = join(dataDir, 'conversation');
 const attachmentsRoot = join(dataDir, 'attachments');
@@ -97,7 +101,7 @@ await mkdir(attachmentsRoot, { recursive: true, mode: 0o700 });
 // 화면 인증과 프로젝트 .mcp.json 승인은 데이터 폴더가 아닌 보호 폴더에 둡니다(데이터 폴더가 작업 폴더 안에 있을 수 있음).
 // 대화상자를 띄우지 못했을 때 화면이 안내할 명령입니다. 사용자가 자기 터미널에서 직접 실행해야 코드가 나옵니다.
 const connectTerminalCommand = connectCodeCommand({ cliPath: join(root, 'scripts', 'cli.js'), dataDir, defaultDataDir: join(root, '.data'), authDir: process.env.QUORUM_AUTH_DIR });
-const localAuth = openLocalAuth({ dataDir, terminalCommand: connectTerminalCommand });
+const localAuth = openLocalAuth({ dataDir, authPolicy: createAuthPolicy?.(), terminalCommand: connectTerminalCommand });
 // 페어링된 원격 기기가 이 Mac에서 명령이 실행될 수 있는 요청을 할 때 Mac 화면의 허용을 받습니다(로컬 화면 요청은 해당 없음).
 const remoteStepUp = createRemoteStepUp();
 const projectMcpApprovals = openProjectMcpApprovals({ file: localAuth.paths.projectMcpFile });
@@ -1161,17 +1165,11 @@ server.on('request', async (req, res) => {
       return json(res, 201, room);
     }
 
-    const route = /^\/api\/rooms\/([a-z0-9-]+)(?:\/(events|message|mail|stop|steer|settings|approve-plan|dismiss-plan|retry-task|resolve-task|ack-failure|retry-message|mcp-permission|mcp-allowed|project-mcp|reset-session|git-info|diff|delete|files|restore-file|rollback|restore-step|worktree-merge|worktree-remove|git-workflow|git-commit|git-pr|decisions|consensus-decide|memory|markdown-memory|external-sessions|adopt-session|automations|rules|compact|tree|file|symbols|diagnostics|daemons|artifacts|attachments|terminal)(?:\/(stop|delete|toggle|[a-f0-9-]{36}(?:\.(?:png|jpg|jpeg|webp|gif|mp4|m4v|mov|webm))?)(?:\/(trigger))?)?)?$/i.exec(url.pathname);
+    const route = sessionPolicy.route({ path: url.pathname });
     if (!route) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    const room = store.data.rooms.find(item => item.id === route[1]);
+    const [roomId, action, subAction, subLeaf] = route;
+    const room = store.data.rooms.find(item => item.id === roomId);
     if (!room) throw errorWith(404, '이 채팅방을 찾을 수 없습니다.');
-    const action = route[2];
-    const subAction = route[3];
-    const subLeaf = route[4];
-    if (subLeaf && (action !== 'automations' || subLeaf !== 'trigger')) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    if (subAction === 'stop' && action !== 'daemons') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    if (subAction === 'delete' && !['artifacts', 'automations'].includes(action)) throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
-    if (subAction === 'toggle' && action !== 'automations') throw errorWith(404, '요청한 화면을 찾을 수 없습니다.');
     if (action === 'attachments' && subAction && /\.(?:mp4|m4v|mov|webm)$/iu.test(subAction)) {
       if (req.method !== 'GET') throw errorWith(405, '지원하지 않는 요청입니다.');
       const lookup = () => openVideo(attachmentsRoot,room,subAction).catch(() => null);
@@ -1180,6 +1178,7 @@ server.on('request', async (req, res) => {
         clip = await lookup();
       }
       if (!clip) throw errorWith(404, '첨부 영상을 찾을 수 없습니다.');
+      if (rustHttp) return await rustHttp.attachment(res, clip.handle, room.id, subAction, clip.mime);
       streamVideo(clip.handle,req,res,clip.mime,clip.size);
       return;
     }
@@ -1189,7 +1188,8 @@ server.on('request', async (req, res) => {
       if (req.method !== 'GET' || action !== 'attachments') throw errorWith(405, '지원하지 않는 요청입니다.');
       const ext = attachmentFile.split('.').at(-1).toLowerCase();
       const mime = imageMimeFromExt[ext];
-      const openAttachment = () => open(join(attachmentsRoot, room.id, attachmentFile)).catch(() => null);
+      const openAttachment = () => open(join(attachmentsRoot, room.id, attachmentFile),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
       let file = await openAttachment();
       if (!file && mime && await recoverMessageImage(attachmentsRoot, room, url.searchParams.get('runId'), attachmentFile).catch(() => false)) {
         file = await openAttachment();
@@ -1198,6 +1198,7 @@ server.on('request', async (req, res) => {
         if (file) await file.close().catch(() => {});
         throw errorWith(404, '첨부 이미지를 찾을 수 없습니다.');
       }
+      if (rustHttp) return await rustHttp.attachment(res, file, room.id, attachmentFile, mime);
       streamFileHandle(file, res, mime);
       return;
     }
@@ -1465,16 +1466,10 @@ server.on('request', async (req, res) => {
     }
 
     if (req.method === 'POST' && action === 'message') {
-      const { text, mode = 'auto', preset, taskId, fromRoom, computerUse, worktree, attachments } = await body(req);
-      if (!['auto', 'discuss', 'plan', 'work', 'team', 'consensus', 'ship', 'heal-ci'].includes(mode)) throw errorWith(400, '지원하지 않는 실행 요청입니다.');
-      if (preset !== undefined && !consensusPresetIds.includes(preset)) throw errorWith(400, '합의 검증 프리셋을 확인하세요.');
-      if (preset !== undefined && mode !== 'consensus' && mode !== 'auto') throw errorWith(400, '프리셋은 정족수 합의 실행에서만 사용할 수 있습니다.');
-      if (taskId != null && (typeof taskId !== 'string' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
-      if (fromRoom !== undefined && (typeof fromRoom !== 'boolean' || !taskId)) throw errorWith(400, '작업 세션을 선택하세요.');
-      if (computerUse !== undefined && typeof computerUse !== 'boolean') throw errorWith(400, '컴퓨터 사용 선택을 확인하세요.');
-      if (worktree !== undefined && (mode !== 'team' || taskId)) throw errorWith(400, '작업 사본을 지정하려면 공용 채팅에서 협업 작업을 선택하세요.');
-      if (mode === 'consensus' && taskId) throw errorWith(400, '정족수 합의 검증은 공용 채팅에서 시작하세요.');
-      if (mode === 'consensus' && computerUse) throw errorWith(400, '정족수 합의 검증에서는 컴퓨터 사용을 켤 수 없습니다.');
+      const input = await body(req);
+      const denial = sessionPolicy.message(messageFacts(input, consensusPresetIds));
+      if (denial) throw errorWith(400, messageErrors[denial]);
+      const { text, mode = 'auto', preset, taskId, fromRoom, computerUse, worktree, attachments } = input;
       if (computerUse === true && !room.computerUse) await requireStepUp(remoteDevice, 'computerUse');
       let resolvedAttachments;
       let attachmentDir;
@@ -1524,12 +1519,17 @@ server.on('request', async (req, res) => {
       const auto = effectiveMode === 'auto';
       const mentions = typeof effectiveText === 'string' && !taskId ? recipients(effectiveText) : [];
       // 자동 방식은 진행자 LLM이 먼저 의도(이어가기 resume 포함)를 판단하도록 정규식 선점을 건너뜁니다.
-      if (auto && usesCoordinator(room, { taskId, computerUse: effectiveComputerUse, mentioned: mentions })) {
+      const entry = sessionPolicy.entry ? sessionPolicy.entry({
+        mode: effectiveMode, task: Boolean(taskId), demo: Boolean(room.demo), mentions: mentions.length,
+        teamReply: Boolean(room.run?.mode === 'team' && room.run.awaitingReply), computer: effectiveComputerUse,
+      }) : auto && usesCoordinator(room, { taskId, mentioned: mentions }) ? 'coordinator'
+        : !effectiveComputerUse && !taskId && (effectiveMode === 'discuss' || auto) ? 'continuation' : 'direct';
+      if (entry === 'coordinator') {
         const runId = collaboration.start(room, { text: effectiveText, directMail: isDirectLocal && !taskId, mode: 'auto', requestedMode: 'auto', computerUse: effectiveComputerUse, attachments: resolvedAttachments, attachmentDir });
         return json(res, 202, { runId, mode: 'auto', requestedMode: 'auto' });
       }
       // 명시적 논의 모드나 직접 지목 등 진행자 판단 턴을 거치지 않는 경로에서만 정규식 이어가기를 확인합니다.
-      const followup = !effectiveComputerUse && !taskId && (effectiveMode === 'discuss' || auto) ? resolveContinuation(room, effectiveText) : null;
+      const followup = entry === 'continuation' ? resolveContinuation(room, effectiveText, sessionPolicy) : null;
       const autoInfo = auto ? { requestedMode: 'auto', autoReason: 'continuation' } : {};
       if (followup && (effectiveMode === 'discuss' || writeBlocked(effectiveText))) followup.mode = 'discuss';
       if (followup) {
@@ -1980,7 +1980,7 @@ server.on('request', async (req, res) => {
 
 const rustHttp = httpExecutable
   ? await (await import('./lib/rust-http.js')).startRustHttp({
-      executable: httpExecutable, port, staticFiles, versionedIndexHtml, proxyHeaderNames,
+      executable: httpExecutable, attachmentsRoot, port, staticFiles, versionedIndexHtml, proxyHeaderNames,
       onLost() {
         console.error('Rust HTTP 서버 연결이 종료됐습니다.');
         process.exitCode = 1;
@@ -2011,7 +2011,7 @@ server.listen(...listenArgs, async () => {
     // QUORUM_REMOTE_PROXY_CHECK_BASE: 시험에서 직접 입력 주소 확인 요청을 로컬 가짜 프록시로 보내거나('http://127.0.0.1:…') 끄는('off') 값입니다.
     const proxyCheckBase = process.env.QUORUM_REMOTE_PROXY_CHECK_BASE || '';
     remote = createRemoteAccess({
-      dataDir,
+      dataDir, authPolicy: createAuthPolicy?.(),
       port: httpPort(),
       ...(proxyCheckBase && {
         proxyCheckImpl: proxyCheckBase === 'off' ? async () => {} : async url => {
@@ -2067,7 +2067,7 @@ server.listen(...listenArgs, async () => {
       onNotify: ev => notifier.notify(ev),
     });
     followups = createFollowupQueue({
-      store, collaboration, publish: broadcast, checkWorkspace,
+      sessionPolicy, store, collaboration, publish: broadcast, checkWorkspace,
       profiles: room => enabledAgentsOf(room).map(id => [id, accounts.runtime(id).profile]),
       disabled: process.env.QUORUM_NO_AUTOMATIONS === '1',
     });

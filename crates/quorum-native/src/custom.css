@@ -1,0 +1,15 @@
+.native-custom > div:first-child,
+.native-custom article > section { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.native-custom article, .native-custom form { padding:14px 0; border-top:1px solid var(--line); margin-top:14px }
+.native-custom article > section { font-size:14px; overflow-wrap:anywhere }
+.native-custom article span { color:var(--muted); font-size:13px; flex-shrink:0 }
+.native-custom article code { display:block; overflow-wrap:anywhere; font-size:12px; margin:8px 0 12px; color:var(--muted) }
+.native-custom label { display:block; font-size:14px; margin:12px 0 }
+.native-custom h3 { font-size:16px; margin:0 }
+.native-custom input:not([type=checkbox]), .native-custom select, .native-custom textarea {
+  display:block; padding:10px; border:1px solid var(--line); background:var(--paper);
+  color:var(--ink); border-radius:8px; width:100%; margin-top:6px; font-size:14px;
+}
+.native-custom p { margin:12px 0; line-height:1.5; overflow-wrap:anywhere }
+.native-custom [role=status]:not(:empty) { position:sticky; bottom:0; margin:0; padding:12px 0; color:var(--ink); background:var(--paper) }
+.native-custom label[hidden] { display:none }

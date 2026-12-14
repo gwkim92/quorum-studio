@@ -6,6 +6,7 @@ mod assets;
 mod bridge;
 mod events;
 mod ingress;
+mod media;
 
 use assets::{Asset, Assets};
 use hyper::{header::HeaderValue, server::conn::http1, service::service_fn};
@@ -35,6 +36,7 @@ struct Launch {
     secret: String,
     proxy_headers: Vec<String>,
     assets: Vec<Asset>,
+    attachments_root: Option<PathBuf>,
 }
 
 struct Server {
@@ -43,6 +45,7 @@ struct Server {
     port: u16,
     proxy_headers: Vec<String>,
     assets: Assets,
+    attachments: Option<Arc<std::fs::File>>,
     uploads: Semaphore,
 }
 
@@ -158,6 +161,7 @@ async fn run() -> Result<()> {
         port,
         secret,
         assets: Assets::load(config.assets)?,
+        attachments: config.attachments_root.map(media::root).transpose()?,
         proxy_headers: config.proxy_headers,
         uploads: Semaphore::new(6),
     });

@@ -1,0 +1,16 @@
+.native-ready #workspace-hub-dialog { width:min(640px,94vw) }
+.native-ready #workspace-hub-title { overflow-wrap:anywhere }
+.native-ready #workspace-hub-dialog .field-hint { margin:3px 0; font-size:12px; line-height:1.6 }
+.native-ready #workspace-hub-dialog .automation-row { flex-wrap:wrap; font-size:13px }
+.native-ready #workspace-hub-dialog .automation-info { min-width:min(100%,215px); overflow-wrap:anywhere }
+.native-ready #workspace-hub-dialog details.automation-info { display:block }
+.native-ready #workspace-hub-dialog .automation-actions { flex-wrap:wrap; margin-left:auto; max-width:100% }
+.native-ready #workspace-hub-dialog summary { cursor:pointer; font-weight:600 }
+.native-ready #workspace-hub-dialog .checkbox-field { align-items:flex-start; line-height:1.55; font-size:13px }
+.native-ready #workspace-hub-dialog .checkbox-field input { flex:none; margin-top:3px }
+.native-schedule-prompt { white-space:pre-wrap; max-height:10rem; overflow:auto }
+.native-routing-rows:not(:empty) { display:grid; gap:8px; margin-top:16px; padding-top:12px; border-top:1px solid var(--line); font-size:13px; overflow-wrap:anywhere }
+.native-routing-rows p { margin:0 }
+@media(max-width:520px) {
+  .native-ready #workspace-hub-dialog .mcp-form-row { grid-template-columns:minmax(0,1fr) }
+}

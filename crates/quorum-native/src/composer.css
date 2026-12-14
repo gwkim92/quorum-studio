@@ -1,0 +1,33 @@
+/* Share the shell's toolbar, popovers, responsive targets and focus states. */
+.native-ready .composer-area:has(#mention-popover:not([hidden])) { overflow:visible }
+.native-ready .composer-toolbar { flex-wrap:wrap }
+.native-ready .composer-target { max-width:100% }
+.native-ready .composer-target select { max-width:min(185px, 100%) }
+.native-ready .native-mail-choice {
+  display:grid; gap:6px; margin:4px 6px; border-top:1px solid var(--line); padding:10px 4px 4px;
+  color:var(--muted); font-size:12px; font-weight:600;
+}
+.native-ready .native-mail-choice select, .native-ready .permission-menu select {
+  width:100%; min-width:0; max-width:100%; padding:6px 9px; border:1px solid var(--line);
+  background:var(--surface-2); border-radius:8px; color:var(--ink); font-size:13px; text-overflow:ellipsis;
+}
+.native-ready .native-mail-choice select { padding-right:26px }
+.native-ready .permission-menu .permission-menu-title { font-size:12px }
+.native-ready .permission-menu .permission-menu-hint { margin:0 10px 6px; line-height:1.5 }
+.native-ready .permission-menu label { justify-content:start; line-height:1.5; white-space:normal }
+.native-ready .permission-menu input { flex:none; width:16px; height:16px; accent-color:var(--accent) }
+.native-ready .permission-menu, .native-ready .composer-tools { max-height:65dvh; overflow-y:auto }
+.native-ready .composer.native-mail #send:not([hidden]) { display:inline-grid }
+@media (max-width:620px) {
+  .native-ready .native-mail-choice select, .native-ready .permission-menu select { min-height:var(--touch-h-sub) }
+  .native-ready .composer.native-mail .composer-target .native-mail-kind { flex:0 1 98px }
+}
+/* A visible project sidebar leaves a narrow composer even above the mobile
+   breakpoint. Keep the menu inside the viewport when its button is near an edge. */
+@media (min-width:621px) {
+  .native-ready .permission-menu:popover-open { left:min(anchor(--permission-trigger left), calc(100vw - 310px)) }
+  .native-ready .composer-tools:popover-open { left:min(anchor(--composer-tools left), calc(100vw - 250px)) }
+}
+@media (min-width:621px) and (max-height:600px) {
+  .native-ready :is(.permission-menu,.composer-tools):popover-open { bottom:10px }
+}

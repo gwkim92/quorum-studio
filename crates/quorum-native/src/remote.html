@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Quorum · 원격 접속</title>
+  <link rel="stylesheet" href="/remote.css">
+  <script src="/remote.js" type="module"></script>
+</head>
+<body>
+  <header><strong>Quorum</strong><span>원격 접속</span><button id="logout" hidden>연결 해제</button></header>
+  <main>
+    <form id="pair">
+      <h1>공유한 세션 열기</h1>
+      <p>쿠우룸의 원격 접속 화면에 표시된 일회용 코드를 입력하세요.</p>
+      <label>기기 이름<input id="device" required maxlength="48" autocomplete="off" placeholder="예) 내 휴대폰"></label>
+      <label>연결 코드<input id="code" required maxlength="16" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX"></label>
+      <button type="submit">세션 연결</button>
+      <small>이 탭에서 최대 12시간 동안 연결됩니다.</small>
+    </form>
+    <section id="session" hidden>
+      <h1 id="name"></h1>
+      <p id="access"></p>
+      <section id="messages"></section>
+      <article id="partial" hidden></article>
+      <p id="progress" role="status"></p>
+    </section>
+    <p id="warning" role="alert"></p>
+  </main>
+  <form id="ask" hidden>
+    <textarea aria-label="질문" maxlength="8000" required rows="2" placeholder="이 세션에서 질문하기"></textarea>
+    <div>
+      <select aria-label="에이전트">
+        <option value="codex">Codex</option><option value="claude">Claude</option><option value="anti">Antigravity</option>
+      </select>
+      <button type="submit">보내기</button>
+    </div>
+  </form>
+</body>
+</html>

@@ -53,7 +53,13 @@ function workspace(scenario = '') {
       const log = join(cwd, 'calls.jsonl');
       const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
-        if (existsSync(log) && rows().some(row => row[field])) return;
+        // The fixture creates the file before its first write. While it is
+        // running, only parse complete JSONL records. Final reads stay strict.
+        if (existsSync(log)) {
+          const lines = readFileSync(log, 'utf8').split('\n');
+          lines.pop();
+          if (lines.some(line => JSON.parse(line)[field])) return;
+        }
         await delay(20);
       }
       assert.fail('test provider did not reach ' + field);

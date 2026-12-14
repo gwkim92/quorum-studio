@@ -1,0 +1,18 @@
+.native-share { max-width:560px; overflow-wrap:anywhere }
+.native-share section { margin-block:12px }
+.native-share section[hidden], .native-share [hidden] { display:none }
+.native-share select { width:100%; font:inherit; color:inherit; background:var(--paper); border:1px solid var(--line); border-radius:9px; padding:10px }
+.native-share label { display:flex; gap:6px; align-items:center; margin-top:14px; font-size:14px }
+.native-share a { font-size:14px; color:inherit }
+.native-share h3 { border-top:1px solid var(--line); padding-top:16px; margin-bottom:6px; font-size:15px }
+.native-share div { align-items:center; margin:8px 0 }
+.native-share span { flex:1 1 150px; font-size:13px }
+.native-share section section:first-of-type:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:16px; justify-content:center; padding:12px; border:1px solid var(--line); border-radius:14px }
+.native-share canvas { width:180px; max-width:100%; aspect-ratio:1; border-radius:6px }
+.native-share article { text-align:center }
+.native-share article strong { font:600 18px ui-monospace, monospace }
+.native-share p { margin-block:8px 12px; line-height:1.55 }
+.native-share .share-error { color:var(--danger, #c54838) }
+.native-share button { min-height:36px; margin:2px }
+.native-share article small { display:block; max-width:230px; font-size:13px; color:var(--muted); margin-bottom:6px }
+.native-share section > button { margin-right:6px }

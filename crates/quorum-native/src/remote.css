@@ -1,0 +1,33 @@
+:root { color-scheme:light dark; --paper:#faf9f6; --ink:#242520; --muted:#656861; --line:#dedfd7; --box:#fff; --accent:#1b654e; --warning:#a92b20 }
+@media(prefers-color-scheme:dark) {
+  :root { --paper:#161714; --ink:#f0f1e9; --muted:#b5b7ab; --line:#40423c; --box:#222420; --accent:#28735a; --warning:#ffab9f }
+}
+* { box-sizing:border-box }
+[hidden] { display:none }
+body { margin:auto; max-width:780px; display:flex; flex-direction:column; min-height:100dvh; color:var(--ink); background:var(--paper); font:16px/1.6 system-ui,sans-serif; overflow-wrap:anywhere }
+header { position:sticky; top:0; padding:14px 20px; display:flex; align-items:center; gap:12px; background:var(--paper); border-bottom:1px solid var(--line); z-index:1 }
+header strong { font-size:20px; letter-spacing:-.6px }
+header span,small,#progress,#access { color:var(--muted); font-size:14px }
+main { flex:1; padding:20px; min-width:0 }
+h1 { margin:0; font-size:23px; line-height:1.4; letter-spacing:-.6px }
+#pair { max-width:390px; margin:8vh auto 0; display:grid; gap:18px }
+#pair[hidden] { display:none }
+#pair p, #access { margin:0 0 12px; color:var(--muted) }
+#pair label { font-size:14px; font-weight:600 }
+button,input,textarea,select { font:inherit; color:inherit; background:var(--box); border-radius:12px; border:1px solid var(--line); padding:10px 14px; min-height:44px }
+input,textarea { width:100%; font-size:16px; margin-top:5px; font-weight:400 }
+#code { font-family:ui-monospace,monospace; letter-spacing:1px }
+button { cursor:pointer; font-weight:600 }
+button[type=submit] { background:var(--accent); color:white; border-color:transparent }
+button:disabled { opacity:.55 }
+#logout { margin-left:auto; padding:6px 10px; font-size:14px }
+#warning { color:var(--warning) }
+article,details { white-space:pre-wrap; padding:18px 0; border-top:1px solid var(--line); font-size:15px }
+article strong { display:block; font-size:14px; margin-bottom:5px; color:var(--muted) }
+article.user { background:var(--box); border:1px solid var(--line); border-radius:18px; padding:14px 18px; margin:14px 0 14px auto; max-width:92%; width:fit-content }
+figure { margin:10px 0 }
+img,video { display:block; max-width:100%; max-height:55vh; border-radius:10px }
+a { color:inherit; font-size:14px }
+#ask { position:sticky; bottom:0; background:var(--paper); border-top:1px solid var(--line); padding:8px 18px max(14px,env(safe-area-inset-bottom)) }
+#ask div { display:flex; justify-content:space-between; gap:12px }
+textarea { resize:vertical; max-height:30dvh }

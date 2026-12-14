@@ -52,5 +52,5 @@ export async function prepareRustDev(args = []) {
   });
   console.error('Quorum Rust development data', base);
   console.error('Resume with npm run dev:rust -- --resume', basename(base));
-  return { provider, workflow, openStore: storage.openStore, httpExecutable };
+  return { toolRuntime: executable, provider, workflow, openStore: storage.openStore, createAuthPolicy: storage.createAuthPolicy, httpExecutable };
 }

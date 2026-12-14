@@ -1,5 +1,6 @@
 //! Snapshot I/O stays relative to the opened directory, including the
 //! temporary file, rename, and directory sync. Only opaque error codes escape.
+#![forbid(unsafe_code)]
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, renameat};
@@ -58,16 +59,27 @@ fn regular(dir: &Dir, name: &OsStr) -> Result<u64> {
     u64::try_from(info.st_size).map_err(|_| "IO")
 }
 
-pub(crate) fn read(path: &Path) -> Result<String> {
+pub fn read(path: &Path) -> Result<String> {
+    read_bounded(path, u64::MAX)
+}
+
+pub fn read_bounded(path: &Path, limit: u64) -> Result<String> {
     let (dir, name) = parent(path)?;
-    regular(&dir, name)?;
+    if regular(&dir, name)? > limit {
+        return Err("TOO_LARGE");
+    }
     let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_RDONLY;
-    let mut file = File::from(openat(&dir, name, flags, Mode::empty()).map_err(code)?);
+    let file = File::from(openat(&dir, name, flags, Mode::empty()).map_err(code)?);
     if !file.metadata().map_err(io_code)?.is_file() {
         return Err("UNSAFE");
     }
     let mut text = String::new();
-    file.read_to_string(&mut text).map_err(io_code)?;
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(io_code)?;
+    if text.len() as u64 > limit {
+        return Err("TOO_LARGE");
+    }
     Ok(text)
 }
 
@@ -78,7 +90,7 @@ fn exclusive(dir: &Dir, name: &str) -> Result<File> {
         .map_err(code)
 }
 
-fn publish(dir: &Dir, name: &OsStr, text: &str, replace: bool) -> Result<()> {
+fn publish(dir: &Dir, name: &OsStr, text: &[u8], replace: bool) -> Result<()> {
     let space = fstatvfs(dir).map_err(code)?;
     let free = u128::from(space.blocks_available()) * u128::from(space.fragment_size());
     if free < text.len() as u128 + RESERVE {
@@ -88,7 +100,7 @@ fn publish(dir: &Dir, name: &OsStr, text: &str, replace: bool) -> Result<()> {
     let part = format!(".rooms-{}.part", Uuid::new_v4());
     let mut file = exclusive(dir, &part)?;
     let committed = (|| {
-        file.write_all(text.as_bytes()).map_err(io_code)?;
+        file.write_all(text).map_err(io_code)?;
         file.sync_all().map_err(io_code)?;
         if replace {
             renameat(dir, part.as_str(), dir, name).map_err(code)
@@ -105,15 +117,67 @@ fn publish(dir: &Dir, name: &OsStr, text: &str, replace: bool) -> Result<()> {
     fsync(dir).map_err(code)
 }
 
-pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+pub fn create_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    let (dir, name) = parent(path)?;
+    publish(&dir, name, data, false)
+}
+
+/// Open every component relative to the preceding directory. Never follow
+/// project links or traverse above the approved root when collecting results.
+pub fn media(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+    let mut dir = directory(root)?;
+    let mut parts = relative.components().peekable();
+    let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_NONBLOCK;
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err("UNSAFE");
+        };
+        if name.as_encoded_bytes().starts_with(b".") {
+            return Err("UNSAFE");
+        }
+        if parts.peek().is_some() {
+            dir = Dir::from_fd(
+                openat(&dir, name, flags | OFlag::O_DIRECTORY, Mode::empty()).map_err(code)?,
+            )
+            .map_err(code)?;
+            continue;
+        }
+        if regular(&dir, name)? > limit {
+            return Err("TOO_LARGE");
+        }
+        let file = File::from(openat(&dir, name, flags, Mode::empty()).map_err(code)?);
+        let info = file.metadata().map_err(io_code)?;
+        if !info.is_file() || info.nlink() != 1 {
+            return Err("UNSAFE");
+        }
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(io_code)?;
+        if bytes.len() as u64 > limit {
+            return Err("TOO_LARGE");
+        }
+        return Ok(bytes);
+    }
+    Err("UNSAFE")
+}
+
+pub fn create(path: &Path, text: &str) -> Result<()> {
+    let (dir, name) = parent(path)?;
+    publish(&dir, name, text.as_bytes(), false)
+}
+
+pub fn write(path: &Path, text: &str) -> Result<()> {
     let (dir, name) = parent(path)?;
     match regular(&dir, name) {
-        Ok(_) | Err("ENOENT") => publish(&dir, name, text, true),
+        Ok(_) | Err("ENOENT") => publish(&dir, name, text.as_bytes(), true),
         Err(error) => Err(error),
     }
 }
 
-pub(crate) fn preserve(dir: &Path) -> Result<()> {
+pub fn preserve(dir: &Path) -> Result<()> {
     let dir = directory(dir)?;
     regular(&dir, OsStr::new("rooms.json"))?;
     let name = format!("rooms.corrupt-{}.json", Uuid::new_v4());
@@ -133,7 +197,7 @@ fn check_empty(dir: &mut Dir, locked: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn restore(dir: &Path, text: &str) -> Result<()> {
+pub fn restore(dir: &Path, text: &str) -> Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -145,14 +209,14 @@ pub(crate) fn restore(dir: &Path, text: &str) -> Result<()> {
     let result = (|| {
         write!(lock, "{}:{}", std::process::id(), Uuid::new_v4()).map_err(io_code)?;
         check_empty(&mut dir, true)?;
-        publish(&dir, OsStr::new("rooms.json"), text, false)
+        publish(&dir, OsStr::new("rooms.json"), text.as_bytes(), false)
     })();
     unlinkat(&dir, "server.lock", NoRemoveDir).map_err(code)?;
     fsync(&dir).map_err(code)?;
     result
 }
 
-pub(crate) fn is_backup_name(name: &str) -> bool {
+pub fn is_backup_name(name: &str) -> bool {
     const FORMAT: &[u8] = b"####-##-##T##-##-##-###Z-";
     let Some(body) = name
         .strip_prefix("rooms-")
@@ -174,7 +238,7 @@ pub(crate) fn is_backup_name(name: &str) -> bool {
             .all(|c| matches!(c, b'a'..=b'f' | b'0'..=b'9' | b'-'))
 }
 
-pub(crate) fn list(dir: &Path) -> Result<Vec<(String, u64)>> {
+pub fn list(dir: &Path) -> Result<Vec<(String, u64)>> {
     let mut dir = match directory(dir) {
         Err("ENOENT") => return Ok(Vec::new()),
         other => other?,
@@ -199,7 +263,7 @@ pub(crate) fn list(dir: &Path) -> Result<Vec<(String, u64)>> {
     Ok(files)
 }
 
-pub(crate) fn remove(dir: &Path, name: &str) -> Result<()> {
+pub fn remove(dir: &Path, name: &str) -> Result<()> {
     if !is_backup_name(name) {
         return Err("UNSAFE");
     }
@@ -300,7 +364,7 @@ mod tests {
         assert_eq!(restore(&target, "second"), Err("NOT_EMPTY"));
         let opened = directory(&target).unwrap();
         assert_eq!(
-            publish(&opened, OsStr::new("rooms.json"), "late", false),
+            publish(&opened, OsStr::new("rooms.json"), b"late", false),
             Err("NOT_EMPTY")
         );
         assert_eq!(read(&target.join("rooms.json")).unwrap(), "first");

@@ -16,22 +16,26 @@ const TERM_GRACE: Duration = Duration::from_millis(1200);
 const REAP_LIMIT: Duration = Duration::from_secs(1);
 const GROUP_POLL: Duration = Duration::from_millis(20);
 
-pub(crate) struct AgentChild {
-    pub(crate) stdin: ChildStdin,
-    pub(crate) stdout: ChildStdout,
-    pub(crate) stderr: ChildStderr,
-    pub(crate) guard: ChildGuard,
+pub struct AgentChild {
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    pub stderr: ChildStderr,
+    pub guard: ChildGuard,
 }
 
-pub(crate) struct ChildGuard {
+pub struct ChildGuard {
     child: Child,
     group: Option<Pid>,
     // Survives cancellation of wait/stop by an outer select!.
     kill_at: Option<Instant>,
 }
 
-pub(crate) fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
-    let child = Command::new(program)
+pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
+    spawn_command(Command::new(program), args, cwd)
+}
+
+pub fn spawn_command(mut command: Command, args: &[String], cwd: &Path) -> io::Result<AgentChild> {
+    let child = command
         .args(args)
         .current_dir(cwd)
         .process_group(0)
@@ -77,7 +81,13 @@ impl ChildGuard {
         }
     }
 
-    pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
+    // A short-lived tool can leave final output in inherited pipes.
+    // Allow a bounded drain before terminating its remaining helpers.
+    pub async fn leader(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait().await
+    }
+
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         if self.kill_at.is_none() {
             self.child.wait().await?;
         }
@@ -86,11 +96,23 @@ impl ChildGuard {
         self.stop().await
     }
 
-    pub(crate) async fn stop(&mut self) -> io::Result<ExitStatus> {
+    pub async fn stop(&mut self) -> io::Result<ExitStatus> {
         let deadline = match self.kill_at {
             Some(deadline) => deadline,
             None => {
-                self.signal(Some(Signal::SIGTERM))?;
+                // macOS may return EPERM when the only group member is a
+                // zombie. Reap it and retry, never ignore a live group error.
+                if let Err(err) = self.signal(Some(Signal::SIGTERM)) {
+                    if err.kind() != io::ErrorKind::PermissionDenied
+                        || !matches!(
+                            timeout_at(Instant::now() + GROUP_POLL, self.child.wait()).await,
+                            Ok(Ok(_))
+                        )
+                    {
+                        return Err(err);
+                    }
+                    self.signal(Some(Signal::SIGTERM))?;
+                }
                 *self.kill_at.insert(Instant::now() + TERM_GRACE)
             }
         };

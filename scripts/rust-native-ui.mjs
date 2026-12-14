@@ -1,0 +1,160 @@
+// Optional desktop smoke test. Only talks to a temporary host with a fake
+// account HOME and command PATH, in a separate headless browser profile.
+import assert from 'node:assert/strict';
+import {execFileSync, spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import test from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {chromeArgs, findChrome, pipeClient} from '../lib/screen-capture.js';
+import {nativeServer, workspace} from './rust-native-fixture.mjs';
+
+test('native desktop session, permissions, isolated review, media, inspector and mobile navigation', {timeout:60000}, async t => {
+  const chrome = await findChrome();
+  assert.ok(chrome,'Set QUORUM_CHROME_BIN to a local Chromium executable');
+  const dir=workspace(t), cwd=join(dir,'project');
+  const git=execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  symlinkSync(git,join(dir,'git'));
+  const run=(...args)=>execFileSync(git,args,{cwd,env:{HOME:dir,PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1'}});
+  writeFileSync(join(dir,'fake-home'),'');
+  writeFileSync(join(dir,'hold-edit'),'');
+  const script=readFileSync(new URL('./fixtures/native-edit.mjs',import.meta.url),'utf8');
+  writeFileSync(join(dir,'claude'),script.replace('#!/usr/bin/env node','#!'+process.execPath));
+  writeFileSync(join(cwd,'sample.txt'),'hello workspace\n');
+  run('init','-q','-b','main');
+  run('add','.');
+  run('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','initial');
+  const second=join(dir,'second');
+  mkdirSync(second);
+  const server=await nativeServer(t,dir,['--allow-edits','--project',second]);
+  const child=spawn(chrome,chromeArgs(join(dir,'browser')),{stdio:['ignore','ignore','ignore','pipe','pipe']});
+  const exit=once(child,'exit');
+  const client=pipeClient(child);
+  try {
+    const {targetId}=await client.send('Target.createTarget',{url:'about:blank'});
+    const {sessionId}=await client.send('Target.attachToTarget',{targetId,flatten:true});
+    const page=(method,params)=>client.send(method,params,sessionId);
+    const errors=[];
+    client.on(message=>{
+      if(message.sessionId===sessionId&&message.method==='Runtime.exceptionThrown'){
+        errors.push(message.params.exceptionDetails.exception?.description||'uncaught browser exception');
+      }
+    });
+    await page('Runtime.enable');
+    const check=async expression=>{
+      const {result,exceptionDetails}=await page('Runtime.evaluate',{expression,returnByValue:true});
+      if(exceptionDetails)assert.fail(exceptionDetails.exception?.description||expression);
+      return result.value;
+    };
+    const until=async expression=>{
+      for(let n=0;n<200;n++){
+        assert.deepEqual(errors,[]);
+        if(await check(expression))return;
+        await wait(65);
+      }
+      assert.fail('Timeout waiting for '+expression);
+    };
+    const el=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+    const click=selector=>check(el(selector)+'.click()');
+    const fill=(selector,text)=>check('(()=>{const field='+el(selector)+';field.value='+JSON.stringify(text)+';field.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    const viewport=async width=>{
+      await page('Emulation.setDeviceMetricsOverride',{width,height:810,deviceScaleFactor:1,mobile:width<600});
+      await wait(100);
+      assert.ok(await check('document.documentElement.scrollWidth<=innerWidth'),'page overflows '+width);
+    };
+    await viewport(1300);
+    await page('Page.navigate',{url:server.origin+'/#'+server.headers['x-quorum-auth']});
+    await until('document.body?.classList.contains("native-ready")');
+    await click('#open-create');
+    await fill('#create-form [name=name]','화면 검증');
+    await fill('#create-form [name=coordinator]','claude');
+    await click('#create-form [type=submit]');
+    await until(el('#room-title')+'.textContent==="화면 검증"');
+    assert.equal(await check(el('#room-coordinator-select')+'.value'),'claude');
+    await click('#composer-tools-trigger');
+    const {root}=await page('DOM.getDocument');
+    const {nodeId}=await page('DOM.querySelector',{nodeId:root.nodeId,selector:'#attach-file-input'});
+    await page('DOM.setFileInputFiles',{nodeId,files:[fileURLToPath(new URL('../public/icons/icon-192.png',import.meta.url))]});
+    await until(el('.attachment-chip img')+'?.naturalWidth===192');
+    await click('#composer-full-access');
+    await click('#native-edit');
+    await click('#native-isolate');
+    await fill('#draft','@클로 job-edit **수정** 후 확인해 줘');
+    await click('#send');
+    await until(el('#room-brief-goal')+'.textContent.includes("2/4")');
+    assert.equal(await check(el('#native-edit')+'.checked || '+el('#native-isolate')+'.checked'),false);
+    await until(el('#messages figure img')+'?.naturalWidth===192');
+    await check('window.firstMedia='+el('#messages figure img')+'; true');
+    await click('#toggle-inspector');
+    await until('document.querySelectorAll("#tasks .task-card").length===4');
+    await click('[data-studio-tab=preview]');
+    await until(el('#preview-stage img')+'?.naturalWidth===192');
+    unlinkSync(join(dir,'hold-edit'));
+    await until(el('#room-brief-goal')+'.textContent.includes("로컬 병합 완료")');
+    assert.equal(await check('window.firstMedia==='+el('#messages figure img')),true);
+    assert.equal(await check(el('#messages')+'.innerText.includes("VERIFY_VERDICT")'),false);
+    assert.equal(readFileSync(join(cwd,'edit.txt'),'utf8'),'edit edited\n');
+    await click('[data-studio-tab=code]');
+    await until(el('.code-entry')+'!=null');
+    await fill('#code-symbol-input','sample.txt');
+    await click('.code-entry');
+    await until(el('#code-file-viewer')+'.innerText.includes("hello workspace")');
+    await click('[data-studio-tab=team]');
+    await until(el('#members')+'.textContent.includes("클로")');
+    await click('[data-studio-tab=history]');
+    await until('!'+el('#studio-pane-history')+'.hidden');
+    await click('#open-run-search');
+    await until(el('#run-search-dialog')+'.open');
+    await check(el('#run-search-dialog')+'.close()');
+    await click('#open-settings');
+    await click('#open-room-automations');
+    await until(el('#workspace-hub-dialog')+'.open');
+    await fill('#automation-form [name=name]','읽기 전용 보고');
+    await fill('#automation-form [name=prompt]','상태 확인');
+    await click('#automation-form [name=confirmed]');
+    await click('#automation-form [type=submit]');
+    await until(el('#automation-list .automation-row')+'?.textContent.includes("읽기 전용 보고")');
+    await click('#automation-list [data-action=enable]');
+    await until(el('#automation-list .automation-row')+'.classList.contains("is-paused")');
+    await click('#automation-routing-tab');
+    await click('#settings-smart-routing');
+    await until('!'+el('#settings-smart-routing')+'.disabled && !'+el('#settings-smart-routing')+'.checked');
+    await check(el('#workspace-hub-dialog')+'.close();'+el('#settings-dialog')+'.close()');
+    await click('#open-create');
+    assert.equal(await check('document.querySelectorAll("#create-project-picks button").length'),2);
+    await fill('#create-form [name=name]','다른 프로젝트');
+    await click('#create-project-picks button:nth-child(2)');
+    await click('#create-form [type=submit]');
+    await until(el('#room-title')+'?.textContent==="다른 프로젝트"');
+    assert.equal(await check(el('#messages')+'.textContent.includes("job-edit")'),false);
+    assert.equal(await check(el('#open-reputation')+'.hidden'),true);
+    assert.equal(await check(el('#workspace-detail')+'.title.endsWith("/second")'),true);
+    await click('.native-fold-project');
+    assert.equal(await check(el('.native-other-projects .project-sessions')+'.hidden'),true);
+    await click('.native-fold-project');
+    await click('#rooms > .project-group .project-toggle');
+    assert.equal(await check(el('.native-switch-room')+'?.offsetWidth>0'),true);
+    await click('.native-switch-room');
+    await until(el('#room-title')+'?.textContent==="화면 검증"');
+    await until(el('#messages figure img')+'?.naturalWidth===192');
+    await click('#open-reputation');
+    await until(el('#automation-list .automation-row')+'?.classList.contains("is-paused")');
+    await click('#automation-routing-tab');
+    assert.equal(await check(el('#settings-smart-routing')+'.checked'),false);
+    await check(el('#workspace-hub-dialog')+'.close()');
+    for(const width of [1024,768,621,620,390,320])await viewport(width);
+    await click('#toggle-rooms');
+    await until('document.body.classList.contains("show-rooms")');
+    await click('#close-panels');
+    await click('#header-more-trigger');
+    await until(el('#header-more')+'.matches(":popover-open")');
+    assert.deepEqual(errors,[]);
+  }finally{
+    client.send('Browser.close').catch(()=>{});
+    await Promise.race([exit,wait(1500)]);
+    if(child.exitCode===null&&!child.signalCode)child.kill('SIGKILL');
+    await exit;
+  }
+});

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveContinuation } from '../lib/task-continuation.js';
+import { resolveContinuation as resolve } from '../lib/task-continuation.js';
+import { workflow } from '../scripts/workflow-test-env.mjs';
+const resolveContinuation = (room, text) => resolve(room, text, workflow?.session);
 
 const known = { id: 'search', agent: 'codex', title: '실행 기록 검색', messages: [] };
 const other = { id: 'draft', agent: 'claude', title: '작업 초안 저장', messages: [] };

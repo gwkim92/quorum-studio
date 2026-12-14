@@ -1,0 +1,20 @@
+.native-profiles {
+  border:0; padding:0; margin:0; min-width:0; flex:1 0 100%; grid-column:1/-1;
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.native-profiles select {
+  min-width:88px; max-width:220px; flex:1; padding:6px 8px; font-size:13px;
+  background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:8px;
+}
+.native-profile-note {
+  color:var(--muted); font-size:12px; flex:1 0 100%; grid-column:1/-1;
+}
+.native-profile-badge {
+  max-width:100%; padding:4px 8px; margin:0 0 6px;
+  border:1px solid var(--line); border-radius:8px; background:var(--paper); color:var(--ink);
+  font-size:12px; line-height:1.5; overflow-wrap:anywhere; white-space:pre-wrap; text-align:left;
+}
+@media(max-width:600px) {
+  .native-profiles select { flex:1 0 100%; max-width:100% }
+  .native-profiles button { padding:6px 8px; font-size:12px }
+}

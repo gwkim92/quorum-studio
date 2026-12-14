@@ -2,8 +2,10 @@
 //! CLI path and supplies the approved working directory, environment and flags.
 #![forbid(unsafe_code)]
 
-mod child;
+use quorum_process::child;
+use quorum_process::probe;
 mod session;
+mod tools;
 mod transport;
 
 use child::AgentChild;
@@ -59,6 +61,9 @@ async fn run(
         _ = &mut shutdown => return Err("host disconnected"),
         row = input.recv() => row.ok_or("missing launch request")??,
     };
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tool-v1")) {
+        return tools::run(header, &output, shutdown).await;
+    }
     let mut launch: Launch =
         serde_json::from_value(header).map_err(|_| "invalid launch request")?;
     if launch.version != 1 || !launch.program.is_absolute() {

@@ -9,6 +9,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -507,12 +513,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "quorum-files"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "quorum-http"
 version = "0.1.0"
 dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -520,9 +536,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "quorum-native"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nix",
+ "quorum-files",
+ "quorum-runtime",
+ "quorum-store",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "quorum-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "nix",
  "serde",
  "serde_json",
@@ -536,12 +575,13 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "nix",
+ "quorum-files",
  "quorum-store",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
  "time",
  "uuid",
@@ -726,6 +766,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -767,6 +813,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9e442fc33d7fdb45aa9bfeb312c095964abdf596f7567261062b2a7107aaabd"
 dependencies = [
  "deranged",
+ "itoa",
  "num-conv",
  "powerfmt",
  "serde_core",

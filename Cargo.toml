@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/quorum-compat", "crates/quorum-http", "crates/quorum-runtime", "crates/quorum-storage", "crates/quorum-store", "crates/quorum-wire", "crates/quorum-workflow"]
+members = ["crates/quorum-files", "crates/quorum-native", "crates/quorum-compat", "crates/quorum-http", "crates/quorum-runtime", "crates/quorum-storage", "crates/quorum-store", "crates/quorum-wire", "crates/quorum-workflow"]
 resolver = "3"
 
 [workspace.package]
