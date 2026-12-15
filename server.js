@@ -1766,7 +1766,7 @@ server.on('request', async (req, res) => {
           : typeof input.relatedWorkspaces === 'string'
             ? input.relatedWorkspaces.split('\n').map(s => s.trim()).filter(Boolean)
             : null;
-        if (!rawEntries || rawEntries.length > 8) throw errorWith(400, '관련 프로젝트 목록은 8개 이하의 경로로 입력하세요.');
+        if (!rawEntries || rawEntries.length > 32) throw errorWith(400, '관련 프로젝트 목록은 32개 이하의 경로로 입력하세요.');
         if (rawEntries.length && !workspace) throw errorWith(400, '프로젝트 폴더를 먼저 지정하세요.');
         relatedWorkspaces = [];
         for (const entry of rawEntries) {

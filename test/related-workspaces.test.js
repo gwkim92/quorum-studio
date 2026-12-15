@@ -45,4 +45,15 @@ test('discoverSiblingRepos, validateRelatedWorkspace, and effectiveRelatedWorksp
 
   assert.equal(await isAllowedAntiEditPath(primary, join(siblingGit, 'envs/ckyc.tf'), { full: false, relatedWorkspaces: [siblingGit] }), true);
   assert.equal(await isAllowedAntiEditPath(primary, join(siblingGit, '.git/config'), { full: false, relatedWorkspaces: [siblingGit] }), false);
+
+  // Discovery does not truncate at 12 when a group folder holds more sibling repos.
+  for (let i = 0; i < 18; i += 1) {
+    mkdirSync(join(wsGroup, `repo-${String(i).padStart(2, '0')}`, '.git'), { recursive: true });
+  }
+  const zTf = join(wsGroup, 'z-terraform');
+  mkdirSync(join(zTf, '.git'), { recursive: true });
+  const many = discoverSiblingRepos(primary, home);
+  assert.ok(many.length >= 20, `expected >=20 siblings, got ${many.length}`);
+  assert.ok(many.includes(siblingGit));
+  assert.ok(many.includes(zTf));
 });

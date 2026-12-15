@@ -1004,12 +1004,7 @@ async fn execute_attempt(
         && run["demo"] != true
         && !options.related_workspaces.is_empty()
     {
-        let joined = options
-            .related_workspaces
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let joined = classic::rooms::format_related_workspaces(&options.related_workspaces);
         prompt.push_str(&format!(
             "\n연결된 관련 프로젝트 폴더 (읽기·수정 허용): {joined}. 요청이 이 관련 프로젝트의 파일(예: 인프라·Terraform·연동 설정) 확인이나 수정을 포함하면 해당 경로에서 직접 읽고 수정할 수 있습니다."
         ));
@@ -1597,11 +1592,28 @@ async fn execute_attempt(
 
 const MAX_REVIEW_REPAIRS: u64 = 3;
 
+fn is_review_repair_id(id: &str) -> bool {
+    id.strip_prefix("repair")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn repair_count(run: &Value) -> Option<u64> {
+    if let Some(count) = run["repairCount"].as_u64() {
+        return Some(count);
+    }
+    let existing = run["steps"]
+        .as_array()?
+        .iter()
+        .filter(|s| s["role"] == "work" && s["stepId"].as_str().is_some_and(is_review_repair_id))
+        .count() as u64;
+    (existing > 0).then_some(existing)
+}
+
 fn review_repairs_exhausted(run: &Value) -> bool {
     if run["repairStalled"] == true {
         return true;
     }
-    if let Some(count) = run["repairCount"].as_u64() {
+    if let Some(count) = repair_count(run) {
         return count >= MAX_REVIEW_REPAIRS;
     }
     run["repaired"] == true
@@ -1673,9 +1685,7 @@ fn review_feedback_summary(raw: &str) -> (String, String) {
 // Only FIX can authorize bounded repairs of an already granted write.
 // Missing evidence, BLOCKED, or repeating identical findings stop the batch.
 fn repair(run: &mut Value, index: usize, fingerprint: &str, excerpt: &str) -> Result<bool> {
-    let count = run["repairCount"]
-        .as_u64()
-        .unwrap_or(if run["repaired"] == true { 1 } else { 0 });
+    let count = repair_count(run).unwrap_or(if run["repaired"] == true { 1 } else { 0 });
     if count >= MAX_REVIEW_REPAIRS || run["repairStalled"] == true {
         return Ok(false);
     }
@@ -1789,5 +1799,25 @@ mod tests {
     fn legacy_repaired_flag_still_marks_exhausted() {
         let legacy = json!({"repaired": true});
         assert!(review_repairs_exhausted(&legacy));
+    }
+
+    #[test]
+    fn preexisting_single_repair1_step_without_repair_count_can_advance_to_repair2() {
+        let mut run = json!({
+            "repaired": true,
+            "steps": [
+                {"stepId":"edit","role":"work","write":true,"agent":"codex","status":"done"},
+                {"stepId":"repair1","role":"work","write":true,"agent":"codex","status":"done"},
+                {"stepId":"review","role":"review","write":false,"agent":"codex","status":"done","dependsOn":["repair1"]}
+            ]
+        });
+        assert!(!review_repairs_exhausted(&run));
+        let (fp2, ex2) = review_feedback_summary(
+            r#"{"message":"추가 경계 결함","verdict":"FIX","checks":[{"id":"repair1","status":"failed","evidence":"make.mjs:171"}]}"#,
+        );
+        assert!(repair(&mut run, 2, &fp2, &ex2).unwrap());
+        assert_eq!(run["repairCount"], 2);
+        assert_eq!(run["steps"][2]["stepId"], "repair2");
+        assert_eq!(run["steps"][3]["dependsOn"], json!(["repair2"]));
     }
 }

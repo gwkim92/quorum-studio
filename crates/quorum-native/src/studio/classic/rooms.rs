@@ -85,8 +85,8 @@ pub(crate) fn parallel(r: &Value) -> bool {
         && r["parallelWorktrees"] == true
 }
 
-const MAX_RELATED_WORKSPACES: usize = 8;
-const MAX_SIBLING_REPOS: usize = 12;
+const MAX_RELATED_WORKSPACES: usize = 32;
+const MAX_SIBLING_REPOS: usize = 100;
 const GENERIC_HOME_DIRS: [&str; 9] = [
     "Applications",
     "Desktop",
@@ -178,7 +178,7 @@ pub(crate) fn discover_sibling_repos_under(project: &Path, home: &Path) -> Vec<P
             found.push(canon);
         }
     }
-    found.sort();
+    found.sort_by_cached_key(|p| p.to_string_lossy().to_ascii_lowercase());
     found.truncate(MAX_SIBLING_REPOS);
     found
 }
@@ -292,8 +292,38 @@ fn related_workspaces_with_home(r: &Value, project: &Path, home: &Path) -> Vec<P
             }
         }
     }
-    paths.truncate(16);
+    paths.truncate(MAX_SIBLING_REPOS);
     paths
+}
+
+pub(crate) fn format_related_workspaces(paths: &[PathBuf]) -> String {
+    let mut by_parent: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut standalone = Vec::new();
+    for path in paths {
+        if let (Some(parent), Some(name)) = (
+            path.parent().and_then(Path::to_str),
+            path.file_name().and_then(|s| s.to_str()),
+        ) {
+            by_parent
+                .entry(parent.to_owned())
+                .or_default()
+                .push(name.to_owned());
+        } else {
+            standalone.push(path.display().to_string());
+        }
+    }
+    let mut parts = Vec::new();
+    for (parent, names) in by_parent {
+        if names.len() >= 3 {
+            parts.push(format!("{parent}/{{{}}}", names.join(", ")));
+        } else {
+            for name in names {
+                parts.push(format!("{parent}/{name}"));
+            }
+        }
+    }
+    parts.extend(standalone);
+    parts.join(", ")
 }
 
 pub(crate) fn related_workspaces(r: &Value, project: &Path) -> Vec<PathBuf> {
@@ -4053,5 +4083,28 @@ mod tests {
             related_workspaces_with_home(&room, &primary, &home),
             vec![sibling_plain]
         );
+
+        // Discovery is not capped at 12 when a group folder holds more sibling repos.
+        let mut extra_repos = Vec::new();
+        for idx in 0..18 {
+            let name = format!("repo-{idx:02}");
+            let repo = ws_group.join(&name);
+            fs::create_dir_all(repo.join(".git")).unwrap();
+            extra_repos.push(repo);
+        }
+        let z_tf = ws_group.join("z-terraform");
+        fs::create_dir_all(z_tf.join(".git")).unwrap();
+        let many = discover_sibling_repos_under(&primary, &home);
+        assert!(
+            many.len() >= 20,
+            "expected >=20 siblings, got {}",
+            many.len()
+        );
+        assert!(many.contains(&sibling_git));
+        assert!(many.contains(&z_tf));
+
+        let grouped = format_related_workspaces(&many);
+        assert!(grouped.contains("z-terraform"));
+        assert!(grouped.contains("blink-terraform"));
     }
 }

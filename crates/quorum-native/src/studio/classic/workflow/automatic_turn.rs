@@ -448,9 +448,13 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     }
     let mut hints = String::new();
     if !related_workspaces.is_empty() {
+        let related_paths: Vec<_> = related_workspaces
+            .iter()
+            .map(|p| std::path::PathBuf::from(*p))
+            .collect();
         hints.push_str(&format!(
             "\n- 연결된 관련 프로젝트 폴더(읽기·수정 허용): {}. 사용자가 이 관련 프로젝트(예: 인프라·Terraform·연동 서비스) 수정을 요청하면 scope를 \"workspace\"로 지정하고, 과제 지시에 해당 프로젝트의 절대 경로를 명시하세요.",
-            related_workspaces.join(", ")
+            rooms::format_related_workspaces(&related_paths)
         ));
     } else if !rows(&n["detectedSiblings"]).is_empty() {
         let names: Vec<_> = rows(&n["detectedSiblings"])
