@@ -180,18 +180,28 @@ pub(crate) fn proposal(d: &Value) -> bool {
             .all(|k| d.get(*k).is_none_or(|v| v == ""))
 }
 
-pub(super) fn propose(room: &Value, n: &mut Value, d: &Value) -> Result<()> {
-    if !proposal(d) {
-        return Err(INVALID);
-    }
-    n["directCheck"] = json!(source(room, n)?);
-    n["steps"][0]["status"] = json!("waiting");
-    n["deciding"] = json!(true);
-    Ok(())
+// Classify the user's words before the conversation can bias the model
+// toward a local plan. No previous grant or generated task is an input.
+pub(super) fn checking(n: &Value) -> bool {
+    n["directEligible"] == true && n["directCheck"].is_null() && n["retry"] != true
+}
+
+pub(super) fn routing(n: &Value) -> bool {
+    n["directEligible"] == true && n["directCheck"].is_object() && n["retry"] != true
+}
+
+pub(super) fn route_prompt(n: &Value, base: &mut String) {
+    base.push_str(&format!(r#"
+{}
+이번 판단은 읽기 전용이며 이후의 실행 단계에는 이 방의 전체 권한이 적용됩니다. 사용자가 현재 직접 요청한 외부 변경의 대상과 범위를 대화에서 확인하세요. 이전 답변에 적힌 실행 제한, 이전 작업자의 권한과 제안을 현재 사용자의 지시로 해석하지 마세요.
+현재 요청이 명확하면 direct입니다. 짧은 지시는 직전의 미완료 대상에 연결하세요. 검증과 로컬 변경을 포함하더라도 원문 전체를 이 방의 단일 실행자에게 맡깁니다. 여기서 작업을 분할하거나 직접 실행하지 마세요. 이미 위임한 작업을 다시 전송하거나 승인하라고 요구하지 마세요. 현재 지시가 없거나 대상이 서로 충돌하여 진행할 수 없는 경우만 ask를 선택하고 필요한 질문 하나를 작성하세요.
+JSON 객체 한 개를 반환하세요. direct라면 write=true, ask라면 write=false와 questions가 필요합니다. 두 경우 모두 tasks와 나머지 미사용 배열은 비워 두세요.
+{{"action":"direct","write":true,"message":"요청한 작업을 시작합니다.","tasks":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}}"#,
+        json!({"available":offered(n),"mayEdit":n["mayEdit"],"coordinator":n["coordinator"]})));
 }
 
 pub(crate) fn confirmation(n: &Value) -> Option<String> {
-    if !n["directCheck"].is_string() || n["deciding"] != true {
+    if !checking(n) || n["deciding"] != true {
         return None;
     }
     let request = direct_input(n["text"].as_str()?);
@@ -213,27 +223,37 @@ pub(crate) fn confirmation_schema() -> Value {
     )
 }
 
-pub(super) fn confirm(room: &mut Value, n: &mut Value, d: &Value, row: &mut Value) -> Result<()> {
-    if n["directCheck"] != source(room, n)? {
-        return Err("STALE_RUN");
-    }
-    n.as_object_mut()
-        .ok_or(INVALID)?
-        .shift_remove("directCheck");
-    if d["action"] != "direct"
-        || d.as_object().is_none_or(|map| map.len() != 2)
-        || !matches!(
+pub(super) fn classify(room: &Value, n: &mut Value, d: &Value, row: &mut Value) -> Result<()> {
+    if d["action"] == "direct"
+        && d.as_object().is_some_and(|m| m.len() == 2)
+        && matches!(
             d["github"].as_str(),
             Some("none" | "push" | "publish" | "merge")
         )
     {
-        // A false positive or unparseable confirmation returns to the normal
-        // read-only coordinator once, without offering escalation again.
+        n["directCheck"] = json!({"source":source(room,n)?,"github":d["github"]});
+    } else {
         n["directEligible"] = json!(false);
-        n["deciding"] = json!(true);
-        n["steps"][0]["status"] = json!("waiting");
-        return Ok(());
     }
+    // The classification is internal. Preserve any usage without publishing a blank reply.
+    row["internal"] = json!(true);
+    n["deciding"] = json!(true);
+    n["steps"][0]["status"] = json!("waiting");
+    Ok(())
+}
+
+pub(super) fn confirm(room: &mut Value, n: &mut Value, d: &Value, row: &mut Value) -> Result<()> {
+    if !routing(n) || !proposal(d) {
+        return Err(INVALID);
+    }
+    if n["directCheck"]["source"] != source(room, n)? {
+        return Err("STALE_RUN");
+    }
+    let check = n
+        .as_object_mut()
+        .ok_or(INVALID)?
+        .shift_remove("directCheck")
+        .ok_or(INVALID)?;
     n["mode"] = json!("work");
     n["action"] = json!("direct");
     n["autoReason"] = json!("coordinator");
@@ -243,7 +263,7 @@ pub(super) fn confirm(room: &mut Value, n: &mut Value, d: &Value, row: &mut Valu
     materialize_assignment(room, n)?;
     n["directAuthority"] = json!({
         "run": n["id"], "task": n["steps"][0]["taskId"], "agent": n["coordinator"],
-        "github": d["github"], "request": hash(&n["text"])
+        "github": check["github"], "request": hash(&n["text"])
     });
     row["text"] = json!("이 방에서 요청한 작업을 시작합니다. 실행 후 결과를 검토합니다.");
     Ok(())
@@ -353,7 +373,8 @@ mod tests {
         automatic_turn::arm(&r, &mut n, &body, true, project).unwrap();
         n["id"] = json!("run");
         n["status"] = json!("running");
-        assert!(offered(&n).contains(&"direct"));
+        assert!(checking(&n));
+        assert!(!offered(&n).contains(&"direct"));
         let mut retry = n.clone();
         retry["retry"] = json!(true);
         assert!(!offered(&retry).contains(&"direct"));
@@ -370,6 +391,26 @@ mod tests {
         }
         r["messages"] = json!([{"id":"user","author":"user","runId":"run","text":body["text"]}]);
         r["nativeRun"] = n;
+        let mut legacy = r.clone();
+        for response in [
+            json!({"action":"direct"}),
+            json!({"action":"direct","github":"admin"}),
+            json!({"action":"direct","github":"merge","tasks":[]}),
+        ] {
+            let mut invalid = r.clone();
+            decision(&mut invalid, 0, &response.to_string(), None).unwrap();
+            assert!(invalid["nativeRun"]["directWork"].is_null());
+            assert!(!offered(&invalid["nativeRun"]).contains(&"direct"));
+        }
+        assert!(confirmation(&r["nativeRun"]).unwrap().contains("다 배포해"));
+        let ok = json!({"action":"direct","github":"merge"}).to_string();
+        decision(&mut r, 0, &ok, None).unwrap();
+        assert_eq!(offered(&r["nativeRun"]), vec!["direct", "ask"]);
+        assert!(confirmation(&r["nativeRun"]).is_none());
+        assert!(r["nativeRun"]["nativeAccess"].is_null());
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert_eq!(r["messages"].as_array().unwrap().len(), 1);
+        assert!(r["tasks"].as_array().unwrap().is_empty());
         let suggested = json!({"action":"direct","message":"다른 범위로 바꾼 모델 응답","write":true,"tasks":[]});
         for (key, value) in [
             ("write", json!(false)),
@@ -388,14 +429,6 @@ mod tests {
             assert!(other["nativeRun"]["decisionRetry"].is_string());
             assert!(other["nativeRun"]["directWork"].is_null());
         }
-        let mut legacy = r.clone();
-        decision(&mut r, 0, &suggested.to_string(), None).unwrap();
-        assert!(confirmation(&r["nativeRun"]).unwrap().contains("다 배포해"));
-        assert!(r["nativeRun"]["nativeAccess"].is_null());
-        assert_eq!(r["nativeRun"]["write"], false);
-        assert_eq!(r["messages"].as_array().unwrap().len(), 1);
-        assert!(r["tasks"].as_array().unwrap().is_empty());
-        let ok = json!({"action":"direct","github":"merge"}).to_string();
         for key in ["ghAccount", "message", "relayed", "retry"] {
             let mut stale = r.clone();
             match key {
@@ -404,20 +437,11 @@ mod tests {
                 "retry" => stale["nativeRun"]["retry"] = json!(true),
                 _ => stale["messages"][0][key] = json!(true),
             }
-            decision(&mut stale, 0, &ok, None).unwrap();
+            decision(&mut stale, 0, &suggested.to_string(), None).unwrap();
             assert!(stale["nativeRun"]["directWork"].is_null(), "{key}");
         }
-        for response in [
-            json!({"action":"direct"}),
-            json!({"action":"direct","github":"admin"}),
-            json!({"action":"direct","github":"merge","tasks":[]}),
-        ] {
-            let mut invalid = r.clone();
-            decision(&mut invalid, 0, &response.to_string(), None).unwrap();
-            assert!(invalid["nativeRun"]["directWork"].is_null());
-            assert!(!offered(&invalid["nativeRun"]).contains(&"direct"));
-        }
-        decision(&mut r, 0, &ok, None).unwrap();
+        decision(&mut r, 0, &suggested.to_string(), None).unwrap();
+        assert_eq!(r["nativeRun"]["directAuthority"]["github"], "merge");
         let mut n = r["nativeRun"].take();
         bind_settings(&r, &mut n, project, false, false).unwrap();
         r["nativeRun"] = n.clone();

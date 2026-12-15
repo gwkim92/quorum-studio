@@ -617,18 +617,22 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
     assert.equal(flag('--permission-mode'),'dontAsk');
     assert.equal(flag('--tools'),stage==='confirm'?'':'Read,Glob,Grep');
     assert.doesNotMatch(prompt,/quorum_github/);
-    if(stage==='decide'){
-      assert.ok(actions.includes('direct'));
-      // A broader first decision must not expand a push-only request.
-      return done({action:'direct',write:true,tasks:[],message:'요청한 PR 제출과 병합을 진행합니다.'});
-    }
     if(stage==='confirm'){
       assert.deepEqual(actions,['direct','decline']);
       assert.deepEqual(JSON.parse(flag('--mcp-config')).mcpServers,{});
       assert.ok(!args.includes('--resume'));
+      assert.doesNotMatch(prompt,/푸시, 배포는 실행하지 마세요/u);
       const github=pushOnly?'push':'merge';
       assert.ok(schema.properties.github.enum.includes(github));
       return done({action:'direct',github});
+    }
+    if(stage==='decide'){
+      assert.deepEqual(actions,['direct','ask']);
+      assert.match(prompt,/\bdirect\b/u);
+      assert.match(prompt,/"mayEdit":true/u);
+      assert.doesNotMatch(prompt,/푸시, 배포는 실행하지 마세요/u);
+      // The coordinator's wording must not expand a push-only request.
+      return done({action:'direct',write:true,tasks:[],message:'요청한 PR 제출과 병합을 진행합니다.'});
     }
     return done({message:'검사 완료',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'other.txt:1'}]});
   }
@@ -816,7 +820,7 @@ esac\n`,{mode:0o700});
       if(mode==='auto'){
         assert.equal(room.run.action,'direct');
         assert.equal(room.run.requestedMode,'auto');
-        assert.equal(readFileSync(join(home,'stages'),'utf8'),'decide\nconfirm\nwrite\nreview\n');
+        assert.equal(readFileSync(join(home,'stages'),'utf8'),'confirm\ndecide\nwrite\nreview\n');
         assert.ok(room.messages.some(m=>m.runId===runId&&m.reviewPassed===true));
       }
       if(pushOnly){

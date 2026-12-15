@@ -306,8 +306,9 @@ after review. This requires a clean Git root on a branch. Conflicts retain the
 worktree. Retry with the same permissions to resume. No changes are pushed.
 
 In a full-access local room, ask for deployment in the composer without
-switching modes. The coordinator resolves the target from the conversation.
-A separate read-only call checks the current user's words before the host
+switching modes. A separate read-only call checks the current user's words
+before any local planning. For an external action the coordinator resolves
+the target from the conversation or asks for missing details. The host
 assigns the original request to one executor. Reviewers and automatic retries
 do not inherit that permission. [Delivery and GitHub scope](docs/rust-migration.md)
 describe the checks for publishing and merging.

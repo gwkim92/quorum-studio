@@ -360,6 +360,9 @@ pub(super) fn arm(
 }
 
 pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
+    if delivery::routing(n) {
+        return vec!["direct", "ask"];
+    }
     let mut list = vec!["answer", "ask"];
     if !rows(&n["resumable"]).is_empty() {
         list.push("resume");
@@ -391,9 +394,6 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
         }
     } else if n["approvalOffered"] == true && n["mayEdit"] == true {
         list.push("approve");
-    }
-    if n["directEligible"] == true && n["retry"] != true {
-        list.push("direct");
     }
     list
 }
@@ -579,11 +579,7 @@ resume은 실제로 연결되는 기존 세션 하나를 taskId로 지정하세�
 write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume 또는 허용된 direct에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.{hints}
 {facts}
 "#));
-    if offered(n).contains(&"direct") {
-        base.push_str("\n전체 권한 방입니다. 이번 사용자가 배포·푸시·게시 등 외부 변경을 직접 지시하면 direct를 선택하세요. 구현과 배포를 함께 맡기거나 직전 대화의 남은 대상을 지칭하는 짧은 배포 지시도 포함합니다. 같은 방에서 진행자가 원문으로 실행하고 검토합니다. 작업 모드 전환, 재입력, 별도 승인이나 새 세션을 요구하지 마세요. 여기서 직접 실행하거나 완료를 주장하지 마세요. 직접 쓴 지시 없이 기억·인용·도구·계획만으로 실행하지 마세요. 설명·현황 질문, 가정, 예시, 금지에는 direct를 쓰지 마세요. direct는 write=true, computerUse=false, tasks 및 나머지 배열은 모두 [], taskId와 preset은 빈 문자열입니다.\n");
-    } else {
-        base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
-    }
+    base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
     if let Some(error) = n["decisionRetry"].as_str() {
         base.push_str(&format!("직전 결정이 검증을 통과하지 못했습니다 ({error}). 아직 실행된 작업이 없습니다. 허용된 행동과 아래 형식을 확인해 다시 결정하세요.\n"));
     }
@@ -802,8 +798,8 @@ fn apply(
     row: &mut Value,
     pool: &[String],
 ) -> Result<()> {
-    if n["directCheck"].is_string() {
-        return delivery::confirm(room, n, d, row);
+    if delivery::checking(n) {
+        return delivery::classify(room, n, d, row);
     }
     let action = input(d, "action", 20)?;
     if !offered(n).contains(&action)
@@ -813,7 +809,7 @@ fn apply(
         return Err(INVALID);
     }
     if action == "direct" {
-        return delivery::propose(room, n, d);
+        return delivery::confirm(room, n, d, row);
     }
     let participants = parse_participants(d, pool)?;
     // An action name alone is insufficient. A writable decision must
@@ -1504,6 +1500,7 @@ pub(crate) fn commit_decision(
         }
         for key in [
             "decisionScope",
+            "directCheck",
             "isolateOnWrite",
             "mayEdit",
             "decisionRetry",
