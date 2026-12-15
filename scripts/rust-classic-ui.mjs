@@ -3,16 +3,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
+import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {chromeArgs,findChrome,pipeClient} from '../lib/screen-capture.js';
 import {fixture} from './rust-classic-fixture.mjs';
 
 test('installed Rust uses the original workspace, agent dock, settings and live session updates', {timeout:45000}, async t=>{
-  const {home,start,token,projects}=fixture(t);
+  const {dir,home,start,token,projects}=fixture(t);
+  // Seed a completed automatic reply without running a provider.
+  const workspace=projects[0].root, runId=randomUUID(), text='설정에 저장 버튼을 추가해 줘';
+  const at=new Date().toISOString();
+  const room={id:randomUUID(),name:'테스트 세션',workspace,coordinator:'claude',tasks:[],history:[],
+    nativeRun:{id:runId,batch:runId,classic:true,status:'done',mode:'discuss',requestedMode:'auto',
+      hasWorkspace:true,action:'direct',write:false,automatic:true,text,coordinator:'claude',startedAt:at,endedAt:at,
+      steps:[{stepId:'decide',role:'decide',agent:'claude',status:'done',write:false}]},
+    messages:[{id:randomUUID(),author:'user',runId,text,at},
+      {id:randomUUID(),author:'claude',runId,at,text:'저장 버튼을 추가할 수 있습니다.',coordinator:true,nativeStep:'decide'}]};
+  const data={version:1,rooms:[room],nativeProject:workspace};
+  const hash=value=>createHash('sha256').update(value).digest('hex');
+  writeFileSync(join(dir,'projects',hash(workspace),'native-rooms.json'),
+    JSON.stringify({...data,checksum:hash(JSON.stringify(data))}));
+  // The composer requires an available agent. This stub only answers connection probes.
+  writeFileSync(join(home,'claude'),`#!/bin/sh
+case "$*" in
+  "--version") echo 'fixture 1.2.3';;
+  "auth status --json") echo '{"loggedIn":true}';;
+  *) exit 1;;
+esac
+`,{mode:0o700});
   const {address,classic}=await start();
-  const room=await classic('rooms',{body:{name:'테스트 세션',workspace:projects[0].root},status:201});
   const browser=spawn(await findChrome(),chromeArgs(join(home,'browser')),{stdio:['ignore','ignore','ignore','pipe','pipe']});
   const exit=once(browser,'exit');
   const client=pipeClient(browser);
@@ -23,6 +45,9 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
     const failures=[];
     client.on(({sessionId:id,method,params})=>{
       if(id!==sessionId)return;
+      if(method==='Network.requestWillBeSent'&&params.request.method==='POST'&&new URL(params.request.url).pathname.endsWith('/message')){
+        failures.push('Editing a draft must not send a message');
+      }
       if(method==='Runtime.exceptionThrown')failures.push(params.exceptionDetails.exception?.description?.split('\n')[0]||'JS exception');
       if(method==='Network.responseReceived'&&params.response.status>=400){
         failures.push(params.response.status+' '+new URL(params.response.url).pathname);
@@ -48,6 +73,7 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
     };
     const item=sel=>'document.querySelector('+JSON.stringify(sel)+')';
     const click=sel=>run(item(sel)+'.click()');
+    const setDraft=value=>run(item('#draft')+'.value='+JSON.stringify(value)+';'+item('#draft')+'.dispatchEvent(new Event("input",{bubbles:true}))');
     const viewport=async width=>{
       await page('Emulation.setDeviceMetricsOverride',{width,height:810,deviceScaleFactor:1,mobile:width<600});
       await wait(150);
@@ -85,6 +111,21 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
     await until('!'+item('#settings-dialog')+'.open');
     assert.equal((await classic('rooms/'+room.id)).allowTestShell,false);
     await run('delete window.confirm');
+    const editWork='#messages .message-work-draft';
+    assert.equal(await run('Boolean('+item(editWork)+')'),false);
+    const granted=await classic('rooms/'+room.id+'/settings',{body:{name:room.name,workspace,
+      fullAccess:true,allowTestShell:true,nativeConfirmAccess:room.id}});
+    assert.deepEqual(granted.directWorkDraft,{runId,text});
+    await until(item(editWork)+'?.getClientRects().length');
+    await setDraft('작성 중인 요청');
+    await click(editWork);
+    assert.equal(await run(item('#draft')+'.value'),'작성 중인 요청');
+    await setDraft('');
+    await click(editWork);
+    assert.equal(await run(item('#draft')+'.value'),'/work '+text);
+    assert.equal(await run('document.activeElement==='+item('#draft')),true);
+    assert.equal((await classic('rooms/'+room.id)).run.id,runId);
+    await setDraft('');
     await classic('rooms/'+room.id+'/rename',{body:{name:'서버에서 변경'}});
     await until(item('#room-title')+'.textContent==="서버에서 변경"');
     await click('#open-create');
@@ -99,7 +140,7 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
     assert.equal(await run(item('#settings-full-access')+'.disabled'),true);
     assert.equal(await run(item('#settings-allow-shell')+'.disabled'),true);
     await run(item('#settings-dialog')+'.close()');
-    await run(item('#draft')+'.value="보관할 초안";'+item('#draft')+'.dispatchEvent(new Event("input",{bubbles:true}))');
+    await setDraft('보관할 초안');
     await wait(500);
     await page('Page.reload',{ignoreCache:true});
     await until(item('#draft')+'?.value==="보관할 초안"');

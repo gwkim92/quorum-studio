@@ -415,17 +415,21 @@ fn choice_key(project: &Path, id: &str, choice: &Value) -> Result<String> {
 
 pub(super) fn selection(c: &Call<'_>) -> Result<Option<String>> {
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
-    if !room(&s, c.room)? {
+    selection_for(&s, c.room)
+}
+
+pub(super) fn selection_for(s: &Studio, id: &str) -> Result<Option<String>> {
+    if !room(s, id)? {
         return Ok(None);
     }
-    let choice = read(&choice_file(&s, c.room))?;
+    let choice = read(&choice_file(s, id))?;
     if !keys(&choice)?.is_empty() || !choice["projectHash"].is_null() {
-        return Ok(Some(choice_key(&s.project, c.room, &choice)?));
+        return Ok(Some(choice_key(&s.project, id, &choice)?));
     }
     if choice.get("keys").is_some() {
         return Ok(None);
     }
-    let prior = read(&approval_file(&s))?;
+    let prior = read(&approval_file(s))?;
     if prior["decision"] != "approve" {
         return Ok(None);
     }

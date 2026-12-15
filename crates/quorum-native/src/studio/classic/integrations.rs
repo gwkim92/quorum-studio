@@ -28,6 +28,10 @@ pub(in crate::studio) fn blender_instruction(
     blender::instruction(&crate::tools::home()?, prompt, room)
 }
 
+pub(super) fn no_selected_mcp(s: &crate::studio::Studio, id: &str) -> bool {
+    matches!(project::selection_for(s, id), Ok(None))
+}
+
 pub(super) fn approved_mcp(c: &Call<'_>) -> Result<Option<String>> {
     project::selection(c)
 }

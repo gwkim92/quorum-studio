@@ -509,6 +509,25 @@ async function providerRoom(t, edits) {
   return {classic, path, home, workspace, result};
 }
 
+function providerCalls(home) {
+  return readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+function assertDirectExecution(calls, text) {
+  assert.deepEqual(calls.map(c => c.stage), ['write','review']);
+  const [writer, reviewer] = calls;
+  assert.equal(writer.permission, 'bypassPermissions');
+  assert.equal(writer.tools, 'Read,Glob,Grep,Edit,Write,Bash');
+  assert.ok(writer.prompt.includes(text));
+  assert.match(writer.prompt, /허용된 파이프라인/u);
+  assert.doesNotMatch(writer.prompt, /푸시, 배포는 실행하지 마세요/u);
+  assert.equal(reviewer.permission, 'dontAsk');
+  assert.equal(reviewer.tools, 'Read,Glob,Grep');
+  assert.equal(reviewer.resumed, false);
+  assert.match(reviewer.prompt, /푸시, 배포는 실행하지 마세요/u);
+  assert.doesNotMatch(reviewer.prompt, /허용된 파이프라인/u);
+}
+
 test('classic /work gives only the direct writer the project delivery request, with or without a mention', async t => {
   const {classic, path, home, workspace} = await providerRoom(t, true);
   const workflows = join(workspace, '.github', 'workflows');
@@ -527,20 +546,10 @@ test('classic /work gives only the direct writer the project delivery request, w
     assert.equal(task.agent, 'claude');
     assert.equal(task.status, 'done');
     assert.ok(room.messages.some(m => m.runId === runId && m.reviewPassed === true));
-    const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(calls.map(c => c.stage), ['write','review']);
-    const [writer, reviewer] = calls;
-    assert.equal(writer.permission, 'bypassPermissions');
-    assert.equal(writer.tools, 'Read,Glob,Grep,Edit,Write,Bash');
-    assert.ok(writer.prompt.includes('.github/workflows/foo.yml'));
-    assert.ok(writer.prompt.includes(text));
-    assert.match(writer.prompt, /허용된 파이프라인/u);
-    assert.doesNotMatch(writer.prompt, /WORKFLOW_BODY_MARKER|푸시, 배포는 실행하지 마세요/u);
-    assert.equal(reviewer.permission, 'dontAsk');
-    assert.equal(reviewer.tools, 'Read,Glob,Grep');
-    assert.equal(reviewer.resumed, false);
-    assert.match(reviewer.prompt, /푸시, 배포는 실행하지 마세요/u);
-    assert.doesNotMatch(reviewer.prompt, /허용된 파이프라인/u);
+    const calls = providerCalls(home);
+    assertDirectExecution(calls, text);
+    assert.ok(calls[0].prompt.includes('.github/workflows/foo.yml'));
+    assert.doesNotMatch(calls[0].prompt, /WORKFLOW_BODY_MARKER/u);
   }
 });
 
@@ -553,7 +562,7 @@ async function autoRoom(t, {edits = true} = {}) {
     const turn = await classic(path + '/message', {body,status:202});
     assert.equal(turn.mode, 'auto');
     const room = await finished(classic, path, turn.runId, expected);
-    const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const calls = providerCalls(home);
     for (const call of calls) {
       if (call.stage !== 'write') {
         assert.equal(call.tools, 'Read,Glob,Grep');
@@ -567,9 +576,74 @@ async function autoRoom(t, {edits = true} = {}) {
         assert.equal(call.available.includes('team'), mayEdit && !planSelection);
       }
     }
-    return {room, calls, content:readFileSync(result, 'utf8')};
+    return {classic, path, home, room, calls, content:readFileSync(result, 'utf8')};
   };
 }
+
+const deliveryRequest = '이미 검증한 v2.4.1을 스테이징에만 배포해 줘.';
+const directOffer = {...autoAnswer, action:'direct', message:'실행하려면 이 방에서 /work 요청을 확인하고 보내세요.'};
+
+async function offeredDelivery(t, original = deliveryRequest) {
+  const send = await autoRoom(t);
+  const {classic, path, home, room, calls, content} = await send(original, [directOffer]);
+  assert.deepEqual(calls.map(c => c.stage), ['decide']);
+  assert.ok(calls[0].available.includes('direct'));
+  assert.doesNotMatch(calls[0].prompt, /허용된 파이프라인/u);
+  assert.equal(room.run.action, 'direct');
+  assert.equal(room.run.write, false);
+  assert.deepEqual(room.run.taskIds, []);
+  assert.deepEqual(room.tasks, []);
+  assert.equal(content, 'original\n');
+  assert.equal(room.messages.at(-1).text, directOffer.message);
+  // Completion can be observed just before the host releases its reservation.
+  let ready = room;
+  for (let i = 0; i < 100 && !ready.nativeEditable; i++) {
+    await delay(25);
+    ready = await classic(path);
+    assert.equal(ready.run.id, room.run.id);
+  }
+  assert.ok(ready.nativeEditable);
+  assert.deepEqual(ready.directWorkDraft, {runId:room.run.id, text:original});
+  const {mode, text} = composerRequest('/work ' + ready.directWorkDraft.text, {room:ready});
+  assert.equal(mode, 'work');
+  assert.equal(text, original);
+  const submit = async () => {
+    const {runId} = await classic(path + '/message', {body:{mode,text,computerUse:false},status:202});
+    const done = await finished(classic, path, runId);
+    assert.equal(done.id, room.id);
+    assert.notEqual(runId, room.run.id);
+    assert.equal(done.directWorkDraft, undefined);
+    assert.ok(done.messages.some(m => m.runId === runId && m.reviewPassed === true));
+    return providerCalls(home).slice(calls.length);
+  };
+  return {classic, path, room, send, submit};
+}
+
+test('classic auto offers the original request and waits for explicit /work in the same room', async t => {
+  const {submit} = await offeredDelivery(t);
+  assertDirectExecution(await submit(), deliveryRequest);
+});
+
+test('classic revoking full access removes the offer and denies delivery even for a prepared /work', async t => {
+  // Keep the same single writer when the local-only fallback would otherwise plan a team.
+  const {classic, path, room, send, submit} = await offeredDelivery(t, '@클로 ' + deliveryRequest);
+  await classic(path + '/settings', {body:{name:room.name,workspace:room.workspace,enabledAgents:['claude'],fullAccess:false,allowTestShell:false}});
+  assert.equal((await classic(path)).directWorkDraft, undefined);
+  const local = await submit();
+  assert.deepEqual(local.map(c => c.stage), ['write','review']);
+  assert.equal(local[0].permission, 'acceptEdits');
+  assert.equal(local[0].tools, 'Read,Glob,Grep,Edit,Write');
+  for (const call of local) {
+    assert.match(call.prompt, /푸시, 배포는 실행하지 마세요/u);
+    assert.doesNotMatch(call.prompt, /허용된 파이프라인/u);
+  }
+  const denied = await send(deliveryRequest, [directOffer, directOffer], {expected:'error'});
+  assert.deepEqual(denied.calls.map(c => c.stage), ['decide','decide']);
+  assert.ok(denied.calls.every(c => !c.available.includes('direct')));
+  assert.equal(denied.room.run.error, 'INVALID_RESPONSE');
+  assert.equal(denied.room.directWorkDraft, undefined);
+  assert.equal(denied.content, 'original\nwritten\n');
+});
 
 test('classic auto sends edits and varied follow-ups through a read-only coordinator before granting the writer', async t => {
   const send = await autoRoom(t);

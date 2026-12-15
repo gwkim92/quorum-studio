@@ -152,7 +152,8 @@ fn wording_never_selects_an_action_or_grants_a_writer() {
                 "consensus",
                 "plan",
                 "work",
-                "team"
+                "team",
+                "direct"
             ]
         );
         let st = &n["steps"][0];

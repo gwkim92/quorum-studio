@@ -853,6 +853,13 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     s.tool_access.project(r, &mut out["run"]);
     out["mcpAllowed"] = s.tool_access.allowed(r);
     out["messages"] = messages(id, r, r);
+    if out["nativeEditable"] == true && out["fullAccess"] == true && out["computerUse"] != true {
+        if let Some(draft) = workflow::direct_work_draft(r, &out["messages"]) {
+            if workflow::direct_work_available(s, id) {
+                out["directWorkDraft"] = draft;
+            }
+        }
+    }
     for agent in AGENTS {
         if let Some(m) = latest_output(&out, agent, false) {
             let model = m["model"].clone();
