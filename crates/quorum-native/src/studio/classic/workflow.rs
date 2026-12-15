@@ -2517,6 +2517,7 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
         isolate_gh: workspace_only || rooms::has_gh_account(room),
         workspace_only,
         full_access,
+        recover_direct_denial: false,
         test_shell,
         watchdog: None,
         reports: None,

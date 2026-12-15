@@ -544,7 +544,11 @@ impl Link {
                         },
                     );
                 }
-                if same_thread && reason.is_some() {
+                if same_thread
+                    && reason.is_some()
+                    && self.options.recover_direct_denial
+                    && self.options.full_access
+                {
                     continue;
                 }
                 return Err("PERMISSION_REQUIRED");
@@ -1316,6 +1320,7 @@ pub struct Options {
     pub isolate_gh: bool,
     pub workspace_only: bool,
     pub full_access: bool,
+    pub(crate) recover_direct_denial: bool,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
     pub gate: Option<crate::studio::classic::integrations::Gate>,
@@ -2700,8 +2705,18 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
 "#,
                 sq(ask)
             );
-            let (answer, requests, _) =
-                scripted_link("codex", true, &script, Options::default(), |_| {}).await;
+            let (answer, requests, _) = scripted_link(
+                "codex",
+                true,
+                &script,
+                Options {
+                    full_access: true,
+                    recover_direct_denial: true,
+                    ..Options::default()
+                },
+                |_| {},
+            )
+            .await;
             if expected.is_null() {
                 assert_eq!(answer, Err("PERMISSION_REQUIRED"));
             } else {
