@@ -352,10 +352,18 @@ fn safe_head_ref(s: &str) -> bool {
         || s.strip_prefix("HEAD~")
             .and_then(|n| n.parse::<u8>().ok())
             .is_some_and(|n| (1..=20).contains(&n))
+        || ((7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn safe_verify_git(parts: &[&str]) -> bool {
     let safe_path = |s: &str| !s.starts_with('-') && safe_test_token(s);
+    let safe_rev = |arg: &str| {
+        safe_head_ref(arg)
+            || arg.split_once("..").is_some_and(|(a, b)| {
+                let right = b.strip_prefix('.').unwrap_or(b);
+                safe_head_ref(a) && safe_head_ref(right)
+            })
+    };
     match parts {
         ["git", "status"] => true,
         ["git", "status", flag, rest @ ..] if matches!(*flag, "-s" | "--short" | "--porcelain") => {
@@ -375,7 +383,7 @@ fn safe_verify_git(parts: &[&str]) -> bool {
                     in_paths = true;
                     continue;
                 }
-                if !arg.starts_with('-') && !safe_head_ref(arg) {
+                if !arg.starts_with('-') && !safe_rev(arg) {
                     if !safe_path(arg) {
                         return false;
                     }
@@ -392,7 +400,7 @@ fn safe_verify_git(parts: &[&str]) -> bool {
                         | "--check"
                         | "--cached"
                         | "--staged"
-                ) || safe_head_ref(arg)
+                ) || safe_rev(arg)
                     || arg
                         .strip_prefix("-U")
                         .and_then(|n| n.parse::<u8>().ok())
@@ -1016,6 +1024,8 @@ mod tests {
             "git diff HEAD -- src/main.rs",
             "git log -n 5 --oneline",
             "git show --stat HEAD~1",
+            "git show --stat 7a6fdc4b",
+            "git diff 7a6fdc4b..HEAD -- src/main.rs",
             "node --test tests/foo.test.mjs",
             "cargo test -p quorum-native",
         ] {

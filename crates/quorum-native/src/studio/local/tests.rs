@@ -774,3 +774,103 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
         Err("PERMISSION_REQUIRED")
     );
 }
+
+#[tokio::test]
+async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_commands() {
+    let (_tmp, app, project, mut run) = fixture();
+    let wt = {
+        let mut s = app.lock().unwrap();
+        let data_dir = s.file.parent().unwrap().to_path_buf();
+        let wt = data_dir.join("worktrees").join("wt-auto-gate");
+        std::fs::create_dir_all(&wt).unwrap();
+        let access = json!({
+            "workspace": project,
+            "fullAccess": true,
+            "allowTestShell": true
+        });
+        let room = &mut s.data["rooms"][0];
+        room["fullAccess"] = json!(true);
+        room["allowTestShell"] = json!(true);
+        room["nativeClassicAccess"] = access;
+        run["requestedMode"] = json!("auto");
+        run["isolated"] = json!(true);
+        run["parallelWorktrees"] = json!(true);
+        run["requiresEdit"] = json!(true);
+        run["worktree"] = json!({"id":"wt-root","path":data_dir.join("worktrees").join("wt-root")});
+        run["nativeAccess"] = json!({
+            "workspace": project,
+            "fullAccess": true,
+            "allowTestShell": true,
+            "isolated": true
+        });
+        run["steps"] = json!([
+            {
+                "stepId": "shortsRecovery",
+                "role": "work",
+                "agent": "anti",
+                "write": true,
+                "status": "running",
+                "taskId": "t1",
+                "parallelTree": {"path": wt, "integrated": false}
+            },
+            {
+                "stepId": "verifyCards",
+                "role": "review",
+                "agent": "anti",
+                "write": false,
+                "status": "running",
+                "parallelTree": {"path": wt, "integrated": false}
+            }
+        ]);
+        room["nativeRun"] = run.clone();
+        wt
+    };
+
+    let work_gate = crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
+        .unwrap()
+        .expect("auto work step gate should open");
+    for allowed in [
+        "node --test tests/foo.test.mjs",
+        "git status --short",
+        "git diff --stat 7a6fdc4b..HEAD",
+        "npm run typecheck",
+    ] {
+        assert!(
+            work_gate.ask("명령 실행", allowed, true).await.unwrap(),
+            "expected allowed: {allowed}"
+        );
+    }
+    assert_eq!(
+        work_gate
+            .ask("명령 실행", "git push origin main", true)
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    for blocked in [
+        "./fixture-tool verify",
+        "curl https://example.test",
+        "node -e 'process.exit(0)'",
+    ] {
+        assert_eq!(
+            work_gate.ask("명령 실행", blocked, true).await,
+            Err("WORKSPACE_COMMAND_BLOCKED"),
+            "expected blocked: {blocked}"
+        );
+    }
+
+    let review_gate = crate::studio::classic::integrations::Gate::open(&app, "one", 1, &wt, false)
+        .unwrap()
+        .expect("auto review step gate should open with read-only verify shell");
+    assert!(
+        review_gate
+            .ask("명령 실행", "git show --stat 7a6fdc4b", true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        review_gate
+            .ask("명령 실행", "git reset --hard", true)
+            .await
+            .is_err()
+    );
+}

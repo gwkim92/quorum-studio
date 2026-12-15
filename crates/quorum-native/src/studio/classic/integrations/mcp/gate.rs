@@ -505,27 +505,34 @@ impl Gate {
             let n = &r["nativeRun"];
             let step = &n["steps"][self.index];
             let agent = step["agent"].as_str().ok_or("INVALID_INPUT")?;
-            if command && why.is_none() && workflow::workspace_only(n, step) {
-                // The restricted terminal path already admits known checks.
-                // No arbitrary command or background service can be promoted.
-                return Err("PERMISSION_REQUIRED");
-            }
             // A provider's own shell uses the same local, step-scoped grant
             // as the managed terminal. Never reuse a previous one-shot reply.
             // Browser launches and capability changes still need confirmation.
             let access = workflow::step_access(r, step, &s.project, true);
+            let review_shell = step["role"] == "review"
+                && step["write"] == false
+                && workflow::review_shell_access(r, step, &s.project);
             if shell
                 && !opens_browser(tool)
-                && (access.0 || (access.1 && crate::terminal::is_automatic_check(tool)))
+                && (access.0
+                    || ((access.1 || review_shell)
+                        && crate::terminal::is_read_only_verify_command(tool)))
             {
                 let label = if access.0 {
                     "전체 권한으로 명령 실행"
+                } else if review_shell {
+                    "검증 셸 권한으로 명령 실행"
                 } else {
                     "테스트 셸 권한으로 명령 실행"
                 };
                 drop(s);
                 self.trace("approval", label, "");
                 return Ok(true);
+            }
+            if command && why.is_none() && workflow::workspace_only(n, step) {
+                // The restricted terminal path already admits known checks.
+                // No arbitrary command or background service can be promoted.
+                return Err("WORKSPACE_COMMAND_BLOCKED");
             }
             let key = Grant {
                 room: self.room.clone(),

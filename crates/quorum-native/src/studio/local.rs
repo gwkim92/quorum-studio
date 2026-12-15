@@ -180,7 +180,7 @@ impl Local {
             prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요.");
         } else if self.workspace_only && self.shell {
             prompt.push_str(
-                "\nquorum_run_command는 현재 프로젝트의 빌드와 테스트 명령에만 사용할 수 있습니다.",
+                "\n자동 모드에서는 run_command와 quorum_run_command 모두 테스트·빌드·타입 검사 및 읽기 전용 git status/diff/log/show 조회만 허용됩니다. 일반 파일 읽기와 검색은 내장 읽기/검색 도구를 사용하세요.",
             );
         }
         if self.room_gh {
