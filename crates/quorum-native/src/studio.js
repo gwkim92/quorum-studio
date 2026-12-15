@@ -37,6 +37,7 @@ const labels = new Map(Object.entries({
   WORKTREE_UNAVAILABLE:'커밋이 있는 Git 저장소의 최상위 폴더에서 브랜치를 선택하세요.',
   WORKTREE_DIRTY:'원본에 수정 중인 파일이나 Git 작업이 있습니다. 정리 후 이어가세요.',
   WORKTREE_UNSAFE:'보호된 파일, 링크, 용량 제한 또는 지원하지 않는 Git 설정을 확인하세요.',
+  WORKTREE_APPROVED_CHANGED:'검토한 신규 파일의 상태가 달라졌습니다. 원본과 사본을 비교해 주세요.',
   WORKTREE_CHANGED:'원본 브랜치나 사본의 기준 커밋이 변경됐습니다. 경로와 Git 상태를 확인하세요.',
   WORKTREE_CONFLICT:'원본과 충돌해 병합을 멈췄습니다. 사본에서 충돌을 해결한 뒤 이어가세요.',
   WORKTREE_MISSING:'Git 작업 사본을 찾을 수 없습니다.',
