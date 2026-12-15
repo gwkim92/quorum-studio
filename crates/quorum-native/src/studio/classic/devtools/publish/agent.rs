@@ -21,6 +21,12 @@ struct Topic<'a> {
     head: &'a str,
 }
 
+#[derive(Clone, Copy)]
+enum PushMode {
+    BranchOnly,
+    Publish { draft: bool },
+}
+
 fn valid_branch(name: &str) -> bool {
     valid_ref(name)
         && !name.eq_ignore_ascii_case("HEAD")
@@ -69,7 +75,7 @@ fn checkout_for<'a>(records: &'a str, reference: &str, head: &str) -> Result<&'a
 }
 
 impl Topic<'_> {
-    fn validate(&self, base: &str, title: &str, body: &str) -> Result<()> {
+    fn validate_branch(&self, base: &str) -> Result<()> {
         if !accounts::valid_gh(self.account) {
             return Err("GH_ACCOUNT");
         }
@@ -80,8 +86,15 @@ impl Topic<'_> {
         {
             return Err("GH_BRANCH");
         }
-        if !valid_oid(self.head)
-            || title.is_empty()
+        if !valid_oid(self.head) {
+            return Err("INVALID_INPUT");
+        }
+        Ok(())
+    }
+
+    fn validate(&self, base: &str, title: &str, body: &str) -> Result<()> {
+        self.validate_branch(base)?;
+        if title.is_empty()
             || title.chars().count() > 160
             || title.chars().any(char::is_control)
             || body.chars().count() > 8000
@@ -209,7 +222,7 @@ impl Topic<'_> {
         exec(bare, cmd, args, if push { "GH_PUSH" } else { "GH_REMOTE" }).await
     }
 
-    async fn push(&self, base: &str, draft: bool) -> Result<(String, bool, Option<u64>)> {
+    async fn push(&self, base: &str, mode: PushMode) -> Result<(String, bool, Option<u64>)> {
         let url = format!("https://github.com/{}.git", self.repo);
         let destination = format!("refs/heads/{}", self.branch);
         let base_ref = format!("refs/heads/{base}");
@@ -221,17 +234,27 @@ impl Topic<'_> {
         let (base, previous) = self.target(&refs, base)?;
         // A push also updates open PRs. Inspect every base for this head,
         // so approval for a draft cannot silently modify a ready PR.
-        let prior = self
-            .existing("GH_REMOTE")
-            .await?
-            .map(|pr| {
-                self.matching_pr(&pr, base, previous, draft)
-                    .ok_or("GH_BRANCH")
-            })
-            .transpose()?;
+        let prior = match mode {
+            PushMode::BranchOnly => {
+                self.require_unlinked().await?;
+                None
+            }
+            PushMode::Publish { draft } => self
+                .existing("GH_REMOTE")
+                .await?
+                .map(|pr| {
+                    self.matching_pr(&pr, base, previous, draft)
+                        .ok_or("GH_BRANCH")
+                })
+                .transpose()?,
+        };
         let changed = previous != self.head;
         if changed {
             self.pre_push(previous).await?;
+            if matches!(mode, PushMode::BranchOnly) {
+                // An open PR may have appeared while the project hook ran.
+                self.require_unlinked().await?;
+            }
             self.network(
                 &[
                     "push",
@@ -252,6 +275,24 @@ impl Topic<'_> {
 
     async fn existing(&self, error: &'static str) -> Result<Option<Value>> {
         let (owner, _) = self.repo.split_once('/').ok_or("GH_REMOTE")?;
+        self.open_pull(&format!("head={owner}:{}", self.branch), error)
+            .await
+    }
+
+    // A push can change a PR on either side of its diff.
+    async fn require_unlinked(&self) -> Result<()> {
+        if self.existing("GH_REMOTE").await?.is_some()
+            || self
+                .open_pull(&format!("base={}", self.branch), "GH_REMOTE")
+                .await?
+                .is_some()
+        {
+            return Err("GH_BRANCH");
+        }
+        Ok(())
+    }
+
+    async fn open_pull(&self, filter: &str, error: &'static str) -> Result<Option<Value>> {
         let rows = gh_json(
             self.root,
             self.account,
@@ -263,7 +304,7 @@ impl Topic<'_> {
                 "-f",
                 "state=open",
                 "-f",
-                &format!("head={owner}:{}", self.branch),
+                filter,
             ],
             error,
         )
@@ -365,6 +406,30 @@ impl Topic<'_> {
     }
 }
 
+pub(crate) async fn push_topic(
+    root: &Path,
+    account: &str,
+    repo: &str,
+    branch: &str,
+    head: &str,
+    base: &str,
+) -> Result<Value> {
+    let topic = Topic {
+        root,
+        account,
+        repo,
+        branch,
+        head,
+    };
+    if base.is_empty() {
+        return Err("GH_BRANCH");
+    }
+    topic.validate_branch(base)?;
+    topic.verify().await?;
+    let (base, pushed, _) = topic.push(base, PushMode::BranchOnly).await?;
+    Ok(json!({"repo":repo,"branch":branch,"head":head,"base":base,"pushed":pushed}))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish_topic(
     root: &Path,
@@ -387,7 +452,7 @@ pub(crate) async fn publish_topic(
     let title = title.trim();
     topic.validate(base, title, body)?;
     topic.verify().await?;
-    let (base, pushed, prior) = topic.push(base, draft).await?;
+    let (base, pushed, prior) = topic.push(base, PushMode::Publish { draft }).await?;
     let (pull, created) = topic.pull(&base, title, body, draft, prior).await?;
     topic.report(&pull, &base, draft, pushed, created)
 }

@@ -11,7 +11,7 @@ mod github_read;
 pub(crate) use github_merge::{Topic, inspect_merge, merge_topic};
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
-pub(crate) use publish::publish_topic;
+pub(crate) use publish::{publish_topic, push_topic};
 
 pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     check_verification_repo(project).await?;

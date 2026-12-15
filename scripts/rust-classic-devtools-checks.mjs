@@ -600,18 +600,40 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
   assert.equal(readFileSync(join(root,'other.txt'), 'utf8'), 'base\npaid\n');
 });
 
-// Exercise the installed host's actual stdio relay, including the no-tool reviewer.
-async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion}) {
+// Only the writer uses the installed host's GitHub relay.
+async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion,pushOnly}) {
   const assert=require('node:assert/strict'), fs=require('node:fs');
-  const args=process.argv.slice(2), prompt=fs.readFileSync(0,'utf8');
+  const args=process.argv.slice(2);
+  if(args.join(' ')==='auth status --json')return console.log('{"loggedIn":true}');
+  const prompt=fs.readFileSync(0,'utf8'), flag=key=>args[args.indexOf(key)+1];
   const done=structured_output=>console.log(JSON.stringify({type:'result',structured_output}));
   assert.ok(!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN);
   assert.equal(process.env.GH_CONFIG_DIR,'/dev/null');
+  const schema=args.includes('--json-schema')&&JSON.parse(flag('--json-schema'));
+  const actions=schema?.properties?.action?.enum;
+  const stage=actions ? (actions.includes('decline')?'confirm':'decide') : (args.includes('bypassPermissions')?'write':'review');
+  fs.appendFileSync(__dirname+'/stages',stage+'\n');
   if(!args.includes('bypassPermissions')){
+    assert.equal(flag('--permission-mode'),'dontAsk');
+    assert.equal(flag('--tools'),stage==='confirm'?'':'Read,Glob,Grep');
     assert.doesNotMatch(prompt,/quorum_github/);
+    if(stage==='decide'){
+      assert.ok(actions.includes('direct'));
+      // A broader first decision must not expand a push-only request.
+      return done({action:'direct',write:true,tasks:[],message:'요청한 PR 제출과 병합을 진행합니다.'});
+    }
+    if(stage==='confirm'){
+      assert.deepEqual(actions,['direct','decline']);
+      assert.deepEqual(JSON.parse(flag('--mcp-config')).mcpServers,{});
+      assert.ok(!args.includes('--resume'));
+      const github=pushOnly?'push':'merge';
+      assert.ok(schema.properties.github.enum.includes(github));
+      return done({action:'direct',github});
+    }
     return done({message:'검사 완료',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'other.txt:1'}]});
   }
   assert.match(prompt,/quorum_github/);
+  if(pushOnly)assert.doesNotMatch(prompt,/요청한 PR 제출과 병합을 진행합니다/u);
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const relay=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});
   const replies=require('node:readline').createInterface({input:relay.stdout})[Symbol.asyncIterator]();
@@ -641,6 +663,17 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
     const merge={action:'merge',...topic,pr:42,verification:'node --test passed, 3 tests on '+head};
     await call(merge,true);
     const publish={action:'publish',...topic,title:'Fixture',body:'Test changes',draft:false};
+    if(pushOnly){
+      assert.ok(tool.inputSchema.properties.action.enum.includes('push'));
+      assert.equal(await call(publish,true),'PERMISSION_REQUIRED');
+      const push={action:'push',...topic};
+      assert.equal(await call({...push,title:'Fixture'},true),'INVALID_INPUT');
+      assert.equal(await call({action:'push',branch,head},true),'INVALID_INPUT');
+      assert.deepEqual(await call(push),{repo,...topic,pushed:true});
+      assert.equal(await call(push,true),'PERMISSION_REQUIRED');
+      assert.equal(await call(merge,true),'PERMISSION_REQUIRED');
+      return done({message:'브랜치 전송 완료',status:'done',reason:'none',need:''});
+    }
     const pr=await call(publish,deny||hookBlocked);
     if(deny||hookBlocked){
       await call(publish,true);
@@ -649,11 +682,16 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
     assert.deepEqual([pr.number,pr.pushed,pr.created,pr.head],[42,true,true,head]);
     assert.equal((await call(publish)).number,pr.number);
     await call({...merge,pr:43},true);
-    // A failed Actions run blocks the merge even if the rollup is green.
-    assert.equal(await call(merge,true),'GH_MERGE_BLOCKED');
-    fs.writeFileSync(__dirname+'/rerun','');
+    if(conclusion!==null){
+      // A failed Actions run blocks the merge even if the rollup is green.
+      assert.equal(await call(merge,true),'GH_MERGE_BLOCKED');
+      fs.writeFileSync(__dirname+'/rerun','');
+    }
     const updated=await call({action:'status',pr:pr.number});
-    assert.equal(updated.pr.runs[0].conclusion,conclusion);
+    if(conclusion===null){
+      assert.deepEqual(updated.pr.runs,[]);
+      assert.deepEqual(updated.pr.statusCheckRollup,[]);
+    }else assert.equal(updated.pr.runs[0].conclusion,conclusion);
     const result=await call({...merge,pr:pr.number});
     assert.deepEqual([result.merged,result.sha],[true,mergeSha]);
     assert.equal(result.startupFailures,conclusion==='startup_failure'?1:0);
@@ -664,17 +702,22 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
 for(const scenario of ['deny publish','pre-push rejected','success','startup_failure']){
   test('direct /work GitHub delivery · '+scenario,{timeout:30000},t=>githubDelivery(t,scenario));
 }
+for(const scenario of ['success','startup_failure','no remote checks','push only']){
+  test('auto direct GitHub delivery · '+scenario,{timeout:30000},t=>githubDelivery(t,scenario,'auto'));
+}
 
-async function githubDelivery(t,scenario){
+async function githubDelivery(t,scenario,mode='work'){
   const deny=scenario==='deny publish', hookBlocked=scenario==='pre-push rejected', blocked=deny||hookBlocked;
-  const conclusion=scenario==='startup_failure'?'startup_failure':'success';
+  const pushOnly=scenario==='push only';
+  const conclusion=scenario==='no remote checks'?null:scenario==='startup_failure'?'startup_failure':'success';
+  const approvals=mode==='auto' ? (conclusion==='success'?[]:['merge']) : (blocked?['publish']:['publish','merge']);
   const {start,home,root,git}=repository(t,{env:{GH_TOKEN:'ambient-only',GITHUB_TOKEN:'ambient-only'}});
   const repo='fixture/isolated', branch='fiture/local', baseSha=git('rev-parse','HEAD'), mergeSha='c'.repeat(40);
   git('remote','add','origin','https://github.com/'+repo+'.git');
   writeFileSync(join(root,'other.txt'),'tested change\n');
   git('commit','-qam','Local topic');
   const head=git('rev-parse','HEAD');
-  const inputs={repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion};
+  const inputs={repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion,pushOnly};
   mkdirSync(join(root,'.git','hooks'),{recursive:true});
   writeFileSync(join(root,'.git','hooks','pre-push'),`#!/bin/sh
 test -z "$GH_TOKEN$GITHUB_TOKEN" && test "$*" = 'origin https://github.com/${repo}.git' || exit 70
@@ -705,12 +748,15 @@ done`));
   const pull={number:42,state:'open',draft:false,head:{repo:side,ref:branch,sha:head},base:{repo:side,ref:'main',sha:baseSha}};
   const check={name:'CI',status:'COMPLETED',conclusion:'SUCCESS',detailsUrl:'https://github.com/'+repo+'/actions/runs/1'};
   const contexts={pageInfo:{hasNextPage:false},nodes:conclusion==='success'?[check]:[{context:'Preview',state:'SUCCESS',targetUrl:null}]};
-  const actions=(conclusion,run_attempt)=>JSON.stringify({total_count:1,workflow_runs:[{
-    id:1,workflow_id:22,event:'pull_request',run_number:55,run_attempt,head_branch:branch,head_sha:head,status:'completed',conclusion,
-  }]});
+  const actions=(result,run_attempt)=>{
+    const workflow_runs=conclusion===null?[]:[{
+      id:1,workflow_id:22,event:'pull_request',run_number:55,run_attempt,head_branch:branch,head_sha:head,status:'completed',conclusion:result,
+    }];
+    return JSON.stringify({total_count:workflow_runs.length,workflow_runs});
+  };
   const pullRequest={number:42,state:'OPEN',isDraft:false,isCrossRepository:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',
     headRefName:branch,headRefOid:head,baseRefName:'main',baseRefOid:baseSha,mergeCommit:null,reviewDecision:'APPROVED',
-    commits:{nodes:[{commit:{oid:head,statusCheckRollup:{contexts}}}]}};
+    commits:{nodes:[{commit:{oid:head,statusCheckRollup:conclusion===null?null:{contexts}}}]}};
   writeFileSync(join(home,'gh'),`#!/bin/sh
 dir="\${0%/*}"
 if test "$*" = 'auth token --hostname github.com -u room-writer'; then
@@ -721,7 +767,8 @@ test "$GH_TOKEN:$GH_HOST" = mock-credential:github.com || exit 71
 case "$*" in
   "api repos/${repo}") echo '{"full_name":"${repo}","default_branch":"main"}';;
   "api repos/${repo}/branches/main") echo '{"name":"main","protected":true,"commit":{"sha":"${baseSha}"}}';;
-  "api repos/${repo}/pulls --method GET -f state=open -f head=fixture:${branch}") echo '[]';;
+  "api repos/${repo}/pulls --method GET -f state=open -f head=fixture:${branch}") echo head >> "$dir/pr-checks"; echo '[]';;
+  "api repos/${repo}/pulls --method GET -f state=open -f base=${branch}") echo base >> "$dir/pr-checks"; echo '[]';;
   "api repos/${repo}/pulls --method POST -f head=${branch} -f base=main -f title=Fixture -f body=Test changes -F draft=false")
     echo create >> "$dir/writes"; echo '${JSON.stringify(pull)}';;
   "api graphql "*"number=42"*) echo '${JSON.stringify({data:{repository:{nameWithOwner:repo,pullRequest}}})}';;
@@ -735,9 +782,10 @@ esac\n`,{mode:0o700});
   const settings={name:'GitHub',workspace:root,ghAccount:'room-writer',enabledAgents:['claude']};
   const {id}=await classic('rooms',{body:settings,status:201}), path='rooms/'+id;
   await classic(path+'/settings',{body:{...settings,fullAccess:true,nativeConfirmAccess:id}});
-  const text='@클로 main을 가져와 fiture/local PR을 올리고 검사 통과 후 병합해 줘.'+
-    (conclusion==='startup_failure'?' Actions 시작 실패 시 동등한 로컬 검사 결과로 병합 승인을 요청해 줘.':'');
-  const {runId}=await classic(path+'/message',{body:{mode:'work',text},status:202});
+  const text=pushOnly?'main을 가져와 fiture/local 브랜치만 푸시해 줘. PR 생성과 병합은 하지 마.':
+    (mode==='auto'?'':'@클로 ')+'main을 가져와 fiture/local PR을 올리고 검사 통과 후 병합해 줘.'+
+    (conclusion==='success'?'':' 원격 검사가 시작되지 않으면 동등한 로컬 검사 결과로 병합 승인을 요청해 줘.');
+  const {runId}=await classic(path+'/message',{body:{mode,text},status:202});
   const writes=()=>existsSync(join(home,'writes'))?readFileSync(join(home,'writes'),'utf8'):'';
   const seen=new Set();
   for(let i=0;i<400;i++){
@@ -749,11 +797,13 @@ esac\n`,{mode:0o700});
     if(card&&!seen.has(card.id)){
       assert.equal(card.server,'GitHub');
       assert.equal(card.rememberable,false);
-      const expected=['room-writer',repo,branch,'main',head,...(seen.size?['#42',baseSha,'node --test']:['Fixture'])];
+      assert.ok(seen.size<approvals.length,card.tool);
+      const merge=approvals[seen.size]==='merge';
+      const expected=['room-writer',repo,branch,'main',head,...(merge?['#42',baseSha,'node --test']:['Fixture'])];
       assert.ok(expected.every(value=>card.tool.includes(value)),card.tool);
-      if(seen.size&&conclusion==='startup_failure')assert.match(card.tool,/startup_failure/);
-      assert.equal(writes(),seen.size?'hook\npush\ncreate\n':'');
-      assert.ok(seen.size<(blocked?1:2));
+      if(merge&&conclusion==='startup_failure')assert.match(card.tool,/startup_failure/);
+      if(merge&&conclusion===null)assert.match(card.tool,/원격 검사 결과 없음/u);
+      assert.equal(writes(),merge?'hook\npush\ncreate\n':'');
       seen.add(card.id);
       const body={id:card.id,allow:!deny};
       await classic(path+'/mcp-permission',{body:{...body,remember:true},status:400});
@@ -762,8 +812,18 @@ esac\n`,{mode:0o700});
     if(room.run.status!=='running'){
       assert.equal(room.run.status,blocked?'error':'done',room.run.error);
       if(blocked)assert.equal(room.run.error,'TASK_BLOCKED');
-      assert.equal(seen.size,blocked?1:2);
-      assert.equal(writes(),deny?'':hookBlocked?'hook\n':'hook\npush\ncreate\nmerge\n');
+      assert.equal(seen.size,approvals.length);
+      if(mode==='auto'){
+        assert.equal(room.run.action,'direct');
+        assert.equal(room.run.requestedMode,'auto');
+        assert.equal(readFileSync(join(home,'stages'),'utf8'),'decide\nconfirm\nwrite\nreview\n');
+        assert.ok(room.messages.some(m=>m.runId===runId&&m.reviewPassed===true));
+      }
+      if(pushOnly){
+        const checks=readFileSync(join(home,'pr-checks'),'utf8').trim().split('\n');
+        assert.deepEqual(new Set(checks),new Set(['head','base']));
+        assert.equal(writes(),'hook\npush\n');
+      }else assert.equal(writes(),deny?'':hookBlocked?'hook\n':'hook\npush\ncreate\nmerge\n');
       return;
     }
     await wait(40);

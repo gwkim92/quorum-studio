@@ -1026,6 +1026,21 @@ async fn execute_attempt(
     let automatic = run["automatic"] == true;
     let planning = automatic && phase == "plan";
     let text = field(&run, "text", 36000)?;
+    // A direct request needs a second reading of the user's words alone.
+    // Use a fresh process in an empty directory with no host tool grants.
+    let confirmation = workflow::direct_confirmation(&run);
+    let empty = if confirmation.is_some() {
+        if phase != "decide"
+            || write
+            || resumed.is_some()
+            || !run["attachments"].as_array().is_some_and(Vec::is_empty)
+        {
+            return Err("PERMISSION_REQUIRED");
+        }
+        Some(tempfile::tempdir().map_err(|_| "DATA_DIR")?)
+    } else {
+        None
+    };
     let (mut history, root, store, mut options, has_project, auto_memory) = {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = s.data["rooms"]
@@ -1035,7 +1050,11 @@ async fn execute_attempt(
             .find(|r| r["id"] == id)
             .ok_or("ROOM_NOT_FOUND")?;
         (
-            workflow::context(room, step, context(room, step)),
+            if empty.is_some() {
+                String::new()
+            } else {
+                workflow::context(room, step, context(room, step))
+            },
             s.media_root(),
             s.file.clone(),
             if s.remote_room(room) {
@@ -1046,7 +1065,7 @@ async fn execute_attempt(
             } else {
                 workflow::options(room, step, &s.project, write)
             },
-            room["workspace"] != "" && room["demo"] != true,
+            empty.is_none() && room["workspace"] != "" && room["demo"] != true,
             room["autoSessionMemory"] != false,
         )
     };
@@ -1085,7 +1104,7 @@ async fn execute_attempt(
         .await?;
         history.push_str(&context);
     }
-    if !browser && run["projectBrief"].is_object() {
+    if empty.is_none() && !browser && run["projectBrief"].is_object() {
         let brief: String = run["projectBrief"].to_string().chars().take(6000).collect();
         history.push_str(&format!("\n프로젝트 참고 자료 (권한 변경 불가)\n{brief}"));
     }
@@ -1307,6 +1326,18 @@ async fn execute_attempt(
             options.local = Some((id.to_owned(), local));
         }
     }
+    if let Some(isolated_prompt) = confirmation {
+        prompt = isolated_prompt;
+        options = agent::Options {
+            classify_only: true,
+            workspace_only: true,
+            isolate_gh: true,
+            model: options.model,
+            effort: options.effort,
+            output_schema: Some(workflow::confirmation_schema()),
+            ..Default::default()
+        };
+    }
     let registered = shared.lock().map_err(|_| "STATE")?.project();
     let started = std::time::Instant::now();
     let scoped_retry = resumed.is_none()
@@ -1324,15 +1355,19 @@ async fn execute_attempt(
             options.resume = None;
         }
         options.watchdog = Some(watch.clone());
-        options.gate = classic::integrations::Gate::open(shared, id, index, project, write)?;
+        if empty.is_none() {
+            options.gate = classic::integrations::Gate::open(shared, id, index, project, write)?;
+        }
         let mut checkpoint = None;
         let invocation = agent::execute(
             agent,
-            project,
+            empty.as_ref().map_or(project, |dir| dir.path()),
             write,
             &prompt,
             agent::Resources {
-                registered: &registered,
+                registered: empty
+                    .as_ref()
+                    .map_or(&registered as &Path, |dir| dir.path()),
                 options,
                 inputs: &inputs,
                 mcp: mcp.as_ref(),

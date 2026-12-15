@@ -57,6 +57,7 @@ pub(crate) struct Local {
     tfvars: Option<tfvars::Grant>,
     isolated: bool,
     workspace_only: bool,
+    automatic_delivery: bool,
     room_gh: bool,
     github: Option<std::sync::Arc<github::Grant>>,
     reports: Reports,
@@ -125,6 +126,7 @@ impl Local {
             !isolated && (direct || deciding) && memory_allowed(current, run, index, project);
         let workspace_only = workflow::workspace_only(run, &run["steps"][index]);
         let mail = direct
+            && run["requestedMode"] != "auto"
             && !workspace_only
             && data.iter().any(|r| {
                 r["id"] != room
@@ -155,6 +157,7 @@ impl Local {
             }),
             isolated,
             workspace_only,
+            automatic_delivery: run["requestedMode"] == "auto" && run["action"] == "direct",
             github: None,
             room_gh: shell
                 && !isolated
@@ -353,7 +356,7 @@ impl Local {
             if name == "quorum_request_permission" {
                 let key = args["capability"].as_str().ok_or("INVALID_INPUT")?;
                 if (self.workspace_only && matches!(key, "fullAccess" | "computerUse"))
-                    || key != "userAction" && self.continued
+                    || key != "userAction" && (self.continued || self.automatic_delivery)
                 {
                     return Err("PERMISSION_REQUIRED");
                 }
