@@ -1287,9 +1287,16 @@ async fn execute_attempt(
         && (write || phase == "decide" || phase == "review" || run["mailId"].is_string())
     {
         if let Some(local) = crate::browser::Local::open(shared, id, index, project, &run, write)? {
+            // Only a directly delegated writer can finish reporting after
+            // a declined call. Multi-stage plans still stop at the denial.
+            options.recover_direct_denial = resumed.is_none()
+                && write
+                && workflow::direct_executor(&run, step, options.full_access);
             let local = local
                 .continued(resumed.is_some())
-                .watch_delivery(watch.clone());
+                .watch_delivery(watch.clone())
+                .bind_github(id)
+                .await;
             local.instructions(&mut prompt);
             reports = local.reports();
             options.reports = Some(reports.clone());

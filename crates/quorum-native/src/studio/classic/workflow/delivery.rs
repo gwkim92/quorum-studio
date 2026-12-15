@@ -35,13 +35,15 @@ pub(super) fn bind(room: &Value, n: &mut Value, body: &Value, project: &Path) ->
         return Ok(());
     }
     n["directWork"] = json!(true);
+    // Pin the selection from the live room, never the message body.
+    n["ghAccount"] = room["ghAccount"].clone();
     let pool = serde_json::from_value::<Vec<String>>(n["pool"].clone()).map_err(|_| INVALID)?;
     schedule(n, &pool)
 }
 
 // A capability check, never an intent classifier. The user message itself
 // must request the operation. An enabled room setting alone is insufficient.
-pub(super) fn executor(n: &Value, st: &Value, full_access: bool) -> bool {
+pub(crate) fn executor(n: &Value, st: &Value, full_access: bool) -> bool {
     full_access
         && n["directWork"] == true
         && n["classic"] == true

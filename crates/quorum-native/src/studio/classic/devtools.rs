@@ -6,6 +6,27 @@ mod ci;
 mod code;
 mod diagnostics;
 mod git;
+mod github_merge;
+mod github_read;
+pub(crate) use github_merge::{Topic, inspect_merge, merge_topic};
+pub(crate) use github_read::{fetch_branch, repository_status};
+pub(crate) use github_read::{valid_branch, valid_oid};
+pub(crate) use publish::publish_topic;
+
+pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
+    check_verification_repo(project).await?;
+    let (read, write) = tokio::try_join!(
+        git::git(project, &["remote", "get-url", "--all", "origin"]),
+        git::git(project, &["remote", "get-url", "--push", "--all", "origin"]),
+    )?;
+    let repo = publish::github_repo(&read).ok_or("GH_REMOTE")?;
+    if publish::github_repo(&write) != Some(repo) {
+        return Err("GH_REMOTE");
+    }
+    github_read::validate_repo(repo)?;
+    Ok(repo.to_owned())
+}
+
 mod publish;
 mod recovery;
 mod revision;
