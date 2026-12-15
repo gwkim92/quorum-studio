@@ -347,6 +347,273 @@ pub(crate) fn is_automatic_check(command: &str) -> bool {
     automatic(command, false)
 }
 
+fn safe_head_ref(s: &str) -> bool {
+    s == "HEAD"
+        || s.strip_prefix("HEAD~")
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=20).contains(&n))
+}
+
+fn safe_verify_git(parts: &[&str]) -> bool {
+    let safe_path = |s: &str| !s.starts_with('-') && safe_test_token(s);
+    match parts {
+        ["git", "status"] => true,
+        ["git", "status", flag, rest @ ..] if matches!(*flag, "-s" | "--short" | "--porcelain") => {
+            rest.is_empty() || (rest[0] == "--" && rest[1..].iter().all(|s| safe_path(s)))
+        }
+        ["git", "status", "--", rest @ ..] => rest.iter().all(|s| safe_path(s)),
+        ["git", "diff", rest @ ..] => {
+            let mut in_paths = false;
+            for &arg in rest {
+                if in_paths {
+                    if !safe_path(arg) {
+                        return false;
+                    }
+                    continue;
+                }
+                if arg == "--" {
+                    in_paths = true;
+                    continue;
+                }
+                if !arg.starts_with('-') && !safe_head_ref(arg) {
+                    if !safe_path(arg) {
+                        return false;
+                    }
+                    in_paths = true;
+                    continue;
+                }
+                let ok = matches!(
+                    arg,
+                    "--stat"
+                        | "--shortstat"
+                        | "--numstat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--check"
+                        | "--cached"
+                        | "--staged"
+                ) || safe_head_ref(arg)
+                    || arg
+                        .strip_prefix("-U")
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_some_and(|n| n <= 20)
+                    || arg
+                        .strip_prefix("--unified=")
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_some_and(|n| n <= 20);
+                if !ok {
+                    return false;
+                }
+            }
+            true
+        }
+        ["git", "log", rest @ ..] => {
+            let mut in_paths = false;
+            let mut expect_count = false;
+            for &arg in rest {
+                if expect_count {
+                    if !arg
+                        .parse::<u8>()
+                        .ok()
+                        .is_some_and(|n| (1..=30).contains(&n))
+                    {
+                        return false;
+                    }
+                    expect_count = false;
+                    continue;
+                }
+                if in_paths {
+                    if !safe_path(arg) {
+                        return false;
+                    }
+                    continue;
+                }
+                if arg == "--" {
+                    in_paths = true;
+                    continue;
+                }
+                if arg == "-n" {
+                    expect_count = true;
+                    continue;
+                }
+                let ok = matches!(
+                    arg,
+                    "--oneline" | "--stat" | "--name-only" | "--name-status"
+                ) || safe_head_ref(arg)
+                    || arg
+                        .split_once("..")
+                        .is_some_and(|(a, b)| safe_head_ref(a) && safe_head_ref(b))
+                    || arg
+                        .strip_prefix('-')
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_some_and(|n| (1..=30).contains(&n));
+                if !ok {
+                    return false;
+                }
+            }
+            !expect_count
+        }
+        ["git", "show", rest @ ..] => {
+            let mut in_paths = false;
+            for &arg in rest {
+                if in_paths {
+                    if !safe_path(arg) {
+                        return false;
+                    }
+                    continue;
+                }
+                if arg == "--" {
+                    in_paths = true;
+                    continue;
+                }
+                let ok = matches!(
+                    arg,
+                    "--stat" | "--name-only" | "--name-status" | "--oneline"
+                ) || safe_head_ref(arg);
+                if !ok {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_read_only_verify_command(command: &str) -> bool {
+    if checked(command, 300).is_err() || denied_command(command) {
+        return false;
+    }
+    if workflow::verification_command(command) || is_automatic_check(command) {
+        return true;
+    }
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    command == parts.join(" ") && safe_verify_git(&parts)
+}
+
+async fn read_bounded(mut stream: impl AsyncRead + Unpin) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = stream.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        if out.len() < OUTPUT_BYTES {
+            let take = n.min(OUTPUT_BYTES - out.len());
+            out.extend_from_slice(&buf[..take]);
+            if take < n {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+    (out, truncated)
+}
+
+fn scrub_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(|line| {
+            if crate::studio::classic::rooms::contains_credential(line) {
+                "[redacted]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn run_read_only_verify(
+    project: &Path,
+    command: &str,
+    mut stop: watch::Receiver<bool>,
+    seconds: u64,
+) -> Result<Value> {
+    if *stop.borrow() {
+        return Err("STOPPED");
+    }
+    if !is_read_only_verify_command(command) {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let mut argv = command.split_ascii_whitespace();
+    let tool = argv.next().ok_or(INVALID)?;
+    let program = crate::tools::locate(tool)?;
+    let args: Vec<_> = argv.map(str::to_owned).collect();
+    let mut cmd = Command::new(&program);
+    let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
+    if project.canonicalize().as_deref().ok() != Some(project)
+        || program
+            .canonicalize()
+            .map_err(|_| "CLI_START")?
+            .starts_with(project)
+    {
+        return Err("WRONG_PROJECT");
+    }
+    cmd.env_clear()
+        .env("PATH", crate::tools::cli_path())
+        .env("HOME", home.path())
+        .env("LANG", "C")
+        .env("CI", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_PAGER", "cat")
+        .env("PAGER", "cat")
+        .env("NO_COLOR", "1");
+    if tool == "cargo" {
+        let rustup = std::env::var_os("RUSTUP_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| crate::tools::home().ok().map(|h| h.join(".rustup")));
+        if let Some(dir) =
+            rustup.filter(|d| d.is_absolute() && d.is_dir() && !d.starts_with(project))
+        {
+            cmd.env("RUSTUP_HOME", dir);
+        }
+        cmd.env("RUSTUP_AUTO_INSTALL", "0");
+    }
+    let start = Instant::now();
+    let child::AgentChild {
+        stdin,
+        stdout,
+        stderr,
+        mut guard,
+    } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
+    drop(stdin);
+    let out_task = tokio::spawn(read_bounded(stdout));
+    let err_task = tokio::spawn(read_bounded(stderr));
+    let outcome = tokio::select! {
+        biased;
+        _ = stop.changed() => Err("STOPPED"),
+        status = timeout(Duration::from_secs(seconds), guard.leader()) => status
+            .map_err(|_| "TIMEOUT")
+            .and_then(|v| v.map_err(|_| "CLI_EXIT")),
+    };
+    guard.stop().await.map_err(|_| "CLEANUP")?;
+    let outcome = outcome?;
+    let (stdout_bytes, out_cut) = timeout(Duration::from_secs(2), out_task)
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or_default();
+    let (stderr_bytes, err_cut) = timeout(Duration::from_secs(2), err_task)
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": outcome.success(),
+        "command": command,
+        "exitCode": outcome.code(),
+        "durationMs": start.elapsed().as_millis(),
+        "truncated": out_cut || err_cut,
+        "stdout": scrub_output(&stdout_bytes),
+        "stderr": scrub_output(&stderr_bytes),
+    }))
+}
+
 fn reserved(port: u16) -> bool {
     matches!(port, 4387 | 4388 | 8444) || crate::installed::active_port() == Some(port)
 }
@@ -402,7 +669,29 @@ impl Terminal {
             agent_grant(&s, room, index, project)
         };
         let (scope, mut lifetime) = grant()?;
-        let gate = Gate::open(app, room, index, project, true)?.ok_or("PERMISSION_REQUIRED")?;
+        let gate = Gate::open(
+            app,
+            room,
+            index,
+            project,
+            scope != CommandScope::ReadOnlyVerify,
+        )?
+        .ok_or("PERMISSION_REQUIRED")?;
+        if scope == CommandScope::ReadOnlyVerify {
+            if name != "quorum_run_command" {
+                return Err("PERMISSION_REQUIRED");
+            }
+            let command = checked(args["command"].as_str().ok_or(INVALID)?, 300)?;
+            let ms = number(args, "timeoutMs", 300000, 1000, 900000)?;
+            if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
+                return Err("STALE_RUN");
+            }
+            if !is_read_only_verify_command(command) {
+                return Err("PERMISSION_REQUIRED");
+            }
+            gate.trace("executing", "검증 명령", command);
+            return run_read_only_verify(project, command, lifetime, ms.div_ceil(1000)).await;
+        }
         if scope == CommandScope::ChecksOnly {
             if name != "quorum_run_command" {
                 return Err("PERMISSION_REQUIRED");
@@ -719,5 +1008,32 @@ mod tests {
             (3100, "/check?q=yes".into())
         );
         assert_eq!(agent_tools().len(), 5);
+
+        for allowed in [
+            "git status",
+            "git status --short",
+            "git diff --stat",
+            "git diff HEAD -- src/main.rs",
+            "git log -n 5 --oneline",
+            "git show --stat HEAD~1",
+            "node --test tests/foo.test.mjs",
+            "cargo test -p quorum-native",
+        ] {
+            assert!(is_read_only_verify_command(allowed), "{allowed}");
+        }
+        for rejected in [
+            "git push origin HEAD",
+            "git reset --hard",
+            "git diff --ext-diff",
+            "git diff --output=out.patch",
+            "git diff -- ../secret.txt",
+            "git log -n 200",
+            "git status && rm -rf /",
+            "./fixture-tool verify",
+            "cat .env",
+            "node -e 'process.exit(0)'",
+        ] {
+            assert!(!is_read_only_verify_command(rejected), "{rejected}");
+        }
     }
 }

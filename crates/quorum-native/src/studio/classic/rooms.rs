@@ -515,7 +515,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
     let mut out = fields(
         r,
-        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain",
+        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain",
     );
     out["workspace"] = json!(workspace(s, r));
     out["demo"] = json!(r["demo"] == true);
@@ -757,6 +757,42 @@ fn models(v: &Value, efforts: bool) -> Result<Value> {
     Ok(out)
 }
 
+pub(super) fn roles(v: &Value) -> Result<Value> {
+    let Some(map) = v.as_object() else {
+        return Err(INVALID);
+    };
+    for key in map.keys() {
+        if !AGENTS.contains(&key.as_str()) {
+            return Err(INVALID);
+        }
+    }
+    let mut out = json!({});
+    for agent in AGENTS {
+        let Some(item) = map.get(agent) else {
+            continue;
+        };
+        if item.is_null() {
+            continue;
+        }
+        let raw = item.as_str().ok_or(INVALID)?;
+        let normalized: String = raw
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        if normalized.chars().count() > 160 {
+            return Err(INVALID);
+        }
+        out[agent] = json!(normalized);
+    }
+    Ok(out)
+}
+
 // Imported flags are historical data. Room creation, aliases and moves must
 // not grant access, even when a caller sends an entire settings form.
 fn check_permissions(body: &Value, can_edit: bool) -> Result<()> {
@@ -905,6 +941,16 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
             r[key] = models(v, key == "preferredEfforts")?;
         }
     }
+    if let Some(v) = body.get("agentRoles") {
+        let cleaned = roles(v)?;
+        if cleaned.as_object().is_some_and(|m| m.is_empty()) {
+            r.as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove("agentRoles");
+        } else {
+            r["agentRoles"] = cleaned;
+        }
+    }
     if let Some(v) = body.get("outputFiles") {
         r["outputFiles"] = outputs(v)?;
     }
@@ -963,7 +1009,7 @@ fn create(s: &mut Studio, body: &Value) -> Result<Value> {
     let id = uuid();
     let mut r = json!({"id":id, "createdAt":now(), "workspace":requested, "demo":false,
         "coordinator":"codex", "notes":"", "messages":[], "tasks":[], "sessions":{}, "history":[], "run":null});
-    let allowed = fields(body, "name coordinator ghAccount");
+    let allowed = fields(body, "name coordinator ghAccount agentRoles");
     settings(&mut r, &allowed, false)?;
     let mut next = s.data.clone();
     next["rooms"]
@@ -1222,7 +1268,7 @@ fn short(text: &str, limit: usize) -> String {
         .collect()
 }
 
-pub(super) fn contains_credential(text: &str) -> bool {
+pub(crate) fn contains_credential(text: &str) -> bool {
     let lower = text.to_lowercase();
     let compact: String = lower.split_whitespace().collect();
     secret(text)
@@ -3448,5 +3494,63 @@ mod tests {
                 removed
             );
         }
+    }
+
+    #[test]
+    fn agent_roles_persist_across_subset_changes_and_clear_on_empty() {
+        let (_tmp, p) = fixture();
+        let entry = p.entries().unwrap().into_iter().next().unwrap();
+        let mut s = entry.app.lock().unwrap();
+        let proj = s.project.clone();
+        let created = create(
+            &mut s,
+            &json!({
+                "name": "역할 테스트",
+                "workspace": proj,
+                "agentRoles": {"codex": "  백엔드\n구현 ", "anti": "UI 확인", "claude": ""}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            created["agentRoles"],
+            json!({"codex": "백엔드 구현", "anti": "UI 확인"})
+        );
+        let id = created["id"].as_str().unwrap().to_owned();
+
+        // Changing enabledAgents or omitting agentRoles keeps configured roles intact.
+        let mut next = s.data.clone();
+        let r = next["rooms"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        settings(
+            r,
+            &json!({"name": "role-room", "enabledAgents": ["codex"]}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            r["agentRoles"],
+            json!({"codex": "백엔드 구현", "anti": "UI 확인"})
+        );
+
+        // Clearing one role drops only that key, and unknown keys fail.
+        settings(
+            r,
+            &json!({"name": "role-room", "agentRoles": {"codex": "", "claude": "아키텍처 검토", "anti": null}}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(r["agentRoles"], json!({"claude": "아키텍처 검토"}));
+        assert_eq!(
+            settings(
+                r,
+                &json!({"name": "role-room", "agentRoles": {"unknown": "x"}}),
+                true
+            ),
+            Err(INVALID)
+        );
     }
 }

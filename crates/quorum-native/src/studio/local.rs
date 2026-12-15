@@ -51,6 +51,7 @@ pub(crate) struct Local {
     run_id: String,
     index: usize,
     shell: bool,
+    review_shell: bool,
     isolated: bool,
     workspace_only: bool,
     room_gh: bool,
@@ -89,7 +90,13 @@ impl Local {
             return Ok(None);
         }
         let reply = run["mailId"].as_str().map(str::to_owned);
-        if isolated && (!write || run["classic"] != true || reply.is_some()) {
+        let review_shell = !write
+            && run["classic"] == true
+            && reply.is_none()
+            && run["steps"][index]["role"] == "review"
+            && devtools::agent_grant(&s, room, index, project)
+                .is_ok_and(|(scope, _)| scope == devtools::CommandScope::ReadOnlyVerify);
+        if isolated && ((!write && !review_shell) || run["classic"] != true || reply.is_some()) {
             return Ok(None);
         }
         let direct = write && run["classic"] == true && reply.is_none();
@@ -99,8 +106,9 @@ impl Local {
             && !write
             && run["steps"][index]["role"] == "review"
             && run["steps"][index]["agent"] == "anti";
-        let shell = direct && devtools::agent_grant(&s, room, index, project).is_ok();
-        if (isolated && !shell) || (run["retry"] == true && !shell && !reviewing) {
+        let shell =
+            (direct && devtools::agent_grant(&s, room, index, project).is_ok()) || review_shell;
+        if (run["retry"] == true || isolated) && !reviewing && !shell {
             return Ok(None);
         }
         // A retry with a renewed grant or an isolated worktree exposes only the bound command tool.
@@ -133,6 +141,7 @@ impl Local {
             run_id: run["id"].as_str().ok_or("STALE_RUN")?.into(),
             index,
             shell,
+            review_shell,
             isolated,
             workspace_only,
             room_gh: shell
@@ -167,7 +176,9 @@ impl Local {
         if self.memory {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
-        if self.workspace_only && self.shell {
+        if self.review_shell {
+            prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요.");
+        } else if self.workspace_only && self.shell {
             prompt.push_str(
                 "\nquorum_run_command는 현재 프로젝트의 빌드와 테스트 명령에만 사용할 수 있습니다.",
             );
@@ -185,9 +196,16 @@ impl Local {
         } else {
             vec![]
         };
-        if self.isolated || self.workspace_only {
+        if self.isolated || self.workspace_only || self.review_shell {
             tools.retain(|t| t["name"] == "quorum_run_command");
-            if self.workspace_only {
+            if self.review_shell {
+                for check in &mut tools {
+                    check["description"] = json!(
+                        "Run a read-only git diff/status inspection or workspace test/check command for verification. Returns exitCode, stdout and stderr."
+                    );
+                    check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+                }
+            } else if self.workspace_only {
                 for check in &mut tools {
                     check["description"] = json!(
                         "Run a project test, build or check. Only approved verification commands are available. Returns exit code and duration without output."
@@ -239,7 +257,10 @@ impl Local {
             {
                 return Err("STALE_RUN");
             }
-            if self.isolated && name != "quorum_run_command" {
+            if (self.isolated || self.review_shell)
+                && name != "quorum_run_command"
+                && !(self.reports.reviewing() && name == "quorum_submit_review")
+            {
                 return Err("PERMISSION_REQUIRED");
             }
             if name == protocol::MEMORY {

@@ -1021,7 +1021,18 @@ async fn execute_attempt(
         prompt.push_str("\n먼저 내장 검색과 파일 읽기로 담당 소스를 확인하세요. 셸 명령과 파일 읽기를 동시에 요청하지 마세요. 셸이 꼭 필요하면 사용 가능한 경우 quorum_run_command를 이용하세요. 명령이 거절되거나 승인 시간이 만료되면 같은 명령을 반복하지 말고 허용된 읽기와 편집을 계속하세요. 검사를 수행하지 못했다면 결과에 명확히 남기세요.");
     }
     if agent == "anti" && !write && has_project && !matches!(phase, "decide" | "steer") {
-        prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
+        let anti_review_shell = phase == "review"
+            && shared.lock().is_ok_and(|s| {
+                s.data["rooms"]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|r| r["id"] == id))
+                    .is_some_and(|r| workflow::review_shell_access(r, step, &s.project))
+            });
+        if anti_review_shell {
+            prompt.push_str("\n이 단계는 읽기 전용 검토입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인해 소스와 문서를 읽고, 변경 Diff와 테스트 실행만 quorum_run_command로 확인하세요. .git 직접 열람·인증 자료 접근·파일 수정·일반 셸 명령은 금지합니다. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
+        } else {
+            prompt.push_str("\n이 단계는 읽기 전용입니다. 내장 디렉터리 목록과 검색 도구로 실제 경로를 확인한 뒤 작업 폴더 안의 소스와 문서를 읽으세요. .git과 인증 자료에 접근하거나 셸 명령과 파일 수정을 요청하지 마세요. 도구가 거절되면 같은 요청을 반복하지 말고 확인 가능한 근거와 남은 제약을 답변하세요.");
+        }
         if run["retry"] == true && step["opinion"] == true {
             prompt.push_str("\n앞서 전송이 중단된 자문입니다. 큰 파일을 통째로 다시 읽지 말고 담당 범위의 핵심 구간을 검색해 대조하세요. 확인된 차이와 근거를 먼저 답하고 미확인 항목을 구분하세요.");
         }
@@ -1114,12 +1125,9 @@ async fn execute_attempt(
         && !remote
         && has_project
         && run["demo"] != true
-        && (run["isolated"] != true || write)
+        && (run["isolated"] != true || write || phase == "review")
         && !run["automationId"].is_string()
-        && (write
-            || phase == "decide"
-            || (review && options.output_schema.is_none())
-            || run["mailId"].is_string())
+        && (write || phase == "decide" || phase == "review" || run["mailId"].is_string())
     {
         if let Some(local) = crate::browser::Local::open(shared, id, index, project, &run, write)? {
             let local = local

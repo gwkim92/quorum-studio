@@ -1269,3 +1269,160 @@ fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
         );
     }
 }
+
+#[test]
+fn agent_roles_persist_across_subsets_quota_limits_and_recovery() {
+    let data = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), proj.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+
+    let mut r = json!({
+        "id": "r-roles",
+        "name": "역할 테스트",
+        "coordinator": "codex",
+        "workspace": project,
+        "enabledAgents": ["codex", "claude"],
+        "agentRoles": {
+            "codex": "백엔드 구현",
+            "claude": "아키텍처 · 독립 검토",
+            "anti": "UI 확인"
+        },
+        "messages": [],
+        "history": [],
+        "tasks": []
+    });
+
+    // 1. Subset room (2 enabled agents): auto arm filters agentRoles prompt to enabled pool,
+    // notes active participant scope, and injects role into worker turns while preserving anti role.
+    let body = json!({"text": "구조를 확인해줘", "mode": "auto"});
+    let mut n = prepare(&r, &body, false, &project).unwrap();
+    automatic_turn::arm(&r, &mut n, &body, false, &project).unwrap();
+    let mut decide_prompt = String::new();
+    automatic_turn::prompt(&n, &mut decide_prompt);
+    assert!(
+        decide_prompt.contains("세션 역할 분담: 코덱: 백엔드 구현, 클로: 아키텍처 · 독립 검토")
+    );
+    assert!(!decide_prompt.contains("UI 확인"));
+    assert!(decide_prompt.contains("현재 이 요청의 가용 참여자는 코덱·클로입니다"));
+
+    let mut worker_prompt = String::new();
+    prompt(
+        &n,
+        &json!({"agent":"codex","role":"work","stepId":"t1"}),
+        &mut worker_prompt,
+    );
+    assert!(worker_prompt.contains("이 세션에서 당신에게 부여된 역할: 백엔드 구현"));
+    assert!(worker_prompt.contains("클로: 아키텍처 · 독립 검토"));
+    assert!(!worker_prompt.contains("UI 확인"));
+
+    // 2. When claude hits usage limit while codex remains healthy, prompt asks healthy agent to cover
+    // claude's role and review skips the limited agent when another healthy agent exists.
+    n["allowances"] = json!({"codex": 1.0, "claude": 0.0});
+    let mut limited_prompt = String::new();
+    automatic_turn::prompt(&n, &mut limited_prompt);
+    assert!(
+        limited_prompt.contains("클로(역할: 아키텍처 · 독립 검토)은(는) 계정 사용 한도에 도달")
+    );
+    assert!(limited_prompt.contains("임시 대행"));
+
+    assert_eq!(
+        select_reviewer(&["codex".into(), "claude".into()], &["codex"], &["claude"]),
+        Some("codex".into())
+    );
+    assert_eq!(
+        select_reviewer(
+            &["codex".into(), "claude".into(), "anti".into()],
+            &["codex"],
+            &["claude"]
+        ),
+        Some("anti".into())
+    );
+
+    // 3. When quota recovers (limitRecovery.recoveredAgents), coordinator prompt restores the role.
+    r["limitRecovery"] = json!({"recoveredAgents": ["claude"]});
+    let mut n_rec = prepare(&r, &body, false, &project).unwrap();
+    n_rec["allowances"] = json!({"codex": 1.0, "claude": 1.0});
+    automatic_turn::arm(&r, &mut n_rec, &body, false, &project).unwrap();
+    let mut recovered_prompt = String::new();
+    automatic_turn::prompt(&n_rec, &mut recovered_prompt);
+    assert!(recovered_prompt.contains("참여자 복귀"));
+    assert!(recovered_prompt.contains("클로(역할: 아키텍처 · 독립 검토)"));
+}
+
+#[test]
+fn parallel_wave_and_cross_review_prompts_and_selection_avoid_self_review() {
+    let mut r = room();
+    r["enabledAgents"] = json!(["codex", "claude", "anti"]);
+    r["parallelWorktrees"] = json!(true);
+    let body = json!({"text": "모듈별로 병렬 개선하고 검토해줘", "mode": "auto"});
+    let mut n = prepare(&r, &body, false, Path::new("/project")).unwrap();
+    automatic_turn::arm(&r, &mut n, &body, false, Path::new("/project")).unwrap();
+
+    let mut decide_prompt = String::new();
+    automatic_turn::prompt(&n, &mut decide_prompt);
+    assert!(decide_prompt.contains("병렬 실행(Wave)"));
+    assert!(decide_prompt.contains("교차 검증(Verify)"));
+
+    let mut plan_prompt = String::new();
+    prompt(
+        &n,
+        &json!({"agent":"codex","role":"plan","stepId":"plan"}),
+        &mut plan_prompt,
+    );
+    assert!(plan_prompt.contains("서로 다른 모듈·파일을 다루는 독립적인 단계"));
+    assert!(plan_prompt.contains("verify(검토) 단계는 가능한 한 구현자가 아닌 동료"));
+
+    // 1. Strict non-writer wins even when other healthy agents have multiple write steps.
+    assert_eq!(
+        select_reviewer(
+            &["codex".into(), "claude".into(), "anti".into()],
+            &["codex", "claude"],
+            &[],
+        ),
+        Some("anti".into())
+    );
+    // 2. When all healthy candidates wrote, pick the one with fewest write steps (avoiding last writer on ties).
+    assert_eq!(
+        select_reviewer(
+            &["codex".into(), "claude".into(), "anti".into()],
+            &["codex", "claude", "codex", "anti"],
+            &[],
+        ),
+        Some("claude".into())
+    );
+
+    // 3. ensure_independent_reviewer reassigns a trailing self-reviewing verify step to a non-writer.
+    let mut steps = vec![
+        json!({"stepId":"t1","agent":"codex","role":"work","write":true}),
+        json!({"stepId":"t2","agent":"claude","role":"work","write":true}),
+        json!({"stepId":"t3","agent":"claude","role":"review","write":false}),
+    ];
+    ensure_independent_reviewer(
+        &mut steps,
+        &["codex".into(), "claude".into(), "anti".into()],
+        &[],
+    );
+    assert_eq!(steps[2]["agent"], "anti");
+
+    // 4. review prompt lists implementers and warns if reviewer also authored edits.
+    let mut review_run = json!({
+        "classic": true,
+        "requiresEdit": true,
+        "pool": ["codex", "claude"],
+        "steps": [
+            {"stepId":"t1","agent":"codex","role":"work","write":true,"title":"백엔드"},
+            {"stepId":"t2","agent":"claude","role":"work","write":true,"title":"프론트"},
+            {"stepId":"t3","agent":"claude","role":"review","write":false,"title":"최종 검토"}
+        ]
+    });
+    let mut rev_prompt = String::new();
+    prompt(&review_run, &review_run["steps"][2], &mut rev_prompt);
+    assert!(rev_prompt.contains("구현 단계 담당자: t1(코덱: 백엔드), t2(클로: 프론트)"));
+    assert!(rev_prompt.contains("당신이 직접 작성한 단계가 포함되어 있습니다"));
+    review_run["steps"][2]["agent"] = json!("anti");
+    let mut independent_rev = String::new();
+    prompt(&review_run, &review_run["steps"][2], &mut independent_rev);
+    assert!(independent_rev.contains("구현 단계 담당자:"));
+    assert!(!independent_rev.contains("당신이 직접 작성한 단계가 포함되어 있습니다"));
+}

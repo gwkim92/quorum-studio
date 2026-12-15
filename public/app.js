@@ -384,44 +384,217 @@ async function saveRoomSettings(patch) {
   }
 }
 
+const ROLE_PRESETS = ['구현 · 백엔드', 'UI · 프론트엔드', '아키텍처 · 독립 검토', '테스트 · QA', '리서치 · 분석'];
+
+function agentRoleOf(id, targetRoom = room) {
+  if (!targetRoom || targetRoom.demo) return '';
+  const raw = targetRoom.agentRoles?.[id];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function isAgentQuotaLimited(id, targetRoom = room) {
+  if (!targetRoom || targetRoom.demo) return false;
+  if (targetRoom.limitedAgents?.[id]) return true;
+  const link = targetRoom === room ? byId(links, id) : null;
+  return Boolean(
+    Array.isArray(link?.quota)
+    && link.quota.some(q => !q.disabled && Number.isFinite(q.remaining) && q.remaining <= 0),
+  );
+}
+
+function isAgentRejoined(id, targetRoom = room) {
+  if (!targetRoom || targetRoom.demo || isAgentQuotaLimited(id, targetRoom)) return false;
+  if (targetRoom.rejoinedAgents?.[id]) return true;
+  const recovered = targetRoom.limitRecovery?.recoveredAgents;
+  return Array.isArray(recovered) && recovered.includes(id);
+}
+
+async function saveAgentRole(id, roleValue) {
+  if (!room || room.demo) return { ok: false, error: '이 방에서는 역할을 변경할 수 없습니다.' };
+  const trimmed = String(roleValue || '').replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const nextRoles = { ...(room.agentRoles || {}) };
+  if (trimmed) nextRoles[id] = trimmed;
+  else delete nextRoles[id];
+  const result = await saveRoomSettings({ agentRoles: nextRoles });
+  if (result?.ok) {
+    setMemberModelFeedback(id, trimmed ? '역할 저장됨' : '역할 초기화됨', false);
+  } else {
+    setMemberModelFeedback(id, result?.error || '역할을 저장하지 못했습니다.', true);
+  }
+  return result;
+}
+
+function openAgentRolePopover(id, anchor) {
+  const pop = $('agent-role-popover');
+  if (!pop || !room || room.demo) return;
+  const person = people[id];
+  const isRunning = running();
+  const enabled = enabledAgentIds();
+  const activeMember = enabled.includes(id);
+  const limited = isAgentQuotaLimited(id);
+  const rejoined = isAgentRejoined(id);
+  const currentRole = agentRoleOf(id);
+
+  const head = node('div', 'agent-role-popover-head');
+  const titleWrap = node('div', 'agent-role-popover-title');
+  titleWrap.append(node('strong', '', person.name));
+  const statusLabel = !activeMember ? '비활성' : limited ? '한도 도달' : rejoined ? '복귀' : '참여 중';
+  const statusClass = !activeMember ? 'is-disabled' : limited ? 'is-limit' : rejoined ? 'is-rejoined' : 'is-active';
+  titleWrap.append(node('span', 'agent-role-status ' + statusClass, statusLabel));
+  const closeBtn = button('icon-button compact', '×', () => pop.hidePopover?.());
+  closeBtn.setAttribute('aria-label', '닫기');
+  head.append(titleWrap, closeBtn);
+
+  const hintText = limited
+    ? '한도 도달로 회복 전까지 다른 참여자가 임시 대행합니다. 설정한 역할은 유지되며 회복 시 자동 복원됩니다.'
+    : !activeMember
+      ? '현재 세션에서는 비활성 상태입니다. 역할을 저장해 두면 참여를 켤 때 바로 적용됩니다.'
+      : rejoined
+        ? '한도가 회복되어 다시 참여합니다. 아래 역할로 작업을 배정합니다.'
+        : '세션 동안 유지되는 담당 역할입니다. @멘션으로 직접 지시한 요청만 예외로 처리됩니다.';
+  const hint = node('p', 'field-hint agent-role-hint', hintText);
+
+  const form = node('form', 'agent-role-form');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'agent-role-input';
+  input.maxLength = 160;
+  input.placeholder = '예: 구현 · 백엔드, UI · 검증 등';
+  input.value = currentRole;
+  input.disabled = isRunning || sending;
+  input.setAttribute('aria-label', person.name + ' 세션 역할');
+
+  const presets = node('div', 'role-presets');
+  for (const preset of ROLE_PRESETS) {
+    const chip = button('role-preset-chip' + (currentRole === preset ? ' is-selected' : ''), preset, () => {
+      input.value = preset;
+      input.focus();
+    });
+    chip.disabled = isRunning || sending;
+    presets.append(chip);
+  }
+
+  const feedback = node('p', 'agent-role-feedback');
+  feedback.hidden = true;
+
+  const actions = node('div', 'agent-role-actions');
+  const saveBtn = node('button', 'primary compact-btn', '저장');
+  saveBtn.type = 'submit';
+  saveBtn.disabled = isRunning || sending;
+  const clearBtn = button('quiet-button compact-btn', '초기화', async () => {
+    clearBtn.disabled = saveBtn.disabled = true;
+    const res = await saveAgentRole(id, '');
+    if (res?.ok) {
+      pop.hidePopover?.();
+    } else {
+      feedback.textContent = res?.error || '역할을 초기화하지 못했습니다.';
+      feedback.hidden = false;
+      clearBtn.disabled = saveBtn.disabled = isRunning || sending;
+    }
+  });
+  clearBtn.disabled = isRunning || sending || !currentRole;
+  const openTeamBtn = button('quiet-button compact-btn', '팀 패널 열기', () => {
+    pop.hidePopover?.();
+    memberOpen.add(id);
+    setInspectorOpen(true);
+    setStudioTab('team');
+    renderMembers();
+  });
+  actions.append(saveBtn, clearBtn, openTeamBtn);
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    saveBtn.disabled = clearBtn.disabled = true;
+    const res = await saveAgentRole(id, input.value);
+    if (res?.ok) {
+      pop.hidePopover?.();
+    } else {
+      feedback.textContent = res?.error || '역할을 저장하지 못했습니다.';
+      feedback.hidden = false;
+      saveBtn.disabled = clearBtn.disabled = isRunning || sending;
+    }
+  });
+
+  form.append(input, presets, feedback, actions);
+  pop.replaceChildren(head, hint, form);
+  if (typeof pop.showPopover === 'function') {
+    pop.showPopover({ source: anchor });
+    input.focus();
+  } else {
+    memberOpen.add(id);
+    setInspectorOpen(true);
+    setStudioTab('team');
+  }
+}
+
 function renderRoomModels() {
   const bar = $('telemetry-bar');
   const list = $('room-models');
+  const teamBtn = $('open-team-panel');
+  const teamLabel = $('open-team-label');
+  const teamCount = $('team-count');
   const show = Boolean(room && !room.demo);
   bar.hidden = !show;
   $('room-coordinator-wrap').hidden = !show;
-  if (!show) return;
+  if (teamBtn) teamBtn.hidden = !show;
+  if (!show) {
+    if (teamCount) teamCount.hidden = true;
+    return;
+  }
 
+  const enabled = enabledAgentIds();
   const coord = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
   const coordSelect = $('room-coordinator-select');
+  for (const opt of coordSelect.options) {
+    opt.disabled = !enabled.includes(opt.value) && opt.value !== coord;
+  }
   if (coordSelect.value !== coord) coordSelect.value = coord;
   coordSelect.disabled = running() || sending;
+
+  const roles = agentIds.map(id => agentRoleOf(id));
+  const roleCount = roles.filter(Boolean).length;
+  if (teamLabel) statusText(teamLabel, roleCount ? `팀 ${enabled.length}/${agentIds.length} · 역할 ${roleCount}` : `팀 ${enabled.length}/${agentIds.length}`);
+  if (teamCount) {
+    teamCount.hidden = !roleCount && enabled.length === agentIds.length;
+    statusText(teamCount, roleCount ? String(roleCount) : `${enabled.length}/${agentIds.length}`);
+  }
 
   const models = agentIds.map(id => roomModel(id) || byId(links, id)?.defaultModel);
   const efforts = agentIds.map(id => selectedEffort(id));
   const contexts = agentIds.map(id => room.contexts?.[id] || null);
-  const signature = JSON.stringify([models, efforts, contexts]);
+  const statuses = agentIds.map(id => (!enabled.includes(id) ? 'disabled' : isAgentQuotaLimited(id) ? 'limit' : isAgentRejoined(id) ? 'rejoined' : ''));
+  const signature = JSON.stringify([models, efforts, contexts, roles, statuses]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren(...agentIds.map((id, index) => {
-    const item = node('li', 'room-model ' + id);
+    const state = statuses[index];
+    const roleText = roles[index];
+    const item = node('li', 'room-model ' + id + (state === 'disabled' ? ' is-disabled' : ''));
+    const btn = node('button', 'room-model-btn');
+    btn.type = 'button';
     const value = models[index];
     const effort = efforts[index];
     const ctx = contextSummary(contexts[index]);
     const dot = node('span', 'room-model-dot');
     dot.setAttribute('aria-hidden', 'true');
-    item.append(dot, node('strong', '', people[id].name));
-    if (value?.id) item.append(node('span', 'room-model-id', value.id));
-    if (effort) item.append(node('small', 'room-model-effort', effort));
-    else if (value?.id && value.basis === 'default') item.append(node('small', '', '기본'));
+    btn.append(dot, node('strong', '', people[id].name));
+    if (roleText) btn.append(node('span', 'room-model-role', roleText));
+    if (state === 'limit') btn.append(node('small', 'room-model-state is-limit', '한도'));
+    else if (state === 'rejoined') btn.append(node('small', 'room-model-state is-rejoined', '복귀'));
+    else if (state === 'disabled') btn.append(node('small', 'room-model-state is-disabled', '비활성'));
+    if (value?.id) btn.append(node('span', 'room-model-id', value.id));
+    if (effort) btn.append(node('small', 'room-model-effort', effort));
+    else if (value?.id && value.basis === 'default') btn.append(node('small', '', '기본'));
     if (ctx) {
       // 퍼센트 칩은 컨텍스트 사용률입니다. 화면 읽기 프로그램은 '컨텍스트 사용'을 함께 읽고, 마우스를 올리면 토큰 수가 보입니다.
       const badge = node('span', 'room-model-ctx is-' + ctx.level);
       badge.append(node('span', 'sr-only', '컨텍스트 사용 '), ctx.percent !== null ? `${Math.round(ctx.percent)}%` : formatTokens(contexts[index].limit));
       badge.title = '컨텍스트 사용률 · ' + ctx.title;
-      item.append(badge);
+      btn.append(badge);
     }
-    item.title = [people[id].name, modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title].filter(Boolean).join(' · ');
+    btn.title = [people[id].name, roleText && '역할: ' + roleText, modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title, '클릭하여 역할 설정'].filter(Boolean).join(' · ');
+    btn.addEventListener('click', () => openAgentRolePopover(id, btn));
+    item.append(btn);
     return item;
   }));
 }
@@ -1489,7 +1662,9 @@ function renderMembers() {
   });
   const customKey = [...memberModelCustom].sort();
   const feedbackKey = agentIds.map(id => memberModelFeedback[id] || null);
-  const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, preferredEfforts, linkCatalogKey, customKey, feedbackKey, isRunning, sending, Boolean(room?.demo)]);
+  const roleKey = agentIds.map(id => agentRoleOf(id));
+  const quotaKey = agentIds.map(id => (isAgentQuotaLimited(id) ? 'limit' : isAgentRejoined(id) ? 'rejoined' : ''));
+  const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, preferredEfforts, roleKey, quotaKey, linkCatalogKey, customKey, feedbackKey, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     // 다시 그려도 펼친 카드와 초점(펼침 줄·모델 선택·직접 입력·Effort)은 그대로 둡니다.
@@ -1501,23 +1676,30 @@ function renderMembers() {
         ? 'effort'
         : activeEl?.classList.contains('member-model-input')
           ? 'input'
-          : activeEl?.classList.contains('member-more-summary')
-            ? 'summary'
-            : '';
+          : activeEl?.classList.contains('member-role-input')
+            ? 'role-input'
+            : activeEl?.classList.contains('member-more-summary')
+              ? 'summary'
+              : '';
     list.replaceChildren(...agentIds.map((id, index) => {
       const person = people[id];
       const activeMember = enabled.includes(id);
-      const state = activeMember ? states[index] : '비활성';
+      const limited = isAgentQuotaLimited(id);
+      const rejoined = isAgentRejoined(id);
+      const assignedRole = roleKey[index];
+      const state = !activeMember ? '비활성' : limited ? '한도 도달' : states[index];
       const effortVal = selectedEffort(id);
       const row = button('member', undefined, () => {
         if (activeMember) mention(id);
       });
       row.disabled = !activeMember;
-      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', state, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(', '));
-      row.title = [person.product, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(' · ');
-      // 접힌 줄은 이름과 모델 이름(및 Effort)만 한 줄로 보입니다.
+      row.setAttribute('aria-label', ['@' + person.name + ' 멘션', assignedRole && '역할 ' + assignedRole, state, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(', '));
+      row.title = [person.product, assignedRole && '역할: ' + assignedRole, modelText(models[index]), effortVal && 'Effort ' + effortVal].filter(Boolean).join(' · ');
+      // 접힌 줄은 이름·역할·모델 이름(및 Effort)을 한 줄로 보입니다.
       const info = node('span', 'member-info');
       info.append(node('span', 'member-name', person.name));
+      if (assignedRole) info.append(node('span', 'member-role-tag', assignedRole));
+      if (rejoined) info.append(node('span', 'member-rejoined-badge', '복귀'));
       const memberModel = models[index]?.id || modelText(models[index]);
       if (memberModel) info.append(node('span', 'member-model', memberModel));
       if (effortVal) info.append(node('span', 'member-effort-badge', effortVal));
@@ -1713,6 +1895,49 @@ function renderMembers() {
         effortRow.append(effortLabel, effortSelect);
         moreBody.append(effortRow);
 
+        const roleForm = node('form', 'member-role-row');
+        const roleLabel = node('label', '', '역할');
+        const roleInputId = 'member-role-input-' + id;
+        roleLabel.htmlFor = roleInputId;
+        const roleInput = document.createElement('input');
+        roleInput.id = roleInputId;
+        roleInput.type = 'text';
+        roleInput.className = 'member-role-input';
+        roleInput.maxLength = 160;
+        roleInput.placeholder = '예: 구현 · 백엔드 (비우면 자동 배정)';
+        roleInput.value = assignedRole;
+        roleInput.disabled = isRunning || sending;
+        roleInput.setAttribute('aria-label', person.name + ' 세션 역할');
+        if (isRunning) roleInput.title = '요청이 진행 중일 때는 역할을 바꿀 수 없습니다.';
+        const roleSaveBtn = node('button', 'quiet-button member-reset', '저장');
+        roleSaveBtn.type = 'submit';
+        roleSaveBtn.disabled = isRunning || sending;
+        const roleClearBtn = button('quiet-button member-reset', '해제', () => {
+          saveAgentRole(id, '');
+        });
+        roleClearBtn.disabled = isRunning || sending || !assignedRole;
+        roleForm.addEventListener('submit', event => {
+          event.preventDefault();
+          saveAgentRole(id, roleInput.value);
+        });
+        roleForm.append(roleLabel, roleInput, roleSaveBtn, roleClearBtn);
+        moreBody.append(roleForm);
+
+        const rolePresetBar = node('div', 'role-presets member-role-presets');
+        for (const preset of ROLE_PRESETS) {
+          const chip = button('role-preset-chip' + (assignedRole === preset ? ' is-selected' : ''), preset, () => {
+            saveAgentRole(id, preset);
+          });
+          chip.disabled = isRunning || sending;
+          rolePresetBar.append(chip);
+        }
+        moreBody.append(rolePresetBar);
+        if (limited || !activeMember) {
+          moreBody.append(node('p', 'member-role-note', limited
+            ? '한도 도달 상태에서는 다른 참여자가 임시 대행하며, 설정된 역할은 회복 시 자동 복원됩니다.'
+            : '비활성 참여자 역할도 유지되며, 다시 활성화하면 바로 적용됩니다.'));
+        }
+
         const fb = memberModelFeedback[id];
         const fbEl = node('p', 'member-model-feedback' + (fb?.isError ? ' is-error' : fb ? ' is-ok' : ''), fb?.text || '');
         fbEl.hidden = !fb?.text;
@@ -1757,7 +1982,9 @@ function renderMembers() {
           ? '.member-effort-select'
           : focusedRole === 'input'
             ? '.member-model-input'
-            : '.member-more-summary';
+            : focusedRole === 'role-input'
+              ? '.member-role-input'
+              : '.member-more-summary';
       list.querySelector('.member-card[data-agent="' + CSS.escape(focusedAgent) + '"] ' + selector)?.focus();
     }
   }
@@ -5660,6 +5887,11 @@ $('chat-jump-latest')?.addEventListener('click', () => {
   if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
 });
 
+$('open-team-panel')?.addEventListener('click', () => {
+  setInspectorOpen(true);
+  setStudioTab('team');
+});
+
 $('room-coordinator-select').onchange = async event => {
   if (!room || room.demo) return;
   const id = room.id;
@@ -6082,6 +6314,14 @@ $('create-form').onsubmit = async event => {
   $('create-error').textContent = '';
   try {
     const payload = Object.fromEntries(new FormData(form));
+    const agentRoles = {};
+    for (const id of agentIds) {
+      const key = 'role_' + id;
+      const val = typeof payload[key] === 'string' ? payload[key].trim() : '';
+      delete payload[key];
+      if (val) agentRoles[id] = val;
+    }
+    if (Object.keys(agentRoles).length) payload.agentRoles = agentRoles;
     await resolveSessionFolder(payload);
     const selected = await api('/api/rooms', payload);
     const existingProject = selected.workspace ? collectProjects().find(p => p.workspace === selected.workspace) : null;

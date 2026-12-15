@@ -54,6 +54,7 @@ pub(crate) enum CommandScope {
     Full,
     Confirm,
     ChecksOnly,
+    ReadOnlyVerify,
 }
 
 // The stdio relay is scoped to the live local write step. A receiver closes
@@ -109,6 +110,12 @@ pub(crate) fn agent_grant(
         || !run["selectedWorktree"].is_null()
     {
         return Err("PERMISSION_REQUIRED");
+    }
+    if step["role"] == "review"
+        && step["write"] == false
+        && super::workflow::review_shell_access(r, step, &s.project)
+    {
+        return Ok((CommandScope::ReadOnlyVerify, live.stop.subscribe()));
     }
     let options = super::workflow::options(r, step, &s.project, true);
     if !options.full_access && !options.test_shell {

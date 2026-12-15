@@ -38,7 +38,7 @@ fn approval_limit(plan: &Value, selection: Option<&Value>) -> Vec<Value> {
     selected.to_vec()
 }
 
-fn agent_label(id: &str) -> &str {
+pub(super) fn agent_label(id: &str) -> &str {
     match id {
         "codex" => "코덱",
         "claude" => "클로",
@@ -126,6 +126,19 @@ fn recent_discussion_gap(runs: &[&Value], pool: &[String]) -> Option<Value> {
 fn limited_agents<'a>(n: &Value, pool: &'a [String]) -> Vec<&'a str> {
     pool.iter()
         .filter(|agent| n["allowances"][agent.as_str()].as_f64() == Some(0.0))
+        .map(String::as_str)
+        .collect()
+}
+
+fn rejoined_agents<'a>(room: &Value, pool: &'a [String], limited: &[&str]) -> Vec<&'a str> {
+    let recovered = room["limitRecovery"]["recoveredAgents"].as_array();
+    let rejoined = room["rejoinedAgents"].as_object();
+    pool.iter()
+        .filter(|agent| !limited.contains(&agent.as_str()))
+        .filter(|agent| {
+            recovered.is_some_and(|list| list.iter().any(|item| item.as_str() == Some(agent)))
+                || rejoined.is_some_and(|map| map.contains_key(agent.as_str()))
+        })
         .map(String::as_str)
         .collect()
 }
@@ -279,6 +292,16 @@ pub(super) fn arm(
             })
             .collect::<Vec<_>>()
     );
+    n["parallelAvailable"] = json!(rooms::parallel(room));
+    let roles = agent_roles(room);
+    if roles.as_object().is_some_and(|m| !m.is_empty()) {
+        n["agentRoles"] = roles;
+    }
+    let limited = limited_agents(n, &pool);
+    let rejoined = rejoined_agents(room, &pool, &limited);
+    if !rejoined.is_empty() {
+        n["rejoinedAgents"] = json!(rejoined);
+    }
     schedule(n, &pool)
 }
 
@@ -316,6 +339,21 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
         .map(str::to_owned)
         .collect();
     let limited = limited_agents(n, &pool);
+    let mut active_roles = serde_json::Map::new();
+    for id in &pool {
+        if let Some(role) = n["agentRoles"][id]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            active_roles.insert(id.clone(), json!(role));
+        }
+    }
+    let rejoined: Vec<_> = rows(&n["rejoinedAgents"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| pool.iter().any(|p| p == id) && !limited.contains(id))
+        .collect();
     let mut facts = json!({"available":offered(n),"coordinator":n["coordinator"],"agents":n["pool"],
         "mayEdit":n["mayEdit"],"pendingPlan":n["pendingPlan"],"selectableTaskIds":n["approvalLimit"],"sessions":n["resumable"],
         "target":n["target"],"recentRuns":n["recentRuns"]});
@@ -328,10 +366,43 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     if n["pendingWorktree"].is_object() {
         facts["pendingWorktree"] = n["pendingWorktree"].clone();
     }
+    if pool.len() > 1 {
+        facts["parallelWorktrees"] = json!(n["parallelAvailable"] == true);
+    }
+    if !active_roles.is_empty() {
+        facts["agentRoles"] = Value::Object(active_roles.clone());
+    }
     if !limited.is_empty() {
         facts["limitedAgents"] = json!(limited);
     }
+    if !rejoined.is_empty() {
+        facts["rejoinedAgents"] = json!(rejoined);
+    }
     let mut hints = String::new();
+    if !active_roles.is_empty() {
+        let role_summary: Vec<_> = pool
+            .iter()
+            .filter_map(|id| {
+                let role = active_roles.get(id)?.as_str()?;
+                Some(format!("{}: {role}", agent_label(id)))
+            })
+            .collect();
+        hints.push_str(&format!(
+            "\n- 세션 역할 분담: {} (유저가 변경할 때까지 유지, @멘션 직접 지정 시에만 예외)",
+            role_summary.join(", ")
+        ));
+    }
+    if pool.len() < 3 {
+        let active_names: Vec<_> = pool.iter().map(|id| agent_label(id)).collect();
+        hints.push_str(&format!(
+            "\n- 참고(참여 범위): 현재 이 요청의 가용 참여자는 {}입니다. 목록에 없는 비활성 참여자에게는 작업을 배정하지 마세요.",
+            active_names.join("·")
+        ));
+    }
+    if pool.len() > 1 {
+        hints.push_str("\n- 병렬 실행(Wave): 서로 다른 모듈·파일을 다루는 독립적인 구현/조사 과제는 불필요하게 직렬 dependsOn으로 잇지 말고 같은 선행 조건(예: dependsOn: [])으로 묶어 서로 다른 참여자에게 배정하세요. 파일·스키마·출력 의존성이 실제로 있는 경우에만 dependsOn을 지정하세요.");
+        hints.push_str("\n- 교차 검증(Verify): verify 단계는 가능한 한 구현자(implement)가 아닌 동료에게 배정해 독립 검토가 이뤄지게 하세요. 전원 구현에 참여했다면 가장 수정 비중이 적거나 다른 영역을 맡은 동료에게 배정하거나 검증 항목을 나눠 교차 검토하세요.");
+    }
     if n["pendingWorktree"].is_object() {
         hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
     }
@@ -358,7 +429,13 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
         ));
     }
     if !limited.is_empty() {
-        let limited_names: Vec<_> = limited.iter().map(|id| agent_label(id)).collect();
+        let limited_names: Vec<_> = limited
+            .iter()
+            .map(|id| match active_roles.get(*id).and_then(Value::as_str) {
+                Some(role) => format!("{}(역할: {role})", agent_label(id)),
+                None => agent_label(id).to_owned(),
+            })
+            .collect();
         let healthy: Vec<_> = pool
             .iter()
             .filter(|id| !limited.contains(&id.as_str()))
@@ -370,9 +447,22 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
             healthy.join("·")
         };
         hints.push_str(&format!(
-            "\n- 주의(사용 한도 도달): 현재 {}은(는) 계정 사용 한도에 도달해 응답할 수 없습니다. 한도가 해제되기 전까지 이 참여자에게 work·plan·consult·resume을 배정하지 말고, 남아 있는 건강한 참여자({})에게 작업을 배정하세요.",
+            "\n- 주의(사용 한도 도달): 현재 {}은(는) 계정 사용 한도에 도달해 응답할 수 없습니다. 한도가 회복되기 전까지 남은 가용 참여자({})가 해당 역할 작업을 임시 대행하고, 설정된 역할은 그대로 유지하세요.",
             limited_names.join(", "),
             healthy_text
+        ));
+    }
+    if !rejoined.is_empty() {
+        let rejoined_names: Vec<_> = rejoined
+            .iter()
+            .map(|id| match active_roles.get(*id).and_then(Value::as_str) {
+                Some(role) => format!("{}(역할: {role})", agent_label(id)),
+                None => agent_label(id).to_owned(),
+            })
+            .collect();
+        hints.push_str(&format!(
+            "\n- 안내(참여자 복귀): {}의 사용 한도가 회복되어 복귀했습니다. 이번 요청부터 설정된 역할대로 작업·검토 분담에 다시 포함하세요.",
+            rejoined_names.join(", ")
         ));
     }
     base.push_str(&format!(r#"
@@ -498,24 +588,24 @@ fn execute(room: &mut Value, n: &mut Value, mut steps: Vec<Value>, pool: &[Strin
         .iter()
         .filter_map(|s| s["stepId"].as_str().map(str::to_owned))
         .collect();
+    let limited = limited_agents(n, pool);
     if steps.last().is_some_and(|s| s["role"] != "review") {
-        let reviewer = pool
+        let writers: Vec<_> = steps
             .iter()
-            .find(|p| {
-                !steps
-                    .iter()
-                    .any(|s| s["agent"] == p.as_str() && s["write"] == true)
-            })
-            .unwrap_or(&pool[0]);
+            .filter(|s| s["write"] == true)
+            .filter_map(|s| s["agent"].as_str())
+            .collect();
+        let reviewer = select_reviewer(pool, &writers, &limited).unwrap_or_else(|| pool[0].clone());
         steps.push(step(
             "final-review",
-            reviewer,
+            &reviewer,
             "review",
             "독립적으로 결과를 확인하고 근거를 남기세요.",
             &deps,
             false,
         ));
     }
+    ensure_independent_reviewer(&mut steps, pool, &limited);
     verification_dependencies(&mut steps)?;
     coordinator::ready(&steps)?;
     materialize(room, n, &mut steps)?;

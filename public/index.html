@@ -111,6 +111,7 @@
               <span id="workspace-detail" class="workspace-detail">채팅방을 불러오는 중입니다.</span>
             </div>
             <div id="git-quickbar-popover" class="git-quickbar-popover" popover role="region" aria-label="Git 빠른 작업"></div>
+            <div id="agent-role-popover" class="agent-role-popover" popover role="dialog" aria-label="참여자 역할 설정"></div>
           </div>
           <div class="workspace-actions">
             <!-- 620px 이하에서는 방 제목 자리를 넓히려고 에이전트 줄·사용량·알림·검색·설정을 '더 보기' 버튼 뒤의 목록(popover)으로 모읍니다.
@@ -124,11 +125,12 @@
               <button type="button" class="quiet-button mobile-only search-mobile" id="open-run-search-mobile"><svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg><span data-i18n="header.search">통합 검색</span></button>
               <button type="button" class="quiet-button has-icon" id="open-settings" aria-label="설정" title="설정" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h1.75M7.75 4.5h5.75M2.5 11.5h5.75M11.75 11.5h1.75"/><circle cx="6" cy="4.5" r="1.75"/><circle cx="10" cy="11.5" r="1.75"/></svg><span class="quiet-label">설정</span></button>
             </div>
+            <button type="button" class="quiet-button has-icon team-open-btn" id="open-team-panel" aria-label="팀 및 참여자 역할 설정 열기" title="팀 · 역할 설정" hidden><svg class="quiet-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.75" cy="5.5" r="2.25"/><path d="M2 13a3.75 3.75 0 0 1 7.5 0"/><circle cx="11.5" cy="6.25" r="1.75"/><path d="M10.75 9.75a3 3 0 0 1 3.25 3"/></svg><span id="open-team-label">팀</span></button>
             <button type="button" class="icon-button compact terminal-toggle" id="toggle-terminal" aria-label="내장 터미널 열기/닫기 (⌘J)" title="내장 터미널 (⌘J)" aria-expanded="false" aria-controls="terminal-drawer" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.75" width="12" height="10.5" rx="1.75"/><path d="m5 6.5 2 1.75-2 1.75M8.5 10h2.5"/></svg></button>
             <button type="button" class="icon-button compact inspector-toggle" id="toggle-inspector" aria-label="작업대 패널 열기/닫기" title="작업대 패널" data-i18n-aria="header.inspectorToggle" aria-expanded="false" aria-controls="inspector"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75"/><path d="M10 2.75v10.5"/></svg></button>
           </div>
           <div class="telemetry-bar" id="telemetry-bar" hidden>
-            <ul id="room-models" class="room-models" aria-label="이 채팅방의 모델과 컨텍스트"></ul>
+            <ul id="room-models" class="room-models" aria-label="이 채팅방의 참여자별 역할·모델·컨텍스트"></ul>
             <!-- 진행자 선택의 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron: select를 마지막 자식으로 둔 감싸는 요소)를 씁니다. -->
             <label class="coordinator-chip select-chevron" id="room-coordinator-wrap" hidden>
               <span data-i18n="header.coordinator">진행자</span>
@@ -357,7 +359,7 @@
         <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false"><span data-i18n="tab.diff">Diff</span> <span class="tab-count" id="history-count" hidden>0</span></button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="code" aria-selected="false"><span data-i18n="tab.code">코드</span> <span class="tab-count" id="code-daemon-count" hidden>0</span></button>
         <button type="button" role="tab" class="studio-tab" data-studio-tab="preview" aria-selected="false" data-i18n="tab.preview">프리뷰</button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="team" aria-selected="false" data-i18n="tab.team">팀</button>
+        <button type="button" role="tab" class="studio-tab" data-studio-tab="team" aria-selected="false"><span data-i18n="tab.team">팀</span> <span class="tab-count" id="team-count" hidden></span></button>
       </div>
 
       <div class="studio-pane" id="studio-pane-team" hidden>
@@ -618,6 +620,14 @@
           <option value="">기본 계정 (시스템 설정)</option>
         </select>
       </label>
+      <details class="create-roles-details" id="create-roles-details">
+        <summary>참여자별 역할 설정 <span class="optional">선택</span></summary>
+        <div class="create-roles-grid">
+          <label class="field">코덱 (Codex)<input name="role_codex" type="text" maxlength="160" placeholder="예: 구현 · 백엔드"></label>
+          <label class="field">클로 (Claude Code)<input name="role_claude" type="text" maxlength="160" placeholder="예: 아키텍처 · 독립 검토"></label>
+          <label class="field">안티 (Antigravity)<input name="role_anti" type="text" maxlength="160" placeholder="예: UI · 프론트엔드"></label>
+        </div>
+      </details>
       <p class="field-hint">실제 세션의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
       <p class="form-error" id="create-error" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">세션 만들기</button></div>

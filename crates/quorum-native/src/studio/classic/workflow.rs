@@ -902,6 +902,10 @@ fn prepare_turn(
         }
         n["selectedWorktree"] = path.clone();
     }
+    let roles = agent_roles(room);
+    if roles.as_object().is_some_and(|m| !m.is_empty()) {
+        n["agentRoles"] = roles;
+    }
     if computer {
         n["computerUse"] = json!(true);
     }
@@ -1591,30 +1595,33 @@ pub(crate) fn approve(
         "coordinator":pool[0],"batch":uuid(),"automatic":true,"write":write,"requiresEdit":write,
         "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
+    let roles = agent_roles(r);
+    if roles.as_object().is_some_and(|m| !m.is_empty()) {
+        n["agentRoles"] = roles;
+    }
     r["plan"]["status"] = json!("approved");
     r["plan"]["approvedTasks"] = json!(steps);
     if steps.last().is_some_and(|v| v["role"] != "review") {
-        let reviewer = pool
+        let writers: Vec<_> = steps
             .iter()
-            .find(|p| {
-                !steps
-                    .iter()
-                    .any(|t| t["agent"] == p.as_str() && t["write"] == true)
-            })
-            .unwrap_or(&pool[0]);
+            .filter(|t| t["write"] == true)
+            .filter_map(|t| t["agent"].as_str())
+            .collect();
+        let reviewer = select_reviewer(&pool, &writers, &[]).unwrap_or_else(|| pool[0].clone());
         let deps: Vec<_> = steps
             .iter()
             .filter_map(|s| s["stepId"].as_str().map(str::to_owned))
             .collect();
         steps.push(step(
             "final-review",
-            reviewer,
+            &reviewer,
             "review",
             "검토한 증거와 남은 문제를 정리하세요.",
             &deps,
             false,
         ));
     }
+    ensure_independent_reviewer(&mut steps, &pool, &[]);
     verification_dependencies(&mut steps)?;
     coordinator::ready(&steps)?;
     materialize(r, &mut n, &mut steps)?;
@@ -2334,6 +2341,37 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
     )
 }
 
+pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
+    let run = &room["nativeRun"];
+    if st["role"] != "review"
+        || st["write"] != false
+        || run["classic"] != true
+        || run["demo"] == true
+        || room["demo"] == true
+        || run["remote"] == true
+        || run["computerUse"] == true
+        || run["transfer"] == true
+        || run["automationId"].is_string()
+        || run["followupId"].is_string()
+        || run["mailId"].is_string()
+        || run["mailCall"].is_object()
+        || run["selectedWorktree"].is_string()
+        || room["followup"]["status"] == "started"
+        || !project.is_absolute()
+        || room["workspace"].as_str() != project.to_str()
+    {
+        return false;
+    }
+    if run["write"] == true {
+        let grant = current_access(room, run, project);
+        grant.is_object()
+            && grant == run["nativeAccess"]
+            && (grant["allowTestShell"] == true || grant["fullAccess"] == true)
+    } else {
+        rooms::access(room, project, "allowTestShell") || rooms::access(room, project, "fullAccess")
+    }
+}
+
 pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> agent::Options {
     let n = &room["nativeRun"];
     if n["classic"] != true || n["demo"] == true || n["automationId"].is_string() {
@@ -2587,8 +2625,37 @@ pub(crate) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if n["mode"] == "plan" && st["role"] != "decide" {
         base.push_str("\n계획만 작성하세요. 승인 후 편집이 필요한 단계에는 write를 true로 표시하세요. 지금은 편집할 수 없습니다.");
     }
+    if st["role"] == "plan" && rows(&n["pool"]).len() > 1 {
+        base.push_str("\n서로 다른 모듈·파일을 다루는 독립적인 단계는 불필요하게 직렬 dependsOn으로 연결하지 말고 같은 선행 조건(예: dependsOn: [])으로 묶어 서로 다른 참여자에게 배정하세요. 실제 파일·스키마·결과 의존성이 있는 경우에만 dependsOn을 지정하세요. verify(검토) 단계는 가능한 한 구현자가 아닌 동료에게 배정하세요.");
+    }
     if st["role"] == "review" && n["autoReview"] == true {
         base.push_str("\n작업자가 변경한 Git Diff를 읽기 전용으로 검토하세요. 회귀, 결함, 경계 조건과 검증 누락이 있으면 근거와 경로를 적으세요.");
+    }
+    if st["role"] == "review" && n["requiresEdit"] == true {
+        let reviewer = st["agent"].as_str().unwrap_or_default();
+        let mut self_authored = false;
+        let writers: Vec<_> = rows(&n["steps"])
+            .iter()
+            .filter(|s| s["role"] == "work" && s["write"] == true)
+            .filter_map(|s| {
+                let agent = s["agent"].as_str()?;
+                if agent == reviewer {
+                    self_authored = true;
+                }
+                let id = s["stepId"].as_str().unwrap_or("work");
+                let title = bounded(&s["title"], 60);
+                Some(format!(
+                    "{id}({}: {title})",
+                    automatic_turn::agent_label(agent)
+                ))
+            })
+            .collect();
+        if !writers.is_empty() {
+            base.push_str(&format!("\n구현 단계 담당자: {}", writers.join(", ")));
+            if self_authored {
+                base.push_str("\n당신이 직접 작성한 단계가 포함되어 있습니다. 다른 참여자의 변경을 우선 교차 검증하고, 본인 작성 범위의 미확인 사항도 객관적으로 구분해 적으세요.");
+            }
+        }
     }
     if let Some(prompt) = n["ci"]["prompt"].as_str().filter(|_| st["write"] == true) {
         base.push('\n');
@@ -2612,6 +2679,111 @@ pub(crate) fn prompt(n: &Value, st: &Value, base: &mut String) {
         base.push_str(if id.starts_with("draft-"){"\n독립적으로 의견과 근거를 적으세요. 파일은 수정하지 마세요."}
         else if id.starts_with("vote-"){"\n각 초안을 교차 검토한 뒤 JSON 하나만 반환하세요. 형식은 {\"vote\":\"approve|concern|block\",\"summary\":\"근거\",\"confidence\":\"high|medium|low\",\"conditions\":[],\"critiques\":[]} 입니다."}
         else{"\n투표 결과의 근거와 이견, 후속 작업을 정리하세요. 정족수는 호스트가 계산합니다."});
+    }
+    if !matches!(st["role"].as_str(), Some("decide")) {
+        let agent = st["agent"].as_str().unwrap_or_default();
+        if let Some(role) = n["agentRoles"][agent]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            base.push_str(&format!(
+                "\n이 세션에서 당신에게 부여된 역할: {role} (사용자가 변경하기 전까지 유지됩니다. 사용자가 @멘션으로 다른 작업을 직접 지시한 경우에만 현재 요청을 우선하세요.)"
+            ));
+        }
+        let roster: Vec<_> = AGENTS
+            .iter()
+            .filter_map(|id| {
+                let role = n["agentRoles"][*id]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                if !rows(&n["pool"]).iter().any(|p| p == *id) {
+                    return None;
+                }
+                let tag = if n["allowances"][*id].as_f64() == Some(0.0) {
+                    " (한도 도달로 임시 제외)"
+                } else {
+                    ""
+                };
+                Some(format!("{}: {role}{tag}", automatic_turn::agent_label(id)))
+            })
+            .collect();
+        if roster.len() > 1
+            || (roster.len() == 1
+                && n["agentRoles"][agent]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty()))
+        {
+            base.push_str(&format!("\n팀 역할 구성: {}", roster.join(" / ")));
+        }
+    }
+}
+
+pub(crate) fn agent_roles(room: &Value) -> Value {
+    rooms::roles(&room["agentRoles"]).unwrap_or_else(|_| json!({}))
+}
+
+pub(super) fn select_reviewer(
+    candidates: &[String],
+    writers: &[&str],
+    limited: &[&str],
+) -> Option<String> {
+    let write_count = |agent: &str| writers.iter().filter(|w| **w == agent).count();
+    let last_writer = writers.last().copied();
+    let healthy: Vec<&String> = candidates
+        .iter()
+        .filter(|a| !limited.contains(&a.as_str()))
+        .collect();
+    // 1. Strict non-writer among healthy candidates.
+    if let Some(id) = healthy.iter().find(|a| write_count(a.as_str()) == 0) {
+        return Some((*id).clone());
+    }
+    // 2. When every healthy candidate authored edits, pick the one with fewest write steps
+    // (avoiding the most recent writer on ties) so self-review is minimized.
+    if let Some(id) = healthy.iter().min_by_key(|a| {
+        let count = write_count(a.as_str());
+        let is_last = usize::from(last_writer == Some(a.as_str()));
+        (count, is_last)
+    }) {
+        return Some((*id).clone());
+    }
+    // 3. Fallback when all candidates are limited.
+    candidates
+        .iter()
+        .min_by_key(|a| {
+            let count = write_count(a.as_str());
+            let is_last = usize::from(last_writer == Some(a.as_str()));
+            (count, is_last)
+        })
+        .cloned()
+}
+
+pub(super) fn ensure_independent_reviewer(steps: &mut [Value], pool: &[String], limited: &[&str]) {
+    let review_count = steps.iter().filter(|s| s["role"] == "review").count();
+    if review_count != 1 {
+        return;
+    }
+    let writers: Vec<String> = steps
+        .iter()
+        .filter(|s| s["role"] == "work" && s["write"] == true)
+        .filter_map(|s| s["agent"].as_str().map(str::to_owned))
+        .collect();
+    if writers.is_empty() {
+        return;
+    }
+    let writer_refs: Vec<&str> = writers.iter().map(String::as_str).collect();
+    let Some(last) = steps.last_mut().filter(|s| s["role"] == "review") else {
+        return;
+    };
+    let current = last["agent"].as_str().unwrap_or_default();
+    if !writer_refs.contains(&current) {
+        return;
+    }
+    if let Some(candidate) = select_reviewer(pool, &writer_refs, limited) {
+        if !writer_refs.contains(&candidate.as_str()) {
+            last["agent"] = json!(candidate);
+        }
     }
 }
 pub(crate) fn protocol_step(n: &Value, st: &Value) -> bool {
@@ -3138,18 +3310,29 @@ fn bind_settings(
         n["isolated"] = json!(true);
     }
     n["nativeAccess"] = current_access(room, n, project);
+    if n["agentRoles"].is_null() {
+        let roles = agent_roles(room);
+        if roles.as_object().is_some_and(|m| !m.is_empty()) {
+            n["agentRoles"] = roles;
+        }
+    }
     if room["autoReview"] == true {
         n["autoReview"] = json!(true);
         // A direct mention limits the writers. The configured cross-review
         // is a separate, strictly read-only role.
         let team = enabled(room);
         if n["named"] == true || n["target"].is_string() {
-            let reviewer = team.iter().find(|a| {
-                !rows(&n["steps"])
-                    .iter()
-                    .any(|s| s["write"] == true && s["agent"] == a.as_str())
-            });
-            if let Some(reviewer) = reviewer {
+            let writers: Vec<_> = rows(&n["steps"])
+                .iter()
+                .filter(|s| s["write"] == true)
+                .filter_map(|s| s["agent"].as_str())
+                .collect();
+            let limited: Vec<_> = team
+                .iter()
+                .filter(|a| n["allowances"][a.as_str()].as_f64() == Some(0.0))
+                .map(String::as_str)
+                .collect();
+            if let Some(reviewer) = select_reviewer(&team, &writers, &limited) {
                 if let Some(review) = array(&mut n["steps"])?
                     .last_mut()
                     .filter(|st| st["role"] == "review")

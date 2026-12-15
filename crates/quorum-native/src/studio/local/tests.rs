@@ -678,3 +678,99 @@ async fn isolated_worktree_exposes_only_test_shell_bound_to_worktree_path() {
         Err("PERMISSION_REQUIRED")
     );
 }
+
+#[tokio::test]
+async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks_mutations() {
+    let (_tmp, app, project, mut run) = fixture();
+    let wt = {
+        let mut s = app.lock().unwrap();
+        let data_dir = s.file.parent().unwrap().to_path_buf();
+        let wt = data_dir.join("worktrees").join("wt-review");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("ok.js"), "export const answer = 42;\n").unwrap();
+        let access = json!({
+            "workspace": project,
+            "fullAccess": false,
+            "allowTestShell": true
+        });
+        let room = &mut s.data["rooms"][0];
+        room["fullAccess"] = json!(false);
+        room["allowTestShell"] = json!(true);
+        room["nativeClassicAccess"] = access;
+        run["isolated"] = json!(true);
+        run["requiresEdit"] = json!(true);
+        run["worktree"] = json!({"id":"wt-review","path":wt});
+        run["nativeAccess"] = json!({
+            "workspace": project,
+            "fullAccess": false,
+            "allowTestShell": true,
+            "isolated": true
+        });
+        run["steps"] = json!([
+            {"stepId":"edit","role":"work","write":true,"status":"done","agent":"codex"},
+            {"stepId":"final-review","role":"review","write":false,"status":"running","agent":"claude"}
+        ]);
+        room["nativeRun"] = run.clone();
+        wt
+    };
+
+    let local = Local::open(&app, "one", 1, &wt, &run, false)
+        .unwrap()
+        .expect("review step should open read-only verify shell");
+    let tools = local.tools();
+    let names: Vec<_> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["quorum_run_command"]);
+
+    let res = local
+        .call(
+            "one",
+            "quorum_run_command",
+            &json!({"command":"node --check ok.js"}),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["exitCode"], 0);
+
+    // Mutating commands and arbitrary scripts remain strictly blocked.
+    for blocked in [
+        "git push origin main",
+        "node -e 'process.exit(0)'",
+        "./fixture-tool verify",
+        "cat .env",
+    ] {
+        assert_eq!(
+            local
+                .call("one", "quorum_run_command", &json!({"command":blocked}))
+                .await,
+            Err("PERMISSION_REQUIRED"),
+            "{blocked}"
+        );
+    }
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_daemon_start",
+                &json!({"command":"npm run dev","name":"dev"})
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_request_permission",
+                &json!({"capability":"fullAccess","why":"escalate"})
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+}

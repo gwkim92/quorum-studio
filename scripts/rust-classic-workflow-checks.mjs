@@ -654,7 +654,8 @@ esac
   assert.ok(done.tasks.at(-1).messages.some(m => m.blockedNeed==='testShell'));
   const calls = readFileSync(join(workspace,'.calls'),'utf8');
   assert.match(calls,/--json-schema.*"action"/u);
-  assert.equal(calls.match(/check relay/gu)?.length, 1);
+  assert.equal(calls.match(/check relay/gu)?.length, 2);
+  assert.match(calls,/--tools Read,Glob,Grep --permission-mode dontAsk[^\n]*quorum_local/u);
   assert.doesNotMatch(calls,/Read,Glob,Grep,Edit,Write,Bash/u);
   assert.doesNotMatch(calls,/bypassPermissions/u);
 });

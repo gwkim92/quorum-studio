@@ -123,6 +123,18 @@ fn opens_browser(command: &str) -> bool {
 fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
     let run = &r["nativeRun"];
     let step = &run["steps"][index];
+    if shell
+        && step["role"] == "review"
+        && step["write"] == false
+        && workflow::review_shell_access(r, step, &s.project)
+    {
+        return s.edits
+            && !s.fault
+            && !s.remote_room(r)
+            && run["status"] == "running"
+            && run["stopping"] != true
+            && step["status"] == "running";
+    }
     s.edits
         && !s.fault
         && !s.remote_room(r)
@@ -301,9 +313,15 @@ impl Gate {
             return Ok(None);
         }
         let cwd_matches = crate::studio::classic::devtools::step_cwd_matches(&s, n, index, project);
+        let review_shell = !write
+            && n["steps"][index]["role"] == "review"
+            && n["steps"][index]["write"] == false
+            && workflow::review_shell_access(r, &n["steps"][index], &s.project);
         let writable =
             write && cwd_matches && s.project == project && eligible(&s, r, index, false);
-        let shell = write && cwd_matches && eligible(&s, r, index, true);
+        let shell = cwd_matches
+            && ((write && eligible(&s, r, index, true))
+                || (review_shell && eligible(&s, r, index, true)));
         if n["mcp"].is_string() && write && !writable {
             return Err("PERMISSION_REQUIRED");
         }

@@ -20,6 +20,7 @@ import { openStore } from './lib/store.js';
 import { agentIds } from './lib/agents.js';
 import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
+import { cleanAgentRoles } from './lib/collab-protocol.js';
 import { resolveAutoMode, usesCoordinator, writeBlocked } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import {
@@ -1149,9 +1150,15 @@ server.on('request', async (req, res) => {
       const input = await body(req);
       if (input.coordinator !== undefined && !agentIds.includes(input.coordinator)) throw errorWith(400, '진행자 에이전트를 확인하세요.');
       const ghAccount = typeof input.ghAccount === 'string' ? input.ghAccount.trim() : '';
+      let agentRoles;
+      if (input.agentRoles !== undefined) {
+        agentRoles = cleanAgentRoles(input.agentRoles);
+        if (!agentRoles) throw errorWith(400, '참여자 역할 설정 형식을 확인하세요.');
+      }
       const room = {
         id: randomUUID(), name: roomName(input.name), workspace: await workspacePath(input.workspace), demo: false,
         ...(input.coordinator && { coordinator: input.coordinator }),
+        ...(agentRoles && Object.keys(agentRoles).length && { agentRoles }),
         ...(ghAccount && { ghAccount }),
         notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],
       };
@@ -1675,6 +1682,11 @@ server.on('request', async (req, res) => {
           preferredEfforts[id] = clean;
         }
       }
+      let agentRoles;
+      if (input.agentRoles !== undefined) {
+        agentRoles = cleanAgentRoles(input.agentRoles);
+        if (!agentRoles) throw errorWith(400, '참여자 역할 설정 형식을 확인하세요.');
+      }
       if (input.allowTestShell !== undefined && typeof input.allowTestShell !== 'boolean') {
         throw errorWith(400, '테스트 명령 허용 설정을 확인하세요.');
       }
@@ -1731,6 +1743,7 @@ server.on('request', async (req, res) => {
         enabledAgents: input.enabledAgents,
         preferredModels,
         preferredEfforts,
+        agentRoles,
         allowTestShell: input.allowTestShell,
         fullAccess: input.fullAccess,
         ...(ghAccount !== undefined && { ghAccount }),
