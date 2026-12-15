@@ -1426,3 +1426,160 @@ fn parallel_wave_and_cross_review_prompts_and_selection_avoid_self_review() {
     assert!(independent_rev.contains("구현 단계 담당자:"));
     assert!(!independent_rev.contains("당신이 직접 작성한 단계가 포함되어 있습니다"));
 }
+
+#[tokio::test]
+async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_in_same_worktree() {
+    let data = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), project_dir.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+    let wt = data.path().join("worktrees").join("batch-wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    let base_access =
+        json!({"workspace":project,"fullAccess":false,"allowTestShell":false,"isolated":true});
+    let room_fixture = || {
+        let native_run = json!({
+            "id": "run-old",
+            "batch": "batch-wt",
+            "workflowId": "batch-wt",
+            "classic": true,
+            "automatic": true,
+            "mode": "work",
+            "text": "원래 요청",
+            "pool": ["codex", "claude"],
+            "coordinator": "codex",
+            "write": true,
+            "requiresEdit": true,
+            "isolated": true,
+            "parallelWorktrees": true,
+            "autoReview": true,
+            "status": "failed",
+            "error": "REVIEW_BLOCKED",
+            "worktree": {"id":"batch-wt","path":wt,"base":"main"},
+            "nativeAccess": base_access,
+            "profiles": {"codex":"default","claude":"default"},
+            "steps": [
+                {"stepId":"t1","taskId":"t1","agent":"codex","role":"work","write":true,"status":"done","dependsOn":[],"instruction":"1단계 구현"},
+                {"stepId":"t2","taskId":"t2","agent":"claude","role":"review","write":false,"status":"failed","dependsOn":["t1"],"instruction":"최종 검토"}
+            ]
+        });
+        json!({
+            "id": "r",
+            "name": "방",
+            "coordinator": "codex",
+            "workspace": project,
+            "enabledAgents": ["codex", "claude", "anti"],
+            "allowTestShell": true,
+            "fullAccess": false,
+            "parallelWorktrees": true,
+            "nativeClassicParallel": true,
+            "autoReview": true,
+            "nativeClassicAccess": {"workspace":project,"allowTestShell":true,"fullAccess":false},
+            "messages": [],
+            "history": [],
+            "tasks": [
+                {"id":"t1","stepId":"t1","workflowId":"batch-wt","agent":"codex","phase":"implement","status":"done","title":"1단계","messages":[]},
+                {"id":"t2","stepId":"t2","workflowId":"batch-wt","agent":"claude","phase":"verify","status":"unverified","dependsOn":["t1"],"title":"최종 검토","messages":[]}
+            ],
+            "nativeRun": native_run
+        })
+    };
+
+    // 1. Review-only pending worktree offers both resume(write=false) and followup work(write=true).
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = room_fixture();
+        let body = json!({"text": "검증만 다시 돌려줘", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        assert_eq!(n["pendingWorktreeReviewOnly"], true);
+        assert_eq!(
+            automatic_turn::offered(&n),
+            vec!["answer", "ask", "resume", "work"]
+        );
+        let mut prompt = String::new();
+        automatic_turn::prompt(&n, &mut prompt);
+        assert!(prompt.contains("검토 보류된 격리 작업 사본 보존 중"));
+
+        n["id"] = json!("run-verify-resume");
+        n["startedAt"] = json!("2026-12-15T00:00:00Z");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+
+        // Resuming verify step with write=true is rejected; write=false succeeds and refreshes nativeAccess.
+        let bad_write =
+            json!({"action":"resume","write":true,"taskId":"t2","message":"실패"}).to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &bad_write, None).unwrap();
+        assert_eq!(s.data["rooms"][0]["nativeRun"]["decisionRetry"], INVALID);
+
+        let verify_resume =
+            json!({"action":"resume","write":false,"taskId":"t2","message":"검증만 재실행"})
+                .to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &verify_resume, None).unwrap();
+        let resumed = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(resumed["batch"], "batch-wt");
+        assert_eq!(resumed["steps"][0]["status"], "done");
+        assert_eq!(resumed["steps"][1]["status"], "waiting");
+        assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
+        assert!(resumed["retryScope"].is_null());
+    }
+
+    // 2. Followup work appends new implement step inside the same batch/worktree, deduplicating stepId and resetting review.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = room_fixture();
+        let body = json!({"text": "결함을 수정하고 다시 검증해줘", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        n["id"] = json!("run-followup");
+        n["startedAt"] = json!("2026-12-15T00:01:00Z");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default","anti":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+
+        let work_json = json!({
+            "action": "work",
+            "write": true,
+            "message": "지적된 결함을 수정한 뒤 재검증합니다.",
+            "tasks": [{
+                "agent": "anti",
+                "stepId": "t1",
+                "title": "결함 수정",
+                "instruction": "설정 연결 누락 수정",
+                "phase": "implement",
+                "scope": "workspace",
+                "dependsOn": [],
+                "computerUse": false
+            }]
+        })
+        .to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &work_json, None).unwrap();
+        let resumed = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(resumed["id"], "run-followup");
+        assert_eq!(resumed["batch"], "batch-wt");
+        assert_eq!(resumed["isolated"], true);
+        assert_eq!(resumed["retry"], true);
+        assert_eq!(resumed["steps"].as_array().unwrap().len(), 3);
+        assert_eq!(resumed["steps"][0]["stepId"], "t1");
+        assert_eq!(resumed["steps"][0]["status"], "done");
+        assert_eq!(resumed["steps"][1]["stepId"], "fix-t1");
+        assert_eq!(resumed["steps"][1]["agent"], "anti");
+        assert_eq!(resumed["steps"][1]["write"], true);
+        assert_eq!(resumed["steps"][1]["status"], "waiting");
+        assert_eq!(resumed["steps"][2]["stepId"], "t2");
+        assert_eq!(resumed["steps"][2]["role"], "review");
+        assert_eq!(resumed["steps"][2]["status"], "waiting");
+        assert_eq!(resumed["steps"][2]["dependsOn"], json!(["t1", "fix-t1"]));
+        assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
+        assert!(resumed["appendWorktreeSteps"].is_null());
+    }
+}

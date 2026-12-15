@@ -253,7 +253,13 @@ pub(super) fn arm(
             .iter()
             .filter(|st| st["status"] != "done")
             .count();
+        let pending_review_only = !pending_tasks.is_empty()
+            && rows(&pending_wt["steps"])
+                .iter()
+                .filter(|st| st["status"] != "done")
+                .all(|st| st["role"] == "review");
         n["pendingWorktreeRun"] = pending_wt.clone();
+        n["pendingWorktreeReviewOnly"] = json!(pending_review_only);
         n["resumable"] = json!(pending_tasks);
         n["pendingWorktree"] = json!({
             "batch": pending_wt["batch"],
@@ -310,7 +316,16 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
     if !rows(&n["resumable"]).is_empty() {
         list.push("resume");
     }
-    if n["target"].is_string() || n["pendingWorktreeRun"].is_object() {
+    if n["pendingWorktreeRun"].is_object() {
+        if !n["target"].is_string()
+            && n["pendingWorktreeReviewOnly"] == true
+            && n["mayEdit"] == true
+        {
+            list.push("work");
+        }
+        return list;
+    }
+    if n["target"].is_string() {
         return list;
     }
     if rows(&n["pool"]).len() > 1 {
@@ -404,7 +419,11 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
         hints.push_str("\n- 교차 검증(Verify): verify 단계는 가능한 한 구현자(implement)가 아닌 동료에게 배정해 독립 검토가 이뤄지게 하세요. 전원 구현에 참여했다면 가장 수정 비중이 적거나 다른 영역을 맡은 동료에게 배정하거나 검증 항목을 나눠 교차 검토하세요.");
     }
     if n["pendingWorktree"].is_object() {
-        hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
+        if n["pendingWorktreeReviewOnly"] == true {
+            hints.push_str("\n- 주의(검토 보류된 격리 작업 사본 보존 중): 이전 실행의 구현 단계는 모두 완료되었고 최종 검토 단계만 보류된 작업 사본(worktree)이 남아 있습니다. 사용자가 검토에서 지적된 결함을 수정·보완하라고 요청하면 available의 work(write: true)로 수정 과제(implement)를 지정하세요(호스트가 같은 작업 사본에서 수정 후 재검증·병합합니다). 코드 수정 없이 검증만 다시 돌리라고 하면 available의 resume(write: false)으로 보류된 verify taskId를 지정하세요. 질문·상태 확인에는 answer(write: false)를 선택하세요.");
+        } else {
+            hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
+        }
     }
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
@@ -687,7 +706,30 @@ fn apply(
             schedule(n, pool)?;
         }
         "work" | "plan" => {
-            let steps = from_tasks(d, pool)?;
+            let mut steps = from_tasks(d, pool)?;
+            if action == "work" && n["pendingWorktreeRun"].is_object() {
+                if n["pendingWorktreeReviewOnly"] != true || !write {
+                    return Err(INVALID);
+                }
+                check_plan_scope(&steps)?;
+                if !steps
+                    .iter()
+                    .any(|s| s["role"] == "work" && s["write"] == true)
+                {
+                    return Err("INVALID_PLAN");
+                }
+                steps.iter_mut().for_each(|s| {
+                    if let Some(obj) = s.as_object_mut() {
+                        obj.entry("title")
+                            .or_insert_with(|| json!("검토 지적 수정"));
+                    }
+                });
+                n["action"] = json!("work");
+                n["mode"] = json!("work");
+                n["write"] = json!(true);
+                n["appendWorktreeSteps"] = json!(steps);
+                return Ok(());
+            }
             if action == "plan" {
                 if room["plan"]["status"] == "pending" {
                     return Err("STALE_PLAN");
@@ -748,14 +790,17 @@ fn apply(
         }
         "resume" => {
             let tid = input(d, "taskId", 512)?;
-            if !rows(&n["resumable"])
+            let matched = rows(&n["resumable"])
                 .iter()
-                .any(|t| t["id"] == tid && (!write || t["canEdit"] == true))
+                .find(|t| t["id"] == tid)
+                .cloned();
+            let is_verify = matched.as_ref().is_some_and(|t| t["phase"] == "verify");
+            if matched.is_none() || (write && matched.as_ref().is_none_or(|t| t["canEdit"] != true))
             {
                 return Err(INVALID);
             }
             if n["pendingWorktreeRun"].is_object() {
-                if !write {
+                if is_verify == write {
                     return Err(INVALID);
                 }
                 let pending_wt = &n["pendingWorktreeRun"];
@@ -771,7 +816,7 @@ fn apply(
                     return Err("INVALID_AGENTS");
                 }
                 n["action"] = json!("resume");
-                n["write"] = json!(true);
+                n["write"] = json!(!is_verify);
                 n["resumeWorktreeTaskId"] = json!(tid);
                 return Ok(());
             }
@@ -883,7 +928,7 @@ pub(crate) fn commit_decision(
     }
     let mut n = room["nativeRun"].take();
     if n["deciding"] != true
-        && n["resumeWorktreeTaskId"].is_string()
+        && n["appendWorktreeSteps"].is_array()
         && n["pendingWorktreeRun"].is_object()
     {
         if !s.edits
@@ -895,7 +940,240 @@ pub(crate) fn commit_decision(
             return Err("RETRY_GRANT");
         }
         let mut resumed = n["pendingWorktreeRun"].take();
+        let added: Vec<Value> =
+            serde_json::from_value(n["appendWorktreeSteps"].take()).map_err(|_| "INVALID_PLAN")?;
+        if resumed["parallelWorktrees"] == true && !rooms::parallel(room) {
+            return Err("WORKTREE_GRANT");
+        }
+        let existing_steps = rows(&resumed["steps"]).to_vec();
+        let mut done_steps = Vec::new();
+        let mut pending_steps = Vec::new();
+        for st in existing_steps {
+            if st["status"] == "done" {
+                done_steps.push(st);
+            } else {
+                pending_steps.push(st);
+            }
+        }
+        if pending_steps.is_empty() || !pending_steps.iter().all(|st| st["role"] == "review") {
+            return Err(INVALID);
+        }
+        let mut added_work = Vec::new();
+        let mut added_reviews = Vec::new();
+        for st in added {
+            if st["role"] == "review" {
+                added_reviews.push(st);
+            } else {
+                added_work.push(st);
+            }
+        }
+        if added_work.is_empty() {
+            return Err("INVALID_PLAN");
+        }
+        let mut used_ids: std::collections::HashSet<String> = done_steps
+            .iter()
+            .chain(pending_steps.iter())
+            .filter_map(|st| st["stepId"].as_str().map(str::to_owned))
+            .collect();
+        let mut renames = std::collections::HashMap::<String, String>::new();
+        for st in &mut added_work {
+            let orig = st["stepId"].as_str().unwrap_or("fix").to_owned();
+            let chosen = if used_ids.contains(&orig) {
+                let mut candidate = String::new();
+                for idx in 1..=99 {
+                    let prefix = if idx == 1 {
+                        "fix-".to_owned()
+                    } else {
+                        format!("fix{idx}-")
+                    };
+                    let suffix_max = 40usize.saturating_sub(prefix.len());
+                    let suffix: String = orig.chars().take(suffix_max).collect();
+                    let next = format!("{prefix}{suffix}");
+                    if !used_ids.contains(&next) {
+                        candidate = next;
+                        break;
+                    }
+                }
+                if candidate.is_empty() {
+                    return Err("INVALID_PLAN");
+                }
+                renames.insert(orig.clone(), candidate.clone());
+                candidate
+            } else {
+                orig
+            };
+            used_ids.insert(chosen.clone());
+            st["stepId"] = json!(chosen);
+        }
+        if !renames.is_empty() {
+            for st in &mut added_work {
+                let updated: Vec<_> = rows(&st["dependsOn"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|dep| {
+                        renames
+                            .get(dep)
+                            .map_or_else(|| json!(dep), |next| json!(next))
+                    })
+                    .collect();
+                st["dependsOn"] = Value::Array(updated);
+            }
+        }
+        let pool_agents = enabled(room);
+        for st in &added_work {
+            let Some(agent) = st["agent"].as_str() else {
+                return Err("INVALID_AGENTS");
+            };
+            if !pool_agents.iter().any(|p| p == agent) {
+                return Err("INVALID_AGENTS");
+            }
+            if !rows(&resumed["pool"]).iter().any(|p| p == agent) {
+                array(&mut resumed["pool"])?.push(json!(agent));
+            }
+        }
+        if n["profiles"].is_object() {
+            if !resumed["profiles"].is_object() {
+                resumed["profiles"] = json!({});
+            }
+            if let (Some(dst), Some(src)) = (
+                resumed["profiles"].as_object_mut(),
+                n["profiles"].as_object(),
+            ) {
+                for (k, v) in src {
+                    dst.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        let old_id = resumed["id"].clone();
+        retire_retries(room, &old_id, None)?;
+        room["nativeRun"] = resumed.clone();
+        archive(room)?;
+        materialize(room, &mut resumed, &mut added_work)?;
+        let mut review = pending_steps.pop().ok_or(INVALID)?;
+        for key in [
+            "blockedNeed",
+            "blockedReason",
+            "error",
+            "waitingFor",
+            "resultStatus",
+            "incomplete",
+            "trace",
+            "health",
+        ] {
+            review
+                .as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove(key);
+        }
+        review["status"] = json!("waiting");
+        let all_deps: Vec<_> = done_steps
+            .iter()
+            .chain(added_work.iter())
+            .filter_map(|s| s["stepId"].as_str().map(|id| json!(id)))
+            .collect();
+        review["dependsOn"] = Value::Array(all_deps);
+        if let Some(extra_inst) = added_reviews
+            .last()
+            .and_then(|s| s["instruction"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            append_step_followup(&mut review, extra_inst);
+        }
+        let new_writers: Vec<_> = added_work
+            .iter()
+            .filter(|s| s["write"] == true)
+            .filter_map(|s| s["agent"].as_str())
+            .collect();
+        let limited = limited_agents(&n, &pool_agents);
+        let review_agent = review["agent"].as_str().unwrap_or_default().to_owned();
+        if !pool_agents.iter().any(|p| p == &review_agent)
+            || new_writers.contains(&review_agent.as_str())
+        {
+            if let Some(candidate) = select_reviewer(&pool_agents, &new_writers, &limited) {
+                if !pool_agents.iter().any(|p| p == &review_agent)
+                    || !new_writers.contains(&candidate.as_str())
+                {
+                    review["agent"] = json!(candidate);
+                    if !rows(&resumed["pool"])
+                        .iter()
+                        .any(|p| p == candidate.as_str())
+                    {
+                        array(&mut resumed["pool"])?.push(json!(candidate));
+                    }
+                    if let Some(tid) = review["taskId"].as_str().map(str::to_owned) {
+                        if let Ok(t) = task(room, &Value::String(tid)) {
+                            t["agent"] = json!(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        let mut all_steps = done_steps;
+        all_steps.extend(pending_steps);
+        all_steps.extend(added_work);
+        all_steps.push(review);
+        coordinator::ready(&all_steps)?;
+        if let Some(map) = resumed.as_object_mut() {
+            map.shift_remove("rollback");
+            map.shift_remove("retryScope");
+        }
+        resumed["steps"] = json!(all_steps);
+        resumed["repaired"] = json!(false);
+        resumed["nativeAccess"] = current_access(room, &resumed, &s.project);
+        resumed["id"] = n["id"].clone();
+        resumed["startedAt"] = n["startedAt"].clone();
+        resumed["status"] = json!("running");
+        resumed["stage"] = json!("queued");
+        resumed["error"] = Value::Null;
+        resumed["endedAt"] = Value::Null;
+        resumed["stopping"] = json!(false);
+        resumed["retry"] = json!(true);
+        resumed["deciding"] = json!(false);
+        resumed["steerClosed"] = json!(false);
+        bind_settings(room, &mut resumed, &s.project, false, false)?;
+        let admission = projects::admission(&s.data, id, &s.project, true)?;
+        if admission["brief"]["revision"] != n["projectRevision"] {
+            return Err("STALE_RUN");
+        }
+        projects::pin(&mut resumed, admission);
+        let mut notice = message(
+            "system",
+            "이전 구현 결과를 유지하고 검토 지적 수정 및 재검증을 이어서 실행합니다.",
+        );
+        notice["runId"] = resumed["id"].clone();
+        notice["retryOf"] = old_id;
+        array(&mut room["messages"])?.push(notice);
+        room["nativeRun"] = resumed;
+        sync(room)?;
+        return s.commit(next);
+    }
+    if n["deciding"] != true
+        && n["resumeWorktreeTaskId"].is_string()
+        && n["pendingWorktreeRun"].is_object()
+    {
+        let mut resumed = n["pendingWorktreeRun"].take();
         let tid = n["resumeWorktreeTaskId"].clone();
+        let verify_only = n["write"] != true;
+        if verify_only {
+            if !s.edits || s.remote_room(room) || n["decisionScope"] != scope(room, &s.project) {
+                return Err("RETRY_GRANT");
+            }
+            if !rows(&resumed["steps"])
+                .iter()
+                .filter(|st| st["status"] != "done")
+                .all(|st| st["role"] == "review")
+            {
+                return Err(INVALID);
+            }
+        } else if !s.edits
+            || n["mayEdit"] != true
+            || !local_write(room, &n, &s.project)
+            || s.remote_room(room)
+            || n["decisionScope"] != scope(room, &s.project)
+        {
+            return Err("RETRY_GRANT");
+        }
         if resumed["parallelWorktrees"] == true && !rooms::parallel(room) {
             return Err("WORKTREE_GRANT");
         }
@@ -908,7 +1186,17 @@ pub(crate) fn commit_decision(
             return Err("INVALID_AGENTS");
         }
         let t = task(room, &tid)?.clone();
-        renew_task_access(room, &mut resumed, &t, &s.project, false)?;
+        if verify_only {
+            if let Some(map) = resumed.as_object_mut() {
+                map.shift_remove("retryScope");
+            }
+            let grant = current_access(room, &resumed, &s.project);
+            if grant.is_object() {
+                resumed["nativeAccess"] = grant;
+            }
+        } else {
+            renew_task_access(room, &mut resumed, &t, &s.project, false)?;
+        }
         let old_id = resumed["id"].clone();
         retire_retries(room, &old_id, Some(&tid))?;
         room["nativeRun"] = resumed.clone();
@@ -1034,6 +1322,8 @@ pub(crate) fn commit_decision(
             "recentSolo",
             "discussionGap",
             "pendingWorktree",
+            "pendingWorktreeReviewOnly",
+            "appendWorktreeSteps",
             "resumeWorktreeTaskId",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
