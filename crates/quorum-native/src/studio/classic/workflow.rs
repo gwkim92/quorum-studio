@@ -2345,6 +2345,25 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
     )
 }
 
+/// Returns whether the room has a valid `fullAccess` grant for a writable work step
+/// in Auto mode (enforced within the agent sandbox and workspace command boundary).
+pub(crate) fn sandboxed_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
+    let run = &room["nativeRun"];
+    let grant = &run["nativeAccess"];
+    if st["role"] != "work"
+        || st["write"] != true
+        || !grant.is_object()
+        || *grant != current_access(room, run, project)
+    {
+        return false;
+    }
+    let retry = &run["retryScope"];
+    grant["fullAccess"] == true
+        && (!retry.is_object()
+            || retry["prior"]["fullAccess"] == true
+            || retry["taskId"] == st["taskId"] && retry["key"] == "fullAccess")
+}
+
 pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
     if st["role"] != "review"

@@ -783,15 +783,15 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         let data_dir = s.file.parent().unwrap().to_path_buf();
         let wt = data_dir.join("worktrees").join("wt-auto-gate");
         std::fs::create_dir_all(&wt).unwrap();
-        let access = json!({
+        let test_only_access = json!({
             "workspace": project,
-            "fullAccess": true,
+            "fullAccess": false,
             "allowTestShell": true
         });
         let room = &mut s.data["rooms"][0];
-        room["fullAccess"] = json!(true);
+        room["fullAccess"] = json!(false);
         room["allowTestShell"] = json!(true);
-        room["nativeClassicAccess"] = access;
+        room["nativeClassicAccess"] = test_only_access;
         run["requestedMode"] = json!("auto");
         run["isolated"] = json!(true);
         run["parallelWorktrees"] = json!(true);
@@ -799,7 +799,7 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         run["worktree"] = json!({"id":"wt-root","path":data_dir.join("worktrees").join("wt-root")});
         run["nativeAccess"] = json!({
             "workspace": project,
-            "fullAccess": true,
+            "fullAccess": false,
             "allowTestShell": true,
             "isolated": true
         });
@@ -826,6 +826,8 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         wt
     };
 
+    // 1. With allowTestShell=true & fullAccess=false in Auto mode:
+    //    verified checks & read-only git commands pass; arbitrary scripts/tools remain blocked.
     let work_gate = crate::studio::classic::integrations::Gate::open(&app, "one", 0, &wt, true)
         .unwrap()
         .expect("auto work step gate should open");
@@ -858,6 +860,57 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         );
     }
 
+    // 2. With fullAccess=true in Auto mode (matching sandboxed workspace shell):
+    //    local dev inspection/chains pass while external/network/system commands stay blocked.
+    {
+        let mut s = app.lock().unwrap();
+        let full_access = json!({
+            "workspace": project,
+            "fullAccess": true,
+            "allowTestShell": true
+        });
+        let room = &mut s.data["rooms"][0];
+        room["fullAccess"] = json!(true);
+        room["nativeClassicAccess"] = full_access;
+        room["nativeRun"]["nativeAccess"] = json!({
+            "workspace": project,
+            "fullAccess": true,
+            "allowTestShell": true,
+            "isolated": true
+        });
+    }
+    for allowed in [
+        "rg -n foo services/card-news",
+        "git status -sb",
+        "node -e 'console.log(1)'",
+        "node --test tests/foo.test.mjs && npm run typecheck",
+    ] {
+        assert!(
+            work_gate.ask("명령 실행", allowed, true).await.unwrap(),
+            "expected sandboxed fullAccess allowed: {allowed}"
+        );
+    }
+    for blocked in [
+        "curl https://example.test",
+        "ssh prod",
+        "docker ps",
+        "launchctl list",
+    ] {
+        assert_eq!(
+            work_gate.ask("명령 실행", blocked, true).await,
+            Err("WORKSPACE_COMMAND_BLOCKED"),
+            "expected external command blocked: {blocked}"
+        );
+    }
+    for denied in ["git push origin main", "sudo ls"] {
+        assert_eq!(
+            work_gate.ask("명령 실행", denied, true).await,
+            Err("PERMISSION_REQUIRED"),
+            "expected denied: {denied}"
+        );
+    }
+
+    // 3. Auto review step allows verified read-only git inspection and blocks mutations.
     let review_gate = crate::studio::classic::integrations::Gate::open(&app, "one", 1, &wt, false)
         .unwrap()
         .expect("auto review step gate should open with read-only verify shell");

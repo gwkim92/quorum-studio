@@ -455,8 +455,15 @@ impl Link {
                                 .map(|o| o.keys().map(String::as_str).collect::<Vec<_>>())
                                 .unwrap_or_default();
                             keys.sort_unstable();
+                            let cmd_word: String = activity::command(&call["rawInput"])
+                                .and_then(|c| c.split_whitespace().next())
+                                .unwrap_or("")
+                                .chars()
+                                .filter(|ch| ch.is_ascii_graphic() && !ch.is_ascii_control())
+                                .take(24)
+                                .collect();
                             eprintln!(
-                                "quorum-native agent: acp permission denied reason={reason} name={} kind={} keys={}",
+                                "quorum-native agent: acp permission denied reason={reason} name={} kind={} cmd={cmd_word} keys={}",
                                 call["name"].as_str().unwrap_or(""),
                                 call["kind"].as_str().unwrap_or(""),
                                 keys.join(",")

@@ -107,17 +107,54 @@ fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
         .ok_or("ROOM_NOT_FOUND")
 }
 
-fn opens_browser(command: &str) -> bool {
+fn has_command_word(command: &str, predicate: fn(&str) -> bool) -> bool {
     command
         .to_ascii_lowercase()
         .replace(['\'', '"', '\\'], "")
         .split(|c: char| c.is_ascii_whitespace() || ";&|()`".contains(c))
-        .any(|word| {
-            matches!(
-                word.rsplit('/').next(),
-                Some("open" | "xdg-open" | "osascript" | "sensible-browser" | "webbrowser")
-            )
-        })
+        .any(|word| word.rsplit('/').next().is_some_and(predicate))
+}
+
+fn opens_browser(command: &str) -> bool {
+    has_command_word(command, |base| {
+        matches!(
+            base,
+            "open" | "xdg-open" | "osascript" | "sensible-browser" | "webbrowser"
+        )
+    })
+}
+
+fn is_external_workspace_command(command: &str) -> bool {
+    has_command_word(command, |base| {
+        matches!(
+            base,
+            "curl"
+                | "wget"
+                | "ssh"
+                | "scp"
+                | "sftp"
+                | "rsync"
+                | "nc"
+                | "ncat"
+                | "telnet"
+                | "ftp"
+                | "docker"
+                | "podman"
+                | "kubectl"
+                | "helm"
+                | "terraform"
+                | "aws"
+                | "gcloud"
+                | "launchctl"
+                | "systemctl"
+                | "brew"
+                | "kill"
+                | "killall"
+                | "pkill"
+                | "reboot"
+                | "shutdown"
+        )
+    })
 }
 
 fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
@@ -509,17 +546,21 @@ impl Gate {
             // as the managed terminal. Never reuse a previous one-shot reply.
             // Browser launches and capability changes still need confirmation.
             let access = workflow::step_access(r, step, &s.project, true);
+            let sandboxed_full = workflow::sandboxed_shell_access(r, step, &s.project);
             let review_shell = step["role"] == "review"
                 && step["write"] == false
                 && workflow::review_shell_access(r, step, &s.project);
             if shell
                 && !opens_browser(tool)
                 && (access.0
+                    || (sandboxed_full && !is_external_workspace_command(tool))
                     || ((access.1 || review_shell)
                         && crate::terminal::is_read_only_verify_command(tool)))
             {
                 let label = if access.0 {
                     "전체 권한으로 명령 실행"
+                } else if sandboxed_full {
+                    "작업 폴더 전체 권한으로 명령 실행"
                 } else if review_shell {
                     "검증 셸 권한으로 명령 실행"
                 } else {
