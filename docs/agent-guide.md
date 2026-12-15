@@ -17,6 +17,14 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 
 ---
 
+### Automatic verification in the native host
+
+In a local post-edit review with permission to run checks, report each requirement using its host-supplied ID. Use `quorum_run_command` with `checkId` for test runs. A single requirement is selected automatically. A complete named test result returns a short-lived `verification.id`. Cite it in the corresponding check's `verificationId`, or use an empty string when there is no receipt. Keep prior attempts in the summary. For a check that has not yet run, supply the exact project verification command in `recheckCommand`. Use an empty string when no command applies. The field only identifies what needs verification. Each invocation still goes through the authorized command tool.
+
+If a required check did not run, Quorum can give the reviewer one additional read-only turn. It preserves completed work and requests just the missing evidence. To cover a previous skip, rerun the same command against the same sources. The host compares test identities in complete Node TAP and Rust libtest reports. Empty, ambiguous or truncated reports, a changed checkout and unrelated commands cannot clear an outstanding skip. The project's required verification command and output checks remain independent. If prerequisites are still missing, the review stays blocked with the reviewer's explanation.
+
+Tests needing a local PostgreSQL instance can request `testDatabase` on the same command. An example for a project using the standard PostgreSQL port variable is `{"engine":"postgres","major":17,"portVariable":"PGPORT","roles":[]}`. The matching server tools must be installed. A project can use its own `*_TEST_PORT` or `TEST_*_PORT` and request fixture roles with `name`, `login` and `connectionLimit`. The host creates a temporary cluster on loopback, supplies the connection through the standard PostgreSQL environment, and tears it down after the invocation. It never needs production credentials.
+
 ## 2. Module Map (`lib/` & Root)
 
 | Path | Responsibility |

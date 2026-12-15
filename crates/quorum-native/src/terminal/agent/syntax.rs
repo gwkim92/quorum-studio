@@ -205,7 +205,7 @@ mod tests {
             ] {
                 fs::write(&path, text).unwrap();
                 let snapshot = check(&root, &root, &command).unwrap();
-                let result = run_read_only_verify(&root, &command, snapshot, rx.clone(), 10)
+                let result = run_read_only_verify(&root, &command, snapshot, rx.clone(), 10, None)
                     .await
                     .unwrap();
                 assert_eq!(result["exitCode"], code, "{result}");

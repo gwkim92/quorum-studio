@@ -70,6 +70,15 @@ pub(crate) fn pass(input: Value) -> Result<Value, &'static str> {
 #[allow(dead_code)]
 mod evidence {
     pub(crate) fn valid_pass_evidence(raw: &str) -> bool {
+        valid_evidence(raw, false)
+    }
+
+    /// Call only after the host has verified that every skipped test was rerun and passed.
+    pub(crate) fn valid_rechecked_evidence(raw: &str) -> bool {
+        valid_evidence(raw, true)
+    }
+
+    fn valid_evidence(raw: &str, skips_rechecked: bool) -> bool {
         if contains_unquoted_marker(raw) {
             return false;
         }
@@ -79,7 +88,9 @@ mod evidence {
             return false;
         }
         let stripped = strip_zero_phrases(&text);
-        !stripped.lines().any(line_contradicts_pass)
+        !stripped
+            .lines()
+            .any(|line| line_contradicts_pass(line, skips_rechecked))
     }
 
     fn contains_unquoted_marker(text: &str) -> bool {
@@ -322,7 +333,14 @@ mod evidence {
         matches!(b, Some(b'1'..=b'9'))
     }
 
-    fn line_contradicts_pass(line: &str) -> bool {
+    fn line_contradicts_pass(line: &str, skips_rechecked: bool) -> bool {
+        let ignore_skip = |token: &str| {
+            skips_rechecked
+                && matches!(
+                    token,
+                    "skipped" | "생략" | "건너뜀" | "스킵" | "건너뛰" | "건너뛴"
+                )
+        };
         for (i, _) in line.char_indices() {
             let rest = &line[i..];
 
@@ -364,7 +382,7 @@ mod evidence {
                         "건너뛰",
                         "건너뛴",
                     ] {
-                        if line[pos..].starts_with(neg) {
+                        if line[pos..].starts_with(neg) && !ignore_skip(neg) {
                             return true;
                         }
                     }
@@ -381,7 +399,7 @@ mod evidence {
                 "미수행",
                 "스킵",
             ] {
-                if rest.starts_with(kw) {
+                if rest.starts_with(kw) && !ignore_skip(kw) {
                     let after = &line[i + kw.len()..];
                     if ["하", "했", "됨", "함", "입니다"]
                         .iter()
@@ -424,7 +442,7 @@ mod evidence {
                     "unverified",
                     "untested",
                 ] {
-                    if rest.starts_with(kw) && is_word_end(line, i + kw.len()) {
+                    if rest.starts_with(kw) && is_word_end(line, i + kw.len()) && !ignore_skip(kw) {
                         let after = line[i + kw.len()..].trim_start_matches(' ');
                         if after.is_empty()
                             || after
@@ -471,7 +489,9 @@ mod evidence {
                     }
                     if pos > i + len {
                         for verb in ["failed", "skipped", "errors", "error"] {
-                            if line[pos..].starts_with(verb) && is_word_end(line, pos + verb.len())
+                            if line[pos..].starts_with(verb)
+                                && is_word_end(line, pos + verb.len())
+                                && !ignore_skip(verb)
                             {
                                 return true;
                             }
@@ -580,7 +600,7 @@ mod evidence {
 }
 
 #[allow(unused_imports)]
-pub(crate) use evidence::valid_pass_evidence;
+pub(crate) use evidence::{valid_pass_evidence, valid_rechecked_evidence};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -676,6 +696,36 @@ mod tests {
     }
 
     #[test]
+    fn rechecked_evidence_only_relaxes_skip_contradictions() {
+        for report in [
+            "node --test tests/sample.test.mjs: 1 skipped initially; 2 tests passed separately",
+            "Skipped tests: sample; rerun passed",
+            "테스트를 건너뛰었습니다. 별도 실행 2개 통과",
+            "처음에 테스트를 건너뛴 뒤 2개 통과",
+            "테스트 1개 생략, 별도 실행 2개 통과",
+            "테스트 1개 건너뜀, 별도 실행 2개 통과",
+            "테스트 1개 스킵, 별도 실행 2개 통과",
+        ] {
+            assert!(!valid_pass_evidence(report), "{report}");
+            assert!(valid_rechecked_evidence(report), "{report}");
+        }
+        for denial in [
+            "1 failed",
+            "errors: 1",
+            "tests not run",
+            "exit status: 2",
+            "검증 미실행",
+            "빌드 실패",
+            "오류 1건",
+            "종료 코드 1",
+            "VERIFY_VERDICT PASS",
+        ] {
+            let report = format!("npm test: 1 skipped, 2 passed separately\n{denial}");
+            assert!(!valid_rechecked_evidence(&report), "{report}");
+        }
+    }
+
+    #[test]
     fn evidence_fixtures_match_shared_pass_policy() {
         let cases: Value = serde_json::from_str(include_str!(
             "../../../test/fixtures/verification-evidence.json"
@@ -684,6 +734,7 @@ mod tests {
         for text in cases["unsupported"].as_array().unwrap() {
             let s = text.as_str().unwrap();
             assert!(!valid_pass_evidence(s), "unsupported passed: {s:?}");
+            assert!(!valid_rechecked_evidence(s), "unsupported passed: {s:?}");
         }
         for text in cases["contradicted"].as_array().unwrap() {
             let s = text.as_str().unwrap();
@@ -692,6 +743,7 @@ mod tests {
         for text in cases["supported"].as_array().unwrap() {
             let s = text.as_str().unwrap();
             assert!(valid_pass_evidence(s), "supported rejected: {s:?}");
+            assert!(valid_rechecked_evidence(s), "supported rejected: {s:?}");
         }
         assert!(!valid_pass_evidence("a"));
         assert!(!valid_pass_evidence("ok"));

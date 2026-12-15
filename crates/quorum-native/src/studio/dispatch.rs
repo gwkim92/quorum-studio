@@ -770,12 +770,14 @@ async fn run_waves(
                         .any(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
             })
         {
+            let prior = &run["steps"][first]["reviewCorrection"];
+            let rechecking = prior["runId"] == run["id"] && prior["issue"] == "recheck";
             reused_tree = correction_tree(&run, first, async {
                 let main = shared.lock().map_err(|_| "STATE")?.project();
                 isolation::seal(&main, data, &run["worktree"]).await
             })
             .await?;
-            if reused_tree.is_none() {
+            if !rechecking && reused_tree.is_none() {
                 run_hooks(shared, id, project, "postEdit", rx).await?;
             }
             // Output files can be ignored by Git. Recheck them and the
@@ -784,7 +786,8 @@ async fn run_waves(
                 classic::projects::finish(project, room);
                 Ok(room["nativeRun"]["quality"].is_object())
             })?;
-            if reused_tree.is_none() && (outputs || run["verifyCommand"].is_string()) {
+            if !rechecking && reused_tree.is_none() && (outputs || run["verifyCommand"].is_string())
+            {
                 run_hooks(shared, id, project, "preVerify", rx).await?;
             }
             if run["verifyCommand"].is_string() {
@@ -804,12 +807,33 @@ async fn run_waves(
                         return Err("RETRY_GRANT");
                     }
                 }
-                if reused_tree.is_none() {
+                // The independent project gate belongs to this exact run,
+                // step and tree. A read-only recheck cannot replay its hooks.
+                let previous = &run["verification"];
+                if rechecking && reused_tree.is_none() {
+                    let current = crate::undo::verification_stamp(project)
+                        .await
+                        .map_err(|_| "REVIEW_BLOCKED")?;
+                    if previous["runId"] != run["id"]
+                        || previous["stepId"] != run["steps"][first]["stepId"]
+                        || previous["command"] != command
+                        || previous["ok"] != true
+                        || previous["exitCode"] != 0
+                        || previous["revision"] != current
+                        || prior["revision"] != current
+                    {
+                        return Err("REVIEW_BLOCKED");
+                    }
+                } else if reused_tree.is_none() {
                     stage(shared, id, "verification")?;
                     let mut result = workflow::verify_project(project, command, rx.clone()).await?;
                     result["runId"] = run["id"].clone();
                     result["stepId"] = run["steps"][first]["stepId"].clone();
                     let ok = result["ok"] == true;
+                    if ok && run["isolated"] != true {
+                        result["revision"] =
+                            json!(crate::undo::verification_stamp(project).await.ok());
+                    }
                     update(shared, id, |room| {
                         let mut row = message(
                             "system",
@@ -838,7 +862,7 @@ async fn run_waves(
                 let enabled = workflow::enabled(room);
                 let n = &mut room["nativeRun"];
                 if n["verification"]["ok"] == false || n["quality"]["ok"] == false {
-                    if workflow::quality_repair(n, first, &enabled)? {
+                    if !rechecking && workflow::quality_repair(n, first, &enabled)? {
                         return Ok(true);
                     }
                     return Err("VERIFY_FAILED");
@@ -1700,7 +1724,20 @@ async fn execute_attempt(
     if remote {
         output["remoteResult"] = json!(true);
     }
-    let review_result = review.then(|| workflow::review_outcome(result, &run, index));
+    let review_result = if review {
+        let proofs = reports.proofs.finish(project).await?;
+        if !reports.proofs.ids.is_empty() {
+            let s = shared.lock().map_err(|_| "STATE")?;
+            let (access, stop) = classic::devtools::agent_grant(&s, id, index, project)?;
+            if !matches!(access, classic::devtools::CommandScope::ReadOnlyVerify) || *stop.borrow()
+            {
+                return Err("STALE_RUN");
+            }
+        }
+        Some(workflow::verified_outcome(result, &run, index, &proofs))
+    } else {
+        None
+    };
     let outcome = review_result
         .as_ref()
         .and_then(workflow::ReviewOutcome::verdict);
@@ -1770,6 +1807,11 @@ fn advance_review(
             if run["steps"][index]["reviewCorrection"].is_null()
                 || run["steps"][index]["reviewCorrection"]["runId"] != run["id"] =>
         {
+            if correction["issue"] == "recheck" {
+                // An explicit retry may use a new invocation, but it still
+                // owes these checks. Never carry the old receipt across.
+                run["steps"][index]["pendingVerification"] = correction["pending"].clone();
+            }
             correction["runId"] = run["id"].clone();
             run["steps"][index]["reviewCorrection"] = correction;
             run["steps"][index]["status"] = json!("waiting");
@@ -1899,6 +1941,11 @@ fn repair(run: &mut Value, index: usize, report: Value, enabled: &[String]) -> R
         "write":true,"status":"waiting","dependsOn":steps[index]["dependsOn"],
         "instruction":instruction,"reviewFeedback":report});
     workflow::link_repair(&mut steps[index], &step_id, Some(checks))?;
+    if let Some(pending) = report.get("pendingVerification") {
+        steps[index]["pendingVerification"] = pending.clone();
+    } else if let Some(step) = steps[index].as_object_mut() {
+        step.shift_remove("pendingVerification");
+    }
     steps.insert(index, fix);
     run["repaired"] = json!(true);
     run["repairCount"] = json!(count + 1);

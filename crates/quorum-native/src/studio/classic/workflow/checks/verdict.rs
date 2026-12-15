@@ -1,5 +1,6 @@
 //! Bind review claims to this step's host-owned requirements. An agent
 //! observation never satisfies the separate project command gate.
+use super::receipts::ProofView;
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +27,18 @@ struct Finding {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Check {
-    id: String,
-    status: String,
+pub(super) struct Check {
+    pub(super) id: String,
+    pub(super) status: String,
+    #[serde(
+        default,
+        rename = "recheckCommand",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub(super) recheck_command: String,
     evidence: String,
+    #[serde(default, rename = "verificationId", skip_serializing)]
+    verification_id: String,
 }
 
 pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&'a str> {
@@ -86,7 +95,7 @@ impl ReviewSpec {
         let check = reply::object(json!({
             "id":{"type":"string","enum":self.ids},
             "status":{"type":"string","enum":["passed","failed","not_run"]},
-            "evidence":string
+            "evidence":string, "verificationId":string,"recheckCommand":string
         }));
         let finding = reply::object(json!({
             "scope":{"type":"string","enum":[self.scope]},
@@ -115,7 +124,7 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
 검토 결과는 message, verdict, checks, findings 네 필드만 포함한 JSON 객체 한 개로 반환하세요. 다음은 호스트가 정한 필수 검사 ID와 현재 검토 범위입니다.
 {required}
 이번 단계에 요구된 결과와 필수 검증을 기준으로 판정하세요. 조사·보고 단계라면 조사와 보고의 완료 여부를 확인하세요. 이번 단계에 포함되지 않은 배포·외부 변경 등 후속 작업은 실행하지 마세요. 후속 작업만 남았다면 이를 이유로 BLOCKED로 판정하지 마세요.
-message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, evidence가 필요합니다.
+message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, evidence, verificationId, recheckCommand가 필요합니다. not_run이면 recheckCommand에 프로젝트에서 확인한 실제 검증 명령을 기입하세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
 status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 파일·줄 번호와 통과한 명령·테스트 결과만 적으세요. 범위 밖 후속 작업의 미실행 사실과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
 필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
 승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
@@ -129,9 +138,14 @@ status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 �
             prior["reviewFeedback"]
         ));
     }
+    if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
+        prompt.push_str(&format!("\n수정 후에도 다음 검사 의무는 남습니다. 지정된 check ID를 checkId로 사용해 같은 command를 현재 소스에서 다시 검증하세요.\n{}", step["pendingVerification"]));
+    }
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
-        if correction["issue"] == SCOPE_BLOCK {
+        if correction["issue"] == "recheck" {
+            prompt.push_str("\n직전 보고에서 미완료된 checkIds만 읽기 전용으로 다시 검증하세요. pending에 기록된 각 command는 같은 checkId와 동일한 명령으로 직접 실행하세요. 해당 목록이 비어 있으면 프로젝트의 테스트 설정에서 해당 항목을 검증할 명령을 확인하세요. 필요한 전제 조건을 확인하고, 임시 PostgreSQL은 testDatabase로 요청할 수 있습니다. 코드 수정이나 외부 작업을 하지 마세요. 재검증한 각 항목은 이번 호출에서 받은 verification.complete=true인 결과의 verification.id를 제출해야 통과합니다. 나머지 항목은 기존 통과 근거를 그대로 유지하고 verificationId는 비워 두세요. 실행 불가 또는 미통과 시 실제 상태와 구체적인 원인을 남기세요.");
+        } else if correction["issue"] == SCOPE_BLOCK {
             prompt.push_str(
                 "\n직전 보고는 모든 검사가 passed이고 findings가 비어 있지만 판정은 BLOCKED입니다. 읽기 전용으로 이번 단계의 완료 조건과 근거를 다시 대조하세요. 범위 밖 후속 작업만 남고 필수 검증을 모두 확인했다면 근거와 함께 PASS를 명시하세요. 실제로 실패한 항목은 failed, 수행하지 못한 필수 항목은 not_run으로 정정하고 BLOCKED를 유지하세요.",
             );
@@ -190,6 +204,15 @@ impl ReviewOutcome {
 
 impl ReviewSpec {
     fn classify(&self, report: Review) -> ReviewOutcome {
+        self.evaluate(report, &ProofView::default(), &Value::Null)
+    }
+
+    fn evaluate(
+        &self,
+        mut report: Review,
+        proofs: &ProofView,
+        correction: &Value,
+    ) -> ReviewOutcome {
         use ReviewOutcome::*;
         if report.message.trim().is_empty()
             || has_marker(&report.message)
@@ -208,9 +231,14 @@ impl ReviewSpec {
         let mut failed = false;
         let mut incomplete = false;
         let mut bad_evidence = vec![];
+        let mut recheck = vec![];
+        let mut recovered = vec![];
+        let pending = proofs.obligations(&report.checks);
         for check in &report.checks {
             if !self.ids.contains(&check.id)
                 || !seen.insert(&check.id)
+                || check.recheck_command.len() > 300
+                || check.recheck_command.chars().any(char::is_control)
                 || has_marker(&check.evidence)
                 || check.evidence.trim().is_empty()
             {
@@ -218,16 +246,83 @@ impl ReviewSpec {
             }
             match check.status.as_str() {
                 "passed" => {
-                    if !super::super::verification::valid_pass_evidence(&check.evidence) {
+                    let receipt = &check.verification_id;
+                    let must_prove = rows(&correction["checkIds"])
+                        .iter()
+                        .any(|id| id == &check.id);
+                    let old = rows(&correction["report"]["checks"])
+                        .iter()
+                        .find(|c| c["id"] == check.id);
+                    if !must_prove
+                        && old.is_some_and(|c| {
+                            c["status"] != "passed" || c["evidence"] != check.evidence
+                        })
+                    {
+                        return Invalid;
+                    }
+                    let covered = proofs.confirms(&check.id, receipt, true)
+                        || !must_prove
+                            && old.is_some()
+                            && rows(&correction["recovered"])
+                                .iter()
+                                .any(|id| id == &check.id);
+                    if covered {
+                        recovered.push(&check.id);
+                    }
+                    if proofs.missing(&check.id) {
+                        recheck.push(&check.id);
+                    }
+                    if (!receipt.is_empty() || must_prove)
+                        && !proofs.confirms(&check.id, receipt, false)
+                        || !(super::super::verification::valid_pass_evidence(&check.evidence)
+                            || covered
+                                && super::super::verification::valid_rechecked_evidence(
+                                    &check.evidence,
+                                ))
+                    {
                         bad_evidence.push(&check.id);
                     }
                 }
                 "failed" => failed = true,
-                "not_run" => incomplete = true,
+                "not_run" => {
+                    incomplete = true;
+                    recheck.push(&check.id);
+                }
                 _ => return Invalid,
             }
         }
         let defects = failed || !report.findings.is_empty();
+        if proofs.active
+            && proofs.revision().is_some()
+            && !recheck.is_empty()
+            && recheck
+                .iter()
+                .all(|id| rows(&pending).iter().any(|s| s["check"] == **id))
+            && bad_evidence.iter().all(|id| recheck.contains(id))
+            && !defects
+            && matches!(report.verdict.as_str(), "BLOCKED" | "FIX" | "PASS")
+        {
+            return Correct(json!({"issue":"recheck","checkIds":recheck,"report":report,
+                "pending":pending,"revision":proofs.revision(),"recovered":recovered}));
+        }
+        if !recheck.is_empty() && report.verdict == "FIX" && defects && proofs.active {
+            let mut remaining = rows(&pending).to_vec();
+            remaining.retain(|s| recheck.iter().any(|id| s["check"] == **id));
+            if !remaining.is_empty() && bad_evidence.iter().all(|id| recheck.contains(id)) {
+                let missing: Vec<_> = recheck.into_iter().cloned().collect();
+                for item in &mut report.checks {
+                    if missing.contains(&item.id) {
+                        item.status = "not_run".to_owned();
+                    }
+                }
+                let mut partial = json!(report);
+                partial["pendingVerification"] = json!(remaining);
+                return Partial(partial);
+            }
+        }
+        if !recheck.is_empty() && report.verdict == "PASS" {
+            return Invalid;
+        }
         let issue = match report.verdict.as_str() {
             "PASS" if defects || incomplete => return Invalid,
             "FIX" if incomplete && !defects => "has_not_run",
@@ -245,7 +340,17 @@ impl ReviewSpec {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn review_outcome(text: &str, run: &Value, index: usize) -> ReviewOutcome {
+    verified_outcome(text, run, index, &ProofView::default())
+}
+
+pub(crate) fn verified_outcome(
+    text: &str,
+    run: &Value,
+    index: usize,
+    proofs: &ProofView,
+) -> ReviewOutcome {
     let step = &run["steps"][index];
     // The final post-edit review owns the host gate. Require a successful
     // exit from this run and step, even on replay or a recovered turn.
@@ -270,11 +375,42 @@ pub(crate) fn review_outcome(text: &str, run: &Value, index: usize) -> ReviewOut
     else {
         return ReviewOutcome::Invalid;
     };
+    if !proofs.active && !rows(&step["pendingVerification"]).is_empty() {
+        return ReviewOutcome::Blocked;
+    }
     let spec = ReviewSpec::new(run, step);
-    let outcome = spec.classify(report);
+    let correction = &step["reviewCorrection"];
+    if correction["issue"] == "recheck" && correction["runId"] == run["id"] {
+        // No cached pass can discharge a previous omission. Rebuild the
+        // obligations from the original report and the host's pending suites.
+        let previous = &correction["report"];
+        let required = &correction["checkIds"];
+        if !proofs.active
+            || !run["id"].is_string()
+            || proofs.revision().is_none()
+            || correction["revision"] != proofs.revision().unwrap_or_default()
+            || rows(required).is_empty()
+            || !rows(&previous["findings"]).is_empty()
+            || !serde_json::from_value(previous.clone())
+                .is_ok_and(|prior| !matches!(spec.classify(prior), ReviewOutcome::Invalid))
+            || rows(&previous["checks"]).iter().any(|check| {
+                let missing = check["status"] == "not_run"
+                    || rows(&correction["pending"])
+                        .iter()
+                        .any(|p| p["check"] == check["id"]);
+                check["status"] == "failed" || missing != rows(required).contains(&check["id"])
+            })
+        {
+            return ReviewOutcome::Blocked;
+        }
+        return match spec.evaluate(report, proofs, correction) {
+            ReviewOutcome::Pass => ReviewOutcome::Pass,
+            _ => ReviewOutcome::Blocked,
+        };
+    }
+    let outcome = spec.evaluate(report, proofs, &Value::Null);
     // A correction may add evidence, never erase a defect or turn an
     // unexecuted check into authorization to write. Match checks by host ID.
-    let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
         let previous = &correction["report"];
         if matches!(&outcome, ReviewOutcome::Correct(detail)

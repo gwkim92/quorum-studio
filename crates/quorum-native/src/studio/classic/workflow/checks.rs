@@ -119,12 +119,16 @@ pub(crate) async fn hooks(
     Ok(vec![row])
 }
 
+mod receipts;
+pub(crate) use receipts::ReviewProofs;
 mod verdict;
 pub(super) use verdict::has_marker;
 #[cfg(test)]
 pub(crate) use verdict::review_decision;
 pub(super) use verdict::review_ids;
-pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_outcome, review_prompt};
+#[cfg(test)]
+pub(crate) use verdict::review_outcome;
+pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_prompt, verified_outcome};
 mod review;
 pub(crate) use review::review_diff;
 

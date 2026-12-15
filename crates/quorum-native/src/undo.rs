@@ -1,5 +1,6 @@
 //! Checkpoint ordinary project files without staging, stashing or resetting.
 //! Only the bytes of changed files are retained, outside the project.
+mod verification;
 use crate::{Result, tools::git_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nix::{
@@ -19,6 +20,7 @@ use std::{
     path::{Component, Path},
 };
 use uuid::Uuid;
+pub(crate) use verification::verification_stamp;
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;
@@ -127,8 +129,11 @@ fn parent<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> {
     }
     parent_no_links(project, path)
 }
+fn directory_flags() -> OFlag {
+    OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_RDONLY
+}
 fn parent_no_links<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> {
-    let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_RDONLY;
+    let flags = directory_flags();
     let mut dir = Dir::open(project, flags, Mode::empty()).map_err(|_| CONFLICT)?;
     let mut iter = Path::new(path).components().peekable();
     while let Some(Component::Normal(name)) = iter.next() {
