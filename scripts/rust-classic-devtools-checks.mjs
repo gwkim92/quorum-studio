@@ -601,7 +601,7 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
 });
 
 // Only the writer uses the installed host's GitHub relay.
-async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion,pushOnly}) {
+async function githubWriter({autoMode,repo,branch,head,baseSha,mergeSha,deny,denyMerge,hookBlocked,conclusion,pushOnly}) {
   const assert=require('node:assert/strict'), fs=require('node:fs');
   const args=process.argv.slice(2);
   if(args.join(' ')==='auth status --json')return console.log('{"loggedIn":true}');
@@ -638,6 +638,11 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
   }
   assert.match(prompt,/quorum_github/);
   if(pushOnly)assert.doesNotMatch(prompt,/요청한 PR 제출과 병합을 진행합니다/u);
+  else {
+    assert.match(prompt,/mergePlan/);
+    assert.match(prompt,/in_tool/);
+    assert.doesNotMatch(prompt,/별도 병합 승인을 받으세요/u);
+  }
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const relay=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});
   const replies=require('node:readline').createInterface({input:relay.stdout})[Symbol.asyncIterator]();
@@ -658,6 +663,7 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
     relay.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     const tool=(await request('tools/list')).tools.find(t=>t.name==='quorum_github');
     assert.equal(tool.inputSchema.additionalProperties,false);
+    assert.match(tool.description,/mergePlan/);
     await call({action:'status',repo:'fixture/other'},true);
     const status=await call({action:'status'});
     assert.deepEqual([status.repo,status.defaultBranch,status.head],[repo,'main',baseSha]);
@@ -688,6 +694,8 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
     await call({...merge,pr:43},true);
     if(conclusion!==null){
       // A failed Actions run blocks the merge even if the rollup is green.
+      const failed=await call({action:'status',pr:pr.number});
+      assert.equal(failed.mergePlan,undefined);
       assert.equal(await call(merge,true),'GH_MERGE_BLOCKED');
       fs.writeFileSync(__dirname+'/rerun','');
     }
@@ -696,6 +704,17 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
       assert.deepEqual(updated.pr.runs,[]);
       assert.deepEqual(updated.pr.statusCheckRollup,[]);
     }else assert.equal(updated.pr.runs[0].conclusion,conclusion);
+    const fallback=conclusion!=='success';
+    assert.deepEqual(updated.mergePlan,{
+      action:'merge',verification:fallback?'equivalent_local':'remote',
+      approval:fallback||!autoMode?'in_tool':'delegated',
+    });
+    if(denyMerge){
+      assert.equal(await call(merge,true),'PERMISSION_REQUIRED');
+      assert.equal((await call({action:'status',pr:pr.number})).mergePlan,undefined);
+      assert.equal(await call(merge,true),'PERMISSION_REQUIRED');
+      return done({message:'병합 거절',status:'blocked',reason:'permission',need:''});
+    }
     const result=await call({...merge,pr:pr.number});
     assert.deepEqual([result.merged,result.sha],[true,mergeSha]);
     assert.equal(result.startupFailures,conclusion==='startup_failure'?1:0);
@@ -706,14 +725,15 @@ async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,
 for(const scenario of ['deny publish','pre-push rejected','success','startup_failure']){
   test('direct /work GitHub delivery · '+scenario,{timeout:30000},t=>githubDelivery(t,scenario));
 }
-for(const scenario of ['success','startup_failure','no remote checks','push only']){
+for(const scenario of ['success','startup_failure','no remote checks','deny merge','push only']){
   test('auto direct GitHub delivery · '+scenario,{timeout:30000},t=>githubDelivery(t,scenario,'auto'));
 }
 
 async function githubDelivery(t,scenario,mode='work'){
-  const deny=scenario==='deny publish', hookBlocked=scenario==='pre-push rejected', blocked=deny||hookBlocked;
+  const deny=scenario==='deny publish', denyMerge=scenario==='deny merge', hookBlocked=scenario==='pre-push rejected';
+  const blocked=deny||hookBlocked||denyMerge;
   const pushOnly=scenario==='push only';
-  const conclusion=scenario==='no remote checks'?null:scenario==='startup_failure'?'startup_failure':'success';
+  const conclusion=scenario==='no remote checks'?null:(scenario==='startup_failure'||denyMerge)?'startup_failure':'success';
   const approvals=mode==='auto' ? (conclusion==='success'?[]:['merge']) : (blocked?['publish']:['publish','merge']);
   const {start,home,root,git}=repository(t,{env:{GH_TOKEN:'ambient-only',GITHUB_TOKEN:'ambient-only'}});
   const repo='fixture/isolated', branch='fiture/local', baseSha=git('rev-parse','HEAD'), mergeSha='c'.repeat(40);
@@ -721,7 +741,7 @@ async function githubDelivery(t,scenario,mode='work'){
   writeFileSync(join(root,'other.txt'),'tested change\n');
   git('commit','-qam','Local topic');
   const head=git('rev-parse','HEAD');
-  const inputs={repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion,pushOnly};
+  const inputs={autoMode:mode==='auto',repo,branch,head,baseSha,mergeSha,deny,denyMerge,hookBlocked,conclusion,pushOnly};
   mkdirSync(join(root,'.git','hooks'),{recursive:true});
   writeFileSync(join(root,'.git','hooks','pre-push'),`#!/bin/sh
 test -z "$GH_TOKEN$GITHUB_TOKEN" && test "$*" = 'origin https://github.com/${repo}.git' || exit 70
@@ -788,7 +808,7 @@ esac\n`,{mode:0o700});
   await classic(path+'/settings',{body:{...settings,fullAccess:true,nativeConfirmAccess:id}});
   const text=pushOnly?'main을 가져와 fiture/local 브랜치만 푸시해 줘. PR 생성과 병합은 하지 마.':
     (mode==='auto'?'':'@클로 ')+'main을 가져와 fiture/local PR을 올리고 검사 통과 후 병합해 줘.'+
-    (conclusion==='success'?'':' 원격 검사가 시작되지 않으면 동등한 로컬 검사 결과로 병합 승인을 요청해 줘.');
+    (conclusion==='success'?'':' 원격 검사가 시작되지 않으면 동등한 로컬 검사 통과 후 일반 병합해 줘.');
   const {runId}=await classic(path+'/message',{body:{mode,text},status:202});
   const writes=()=>existsSync(join(home,'writes'))?readFileSync(join(home,'writes'),'utf8'):'';
   const seen=new Set();
@@ -809,7 +829,7 @@ esac\n`,{mode:0o700});
       if(merge&&conclusion===null)assert.match(card.tool,/원격 검사 결과 없음/u);
       assert.equal(writes(),merge?'hook\npush\ncreate\n':'');
       seen.add(card.id);
-      const body={id:card.id,allow:!deny};
+      const body={id:card.id,allow:!deny&&!denyMerge};
       await classic(path+'/mcp-permission',{body:{...body,remember:true},status:400});
       await classic(path+'/mcp-permission',{body});
     }
@@ -820,14 +840,14 @@ esac\n`,{mode:0o700});
       if(mode==='auto'){
         assert.equal(room.run.action,'direct');
         assert.equal(room.run.requestedMode,'auto');
-        assert.equal(readFileSync(join(home,'stages'),'utf8'),'confirm\ndecide\nwrite\nreview\n');
-        assert.ok(room.messages.some(m=>m.runId===runId&&m.reviewPassed===true));
+        assert.equal(readFileSync(join(home,'stages'),'utf8'),blocked?'confirm\ndecide\nwrite\n':'confirm\ndecide\nwrite\nreview\n');
+        assert.equal(room.messages.some(m=>m.runId===runId&&m.reviewPassed===true),!blocked);
       }
       if(pushOnly){
         const checks=readFileSync(join(home,'pr-checks'),'utf8').trim().split('\n');
         assert.deepEqual(new Set(checks),new Set(['head','base']));
         assert.equal(writes(),'hook\npush\n');
-      }else assert.equal(writes(),deny?'':hookBlocked?'hook\n':'hook\npush\ncreate\nmerge\n');
+      }else assert.equal(writes(),deny?'':hookBlocked?'hook\n':denyMerge?'hook\npush\ncreate\n':'hook\npush\ncreate\nmerge\n');
       return;
     }
     await wait(40);
