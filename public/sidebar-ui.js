@@ -234,7 +234,7 @@ export function createSidebarController({
     $('create-error').textContent = '';
     renderCreateProjectPicks(workspace || '');
     openModal($('create-dialog'));
-    renderCreateCoordinatorHealth?.();
+    renderCreateCoordinatorHealth?.({ init: true });
     form.elements.name.focus();
   }
 

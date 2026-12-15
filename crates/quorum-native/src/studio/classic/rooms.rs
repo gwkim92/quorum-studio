@@ -515,7 +515,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
     let mut out = fields(
         r,
-        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain",
+        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain limitedAgents rejoinedAgents",
     );
     out["workspace"] = json!(workspace(s, r));
     out["demo"] = json!(r["demo"] == true);
@@ -929,12 +929,16 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
         {
             return Err(INVALID);
         }
-        r["enabledAgents"] = json!(
-            AGENTS
-                .into_iter()
-                .filter(|a| rows(v).iter().any(|item| item == a))
-                .collect::<Vec<_>>()
-        );
+        let cleaned: Vec<_> = AGENTS
+            .into_iter()
+            .filter(|a| rows(v).iter().any(|item| item == a))
+            .collect();
+        r["enabledAgents"] = json!(cleaned);
+        let coord = coordinator(r);
+        if let Some(first) = cleaned.first().filter(|_| !cleaned.contains(&coord)) {
+            r["coordinator"] = json!(first);
+            r["nativeCoordinator"] = json!(first);
+        }
     }
     for key in ["preferredModels", "preferredEfforts"] {
         if let Some(v) = body.get(key) {
@@ -1009,7 +1013,7 @@ fn create(s: &mut Studio, body: &Value) -> Result<Value> {
     let id = uuid();
     let mut r = json!({"id":id, "createdAt":now(), "workspace":requested, "demo":false,
         "coordinator":"codex", "notes":"", "messages":[], "tasks":[], "sessions":{}, "history":[], "run":null});
-    let allowed = fields(body, "name coordinator ghAccount agentRoles");
+    let allowed = fields(body, "name coordinator ghAccount enabledAgents agentRoles");
     settings(&mut r, &allowed, false)?;
     let mut next = s.data.clone();
     next["rooms"]
@@ -3551,6 +3555,55 @@ mod tests {
                 true
             ),
             Err(INVALID)
+        );
+    }
+
+    #[test]
+    fn create_and_settings_sync_coordinator_with_enabled_agents_and_expose_limit_fields() {
+        let (_tmp, p) = fixture();
+        let entry = p.entries().unwrap().into_iter().next().unwrap();
+        let mut s = entry.app.lock().unwrap();
+        let proj = s.project.clone();
+        let created = create(
+            &mut s,
+            &json!({
+                "name": "부분 참여",
+                "workspace": proj,
+                "coordinator": "codex",
+                "enabledAgents": ["claude", "anti"],
+                "agentRoles": {"claude": "설계", "anti": "UI"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["enabledAgents"], json!(["anti", "claude"]));
+        assert_eq!(created["coordinator"], json!("anti"));
+
+        let id = created["id"].as_str().unwrap().to_owned();
+        let mut next = s.data.clone();
+        let r = next["rooms"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        settings(
+            r,
+            &json!({"name": "부분 참여", "enabledAgents": ["anti"]}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(r["coordinator"], json!("anti"));
+        r["limitedAgents"] = json!({"claude": {"at": "2026-12-15T00:00:00Z"}});
+        r["rejoinedAgents"] = json!({"codex": {"at": "2026-12-15T00:10:00Z"}});
+        s.commit(next).unwrap();
+        let v = view(&s, &id).unwrap();
+        assert_eq!(
+            v["limitedAgents"],
+            json!({"claude": {"at": "2026-12-15T00:00:00Z"}})
+        );
+        assert_eq!(
+            v["rejoinedAgents"],
+            json!({"codex": {"at": "2026-12-15T00:10:00Z"}})
         );
     }
 }

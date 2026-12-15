@@ -219,6 +219,19 @@ pub(in crate::studio) fn limited(run: &Value, agent: &str) -> bool {
         .is_some_and(|v| v.matches_run(run, agent) && v.remaining() == Some(0.0))
 }
 
+pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
+    let Ok(cache) = accounts.snapshots.try_lock() else {
+        return vec![];
+    };
+    AGENTS
+        .into_iter()
+        .filter(|id| {
+            let snap = cache.get(&(id, true)).or_else(|| cache.get(&(id, false)));
+            snap.is_some_and(|(_, _, link)| link["installed"] == false || link["loggedIn"] == false)
+        })
+        .collect()
+}
+
 // An in-flight quota error names no particular window. Observe the actual
 // exhausted windows before arming a continuation. A positive-only report
 // cannot prove what blocked this turn.

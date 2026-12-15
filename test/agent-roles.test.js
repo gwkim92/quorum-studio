@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanAgentRoles, roleSystemPrompt } from '../lib/collab-protocol.js';
 import { decisionInstructions } from '../lib/collab-decision.js';
+import { createCollaboration } from '../lib/collaboration.js';
+import { openStore } from '../lib/store.js';
 
 test('cleanAgentRoles normalizes whitespace, drops empties, and rejects invalid inputs', () => {
   assert.deepEqual(
@@ -60,4 +65,32 @@ test('decisionInstructions preserves configured roles across subset pools, quota
   assert.match(limitedPrompt, /병렬 실행\(Wave\)/u);
   assert.match(limitedPrompt, /교차 검증\(Verify\)/u);
   assert.match(roleSystemPrompt('codex'), /코덱/u);
+});
+
+test('saveSettings syncs coordinator when enabledAgents excludes the current coordinator', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'quorum-roles-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = openStore(dir);
+  const collab = createCollaboration({ store, publish() {} });
+  const room = {
+    id: 'r1',
+    name: '테스트',
+    workspace: '',
+    notes: '',
+    coordinator: 'codex',
+    sessions: {},
+    tasks: [],
+    messages: [],
+    run: null,
+    history: [],
+  };
+  collab.saveSettings(room, {
+    name: '테스트',
+    workspace: '',
+    notes: '',
+    coordinator: 'codex',
+    enabledAgents: ['claude', 'anti'],
+  });
+  assert.deepEqual(room.enabledAgents, ['anti', 'claude']);
+  assert.equal(room.coordinator, 'anti');
 });

@@ -65,6 +65,95 @@ fn direct_reader(n: &Value) -> bool {
         && candidates(n).count() == 1
 }
 
+const LIMIT_COOLDOWN_NS: i128 = 30 * 60 * 1_000_000_000;
+
+fn move_to_rejoined(room: &mut Value, agent: &str, via: &str) {
+    if let Some(map) = room["limitedAgents"].as_object_mut() {
+        map.shift_remove(agent);
+    }
+    room["rejoinedAgents"][agent] = json!({"at": now(), "via": via});
+}
+
+pub(in crate::studio) fn mark_quota_limited(room: &mut Value, agent: &str) {
+    if room["demo"] == true || !matches!(agent, "codex" | "claude" | "anti") {
+        return;
+    }
+    if let Some(rejoined) = room["rejoinedAgents"].as_object_mut() {
+        rejoined.shift_remove(agent);
+    }
+    if !room["limitedAgents"][agent].is_object() {
+        room["limitedAgents"][agent] = json!({"at": now()});
+    }
+}
+
+pub(in crate::studio) fn mark_step_succeeded(room: &mut Value, agent: &str, role: &str) {
+    if room["demo"] == true || !matches!(agent, "codex" | "claude" | "anti") {
+        return;
+    }
+    if room["limitedAgents"][agent].is_object() {
+        move_to_rejoined(room, agent, "success");
+    } else if role != "decide" && room["rejoinedAgents"][agent].is_object() {
+        if let Some(map) = room["rejoinedAgents"].as_object_mut() {
+            map.shift_remove(agent);
+        }
+    }
+}
+
+/// Bind cached quota allowances, reconcile room limit/rejoin maps, and drop confirmed
+/// unavailable providers before `automatic_turn::arm` chooses a coordinator or wave.
+pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::accounts::Accounts) {
+    if r["demo"] == true {
+        return;
+    }
+    super::accounts::bind_allowances(n, accounts, &r["preferredModels"]);
+    let now_dt = OffsetDateTime::now_utc();
+    for id in ["codex", "claude", "anti"] {
+        if let Some(bal) = n["allowances"][id].as_f64() {
+            if bal == 0.0 {
+                mark_quota_limited(r, id);
+            } else if r["limitedAgents"][id].is_object() {
+                move_to_rejoined(r, id, "allowance");
+            }
+            continue;
+        }
+        let expired = r["limitedAgents"][id]["at"]
+            .as_str()
+            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+            .is_some_and(|at| (now_dt - at).whole_nanoseconds() >= LIMIT_COOLDOWN_NS);
+        if expired {
+            move_to_rejoined(r, id, "cooldown");
+        }
+    }
+    if n["named"] != true && n["target"].is_null() {
+        let down = super::accounts::unavailable(accounts);
+        if !down.is_empty() {
+            let pool: Vec<String> = rows(&n["pool"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let kept: Vec<String> = pool
+                .iter()
+                .filter(|a| !down.contains(&a.as_str()))
+                .cloned()
+                .collect();
+            if !kept.is_empty() && kept.len() < pool.len() {
+                let removed: Vec<String> = pool
+                    .iter()
+                    .filter(|a| down.contains(&a.as_str()))
+                    .cloned()
+                    .collect();
+                n["unavailableAgents"] = json!(removed);
+                n["pool"] = json!(kept);
+                if !kept.iter().any(|a| json!(a) == n["coordinator"]) {
+                    n["coordinator"] = json!(kept[0]);
+                }
+                let _ = workflow::schedule(n, &kept);
+            }
+        }
+    }
+}
+
 // An explicit mention never falls through to another provider. A confirmed
 // zero balance can still pause an opted-in request before its first send.
 pub(super) fn bind_quota(

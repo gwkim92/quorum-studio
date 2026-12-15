@@ -1330,6 +1330,12 @@ async fn execute_attempt(
             return Err("HANDOFF_INTERRUPTED");
         }
     }
+    if matches!(result, Err("QUOTA_LIMIT")) && !remote && !*rx.borrow() {
+        update(shared, id, |room| {
+            classic::recovery::mark_quota_limited(room, agent);
+            Ok(())
+        })?;
+    }
     if matches!(result, Err("QUOTA_LIMIT"))
         && unchanged
         && scoped_retry
@@ -1556,7 +1562,12 @@ async fn execute_attempt(
             }
             return Ok(Err("REVIEW_BLOCKED"));
         }
+        let role = run["steps"][index]["role"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
         run["steps"][index]["status"] = json!("done");
+        classic::recovery::mark_step_succeeded(room, agent, &role);
         workflow::sync(room)?;
         Ok(Ok(()))
     })?

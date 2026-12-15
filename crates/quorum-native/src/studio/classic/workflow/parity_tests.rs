@@ -1583,3 +1583,114 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert!(resumed["appendWorktreeSteps"].is_null());
     }
 }
+
+#[test]
+fn coordinator_failover_unavailable_cli_and_single_healthy_peer_lifecycle() {
+    let data = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), proj.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+    let accounts = crate::accounts::Accounts::default();
+    let active_profiles = crate::profiles::account_list().unwrap();
+    {
+        let mut cache = accounts.snapshots.blocking_lock();
+        cache.insert(
+            ("codex", true),
+            (
+                std::time::Instant::now(),
+                active_profiles["codex"].clone(),
+                json!({
+                    "loggedIn": true,
+                    "installed": true,
+                    "account": {"email": "codex@example.org"},
+                    "quota": [{"windowId": "week", "scope": "", "remaining": 0}]
+                }),
+            ),
+        );
+        cache.insert(
+            ("claude", true),
+            (
+                std::time::Instant::now(),
+                active_profiles["claude"].clone(),
+                json!({
+                    "loggedIn": true,
+                    "installed": true,
+                    "account": {"email": "claude@example.org"},
+                    "quota": [{"windowId": "week", "scope": "", "remaining": 80}]
+                }),
+            ),
+        );
+        cache.insert(
+            ("anti", true),
+            (
+                std::time::Instant::now(),
+                active_profiles["anti"].clone(),
+                json!({"loggedIn": false, "installed": false}),
+            ),
+        );
+    }
+
+    let mut r = json!({
+        "id": "r-lifecycle",
+        "name": "생애주기 테스트",
+        "coordinator": "codex",
+        "workspace": project,
+        "enabledAgents": ["codex", "claude", "anti"],
+        "agentRoles": {"codex": "백엔드", "claude": "검토", "anti": "UI"},
+        "autoResumeOnLimit": false,
+        "messages": [],
+        "history": [],
+        "tasks": []
+    });
+
+    // 1. Even with autoResumeOnLimit=false, prepare_runtime filters unavailable anti, binds allowances
+    // before arm(), marks codex limited, and fails decide over to healthy claude.
+    let body = json!({"text": "버그를 고쳐줘", "mode": "auto"});
+    let mut n = prepare(&r, &body, false, &project).unwrap();
+    super::super::recovery::prepare_runtime(&mut r, &mut n, &accounts);
+    assert_eq!(n["pool"], json!(["codex", "claude"]));
+    assert_eq!(n["unavailableAgents"], json!(["anti"]));
+    assert!(r["limitedAgents"]["codex"].is_object());
+
+    automatic_turn::arm(&r, &mut n, &body, false, &project).unwrap();
+    assert_eq!(n["steps"][0]["agent"], json!("claude"));
+    assert_eq!(n["temporaryCoordinator"], json!("claude"));
+    let mut decide_prompt = String::new();
+    automatic_turn::prompt(&n, &mut decide_prompt);
+    assert!(decide_prompt.contains("임시 진행자 대행"));
+    // Room's persisted coordinator and anti role remain untouched.
+    assert_eq!(r["coordinator"], json!("codex"));
+    assert_eq!(r["agentRoles"]["anti"], json!("UI"));
+
+    // Review selection with only claude healthy picks claude rather than limited codex.
+    assert_eq!(
+        select_reviewer(&["codex".into(), "claude".into()], &["claude"], &["codex"]),
+        Some("claude".into())
+    );
+
+    // 2. When codex quota recovers > 0, prepare_runtime clears limitedAgents, marks rejoinedAgents,
+    // and coordinator automatically returns to codex.
+    {
+        let mut cache = accounts.snapshots.blocking_lock();
+        cache.insert(
+            ("codex", true),
+            (
+                std::time::Instant::now(),
+                active_profiles["codex"].clone(),
+                json!({
+                    "loggedIn": true,
+                    "installed": true,
+                    "account": {"email": "codex@example.org"},
+                    "quota": [{"windowId": "week", "scope": "", "remaining": 50}]
+                }),
+            ),
+        );
+    }
+    let mut n_rec = prepare(&r, &body, false, &project).unwrap();
+    super::super::recovery::prepare_runtime(&mut r, &mut n_rec, &accounts);
+    automatic_turn::arm(&r, &mut n_rec, &body, false, &project).unwrap();
+    assert!(r["limitedAgents"]["codex"].is_null());
+    assert!(r["rejoinedAgents"]["codex"].is_object());
+    assert!(n_rec["temporaryCoordinator"].is_null());
+    assert_eq!(n_rec["steps"][0]["agent"], json!("codex"));
+}

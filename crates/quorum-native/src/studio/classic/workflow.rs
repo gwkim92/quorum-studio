@@ -588,6 +588,9 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
                 return Err("WORKTREE_GRANT");
             }
+            if !s.remote_room(r) {
+                super::recovery::prepare_runtime(r, &mut n, c.accounts);
+            }
             if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
                 automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
             }

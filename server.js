@@ -1149,15 +1149,27 @@ server.on('request', async (req, res) => {
       if (req.method === 'GET') return json(res, 200, store.data.rooms.map(roomSummary));
       const input = await body(req);
       if (input.coordinator !== undefined && !agentIds.includes(input.coordinator)) throw errorWith(400, '진행자 에이전트를 확인하세요.');
+      let enabledAgents;
+      if (input.enabledAgents !== undefined) {
+        if (!Array.isArray(input.enabledAgents) || !input.enabledAgents.some(id => agentIds.includes(id))
+          || input.enabledAgents.some(id => !agentIds.includes(id))) {
+          throw errorWith(400, '최소 한 명 이상의 참여자를 활성화하세요.');
+        }
+        enabledAgents = agentIds.filter(id => input.enabledAgents.includes(id));
+      }
       const ghAccount = typeof input.ghAccount === 'string' ? input.ghAccount.trim() : '';
       let agentRoles;
       if (input.agentRoles !== undefined) {
         agentRoles = cleanAgentRoles(input.agentRoles);
         if (!agentRoles) throw errorWith(400, '참여자 역할 설정 형식을 확인하세요.');
       }
+      const resolvedCoordinator = enabledAgents && !enabledAgents.includes(input.coordinator || 'codex')
+        ? enabledAgents[0]
+        : input.coordinator;
       const room = {
         id: randomUUID(), name: roomName(input.name), workspace: await workspacePath(input.workspace), demo: false,
-        ...(input.coordinator && { coordinator: input.coordinator }),
+        ...(resolvedCoordinator && { coordinator: resolvedCoordinator }),
+        ...(enabledAgents && { enabledAgents }),
         ...(agentRoles && Object.keys(agentRoles).length && { agentRoles }),
         ...(ghAccount && { ghAccount }),
         notes: '', sessions: {}, tasks: [], messages: [], run: null, history: [],

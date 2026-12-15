@@ -125,7 +125,13 @@ fn recent_discussion_gap(runs: &[&Value], pool: &[String]) -> Option<Value> {
 
 fn limited_agents<'a>(n: &Value, pool: &'a [String]) -> Vec<&'a str> {
     pool.iter()
-        .filter(|agent| n["allowances"][agent.as_str()].as_f64() == Some(0.0))
+        .filter(|agent| {
+            n["allowances"][agent.as_str()].as_f64() == Some(0.0)
+                || (n["allowances"][agent.as_str()].as_f64().is_none()
+                    && rows(&n["runtimeLimited"])
+                        .iter()
+                        .any(|item| item == agent.as_str()))
+        })
         .map(String::as_str)
         .collect()
 }
@@ -303,10 +309,34 @@ pub(super) fn arm(
     if roles.as_object().is_some_and(|m| !m.is_empty()) {
         n["agentRoles"] = roles;
     }
+    if let Some(map) = room["limitedAgents"].as_object() {
+        let runtime: Vec<_> = pool
+            .iter()
+            .filter(|id| map.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        if !runtime.is_empty() {
+            n["runtimeLimited"] = json!(runtime);
+        }
+    }
     let limited = limited_agents(n, &pool);
     let rejoined = rejoined_agents(room, &pool, &limited);
     if !rejoined.is_empty() {
         n["rejoinedAgents"] = json!(rejoined);
+    }
+    if let Some(lead) = pool.first() {
+        if limited.contains(&lead.as_str()) {
+            if let Some(fallback) = pool
+                .iter()
+                .find(|id| !limited.contains(&id.as_str()))
+                .cloned()
+            {
+                let mut decide_pool = vec![fallback.clone()];
+                decide_pool.extend(pool.iter().filter(|id| *id != &fallback).cloned());
+                n["temporaryCoordinator"] = json!(fallback);
+                return schedule(n, &decide_pool);
+            }
+        }
     }
     schedule(n, &pool)
 }
@@ -469,6 +499,12 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
             "\n- 주의(사용 한도 도달): 현재 {}은(는) 계정 사용 한도에 도달해 응답할 수 없습니다. 한도가 회복되기 전까지 남은 가용 참여자({})가 해당 역할 작업을 임시 대행하고, 설정된 역할은 그대로 유지하세요.",
             limited_names.join(", "),
             healthy_text
+        ));
+    }
+    if let Some(temp) = n["temporaryCoordinator"].as_str() {
+        hints.push_str(&format!(
+            "\n- 참고(임시 진행자 대행): 기본 진행자가 사용 한도/미연결 상태여서 {}가 이번 요청을 임시 조율합니다.",
+            agent_label(temp)
         ));
     }
     if !rejoined.is_empty() {

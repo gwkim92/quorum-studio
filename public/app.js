@@ -402,6 +402,20 @@ function isAgentQuotaLimited(id, targetRoom = room) {
   );
 }
 
+function isAgentUnavailable(id) {
+  const link = byId(links, id);
+  return Boolean(link && (!link.installed || link.loggedIn === false));
+}
+
+function agentStatusKind(id, targetRoom = room) {
+  const enabled = enabledAgentIds(targetRoom);
+  if (!enabled.includes(id)) return 'disabled';
+  if (isAgentUnavailable(id)) return 'unavailable';
+  if (isAgentQuotaLimited(id, targetRoom)) return 'limit';
+  if (isAgentRejoined(id, targetRoom)) return 'rejoined';
+  return '';
+}
+
 function isAgentRejoined(id, targetRoom = room) {
   if (!targetRoom || targetRoom.demo || isAgentQuotaLimited(id, targetRoom)) return false;
   if (targetRoom.rejoinedAgents?.[id]) return true;
@@ -431,28 +445,59 @@ function openAgentRolePopover(id, anchor) {
   const isRunning = running();
   const enabled = enabledAgentIds();
   const activeMember = enabled.includes(id);
+  const unavailable = isAgentUnavailable(id);
   const limited = isAgentQuotaLimited(id);
   const rejoined = isAgentRejoined(id);
   const currentRole = agentRoleOf(id);
+  const isCoord = (agentIds.includes(room.coordinator) ? room.coordinator : 'codex') === id;
 
   const head = node('div', 'agent-role-popover-head');
   const titleWrap = node('div', 'agent-role-popover-title');
   titleWrap.append(node('strong', '', person.name));
-  const statusLabel = !activeMember ? '비활성' : limited ? '한도 도달' : rejoined ? '복귀' : '참여 중';
-  const statusClass = !activeMember ? 'is-disabled' : limited ? 'is-limit' : rejoined ? 'is-rejoined' : 'is-active';
+  const statusLabel = !activeMember ? '제외됨' : unavailable ? '미연결' : limited ? '한도 도달' : rejoined ? '복귀' : '참여 중';
+  const statusClass = !activeMember ? 'is-disabled' : unavailable ? 'is-disabled' : limited ? 'is-limit' : rejoined ? 'is-rejoined' : 'is-active';
   titleWrap.append(node('span', 'agent-role-status ' + statusClass, statusLabel));
   const closeBtn = button('icon-button compact', '×', () => pop.hidePopover?.());
   closeBtn.setAttribute('aria-label', '닫기');
   head.append(titleWrap, closeBtn);
 
-  const hintText = limited
-    ? '한도 도달로 회복 전까지 다른 참여자가 임시 대행합니다. 설정한 역할은 유지되며 회복 시 자동 복원됩니다.'
-    : !activeMember
-      ? '현재 세션에서는 비활성 상태입니다. 역할을 저장해 두면 참여를 켤 때 바로 적용됩니다.'
-      : rejoined
-        ? '한도가 회복되어 다시 참여합니다. 아래 역할로 작업을 배정합니다.'
-        : '세션 동안 유지되는 담당 역할입니다. @멘션으로 직접 지시한 요청만 예외로 처리됩니다.';
+  const hintText = !activeMember
+    ? '현재 세션에서 제외되었습니다. 다시 켜면 저장된 역할이 바로 적용됩니다.'
+    : unavailable
+      ? '현재 기기에서 미설치 또는 로그아웃 상태입니다. 필요하지 않다면 아래에서 참여를 끌 수 있습니다.'
+      : limited
+        ? '한도 도달로 회복 전까지 다른 참여자가 임시 대행합니다. 설정한 역할은 유지되며 회복 시 자동 복원됩니다.'
+        : rejoined
+          ? '한도가 회복되어 다시 참여합니다. 아래 역할로 작업을 배정합니다.'
+          : '세션 동안 유지되는 담당 역할입니다. @멘션으로 직접 지시한 요청만 예외로 처리됩니다.';
   const hint = node('p', 'field-hint agent-role-hint', hintText);
+
+  const participationRow = node('label', 'agent-role-participation');
+  const participationToggle = document.createElement('input');
+  participationToggle.type = 'checkbox';
+  participationToggle.checked = activeMember;
+  participationToggle.disabled = isRunning || sending || (activeMember && enabled.length <= 1);
+  participationToggle.addEventListener('change', async () => {
+    const next = participationToggle.checked
+      ? agentIds.filter(a => a === id || enabled.includes(a))
+      : enabled.filter(a => a !== id);
+    if (!next.length) {
+      participationToggle.checked = true;
+      return;
+    }
+    participationToggle.disabled = true;
+    const res = await saveRoomSettings({ enabledAgents: next });
+    if (res?.ok) {
+      openAgentRolePopover(id, anchor);
+    } else {
+      feedback.textContent = res?.error || '참여 설정을 변경하지 못했습니다.';
+      feedback.hidden = false;
+      participationToggle.checked = activeMember;
+      participationToggle.disabled = isRunning || sending || (activeMember && enabled.length <= 1);
+    }
+  });
+  const participationLabel = node('span', '', activeMember ? '이 세션에 참여' : '이 세션에서 제외됨');
+  participationRow.append(participationToggle, participationLabel);
 
   const form = node('form', 'agent-role-form');
   const input = document.createElement('input');
@@ -493,14 +538,27 @@ function openAgentRolePopover(id, anchor) {
     }
   });
   clearBtn.disabled = isRunning || sending || !currentRole;
-  const openTeamBtn = button('quiet-button compact-btn', '팀 패널 열기', () => {
+  const coordBtn = button('quiet-button compact-btn', isCoord ? '현재 진행자' : '진행자로 지정', async () => {
+    if (!activeMember || isCoord) return;
+    coordBtn.disabled = true;
+    const res = await saveRoomSettings({ coordinator: id });
+    if (res?.ok) {
+      pop.hidePopover?.();
+    } else {
+      feedback.textContent = res?.error || '진행자를 변경하지 못했습니다.';
+      feedback.hidden = false;
+      coordBtn.disabled = isRunning || sending;
+    }
+  });
+  coordBtn.disabled = isRunning || sending || !activeMember || isCoord;
+  const openTeamBtn = button('quiet-button compact-btn', '세부 모델 설정', () => {
     pop.hidePopover?.();
     memberOpen.add(id);
     setInspectorOpen(true);
     setStudioTab('team');
     renderMembers();
   });
-  actions.append(saveBtn, clearBtn, openTeamBtn);
+  actions.append(saveBtn, clearBtn, coordBtn, openTeamBtn);
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -516,7 +574,7 @@ function openAgentRolePopover(id, anchor) {
   });
 
   form.append(input, presets, feedback, actions);
-  pop.replaceChildren(head, hint, form);
+  pop.replaceChildren(head, hint, participationRow, form);
   if (typeof pop.showPopover === 'function') {
     pop.showPopover({ source: anchor });
     input.focus();
@@ -525,6 +583,36 @@ function openAgentRolePopover(id, anchor) {
     setInspectorOpen(true);
     setStudioTab('team');
   }
+}
+
+function renderEmptyRoster() {
+  const host = $('empty-roster');
+  if (!host) return;
+  const show = Boolean(room && !room.demo && $('empty-state') && !$('empty-state').hidden);
+  host.hidden = !show;
+  if (!show) return;
+  const coord = agentIds.includes(room.coordinator) ? room.coordinator : 'codex';
+  const rows = agentIds.map(id => {
+    const state = agentStatusKind(id);
+    const role = agentRoleOf(id);
+    const rowBtn = node('button', 'empty-roster-row' + (state === 'disabled' || state === 'unavailable' ? ' is-muted' : ''));
+    rowBtn.type = 'button';
+    const left = node('span', 'empty-roster-name');
+    const dot = node('span', 'room-model-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    rowBtn.classList.add(id);
+    left.append(dot, node('strong', '', people[id].name));
+    if (coord === id) left.append(node('span', 'empty-roster-coord', '진행자'));
+    if (state === 'limit') left.append(node('span', 'room-model-state is-limit', '한도'));
+    else if (state === 'rejoined') left.append(node('span', 'room-model-state is-rejoined', '복귀'));
+    else if (state === 'disabled') left.append(node('span', 'room-model-state is-disabled', '제외'));
+    else if (state === 'unavailable') left.append(node('span', 'room-model-state is-disabled', '미연결'));
+    const right = node('span', 'empty-roster-role' + (role ? '' : ' is-unset'), role || (state === 'disabled' ? '참여 안 함' : '역할 지정하기'));
+    rowBtn.append(left, right);
+    rowBtn.addEventListener('click', () => openAgentRolePopover(id, rowBtn));
+    return rowBtn;
+  });
+  host.replaceChildren(...rows);
 }
 
 function renderRoomModels() {
@@ -539,6 +627,7 @@ function renderRoomModels() {
   if (teamBtn) teamBtn.hidden = !show;
   if (!show) {
     if (teamCount) teamCount.hidden = true;
+    renderEmptyRoster();
     return;
   }
 
@@ -562,14 +651,15 @@ function renderRoomModels() {
   const models = agentIds.map(id => roomModel(id) || byId(links, id)?.defaultModel);
   const efforts = agentIds.map(id => selectedEffort(id));
   const contexts = agentIds.map(id => room.contexts?.[id] || null);
-  const statuses = agentIds.map(id => (!enabled.includes(id) ? 'disabled' : isAgentQuotaLimited(id) ? 'limit' : isAgentRejoined(id) ? 'rejoined' : ''));
-  const signature = JSON.stringify([models, efforts, contexts, roles, statuses]);
+  const statuses = agentIds.map(id => agentStatusKind(id));
+  const signature = JSON.stringify([models, efforts, contexts, roles, statuses, coord]);
+  renderEmptyRoster();
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   list.replaceChildren(...agentIds.map((id, index) => {
     const state = statuses[index];
     const roleText = roles[index];
-    const item = node('li', 'room-model ' + id + (state === 'disabled' ? ' is-disabled' : ''));
+    const item = node('li', 'room-model ' + id + (state === 'disabled' || state === 'unavailable' ? ' is-disabled' : ''));
     const btn = node('button', 'room-model-btn');
     btn.type = 'button';
     const value = models[index];
@@ -579,9 +669,11 @@ function renderRoomModels() {
     dot.setAttribute('aria-hidden', 'true');
     btn.append(dot, node('strong', '', people[id].name));
     if (roleText) btn.append(node('span', 'room-model-role', roleText));
+    else if (state !== 'disabled' && state !== 'unavailable') btn.append(node('span', 'room-model-role is-empty', '+ 역할'));
     if (state === 'limit') btn.append(node('small', 'room-model-state is-limit', '한도'));
     else if (state === 'rejoined') btn.append(node('small', 'room-model-state is-rejoined', '복귀'));
-    else if (state === 'disabled') btn.append(node('small', 'room-model-state is-disabled', '비활성'));
+    else if (state === 'disabled') btn.append(node('small', 'room-model-state is-disabled', '제외'));
+    else if (state === 'unavailable') btn.append(node('small', 'room-model-state is-disabled', '미연결'));
     if (value?.id) btn.append(node('span', 'room-model-id', value.id));
     if (effort) btn.append(node('small', 'room-model-effort', effort));
     else if (value?.id && value.basis === 'default') btn.append(node('small', '', '기본'));
@@ -592,7 +684,7 @@ function renderRoomModels() {
       badge.title = '컨텍스트 사용률 · ' + ctx.title;
       btn.append(badge);
     }
-    btn.title = [people[id].name, roleText && '역할: ' + roleText, modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title, '클릭하여 역할 설정'].filter(Boolean).join(' · ');
+    btn.title = [people[id].name, roleText && '역할: ' + roleText, state === 'disabled' && '이 세션에서 제외됨', state === 'unavailable' && '미연결', modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title, '클릭하여 참여 · 역할 설정'].filter(Boolean).join(' · ');
     btn.addEventListener('click', () => openAgentRolePopover(id, btn));
     item.append(btn);
     return item;
@@ -1481,8 +1573,43 @@ function connectionLabel(id) {
   return checking ? '확인 중' : '응답 확인 필요';
 }
 
-function renderCreateCoordinatorHealth() {
-  const id = $('create-form').elements.coordinator.value;
+function renderCreateCoordinatorHealth({ init = false } = {}) {
+  const form = $('create-form');
+  if (!form) return;
+  if (init && links.length) {
+    let checkedCount = 0;
+    for (const id of agentIds) {
+      const box = form.elements['enabled_' + id];
+      const link = byId(links, id);
+      const ok = !link || (link.installed && link.loggedIn !== false);
+      if (box) {
+        box.checked = ok;
+        if (ok) checkedCount += 1;
+      }
+    }
+    if (!checkedCount) {
+      const fallback = form.elements.coordinator.value;
+      const box = form.elements['enabled_' + fallback] || form.elements['enabled_codex'];
+      if (box) box.checked = true;
+    }
+  }
+  const checked = agentIds.filter(id => form.elements['enabled_' + id]?.checked !== false);
+  const coordSelect = form.elements.coordinator;
+  for (const opt of coordSelect.options) {
+    opt.disabled = checked.length > 0 && !checked.includes(opt.value);
+  }
+  if (checked.length > 0 && !checked.includes(coordSelect.value)) {
+    coordSelect.value = checked[0];
+  }
+  for (const id of agentIds) {
+    const tag = form.querySelector(`[data-create-state="${id}"]`);
+    if (!tag) continue;
+    const link = byId(links, id);
+    const label = !link ? '' : !link.installed ? '미설치' : link.loggedIn === false ? '로그인 필요' : link.connectionIssue ? '확인 필요' : '';
+    tag.hidden = !label;
+    statusText(tag, label);
+  }
+  const id = coordSelect.value;
   const link = byId(links, id);
   const needsSetup = link && (!link.installed || link.loggedIn !== true || link.connectionIssue);
   $('create-connection-action').hidden = !needsSetup;
@@ -6303,7 +6430,17 @@ $('create-form').elements.workspace.addEventListener('input', event => {
     chip.classList.toggle('is-active', chip.dataset.workspace === val);
   }
 });
-$('create-form').elements.coordinator.addEventListener('change', renderCreateCoordinatorHealth);
+$('create-form').elements.coordinator.addEventListener('change', () => renderCreateCoordinatorHealth());
+$('create-participants')?.addEventListener('change', event => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || !target.dataset.createEnabled) return;
+  const form = $('create-form');
+  const checked = agentIds.filter(id => form.elements['enabled_' + id]?.checked);
+  if (!checked.length) {
+    target.checked = true;
+  }
+  renderCreateCoordinatorHealth();
+});
 $('create-open-connections').onclick = showUsage;
 
 $('create-form').onsubmit = async event => {
@@ -6314,13 +6451,19 @@ $('create-form').onsubmit = async event => {
   $('create-error').textContent = '';
   try {
     const payload = Object.fromEntries(new FormData(form));
+    const enabledAgents = [];
     const agentRoles = {};
     for (const id of agentIds) {
+      if (form.elements['enabled_' + id]?.checked) enabledAgents.push(id);
+      delete payload['enabled_' + id];
       const key = 'role_' + id;
       const val = typeof payload[key] === 'string' ? payload[key].trim() : '';
       delete payload[key];
       if (val) agentRoles[id] = val;
     }
+    if (!enabledAgents.length) throw new Error('최소 한 명 이상의 참여자를 선택하세요.');
+    payload.enabledAgents = enabledAgents;
+    if (!enabledAgents.includes(payload.coordinator)) payload.coordinator = enabledAgents[0];
     if (Object.keys(agentRoles).length) payload.agentRoles = agentRoles;
     await resolveSessionFolder(payload);
     const selected = await api('/api/rooms', payload);

@@ -913,9 +913,59 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .agent-role-feedback { margin: 0; font-size: var(--text-min); color: var(--red); }
 .agent-role-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
 .compact-btn { min-height: var(--control-h); padding: 3px 10px; font-size: var(--text-min); }
-.create-roles-details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface-2); }
-.create-roles-details summary { cursor: pointer; font-size: var(--text-min); font-weight: 600; color: var(--body); }
-.create-roles-grid { display: grid; gap: 8px; margin-top: 8px; }
+.room-model-role.is-empty {
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+}
+.agent-role-participation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: var(--text-min);
+  font-weight: 580;
+  color: var(--ink);
+  cursor: pointer;
+}
+.empty-roster {
+  max-width: 460px;
+  margin: 18px auto 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+}
+.empty-roster[hidden] { display: none; }
+.empty-roster-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-min);
+  cursor: pointer;
+}
+.empty-roster-row:hover { background: var(--surface-2); }
+.empty-roster-row.is-muted { opacity: 0.68; }
+.empty-roster-name { display: inline-flex; align-items: center; gap: 7px; flex: none; }
+.empty-roster-row.anti .room-model-dot { background: var(--anti); }
+.empty-roster-row.claude .room-model-dot { background: var(--claude); }
+.empty-roster-row.codex .room-model-dot { background: var(--codex); }
+.empty-roster-coord { font-size: var(--text-min); color: var(--accent-ink); font-weight: 600; }
+.empty-roster-role { color: var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty-roster-role.is-unset { color: var(--muted); }
+.create-participants { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.create-participants-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; font-size: var(--text-min); font-weight: 600; color: var(--body); }
+.create-participants-rows { display: grid; gap: 6px; }
+.create-participant-row { display: grid; grid-template-columns: minmax(112px, auto) 1fr; align-items: center; gap: 8px; }
+.create-participant-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-min); color: var(--ink); font-weight: 560; cursor: pointer; }
+.create-participant-row input[type="text"] { min-height: var(--control-h); padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); color: var(--ink); font-size: var(--text-min); }
+.create-agent-state { font-size: var(--text-min); color: var(--amber); font-weight: 560; }
 .room-model-ctx {
   flex: none;
   padding: 0 5px;

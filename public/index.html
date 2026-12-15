@@ -225,6 +225,7 @@
               <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
               <h2 data-i18n="composer.startTitle">무엇을 도와드릴까요?</h2>
               <p data-i18n="composer.startHint">질문이나 원하는 결과를 알려주세요. 여러 단계가 필요하면 계획을 세우고 작업한 뒤 결과를 확인합니다.</p>
+              <div id="empty-roster" class="empty-roster" hidden></div>
             </div>
           </div>
         </div>
@@ -620,14 +621,26 @@
           <option value="">기본 계정 (시스템 설정)</option>
         </select>
       </label>
-      <details class="create-roles-details" id="create-roles-details">
-        <summary>참여자별 역할 설정 <span class="optional">선택</span></summary>
-        <div class="create-roles-grid">
-          <label class="field">코덱 (Codex)<input name="role_codex" type="text" maxlength="160" placeholder="예: 구현 · 백엔드"></label>
-          <label class="field">클로 (Claude Code)<input name="role_claude" type="text" maxlength="160" placeholder="예: 아키텍처 · 독립 검토"></label>
-          <label class="field">안티 (Antigravity)<input name="role_anti" type="text" maxlength="160" placeholder="예: UI · 프론트엔드"></label>
+      <div id="create-participants" class="create-participants" role="group" aria-labelledby="create-participants-label">
+        <div class="create-participants-head">
+          <span id="create-participants-label">참여자 및 역할 <span class="optional">선택</span></span>
+          <span class="field-hint">사용할 AI만 켜고 세션 역할을 지정하세요.</span>
         </div>
-      </details>
+        <div class="create-participants-rows">
+          <div class="create-participant-row">
+            <label class="create-participant-toggle"><input type="checkbox" name="enabled_codex" data-create-enabled="codex" checked><span>코덱</span><span class="create-agent-state" data-create-state="codex" hidden></span></label>
+            <input name="role_codex" type="text" maxlength="160" placeholder="역할 (예: 구현 · 백엔드)" aria-label="코덱 세션 역할">
+          </div>
+          <div class="create-participant-row">
+            <label class="create-participant-toggle"><input type="checkbox" name="enabled_claude" data-create-enabled="claude" checked><span>클로</span><span class="create-agent-state" data-create-state="claude" hidden></span></label>
+            <input name="role_claude" type="text" maxlength="160" placeholder="역할 (예: 아키텍처 · 독립 검토)" aria-label="클로 세션 역할">
+          </div>
+          <div class="create-participant-row">
+            <label class="create-participant-toggle"><input type="checkbox" name="enabled_anti" data-create-enabled="anti" checked><span>안티</span><span class="create-agent-state" data-create-state="anti" hidden></span></label>
+            <input name="role_anti" type="text" maxlength="160" placeholder="역할 (예: UI · 프론트엔드)" aria-label="안티 세션 역할">
+          </div>
+        </div>
+      </div>
       <p class="field-hint">실제 세션의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
       <p class="form-error" id="create-error" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">세션 만들기</button></div>
