@@ -24,7 +24,7 @@ async fn gh(project: &Path, account: &str, repo: &str, args: &[&str]) -> Result<
     })
 }
 
-fn safe_text(raw: &str, cap: usize) -> String {
+pub(super) fn safe_text(raw: &str, cap: usize) -> String {
     let lower = raw.to_ascii_lowercase();
     if [
         "authorization",

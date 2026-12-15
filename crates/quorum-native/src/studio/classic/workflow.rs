@@ -14,6 +14,7 @@ mod authored;
 mod automatic_turn;
 mod checks;
 mod delivery;
+pub(crate) use delivery::executor as direct_executor;
 mod inspection;
 #[cfg(test)]
 mod parallel_failure_tests;

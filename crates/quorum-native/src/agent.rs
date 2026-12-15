@@ -495,19 +495,58 @@ impl Link {
                     continue;
                 }
                 let id = &row["id"];
-                let reply = match row["method"].as_str() {
-                    Some("session/request_permission") => {
-                        json!({"id":id,"result":{"outcome":{"outcome":"cancelled"}}})
-                    }
-                    Some(
-                        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval",
-                    ) => json!({"id":id,"result":{"decision":"decline"}}),
-                    Some("mcpServer/elicitation/request") => {
-                        json!({"id":id,"result":{"action":"decline","content":null,"_meta":null}})
-                    }
-                    _ => json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
+                // A rejected tool call is not a failed turn. Let the current
+                // thread report it without replaying any completed effects.
+                let (reply, reason) = match row["method"].as_str() {
+                    Some("session/request_permission") => (
+                        json!({"id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+                        None,
+                    ),
+                    Some("item/commandExecution/requestApproval") => (
+                        json!({"id":id,"result":{"decision":"decline"}}),
+                        Some(command_reason.unwrap_or("command-scope")),
+                    ),
+                    Some("item/fileChange/requestApproval") => (
+                        json!({"id":id,"result":{"decision":"decline"}}),
+                        Some("file-change"),
+                    ),
+                    Some("item/permissions/requestApproval") => (
+                        json!({"id":id,"result":{"permissions":{},"scope":"turn"}}),
+                        Some("extra-permissions"),
+                    ),
+                    Some("item/tool/requestUserInput") => (
+                        json!({"id":id,"result":{"answers":{}}}),
+                        Some("input-unavailable"),
+                    ),
+                    Some("mcpServer/elicitation/request") => (
+                        json!({"id":id,"result":{"action":"decline","content":null,"_meta":null}}),
+                        Some("mcp-request"),
+                    ),
+                    _ => (
+                        json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
+                        None,
+                    ),
                 };
                 self.send(reply).await?;
+                let same_thread = !self.acp
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| row["params"]["threadId"] == *session);
+                if let Some(gate) = &self.options.gate {
+                    gate.trace(
+                        "failed",
+                        "도구 요청 거절",
+                        if same_thread {
+                            reason.unwrap_or("unsupported-request")
+                        } else {
+                            "invalid-session"
+                        },
+                    );
+                }
+                if same_thread && reason.is_some() {
+                    continue;
+                }
                 return Err("PERMISSION_REQUIRED");
             }
             return Ok(row);
@@ -2614,6 +2653,72 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
             })
             .await;
             assert_eq!(result, Err("PERMISSION_REQUIRED"));
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_denies_permissions_without_replaying_or_aborting_the_turn() {
+        for (method, thread, expected) in [
+            (
+                "item/commandExecution/requestApproval",
+                "t1",
+                json!({"decision":"decline"}),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                "t1",
+                json!({"decision":"decline"}),
+            ),
+            (
+                "item/permissions/requestApproval",
+                "t1",
+                json!({"permissions":{},"scope":"turn"}),
+            ),
+            ("item/tool/requestUserInput", "t1", json!({"answers":{}})),
+            (
+                "mcpServer/elicitation/request",
+                "t1",
+                json!({"action":"decline","content":null,"_meta":null}),
+            ),
+            (
+                "item/commandExecution/requestApproval",
+                "other",
+                Value::Null,
+            ),
+            ("unknown/request", "t1", Value::Null),
+        ] {
+            let ask = json!({"method":method,"id":90,"params":{"threadId":thread,
+                "additionalPermissions":{"network":{"enabled":true}},"command":"echo denied"}});
+            let script = format!(
+                r#"read -r l; echo '{{"id":1,"result":{{}}}}'
+read -r l
+read -r l; echo '{{"id":2,"result":{{"thread":{{"id":"t1"}}}}}}'
+read -r l; echo "$l" >&2; printf '%s\n' {}
+read -r l; echo "$l" >&2
+echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"t1","delta":"reported"}}}}'
+echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"completed"}}}}}}'
+"#,
+                sq(ask)
+            );
+            let (answer, requests, _) =
+                scripted_link("codex", true, &script, Options::default(), |_| {}).await;
+            if expected.is_null() {
+                assert_eq!(answer, Err("PERMISSION_REQUIRED"));
+            } else {
+                assert_eq!(answer.as_deref(), Ok("reported"));
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r["method"] == "turn/start")
+                        .count(),
+                    1
+                );
+                assert!(
+                    requests
+                        .iter()
+                        .any(|r| r["id"] == 90 && r["result"] == expected)
+                );
+            }
         }
     }
 

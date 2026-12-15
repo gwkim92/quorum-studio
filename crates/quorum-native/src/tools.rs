@@ -365,9 +365,14 @@ impl Preset {
                             .collect::<Vec<_>>()
                             .join(",");
                         format!(
-                            "command={},args={},env={{{pairs}}},startup_timeout_sec=20",
+                            "command={},args={},env={{{pairs}}},startup_timeout_sec=20{}",
                             json!(command),
-                            json!(args)
+                            json!(args),
+                            if name == "quorum_local" {
+                                ",tool_timeout_sec=1510"
+                            } else {
+                                ""
+                            }
                         )
                     }
                 };

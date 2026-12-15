@@ -1289,7 +1289,9 @@ async fn execute_attempt(
         if let Some(local) = crate::browser::Local::open(shared, id, index, project, &run, write)? {
             let local = local
                 .continued(resumed.is_some())
-                .watch_delivery(watch.clone());
+                .watch_delivery(watch.clone())
+                .bind_github(id)
+                .await;
             local.instructions(&mut prompt);
             reports = local.reports();
             options.reports = Some(reports.clone());

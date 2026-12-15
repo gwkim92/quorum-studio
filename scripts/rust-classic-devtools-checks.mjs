@@ -517,6 +517,177 @@ test('a chosen GitHub account covers the mock push and default ready PR without 
   await classic(url,{body:{title:'Wrong repo',push:true},status:409});
 });
 
+// Exercise the installed host's actual stdio relay, including the no-tool reviewer.
+async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion}) {
+  const assert=require('node:assert/strict'), fs=require('node:fs');
+  const args=process.argv.slice(2), prompt=fs.readFileSync(0,'utf8');
+  const done=structured_output=>console.log(JSON.stringify({type:'result',structured_output}));
+  assert.ok(!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN);
+  assert.equal(process.env.GH_CONFIG_DIR,'/dev/null');
+  if(!args.includes('bypassPermissions')){
+    assert.doesNotMatch(prompt,/quorum_github/);
+    return done({message:'검사 완료',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'other.txt:1'}]});
+  }
+  assert.match(prompt,/quorum_github/);
+  const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
+  const relay=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});
+  const replies=require('node:readline').createInterface({input:relay.stdout})[Symbol.asyncIterator]();
+  let id=0;
+  async function request(method,params={}){
+    relay.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method,params})+'\n');
+    const line=(await replies.next()).value;
+    assert.doesNotMatch(line,/mock-credential|ambient-only/);
+    return JSON.parse(line).result;
+  }
+  async function call(input,fail=false){
+    const result=await request('tools/call',{name:'quorum_github',arguments:input});
+    assert.equal(!!result.isError,fail,input.action+' '+result.content[0].text);
+    return fail?result.content[0].text:JSON.parse(result.content[0].text);
+  }
+  try{
+    await request('initialize',{protocolVersion:'2025-06-18'});
+    relay.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    const tool=(await request('tools/list')).tools.find(t=>t.name==='quorum_github');
+    assert.equal(tool.inputSchema.additionalProperties,false);
+    await call({action:'status',repo:'fixture/other'},true);
+    const status=await call({action:'status'});
+    assert.deepEqual([status.repo,status.defaultBranch,status.head],[repo,'main',baseSha]);
+    const fetched=await call({action:'fetch',branch:'main',head:status.head});
+    assert.deepEqual([fetched.fetched,fetched.head],[true,baseSha]);
+    const topic={branch,head,base:'main'};
+    const merge={action:'merge',...topic,pr:42,verification:'node --test passed, 3 tests on '+head};
+    await call(merge,true);
+    const publish={action:'publish',...topic,title:'Fixture',body:'Test changes',draft:false};
+    const pr=await call(publish,deny||hookBlocked);
+    if(deny||hookBlocked){
+      await call(publish,true);
+      return done({message:deny?'사용자가 게시를 거절했습니다.':'푸시 전 검사 실패',status:'blocked',reason:deny?'permission':'tool',need:''});
+    }
+    assert.deepEqual([pr.number,pr.pushed,pr.created,pr.head],[42,true,true,head]);
+    assert.equal((await call(publish)).number,pr.number);
+    await call({...merge,pr:43},true);
+    // A failed Actions run blocks the merge even if the rollup is green.
+    assert.equal(await call(merge,true),'GH_MERGE_BLOCKED');
+    fs.writeFileSync(__dirname+'/rerun','');
+    const updated=await call({action:'status',pr:pr.number});
+    assert.equal(updated.pr.runs[0].conclusion,conclusion);
+    const result=await call({...merge,pr:pr.number});
+    assert.deepEqual([result.merged,result.sha],[true,mergeSha]);
+    assert.equal(result.startupFailures,conclusion==='startup_failure'?1:0);
+    done({message:'병합 완료',status:'done',reason:'none',need:''});
+  }finally{relay.stdin.end();}
+}
+
+for(const scenario of ['deny publish','pre-push rejected','success','startup_failure']){
+  test('direct /work GitHub delivery · '+scenario,{timeout:30000},t=>githubDelivery(t,scenario));
+}
+
+async function githubDelivery(t,scenario){
+  const deny=scenario==='deny publish', hookBlocked=scenario==='pre-push rejected', blocked=deny||hookBlocked;
+  const conclusion=scenario==='startup_failure'?'startup_failure':'success';
+  const {start,home,root,git}=repository(t,{env:{GH_TOKEN:'ambient-only',GITHUB_TOKEN:'ambient-only'}});
+  const repo='fixture/isolated', branch='fiture/local', baseSha=git('rev-parse','HEAD'), mergeSha='c'.repeat(40);
+  git('remote','add','origin','https://github.com/'+repo+'.git');
+  writeFileSync(join(root,'other.txt'),'tested change\n');
+  git('commit','-qam','Local topic');
+  const head=git('rev-parse','HEAD');
+  const inputs={repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion};
+  mkdirSync(join(root,'.git','hooks'),{recursive:true});
+  writeFileSync(join(root,'.git','hooks','pre-push'),`#!/bin/sh
+test -z "$GH_TOKEN$GITHUB_TOKEN" && test "$*" = 'origin https://github.com/${repo}.git' || exit 70
+read -r refs && test "$refs" = 'refs/heads/${branch} ${head} refs/heads/${branch} ${'0'.repeat(40)}' || exit 71
+echo hook >> ../writes
+exit ${hookBlocked?1:0}
+`,{mode:0o700});
+  writeFileSync(join(home,'claude'),'#!'+process.execPath+'\n('+githubWriter.toString()+')('+JSON.stringify(inputs)+
+    ').catch(error=>{require("node:fs").writeFileSync(__dirname+"/writer-error",error.stack);process.exitCode=1});\n',{mode:0o700});
+  const wrapper=join(home,'git'), original=readFileSync(wrapper,'utf8');
+  writeFileSync(wrapper,original.replace('#!/bin/sh',`#!/bin/sh
+dir="\${0%/*}"
+export GIT_ALLOW_PROTOCOL=''
+for arg do
+  case "$arg" in
+    fetch|push|ls-remote)
+      test "$GH_TOKEN" = mock-credential || exit 71
+      case "$*" in *"https://github.com/${repo}.git"*) ;; *) exit 72;; esac
+      case "$arg" in
+        fetch) case "$*" in *"refs/heads/main:refs/heads/quorum") exec "$dir/fixture-git" update-ref refs/heads/quorum ${baseSha};; esac;;
+        ls-remote) printf 'ref: refs/heads/main\\tHEAD\\n${baseSha}\\tHEAD\\n${baseSha}\\trefs/heads/main\\n'; exit 0;;
+        push) case "$*" in *"push --no-force "*" ${head}:refs/heads/${branch}") echo push >> "$dir/writes"; exit 0;; esac;;
+      esac
+      exit 73;;
+  esac
+done`));
+  const side={full_name:repo};
+  const pull={number:42,state:'open',draft:false,head:{repo:side,ref:branch,sha:head},base:{repo:side,ref:'main',sha:baseSha}};
+  const check={name:'CI',status:'COMPLETED',conclusion:'SUCCESS',detailsUrl:'https://github.com/'+repo+'/actions/runs/1'};
+  const contexts={pageInfo:{hasNextPage:false},nodes:conclusion==='success'?[check]:[{context:'Preview',state:'SUCCESS',targetUrl:null}]};
+  const actions=(conclusion,run_attempt)=>JSON.stringify({total_count:1,workflow_runs:[{
+    id:1,workflow_id:22,event:'pull_request',run_number:55,run_attempt,head_branch:branch,head_sha:head,status:'completed',conclusion,
+  }]});
+  const pullRequest={number:42,state:'OPEN',isDraft:false,isCrossRepository:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',
+    headRefName:branch,headRefOid:head,baseRefName:'main',baseRefOid:baseSha,mergeCommit:null,reviewDecision:'APPROVED',
+    commits:{nodes:[{commit:{oid:head,statusCheckRollup:{contexts}}}]}};
+  writeFileSync(join(home,'gh'),`#!/bin/sh
+dir="\${0%/*}"
+if test "$*" = 'auth token --hostname github.com -u room-writer'; then
+  test -z "$GH_TOKEN$GITHUB_TOKEN" || exit 70
+  echo mock-credential; exit 0
+fi
+test "$GH_TOKEN:$GH_HOST" = mock-credential:github.com || exit 71
+case "$*" in
+  "api repos/${repo}") echo '{"full_name":"${repo}","default_branch":"main"}';;
+  "api repos/${repo}/branches/main") echo '{"name":"main","protected":true,"commit":{"sha":"${baseSha}"}}';;
+  "api repos/${repo}/pulls --method GET -f state=open -f head=fixture:${branch}") echo '[]';;
+  "api repos/${repo}/pulls --method POST -f head=${branch} -f base=main -f title=Fixture -f body=Test changes -F draft=false")
+    echo create >> "$dir/writes"; echo '${JSON.stringify(pull)}';;
+  "api graphql "*"number=42"*) echo '${JSON.stringify({data:{repository:{nameWithOwner:repo,pullRequest}}})}';;
+  "api repos/${repo}/actions/runs?head_sha=${head}&per_page=100")
+    if test -f "$dir/rerun"; then echo '${actions(conclusion,2)}'; else echo '${actions('failure',1)}'; fi;;
+  "api repos/${repo}/pulls/42/merge --method PUT -f sha=${head} -f merge_method=merge")
+    echo merge >> "$dir/writes"; echo '{"merged":true,"sha":"${mergeSha}","message":"Merged"}';;
+  *) exit 72;;
+esac\n`,{mode:0o700});
+  const {classic}=await start();
+  const settings={name:'GitHub',workspace:root,ghAccount:'room-writer',enabledAgents:['claude']};
+  const {id}=await classic('rooms',{body:settings,status:201}), path='rooms/'+id;
+  await classic(path+'/settings',{body:{...settings,fullAccess:true,nativeConfirmAccess:id}});
+  const text='@클로 main을 가져와 fiture/local PR을 올리고 검사 통과 후 병합해 줘.'+
+    (conclusion==='startup_failure'?' Actions 시작 실패 시 동등한 로컬 검사 결과로 병합 승인을 요청해 줘.':'');
+  const {runId}=await classic(path+'/message',{body:{mode:'work',text},status:202});
+  const writes=()=>existsSync(join(home,'writes'))?readFileSync(join(home,'writes'),'utf8'):'';
+  const seen=new Set();
+  for(let i=0;i<400;i++){
+    const room=await classic(path);
+    assert.equal(room.run.id,runId);
+    assert.doesNotMatch(JSON.stringify(room),/mock-credential|ambient-only/);
+    if(existsSync(join(home,'writer-error')))assert.fail(readFileSync(join(home,'writer-error'),'utf8'));
+    const card=room.run.mcpPermissions?.[0];
+    if(card&&!seen.has(card.id)){
+      assert.equal(card.server,'GitHub');
+      assert.equal(card.rememberable,false);
+      const expected=['room-writer',repo,branch,'main',head,...(seen.size?['#42',baseSha,'node --test']:['Fixture'])];
+      assert.ok(expected.every(value=>card.tool.includes(value)),card.tool);
+      if(seen.size&&conclusion==='startup_failure')assert.match(card.tool,/startup_failure/);
+      assert.equal(writes(),seen.size?'hook\npush\ncreate\n':'');
+      assert.ok(seen.size<(blocked?1:2));
+      seen.add(card.id);
+      const body={id:card.id,allow:!deny};
+      await classic(path+'/mcp-permission',{body:{...body,remember:true},status:400});
+      await classic(path+'/mcp-permission',{body});
+    }
+    if(room.run.status!=='running'){
+      assert.equal(room.run.status,blocked?'error':'done',room.run.error);
+      if(blocked)assert.equal(room.run.error,'TASK_BLOCKED');
+      assert.equal(seen.size,blocked?1:2);
+      assert.equal(writes(),deny?'':hookBlocked?'hook\n':'hook\npush\ncreate\nmerge\n');
+      return;
+    }
+    await wait(40);
+  }
+  assert.fail('GitHub delivery did not finish');
+}
+
 async function ciFixture(t) {
   const {home,root,git,start}=repository(t,{env:{GIT_ALLOW_PROTOCOL:'',GIT_TERMINAL_PROMPT:'0'}});
   git('remote','add','origin','https://github.com/fixture/isolated.git');

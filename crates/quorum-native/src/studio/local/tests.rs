@@ -1177,3 +1177,98 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn github_grant_requires_the_original_writer_account_and_repository() {
+    let (_tmp, app, project, mut run) = fixture();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/team/demo.git",
+    ]);
+    let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":false});
+    run["nativeAccess"] = grant.clone();
+    run["ghAccount"] = json!("owner");
+    run["coordinator"] = json!("codex");
+    run["directWork"] = json!(true);
+    run["steps"][0]["stepId"] = json!("execute");
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["nativeRun"] = run.clone();
+        room["nativeClassicAccess"] = grant;
+        room["ghAccount"] = json!("owner");
+    }
+    let open = |run: &Value| {
+        Local::open(&app, "one", 0, &project, run, true)
+            .unwrap()
+            .unwrap()
+    };
+    let local = open(&run).bind_github("one").await;
+    let has_tool = |l: &Local| {
+        l.tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == github::NAME)
+    };
+    assert!(has_tool(&local));
+    let next = local.clone().continued(true);
+    assert!(!has_tool(&next));
+    let status = json!({"action":"status"});
+    assert_eq!(
+        next.call("one", github::NAME, &status).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    for arg in [
+        json!({"action":"status","repo":"other/repo"}),
+        json!({"action":"status","account":"other"}),
+        json!({"action":"publish","head":"a".repeat(40),"branch":"fiture/demo","base":"main","title":"bad\ntitle"}),
+        json!({"action":"fetch","branch":"main","head":"0".repeat(40)}),
+        json!({"action":"merge","admin":true,"pr":1}),
+    ] {
+        assert_eq!(
+            local.call("one", github::NAME, &arg).await,
+            Err("INVALID_INPUT")
+        );
+    }
+    for (key, value) in [
+        ("requestedMode", json!("auto")),
+        ("retry", json!(true)),
+        ("directWork", json!(false)),
+    ] {
+        let mut other = run.clone();
+        other[key] = value;
+        app.lock().unwrap().data["rooms"][0]["nativeRun"] = other.clone();
+        assert!(!has_tool(&open(&other).bind_github("one").await));
+    }
+    app.lock().unwrap().data["rooms"][0]["nativeRun"] = run;
+    app.lock().unwrap().data["rooms"][0]["ghAccount"] = json!("other");
+    assert_eq!(
+        local.call("one", github::NAME, &status).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    app.lock().unwrap().data["rooms"][0]["ghAccount"] = json!("owner");
+    git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/team/other.git",
+    ]);
+    assert_eq!(
+        local.call("one", github::NAME, &status).await,
+        Err("GH_REMOTE")
+    );
+}

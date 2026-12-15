@@ -580,10 +580,15 @@ impl Gate {
                 _ => return Err("PERMISSION_REQUIRED"),
             }
         }
-        self.request("Quorum", key, true, Some(why)).await
+        self.request("Quorum", key, true, Some(why), false).await
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
-        self.request(server, tool, command, None).await
+        self.request(server, tool, command, None, false).await
+    }
+    // This is host-formatted review text, never an executable command.
+    // It always needs a new one-time decision and cannot share shell grants.
+    pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
+        self.request("GitHub", summary, true, None, true).await
     }
     async fn request(
         &self,
@@ -591,8 +596,10 @@ impl Gate {
         tool: &str,
         command: bool,
         why: Option<&str>,
+        github: bool,
     ) -> Result<bool> {
         if command
+            && !github
             && (crate::terminal::denied_agent_command(tool)
                 || (why.is_some() && !crate::custom::safe_arg(tool)))
         {

@@ -1,5 +1,6 @@
 //! The host exposes only approved, live tools for this exact work step.
 //! The MCP client never supplies a project, sender, command grant or run ID.
+mod github;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub(crate) struct Local {
     isolated: bool,
     workspace_only: bool,
     room_gh: bool,
+    github: Option<std::sync::Arc<github::Grant>>,
     reports: Reports,
     direct: bool,
     memory: bool,
@@ -153,6 +155,7 @@ impl Local {
             }),
             isolated,
             workspace_only,
+            github: None,
             room_gh: shell
                 && !isolated
                 && !workspace_only
@@ -198,7 +201,9 @@ impl Local {
         if self.tfvars.is_some() {
             prompt.push_str(tfvars::INSTRUCTIONS);
         }
-        if self.room_gh {
+        if let Some(grant) = self.github.as_ref().filter(|_| !self.continued) {
+            grant.instructions(prompt);
+        } else if self.room_gh {
             prompt.push_str("\n사용자가 GitHub 조회를 요청한 경우에만 quorum_run_command에서 gh pr list, gh issue list, gh run list 또는 list 대신 view와 숫자 ID를 사용하세요. 추가 옵션 없이 현재 프로젝트의 origin을 방 계정으로 조회합니다. 계정 전환이나 토큰 출력은 금지합니다.");
         }
         if self.reports.reviewing() {
@@ -240,6 +245,9 @@ impl Local {
                     });
                 }
             }
+        }
+        if self.github.is_some() && !self.continued {
+            tools.push(github::tool());
         }
         if self.tfvars.is_some() {
             tools.push(tfvars::tool());
@@ -309,7 +317,13 @@ impl Local {
             }
             s.terminal.clone()
         };
-        let data = if name == tfvars::NAME {
+        let data = if name == github::NAME {
+            self.github
+                .as_ref()
+                .ok_or("PERMISSION_REQUIRED")?
+                .call(self, room, args)
+                .await?
+        } else if name == tfvars::NAME {
             self.tfvars
                 .as_ref()
                 .ok_or("PERMISSION_REQUIRED")?
