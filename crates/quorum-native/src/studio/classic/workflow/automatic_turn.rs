@@ -198,6 +198,22 @@ pub(super) fn arm(
     n["isolateOnWrite"] = json!(body["isolate"] == true);
     n["deciding"] = json!(true);
     n["hasWorkspace"] = json!(workspace);
+    if workspace {
+        let related: Vec<String> = rooms::related_workspaces(room, project)
+            .into_iter()
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .collect();
+        if !related.is_empty() {
+            n["relatedWorkspaces"] = json!(related);
+        }
+        let siblings: Vec<String> = rooms::discover_sibling_repos(project)
+            .into_iter()
+            .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        if !siblings.is_empty() {
+            n["detectedSiblings"] = json!(siblings);
+        }
+    }
     n["partialPool"] = json!(n["named"] == true && pool.len() < enabled(room).len());
     n["approvalOffered"] = json!(
         may_edit
@@ -423,7 +439,31 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     if !rejoined.is_empty() {
         facts["rejoinedAgents"] = json!(rejoined);
     }
+    let related_workspaces: Vec<_> = rows(&n["relatedWorkspaces"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if !related_workspaces.is_empty() {
+        facts["relatedWorkspaces"] = json!(related_workspaces);
+    }
     let mut hints = String::new();
+    if !related_workspaces.is_empty() {
+        hints.push_str(&format!(
+            "\n- 연결된 관련 프로젝트 폴더(읽기·수정 허용): {}. 사용자가 이 관련 프로젝트(예: 인프라·Terraform·연동 서비스) 수정을 요청하면 scope를 \"workspace\"로 지정하고, 과제 지시에 해당 프로젝트의 절대 경로를 명시하세요.",
+            related_workspaces.join(", ")
+        ));
+    } else if !rows(&n["detectedSiblings"]).is_empty() {
+        let names: Vec<_> = rows(&n["detectedSiblings"])
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if !names.is_empty() {
+            hints.push_str(&format!(
+                "\n- 참고(인접 Git 저장소): 같은 상위 폴더에 {} 저장소가 있습니다. 수정이 필요하면 방 설정(전체 권한 또는 관련 프로젝트 연결)을 통해 연결 후 실행할 수 있습니다.",
+                names.join(", ")
+            ));
+        }
+    }
     if !active_roles.is_empty() {
         let role_summary: Vec<_> = pool
             .iter()
@@ -1231,6 +1271,9 @@ pub(crate) fn commit_decision(
         }
         resumed["steps"] = json!(all_steps);
         resumed["repaired"] = json!(false);
+        resumed["repairCount"] = json!(0);
+        resumed["repairStalled"] = json!(false);
+        resumed["lastRepairFeedback"] = Value::Null;
         resumed["nativeAccess"] = current_access(room, &resumed, &s.project);
         resumed["id"] = n["id"].clone();
         resumed["startedAt"] = n["startedAt"].clone();

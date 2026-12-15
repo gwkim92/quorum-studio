@@ -522,7 +522,8 @@ function showPlan(room){
   const tasks=node('button','작업대에서 보기','quiet-button');
   tasks.onclick=()=>{expandProgress(false);inspector.open('tasks');};
   progressBody.append(tasks);
-  if(run?.repaired)progressBody.append(node('p','검토에서 확인된 문제를 한 차례 수정하고 다시 검토합니다.'));
+  if(run?.repairCount>1)progressBody.append(node('p',`검토에서 확인된 문제를 수정하고 다시 검토합니다 (${run.repairCount}차).`));
+  else if(run?.repaired)progressBody.append(node('p','검토에서 확인된 문제를 한 차례 수정하고 다시 검토합니다.'));
   if(run?.worktree){
     const tree=run.worktree;
     const retained=!run.merge||run.merge.retained;

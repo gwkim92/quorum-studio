@@ -567,7 +567,7 @@ fn wave(run: &Value) -> Result<Vec<usize>> {
         .any(|s| s["role"] == "work" && s["write"] == true);
     // A failed review may insert a repair before a sibling's live step index.
     // Keep that path and the final post-edit checks exclusive.
-    let can_repair = writer && run["requiresEdit"] == true && run["repaired"] != true;
+    let can_repair = writer && run["requiresEdit"] == true && !review_repairs_exhausted(run);
     for index in ready {
         let step = &steps[index];
         let independent = if verifying {
@@ -999,8 +999,27 @@ async fn execute_attempt(
             index + 1
         )
     };
+    if run["remote"] != true
+        && has_project
+        && run["demo"] != true
+        && !options.related_workspaces.is_empty()
+    {
+        let joined = options
+            .related_workspaces
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        prompt.push_str(&format!(
+            "\n연결된 관련 프로젝트 폴더 (읽기·수정 허용): {joined}. 요청이 이 관련 프로젝트의 파일(예: 인프라·Terraform·연동 설정) 확인이나 수정을 포함하면 해당 경로에서 직접 읽고 수정할 수 있습니다."
+        ));
+    }
     if run["isolated"] == true {
-        prompt.push_str("\n현재 Git 작업 사본 안에서만 작업하세요. 커밋, 스테이징, 브랜치 이동, 병합과 푸시는 하지 마세요. 검토가 끝나면 호스트가 로컬 병합을 처리합니다.");
+        if !options.related_workspaces.is_empty() {
+            prompt.push_str("\n주 프로젝트 작업은 현재 격리된 Git 작업 사본 안에서 수행하고, 연결된 관련 프로젝트 폴더 변경은 위 관련 프로젝트 경로에서 직접 확인·수정하세요. 커밋, 스테이징, 브랜치 이동, 병합과 푸시는 하지 마세요. 주 프로젝트 검토가 끝나면 호스트가 로컬 병합을 처리합니다.");
+        } else {
+            prompt.push_str("\n현재 Git 작업 사본 안에서만 작업하세요. 커밋, 스테이징, 브랜치 이동, 병합과 푸시는 하지 마세요. 검토가 끝나면 호스트가 로컬 병합을 처리합니다.");
+        }
     }
     if phase == "review" && !write && has_project {
         prompt.push_str(&workflow::review_diff(shared, id, &run, step).await);
@@ -1555,10 +1574,13 @@ async fn execute_attempt(
             if automatic
                 && run["computerUse"] != true
                 && outcome == Some("FIX")
-                && run["repaired"] != true
-                && repair(run, index)?
+                && !review_repairs_exhausted(run)
             {
-                return Ok(Ok(()));
+                let (fingerprint, excerpt) = review_feedback_summary(result);
+                if repair(run, index, &fingerprint, &excerpt)? {
+                    workflow::sync(room)?;
+                    return Ok(Ok(()));
+                }
             }
             return Ok(Err("REVIEW_BLOCKED"));
         }
@@ -1573,10 +1595,102 @@ async fn execute_attempt(
     })?
 }
 
-// Only FIX can authorize a single repair of an already granted write.
-// Missing evidence and BLOCKED always stop the batch.
-fn repair(run: &mut Value, index: usize) -> Result<bool> {
+const MAX_REVIEW_REPAIRS: u64 = 3;
+
+fn review_repairs_exhausted(run: &Value) -> bool {
+    if run["repairStalled"] == true {
+        return true;
+    }
+    if let Some(count) = run["repairCount"].as_u64() {
+        return count >= MAX_REVIEW_REPAIRS;
+    }
+    run["repaired"] == true
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn review_feedback_summary(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    let json_text = trimmed
+        .strip_prefix("```")
+        .and_then(|s| s.strip_suffix("```"))
+        .map(|s| s.strip_prefix("json").unwrap_or(s).trim())
+        .or_else(|| {
+            let start = trimmed.find('{')?;
+            let end = trimmed.rfind('}')?;
+            (start < end).then_some(&trimmed[start..=end])
+        })
+        .unwrap_or(trimmed);
+
+    let (fp_source, excerpt_source) = if let Ok(v) = serde_json::from_str::<Value>(json_text) {
+        if v.is_object() {
+            let msg = v["message"].as_str().unwrap_or("").trim();
+            let mut fp_parts = Vec::new();
+            let mut ex_parts = Vec::new();
+            if !msg.is_empty() {
+                fp_parts.push(msg.to_owned());
+                ex_parts.push(msg.to_owned());
+            }
+            if let Some(checks) = v["checks"].as_array() {
+                for check in checks {
+                    if check["status"] == "failed" {
+                        let ev = check["evidence"].as_str().unwrap_or("").trim();
+                        if !ev.is_empty() {
+                            if !fp_parts.iter().any(|existing| existing == ev) {
+                                fp_parts.push(ev.to_owned());
+                            }
+                            if let Some(id) = check["id"].as_str().filter(|s| !s.is_empty()) {
+                                ex_parts.push(format!("- [{id}] {ev}"));
+                            } else {
+                                ex_parts.push(format!("- {ev}"));
+                            }
+                        }
+                    }
+                }
+            }
+            (fp_parts.join("\n"), ex_parts.join("\n"))
+        } else {
+            (trimmed.to_owned(), trimmed.to_owned())
+        }
+    } else {
+        (trimmed.to_owned(), trimmed.to_owned())
+    };
+
+    let fingerprint = truncate_chars(
+        &fp_source.split_whitespace().collect::<Vec<_>>().join(" "),
+        600,
+    );
+    let cleaned_excerpt: String = excerpt_source
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let excerpt = truncate_chars(cleaned_excerpt.trim(), 1600);
+    (fingerprint, excerpt)
+}
+
+// Only FIX can authorize bounded repairs of an already granted write.
+// Missing evidence, BLOCKED, or repeating identical findings stop the batch.
+fn repair(run: &mut Value, index: usize, fingerprint: &str, excerpt: &str) -> Result<bool> {
+    let count = run["repairCount"]
+        .as_u64()
+        .unwrap_or(if run["repaired"] == true { 1 } else { 0 });
+    if count >= MAX_REVIEW_REPAIRS || run["repairStalled"] == true {
+        return Ok(false);
+    }
+    if count > 0
+        && !fingerprint.is_empty()
+        && run["lastRepairFeedback"].as_str() == Some(fingerprint)
+    {
+        run["repairStalled"] = json!(true);
+        return Ok(false);
+    }
+    let step_id = format!("repair{}", count + 1);
     let steps = run["steps"].as_array_mut().ok_or("INVALID_PLAN")?;
+    if steps.len() >= 24 || steps.iter().any(|s| s["stepId"] == step_id) {
+        return Ok(false);
+    }
     let Some(writer) = steps
         .iter()
         .rev()
@@ -1584,12 +1698,96 @@ fn repair(run: &mut Value, index: usize) -> Result<bool> {
     else {
         return Ok(false);
     };
-    let fix = json!({"stepId":"repair1","title":"검토에서 발견한 문제 수정","role":"work","agent":writer["agent"],
+    let mut instruction = String::from(
+        "마지막 검토에서 확인된 문제만 원래 요청 범위 안에서 수정하고 검증 근거를 보고하세요.",
+    );
+    if !excerpt.is_empty() {
+        instruction.push_str("\n\n[직전 검토 지적 사항]\n");
+        instruction.push_str(excerpt);
+    }
+    let title = if count == 0 {
+        "검토에서 발견한 문제 수정".to_owned()
+    } else {
+        format!("검토에서 발견한 추가 문제 수정 ({}차)", count + 1)
+    };
+    let fix = json!({"stepId":step_id,"title":title,"role":"work","agent":writer["agent"],
         "write":true,"status":"waiting","dependsOn":steps[index]["dependsOn"],
-        "instruction":"마지막 검토에서 확인된 문제만 원래 요청 범위 안에서 수정하고 검증 근거를 보고하세요."});
-    steps[index]["dependsOn"] = json!(["repair1"]);
+        "instruction":instruction});
+    steps[index]["dependsOn"] = json!([step_id]);
     steps[index]["status"] = json!("waiting");
     steps.insert(index, fix);
     run["repaired"] = json!(true);
+    run["repairCount"] = json!(count + 1);
+    run["lastRepairFeedback"] = json!(fingerprint);
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_repair_allows_bounded_progress_and_stops_on_duplicate_or_limit() {
+        let mut run = json!({
+            "steps": [
+                {"stepId":"edit","role":"work","write":true,"agent":"codex","status":"done"},
+                {"stepId":"review","role":"review","write":false,"agent":"claude","status":"done","dependsOn":["edit"]}
+            ]
+        });
+        assert!(!review_repairs_exhausted(&run));
+
+        let (fp1, ex1) = review_feedback_summary(
+            r#"{"message":"초안 누락 결함","verdict":"FIX","checks":[{"id":"edit","status":"failed","evidence":"store.mjs:51 누락"}]}"#,
+        );
+        assert!(repair(&mut run, 1, &fp1, &ex1).unwrap());
+        assert_eq!(run["repairCount"], 1);
+        assert_eq!(run["repaired"], true);
+        assert_eq!(run["steps"][1]["stepId"], "repair1");
+        assert!(
+            run["steps"][1]["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("store.mjs:51 누락")
+        );
+        assert_eq!(run["steps"][2]["dependsOn"], json!(["repair1"]));
+
+        // Identical finding on subsequent round immediately stalls.
+        assert!(!repair(&mut run, 2, &fp1, &ex1).unwrap());
+        assert_eq!(run["repairStalled"], true);
+        assert!(review_repairs_exhausted(&run));
+
+        // Clear stall and verify distinct findings advance up to MAX_REVIEW_REPAIRS (3).
+        run["repairStalled"] = json!(false);
+        let (fp2, ex2) = review_feedback_summary(
+            r#"{"message":"두 번째 결함","verdict":"FIX","checks":[{"id":"repair1","status":"failed","evidence":"make.mjs:171 경계 누락"}]}"#,
+        );
+        assert!(repair(&mut run, 2, &fp2, &ex2).unwrap());
+        assert_eq!(run["repairCount"], 2);
+        assert_eq!(run["steps"][2]["stepId"], "repair2");
+        assert!(
+            run["steps"][2]["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("make.mjs:171 경계 누락")
+        );
+
+        let (fp3, ex3) = review_feedback_summary(
+            r#"{"message":"세 번째 결함","verdict":"FIX","checks":[{"id":"repair2","status":"failed","evidence":"test 누락"}]}"#,
+        );
+        assert!(repair(&mut run, 3, &fp3, &ex3).unwrap());
+        assert_eq!(run["repairCount"], 3);
+        assert_eq!(run["steps"][3]["stepId"], "repair3");
+        assert!(review_repairs_exhausted(&run));
+
+        let (fp4, ex4) = review_feedback_summary(
+            r#"{"message":"네 번째 결함","verdict":"FIX","checks":[{"id":"repair3","status":"failed","evidence":"limit check"}]}"#,
+        );
+        assert!(!repair(&mut run, 4, &fp4, &ex4).unwrap());
+    }
+
+    #[test]
+    fn legacy_repaired_flag_still_marks_exhausted() {
+        let legacy = json!({"repaired": true});
+        assert!(review_repairs_exhausted(&legacy));
+    }
 }

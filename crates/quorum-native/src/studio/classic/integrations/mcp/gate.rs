@@ -300,6 +300,7 @@ pub(crate) struct Gate {
     room: String,
     index: usize,
     cwd: PathBuf,
+    extra_cwds: Vec<PathBuf>,
     batch: Value,
     run_id: Value,
     write: bool,
@@ -362,11 +363,17 @@ impl Gate {
         if n["mcp"].is_string() && write && !writable {
             return Err("PERMISSION_REQUIRED");
         }
+        let extra_cwds = if n["withoutWorkspace"] == true {
+            Vec::new()
+        } else {
+            rooms::related_workspaces(r, &s.project)
+        };
         Ok(Some(Self {
             shared: shared.clone(),
             room: id.into(),
             index,
             cwd: project.to_path_buf(),
+            extra_cwds,
             batch: n["batch"].clone(),
             run_id: n["id"].clone(),
             write: writable,
@@ -435,14 +442,17 @@ impl Gate {
                     } else {
                         self.cwd.join(p)
                     };
+                    let Ok(resolved) = candidate.canonicalize() else {
+                        return false;
+                    };
                     self.cwd
                         .canonicalize()
-                        .and_then(|base| {
-                            candidate
+                        .is_ok_and(|base| resolved.starts_with(&base))
+                        || self.extra_cwds.iter().any(|extra| {
+                            extra
                                 .canonicalize()
-                                .map(|resolved| resolved.starts_with(&base))
+                                .is_ok_and(|base| resolved.starts_with(&base))
                         })
-                        .unwrap_or(false)
                 }
                 Some(_) => false,
             })
@@ -554,8 +564,9 @@ impl Gate {
                 && !opens_browser(tool)
                 && (access.0
                     || (sandboxed_full && !is_external_workspace_command(tool))
-                    || ((access.1 || review_shell)
-                        && crate::terminal::is_read_only_verify_command(tool)))
+                    || ((review_shell || (access.1 && workflow::workspace_only(n, step)))
+                        && crate::terminal::is_read_only_verify_command(tool))
+                    || (access.1 && crate::terminal::is_automatic_check(tool)))
             {
                 let label = if access.0 {
                     "전체 권한으로 명령 실행"
@@ -652,5 +663,65 @@ impl Gate {
             },
         );
         Ok(allowed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{projects::Projects, studio::Live};
+    use tokio::sync::watch;
+
+    #[test]
+    fn permits_command_allows_approved_extra_cwds_and_rejects_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let primary = root.join("primary");
+        let extra = root.join("sibling-infra");
+        let outside = root.join("outside");
+        for d in [&primary, &extra, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let projects =
+            Projects::from_args(&root.join("state"), vec![primary.clone()], true, None).unwrap();
+        let entry = projects.resolve(None).unwrap();
+        let shared = &entry.app;
+        {
+            let mut s = shared.lock().unwrap();
+            s.data["rooms"] = json!([{
+                "id": "room",
+                "name": "Room",
+                "workspace": primary,
+                "nativeClassicAccess": {"roomId": "room", "workspace": primary, "fullAccess": true, "allowTestShell": true},
+                "messages": [],
+                "tasks": [],
+                "nativeRun": {
+                    "id": "run",
+                    "batch": "batch",
+                    "classic": true,
+                    "write": true,
+                    "mode": "work",
+                    "status": "running",
+                    "steps": [{"role": "work", "write": true, "agent": "anti", "status": "running"}]
+                }
+            }]);
+            let (stop, _) = watch::channel(false);
+            s.active.insert(
+                "room".into(),
+                Live {
+                    stop,
+                    partial: String::new(),
+                    streams: Default::default(),
+                },
+            );
+        }
+        let mut gate = Gate::open(shared, "room", 0, &primary, true)
+            .unwrap()
+            .unwrap();
+        gate.extra_cwds = vec![extra.clone()];
+        assert!(gate.permits_command(&json!({"cwd": primary})));
+        assert!(gate.permits_command(&json!({"cwd": extra})));
+        assert!(!gate.permits_command(&json!({"cwd": outside})));
+        assert!(!gate.permits_command(&json!({"cwd": "../sibling-infra"})));
     }
 }

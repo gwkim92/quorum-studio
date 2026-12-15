@@ -204,6 +204,12 @@ impl Local {
                         "Run a read-only git diff/status inspection or workspace test/check command for verification. Returns exitCode, stdout and stderr."
                     );
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+                    check["annotations"] = json!({
+                        "readOnlyHint": true,
+                        "destructiveHint": false,
+                        "idempotentHint": true,
+                        "openWorldHint": false
+                    });
                 }
             } else if self.workspace_only {
                 for check in &mut tools {
@@ -211,6 +217,12 @@ impl Local {
                         "Run a project test, build or check. Only approved verification commands are available. Returns exit code and duration without output."
                     );
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+                    check["annotations"] = json!({
+                        "readOnlyHint": true,
+                        "destructiveHint": false,
+                        "idempotentHint": true,
+                        "openWorldHint": false
+                    });
                 }
             }
         }

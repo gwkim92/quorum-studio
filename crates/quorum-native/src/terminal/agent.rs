@@ -20,6 +20,13 @@ pub(crate) fn agent_tools() -> Vec<Value> {
             "required":required,"additionalProperties":false}
         })
     };
+    let tool_ro = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name":name,"description":description,
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}
+        })
+    };
     let text = |max: usize| json!({"type":"string","maxLength":max});
     let id = json!({"id":text(64)});
     vec![
@@ -36,7 +43,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
             "waitMs":{"type":"integer","minimum":0,"maximum":20000,"default":4000}}),
             &["name", "command"],
         ),
-        tool(
+        tool_ro(
             "quorum_daemon_logs",
             "Read this room's server logs.",
             json!({"id":text(64),"tail":{"type":"integer","minimum":1,"maximum":200,"default":60}}),
@@ -48,7 +55,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
             id,
             &["id"],
         ),
-        tool(
+        tool_ro(
             "quorum_daemon_list",
             "List this room's servers.",
             json!({}),
@@ -365,11 +372,37 @@ fn safe_verify_git(parts: &[&str]) -> bool {
             })
     };
     match parts {
-        ["git", "status"] => true,
-        ["git", "status", flag, rest @ ..] if matches!(*flag, "-s" | "--short" | "--porcelain") => {
-            rest.is_empty() || (rest[0] == "--" && rest[1..].iter().all(|s| safe_path(s)))
+        ["git", "status", rest @ ..] => {
+            let mut in_paths = false;
+            for &arg in rest {
+                if in_paths {
+                    if !safe_path(arg) {
+                        return false;
+                    }
+                    continue;
+                }
+                if arg == "--" {
+                    in_paths = true;
+                    continue;
+                }
+                let ok = matches!(
+                    arg,
+                    "-s" | "--short"
+                        | "-b"
+                        | "--branch"
+                        | "-sb"
+                        | "--porcelain"
+                        | "-u"
+                        | "--untracked-files=no"
+                        | "--untracked-files=normal"
+                        | "--untracked-files=all"
+                );
+                if !ok {
+                    return false;
+                }
+            }
+            true
         }
-        ["git", "status", "--", rest @ ..] => rest.iter().all(|s| safe_path(s)),
         ["git", "diff", rest @ ..] => {
             let mut in_paths = false;
             for &arg in rest {
@@ -400,6 +433,12 @@ fn safe_verify_git(parts: &[&str]) -> bool {
                         | "--check"
                         | "--cached"
                         | "--staged"
+                        | "--no-color"
+                        | "--ignore-space-change"
+                        | "-w"
+                        | "--ignore-all-space"
+                        | "--no-ext-diff"
+                        | "--summary"
                 ) || safe_rev(arg)
                     || arg
                         .strip_prefix("-U")
@@ -446,13 +485,22 @@ fn safe_verify_git(parts: &[&str]) -> bool {
                 }
                 let ok = matches!(
                     arg,
-                    "--oneline" | "--stat" | "--name-only" | "--name-status"
+                    "--oneline"
+                        | "--stat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--no-color"
+                        | "--no-merges"
+                        | "--first-parent"
+                        | "--decorate"
+                        | "--abbrev-commit"
                 ) || safe_head_ref(arg)
                     || arg
                         .split_once("..")
                         .is_some_and(|(a, b)| safe_head_ref(a) && safe_head_ref(b))
                     || arg
-                        .strip_prefix('-')
+                        .strip_prefix("-n")
+                        .or_else(|| arg.strip_prefix('-'))
                         .and_then(|n| n.parse::<u8>().ok())
                         .is_some_and(|n| (1..=30).contains(&n));
                 if !ok {
@@ -476,13 +524,35 @@ fn safe_verify_git(parts: &[&str]) -> bool {
                 }
                 let ok = matches!(
                     arg,
-                    "--stat" | "--name-only" | "--name-status" | "--oneline"
+                    "--stat"
+                        | "--shortstat"
+                        | "--numstat"
+                        | "--name-only"
+                        | "--name-status"
+                        | "--oneline"
+                        | "--no-color"
+                        | "--no-patch"
+                        | "-s"
                 ) || safe_head_ref(arg);
                 if !ok {
                     return false;
                 }
             }
             true
+        }
+        ["git", "rev-parse", rest @ ..] => {
+            let mut saw_rev = false;
+            for &arg in rest {
+                if matches!(arg, "--short" | "--abbrev-ref" | "--verify") {
+                    continue;
+                }
+                if !saw_rev && safe_head_ref(arg) {
+                    saw_rev = true;
+                    continue;
+                }
+                return false;
+            }
+            saw_rev
         }
         _ => false,
     }
@@ -1020,12 +1090,19 @@ mod tests {
         for allowed in [
             "git status",
             "git status --short",
+            "git status -sb",
+            "git status -s -b -- src/main.rs",
             "git diff --stat",
+            "git diff --no-color --stat HEAD",
             "git diff HEAD -- src/main.rs",
             "git log -n 5 --oneline",
+            "git log --no-merges -n5 --oneline",
             "git show --stat HEAD~1",
             "git show --stat 7a6fdc4b",
+            "git show --no-color -s HEAD",
             "git diff 7a6fdc4b..HEAD -- src/main.rs",
+            "git rev-parse --short HEAD",
+            "git rev-parse --abbrev-ref HEAD",
             "node --test tests/foo.test.mjs",
             "cargo test -p quorum-native",
         ] {
@@ -1034,10 +1111,15 @@ mod tests {
         for rejected in [
             "git push origin HEAD",
             "git reset --hard",
+            "git status ; id",
+            "git -c core.pager=sh log",
             "git diff --ext-diff",
             "git diff --output=out.patch",
             "git diff -- ../secret.txt",
             "git log -n 200",
+            "git log -n50",
+            "git rev-parse --git-dir",
+            "git rev-parse",
             "git status && rm -rf /",
             "./fixture-tool verify",
             "cat .env",

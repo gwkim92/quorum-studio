@@ -356,11 +356,7 @@ impl Link {
             .await
             .map_err(|_| "DISCONNECTED")
     }
-    async fn read(
-        &mut self,
-        edits: Option<&anti_edit::Scope<'_>>,
-        read_only: bool,
-    ) -> Result<Value> {
+    async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
         loop {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -642,7 +638,11 @@ impl Link {
     ) -> Result<Answer> {
         let mut usage = usage::Usage::default();
         let edits = if agent == "anti" && write {
-            anti_edit::Scope::new(cwd, self.options.full_access)
+            anti_edit::Scope::new(
+                cwd,
+                &self.options.related_workspaces,
+                self.options.full_access,
+            )
         } else {
             None
         };
@@ -712,6 +712,15 @@ impl Link {
                 {
                     params["approvalPolicy"] = json!("on-request");
                 }
+                if params["approvalPolicy"] == "never" && !self.selected.is_empty() {
+                    params["approvalPolicy"] = json!({
+                        "granular": {
+                            "mcp_elicitations": true,
+                            "rules": false,
+                            "sandbox_approval": false
+                        }
+                    });
+                }
                 if let Some(model) = &self.options.model {
                     params["model"] = json!(model);
                 }
@@ -744,8 +753,14 @@ impl Link {
                 let mut input = vec![json!({"type":"text","text":prompt})];
                 input.append(&mut self.images);
                 let mut turn = json!({"threadId":id,"cwd":cwd,"input":input});
-                if self.options.workspace_only && write {
-                    turn["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":[cwd],"networkAccess":false});
+                let mut roots = vec![cwd.to_path_buf()];
+                roots.extend(self.options.related_workspaces.iter().cloned());
+                if write
+                    && (self.options.workspace_only
+                        || (!self.options.full_access
+                            && !self.options.related_workspaces.is_empty()))
+                {
+                    turn["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false});
                 }
                 if let Some(schema) = &self.options.output_schema {
                     turn["outputSchema"] = schema.clone();
@@ -1256,6 +1271,7 @@ pub struct Options {
     pub resume: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub related_workspaces: Vec<std::path::PathBuf>,
 }
 // Model selection, discovery and recorded usage share one wire format.
 // Keep session IDs separate: the CLI accepts a narrower alphabet there.
@@ -1491,6 +1507,11 @@ async fn execute_once(
                 "--add-dir".into(),
                 dir.path().to_string_lossy().into_owned(),
             ]);
+        }
+    }
+    if agent == "claude" {
+        for related in &options.related_workspaces {
+            flags.extend(["--add-dir".into(), related.to_string_lossy().into_owned()]);
         }
     }
     let child::AgentChild {
@@ -2485,5 +2506,43 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
             .await;
             assert_eq!(result, Err("PERMISSION_REQUIRED"));
         }
+    }
+
+    #[tokio::test]
+    async fn codex_thread_start_uses_granular_mcp_approval_when_selected_servers_exist() {
+        let script = "while IFS= read -r l; do printf '%s\\n' \"$l\" >&2; case \"$l\" in \
+             *initialize*) echo '{\"id\":1,\"result\":{}}';; \
+             *thread/start*) echo '{\"id\":2,\"result\":{\"thread\":{\"id\":\"t1\"}}}';; \
+             *turn/start*) echo '{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"t1\",\"delta\":\"ok\"}}'; echo '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"t1\",\"turn\":{\"status\":\"completed\"}}}';; \
+             esac; done\n";
+        let (result_plain, reqs_plain, _) =
+            scripted_link("codex", false, script, Options::default(), |_| {}).await;
+        assert_eq!(result_plain.as_deref(), Ok("ok"));
+        let start_plain = reqs_plain
+            .iter()
+            .find(|r| r["method"] == "thread/start")
+            .unwrap();
+        assert_eq!(start_plain["params"]["approvalPolicy"], "never");
+
+        let (result_mcp, reqs_mcp, _) =
+            scripted_link("codex", false, script, Options::default(), |link| {
+                link.selected = vec!["quorum_local".into()];
+            })
+            .await;
+        assert_eq!(result_mcp.as_deref(), Ok("ok"));
+        let start_mcp = reqs_mcp
+            .iter()
+            .find(|r| r["method"] == "thread/start")
+            .unwrap();
+        assert_eq!(
+            start_mcp["params"]["approvalPolicy"],
+            json!({
+                "granular": {
+                    "mcp_elicitations": true,
+                    "rules": false,
+                    "sandbox_approval": false
+                }
+            })
+        );
     }
 }

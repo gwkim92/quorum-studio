@@ -21,6 +21,7 @@ import { agentIds } from './lib/agents.js';
 import { modelInfo, validEffort } from './lib/model-info.js';
 import { canAttachWorkspace, canSetWorkspace, createCollaboration, enabledAgentsOf, recipients } from './lib/collaboration.js';
 import { cleanAgentRoles } from './lib/collab-protocol.js';
+import { discoverSiblingRepos, effectiveRelatedWorkspaces, validateRelatedWorkspace } from './lib/collab-decision.js';
 import { resolveAutoMode, usesCoordinator, writeBlocked } from './lib/auto-mode.js';
 import { roomAttention, roomHeldCount } from './lib/room-brief.js';
 import {
@@ -246,6 +247,17 @@ function clientRoom(room) {
   if (version) result.mailVersion = version;
   if (journal.length) result.projectJournal = journal;
   else delete result.projectJournal;
+  if (!room.demo && room.workspace) {
+    const siblings = discoverSiblingRepos(room.workspace);
+    const effective = effectiveRelatedWorkspaces(room);
+    if (typeof room.allowSiblingRepos !== 'boolean' && room.fullAccess) {
+      result.allowSiblingRepos = true;
+    }
+    if (effective.length) result.effectiveRelatedWorkspaces = effective;
+    if (siblings.length) {
+      result.detectedSiblingRepos = siblings.map(path => ({ name: path.split('/').filter(Boolean).pop() || path, path }));
+    }
+  }
   return result;
 }
 
@@ -1747,6 +1759,26 @@ server.on('request', async (req, res) => {
         throw errorWith(409, '폴더를 붙이면 에이전트가 새 세션으로 시작합니다. 확인한 뒤 다시 저장하세요.');
       }
       const workspace = input.workspace !== undefined && (canSetWorkspace(room) || attaching) ? await workspacePath(input.workspace) : room.workspace;
+      let relatedWorkspaces;
+      if (input.relatedWorkspaces !== undefined) {
+        const rawEntries = Array.isArray(input.relatedWorkspaces)
+          ? input.relatedWorkspaces
+          : typeof input.relatedWorkspaces === 'string'
+            ? input.relatedWorkspaces.split('\n').map(s => s.trim()).filter(Boolean)
+            : null;
+        if (!rawEntries || rawEntries.length > 8) throw errorWith(400, '관련 프로젝트 목록은 8개 이하의 경로로 입력하세요.');
+        if (rawEntries.length && !workspace) throw errorWith(400, '프로젝트 폴더를 먼저 지정하세요.');
+        relatedWorkspaces = [];
+        for (const entry of rawEntries) {
+          if (typeof entry !== 'string') throw errorWith(400, '관련 프로젝트 경로를 확인하세요.');
+          const valid = validateRelatedWorkspace(entry, workspace);
+          if (!valid) throw errorWith(400, `허용할 수 없는 관련 프로젝트 경로입니다: ${entry}`);
+          if (!relatedWorkspaces.includes(valid)) relatedWorkspaces.push(valid);
+        }
+      }
+      if (input.allowSiblingRepos !== undefined && typeof input.allowSiblingRepos !== 'boolean') {
+        throw errorWith(400, '인접 Git 저장소 허용 설정을 확인하세요.');
+      }
       collaboration.saveSettings(room, {
         name,
         workspace,
@@ -1758,6 +1790,8 @@ server.on('request', async (req, res) => {
         agentRoles,
         allowTestShell: input.allowTestShell,
         fullAccess: input.fullAccess,
+        ...(relatedWorkspaces !== undefined && { relatedWorkspaces }),
+        ...(input.allowSiblingRepos !== undefined && { allowSiblingRepos: input.allowSiblingRepos }),
         ...(ghAccount !== undefined && { ghAccount }),
         verifyCommand, outputFiles: input.outputFiles, smartRouting: input.smartRouting,
         autoReview: input.autoReview,

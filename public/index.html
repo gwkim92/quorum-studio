@@ -883,6 +883,12 @@
       <label class="checkbox-field"><input name="smartRouting" id="settings-smart-routing" type="checkbox"> 자동 배정에 최근 성공률·처리 시간·사용량 반영</label>
       <label class="checkbox-field"><input name="autoReview" id="settings-auto-review" type="checkbox"> 작업 완료 후 다른 에이전트 자동 Diff 교차 리뷰</label>
       <label class="checkbox-field"><input name="parallelWorktrees" id="settings-parallel-worktrees" type="checkbox"> 다중 작업 시 격리된 Git Worktree 병렬 실행 후 자동 병합</label>
+      <label class="checkbox-field"><input name="allowSiblingRepos" id="settings-allow-sibling-repos" type="checkbox"> 같은 상위 폴더의 관련 Git 프로젝트 자동 허용 (전체 권한 모드 기본 켜짐)</label>
+      <label class="field">연결된 관련 프로젝트
+        <textarea name="relatedWorkspaces" id="settings-related-workspaces" rows="2" maxlength="4000" spellcheck="false" placeholder="/path/to/related-repo"></textarea>
+        <div class="verify-preset-row" id="settings-sibling-repo-chips" role="group" aria-label="감지된 관련 Git 프로젝트"></div>
+        <span class="field-hint">Terraform·인프라·공용 모듈 등 함께 읽고 수정할 관련 프로젝트 절대 경로를 한 줄에 하나씩 적거나 아래 감지된 저장소를 누르세요.</span>
+      </label>
       <label class="checkbox-field"><input name="autoResumeOnLimit" id="settings-auto-resume-limit" type="checkbox"> 쿼터·사용 한도 해제 시 중단된 작업 자동 이어가기</label>
       <label class="checkbox-field"><input name="autoSessionMemory" id="settings-auto-session-memory" type="checkbox"> 주요 결정·진행 자동 저장 및 같은 프로젝트 세션 간 인수인계</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>

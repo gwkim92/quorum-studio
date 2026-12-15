@@ -3752,6 +3752,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   background: var(--surface-2); color: var(--body); font-family: var(--mono); font-size: 12px; cursor: pointer;
 }
 .verify-preset-chip:hover { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); }
+.verify-preset-chip[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); font-weight: 600; }
 
 .sidebar-badge.is-remote-on { background: var(--accent-wash); color: var(--accent-ink); }
 .sidebar-badge.is-mcp-on { background: var(--accent-wash); color: var(--accent-ink); }

@@ -55,22 +55,35 @@ impl Turn {
     }
 }
 
-pub(super) struct Scope<'a> {
-    cwd: &'a Path,
-    root: PathBuf,
+pub(super) struct Scope {
+    roots: Vec<(PathBuf, PathBuf)>,
     full: bool,
 }
 
-impl<'a> Scope<'a> {
-    pub(super) fn new(cwd: &'a Path, full: bool) -> Option<Self> {
-        let root = cwd.canonicalize().ok()?;
-        (cwd.is_absolute() && root.is_dir()).then_some(Self { cwd, root, full })
+impl Scope {
+    pub(super) fn new(cwd: &Path, extra: &[PathBuf], full: bool) -> Option<Self> {
+        let primary = cwd.canonicalize().ok()?;
+        if !cwd.is_absolute() || !primary.is_dir() {
+            return None;
+        }
+        let mut roots = vec![(cwd.to_path_buf(), primary)];
+        for path in extra {
+            if let Ok(canon) = path.canonicalize() {
+                if path.is_absolute()
+                    && canon.is_dir()
+                    && !roots.iter().any(|(_, existing)| *existing == canon)
+                {
+                    roots.push((path.clone(), canon));
+                }
+            }
+        }
+        Some(Self { roots, full })
     }
 
-    fn target(&self, path: &Path) -> Option<PathBuf> {
+    fn target_in(&self, declared: &Path, root: &Path, path: &Path) -> Option<PathBuf> {
         let relative = path
-            .strip_prefix(self.cwd)
-            .or_else(|_| path.strip_prefix(&self.root))
+            .strip_prefix(declared)
+            .or_else(|_| path.strip_prefix(root))
             .ok()?;
         if relative.as_os_str().is_empty()
             || !relative
@@ -98,11 +111,17 @@ impl<'a> Scope<'a> {
                 return None;
             }
             let resolved = real.join(tail);
-            let rel = resolved.strip_prefix(&self.root).ok()?;
+            let rel = resolved.strip_prefix(root).ok()?;
             return (!rel.as_os_str().is_empty() && (self.full || safe_dot_path(rel)))
                 .then_some(resolved);
         }
         None
+    }
+
+    fn target(&self, path: &Path) -> Option<PathBuf> {
+        self.roots
+            .iter()
+            .find_map(|(declared, root)| self.target_in(declared, root, path))
     }
 
     fn permits(&self, call: &Value) -> bool {
@@ -197,7 +216,7 @@ pub(super) fn once<'a>(params: &'a Value, kind: &str) -> Option<&'a str> {
 pub(super) fn permission(
     params: &Value,
     session: Option<&str>,
-    edits: Option<&Scope<'_>>,
+    edits: Option<&Scope>,
 ) -> Option<(Value, bool)> {
     let call = &params["toolCall"];
     if !matches!(call["kind"].as_str(), Some("edit" | "delete" | "move")) {
@@ -227,7 +246,7 @@ mod tests {
         let b = root.join("new/nested/b");
         let other = root.with_extension("outside").join("b");
         fs::write(&a, "a").unwrap();
-        let scope = Scope::new(root, false).unwrap();
+        let scope = Scope::new(root, &[], false).unwrap();
         for key in ["path", "Path", "TargetFile", "file_path", "filePath"] {
             assert!(scope.permits(&json!({"kind":"edit","rawInput":{(key):b}})));
         }
@@ -266,7 +285,7 @@ mod tests {
         fs::hard_link(dir.path().join("other"), root.join("hard")).unwrap();
         let real = root.canonicalize().unwrap();
         for full in [false, true] {
-            let scope = Scope::new(&alias, full).unwrap();
+            let scope = Scope::new(&alias, &[], full).unwrap();
             assert!(scope.target(&alias.join("inside/new/dir/file")).is_some());
             assert!(scope.target(&real.join("src/new")).is_some());
             assert_eq!(scope.target(&alias.join("link")).is_some(), full);
@@ -291,8 +310,8 @@ mod tests {
     fn dot_paths_match_the_project_allowlist_for_normal_edits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let normal = Scope::new(root, false).unwrap();
-        let full = Scope::new(root, true).unwrap();
+        let normal = Scope::new(root, &[], false).unwrap();
+        let full = Scope::new(root, &[], true).unwrap();
         for path in [
             ".github/workflows/ci.yml",
             ".gitignore",
@@ -324,7 +343,7 @@ mod tests {
     #[test]
     fn only_an_unambiguous_once_option_for_the_active_writer_can_be_selected() {
         let dir = tempfile::tempdir().unwrap();
-        let scope = Scope::new(dir.path(), false).unwrap();
+        let scope = Scope::new(dir.path(), &[], false).unwrap();
         let mut p = json!({"sessionId":"s1","toolCall":{"kind":"edit","rawInput":{"path":dir.path().join("file")}},
             "options":[{"kind":"allow_always","optionId":"always"},{"kind":"reject_once","optionId":"no"},
                 {"kind":"allow_once","optionId":"yes"}]});
@@ -346,5 +365,30 @@ mod tests {
             p["toolCall"]["kind"] = json!(kind);
             assert!(permission(&p, Some("s1"), Some(&scope)).is_none());
         }
+    }
+
+    #[test]
+    fn scope_allows_approved_related_workspaces_and_rejects_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join("primary");
+        let sibling = dir.path().join("sibling-infra");
+        let unrelated = dir.path().join("other");
+        fs::create_dir_all(&primary).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        let scope = Scope::new(&primary, std::slice::from_ref(&sibling), false).unwrap();
+        assert!(
+            scope.permits(&json!({"kind":"edit","rawInput":{"path":primary.join("src/a.ts")}}))
+        );
+        assert!(
+            scope.permits(&json!({"kind":"edit","rawInput":{"path":sibling.join("envs/ckyc.tf")}}))
+        );
+        assert!(
+            !scope.permits(&json!({"kind":"edit","rawInput":{"path":sibling.join(".git/config")}}))
+        );
+        assert!(
+            !scope
+                .permits(&json!({"kind":"edit","rawInput":{"path":unrelated.join("secret.txt")}}))
+        );
     }
 }

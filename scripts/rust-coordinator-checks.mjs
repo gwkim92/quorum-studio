@@ -44,11 +44,18 @@ async function simulatedProvider() {
       return JSON.stringify(spec.plan);
     }
     if (id === 'review') {
-      const repaired = readFileSync(log,'utf8').includes('"id":"repair1"');
+      const logText = readFileSync(log,'utf8');
+      const repaired = logText.includes('"id":"repair1"');
+      const repaired2 = logText.includes('"id":"repair2"');
       if (spec.ambiguous) return '검토 근거 없음\nVERIFY_VERDICT BLOCKED\nVERIFY_VERDICT PASS';
       const checks = fields.find(row=>row.requiredCheckIds)?.requiredCheckIds || [];
       const report=(verdict,status,message)=>JSON.stringify({message,verdict,checks:checks.map(id=>({id,status,evidence:message}))});
       if (spec.unverified) return report('BLOCKED','not_run','입력 파일을 읽을 권한이 없습니다.');
+      if (spec.block === 'multi') {
+        if (!repaired) return report('FIX','failed','첫 번째 결함: 검증 함수가 누락되었습니다.');
+        if (!repaired2) return report('FIX','failed','두 번째 결함: 경계 조건 처리가 누락되었습니다.');
+        return report('PASS','passed','파일과 수정된 검증 결과를 모두 확인했습니다.');
+      }
       if (spec.block === 'always' || (spec.block === 'once' && !repaired)) {
         return report('FIX','failed','필수 검증 함수가 누락되었습니다.');
       }
@@ -200,6 +207,17 @@ test('FIX permits one repair on the original writer and requires a second review
   assert.deepEqual(calls.map(c=>c.provider),['codex','claude','codex','claude','codex']);
   assert.deepEqual(ids(calls.filter(c=>c.write)),['edit','repair1']);
   assert.deepEqual(done.run.steps.at(-1).dependsOn,['repair1']);
+});
+
+test('distinct FIX findings permit bounded follow-up repairs up to PASS', async t => {
+  const plan = proposal(task('edit','claude',[],true));
+  const app = await setup(t,{plan,block:'multi'});
+  await app.run({agents:['codex','claude'],write:true});
+  const done = await app.until(r=>r.run.status==='done');
+  assert.equal(done.run.repairCount,2);
+  const calls=app.events();
+  assert.deepEqual(ids(calls),['plan','edit','review','repair1','review','repair2','review']);
+  assert.deepEqual(done.run.steps.at(-1).dependsOn,['repair2']);
 });
 
 test('a second block holds the final review and retry cannot authorize another repair', async t => {

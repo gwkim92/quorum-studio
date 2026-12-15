@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
@@ -83,6 +83,224 @@ pub(crate) fn parallel(r: &Value) -> bool {
         && r["workspace"] != ""
         && r["nativeClassicParallel"] == true
         && r["parallelWorktrees"] == true
+}
+
+const MAX_RELATED_WORKSPACES: usize = 8;
+const MAX_SIBLING_REPOS: usize = 12;
+const GENERIC_HOME_DIRS: [&str; 9] = [
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+];
+const SENSITIVE_HOME_DIRS: [&str; 10] = [
+    ".ssh", ".aws", ".gnupg", ".kube", ".config", ".docker", ".npm", ".cargo", ".rustup", "Library",
+];
+
+fn has_hidden_or_sensitive_component(path: &Path, home: &Path, check_all_hidden: bool) -> bool {
+    let Ok(rel) = path.strip_prefix(home) else {
+        return true;
+    };
+    rel.components().any(|comp| match comp {
+        Component::Normal(part) => {
+            let Some(name) = part.to_str() else {
+                return true;
+            };
+            if SENSITIVE_HOME_DIRS.contains(&name)
+                || name.starts_with(".quorum")
+                || name.starts_with(".hablyu")
+            {
+                return true;
+            }
+            check_all_hidden && name.starts_with('.')
+        }
+        _ => true,
+    })
+}
+
+pub(crate) fn discover_sibling_repos_under(project: &Path, home: &Path) -> Vec<PathBuf> {
+    let Ok(home_canon) = home.canonicalize() else {
+        return Vec::new();
+    };
+    let Ok(primary) = project.canonicalize() else {
+        return Vec::new();
+    };
+    let Some(parent) = primary.parent() else {
+        return Vec::new();
+    };
+    if !parent.starts_with(&home_canon) || parent == home_canon {
+        return Vec::new();
+    }
+    if let Ok(rel_parent) = parent.strip_prefix(&home_canon) {
+        let mut comps = rel_parent.components();
+        if let (Some(Component::Normal(first)), None) = (comps.next(), comps.next()) {
+            if first
+                .to_str()
+                .is_some_and(|n| GENERIC_HOME_DIRS.contains(&n))
+            {
+                return Vec::new();
+            }
+        }
+    }
+    if has_hidden_or_sensitive_component(parent, &home_canon, true) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(canon) = path.canonicalize() else {
+            continue;
+        };
+        if canon == primary || !canon.starts_with(parent) {
+            continue;
+        }
+        if canon.join(".git").exists() {
+            found.push(canon);
+        }
+    }
+    found.sort();
+    found.truncate(MAX_SIBLING_REPOS);
+    found
+}
+
+pub(crate) fn discover_sibling_repos(project: &Path) -> Vec<PathBuf> {
+    let Ok(home) = crate::tools::home() else {
+        return Vec::new();
+    };
+    discover_sibling_repos_under(project, &home)
+}
+
+pub(crate) fn validate_related_workspace_with_home(
+    raw: &str,
+    primary: &Path,
+    home: &Path,
+) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2500 || trimmed.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    let candidate = match trimmed.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(trimmed),
+    };
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(INVALID);
+    }
+    let Ok(home_canon) = home.canonicalize() else {
+        return Err("WRONG_PROJECT");
+    };
+    let Ok(primary_canon) = primary.canonicalize() else {
+        return Err("WRONG_PROJECT");
+    };
+    let Ok(cand_canon) = candidate.canonicalize() else {
+        return Err(INVALID);
+    };
+    if !cand_canon.is_dir()
+        || !cand_canon.starts_with(&home_canon)
+        || cand_canon == home_canon
+        || cand_canon == primary_canon
+        || primary_canon.starts_with(&cand_canon)
+        || cand_canon.starts_with(&primary_canon)
+        || has_hidden_or_sensitive_component(&cand_canon, &home_canon, false)
+    {
+        return Err(INVALID);
+    }
+    Ok(cand_canon)
+}
+
+pub(crate) fn validate_related_workspace(raw: &str, primary: &Path) -> Result<PathBuf> {
+    let home = crate::tools::home()?;
+    validate_related_workspace_with_home(raw, primary, &home)
+}
+
+fn explicit_related_workspaces(r: &Value, project: &Path, home: &Path) -> Vec<PathBuf> {
+    let bound = &r["nativeClassicRelated"];
+    let valid_binding = r["id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && bound["roomId"] == id)
+        && project
+            .to_str()
+            .is_some_and(|path| bound["workspace"] == path);
+    if !valid_binding {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for item in rows(&bound["paths"]) {
+        if let Some(raw) = item.as_str() {
+            if let Ok(path) = validate_related_workspace_with_home(raw, project, home) {
+                if !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.truncate(MAX_RELATED_WORKSPACES);
+    out
+}
+
+fn related_workspaces_with_home(r: &Value, project: &Path, home: &Path) -> Vec<PathBuf> {
+    if r["demo"] == true
+        || r["nativeRun"]["remote"] == true
+        || !project.is_absolute()
+        || r["workspace"].as_str() != project.to_str()
+    {
+        return Vec::new();
+    }
+    let mut paths = explicit_related_workspaces(r, project, home);
+    let allow_siblings = match r["nativeClassicRelated"]
+        .get("allowSiblingRepos")
+        .and_then(Value::as_bool)
+        .filter(|_| {
+            r["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && r["nativeClassicRelated"]["roomId"] == id)
+                && project
+                    .to_str()
+                    .is_some_and(|path| r["nativeClassicRelated"]["workspace"] == path)
+        }) {
+        Some(v) => v,
+        None => access(r, project, "fullAccess"),
+    };
+    if allow_siblings {
+        for sib in discover_sibling_repos_under(project, home) {
+            if !paths.contains(&sib) {
+                paths.push(sib);
+            }
+        }
+    }
+    paths.truncate(16);
+    paths
+}
+
+pub(crate) fn related_workspaces(r: &Value, project: &Path) -> Vec<PathBuf> {
+    let Ok(home) = crate::tools::home() else {
+        return Vec::new();
+    };
+    related_workspaces_with_home(r, project, &home)
 }
 
 // Only the authenticated local settings route can mint an access record.
@@ -539,6 +757,50 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     }
     out["parallelWorktrees"] = json!(local && parallel(r));
     out["verifyCommand"] = json!(if local { verification(r) } else { "" });
+    if local {
+        let explicit: Vec<String> = crate::tools::home()
+            .ok()
+            .map(|h| explicit_related_workspaces(r, &s.project, &h))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .collect();
+        let allow_siblings = match r["nativeClassicRelated"]
+            .get("allowSiblingRepos")
+            .and_then(Value::as_bool)
+            .filter(|_| {
+                r["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && r["nativeClassicRelated"]["roomId"] == id)
+                    && s.project
+                        .to_str()
+                        .is_some_and(|path| r["nativeClassicRelated"]["workspace"] == path)
+            }) {
+            Some(v) => v,
+            None => access(r, &s.project, "fullAccess"),
+        };
+        let effective: Vec<String> = related_workspaces(r, &s.project)
+            .into_iter()
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .collect();
+        let detected: Vec<Value> = discover_sibling_repos(&s.project)
+            .into_iter()
+            .filter_map(|p| {
+                let path = p.to_str()?.to_owned();
+                let name = p.file_name()?.to_str()?.to_owned();
+                Some(json!({"name": name, "path": path}))
+            })
+            .collect();
+        out["relatedWorkspaces"] = json!(explicit);
+        out["allowSiblingRepos"] = json!(allow_siblings);
+        out["effectiveRelatedWorkspaces"] = json!(effective);
+        out["detectedSiblingRepos"] = json!(detected);
+    } else {
+        out["relatedWorkspaces"] = json!([]);
+        out["allowSiblingRepos"] = json!(false);
+        out["effectiveRelatedWorkspaces"] = json!([]);
+        out["detectedSiblingRepos"] = json!([]);
+    }
     if let Some(enabled) = r["nativeSmartRouting"].as_bool() {
         out["smartRouting"] = json!(enabled);
     }
@@ -810,10 +1072,43 @@ fn check_permissions(body: &Value, can_edit: bool) -> Result<()> {
     Ok(())
 }
 
+fn parse_related_workspaces_input(v: &Value, primary: &Path) -> Result<Vec<String>> {
+    let entries: Vec<&str> = if let Some(arr) = v.as_array() {
+        arr.iter()
+            .map(|item| item.as_str().ok_or(INVALID))
+            .collect::<Result<Vec<_>>>()?
+    } else if let Some(raw) = v.as_str() {
+        raw.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect()
+    } else {
+        return Err(INVALID);
+    };
+    if entries.len() > MAX_RELATED_WORKSPACES {
+        return Err(INVALID);
+    }
+    let mut out = Vec::new();
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let validated = validate_related_workspace(trimmed, primary)?;
+        let s = validated.to_str().ok_or(INVALID)?.to_owned();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
 fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
     let can_edit = local_project(s, r);
     let mut ordinary = body.clone();
     let fields = ordinary.as_object_mut().ok_or(INVALID)?;
+    let related_input = fields.shift_remove("relatedWorkspaces");
+    let siblings_input = fields.shift_remove("allowSiblingRepos");
     let resume = fields
         .shift_remove("autoResumeOnLimit")
         .map(|v| v.as_bool().ok_or(INVALID))
@@ -857,6 +1152,20 @@ fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
         grant[key] = json!(desired);
         changed |= current != desired;
     }
+    let next_related_paths = related_input
+        .as_ref()
+        .map(|v| parse_related_workspaces_input(v, &s.project))
+        .transpose()?;
+    let next_allow_siblings = siblings_input
+        .as_ref()
+        .map(|v| v.as_bool().ok_or(INVALID))
+        .transpose()?;
+    if (next_related_paths.as_ref().is_some_and(|p| !p.is_empty())
+        || next_allow_siblings == Some(true))
+        && !can_edit
+    {
+        return Err("EDIT_DISABLED");
+    }
     settings(r, &ordinary, can_edit)?;
     match resume {
         Some(true) if !auto_resume(r, &s.project) => {
@@ -877,6 +1186,44 @@ fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
                 .ok_or("INVALID_STORE")?
                 .shift_remove("nativeClassicAccess");
         }
+    }
+    if next_related_paths.is_some() || next_allow_siblings.is_some() {
+        let home = crate::tools::home().ok();
+        let existing_paths: Vec<String> = home
+            .as_deref()
+            .map(|h| explicit_related_workspaces(r, &s.project, h))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .collect();
+        let paths = next_related_paths.unwrap_or(existing_paths);
+        let mut related_record = json!({
+            "roomId": r["id"],
+            "workspace": s.project,
+            "paths": paths,
+        });
+        let effective_siblings = match next_allow_siblings.or_else(|| {
+            r["nativeClassicRelated"]
+                .get("allowSiblingRepos")
+                .and_then(Value::as_bool)
+                .filter(|_| {
+                    r["id"].as_str().is_some_and(|id| {
+                        !id.is_empty() && r["nativeClassicRelated"]["roomId"] == id
+                    }) && s
+                        .project
+                        .to_str()
+                        .is_some_and(|path| r["nativeClassicRelated"]["workspace"] == path)
+                })
+        }) {
+            Some(v) => {
+                related_record["allowSiblingRepos"] = json!(v);
+                v
+            }
+            None => access(r, &s.project, "fullAccess"),
+        };
+        r["nativeClassicRelated"] = related_record;
+        r["relatedWorkspaces"] = json!(paths);
+        r["allowSiblingRepos"] = json!(effective_siblings);
     }
     Ok(())
 }
@@ -991,6 +1338,13 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
             r["verifyCommand"] = json!(command);
             r["nativeClassicVerify"] = json!(command);
         }
+    }
+    if body.get("relatedWorkspaces").is_some() || body.get("allowSiblingRepos").is_some() {
+        return Err(if can_edit {
+            "UNSUPPORTED_PERMISSION"
+        } else {
+            "EDIT_DISABLED"
+        });
     }
     Ok(())
 }
@@ -2569,10 +2923,13 @@ fn transfer(
         "ghAccount",
         "autoResumeOnLimit",
         "parallelWorktrees",
+        "relatedWorkspaces",
+        "allowSiblingRepos",
         "nativeClassicVerify",
         "nativeClassicParallel",
         "nativeClassicAccess",
         "nativeClassicResume",
+        "nativeClassicRelated",
         "nativeScheduleScope",
     ] {
         r.as_object_mut()
@@ -2586,6 +2943,8 @@ fn transfer(
     fields.shift_remove("verifyCommand");
     fields.shift_remove("parallelWorktrees");
     fields.shift_remove("autoResumeOnLimit");
+    fields.shift_remove("relatedWorkspaces");
+    fields.shift_remove("allowSiblingRepos");
     settings(&mut r, &changed, dst.edits && !path.is_empty())?;
     copy_attachments(src, dst, &r)?;
     let mut next = dst.data.clone();
@@ -3604,6 +3963,95 @@ mod tests {
         assert_eq!(
             v["rejoinedAgents"],
             json!({"codex": {"at": "2026-12-15T00:10:00Z"}})
+        );
+    }
+
+    #[test]
+    fn related_and_sibling_workspaces_enforce_home_and_parent_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let ws_group = home.join("beatoz");
+        let primary = ws_group.join("beatoz-cpg");
+        let sibling_git = ws_group.join("blink-terraform");
+        let sibling_plain = ws_group.join("notes-only");
+        let sibling_hidden = ws_group.join(".hidden-repo");
+        let ssh_dir = home.join(".ssh");
+        let quorum_dir = home.join(".quorum-native");
+        let docs_dir = home.join("Documents");
+        let doc_proj = docs_dir.join("proj-a");
+        let doc_sibling = docs_dir.join("proj-b");
+        for d in [
+            &primary,
+            &sibling_git,
+            &sibling_plain,
+            &sibling_hidden,
+            &ssh_dir,
+            &quorum_dir,
+            &doc_proj,
+            &doc_sibling,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::create_dir_all(sibling_git.join(".git")).unwrap();
+        fs::create_dir_all(sibling_hidden.join(".git")).unwrap();
+        fs::create_dir_all(doc_sibling.join(".git")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sibling_git, ws_group.join("symlink-repo")).unwrap();
+
+        // Discovers real non-hidden git sibling repos inside dedicated parent folder.
+        let discovered = discover_sibling_repos_under(&primary, &home);
+        assert_eq!(discovered, vec![sibling_git.clone()]);
+        // Never auto-discovers siblings directly under generic top-level home dirs like Documents.
+        assert!(discover_sibling_repos_under(&doc_proj, &home).is_empty());
+
+        // Validation accepts safe sibling, rejects self/parent/home/sensitive/escape.
+        assert_eq!(
+            validate_related_workspace_with_home(sibling_git.to_str().unwrap(), &primary, &home)
+                .unwrap(),
+            sibling_git
+        );
+        for bad in [
+            primary.to_str().unwrap(),
+            ws_group.to_str().unwrap(),
+            home.to_str().unwrap(),
+            ssh_dir.to_str().unwrap(),
+            quorum_dir.to_str().unwrap(),
+            "/etc",
+            "../blink-terraform",
+        ] {
+            assert!(
+                validate_related_workspace_with_home(bad, &primary, &home).is_err(),
+                "{bad}"
+            );
+        }
+
+        // Room projection with fullAccess auto-enables sibling repos unless explicitly disabled.
+        let mut room = json!({
+            "id": "r1",
+            "workspace": primary,
+            "demo": false,
+            "nativeClassicAccess": {
+                "roomId": "r1",
+                "workspace": primary,
+                "fullAccess": true,
+                "allowTestShell": true
+            }
+        });
+        assert_eq!(
+            related_workspaces_with_home(&room, &primary, &home),
+            vec![sibling_git.clone()]
+        );
+
+        // Explicit opt-out stops auto sibling inclusion while keeping explicit paths.
+        room["nativeClassicRelated"] = json!({
+            "roomId": "r1",
+            "workspace": primary,
+            "paths": [sibling_plain],
+            "allowSiblingRepos": false
+        });
+        assert_eq!(
+            related_workspaces_with_home(&room, &primary, &home),
+            vec![sibling_plain]
         );
     }
 }

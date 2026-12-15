@@ -2437,6 +2437,25 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
             .is_some_and(|s| s.starts_with("consult-"));
     let (full_access, test_shell) = step_access(room, st, project, write);
     let workspace_only = workspace_only(n, st);
+    let related_workspaces = if n["withoutWorkspace"] == true
+        || n["remote"] == true
+        || n["demo"] == true
+        || room["demo"] == true
+    {
+        Vec::new()
+    } else {
+        rooms::related_workspaces(room, project)
+    };
+    let mut related_strings: Vec<String> = related_workspaces
+        .iter()
+        .filter_map(|p| p.to_str().map(str::to_owned))
+        .collect();
+    related_strings.sort();
+    let saved_related: Vec<String> = rows(&saved["relatedWorkspaces"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let workspace = if n["withoutWorkspace"] == true {
         Some("")
     } else {
@@ -2450,6 +2469,7 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
         && (saved["workspaceOnly"] == true) == workspace_only
         && (saved["fullAccess"] == true) == full_access
         && (saved["allowTestShell"] == true) == test_shell
+        && saved_related == related_strings
     {
         saved["id"].as_str().map(str::to_owned)
     } else {
@@ -2469,6 +2489,7 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
         resume,
         model: n["preferredModels"][agent].as_str().map(str::to_owned),
         effort: n["preferredEfforts"][agent].as_str().map(str::to_owned),
+        related_workspaces,
     }
 }
 
@@ -2519,9 +2540,23 @@ pub(crate) fn save_session(
         } else {
             project.to_str()
         };
+        let mut related_strings: Vec<String> = if room["nativeRun"]["withoutWorkspace"] == true
+            || room["nativeRun"]["remote"] == true
+            || room["nativeRun"]["demo"] == true
+            || room["demo"] == true
+        {
+            Vec::new()
+        } else {
+            rooms::related_workspaces(room, project)
+                .into_iter()
+                .filter_map(|p| p.to_str().map(str::to_owned))
+                .collect()
+        };
+        related_strings.sort();
         let record = json!({"id":id,"workspace":workspace,"write":write,"profile":profile,
             "workspaceOnly":workspace_only(&room["nativeRun"],st),
-            "fullAccess":full_access,"allowTestShell":test_shell});
+            "fullAccess":full_access,"allowTestShell":test_shell,
+            "relatedWorkspaces":related_strings});
         if st["taskId"].is_string() {
             store_session(&mut task(room, &st["taskId"])?["nativeSession"], record);
         } else {

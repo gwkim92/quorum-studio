@@ -6162,6 +6162,48 @@ function openSettingsModal() {
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
+  const canLinkRelated = Boolean(room.workspace && !room.demo && !busy);
+  if (fields.allowSiblingRepos) {
+    fields.allowSiblingRepos.checked = Boolean(room.allowSiblingRepos);
+    fields.allowSiblingRepos.disabled = !canLinkRelated;
+  }
+  if (fields.relatedWorkspaces) {
+    fields.relatedWorkspaces.value = (room.relatedWorkspaces || []).join('\n');
+    fields.relatedWorkspaces.disabled = !canLinkRelated;
+  }
+  const siblingRow = $('settings-sibling-repo-chips');
+  if (siblingRow) {
+    const detected = Array.isArray(room.detectedSiblingRepos) ? room.detectedSiblingRepos : [];
+    const syncSiblingChips = () => {
+      const selected = new Set(String(fields.relatedWorkspaces?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+      for (const btn of siblingRow.querySelectorAll('button[data-sibling-path]')) {
+        btn.setAttribute('aria-pressed', String(selected.has(btn.dataset.siblingPath)));
+      }
+    };
+    const buttons = detected.map(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'verify-preset-chip';
+      btn.dataset.siblingPath = item.path;
+      btn.textContent = item.name || item.path;
+      btn.title = item.path;
+      btn.disabled = !canLinkRelated;
+      btn.onclick = () => {
+        if (!fields.relatedWorkspaces) return;
+        const lines = fields.relatedWorkspaces.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        const idx = lines.indexOf(item.path);
+        if (idx >= 0) lines.splice(idx, 1);
+        else lines.push(item.path);
+        fields.relatedWorkspaces.value = lines.join('\n');
+        syncSiblingChips();
+      };
+      return btn;
+    });
+    siblingRow.replaceChildren(...buttons);
+    siblingRow.hidden = buttons.length === 0;
+    if (fields.relatedWorkspaces) fields.relatedWorkspaces.oninput = syncSiblingChips;
+    syncSiblingChips();
+  }
   if (fields.autoResumeOnLimit) {
     fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
     if (window.quorumNativeClassic) fields.autoResumeOnLimit.disabled = busy || !room.nativeResumeAvailable;
@@ -6275,6 +6317,15 @@ $('settings-form').onsubmit = event => {
   if (form.elements.smartRouting) payload.smartRouting = form.elements.smartRouting.checked;
   if (form.elements.autoReview) payload.autoReview = Boolean(form.elements.autoReview.checked);
   if (form.elements.parallelWorktrees) payload.parallelWorktrees = Boolean(form.elements.parallelWorktrees.checked);
+  if (form.elements.allowSiblingRepos && !form.elements.allowSiblingRepos.disabled) {
+    payload.allowSiblingRepos = Boolean(form.elements.allowSiblingRepos.checked);
+  }
+  if (form.elements.relatedWorkspaces && !form.elements.relatedWorkspaces.disabled) {
+    payload.relatedWorkspaces = String(form.elements.relatedWorkspaces.value || '')
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
   if (form.elements.autoResumeOnLimit && !form.elements.autoResumeOnLimit.disabled) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
   if (form.elements.autoSessionMemory) payload.autoSessionMemory = Boolean(form.elements.autoSessionMemory.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.

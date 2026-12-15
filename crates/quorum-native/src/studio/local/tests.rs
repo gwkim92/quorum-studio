@@ -725,6 +725,8 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["quorum_run_command"]);
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[0]["annotations"]["destructiveHint"], false);
 
     let res = local
         .call(
