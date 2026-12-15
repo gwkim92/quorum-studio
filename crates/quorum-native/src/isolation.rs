@@ -1,6 +1,7 @@
 //! A detached checkout per edit. A review seals the exact tree using a
 //! throwaway index. Only a verified fast-forward ever touches the source.
 //! The caller serializes publication and persists success before cleanup.
+pub(crate) mod dependencies;
 mod parallel;
 mod registered;
 use crate::{Result, tools};
@@ -67,7 +68,6 @@ impl<'a> Git<'a> {
             ])
             .args([
                 "--no-pager",
-                "--literal-pathspecs",
                 "--no-optional-locks",
                 "-c",
                 "core.hooksPath=/dev/null",
@@ -88,6 +88,10 @@ impl<'a> Git<'a> {
                 "-c",
                 "core.quotePath=false",
             ]);
+        // check-ignore rejects literal pathspec magic even for a fixed path.
+        if args.first() != Some(&"check-ignore") {
+            cmd.arg("--literal-pathspecs");
+        }
         if let Some(index) = self.index {
             cmd.env("GIT_INDEX_FILE", index);
         }
@@ -789,6 +793,53 @@ mod tests {
         async fn publish(&self, r: &Value) -> Result<Value> {
             merge(&self.root, &self.data, r).await
         }
+    }
+
+    #[tokio::test]
+    async fn isolated_verification_installs_locked_workspaces_without_running_lifecycle_scripts() {
+        let repo = Repo::new().await;
+        let git = Git::new(&repo.root);
+        fs::write(repo.root.join(".gitignore"), "node_modules/\n").unwrap();
+        fs::create_dir_all(repo.root.join("packages/core")).unwrap();
+        let package = json!({"name":"local-fixture","version":"1.0.0","workspaces":["packages/*"],
+          "scripts":{"postinstall":"exit 17"}});
+        let core = json!({"name":"workspace-core","version":"1.0.0"});
+        let lock = json!({"name":"local-fixture","version":"1.0.0","lockfileVersion":3,"requires":true,
+            "packages":{"":package,"node_modules/workspace-core":{"link":true,"resolved":"packages/core"},"packages/core":core}});
+        for (name, doc) in [
+            ("package.json", package),
+            ("package-lock.json", lock),
+            ("packages/core/package.json", core),
+        ] {
+            fs::write(repo.root.join(name), doc.to_string()).unwrap();
+        }
+        git.run(&["add", "."]).await.unwrap();
+        git.run(&["commit", "-qm", "fixture"]).await.unwrap();
+        let (_record, path) = repo.start().await;
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let modules = path.join("node_modules");
+        let lease = dependencies::prepare(&path, &rx).await.unwrap().unwrap();
+        assert_eq!(
+            modules.join("workspace-core").canonicalize().unwrap(),
+            path.join("packages/core").canonicalize().unwrap()
+        );
+        assert!(!repo.root.join("node_modules").exists());
+        assert!(dependencies::prepare(&path, &rx).await.unwrap().is_none());
+        lease.release().await;
+        assert!(!modules.exists());
+        let lease = dependencies::prepare(&path, &rx).await.unwrap().unwrap();
+        fs::write(modules.join("keep"), "user file").unwrap();
+        lease.release().await;
+        assert_eq!(
+            fs::read_to_string(modules.join("keep")).unwrap(),
+            "user file"
+        );
+        fs::rename(&modules, path.join("saved-modules")).unwrap();
+        fs::write(path.join("package.json"), "{}").unwrap();
+        assert!(dependencies::prepare(&path, &rx).await.is_err());
+        assert!(!modules.exists());
+        symlink(&repo.root, &modules).unwrap();
+        assert!(dependencies::prepare(&path, &rx).await.is_err());
     }
     #[tokio::test]
     async fn disjoint_changes_merge_on_current_head_and_retry_does_not_replay() {

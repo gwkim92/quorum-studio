@@ -357,6 +357,8 @@ mod evidence {
                         "안함",
                         "안했",
                         "불가",
+                        "차단됨",
+                        "차단되",
                         "할 수 없",
                         "할수없",
                         "건너뛰",
@@ -463,7 +465,10 @@ mod evidence {
                     }
                 });
                 if let Some(len) = matched_head_len {
-                    let pos = skip_spaces(line, i + len);
+                    let mut pos = skip_spaces(line, i + len);
+                    if matches!(line.as_bytes().get(pos), Some(b':' | b'=')) {
+                        pos = skip_spaces(line, pos + 1);
+                    }
                     if pos > i + len {
                         for verb in ["failed", "skipped", "errors", "error"] {
                             if line[pos..].starts_with(verb) && is_word_end(line, pos + verb.len())

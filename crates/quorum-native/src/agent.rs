@@ -395,6 +395,22 @@ impl Link {
                         self.send(acp_denial(&row)).await?;
                         continue;
                     }
+                    // A related workspace permits individual lookups only. An
+                    // ACP --add-dir would also change the provider's edit grant.
+                    if let Some((reply, _)) = anti_edit::read_permission(
+                        &row,
+                        self.session.as_deref(),
+                        &self.options.related_workspaces,
+                    )
+                    .filter(|(_, target)| {
+                        self.options
+                            .gate
+                            .as_ref()
+                            .is_some_and(|gate| gate.permits_related_read(target))
+                    }) {
+                        self.send(reply).await?;
+                        continue;
+                    }
                 }
                 if let Some(reply) = self.relay_permission(&row) {
                     self.send(reply).await?;
@@ -2077,6 +2093,99 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"error":{"message":"Session exp
             assert_eq!(prompts(&requests).len(), sent);
             assert!(shown.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn anti_review_grants_only_individual_related_lookups_during_the_active_prompt() {
+        let temp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("sibling-infra");
+        let file = root.join("terraform/dev/runtime-config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::write(root.join("terraform/state.tfstate"), "{}").unwrap();
+        let gate =
+            crate::studio::classic::integrations::Gate::test_related_workspace(&base, &root, false);
+        let options = || Options {
+            gate: Some(gate.clone()),
+            related_workspaces: vec![root.clone()],
+            ..Default::default()
+        };
+        let ask = |id: &str, kind: &str, name: &str, input: Value| {
+            let request = json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission",
+                "params":{"sessionId":"s1","toolCall":{"toolCallId":format!("tool-{id}"),
+                    "kind":kind,"name":name,"rawInput":input},
+                    "options":[{"kind":"allow_always","optionId":"always"},
+                        {"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}});
+            format!(
+                "read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n",
+                sq(request)
+            )
+        };
+        let read = ask("r", "read", "read_file", json!({"Path":file}));
+        let search = ask(
+            "s",
+            "search",
+            "grep_search",
+            json!({"SearchPath":file.parent().unwrap(),"Query":"runtime"}),
+        );
+        let broad = ask(
+            "b",
+            "search",
+            "grep_search",
+            json!({"SearchPath":root,"Query":"runtime"}),
+        );
+        let test = ask(
+            "t",
+            "execute",
+            "run_command",
+            json!({"Cwd":file.parent().unwrap(),"CommandLine":"npm test"}),
+        );
+        let git = ask(
+            "g",
+            "execute",
+            "run_command",
+            json!({"Cwd":root,"CommandLine":"git status --short"}),
+        );
+        let outside = ask(
+            "o",
+            "read",
+            "read_file",
+            json!({"Path":root.join("../other")}),
+        );
+        let edit = ask("e", "edit", "edit_file", json!({"Path":file}));
+        let write = ask("w", "write", "write_file", json!({"Path":file}));
+        let script = format!(
+            "{OPEN}{read}{search}{broad}{test}{git}{outside}{edit}{write}{}",
+            reply(ANTI_PROMPT, "s1", Some("reviewed"))
+        );
+        let (result, requests, _) = scripted_with_options("anti", false, &script, options()).await;
+        assert_eq!(result.as_deref(), Ok("reviewed"));
+        assert_eq!(prompts(&requests).len(), 1);
+        for (id, option) in [
+            ("r", "yes"),
+            ("s", "yes"),
+            ("b", "no"),
+            ("t", "no"),
+            ("g", "no"),
+            ("o", "no"),
+            ("e", "no"),
+            ("w", "no"),
+        ] {
+            assert!(requests.contains(&json!({"jsonrpc":"2.0","id":id,
+                "result":{"outcome":{"outcome":"selected","optionId":option}}})));
+        }
+        let script = format!(
+            "{OPEN}{}{read}{}",
+            reply(ANTI_PROMPT, "s1", None),
+            reply(ANTI_FOLLOW_UP, "s1", Some("summary"))
+        );
+        let (result, requests, _) = scripted_with_options("anti", true, &script, options()).await;
+        assert_eq!(result.as_deref(), Ok("summary"));
+        assert_eq!(
+            requests.last().unwrap()["result"]["outcome"]["optionId"],
+            "no"
+        );
     }
 
     #[tokio::test]

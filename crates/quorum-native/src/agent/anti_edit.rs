@@ -233,6 +233,216 @@ pub(super) fn permission(
     Some((outcome, allow.is_some()))
 }
 
+// ACP locations are hints, sometimes accompanied by a tool-specific
+// rawInput and an agy args map. Never authorize from the display title.
+// Any supplied representations must describe a single, identical target.
+fn read_target(call: &Value) -> Option<PathBuf> {
+    let mut path = None;
+    let mut add = |value: &Value| {
+        let p = PathBuf::from(value.as_str()?);
+        if !p.is_absolute() || path.as_ref().is_some_and(|old| old != &p) {
+            return None;
+        }
+        path = Some(p);
+        Some(())
+    };
+    if !call["locations"].is_null() {
+        for item in call["locations"].as_array()? {
+            add(&item["path"])?;
+        }
+    }
+    for source in ["rawInput", "args"] {
+        if call[source].is_null() {
+            continue;
+        }
+        for (key, value) in call[source].as_object()? {
+            // agy serializes some args as JSON literals. Decode exactly
+            // once before comparing them to rawInput and locations.
+            let decoded;
+            let value = match (source, value.as_str()) {
+                ("args", Some(text)) if text.starts_with(['"', '[']) => {
+                    decoded = serde_json::from_str::<Value>(text).ok()?;
+                    &decoded
+                }
+                _ => value,
+            };
+            match key.as_str() {
+                "path" | "Path" | "TargetFile" | "file_path" | "filePath" | "AbsolutePath"
+                | "DirectoryPath" | "SearchPath" | "SearchDirectory" | "directory" | "dir"
+                | "root" => {
+                    add(value)?;
+                }
+                "StartLine" | "EndLine" | "MaxDepth" | "MaxResults" | "ContextLines"
+                | "CaseInsensitive" | "IsRegex" | "MatchPerLine" | "FixedStrings" | "FullPath"
+                | "Query" | "query" | "toolSummary" | "Type"
+                    if value.is_string() || value.is_number() || value.is_boolean() => {}
+                "Pattern" | "pattern" if value.as_str().is_some_and(safe_pattern) => {}
+                "Includes" | "Extensions"
+                    if value.as_array().is_some_and(|list| {
+                        list.iter().all(|v| v.as_str().is_some_and(safe_pattern))
+                    }) => {}
+                "Excludes"
+                    if value
+                        .as_array()
+                        .is_some_and(|list| list.iter().all(Value::is_string)) => {}
+                // Unknown fields might contain a second path, a write payload
+                // or flags to follow symlinks or expose hidden files.
+                _ => return None,
+            }
+        }
+    }
+    path
+}
+
+fn safe_pattern(pattern: &str) -> bool {
+    !pattern.contains(['/', '\\', '[', ']', '{', '}', '!', '"'])
+        && !pattern.starts_with('-')
+        && safe_read_component(pattern)
+}
+
+fn safe_read_component(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    crate::source::allowed(name)
+        && !matches!(lower.as_str(), "private_key" | "secret" | "secret.json")
+        && !lower.contains(".tfstate")
+        && !lower.contains(".tfvars")
+        && ![".secret", ".kdbx", ".sqlite", ".db"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+// A provider may return matches from every file below the given directory.
+// There is no client callback to filter individual results. Check the entire
+// subtree without following links; if it is too large, require a narrower target.
+fn safe_search_tree(path: &Path) -> Option<()> {
+    use nix::{
+        dir::Dir,
+        fcntl::{AtFlags, OFlag, openat},
+        sys::stat::{Mode, SFlag, fstatat},
+    };
+    let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_RDONLY;
+    let mut pending = vec![Dir::open(path, flags, Mode::empty()).ok()?];
+    let mut remaining = 1024usize;
+    while let Some(mut dir) = pending.pop() {
+        let names = dir
+            .iter()
+            .take(remaining + 1)
+            .map(|entry| {
+                let entry = entry.ok()?;
+                Some(entry.file_name().to_str().ok()?.to_owned())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        remaining = remaining.checked_sub(names.len())?;
+        for name in names {
+            if matches!(name.as_str(), "." | "..") {
+                continue;
+            }
+            if !safe_read_component(&name) {
+                return None;
+            }
+            let st = fstatat(&dir, name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
+            match SFlag::from_bits_truncate(st.st_mode) {
+                SFlag::S_IFREG if st.st_nlink == 1 => {}
+                SFlag::S_IFDIR if pending.len() < 32 => {
+                    let fd = openat(&dir, name.as_str(), flags, Mode::empty()).ok()?;
+                    pending.push(Dir::from_fd(fd).ok()?);
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+fn read_allowed(roots: &[PathBuf], path: &Path, directory: bool) -> bool {
+    // Room grants contain canonical paths. Re-resolving a replaced root and
+    // trusting its new referent would silently transfer that grant.
+    let Some(relative) = roots.iter().find_map(|root| {
+        if root.parent().is_none() || !root.is_absolute() {
+            return None;
+        }
+        path.strip_prefix(root).ok()
+    }) else {
+        return false;
+    };
+    if !relative.components().all(|part| {
+        let Component::Normal(part) = part else {
+            return false;
+        };
+        part.to_str().is_some_and(safe_read_component)
+    }) || path.canonicalize().ok().as_deref() != Some(path)
+    {
+        return false;
+    }
+    path.symlink_metadata().is_ok_and(|m| {
+        (directory && m.is_dir())
+            || (!relative.as_os_str().is_empty() && m.is_file() && m.nlink() == 1)
+    })
+}
+
+pub(super) fn read_permission(
+    row: &Value,
+    session: Option<&str>,
+    roots: &[PathBuf],
+) -> Option<(Value, PathBuf)> {
+    let params = &row["params"];
+    let call = &params["toolCall"];
+    let valid_id = |id: &str| !id.trim().is_empty() && !id.chars().any(char::is_control);
+    if roots.is_empty()
+        || !session.is_some_and(|id| valid_id(id) && params["sessionId"] == id)
+        || !call["toolCallId"].as_str().is_some_and(valid_id)
+        || !(row["id"].is_u64() || row["id"].is_i64() || row["id"].as_str().is_some_and(valid_id))
+        || !matches!(call["kind"].as_str(), Some("read" | "search"))
+        || (!call["name"].is_null()
+            && !matches!(
+                call["name"].as_str(),
+                Some(
+                    "read_file"
+                        | "view_file"
+                        | "view_file_outline"
+                        | "list_dir"
+                        | "list_directory"
+                        | "find_by_name"
+                        | "grep_search"
+                        | "search"
+                )
+            ))
+    {
+        return None;
+    }
+    let option = once(params, "allow_once")?;
+    if params["options"]
+        .as_array()?
+        .iter()
+        .filter(|o| o["kind"] == "allow_once")
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let directory = match call["name"].as_str() {
+        Some("read_file" | "view_file" | "view_file_outline") => false,
+        Some("list_dir" | "list_directory") => true,
+        _ => call["kind"] == "search",
+    };
+    let target = read_target(call)?;
+    if !read_allowed(roots, &target, directory) {
+        return None;
+    }
+    if target.is_dir()
+        && !matches!(
+            call["name"].as_str(),
+            Some("list_dir" | "list_directory" | "find_by_name")
+        )
+    {
+        safe_search_tree(&target)?;
+    }
+    Some((
+        json!({"id":row["id"],"result":{"outcome":{"outcome":"selected","optionId":option}}}),
+        target,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +600,131 @@ mod tests {
             !scope
                 .permits(&json!({"kind":"edit","rawInput":{"path":unrelated.join("secret.txt")}}))
         );
+    }
+
+    #[test]
+    fn related_reads_require_an_existing_safe_target_and_a_unique_one_shot_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let sibling = base.join("sibling-infra");
+        let target = sibling.join("terraform/dev/runtime-config.json");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "{}").unwrap();
+        let roots = std::slice::from_ref(&sibling);
+        let request = json!({
+            "id": "req-42", "method": "session/request_permission",
+            "params": {"sessionId": "s1", "toolCall": {
+                "toolCallId":"r1", "kind": "read", "name":"read_file",
+                "rawInput": {"Path": target, "StartLine":1, "EndLine":20},
+                "args": {"Path": json!(target).to_string()},
+                "locations": [{"path":target,"line":1}]
+            }, "options": [{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}
+        });
+        let permitted = |row: &Value| read_permission(row, Some("s1"), roots).is_some();
+        assert!(permitted(&request));
+        let mut search = request.clone();
+        search["id"] = json!(95);
+        search["params"]["toolCall"] = json!({
+            "toolCallId":"s1", "kind":"search", "name":"find_by_name",
+            "rawInput":{"SearchDirectory":sibling,"Pattern":"*.tf"},
+            "args":{"SearchDirectory":json!(sibling).to_string(),"Pattern":"\"*.tf\""}
+        });
+        assert!(permitted(&search));
+        search["params"]["toolCall"]["args"]["Pattern"] = json!("\"*.tfstate*\"");
+        assert!(!permitted(&search));
+        assert!(read_permission(&request, None, roots).is_none());
+        assert!(read_permission(&request, Some("s2"), roots).is_none());
+        assert!(read_permission(&request, Some("s1"), &[]).is_none());
+        for (field, bad) in [
+            ("/id", json!(false)),
+            ("/id", json!(" ")),
+            ("/params/toolCall/toolCallId", Value::Null),
+            ("/params/toolCall/name", json!("write_file")),
+            ("/params/toolCall/kind", json!("edit")),
+            ("/params/toolCall/kind", json!("execute")),
+            (
+                "/params/toolCall/locations",
+                json!([{"path": target}, {"path": sibling}]),
+            ),
+            ("/params/toolCall/args", json!({"Path":base.join("other")})),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"Paths":[base.join("other")]}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"Content":"replacement"}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"source":null}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"FollowSymlinks":true}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"Includes":[".env"]}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"Pattern":"../*"}),
+            ),
+            (
+                "/params/toolCall/rawInput",
+                json!({"Path":target,"root":""}),
+            ),
+            ("/params/toolCall/rawInput", json!({"Path":[target]})),
+            ("/params/options/0/kind", json!("allow_always")),
+            ("/params/options/1/kind", json!("allow_once")),
+            ("/params/options/1/optionId", json!("yes")),
+        ] {
+            let mut row = request.clone();
+            *row.pointer_mut(field).unwrap() = bad;
+            assert!(!permitted(&row), "{row}");
+        }
+        let outside = base.join("other");
+        fs::write(&outside, "other").unwrap();
+        symlink(&outside, sibling.join("outside")).unwrap();
+        symlink(&target, sibling.join("inside")).unwrap();
+        symlink(target.parent().unwrap(), sibling.join("dir-link")).unwrap();
+        fs::hard_link(&outside, sibling.join("hard")).unwrap();
+        for file in [
+            ".env",
+            ".npmrc",
+            ".github/.env",
+            "config/.env",
+            "id_rsa",
+            "secrets/api.json",
+            "credentials.json",
+            "cert.PEM",
+            "key.key",
+            "prod.tfvars",
+            "terraform.tfstate.backup",
+            "dev.tfvars.json",
+        ] {
+            let path = sibling.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "sensitive").unwrap();
+            assert!(!read_allowed(roots, &path, true), "{file}");
+        }
+        assert!(read_allowed(roots, &sibling, true));
+        assert!(!read_allowed(roots, &sibling, false));
+        for file in [
+            "outside",
+            "inside",
+            "dir-link/runtime-config.json",
+            "hard",
+            "missing",
+            "../other",
+            "terraform/../terraform/dev/runtime-config.json",
+        ] {
+            assert!(!read_allowed(roots, &sibling.join(file), true), "{file}");
+        }
+        fs::rename(&sibling, base.join("old")).unwrap();
+        symlink(base.join("old"), &sibling).unwrap();
+        assert!(!permitted(&request));
+        assert!(!read_allowed(roots, &sibling, true));
     }
 }

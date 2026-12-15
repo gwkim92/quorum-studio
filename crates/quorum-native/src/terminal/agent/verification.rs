@@ -1,0 +1,342 @@
+//! Resolve a verification request to a fixed argv. Never interpret a related
+//! repository as a test project or execute its package scripts.
+use super::*;
+use crate::studio::classic::devtools;
+use std::os::unix::fs::MetadataExt;
+
+const DENIED: &str = "PERMISSION_REQUIRED";
+const FILE_LIMIT: u64 = 512 * 1024;
+
+pub(super) fn resolve_command_cwd(
+    base: &Path,
+    related: &[PathBuf],
+    requested: Option<&str>,
+) -> Result<PathBuf> {
+    let raw = checked(requested.unwrap_or("."), 2500)?;
+    let path = Path::new(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(DENIED);
+    }
+    let candidate = base.join(path);
+    // Stored paths are canonical. Compare the lexical path as well, so that
+    // a symlink into a different checkout cannot silently change the scope.
+    if !(candidate.starts_with(base) || related.contains(&candidate))
+        || !candidate.is_dir()
+        || candidate.canonicalize().as_ref().ok() != Some(&candidate)
+    {
+        return Err(DENIED);
+    }
+    Ok(candidate)
+}
+
+pub(super) fn split_git_c(command: &str) -> Option<(&str, String)> {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if command != parts.join(" ") {
+        return None;
+    }
+    match parts.as_slice() {
+        ["git", "-C", dir, rest @ ..] if !rest.is_empty() && !dir.starts_with('-') => {
+            Some((*dir, format!("git {}", rest.join(" "))))
+        }
+        _ => None,
+    }
+}
+
+pub(super) async fn git_argv(root: &Path, command: &str) -> Result<Vec<String>> {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if denied_command(command) || command != parts.join(" ") || !safe_verify_git(&parts) {
+        return Err(DENIED);
+    }
+    devtools::check_verification_repo(root).await?;
+    let mut argv = vec!["git", "--no-pager", "--no-replace-objects"];
+    argv.extend_from_slice(devtools::VERIFY_GIT_OPTIONS);
+    argv.extend([
+        "-c",
+        "log.showSignature=false",
+        "-c",
+        "format.pretty=medium",
+    ]);
+    argv.push(parts[1]);
+    match parts[1] {
+        "status" => argv.push("--ignore-submodules=all"),
+        "diff" | "log" | "show" => {
+            argv.extend(["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]);
+        }
+        _ => {}
+    }
+    argv.extend_from_slice(&parts[2..]);
+    Ok(argv.into_iter().map(str::to_owned).collect())
+}
+
+fn local_text(root: &Path, relative: &str) -> Result<String> {
+    let path = root.join(relative);
+    let meta = path.symlink_metadata().map_err(|_| DENIED)?;
+    if !meta.is_file() || meta.nlink() != 1 || path.canonicalize().ok().as_ref() != Some(&path) {
+        return Err(DENIED);
+    }
+    quorum_files::read_bounded(&path, FILE_LIMIT).map_err(|_| DENIED)
+}
+
+async fn original(root: &Path, base: &str, relative: &str) -> Result<String> {
+    let object = format!("{base}:{relative}");
+    let args = [
+        devtools::VERIFY_GIT_OPTIONS,
+        &["--no-replace-objects", "cat-file", "blob", &object],
+    ]
+    .concat();
+    let (bytes, cut) = crate::tools::git_bytes(root, &args, FILE_LIMIT)
+        .await
+        .map_err(|_| DENIED)?;
+    if cut {
+        return Err(DENIED);
+    }
+    String::from_utf8(bytes).map_err(|_| DENIED)
+}
+
+// File names confer no authority. Require a single Node entry under a
+// tooling directory, with no shell, arguments, npm config or lifecycle.
+fn entry<'a>(package: &'a Value, name: &str) -> Result<&'a str> {
+    let scripts = package["scripts"].as_object().ok_or(DENIED)?;
+    if scripts.contains_key(&format!("pre{name}")) || scripts.contains_key(&format!("post{name}")) {
+        return Err(DENIED);
+    }
+    let relative = scripts
+        .get(name)
+        .and_then(Value::as_str)
+        .and_then(|cmd| cmd.strip_prefix("node "))
+        .ok_or(DENIED)?;
+    let (dir, file) = relative.split_once('/').ok_or(DENIED)?;
+    let (stem, ext) = file.rsplit_once('.').ok_or(DENIED)?;
+    if !matches!(dir, "tools" | "scripts")
+        || !matches!(ext, "mjs" | "cjs" | "js")
+        || stem.is_empty()
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(DENIED);
+    }
+    Ok(relative)
+}
+
+pub(super) async fn static_check_argv(
+    root: &Path,
+    base: Option<&str>,
+    command: &str,
+) -> Result<Vec<String>> {
+    let name = command.strip_prefix("npm run ").ok_or(DENIED)?;
+    // A verification namespace limits what may be requested. It does
+    // not authorize npm or anything the working copy declares on its own.
+    let (kind, suffix) = name.split_once(':').ok_or(DENIED)?;
+    if !matches!(kind, "check" | "verify" | "lint")
+        || !suffix.split(':').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+        || denied_command(command)
+    {
+        return Err(DENIED);
+    }
+    let base = base
+        .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(DENIED)?;
+    devtools::check_verification_repo(root).await?;
+    let manifest = original(root, base, "package.json").await?;
+    let package: Value = serde_json::from_str(&manifest).map_err(|_| DENIED)?;
+    let relative = entry(&package, name)?;
+    let source = original(root, base, relative).await?;
+    if local_text(root, "package.json")? != manifest || local_text(root, relative)? != source {
+        return Err(DENIED);
+    }
+    // Node denies writes, child processes, workers and native addons by
+    // default in permission mode. A check needing those requires other grants.
+    let dir = root
+        .to_str()
+        .filter(|s| !s.contains(['*', ',']))
+        .ok_or(DENIED)?;
+    let mut argv = vec![
+        "node".into(),
+        "--permission".into(),
+        format!("--allow-fs-read={dir}"),
+    ];
+    // JS/TS resolvers probe <dir>.<ext> before <dir>/index.<ext>. For a
+    // package at the workspace root these are *outside* it. Permit the exact
+    // negative probes only, never a sibling file, a symlink or the parent.
+    for ext in [
+        "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts", "json",
+    ] {
+        let path = format!("{dir}.{ext}");
+        if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            argv.push(format!("--allow-fs-read={path}"));
+        }
+    }
+    argv.push(relative.to_owned());
+    Ok(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn check_alias_cannot_admit_shell_arguments_or_lifecycle() {
+        for scripts in [
+            json!({"verify:one":"node lib/check.mjs"}),
+            json!({"verify:one":"node tools/check-x.mjs && echo unsafe"}),
+            json!({"verify:one":"node tools/check-x.mjs --fix"}),
+            json!({"verify:one":"node -e x"}),
+            json!({"verify:one":"node ../tools/check-x.mjs"}),
+            json!({"verify:one":"node tools/check-x.mjs", "preverify:one":"echo pre"}),
+            json!({"verify:one":"node tools/check-x.mjs", "postverify:one":"echo post"}),
+        ] {
+            assert!(
+                entry(&json!({"scripts":scripts}), "verify:one").is_err(),
+                "{scripts}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn static_checks_use_original_alias_and_unchanged_entry_without_npm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(home.join("project.js"), "outside").unwrap();
+        std::os::unix::fs::symlink(home.join("missing"), home.join("project.ts")).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        let manifest = json!({"scripts":{
+            "check:boundaries":"node tools/check-boundaries.mjs",
+            "architecture":"node tools/check-boundaries.mjs",
+            "verify:graph":"node tools/check-boundaries.mjs",
+            "lint:structure":"node tools/architecture.mjs",
+            "verify:unsafe":"node tools/check-boundaries.mjs && echo unsafe",
+            "verify:write":"node tools/check-write.mjs",
+            "verify:spawn":"node tools/check-spawn.mjs"
+        }})
+        .to_string();
+        let package = root.join("package.json");
+        let entry_path = root.join("tools/check-boundaries.mjs");
+        fs::create_dir(root.join("tools")).unwrap();
+        fs::write(&package, &manifest).unwrap();
+        fs::write(&entry_path, "console.log('checked')").unwrap();
+        fs::write(
+            root.join("tools/architecture.mjs"),
+            "console.log('checked')",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tools/check-write.mjs"),
+            "import {writeFileSync} from 'node:fs'; writeFileSync('bad', 'x')",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tools/check-spawn.mjs"),
+            "import {execFileSync} from 'node:child_process'; execFileSync(process.execPath, ['-v'])",
+        ).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        let (tx, rx) = watch::channel(false);
+        for alias in [
+            "check:boundaries",
+            "lint:structure",
+            "verify:graph",
+            "verify:write",
+            "verify:spawn",
+        ] {
+            let command = format!("npm run {alias}");
+            let argv = static_check_argv(&root, Some(&base), &command)
+                .await
+                .unwrap();
+            assert_eq!(argv[0], "node");
+            for (suffix, allowed) in [("js", false), ("ts", false), ("mjs", true)] {
+                assert_eq!(
+                    argv.contains(&format!("--allow-fs-read={}.{suffix}", root.display())),
+                    allowed
+                );
+            }
+            let result = run_read_only_verify(&root, &command, argv, rx.clone(), 10)
+                .await
+                .unwrap();
+            if matches!(alias, "verify:write" | "verify:spawn") {
+                assert_eq!(result["ok"], false);
+                assert!(
+                    result["stderr"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ERR_ACCESS_DENIED"),
+                    "{result}"
+                );
+                assert!(!root.join("bad").exists());
+            } else {
+                assert_eq!(result["stdout"], "checked", "{result}");
+            }
+        }
+        drop(tx);
+        for alias in [
+            "architecture",
+            "verify:missing",
+            "check:",
+            "verify:unsafe",
+            "check:boundaries -- --fix",
+        ] {
+            assert!(
+                static_check_argv(&root, Some(&base), &format!("npm run {alias}"))
+                    .await
+                    .is_err()
+            );
+        }
+        let command = "npm run check:boundaries";
+        for unfixed in [None, Some("HEAD"), Some("HEAD~1"), Some("abc1234")] {
+            assert!(static_check_argv(&root, unfixed, command).await.is_err());
+        }
+        fs::write(&package, format!("{manifest}\n")).unwrap();
+        assert!(
+            static_check_argv(&root, Some(&base), command)
+                .await
+                .is_err()
+        );
+        fs::write(&package, &manifest).unwrap();
+        fs::write(&entry_path, "console.log('changed')").unwrap();
+        git(&["commit", "-qam", "untrusted child commit"]);
+        assert!(
+            static_check_argv(&root, Some(&base), command)
+                .await
+                .is_err()
+        );
+        fs::rename(&entry_path, root.join("other")).unwrap();
+        fs::write(root.join("other"), "console.log('checked')").unwrap();
+        std::os::unix::fs::symlink(root.join("other"), &entry_path).unwrap();
+        assert!(
+            static_check_argv(&root, Some(&base), command)
+                .await
+                .is_err()
+        );
+    }
+}

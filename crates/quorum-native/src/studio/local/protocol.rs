@@ -10,63 +10,8 @@ const BRIEF: &str = "quorum_update_brief";
 pub(super) const MEMORY: &str = "quorum_save_memory";
 const INVALID: &str = "INVALID_INPUT";
 
-#[derive(Clone)]
-struct ReviewSpec {
-    ids: Vec<String>,
-}
+use workflow::ReviewSpec;
 
-impl ReviewSpec {
-    fn accepts(&self, v: &Value) -> bool {
-        let Some(message) = v["message"].as_str() else {
-            return false;
-        };
-        let Some(verdict) = v["verdict"].as_str() else {
-            return false;
-        };
-        let Some(checks) = v["checks"].as_array() else {
-            return false;
-        };
-        if message.trim().is_empty()
-            || self.ids.is_empty()
-            || checks.len() != self.ids.len()
-            || !v.as_object().is_some_and(|m| {
-                m.keys()
-                    .all(|k| matches!(k.as_str(), "message" | "verdict" | "checks"))
-            })
-        {
-            return false;
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut failed = false;
-        let mut incomplete = false;
-        for c in checks {
-            let Some(id) = c["id"].as_str() else {
-                return false;
-            };
-            if !c.as_object().is_some_and(|m| {
-                m.keys()
-                    .all(|k| matches!(k.as_str(), "id" | "status" | "evidence"))
-            }) || !self.ids.iter().any(|allowed| allowed == id)
-                || !seen.insert(id)
-                || c["evidence"].as_str().is_none_or(|e| e.trim().is_empty())
-            {
-                return false;
-            }
-            match c["status"].as_str() {
-                Some("passed") => (),
-                Some("failed") => failed = true,
-                Some("not_run") => incomplete = true,
-                _ => return false,
-            }
-        }
-        match verdict {
-            "PASS" => !failed && !incomplete,
-            "FIX" => failed && !incomplete,
-            "BLOCKED" => true,
-            _ => false,
-        }
-    }
-}
 #[derive(Clone)]
 struct Decision {
     actions: Vec<&'static str>,
@@ -121,26 +66,11 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
         "name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"required":required,"properties":properties}})
     };
     if let Some(spec) = &reports.review {
-        let check = json!({
-            "type":"object",
-            "additionalProperties":false,
-            "required":["id","status","evidence"],
-            "properties":{
-                "id":{"type":"string","enum":spec.ids},
-                "status":{"type":"string","enum":["passed","failed","not_run"]},
-                "evidence":text
-            }
-        });
-        return vec![tool(
-            REVIEW,
-            "Submit the final post-edit review verdict with per-step checks and concrete evidence.",
-            vec!["message", "verdict", "checks"],
-            json!({
-                "message":text,
-                "verdict":{"type":"string","enum":["PASS","FIX","BLOCKED"]},
-                "checks":{"type":"array","items":check}
-            }),
-        )];
+        return vec![json!({
+            "name": REVIEW,
+            "description":"Submit per-step checks and any new defects in the current review scope.",
+            "inputSchema":spec.schema()
+        })];
     }
     let mut tools = vec![
         json!({"name":BRIEF,"description":"Update this room's status board.","inputSchema":brief}),
@@ -241,12 +171,8 @@ impl Reports {
         }
     }
     pub(super) fn for_review(run: &Value, step: &Value) -> Self {
-        let ids = crate::studio::classic::workflow::review_ids(run, step)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
         Self {
-            review: Some(ReviewSpec { ids }),
+            review: Some(ReviewSpec::new(run, step)),
             ..Self::default()
         }
     }
@@ -376,6 +302,27 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_tool_preserves_new_findings_and_only_accepts_the_host_scope() {
+        let run = json!({"classic":true,"requiresEdit":true,"steps":[
+            {"stepId":"repair2","role":"work","write":true},
+            {"stepId":"final-review","role":"review","dependsOn":["repair2"],"agent":"codex"}
+        ]});
+        let step = &run["steps"][1];
+        let reports = Reports::for_review(&run, step);
+        let schema = &tools(&reports)[0]["inputSchema"];
+        assert_eq!(schema, &workflow::review_schema(&run, step).unwrap());
+        let mut report = json!({"message":"결함 발견","verdict":"FIX",
+            "checks":[{"id":"repair2","status":"passed","evidence":"repair.rs:9 확인"}],
+            "findings":[{"scope":"other","evidence":"src/store.rs:7 중복 저장"}]});
+        assert_eq!(reports.submit(REVIEW, &report), Err(INVALID));
+        report["findings"][0]["scope"] = json!("final-review");
+        reports.submit(REVIEW, &report).unwrap();
+        let raw = reports.finish(String::new(), |_| unreachable!()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), report);
+        assert_eq!(workflow::review_decision(&raw, &run, 1), Some("FIX"));
+    }
+
     #[test]
     fn result_without_message_keeps_status_and_prefers_provider_text() {
         for (status, reason) in [("done", "none"), ("blocked", "external")] {

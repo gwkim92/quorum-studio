@@ -2,6 +2,74 @@
 //! succeeded. A failed or stopped wave is resumed in those same checkouts.
 use super::*;
 
+// Once per authorized checkout, including existing detached copies on retry.
+// Parallel writers have separate npm directories, never links to the source.
+#[derive(Default)]
+pub(super) struct Checkouts(HashMap<PathBuf, Result<Option<isolation::dependencies::Lease>>>);
+
+impl Checkouts {
+    pub(super) async fn ensure(
+        &mut self,
+        shared: &Shared,
+        id: &str,
+        index: usize,
+        path: &Path,
+        rx: &watch::Receiver<bool>,
+    ) -> Result<()> {
+        if !path.join("package-lock.json").is_file() {
+            return Ok(());
+        }
+        // Only run on a registered isolated tree with the same live grant
+        // required to run a project check. Never trust a saved path alone.
+        {
+            let s = shared.lock().map_err(|_| "STATE")?;
+            if path == s.project || classic::devtools::agent_grant(&s, id, index, path).is_err() {
+                return Ok(());
+            }
+        }
+        let first = !self.0.contains_key(path);
+        if first {
+            let result = isolation::dependencies::prepare(path, rx).await;
+            if matches!(result, Err("STOPPED")) {
+                return Err("STOPPED");
+            }
+            self.0.insert(path.to_owned(), result);
+        }
+        if let Some(Err(reason)) = self.0.get(path) {
+            update(shared, id, |room| {
+                let run = &mut room["nativeRun"];
+                run["steps"][index]["dependencyNotice"] = json!(reason);
+                if first {
+                    let detail = match *reason {
+                        "WORKTREE_CHANGED" => "잠금 파일이나 패키지 구성이 변경됐습니다.",
+                        "WORKTREE_UNSAFE" => "패키지 경로 또는 잠금 파일을 확인할 수 없습니다.",
+                        _ => "로컬 npm과 패키지 캐시를 확인해 주세요.",
+                    };
+                    let mut row = message(
+                        "system",
+                        &format!(
+                            "작업 사본에서 npm 패키지를 준비하지 못했습니다. {detail} 가능한 검사는 계속합니다."
+                        ),
+                    );
+                    row["runId"] = run["id"].clone();
+                    room["messages"]
+                        .as_array_mut()
+                        .ok_or("INVALID_STORE")?
+                        .push(row);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn release(self) {
+        for lease in self.0.into_values().flatten().flatten() {
+            lease.release().await;
+        }
+    }
+}
+
 fn pending(step: &Value) -> bool {
     step["parallelTree"].is_object() && step["parallelTree"]["integrated"] != true
 }
