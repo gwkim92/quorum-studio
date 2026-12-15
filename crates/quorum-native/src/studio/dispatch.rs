@@ -205,12 +205,13 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
     let mut providers: Vec<_> = ready.into_iter().map(|(_, name)| name).collect();
     update(shared, id, |room| {
         routing::lead(room, &mut providers);
-        let run = &mut room["nativeRun"];
-        if run["classic"] == true {
-            workflow::schedule(run, &providers)?;
+        if room["nativeRun"]["classic"] == true {
+            workflow::discovered(room, &providers)?;
         } else {
+            let run = &mut room["nativeRun"];
             run["steps"] = json!(coordinator::start(&providers, run["write"] == true)?);
         }
+        let run = &mut room["nativeRun"];
         if let Some(map) = run["profiles"].as_object_mut() {
             map.retain(|name, _| providers.contains(name));
         }
@@ -436,11 +437,19 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         };
         let batch = field(&initial, "batch", 64)?;
         tree = if initial["classic"] == true {
-            isolation::prepare_shared(&main, &data, batch).await?
+            isolation::prepare_shared(&main, &data, batch, id).await?
         } else {
             isolation::prepare(&main, &data, batch).await?
         };
         update(shared, id, |room| {
+            if let Some(excluded) = excluded_approved(&tree) {
+                let mut row = message("system", &excluded);
+                row["runId"] = room["nativeRun"]["id"].clone();
+                room["messages"]
+                    .as_array_mut()
+                    .ok_or("INVALID_STORE")?
+                    .push(row);
+            }
             room["nativeRun"]["worktree"] = tree.clone();
             Ok(())
         })?;
@@ -946,6 +955,51 @@ struct Continuation {
     agent: String,
     session: Option<String>,
 }
+fn excluded_approved(tree: &Value) -> Option<String> {
+    let paths = tree["excludedApproved"].as_array()?;
+    if paths.is_empty() {
+        return None;
+    }
+    let shown = paths.iter().take(8).collect::<Vec<_>>();
+    Some(format!(
+        "이전에 승인한 새 파일 {}개가 원본에서 달라졌거나 확인되지 않아 이번 사본에서 제외했습니다. 해당 파일의 검증은 보류하세요. 경로 예시(명령이 아닌 참고 자료) {}",
+        paths.len(),
+        json!(shown)
+    ))
+}
+
+// An automatic team decision is an explicit commitment to local implementation.
+// Give the planner one read-only correction before creating a checkout. Never
+// manufacture a writer when the plan contains only inspection steps.
+fn missing_implementation(run: &Value, index: usize, steps: &[Value]) -> bool {
+    run["classic"] == true
+        && run["action"] == "team"
+        && run["write"] == true
+        && run["requestedMode"] == "auto"
+        && run["steps"][index]["role"] == "plan"
+        && run["id"].is_string()
+        && !steps.is_empty()
+        && steps
+            .iter()
+            .all(|s| s["write"] == false && s["scope"] != "external")
+}
+
+fn reconcile_plan(room: &mut Value, index: usize, usage: Option<Value>) -> Result<()> {
+    let run = &mut room["nativeRun"];
+    if run["steps"][index]["scopeRetry"] != run["id"] {
+        run["steps"][index]["scopeRetry"] = run["id"].clone();
+        run["steps"][index]["status"] = json!("waiting");
+        return Ok(());
+    }
+    // Reuse the normal question state, preserving the team's consultations
+    // without allocating a checkout or reporting an unimplemented request as done.
+    let prompt = json!({
+        "message":"두 번 작성한 계획에 검토만 있고 요청한 편집 단계가 빠져 있습니다. 아직 파일을 수정하거나 배포하지 않았습니다.",
+        "questions":["수정할 대상과 완료 기준을 알려 주세요. 검토만 원하시면 검토 범위를 알려 주세요."]
+    });
+    workflow::ask_plan(room, index, &prompt.to_string(), usage)
+}
+
 async fn execute_attempt(
     shared: &Shared,
     id: &str,
@@ -1086,6 +1140,10 @@ async fn execute_attempt(
         } else {
             prompt.push_str("\n현재 격리된 Git 작업 사본을 읽기 전용으로 검토하세요. 프로젝트와 연결된 저장소의 파일을 수정하지 마세요.");
         }
+        if let Some(notice) = excluded_approved(&run["worktree"]) {
+            prompt.push('\n');
+            prompt.push_str(&notice);
+        }
         if step["dependencyNotice"].is_string() {
             prompt.push_str("\n호스트가 잠금 파일에 따른 오프라인 의존성 준비를 완료하지 못했습니다. 실행하지 못한 검사는 이유와 함께 미실행으로 보고하세요. 설치나 네트워크 사용 권한은 추가되지 않습니다.");
         }
@@ -1096,7 +1154,12 @@ async fn execute_attempt(
             return Err("STOPPED");
         }
     }
-    workflow::prompt(&run, step, &mut prompt);
+    workflow::prompt_with_access(
+        &run,
+        step,
+        &mut prompt,
+        options.full_access && run["remote"] != true && !browser && write && resumed.is_none(),
+    );
     let review = phase == "review" && run["requiresEdit"] == true;
     if review {
         options.output_schema = workflow::review_schema(&run, step);
@@ -1524,6 +1587,12 @@ async fn execute_attempt(
         }
         let mut decision = coordinator::decide(&result, &pool(&run)?, plan_writes)?;
         return update(shared, id, |room| {
+            if !decision.fallback
+                && missing_implementation(&room["nativeRun"], index, &decision.steps)
+            {
+                routing::observe(room, index, false, elapsed, usage.as_ref());
+                return reconcile_plan(room, index, usage);
+            }
             routing::assign(room, &mut decision.steps);
             routing::observe(room, index, !decision.fallback, elapsed, usage.as_ref());
             let mut msg = message(agent, &decision.summary);
@@ -2094,5 +2163,42 @@ mod tests {
         assert_eq!(run["repairCount"], 2);
         assert_eq!(run["steps"][2]["stepId"], "repair2");
         assert_eq!(run["steps"][3]["dependsOn"], json!(["repair2"]));
+    }
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    #[test]
+    fn automatic_implementation_replans_once_without_widening_a_read_only_scope() {
+        let run = json!({"classic":true,"id":"turn","action":"team","requestedMode":"auto","write":true,
+            "steps":[{"role":"plan","status":"running","write":false}]});
+        let review = json!({"role":"review","write":false,"scope":"workspace"});
+        let audit = std::slice::from_ref(&review);
+        for (k, v) in [
+            ("write", json!(false)),
+            ("action", json!("approve")),
+            ("requestedMode", json!("team")),
+        ] {
+            let mut other = run.clone();
+            other[k] = v;
+            assert!(!missing_implementation(&other, 0, audit));
+        }
+        assert!(!missing_implementation(&run, 0, &[json!({"write":true})]));
+        assert!(!missing_implementation(
+            &run,
+            0,
+            &[json!({"write":false,"scope":"external"})]
+        ));
+        assert!(missing_implementation(&run, 0, audit));
+        let mut room = json!({"nativeRun":run,"tasks":[],"messages":[]});
+        room["nativeRun"]["steps"][0]["agent"] = json!("claude");
+        reconcile_plan(&mut room, 0, None).unwrap();
+        assert_eq!(room["nativeRun"]["steps"][0]["status"], "waiting");
+        assert_eq!(room["nativeRun"]["steps"][0]["write"], false);
+        reconcile_plan(&mut room, 0, None).unwrap();
+        assert_eq!(room["nativeRun"]["awaitingReply"], true);
+        assert_eq!(room["nativeRun"]["write"], false);
+        assert_eq!(room["messages"].as_array().unwrap().len(), 1);
     }
 }

@@ -1,6 +1,8 @@
 //! A detached checkout per edit. A review seals the exact tree using a
-//! throwaway index. Only a verified fast-forward ever touches the source.
+//! throwaway index. Publish by fast-forward on a clean source or by applying
+//! a checked patch to an existing working copy without staging local edits.
 //! The caller serializes publication and persists success before cleanup.
+mod approved;
 pub(crate) mod dependencies;
 mod parallel;
 mod registered;
@@ -493,9 +495,9 @@ async fn seed_index(git: Git<'_>, index: &Path, source: Option<&str>, base: &str
 // Building a second index from the base avoids staging anything in either
 // real checkout, including when the agent has already staged some files.
 async fn tree(path: &Path, base: &str) -> Result<String> {
-    tree_mode(path, base, false).await
+    tree_mode(path, base, None).await
 }
-async fn tree_mode(path: &Path, base: &str, tracked_only: bool) -> Result<String> {
+async fn tree_mode(path: &Path, base: &str, approved: Option<&approved::Files>) -> Result<String> {
     let temp = tempfile::tempdir().map_err(|e| {
         eprintln!("quorum-native isolation: tempdir failed: {e}");
         FAILED
@@ -510,14 +512,15 @@ async fn tree_mode(path: &Path, base: &str, tracked_only: bool) -> Result<String
         index: Some(&index),
     };
     seed_index(git, &index, source_index.as_deref(), base).await?;
-    let changes = git.status_mode(false, !tracked_only).await?;
+    let changes = git.status_mode(false, approved.is_none()).await?;
     let mut args = vec!["add", "-A", "--"];
     let mut total = 0u64;
-    for row in changes.split_terminator('\0') {
-        if tracked_only && row.starts_with("?? ") {
-            continue;
-        }
-        let name = row.get(3..).filter(|s| safe(s)).ok_or(UNSAFE)?;
+    let names = changes.split_terminator('\0').map(|row| row.get(3..));
+    let extra = approved
+        .into_iter()
+        .flat_map(|files| files.keys().map(|name| Some(name.as_str())));
+    for name in names.chain(extra) {
+        let name = name.filter(|s| safe(s)).ok_or(UNSAFE)?;
         if args.len() >= 515 || changes.len() > 100_000 {
             return Err(UNSAFE);
         }
@@ -601,7 +604,7 @@ pub async fn merge(project: &Path, data: &Path, record: &Value) -> Result<Value>
     let root = project.canonicalize().map_err(|_| CHANGED)?;
     let git = Git::new(&root);
     if record["sourceHead"].is_string() {
-        return parallel::patch_source(&root, record, base, review).await;
+        return parallel::patch_source(&root, data, record, base, review).await;
     }
     let (branch, head) = git.source().await?;
     if branch != string(record, "branch")? || !git.ancestor(base, &head).await? {
@@ -666,15 +669,7 @@ async fn publish_head(
         ])
         .await?;
     for added in additions.split_terminator('\0') {
-        let mut dest = root.to_path_buf();
-        for part in added.split('/') {
-            dest.push(part);
-            match dest.symlink_metadata() {
-                Err(e) if e.kind() == ErrorKind::NotFound => break,
-                Ok(m) if m.is_dir() && dest != root.join(added) => {}
-                _ => return Err(DIRTY),
-            }
-        }
+        ensure_absent(root, added)?;
     }
     if git.source().await? != (branch, head) {
         return Err(CHANGED);
@@ -694,6 +689,19 @@ async fn publish_head(
         return Err(CHANGED);
     }
     Ok(())
+}
+
+fn ensure_absent(root: &Path, added: &str) -> Result<()> {
+    let mut dest = root.to_path_buf();
+    for part in added.split('/') {
+        dest.push(part);
+        match dest.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Ok(m) if m.is_dir() && dest != root.join(added) => {}
+            _ => return Err(DIRTY),
+        }
+    }
+    Err(DIRTY)
 }
 
 // Run only after success has been saved. Do not use force or prune. A dirty
@@ -786,6 +794,26 @@ mod tests {
                 .unwrap();
             let path = resume(&self.root, &self.data, &record).await.unwrap();
             (record, path)
+        }
+        async fn shared(&self, room: &str) -> (Value, PathBuf) {
+            let record = prepare_shared(&self.root, &self.data, &Uuid::new_v4().to_string(), room)
+                .await
+                .unwrap();
+            let path = resume(&self.root, &self.data, &record).await.unwrap();
+            (record, path)
+        }
+        async fn add_files(&self, names: &[&str]) {
+            fs::write(self.root.join("private.txt"), "local user data").unwrap();
+            let (mut record, path) = self.shared("owner").await;
+            for name in names {
+                let file = path.join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "approved\n").unwrap();
+            }
+            self.review(&mut record).await;
+            assert_eq!(self.publish(&record).await.unwrap()["patched"], true);
+            assert_eq!(self.publish(&record).await.unwrap()["patched"], true);
+            cleanup(&self.root, &self.data, &record).await.unwrap();
         }
         async fn review(&self, r: &mut Value) {
             r["reviewTree"] = json!(seal(&self.root, &self.data, r).await.unwrap());
@@ -1094,9 +1122,10 @@ mod tests {
         let index = source.run(&["write-tree"]).await.unwrap();
         fs::write(repo.root.join("shared"), "my unstaged edit\n").unwrap();
         fs::write(repo.root.join("local"), "private").unwrap();
-        let mut record = prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string())
-            .await
-            .unwrap();
+        let mut record =
+            prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string(), "room")
+                .await
+                .unwrap();
         let path = resume(&repo.root, &repo.data, &record).await.unwrap();
         assert_eq!(
             fs::read_to_string(path.join("shared")).unwrap(),
@@ -1118,6 +1147,296 @@ mod tests {
         );
         cleanup(&repo.root, &repo.data, &record).await.unwrap();
     }
+    #[tokio::test]
+    async fn approved_additions_follow_only_their_room_across_dirty_reviews() {
+        let repo = Repo::new().await;
+        let git = Git::new(&repo.root);
+        let head = git.oid("HEAD").await.unwrap();
+        let index = git.run(&["write-tree"]).await.unwrap();
+        fs::write(repo.root.join(".env"), "private").unwrap();
+        symlink("shared", repo.root.join("link")).unwrap();
+        let name = "src/한글 file";
+        repo.add_files(&[name, "untouched"]).await;
+
+        let (mut other, path) = repo.shared("other").await;
+        assert!(!path.join(name).exists());
+        // An identical add must not acquire ownership via reverse patch detection.
+        fs::write(path.join("untouched"), "approved\n").unwrap();
+        repo.review(&mut other).await;
+        assert_eq!(repo.publish(&other).await, Err(approved::CHANGED));
+
+        let (mut second, path) = repo.shared("owner").await;
+        for unrelated in ["private.txt", ".env", "link"] {
+            assert!(!path.join(unrelated).exists());
+        }
+        assert_eq!(fs::read_to_string(path.join(name)).unwrap(), "approved\n");
+        assert_eq!(Git::new(&path).status(false).await.unwrap(), "");
+        fs::write(path.join(name), "edited\n").unwrap();
+        fs::write(path.join("next"), "more\n").unwrap();
+        repo.review(&mut second).await;
+        let delta = changes(&repo.root, &second).await.unwrap();
+        assert_eq!(delta["files"].as_array().unwrap().len(), 2);
+        assert!(
+            delta["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["path"] == name && v["after"] == " M")
+        );
+        repo.publish(&second).await.unwrap();
+        cleanup(&repo.root, &repo.data, &second).await.unwrap();
+
+        let (mut third, path) = repo.shared("owner").await;
+        assert_eq!(fs::read_to_string(path.join(name)).unwrap(), "edited\n");
+        assert_eq!(fs::read_to_string(path.join("next")).unwrap(), "more\n");
+        assert!(path.join("untouched").is_file());
+        fs::remove_file(path.join(name)).unwrap();
+        repo.review(&mut third).await;
+        repo.publish(&third).await.unwrap();
+        repo.publish(&third).await.unwrap();
+        cleanup(&repo.root, &repo.data, &third).await.unwrap();
+        let (fourth, path) = repo.shared("owner").await;
+        assert!(fourth["excludedApproved"].is_null());
+        assert!(!path.join(name).exists());
+        assert!(path.join("untouched").is_file() && path.join("next").is_file());
+        assert_eq!(git.oid("HEAD").await.unwrap(), head);
+        assert_eq!(git.run(&["write-tree"]).await.unwrap(), index);
+    }
+
+    #[tokio::test]
+    async fn approved_files_changed_or_linked_by_user_are_excluded_and_protected() {
+        let repo = Repo::new().await;
+        let omitted = [
+            "dir/child",
+            "edited",
+            "gone",
+            "hard",
+            "hidden",
+            "link",
+            "mode",
+        ];
+        repo.add_files(&[omitted.as_slice(), &["ok"]].concat())
+            .await;
+        fs::rename(repo.root.join("dir"), repo.data.join("moved")).unwrap();
+        symlink(repo.data.join("moved"), repo.root.join("dir")).unwrap();
+        fs::write(repo.root.join("edited"), "private text").unwrap();
+        fs::remove_file(repo.root.join("gone")).unwrap();
+        fs::hard_link(repo.root.join("hard"), repo.root.join("copy")).unwrap();
+        fs::write(repo.root.join(".git/info/exclude"), "hidden\n").unwrap();
+        fs::remove_file(repo.root.join("link")).unwrap();
+        symlink("ok", repo.root.join("link")).unwrap();
+        fs::set_permissions(repo.root.join("mode"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (mut next, path) = repo.shared("owner").await;
+        assert_eq!(next["excludedApproved"], json!(omitted));
+        assert!(path.join("ok").is_file());
+        for name in omitted {
+            assert!(!path.join(name).exists());
+        }
+        fs::write(path.join("another"), "unrelated").unwrap();
+        repo.review(&mut next).await;
+        repo.publish(&next).await.unwrap();
+        let (mut later, path) = repo.shared("owner").await;
+        assert_eq!(later["excludedApproved"], json!(omitted));
+        assert!(path.join("another").is_file());
+        fs::write(path.join("gone"), "resurrected").unwrap();
+        fs::write(path.join("shared"), "should not be published").unwrap();
+        repo.review(&mut later).await;
+        assert_eq!(repo.publish(&later).await, Err(approved::CHANGED));
+        assert!(!repo.root.join("gone").exists());
+        assert_eq!(
+            fs::read_to_string(repo.root.join("edited")).unwrap(),
+            "private text"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_late_source_edits_block_the_entire_patch_and_deletion_is_not_a_clean_checkout()
+     {
+        let repo = Repo::new().await;
+        repo.add_files(&["feature"]).await;
+        let (mut record, path) = repo.shared("owner").await;
+        fs::write(path.join("shared"), "agent").unwrap();
+        repo.review(&mut record).await;
+        fs::write(repo.root.join("feature"), "user").unwrap();
+        assert_eq!(repo.publish(&record).await, Err(approved::CHANGED));
+        fs::remove_file(repo.root.join("feature")).unwrap();
+        fs::remove_file(repo.root.join("private.txt")).unwrap();
+        assert_eq!(repo.publish(&record).await, Err(approved::CHANGED));
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "original\n"
+        );
+        let (mut next, path) = repo.shared("owner").await;
+        assert_eq!(next["excludedApproved"], json!(["feature"]));
+        fs::write(path.join("feature"), "new").unwrap();
+        repo.review(&mut next).await;
+        assert_eq!(repo.publish(&next).await, Err(approved::CHANGED));
+        assert!(!repo.root.join("feature").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_patch_preflight_cannot_approve_identical_files_on_retry() {
+        let repo = Repo::new().await;
+        fs::write(repo.root.join("private.txt"), "local").unwrap();
+        let (mut record, path) = repo.shared("owner").await;
+        fs::write(path.join("feature"), "new\n").unwrap();
+        fs::write(path.join("shared"), "agent\n").unwrap();
+        repo.review(&mut record).await;
+        fs::write(repo.root.join("shared"), "conflicting\n").unwrap();
+        assert_eq!(repo.publish(&record).await, Err(CONFLICT));
+        assert!(!repo.root.join("feature").exists());
+        fs::write(repo.root.join("feature"), "new\n").unwrap();
+        fs::write(repo.root.join("shared"), "agent\n").unwrap();
+        assert_eq!(repo.publish(&record).await, Err(approved::CHANGED));
+        let (_, next) = repo.shared("owner").await;
+        assert!(!next.join("feature").exists());
+    }
+
+    #[tokio::test]
+    async fn approved_ledger_rejects_foreign_owners_and_sensitive_paths() {
+        let repo = Repo::new().await;
+        repo.add_files(&["feature"]).await;
+        let path = fs::read_dir(repo.data.join("approved"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let original: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for field in [
+            "project",
+            "branch",
+            "room",
+            ".env",
+            "../outside",
+            "src/token.json",
+        ] {
+            let mut invalid = original.clone();
+            if matches!(field, "project" | "branch" | "room") {
+                invalid[field] = json!("foreign");
+            } else {
+                invalid["files"][field] = original["files"]["feature"].clone();
+            }
+            quorum_files::write(&path, &invalid.to_string()).unwrap();
+            assert_eq!(
+                prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string(), "owner").await,
+                Err(approved::CHANGED)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_literal_pathspec_names_and_ignored_staged_files() {
+        let repo = Repo::new().await;
+        let git = Git::new(&repo.root);
+        repo.add_files(&[":!ignored", ":(literal)foo", "staged", "other"])
+            .await;
+        git.run(&["add", "--", "staged"]).await.unwrap();
+        let staged = git.run(&["write-tree"]).await.unwrap();
+        fs::write(repo.root.join(".git/info/exclude"), "staged\n").unwrap();
+        let (mut record, path) = repo.shared("owner").await;
+        assert_eq!(record["excludedApproved"], json!(["staged"]));
+        assert!(!path.join("staged").exists());
+        for name in [":!ignored", ":(literal)foo", "other"] {
+            assert!(path.join(name).is_file());
+        }
+        fs::write(path.join(":!ignored"), "edited\n").unwrap();
+        repo.review(&mut record).await;
+        repo.publish(&record).await.unwrap();
+        assert_eq!(git.run(&["write-tree"]).await.unwrap(), staged);
+        assert_eq!(
+            fs::read_to_string(repo.root.join("staged")).unwrap(),
+            "approved\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_line_endings_preserve_canonical_and_working_bytes() {
+        for autocrlf in [false, true] {
+            let repo = Repo::new().await;
+            if autocrlf {
+                Git::new(&repo.root)
+                    .run(&["config", "core.autocrlf", "true"])
+                    .await
+                    .unwrap();
+            } else {
+                fs::write(
+                    repo.root.join(".git/info/attributes"),
+                    "*.txt text eol=crlf\n",
+                )
+                .unwrap();
+            }
+            repo.add_files(&["feature.txt"]).await;
+            assert_eq!(
+                fs::read(repo.root.join("feature.txt")).unwrap(),
+                b"approved\r\n"
+            );
+            let (mut record, path) = repo.shared("owner").await;
+            assert!(record["excludedApproved"].is_null());
+            assert_eq!(fs::read(path.join("feature.txt")).unwrap(), b"approved\r\n");
+            fs::write(path.join("feature.txt"), "second\r\n").unwrap();
+            repo.review(&mut record).await;
+            repo.publish(&record).await.unwrap();
+            assert_eq!(
+                fs::read(repo.root.join("feature.txt")).unwrap(),
+                b"second\r\n"
+            );
+            fs::write(repo.root.join("feature.txt"), "second\n").unwrap();
+            let (record, _) = repo.shared("owner").await;
+            assert_eq!(record["excludedApproved"], json!(["feature.txt"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_checkout_conversion_fails_before_any_source_write() {
+        let repo = Repo::new().await;
+        fs::write(repo.root.join("local"), "private").unwrap();
+        fs::write(repo.root.join(".git/info/attributes"), "*.txt ident\n").unwrap();
+        let (mut record, path) = repo.shared("owner").await;
+        fs::write(path.join("new.txt"), "$Id$\n").unwrap();
+        fs::write(path.join("shared"), "agent").unwrap();
+        repo.review(&mut record).await;
+        assert_eq!(repo.publish(&record).await, Err(UNSAFE));
+        assert!(!repo.root.join("new.txt").exists());
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "original\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_staged_addition_preserves_index_until_the_user_commits() {
+        let repo = Repo::new().await;
+        repo.add_files(&["feature"]).await;
+        let git = Git::new(&repo.root);
+        git.run(&["add", "--", "feature"]).await.unwrap();
+        let staged = git.run(&["write-tree"]).await.unwrap();
+        let (mut record, path) = repo.shared("owner").await;
+        assert_eq!(
+            fs::read_to_string(path.join("feature")).unwrap(),
+            "approved\n"
+        );
+        fs::write(path.join("feature"), "next\n").unwrap();
+        repo.review(&mut record).await;
+        repo.publish(&record).await.unwrap();
+        assert_eq!(git.run(&["write-tree"]).await.unwrap(), staged);
+        let (record, path) = repo.shared("owner").await;
+        assert!(record["excludedApproved"].is_null());
+        assert_eq!(fs::read_to_string(path.join("feature")).unwrap(), "next\n");
+        git.run(&["commit", "-qm", "user commit"]).await.unwrap();
+        fs::write(repo.root.join("feature"), "tracked user change\n").unwrap();
+        let (record, path) = repo.shared("owner").await;
+        assert!(record["excludedApproved"].is_null());
+        assert_eq!(
+            fs::read_to_string(path.join("feature")).unwrap(),
+            "tracked user change\n"
+        );
+    }
+
     #[tokio::test]
     async fn selected_registered_branch_has_preview_and_never_removes_existing_copy() {
         let repo = Repo::new().await;
@@ -1178,9 +1497,10 @@ mod tests {
         let index = source.run(&["write-tree"]).await.unwrap();
         fs::write(repo.root.join("shared"), "local edit\n").unwrap();
 
-        let mut record = prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string())
-            .await
-            .unwrap();
+        let mut record =
+            prepare_shared(&repo.root, &repo.data, &Uuid::new_v4().to_string(), "room")
+                .await
+                .unwrap();
         let path = resume(&repo.root, &repo.data, &record).await.unwrap();
         assert_eq!(
             fs::read_to_string(path.join("shared")).unwrap(),

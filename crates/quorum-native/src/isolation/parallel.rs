@@ -3,7 +3,12 @@
 //! The source checkout and its staging area are never used as a merge buffer.
 use super::*;
 
-pub(crate) async fn prepare_shared(project: &Path, data: &Path, id: &str) -> Result<Value> {
+pub(crate) async fn prepare_shared(
+    project: &Path,
+    data: &Path,
+    id: &str,
+    room: &str,
+) -> Result<Value> {
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let git = Git::new(&root);
     let (branch, head) = git.checkout(false).await.inspect_err(|err| {
@@ -12,14 +17,20 @@ pub(crate) async fn prepare_shared(project: &Path, data: &Path, id: &str) -> Res
     let state = git.status(false).await.inspect_err(|err| {
         eprintln!("quorum-native isolation: prepare_shared failed at status: {err}");
     })?;
-    if state.is_empty() {
+    let (approved, omitted) = approved::baseline(git, data, &branch, &head, room, &state).await?;
+    if state.is_empty() && omitted.is_empty() {
         return prepare(project, data, id).await;
     }
-    // Existing untracked files are kept out of scratch checkouts. Never stage
-    // the user's index or introduce these snapshots into the branch history.
-    let baseline = tree_mode(&root, &head, true).await.inspect_err(|err| {
-        eprintln!("quorum-native isolation: prepare_shared failed at tree_mode: {err}");
-    })?;
+    // Only the room's reviewed additions can accompany tracked changes.
+    // Never stage the user's index or commit this snapshot to their branch.
+    let baseline = tree_mode(&root, &head, Some(&approved))
+        .await
+        .inspect_err(|err| {
+            eprintln!("quorum-native isolation: prepare_shared failed at tree_mode: {err}");
+        })?;
+    if approved::additions(git, &head, &baseline).await? != approved {
+        return Err(approved::CHANGED);
+    }
     let commit = git
         .run(&[
             "commit-tree",
@@ -39,6 +50,10 @@ pub(crate) async fn prepare_shared(project: &Path, data: &Path, id: &str) -> Res
             eprintln!("quorum-native isolation: prepare_shared failed at create: {err}");
         })?;
     record["sourceHead"] = json!(head);
+    record["approvalRoom"] = json!(room);
+    if !omitted.is_empty() {
+        record["excludedApproved"] = json!(omitted);
+    }
     record["preexisting"] = json!(state.split_terminator('\0').count());
     Ok(record)
 }
@@ -53,7 +68,13 @@ pub(crate) async fn fork(project: &Path, data: &Path, parent: &Value) -> Result<
     Ok(record)
 }
 
-async fn patch(path: &Path, base: &str, review: &str, apply: bool) -> Result<bool> {
+enum Patch<'a> {
+    Apply,
+    Verify,
+    Publish(&'a approved::Publication),
+}
+
+async fn patch(path: &Path, base: &str, review: &str, mode: Patch<'_>) -> Result<bool> {
     let git = Git::new(path);
     let (status, patch) = git
         .exec(
@@ -95,9 +116,13 @@ async fn patch(path: &Path, base: &str, review: &str, apply: bool) -> Result<boo
         .0
         == 0
     {
+        if matches!(mode, Patch::Publish(p) if p.changes() && !p.replay) {
+            return Err(approved::CHANGED);
+        }
         return Ok(true);
     }
-    if !apply
+    if matches!(mode, Patch::Verify)
+        || matches!(mode, Patch::Publish(p) if p.replay)
         || git
             .exec(&[flags.as_slice(), &["--check", "--", file]].concat(), None)
             .await?
@@ -105,6 +130,9 @@ async fn patch(path: &Path, base: &str, review: &str, apply: bool) -> Result<boo
             != 0
     {
         return Err(CONFLICT);
+    }
+    if let Patch::Publish(publication) = mode {
+        publication.begin()?;
     }
     git.run(&[flags.as_slice(), &["--", file]].concat())
         .await
@@ -114,6 +142,7 @@ async fn patch(path: &Path, base: &str, review: &str, apply: bool) -> Result<boo
 
 pub(super) async fn patch_source(
     project: &Path,
+    data: &Path,
     record: &Value,
     base: &str,
     review: &str,
@@ -123,7 +152,15 @@ pub(super) async fn patch_source(
     if branch != record["branch"] || head != record["sourceHead"] {
         return Err(CHANGED);
     }
-    let changed = patch(project, base, review, true).await?;
+    let changed = if let Some(room) = record["approvalRoom"].as_str() {
+        let publication = approved::Publication::check(git, data, room, record).await?;
+        let changed = patch(project, base, review, Patch::Publish(&publication)).await?;
+        publication.finish(git).await?;
+        changed
+    } else {
+        // Old worktrees have no room grant. They cannot issue new approvals.
+        patch(project, base, review, Patch::Apply).await?
+    };
     Ok(json!({"head":head,"changed":changed,"patched":true,"retained":true}))
 }
 
@@ -155,7 +192,7 @@ pub(crate) async fn combine(
     if current != git.oid(&format!("{base}^{{tree}}")).await? {
         return Err(CHANGED);
     }
-    patch(&path, &base, &merged, true).await?;
+    patch(&path, &base, &merged, Patch::Apply).await?;
     if tree(&path, string(parent, "base")?).await? != final_tree {
         return Err(CHANGED);
     }
@@ -206,5 +243,7 @@ pub(crate) async fn clean_fork(project: &Path, data: &Path, record: &Value) -> R
 }
 
 pub(super) async fn applied(project: &Path, base: &str, review: &str) -> Result<()> {
-    patch(project, base, review, false).await.map(|_| ())
+    patch(project, base, review, Patch::Verify)
+        .await
+        .map(|_| ())
 }

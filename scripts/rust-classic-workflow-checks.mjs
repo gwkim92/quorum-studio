@@ -493,7 +493,7 @@ const autoWork = {
     phase:'implement',scope:'workspace',dependsOn:[],computerUse:false}],
 };
 
-async function autoRoom(t, {edits = true} = {}) {
+async function providerRoom(t, edits) {
   const {home, projects, start} = fixture(t);
   const {root:workspace} = projects.find(project => project.edits === edits);
   const result = join(workspace, 'result.txt');
@@ -506,6 +506,46 @@ async function autoRoom(t, {edits = true} = {}) {
   const settings = {name,workspace,enabledAgents:['claude']};
   if (edits) Object.assign(settings, {fullAccess:true,allowTestShell:true,nativeConfirmAccess:id});
   await classic(path + '/settings', {body:settings});
+  return {classic, path, home, workspace, result};
+}
+
+test('classic /work gives only the direct writer the project delivery request, with or without a mention', async t => {
+  const {classic, path, home, workspace} = await providerRoom(t, true);
+  const workflows = join(workspace, '.github', 'workflows');
+  mkdirSync(workflows, {recursive:true});
+  writeFileSync(join(workflows, 'foo.yml'), 'name: WORKFLOW_BODY_MARKER\n');
+  for (const prefix of ['', '@클로 ']) {
+    const {mode, text} = composerRequest('/work ' + prefix + '프로젝트 절차에 따라 스테이징에 배포해 줘.', {room:{workspace}});
+    assert.equal(mode, 'work');
+    writeFileSync(join(home, 'calls'), '');
+    const {runId} = await classic(path + '/message', {body:{mode,text,computerUse:false},status:202});
+    const room = await finished(classic, path, runId);
+    assert.equal(room.run.taskIds.length, 1);
+    const [taskId] = room.run.taskIds;
+    assert.ok(taskId);
+    const task = room.tasks.find(item => item.id === taskId);
+    assert.equal(task.agent, 'claude');
+    assert.equal(task.status, 'done');
+    assert.ok(room.messages.some(m => m.runId === runId && m.reviewPassed === true));
+    const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(calls.map(c => c.stage), ['write','review']);
+    const [writer, reviewer] = calls;
+    assert.equal(writer.permission, 'bypassPermissions');
+    assert.equal(writer.tools, 'Read,Glob,Grep,Edit,Write,Bash');
+    assert.ok(writer.prompt.includes('.github/workflows/foo.yml'));
+    assert.ok(writer.prompt.includes(text));
+    assert.match(writer.prompt, /허용된 파이프라인/u);
+    assert.doesNotMatch(writer.prompt, /WORKFLOW_BODY_MARKER|푸시, 배포는 실행하지 마세요/u);
+    assert.equal(reviewer.permission, 'dontAsk');
+    assert.equal(reviewer.tools, 'Read,Glob,Grep');
+    assert.equal(reviewer.resumed, false);
+    assert.match(reviewer.prompt, /푸시, 배포는 실행하지 마세요/u);
+    assert.doesNotMatch(reviewer.prompt, /허용된 파이프라인/u);
+  }
+});
+
+async function autoRoom(t, {edits = true} = {}) {
+  const {classic, path, home, result} = await providerRoom(t, edits);
   return async (text, replies, {write, planSelection, mayEdit = edits && write !== false, expected = 'done'} = {}) => {
     writeFileSync(join(home, 'decisions'), JSON.stringify(replies));
     writeFileSync(join(home, 'calls'), '');
@@ -1254,4 +1294,45 @@ test('automatic plan approval requires an explicit subset of the current visible
   assert.deepEqual(room.tasks.map(task=>task.instruction),['Edit second']);
   assert.deepEqual(calls.map(c=>c.stage),['decide','write','review']);
   assert.equal(content,'original\nwritten\n');
+});
+
+test('team inspection reconciles only a scope conflict and never runs the post-edit command', async t => {
+  const {classic, path, home, workspace, result} = await providerRoom(t, true);
+  const plan = {message:'검토만 합니다.',tasks:[{agent:'claude',stepId:'audit',phase:'verify',scope:'workspace',
+    title:'결과 확인',instruction:'result.txt의 내용만 확인합니다.',dependsOn:[]}]};
+  const report = {message:'결과 확인. 외부 배포는 보류했습니다.',verdict:'BLOCKED',findings:[],
+    checks:[{id:'audit',status:'passed',evidence:'result.txt:1 original'}]};
+  const script = join(home, 'claude');
+  writeFileSync(script, '#!' + process.execPath + '\n' + `
+    const fs = require('node:fs');
+    const home = process.env.HOME;
+    if (process.argv.includes('auth')) { console.log('{"loggedIn":true}'); process.exit(0); }
+    const prompt = fs.readFileSync(0,'utf8');
+    const queue = JSON.parse(fs.readFileSync(home + '/queue','utf8'));
+    const reply = queue.shift();
+    fs.writeFileSync(home + '/queue', JSON.stringify(queue));
+    fs.appendFileSync(home + '/audit', JSON.stringify({prompt, tools:process.argv[process.argv.indexOf('--tools')+1]})+'\\n');
+    console.log(JSON.stringify({type:'result',structured_output:reply}));
+  `);
+  const id=path.split('/')[1];
+  await classic(path+'/settings', {body:{name:'자동 작업',workspace,enabledAgents:['claude'],verifyCommand:'npm test',nativeConfirmAccess:id,allowTestShell:true}});
+  async function turn(mode, replies, text) {
+    writeFileSync(join(home,'queue'),JSON.stringify(replies));
+    writeFileSync(join(home,'audit'),'');
+    const {runId}=await classic(path+'/message',{body:{mode,text},status:202});
+    const room=await finished(classic,path,runId);
+    const calls=readFileSync(join(home,'audit'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    assert.ok(calls.every(c=>!c.tools.includes('Edit')));
+    assert.equal(calls.length,replies.length);
+    assert.equal(readFileSync(result,'utf8'),'original\n');
+    return {room,calls};
+  }
+  const {room,calls}=await turn('team',[plan,report,{...report,verdict:'PASS',message:'검토 범위 확인 완료'}],'결과만 검토해 줘.');
+  assert.ok(room.messages.some(m=>m.runId===room.run.id && m.reviewPassed===true));
+  assert.match(calls[2].prompt,/scope_block/u);
+  assert.equal(room.verifyCommand,'npm test');
+  const retry=await turn('auto',[{...autoAnswer,action:'team',write:true},plan,plan],'협업해서 파일을 수정하고 확인해 줘.');
+  assert.equal(retry.room.run.awaitingReply,true);
+  assert.equal(retry.room.run.write,false);
+  assert.match(retry.calls[2].prompt,/직전 계획/u);
 });

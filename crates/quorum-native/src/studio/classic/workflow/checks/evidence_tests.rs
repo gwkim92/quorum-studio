@@ -335,12 +335,91 @@ fn review_prompt_separates_local_evidence_from_operational_caveats() {
     assert!(prompt.contains("failed 또는 not_run"));
     assert!(prompt.contains("not_run이 있어도 FIX"));
     assert!(prompt.contains("미실행 검사만 남았거나"));
+    assert!(prompt.contains("이번 단계에 포함되지 않은"));
+    assert!(prompt.contains("이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED"));
 }
 
 fn correction(text: &str, run: &Value, index: usize) -> Option<Value> {
     match review_outcome(text, run, index) {
         ReviewOutcome::Correct(detail) => Some(detail),
         _ => None,
+    }
+}
+
+#[test]
+fn read_only_scope_conflict_requires_one_explicit_reassessment_and_current_evidence() {
+    // A team can be allowed to edit while all assigned tasks are read-only.
+    let mut run = editing_run();
+    run["mode"] = json!("team");
+    run["steps"][0]["write"] = json!(false);
+    let blocked = json!({
+        "message":"종합 보고서를 확인했습니다. 운영 배포는 별도 승인 대기 중입니다.",
+        "verdict":"BLOCKED",
+        "checks":[{"id":"review","status":"passed","evidence":"report.md:12 조사 결과 확인"}],
+        "findings":[]
+    });
+    let raw = blocked.to_string();
+    assert_eq!(review_decision(&raw, &run, 1), None);
+    assert!(ReviewSpec::new(&run, &run["steps"][1]).accepts(&blocked));
+    let mut issue = correction(&raw, &run, 1).unwrap();
+    assert_eq!(issue["issue"], "scope_block");
+    assert_eq!(issue["report"], blocked);
+    issue["runId"] = run["id"].clone();
+    run["steps"][1]["reviewCorrection"] = issue;
+    let prompt = review_prompt(&run, &run["steps"][1]);
+    assert!(prompt.contains("읽기 전용으로 이번 단계의 완료 조건과 근거를 다시 대조"));
+    assert!(prompt.contains("not_run으로 정정하고 BLOCKED를 유지"));
+    assert!(!prompt.contains("원래 통과한 항목을 실패로 바꾸지 마세요"));
+    assert_eq!(review_decision(&raw, &run, 1), Some("BLOCKED"));
+    assert!(correction(&raw, &run, 1).is_none());
+
+    let mut pass = blocked.clone();
+    pass["verdict"] = json!("PASS");
+    pass["checks"][0]["evidence"] = json!("ok");
+    assert_eq!(review_decision(&pass.to_string(), &run, 1), None);
+    pass["checks"][0]["evidence"] = json!("report.md:12 분석 결과 5건 확인");
+    assert_eq!(review_decision(&pass.to_string(), &run, 1), Some("PASS"));
+    run["verifyCommand"] = json!("npm test");
+    assert_eq!(review_decision(&raw, &run, 1), Some("BLOCKED"));
+    assert_eq!(review_decision(&pass.to_string(), &run, 1), Some("BLOCKED"));
+}
+
+#[test]
+fn scope_reassessment_cannot_override_real_blocks_or_post_edit_reviews() {
+    let mut run = editing_run();
+    let mut report: Value = serde_json::from_str(PASSED).unwrap();
+    report["verdict"] = json!("BLOCKED");
+    assert_eq!(
+        review_decision(&report.to_string(), &run, 1),
+        Some("BLOCKED")
+    );
+    run["steps"][0]["write"] = json!(false);
+    report["checks"][0]["id"] = json!("review");
+    report["findings"] = json!([]);
+    let mut retry = run.clone();
+    retry["steps"][1]["reviewCorrection"] =
+        json!({"runId":"current","issue":"scope_block","report":report});
+    let mut pass = report.clone();
+    pass["verdict"] = json!("PASS");
+    for (field, value) in [
+        ("/checks/0/status", json!("not_run")),
+        ("/checks/0/status", json!("failed")),
+        (
+            "/findings",
+            json!([{"scope":"review","evidence":"report.md:12 누락"}]),
+        ),
+    ] {
+        let mut blocked = report.clone();
+        *blocked.pointer_mut(field).unwrap() = value;
+        for state in [&run, &retry] {
+            assert_eq!(
+                review_decision(&blocked.to_string(), state, 1),
+                Some("BLOCKED")
+            );
+        }
+        let mut forged = retry.clone();
+        forged["steps"][1]["reviewCorrection"]["report"] = blocked;
+        assert_eq!(review_decision(&pass.to_string(), &forged, 1), None);
     }
 }
 

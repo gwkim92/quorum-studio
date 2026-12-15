@@ -8,13 +8,15 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
+mod context;
+pub(crate) use context::project_context;
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
@@ -1999,67 +2001,24 @@ pub(super) fn catalog(root: &Path, skills: bool) -> Vec<Value> {
     out
 }
 
-fn instructions(root: &Path) -> Vec<Value> {
-    [
-        "AGENTS.md",
-        "CLAUDE.md",
-        "SOUL.md",
-        "MEMORY.md",
-        ".quorum/soul.md",
-        ".quorum/rules.md",
-        ".quorum/memory.md",
-    ]
-    .into_iter()
-    .filter_map(|name| {
-        let body = read_entry(root, name)?;
-        Some(json!({"path":name,"content":body.trim().chars().take(2500).collect::<String>()}))
-    })
-    .collect()
-}
+const INSTRUCTIONS: [&str; 7] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "SOUL.md",
+    "MEMORY.md",
+    ".quorum/soul.md",
+    ".quorum/rules.md",
+    ".quorum/memory.md",
+];
 
-pub(crate) fn project_context(root: &Path, skills: &Value, auto_memory: bool) -> String {
-    if require_project(root).is_err() {
-        return String::new();
-    }
-    let mut out = String::new();
-    if !rows(skills).is_empty() {
-        let available: HashMap<_, _> = catalog(root, true)
-            .into_iter()
-            .filter_map(|v| Some((v["name"].as_str()?.to_lowercase(), v)))
-            .collect();
-        for skill in rows(skills)
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|name| available.get(name))
-            .take(2)
-        {
-            if let Some(raw) = read_entry(root, skill["source"].as_str().unwrap_or_default()) {
-                out.push_str(&format!(
-                    "\n[{}]\n",
-                    skill["name"].as_str().unwrap_or_default()
-                ));
-                out.extend(header(&raw).1.chars().take(2200));
-            }
-        }
-    }
-    for item in instructions(root) {
-        let mut content = item["content"].as_str().unwrap_or_default().to_owned();
-        if !auto_memory && item["path"] == ".quorum/memory.md" {
-            while let Some((before, rest)) = content.split_once("<!-- quorum:auto-memory:start -->")
-            {
-                let after = rest
-                    .split_once("<!-- quorum:auto-memory:end -->")
-                    .map_or("", |(_, tail)| tail);
-                content = format!("{before}{after}");
-            }
-        }
-        out.push_str(&format!(
-            "\n[{}]\n{}",
-            item["path"].as_str().unwrap_or_default(),
-            content
-        ));
-    }
-    out.chars().take(7200).collect()
+fn instructions(root: &Path) -> Vec<Value> {
+    INSTRUCTIONS
+        .into_iter()
+        .filter_map(|name| {
+            let body = read_entry(root, name)?;
+            Some(json!({"path":name,"content":body.trim().chars().take(2500).collect::<String>()}))
+        })
+        .collect()
 }
 
 fn memory(root: Option<&Path>, r: &Value) -> Value {
