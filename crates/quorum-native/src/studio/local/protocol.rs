@@ -26,6 +26,7 @@ impl Decision {
         };
         self.actions.contains(&action)
             && v["message"].is_string()
+            && (action != "direct" || workflow::direct_proposal(v))
             && (action != "approve"
                 || v["planTaskIds"]
                     .as_array()
@@ -34,7 +35,7 @@ impl Decision {
             && v.get("write").is_none_or(|v| {
                 v == false
                     || v == true
-                        && matches!(action, "work" | "team" | "approve" | "resume")
+                        && matches!(action, "work" | "team" | "approve" | "resume" | "direct")
                         && self.may_edit
             })
     }
@@ -85,7 +86,7 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
         if !decision.may_edit {
             write["enum"] = json!([false]);
         }
-        tools.push(tool(DECIDE,"Submit one decision. For approve, enumerate each selected ID in planTaskIds, including when selecting all. Only workspace tasks can run.",vec!["action","message","write"],json!({
+        tools.push(tool(DECIDE,"Submit one decision. For approve, enumerate each selected ID in planTaskIds, including when selecting all. Only workspace tasks can run. When offered, direct requires a user-requested external action, write=true and tasks=[].",vec!["action","message","write"],json!({
             "action":{"type":"string","enum":decision.actions},"message":text,"tasks":{"type":"array","items":task},
             "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":agent,"question":text}}},
             "preset":{"type":"string","enum":["","general","review","architecture","redteam"]},

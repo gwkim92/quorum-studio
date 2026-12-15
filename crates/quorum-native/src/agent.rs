@@ -78,7 +78,9 @@ fn args(agent: &str, write: bool, options: &Options) -> Vec<&'static str> {
             "stream-json",
             "--include-partial-messages",
             "--tools",
-            if tests {
+            if options.classify_only {
+                ""
+            } else if tests {
                 "Read,Glob,Grep,Edit,Write,Bash"
             } else if write {
                 "Read,Glob,Grep,Edit,Write"
@@ -372,6 +374,26 @@ impl Link {
                 continue;
             }
             let row: Value = serde_json::from_slice(&line).map_err(|_| "INVALID_RESPONSE")?;
+            if self.options.classify_only
+                && ((row.get("method").is_some() && !row["id"].is_null())
+                    || row["params"]["update"]["sessionUpdate"] == "tool_call"
+                    || (row["method"] == "item/started"
+                        && matches!(
+                            row["params"]["item"]["type"].as_str(),
+                            Some(
+                                "fileChange"
+                                    | "imageView"
+                                    | "commandExecution"
+                                    | "mcpToolCall"
+                                    | "webSearch"
+                                    | "collabAgentToolCall"
+                                    | "dynamicToolCall"
+                                    | "subAgentActivity"
+                            )
+                        )))
+            {
+                return Err("PERMISSION_REQUIRED");
+            }
             if row.get("method").is_some() && !row["id"].is_null() {
                 if let Some(watch) = &self.options.watchdog {
                     watch.tool_started();
@@ -1317,6 +1339,7 @@ fn identifier(v: &Value) -> Result<String> {
 // matches the exact workspace, profile and permission scope first.
 #[derive(Clone, Default)]
 pub struct Options {
+    pub classify_only: bool,
     pub isolate_gh: bool,
     pub workspace_only: bool,
     pub full_access: bool,
@@ -1492,6 +1515,20 @@ async fn execute_once(
         mcp,
         profile,
     } = resources;
+    if options.classify_only
+        && (write
+            || mcp.is_some()
+            || options.local.is_some()
+            || options.gate.is_some()
+            || options.resume.is_some()
+            || !options.related_workspaces.is_empty()
+            || options.persist
+            || !options.workspace_only
+            || !options.isolate_gh
+            || !inputs.paths.is_empty())
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
     let mut cmd = command(agent)?;
     crate::profiles::apply(agent, profile, &mut cmd)?;
     if options.isolate_gh {

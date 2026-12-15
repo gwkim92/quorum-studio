@@ -1,7 +1,7 @@
 //! User-initiated Git actions. Keep process diagnostics, credentials and
 //! repository configuration out of the room, including on failed pushes.
 mod agent;
-pub(crate) use agent::{publish_topic, verify_topic};
+pub(crate) use agent::{publish_topic, push_topic, verify_topic};
 
 use super::{
     Call, Result, Value, code,

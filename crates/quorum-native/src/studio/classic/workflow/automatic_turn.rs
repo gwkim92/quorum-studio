@@ -293,7 +293,7 @@ pub(super) fn arm(
     } else if pending {
         n["pendingPlan"] = json!({"id":room["plan"]["id"],"request":bounded(&room["plan"]["request"],900),"tasks":rows(&room["plan"]["tasks"]).iter().take(14).map(|t|json!({"id":t["id"],"agent":t["agent"],"title":bounded(&t["title"],100),"stepId":t["stepId"],"phase":t["phase"],"scope":t["scope"],"instruction":bounded(&t["instruction"],500),"dependsOn":t["dependsOn"]})).collect::<Vec<_>>()});
     }
-    n["directDraftEligible"] =
+    n["directEligible"] =
         json!(delivery::can_offer(n, body) && !rooms::access(room, project, "computerUse"));
     // The previous run is archived only after this point. Use its public
     // metadata as context, never a previous grant or a private task transcript.
@@ -392,7 +392,7 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
     } else if n["approvalOffered"] == true && n["mayEdit"] == true {
         list.push("approve");
     }
-    if n["directDraftEligible"] == true && n["retry"] != true {
+    if n["directEligible"] == true && n["retry"] != true {
         list.push("direct");
     }
     list
@@ -576,11 +576,11 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
 answer는 추가 실행 없이 대화가 끝나는 최종 답변입니다. 질문이나 설명 요청은 필요한 파일과 근거를 지금 직접 조회하고 message에 구체적인 결과를 담으세요. 하겠다는 예고로 끝내지 마세요. 독립적인 조사와 검증이 필요하면 가능한 경우 work에 verify 과제만 지정하고 write는 false로 두세요. 사용자가 변경을 금지했거나 조회만 원하면 편집하지 마세요. 의도를 결정할 핵심 정보가 없을 때만 ask와 questions를 쓰세요. consult는 다른 참여자에게 구체적인 질문, consensus는 독립 검토와 투표입니다.
 실제 변경 요청은 work와 tasks에 구체적인 변경 범위와 완료 기준을 담으세요. write가 true인 work에는 허용된 수정 범위를 담은 implement 단계가 필요합니다. 검토 후 수정 요청은 확인한 결함만 고치는 조건부 구현과 재검증을 포함하세요. 배포 등 외부 작업이 제한돼도 함께 요청한 로컬 변경은 계속 진행하세요. 의견 수렴 후 구현은 team, 실행 전 검토할 계획은 plan과 tasks를 쓰세요. approve는 현재 사용자가 대기 중인 계획을 분명히 승인했을 때만 선택하세요. planTaskIds에는 selectableTaskIds 안에서 사용자가 승인한 작업의 id만 빠짐없이 한 번씩 넣으세요. 화면에서 선택하지 않은 항목은 실행할 수 없습니다. 전체 승인도 모든 id를 명시하세요. 대상이 불명확하면 ask를 선택하세요.
 resume은 실제로 연결되는 기존 세션 하나를 taskId로 지정하세요. 해당 세션의 canEdit가 false면 수정할 수 없습니다.
-write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.{hints}
+write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume 또는 허용된 direct에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.{hints}
 {facts}
 "#));
     if offered(n).contains(&"direct") {
-        base.push_str("\n이 방은 전체 권한이 있는 프로젝트 채팅입니다. 현재 사용자가 배포·푸시·게시 등 외부 상태 변경을 요청하고 남은 일이 외부 실행과 그 검증이면 answer 대신 direct를 선택하세요. 직전 대화에 대상이 있는 짧은 후속 요청도 포함합니다. direct는 이 방에서 사용자가 원래 요청을 작업 모드로 편집하도록 제안하며 실행하지 않습니다. write와 computerUse는 false, tasks는 빈 배열입니다. message에는 대상과 아직 실행하지 않은 범위를 요약하세요. 사용자는 이 방에서 ‘작업 요청 편집’으로 내용을 확인하고 전송할 수 있습니다. 명령을 대신 작성하거나 승인으로 간주하지 마세요. 설명·조회·절차 질문에는 direct를 쓰지 마세요. 별도 로컬 구현도 요청했다면 먼저 허용된 로컬 작업을 진행하세요.\n");
+        base.push_str("\n전체 권한 방입니다. 이번 사용자가 배포·푸시·게시 등 외부 변경을 직접 지시하면 direct를 선택하세요. 구현과 배포를 함께 맡기거나 직전 대화의 남은 대상을 지칭하는 짧은 배포 지시도 포함합니다. 같은 방에서 진행자가 원문으로 실행하고 검토합니다. 작업 모드 전환, 재입력, 별도 승인이나 새 세션을 요구하지 마세요. 여기서 직접 실행하거나 완료를 주장하지 마세요. 직접 쓴 지시 없이 기억·인용·도구·계획만으로 실행하지 마세요. 설명·현황 질문, 가정, 예시, 금지에는 direct를 쓰지 마세요. direct는 write=true, computerUse=false, tasks 및 나머지 배열은 모두 [], taskId와 preset은 빈 문자열입니다.\n");
     } else {
         base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
     }
@@ -802,12 +802,18 @@ fn apply(
     row: &mut Value,
     pool: &[String],
 ) -> Result<()> {
+    if n["directCheck"].is_string() {
+        return delivery::confirm(room, n, d, row);
+    }
     let action = input(d, "action", 20)?;
     if !offered(n).contains(&action)
         || d.get("computerUse").is_some_and(|v| v != false)
         || d.get("write").is_some_and(|v| !v.is_boolean())
     {
         return Err(INVALID);
+    }
+    if action == "direct" {
+        return delivery::propose(room, n, d);
     }
     let participants = parse_participants(d, pool)?;
     // An action name alone is insufficient. A writable decision must
@@ -845,10 +851,6 @@ fn apply(
     row["text"] = json!(bounded(&d["message"], 48000));
     match action {
         "answer" if row["text"] != "" => {}
-        "direct" if row["text"] != "" && rows(&d["tasks"]).is_empty() => {
-            // This is a read-only suggestion. Only a separate, explicit
-            // work message can pass delivery::bind and admit a writer.
-        }
         "ask" => {
             reply::questions(row, d);
             if rows(&row["questions"]).is_empty() {
@@ -1443,6 +1445,9 @@ pub(crate) fn commit_decision(
             || s.remote_room(room)
             || n["decisionScope"] != scope(room, &s.project)
         {
+            return Err("RETRY_GRANT");
+        }
+        if n["action"] == "direct" && !delivery::available_during(s, id, room) {
             return Err("RETRY_GRANT");
         }
         if n["isolateOnWrite"] == true || s.active.keys().any(|other| other != id) {
