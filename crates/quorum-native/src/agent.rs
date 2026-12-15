@@ -183,11 +183,44 @@ enum CommandReply {
     Denied(&'static str),
 }
 
+fn valid_mcp_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+}
+
 impl Link {
     fn close_retry_window(&self) {
         if let Some(watch) = &self.options.watchdog {
             watch.close_retry_window();
         }
+    }
+    fn acp_call_mcp_tool(&self, call: &Value) -> bool {
+        if call["name"] != "call_mcp_tool" {
+            return false;
+        }
+        let (Some(server), Some(tool)) = (
+            call["rawInput"]["ServerName"].as_str(),
+            call["rawInput"]["ToolName"].as_str(),
+        ) else {
+            return false;
+        };
+        if !valid_mcp_tool_name(tool) || !self.selected.iter().any(|name| name == server) {
+            return false;
+        }
+        if let Some(args) = call["args"].as_object() {
+            if args
+                .get("ServerName")
+                .is_some_and(|v| v.as_str() != Some(server))
+                || args
+                    .get("ToolName")
+                    .is_some_and(|v| v.as_str() != Some(tool))
+            {
+                return false;
+            }
+        }
+        true
     }
     // This permission merely lets the CLI contact its private relay. The
     // relay authorizes the actual tool name from tools/call, even if it
@@ -215,25 +248,26 @@ impl Link {
             {
                 Some(json!({"id":id,"result":{"action":"accept","content":{},"_meta":null}}))
             }
-            "session/request_permission"
-                if self.acp
-                    && params["sessionId"] == session
-                    && params["toolCall"]["kind"] == "other" =>
-            {
-                let call = params["toolCall"]["title"]
-                    .as_str()?
-                    .strip_prefix("Run mcp_")?;
-                let allowed = self.selected.iter().any(|name| {
-                    [name.clone(), name.replace('-', "_")].iter().any(|s| {
-                        call.strip_prefix(&format!("{s}_")).is_some_and(|n| {
-                            !n.is_empty()
-                                && n.bytes()
-                                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-                        })
-                    })
-                });
+            "session/request_permission" if self.acp && params["sessionId"] == session => {
+                let call = &params["toolCall"];
+                let legacy = call["kind"] == "other"
+                    && call["title"]
+                        .as_str()
+                        .and_then(|t| t.strip_prefix("Run mcp_"))
+                        .is_some_and(|rest| {
+                            self.selected.iter().any(|name| {
+                                [name.clone(), name.replace('-', "_")].iter().any(|s| {
+                                    rest.strip_prefix(&format!("{s}_"))
+                                        .is_some_and(valid_mcp_tool_name)
+                                })
+                            })
+                        });
+                let direct = matches!(call["kind"].as_str(), Some("execute" | "other"))
+                    && self.acp_call_mcp_tool(call);
                 let option = anti_edit::once(params, "allow_once")?;
-                allowed.then(||json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}}))
+                (legacy || direct).then(
+                    || json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}}),
+                )
             }
             _ => None,
         }
@@ -411,6 +445,19 @@ impl Link {
                                 })
                                 .unwrap_or_default()
                         });
+                        if let Some(reason) = command_reason {
+                            let mut keys = call["rawInput"]
+                                .as_object()
+                                .map(|o| o.keys().map(String::as_str).collect::<Vec<_>>())
+                                .unwrap_or_default();
+                            keys.sort_unstable();
+                            eprintln!(
+                                "quorum-native agent: acp permission denied reason={reason} name={} kind={} keys={}",
+                                call["name"].as_str().unwrap_or(""),
+                                call["kind"].as_str().unwrap_or(""),
+                                keys.join(",")
+                            );
+                        }
                         gate.trace("failed", label, detail);
                     }
                     // The rejection has already been sent. A recognized shell
@@ -2336,5 +2383,96 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
         let flags = args("claude", true, &permit);
         assert!(flags.contains(&"bypassPermissions"));
         assert!(flags.iter().any(|s| s.ends_with(",Bash")));
+    }
+
+    #[tokio::test]
+    async fn anti_call_mcp_tool_permission_honors_selected_servers() {
+        let allow_req = json!({
+            "method": "session/request_permission",
+            "id": 99,
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {
+                    "kind": "execute",
+                    "name": "call_mcp_tool",
+                    "title": "MCP Tool quorum_run_command",
+                    "args": {"ServerName": "quorum_local", "ToolName": "quorum_run_command", "Arguments": {"command": "echo hi"}},
+                    "rawInput": {"ServerName": "quorum_local", "ToolName": "quorum_run_command", "Arguments": {"command": "echo hi"}}
+                },
+                "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
+            }
+        });
+        let legacy_req = json!({
+            "method": "session/request_permission",
+            "id": 99,
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"kind": "other", "title": "Run mcp_quorum_local_quorum_run_command"},
+                "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
+            }
+        });
+        for req in [allow_req, legacy_req] {
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n{}",
+                sq(req),
+                reply(3, "s1", Some("ok"))
+            );
+            let (result, requests, _) =
+                scripted_link("anti", true, &script, Options::default(), |link| {
+                    link.selected = vec!["quorum_local".into()];
+                })
+                .await;
+            assert_eq!(result.as_deref(), Ok("ok"));
+            assert_eq!(
+                requests.last().unwrap()["result"]["outcome"]["optionId"],
+                "yes"
+            );
+        }
+
+        let denied_cases = [
+            json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "rawInput": {"ServerName": "unselected_mcp", "ToolName": "quorum_run_command"}
+            }),
+            json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "rawInput": {"ServerName": "quorum_local", "ToolName": "bad/tool"}
+            }),
+            json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "other", "ToolName": "quorum_run_command"},
+                "rawInput": {"ServerName": "quorum_local", "ToolName": "quorum_run_command"}
+            }),
+            json!({
+                "kind": "execute",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "quorum_local", "ToolName": "other_tool"},
+                "rawInput": {"ServerName": "quorum_local", "ToolName": "quorum_run_command"}
+            }),
+        ];
+        for tool_call in denied_cases {
+            let req = json!({
+                "method": "session/request_permission",
+                "id": 99,
+                "params": {
+                    "sessionId": "s1",
+                    "toolCall": tool_call,
+                    "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
+                }
+            });
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n{}",
+                sq(req),
+                reply(3, "s1", Some("ok"))
+            );
+            let (result, _, _) = scripted_link("anti", true, &script, Options::default(), |link| {
+                link.selected = vec!["quorum_local".into()];
+            })
+            .await;
+            assert_eq!(result, Err("PERMISSION_REQUIRED"));
+        }
     }
 }

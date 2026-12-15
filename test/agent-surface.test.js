@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  antigravityCommand, antigravityCommandCwd, antigravityUnknownCommand, claudeArgs, claudeMcpConfig, codexConfigArgs, codexMcpSecretEnv, runProvider,
+  antigravityCommand, antigravityCommandCwd, antigravityMcpCall, antigravityUnknownCommand, claudeArgs, claudeMcpConfig, codexConfigArgs, codexMcpSecretEnv, runProvider,
 } from '../lib/providers.js';
 import { analyzeServerRunner, openProjectMcpApprovals } from '../lib/project-mcp-approval.js';
 import { opaqueShape } from '../public/project-mcp-ui.js';
@@ -403,4 +403,50 @@ test('approval card explains configs Quorum cannot check', () => {
   assert.equal(shape.title, '이 명령은 작업 폴더의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.');
   assert.deepEqual(shape.items, ['tool: 패키지 스크립트 실행 (package.json의 명령) · 셸에 문자열로 넘긴 명령']);
   assert.match(shape.note, /믿을 수 있을 때만 연결하세요/u);
+});
+
+test('antigravityMcpCall recognizes agy call_mcp_tool and validates server, tool, and args', () => {
+  const servers = [{ name: 'quorum_local' }, { name: 'docs' }];
+  assert.deepEqual(
+    antigravityMcpCall({
+      kind: 'execute',
+      name: 'call_mcp_tool',
+      title: 'MCP Tool quorum_run_command',
+      args: { ServerName: 'quorum_local', ToolName: 'quorum_run_command', Arguments: { command: 'ls' } },
+      rawInput: { ServerName: 'quorum_local', ToolName: 'quorum_run_command', Arguments: { command: 'ls' } },
+    }, servers),
+    { server: 'quorum_local', tool: 'quorum_run_command', toolId: 'quorum_run_command' },
+  );
+  assert.deepEqual(
+    antigravityMcpCall({
+      kind: 'other',
+      title: 'Run mcp_docs_search',
+    }, servers),
+    { server: 'docs', tool: 'search', toolId: 'search' },
+  );
+  assert.equal(
+    antigravityMcpCall({
+      kind: 'execute',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'unknown_server', ToolName: 'quorum_run_command' },
+    }, servers),
+    null,
+  );
+  assert.equal(
+    antigravityMcpCall({
+      kind: 'execute',
+      name: 'call_mcp_tool',
+      args: { ServerName: 'docs', ToolName: 'quorum_run_command' },
+      rawInput: { ServerName: 'quorum_local', ToolName: 'quorum_run_command' },
+    }, servers),
+    null,
+  );
+  assert.equal(
+    antigravityMcpCall({
+      kind: 'execute',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'quorum_local', ToolName: 'bad/tool' },
+    }, servers),
+    null,
+  );
 });
