@@ -639,6 +639,13 @@ fn record_review(row: &mut Value, report: &Value) {
     for (source, target) in [("checks", "nativeChecks"), ("findings", "nativeFindings")] {
         if report[source].is_array() {
             row[target] = report[source].clone();
+            if source == "checks" {
+                for check in row[target].as_array_mut().into_iter().flatten() {
+                    if let Some(fields) = check.as_object_mut() {
+                        fields.shift_remove("verificationId");
+                    }
+                }
+            }
         }
     }
 }

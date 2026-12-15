@@ -35,12 +35,12 @@ pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
-#[cfg(test)]
-pub(crate) use checks::review_decision;
 pub(crate) use checks::{
-    ReviewOutcome, ReviewSpec, hooks, link_repair, project_hooks, quality_repair, review_diff,
-    review_outcome, review_prompt,
+    ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks, quality_repair,
+    review_diff, review_prompt, verified_outcome,
 };
+#[cfg(test)]
+pub(crate) use checks::{review_decision, review_outcome};
 pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error, review_schema};
 
 const INVALID: &str = "INVALID_INPUT";

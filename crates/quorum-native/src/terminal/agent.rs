@@ -1,6 +1,8 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
+mod database;
 mod syntax;
+mod test_report;
 mod verification;
 use super::*;
 use crate::studio::classic::{
@@ -572,16 +574,53 @@ pub(crate) fn is_read_only_verify_command(command: &str) -> bool {
     command == parts.join(" ") && safe_verify_git(&parts)
 }
 
-async fn read_bounded(mut stream: impl AsyncRead + Unpin) -> (Vec<u8>, bool) {
+// The database and structured results are available only for already
+// permitted local test commands. Neither option grants command access.
+pub(crate) fn review_check(command: &str) -> bool {
+    checked(command, 300).is_ok()
+        && !denied_command(command)
+        && !command.starts_with("git ")
+        && (is_read_only_verify_command(command)
+            || verification::checksum_path(command).is_ok_and(|p| p.is_some())
+            || syntax::requested(command))
+}
+
+pub(crate) fn review_test(command: &str) -> bool {
+    if !is_read_only_verify_command(command) {
+        return false;
+    }
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", name, ..] => {
+            *name == "test" || name.starts_with("test:")
+        }
+        [
+            "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "go" | "swift" | "gradle" | "mvn" | "make"
+            | "just",
+            "test",
+            ..,
+        ]
+        | ["node", "--test", ..]
+        | ["pytest" | "jest" | "vitest", ..]
+        | ["python" | "python3", "-m", "pytest" | "unittest", ..]
+        | ["npx", "vitest" | "jest", ..] => true,
+        _ => false,
+    }
+}
+
+async fn read_bounded(mut stream: impl AsyncRead + Unpin, limit: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
     let mut buf = [0u8; 4096];
-    while let Ok(n) = stream.read(&mut buf).await {
+    loop {
+        let Ok(n) = stream.read(&mut buf).await else {
+            return (out, true);
+        };
         if n == 0 {
             break;
         }
-        if out.len() < OUTPUT_BYTES {
-            let take = n.min(OUTPUT_BYTES - out.len());
+        if out.len() < limit {
+            let take = n.min(limit - out.len());
             out.extend_from_slice(&buf[..take]);
             if take < n {
                 truncated = true;
@@ -607,12 +646,17 @@ fn scrub_output(bytes: &[u8]) -> String {
         .join("\n")
 }
 
+struct TestRun {
+    database: Option<database::Database>,
+}
+
 async fn run_read_only_verify(
     project: &Path,
     command: &str,
     check: Check,
     mut stop: watch::Receiver<bool>,
     seconds: u64,
+    test: Option<&TestRun>,
 ) -> Result<Value> {
     if *stop.borrow() {
         return Err("STOPPED");
@@ -670,6 +714,28 @@ async fn run_read_only_verify(
         }
         cmd.env("RUSTUP_AUTO_INSTALL", "0");
     }
+    let db = test.and_then(|run| run.database.as_ref());
+    if let Some(db) = db {
+        db.apply(&mut cmd);
+    }
+    // Keep output independent of the installed Node version and TTY.
+    let mut tap_args;
+    let args = if test.is_some()
+        && tool == "node"
+        && args.first().is_some_and(|a| a == "--test")
+        && !args
+            .iter()
+            .any(|a| a == "--test-reporter" || a.starts_with("--test-reporter="))
+    {
+        tap_args = args.to_vec();
+        tap_args.insert(1, "--test-reporter=tap".into());
+        &tap_args
+    } else {
+        args
+    };
+    if *stop.borrow() {
+        return Err("STOPPED");
+    }
     let start = Instant::now();
     let child::AgentChild {
         stdin,
@@ -678,8 +744,14 @@ async fn run_read_only_verify(
         mut guard,
     } = child::spawn_command(cmd, args, cwd).map_err(|_| "CLI_START")?;
     drop(stdin);
-    let out_task = tokio::spawn(read_bounded(stdout));
-    let err_task = tokio::spawn(read_bounded(stderr));
+    let parse_tests = test.is_some();
+    let limit = if parse_tests {
+        2 * 1024 * 1024
+    } else {
+        OUTPUT_BYTES
+    };
+    let out_task = tokio::spawn(read_bounded(stdout, limit));
+    let err_task = tokio::spawn(read_bounded(stderr, OUTPUT_BYTES));
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => Err("STOPPED"),
@@ -688,17 +760,38 @@ async fn run_read_only_verify(
             .and_then(|v| v.map_err(|_| "CLI_EXIT")),
     };
     guard.stop().await.map_err(|_| "CLEANUP")?;
+    let (mut stdout_bytes, out_cut) = timeout(Duration::from_secs(2), out_task)
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or_else(|| (Vec::new(), true));
+    let (mut stderr_bytes, err_cut) = timeout(Duration::from_secs(2), err_task)
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or_else(|| (Vec::new(), true));
+    if let Some(db) = db {
+        db.redact(&mut stdout_bytes);
+        db.redact(&mut stderr_bytes);
+    }
     let outcome = outcome?;
-    let (stdout_bytes, out_cut) = timeout(Duration::from_secs(2), out_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_default();
-    let (stderr_bytes, err_cut) = timeout(Duration::from_secs(2), err_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_default();
+    // Parse before truncating the public preview. Raw names never leave
+    // the host and cannot be replaced by the agent's description.
+    let report = parse_tests.then(|| {
+        let raw = String::from_utf8_lossy(&stdout_bytes);
+        if out_cut || err_cut {
+            return json!({"format":"incomplete"});
+        }
+        test_report::parse(&raw).unwrap_or_else(|| {
+            if test_report::looks_like_report(&raw) {
+                json!({"format":"incomplete"})
+            } else {
+                Value::Null
+            }
+        })
+    });
+    let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
+    stdout_bytes.truncate(OUTPUT_BYTES);
     let (stdout, stderr) = match check {
         Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
         Check::ListFiles(_) => (
@@ -707,7 +800,7 @@ async fn run_read_only_verify(
         ),
         Check::Syntax { .. } => syntax::output(&stdout_bytes, &stderr_bytes, outcome.code()),
     };
-    Ok(json!({
+    let mut result = json!({
         "ok": outcome.success(),
         "command": command,
         "cwd": project,
@@ -716,7 +809,11 @@ async fn run_read_only_verify(
         "truncated": out_cut || err_cut,
         "stdout": stdout,
         "stderr": stderr,
-    }))
+    });
+    if let Some(report) = report {
+        result["_testExecution"] = report;
+    }
+    Ok(result)
 }
 
 fn reserved(port: u16) -> bool {
@@ -792,6 +889,12 @@ impl Terminal {
             CommandScope::ReadOnlyVerify | CommandScope::ChecksOnly
         );
         let command = args["command"].as_str().unwrap_or_default();
+        let review_test = scope == CommandScope::ReadOnlyVerify
+            && name == "quorum_run_command"
+            && review_test(command);
+        if args.get("testDatabase").is_some() && !review_test {
+            return Err("PERMISSION_REQUIRED");
+        }
         if restricted || requested_cwd.is_some() || command.trim_start().starts_with("git -C") {
             if name != "quorum_run_command" {
                 return Err("PERMISSION_REQUIRED");
@@ -866,12 +969,35 @@ impl Terminal {
                     verification::static_check_argv(project, base.as_deref(), command).await?,
                 )
             };
-            // Git inspection and manifest validation can yield. Re-read the
+            let test = if review_test && target == project {
+                let database = match args.get("testDatabase") {
+                    Some(spec) => Some(database::prepare(spec, project, lifetime.clone()).await?),
+                    None => None,
+                };
+                Some(TestRun { database })
+            } else {
+                None
+            };
+            // Database preparation and manifest validation can yield. Re-read the
             // live room, scope and directory grant just before spawning.
             gate.trace("executing", "검증 명령", command);
-            ensure_current()?;
-            let mut result =
-                run_read_only_verify(&target, command, check, lifetime.clone(), seconds).await?;
+            let executed = async {
+                ensure_current()?;
+                run_read_only_verify(
+                    &target,
+                    command,
+                    check,
+                    lifetime.clone(),
+                    seconds,
+                    test.as_ref(),
+                )
+                .await
+            }
+            .await;
+            if let Some(db) = test.and_then(|run| run.database) {
+                db.close().await?;
+            }
+            let mut result = executed?;
             ensure_current()?;
             if scope == CommandScope::ChecksOnly && !effective.starts_with("git ") {
                 if let Some(row) = result.as_object_mut() {

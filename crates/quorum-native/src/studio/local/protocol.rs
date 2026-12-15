@@ -159,6 +159,7 @@ pub(crate) struct Reports {
     state: Arc<Mutex<State>>,
     decision: Option<Decision>,
     review: Option<ReviewSpec>,
+    pub(crate) proofs: workflow::ReviewProofs,
 }
 impl Reports {
     pub(super) fn new(run: Option<&Value>) -> Self {

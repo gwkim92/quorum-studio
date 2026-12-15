@@ -29,13 +29,14 @@ pub(super) fn resolve_command_cwd(
     let candidate = base.join(path);
     // Stored paths are canonical. Compare the lexical path as well, so that
     // a symlink into a different checkout cannot silently change the scope.
+    let canonical = candidate.canonicalize().map_err(|_| DENIED)?;
     if !(candidate.starts_with(base) || related.contains(&candidate))
         || !candidate.is_dir()
-        || candidate.canonicalize().as_ref().ok() != Some(&candidate)
+        || canonical != candidate
     {
         return Err(DENIED);
     }
-    Ok(candidate)
+    Ok(canonical)
 }
 
 pub(super) fn split_git_c(command: &str) -> Option<(&str, String)> {
@@ -502,7 +503,7 @@ mod tests {
                 );
             }
             let result =
-                run_read_only_verify(&root, &command, Check::Command(argv), rx.clone(), 10)
+                run_read_only_verify(&root, &command, Check::Command(argv), rx.clone(), 10, None)
                     .await
                     .unwrap();
             if matches!(alias, "verify:write" | "verify:spawn") {

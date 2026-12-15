@@ -137,13 +137,16 @@ impl Local {
         if !(shell || deciding || reviewing || direct || write && reply.is_some()) {
             return Ok(None);
         }
-        let reports = if deciding {
+        let mut reports = if deciding {
             Reports::new(Some(run))
         } else if reviewing {
             Reports::for_review(run, &run["steps"][index])
         } else {
             Reports::default()
         };
+        if review_shell && run["requiresEdit"] == true {
+            reports.proofs = workflow::ReviewProofs::new(run, &run["steps"][index]);
+        }
         Ok(Some(Self {
             app: app.clone(),
             delivery: None,
@@ -198,6 +201,9 @@ impl Local {
                 "\n자동 모드에서는 테스트·빌드·타입 검사와 읽기 전용 Git 조회, 허용된 정적 검사만 실행하세요. 일반 파일 읽기와 검색은 내장 읽기/검색 도구를 사용하세요.",
             );
         }
+        if !self.reports.proofs.ids.is_empty() {
+            prompt.push_str("\nquorum_run_command로 테스트를 실행할 때 checkId에 필수 검사 ID를 지정하세요. 하나뿐이면 생략할 수 있습니다. 건너뛴 테스트가 있으면 프로젝트의 테스트 설정과 실행 조건을 확인하고 동일한 명령으로 다시 검증하세요. PostgreSQL이 필요하면 testDatabase에 engine=postgres, 설치된 major, 프로젝트의 테스트 포트 변수 portVariable, 필요한 roles 배열을 지정하세요. 각 역할은 name, login, connectionLimit을 포함합니다. 호스트는 명령마다 임시 DB를 만들고 PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD를 설정한 뒤 폐기합니다. 기존 DB나 운영 자격 증명을 사용하지 마세요.");
+        }
         if self.review_shell || self.workspace_only && self.shell {
             prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)만 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
         }
@@ -227,6 +233,25 @@ impl Local {
                         "Run a read-only Git inspection or a workspace check. For a SHA-256 digest use shasum -a 256 FILE or sha256sum FILE (one regular workspace file up to 8 MiB). In a linked repository, cwd permits only read-only Git and supported static checks. git -C selects a linked repository for Git only."
                     );
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
+                    if !self.reports.proofs.ids.is_empty() {
+                        let properties = &mut check["inputSchema"]["properties"];
+                        properties["checkId"] = json!({"type":"string","enum": self.reports.proofs.ids,
+                            "description":"Required for test commands when multiple check IDs are assigned."});
+                        properties["testDatabase"] = json!({
+                            "type":"object","additionalProperties":false,
+                            "description":"Disposable local PostgreSQL for this test only. Use PGPORT or a project test port variable and unprivileged fixture roles.",
+                            "required":["engine","major","portVariable","roles"],"properties":{
+                                "engine":{"type":"string","enum":["postgres"]},
+                                "major":{"type":"integer","minimum":10,"maximum":99},
+                                "portVariable":{"type":"string"},
+                                "roles":{"type":"array","items":{"type":"object","additionalProperties":false,
+                                    "required":["name","login","connectionLimit"],"properties":{
+                                        "name":{"type":"string"},"login":{"type":"boolean"},
+                                        "connectionLimit":{"type":"integer"}
+                                    }}}
+                            }
+                        });
+                    }
                     check["annotations"] = json!({
                         "readOnlyHint": true,
                         "destructiveHint": false,
@@ -347,9 +372,28 @@ impl Local {
                 .iter()
                 .any(|t| t["name"] == name)
         {
-            terminal
+            let proofs = &self.reports.proofs;
+            let target = proofs.target(args, &self.project)?;
+            if target.is_none() && args.get("testDatabase").is_some() {
+                return Err("PERMISSION_REQUIRED");
+            }
+            let before = if target.is_some() {
+                crate::undo::verification_stamp(&self.project).await.ok()
+            } else {
+                None
+            };
+            let mut result = terminal
                 .agent_call(&self.app, room, self.index, &self.project, name, args)
-                .await?
+                .await?;
+            let report = result
+                .as_object_mut()
+                .and_then(|o| o.remove("_testExecution"));
+            if let Some(check) = target {
+                let report = report.unwrap_or_else(|| json!({"format":"command"}));
+                let after = crate::undo::verification_stamp(&self.project).await.ok();
+                proofs.record(check, before, after, &mut result, report)?;
+            }
+            result
         } else if (self.reports.deciding() || self.reports.reviewing() || self.direct)
             && protocol::allowed(self.reports.deciding(), self.reports.reviewing(), name)
         {
