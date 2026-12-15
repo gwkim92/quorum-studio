@@ -1694,3 +1694,163 @@ fn coordinator_failover_unavailable_cli_and_single_healthy_peer_lifecycle() {
     assert!(n_rec["temporaryCoordinator"].is_null());
     assert_eq!(n_rec["steps"][0]["agent"], json!("codex"));
 }
+
+#[test]
+fn chat_temporary_roles_and_explicit_participants_scope_cross_review_without_mutating_room_roles() {
+    let data = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), proj.path(), true, None).unwrap();
+    let project = app.lock().unwrap().project();
+    let mut s = app.lock().unwrap();
+
+    let make_room = || {
+        json!({
+            "id": "r-temp",
+            "name": "임시 역할 테스트",
+            "coordinator": "codex",
+            "workspace": project,
+            "enabledAgents": ["codex", "claude", "anti"],
+            "agentRoles": {"codex": "백엔드", "claude": "아키텍처", "anti": "프론트엔드"},
+            "autoReview": true,
+            "messages": [],
+            "history": [],
+            "tasks": []
+        })
+    };
+
+    // 1. Natural-language consensus with explicit participants=["codex","anti"] and temporaryRoles
+    //    excludes claude, keeps room.agentRoles intact, and injects temporary roles into prompts.
+    let mut r1 = make_room();
+    let body1 =
+        json!({"text": "코덱스와 안티에게 임시 역할 부여해서 교차 리뷰 진행해", "mode": "auto"});
+    let mut n1 = prepare(&r1, &body1, true, &project).unwrap();
+    automatic_turn::arm(&r1, &mut n1, &body1, true, &project).unwrap();
+    n1["id"] = json!("run-temp-consensus");
+    n1["status"] = json!("running");
+    n1["profiles"] = json!({"codex": "p-codex", "claude": "p-claude", "anti": "p-anti"});
+    r1["nativeRun"] = n1;
+    s.data["rooms"] = json!([r1]);
+    let rev = projects::admission(&s.data, "r-temp", &project, true).unwrap()["brief"]["revision"]
+        .clone();
+    s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev.clone();
+
+    let consensus_decision = json!({
+        "action": "consensus",
+        "preset": "review",
+        "write": false,
+        "message": "코덱스와 안티만 임시 역할로 교차 리뷰를 진행합니다.",
+        "participants": ["codex", "anti"],
+        "temporaryRoles": [
+            {"agent": "codex", "role": "보안 코드 감사"},
+            {"agent": "anti", "role": "UI 회귀 감사"}
+        ]
+    })
+    .to_string();
+    automatic_turn::commit_decision(&mut s, "r-temp", 0, &consensus_decision, None).unwrap();
+
+    let committed1 = s.data["rooms"][0]["nativeRun"].clone();
+    assert_eq!(committed1["mode"], json!("consensus"));
+    assert_eq!(committed1["pool"], json!(["codex", "anti"]));
+    let step_agents: Vec<&str> = rows(&committed1["steps"])
+        .iter()
+        .filter_map(|st| st["agent"].as_str())
+        .collect();
+    assert!(!step_agents.contains(&"claude"));
+    assert!(step_agents.contains(&"codex") && step_agents.contains(&"anti"));
+    // Persisted room roles must stay unchanged.
+    assert_eq!(
+        s.data["rooms"][0]["agentRoles"],
+        json!({"codex": "백엔드", "claude": "아키텍처", "anti": "프론트엔드"})
+    );
+    let codex_step = rows(&committed1["steps"])
+        .iter()
+        .find(|st| st["agent"] == "codex" && st["role"] != "decide")
+        .unwrap();
+    let mut codex_prompt = String::new();
+    prompt(&committed1, codex_step, &mut codex_prompt);
+    assert!(codex_prompt.contains("보안 코드 감사 (임시)"));
+    assert!(!codex_prompt.contains("아키텍처"));
+
+    // 2. Explicit participants=["codex","anti"] in work mode restricts auto cross-review to anti (not claude).
+    let mut r2 = make_room();
+    let body2 = json!({"text": "코덱스가 고치고 안티가 교차 리뷰해줘", "mode": "auto"});
+    let mut n2 = prepare(&r2, &body2, true, &project).unwrap();
+    automatic_turn::arm(&r2, &mut n2, &body2, true, &project).unwrap();
+    n2["id"] = json!("run-temp-work");
+    n2["status"] = json!("running");
+    n2["projectRevision"] = rev.clone();
+    n2["profiles"] = json!({"codex": "p-codex", "claude": "p-claude", "anti": "p-anti"});
+    r2["nativeRun"] = n2;
+    s.data["rooms"] = json!([r2]);
+
+    let work_decision = json!({
+        "action": "work",
+        "write": true,
+        "message": "코덱스 수정 후 안티가 교차 검토합니다.",
+        "participants": ["codex", "anti"],
+        "temporaryRoles": [
+            {"agent": "codex", "role": "핫픽스 수정"},
+            {"agent": "anti", "role": "변경분 교차 검토"}
+        ],
+        "tasks": [{
+            "agent": "codex",
+            "stepId": "fix",
+            "title": "버그 수정",
+            "instruction": "모듈 수정",
+            "phase": "implement",
+            "scope": "workspace",
+            "dependsOn": [],
+            "computerUse": false
+        }]
+    })
+    .to_string();
+    automatic_turn::commit_decision(&mut s, "r-temp", 0, &work_decision, None).unwrap();
+    let committed2 = s.data["rooms"][0]["nativeRun"].clone();
+    assert_eq!(committed2["pool"], json!(["codex", "anti"]));
+    let last_step = rows(&committed2["steps"]).last().unwrap();
+    assert_eq!(last_step["role"], json!("review"));
+    assert_eq!(last_step["agent"], json!("anti"));
+
+    // 3. Reject single-agent consensus or temporaryRoles for an excluded participant.
+    for bad in [
+        json!({
+            "action": "consensus",
+            "preset": "review",
+            "write": false,
+            "message": "단독 교차 리뷰",
+            "participants": ["codex"],
+            "temporaryRoles": []
+        }),
+        json!({
+            "action": "consensus",
+            "preset": "review",
+            "write": false,
+            "message": "제외 참여자 역할",
+            "participants": ["codex", "anti"],
+            "temporaryRoles": [
+                {"agent": "codex", "role": "구현"},
+                {"agent": "anti", "role": "검증"},
+                {"agent": "claude", "role": "몰래 끼기"}
+            ]
+        }),
+    ] {
+        let mut r_bad = make_room();
+        let mut n_bad = prepare(&r_bad, &body1, true, &project).unwrap();
+        automatic_turn::arm(&r_bad, &mut n_bad, &body1, true, &project).unwrap();
+        n_bad["id"] = json!("run-bad");
+        n_bad["status"] = json!("running");
+        n_bad["projectRevision"] = rev.clone();
+        r_bad["nativeRun"] = n_bad;
+        s.data["rooms"] = json!([r_bad]);
+        automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None).unwrap();
+        let retried = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(retried["decisionRetry"], json!("INVALID_INPUT"));
+        assert_eq!(retried["deciding"], true);
+        assert!(retried["temporaryRoles"].is_null());
+        assert_ne!(retried["mode"], json!("consensus"));
+        assert_eq!(
+            automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None),
+            Err("INVALID_RESPONSE")
+        );
+    }
+}

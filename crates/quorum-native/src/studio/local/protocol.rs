@@ -159,6 +159,8 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
             "action":{"type":"string","enum":decision.actions},"message":text,"tasks":{"type":"array","items":task},
             "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":agent,"question":text}}},
             "preset":{"type":"string","enum":["","general","review","architecture","redteam"]},
+            "participants":{"type":"array","items":agent.clone()},
+            "temporaryRoles":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["agent","role"],"properties":{"agent":agent,"role":text}}},
             "questions":items,"questionOptions":{"type":"array","items":items},"planTaskIds":items,"taskId":text,
             "write":write,"computerUse":no_computer,"brief":brief})));
     } else {

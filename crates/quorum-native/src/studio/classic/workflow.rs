@@ -2686,39 +2686,50 @@ pub(crate) fn prompt(n: &Value, st: &Value, base: &mut String) {
     }
     if !matches!(st["role"].as_str(), Some("decide")) {
         let agent = st["agent"].as_str().unwrap_or_default();
-        if let Some(role) = n["agentRoles"][agent]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            base.push_str(&format!(
-                "\n이 세션에서 당신에게 부여된 역할: {role} (사용자가 변경하기 전까지 유지됩니다. 사용자가 @멘션으로 다른 작업을 직접 지시한 경우에만 현재 요청을 우선하세요.)"
-            ));
+        let active_role = |id: &str| -> Option<(&str, bool)> {
+            if let Some(temp) = n["temporaryRoles"][id]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some((temp, true));
+            }
+            n["agentRoles"][id]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| (r, false))
+        };
+        if let Some((role, temp)) = active_role(agent) {
+            if temp {
+                base.push_str(&format!(
+                    "\n이 요청에서 임시로 부여된 역할: {role} (이번 턴에만 적용되며, 기존 세션 역할 설정은 유지됩니다.)"
+                ));
+            } else {
+                base.push_str(&format!(
+                    "\n이 세션에서 당신에게 부여된 역할: {role} (사용자가 변경하기 전까지 유지됩니다. 현재 요청에서 임시 역할이나 다른 작업을 직접 지정한 경우에만 이번 턴에 한해 현재 요청을 우선하세요.)"
+                ));
+            }
         }
-        let roster: Vec<_> = AGENTS
+        let roster: Vec<_> = rows(&n["pool"])
             .iter()
+            .filter_map(Value::as_str)
             .filter_map(|id| {
-                let role = n["agentRoles"][*id]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                if !rows(&n["pool"]).iter().any(|p| p == *id) {
-                    return None;
+                let (role, temp) = active_role(id)?;
+                let mut suffix = String::new();
+                if temp {
+                    suffix.push_str(" (임시)");
                 }
-                let tag = if n["allowances"][*id].as_f64() == Some(0.0) {
-                    " (한도 도달로 임시 제외)"
-                } else {
-                    ""
-                };
-                Some(format!("{}: {role}{tag}", automatic_turn::agent_label(id)))
+                if n["allowances"][id].as_f64() == Some(0.0) {
+                    suffix.push_str(" (한도 도달로 임시 제외)");
+                }
+                Some(format!(
+                    "{}: {role}{suffix}",
+                    automatic_turn::agent_label(id)
+                ))
             })
             .collect();
-        if roster.len() > 1
-            || (roster.len() == 1
-                && n["agentRoles"][agent]
-                    .as_str()
-                    .is_none_or(|s| s.trim().is_empty()))
-        {
+        if roster.len() > 1 || (roster.len() == 1 && active_role(agent).is_none()) {
             base.push_str(&format!("\n팀 역할 구성: {}", roster.join(" / ")));
         }
     }
@@ -3325,7 +3336,7 @@ fn bind_settings(
         // A direct mention limits the writers. The configured cross-review
         // is a separate, strictly read-only role.
         let team = enabled(room);
-        if n["named"] == true || n["target"].is_string() {
+        if (n["named"] == true || n["target"].is_string()) && rows(&n["pool"]).len() < 2 {
             let writers: Vec<_> = rows(&n["steps"])
                 .iter()
                 .filter(|s| s["write"] == true)

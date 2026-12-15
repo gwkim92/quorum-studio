@@ -433,7 +433,7 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
             })
             .collect();
         hints.push_str(&format!(
-            "\n- 세션 역할 분담: {} (유저가 변경할 때까지 유지, @멘션 직접 지정 시에만 예외)",
+            "\n- 세션 역할 분담: {} (유저가 설정을 변경할 때까지 유지; 현재 채팅에서 임시 역할이나 특정 참여자를 직접 지정한 경우 이번 턴에 한해 우선 적용)",
             role_summary.join(", ")
         ));
     }
@@ -534,7 +534,8 @@ write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표�
         base.push_str(&format!("직전 결정이 검증을 통과하지 못했습니다 ({error}). 아직 실행된 작업이 없습니다. 허용된 행동과 아래 형식을 확인해 다시 결정하세요.\n"));
     }
     base.push_str(r#"결정 하나만 JSON으로 반환하세요. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
-{"action":"행동","message":"답변 또는 선택 이유","tasks":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":""}
+{"action":"행동","message":"답변 또는 선택 이유","tasks":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}
+사용자가 @멘션 없이도 특정 참여자만 콕 집어 교차 리뷰·협업을 지시하면(예: 코덱스와 안티만 교차 리뷰) participants에 해당 참여자 ID만 넣으세요(consensus·team은 2명 이상, 전체 진행이면 []). 사용자가 이번 채팅에서 참여자별 임시 역할을 부여하면 temporaryRoles에 {"agent":"참여자ID","role":"역할"} 목록으로 넣으세요(이번 턴에만 적용되며 기존 세션 역할 설정은 유지됩니다).
 work와 plan에는 과제 1~8개가 필요합니다. 각 stepId는 영문자로 시작하고 영숫자, 밑줄, 하이픈으로 구성된 서로 다른 40자 이내의 ID입니다. plan, review, decide, final-review 및 repair 또는 steer-로 시작하는 ID는 예약되어 있습니다. dependsOn에는 같은 목록 내의 직접 선행 ID만 넣고 순환을 피하세요. implement는 verify에 의존할 수 없습니다. 검토는 호스트가 추가합니다.
 과제 형식 {"stepId":"task1","agent":"참여자ID","title":"제목","instruction":"작업 지시","phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}, 자문 형식 {"agent":"참여자ID","question":"질문"}"#);
 }
@@ -684,6 +685,62 @@ fn schedule_resume(n: &mut Value, tid: &str, agent: String) -> Result<()> {
     schedule(n, &[agent])
 }
 
+fn parse_participants(d: &Value, pool: &[String]) -> Result<Vec<String>> {
+    let Some(raw) = d.get("participants").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let arr = raw.as_array().ok_or(INVALID)?;
+    let mut out = Vec::new();
+    for entry in arr {
+        let agent = input_str(entry, 12)?;
+        if !pool.iter().any(|p| p == agent) {
+            return Err(INVALID);
+        }
+        if !out.iter().any(|p| p == agent) {
+            out.push(agent.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+fn input_str(value: &Value, limit: usize) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.contains('\0') && s.encode_utf16().count() <= limit)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(INVALID)
+}
+
+fn parse_temporary_roles(d: &Value, pool: &[String]) -> Result<serde_json::Map<String, Value>> {
+    let mut out = serde_json::Map::new();
+    let Some(raw) = d.get("temporaryRoles").filter(|v| !v.is_null()) else {
+        return Ok(out);
+    };
+    let arr = raw.as_array().ok_or(INVALID)?;
+    for item in arr {
+        let agent = item
+            .get("agent")
+            .and_then(Value::as_str)
+            .filter(|a| pool.iter().any(|p| p == a))
+            .ok_or(INVALID)?;
+        let raw_role = item.get("role").and_then(Value::as_str).ok_or(INVALID)?;
+        if raw_role.contains('\0')
+            || raw_role
+                .chars()
+                .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        {
+            return Err(INVALID);
+        }
+        let cleaned = raw_role.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() || cleaned.encode_utf16().count() > 160 {
+            return Err(INVALID);
+        }
+        out.insert(agent.to_owned(), json!(cleaned));
+    }
+    Ok(out)
+}
+
 fn apply(
     room: &mut Value,
     n: &mut Value,
@@ -698,6 +755,7 @@ fn apply(
     {
         return Err(INVALID);
     }
+    let participants = parse_participants(d, pool)?;
     // An action name alone is insufficient. A writable decision must
     // explicitly distinguish a requested change from a read-only audit.
     let write = d["write"] == true;
@@ -706,6 +764,12 @@ fn apply(
     {
         return Err(INVALID);
     }
+    let effective_pool: Vec<String> = if !participants.is_empty() {
+        participants.clone()
+    } else {
+        pool.to_vec()
+    };
+    let temp_roles = parse_temporary_roles(d, &effective_pool)?;
     n["write"] = json!(write);
     n["requiresEdit"] = json!(write);
     if !write {
@@ -716,6 +780,14 @@ fn apply(
     n["autoReason"] = json!("coordinator");
     n["action"] = json!(action);
     n["mode"] = json!("discuss");
+    if !temp_roles.is_empty() {
+        n["temporaryRoles"] = Value::Object(temp_roles);
+    }
+    if !participants.is_empty()
+        && matches!(action, "consensus" | "team" | "work" | "plan" | "consult")
+    {
+        n["pool"] = json!(effective_pool);
+    }
     row["text"] = json!(bounded(&d["message"], 48000));
     match action {
         "answer" if row["text"] != "" => {}
@@ -730,6 +802,9 @@ fn apply(
             n["steps"] = json!(consultations(n, d)?);
         }
         "consensus" | "team" => {
+            if !participants.is_empty() && effective_pool.len() < 2 {
+                return Err(INVALID);
+            }
             n["mode"] = json!(action);
             if action == "consensus" {
                 n["preset"] = json!(
@@ -739,10 +814,10 @@ fn apply(
                         .unwrap_or("general")
                 );
             }
-            schedule(n, pool)?;
+            schedule(n, &effective_pool)?;
         }
         "work" | "plan" => {
-            let mut steps = from_tasks(d, pool)?;
+            let mut steps = from_tasks(d, &effective_pool)?;
             if action == "work" && n["pendingWorktreeRun"].is_object() {
                 if n["pendingWorktreeReviewOnly"] != true || !write {
                     return Err(INVALID);
@@ -773,10 +848,10 @@ fn apply(
                 let items:Vec<_>=steps.iter().map(|st|json!({"id":uuid(),"agent":st["agent"],"stepId":st["stepId"],"phase":if st["role"]=="review"{"verify"}else{"implement"},"write":st["write"],"scope":st["scope"],"dependsOn":st["dependsOn"],"title":st["title"],"instruction":st["instruction"]})).collect();
                 n["mode"] = json!("plan");
                 n["planId"] = json!(uuid());
-                room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":pool,"requestedMode":"auto","createdAt":now()});
+                room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
             } else {
-                execute(room, n, steps, pool)?;
+                execute(room, n, steps, &effective_pool)?;
             }
         }
         "approve" => {

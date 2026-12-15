@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanAgentRoles, roleSystemPrompt } from '../lib/collab-protocol.js';
-import { decisionInstructions } from '../lib/collab-decision.js';
+import { cleanAgentRoles, decisionSchema, parseDecision, roleSystemPrompt, unwrapProtocolJson } from '../lib/collab-protocol.js';
+import { checkDecision, decisionInstructions } from '../lib/collab-decision.js';
 import { createCollaboration } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 
@@ -93,4 +93,78 @@ test('saveSettings syncs coordinator when enabledAgents excludes the current coo
   });
   assert.deepEqual(room.enabledAgents, ['anti', 'claude']);
   assert.equal(room.coordinator, 'anti');
+});
+
+test('checkDecision validates participants and temporaryRoles and decisionSchema stays strict', () => {
+  const ctx = {
+    coordinator: 'codex',
+    enabled: ['codex', 'claude', 'anti'],
+    mentioned: [],
+    hasWorkspace: true,
+    workspace: '/tmp/ws',
+    tasks: [],
+  };
+  const valid = checkDecision({
+    action: 'consensus',
+    preset: 'review',
+    message: '코덱스와 안티만 교차 리뷰를 진행합니다.',
+    participants: ['codex', 'anti'],
+    temporaryRoles: { codex: '코드 리뷰', anti: '회귀 테스트', claude: '' },
+  }, ctx);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.decision.preset, 'review');
+  assert.deepEqual(valid.decision.participants, ['codex', 'anti']);
+  assert.deepEqual(valid.decision.temporaryRoles, { codex: '코드 리뷰', anti: '회귀 테스트' });
+
+  // Single participant rejected for consensus; excluded participant rejected for temporaryRoles / tasks.
+  assert.equal(checkDecision({
+    action: 'consensus',
+    preset: 'review',
+    message: '혼자 리뷰',
+    participants: ['codex'],
+    temporaryRoles: { codex: '', claude: '', anti: '' },
+  }, ctx).ok, false);
+
+  assert.equal(checkDecision({
+    action: 'consensus',
+    preset: 'review',
+    message: '제외 참여자 역할',
+    participants: ['codex', 'anti'],
+    temporaryRoles: { codex: '검토', anti: '검증', claude: '몰래 추가' },
+  }, ctx).ok, false);
+
+  assert.equal(checkDecision({
+    action: 'work',
+    message: '제외 참여자 배정',
+    participants: ['codex', 'anti'],
+    temporaryRoles: { codex: '구현', anti: '검토', claude: '' },
+    tasks: [{ agent: 'claude', stepId: 's1', title: '수정', instruction: '수정', phase: 'implement', dependsOn: [] }],
+  }, ctx).ok, false);
+
+  // parseDecision and unwrapProtocolJson preserve/strip participants and temporaryRoles cleanly.
+  const payload = {
+    action: 'consensus',
+    preset: 'review',
+    message: '교차 리뷰',
+    participants: ['codex', 'anti'],
+    temporaryRoles: { codex: 'API 검토', anti: 'UI 검토', claude: '' },
+  };
+  const wrapped = '계획을 정리했습니다.\nHABLYU_DECISION ' + JSON.stringify(payload);
+  const parsedDecision = parseDecision(wrapped);
+  assert.equal(parsedDecision.valid, true);
+  assert.deepEqual(parsedDecision.decision.participants, ['codex', 'anti']);
+  assert.equal(parsedDecision.decision.temporaryRoles.codex, 'API 검토');
+  assert.equal(unwrapProtocolJson(JSON.stringify(payload)), '교차 리뷰');
+
+  // Strict Codex schema check for decisionSchema.
+  const checkStrict = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object' && node.properties) {
+      assert.equal(node.additionalProperties, false);
+      assert.deepEqual([...node.required].sort(), Object.keys(node.properties).sort());
+      for (const prop of Object.values(node.properties)) checkStrict(prop);
+    }
+    if (node.items) checkStrict(node.items);
+  };
+  checkStrict(decisionSchema);
 });

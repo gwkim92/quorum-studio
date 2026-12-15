@@ -779,7 +779,7 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
         }
         if deciding {
             properties["action"] = json!({"type":"string","enum":automatic_turn::offered(n)});
-            properties["taskId"] = string;
+            properties["taskId"] = string.clone();
             properties["write"] = if n["mayEdit"] == true {
                 boolean.clone()
             } else {
@@ -789,6 +789,11 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
             properties["planTaskIds"] = strings;
             properties["preset"] =
                 json!({"type":"string","enum":["","general","review","architecture","redteam"]});
+            properties["participants"] = json!({"type":"array","items":agent.clone()});
+            properties["temporaryRoles"] = json!({
+                "type":"array",
+                "items":object(json!({"agent":agent,"role":string}))
+            });
         }
         return Some(object(properties));
     }
