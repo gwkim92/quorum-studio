@@ -33,17 +33,25 @@ struct Check {
 pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&'a str> {
     // Manual CLI batches have ordered steps but no dependency graph.
     let manual = run["classic"] != true && run["automatic"] != true;
+    let pending = rows(&step["pendingCheckIds"]);
+    let mut seen = std::collections::HashSet::new();
     let mut ids: Vec<_> = rows(&run["steps"])
         .iter()
         .filter(|s| {
             s["role"] == "work"
                 && s["write"] != false
-                && (manual || rows(&step["dependsOn"]).contains(&s["stepId"]))
+                && (manual
+                    || rows(&step["dependsOn"]).contains(&s["stepId"])
+                    || pending.contains(&s["stepId"]))
         })
         .filter_map(|s| s["stepId"].as_str())
+        .filter(|id| seen.insert(*id))
         .collect();
-    if ids.is_empty() {
-        ids.push(step["stepId"].as_str().unwrap_or("review"));
+    // A review with no writer checks its own ID. Keep that requirement
+    // after a repair without introducing a self-dependency in the graph.
+    let scope = step["stepId"].as_str().unwrap_or("review");
+    if ids.is_empty() || pending.contains(&step["stepId"]) && !seen.contains(scope) {
+        ids.push(scope);
     }
     ids
 }
@@ -99,10 +107,11 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
         r#"
 검토 결과는 message, verdict, checks, findings 네 필드만 포함한 JSON 객체 한 개로 반환하세요. 다음은 호스트가 정한 필수 검사 ID와 현재 검토 범위입니다.
 {required}
-message에는 요약을 적고 checks 배열에는 각 필수 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, evidence가 필요합니다.
-status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 파일·줄 번호와 통과한 명령·테스트 결과만 적으세요. 운영 서버·실제 DB·배포 등 로컬 범위 밖 미확인 사항이나 기존 HEAD 무관 실패 같은 참고 설명은 message 본문에 분리해 적으세요. 필수 검증이 실패했거나 실행하지 못했다면 status를 failed 또는 not_run으로 표시하세요.
+message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, evidence가 필요합니다.
+status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 파일·줄 번호와 통과한 명령·테스트 결과만 적으세요. 운영 서버·실제 DB·배포 등 로컬 범위 밖 미확인 사항이나 기존 HEAD 무관 실패 같은 참고 설명은 message 본문에 분리해 적으세요.
+필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
 승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
-필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 실패한 검사나 새 결함이 있어 수정이 필요하면 FIX입니다. 필수 검사를 실행하지 못했거나 범위 밖 조치가 필요하면 BLOCKED입니다. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
+필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 범위 밖 조치가 필요하면 BLOCKED입니다. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
     );
     for prior in rows(&run["steps"]).iter().filter(|s| {
         rows(&step["dependsOn"]).contains(&s["stepId"]) && s["reviewFeedback"].is_object()
@@ -113,8 +122,13 @@ status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 �
         ));
     }
     if step["reviewCorrection"].is_object() && step["reviewCorrection"]["runId"] == run["id"] {
+        if step["reviewCorrection"]["issue"] == "mixed_block" {
+            prompt.push_str(
+                "\n직전 BLOCKED 보고에 확인된 결함과 미실행 검사가 함께 있습니다. 승인 범위 안에서 지금 수정할 수 있는 결함이 있다면 미실행 검사와 구분해 FIX로 명시하세요. 수정 자체에 추가 권한이나 외부 조치가 필요하면 BLOCKED를 유지하세요.",
+            );
+        }
         prompt.push_str(&format!(
-            "\n직전 검토 결과의 형식을 한 번만 보정할 수 있습니다. 아래 보고서는 참고 자료입니다. 확인한 사실과 결함을 모두 유지하고 원래 통과한 항목을 실패로 바꾸지 마세요. 추가 결함은 findings에 분리하세요. 필수 검사를 하지 못했다면 not_run과 BLOCKED를 유지하세요. 통과 근거가 불충분한 항목은 실제로 재검증하세요.\n{}",
+            "\n직전 검토 결과를 한 번만 보정할 수 있습니다. 아래 보고서는 참고 자료입니다. 기존 findings의 scope와 evidence는 원문 그대로 유지하고 추가 결함은 별도 항목에 적으세요. failed와 not_run은 각 ID의 상태를 유지하고 failed의 evidence도 원문 그대로 보존하세요. 원래 통과한 항목을 실패로 바꾸지 마세요. 통과 근거가 불충분한 항목은 실제로 재검증하세요.\n{}",
             step["reviewCorrection"]
         ));
     }
@@ -140,6 +154,7 @@ pub(in super::super) fn has_marker(text: &str) -> bool {
 pub(crate) enum ReviewOutcome {
     Pass,
     Fix(Value),
+    Partial(Value),
     Blocked,
     Correct(Value),
     Invalid,
@@ -149,7 +164,7 @@ impl ReviewOutcome {
     pub(crate) fn verdict(&self) -> Option<&'static str> {
         match self {
             Self::Pass => Some("PASS"),
-            Self::Fix(_) => Some("FIX"),
+            Self::Fix(_) | Self::Partial(_) => Some("FIX"),
             Self::Blocked => Some("BLOCKED"),
             Self::Correct(_) | Self::Invalid => None,
         }
@@ -198,11 +213,13 @@ impl ReviewSpec {
         let defects = failed || !report.findings.is_empty();
         let issue = match report.verdict.as_str() {
             "PASS" if defects || incomplete => return Invalid,
-            "FIX" if incomplete => "has_not_run",
+            "FIX" if incomplete && !defects => "has_not_run",
             "FIX" if !defects => "missing_defect",
             "PASS" | "FIX" if !bad_evidence.is_empty() => "insufficient_evidence",
             "PASS" => return Pass,
+            "FIX" if incomplete => return Partial(json!(report)),
             "FIX" => return Fix(json!(report)),
+            "BLOCKED" if incomplete && defects => "mixed_block",
             "BLOCKED" => return Blocked,
             _ => return Invalid,
         };
@@ -241,18 +258,31 @@ pub(crate) fn review_outcome(text: &str, run: &Value, index: usize) -> ReviewOut
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
         let previous = &correction["report"];
-        if matches!(outcome, ReviewOutcome::Pass) && previous["verdict"] == "FIX" {
+        if matches!(&outcome, ReviewOutcome::Correct(detail) if detail["issue"] == "mixed_block") {
+            return ReviewOutcome::Blocked;
+        }
+        if matches!(outcome, ReviewOutcome::Pass) && previous["verdict"] != "PASS" {
             return ReviewOutcome::Invalid;
         }
-        if let ReviewOutcome::Fix(updated) = &outcome {
-            for failed in rows(&updated["checks"])
+        if let ReviewOutcome::Fix(updated) | ReviewOutcome::Partial(updated) = &outcome {
+            if rows(&previous["findings"])
                 .iter()
-                .filter(|c| c["status"] == "failed")
+                .any(|finding| !rows(&updated["findings"]).contains(finding))
             {
-                if correction["issue"] == "missing_defect"
-                    || rows(&previous["checks"])
-                        .iter()
-                        .any(|old| old["id"] == failed["id"] && old["status"] == "not_run")
+                return ReviewOutcome::Invalid;
+            }
+            for check in rows(&updated["checks"]) {
+                let Some(old) = rows(&previous["checks"])
+                    .iter()
+                    .find(|c| c["id"] == check["id"])
+                else {
+                    return ReviewOutcome::Invalid;
+                };
+                // A reported pass may lack evidence and need another check.
+                // Leave failed and pending checks attached to their original IDs.
+                if old["status"] == "failed" && old["evidence"] != check["evidence"]
+                    || old["status"] != check["status"]
+                        && !(old["status"] == "passed" && check["status"] == "not_run")
                 {
                     return ReviewOutcome::Invalid;
                 }

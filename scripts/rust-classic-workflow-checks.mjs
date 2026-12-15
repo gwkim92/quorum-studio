@@ -728,7 +728,7 @@ case "$*" in
       *Read,Glob,Grep,Edit,Write*) printf 'change\n' >> changes.log
         printf '%s\n' '{"type":"result","result":"기록 수정\nHABLYU_RESULT done"}' ;;
       *) if [ ! -f reviewed ]; then printf '1' > reviewed
-          printf '%s\n' '{"type":"result","structured_output":{"message":"변경 이력에 검사 결과를 추가하세요.","verdict":"FIX","checks":[{"id":"repair-quality-1","status":"failed","evidence":"result.txt:1"}]}}'
+          printf '%s\n' '{"type":"result","structured_output":{"message":"변경 이력에 검사 결과를 추가하세요.","verdict":"FIX","checks":[{"id":"execute","status":"passed","evidence":"changes.log:1 확인"},{"id":"repair-quality-1","status":"failed","evidence":"result.txt:1"}]}}'
         else printf '%s\n' '{"type":"result","structured_output":{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"repair1","status":"passed","evidence":"result.txt:1"}]}}'; fi ;;
     esac ;;
   *) exit 2 ;;

@@ -3,6 +3,7 @@
 mod protocol;
 #[cfg(test)]
 mod tests;
+mod tfvars;
 use crate::Result;
 use crate::studio::{
     Shared,
@@ -52,6 +53,7 @@ pub(crate) struct Local {
     index: usize,
     shell: bool,
     review_shell: bool,
+    tfvars: Option<tfvars::Grant>,
     isolated: bool,
     workspace_only: bool,
     room_gh: bool,
@@ -90,28 +92,32 @@ impl Local {
             return Ok(None);
         }
         let reply = run["mailId"].as_str().map(str::to_owned);
-        let review_shell = !write
+        let direct = write && run["classic"] == true && reply.is_none();
+        let review = !write
             && run["classic"] == true
             && reply.is_none()
-            && run["steps"][index]["role"] == "review"
-            && devtools::agent_grant(&s, room, index, project)
-                .is_ok_and(|(scope, _)| scope == devtools::CommandScope::ReadOnlyVerify);
+            && run["steps"][index]["role"] == "review";
+        let grant = if direct || review {
+            devtools::agent_grant(&s, room, index, project).ok()
+        } else {
+            None
+        };
+        let review_shell =
+            review && matches!(grant, Some((devtools::CommandScope::ReadOnlyVerify, _)));
         if isolated && ((!write && !review_shell) || run["classic"] != true || reply.is_some()) {
             return Ok(None);
         }
-        let direct = write && run["classic"] == true && reply.is_none();
         let deciding = run["classic"] == true && run["steps"][index]["role"] == "decide";
         let reviewing = run["classic"] == true
             && run["requiresEdit"] == true
             && !write
             && run["steps"][index]["role"] == "review"
             && run["steps"][index]["agent"] == "anti";
-        let shell =
-            (direct && devtools::agent_grant(&s, room, index, project).is_ok()) || review_shell;
+        let shell = (direct && grant.is_some()) || review_shell;
         if (run["retry"] == true || isolated) && !reviewing && !shell {
             return Ok(None);
         }
-        // A retry with a renewed grant or an isolated worktree exposes only the bound command tool.
+        // Renewed and isolated grants stay limited to the step's verification tools.
         let direct = direct && !isolated && run["retry"] != true;
         let memory =
             !isolated && (direct || deciding) && memory_allowed(current, run, index, project);
@@ -142,6 +148,9 @@ impl Local {
             index,
             shell,
             review_shell,
+            tfvars: grant.and_then(|(scope, live)| {
+                tfvars::Grant::open(current, run, index, &s.project, scope, live)
+            }),
             isolated,
             workspace_only,
             room_gh: shell
@@ -177,11 +186,17 @@ impl Local {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
         if self.review_shell {
-            prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요. 격리 작업 사본에서는 프로젝트에 등록된 check:*, verify:*, lint:* 정적 검사를 npm run <이름>으로 요청할 수 있습니다. 파일 쓰기나 하위 프로세스가 필요한 검사는 이 경로에서 실행할 수 없습니다. 연결된 저장소에서는 읽기 전용 Git 조회만 가능합니다. cwd에 해당 저장소의 절대 경로를 넣거나 git -C <경로>를 사용하세요.");
+            prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요. 격리 작업 사본에서는 프로젝트에 등록된 check:*, verify:*, lint:* 정적 검사를 npm run <이름>으로 요청할 수 있습니다. 파일 쓰기나 하위 프로세스가 필요한 검사는 이 경로에서 실행할 수 없습니다.");
         } else if self.workspace_only && self.shell {
             prompt.push_str(
-                "\n자동 모드에서는 run_command와 quorum_run_command 모두 테스트·빌드·타입 검사 및 읽기 전용 git status/diff/log/show 조회만 허용됩니다. 연결된 저장소는 quorum_run_command의 cwd 또는 git -C <경로>로 Git 조회만 가능합니다. 일반 파일 읽기와 검색은 내장 읽기/검색 도구를 사용하세요.",
+                "\n자동 모드에서는 테스트·빌드·타입 검사와 읽기 전용 Git 조회, 허용된 정적 검사만 실행하세요. 일반 파일 읽기와 검색은 내장 읽기/검색 도구를 사용하세요.",
             );
+        }
+        if self.review_shell || self.workspace_only && self.shell {
+            prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)만 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
+        }
+        if self.tfvars.is_some() {
+            prompt.push_str(tfvars::INSTRUCTIONS);
         }
         if self.room_gh {
             prompt.push_str("\n사용자가 GitHub 조회를 요청한 경우에만 quorum_run_command에서 gh pr list, gh issue list, gh run list 또는 list 대신 view와 숫자 ID를 사용하세요. 추가 옵션 없이 현재 프로젝트의 origin을 방 계정으로 조회합니다. 계정 전환이나 토큰 출력은 금지합니다.");
@@ -201,7 +216,7 @@ impl Local {
             if self.review_shell {
                 for check in &mut tools {
                     check["description"] = json!(
-                        "Run a read-only Git inspection or a workspace check. Optional cwd or git -C selects a linked repository for Git inspection only. Returns exitCode, stdout and stderr."
+                        "Run a read-only Git inspection or a workspace check. In a linked repository, cwd permits only read-only Git and supported static checks. git -C selects a linked repository for Git only."
                     );
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
                     check["annotations"] = json!({
@@ -214,7 +229,7 @@ impl Local {
             } else if self.workspace_only {
                 for check in &mut tools {
                     check["description"] = json!(
-                        "Run approved project checks for exit code and duration, or read-only Git inspections for output. Optional cwd or git -C is limited to Git inspection in a linked repository."
+                        "Run approved project checks for exit code and duration, or read-only Git inspections for output. Linked repositories support read-only Git and approved static checks via cwd, or Git via git -C."
                     );
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
                     check["annotations"] = json!({
@@ -225,6 +240,9 @@ impl Local {
                     });
                 }
             }
+        }
+        if self.tfvars.is_some() {
+            tools.push(tfvars::tool());
         }
         if self.mail || self.reply.is_some() {
             let ops = if self.mail {
@@ -271,6 +289,7 @@ impl Local {
             }
             if (self.isolated || self.review_shell)
                 && name != "quorum_run_command"
+                && name != tfvars::NAME
                 && !(self.reports.reviewing() && name == "quorum_submit_review")
             {
                 return Err("PERMISSION_REQUIRED");
@@ -290,7 +309,13 @@ impl Local {
             }
             s.terminal.clone()
         };
-        let data = if name == "quorum_session_mail" && (self.mail || self.reply.is_some()) {
+        let data = if name == tfvars::NAME {
+            self.tfvars
+                .as_ref()
+                .ok_or("PERMISSION_REQUIRED")?
+                .inspect(self, room, args)
+                .await?
+        } else if name == "quorum_session_mail" && (self.mail || self.reply.is_some()) {
             media::mail_tool(
                 &self.app,
                 room,
