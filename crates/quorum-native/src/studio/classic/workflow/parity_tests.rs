@@ -152,14 +152,19 @@ fn wording_never_selects_an_action_or_grants_a_writer() {
                 "consensus",
                 "plan",
                 "work",
-                "team",
-                "direct"
+                "team"
             ]
         );
         let st = &n["steps"][0];
         let history = context(&r, st, crate::studio::context(&r, st));
         assert!(history.contains("그래 해결해"));
         assert!(!history.contains("hidden-instruction"));
+        assert!(delivery::confirmation(&n).is_some());
+        decision(&mut r, 0, r#"{"action":"decline","github":"none"}"#, None).unwrap();
+        assert!(delivery::confirmation(&r["nativeRun"]).is_none());
+        assert!(!offered(&r["nativeRun"]).contains(&"direct"));
+        assert_eq!(r["nativeRun"]["write"], false);
+        assert!(r["nativeRun"]["action"].is_null());
         decision(
             &mut r,
             0,

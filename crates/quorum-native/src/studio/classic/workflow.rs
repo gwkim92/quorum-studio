@@ -2722,9 +2722,12 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
     if n["classic"] != true {
         return;
     }
-    if matches!(st["role"].as_str(), Some("plan" | "decide"))
-        && !(st["role"] == "decide" && offered(n).contains(&"direct"))
-    {
+    // A context check can only resolve the target or ask for missing scope.
+    // Never append execution restrictions from the local planning path.
+    if st["role"] == "decide" && delivery::routing(n) {
+        return delivery::route_prompt(n, base);
+    }
+    if matches!(st["role"].as_str(), Some("plan" | "decide")) {
         base.push_str("\n각 과제의 scope를 실제 효과에 따라 지정하세요. 로컬 작업과 조회는 workspace, 배포·게시·푸시 등 외부 상태 변경은 external입니다. 배포 절차 설명이나 문서·버튼 수정은 외부 변경이 아닙니다. 자동 계획은 외부 작업을 실행할 수 없습니다. 구현과 배포를 함께 요청하면 허용된 구현·로컬 검증을 먼저 진행하세요. 외부 절차는 tasks에서 제외하고 message에 별도로 안내하세요. 외부 요청을 읽기 전용 조사로 바꿔 전체가 끝났다고 보고하지 마세요. 프로젝트 지침과 파이프라인을 대조해 남은 대상을 구체적으로 안내하세요. 자동 모드의 실행 제한을 방 전체의 권한 부족으로 설명하거나 다른 방이나 새 세션으로 이동하라고 안내하지 마세요.\n");
     }
     if st["role"] == "plan" && n["action"] == "team" && n["write"] == true {
