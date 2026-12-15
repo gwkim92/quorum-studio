@@ -13,7 +13,7 @@ import {
 import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
-import { commandBodyStart, composerCommands, composerRequest, createComposerExtras, inlinePlanSelection } from './composer-extras.js';
+import { commandBodyStart, composerCommands, composerRequest, createComposerExtras, directWorkDraft, inlinePlanSelection } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
@@ -1544,6 +1544,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   for (const [, group] of cachedGroups) if (!keepGroups.has(group)) group.remove();
   for (const [, group] of cachedRetries) if (!keepRetries.has(group)) group.remove();
   for (const divider of element.querySelectorAll('.feed-day-divider')) if (!keepDividers.has(divider)) divider.remove();
+  if (showDates) renderDirectWorkDraft();
   if (tail) {
     // 맨 아래를 따라가던 중 결론이 새로 도착하며 의견이 접히면, 접힌 줄과 결론의 시작이 보이는 곳에서 멈춥니다.
     const fresh = collapsing.find(item => item.freshConclusion);
@@ -3308,6 +3309,47 @@ function renderWorktrees(modeValue, task) {
 const folderHint = '파일을 수정하거나 테스트하려면 프로젝트 폴더를 지정하세요.';
 const roomCommands = () => memoryRoomId === room?.id ? roomMemory?.commands || [] : [];
 
+function currentWorkDraft() {
+  if (studioPage || !room?.directWorkDraft || memoryRoomId !== room.id || $('computer-use').checked
+    || !enabledAgentIds().some(id => byId(links, id) && !isAgentUnavailable(id) && !isAgentQuotaLimited(id))) return;
+  return directWorkDraft(room, {
+    busy: sending || running() || awaitingRun() || savingComputerUse || composerExtras.isUploading(),
+    taskId: composerTaskId, commands: roomCommands(),
+  });
+}
+
+function renderDirectWorkDraft() {
+  const feed = $('messages');
+  const existing = feed.querySelector('.message-work-draft');
+  const target = currentWorkDraft();
+  if (!target) return existing?.remove();
+  const { roomId, runId, messageId, inline } = target;
+  const article = feed.querySelector('.message[data-msg-id="' + CSS.escape(messageId) + '"]');
+  const parent = article?.querySelector(inline ? '.message-content' : '.message-actions');
+  if (existing && existing.parentElement === parent && existing.dataset.roomId === roomId && existing.dataset.runId === runId) return;
+  existing?.remove();
+  if (!parent) return;
+  const action = button('message-work-draft ' + (inline ? 'quiet-button message-task' : 'msg-action-btn'), '작업 요청 편집', () => {
+    const current = currentWorkDraft();
+    if (current?.roomId !== roomId || current.runId !== runId || current.messageId !== messageId) return;
+    if (parent.matches(':popover-open')) parent.hidePopover();
+    const draft = $('draft');
+    if (draft.value || composerExtras.getOutgoingAttachments().length || citationsUi.getCitations(roomId).length) {
+      composerError = '작성 중인 내용이 있습니다. 입력창과 첨부, 인용을 비운 뒤 다시 시도하세요.';
+      renderComposer();
+    } else {
+      draft.value = current.value;
+      draft.dispatchEvent(new Event('input'));
+      draft.setSelectionRange(draft.value.length, draft.value.length);
+    }
+    draft.focus();
+  });
+  action.dataset.roomId = roomId;
+  action.dataset.runId = runId;
+  action.title = '이전에 보낸 요청을 입력창에서 확인하고 수정합니다.';
+  parent.append(action);
+}
+
 function prefillCommand(name) {
   if (!room || running() || sending || awaitingRun()) return;
   if (composerTaskId) selectTarget('');
@@ -3370,6 +3412,7 @@ function renderComposer() {
     steerBtn.disabled = sending || !$('draft').value.trim();
   }
   renderRequestTools(task);
+  renderDirectWorkDraft();
   renderPermissionMenuExtras();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
@@ -5031,6 +5074,7 @@ async function fetchRoomMemory(id) {
     if (room?.id === id) {
       roomMemory = data;
       memoryRoomId = id;
+      renderDirectWorkDraft();
       renderMembers();
     }
   } catch {}

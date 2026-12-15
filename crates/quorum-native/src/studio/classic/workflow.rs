@@ -15,6 +15,7 @@ mod automatic_turn;
 mod checks;
 mod delivery;
 pub(crate) use delivery::executor as direct_executor;
+pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 mod inspection;
 #[cfg(test)]
 mod parallel_failure_tests;
@@ -597,6 +598,14 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             }
             if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
                 automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
+                if n["directDraftEligible"] == true
+                    && (!delivery::available(&s, id)
+                        || rooms::catalog(&s.project, false)
+                            .iter()
+                            .any(|c| c["name"] == "work"))
+                {
+                    n["directDraftEligible"] = json!(false);
+                }
                 if mcp.is_none() && s.active.is_empty() {
                     delivery::bind(r, &mut n, &b, &s.project)?;
                 }
@@ -2710,7 +2719,7 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
         return;
     }
     if matches!(st["role"].as_str(), Some("plan" | "decide")) {
-        base.push_str("\n각 과제의 scope를 실제 효과에 따라 지정하세요. 로컬 작업과 조회는 workspace, 배포·게시·푸시 등 외부 상태 변경은 external입니다. 배포 절차 설명이나 문서·버튼 수정은 외부 변경이 아닙니다. 자동 계획은 외부 작업을 실행할 수 없습니다. 구현과 배포를 함께 요청하면 허용된 구현·로컬 검증을 먼저 진행하세요. 외부 절차는 tasks에서 제외하고 message에 별도로 안내하세요. 외부 요청을 읽기 전용 조사로 바꿔 전체가 끝났다고 보고하지 마세요. 프로젝트 지침과 파이프라인을 대조해 남은 대상을 구체적으로 안내하세요. 직접 실행은 전체 권한이 있는 원본 프로젝트의 공용 채팅에서 /work 뒤에 대상과 작업을 명시해야 합니다.\n");
+        base.push_str("\n각 과제의 scope를 실제 효과에 따라 지정하세요. 로컬 작업과 조회는 workspace, 배포·게시·푸시 등 외부 상태 변경은 external입니다. 배포 절차 설명이나 문서·버튼 수정은 외부 변경이 아닙니다. 자동 계획은 외부 작업을 실행할 수 없습니다. 구현과 배포를 함께 요청하면 허용된 구현·로컬 검증을 먼저 진행하세요. 외부 절차는 tasks에서 제외하고 message에 별도로 안내하세요. 외부 요청을 읽기 전용 조사로 바꿔 전체가 끝났다고 보고하지 마세요. 프로젝트 지침과 파이프라인을 대조해 남은 대상을 구체적으로 안내하세요. 자동 모드의 실행 제한을 방 전체의 권한 부족으로 설명하거나 다른 방이나 새 세션으로 이동하라고 안내하지 마세요.\n");
     }
     if st["role"] == "plan" && n["action"] == "team" && n["write"] == true {
         base.push_str("\n이번 요청은 구현을 포함하는 협업으로 선택됐습니다. 요청한 수정에는 implement 단계와 독립적인 verify 단계를 배정하세요. 외부 작업을 수행할 수 없어도 로컬 구현을 누락하지 마세요. 사용자 요청이 실제로 조회 전용이면 수정 단계를 만들지 마세요.");

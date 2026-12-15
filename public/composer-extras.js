@@ -44,6 +44,21 @@ export function commandBodyStart(value, commands) {
   return commands.some(c => c.name === name) || consensusCommands.includes(name) ? prefix[0].length : 0;
 }
 
+// 서버가 원래 요청을 제공한 실행에만 허용한다. 답변 본문이나 축약된 실행 요약은 사용하지 않는다.
+export function directWorkDraft(room, { busy, taskId, commands = [] } = {}) {
+  const source = room?.directWorkDraft;
+  const run = room?.run;
+  if (!room?.id || !source?.runId || source.runId !== run?.id || run.status !== 'done' || run.requestedMode !== 'auto'
+    || !['direct', 'answer'].includes(run.action) || run.awaitingReply || run.computerUse || run.write
+    || busy || taskId || room.demo || !room.workspace || room.fullAccess !== true || room.nativeEditable !== true
+    || room.computerUse || room.plan?.status === 'pending') return;
+  const text = typeof source.text === 'string' && source.text.trim();
+  if (!text || text.startsWith('/') || commands.some(c => c.name === 'work' && !c.builtIn)) return;
+  const reply = room.messages?.findLast(item => item.runId === run.id && item.coordinator && !item.taskId);
+  if (!reply?.id || reply.pending || reply.error || reply.interrupted || reply.computerUse) return;
+  return { messageId: reply.id, runId: run.id, roomId: room.id, inline: run.action === 'direct', value: '/work ' + text };
+}
+
 // 협업·검증 필요 여부는 서버가 판단한다. 사용자가 직접 입력한 명령만 이번 요청에 한해 우선한다.
 export function composerRequest(value, { room, taskId, commands = [], citations = [], override, readOnly } = {}) {
   const raw = value.trim();

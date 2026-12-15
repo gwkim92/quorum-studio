@@ -293,6 +293,8 @@ pub(super) fn arm(
     } else if pending {
         n["pendingPlan"] = json!({"id":room["plan"]["id"],"request":bounded(&room["plan"]["request"],900),"tasks":rows(&room["plan"]["tasks"]).iter().take(14).map(|t|json!({"id":t["id"],"agent":t["agent"],"title":bounded(&t["title"],100),"stepId":t["stepId"],"phase":t["phase"],"scope":t["scope"],"instruction":bounded(&t["instruction"],500),"dependsOn":t["dependsOn"]})).collect::<Vec<_>>()});
     }
+    n["directDraftEligible"] =
+        json!(delivery::can_offer(n, body) && !rooms::access(room, project, "computerUse"));
     // The previous run is archived only after this point. Use its public
     // metadata as context, never a previous grant or a private task transcript.
     let recent: Vec<&Value> = std::iter::once(&room["nativeRun"])
@@ -389,6 +391,9 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
         }
     } else if n["approvalOffered"] == true && n["mayEdit"] == true {
         list.push("approve");
+    }
+    if n["directDraftEligible"] == true && n["retry"] != true {
+        list.push("direct");
     }
     list
 }
@@ -574,6 +579,11 @@ resume은 실제로 연결되는 기존 세션 하나를 taskId로 지정하세�
 write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표시합니다. 명확한 변경 요청 또는 문맥상 확실한 변경의 연속이고 mayEdit가 true일 때만 work, team, approve, resume에서 write를 true로 설정하세요. 답변, 질문, 검토만 하는 작업, 변경 금지, 계획 작성은 반드시 false입니다. computerUse는 항상 false입니다.{hints}
 {facts}
 "#));
+    if offered(n).contains(&"direct") {
+        base.push_str("\n이 방은 전체 권한이 있는 프로젝트 채팅입니다. 현재 사용자가 배포·푸시·게시 등 외부 상태 변경을 요청하고 남은 일이 외부 실행과 그 검증이면 answer 대신 direct를 선택하세요. 직전 대화에 대상이 있는 짧은 후속 요청도 포함합니다. direct는 이 방에서 사용자가 원래 요청을 작업 모드로 편집하도록 제안하며 실행하지 않습니다. write와 computerUse는 false, tasks는 빈 배열입니다. message에는 대상과 아직 실행하지 않은 범위를 요약하세요. 사용자는 이 방에서 ‘작업 요청 편집’으로 내용을 확인하고 전송할 수 있습니다. 명령을 대신 작성하거나 승인으로 간주하지 마세요. 설명·조회·절차 질문에는 direct를 쓰지 마세요. 별도 로컬 구현도 요청했다면 먼저 허용된 로컬 작업을 진행하세요.\n");
+    } else {
+        base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
+    }
     if let Some(error) = n["decisionRetry"].as_str() {
         base.push_str(&format!("직전 결정이 검증을 통과하지 못했습니다 ({error}). 아직 실행된 작업이 없습니다. 허용된 행동과 아래 형식을 확인해 다시 결정하세요.\n"));
     }
@@ -835,6 +845,10 @@ fn apply(
     row["text"] = json!(bounded(&d["message"], 48000));
     match action {
         "answer" if row["text"] != "" => {}
+        "direct" if row["text"] != "" && rows(&d["tasks"]).is_empty() => {
+            // This is a read-only suggestion. Only a separate, explicit
+            // work message can pass delivery::bind and admit a writer.
+        }
         "ask" => {
             reply::questions(row, d);
             if rows(&row["questions"]).is_empty() {

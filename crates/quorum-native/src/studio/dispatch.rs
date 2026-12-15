@@ -105,7 +105,11 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
     let result = run_batch(&shared, &id, rx).await;
     if let Ok(mut s) = shared.lock() {
-        s.active.remove(&id);
+        if s.active.remove(&id).is_some() {
+            // A completed turn can be observed before its reservation is
+            // released. Publish the newly available composer actions too.
+            s.revision += 1;
+        }
         if let Err(e) = result {
             let mut next = s.data.clone();
             if let Ok(room) = find(&mut next, &id) {

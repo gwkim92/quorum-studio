@@ -2,11 +2,49 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { builtInConsensusCommands, matchConsensusSlash } from '../lib/consensus.js';
 import { builtInAutopilotCommands, matchAutopilotSlash } from '../lib/ship-pipeline.js';
-import { commandBodyStart, composerCommands, composerRequest } from '../public/composer-extras.js';
+import { commandBodyStart, composerCommands, composerRequest, directWorkDraft } from '../public/composer-extras.js';
 import { composeStage } from '../public/layout-rules.js';
 
 const room = { workspace: '/project', enabledAgents: ['codex'] };
 const commands = [...builtInConsensusCommands, ...builtInAutopilotCommands, { name: 'local', description: '프로젝트 명령' }];
+
+const answered = {
+  ...room, id: 'r', fullAccess: true, nativeEditable: true,
+  run: { id: 'now', requestedMode: 'auto', status: 'done', action: 'direct', request: '축약된 요청' },
+  directWorkDraft: { runId: 'now', text: '원래 요청\n둘째 줄' },
+  messages: [
+    { id: 'before', runId: 'now', coordinator: true, author: 'codex' },
+    { id: 'reply', runId: 'now', coordinator: true, author: 'codex', text: '에이전트 답변' },
+    { id: 'other', runId: 'old', coordinator: true, author: 'codex' },
+  ],
+};
+
+test('같은 방의 마지막 진행자 답변에서 원문만 작업 초안으로 옮긴다', () => {
+  for (const action of ['direct', 'answer']) {
+    const current = { ...answered, run: { ...answered.run, action } };
+    const draft = directWorkDraft(current);
+    assert.deepEqual(draft, {
+      roomId: 'r', runId: 'now', messageId: 'reply', inline: action === 'direct', value: '/work 원래 요청\n둘째 줄',
+    });
+    const request = composerRequest(draft.value, { room: current });
+    assert.equal(request.mode, 'work');
+    assert.equal(request.text, current.directWorkDraft.text);
+  }
+});
+
+test('권한·대상·실행 상태가 바뀌거나 원문이 없으면 작업 초안을 만들지 않는다', () => {
+  for (const patch of [
+    { fullAccess: false }, { nativeEditable: false }, { demo: true }, { workspace: '' }, { computerUse: true },
+    { plan: { status: 'pending' } }, { messages: [] }, { directWorkDraft: null },
+    { directWorkDraft: { runId: 'old', text: '이전 요청' } },
+    { directWorkDraft: { runId: 'now', text: ' /ship 실행' } },
+    ...[{ status: 'running' }, { status: 'error' }, { requestedMode: 'discuss' }, { action: 'ask' },
+      { awaitingReply: true }, { computerUse: true }, { write: true }].map(run => ({ run: { ...answered.run, ...run } })),
+  ]) assert.equal(directWorkDraft({ ...answered, ...patch }), undefined);
+  for (const options of [{ taskId: 't' }, { busy: true }, { commands: [{ name: 'work' }] }]) {
+    assert.equal(directWorkDraft(answered, options), undefined);
+  }
+});
 
 test('자연어는 한 명, 여러 명, 직접 지목, 이어가기 모두 서버에서 판단한다', () => {
   for (const agents of [['codex'], ['codex', 'claude']]) {
