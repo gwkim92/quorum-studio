@@ -140,6 +140,14 @@ fn parent_no_links<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> 
     }
     Err(CONFLICT)
 }
+/// Hash the same bounded, single-link snapshot used by checkpoints. The
+/// caller receives no file contents, including for untracked build outputs.
+pub(crate) fn file_sha256(project: &Path, path: &str) -> Result<String> {
+    let (dir, name) = parent(project, path)?;
+    let image = read(&dir, name)?.ok_or(IO)?;
+    Ok(format!("{:x}", Sha256::digest(image.bytes)))
+}
+
 pub(crate) fn read_text(project: &Path, path: &str, limit: u64) -> Result<String> {
     let (dir, name) = parent(project, path)?;
     let bytes = read_limited(&dir, name, limit)?.ok_or(IO)?.bytes;

@@ -77,6 +77,62 @@ pub(super) fn source_name(name: &str) -> bool {
         })
 }
 
+pub(super) fn source_path(root: &Path, cwd: &Path, path: &str) -> Result<String> {
+    if path.starts_with('-')
+        || !path
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "/._-".contains(ch))
+        || path.split('/').any(|part| part == "..")
+    {
+        return Err(DENIED);
+    }
+    let full = cwd.join(path);
+    let name = full
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|name| source_name(name))
+        .ok_or(DENIED)?;
+    Ok(name.to_owned())
+}
+
+// Accept just the single-input SHA-256 forms. Never pass these arguments
+// to a provider shell or look up a checksum executable on PATH.
+pub(super) fn checksum_path(command: &str) -> Result<Option<&str>> {
+    if !matches!(
+        command.split_ascii_whitespace().next(),
+        Some("shasum" | "sha256sum")
+    ) {
+        return Ok(None);
+    }
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    if denied_command(command) || command != parts.join(" ") {
+        return Err(DENIED);
+    }
+    match parts.as_slice() {
+        ["shasum", "-a", "256", path]
+        | ["shasum", "-a", "256", "--", path]
+        | ["sha256sum", path]
+        | ["sha256sum", "--", path] => Ok(Some(path)),
+        _ => Err(DENIED),
+    }
+}
+
+pub(super) async fn checksum(root: &Path, cwd: &Path, command: &str, path: &str) -> Result<Value> {
+    let start = Instant::now();
+    let name = source_path(root, cwd, path)?;
+    let root = root.to_owned();
+    let hash = tokio::task::spawn_blocking(move || crate::undo::file_sha256(&root, &name))
+        .await
+        .map_err(|_| DENIED)?
+        .map_err(|_| DENIED)?;
+    Ok(json!({
+        "ok": true, "command": command, "cwd": cwd, "exitCode": 0,
+        "durationMs": start.elapsed().as_millis(), "truncated": false,
+        "stdout": format!("{hash}  {path}\n"), "stderr": "",
+    }))
+}
+
 fn list_paths<'a>(parts: &[&'a str]) -> Result<Vec<&'a str>> {
     let mut paths = Vec::new();
     let mut options = true;
@@ -269,6 +325,84 @@ pub(super) async fn static_check_argv(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn checksum_has_exactly_one_operand_and_no_shell_or_manifest_mode() {
+        for command in [
+            "shasum -a 256 data",
+            "shasum -a 256 -- data",
+            "sha256sum data",
+            "sha256sum -- data",
+        ] {
+            assert_eq!(checksum_path(command), Ok(Some("data")));
+        }
+        for command in [
+            "sha256sum",
+            "shasum -a 1 data",
+            "sha256sum -c data",
+            "shasum -c data",
+            "sha256sum file other",
+            "shasum -a 256 file && echo ok",
+            "sha256sum -",
+            "sha256sum -- -c",
+            "sha256sum data;true",
+            "sha256sum $(id)",
+            "sha256sum a*",
+            "sha256sum ../file",
+            "sha256sum /etc/passwd",
+            "sha256sum .git/config",
+            "sha256sum .env",
+            "sha256sum private.key",
+            "sha256sum dev.tfvars",
+            "sha256sum credentials.json",
+        ] {
+            let home = Path::new("/project");
+            let parsed = checksum_path(command)
+                .and_then(|p| source_path(home, home, p.ok_or("UNRECOGNIZED")?));
+            assert_eq!(parsed, Err(DENIED), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn checksum_reads_exact_bytes_without_following_links_or_returning_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let output = root.join("output");
+        fs::create_dir(&output).unwrap();
+        let bytes = b"PRIVATE_MARKER\0\xff\r\n";
+        fs::write(output.join("receipt"), bytes).unwrap();
+        let result = checksum(root, &output, "sha256sum receipt", "receipt")
+            .await
+            .unwrap();
+        assert_eq!(
+            result["stdout"],
+            "9f055b689d67d753e948eebc7e40ee994ce066bb0b6ea2028012e72663785e51  receipt\n"
+        );
+        assert!(!result.to_string().contains("PRIVATE_MARKER"));
+        std::os::unix::fs::symlink(&output, root.join("alias")).unwrap();
+        std::os::unix::fs::symlink(output.join("receipt"), root.join("link")).unwrap();
+        fs::write(output.join("linked"), bytes).unwrap();
+        fs::hard_link(output.join("linked"), root.join("hard")).unwrap();
+        fs::File::create(root.join("large"))
+            .unwrap()
+            .set_len(8 * 1024 * 1024 + 1)
+            .unwrap();
+        for name in [
+            "alias/receipt",
+            "link",
+            "hard",
+            "output/linked",
+            "large",
+            "output",
+            "absent",
+        ] {
+            assert_eq!(
+                checksum(root, root, &format!("sha256sum {name}"), name).await,
+                Err(DENIED),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn check_alias_cannot_admit_shell_arguments_or_lifecycle() {

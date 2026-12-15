@@ -908,6 +908,7 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
     let tf = related.join("terraform/dev");
     std::fs::create_dir_all(&scripts).unwrap();
     std::fs::create_dir_all(&tf).unwrap();
+
     let marker = root.join("must-not-run");
     let script = format!("printf unexpected > '{}'\n", marker.display());
     std::fs::write(scripts.join("check.sh"), &script).unwrap();
@@ -1008,10 +1009,34 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
             "{blocked}"
         );
     }
+    let sensitive = "credentials.json";
+    let denied = json!({"command":format!("sha256sum {sensitive}"), "cwd":scripts});
+    assert_eq!(
+        local.call("one", "quorum_run_command", &denied).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    std::fs::write(scripts.join("evidence.json"), b"abc").unwrap();
+    let digest = json!({"command":"sha256sum -- evidence.json", "cwd":scripts});
+    let response = local
+        .call("one", "quorum_run_command", &digest)
+        .await
+        .unwrap();
+    let evidence: Value =
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        evidence["stdout"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  evidence.json\n"
+    );
+
+    let trace = app.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][1]["trace"].to_string();
+    assert!(trace.contains("SHA-256"));
+    assert!(!trace.contains(sensitive) && !trace.contains("evidence.json"));
+
     // Neither a previously opened Local nor a previous successful call
     // retains the related grant after it has been removed from the room.
     app.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] = json!([]);
     for revoked in [
+        digest,
         git_status,
         listing,
         bash,
