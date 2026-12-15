@@ -225,6 +225,48 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
     })
 }
 
+// Inspect the exact checkout to be used by this run, including retries. Files
+// and Git are inspected outside the studio mutex and before the first edit.
+async fn preflight(
+    shared: &Shared,
+    id: &str,
+    root: &Path,
+    initial: &Value,
+    rx: &mut watch::Receiver<bool>,
+) -> Result<()> {
+    if initial["classic"] != true
+        || initial["write"] != true
+        || initial["remote"] == true
+        || initial["computerUse"] == true
+    {
+        return Ok(());
+    }
+    let hints = tokio::select! {
+        _=rx.changed()=>return Err("STOPPED"),
+        result=classic::preflight::before_work(root)=>result?,
+    };
+    let blocked = hints["blocked"] == true;
+    if blocked
+        || hints["git"] == true
+        || hints["unity"] == true
+        || initial["preflightHints"].is_object()
+    {
+        update(shared, id, |room| {
+            let n = &mut room["nativeRun"];
+            n["preflightHints"] = hints;
+            if blocked {
+                n["stage"] = json!("preparing");
+            }
+            Ok(())
+        })?;
+    }
+    if blocked {
+        Err("PROJECT_PREREQUISITES")
+    } else {
+        Ok(())
+    }
+}
+
 async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> Result<()> {
     let (gate, main, data) = {
         let s = shared.lock().map_err(|_| "STATE")?;
@@ -318,6 +360,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             permit=gate.read()=>permit
         };
         let target = isolation::registered(&main, &data, path).await?;
+        preflight(shared, id, &target, &initial, &mut rx).await?;
         run_steps(shared, id, &target, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
@@ -328,6 +371,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             _=rx.changed()=>return Err("STOPPED"),
             permit=gate.read()=>permit
         };
+        preflight(shared, id, &main, &initial, &mut rx).await?;
         if initial["classic"] == true
             && initial["write"] == true
             && !initial["preexisting"].is_number()
@@ -462,6 +506,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         return Err("STOPPED");
     }
     let project = isolation::resume(&main, &data, &tree).await?;
+    preflight(shared, id, &project, &initial, &mut rx).await?;
     if initial["steps"]
         .as_array()
         .is_some_and(|steps| steps.iter().all(|s| s["status"] == "done"))
@@ -909,7 +954,11 @@ async fn run_waves(
                 Ok((job, Err(reason))) => (job, reason),
                 Err(error) => (error.id(), "STEP_FAILED"),
             };
-            failure.get_or_insert(reason);
+            // A blocked sibling must not hide a concurrent execution failure.
+            // Each task still owns its own error and retry notice.
+            if failure.is_none() || failure == Some("TASK_BLOCKED") {
+                failure = Some(reason);
+            }
             // A sibling may still be running when the user stops the room or
             // the host exits. Persist a definite failure as soon as it arrives.
             // Even if the save fails, drain the wave before releasing its trees.
@@ -1169,6 +1218,9 @@ async fn execute_attempt(
             index + 1
         )
     };
+    if write && !browser && has_project {
+        classic::preflight::guidance(&mut prompt, &run["preflightHints"]);
+    }
     if run["remote"] != true
         && has_project
         && run["demo"] != true

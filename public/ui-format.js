@@ -39,6 +39,7 @@ export function sessionDotClass(value) {
   if (value.attention === 'approval') return 'is-approval';
   if (value.attention === 'reply') return 'is-reply';
   if (value.attention === 'failed') return 'is-failed';
+  if (value.attention === 'blocked') return 'is-review';
   if (value.attention === 'review') return 'is-review';
   if (value.pendingPlan) return 'is-plan';
   return 'is-idle';
@@ -52,11 +53,48 @@ export function elapsedLabel(milliseconds) {
 }
 
 export function runLabel(run) {
+  if (run.status === 'blocked') return blockedLabel(run);
+  if (run.failure?.kind === 'plan') return '계획 오류';
   if (run.planId) return '계획 검토';
   if (run.awaitingReply) return '사용자 답변 대기';
   if (run.status === 'done') return '완료';
   if (run.status === 'stopped') return '중단됨';
   return '확인 필요';
+}
+
+export function blockedLabel(item) {
+  const reason = item?.blockedReason || item?.failure?.kind;
+  if (reason === 'permission') return '보류 · 실행 권한 필요';
+  if (reason === 'external') return '보류 · 외부 조건 확인';
+  if (reason === 'project') return '보류 · 프로젝트 점검 필요';
+  if (reason === 'dependency') return '선행 단계 대기';
+  if (reason === 'conflict') return '보류 · 변경 충돌';
+  if (reason === 'tool') return '보류 · 도구 오류';
+  return '보류 · 확인 필요';
+}
+
+// Earlier releases stored plan/blocked errors as generic approvals. Decode only
+// structured failure records, never a phrase in an ordinary conversation.
+export function failureKind(entry) {
+  const kind = entry?.failure?.kind;
+  if (kind !== 'approval' || entry.error !== true || entry.author === 'user' || entry.author === 'system') return kind;
+  const code = entry.failure.code || /\(([A-Z_]+)\)\s*$/u.exec(entry.text || '')?.[1];
+  if (code === 'INVALID_PLAN') return 'plan';
+  if (code === 'PROJECT_PREREQUISITES') return 'project';
+  if (code === 'PROJECT_ACCESS' || code === 'PERMISSION_REQUIRED') return 'permission';
+  if (code === 'TASK_BLOCKED' || entry.blockedReason) {
+    if (entry.blockedReason === 'permission' || ['testShell', 'fullAccess', 'computerUse'].includes(entry.blockedNeed)) return 'permission';
+    if (entry.blockedReason === 'conflict') return 'conflict';
+    if (entry.blockedReason === 'project') return 'project';
+    if (entry.blockedReason === 'external' || entry.blockedNeed === 'userAction') return 'external';
+    return 'blocked';
+  }
+  return kind;
+}
+
+export function isBlockedFailure(entry) {
+  return ['external', 'project', 'permission', 'blocked'].includes(failureKind(entry))
+    || (entry?.blockedReason === 'conflict' && failureKind(entry) === 'conflict');
 }
 
 export function runDate(startedAt) {

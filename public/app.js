@@ -35,6 +35,7 @@ import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard } from './project-board.js';
+import { connectPreflight } from './project-recovery.js';
 import { createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
@@ -42,7 +43,7 @@ import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStates, taskStateLabel,
+  taskStates, taskStateLabel, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
   attachInlineTitleEdit, createStatusIcon, renderGenerationRail, ringBellButton,
@@ -94,14 +95,14 @@ const activityPhases = {
 };
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
-const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', review: '확인 필요' };
+const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', blocked: '보류', review: '확인 필요' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
 const nativeAccessHint = '작업이 끝난 뒤 편집이 허용된 로컬 프로젝트에서 변경하세요. 공유 중인 세션에서는 사용할 수 없습니다.';
-const nativeFullHint = 'Claude Code와 Codex가 이 세션의 로컬 편집 작업에서 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. Antigravity는 격리를 유지합니다.';
+const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창 아래 실행 환경에서 확인하세요.';
 const nativeAccessLocked = () => Boolean(studioPage || (window.quorumNativeClassic && !room?.nativeEditable));
 const nativeBrowserHint = '이 Mac에서 /work로 직접 요청할 때마다 새 임시 프로필로 전용 Chrome 창을 엽니다. 에이전트가 이 창의 화면을 읽고 조작할 수 있습니다. 기존 Chrome 프로필은 사용하지 않습니다. Mac 창을 읽거나 입력하려면 작업마다 Mac에서 별도로 승인해야 합니다. 요청이 끝나면 창을 닫고 임시 프로필을 삭제합니다.';
 let savingComputerUse = false;
@@ -325,6 +326,18 @@ const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !=
 const byId = (items, id) => items.find(item => item.id === id);
 const draftScope = (roomId, taskId) => taskId ? roomId + ':' + taskId : roomId;
 const taskById = id => byId(room?.tasks || [], id);
+const preflight = connectPreflight({
+  $, node, button, api, route, openModal, getRoom: () => room,
+  onGrant: renderFullAccessToggle,
+  enabled: window.quorumNativeClassic && !studioPage && !staticPreview,
+  busy: () => running() || awaitingRun() || sending || taskRetrying || messageRetrying,
+  accepted(roomId, runId) {
+    if (runId && room?.id === roomId && room.run?.id !== runId) {
+      acceptedRun = { id: runId, roomId, at: new Date().toISOString() };
+      renderComposer();
+    }
+  },
+});
 const lastTaskMessage = task => task.messages.findLast(item => !item.pending && item.author !== 'system' && item.text?.trim());
 const senderName = item => people[item.author]?.name || '시스템';
 const pathBase = p => String(p || '').split('/').filter(Boolean).at(-1) || p;
@@ -989,7 +1002,13 @@ function dayKey(at) {
 const failureNotes = {
   timeout: { label: '제한 시간 초과', retry: '다시 시도하면 같은 세션에서 이어서 진행합니다.', rest: '' },
   quota: { label: '사용 한도 도달', retry: '연결 · 사용량에서 한도가 풀리는 시각을 확인한 뒤 다시 시도하세요.', rest: '연결 · 사용량에서 한도가 풀리는 시각을 확인하세요.' },
-  approval: { label: '승인 받지 못함', retry: '필요한 도구·앱 권한을 확인한 뒤 다시 시도하세요.', rest: '필요한 도구·앱 권한을 확인하세요.' },
+  approval: { label: '승인 확인 필요', retry: '필요한 도구·앱 권한을 확인한 뒤 다시 시도하세요.', rest: '필요한 도구·앱 권한을 확인하세요.' },
+  permission: { label: '실행 권한 필요', retry: '실행 환경에서 담당자의 권한을 확인하세요.' },
+  external: { label: '외부 조건 확인', retry: '직전 보고에서 필요한 조치를 확인한 뒤 남은 단계를 이어가세요.' },
+  project: { label: '프로젝트 점검 필요', retry: '실행 환경에서 필수 항목과 자동 재개 가능 여부를 확인하세요.' },
+  blocked: { label: '작업 보류', retry: '보류된 조건을 해결한 뒤 다시 실행하세요.' },
+  conflict: { label: '변경 충돌', retry: '작업 폴더에서 충돌을 정리한 뒤 다시 시도하세요.' },
+  plan: { label: '계획 오류', retry: '계획을 다시 생성하거나 담당자를 지정해 요청을 구체화하세요.' },
   connection: { label: '연결 문제', retry: '연결 · 사용량에서 CLI 상태를 확인한 뒤 다시 시도하세요.', rest: '연결 · 사용량에서 CLI 상태를 확인하세요.' },
   session: {
     label: '세션 문제',
@@ -1005,17 +1024,17 @@ let messageRetrying = false;
 // 실행 중 권한 요청(quorum_request_permission)과 막힌 이유(task.blockedReason)를 사람이 읽는 말로 바꿉니다.
 const capabilityLabels = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용', userAction: '직접 할 일' };
 const capabilitySettings = { testShell: { allowTestShell: true }, fullAccess: { fullAccess: true }, computerUse: { computerUse: true } };
-const blockedReasonText = { permission: '권한이 꺼져 있음', external: '사용자나 바깥 조건이 필요함', tool: '도구 실패', conflict: '다른 변경과 충돌', other: '기타 이유' };
+const blockedReasonText = { permission: '실행 권한 필요', external: '외부 조건 확인 필요', project: '프로젝트 점검 필요', tool: '도구 실행 실패', conflict: '다른 변경과 충돌', other: '추가 확인 필요' };
 // 보류 상태는 작업 카드·대화 메시지·상태 보드 모두 '보류'로 부릅니다. need는 작업에 남은 필요한 권한(blockedNeed)입니다.
 function blockedReasonLine(item, need = item.blockedNeed) {
   if (item.waitingFor) return item.waitingFor;
   const capability = item.blockedReason === 'permission' && need !== 'userAction' && capabilityLabels[need];
-  return '보류 이유: ' + (capability ? capability + ' 권한이 꺼져 있음' : blockedReasonText[item.blockedReason] || '분류 없음');
+  return '보류 · ' + (capability ? capability + ' 권한 필요' : blockedReasonText[item.blockedReason] || '추가 확인 필요');
 }
 // 응답은 왔지만 작업이 보류된 메시지입니다. 실패 안내 대신 보류 이유와 복구 버튼을 보입니다.
-const heldEntry = entry => Boolean(entry && !entry.pending && entry.taskStatus === 'blocked' && blockedReasonText[entry.blockedReason]);
+const heldEntry = entry => Boolean(entry && !entry.pending && !entry.failure && entry.taskStatus === 'blocked' && blockedReasonText[entry.blockedReason]);
 function canEnableRetry(task) {
-  if (window.quorumNativeClassic && task?.blockedNeed === 'computerUse') return false;
+  if (window.quorumNativeClassic && (task?.blockedNeed === 'computerUse' || task?.canRetryHost)) return false;
   return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '다시 실행'만 말합니다.
@@ -1049,6 +1068,7 @@ async function enableAndRetry(task) {
 
 function canRetryEntry(entry, index, lastUserIndex, feedTaskId) {
   if (entry.pending || entry.failure?.retryable !== true || !agentIds.includes(entry.author) || index < lastUserIndex) return false;
+  if (window.quorumNativeClassic && entry.runId && entry.runId !== room.run?.id) return false;
   const taskId = feedTaskId || entry.taskId;
   if (!taskId) return true;
   const task = taskById(taskId);
@@ -1090,18 +1110,22 @@ function renderHeld(item, entry, latest, feedTaskId, filled = true) {
   const task = taskById(entry.taskId || feedTaskId);
   statusText(box.querySelector('.message-held-line'), blockedReasonLine(entry, entry.blockedNeed || task?.blockedNeed));
   const actions = box.querySelector('.message-held-actions');
-  const show = latest && canEnableRetry(task);
+  const hostRetry = task?.canRetryHost === true && preflight.available();
+  const show = latest && (hostRetry || canEnableRetry(task));
   // 다시 실행해 작업이 보류가 아니게 되면(canEnableRetry가 거짓) 이 메시지에는 이유 줄만 남고 복구 버튼은 사라집니다.
-  const key = show ? [task.id, task.blockedNeed, enablingTaskId, running(), sending, settingOn(task), filled].join() : '';
+  const key = show ? [task.id, task.blockedNeed, hostRetry, enablingTaskId, running(), sending, settingOn(task), filled].join() : '';
   if (actions.dataset.key !== key) {
     actions.dataset.key = key;
-    actions.replaceChildren(...(show ? [enableRetryButton(task, 'message-enable-retry', filled)] : []));
+    actions.replaceChildren();
+    if (show) actions.append(hostRetry
+      ? button('secondary message-environment', '호스트 실행 검토', () => preflight.open(task.id))
+      : enableRetryButton(task, 'message-enable-retry', filled));
   }
   actions.hidden = !show;
 }
 
 function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
-  const note = !entry.pending && !heldEntry(entry) && failureNotes[entry.failure?.kind];
+  const note = !entry.pending && !heldEntry(entry) && failureNotes[failureKind(entry)];
   let box = item.querySelector('.message-failure');
   if (!note) {
     if (box) box.hidden = true;
@@ -1118,10 +1142,16 @@ function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
       if (taskId) retryActiveTask(taskId, error);
       else retryFailedMessage(entry.id, error);
     });
-    box.append(line, retryButton, error);
+    const actions = node('div', 'message-failure-controls');
+    actions.append(button('secondary message-environment', '실행 환경 확인',
+      () => preflight.open(feedTaskId || entry.taskId)), retryButton);
+    box.append(line, actions, error);
     item.querySelector('.message-body').after(box);
   }
   box.hidden = false;
+  const blocked = isBlockedFailure(entry);
+  box.classList.toggle('is-held', blocked);
+  statusText(box.querySelector('.message-failure-sr'), blocked ? '보류 ' : '실패 ');
   box.classList.toggle('is-stopped', entry.interrupted === true && entry.error !== true);
   const noticeEl = box.querySelector('.message-failure-notice');
   statusText(noticeEl, notice);
@@ -1135,6 +1165,12 @@ function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
   const retryButton = box.querySelector('.message-retry');
   retryButton.hidden = !retryOpen;
   retryButton.disabled = running() || sending || awaitingRun() || taskRetrying || messageRetrying;
+  const hostTask = taskById(feedTaskId || entry.taskId)?.canRetryHost;
+  const environment = box.querySelector('.message-environment');
+  environment.hidden = !retryOpen || !preflight.available() || !(blocked || hostTask);
+  environment.disabled = retryButton.disabled;
+  statusText(environment, hostTask ? '호스트 실행 검토' : '실행 환경 확인');
+  box.querySelector('.message-failure-controls').hidden = !retryOpen;
 }
 
 // 답변 대기 중인 가장 최근 질문 메시지에서만 빠른 답변 후보를 보여 줍니다.
@@ -1333,7 +1369,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       taskOrder.hidden = !result?.order;
     }
     // 실패한 응답은 받은 내용만 본문에 두고, 오류·중단 문구는 실패 안내 상자 안에 한 번만 보입니다.
-    const failure = !entry.pending && !heldEntry(entry) && failureNotes[entry.failure?.kind] ? splitFailureText(entry) : null;
+    const failure = !entry.pending && !heldEntry(entry) && failureNotes[failureKind(entry)] ? splitFailureText(entry) : null;
     const notice = failure?.notice || '';
     const text = notice ? failure.body : entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
     body.hidden = !text;
@@ -3696,9 +3732,9 @@ function briefOpen(id) {
 
 // 대화에 실패 안내가 보이는 참여자 메시지의 이름과 안내 문장입니다. 메시지 쪽(renderFailure)과 같은 규칙으로 안내를 고릅니다.
 function briefFailures() {
-  return (room?.messages || []).filter(entry => agentIds.includes(entry.author) && !entry.pending && !heldEntry(entry) && (entry.error || entry.failure)).map(entry => ({
+  return (room?.messages || []).filter(entry => agentIds.includes(entry.author) && !entry.pending && !heldEntry(entry) && !isBlockedFailure(entry) && (entry.error || entry.failure)).map(entry => ({
     name: people[entry.author].name,
-    notice: (failureNotes[entry.failure?.kind] ? splitFailureText(entry).notice : '') || (entry.error ? entry.text || '' : ''),
+    notice: (failureNotes[failureKind(entry)] ? splitFailureText(entry).notice : '') || (entry.error ? entry.text || '' : ''),
   }));
 }
 
@@ -4282,21 +4318,22 @@ function renderFullAccessToggle() {
   const show = Boolean(room && !room.demo);
   const hasWorkspace = Boolean(room?.workspace);
   const on = Boolean(hasWorkspace && room?.fullAccess);
-  const modeLabel = on ? '전체 권한' : '기본 권한';
+  const host = preflight.alwaysHost();
+  const modeLabel = host ? 'Mac 실행 허용' : on ? (window.quorumNativeClassic ? '전체 권한 설정' : '전체 권한') : '기본 권한';
   btn.hidden = !show;
   btn.disabled = !show || !hasWorkspace || sending;
   btn.title = hasWorkspace ? '에이전트 권한 모드 선택' : '프로젝트 폴더를 지정하면 권한 모드를 변경할 수 있습니다.';
-  btn.classList.toggle('is-on', on);
+  btn.classList.toggle('is-on', on || host);
   btn.setAttribute('aria-label', '에이전트 권한: ' + modeLabel);
   if (label) label.textContent = modeLabel;
   for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
     const isSelected = (item.dataset.permission === 'full') === on;
     item.setAttribute('aria-checked', String(isSelected));
     const unavailable = nativeAccessLocked() && item.dataset.permission === 'full';
-    item.disabled = !hasWorkspace || sending || Boolean(unavailable);
+    item.disabled = !hasWorkspace || sending || Boolean(unavailable) || host;
     if (window.quorumNativeClassic) {
       item.title = unavailable ? nativeAccessHint : '';
-      statusText(item.querySelector('.permission-menu-hint'), item.dataset.permission === 'full'
+      statusText(item.querySelector('.permission-menu-hint'), host ? 'Mac 실행을 항상 허용하고 있습니다. 실행 환경에서 해제할 수 있습니다.' : item.dataset.permission === 'full'
         ? nativeFullHint : '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.');
     }
   }
@@ -4384,6 +4421,7 @@ function render(force = false) {
   sessionMail.sync();
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
+  preflight.sync();
   renderFullAccessToggle();
   renderGhAccountControls();
   $('open-settings').hidden = room.demo;

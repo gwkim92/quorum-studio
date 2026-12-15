@@ -1,4 +1,5 @@
 // 화면 배치에서 쓰는 순수 규칙입니다. DOM 없이 쓰며 브라우저(app.js)와 테스트가 함께 씁니다.
+import { blockedLabel, isBlockedFailure } from './ui-format.js';
 
 // 입력란이 늘어날 수 있는 최대 줄 수입니다. 넘으면 입력란 안에서 스크롤합니다.
 export const draftMaxRows = 8;
@@ -108,7 +109,8 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     if (live && run.requestedMode === 'auto' && run.mode === 'auto') return { text: '자동 · 진행자가 판단 중', error: false };
     return auto && live ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
   }
-  if (!run?.stage) return { text: '', error: false };
+  if (run?.status === 'blocked' && !tasks.length) return { text: blockedLabel(run), error: false, held: true };
+  if (!run?.stage && run?.status !== 'blocked') return { text: '', error: false };
   const verification = verificationPart(run, tasks);
   // 과제를 나눈 실행은 성공·실패·중단 모두 같은 자리에 요약을 남깁니다('과제 2개 완료 · 1개 실패', '과제 0개 완료 · 중단함').
   // 실패가 대화에 이미 보인다고 비우던 아래 규칙은 과제가 없는 실행에만 씁니다.
@@ -120,19 +122,21 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
       const plan = workflowProgress(tasks);
       parts.push({ text: (verification ? '' : '계획 ') + plan.done + '/' + plan.total + '단계 완료' });
       if (verification) parts.push(verification);
-      if (plan.issues.length) parts.push({ text: plan.issues.length + '개 확인 필요', error: count('error') > 0 });
+      if (run.status === 'blocked') parts.push({ text: blockedLabel(run) });
+      else if (plan.issues.length) parts.push({ text: plan.issues.length + '개 확인 필요', error: count('error') > 0 });
       if (plan.waiting) parts.push({ text: plan.waiting + '개 선행 단계 대기' });
       if (run.status === 'stopped') parts.push({ text: '중단함' });
-      return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: plan.issues.length > 0, parts };
+      return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: run.status === 'blocked' || plan.issues.length > 0, parts };
     }
     // 이 줄은 방 전체가 아니라 이번 실행이 나눈 작업만 셉니다. 작업 패널(방 전체)과 숫자가 다를 수 있어 범위를 글자로 밝힙니다.
     parts.push({ text: '이번 실행: 작업 ' + count('done') + '개 완료' });
     if (verification) parts.push(verification);
     if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
-    if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
+    if (run.status === 'blocked') parts.push({ text: blockedLabel(run) });
+    else if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
     if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
     if (run.status === 'stopped') parts.push({ text: '중단함' });
-    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: count('blocked') > 0, parts };
+    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: run.status === 'blocked' || count('blocked') > 0, parts };
   }
   if (verification) return { text: verification.text, error: Boolean(verification.error) };
   if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
@@ -163,7 +167,7 @@ export function liveStageText(stage) {
 // 파일 경로·명령은 화면에서 textContent로만 넣습니다(HTML로 해석하지 않습니다).
 
 // 끝난 활동입니다. 이 활동에는 대상을 붙이지 않습니다.
-const endedKinds = new Set(['done', 'failed', 'stopped']);
+const endedKinds = new Set(['done', 'failed', 'blocked', 'stopped']);
 // 대상이 파일 경로인 활동입니다. 화면에는 파일 이름만 보이고 전체 경로는 title로 봅니다.
 const fileKinds = new Set(['reading', 'editing']);
 // 지금 활동이 대상과 다른 활동으로 바뀌었을 때(예: 파일 수정 뒤 생각 중) 대상 뒤에 붙이는 말입니다.
@@ -365,7 +369,7 @@ export function fitTail(text, fits) {
 // 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 과제(없을 수 있음), order·total: 그 실행에서의 과제 차례(모르면 0), duration: 걸린 시간 글자.
 export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, duration = '' }) {
-  const effectiveStatus = entry?.taskStatus || taskStatus || task?.status;
+  const effectiveStatus = isBlockedFailure(entry) ? 'blocked' : entry?.taskStatus || taskStatus || task?.status;
   const state = entry?.failure?.kind === 'stopped' || entry?.interrupted ? 'stopped'
     : entry?.error
       ? (effectiveStatus === 'unverified' ? 'unverified' : effectiveStatus === 'blocked' ? 'blocked' : 'failed')

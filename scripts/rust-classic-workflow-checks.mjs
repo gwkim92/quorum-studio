@@ -389,6 +389,8 @@ esac
     assert.equal(turn.mode, 'plan');
     const rejected = await finished(classic, path, turn.runId, 'error');
     assert.equal(rejected.run.error, 'INVALID_PLAN');
+    assert.equal(rejected.run.failure.kind, 'plan');
+    assert.equal(rejected.messages.at(-1).failure.kind, 'plan');
     assert.equal(rejected.tasks.length, 0);
   }
   reply(JSON.stringify({summary: '계획', tasks: [step], reviewer: 'claude'}));
@@ -855,7 +857,11 @@ esac
   respond({action:'work', write:true, message:'진행합니다.', tasks:[
     {agent:'claude',title:'안내서',stepId:'guide',instruction:'안내서 수정',phase:'implement',scope:'workspace',dependsOn:[],computerUse:false},
   ]});
-  const held = await send('안내서를 수정해줘','error');
+  const held = await send('안내서를 수정해줘','blocked');
+  assert.equal(held.run.failure.kind,'permission');
+  assert.equal(held.run.blockedNeed,'testShell');
+  assert.equal(held.run.progress.claude.kind,'blocked');
+  assert.equal(held.messages.at(-1).failure.kind,'permission');
   const task = held.tasks.at(-1);
   assert.equal(held.run.action,'work');
   assert.equal(task.status,'blocked');
@@ -1282,7 +1288,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   const denied=await card(first.runId);
   const decide=(id,allow,remember=false,status=200)=>classic(path+'/mcp-permission',{body:{id,allow,remember},status});
   await decide(denied.id,false);
-  const blocked=await finished(classic,path,first.runId,'error');
+  const blocked=await finished(classic,path,first.runId,'blocked');
   assert.equal(blocked.run.error,'TASK_BLOCKED');
   const taskId=denied.taskId;
   assert.equal(blocked.tasks.find(t=>t.id===taskId).blockedNeed,'testShell');
@@ -1398,7 +1404,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const done=await finished(classic,path,first.runId);
   assert.ok(done.messages.some(m=>m.trace?.some(e=>e.label==='전체 권한으로 명령 실행')));
   const denied=await send('sudo echo blocked');
-  const blocked=await finished(classic,path,denied.runId,'error');
+  const blocked=await finished(classic,path,denied.runId,'blocked');
   assert.equal(blocked.run.error,'TASK_BLOCKED');
   const taskId=blocked.tasks.find(t=>t.runId===denied.runId && t.blockedNeed==='testShell').id;
   writeFileSync(commandFile,'cargo test --locked');
@@ -1414,7 +1420,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     if(card){
       assert.equal(card.tool,'/usr/bin/open https://example.test/');
       await classic(path+'/mcp-permission',{body:{id:card.id,allow:false,remember:false}});
-      await finished(classic,path,external.runId,'error');
+      await finished(classic,path,external.runId,'blocked');
       return;
     }
     await delay(40);

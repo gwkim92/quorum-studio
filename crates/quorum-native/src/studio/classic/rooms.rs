@@ -361,6 +361,23 @@ pub(crate) fn access(r: &Value, project: &Path, key: &str) -> bool {
         && grant[key] == true
 }
 
+// Separate from fullAccess and from any provider-specific credentials. Only the
+// local preflight confirmation can create this binding. Import strips nativeClassic*.
+pub(crate) fn host_access(r: &Value, project: &Path) -> bool {
+    let grant = &r["nativeClassicHostGrant"];
+    project.is_absolute()
+        && r["demo"] != true
+        && project
+            .to_str()
+            .is_some_and(|p| r["workspace"] == p && grant["workspace"] == p)
+        && r["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && grant["roomId"] == id)
+        && grant["id"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
 fn local_workspace(s: &Studio, r: &Value) -> bool {
     r["demo"] != true
         && !s.remote_room(r)
@@ -465,8 +482,32 @@ fn archived_run(record: &Value) -> Value {
     }
     let mut out = fields(
         record,
-        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
+        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
     );
+    workflow::project_failure(&mut out);
+    // Old hosts persisted a failed or queued indicator for the blocked
+    // provider. A later verifier may be queued under the same provider.
+    if out["status"] == "blocked" {
+        for task in rows(&record["taskResults"]).iter().filter(|task| {
+            visible(task) && task["status"] == "blocked" && task["blockedReason"] != "dependency"
+        }) {
+            let Some(agent) = task["agent"].as_str() else {
+                continue;
+            };
+            if matches!(
+                out["progress"][agent]["kind"].as_str(),
+                Some("failed" | "queued")
+            ) {
+                out["progress"][agent]["kind"] = json!("blocked");
+                out["progress"][agent]["label"] = json!("보류");
+                out["progress"][agent]["taskId"] =
+                    json!(task["taskId"].as_str().or(task["id"].as_str()));
+                if out["agents"].is_object() {
+                    out["agents"][agent] = json!("보류");
+                }
+            }
+        }
+    }
     // A legacy flag has no running provider or pending permission after a move.
     if matches!(out["status"].as_str(), Some("running" | "stopping")) {
         out["status"] = json!("stopped");
@@ -571,6 +612,13 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
         || r["acknowledgedFailureRunId"] == current["id"].as_str().unwrap_or("legacy")
     {
         return (None, 0);
+    }
+    if status == Some("blocked") {
+        let held = rows(&current["taskResults"])
+            .iter()
+            .filter(|t| t["status"] == "blocked" && t["blockedReason"] != "dependency")
+            .count();
+        return (Some("blocked"), held);
     }
     let mut held = 0;
     let mut review = false;
@@ -685,6 +733,9 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["pending"] = json!(false);
             out["interrupted"] = json!(true);
         }
+        if let Some(kind) = workflow::message_kind(&out) {
+            out["failure"]["kind"] = json!(kind);
+        }
         if m["computerUse"] == true { out["computerUse"] = json!(true); }
         if (out["opinion"] == true || out["coordinator"] == true) && m["nativeBatch"].is_string() {
             out["lineageId"] = m["nativeBatch"].clone();
@@ -778,6 +829,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
         scoped && !s.active.contains_key(id) && !s.fault && s.recovery.available_permits() > 0;
     out["nativeEditable"] = json!(s.edits && available);
     out["nativeBrowserAvailable"] = json!(cfg!(target_os = "macos") && s.edits && available);
+    out["nativePreflightAvailable"] = json!(scoped);
     out["nativeResumeAvailable"] = json!(available);
     out["autoResumeOnLimit"] = json!(scoped && auto_resume(r, &s.project));
     if r["limitRecovery"].is_object() && visible(&r["limitRecovery"]) {
@@ -907,7 +959,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     if current["id"].is_string()
         && matches!(
             current["status"].as_str(),
-            Some("done" | "partial" | "error" | "stopped")
+            Some("done" | "partial" | "error" | "blocked" | "stopped")
         )
         && !history.iter().any(|h| h["id"] == current["id"])
     {
@@ -918,6 +970,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     out["tasks"] = Value::Array(rows(&r["tasks"]).iter().filter(|t| visible(t)).map(|t| {
         let mut task = fields(t, "id title agent status phase description instruction request result summary worktree createdAt updatedAt startedAt endedAt resolvedAt runId taskId agentPlan attempts recoveries workflowId workflowTitle workflowIndex workflowTotal stepId dependsOn waitingFor dependencyIds context model usage blockedReason blockedNeed error failure commandGate pendingIntegration recoveredByHandoff computerUse readOnly canRetry changes checkpoint review");
         task["messages"] = messages(id,r,t);
+        if workflow::can_retry_host(s, r, t) { task["canRetryHost"] = json!(true); }
         if task["agent"] == "agy" { task["agent"]=json!("anti"); }
         if matches!(task["status"].as_str(),Some("running" | "queued"))
             && !(s.active.contains_key(id) && rows(&r["nativeRun"]["steps"]).iter().any(|step| step["taskId"]==task["id"]))
@@ -2926,6 +2979,7 @@ fn transfer(
         "nativeClassicVerify",
         "nativeClassicParallel",
         "nativeClassicAccess",
+        "nativeClassicHostGrant",
         "nativeClassicResume",
         "nativeClassicRelated",
         "nativeScheduleScope",
@@ -3087,6 +3141,38 @@ mod tests {
         current["mcpPermissions"] = json!([{"id":"approval"}]);
         assert_eq!(attention(&r, &current), (Some("approval"), 0));
         current["status"] = json!("stopped");
+        assert_eq!(attention(&r, &current), (None, 0));
+    }
+
+    #[test]
+    fn old_blocked_records_project_as_held_without_affecting_active_approvals() {
+        let mut r = json!({"id":"r","nativeRun":{"id":"batch","classic":true,
+            "status":"failed","error":"TASK_BLOCKED","steps":[
+                {"status":"failed","agent":"codex","taskId":"a","resultStatus":"blocked","blockedReason":"external","blockedNeed":"userAction"},
+                {"status":"waiting","agent":"anti","taskId":"b"}
+            ]},"tasks":[{"id":"a","status":"blocked","blockedReason":"external","blockedNeed":"userAction"},
+                {"id":"b","status":"blocked","blockedReason":"dependency"}],
+            "messages":[{"id":"m","runId":"batch","author":"codex","error":true,"blockedReason":"external",
+                "blockedNeed":"userAction","text":"기존 메시지 (TASK_BLOCKED)","failure":{"retryable":false,"kind":"approval"}}]});
+        let current = run(&r);
+        assert_eq!(attention(&r, &current), (Some("blocked"), 1));
+        let notice = messages("r", &r, &r);
+        assert_eq!(notice[0]["failure"]["kind"], "external");
+        assert_eq!(notice[0]["failure"]["retryable"], false);
+        assert_eq!(r["messages"][0]["failure"]["kind"], "approval");
+        let mut previous = current.clone();
+        previous["status"] = json!("error");
+        previous["progress"]["codex"]["kind"] = json!("queued");
+        previous
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("blockedReason");
+        let archived = archived_run(&previous);
+        assert_eq!(archived["status"], "blocked");
+        assert_eq!(archived["failure"]["kind"], "external");
+        assert_eq!(archived["progress"]["codex"]["kind"], "blocked");
+        assert_eq!(archived["progress"]["codex"]["taskId"], "a");
+        r["acknowledgedFailureRunId"] = json!("batch");
         assert_eq!(attention(&r, &current), (None, 0));
     }
 

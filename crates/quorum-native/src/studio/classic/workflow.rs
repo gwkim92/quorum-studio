@@ -14,11 +14,15 @@ mod authored;
 mod automatic_turn;
 mod checks;
 mod delivery;
+mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{
     confirmation as direct_confirmation, confirmation_schema, executor as direct_executor,
     proposal as direct_proposal,
 };
+pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
+mod failures;
+pub(super) use failures::{blocked, message_kind, project_failure};
 mod inspection;
 #[cfg(test)]
 mod parallel_failure_tests;
@@ -141,6 +145,7 @@ fn review_checkpoints<'a>(room: &'a Value, n: &'a Value) -> impl Iterator<Item =
 
 fn status(run: &Value) -> &str {
     match run["status"].as_str() {
+        _ if blocked(run) => "blocked",
         Some("failed") => "error",
         Some("running") if run["stopping"] == true => "stopping",
         Some(v) => v,
@@ -196,18 +201,34 @@ pub(super) fn run(room: &Value) -> Value {
             out[field] = v.clone();
         }
     }
+    let blocker = failures::blocked_step(n);
+    if let Some(step) = blocker {
+        for key in ["blockedReason", "blockedNeed"] {
+            if step[key].is_string() {
+                out[key] = step[key].clone();
+            }
+        }
+    }
     for step in rows(&n["steps"]) {
         let Some(agent) = step["agent"].as_str() else {
             continue;
         };
         let (kind, label) = match step["status"].as_str() {
+            _ if step["resultStatus"] == "blocked"
+                || blocker.is_some_and(|b| std::ptr::eq(b, step)) =>
+            {
+                ("blocked", "보류")
+            }
             Some("done") => ("done", "완료"),
             Some("running") => ("working", "진행 중"),
             Some("failed") => ("failed", "오류"),
             Some("stopped") => ("stopped", "중단"),
             _ => ("queued", "대기 중"),
         };
-        if out["progress"][agent]["kind"] != "working" {
+        if !matches!(
+            out["progress"][agent]["kind"].as_str(),
+            Some("working" | "blocked" | "failed")
+        ) {
             out["agents"][agent] = json!(label);
             out["progress"][agent] = json!({"kind":kind,"label":label,"since":n["startedAt"],"updatedAt":room["updatedAt"],"taskId":step["taskId"]});
             if kind == "working" && matches!(step["health"].as_str(), Some("delayed" | "stalled")) {
@@ -226,6 +247,7 @@ pub(super) fn run(room: &Value) -> Value {
             }
         }
     }
+    project_failure(&mut out);
     if let Some(record) = rows(&room["nativeCheckpoints"]).iter().find(|r| {
         r["batch"] == n["batch"] && rows(&r["changes"]).iter().any(|f| f["undone"] != true)
     }) {
@@ -423,6 +445,9 @@ async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
 fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
     let id = c.room;
     let body = c.body;
+    if body.get("nativeConfirmHost").is_some() && c.action != "retry-task" {
+        return Err("PERMISSION_REQUIRED");
+    }
     let shared = &c.entry.app;
     let mcp = if body["computerUse"] == true {
         // A private browser turn does not inherit MCP servers selected for
@@ -1376,6 +1401,7 @@ pub(super) fn submit(
     n["error"] = Value::Null;
     n["endedAt"] = Value::Null;
     n["stopping"] = json!(false);
+    host_retry::bind_attempt(s, r, &mut n, body)?;
     if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
         archive(r)?;
     }
@@ -1755,7 +1781,10 @@ fn timed_out_shell_retry(n: &Value, t: &Value) -> bool {
         && last["failure"]["kind"] == "timeout"
         && prior["taskId"] == t["id"]
         && prior["author"] == "anti"
-        && prior["failure"]["kind"] == "approval"
+        && matches!(
+            prior["failure"]["kind"].as_str(),
+            Some("approval" | "permission")
+        )
         && prior["blockedReason"] == "permission"
         && prior["blockedNeed"] == "testShell"
 }
@@ -1811,7 +1840,11 @@ pub(super) fn retry(
         if body["reportsOnly"] == true && !reuse {
             return Err("STALE_RUN");
         }
-        renew_task_access(r, &mut n, &t, &s.project, s.remote_room(r))?;
+        if body.get("nativeConfirmHost").is_none()
+            && (body["preflightResume"] == true || !can_retry_with_host(s, r, &t))
+        {
+            renew_task_access(r, &mut n, &t, &s.project, s.remote_room(r))?;
+        }
         let timed_out = timed_out_shell_retry(&n, &t);
         let interrupted = n["retry"] == true
             && matches!(n["error"].as_str(), Some("PERMISSION_REQUIRED" | "TIMEOUT"))
@@ -1879,7 +1912,7 @@ pub(super) fn retry(
     }
     n["retry"] = json!(true);
     let mcp = n["mcp"].as_str().map(String::from);
-    let result = submit(s, shared, next, id, n, &json!({}), mcp)?;
+    let result = submit(s, shared, next, id, n, body, mcp)?;
     // The launch and this binding share the Studio lock. No approval is
     // carried over or written to disk, even for a retry of the same batch.
     if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
@@ -2001,14 +2034,18 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "quota",
             "참여자의 사용 한도를 모두 소진했습니다. 한도가 갱신된 뒤 다시 시도하세요.",
         ),
-        "PERMISSION_REQUIRED" => ("approval", "실행 권한을 확인하세요."),
+        "PERMISSION_REQUIRED" => ("permission", "작업에 필요한 실행 권한을 확인하세요."),
+        "PROJECT_PREREQUISITES" => (
+            "project",
+            "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
+        ),
         "PROJECT_ACCESS" => (
-            "approval",
+            "permission",
             "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
         ),
         "EMPTY_RESPONSE" => ("empty", "응답 내용이 없습니다. 같은 요청을 다시 보내세요."),
         "TASK_BLOCKED" => (
-            "approval",
+            "blocked",
             "작업을 보류했습니다. 필요한 조건을 확인한 뒤 다시 시도하세요.",
         ),
         "TASK_UNVERIFIED" => (
@@ -2020,7 +2057,7 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "참여자의 응답 형식을 확인할 수 없어 실행을 중단했습니다.",
         ),
         "INVALID_PLAN" => (
-            "approval",
+            "plan",
             "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
         ),
         "WORKTREE_APPROVED_CHANGED" => (
@@ -2143,6 +2180,12 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 }
             }
             let is_pre_step = pre_step_target.as_deref() == st["taskId"].as_str();
+            let project_blocked = is_pre_step && n["error"] == "PROJECT_PREREQUISITES";
+            if project_blocked {
+                t["runId"] = n["id"].clone();
+                t["blockedReason"] = json!("project");
+                t["blockedNeed"] = json!("userAction");
+            }
             if terminal && st["status"] == "waiting" && !is_pre_step {
                 t["blockedReason"] = json!("dependency");
                 t["waitingFor"] = json!("앞선 작업이 끝나면 이어서 진행합니다.");
@@ -2154,6 +2197,7 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 Some("running") => "running",
                 Some("failed") => "error",
                 Some("stopped") => "stopped",
+                _ if project_blocked => "blocked",
                 _ if terminal && is_pre_step => {
                     if n["status"] == "stopped" {
                         "stopped"
@@ -2190,7 +2234,7 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .filter(|_| st["status"] == "failed")
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
-            let (kind, hint) = failure_details(error);
+            let (kind, hint) = failures::details(error, st);
             let mut row = message(author, &format!("{hint} ({error})"));
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");
@@ -2198,12 +2242,15 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
             row["stepId"] = st["stepId"].clone();
             row["failure"] =
                 json!({"kind":kind,"retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
+            if error == "PROJECT_PREREQUISITES" {
+                row["blockedReason"] = json!("project");
+                row["blockedNeed"] = json!("userAction");
+            } else if st["blockedReason"].is_string() {
+                row["blockedReason"] = st["blockedReason"].clone();
+                row["blockedNeed"] = st["blockedNeed"].clone();
+            }
             if st["taskId"].is_string() {
                 row["taskId"] = st["taskId"].clone();
-                if st["blockedReason"].is_string() {
-                    row["blockedReason"] = st["blockedReason"].clone();
-                    row["blockedNeed"] = st["blockedNeed"].clone();
-                }
                 array(&mut task(r, &st["taskId"])?["messages"])?.push(row.clone());
             }
             if n["target"].is_null() || n["fromRoom"] == true || n["mode"] != "discuss" {
@@ -2360,6 +2407,9 @@ fn ci_push_step(n: &Value, st: &Value) -> bool {
 }
 
 pub(crate) fn workspace_only(n: &Value, st: &Value) -> bool {
+    if host_retry_active(n, st) {
+        return false;
+    }
     // A literal /heal-ci can also be entered from the automatic composer.
     // Only its own explicit, verified push grant overrides that default.
     if n["mode"] == "heal-ci" {
@@ -2373,6 +2423,9 @@ pub(crate) fn workspace_only(n: &Value, st: &Value) -> bool {
 
 pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool) -> (bool, bool) {
     let run = &room["nativeRun"];
+    if host_retry_active(run, st) {
+        return (write && host_retry::current(room, run, project), false);
+    }
     let grant = &run["nativeAccess"];
     if !write
         || st["role"] != "work"
@@ -2476,7 +2529,9 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
     } else {
         &saved["byProfile"][profile]
     };
-    let persist = n["mode"] != "consensus"
+    let host = host_retry_active(n, st);
+    let persist = !host
+        && n["mode"] != "consensus"
         && n["computerUse"] != true
         && !n["mcp"].is_string()
         && n["isolated"] != true
@@ -2486,7 +2541,7 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
             .as_str()
             .is_some_and(|s| s.starts_with("consult-"));
     let (full_access, test_shell) = step_access(room, st, project, write);
-    let workspace_only = workspace_only(n, st);
+    let workspace_only = workspace_only(n, st) || host && !full_access;
     let related_workspaces = if n["withoutWorkspace"] == true
         || n["remote"] == true
         || n["demo"] == true
@@ -2527,9 +2582,10 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
     };
     agent::Options {
         classify_only: false,
-        isolate_gh: workspace_only || rooms::has_gh_account(room),
+        isolate_gh: host || workspace_only || rooms::has_gh_account(room),
         workspace_only,
         full_access,
+        host_access: host && full_access,
         recover_direct_denial: false,
         test_shell,
         watchdog: None,
@@ -2577,7 +2633,9 @@ pub(crate) fn save_session(
     write: bool,
     session: Option<String>,
 ) -> Result<()> {
-    if room["nativeRun"]["computerUse"] == true || room["nativeRun"]["selectedWorktree"].is_string()
+    if room["nativeRun"]["computerUse"] == true
+        || room["nativeRun"]["selectedWorktree"].is_string()
+        || host_retry_active(&room["nativeRun"], st)
     {
         return Ok(());
     }
@@ -2721,6 +2779,9 @@ pub(crate) fn prompt(n: &Value, st: &Value, base: &mut String) {
 pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_access: bool) {
     if n["classic"] != true {
         return;
+    }
+    if full_access && host_retry_active(n, st) {
+        base.push_str("\n사용자가 현재 프로젝트의 이 작업에 로컬 호스트 실행을 허용했습니다. Unity·Blender·기기 도구가 필요하면 quorum_run_command로 실행하고 결과를 직접 확인하세요. 배포·푸시·외부 상태 변경, 인증 정보 접근 및 권한 변경은 허용되지 않습니다. 운영체제의 권한 요청이나 사용자 조작이 필요하면 정확한 사유와 조치만 알려 주세요.");
     }
     // A context check can only resolve the target or ask for missing scope.
     // Never append execution restrictions from the local planning path.
@@ -3383,6 +3444,7 @@ fn bind_settings(
     mcp: bool,
 ) -> Result<()> {
     let local = !shared && local_write(room, n, project);
+    host_retry::bind_room(room, n, project, local && !mcp);
     if n["selectedWorktree"].is_string() {
         if !local || mcp || n["isolated"] == true || n["mode"] != "team" || n["computerUse"] == true
         {
@@ -4431,7 +4493,7 @@ mod tests {
 
     #[test]
     fn preparing_stage_errors_mark_first_waiting_task_as_error_and_allow_retry_upgrade() {
-        assert_eq!(failure_details("PROJECT_ACCESS").0, "approval");
+        assert_eq!(failure_details("PROJECT_ACCESS").0, "permission");
 
         let root = Path::new("/project");
         for code in ["PROJECT_ACCESS", "WORKTREE_FAILED"] {

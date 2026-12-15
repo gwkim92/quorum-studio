@@ -6,6 +6,7 @@ function sidebarStatusKind(value) {
   if (['running', 'stopping'].includes(value.status)) return 'running';
   if (value.attention === 'approval') return 'approval';
   if (value.attention === 'failed') return 'failed';
+  if (value.attention === 'blocked' || value.status === 'blocked') return 'blocked';
   if (value.attention === 'reply' || value.attention === 'review' || value.pendingPlan) return 'review';
   if (value.status === 'done') return 'done';
   if (value.status === 'stopped') return 'stopped';
@@ -132,6 +133,7 @@ export function createSidebarController({
       const urgent = sessions.find(s => s.attention === 'approval')?.attention
         || sessions.find(s => s.attention === 'reply')?.attention
         || sessions.find(s => s.attention === 'failed')?.attention
+        || sessions.find(s => s.attention === 'blocked')?.attention
         || sessions.find(s => s.attention === 'review')?.attention
         || '';
       const sample = sessions[0];

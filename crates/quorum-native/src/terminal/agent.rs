@@ -877,6 +877,10 @@ impl Terminal {
             agent_grant(&s, room, index, project)
         };
         let (scope, mut lifetime) = grant()?;
+        let host = scope == CommandScope::HostRetry;
+        if host && name != "quorum_run_command" {
+            return Err("PERMISSION_REQUIRED");
+        }
         let gate = Gate::open(
             app,
             room,
@@ -1071,13 +1075,16 @@ impl Terminal {
             Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
         };
         let account = gate.gh_account()?;
+        if host && (gh_guard::is_direct_gh(command) || gh_guard::invokes_gh(command)) {
+            return Err("TERMINAL_BLOCKED");
+        }
         let gh = scoped_gh(account.as_deref(), command, daemon)?;
         let title = if daemon {
             "백그라운드 서버"
         } else {
             "명령 실행"
         };
-        if scope != CommandScope::Full
+        if !matches!(scope, CommandScope::Full | CommandScope::HostRetry)
             && !automatic(command, daemon)
             && !gate.ask(title, command, true).await?
         {
@@ -1157,7 +1164,7 @@ impl Terminal {
                     cwd.clone(),
                     JobCommand::Shell {
                         command,
-                        isolate_gh: account.is_some(),
+                        isolate_gh: host || account.is_some(),
                     },
                     cancel,
                     limit,

@@ -1,5 +1,6 @@
 // 토큰·컨텍스트 요약, 에이전트 할당량 패널, 데스크톱 알림 도우미입니다.
 import { createQuotaRing } from './uistacks-ui.js';
+import { blockedLabel } from './ui-format.js';
 
 export function formatTokens(value) {
   if (!Number.isFinite(value) || value < 0) return '';
@@ -131,16 +132,17 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
   const nowRunning = ['running', 'stopping'].includes(next.run?.status);
   if (previous.run?.id === next.run?.id && wasRunning && !nowRunning) {
     if (next.run?.status === 'stopped') return;
-    const kind = next.run?.status === 'error' ? 'error' : next.run?.status === 'partial' ? 'partial' : 'done';
+    const kind = next.run?.status === 'error' ? 'error' : ['blocked', 'partial'].includes(next.run?.status) ? 'partial' : 'done';
     const title = `Quorum · ${next.name}`;
     // 이번 실행에서 보류된 작업이 있으면 '완료'가 아니라 작업 카드·상태 줄과 같은 '보류'로 알립니다.
     const runTasks = (next.run.taskIds || []).map(id => (next.tasks || []).find(task => task.id === id)).filter(Boolean);
-    const held = runTasks.filter(task => task.status === 'blocked');
+    const held = runTasks.filter(task => task.status === 'blocked' && task.blockedReason !== 'dependency');
     const needNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
     const needs = [...new Set(held.map(task => task.blockedReason === 'permission' && needNames[task.blockedNeed]).filter(Boolean))];
     // 이 알림은 이번 실행의 작업만 셉니다(상태 줄과 같은 범위). 방 전체 수는 작업 패널이 보여 줍니다.
     const heldText = held.length ? `이번 실행: 작업 ${held.length}개 보류 · ${needs.length === 1 && needs.length === held.length ? needs[0] + ' 권한이 꺼져 있음' : '작업 탭에서 이유 확인'}` : '';
-    const body = heldText || next.run.stage || '요청이 끝났습니다.';
+    const body = next.run.status === 'blocked' ? blockedLabel(next.run) + ' · 작업 탭에서 이유 확인'
+      : heldText || next.run.stage || '요청이 끝났습니다.';
     sendDesktopNotification(title, body, notifyEnabled);
     // 앱 안 알림은 이미 Quorum 화면 안이므로 제목에 앱 이름을 붙이지 않고 세션 이름만 씁니다(데스크톱 알림은 그대로).
     onToast?.({ kind, title: next.name || title, body, roomId: next.id, held: held.length });

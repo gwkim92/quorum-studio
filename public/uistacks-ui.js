@@ -121,7 +121,7 @@ export function deriveGenerationStages({ run, tasks = [], active = false } = {})
   return STAGE_DEFS.map((def, idx) => {
     let state = 'pending';
     if (isAllDone || idx < activeIndex) state = 'done';
-    else if (idx === activeIndex) state = isError ? 'failed' : (active || run ? 'active' : 'pending');
+    else if (idx === activeIndex) state = status === 'blocked' ? 'blocked' : isError ? 'failed' : (active || run ? 'active' : 'pending');
     return { id: def.id, label: def.label, state };
   });
 }
@@ -161,7 +161,7 @@ export function renderGenerationRail(container, state = {}) {
 
     const label = document.createElement('span');
     label.className = 'us-gen-label';
-    label.textContent = step.label;
+    label.textContent = step.state === 'blocked' ? step.label + ' 보류' : step.label;
     li.append(nodeWrap, label);
 
     if (idx < stages.length - 1) {

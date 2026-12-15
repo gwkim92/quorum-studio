@@ -56,7 +56,9 @@ fn history(r: &Value) -> impl Iterator<Item = &Value> {
     )
 }
 fn status(v: &Value) -> &str {
-    if v["status"] == "failed" {
+    if super::super::workflow::blocked(v) {
+        "blocked"
+    } else if v["status"] == "failed" {
         "error"
     } else {
         text(&v["status"])
@@ -138,12 +140,12 @@ fn inc(v: &mut Value, k: &str) {
     v[k] = json!(num(&v[k]) + 1);
 }
 fn count() -> Value {
-    json!({"runs":0,"done":0,"partial":0,"stopped":0,"error":0})
+    json!({"runs":0,"done":0,"partial":0,"stopped":0,"blocked":0,"error":0})
 }
 fn failure<'a>(row: &'a Value, id: &Value) -> &'a str {
     let mut result = "none";
     for m in arr(&row["messages"]).iter().filter(|m| m["runId"] == *id) {
-        if let Some(kind) = m["failure"]["kind"].as_str() {
+        if let Some(kind) = super::super::workflow::message_kind(m) {
             return kind;
         }
         if m["error"] == true {
@@ -169,7 +171,12 @@ impl Metrics {
     }
     fn room(&mut self, r: &Value, offset: UtcOffset) {
         let mut runs: Vec<_> = history(r)
-            .filter(|v| matches!(status(v), "done" | "stopped" | "partial" | "error"))
+            .filter(|v| {
+                matches!(
+                    status(v),
+                    "done" | "stopped" | "partial" | "blocked" | "error"
+                )
+            })
             .filter_map(|v| Some((at(&v["startedAt"]).or_else(|| at(&v["endedAt"]))?, v)))
             .collect();
         runs.sort_by_key(|(t, _)| *t);
@@ -220,7 +227,11 @@ impl Metrics {
                     .iter()
                     .find(|x| id.is_string() && x["id"] == *id)
                     .unwrap_or(t);
-                let status = t["status"].as_str().unwrap_or("unknown");
+                let status = if t["resultStatus"] == "blocked" {
+                    "blocked"
+                } else {
+                    t["status"].as_str().unwrap_or("unknown")
+                };
                 if let Some(agent) = task["agent"].as_str() {
                     inc(&mut self.agent(agent)["tasks"], status);
                 }
@@ -229,6 +240,7 @@ impl Metrics {
                 }
                 let reason = t["reason"]
                     .as_str()
+                    .or(t["blockedReason"].as_str())
                     .or_else(|| {
                         (task["status"] == "blocked" && status == "blocked")
                             .then(|| task["blockedReason"].as_str())

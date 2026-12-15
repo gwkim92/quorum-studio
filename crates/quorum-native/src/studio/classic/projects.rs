@@ -342,10 +342,13 @@ fn summary(r: &Value, rev: u64) -> Value {
         "reply"
     } else if r["plan"]["status"] == "pending" {
         "approval"
+    } else if super::workflow::blocked(run) {
+        "blocked"
     } else {
         ""
     };
     let status = match run["status"].as_str() {
+        _ if super::workflow::blocked(run) => "blocked",
         Some("running" | "stopping") if !r["nativeRun"].is_object() => "stopped",
         Some("running") if run["stopping"] == true => "stopping",
         Some(value) => value,

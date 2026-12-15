@@ -324,6 +324,7 @@
           </div>
         </form>
         <div class="composer-meta">
+          <button type="button" id="open-preflight" class="text-toggle" aria-label="실행 환경 점검 및 권한 관리" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경</button>
           <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
           <span class="composer-hint-line"><span id="composer-hint">@로 참여자 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
           <button id="steer" class="quiet-button steer" type="button" hidden>개입 전달</button>
@@ -814,6 +815,22 @@
       <button id="pt-save" class="primary" type="button" disabled>검토용 계획 저장</button>
     </footer>
   </dialog>
+  <dialog id="preflight-dialog" class="work-dialog" aria-labelledby="preflight-title" tabindex="-1">
+    <div class="dialog-header">
+      <h2 id="preflight-title">실행 환경</h2>
+      <button type="button" class="secondary" data-close="preflight-dialog">닫기</button>
+    </div>
+    <div class="dialog-content">
+      <p id="preflight-workspace" class="field-hint"></p>
+      <p id="preflight-state" role="status"></p>
+      <p id="preflight-error" class="form-error" role="alert"></p>
+      <div id="preflight-results"></div>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" id="preflight-refresh">다시 점검</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="project-recovery" aria-labelledby="pr-title">
     <header class="dialog-header">
       <h2 id="pr-title">남은 단계 재배정</h2>

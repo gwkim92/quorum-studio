@@ -13,6 +13,8 @@
 //   - 결론이 아직 없고 실행이 진행 중이면 첫 의견 자리에 펼친 묶음으로 모읍니다(결론이 오면 그대로 접힙니다).
 //   - 결론 없이 끝난 실행, runId가 없는 예전 메시지는 묶지 않고 그대로 둡니다.
 
+import { isBlockedFailure } from './ui-format.js';
+
 const isOpinion = entry => Boolean(entry && entry.opinion === true && typeof entry.runId === 'string' && entry.runId
   && !entry.taskId && !entry.coordinator && entry.author !== 'user' && entry.author !== 'system');
 
@@ -71,7 +73,8 @@ export function opinionGroups(entries, { activeRunId, activeLineageId } = {}) {
       concluded: conclusion !== -1, conclusion, running,
       defaultOpen: conclusion === -1 || (running && list[conclusion].pending === true),
       total: indexes.length,
-      failed: indexes.filter(index => list[index].error === true).length,
+      failed: indexes.filter(index => list[index].error === true && !isBlockedFailure(list[index])).length,
+      blocked: indexes.filter(index => isBlockedFailure(list[index])).length,
       authors,
     };
     groups.set(runId, group);
@@ -127,6 +130,7 @@ export function retryGroups(entries, { skip } = {}) {
       group.anchor = group.indexes[0];
       group.key = 'retry:' + (list[group.anchor]?.id ?? group.anchor);
       group.stopped = group.indexes.every(index => isRetryNote(list[index]) || list[index].interrupted === true && list[index].error !== true);
+      group.blocked = group.indexes.some(index => isBlockedFailure(list[index]));
       for (const index of group.indexes) groupOf.set(index, group.key);
       groups.push(group);
     }
@@ -174,6 +178,7 @@ export function withRetryGroups(units, retry) {
 
 // 접힌 다시 시도 묶음의 문구입니다.
 export function retrySummary(group) {
+  if (group.blocked) return `이전 시도 ${group.attempts}건 · 보류 내역`;
   return `이전 시도 ${group.attempts}건 ${group.stopped ? '중단' : '실패'}`;
 }
 
@@ -192,6 +197,7 @@ export function splitFailureText(entry) {
 export function opinionSummary(group, nameOf = author => author) {
   const parts = [`참여자 의견 ${group.total}건`];
   if (group.failed) parts.push(`실패 ${group.failed}건`);
+  if (group.blocked) parts.push(`보류 ${group.blocked}건`);
   const names = group.authors.map(author => nameOf(author)).filter(Boolean);
   if (names.length) parts.push(names.join(', '));
   return parts.join(' · ');

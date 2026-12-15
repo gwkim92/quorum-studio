@@ -75,6 +75,7 @@ pub(crate) fn terminal_account(s: &Studio, id: &str) -> Result<Option<String>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandScope {
     Full,
+    HostRetry,
     Confirm,
     ChecksOnly,
     ReadOnlyVerify,
@@ -152,6 +153,8 @@ pub(crate) fn agent_grant(
     }
     let scope = if options.workspace_only {
         CommandScope::ChecksOnly
+    } else if options.host_access {
+        CommandScope::HostRetry
     } else if options.full_access {
         CommandScope::Full
     } else {

@@ -1343,6 +1343,8 @@ pub struct Options {
     pub isolate_gh: bool,
     pub workspace_only: bool,
     pub full_access: bool,
+    // A local tool grant carries no GitHub or SSH credentials.
+    pub(crate) host_access: bool,
     pub(crate) recover_direct_denial: bool,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
@@ -1534,7 +1536,7 @@ async fn execute_once(
     if options.isolate_gh {
         crate::accounts::isolate_gh(&mut cmd);
     }
-    if options.workspace_only {
+    if options.workspace_only || options.host_access {
         cmd.env_remove("SSH_AUTH_SOCK")
             .env("GIT_TERMINAL_PROMPT", "0");
     }

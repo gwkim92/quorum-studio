@@ -44,6 +44,7 @@ fn locale(prefs: &Value) -> Option<&'static str> {
 enum Kind {
     Done,
     Error,
+    Blocked,
     Partial,
     Question,
     Approval,
@@ -60,6 +61,7 @@ fn finished(room: &Value) -> Option<Kind> {
     }
     let kind = match run["status"].as_str()? {
         "done" => Kind::Done,
+        _ if super::super::workflow::blocked(run) => Kind::Blocked,
         "failed" | "error" => Kind::Error,
         "partial" => Kind::Partial,
         _ => return None,
@@ -88,6 +90,16 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
             "Reply needed",
             "The coordinator is waiting for your reply.",
             "Glass",
+        ),
+        (Kind::Blocked, "en") => (
+            "Task on hold",
+            "Check the session for what is needed to resume.",
+            "Ping",
+        ),
+        (Kind::Blocked, _) => (
+            "작업 보류",
+            "세션에서 작업을 재개하는 데 필요한 조건을 확인하세요.",
+            "Ping",
         ),
         (Kind::Error, "en") => (
             "Task failed",
@@ -248,6 +260,9 @@ mod tests {
             room["nativeRun"]["status"] = json!(status);
             assert_eq!(finished(&room), kind);
         }
+        room["nativeRun"]["status"] = json!("failed");
+        room["nativeRun"]["error"] = json!("TASK_BLOCKED");
+        assert_eq!(finished(&room), Some(Kind::Blocked));
         room["nativeRun"]["awaitingReply"] = json!(true);
         assert_eq!(finished(&room), Some(Kind::Question));
         room["demo"] = json!(true);

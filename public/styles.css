@@ -577,6 +577,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .room-attention.is-reply { background: var(--anti-wash); color: var(--ink); border-color: var(--anti-border); }
 .room-attention.is-failed { background: var(--red-wash); color: var(--ink); border-color: var(--red-border); }
 .room-attention.is-review { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
+.room-attention.is-blocked { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
 .room-activity {
   flex: none;
   white-space: nowrap;
@@ -1496,7 +1497,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
    화면 읽기 프로그램은 '실패:'(.message-failure-sr)를 읽습니다. 사용자가 멈춘 응답(.is-stopped)은 실패가 아니라서 둘 다 뺍니다. */
 .message-failure-icon { width: 14px; height: 14px; margin-inline-end: 5px; vertical-align: -2px; color: var(--red); }
 .message-failure.is-stopped :is(.message-failure-icon, .message-failure-sr) { display: none; }
-.message-retry { flex: none; min-height: 28px; padding: 3px 11px; font-size: 12.5px; }
+.message-retry, .message-environment { flex: none; min-height: 28px; padding: 3px 11px; font-size: 12.5px; white-space: nowrap; }
 .message-failure-error { grid-column: 1 / span 2; grid-row: 2; margin-top: 0; }
 /* 실패 안내는 메시지당 하나(G4): 오류 문구를 상자 첫 줄에 두고, 다음 행동 안내는 그 아래 보조 글자로 둡니다. */
 .message-failure-notice { color: var(--ink); }
@@ -1504,6 +1505,10 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 /* 사용자가 멈춘 응답은 실패가 아니므로 빨간색 대신 중립 색으로 보입니다. */
 .message-failure.is-stopped { background: var(--surface-2); }
 .message-failure.is-stopped .message-failure-kind { color: var(--muted); }
+.message-failure.is-held { background: var(--amber-wash); }
+.message-failure.is-held .message-failure-icon { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
+.message-failure-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+.message-failure:has(.message-environment:not([hidden])) { display: flex; flex-wrap: wrap; }
 
 /* 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접고, 펼치면 원래 메시지를 그대로 보입니다(G4). */
 .message-retries { display: grid; }
@@ -4982,6 +4987,8 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   color: var(--red);
 }
 .us-gen-step.is-failed .us-gen-label { color: var(--red); font-weight: 650; }
+.us-gen-step.is-blocked .us-gen-node { border-color: var(--amber-border); color: var(--amber); background: var(--amber-wash); }
+.us-gen-step.is-blocked .us-gen-label { color: var(--ink); font-weight: 650; }
 .us-gen-connector {
   flex: 1 1 14px;
   min-width: 10px;
@@ -5704,3 +5711,25 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .reply-video-error { grid-column: 1 / -1; padding: 12px; font-size: var(--text-min); color: var(--muted); }
 .mail-post .reply-player { margin-top: 8px; border-radius: 8px; max-height: 340px; }
 .markdown-table:has(.reply-player) table { table-layout: fixed; }
+
+/* 점검 결과는 입력창 아래에서 요약하고, 세부 항목과 실행 승인은 대화상자 안에서만 표시합니다. */
+#open-preflight { flex: none; max-width: 100%; font-size: var(--text-min); font-weight: 600; color: var(--muted); white-space: normal; word-break: keep-all; }
+#open-preflight:hover { color: var(--ink); text-decoration: underline; }
+#open-preflight.needs-check, .preflight-alert { color: color-mix(in srgb, var(--amber) 76%, var(--ink)); }
+.composer-meta:has(#open-preflight:not([hidden])) { align-items: center; flex-wrap: wrap; row-gap: 4px; }
+#preflight-dialog .dialog-content { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#preflight-dialog .field-hint { font-size: 12px; margin: 0; }
+#preflight-dialog :is(#preflight-error, #preflight-state):empty { display: none; }
+#preflight-results section { margin-block-start: 14px; border-block-start: 1px solid var(--line); padding-block-start: 12px; }
+#preflight-results h3 { font-size: 14px; font-weight: 650; margin: 0; }
+#preflight-results :is(p, button, details) { margin-block-start: 6px; }
+#preflight-results .preflight-prompt { background: var(--amber-wash); border: 1px solid var(--amber-border); padding: 12px; border-radius: 10px; }
+.preflight-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; margin-top: 10px; }
+.preflight-line strong { font-weight: 550; }
+.preflight-line p { grid-column: 1 / -1; white-space: pre-wrap; }
+.preflight-grant summary { cursor: pointer; color: var(--accent-ink); }
+.preflight-grant[open] { background: var(--amber-wash); padding: 10px; border-radius: 8px; }
+@media (max-width: 620px) {
+  #open-preflight { min-height: var(--touch-h-sub); max-width: 100%; }
+  .composer-meta:has(#open-preflight:not([hidden])) { padding-inline: 12px; }
+}

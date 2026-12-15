@@ -3,8 +3,12 @@
 use super::*;
 
 fn scope(room: &Value, project: &Path) -> Value {
-    json!({"workspace":project, "full":rooms::access(room,project,"fullAccess"),
-        "shell":rooms::access(room,project,"allowTestShell"), "verify":rooms::verification(room)})
+    let mut scope = json!({"workspace":project, "full":rooms::access(room,project,"fullAccess"),
+        "shell":rooms::access(room,project,"allowTestShell"), "verify":rooms::verification(room)});
+    if rooms::host_access(room, project) {
+        scope["host"] = room["nativeClassicHostGrant"].clone();
+    }
+    scope
 }
 
 // UI state can narrow the current proposal, never add authority. The

@@ -110,6 +110,15 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
         Some("stopped") => {
             blocked.insert(0, "중단됨 · 필요하면 같은 요청을 다시 보내세요.".to_owned())
         }
+        Some("blocked") => blocked.insert(
+            0,
+            format!(
+                "보류 · {}",
+                failure
+                    .as_deref()
+                    .unwrap_or("필요한 조건을 확인한 뒤 재개하세요.")
+            ),
+        ),
         Some("error" | "partial") => blocked.insert(
             0,
             format!(

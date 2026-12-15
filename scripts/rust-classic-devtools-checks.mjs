@@ -834,7 +834,7 @@ esac\n`,{mode:0o700});
       await classic(path+'/mcp-permission',{body});
     }
     if(room.run.status!=='running'){
-      assert.equal(room.run.status,blocked?'error':'done',room.run.error);
+      assert.equal(room.run.status,blocked?'blocked':'done',room.run.error);
       if(blocked)assert.equal(room.run.error,'TASK_BLOCKED');
       assert.equal(seen.size,approvals.length);
       if(mode==='auto'){

@@ -54,6 +54,7 @@ pub(crate) struct Local {
     index: usize,
     shell: bool,
     review_shell: bool,
+    host: bool,
     tfvars: Option<tfvars::Grant>,
     isolated: bool,
     workspace_only: bool,
@@ -105,6 +106,7 @@ impl Local {
         } else {
             None
         };
+        let host = matches!(grant, Some((devtools::CommandScope::HostRetry, _)));
         let review_shell =
             review && matches!(grant, Some((devtools::CommandScope::ReadOnlyVerify, _)));
         if isolated && ((!write && !review_shell) || run["classic"] != true || reply.is_some()) {
@@ -126,6 +128,7 @@ impl Local {
             !isolated && (direct || deciding) && memory_allowed(current, run, index, project);
         let workspace_only = workflow::workspace_only(run, &run["steps"][index]);
         let mail = direct
+            && !host
             && run["requestedMode"] != "auto"
             && !workspace_only
             && data.iter().any(|r| {
@@ -155,6 +158,7 @@ impl Local {
             index,
             shell,
             review_shell,
+            host,
             tfvars: grant.and_then(|(scope, live)| {
                 tfvars::Grant::open(current, run, index, &s.project, scope, live)
             }),
@@ -163,6 +167,7 @@ impl Local {
             automatic_delivery: run["requestedMode"] == "auto" && run["action"] == "direct",
             github: None,
             room_gh: shell
+                && !host
                 && !isolated
                 && !workspace_only
                 && current["ghAccount"]
@@ -225,7 +230,7 @@ impl Local {
         } else {
             vec![]
         };
-        if self.isolated || self.workspace_only || self.review_shell {
+        if self.host || self.isolated || self.workspace_only || self.review_shell {
             tools.retain(|t| t["name"] == "quorum_run_command");
             if self.review_shell {
                 for check in &mut tools {
@@ -294,6 +299,16 @@ impl Local {
         }
         if self.reports.deciding() || self.reports.reviewing() || self.direct {
             tools.extend(protocol::tools(&self.reports));
+        }
+        if self.host {
+            // Foreground work keeps reporting and memory. This grant cannot
+            // request a browser or turn into a reusable room capability.
+            for tool in tools
+                .iter_mut()
+                .filter(|t| t["name"] == "quorum_request_permission")
+            {
+                tool["inputSchema"]["properties"]["capability"]["enum"] = json!(["userAction"]);
+            }
         }
         if self.memory {
             tools.push(protocol::memory_tool());
@@ -400,7 +415,8 @@ impl Local {
             if name == "quorum_request_permission" {
                 let key = args["capability"].as_str().ok_or("INVALID_INPUT")?;
                 if (self.workspace_only && matches!(key, "fullAccess" | "computerUse"))
-                    || key != "userAction" && (self.continued || self.automatic_delivery)
+                    || key != "userAction"
+                        && (self.host || self.continued || self.automatic_delivery)
                 {
                     return Err("PERMISSION_REQUIRED");
                 }

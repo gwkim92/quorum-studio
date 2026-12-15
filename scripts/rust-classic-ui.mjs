@@ -82,6 +82,24 @@ esac
     await viewport(1350);
     await page('Page.navigate',{url:address});
     await until(item('#room-title')+'?.textContent==="테스트 세션"');
+    // The installed client must confirm the current room, update the chip
+    // and allow revocation without dispatching a turn or changing the draft.
+    const preflight='rooms/'+room.id+'/preflight';
+    await setDraft('초안 유지');
+    await until('!'+item('#open-preflight')+'.hidden');
+    await click('#open-preflight');
+    await until(item('#preflight-dialog')+'.open && '+item('#preflight-results')+'.textContent.includes("Git HEAD")');
+    await click('#preflight-results .preflight-grant summary');
+    await click('#preflight-results .preflight-grant button');
+    await until(item('#preflight-results')+'.textContent.includes("항상 허용 해제")');
+    assert.equal((await classic(preflight)).alwaysHost,true);
+    assert.match(await run(item('#open-preflight')+'.textContent'),/항상 허용/);
+    await click('#preflight-results button');
+    await until(item('#preflight-results .preflight-grant summary')+'?.textContent.includes("항상 허용")');
+    assert.equal((await classic(preflight)).alwaysHost,false);
+    await click('#preflight-dialog [data-close]');
+    assert.equal(await run(item('#draft')+'.value'),'초안 유지');
+    await setDraft('');
     await click('#sidebar-engines');
     await until(item('#connection-dialog')+'.open && document.querySelectorAll("#connection-list > li").length>=3');
     assert.deepEqual(await run('Array.from(document.querySelectorAll("#engine-dots .engine-pill"),p=>p.dataset.engine)'),['anti','claude','codex']);

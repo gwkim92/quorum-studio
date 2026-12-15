@@ -5,6 +5,7 @@ pub(crate) mod devtools;
 pub(crate) mod events;
 pub(crate) mod integrations;
 pub(crate) mod media;
+pub(crate) mod preflight;
 pub(crate) mod projects;
 pub(crate) mod recovery;
 pub(crate) mod rooms;
@@ -233,6 +234,9 @@ fn fail(code: &str) -> Reply {
 }
 
 async fn dispatch(c: &Call<'_>) -> Result<Value> {
+    if !c.room.is_empty() && c.action == "preflight" {
+        return preflight::route(c).await;
+    }
     if let Some(response) = accounts::route(c).await {
         return response;
     }
