@@ -252,7 +252,9 @@ fn explicit_related_workspaces(r: &Value, project: &Path, home: &Path) -> Vec<Pa
     for item in rows(&bound["paths"]) {
         if let Some(raw) = item.as_str() {
             if let Ok(path) = validate_related_workspace_with_home(raw, project, home) {
-                if !out.contains(&path) {
+                // Saved paths are already canonical. Do not transfer a grant if
+                // the directory or an ancestor was replaced by a symlink.
+                if path.to_str() == Some(raw) && !out.contains(&path) {
                     out.push(path);
                 }
             }
@@ -4002,7 +4004,7 @@ mod tests {
         let home = tmp.path().canonicalize().unwrap();
         let ws_group = home.join("beatoz");
         let primary = ws_group.join("beatoz-cpg");
-        let sibling_git = ws_group.join("blink-terraform");
+        let sibling_git = ws_group.join("sibling-infra");
         let sibling_plain = ws_group.join("notes-only");
         let sibling_hidden = ws_group.join(".hidden-repo");
         let ssh_dir = home.join(".ssh");
@@ -4047,7 +4049,7 @@ mod tests {
             ssh_dir.to_str().unwrap(),
             quorum_dir.to_str().unwrap(),
             "/etc",
-            "../blink-terraform",
+            "../sibling-infra",
         ] {
             assert!(
                 validate_related_workspace_with_home(bad, &primary, &home).is_err(),
@@ -4081,8 +4083,11 @@ mod tests {
         });
         assert_eq!(
             related_workspaces_with_home(&room, &primary, &home),
-            vec![sibling_plain]
+            vec![sibling_plain.clone()]
         );
+        fs::rename(&sibling_plain, ws_group.join("original")).unwrap();
+        std::os::unix::fs::symlink(&sibling_git, &sibling_plain).unwrap();
+        assert!(related_workspaces_with_home(&room, &primary, &home).is_empty());
 
         // Discovery is not capped at 12 when a group folder holds more sibling repos.
         let mut extra_repos = Vec::new();
@@ -4105,6 +4110,6 @@ mod tests {
 
         let grouped = format_related_workspaces(&many);
         assert!(grouped.contains("z-terraform"));
-        assert!(grouped.contains("blink-terraform"));
+        assert!(grouped.contains("sibling-infra"));
     }
 }

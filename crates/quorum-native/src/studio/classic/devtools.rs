@@ -118,12 +118,13 @@ pub(crate) fn agent_grant(
         return Ok((CommandScope::ReadOnlyVerify, live.stop.subscribe()));
     }
     let options = super::workflow::options(r, step, &s.project, true);
-    if !options.full_access && !options.test_shell {
-        return Err("PERMISSION_REQUIRED");
-    }
-    // A retry step gets shell access only when step_access admits it (either via
-    // a batch-wide fullAccess / allowTestShell grant or the matching retryScope).
-    if run["retry"] == true && !options.test_shell && !options.full_access {
+    // Automatic mode deliberately suppresses unrestricted full_access.
+    // The same live, task-scoped full grant used by the provider gate still
+    // admits the restricted check relay. It never admits a general shell.
+    if !(options.full_access
+        || options.test_shell
+        || options.workspace_only && super::workflow::sandboxed_shell_access(r, step, &s.project))
+    {
         return Err("PERMISSION_REQUIRED");
     }
     let scope = if options.workspace_only {
@@ -134,6 +135,41 @@ pub(crate) fn agent_grant(
         CommandScope::Confirm
     };
     Ok((scope, live.stop.subscribe()))
+}
+
+// Only call after agent_grant, under the same lock. The working directory
+// may be an isolated copy, but related grants always belong to its owner.
+pub(crate) fn verification_roots(
+    s: &Studio,
+    id: &str,
+) -> Result<(Vec<std::path::PathBuf>, Option<String>)> {
+    let r = room(s, id)?;
+    let run = &r["nativeRun"];
+    if run["withoutWorkspace"] == true || r["demo"] == true || run["demo"] == true {
+        return Err("PERMISSION_REQUIRED");
+    }
+    // An agent may change HEAD. Only the host's original isolated
+    // checkout record supplies a stable baseline for extra script checks.
+    let base = run["worktree"]["base"]
+        .as_str()
+        .filter(|_| run["isolated"] == true);
+    Ok((
+        rooms::related_workspaces(r, &s.project),
+        base.map(str::to_owned),
+    ))
+}
+
+pub(crate) const VERIFY_GIT_OPTIONS: &[&str] = git::OPTIONS;
+
+pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()> {
+    if crate::tools::locate("git")?
+        .canonicalize()
+        .ok()
+        .is_none_or(|p| p.starts_with(root))
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
+    git::check(root).await.map_err(|_| "PERMISSION_REQUIRED")
 }
 
 fn visible_artifact(a: &Value) -> bool {

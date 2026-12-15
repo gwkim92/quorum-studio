@@ -400,6 +400,36 @@ impl Gate {
         self.write
     }
 
+    // A file lookup does not require shell privileges. Intersect the roots
+    // at launch with those still granted to this specific local turn.
+    pub(crate) fn permits_related_read(&self, path: &Path) -> bool {
+        let Ok(s) = self.shared.lock() else {
+            return false;
+        };
+        let Ok(r) = room(&s, &self.room) else {
+            return false;
+        };
+        let run = &r["nativeRun"];
+        if s.fault
+            || s.remote_room(r)
+            || run["batch"] != self.batch
+            || run["id"] != self.run_id
+            || run["status"] != "running"
+            || run["steps"][self.index]["status"] != "running"
+            || run["stopping"] == true
+            || run["withoutWorkspace"] == true
+            || run["demo"] == true
+            || s.active
+                .get(&self.room)
+                .is_none_or(|live| *live.stop.borrow())
+        {
+            return false;
+        }
+        rooms::related_workspaces(r, &s.project)
+            .iter()
+            .any(|root| self.extra_cwds.contains(root) && path.starts_with(root))
+    }
+
     pub(crate) fn gh_account(&self) -> Result<Option<String>> {
         let s = self.shared.lock().map_err(|_| "STATE")?;
         let room = self.current_for(&s, !self.write)?;
@@ -418,44 +448,75 @@ impl Gate {
         let Ok(s) = self.shared.lock() else {
             return false;
         };
-        self.current_for(&s, true).is_ok()
-            && [
-                "cwd",
-                "Cwd",
-                "workingDirectory",
-                "WorkingDirectory",
-                "working_directory",
-            ]
-            .iter()
-            .all(|k| match raw.get(*k) {
-                None | Some(Value::Null) => true,
-                Some(Value::String(v)) if v == "." || v.is_empty() => true,
-                Some(Value::String(v)) => {
-                    let p = Path::new(v);
-                    if p.components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))
-                    {
-                        return false;
-                    }
-                    let candidate = if p.is_absolute() {
-                        p.to_path_buf()
-                    } else {
-                        self.cwd.join(p)
-                    };
-                    let Ok(resolved) = candidate.canonicalize() else {
-                        return false;
-                    };
-                    self.cwd
-                        .canonicalize()
-                        .is_ok_and(|base| resolved.starts_with(&base))
-                        || self.extra_cwds.iter().any(|extra| {
-                            extra
-                                .canonicalize()
-                                .is_ok_and(|base| resolved.starts_with(&base))
-                        })
+        let Ok(r) = self.current_for(&s, true) else {
+            return false;
+        };
+        let run = &r["nativeRun"];
+        let step = &run["steps"][self.index];
+        // A provider shell bypasses the host's restricted Git runner. Only
+        // a directly authorized full-access writer may use a related cwd.
+        let full = workflow::step_access(r, step, &s.project, true).0;
+        if !full {
+            for key in ["CommandLine", "commandLine", "command", "Command"] {
+                let Some(command) = raw[key].as_str() else {
+                    continue;
+                };
+                let plain = command.replace(['\'', '"', '\\'], "");
+                if self
+                    .extra_cwds
+                    .iter()
+                    .any(|path| path.to_str().is_some_and(|p| plain.contains(p)))
+                    || (has_command_word(&plain, |word| word == "git")
+                        && plain.split_ascii_whitespace().any(|arg| {
+                            arg.starts_with("-C")
+                                || arg.starts_with("--git-dir")
+                                || arg.starts_with("--work-tree")
+                        }))
+                {
+                    return false;
                 }
-                Some(_) => false,
-            })
+            }
+        }
+        [
+            "cwd",
+            "Cwd",
+            "CWD",
+            "workdir",
+            "workingDir",
+            "WorkingDir",
+            "workingDirectory",
+            "WorkingDirectory",
+            "working_directory",
+            "working_dir",
+        ]
+        .iter()
+        .all(|k| match raw.get(*k) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(v)) if v == "." || v.is_empty() => true,
+            Some(Value::String(v)) => {
+                let p = Path::new(v);
+                if p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return false;
+                }
+                let candidate = self.cwd.join(p);
+                let Ok(resolved) = candidate.canonicalize() else {
+                    return false;
+                };
+                if !resolved.is_dir() {
+                    return false;
+                }
+                self.cwd
+                    .canonicalize()
+                    .is_ok_and(|base| resolved.starts_with(base))
+                    || (full
+                        && rooms::related_workspaces(r, &s.project).iter().any(|root| {
+                            self.extra_cwds.contains(root) && resolved.starts_with(root)
+                        }))
+            }
+            Some(_) => false,
+        })
     }
 
     pub(crate) fn validate_server(&self, server: &str) -> Result<()> {
@@ -672,56 +733,103 @@ mod tests {
     use crate::{projects::Projects, studio::Live};
     use tokio::sync::watch;
 
+    impl Gate {
+        pub(crate) fn test_related_workspace(root: &Path, extra: &Path, write: bool) -> Self {
+            let primary = root.join("primary");
+            std::fs::create_dir_all(&primary).unwrap();
+            let projects =
+                Projects::from_args(&root.join("state"), vec![primary.clone()], true, None)
+                    .unwrap();
+            let entry = projects.resolve(None).unwrap();
+            let shared = &entry.app;
+            {
+                let mut s = shared.lock().unwrap();
+                s.data["rooms"] = json!([{
+                    "id": "room",
+                    "name": "Room",
+                    "workspace": primary,
+                    "nativeClassicAccess": {"roomId": "room", "workspace": primary, "fullAccess": true, "allowTestShell": true},
+                    "nativeClassicRelated": {"roomId":"room", "workspace":primary, "paths":[extra], "allowSiblingRepos":false},
+                    "messages": [],
+                    "tasks": [],
+                    "nativeRun": {
+                        "id": "run",
+                        "batch": "batch",
+                        "classic": true,
+                        "nativeAccess": {"workspace":primary,"fullAccess":true,"allowTestShell":true},
+                        "write": write,
+                        "mode": "work",
+                        "status": "running",
+                        "steps": [{"role": if write {"work"} else {"review"}, "write": write, "agent": "anti", "status": "running"}]
+                    }
+                }]);
+                let (stop, _) = watch::channel(false);
+                s.active.insert(
+                    "room".into(),
+                    Live {
+                        stop,
+                        partial: String::new(),
+                        streams: Default::default(),
+                    },
+                );
+            }
+
+            Self::open(shared, "room", 0, &primary, write)
+                .unwrap()
+                .unwrap()
+        }
+    }
+
     #[test]
     fn permits_command_allows_approved_extra_cwds_and_rejects_outside() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let primary = root.join("primary");
         let extra = root.join("sibling-infra");
         let outside = root.join("outside");
-        for d in [&primary, &extra, &outside] {
+        for d in [&extra, &outside] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let projects =
-            Projects::from_args(&root.join("state"), vec![primary.clone()], true, None).unwrap();
-        let entry = projects.resolve(None).unwrap();
-        let shared = &entry.app;
-        {
-            let mut s = shared.lock().unwrap();
-            s.data["rooms"] = json!([{
-                "id": "room",
-                "name": "Room",
-                "workspace": primary,
-                "nativeClassicAccess": {"roomId": "room", "workspace": primary, "fullAccess": true, "allowTestShell": true},
-                "messages": [],
-                "tasks": [],
-                "nativeRun": {
-                    "id": "run",
-                    "batch": "batch",
-                    "classic": true,
-                    "write": true,
-                    "mode": "work",
-                    "status": "running",
-                    "steps": [{"role": "work", "write": true, "agent": "anti", "status": "running"}]
-                }
-            }]);
-            let (stop, _) = watch::channel(false);
-            s.active.insert(
-                "room".into(),
-                Live {
-                    stop,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
-        }
-        let mut gate = Gate::open(shared, "room", 0, &primary, true)
-            .unwrap()
-            .unwrap();
-        gate.extra_cwds = vec![extra.clone()];
+        let gate = Gate::test_related_workspace(&root, &extra, true);
         assert!(gate.permits_command(&json!({"cwd": primary})));
         assert!(gate.permits_command(&json!({"cwd": extra})));
+        assert!(gate.permits_command(&json!({"Cwd": extra, "CommandLine":"npm test"})));
         assert!(!gate.permits_command(&json!({"cwd": outside})));
         assert!(!gate.permits_command(&json!({"cwd": "../sibling-infra"})));
+        assert!(gate.permits_related_read(&extra.join("main.tf")));
+        assert!(!gate.permits_related_read(&outside));
+        gate.shared.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] =
+            json!([outside]);
+        assert!(!gate.permits_command(&json!({"cwd": extra})));
+        assert!(!gate.permits_command(&json!({"cwd": outside})));
+        assert!(!gate.permits_related_read(&extra));
+        assert!(!gate.permits_related_read(&outside));
+    }
+
+    #[test]
+    fn restricted_provider_shell_never_runs_in_a_related_checkout() {
+        for auto_work in [false, true] {
+            let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let extra = root.join("sibling-infra");
+            let nested = extra.join("terraform/dev");
+            std::fs::create_dir_all(&nested).unwrap();
+            let gate = Gate::test_related_workspace(&root, &extra, auto_work);
+            if auto_work {
+                gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["requestedMode"] =
+                    json!("auto");
+            }
+            assert!(gate.permits_command(&json!({"cwd":gate.cwd,"command":"git status"})));
+            for raw in [
+                json!({"Cwd":nested, "CommandLine":"npm test"}),
+                json!({"cwd":extra, "command":"git diff --stat"}),
+                json!({"workingDirectory":extra, "command":"git status --short"}),
+                json!({"cwd":gate.cwd, "Cwd":extra, "command":"git status"}),
+                json!({"CommandLine":format!("git -C '{}' status --short", extra.display())}),
+                json!({"command":format!("cd '{}' && npm test", nested.display())}),
+            ] {
+                assert!(!gate.permits_command(&raw), "{raw}");
+            }
+        }
     }
 }

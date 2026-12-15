@@ -51,15 +51,29 @@ async function simulatedProvider() {
       const checks = fields.find(row=>row.requiredCheckIds)?.requiredCheckIds || [];
       const report=(verdict,status,message)=>JSON.stringify({message,verdict,checks:checks.map(id=>({id,status,evidence:message}))});
       if (spec.unverified) return report('BLOCKED','not_run','입력 파일을 읽을 권한이 없습니다.');
-      if (spec.block === 'multi') {
+      if (spec.block === 'multi' || spec.block === 'integration') {
         if (!repaired) return report('FIX','failed','첫 번째 결함: 검증 함수가 누락되었습니다.');
         if (!repaired2) return report('FIX','failed','두 번째 결함: 경계 조건 처리가 누락되었습니다.');
+        if (spec.block === 'integration' && !logText.includes('"id":"repair3"')) {
+          const {findingScope} = fields.find(row=>row.requiredCheckIds);
+          const result = {message:'통합 결함 2건',verdict:'FIX',
+            checks:[{id:'repair2',status:'passed',evidence:'check.mjs:12 테스트 9건 통과'}]};
+          if (spec.correct) result.findings = ['store.mjs:42 중복 저장','make.mjs:171 경계 누락']
+            .map(evidence=>({scope:findingScope,evidence}));
+          return JSON.stringify(result);
+        }
         return report('PASS','passed','파일과 수정된 검증 결과를 모두 확인했습니다.');
       }
       if (spec.block === 'always' || (spec.block === 'once' && !repaired)) {
         return report('FIX','failed','필수 검증 함수가 누락되었습니다.');
       }
       return report('PASS','passed','파일과 검증 결과를 확인했습니다.');
+    }
+    if (id === 'repair3' && spec.block === 'integration') {
+      const feedback = fields.find(row=>row.findings?.length === 2);
+      if (feedback?.checks[0]?.status !== 'passed' || !feedback.checks[0].evidence.includes('check.mjs:12')
+        || !feedback.findings[0].evidence.includes('store.mjs:42')
+        || !feedback.findings[1].evidence.includes('make.mjs:171')) process.exit(3);
     }
     return id+' completed';
   }
@@ -218,6 +232,24 @@ test('distinct FIX findings permit bounded follow-up repairs up to PASS', async 
   const calls=app.events();
   assert.deepEqual(ids(calls),['plan','edit','review','repair1','review','repair2','review']);
   assert.deepEqual(done.run.steps.at(-1).dependsOn,['repair2']);
+});
+
+test('one correction holds an inconsistent FIX, then a retry preserves repair2 and sends both findings to repair3', async t => {
+  const spec = {plan:proposal(task('edit','claude',[],true)),block:'integration'};
+  const app = await setup(t,spec);
+  const {runId} = await app.run({agents:['codex','claude'],write:true});
+  const held = await app.until(r=>r.run.status==='failed');
+  assert.equal(held.run.error,'REVIEW_BLOCKED');
+  assert.equal(held.run.repairCount,2);
+  const before = ['plan','edit','review','repair1','review','repair2','review','review'];
+  assert.deepEqual(ids(app.events()),before);
+  app.configure({...spec,correct:true});
+  await app.api(app.path+'retry',{runId,write:true});
+  const done = await app.until(r=>r.run.status==='done');
+  assert.equal(done.run.repairCount,3);
+  assert.deepEqual(ids(app.events()),[...before,'review','repair3','review']);
+  assert.deepEqual(ids(app.events().filter(c=>c.write)),['edit','repair1','repair2','repair3']);
+  assert.deepEqual(done.run.steps.at(-1).dependsOn,['repair3']);
 });
 
 test('a second block holds the final review and retry cannot authorize another repair', async t => {

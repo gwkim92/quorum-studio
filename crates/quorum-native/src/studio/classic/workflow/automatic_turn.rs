@@ -1214,6 +1214,7 @@ pub(crate) fn commit_decision(
             "incomplete",
             "trace",
             "health",
+            "reviewCorrection",
         ] {
             review
                 .as_object_mut()
@@ -1274,6 +1275,7 @@ pub(crate) fn commit_decision(
             map.shift_remove("retryScope");
         }
         resumed["steps"] = json!(all_steps);
+        resumed["verifyOnly"] = json!(false);
         resumed["repaired"] = json!(false);
         resumed["repairCount"] = json!(0);
         resumed["repairStalled"] = json!(false);
@@ -1313,6 +1315,9 @@ pub(crate) fn commit_decision(
         let mut resumed = n["pendingWorktreeRun"].take();
         let tid = n["resumeWorktreeTaskId"].clone();
         let verify_only = n["write"] != true;
+        // Retain the original command and review gates, but a verification-only
+        // request cannot authorize a new agent write in the old checkout.
+        resumed["verifyOnly"] = json!(verify_only);
         if verify_only {
             if !s.edits || s.remote_room(room) || n["decisionScope"] != scope(room, &s.project) {
                 return Err("RETRY_GRANT");

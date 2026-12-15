@@ -1,8 +1,9 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
+mod verification;
 use super::*;
 use crate::studio::classic::{
-    devtools::{CommandScope, agent_grant},
+    devtools::{CommandScope, agent_grant, verification_roots},
     integrations::Gate,
     workflow,
 };
@@ -12,6 +13,7 @@ use tokio::{
     net::TcpStream,
     time::{sleep, timeout},
 };
+use verification::{resolve_command_cwd, split_git_c};
 
 pub(crate) fn agent_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -33,7 +35,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
         tool(
             "quorum_run_command",
             "Run a workspace test, build or check. Return exitCode, stdout and stderr.",
-            json!({"command":text(1000),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
+            json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
             &["command"],
         ),
         tool(
@@ -363,7 +365,7 @@ fn safe_head_ref(s: &str) -> bool {
 }
 
 fn safe_verify_git(parts: &[&str]) -> bool {
-    let safe_path = |s: &str| !s.starts_with('-') && safe_test_token(s);
+    let safe_path = |s: &str| !s.starts_with('-') && !s.contains(':') && safe_test_token(s);
     let safe_rev = |arg: &str| {
         safe_head_ref(arg)
             || arg.split_once("..").is_some_and(|(a, b)| {
@@ -607,19 +609,15 @@ fn scrub_output(bytes: &[u8]) -> String {
 async fn run_read_only_verify(
     project: &Path,
     command: &str,
+    argv: Vec<String>,
     mut stop: watch::Receiver<bool>,
     seconds: u64,
 ) -> Result<Value> {
     if *stop.borrow() {
         return Err("STOPPED");
     }
-    if !is_read_only_verify_command(command) {
-        return Err("PERMISSION_REQUIRED");
-    }
-    let mut argv = command.split_ascii_whitespace();
-    let tool = argv.next().ok_or(INVALID)?;
+    let (tool, args) = argv.split_first().ok_or(INVALID)?;
     let program = crate::tools::locate(tool)?;
-    let args: Vec<_> = argv.map(str::to_owned).collect();
     let mut cmd = Command::new(&program);
     let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
     if project.canonicalize().as_deref().ok() != Some(project)
@@ -658,7 +656,7 @@ async fn run_read_only_verify(
         stdout,
         stderr,
         mut guard,
-    } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
+    } = child::spawn_command(cmd, args, project).map_err(|_| "CLI_START")?;
     drop(stdin);
     let out_task = tokio::spawn(read_bounded(stdout));
     let err_task = tokio::spawn(read_bounded(stderr));
@@ -684,6 +682,7 @@ async fn run_read_only_verify(
     Ok(json!({
         "ok": outcome.success(),
         "command": command,
+        "cwd": project,
         "exitCode": outcome.code(),
         "durationMs": start.elapsed().as_millis(),
         "truncated": out_cut || err_cut,
@@ -742,6 +741,11 @@ impl Terminal {
         if !args.is_object() {
             return Err(INVALID);
         }
+        let requested_cwd = match args.get("cwd") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(INVALID),
+        };
         let grant = || {
             let s = app.lock().map_err(|_| "STATE")?;
             agent_grant(&s, room, index, project)
@@ -755,37 +759,68 @@ impl Terminal {
             scope != CommandScope::ReadOnlyVerify,
         )?
         .ok_or("PERMISSION_REQUIRED")?;
-        if scope == CommandScope::ReadOnlyVerify {
+        let restricted = matches!(
+            scope,
+            CommandScope::ReadOnlyVerify | CommandScope::ChecksOnly
+        );
+        let command = args["command"].as_str().unwrap_or_default();
+        if restricted || requested_cwd.is_some() || command.trim_start().starts_with("git -C") {
             if name != "quorum_run_command" {
                 return Err("PERMISSION_REQUIRED");
             }
-            let command = checked(args["command"].as_str().ok_or(INVALID)?, 300)?;
-            let ms = number(args, "timeoutMs", 300000, 1000, 900000)?;
-            if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
+            let command = checked(command, 300)?;
+            let seconds = number(args, "timeoutMs", 300000, 1000, 900000)?.div_ceil(1000);
+            let git_c = split_git_c(command);
+            if git_c.is_some() && requested_cwd.is_some() {
+                return Err("PERMISSION_REQUIRED");
+            }
+            let cwd = requested_cwd.or_else(|| git_c.as_ref().map(|(dir, _)| *dir));
+            let effective = git_c.as_ref().map_or(command, |(_, cmd)| cmd.as_str());
+            let recheck = || {
+                let s = app.lock().map_err(|_| "STATE")?;
+                let (current, live) = agent_grant(&s, room, index, project)?;
+                if current != scope || !live.same_channel(&lifetime) || *lifetime.borrow() {
+                    return Err("STALE_RUN");
+                }
+                let (related, base) = verification_roots(&s, room)?;
+                let target = resolve_command_cwd(project, &related, cwd)?;
+                Ok((target, base))
+            };
+            let (target, base) = recheck()?;
+            let argv = if effective.starts_with("git ") {
+                verification::git_argv(&target, effective).await?
+            } else if target != project {
+                // A linked checkout is never a working directory for a shell,
+                // package manager or a user-supplied executable.
+                return Err("PERMISSION_REQUIRED");
+            } else if scope == CommandScope::ChecksOnly && workflow::verification_command(command) {
+                gate.trace("executing", "검증 명령", command);
+                recheck()?;
+                return workflow::timed_check(project, command, lifetime, seconds).await;
+            } else if scope != CommandScope::ChecksOnly && is_read_only_verify_command(command) {
+                command
+                    .split_ascii_whitespace()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                verification::static_check_argv(project, base.as_deref(), command).await?
+            };
+            // Git inspection and manifest validation can yield. Re-read the
+            // live room, scope and directory grant just before spawning.
+            gate.trace("executing", "검증 명령", command);
+            let (current, current_base) = recheck()?;
+            if current != target || base != current_base {
                 return Err("STALE_RUN");
             }
-            if !is_read_only_verify_command(command) {
-                return Err("PERMISSION_REQUIRED");
+            let mut result =
+                run_read_only_verify(&target, command, argv, lifetime, seconds).await?;
+            if scope == CommandScope::ChecksOnly && !effective.starts_with("git ") {
+                if let Some(row) = result.as_object_mut() {
+                    row.remove("stdout");
+                    row.remove("stderr");
+                }
             }
-            gate.trace("executing", "검증 명령", command);
-            return run_read_only_verify(project, command, lifetime, ms.div_ceil(1000)).await;
-        }
-        if scope == CommandScope::ChecksOnly {
-            if name != "quorum_run_command" {
-                return Err("PERMISSION_REQUIRED");
-            }
-            let command = checked(args["command"].as_str().ok_or(INVALID)?, 300)?;
-            let ms = number(args, "timeoutMs", 300000, 1000, 900000)?;
-            if grant()?.0 != scope || lifetime.has_changed().is_err() || *lifetime.borrow() {
-                return Err("STALE_RUN");
-            }
-            // Use the same argv validation, empty home and clean environment as
-            // required project checks. Never invoke the general shell here.
-            if !workflow::verification_command(command) {
-                return Err("PERMISSION_REQUIRED");
-            }
-            gate.trace("executing", "검증 명령", command);
-            return workflow::timed_check(project, command, lifetime, ms.div_ceil(1000)).await;
+            return Ok(result);
         }
         let daemon = match name {
             "quorum_daemon_list" => {
@@ -1127,5 +1162,35 @@ mod tests {
         ] {
             assert!(!is_read_only_verify_command(rejected), "{rejected}");
         }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let primary = home.join("primary");
+        let sub = primary.join("packages");
+        let sibling = home.join("sibling-infra");
+        let outside = home.join("other");
+        for d in [&sub, &sibling, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let related = vec![sibling.clone()];
+        assert_eq!(
+            resolve_command_cwd(&primary, &related, None).unwrap(),
+            primary
+        );
+        assert_eq!(
+            resolve_command_cwd(&primary, &related, Some("packages")).unwrap(),
+            sub
+        );
+        assert_eq!(
+            resolve_command_cwd(&primary, &related, Some(sibling.to_str().unwrap())).unwrap(),
+            sibling
+        );
+        assert!(resolve_command_cwd(&primary, &related, Some(outside.to_str().unwrap())).is_err());
+        assert!(resolve_command_cwd(&primary, &related, Some("../other")).is_err());
+        assert_eq!(
+            split_git_c("git -C /tmp/repo status --short"),
+            Some(("/tmp/repo", "git status --short".to_owned()))
+        );
+        assert_eq!(split_git_c("git -C /tmp/repo"), None);
     }
 }

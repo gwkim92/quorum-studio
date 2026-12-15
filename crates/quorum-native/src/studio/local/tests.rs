@@ -438,6 +438,50 @@ async fn automatic_writer_cannot_expand_the_check_relay_or_request_full_access()
 }
 
 #[tokio::test]
+async fn auto_full_access_without_test_shell_grants_only_live_checks() {
+    let (_tmp, app, project, mut run) = fixture();
+    run["requestedMode"] = json!("auto");
+    run["steps"][0]["taskId"] = json!("writer");
+    let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":false});
+    run["nativeAccess"] = grant.clone();
+    {
+        let mut s = app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["nativeRun"] = run.clone();
+        room["nativeClassicAccess"] = grant;
+        let (scope, _) = devtools::agent_grant(&s, "one", 0, &project).unwrap();
+        assert_eq!(scope, devtools::CommandScope::ChecksOnly);
+        assert_eq!(devtools::verification_roots(&s, "one").unwrap().1, None);
+    }
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    assert!(
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "quorum_run_command")
+    );
+    assert!(!tools.to_string().contains("quorum_daemon"));
+    assert_eq!(
+        local
+            .call("one", "quorum_run_command", &json!({"command":"node -e x"}))
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    let mut s = app.lock().unwrap();
+    s.data["rooms"][0]["nativeRun"]["retryScope"] =
+        json!({"taskId":"another","key":"fullAccess","prior":{}});
+    assert!(devtools::agent_grant(&s, "one", 0, &project).is_err());
+    s.data["rooms"][0]["nativeRun"]["retryScope"]["taskId"] = json!("writer");
+    assert!(devtools::agent_grant(&s, "one", 0, &project).is_ok());
+    s.data["rooms"][0]["nativeClassicAccess"]["fullAccess"] = json!(false);
+    assert!(devtools::agent_grant(&s, "one", 0, &project).is_err());
+}
+
+#[tokio::test]
 async fn renewed_check_runs_only_in_the_confirmed_step_and_reports_the_exit_code() {
     let (_tmp, app, project, mut run) = fixture();
     std::fs::write(
@@ -773,6 +817,116 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
                 &json!({"capability":"fullAccess","why":"escalate"})
             )
             .await,
+        Err("PERMISSION_REQUIRED")
+    );
+
+    // Related workspace ReadOnlyVerify: allow git -C <related> and cwd: <related>, reject outside.
+    // Linked folders must be below HOME even when the isolated checkout is in /tmp.
+    let related_fixture = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+    let root = related_fixture.path().canonicalize().unwrap();
+    let related = root.join("sibling-infra");
+    let unrelated = root.join("unrelated-secret");
+    std::fs::create_dir_all(&related).unwrap();
+    std::fs::create_dir_all(&unrelated).unwrap();
+    assert_eq!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&related)
+            .status()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+    std::fs::write(related.join("main.tf"), "# tf").unwrap();
+    {
+        let mut s = app.lock().unwrap();
+        let id = s.data["rooms"][0]["id"].clone();
+        s.data["rooms"][0]["nativeClassicRelated"] = json!({
+            "roomId": id,
+            "workspace": project,
+            "paths": [related],
+            "allowSiblingRepos": false
+        });
+    }
+    let rel_cmd = format!("git -C {} status --short", related.display());
+    let rel_res = local
+        .call("one", "quorum_run_command", &json!({"command": rel_cmd}))
+        .await
+        .unwrap();
+    let rel_parsed: Value =
+        serde_json::from_str(rel_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rel_parsed["ok"], true);
+    assert!(rel_parsed["stdout"].as_str().unwrap().contains("main.tf"));
+
+    let cwd_res = local
+        .call(
+            "one",
+            "quorum_run_command",
+            &json!({"command": "git status --short", "cwd": related}),
+        )
+        .await
+        .unwrap();
+    let cwd_parsed: Value =
+        serde_json::from_str(cwd_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(cwd_parsed["ok"], true);
+
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_run_command",
+                &json!({"command": format!("git -C {} status --short", unrelated.display())}),
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    assert_eq!(
+        local
+            .call(
+                "one",
+                "quorum_run_command",
+                &json!({"command": "git status --short", "cwd": unrelated}),
+            )
+            .await,
+        Err("PERMISSION_REQUIRED")
+    );
+    let git_status = json!({"command":"git status --short", "cwd":related});
+    let diff = local
+        .call(
+            "one",
+            "quorum_run_command",
+            &json!({"command":format!("git -C {} diff --stat", related.display())}),
+        )
+        .await
+        .unwrap();
+    let diff: Value = serde_json::from_str(diff["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(diff["ok"], true);
+    assert_eq!(diff["cwd"], json!(related));
+
+    let symlink = wt.join("linked");
+    std::os::unix::fs::symlink(&related, &symlink).unwrap();
+    for blocked in [
+        json!({"command":"git status", "cwd": symlink}),
+        json!({"command":"git status", "cwd": related.join("../sibling-infra")}),
+        json!({"command":"git diff -- ../outside", "cwd": related}),
+        json!({"command":rel_cmd, "cwd": related}),
+        json!({"command":"npm test", "cwd":related}),
+        json!({"command":"node --test", "cwd":related}),
+        json!({"command":format!("git -C {} -C {} status",related.display(), unrelated.display())}),
+        json!({"command":format!("git -C {} diff --ext-diff",related.display())}),
+        json!({"command":format!("git -C {} add main.tf",related.display())}),
+    ] {
+        assert_eq!(
+            local.call("one", "quorum_run_command", &blocked).await,
+            Err("PERMISSION_REQUIRED"),
+            "{blocked}"
+        );
+    }
+    // Neither a previously opened Local nor a previous successful call
+    // retains the related grant after it has been removed from the room.
+    app.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] = json!([]);
+    assert_eq!(
+        local.call("one", "quorum_run_command", &git_status).await,
         Err("PERMISSION_REQUIRED")
     );
 }

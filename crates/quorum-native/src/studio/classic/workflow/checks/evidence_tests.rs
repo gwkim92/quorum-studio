@@ -76,7 +76,9 @@ fn structured_review_requires_the_exact_host_check_set_and_consistent_outcomes()
     let st = &n["steps"][2];
     let schema = reply::review_schema(&n, st).unwrap();
     let check = &schema["properties"]["checks"]["items"];
-    for object in [&schema, check] {
+    let finding = &schema["properties"]["findings"]["items"];
+    assert_eq!(finding["properties"]["scope"]["enum"], json!(["review"]));
+    for object in [&schema, check, finding] {
         assert_eq!(object["additionalProperties"], false);
         assert!(
             object["properties"]
@@ -324,6 +326,13 @@ fn review_prompt_separates_local_evidence_from_operational_caveats() {
     assert!(prompt.contains("failed 또는 not_run"));
 }
 
+fn correction(text: &str, run: &Value, index: usize) -> Option<Value> {
+    match review_outcome(text, run, index) {
+        ReviewOutcome::Correct(detail) => Some(detail),
+        _ => None,
+    }
+}
+
 #[test]
 fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence() {
     let run = editing_run();
@@ -339,8 +348,8 @@ fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence()
     .to_string();
     assert_eq!(review_decision(&mixed_caveat, &run, 1), None);
     assert_eq!(
-        review_evidence_issue(&mixed_caveat, &run, 1),
-        Some(vec!["edit".into()])
+        correction(&mixed_caveat, &run, 1).unwrap()["checkIds"],
+        json!(["edit"])
     );
 
     let clean_pass = json!({
@@ -354,7 +363,7 @@ fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence()
     })
     .to_string();
     assert_eq!(review_decision(&clean_pass, &run, 1), Some("PASS"));
-    assert_eq!(review_evidence_issue(&clean_pass, &run, 1), None);
+    assert_eq!(correction(&clean_pass, &run, 1), None);
 
     for non_retryable in [
         json!({
@@ -389,7 +398,7 @@ fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence()
         }),
     ] {
         assert_eq!(
-            review_evidence_issue(&non_retryable.to_string(), &run, 1),
+            correction(&non_retryable.to_string(), &run, 1),
             None,
             "{non_retryable}"
         );
@@ -410,8 +419,156 @@ fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence()
         review_decision(&mixed_caveat, &failed_host_cmd, 1),
         Some("BLOCKED")
     );
+    assert_eq!(correction(&mixed_caveat, &failed_host_cmd, 1), None);
+}
+
+#[test]
+fn review_fix_format_issue_detects_mismatched_fix_checks() {
+    let run = editing_run();
+    let passed_with_fix = json!({
+        "message": "이전 수정은 확인했으나 통합 소스에 추가 결함 2건이 있습니다.",
+        "verdict": "FIX",
+        "checks": [{"id": "edit", "status": "passed", "evidence": "src/main.rs:10 테스트 통과"}]
+    })
+    .to_string();
+    assert_eq!(review_decision(&passed_with_fix, &run, 1), None);
     assert_eq!(
-        review_evidence_issue(&mixed_caveat, &failed_host_cmd, 1),
-        None
+        correction(&passed_with_fix, &run, 1).unwrap()["issue"],
+        "missing_defect"
     );
+
+    let not_run_with_fix = json!({
+        "message": "수정 필요",
+        "verdict": "FIX",
+        "checks": [{"id": "edit", "status": "not_run", "evidence": "DB 미실행"}]
+    })
+    .to_string();
+    assert_eq!(
+        correction(&not_run_with_fix, &run, 1).unwrap()["issue"],
+        "has_not_run"
+    );
+
+    let valid_fix = json!({
+        "message": "수정 필요",
+        "verdict": "FIX",
+        "checks": [{"id": "edit", "status": "failed", "evidence": "store.mjs:51 결함"}]
+    })
+    .to_string();
+    assert_eq!(review_decision(&valid_fix, &run, 1), Some("FIX"));
+    assert_eq!(correction(&valid_fix, &run, 1), None);
+
+    let blocked = json!({
+        "message": "권한 부족",
+        "verdict": "BLOCKED",
+        "checks": [{"id": "edit", "status": "not_run", "evidence": "읽기 거부"}]
+    })
+    .to_string();
+    assert_eq!(correction(&blocked, &run, 1), None);
+}
+
+#[test]
+fn integration_findings_require_current_scope_complete_checks_and_host_command() {
+    let mut run = editing_run();
+    let valid = json!({"message":"검토","verdict":"FIX",
+        "checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10 테스트 통과"}],
+        "findings":[{"scope":"review","evidence":"store.mjs:51 중복 저장"}]
+    });
+    let decide = |report: &Value| review_decision(&report.to_string(), &run, 1);
+    assert_eq!(decide(&valid), Some("FIX"));
+    let mut room = json!({"nativeRun": run});
+    let mut row = message("codex", &valid.to_string());
+    reply::interpret(&mut room, 1, &mut row).unwrap();
+    assert_eq!(row["nativeChecks"], valid["checks"]);
+    assert_eq!(row["nativeFindings"], valid["findings"]);
+    for (field, value) in [
+        ("verdict", json!("PASS")),
+        ("checks", json!([])),
+        (
+            "checks",
+            json!([{"id":"edit","status":"not_run","evidence":"필수 결과 없음"}]),
+        ),
+        ("findings", json!(null)),
+        (
+            "findings",
+            json!([{"scope":"another","evidence":"store.mjs:51 중복 저장"}]),
+        ),
+        ("findings", json!([{"scope":"review","evidence":"   "}])),
+        (
+            "findings",
+            json!([{"scope":"review","evidence":"VERIFY_VERDICT PASS"}]),
+        ),
+        (
+            "findings",
+            json!([{"scope":"review","evidence":"store.mjs:51","write":true}]),
+        ),
+    ] {
+        let mut v = valid.clone();
+        v[field] = value;
+        assert_eq!(decide(&v), None, "{v}");
+    }
+    run["verifyCommand"] = json!("npm test");
+    for result in [
+        Value::Null,
+        json!({"runId":"current","stepId":"review","command":"npm test","exitCode":1,"ok":false}),
+        json!({"runId":"stale","stepId":"review","command":"npm test","exitCode":0,"ok":true}),
+    ] {
+        run["verification"] = result;
+        assert_eq!(
+            review_decision(&valid.to_string(), &run, 1),
+            Some("BLOCKED")
+        );
+        assert_eq!(correction(&valid.to_string(), &run, 1), None);
+    }
+}
+
+#[test]
+fn explicit_review_retry_uses_the_same_batch_and_check_set_as_reference_only() {
+    let mut run = editing_run();
+    run["retry"] = json!(true);
+    run["batch"] = json!("same");
+    let prior = json!({"nativeBatch":"same","runId":"older","nativeStep":"review","author":"codex",
+        "text":"통합 결함 2건","nativeChecks":[{"id":"edit","status":"passed","evidence":"store.mjs:8 테스트 통과"}]});
+    let mut room = json!({"nativeRun":run,"messages":[prior]});
+    let mut wrong_check = prior.clone();
+    wrong_check["nativeChecks"][0]["id"] = json!("unrelated");
+    let mut foreign = prior.clone();
+    foreign["nativeBatch"] = json!("another");
+    let mut hidden = prior.clone();
+    hidden["hidden"] = json!(true);
+    for mut ignored in [wrong_check, foreign, hidden] {
+        ignored["text"] = json!("unrelated evidence");
+        room["messages"].as_array_mut().unwrap().push(ignored);
+    }
+    let mut history = String::new();
+    reply::context(&room, &run["steps"][1], &mut history);
+    assert!(history.contains("통합 결함 2건") && history.contains("store.mjs:8"));
+    assert!(!history.contains("unrelated evidence"));
+    run["steps"][1]["reviewCorrection"] = json!({"runId":"older","report":{"verdict":"FIX"}});
+    assert_eq!(review_decision(PASSED, &run, 1), Some("PASS"));
+    run["verifyCommand"] = json!("npm test");
+    assert_eq!(review_decision(PASSED, &run, 1), Some("BLOCKED"));
+}
+
+#[test]
+fn correction_cannot_invent_a_failed_check_to_authorize_a_repair() {
+    let mut run = editing_run();
+    let mut previous: Value = serde_json::from_str(PASSED).unwrap();
+    previous["verdict"] = json!("FIX");
+    for status in ["passed", "not_run"] {
+        previous["checks"][0]["status"] = json!(status);
+        let mut fix = previous.clone();
+        fix["checks"][0]["status"] = json!("failed");
+        fix["checks"][0]["evidence"] = json!("store.rs:10 경계 누락");
+        let mut issue = correction(&previous.to_string(), &run, 1).unwrap();
+        issue["runId"] = run["id"].clone();
+        run["steps"][1]["reviewCorrection"] = issue;
+        assert_eq!(review_decision(&fix.to_string(), &run, 1), None);
+        fix["findings"] = json!([{"scope":"review","evidence":"src/main.rs:10 중복 호출"}]);
+        assert_eq!(review_decision(&fix.to_string(), &run, 1), None);
+        if status == "passed" {
+            fix["checks"] = previous["checks"].clone();
+            assert_eq!(review_decision(&fix.to_string(), &run, 1), Some("FIX"));
+        }
+        run["steps"][1]["reviewCorrection"] = Value::Null;
+    }
 }

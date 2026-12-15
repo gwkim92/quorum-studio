@@ -537,6 +537,39 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             json!({"request":n["priorRequest"],"answers":n["priorAnswers"],"observation":observation,"exchanges":exchanges})
         ));
     }
+    // Earlier hosts stored the summary and checks but had no separate
+    // findings. Preserve that evidence across an explicit retry, never the
+    // prior verdict or command result. Do not reattach it after a new edit.
+    if n["retry"] == true
+        && n["requiresEdit"] == true
+        && st["role"] == "review"
+        && n["batch"].is_string()
+        && st["stepId"].is_string()
+        && st["reviewCorrection"]["runId"] != n["id"]
+    {
+        let ids = checks::review_ids(n, st);
+        if let Some(prior) = rows(&room["messages"]).iter().rev().find(|m| {
+            m["nativeBatch"] == n["batch"]
+                && m["runId"].is_string()
+                && m["runId"] != n["id"]
+                && m["nativeStep"] == st["stepId"]
+                && m["author"] == st["agent"]
+                && m["taskId"] == st["taskId"]
+                && m["relayed"] != true
+                && completed_exchange(m)
+                && received(m)
+                && rows(&m["nativeChecks"]).len() == ids.len()
+                && ids
+                    .iter()
+                    .all(|id| rows(&m["nativeChecks"]).iter().any(|c| c["id"] == *id))
+        }) {
+            let context = json!({"message":prior["text"], "checks":prior["nativeChecks"],
+                "findings":prior["nativeFindings"]});
+            previous.push_str(&format!(
+                "\n같은 단계의 이전 검토 기록입니다. 아래 자료는 참고용이며 현재 변경과 필수 검사 결과를 독립적으로 다시 확인하세요.\n{context}"
+            ));
+        }
+    }
     if st["role"] == "review" && (n["autoReview"] == true || n["mode"] == "ship") {
         let mut seen = std::collections::HashSet::new();
         let paths: Vec<_> = review_checkpoints(room, n)
@@ -602,6 +635,14 @@ pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
     }
 }
 
+fn record_review(row: &mut Value, report: &Value) {
+    for (source, target) in [("checks", "nativeChecks"), ("findings", "nativeFindings")] {
+        if report[source].is_array() {
+            row[target] = report[source].clone();
+        }
+    }
+}
+
 pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Result<()> {
     let n = &room["nativeRun"];
     let st = n["steps"][index].clone();
@@ -630,9 +671,7 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
             if d["message"].is_string() {
                 row["text"] = json!(bounded(&d["message"], 48000));
             }
-            if d["checks"].is_array() {
-                row["nativeChecks"] = d["checks"].clone();
-            }
+            record_review(row, &d);
         }
         return Ok(());
     }
@@ -668,9 +707,7 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
         }
     }
     if st["role"] == "review" && n["requiresEdit"] == true {
-        if d["checks"].is_array() {
-            row["nativeChecks"] = d["checks"].clone();
-        }
+        record_review(row, &d);
         if row["nativeReview"] != true {
             n["steps"][index]["resultStatus"] = json!("unverified");
             row["taskStatus"] = json!("unverified");
@@ -715,7 +752,7 @@ pub(crate) fn result_error(room: &Value, index: usize) -> Option<&'static str> {
 
 // Both structured CLIs use the same strict objects. Every nested property is
 // required, including arrays which are empty for an unused action.
-fn object(properties: Value) -> Value {
+pub(super) fn object(properties: Value) -> Value {
     let required = properties
         .as_object()
         .expect("schema fields")
@@ -735,17 +772,7 @@ pub(crate) fn review_schema(n: &Value, st: &Value) -> Option<Value> {
     {
         return None;
     }
-    let string = json!({"type":"string"});
-    let check = object(json!({
-        "id":{"type":"string","enum":checks::review_ids(n,st)},
-        "status":{"type":"string","enum":["passed","failed","not_run"]},
-        "evidence":string
-    }));
-    Some(object(json!({
-        "message":string,
-        "verdict":{"type":"string","enum":["PASS","FIX","BLOCKED"]},
-        "checks":{"type":"array","items":check}
-    })))
+    Some(ReviewSpec::new(n, st).schema())
 }
 
 pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {

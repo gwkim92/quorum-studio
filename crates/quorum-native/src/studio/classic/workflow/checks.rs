@@ -121,7 +121,10 @@ pub(crate) async fn hooks(
 
 mod verdict;
 pub(super) use verdict::has_marker;
-pub(crate) use verdict::{review_decision, review_evidence_issue, review_ids, review_prompt};
+#[cfg(test)]
+pub(crate) use verdict::review_decision;
+pub(super) use verdict::review_ids;
+pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_outcome, review_prompt};
 mod review;
 pub(crate) use review::review_diff;
 
@@ -129,6 +132,7 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
     let count = n["qualityRepairs"].as_u64().unwrap_or_default();
     let max = if n["mode"] == "ship" { 1 } else { 2 };
     if count >= max
+        || n["verifyOnly"] == true
         || n["computerUse"] == true
         || n["write"] != true
         || n["remote"] == true
@@ -175,6 +179,10 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
     fix["dependsOn"] = steps[index]["dependsOn"].clone();
     steps[index]["status"] = json!("waiting");
     steps[index]["dependsOn"] = json!([key]);
+    steps[index]
+        .as_object_mut()
+        .ok_or("INVALID_PLAN")?
+        .shift_remove("reviewCorrection");
     steps.insert(index, fix);
     n["qualityRepairs"] = json!(count + 1);
     Ok(true)

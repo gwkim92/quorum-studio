@@ -1522,6 +1522,7 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
                 .to_string();
         automatic_turn::commit_decision(&mut s, "r", 0, &verify_resume, None).unwrap();
         let resumed = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(resumed["verifyOnly"], true);
         assert_eq!(resumed["batch"], "batch-wt");
         assert_eq!(resumed["steps"][0]["status"], "done");
         assert_eq!(resumed["steps"][1]["status"], "waiting");
@@ -1565,6 +1566,7 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         automatic_turn::commit_decision(&mut s, "r", 0, &work_json, None).unwrap();
         let resumed = &s.data["rooms"][0]["nativeRun"];
         assert_eq!(resumed["id"], "run-followup");
+        assert_eq!(resumed["verifyOnly"], false);
         assert_eq!(resumed["batch"], "batch-wt");
         assert_eq!(resumed["isolated"], true);
         assert_eq!(resumed["retry"], true);
