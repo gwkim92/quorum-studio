@@ -30,7 +30,8 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    hooks, project_hooks, quality_repair, review_decision, review_diff, review_ids, review_prompt,
+    hooks, project_hooks, quality_repair, review_decision, review_diff, review_evidence_issue,
+    review_ids, review_prompt,
 };
 pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error, review_schema};
 

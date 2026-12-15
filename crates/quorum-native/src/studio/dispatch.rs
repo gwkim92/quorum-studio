@@ -1013,6 +1013,21 @@ async fn execute_attempt(
     if review {
         options.output_schema = workflow::review_schema(&run, step);
         prompt.push_str(&workflow::review_prompt(&run, step));
+        if let Some(ids) = step["reviewEvidenceRetry"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+        {
+            let joined = ids
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !joined.is_empty() {
+                prompt.push_str(&format!(
+                    "\n직전 PASS 판정에서 다음 항목의 checks[].evidence에 미실행·실패·부정 표현이 섞여 자동 검증에서 보류되었습니다: {joined}. 필수 로컬 검증이 실제로 미실행되었거나 실패했다면 status를 not_run 또는 failed로 변경하세요. 로컬 범위 검증은 모두 통과했고 운영 서버·실제 DB·기존 HEAD 무관 실패 등 범위 밖 참고 사항만 적은 경우라면, checks[].evidence에는 통과한 로컬 파일·명령 근거만 적고 범위 밖 미확인 사항은 message에 분리해 다시 제출하세요."
+                ));
+            }
+        }
     }
     if agent == "anti" && write && has_project {
         if run["retry"] == true {
@@ -1523,6 +1538,14 @@ async fn execute_attempt(
         }
         let run = &mut room["nativeRun"];
         if review && outcome != Some("PASS") {
+            if outcome.is_none() && run["steps"][index]["reviewEvidenceRetry"].is_null() {
+                if let Some(bad_ids) = workflow::review_evidence_issue(result, run, index) {
+                    run["steps"][index]["reviewEvidenceRetry"] = json!(bad_ids);
+                    run["steps"][index]["status"] = json!("waiting");
+                    workflow::sync(room)?;
+                    return Ok(Ok(()));
+                }
+            }
             if automatic
                 && run["computerUse"] != true
                 && outcome == Some("FIX")

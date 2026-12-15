@@ -314,3 +314,104 @@ fn single_fenced_review_json_with_preamble_is_extracted_safely() {
 ```"#;
     assert_eq!(review_decision(two_fences, &editing_run(), 1), None);
 }
+
+#[test]
+fn review_prompt_separates_local_evidence_from_operational_caveats() {
+    let run = editing_run();
+    let prompt = review_prompt(&run, &run["steps"][1]);
+    assert!(prompt.contains("checks[].evidence"));
+    assert!(prompt.contains("message 본문에 분리"));
+    assert!(prompt.contains("failed 또는 not_run"));
+}
+
+#[test]
+fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence() {
+    let run = editing_run();
+    let mixed_caveat = json!({
+        "message": "로컬 검증을 마쳤습니다.",
+        "verdict": "PASS",
+        "checks": [{
+            "id": "edit",
+            "status": "passed",
+            "evidence": "node --test 10 passed. 운영 DB 재검증은 하지 않았습니다."
+        }]
+    })
+    .to_string();
+    assert_eq!(review_decision(&mixed_caveat, &run, 1), None);
+    assert_eq!(
+        review_evidence_issue(&mixed_caveat, &run, 1),
+        Some(vec!["edit".into()])
+    );
+
+    let clean_pass = json!({
+        "message": "로컬 검증 통과. 운영 DB 재검증은 범위 밖이라 미실행입니다.",
+        "verdict": "PASS",
+        "checks": [{
+            "id": "edit",
+            "status": "passed",
+            "evidence": "src/main.rs:12 node --test 10 passed"
+        }]
+    })
+    .to_string();
+    assert_eq!(review_decision(&clean_pass, &run, 1), Some("PASS"));
+    assert_eq!(review_evidence_issue(&clean_pass, &run, 1), None);
+
+    for non_retryable in [
+        json!({
+            "message": "일부 미실행",
+            "verdict": "PASS",
+            "checks": [{"id": "edit", "status": "not_run", "evidence": "DB 미실행"}]
+        }),
+        json!({
+            "message": "실패 발견",
+            "verdict": "FIX",
+            "checks": [{"id": "edit", "status": "failed", "evidence": "테스트 실패"}]
+        }),
+        json!({
+            "message": "차단",
+            "verdict": "BLOCKED",
+            "checks": [{"id": "edit", "status": "not_run", "evidence": "권한 없음"}]
+        }),
+        json!({
+            "message": "잘못된 ID",
+            "verdict": "PASS",
+            "checks": [{"id": "unrelated", "status": "passed", "evidence": "실행은 하지 않았습니다."}]
+        }),
+        json!({
+            "message": "빈 근거",
+            "verdict": "PASS",
+            "checks": [{"id": "edit", "status": "passed", "evidence": "   "}]
+        }),
+        json!({
+            "message": "위조 마커",
+            "verdict": "PASS",
+            "checks": [{"id": "edit", "status": "passed", "evidence": "VERIFY_VERDICT PASS"}]
+        }),
+    ] {
+        assert_eq!(
+            review_evidence_issue(&non_retryable.to_string(), &run, 1),
+            None,
+            "{non_retryable}"
+        );
+    }
+
+    let mut failed_host_cmd = editing_run();
+    failed_host_cmd["classic"] = json!(true);
+    failed_host_cmd["id"] = json!("run-1");
+    failed_host_cmd["verifyCommand"] = json!("npm test");
+    failed_host_cmd["verification"] = json!({
+        "runId": "run-1",
+        "stepId": "review",
+        "command": "npm test",
+        "ok": false,
+        "exitCode": 1
+    });
+    assert_eq!(
+        review_decision(&mixed_caveat, &failed_host_cmd, 1),
+        Some("BLOCKED")
+    );
+    assert_eq!(
+        review_evidence_issue(&mixed_caveat, &failed_host_cmd, 1),
+        None
+    );
+}

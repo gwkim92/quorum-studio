@@ -121,7 +121,7 @@ pub(crate) async fn hooks(
 
 mod verdict;
 pub(super) use verdict::has_marker;
-pub(crate) use verdict::{review_decision, review_ids, review_prompt};
+pub(crate) use verdict::{review_decision, review_evidence_issue, review_ids, review_prompt};
 mod review;
 pub(crate) use review::review_diff;
 
