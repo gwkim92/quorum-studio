@@ -128,7 +128,44 @@ pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_outcome, review_promp
 mod review;
 pub(crate) use review::review_diff;
 
-pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
+// A command failure occurs before independent review, so it cannot
+// supersede ANY review obligation. A validated review may replace checked
+// work with a targeted repair, retaining all checks still pending.
+pub(crate) fn link_repair(
+    review: &mut Value,
+    repair_id: &str,
+    reviewed: Option<&[Value]>,
+) -> Result<()> {
+    if let Some(checks) = reviewed {
+        let mut pending = rows(&review["pendingCheckIds"]).to_vec();
+        for check in checks {
+            if check["status"] == "not_run" && !pending.contains(&check["id"]) {
+                pending.push(check["id"].clone());
+            }
+        }
+        if !pending.is_empty() {
+            review["pendingCheckIds"] = Value::Array(pending);
+        }
+    }
+    let mut dependencies = vec![json!(repair_id)];
+    for id in rows(&review["dependsOn"]) {
+        if id != &review["stepId"]
+            && (reviewed.is_none() || rows(&review["pendingCheckIds"]).contains(id))
+            && !dependencies.contains(id)
+        {
+            dependencies.push(id.clone());
+        }
+    }
+    review
+        .as_object_mut()
+        .ok_or("INVALID_PLAN")?
+        .shift_remove("reviewCorrection");
+    review["status"] = json!("waiting");
+    review["dependsOn"] = Value::Array(dependencies);
+    Ok(())
+}
+
+pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) -> Result<bool> {
     let count = n["qualityRepairs"].as_u64().unwrap_or_default();
     let max = if n["mode"] == "ship" { 1 } else { 2 };
     if count >= max
@@ -141,11 +178,12 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
     {
         return Ok(false);
     }
-    let Some(writer) = rows(&n["steps"])
-        .iter()
-        .rev()
-        .find(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
-    else {
+    let Some(writer) = rows(&n["steps"]).iter().rev().find(|s| {
+        s["role"] == "work"
+            && s["write"] == true
+            && s["status"] == "done"
+            && enabled.iter().any(|agent| s["agent"] == agent.as_str())
+    }) else {
         return Ok(false);
     };
     let owner = input(writer, "agent", 12)?;
@@ -154,7 +192,7 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
         rows(&n["pool"])
             .iter()
             .filter_map(Value::as_str)
-            .find(|a| *a != owner)
+            .find(|a| *a != owner && enabled.iter().any(|agent| agent == a))
             .unwrap_or(owner)
     } else {
         owner
@@ -177,12 +215,7 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize) -> Result<bool> {
         return Ok(false);
     }
     fix["dependsOn"] = steps[index]["dependsOn"].clone();
-    steps[index]["status"] = json!("waiting");
-    steps[index]["dependsOn"] = json!([key]);
-    steps[index]
-        .as_object_mut()
-        .ok_or("INVALID_PLAN")?
-        .shift_remove("reviewCorrection");
+    link_repair(&mut steps[index], &key, None)?;
     steps.insert(index, fix);
     n["qualityRepairs"] = json!(count + 1);
     Ok(true)

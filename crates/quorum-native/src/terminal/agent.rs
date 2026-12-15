@@ -1,5 +1,6 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
+mod syntax;
 mod verification;
 use super::*;
 use crate::studio::classic::{
@@ -13,7 +14,7 @@ use tokio::{
     net::TcpStream,
     time::{sleep, timeout},
 };
-use verification::{resolve_command_cwd, split_git_c};
+use verification::{Check, resolve_command_cwd, split_git_c};
 
 pub(crate) fn agent_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -34,7 +35,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
     vec![
         tool(
             "quorum_run_command",
-            "Run a workspace test, build or check. Return exitCode, stdout and stderr.",
+            "Run a workspace test, build or check. Use cwd for a linked repository. It supports Git inspection (including git ls-files), bash -n FILE.sh and tofu/terraform fmt -check [-diff] FILE.tf. Parser results show line ranges only. Return exitCode, stdout and stderr.",
             json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
             &["command"],
         ),
@@ -609,15 +610,22 @@ fn scrub_output(bytes: &[u8]) -> String {
 async fn run_read_only_verify(
     project: &Path,
     command: &str,
-    argv: Vec<String>,
+    check: Check,
     mut stop: watch::Receiver<bool>,
     seconds: u64,
 ) -> Result<Value> {
     if *stop.borrow() {
         return Err("STOPPED");
     }
+    let argv = match &check {
+        Check::Command(argv) | Check::ListFiles(argv) | Check::Syntax { argv, .. } => argv,
+    };
     let (tool, args) = argv.split_first().ok_or(INVALID)?;
-    let program = crate::tools::locate(tool)?;
+    let program = if matches!(check, Check::Syntax { .. }) {
+        syntax::binary(tool)?
+    } else {
+        crate::tools::locate(tool)?
+    };
     let mut cmd = Command::new(&program);
     let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
     if project.canonicalize().as_deref().ok() != Some(project)
@@ -639,6 +647,18 @@ async fn run_read_only_verify(
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .env("NO_COLOR", "1");
+    let cwd = if let Check::Syntax { source, .. } = &check {
+        let snapshot = home.path().join(args.last().ok_or(INVALID)?);
+        quorum_files::create_bytes(&snapshot, source.as_bytes())?;
+        cmd.env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", home.path())
+            .env("CHECKPOINT_DISABLE", "1")
+            .env("TF_IN_AUTOMATION", "1")
+            .env("TF_INPUT", "0");
+        home.path()
+    } else {
+        project
+    };
     if tool == "cargo" {
         let rustup = std::env::var_os("RUSTUP_HOME")
             .map(std::path::PathBuf::from)
@@ -656,7 +676,7 @@ async fn run_read_only_verify(
         stdout,
         stderr,
         mut guard,
-    } = child::spawn_command(cmd, args, project).map_err(|_| "CLI_START")?;
+    } = child::spawn_command(cmd, args, cwd).map_err(|_| "CLI_START")?;
     drop(stdin);
     let out_task = tokio::spawn(read_bounded(stdout));
     let err_task = tokio::spawn(read_bounded(stderr));
@@ -679,6 +699,14 @@ async fn run_read_only_verify(
         .ok()
         .and_then(std::result::Result::ok)
         .unwrap_or_default();
+    let (stdout, stderr) = match check {
+        Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
+        Check::ListFiles(_) => (
+            verification::listed_files(&stdout_bytes),
+            scrub_output(&stderr_bytes),
+        ),
+        Check::Syntax { .. } => syntax::output(&stdout_bytes, &stderr_bytes, outcome.code()),
+    };
     Ok(json!({
         "ok": outcome.success(),
         "command": command,
@@ -686,8 +714,8 @@ async fn run_read_only_verify(
         "exitCode": outcome.code(),
         "durationMs": start.elapsed().as_millis(),
         "truncated": out_cut || err_cut,
-        "stdout": scrub_output(&stdout_bytes),
-        "stderr": scrub_output(&stderr_bytes),
+        "stdout": stdout,
+        "stderr": stderr,
     }))
 }
 
@@ -776,6 +804,7 @@ impl Terminal {
             }
             let cwd = requested_cwd.or_else(|| git_c.as_ref().map(|(dir, _)| *dir));
             let effective = git_c.as_ref().map_or(command, |(_, cmd)| cmd.as_str());
+            let syntax = syntax::requested(effective);
             let recheck = || {
                 let s = app.lock().map_err(|_| "STATE")?;
                 let (current, live) = agent_grant(&s, room, index, project)?;
@@ -783,12 +812,20 @@ impl Terminal {
                     return Err("STALE_RUN");
                 }
                 let (related, base) = verification_roots(&s, room)?;
-                let target = resolve_command_cwd(project, &related, cwd)?;
-                Ok((target, base))
+                // Only file parsers accept a subdirectory of a linked root.
+                // Open the file relative to that live root, never to a link.
+                let owner = related
+                    .iter()
+                    .find(|root| syntax && cwd.is_some_and(|dir| Path::new(dir).starts_with(root)))
+                    .map_or(project, PathBuf::as_path);
+                let target = resolve_command_cwd(owner, &related, cwd)?;
+                Ok((target, owner.to_owned(), base))
             };
-            let (target, base) = recheck()?;
-            let argv = if effective.starts_with("git ") {
-                verification::git_argv(&target, effective).await?
+            let (target, owner, base) = recheck()?;
+            let check = if effective.starts_with("git ") {
+                verification::git_check(&target, effective).await?
+            } else if syntax {
+                syntax::check(&owner, &target, effective)?
             } else if target != project {
                 // A linked checkout is never a working directory for a shell,
                 // package manager or a user-supplied executable.
@@ -798,22 +835,30 @@ impl Terminal {
                 recheck()?;
                 return workflow::timed_check(project, command, lifetime, seconds).await;
             } else if scope != CommandScope::ChecksOnly && is_read_only_verify_command(command) {
-                command
-                    .split_ascii_whitespace()
-                    .map(str::to_owned)
-                    .collect()
+                Check::Command(
+                    command
+                        .split_ascii_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                )
             } else {
-                verification::static_check_argv(project, base.as_deref(), command).await?
+                Check::Command(
+                    verification::static_check_argv(project, base.as_deref(), command).await?,
+                )
             };
             // Git inspection and manifest validation can yield. Re-read the
             // live room, scope and directory grant just before spawning.
             gate.trace("executing", "검증 명령", command);
-            let (current, current_base) = recheck()?;
-            if current != target || base != current_base {
+            let (current, current_owner, current_base) = recheck()?;
+            if current != target || owner != current_owner || base != current_base {
                 return Err("STALE_RUN");
             }
             let mut result =
-                run_read_only_verify(&target, command, argv, lifetime, seconds).await?;
+                run_read_only_verify(&target, command, check, lifetime.clone(), seconds).await?;
+            let (current, current_owner, current_base) = recheck()?;
+            if current != target || owner != current_owner || base != current_base {
+                return Err("STALE_RUN");
+            }
             if scope == CommandScope::ChecksOnly && !effective.starts_with("git ") {
                 if let Some(row) = result.as_object_mut() {
                     row.remove("stdout");

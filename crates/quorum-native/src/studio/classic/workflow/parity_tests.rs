@@ -585,14 +585,14 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
         {"stepId":"work","agent":"codex","write":true,"role":"work","status":"done","dependsOn":[]},
         {"stepId":"review","agent":"claude","write":false,"role":"review","status":"running","dependsOn":["work"]}]});
     for i in 0..2 {
-        assert!(quality_repair(&mut n, 1 + i).unwrap());
+        assert!(quality_repair(&mut n, 1 + i, &enabled(&json!({}))).unwrap());
         assert_eq!(
             n["steps"][1 + i]["agent"],
             if i == 0 { "codex" } else { "claude" }
         );
         n["steps"][1 + i]["status"] = json!("done");
     }
-    assert!(!quality_repair(&mut n, 3).unwrap());
+    assert!(!quality_repair(&mut n, 3, &enabled(&json!({}))).unwrap());
     n["steps"][3]["status"] = json!("done");
     n["steeringQueue"] = json!(["문서를 수정해줘"]);
     assert!(follow_steering(&mut n).unwrap());

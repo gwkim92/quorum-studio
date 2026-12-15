@@ -32,8 +32,8 @@ pub(crate) use automatic_turn::{commit_decision, offered};
 #[cfg(test)]
 pub(crate) use checks::review_decision;
 pub(crate) use checks::{
-    ReviewOutcome, ReviewSpec, hooks, project_hooks, quality_repair, review_diff, review_outcome,
-    review_prompt,
+    ReviewOutcome, ReviewSpec, hooks, link_repair, project_hooks, quality_repair, review_diff,
+    review_outcome, review_prompt,
 };
 pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error, review_schema};
 
@@ -72,7 +72,7 @@ fn task<'a>(r: &'a mut Value, id: &Value) -> Result<&'a mut Value> {
         .find(|t| t["id"] == *id)
         .ok_or("TASK_NOT_FOUND")
 }
-fn enabled(room: &Value) -> Vec<String> {
+pub(crate) fn enabled(room: &Value) -> Vec<String> {
     let mut pool: Vec<_> = AGENTS
         .into_iter()
         .filter(|id| {

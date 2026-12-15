@@ -7,6 +7,12 @@ use std::os::unix::fs::MetadataExt;
 const DENIED: &str = "PERMISSION_REQUIRED";
 const FILE_LIMIT: u64 = 512 * 1024;
 
+pub(super) enum Check {
+    Command(Vec<String>),
+    ListFiles(Vec<String>),
+    Syntax { argv: Vec<String>, source: String },
+}
+
 pub(super) fn resolve_command_cwd(
     base: &Path,
     related: &[PathBuf],
@@ -45,11 +51,80 @@ pub(super) fn split_git_c(command: &str) -> Option<(&str, String)> {
     }
 }
 
-pub(super) async fn git_argv(root: &Path, command: &str) -> Result<Vec<String>> {
+// These commands need host-side path checks and output filtering. Do not add
+// them to is_read_only_verify_command, which also approves provider shells.
+pub(super) fn source_name(name: &str) -> bool {
+    crate::source::allowed(name)
+        && !name.starts_with('-')
+        && !crate::studio::classic::rooms::contains_credential(name)
+        && !name.split('/').any(|part| {
+            let part = part.to_ascii_lowercase();
+            [
+                "secret",
+                "credential",
+                "password",
+                "private_key",
+                "private-key",
+                "tfvars",
+                "tfstate",
+                "tfplan",
+                "api_key",
+                "api-key",
+            ]
+            .iter()
+            .any(|pattern| part.contains(pattern))
+                || part.split(['.', '-', '_']).any(|word| word == "token")
+        })
+}
+
+fn list_paths<'a>(parts: &[&'a str]) -> Result<Vec<&'a str>> {
+    let mut paths = Vec::new();
+    let mut options = true;
+    for &arg in parts {
+        if options {
+            match arg {
+                "--cached" | "-c" | "--full-name" => continue,
+                "--" => {
+                    options = false;
+                    continue;
+                }
+                _ => options = false,
+            }
+        }
+        let path = arg.strip_suffix('/').unwrap_or(arg);
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if path != "."
+            && (!source_name(path)
+                || !path
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "/._-".contains(c)))
+        {
+            return Err(DENIED);
+        }
+        paths.push(arg);
+    }
+    Ok(paths)
+}
+
+pub(super) fn listed_files(bytes: &[u8]) -> String {
+    bytes
+        .split_inclusive(|b| *b == 0)
+        .filter_map(|row| row.strip_suffix(&[0]).and_then(crate::source::regular))
+        .filter(|name| source_name(name) && !denied_command(name))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) async fn git_check(root: &Path, command: &str) -> Result<Check> {
     let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
-    if denied_command(command) || command != parts.join(" ") || !safe_verify_git(&parts) {
+    if denied_command(command) || command != parts.join(" ") {
         return Err(DENIED);
     }
+    let listing = match parts.as_slice() {
+        ["git", "ls-files", rest @ ..] => Some(list_paths(rest)?),
+        _ if safe_verify_git(&parts) => None,
+        _ => return Err(DENIED),
+    };
     devtools::check_verification_repo(root).await?;
     let mut argv = vec!["git", "--no-pager", "--no-replace-objects"];
     argv.extend_from_slice(devtools::VERIFY_GIT_OPTIONS);
@@ -60,6 +135,15 @@ pub(super) async fn git_argv(root: &Path, command: &str) -> Result<Vec<String>> 
         "format.pretty=medium",
     ]);
     argv.push(parts[1]);
+    if let Some(paths) = listing {
+        // Only index entries, never untracked files or links. NUL records
+        // let the caller drop incomplete or sensitive names before returning.
+        argv.extend(["--stage", "-z", "--"]);
+        argv.extend(paths);
+        return Ok(Check::ListFiles(
+            argv.into_iter().map(str::to_owned).collect(),
+        ));
+    }
     match parts[1] {
         "status" => argv.push("--ignore-submodules=all"),
         "diff" | "log" | "show" => {
@@ -68,7 +152,9 @@ pub(super) async fn git_argv(root: &Path, command: &str) -> Result<Vec<String>> 
         _ => {}
     }
     argv.extend_from_slice(&parts[2..]);
-    Ok(argv.into_iter().map(str::to_owned).collect())
+    Ok(Check::Command(
+        argv.into_iter().map(str::to_owned).collect(),
+    ))
 }
 
 fn local_text(root: &Path, relative: &str) -> Result<String> {
@@ -281,9 +367,10 @@ mod tests {
                     allowed
                 );
             }
-            let result = run_read_only_verify(&root, &command, argv, rx.clone(), 10)
-                .await
-                .unwrap();
+            let result =
+                run_read_only_verify(&root, &command, Check::Command(argv), rx.clone(), 10)
+                    .await
+                    .unwrap();
             if matches!(alias, "verify:write" | "verify:spawn") {
                 assert_eq!(result["ok"], false);
                 assert!(
@@ -339,4 +426,48 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn managed_listing_only_allows_literal_index_paths() {
+    assert!(!is_read_only_verify_command(
+        "git ls-files terraform/dev scripts/"
+    ));
+    assert!(list_paths(&["--cached", "--full-name", "--", "terraform/dev", "scripts/"]).is_ok());
+    for path in [
+        "..",
+        "../a",
+        "a/../b",
+        "/tmp",
+        ":(glob)foo",
+        "*.tf",
+        "[a-z]",
+        "x?",
+        "a;b",
+        "--others",
+        "--recurse-submodules",
+        "--format=x",
+        "--exclude-from=x",
+        ".env",
+        "credentials.json",
+        "private.pem",
+        "x/.ssh",
+        "secrets",
+        "dev.tfvars",
+        "terraform.tfstate",
+    ] {
+        assert!(list_paths(&[path]).is_err(), "{path}");
+        assert!(list_paths(&["--", path]).is_err(), "{path}");
+    }
+    assert_eq!(
+        listed_files(
+            b"100644 abc 0\tgood.tf\0\
+                       100644 abc 0\tsecrets/a.tf\0\
+                       100644 abc 0\tbad\nname.tf\0\
+                       120000 abc 0\tlink.sh\0\
+                       100644 abc 0\ttruncated"
+        ),
+        "good.tf"
+    );
 }

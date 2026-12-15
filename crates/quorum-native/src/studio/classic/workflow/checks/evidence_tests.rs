@@ -126,9 +126,18 @@ fn structured_review_requires_the_exact_host_check_set_and_consistent_outcomes()
     v["checks"][0]["evidence"] = json!("app.rs:17 경로 없음");
     assert_eq!(decide(&v), Some("FIX"));
     v["checks"][1]["status"] = json!("not_run");
+    v["checks"][1]["evidence"] = json!("테스트 환경 대기");
+    assert_eq!(decide(&v), Some("FIX"));
+    assert!(matches!(review_outcome(&v.to_string(), &n, 2),
+        ReviewOutcome::Partial(report) if report["checks"] == v["checks"]));
+    v["verdict"] = json!("PASS");
     assert_eq!(decide(&v), None);
     v["verdict"] = json!("BLOCKED");
-    assert_eq!(decide(&v), Some("BLOCKED"));
+    assert_eq!(decide(&v), None);
+    assert_eq!(
+        correction(&v.to_string(), &n, 2).unwrap()["issue"],
+        "mixed_block"
+    );
 }
 
 #[test]
@@ -324,6 +333,8 @@ fn review_prompt_separates_local_evidence_from_operational_caveats() {
     assert!(prompt.contains("checks[].evidence"));
     assert!(prompt.contains("message 본문에 분리"));
     assert!(prompt.contains("failed 또는 not_run"));
+    assert!(prompt.contains("not_run이 있어도 FIX"));
+    assert!(prompt.contains("미실행 검사만 남았거나"));
 }
 
 fn correction(text: &str, run: &Value, index: usize) -> Option<Value> {
@@ -331,6 +342,122 @@ fn correction(text: &str, run: &Value, index: usize) -> Option<Value> {
         ReviewOutcome::Correct(detail) => Some(detail),
         _ => None,
     }
+}
+
+#[test]
+fn mixed_block_requires_explicit_fix_and_preserves_defects_and_pending_ids() {
+    let mut run = editing_run();
+    run["steps"].as_array_mut().unwrap().splice(
+        1..1,
+        [
+            json!({"stepId":"second","role":"work","write":true,"status":"done"}),
+            json!({"stepId":"third","role":"work","write":true,"status":"done"}),
+        ],
+    );
+    run["steps"][3]["dependsOn"] = json!(["edit", "second", "third"]);
+    let blocked = json!({
+        "message":"일부 검사 미실행", "verdict":"BLOCKED",
+        "checks":[
+            {"id":"edit","status":"failed","evidence":"store.rs:10 중복 저장"},
+            {"id":"second","status":"not_run","evidence":"로컬 DB 대기"},
+            {"id":"third","status":"passed","evidence":"api.rs:18 테스트 9건 통과"}
+        ],
+        "findings":[{"scope":"review","evidence":"ui.rs:17 중복 호출"}]
+    });
+    let mut issue = correction(&blocked.to_string(), &run, 3).unwrap();
+    assert_eq!(issue["issue"], "mixed_block");
+    assert_eq!(issue["report"], blocked);
+    issue["runId"] = run["id"].clone();
+    run["steps"][3]["reviewCorrection"] = issue;
+    let prompt = review_prompt(&run, &run["steps"][3]);
+    assert!(prompt.contains("FIX로 명시") && prompt.contains("BLOCKED를 유지"));
+    let decide = |v: &Value| review_decision(&v.to_string(), &run, 3);
+    assert_eq!(decide(&blocked), Some("BLOCKED"));
+    assert!(correction(&blocked.to_string(), &run, 3).is_none());
+
+    let mut fix = blocked.clone();
+    fix["verdict"] = json!("FIX");
+    fix["checks"].as_array_mut().unwrap().reverse();
+    assert!(matches!(review_outcome(&fix.to_string(), &run, 3),
+        ReviewOutcome::Partial(report) if report == fix));
+    let mut insufficient = fix.clone();
+    insufficient["checks"][0]["evidence"] = json!("ok");
+    assert_eq!(decide(&insufficient), None);
+    for (i, status) in [(0, "failed"), (1, "failed"), (1, "passed"), (2, "passed")] {
+        let mut forged = fix.clone();
+        forged["checks"][i]["status"] = json!(status);
+        forged["checks"][i]["evidence"] = json!("store.rs:10 테스트 4건 확인");
+        assert_eq!(decide(&forged), None, "{forged}");
+    }
+    let mut changed = fix.clone();
+    changed["checks"][2]["evidence"] = json!("store.rs:24 unrelated finding");
+    assert_eq!(decide(&changed), None);
+    fix["findings"] = json!([]);
+    assert_eq!(decide(&fix), None);
+    fix["verdict"] = json!("PASS");
+    for check in fix["checks"].as_array_mut().unwrap() {
+        check["status"] = json!("passed");
+        check["evidence"] = json!("store.rs:10 테스트 4건 통과");
+    }
+    assert_eq!(decide(&fix), None);
+    run["steps"][3]["reviewCorrection"] = Value::Null;
+    assert_eq!(review_decision(&fix.to_string(), &run, 3), Some("PASS"));
+}
+
+#[test]
+fn quality_repair_preserves_pending_requirements_without_duplicate_or_cyclic_dependencies() {
+    let mut run = editing_run();
+    run["steps"].as_array_mut().unwrap().insert(
+        1,
+        json!({
+            "stepId":"repair1","role":"work","write":true,"status":"done","agent":"claude"
+        }),
+    );
+    let review = &mut run["steps"][2];
+    review["dependsOn"] = json!(["repair1", "edit"]);
+    review["pendingCheckIds"] = json!(["edit", "edit"]);
+    review["reviewCorrection"] = json!({"runId":"current"});
+    assert!(quality_repair(&mut run, 2, &["claude".into()]).unwrap());
+    let review = &run["steps"][3];
+    assert_eq!(
+        review["dependsOn"],
+        json!(["repair-quality-1", "repair1", "edit"])
+    );
+    assert!(review["reviewCorrection"].is_null());
+    assert_eq!(
+        review_ids(&run, review),
+        ["edit", "repair1", "repair-quality-1"]
+    );
+    assert_eq!(
+        ReviewSpec::new(&run, review).schema()["properties"]["checks"]["items"]["properties"]["id"]
+            ["enum"],
+        json!(["edit", "repair1", "repair-quality-1"])
+    );
+    let repair_only = PASSED.replace("\"edit\"", "\"repair-quality-1\"");
+    assert_eq!(review_decision(&repair_only, &run, 3), None);
+
+    // A retry of an old BLOCKED run may fail its host command before
+    // the first corrected report. No pendingCheckIds exist on older hosts.
+    let mut retry = editing_run();
+    retry["retry"] = json!(true);
+    retry["steps"][0]["agent"] = json!("codex");
+    assert!(quality_repair(&mut retry, 1, &["codex".into()]).unwrap());
+    assert_eq!(
+        review_ids(&retry, &retry["steps"][2]),
+        ["edit", "repair-quality-1"]
+    );
+    assert_eq!(review_decision(&repair_only, &retry, 2), None);
+    let mut standalone = editing_run();
+    let review = &mut standalone["steps"][1];
+    review["dependsOn"] = json!([]);
+    review["pendingCheckIds"] = json!(["review", "review"]);
+    link_repair(review, "edit", None).unwrap();
+    assert_eq!(review["dependsOn"], json!(["edit"]));
+    assert_eq!(
+        review_ids(&standalone, &standalone["steps"][1]),
+        ["edit", "review"]
+    );
+    assert_eq!(review_decision(PASSED, &standalone, 1), None);
 }
 
 #[test]
@@ -467,7 +594,7 @@ fn review_fix_format_issue_detects_mismatched_fix_checks() {
 }
 
 #[test]
-fn integration_findings_require_current_scope_complete_checks_and_host_command() {
+fn integration_findings_require_current_scope_all_check_ids_and_host_command() {
     let mut run = editing_run();
     let valid = json!({"message":"검토","verdict":"FIX",
         "checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10 테스트 통과"}],
@@ -480,13 +607,13 @@ fn integration_findings_require_current_scope_complete_checks_and_host_command()
     reply::interpret(&mut room, 1, &mut row).unwrap();
     assert_eq!(row["nativeChecks"], valid["checks"]);
     assert_eq!(row["nativeFindings"], valid["findings"]);
+    let mut pending = valid.clone();
+    pending["checks"] = json!([{"id":"edit","status":"not_run","evidence":"필수 결과 없음"}]);
+    assert!(matches!(review_outcome(&pending.to_string(), &run, 1),
+        ReviewOutcome::Partial(report) if report == pending));
     for (field, value) in [
         ("verdict", json!("PASS")),
         ("checks", json!([])),
-        (
-            "checks",
-            json!([{"id":"edit","status":"not_run","evidence":"필수 결과 없음"}]),
-        ),
         ("findings", json!(null)),
         (
             "findings",
@@ -502,9 +629,10 @@ fn integration_findings_require_current_scope_complete_checks_and_host_command()
             json!([{"scope":"review","evidence":"store.mjs:51","write":true}]),
         ),
     ] {
-        let mut v = valid.clone();
-        v[field] = value;
-        assert_eq!(decide(&v), None, "{v}");
+        for mut v in [valid.clone(), pending.clone()] {
+            v[field] = value.clone();
+            assert_eq!(decide(&v), None, "{v}");
+        }
     }
     run["verifyCommand"] = json!("npm test");
     for result in [
@@ -513,11 +641,13 @@ fn integration_findings_require_current_scope_complete_checks_and_host_command()
         json!({"runId":"stale","stepId":"review","command":"npm test","exitCode":0,"ok":true}),
     ] {
         run["verification"] = result;
-        assert_eq!(
-            review_decision(&valid.to_string(), &run, 1),
-            Some("BLOCKED")
-        );
-        assert_eq!(correction(&valid.to_string(), &run, 1), None);
+        for report in [&valid, &pending] {
+            assert_eq!(
+                review_decision(&report.to_string(), &run, 1),
+                Some("BLOCKED")
+            );
+            assert_eq!(correction(&report.to_string(), &run, 1), None);
+        }
     }
 }
 

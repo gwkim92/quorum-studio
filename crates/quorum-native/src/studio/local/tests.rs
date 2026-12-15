@@ -505,7 +505,8 @@ async fn renewed_check_runs_only_in_the_confirmed_step_and_reports_the_exit_code
     let local = Local::open(&app, "one", 0, &project, &run, true)
         .unwrap()
         .unwrap();
-    assert_eq!(local.tools().as_array().unwrap().len(), 1);
+    assert_eq!(local.tools().as_array().unwrap().len(), 2);
+    assert_eq!(local.tools()[1]["name"], "quorum_inspect_tfvars");
     let args = json!({"command":"cargo check"});
     let result = local
         .call("one", "quorum_run_command", &args)
@@ -768,7 +769,7 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["quorum_run_command"]);
+    assert_eq!(names, ["quorum_run_command", "quorum_inspect_tfvars"]);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[0]["annotations"]["destructiveHint"], false);
 
@@ -903,6 +904,79 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
     assert_eq!(diff["ok"], true);
     assert_eq!(diff["cwd"], json!(related));
 
+    let scripts = related.join("scripts");
+    let tf = related.join("terraform/dev");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::create_dir_all(&tf).unwrap();
+    let marker = root.join("must-not-run");
+    let script = format!("printf unexpected > '{}'\n", marker.display());
+    std::fs::write(scripts.join("check.sh"), &script).unwrap();
+    std::fs::write(tf.join("main.tf"), "locals {}\n").unwrap();
+    std::fs::write(tf.join("dev.tfvars"), "key = \"private\"\n").unwrap();
+    std::fs::write(tf.join("secrets.tf"), "locals {}\n").unwrap();
+    std::os::unix::fs::symlink(scripts.join("check.sh"), scripts.join("link.sh")).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "add",
+                "-f",
+                "--",
+                "scripts",
+                "terraform"
+            ])
+            .current_dir(&related)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let listing = json!({"command":"git ls-files terraform/dev scripts/", "cwd":related});
+    for args in [
+        listing.clone(),
+        json!({"command":format!("git -C {} ls-files --cached -- terraform/dev scripts/", related.display())}),
+    ] {
+        let reply = local
+            .call("one", "quorum_run_command", &args)
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["cwd"], json!(related));
+        assert_eq!(result["stdout"], "scripts/check.sh\nterraform/dev/main.tf");
+    }
+    std::fs::write(wt.join("local.sh"), &script).unwrap();
+    let bash = json!({"command":"bash -n scripts/check.sh", "cwd":related});
+    for args in [
+        bash.clone(),
+        json!({"command":"bash -n check.sh", "cwd":scripts}),
+        json!({"command":"bash -n local.sh"}),
+    ] {
+        let reply = local
+            .call("one", "quorum_run_command", &args)
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["exitCode"], 0, "{result}");
+        assert!(!marker.exists());
+    }
+    std::fs::write(scripts.join("broken.sh"), "if then opaque-test-value\n").unwrap();
+    let reply = local
+        .call(
+            "one",
+            "quorum_run_command",
+            &json!({"command":"bash -n scripts/broken.sh", "cwd":related}),
+        )
+        .await
+        .unwrap();
+    let result: Value =
+        serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["ok"], false);
+    assert!(!result.to_string().contains("opaque-test-value"));
+
     let symlink = wt.join("linked");
     std::os::unix::fs::symlink(&related, &symlink).unwrap();
     for blocked in [
@@ -912,6 +986,18 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
         json!({"command":rel_cmd, "cwd": related}),
         json!({"command":"npm test", "cwd":related}),
         json!({"command":"node --test", "cwd":related}),
+        json!({"command":"git ls-files -- ../other", "cwd":related}),
+        json!({"command":"git ls-files scripts/*", "cwd":related}),
+        json!({"command":"git ls-files terraform/dev/dev.tfvars", "cwd":related}),
+        json!({"command":"git ls-files --others", "cwd":related}),
+        json!({"command":"bash scripts/check.sh", "cwd":related}),
+        json!({"command":"bash -n scripts/link.sh", "cwd":related}),
+        json!({"command":"bash -n ../scripts/check.sh", "cwd":scripts}),
+        json!({"command":"bash -n scripts/check.sh", "cwd":unrelated}),
+        json!({"command":"bash -n scripts/check.sh", "cwd":symlink}),
+        json!({"command":"tofu fmt -check -diff terraform/dev/dev.tfvars", "cwd":related}),
+        json!({"command":"tofu fmt -check terraform/dev/secrets.tf", "cwd":related}),
+        json!({"command":"tofu validate", "cwd":tf}),
         json!({"command":format!("git -C {} -C {} status",related.display(), unrelated.display())}),
         json!({"command":format!("git -C {} diff --ext-diff",related.display())}),
         json!({"command":format!("git -C {} add main.tf",related.display())}),
@@ -925,10 +1011,18 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
     // Neither a previously opened Local nor a previous successful call
     // retains the related grant after it has been removed from the room.
     app.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] = json!([]);
-    assert_eq!(
-        local.call("one", "quorum_run_command", &git_status).await,
-        Err("PERMISSION_REQUIRED")
-    );
+    for revoked in [
+        git_status,
+        listing,
+        bash,
+        json!({"command":"bash -n check.sh", "cwd":scripts}),
+    ] {
+        assert_eq!(
+            local.call("one", "quorum_run_command", &revoked).await,
+            Err("PERMISSION_REQUIRED")
+        );
+    }
+    assert!(!marker.exists());
 }
 
 #[tokio::test]
