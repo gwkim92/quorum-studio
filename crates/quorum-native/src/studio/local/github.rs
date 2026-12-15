@@ -69,9 +69,13 @@ impl Authority {
     }
 }
 
+fn needs_local_checks(checks: u64, startup_failures: u64) -> bool {
+    checks == 0 || startup_failures != 0
+}
+
 impl Approval {
     fn with_remote_checks(self, checks: u64, startup_failures: u64) -> Self {
-        if checks == 0 || startup_failures != 0 {
+        if needs_local_checks(checks, startup_failures) {
             Self::Confirm
         } else {
             self
@@ -140,7 +144,7 @@ pub(super) fn tool() -> Value {
     let branch = json!({"type":"string","maxLength":240});
     json!({
         "name":NAME,
-        "description":"Access this project's GitHub origin with the selected room account. status: optionally branch and pr. fetch: branch + exact remote head SHA into local Git objects only (use the SHA, no ref updates). push: only for a branch-only delegation, supply branch, head, base without creating or updating a PR. publish: push a checked local topic branch at head SHA and open or reuse its PR; supply branch, head, base, title, body, draft (default true). merge: only an approved ready PR published in this turn; supply branch, head, base, pr number and verification evidence. Send only fields for this action. No credentials, arbitrary endpoints, force or admin operations.",
+        "description":"Access this project's GitHub origin with the selected room account. status: optionally branch and pr. After publish, query status with pr alone for mergePlan. fetch: branch + exact remote head SHA into local Git objects only (use the SHA, no ref updates). push: only for a branch-only delegation, supply branch, head, base without creating or updating a PR. publish: push a checked local topic branch at head SHA and open or reuse its PR; supply branch, head, base, title, body, draft (default true). merge: request normal merge of the ready PR published or reused this turn. Supply branch, head, base, pr and verification evidence. After required checks, call merge once. For in_tool approval this call opens the host confirmation and waits. Do not request approval in chat or via userAction. Send only fields for this action. No credentials, arbitrary endpoints, force or admin operations.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
             "action":{"type":"string","enum":["status","fetch","push","publish","merge"]},
             "branch":branch, "base":branch, "head":{"type":"string","pattern":"^[0-9a-f]{40}$"},
@@ -280,7 +284,29 @@ impl Grant {
             prompt.push_str(" 이번 요청은 PR 제출까지만 허용합니다. 병합은 하지 마세요.");
             return;
         }
-        prompt.push_str("\n병합을 위임받았거나 맡긴 배포에 프로젝트가 허용한 일반 병합이 필수라면 draft=false로 제출하고 status에 pr 번호를 넣어 실제 검사를 확인하세요. 필수 검사를 건너뛰지 마세요. 원격 검사 결과가 없거나 일부라도 시작에 실패하면 동등한 로컬 검사를 사용자 허용 범위에서 실행하세요. 로컬 통과 근거와 원격 검사 상태를 구분해 보고하고 별도 병합 승인을 받으세요. 이번에 제출한 PR만 merge에 정확한 PR 번호·branch·base·head·verification(검사 결과 한 줄)을 전달해 한 번 일반 병합하세요. 배포도 요청받았다면 병합된 SHA를 기준으로 진행하세요.");
+        prompt.push_str("\n병합을 위임받았거나 맡긴 배포에 프로젝트가 허용한 일반 병합이 필수라면 draft=false로 제출하거나 같은 PR을 재사용하세요. status에 pr 번호만 넣어 실제 검사와 mergePlan을 확인하세요. mergePlan이 없으면 병합하지 말고 검사 실패·진행 중·대상 변경 등 원인을 확인하세요.
+mergePlan.verification이 equivalent_local이면 원격 검사 결과가 없거나 일부가 시작되지 않았습니다. 같은 커밋에 대해 허용된 동등한 로컬 검사가 모두 통과해야 합니다. 실제 실패를 대체하거나 필수 검사를 건너뛰지 마세요.
+검증을 마치면 merge에 정확한 pr·branch·base·head와 verification(원격 검사 상태와 로컬 통과 근거를 구분한 한 줄)을 전달해 한 번 일반 병합하세요. mergePlan.approval이 in_tool이면 이 호출이 승인 카드를 열고 응답을 기다립니다. 채팅이나 userAction으로 따로 묻거나 카드 요청 전에 작업을 보류하지 마세요. 거절·만료 시 재요청하지 마세요. 배포도 요청받았다면 병합된 SHA를 기준으로 진행하세요.");
+    }
+
+    // Preview only the live turn's published PR. Reuse the merge checks, but
+    // never reserve a write or treat this snapshot as approval for a later call.
+    fn merge_plan(&self, status: &Value) -> Option<Value> {
+        let authority = self.authority.merge().ok()?;
+        let state = self.state.try_lock().ok()?;
+        if state.closed {
+            return None;
+        }
+        let (topic, _) = state.published.as_ref()?;
+        let info = devtools::inspect_merge_status(&self.repo, topic, status).ok()?;
+        let checks = info["checks"].as_u64()?;
+        let failures = info["startupFailures"].as_u64()?;
+        let approval = authority.with_remote_checks(checks, failures);
+        Some(json!({
+            "action": "merge",
+            "verification": if needs_local_checks(checks, failures) { "equivalent_local" } else { "remote" },
+            "approval": if approval == Approval::Confirm { "in_tool" } else { "delegated" }
+        }))
     }
 
     async fn check(&self, local: &Local, room: &str) -> Result<watch::Receiver<bool>> {
@@ -346,7 +372,12 @@ impl Grant {
         let repo = &self.repo;
         match request {
             Request::Status { branch, pr } => {
-                devtools::repository_status(root, account, repo, &branch, pr).await
+                let mut status =
+                    devtools::repository_status(root, account, repo, &branch, pr).await?;
+                if let Some(plan) = pr.and_then(|_| self.merge_plan(&status)) {
+                    status["mergePlan"] = plan;
+                }
+                Ok(status)
             }
             Request::Fetch { branch, head } => {
                 devtools::fetch_branch(root, account, repo, &branch, &head).await

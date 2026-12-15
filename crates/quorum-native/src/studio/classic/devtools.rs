@@ -8,7 +8,9 @@ mod diagnostics;
 mod git;
 mod github_merge;
 mod github_read;
-pub(crate) use github_merge::{Topic, inspect_merge, merge_topic};
+pub(crate) use github_merge::{
+    Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
+};
 pub(crate) use github_read::{fetch_branch, repository_status};
 pub(crate) use github_read::{valid_branch, valid_oid};
 pub(crate) use publish::{publish_topic, push_topic};

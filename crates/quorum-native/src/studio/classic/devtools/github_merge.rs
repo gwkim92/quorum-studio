@@ -48,7 +48,7 @@ fn startup_failures(topic: &Topic, pr: &Value) -> Result<usize> {
     Ok(failures)
 }
 
-fn inspect_status(repo: &str, topic: &Topic, status: &Value) -> Result<Value> {
+pub(crate) fn inspect_status(repo: &str, topic: &Topic, status: &Value) -> Result<Value> {
     let pr = &status["pr"];
     let base_head = status["head"]
         .as_str()
