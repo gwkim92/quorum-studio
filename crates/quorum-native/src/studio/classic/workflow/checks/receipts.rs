@@ -203,12 +203,19 @@ impl ReviewProofs {
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
                 && (prior.names.is_empty() || prior.names == suite.names)
         };
-        let discharged = complete && view.pending.iter().any(matches);
+        // A newer execution supersedes earlier receipts for this same
+        // command. Never reuse a success after a later failure.
+        let prior = view.receipts.iter().find(|r| r.suite == suite);
+        let discharged =
+            complete && (view.pending.iter().any(matches) || prior.is_some_and(|r| r.discharged));
         let recovered = complete
-            && view
-                .pending
-                .iter()
-                .any(|s| matches(s) && !s.names.is_empty());
+            && (prior.is_some_and(|r| r.recovered)
+                || view
+                    .pending
+                    .iter()
+                    .any(|s| matches(s) && !s.names.is_empty()));
+        view.receipts
+            .retain(|r| r.suite.check != suite.check || r.suite.command != suite.command);
         if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
         } else if complete {
@@ -219,7 +226,7 @@ impl ReviewProofs {
                 recovered,
                 discharged,
             });
-        } else if report["format"] != "command" && !view.pending.contains(&suite) {
+        } else if !view.pending.contains(&suite) {
             view.pending.push(suite);
         }
         let reason = if !stable {

@@ -581,6 +581,7 @@ pub(crate) fn review_check(command: &str) -> bool {
         && !denied_command(command)
         && !command.starts_with("git ")
         && (is_read_only_verify_command(command)
+            || verification::static_check_name(command).is_ok()
             || verification::checksum_path(command).is_ok_and(|p| p.is_some())
             || syntax::requested(command))
 }

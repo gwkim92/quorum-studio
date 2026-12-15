@@ -222,3 +222,54 @@ fn repair_keeps_both_a_skipped_suite_and_a_declared_command_on_the_new_revision(
         ReviewOutcome::Pass
     ));
 }
+
+#[test]
+fn declared_static_check_keeps_its_grant_and_new_failure_invalidates_prior_pass() {
+    let mut run = run();
+    let mut report = report();
+    let command = "npm run verify:graph";
+    report["checks"][1]["recheckCommand"] = json!(command);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let ReviewOutcome::Correct(mut detail) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("missing static check")
+    };
+    assert_eq!(detail["pending"][0]["command"], command);
+    assert!(!crate::terminal::review_check(
+        "npm run verify:graph -- --fix"
+    ));
+    assert!(!crate::terminal::review_check("npm run publish"));
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let receipt = record(&retry, "B", command, "rev1", json!({"format":"command"}));
+    pass(&mut report, &receipt);
+    report["checks"][1]["evidence"] = json!("npm run verify:graph exit 0");
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+    let mut failed = json!({"command":command,"ok":false,"exitCode":1,"truncated":false});
+    retry
+        .record(
+            "B".into(),
+            Some("rev1".into()),
+            Some("rev1".into()),
+            &mut failed,
+            json!({"format":"command"}),
+        )
+        .unwrap();
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Blocked
+    ));
+    let new = record(&retry, "B", command, "rev1", json!({"format":"command"}));
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Blocked
+    ));
+    report["checks"][1]["verificationId"] = new["id"].clone();
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+}

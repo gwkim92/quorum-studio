@@ -265,11 +265,7 @@ fn entry<'a>(package: &'a Value, name: &str) -> Result<&'a str> {
     Ok(relative)
 }
 
-pub(super) async fn static_check_argv(
-    root: &Path,
-    base: Option<&str>,
-    command: &str,
-) -> Result<Vec<String>> {
+pub(super) fn static_check_name(command: &str) -> Result<&str> {
     let name = command.strip_prefix("npm run ").ok_or(DENIED)?;
     // A verification namespace limits what may be requested. It does
     // not authorize npm or anything the working copy declares on its own.
@@ -284,6 +280,15 @@ pub(super) async fn static_check_argv(
     {
         return Err(DENIED);
     }
+    Ok(name)
+}
+
+pub(super) async fn static_check_argv(
+    root: &Path,
+    base: Option<&str>,
+    command: &str,
+) -> Result<Vec<String>> {
+    let name = static_check_name(command)?;
     let base = base
         .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(DENIED)?;
@@ -492,6 +497,8 @@ mod tests {
             "verify:spawn",
         ] {
             let command = format!("npm run {alias}");
+            assert!(review_check(&command));
+            assert!(!review_test(&command));
             let argv = static_check_argv(&root, Some(&base), &command)
                 .await
                 .unwrap();
