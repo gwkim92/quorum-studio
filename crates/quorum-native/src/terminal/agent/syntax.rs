@@ -49,24 +49,10 @@ pub(super) fn check(root: &Path, cwd: &Path, command: &str) -> Result<Check> {
         }
         _ => return Err(DENIED),
     };
-    if path.starts_with('-')
-        || !path
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || "/._-".contains(ch))
-        || path.split('/').any(|part| part == "..")
-    {
-        return Err(DENIED);
-    }
-    let full = cwd.join(path);
-    let name = full
-        .strip_prefix(root)
-        .ok()
-        .and_then(Path::to_str)
-        .filter(|name| verification::source_name(name))
-        .ok_or(DENIED)?;
+    let name = verification::source_path(root, cwd, path)?;
     // read_text walks each component with O_NOFOLLOW, and checks the opened
     // file's type, link count, size and UTF-8 before returning any bytes.
-    let source = crate::undo::read_text(root, name, 512 * 1024).map_err(|_| DENIED)?;
+    let source = crate::undo::read_text(root, &name, 512 * 1024).map_err(|_| DENIED)?;
     Ok(Check::Syntax {
         argv: argv.into_iter().map(str::to_owned).collect(),
         source,

@@ -804,7 +804,12 @@ impl Terminal {
             }
             let cwd = requested_cwd.or_else(|| git_c.as_ref().map(|(dir, _)| *dir));
             let effective = git_c.as_ref().map_or(command, |(_, cmd)| cmd.as_str());
-            let syntax = syntax::requested(effective);
+            let digest = if scope == CommandScope::ReadOnlyVerify {
+                verification::checksum_path(effective)?
+            } else {
+                None
+            };
+            let single_file = digest.is_some() || syntax::requested(effective);
             let recheck = || {
                 let s = app.lock().map_err(|_| "STATE")?;
                 let (current, live) = agent_grant(&s, room, index, project)?;
@@ -812,19 +817,34 @@ impl Terminal {
                     return Err("STALE_RUN");
                 }
                 let (related, base) = verification_roots(&s, room)?;
-                // Only file parsers accept a subdirectory of a linked root.
+                // Only single-file checks accept a subdirectory of a linked root.
                 // Open the file relative to that live root, never to a link.
                 let owner = related
                     .iter()
-                    .find(|root| syntax && cwd.is_some_and(|dir| Path::new(dir).starts_with(root)))
+                    .find(|root| {
+                        single_file && cwd.is_some_and(|dir| Path::new(dir).starts_with(root))
+                    })
                     .map_or(project, PathBuf::as_path);
                 let target = resolve_command_cwd(owner, &related, cwd)?;
                 Ok((target, owner.to_owned(), base))
             };
             let (target, owner, base) = recheck()?;
+            let ensure_current = || {
+                let (current, current_owner, current_base) = recheck()?;
+                if current != target || owner != current_owner || base != current_base {
+                    return Err("STALE_RUN");
+                }
+                Ok(())
+            };
+            if let Some(path) = digest {
+                let result = verification::checksum(&owner, &target, command, path).await?;
+                ensure_current()?;
+                gate.trace("executing", "검증 명령", "SHA-256");
+                return Ok(result);
+            }
             let check = if effective.starts_with("git ") {
                 verification::git_check(&target, effective).await?
-            } else if syntax {
+            } else if single_file {
                 syntax::check(&owner, &target, effective)?
             } else if target != project {
                 // A linked checkout is never a working directory for a shell,
@@ -849,16 +869,10 @@ impl Terminal {
             // Git inspection and manifest validation can yield. Re-read the
             // live room, scope and directory grant just before spawning.
             gate.trace("executing", "검증 명령", command);
-            let (current, current_owner, current_base) = recheck()?;
-            if current != target || owner != current_owner || base != current_base {
-                return Err("STALE_RUN");
-            }
+            ensure_current()?;
             let mut result =
                 run_read_only_verify(&target, command, check, lifetime.clone(), seconds).await?;
-            let (current, current_owner, current_base) = recheck()?;
-            if current != target || owner != current_owner || base != current_base {
-                return Err("STALE_RUN");
-            }
+            ensure_current()?;
             if scope == CommandScope::ChecksOnly && !effective.starts_with("git ") {
                 if let Some(row) = result.as_object_mut() {
                     row.remove("stdout");
@@ -1190,6 +1204,8 @@ mod tests {
         }
         for rejected in [
             "git push origin HEAD",
+            "shasum -a 256 report.json",
+            "sha256sum report.json",
             "git reset --hard",
             "git status ; id",
             "git -c core.pager=sh log",

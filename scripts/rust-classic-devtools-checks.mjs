@@ -517,6 +517,89 @@ test('a chosen GitHub account covers the mock push and default ready PR without 
   await classic(url,{body:{title:'Wrong repo',push:true},status:409});
 });
 
+async function receiptProvider() {
+  const fs = require('node:fs');
+  const args = process.argv.slice(2);
+  const emit = row => console.log(JSON.stringify(row));
+  if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
+  fs.readFileSync(0, 'utf8');
+  const flag = key => args[args.indexOf(key) + 1];
+  const tools = flag('--tools');
+  const done = structured_output => emit({type:'result',structured_output});
+  if (tools.includes('Edit')) {
+    fs.appendFileSync('other.txt', 'paid\n');
+    return done({message:'결제 기록 완료',status:'done',reason:'none',need:''});
+  }
+  const config = JSON.parse(flag('--mcp-config')).mcpServers.quorum_local;
+  const relay = require('node:child_process').spawn(config.command, config.args, {stdio:['pipe','pipe','ignore']});
+  const replies = require('node:readline').createInterface({input:relay.stdout})[Symbol.asyncIterator]();
+  const send = row => relay.stdin.write(JSON.stringify({jsonrpc:'2.0',...row}) + '\n');
+  async function request(id, method, params) {
+    send({id,method,params});
+    return JSON.parse((await replies.next()).value).result;
+  }
+  try {
+    await request(1, 'initialize', {protocolVersion:'2025-06-18'});
+    send({method:'notifications/initialized'});
+    const {tools:listed} = await request(2, 'tools/list', {});
+    const check = listed.find(tool => tool.name === 'quorum_run_command');
+    require('node:assert/strict').equal(check?.annotations.readOnlyHint, true);
+    const command = 'shasum -a 256 artifacts/receipt.json';
+    const reply = await request(3, 'tools/call', {name:check.name,arguments:{command}});
+    fs.appendFileSync(__dirname + '/reviews', JSON.stringify({tools,permission:flag('--permission-mode'),reply}) + '\n');
+    const result = reply.isError ? {} : JSON.parse(reply.content[0].text);
+    const message = result.ok ? '영수증 해시 확인 완료' : '영수증 해시 확인 대기';
+    done({message,verdict:result.ok ? 'PASS' : 'BLOCKED',findings:[],checks:[
+      {id:'execute',status:result.ok ? 'passed' : 'not_run',evidence:result.stdout || message},
+    ]});
+  } finally { relay.stdin.end(); }
+}
+
+test('classic /work retries only read-only review and hashes ignored evidence with shasum', async t => {
+  const {start,home,root,git} = repository(t);
+  mkdirSync(join(root,'.git','info'), {recursive:true});
+  writeFileSync(join(root,'.git','info','exclude'), '/artifacts/\n');
+  mkdirSync(join(root,'artifacts'));
+  writeFileSync(join(home,'claude'), '#!' + process.execPath + '\n(' + receiptProvider.toString() + ')();\n', {mode:0o700});
+  const {classic} = await start();
+  const settings = {name:'영수증 대조',workspace:root,enabledAgents:['claude']};
+  const {id} = await classic('rooms', {body:settings,status:201});
+  const path = 'rooms/' + id;
+  await classic(path + '/settings', {body:{...settings,allowTestShell:true,nativeConfirmAccess:id}});
+  async function run(action, body) {
+    const {runId} = await classic(path + '/' + action, {body,status:202});
+    for (let i = 0; i < 250; i++) {
+      const room = await classic(path);
+      if (room.run?.id === runId && !['running','stopping'].includes(room.run.status)) return room;
+      await wait(40);
+    }
+    assert.fail('Timed out waiting for receipt review');
+  }
+  const held = await run('message', {mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 해시를 확인해 줘.'});
+  assert.equal(held.run.error, 'REVIEW_BLOCKED');
+  assert.equal(held.tasks[0].status, 'done');
+  const failure = held.messages.findLast(m => m.runId === held.run.id && m.failure?.retryable && !m.taskId);
+  assert.ok(failure);
+  const receipt = '{"reference":"PRIVATE_RECEIPT_MARKER"}\n';
+  writeFileSync(join(root,'artifacts','receipt.json'), receipt);
+  assert.equal(git('check-ignore','artifacts/receipt.json'), 'artifacts/receipt.json');
+  const done = await run('retry-message', {messageId:failure.id});
+  const reviews = readFileSync(join(home,'reviews'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(reviews.map(r => [r.tools,r.permission]), Array(2).fill(['Read,Glob,Grep','dontAsk']));
+  assert.equal(reviews[0].reply.isError, true);
+  const {reply} = reviews[1];
+  assert.doesNotMatch(JSON.stringify([reply,done]), /PRIVATE_RECEIPT_MARKER/);
+  assert.ok(!reply.isError, reply.content[0].text);
+  const result = JSON.parse(reply.content[0].text);
+  assert.equal(result.ok, true);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, createHash('sha256').update(receipt).digest('hex') + '  artifacts/receipt.json\n');
+  assert.equal(done.run.status, 'done', done.run.error);
+  assert.ok(done.messages.some(m => m.runId === done.run.id && m.reviewPassed));
+  assert.deepEqual(done.tasks.map(t => [t.id,t.status,t.attempts]), [[held.tasks[0].id,'done',1]]);
+  assert.equal(readFileSync(join(root,'other.txt'), 'utf8'), 'base\npaid\n');
+});
+
 // Exercise the installed host's actual stdio relay, including the no-tool reviewer.
 async function githubWriter({repo,branch,head,baseSha,mergeSha,deny,hookBlocked,conclusion}) {
   const assert=require('node:assert/strict'), fs=require('node:fs');
