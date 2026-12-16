@@ -26,7 +26,7 @@ fn string<'a>(a: &'a Value, k: &str, max: usize) -> Result<&'a str> {
         .filter(|s| !s.contains('\0') && s.encode_utf16().count() <= max)
         .ok_or(INPUT)
 }
-fn validate(name: &str, a: &Value) -> Result<()> {
+pub(super) fn validate(name: &str, a: &Value) -> Result<()> {
     let keys: &[&str] = match name {
         "quorum_browser_open" => &["url", "width", "height", "waitMs"],
         "quorum_browser_click" => &["x", "y", "selector", "waitMs", "capture"],

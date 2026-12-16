@@ -1,5 +1,7 @@
 //! Receipt IDs belong to one review invocation. Obligations and fingerprints
 //! may cross into a correction, never capabilities or raw test output.
+mod cache;
+pub(crate) use cache::ReviewCache;
 mod coverage;
 mod progress;
 use super::*;
@@ -13,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default, Clone)]
 pub(crate) struct ReviewProofs {
+    pub(crate) cache: ReviewCache,
     pub(crate) ids: Vec<String>,
     state: Arc<Mutex<ProofView>>,
     // Frozen separately from the mutable proof state. Satisfying the last
@@ -129,6 +132,8 @@ pub(crate) struct ProofView {
     inventories: Vec<Suite>,
     coverage: coverage::Coverage,
     progress: progress::Progress,
+    executed: usize,
+    reused: usize,
     invalid: bool,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
@@ -177,7 +182,49 @@ impl ProofView {
         }
     }
 
-    pub(super) fn observed_progress(&self) -> Value {
+    // Count the required checks, not individual commands. A full corrected
+    // report includes earlier passes and any now-discharged obligations.
+    pub(crate) fn statistics(&self, run: &Value, step: &Value, verdict: &ReviewOutcome) -> Value {
+        let ids = review_ids(run, step);
+        let mut passed = 0;
+        let mut failed = 0;
+        for id in &ids {
+            let find = |checks: &Value| {
+                rows(checks).iter().find(|c| c["id"] == *id).and_then(|c| {
+                    match c["status"].as_str() {
+                        Some("passed") => Some(true),
+                        Some("failed") => Some(false),
+                        _ => None,
+                    }
+                })
+            };
+            let outcome = match verdict {
+                ReviewOutcome::Pass => Some(true),
+                ReviewOutcome::Fix(d) | ReviewOutcome::Partial(d) => find(&d["checks"]),
+                ReviewOutcome::Correct(d) if !rows(&d["checkIds"]).iter().any(|v| v == id) => {
+                    find(&d["report"]["checks"])
+                }
+                _ => None,
+            };
+            if self.failed(id) || outcome == Some(false) {
+                failed += 1;
+            } else if outcome == Some(true) && !self.missing(id) {
+                passed += 1;
+            }
+        }
+        json!({"executed":self.executed,"reused":self.reused,"passed":passed,"failed":failed,
+            "pending":ids.len()-passed-failed})
+    }
+
+    pub(crate) fn baseline_requests(&self, prior: &Value) -> Vec<(String, String, bool)> {
+        self.progress.requests(self, prior)
+    }
+
+    pub(crate) fn baseline(&self, scope: &str, report: &Value, base: &str) -> Option<Value> {
+        self.progress.baseline(scope, report, base)
+    }
+
+    pub(crate) fn observed_progress(&self) -> Value {
         self.progress.snapshot(self)
     }
 
@@ -477,6 +524,7 @@ impl ReviewProofs {
             view.pending.clone()
         });
         Self {
+            cache: Default::default(),
             ids,
             correction,
             track_cases: run["automatic"] == true && run["requiresEdit"] == true,
@@ -566,13 +614,12 @@ impl ReviewProofs {
                 return Err("PERMISSION_REQUIRED");
             }
         }
-        // Only an identical test request in this correction can reuse a
-        // fresh named pass. A disposable DB has its own setup and lifecycle.
-        let request = (self.targeted()
-            && test
+        // A disposable DB has its own setup and lifecycle. Include the host
+        // reporting mode even when the requester did not specify a reporter.
+        let request = (test
             && args.get("testDatabase").is_none()
             && !crate::terminal::requests_inventory(command))
-        .then(|| Sha256::digest(args.to_string()).into());
+        .then(|| Sha256::digest(json!([args, self.track_cases]).to_string()).into());
         Ok(Some(Target {
             check,
             cwd,
@@ -588,11 +635,11 @@ impl ReviewProofs {
     ) -> Option<Value> {
         let request = target.request?;
         let stamp = stamp?;
-        let view = self.state.lock().ok()?;
+        let mut view = self.state.lock().ok()?;
         if view.missing(&target.check) {
             return None;
         }
-        view.receipts.iter().rev().find_map(|r| {
+        let result = view.receipts.iter().rev().find_map(|r| {
             let (key, verification) = r.completed.as_ref()?;
             (*key == request
                 && r.suite.check == target.check
@@ -604,7 +651,20 @@ impl ReviewProofs {
                         "ok":true,"exitCode":0,"verification":verification
                     })
                 })
-        })
+        });
+        // Corrections must produce their own evidence. The same invocation
+        // may still refer to an already completed command above.
+        let result = result.or_else(|| {
+            if self.targeted() {
+                None
+            } else {
+                self.cache.restore(&mut view, target, stamp, primary)
+            }
+        });
+        if result.is_some() {
+            view.reused += 1;
+        }
+        result
     }
 
     // An observation without a check ID never clears any obligation, but
@@ -749,6 +809,7 @@ impl ReviewProofs {
             && supported
             && skipped == Some(0)
             && failed == Some(0);
+        view.executed += usize::from(executed);
         let matches = |prior: &Suite| {
             prior.same_command(&suite)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
@@ -774,6 +835,20 @@ impl ReviewProofs {
         if failed_execution && view.failures.len() < 64 {
             view.failures.push(suite.clone());
         }
+        let reusable = complete
+            && named
+            && !view.invalid
+            && !discharged
+            && result["truncated"] != true
+            && suite.cwd.is_empty()
+            && report.get("environment").is_none()
+            && matches!(
+                report["format"].as_str(),
+                Some("node-events" | "tap" | "go" | "libtest")
+            )
+            && view.progress.has_complete(&suite);
+        self.cache
+            .observe(&suite, target.request, passed.filter(|_| reusable));
         if complete {
             if review_checksum(&suite.command).is_some() {
                 view.bind_file(&suite.cwd, &suite.command, &suite.revision);

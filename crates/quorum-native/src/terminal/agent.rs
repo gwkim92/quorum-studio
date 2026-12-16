@@ -10,6 +10,7 @@ use crate::studio::classic::{
     integrations::Gate,
     workflow,
 };
+pub(crate) use database::workflow_document;
 use std::path::Path;
 pub(crate) use test_report::{TEST_REPORT_BYTES, requests_inventory, summarize_test_run};
 use tokio::{
@@ -660,6 +661,57 @@ fn scrub_output(bytes: &[u8]) -> String {
 struct TestRun {
     cases: bool,
     database: Option<database::Database>,
+    baseline: bool,
+}
+
+// The optional comparison is a host-initiated replay. Even an otherwise
+// allowed test must be unable to contact services or write to a checkout.
+// Do not fall back to launching the test directly if isolation is unavailable.
+fn offline_runner() -> Option<&'static str> {
+    let runner = match std::env::consts::OS {
+        "macos" => "/usr/bin/sandbox-exec",
+        "linux" => "/usr/bin/bwrap",
+        _ => return None,
+    };
+    Path::new(runner).is_file().then_some(runner)
+}
+
+fn baseline_command(program: &Path, root: &Path, home: &Path) -> Result<Command> {
+    let mut cmd = Command::new(offline_runner().ok_or("PERMISSION_REQUIRED")?);
+    let scratch = home.canonicalize().map_err(|_| "DATA_DIR")?;
+    if cfg!(target_os = "macos") {
+        cmd.arg("-D")
+            .arg(format!("SCRATCH={}", scratch.to_str().ok_or("DATA_DIR")?))
+            .args([
+                "-p",
+                r#"(version 1)(allow default)
+                (deny network*)(deny file-write*)
+                (allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))"#,
+            ]);
+    } else {
+        cmd.args([
+            "--die-with-parent",
+            "--unshare-net",
+            "--unshare-pid",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--bind",
+        ])
+        .arg(&scratch)
+        .arg(&scratch)
+        .arg("--chdir")
+        .arg(root)
+        .arg("--");
+    }
+    cmd.arg(program);
+    Ok(cmd)
 }
 
 // A migration is a prerequisite of one authorized test, never a standalone
@@ -711,7 +763,6 @@ async fn run_read_only_verify(
     } else {
         crate::tools::locate(tool)?
     };
-    let mut cmd = Command::new(&program);
     let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
     if project.canonicalize().as_deref().ok() != Some(project)
         || program
@@ -721,6 +772,12 @@ async fn run_read_only_verify(
     {
         return Err("WRONG_PROJECT");
     }
+    let baseline = test.is_some_and(|t| t.baseline);
+    let mut cmd = if baseline {
+        baseline_command(&program, project, home.path())?
+    } else {
+        Command::new(&program)
+    };
     cmd.env_clear()
         .env("PATH", crate::tools::cli_path())
         .env("HOME", home.path())
@@ -732,6 +789,19 @@ async fn run_read_only_verify(
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .env("NO_COLOR", "1");
+    if baseline {
+        cmd.env("TMPDIR", home.path())
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("npm_config_offline", "true")
+            .env("npm_config_update_notifier", "false")
+            .env("COREPACK_ENABLE_NETWORK", "0")
+            .env("YARN_ENABLE_NETWORK", "false")
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_TARGET_DIR", home.path().join("target"))
+            .env("GOPROXY", "off")
+            .env("GOTOOLCHAIN", "local")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+    }
     let cwd = if let Check::Syntax { source, .. } = &check {
         let snapshot = home.path().join(args.last().ok_or(INVALID)?);
         quorum_files::create_bytes(&snapshot, source.as_bytes())?;
@@ -918,6 +988,47 @@ async fn probe((port, path): &(u16, String)) -> bool {
 }
 
 impl Terminal {
+    pub(crate) fn baseline_allowed(command: &str) -> bool {
+        offline_runner().is_some() && review_test(command) && !requests_inventory(command)
+    }
+
+    pub(crate) async fn baseline_test(
+        root: &Path,
+        command: &str,
+        cases: bool,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Value> {
+        if !Self::baseline_allowed(command) {
+            return Err("PERMISSION_REQUIRED");
+        }
+        verification::linked_test_args(root, command)?;
+        let test = TestRun {
+            cases,
+            database: None,
+            baseline: true,
+        };
+        let argv = command
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let mut result =
+            run_read_only_verify(root, command, Check::Command(argv), stop, 12, Some(&test))
+                .await?;
+        let report = result["_testExecution"].take();
+        if !matches!(
+            report["format"].as_str(),
+            Some("tap" | "node-events" | "libtest" | "go")
+        ) || report["cases"].is_object() != cases
+            || !result["exitCode"].is_i64()
+            || report["failed"]
+                .as_array()
+                .is_none_or(|f| f.is_empty() != (result["ok"] == true))
+        {
+            return Err("INVALID_RESPONSE");
+        }
+        Ok(report)
+    }
+
     pub(crate) async fn agent_call(
         &self,
         app: &Shared,
@@ -1061,7 +1172,11 @@ impl Terminal {
                     Some(spec) => Some(database::prepare(spec, &target, lifetime.clone()).await?),
                     None => None,
                 };
-                Some(TestRun { cases, database })
+                Some(TestRun {
+                    cases,
+                    database,
+                    baseline: false,
+                })
             } else {
                 None
             };
@@ -1389,6 +1504,7 @@ mod tests {
         let run = TestRun {
             cases: false,
             database: None,
+            baseline: false,
         };
         let execute = |command: &'static str| {
             assert!(review_test(command));

@@ -587,8 +587,9 @@ write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표�
     if let Some(error) = n["decisionRetry"].as_str() {
         base.push_str(&format!("직전 결정이 검증을 통과하지 못했습니다 ({error}). 아직 실행된 작업이 없습니다. 허용된 행동과 아래 형식을 확인해 다시 결정하세요.\n"));
     }
+    requirements::plan_prompt(n, base);
     base.push_str(r#"결정 하나만 JSON으로 반환하세요. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
-{"action":"행동","message":"답변 또는 선택 이유","tasks":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}
+{"action":"행동","message":"답변 또는 선택 이유","tasks":[],"requirements":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}
 사용자가 @멘션 없이도 특정 참여자만 콕 집어 교차 리뷰·협업을 지시하면(예: 코덱스와 안티만 교차 리뷰) participants에 해당 참여자 ID만 넣으세요(consensus·team은 2명 이상, 전체 진행이면 []). 사용자가 이번 채팅에서 참여자별 임시 역할을 부여하면 temporaryRoles에 {"agent":"참여자ID","role":"역할"} 목록으로 넣으세요(이번 턴에만 적용되며 기존 세션 역할 설정은 유지됩니다).
 work와 plan에는 과제 1~8개가 필요합니다. 각 stepId는 영문자로 시작하고 영숫자, 밑줄, 하이픈으로 구성된 서로 다른 40자 이내의 ID입니다. plan, review, decide, final-review 및 repair 또는 steer-로 시작하는 ID는 예약되어 있습니다. dependsOn에는 같은 목록 내의 직접 선행 ID만 넣고 순환을 피하세요. implement는 verify에 의존할 수 없습니다. 검토는 호스트가 추가합니다.
 과제 형식 {"stepId":"task1","agent":"참여자ID","title":"제목","instruction":"작업 지시","phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}, 자문 형식 {"agent":"참여자ID","question":"질문"}"#);
@@ -717,6 +718,7 @@ fn execute(room: &mut Value, n: &mut Value, mut steps: Vec<Value>, pool: &[Strin
     }
     ensure_independent_reviewer(&mut steps, pool, &limited);
     verification_dependencies(&mut steps)?;
+    requirements::assign(n, &mut steps)?;
     coordinator::ready(&steps)?;
     materialize(room, n, &mut steps)?;
     n["mode"] = json!("work");
@@ -809,6 +811,9 @@ fn apply(
     if !offered(n).contains(&action)
         || d.get("computerUse").is_some_and(|v| v != false)
         || d.get("write").is_some_and(|v| !v.is_boolean())
+        || !matches!(action, "work" | "plan")
+            && d.get("requirements")
+                .is_some_and(|r| r.as_array().is_none_or(|v| !v.is_empty()))
     {
         return Err(INVALID);
     }
@@ -884,6 +889,7 @@ fn apply(
             if action == "work" && write && !steps.iter().any(|s| s["write"] == true) {
                 return Err("INVALID_PLAN");
             }
+            requirements::bind(n, d, &steps)?;
             if action == "work" && n["pendingWorktreeRun"].is_object() {
                 if n["pendingWorktreeReviewOnly"] != true || !write {
                     return Err(INVALID);
@@ -916,6 +922,10 @@ fn apply(
                 n["planId"] = json!(uuid());
                 room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
+                room["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+                if n["requirements"].is_array() {
+                    room["plan"]["requirements"] = n["requirements"].clone();
+                }
             } else {
                 execute(room, n, steps, &effective_pool)?;
             }
@@ -960,6 +970,8 @@ fn apply(
             n["planId"] = plan["id"].clone();
             n["text"] = json!(input(plan, "request", 9000)?);
             n["nativeSkills"] = plan["nativeSkills"].clone();
+            n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+            requirements::approved(n, plan, &steps)?;
             room["plan"]["status"] = json!("approved");
             room["plan"]["approvedTasks"] = json!(steps);
             room["plan"]["executionId"] = n["id"].clone();
@@ -1066,6 +1078,10 @@ pub(crate) fn decision(
             return Err("INVALID_RESPONSE");
         }
         current["decisionRetry"] = json!(error);
+        if matches!(d["action"].as_str(), Some("work" | "plan")) && d.get("requirements").is_some()
+        {
+            current["requirementsRetry"] = json!(true);
+        }
         current["steps"][index]["status"] = json!("waiting");
         return sync(room);
     }
@@ -1151,6 +1167,11 @@ pub(crate) fn commit_decision(
             .iter()
             .chain(pending_steps.iter())
             .filter_map(|st| st["stepId"].as_str().map(str::to_owned))
+            .chain(
+                rows(&resumed["requirements"])
+                    .iter()
+                    .filter_map(|r| r["id"].as_str().map(str::to_owned)),
+            )
             .collect();
         let mut renames = std::collections::HashMap::<String, String>::new();
         for st in &mut added_work {
@@ -1237,6 +1258,10 @@ pub(crate) fn commit_decision(
             "trace",
             "health",
             "reviewCorrection",
+            "requirementChecks",
+            "requirementReviewRun",
+            "reviewAccepted",
+            "browserProof",
         ] {
             review
                 .as_object_mut()
@@ -1292,6 +1317,7 @@ pub(crate) fn commit_decision(
         all_steps.extend(added_work);
         all_steps.push(review);
         coordinator::ready(&all_steps)?;
+        requirements::append(&mut resumed, &n, &renames, &mut all_steps)?;
         if let Some(map) = resumed.as_object_mut() {
             map.shift_remove("rollback");
             map.shift_remove("retryScope");

@@ -109,7 +109,7 @@ pub fn task_prompt(step: &Value) -> String {
     )
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() <= 40
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && id
@@ -117,7 +117,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn valid_text(text: &str, max: usize) -> bool {
+pub(crate) fn valid_text(text: &str, max: usize) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= max
         && !text.chars().any(|c| {
@@ -336,6 +336,10 @@ struct ClassicTask {
 struct ClassicPlan {
     message: String,
     tasks: Vec<ClassicTask>,
+    // The classic host validates these against the actual request and
+    // admitted tasks after expansion. They never grant a writer.
+    #[serde(rename = "requirements")]
+    _requirements: Option<Value>,
     #[serde(default)]
     questions: Vec<String>,
     #[serde(default, rename = "questionOptions")]

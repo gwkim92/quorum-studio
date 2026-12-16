@@ -96,6 +96,11 @@ pub(in super::super) fn review_ids<'a>(run: &'a Value, step: &'a Value) -> Vec<&
     if ids.is_empty() || pending.contains(&step["stepId"]) && !seen.contains(scope) {
         ids.push(scope);
     }
+    for id in requirements::review_ids(run, step) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     ids
 }
 
@@ -164,6 +169,7 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
 승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
 필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED입니다. 필수 작업을 수행하지 못한 항목은 반드시 not_run으로 표시하세요. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
     );
+    requirements::prompt(run, step, &mut prompt);
     for prior in rows(&run["steps"]).iter().filter(|s| {
         !targeted_review(run, step)
             && rows(&step["dependsOn"]).contains(&s["stepId"])

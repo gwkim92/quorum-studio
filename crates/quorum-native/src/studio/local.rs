@@ -15,6 +15,31 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::path::PathBuf;
 
+// A browser review is independent of the command grant. Recheck the actual
+// local room and active turn, including immediately before returning evidence.
+pub(crate) fn browser_run<'a>(
+    s: &'a super::Studio,
+    room: &str,
+    project: &Path,
+) -> Result<&'a Value> {
+    let current = s.data["rooms"]
+        .as_array()
+        .and_then(|list| list.iter().find(|r| r["id"] == room))
+        .ok_or("ROOM_NOT_FOUND")?;
+    if !s.edits
+        || s.fault
+        || s.project != project
+        || s.changing_checkout()
+        || s.remote_room(current)
+        || current["followup"]["status"] == "started"
+        || s.active.get(room).is_none_or(|live| *live.stop.borrow())
+        || !rooms::access(current, project, "computerUse")
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
+    Ok(&current["nativeRun"])
+}
+
 fn memory_allowed(room: &Value, run: &Value, index: usize, project: &Path) -> bool {
     let step = &run["steps"][index];
     room["workspace"].as_str() == project.to_str()
@@ -47,6 +72,7 @@ fn memory_allowed(room: &Value, run: &Value, index: usize, project: &Path) -> bo
 
 #[derive(Clone)]
 pub(crate) struct Local {
+    pub(crate) browser: Option<crate::browser::Review>,
     app: Shared,
     delivery: Option<std::sync::Arc<quorum_process::child::watchdog::TurnWatch>>,
     project: PathBuf,
@@ -118,8 +144,13 @@ impl Local {
             && !write
             && run["steps"][index]["role"] == "review"
             && run["steps"][index]["agent"] == "anti";
+        let browser = if review && run["steps"][index]["browserRequired"] == true {
+            crate::browser::Review::open(app, &s, room, index, project, run)?
+        } else {
+            None
+        };
         let shell = (direct && grant.is_some()) || review_shell;
-        if (run["retry"] == true || isolated) && !reviewing && !shell {
+        if (run["retry"] == true || isolated) && !reviewing && !shell && browser.is_none() {
             return Ok(None);
         }
         // Renewed and isolated grants stay limited to the step's verification tools.
@@ -137,7 +168,13 @@ impl Local {
                     && r["workspace"] == current["workspace"]
                     && !s.remote_room(r)
             });
-        if !(shell || deciding || reviewing || direct || write && reply.is_some()) {
+        if !(shell
+            || deciding
+            || reviewing
+            || browser.is_some()
+            || direct
+            || write && reply.is_some())
+        {
             return Ok(None);
         }
         let mut reports = if deciding {
@@ -149,11 +186,15 @@ impl Local {
         };
         if review_shell && run["requiresEdit"] == true {
             reports.proofs = workflow::ReviewProofs::new(run, &run["steps"][index]);
+            if let Some(cache) = s.review_caches.get(room) {
+                reports.proofs.cache = cache.clone();
+            }
         }
         if review_shell {
             reports.proofs.linked_roots = devtools::linked_test_roots(&s, room, index, project)?;
         }
         Ok(Some(Self {
+            browser,
             app: app.clone(),
             delivery: None,
             project: project.into(),
@@ -199,6 +240,9 @@ impl Local {
         self.reports.clone()
     }
     pub(crate) fn instructions(&self, prompt: &mut String) {
+        if let Some(browser) = &self.browser {
+            browser.instructions(prompt);
+        }
         if self.memory {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
@@ -342,6 +386,9 @@ impl Local {
         if self.memory {
             tools.push(protocol::memory_tool());
         }
+        if let Some(browser) = &self.browser {
+            tools.extend(browser.tools());
+        }
         Value::Array(tools)
     }
     pub(crate) async fn call(&self, room: &str, name: &str, args: &Value) -> Result<Value> {
@@ -350,6 +397,14 @@ impl Local {
         }
         if let Some(watch) = &self.delivery {
             watch.tool_started();
+        }
+        if name.starts_with("quorum_browser_") {
+            return self
+                .browser
+                .as_ref()
+                .ok_or("PERMISSION_REQUIRED")?
+                .invoke(room, name, args)
+                .await;
         }
         let terminal = {
             let mut s = self.app.lock().map_err(|_| "STATE")?;

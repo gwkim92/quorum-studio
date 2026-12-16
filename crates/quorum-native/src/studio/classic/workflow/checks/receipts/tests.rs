@@ -73,6 +73,46 @@ fn pass(report: &mut Value, receipt: &Value) {
 }
 
 #[test]
+fn a_missing_requirement_receipt_rechecks_only_that_id_and_keeps_the_full_report() {
+    let mut run = run();
+    run["requirements"] = json!([{"id":"R1","source":"Check types","criterion":"typecheck passes",
+        "stepIds":["A","B"],"browser":false}]);
+    run["steps"][2]["requirementIds"] = json!(["R1"]);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let mut report = report();
+    report["checks"][1]["id"] = json!("R1");
+    report["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"B","status":"passed","evidence":"module.rs:11"}));
+    let ReviewOutcome::Correct(mut correction) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("expected a targeted correction")
+    };
+    assert_eq!(correction["checkIds"], json!(["R1"]));
+    correction["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = correction;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    assert_eq!(retry.ids, ["R1"]);
+    let fresh = record(&retry, "R1", TYPECHECK, "rev1", json!({"format":"command"}));
+    pass(&mut report, &fresh);
+    report["checks"][1]["id"] = json!("R1");
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+    report["checks"][0]["evidence"] = json!("different");
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Blocked
+    ));
+    report["checks"].as_array_mut().unwrap().remove(1);
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &report),
+        ReviewOutcome::Blocked
+    ));
+}
+
+#[test]
 fn recheck_preserves_only_unchanged_recovered_evidence_and_requires_a_fresh_receipt() {
     let mut run = run();
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
@@ -1550,4 +1590,114 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
     }
     retry.unexecuted(target.clone(), &args).unwrap();
     assert!(retry.reused(&target, Some("rev1"), root).is_none());
+}
+
+#[test]
+fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure() {
+    let run = run();
+    let one = || ReviewProofs::new(&run, &run["steps"][2]);
+    let root = Path::new("/project");
+    let command = "node --test tests/one.test.js";
+    let args = json!({"command":command,"checkId":"B"});
+    let stamp = "a".repeat(64);
+    let first = one();
+    let target = first.target(&args, root).unwrap().unwrap();
+    let mut result = json!({"command":command,"exitCode":0,"ok":true,"stdout":"SECRET"});
+    first
+        .record(
+            target.clone(),
+            Some(stamp.clone()),
+            Some(stamp.clone()),
+            &mut result,
+            json!({"format":"tap","passed":["private_name"],"skipped":[],"failed":[]}),
+        )
+        .unwrap();
+    let mut second = one();
+    assert!(second.reused(&target, Some(&stamp), root).is_none());
+    second.cache = first.cache.clone();
+    assert!(
+        second
+            .reused(&target, Some(&"b".repeat(64)), root)
+            .is_none()
+    );
+    let reused = second.reused(&target, Some(&stamp), root).unwrap();
+    assert_eq!(reused["reused"], true);
+    assert_ne!(reused["verification"]["id"], result["verification"]["id"]);
+    assert!(!reused.to_string().contains("SECRET") && !reused.to_string().contains("private_name"));
+    {
+        let mut view = second.state.lock().unwrap();
+        view.primary.revision = Some(stamp.clone());
+        let id = reused["verification"]["id"].as_str().unwrap();
+        assert!(view.confirms("B", id, false));
+        assert!(!view.confirms("B", id, true));
+        assert_eq!(
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["reused"],
+            1
+        );
+        assert_eq!(
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["executed"],
+            0
+        );
+    }
+    let mut must_run = one();
+    must_run.correction = Some(Vec::new());
+    must_run.cache = first.cache.clone();
+    assert!(must_run.reused(&target, Some(&stamp), root).is_none());
+    let mut third = one();
+    third.cache = first.cache.clone();
+    third.unexecuted(target.clone(), &args).unwrap();
+    let mut last = one();
+    last.cache = first.cache.clone();
+    assert!(last.reused(&target, Some(&stamp), root).is_none());
+}
+
+#[test]
+fn only_scoped_named_failures_can_schedule_a_single_base_comparison() {
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let stamp = "c".repeat(64);
+    let mut result = json!({"command":"node --test","exitCode":1,"ok":false});
+    let report = json!({"format":"tap","passed":["one"],"skipped":[],"failed":["two"]});
+    proofs
+        .record(
+            primary("A"),
+            Some(stamp.clone()),
+            Some(stamp.clone()),
+            &mut result,
+            report.clone(),
+        )
+        .unwrap();
+    let mut view = proofs.state.lock().unwrap();
+    assert!(view.baseline_requests(&Value::Null).is_empty());
+    view.primary.revision = Some(stamp);
+    let requests = view.baseline_requests(&Value::Null);
+    assert_eq!(requests.len(), 1);
+    let (key, command, cases) = &requests[0];
+    assert_eq!(command, "node --test");
+    assert!(!cases);
+    let mut base = report;
+    base["passed"] = json!(["two", "one"]);
+    base["failed"] = json!([]);
+    let sample = view.baseline(key, &base, "base").unwrap();
+    assert_eq!(
+        sample["inventory"],
+        view.observed_progress()[0]["inventory"]
+    );
+    assert!(view.baseline_requests(&json!([sample])).is_empty());
+    base["environment"] = json!("1".repeat(64));
+    assert!(view.baseline(key, &base, "base").is_none());
+}
+
+#[test]
+fn review_counts_include_unchanged_passes_and_missing_check_without_a_command() {
+    let n = run();
+    let step = &n["steps"][2];
+    let view = ProofView::default();
+    let correction = ReviewOutcome::Correct(json!({"report":report(),"checkIds":["B"]}));
+    let current = view.statistics(&n, step, &correction);
+    assert_eq!(current["passed"], 1);
+    assert_eq!(current["pending"], 1);
+    let result = view.statistics(&n, step, &ReviewOutcome::Pass);
+    assert_eq!(result["passed"], 2);
+    assert_eq!(result["pending"], 0);
 }

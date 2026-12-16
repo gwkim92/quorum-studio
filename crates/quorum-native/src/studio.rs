@@ -45,6 +45,7 @@ pub struct Studio {
     edits: bool,
     data: Value,
     active: HashMap<String, Live>,
+    review_caches: HashMap<String, classic::workflow::ReviewCache>,
     project_watches: HashMap<String, classic::preflight::Watch>,
     shared_rooms: Vec<String>,
     revision: u64,
@@ -278,6 +279,7 @@ impl Studio {
             edits,
             data,
             active: HashMap::new(),
+            review_caches: HashMap::new(),
             project_watches: HashMap::new(),
             shared_rooms: Vec::new(),
             revision: 1,
@@ -375,9 +377,15 @@ impl Studio {
                 let tasks:Vec<_>=r["tasks"].as_array().into_iter().flatten().map(|t|json!({
                     "title":t["title"].as_str(),"agent":t["agent"].as_str(),"status":t["status"].as_str(),"messages":messages(t)
                 })).collect();
-                json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
-                    "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,"run":r["nativeRun"],
-              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(|l|l.partial.as_str())})
+                let mut run=r["nativeRun"].clone();
+                if let Some(progress)=classic::workflow::metrics::project(&run) {
+                    run["reviewProgress"]=progress;
+                }
+                let mut row=json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
+                    "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,
+              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(|l|l.partial.as_str())});
+                row["run"]=run;
+                row
             })
             .collect();
         json!({"rooms":rows,"preferences":preferences(&self.data),"project":self.project,"edits":self.edits,"revision":self.revision,"fault":self.fault})
@@ -892,6 +900,7 @@ impl Studio {
         let s = self;
         s.commit(next)?;
         let (stop, rx) = watch::channel(false);
+        s.review_caches.insert(id.into(), Default::default());
         s.active.insert(
             id.into(),
             Live {

@@ -30,6 +30,12 @@ pub(crate) fn project_usage(raw: &Value) -> Option<Value> {
             out.insert(key.into(), json!(n));
         }
     }
+    if let Some(cost) = raw["costUsd"]
+        .as_f64()
+        .filter(|c| c.is_finite() && *c >= 0.0)
+    {
+        out.insert("costUsd".into(), json!(cost));
+    }
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
@@ -41,13 +47,14 @@ pub(super) struct Usage {
     total: Option<u64>,
     context_used: Option<u64>,
     context_window: Option<u64>,
+    cost_usd: Option<f64>,
 }
 
 impl Usage {
     pub(super) fn finish(self) -> Option<Value> {
         project_usage(&json!({
             "model":self.model, "input":self.input, "output":self.output,
-            "total":self.total, "contextUsed":self.context_used, "contextWindow":self.context_window
+            "total":self.total, "costUsd":self.cost_usd, "contextUsed":self.context_used, "contextWindow":self.context_window
         }))
     }
 
@@ -116,6 +123,7 @@ impl Usage {
                 self.context_used = claude_input(&msg["usage"]);
             }
             Some("result") => {
+                self.cost_usd = row["total_cost_usd"].as_f64();
                 let usage = &row["usage"];
                 self.input = claude_input(usage);
                 self.output = count(&usage["output_tokens"]);
@@ -153,6 +161,16 @@ fn claude_input(usage: &Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_top_level_result_contributes_reported_cost() {
+        let mut usage = Usage::default();
+        usage.claude(&json!({"type":"result","total_cost_usd":0.125}));
+        usage.claude(&json!({"type":"result","parent_tool_use_id":"tool","total_cost_usd":9}));
+        assert_eq!(usage.finish().unwrap()["costUsd"], 0.125);
+        assert!(project_usage(&json!({"costUsd":-1})).is_none());
+        assert!(project_usage(&json!({"costUsd":"0.50"})).is_none());
+    }
 
     #[test]
     fn only_safe_display_fields_survive() {

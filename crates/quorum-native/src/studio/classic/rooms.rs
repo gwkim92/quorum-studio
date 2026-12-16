@@ -17,6 +17,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
 mod context;
 pub(crate) use context::project_context;
+pub(super) use context::references;
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
@@ -484,6 +485,9 @@ fn archived_run(record: &Value) -> Value {
         record,
         "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
     );
+    if let Some(progress) = workflow::metrics::safe(&record["reviewProgress"]) {
+        out["reviewProgress"] = progress;
+    }
     workflow::project_failure(&mut out);
     // Old hosts persisted a failed or queued indicator for the blocked
     // provider. A later verifier may be queued under the same provider.

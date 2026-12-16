@@ -21,6 +21,7 @@ fn hash(s: &str) -> String {
 struct Observation {
     suite: Suite,
     environment: Option<String>,
+    located: bool,
     scope: String,
     inventory: String,
     failed: Vec<String>,
@@ -97,6 +98,7 @@ impl Observation {
         Some(Self {
             suite: suite.clone(),
             environment,
+            located,
             scope: hash(&scope.to_string()),
             inventory: hash(&inventory.into_iter().collect::<String>()),
             failed,
@@ -116,6 +118,12 @@ pub(super) struct Progress {
 }
 
 impl Progress {
+    pub(super) fn has_complete(&self, suite: &Suite) -> bool {
+        self.latest
+            .iter()
+            .any(|s| s.suite == *suite && s.unresolved() == 0)
+    }
+
     pub(super) fn observe(&mut self, suite: &Suite, report: &Value, executed: bool, success: bool) {
         if self.overflow {
             return;
@@ -147,6 +155,39 @@ impl Progress {
         }
         self.latest.push(next);
         self.latest.sort_unstable_by(|a, b| a.scope.cmp(&b.scope));
+    }
+
+    pub(super) fn requests(&self, view: &ProofView, prior: &Value) -> Vec<(String, String, bool)> {
+        if !view.active || view.invalid || self.overflow {
+            return Vec::new();
+        }
+        self.latest
+            .iter()
+            .filter(|s| {
+                view.current(&s.suite)
+                    && !s.failed.is_empty()
+                    && s.suite.cwd.is_empty()
+                    && s.environment.is_none()
+                    && crate::terminal::review_test(&s.suite.command)
+                    && !rows(prior).iter().any(|p| p["scope"] == s.scope)
+            })
+            .take(2)
+            .map(|s| (s.scope.clone(), s.suite.command.clone(), s.located))
+            .collect()
+    }
+
+    pub(super) fn baseline(&self, key: &str, report: &Value, base: &str) -> Option<Value> {
+        let now = self.latest.iter().find(|s| s.scope == key)?;
+        let mut suite = now.suite.clone();
+        suite.revision = hash(base);
+        let sample = Observation::capture(&suite, report, report["failed"].as_array()?.is_empty())?;
+        if sample.scope != key || sample.unresolved() > MAX_UNRESOLVED {
+            return None;
+        }
+        Some(
+            json!({"scope":key,"revision":suite.revision,"inventory":sample.inventory,
+            "failed":sample.failed,"skipped":sample.skipped}),
+        )
     }
 
     pub(super) fn snapshot(&self, view: &ProofView) -> Value {

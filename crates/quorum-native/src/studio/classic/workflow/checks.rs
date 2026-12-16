@@ -132,7 +132,7 @@ pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
 }
 
 mod receipts;
-pub(crate) use receipts::ReviewProofs;
+pub(crate) use receipts::{ReviewCache, ReviewProofs};
 mod verdict;
 pub(super) use verdict::has_marker;
 #[cfg(test)]

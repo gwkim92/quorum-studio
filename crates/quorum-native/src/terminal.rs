@@ -12,7 +12,7 @@ use crate::{
 pub(crate) use agent::{
     TEST_REPORT_BYTES, agent_tools, checksum_digest, denied_agent_command, denied_command,
     is_automatic_check, is_read_only_verify_command, read_bounded, requests_inventory,
-    review_check, review_checksum, review_test, summarize_test_run,
+    review_check, review_checksum, review_test, summarize_test_run, workflow_document,
 };
 use quorum_process::child;
 use serde_json::{Value, json};

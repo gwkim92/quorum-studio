@@ -236,6 +236,127 @@ pub(super) fn reconcile(run: &mut Value, data: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_reads_can_span_ready_writers_without_sharing_a_checkout_with_them() {
+        let mut run = json!({"classic":true,"automatic":true,"write":true,"steps":[
+          {"stepId":"inspect","role":"work","write":false,"agent":"claude","status":"waiting","dependsOn":[]},
+          {"stepId":"edit","role":"work","write":true,"agent":"codex","status":"waiting","dependsOn":[]},
+          {"stepId":"more","role":"work","write":false,"agent":"claude","status":"waiting","dependsOn":[]},
+          {"stepId":"peer","role":"work","write":false,"agent":"anti","status":"waiting","dependsOn":[]},
+          {"stepId":"after","role":"work","write":false,"agent":"codex","status":"waiting","dependsOn":["edit"]},
+          {"stepId":"other","role":"work","write":true,"agent":"anti","status":"waiting","dependsOn":[]}]});
+        assert_eq!(wave(&run).unwrap(), [0, 3]);
+        run["steps"][0]["status"] = json!("done");
+        run["steps"][3]["status"] = json!("done");
+        assert_eq!(wave(&run).unwrap(), [1]);
+        run["isolated"] = json!(true);
+        run["parallelWorktrees"] = json!(true);
+        assert_eq!(wave(&run).unwrap(), [1, 5]);
+        for (key, value) in [
+            ("selectedWorktree", json!("existing")),
+            ("mcp", json!("tool")),
+            ("remote", json!(true)),
+            ("computerUse", json!(true)),
+            ("parallelWorktrees", json!(false)),
+        ] {
+            let mut restricted = run.clone();
+            restricted[key] = value;
+            assert_eq!(wave(&restricted).unwrap(), [1], "{key}");
+        }
+    }
+
+    #[test]
+    fn blocked_review_holds_writers_descendants_and_the_final_project_check() {
+        let mut run = json!({"classic":true,"automatic":true,"write":true,"requiresEdit":true,"steps":[
+          {"stepId":"edit","role":"work","write":true,"agent":"codex","status":"done","dependsOn":[]},
+          {"stepId":"a","role":"review","approvalStep":true,"write":false,"agent":"claude","status":"failed",
+            "error":"REVIEW_BLOCKED","pendingVerification":[{"check":"edit"}],"dependsOn":["edit"]},
+          {"stepId":"repair1","role":"work","write":true,"agent":"codex","status":"waiting","dependsOn":["edit"]},
+          {"stepId":"depends","role":"review","approvalStep":true,"write":false,"agent":"anti","status":"waiting","dependsOn":["a"]},
+          {"stepId":"b","role":"review","approvalStep":true,"write":false,"agent":"claude","status":"waiting","dependsOn":["edit"]},
+          {"stepId":"final","role":"review","approvalStep":true,"write":false,"agent":"anti","status":"waiting","dependsOn":["edit"]}]});
+        assert_eq!(wave(&run).unwrap(), [4]);
+        for (key, value) in [
+            ("approvalStep", false),
+            ("computerUse", true),
+            ("write", true),
+        ] {
+            let mut restricted = run.clone();
+            restricted["steps"][4][key] = json!(value);
+            assert_eq!(wave(&restricted), Err("REVIEW_BLOCKED"), "{key}");
+        }
+        for (key, value) in [
+            ("remote", json!(true)),
+            ("mcp", json!("tool")),
+            ("computerUse", json!(true)),
+        ] {
+            let mut restricted = run.clone();
+            restricted[key] = value;
+            assert_eq!(wave(&restricted), Err("REVIEW_BLOCKED"), "{key}");
+        }
+        run["steps"][4]["status"] = json!("done");
+        assert_eq!(wave(&run), Err("REVIEW_BLOCKED"));
+        // A new attempt resets only the unfinished steps.
+        run["steps"][1]["status"] = json!("waiting");
+        run["steps"][1]["error"] = Value::Null;
+        assert_eq!(wave(&run).unwrap(), [1]);
+        assert_eq!(run["steps"][1]["pendingVerification"][0]["check"], "edit");
+    }
+
+    #[test]
+    fn the_last_check_on_an_isolated_tree_always_waits_for_peer_reviews() {
+        let mut run = json!({"classic":true,"automatic":true,"isolated":true,"steps":[
+          {"stepId":"peer","role":"review","approvalStep":true,"write":false,"agent":"codex","status":"waiting","dependsOn":[]},
+          {"stepId":"final","role":"review","approvalStep":true,"write":false,"agent":"claude","status":"waiting","dependsOn":[]}]});
+        assert_eq!(wave(&run).unwrap(), [0]);
+        run["steps"][0]["status"] = json!("failed");
+        run["steps"][0]["error"] = json!("REVIEW_BLOCKED");
+        assert_eq!(wave(&run), Err("REVIEW_BLOCKED"));
+        run["steps"][0]["status"] = json!("done");
+        assert_eq!(wave(&run).unwrap(), [1]);
+    }
+
+    #[tokio::test]
+    async fn a_single_blocked_review_drains_an_independent_read_and_stays_failed() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let shared = Studio::open(data.path(), project.path(), false, None).unwrap();
+        // The demo provider returns plain text, never a valid acceptance report.
+        let run = json!({"id":"run","batch":"batch","status":"running","mode":"work","text":"inspect",
+            "classic":true,"automatic":true,"demo":true,"requiresEdit":true,"write":false,
+            "attachments":[],"pool":["codex"],"steps":[
+              {"stepId":"check","role":"review","approvalStep":true,"write":false,"agent":"codex","status":"waiting","dependsOn":[]},
+              {"stepId":"read","role":"work","approvalStep":true,"write":false,"agent":"codex","status":"waiting","dependsOn":[]},
+              {"stepId":"final","role":"review","approvalStep":true,"write":false,"agent":"codex","status":"waiting","dependsOn":["check","read"]}]});
+        shared.lock().unwrap().data["rooms"] = json!([{
+            "id":"r","name":"test","demo":true,"messages":[],"tasks":[],"nativeRun":run
+        }]);
+        let (_tx, rx) = watch::channel(false);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_steps(
+                &shared,
+                "r",
+                project.path(),
+                data.path(),
+                &rx,
+                Until::Finished,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Err("REVIEW_BLOCKED"));
+        let state = shared.lock().unwrap();
+        let room = &state.data["rooms"][0];
+        let steps = &room["nativeRun"]["steps"];
+        assert_eq!(steps[0]["status"], "failed");
+        assert_eq!(steps[0]["error"], "REVIEW_BLOCKED");
+        assert_eq!(steps[1]["status"], "done");
+        assert_eq!(steps[2]["status"], "waiting");
+        assert_eq!(room["messages"].as_array().unwrap().len(), 2);
+    }
+
     #[test]
     fn independent_verifiers_share_a_wave_without_racing_repairs_or_final_checks() {
         let mut run = json!({"classic":true,"automatic":true,"steps":[
@@ -253,13 +374,94 @@ mod tests {
         run["write"] = json!(true);
         assert_eq!(wave(&run).unwrap(), vec![1, 2]);
         run["steps"][0]["write"] = json!(true);
+        assert_eq!(wave(&run).unwrap(), vec![1, 2]);
+        run["steps"][2]["browserRequired"] = json!(true);
         assert_eq!(wave(&run).unwrap(), vec![1]);
+        run["steps"][2]["browserRequired"] = json!(false);
         run["repaired"] = json!(true);
         assert_eq!(wave(&run).unwrap(), vec![1, 2]);
         run["steps"][1]["status"] = json!("done");
         assert_eq!(wave(&run).unwrap(), vec![2]);
         run["steps"][2]["status"] = json!("done");
         assert_eq!(wave(&run).unwrap(), vec![3]);
+    }
+
+    fn peer_reviews() -> (Value, Value) {
+        let run = json!({"id":"live","batch":"batch","mode":"work","status":"running",
+            "classic":true,"automatic":true,"write":true,"requiresEdit":true,"steps":[
+                {"stepId":"left","role":"work","agent":"codex","status":"done","write":true,"dependsOn":[]},
+                {"stepId":"right","role":"work","agent":"claude","status":"done","write":true,"dependsOn":[]},
+                {"stepId":"a","role":"review","agent":"claude","approvalStep":true,"status":"waiting","write":false,"dependsOn":["left"]},
+                {"stepId":"b","role":"review","agent":"codex","approvalStep":true,"status":"waiting","write":false,"dependsOn":["right"]},
+                {"stepId":"final","role":"review","agent":"anti","approvalStep":true,"status":"waiting","write":false,"dependsOn":["left","right","a","b"]}]});
+        let mut room = json!({"nativeRun":run,"tasks":[],"messages":[]});
+        let peers = wave(&run).unwrap();
+        assert_eq!(peers, [2, 3]);
+        for i in peers {
+            room["nativeRun"]["steps"][i]["status"] = json!("running");
+        }
+        (run, room)
+    }
+
+    fn finding(owner: &str) -> workflow::ReviewOutcome {
+        workflow::ReviewOutcome::Fix(json!({"checks":[
+            {"id":owner,"status":"failed","evidence":format!("{owner}.rs:42")}
+        ]}))
+    }
+
+    #[test]
+    fn concurrent_fixes_wait_for_all_live_indices_then_link_in_plan_order() {
+        let (started, mut room) = peer_reviews();
+        let original = room.clone();
+        assert_eq!(
+            finish_peer_reviews(&mut room, &started, BTreeMap::from([(3, finding("right"))])),
+            Err("STALE_RUN")
+        );
+        assert_eq!(room, original);
+        let mut completed = BTreeMap::new();
+        completed.insert(3, finding("right"));
+        completed.insert(2, finding("left"));
+        finish_peer_reviews(&mut room, &started, completed).unwrap();
+        let run = &room["nativeRun"];
+        let steps = &run["steps"];
+        assert_eq!(run["repairCount"], 2);
+        assert_eq!(steps[0], started["steps"][0]);
+        assert_eq!(steps[1], started["steps"][1]);
+        for (index, repair, reviewer, owner) in
+            [(2, "repair1", "a", "left"), (4, "repair2", "b", "right")]
+        {
+            assert_eq!(steps[index]["stepId"], repair);
+            assert_eq!(steps[index]["dependsOn"], json!([owner]));
+            assert_eq!(steps[index]["reviewFeedback"]["checks"][0]["id"], owner);
+            assert_eq!(steps[index + 1]["stepId"], reviewer);
+            assert_eq!(steps[index + 1]["dependsOn"], json!([repair]));
+        }
+        assert_eq!(steps[6], started["steps"][4]);
+        assert_eq!(wave(run).unwrap(), [2]); // No parallel writer grant.
+    }
+
+    #[test]
+    fn peer_failure_and_cancel_prevent_delayed_writes_and_keep_pending_checks() {
+        let (started, mut room) = peer_reviews();
+        let pending = || BTreeMap::from([(2, finding("left"))]);
+        let outstanding = json!([{"check":"left","command":"npm test"}]);
+        room["nativeRun"]["steps"][2]["pendingVerification"] = outstanding.clone();
+        room["nativeRun"]["steps"][3]["status"] = json!("failed");
+        room["nativeRun"]["steps"][3]["error"] = json!("QUOTA_LIMIT");
+        room["nativeRun"]["stopping"] = json!(true);
+        assert_eq!(
+            finish_peer_reviews(&mut room, &started, pending()),
+            Err("STOPPED")
+        );
+        room["nativeRun"]["stopping"] = json!(false);
+        finish_peer_reviews(&mut room, &started, pending()).unwrap();
+        let run = &room["nativeRun"];
+        assert_eq!(run["steps"].as_array().unwrap().len(), 5);
+        assert!(run["repairCount"].is_null());
+        assert_eq!(run["steps"][2]["pendingVerification"], outstanding);
+        assert_eq!(run["steps"][2]["error"], "REVIEW_BLOCKED");
+        assert_eq!(run["steps"][3]["error"], "QUOTA_LIMIT");
+        assert_eq!(run["steps"][4]["status"], "waiting");
     }
 
     #[test]

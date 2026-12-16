@@ -74,7 +74,7 @@ fn workflow(project: &Path, file: &str) -> Result<String> {
 
 // Check the event stream before constructing a tree: anchors and tags may
 // otherwise already have been expanded and deeply nested input recursed into.
-fn document(text: &str) -> Option<Yaml> {
+pub(crate) fn document(text: &str) -> Option<Yaml> {
     let mut parser = Parser::new_from_str(text);
     let mut depth = 0usize;
     for _ in 0..16_384 {

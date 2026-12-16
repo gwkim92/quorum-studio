@@ -61,7 +61,7 @@ fn reference_name(folder: &str, name: &str) -> bool {
 
 // Only enumerate known, shallow locations. No subprocess, executable lookup,
 // config parsing, script bodies or traversal through linked directories.
-fn references(root: &Path, folder: &str) -> Option<Vec<String>> {
+pub(in crate::studio::classic) fn references(root: &Path, folder: &str) -> Option<Vec<String>> {
     let flags = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_RDONLY;
     let mut dir = Dir::open(root, flags, Mode::empty()).ok()?;
     for part in folder.split('/').filter(|s| !s.is_empty()) {
