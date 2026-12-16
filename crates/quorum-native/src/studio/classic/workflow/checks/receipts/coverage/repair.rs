@@ -3,30 +3,47 @@
 use super::*;
 
 impl Coverage {
-    pub(in super::super) fn for_review(run: &Value, step: &Value) -> Self {
+    pub(in super::super) fn for_review(run: &Value, step: &Value, pending: &[Suite]) -> Self {
         let mut coverage = Self::default();
-        if run["repaired"] != true {
+        if run["repaired"] != true || pending.is_empty() {
             return coverage;
         }
-        // Only the host-created repair dependency carries the old report.
-        // Ignore provider text, unrelated repairs and ordinary retries.
-        for work in rows(&run["steps"]).iter().rev() {
-            if work["role"] != "work"
+        // Carried rows have lost their revision by design. Walk the
+        // completed repair chain to find their original typed observations.
+        // Never import an old receipt or infer a dependency from an ID prefix.
+        let mut visit = rows(&step["dependsOn"]).to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = visit.pop() {
+            let Some(key) = id.as_str() else { continue };
+            if !seen.insert(key.to_owned()) {
+                continue;
+            }
+            let mut candidates = rows(&run["steps"]).iter().filter(|s| s["stepId"] == id);
+            let Some(work) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_some()
+                || work["role"] != "work"
                 || work["status"] != "done"
                 || work["write"] != true
-                || !rows(&step["dependsOn"]).contains(&work["stepId"])
             {
                 continue;
             }
-            let Ok(prior) = serde_json::from_value::<Vec<Suite>>(
-                work["reviewFeedback"]["pendingVerification"].clone(),
-            ) else {
+            let Some(prior) = Suite::pending(&work["reviewFeedback"]["pendingVerification"], true)
+            else {
                 continue;
             };
-            if prior.len() <= 64 {
-                coverage.repaired = prior;
-                break;
+            for old in prior {
+                if !old.revision.is_empty()
+                    && pending
+                        .iter()
+                        .any(|p| p.same_command(&old) && p.names == old.names)
+                    && !coverage.repaired.contains(&old)
+                {
+                    coverage.repaired.push(old);
+                }
             }
+            visit.extend_from_slice(rows(&work["dependsOn"]));
         }
         coverage
     }

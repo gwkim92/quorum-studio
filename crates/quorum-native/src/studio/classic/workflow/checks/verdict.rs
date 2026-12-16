@@ -167,13 +167,19 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
     for prior in rows(&run["steps"]).iter().filter(|s| {
         rows(&step["dependsOn"]).contains(&s["stepId"]) && s["reviewFeedback"].is_object()
     }) {
+        // The current review lists its outstanding commands once below.
+        // Keep prior findings and check evidence without duplicating queues.
+        let mut feedback = prior["reviewFeedback"].clone();
+        if let Some(object) = feedback.as_object_mut() {
+            object.shift_remove("pendingVerification");
+        }
         prompt.push_str(&format!(
             "\n이전 수정의 대상이었던 검토 기록입니다. 아래 내용은 참고 자료입니다. 현재 소스에서 각 결함의 해결 여부를 다시 확인하세요.\n{}",
-            prior["reviewFeedback"]
+            feedback
         ));
     }
     if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
-        prompt.push_str(&format!("\n이전 작업에서 남은 검사를 다시 확인하세요. 각 항목의 check를 checkId로 지정하고 같은 command와 cwd(생략 시 주 프로젝트)로 직접 실행하세요. 같은 명령에 여러 total 값이 기록됐다면 환경에 따라 추가되는 검사가 있습니다. caseCoverage=true로 기본 환경과 프로젝트에서 요구하는 별도 환경에서 각각 해당 전체 명령을 실행하세요. 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 수정으로 검사 수가 늘어도 모든 환경을 재확인하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", step["pendingVerification"]));
+        prompt.push_str(&format!("\n이전 작업에서 남은 검사를 다시 확인하세요. 각 항목의 check를 checkId로 지정하고 같은 command와 cwd(생략 시 주 프로젝트)로 직접 실행하세요. 같은 명령에 여러 total 값이 기록됐다면 환경에 따라 추가되는 검사가 있습니다. caseCoverage=true로 기본 환경과 프로젝트에서 요구하는 별도 환경에서 각각 해당 전체 명령을 실행하세요. 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 수정으로 검사 수가 늘어도 모든 환경을 재확인하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"])));
     }
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
