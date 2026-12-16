@@ -119,18 +119,26 @@ pub(super) fn checksum_path(command: &str) -> Result<Option<&str>> {
     }
 }
 
-pub(super) async fn checksum(root: &Path, cwd: &Path, command: &str, path: &str) -> Result<Value> {
-    let start = Instant::now();
+pub(crate) async fn checksum_digest(root: &Path, cwd: &Path, path: &str) -> Result<String> {
     let name = source_path(root, cwd, path)?;
     let root = root.to_owned();
-    let hash = tokio::task::spawn_blocking(move || crate::undo::file_sha256(&root, &name))
-        .await
-        .map_err(|_| DENIED)?
-        .map_err(|_| DENIED)?;
+    tokio::task::spawn_blocking(move || {
+        resolve_command_cwd(&root, &[], None)?;
+        crate::undo::file_sha256(&root, &name)
+    })
+    .await
+    .map_err(|_| DENIED)?
+    .map_err(|_| DENIED)
+}
+
+pub(super) async fn checksum(root: &Path, cwd: &Path, command: &str, path: &str) -> Result<Value> {
+    let start = Instant::now();
+    let hash = checksum_digest(root, cwd, path).await?;
     Ok(json!({
         "ok": true, "command": command, "cwd": cwd, "exitCode": 0,
         "durationMs": start.elapsed().as_millis(), "truncated": false,
         "stdout": format!("{hash}  {path}\n"), "stderr": "",
+        "_testExecution": {"format":"command","sha256":hash},
     }))
 }
 
@@ -372,7 +380,8 @@ mod tests {
     #[tokio::test]
     async fn checksum_reads_exact_bytes_without_following_links_or_returning_contents() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = tmp.path().canonicalize().unwrap();
+        let root = root.as_path();
         let output = root.join("output");
         fs::create_dir(&output).unwrap();
         let bytes = b"PRIVATE_MARKER\0\xff\r\n";

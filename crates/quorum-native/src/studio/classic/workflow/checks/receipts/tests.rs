@@ -273,3 +273,76 @@ fn declared_static_check_keeps_its_grant_and_new_failure_invalidates_prior_pass(
         ReviewOutcome::Pass
     ));
 }
+
+#[tokio::test]
+async fn a_recheck_reopens_previously_verified_files_even_outside_the_checkout_stamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let file = root.join("build/receipt");
+    std::fs::create_dir(root.join("build")).unwrap();
+    std::fs::write(&file, "original").unwrap();
+    let revision = crate::undo::verification_stamp(&root).await.unwrap();
+    let digest = checksum_digest(&root, &root, "build/receipt")
+        .await
+        .unwrap();
+    let command = "sha256sum build/receipt";
+    let mut run = run();
+    let mut report = report();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let receipt = record(&proofs, "A", command, &digest, json!({"format":"command"}));
+    report["checks"][0]["verificationId"] = receipt["id"].clone();
+    let view = proofs.finish(&root).await.unwrap();
+    let ReviewOutcome::Correct(mut detail) = verified_outcome(&report.to_string(), &run, 2, &view)
+    else {
+        panic!("expected recheck of B only");
+    };
+    assert_eq!(detail["checkIds"], json!(["B"]));
+    assert_eq!(detail["fileDigests"][command], digest);
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let fresh = record(
+        &retry,
+        "B",
+        TYPECHECK,
+        &revision,
+        json!({"format":"command"}),
+    );
+    report["checks"][0]["verificationId"] = json!("");
+    pass(&mut report, &fresh);
+    let view = retry.finish(&root).await.unwrap();
+    assert!(matches!(
+        verified_outcome(&report.to_string(), &run, 2, &view),
+        ReviewOutcome::Pass
+    ));
+    std::fs::write(&file, "modified").unwrap();
+    let view = retry.finish(&root).await.unwrap();
+    assert_eq!(view.revision.as_ref(), Some(&revision));
+    assert!(matches!(
+        verified_outcome(&report.to_string(), &run, 2, &view),
+        ReviewOutcome::Blocked
+    ));
+    std::fs::remove_file(&file).unwrap();
+    assert!(retry.finish(&root).await.unwrap().invalid);
+    std::fs::write(root.join("build/other"), "original").unwrap();
+    std::os::unix::fs::symlink("other", &file).unwrap();
+    assert!(retry.finish(&root).await.unwrap().invalid);
+}
+
+#[test]
+fn a_file_only_recheck_cannot_carry_any_unsealed_project_pass_or_test() {
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let view = proofs.state.lock().unwrap().clone();
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!("sha256sum receipt");
+    let outcome = |report: &Value| verified_outcome(&report.to_string(), &run, 2, &view);
+    assert!(matches!(outcome(&report), ReviewOutcome::Blocked));
+    report["checks"][0]["status"] = json!("not_run");
+    report["checks"][0]["recheckCommand"] = json!(TYPECHECK);
+    assert!(matches!(outcome(&report), ReviewOutcome::Blocked));
+    report["checks"][0]["recheckCommand"] = json!("shasum -a 256 other");
+    assert!(
+        matches!(outcome(&report), ReviewOutcome::Correct(detail) if detail["issue"]=="recheck")
+    );
+}

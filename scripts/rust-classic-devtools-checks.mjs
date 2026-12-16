@@ -517,7 +517,7 @@ test('a chosen GitHub account covers the mock push and default ready PR without 
   await classic(url,{body:{title:'Wrong repo',push:true},status:409});
 });
 
-async function receiptProvider() {
+async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',checkId,change,omitId,defer}) {
   const fs = require('node:fs');
   const args = process.argv.slice(2);
   const emit = row => console.log(JSON.stringify(row));
@@ -529,6 +529,12 @@ async function receiptProvider() {
   if (tools.includes('Edit')) {
     fs.appendFileSync('other.txt', 'paid\n');
     return done({message:'결제 기록 완료',status:'done',reason:'none',need:''});
+  }
+  if (defer && !fs.existsSync(__dirname + '/deferred')) {
+    fs.writeFileSync(__dirname + '/deferred','');
+    return done({message:'파일 해시 검사 대기',verdict:'BLOCKED',findings:[],checks:[
+      {id:checkId,status:'not_run',evidence:'해시 확인 전',verificationId:'',recheckCommand:command},
+    ]});
   }
   const config = JSON.parse(flag('--mcp-config')).mcpServers.quorum_local;
   const relay = require('node:child_process').spawn(config.command, config.args, {stdio:['pipe','pipe','ignore']});
@@ -544,23 +550,38 @@ async function receiptProvider() {
     const {tools:listed} = await request(2, 'tools/list', {});
     const check = listed.find(tool => tool.name === 'quorum_run_command');
     require('node:assert/strict').equal(check?.annotations.readOnlyHint, true);
-    const command = 'shasum -a 256 artifacts/receipt.json';
-    const reply = await request(3, 'tools/call', {name:check.name,arguments:{command}});
-    fs.appendFileSync(__dirname + '/reviews', JSON.stringify({tools,permission:flag('--permission-mode'),reply}) + '\n');
+    const reply = await request(3, 'tools/call', {name:check.name,arguments:{command,checkId}});
     const result = reply.isError ? {} : JSON.parse(reply.content[0].text);
-    const message = result.ok ? '영수증 해시 확인 완료' : '영수증 해시 확인 대기';
+    const verificationId = checkId && !omitId ? result.verification?.id : undefined;
+    fs.appendFileSync(__dirname + '/reviews', JSON.stringify({tools,permission:flag('--permission-mode'),reply,verificationId}) + '\n');
+    if (change && result.ok) {
+      // Let the harness replace the evidence after the digest, before PASS.
+      const marker = __dirname + '/change';
+      fs.writeFileSync(marker,'');
+      while (fs.existsSync(marker)) await require('node:timers/promises').setTimeout(20);
+    }
+    const message = result.ok ? '검증 명령 실행 완료' : '검증 명령 실행 대기';
+    const evidence = result.ok && command.startsWith('node --test ') ? command + ' exit 0' : result.stdout || message;
     done({message,verdict:result.ok ? 'PASS' : 'BLOCKED',findings:[],checks:[
-      {id:'execute',status:result.ok ? 'passed' : 'not_run',evidence:result.stdout || message},
+      {id:'execute',status:result.ok ? 'passed' : 'not_run',evidence,verificationId,recheckCommand:checkId ? '' : undefined},
     ]});
   } finally { relay.stdin.end(); }
 }
 
-test('classic /work retries only read-only review and hashes ignored evidence with shasum', async t => {
-  const {start,home,root,git} = repository(t);
+const receipt = '{"reference":"PRIVATE_RECEIPT_MARKER"}\n';
+const changedReceipt = receipt.replace('PRIVATE','CHANGED');
+const receiptTask = {mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 해시를 확인해 줘.'};
+
+async function receiptReview({start,home,root,git}, options = {}) {
   mkdirSync(join(root,'.git','info'), {recursive:true});
   writeFileSync(join(root,'.git','info','exclude'), '/artifacts/\n');
   mkdirSync(join(root,'artifacts'));
-  writeFileSync(join(home,'claude'), '#!' + process.execPath + '\n(' + receiptProvider.toString() + ')();\n', {mode:0o700});
+  const file = join(root,'artifacts','receipt.json');
+  function provideReceipt() {
+    writeFileSync(file, receipt);
+    assert.equal(git('check-ignore','artifacts/receipt.json'), 'artifacts/receipt.json');
+  }
+  writeFileSync(join(home,'claude'), '#!' + process.execPath + '\n(' + receiptProvider.toString() + ')(' + JSON.stringify(options) + ');\n', {mode:0o700});
   const {classic} = await start();
   const settings = {name:'영수증 대조',workspace:root,enabledAgents:['claude']};
   const {id} = await classic('rooms', {body:settings,status:201});
@@ -568,26 +589,36 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
   await classic(path + '/settings', {body:{...settings,allowTestShell:true,nativeConfirmAccess:id}});
   async function run(action, body) {
     const {runId} = await classic(path + '/' + action, {body,status:202});
+    const marker = join(home,'change');
     for (let i = 0; i < 250; i++) {
+      if (options.change && existsSync(marker)) {
+        writeFileSync(file, changedReceipt);
+        rmSync(marker);
+      }
       const room = await classic(path);
       if (room.run?.id === runId && !['running','stopping'].includes(room.run.status)) return room;
       await wait(40);
     }
     assert.fail('Timed out waiting for receipt review');
   }
-  const held = await run('message', {mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 해시를 확인해 줘.'});
+  const reviews = () => readFileSync(join(home,'reviews'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  return {run,provideReceipt,reviews};
+}
+
+test('classic /work retries only read-only review and hashes ignored evidence with shasum', async t => {
+  const repo = repository(t);
+  const {run,provideReceipt,reviews} = await receiptReview(repo);
+  const held = await run('message', receiptTask);
   assert.equal(held.run.error, 'REVIEW_BLOCKED');
   assert.equal(held.tasks[0].status, 'done');
   const failure = held.messages.findLast(m => m.runId === held.run.id && m.failure?.retryable && !m.taskId);
   assert.ok(failure);
-  const receipt = '{"reference":"PRIVATE_RECEIPT_MARKER"}\n';
-  writeFileSync(join(root,'artifacts','receipt.json'), receipt);
-  assert.equal(git('check-ignore','artifacts/receipt.json'), 'artifacts/receipt.json');
+  provideReceipt();
   const done = await run('retry-message', {messageId:failure.id});
-  const reviews = readFileSync(join(home,'reviews'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(reviews.map(r => [r.tools,r.permission]), Array(2).fill(['Read,Glob,Grep','dontAsk']));
-  assert.equal(reviews[0].reply.isError, true);
-  const {reply} = reviews[1];
+  const rows = reviews();
+  assert.deepEqual(rows.map(r => [r.tools,r.permission]), Array(2).fill(['Read,Glob,Grep','dontAsk']));
+  assert.equal(rows[0].reply.isError, true);
+  const {reply} = rows[1];
   assert.doesNotMatch(JSON.stringify([reply,done]), /PRIVATE_RECEIPT_MARKER/);
   assert.ok(!reply.isError, reply.content[0].text);
   const result = JSON.parse(reply.content[0].text);
@@ -597,7 +628,99 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
   assert.equal(done.run.status, 'done', done.run.error);
   assert.ok(done.messages.some(m => m.runId === done.run.id && m.reviewPassed));
   assert.deepEqual(done.tasks.map(t => [t.id,t.status,t.attempts]), [[held.tasks[0].id,'done',1]]);
-  assert.equal(readFileSync(join(root,'other.txt'), 'utf8'), 'base\npaid\n');
+  assert.equal(readFileSync(join(repo.root,'other.txt'), 'utf8'), 'base\npaid\n');
+});
+
+function trackExternalLink({root,home,git}) {
+  symlinkSync(home,join(root,'shared'));
+  git('add','--','shared');
+  git('commit','-qm','Reference outside the checkout');
+}
+
+test('classic /work rechecks an outstanding file digest without reusing a checkout or a prior pass', async t => {
+  const repo = repository(t);
+  trackExternalLink(repo);
+  const {run,provideReceipt,reviews} = await receiptReview(repo,{checkId:'execute',defer:true});
+  provideReceipt();
+  const room = await run('message',receiptTask);
+  assert.ok(existsSync(join(repo.home,'deferred')));
+  assert.equal(room.run.status,'done',room.run.error);
+  assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
+  const rows = reviews();
+  assert.equal(rows.length,1);
+  assert.equal(JSON.parse(rows[0].reply.content[0].text).verification.complete,true);
+  assert.ok(room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
+});
+
+test('classic /work checks an unlabelled file observation again before PASS', async t => {
+  const {run,provideReceipt,reviews} = await receiptReview(repository(t),{change:true});
+  provideReceipt();
+  const room = await run('message',receiptTask);
+  const result = JSON.parse(reviews()[0].reply.content[0].text);
+  assert.equal(result.ok,true);
+  assert.equal(result.verification,undefined);
+  assert.equal(result._testExecution,undefined);
+  assert.equal(room.run.error,'REVIEW_BLOCKED');
+});
+
+for (const [description, {externalLink,command,...options}] of [
+  ['accepts a file digest despite an unrelated tracked external link',
+    {externalLink:true,command:'shasum -a 256 artifacts/receipt.json'}],
+  ['rejects a digest after ignored evidence changes before PASS',
+    {externalLink:true,command:'shasum -a 256 artifacts/receipt.json',change:true}],
+  ['rejects changed ignored evidence even without verificationId',
+    {command:'sha256sum -- artifacts/receipt.json',change:true,omitId:true}],
+]) {
+  test('classic /work with checkId ' + description, async t => {
+    const repo = repository(t);
+    if (externalLink) trackExternalLink(repo);
+    const {run,provideReceipt,reviews} = await receiptReview(repo,{command,checkId:'execute',...options});
+    provideReceipt();
+    const room = await run('message',receiptTask);
+    const rows = reviews();
+    assert.doesNotMatch(JSON.stringify([rows,room]), /(?:PRIVATE|CHANGED)_RECEIPT_MARKER/);
+    assert.deepEqual(rows.map(r => [r.tools,r.permission]), [['Read,Glob,Grep','dontAsk']]);
+    const [{reply,verificationId}] = rows;
+    assert.ok(!reply.isError, reply.content[0].text);
+    const result = JSON.parse(reply.content[0].text);
+    assert.deepEqual([result.command,result.ok,result.exitCode],[command,true,0]);
+    assert.equal(result.stdout, createHash('sha256').update(receipt).digest('hex') + '  artifacts/receipt.json\n');
+    assert.equal(result.verification?.complete,true,result.verification?.reason);
+    assert.ok(result.verification.id);
+    assert.equal(verificationId,options.omitId ? undefined : result.verification.id);
+    assert.ok(!JSON.stringify(room).includes(result.verification.id));
+    if (options.change) {
+      assert.equal(readFileSync(join(repo.root,'artifacts','receipt.json'),'utf8'),changedReceipt);
+      assert.equal(room.run.error,'REVIEW_BLOCKED');
+    }
+    assert.equal(room.run.status,options.change ? 'error' : 'done',room.run.error);
+    assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!options.change);
+    assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
+    assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
+  });
+}
+
+test('classic /work keeps the tracked external link guard for a passing test suite', async t => {
+  const repo = repository(t);
+  trackExternalLink(repo);
+  symlinkSync(process.execPath,join(repo.home,'node'));
+  writeFileSync(join(repo.root,'receipt.test.mjs'),[
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import {readFileSync} from 'node:fs';",
+    "test('receipt',()=>assert.equal(readFileSync('other.txt','utf8'),'base\\npaid\\n'));",
+  ].join('\n'));
+  const command = 'node --test receipt.test.mjs';
+  const {run,reviews} = await receiptReview(repo,{command,checkId:'execute'});
+  const room = await run('message',{mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 테스트를 실행해 줘.'});
+  const [{reply}] = reviews();
+  assert.ok(!reply.isError,reply.content[0].text);
+  const result = JSON.parse(reply.content[0].text);
+  assert.deepEqual([result.command,result.ok,result.exitCode,result.verification?.passed],[command,true,0,1]);
+  assert.equal(result.verification.complete,false);
+  assert.equal(result.verification.reason,'SOURCE_NOT_STABLE');
+  assert.equal(room.run.error,'REVIEW_BLOCKED');
+  assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
 });
 
 // Only the writer uses the installed host's GitHub relay.
