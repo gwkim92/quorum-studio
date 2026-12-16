@@ -6,21 +6,48 @@ use crate::terminal::{checksum_digest, review_checksum};
 mod tests;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default, Clone)]
 pub(crate) struct ReviewProofs {
     pub(crate) ids: Vec<String>,
     state: Arc<Mutex<ProofView>>,
+    pub(crate) linked_roots: Vec<PathBuf>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Suite {
     check: String,
+    // Empty is always the current primary checkout, including after a repair.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    cwd: String,
     command: String,
     revision: String,
     names: String,
+}
+
+impl Suite {
+    fn same_command(&self, other: &Self) -> bool {
+        self.check == other.check && self.cwd == other.cwd && self.command == other.command
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Target {
+    check: String,
+    cwd: String,
+}
+
+impl Target {
+    pub(crate) fn root<'a>(&'a self, primary: &'a Path) -> &'a Path {
+        if self.cwd.is_empty() {
+            primary
+        } else {
+            Path::new(&self.cwd)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -38,26 +65,90 @@ pub(crate) struct ProofView {
     receipts: Vec<Receipt>,
     failures: Vec<Suite>,
     invalid: bool,
+    primary: Workspace,
+    linked: BTreeMap<String, Workspace>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
     revision: Option<String>,
-    pub(super) files: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+}
+
+impl Workspace {
+    fn valid(&self) -> bool {
+        let digest = |sha: &String| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+        self.revision.as_ref().is_none_or(digest)
+            && self.files.len() <= 64
+            && self.files.iter().all(|(cmd, sha)| {
+                crate::terminal::review_check(cmd) && review_checksum(cmd).is_some() && digest(sha)
+            })
+    }
+
+    async fn refresh(&mut self, root: &Path) -> Result<bool> {
+        let current = crate::undo::verification_stamp(root).await.ok();
+        if self.revision.is_some() && current != self.revision {
+            return Ok(false);
+        }
+        self.revision = current;
+        for (command, expected) in &self.files {
+            let path = review_checksum(command).ok_or("STATE")?;
+            if checksum_digest(root, root, path).await.as_ref() != Ok(expected) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl ProofView {
-    fn bind_file(&mut self, command: &str, digest: &str) {
-        if let Some(expected) = self.files.get(command) {
+    pub(super) fn save_bindings(&self, detail: &mut Value) {
+        if !self.primary.files.is_empty() {
+            detail["fileDigests"] = json!(self.primary.files);
+        }
+        if !self.linked.is_empty() {
+            detail["workspaceDigests"] = json!(self.linked);
+        }
+    }
+
+    pub(crate) fn still_allowed(&self, live: &[PathBuf]) -> bool {
+        self.linked
+            .keys()
+            .all(|cwd| live.iter().any(|root| root.to_str() == Some(cwd)))
+    }
+
+    fn workspace(&self, cwd: &str) -> Option<&Workspace> {
+        if cwd.is_empty() {
+            Some(&self.primary)
+        } else {
+            self.linked.get(cwd)
+        }
+    }
+
+    fn bind_file(&mut self, cwd: &str, command: &str, digest: &str) {
+        let files = if cwd.is_empty() {
+            &mut self.primary.files
+        } else {
+            &mut self.linked.entry(cwd.to_owned()).or_default().files
+        };
+        if let Some(expected) = files.get(command) {
             self.invalid |= expected != digest;
-        } else if self.files.len() >= 64 {
+        } else if files.len() >= 64 {
             self.invalid = true;
         } else {
-            self.files.insert(command.to_owned(), digest.to_owned());
+            files.insert(command.to_owned(), digest.to_owned());
         }
     }
 
     fn current(&self, suite: &Suite) -> bool {
+        let Some(workspace) = self.workspace(&suite.cwd) else {
+            return false;
+        };
         let expected = if review_checksum(&suite.command).is_some() {
-            self.files.get(&suite.command)
+            workspace.files.get(&suite.command)
         } else {
-            self.revision.as_ref()
+            workspace.revision.as_ref()
         };
         expected == Some(&suite.revision)
     }
@@ -67,12 +158,15 @@ impl ProofView {
     pub(super) fn obligations(&self, checks: &[super::verdict::Check]) -> Value {
         let mut pending = self.pending.clone();
         for check in checks {
-            if check.status == "not_run"
-                && !pending.iter().any(|s| s.check == check.id)
-                && crate::terminal::review_check(&check.recheck_command)
-            {
-                pending.push(Suite {
+            if check.status == "not_run" && crate::terminal::review_check(&check.recheck_command) {
+                // A declared path must have been resolved by the host. Never
+                // silently run an unknown workspace's check in the primary.
+                let Some(workspace) = self.workspace(&check.recheck_cwd) else {
+                    continue;
+                };
+                let suite = Suite {
                     check: check.id.clone(),
+                    cwd: check.recheck_cwd.clone(),
                     command: check
                         .recheck_command
                         .split_ascii_whitespace()
@@ -83,10 +177,13 @@ impl ProofView {
                     revision: if review_checksum(check.recheck_command.trim()).is_some() {
                         String::new()
                     } else {
-                        self.revision.clone().unwrap_or_default()
+                        workspace.revision.clone().unwrap_or_default()
                     },
                     names: String::new(),
-                });
+                };
+                if !pending.iter().any(|s| s.same_command(&suite)) {
+                    pending.push(suite);
+                }
             }
         }
         json!(pending)
@@ -129,16 +226,33 @@ impl ProofView {
         }
         // No checkout can be reused without a stamp. A fresh set of file
         // reads needs no such reuse when every item is still outstanding.
-        let files_only = !rows(pending).is_empty()
-            && rows(pending)
-                .iter()
-                .all(|s| s["command"].as_str().and_then(review_checksum).is_some())
+        let fresh = !rows(pending).is_empty()
             && checks
                 .iter()
                 .all(|c| c.status == "not_run" && rows(pending).iter().any(|s| s["check"] == c.id));
-        self.revision
+        let mut linked = false;
+        let independent = rows(pending).iter().all(|suite| {
+            let cwd = suite["cwd"].as_str().unwrap_or_default();
+            if suite["command"]
+                .as_str()
+                .and_then(review_checksum)
+                .is_some()
+            {
+                return self.workspace(cwd).is_some();
+            }
+            linked = true;
+            !cwd.is_empty() && self.workspace(cwd).is_some_and(|w| w.revision.is_some())
+        });
+        // An unstampable primary cannot carry prior passes. A fresh linked
+        // recheck is pinned by its own workspaceDigests instead.
+        self.primary
+            .revision
             .as_deref()
-            .or(files_only.then_some("fresh-file-checks"))
+            .or((fresh && independent).then_some(if linked {
+                "fresh-linked-checks"
+            } else {
+                "fresh-file-checks"
+            }))
     }
 }
 
@@ -153,21 +267,22 @@ impl ReviewProofs {
             ..Default::default()
         };
         let prior = &step["reviewCorrection"];
-        if run["id"].is_string() && prior["runId"] == run["id"] && !prior["fileDigests"].is_null() {
-            match serde_json::from_value::<BTreeMap<String, String>>(prior["fileDigests"].clone()) {
-                Ok(files)
-                    if files.len() <= 64
-                        && files.iter().all(|(cmd, sha)| {
-                            crate::terminal::review_check(cmd)
-                                && review_checksum(cmd).is_some()
-                                && sha.len() == 64
-                                && sha.bytes().all(|b| b.is_ascii_hexdigit())
-                        }) =>
-                {
-                    view.files = files
+        if run["id"].is_string() && prior["runId"] == run["id"] {
+            if !prior["fileDigests"].is_null() {
+                match serde_json::from_value(prior["fileDigests"].clone()) {
+                    Ok(files) => view.primary.files = files,
+                    Err(_) => view.invalid = true,
                 }
-                _ => view.invalid = true,
             }
+            if !prior["workspaceDigests"].is_null() {
+                match serde_json::from_value::<BTreeMap<String, Workspace>>(
+                    prior["workspaceDigests"].clone(),
+                ) {
+                    Ok(linked) if linked.len() <= 64 => view.linked = linked,
+                    _ => view.invalid = true,
+                }
+            }
+            view.invalid |= !view.primary.valid() || view.linked.values().any(|w| !w.valid());
         }
         let correcting =
             run["id"].is_string() && prior["runId"] == run["id"] && prior["pending"].is_array();
@@ -195,43 +310,54 @@ impl ReviewProofs {
         Self {
             ids,
             state: Arc::new(Mutex::new(view)),
+            linked_roots: Vec::new(),
         }
     }
 
-    pub(crate) fn target(&self, args: &Value, project: &Path) -> Result<Option<String>> {
+    pub(crate) fn target(&self, args: &Value, project: &Path) -> Result<Option<Target>> {
         let command = args["command"].as_str().unwrap_or_default();
-        if self.ids.is_empty()
-            || args["cwd"]
-                .as_str()
-                .is_some_and(|cwd| project.join(cwd.trim()) != project)
-            || !(crate::terminal::review_test(command)
-                || args.get("checkId").is_some() && crate::terminal::review_check(command))
+        if !(crate::terminal::review_test(command)
+            || args.get("checkId").is_some() && crate::terminal::review_check(command))
         {
             return Ok(None);
         }
-        match args.get("checkId") {
-            None if self.ids.len() == 1 => Ok(Some(self.ids[0].clone())),
-            Some(Value::String(id)) if self.ids.contains(id) => Ok(Some(id.clone())),
-            _ => Err("INVALID_INPUT"),
+        let path = project.join(args["cwd"].as_str().unwrap_or(".").trim());
+        let cwd = if path == project {
+            String::new()
+        } else if let Some(root) = self.linked_roots.iter().find(|root| **root == path) {
+            root.to_str().ok_or("PERMISSION_REQUIRED")?.to_owned()
+        } else if crate::terminal::review_test(command) {
+            return Err("PERMISSION_REQUIRED");
+        } else {
+            return Ok(None);
+        };
+        if self.ids.is_empty() {
+            return Ok(None);
         }
+        let check = match args.get("checkId") {
+            None if self.ids.len() == 1 => self.ids[0].clone(),
+            Some(Value::String(id)) if self.ids.contains(id) => id.clone(),
+            _ => return Err("INVALID_INPUT"),
+        };
+        Ok(Some(Target { check, cwd }))
     }
 
     // An observation without a check ID never clears any obligation, but
     // the review must still fail if its source changes before the verdict.
-    pub(crate) fn observe_file(&self, command: &str, digest: &str) -> Result<()> {
+    pub(crate) fn observe_file(&self, cwd: &str, command: &str, digest: &str) -> Result<()> {
         let mut view = self.state.lock().map_err(|_| "STATE")?;
         if view.active && review_checksum(command).is_some() {
-            view.bind_file(command, digest);
+            view.bind_file(cwd, command, digest);
         }
         Ok(())
     }
 
-    pub(crate) fn unexecuted(&self, check: String, args: &Value) -> Result<()> {
-        // target() only admits known primary-project verification commands.
+    pub(crate) fn unexecuted(&self, target: Target, args: &Value) -> Result<()> {
+        // target() only admits known verification commands at approved roots.
         // Never serialize a tool error, arguments or database credentials.
         let mut result = json!({"command":args["command"],"ok":false});
         self.record(
-            check,
+            target,
             None,
             None,
             &mut result,
@@ -241,7 +367,7 @@ impl ReviewProofs {
 
     pub(crate) fn record(
         &self,
-        check: String,
+        target: Target,
         before: Option<String>,
         after: Option<String>,
         result: &mut Value,
@@ -266,7 +392,8 @@ impl ReviewProofs {
         names.sort_unstable();
         let named = !names.is_empty();
         let mut suite = Suite {
-            check,
+            check: target.check,
+            cwd: target.cwd,
             command,
             revision: before.clone().unwrap_or_default(),
             names: if named {
@@ -326,8 +453,7 @@ impl ReviewProofs {
             && skipped == Some(0)
             && failed == Some(0);
         let matches = |prior: &Suite| {
-            prior.check == suite.check
-                && prior.command == suite.command
+            prior.same_command(&suite)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
                 && (prior.names.is_empty() || prior.names == suite.names)
         };
@@ -342,10 +468,8 @@ impl ReviewProofs {
                     .pending
                     .iter()
                     .any(|s| matches(s) && !s.names.is_empty()));
-        view.receipts
-            .retain(|r| r.suite.check != suite.check || r.suite.command != suite.command);
-        view.failures
-            .retain(|s| s.check != suite.check || s.command != suite.command);
+        view.receipts.retain(|r| !r.suite.same_command(&suite));
+        view.failures.retain(|s| !s.same_command(&suite));
         if executed
             && view.failures.len() < 64
             && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0))
@@ -356,7 +480,7 @@ impl ReviewProofs {
             view.invalid = true;
         } else if complete {
             if review_checksum(&suite.command).is_some() {
-                view.bind_file(&suite.command, &suite.revision);
+                view.bind_file(&suite.cwd, &suite.command, &suite.revision);
             }
             view.pending.retain(|s| !matches(s));
             view.receipts.push(Receipt {
@@ -384,19 +508,35 @@ impl ReviewProofs {
         Ok(())
     }
 
-    pub(crate) async fn finish(&self, project: &Path) -> Result<ProofView> {
+    pub(crate) async fn finish_review(
+        &self,
+        project: &Path,
+        text: &str,
+        live: &[PathBuf],
+    ) -> Result<ProofView> {
         let mut view = self.state.lock().map_err(|_| "STATE")?.clone();
         if view.active {
-            view.revision = crate::undo::verification_stamp(project).await.ok();
-            view.invalid |= view.receipts.iter().any(|r| !view.current(&r.suite));
-            // The reviewer may omit an ID or keep a passed check through a
-            // correction. Reopen every observed file before accepting either.
-            for (command, expected) in &view.files {
-                let path = review_checksum(command).ok_or("STATE")?;
-                if checksum_digest(project, project, path).await.as_ref() != Ok(expected) {
-                    view.invalid = true;
-                    break;
+            // Claims and saved obligations are never file capabilities. Intersect
+            // with the grants at both ends of the review before any file I/O.
+            let roots = view
+                .pending
+                .iter()
+                .chain(view.receipts.iter().map(|r| &r.suite))
+                .chain(&view.failures)
+                .map(|s| s.cwd.clone())
+                .chain(super::verdict::declared_roots(text));
+            for cwd in roots.filter(|s| !s.is_empty()) {
+                view.linked.entry(cwd).or_default();
+            }
+            view.invalid |= view.linked.len() > 64
+                || !view.still_allowed(&self.linked_roots)
+                || !view.still_allowed(live);
+            if !view.invalid {
+                view.invalid |= !view.primary.refresh(project).await?;
+                for (cwd, workspace) in &mut view.linked {
+                    view.invalid |= !workspace.refresh(Path::new(cwd)).await?;
                 }
+                view.invalid |= view.receipts.iter().any(|r| !view.current(&r.suite));
             }
         }
         Ok(view)

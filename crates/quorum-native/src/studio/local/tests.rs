@@ -5,7 +5,10 @@ use crate::{
 };
 
 fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
-    let tmp = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap())
+}
+
+fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Value) {
     let root = tmp.path().canonicalize().unwrap();
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
@@ -1104,6 +1107,149 @@ async fn review_step_with_test_shell_exposes_read_only_verify_command_and_blocks
     assert!(!marker.exists());
 }
 
+fn init_node_test_repo(root: &Path) {
+    std::fs::create_dir(root).unwrap();
+    assert!(
+        std::process::Command::new(crate::tools::locate("git").unwrap())
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["init", "-q", "--template="])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(
+        root.join("linked.test.cjs"),
+        "require('node:test')('linked cwd', () => require('node:assert/strict').equal(process.cwd(), __dirname));\n",
+    )
+    .unwrap();
+}
+
+fn linked_review_fixture(isolated: bool) -> (tempfile::TempDir, Local, PathBuf) {
+    // Discovery requires a non-hidden parent under HOME. Keep every candidate
+    // and the room state inside this fixture, even on machines with real repos.
+    let tmp = tempfile::Builder::new()
+        .prefix("quorum-linked-")
+        .tempdir_in(crate::tools::home().unwrap())
+        .unwrap();
+    let (tmp, app, project, mut run) = fixture_in(tmp);
+    let linked = project.with_file_name("linked");
+    init_node_test_repo(&linked);
+    let cwd = {
+        let mut s = app.lock().unwrap();
+        let grant = json!({"workspace":project,"fullAccess":true,"allowTestShell":false});
+        run["nativeAccess"] = grant.clone();
+        let cwd = if isolated {
+            let wt = s.file.parent().unwrap().join("worktrees/review");
+            std::fs::create_dir_all(&wt).unwrap();
+            // An external link makes the primary stamp unavailable. The test
+            // receipt must use the actual linked repository's stamp.
+            std::os::unix::fs::symlink(&linked, wt.join("alias")).unwrap();
+            run["isolated"] = json!(true);
+            run["nativeAccess"]["isolated"] = json!(true);
+            run["worktree"] = json!({"id":"review","path":wt});
+            wt
+        } else {
+            project.clone()
+        };
+        let room = &mut s.data["rooms"][0];
+        room["nativeClassicAccess"] = grant;
+        room["nativeClassicAccess"]["roomId"] = json!("one");
+        run["requiresEdit"] = json!(true);
+        run["steps"] = json!([
+            {"stepId":"edit","role":"work","write":true,"status":"done","agent":"codex"},
+            {"stepId":"review","role":"review","write":false,"status":"running","agent":"claude","dependsOn":["edit"]}
+        ]);
+        room["nativeRun"] = run.clone();
+        // Cover both explicit links from isolated reviews and sibling discovery.
+        let paths = if isolated { vec![&linked] } else { vec![] };
+        room["nativeClassicRelated"] = json!({
+            "roomId":"one","workspace":project,"paths":paths,"allowSiblingRepos":!isolated
+        });
+        cwd
+    };
+    let local = Local::open(&app, "one", 1, &cwd, &run, false)
+        .unwrap()
+        .unwrap();
+    (tmp, local, linked)
+}
+
+#[tokio::test]
+async fn linked_review_records_node_tests_for_explicit_and_discovered_roots() {
+    for isolated in [false, true] {
+        let (_tmp, local, linked) = linked_review_fixture(isolated);
+        let args = json!({"command":"node --test","cwd":linked,"checkId":"edit"});
+        let reply = local
+            .call("one", "quorum_run_command", &args)
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["cwd"], json!(linked));
+        assert_eq!(result["exitCode"], 0, "{result}");
+        let proof = &result["verification"];
+        assert_eq!(proof["complete"], true, "{result}");
+        assert_eq!(proof["passed"], 1);
+        assert_eq!(proof["skipped"], 0);
+        assert!(proof["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+        // The same open relay must honor an unlink or disabled discovery.
+        {
+            let mut s = local.app.lock().unwrap();
+            let related = &mut s.data["rooms"][0]["nativeClassicRelated"];
+            related["paths"] = json!([]);
+            related["allowSiblingRepos"] = json!(false);
+        }
+        assert_eq!(
+            local.call("one", "quorum_run_command", &args).await,
+            Err("PERMISSION_REQUIRED")
+        );
+    }
+}
+
+#[tokio::test]
+async fn linked_review_rejects_aliases_unlinked_roots_and_stale_grants() {
+    let (_tmp, local, linked) = linked_review_fixture(true);
+    let subdir = linked.join("subdir");
+    let other = linked.with_file_name("other");
+    std::fs::create_dir(&subdir).unwrap();
+    init_node_test_repo(&other);
+    let test = |cwd: &Path| json!({"command":"node --test","cwd":cwd,"checkId":"edit"});
+    for args in [
+        test(&local.project.join("alias")),
+        test(&subdir),
+        test(&other),
+        test(&linked.join("../linked")),
+        json!({"command":"node -e 'process.exit(0)'","cwd":linked}),
+        json!({"command":"node --test && git status","cwd":linked}),
+    ] {
+        assert_eq!(
+            local.call("one", "quorum_run_command", &args).await,
+            Err("PERMISSION_REQUIRED"),
+            "{args}"
+        );
+    }
+    let args = test(&linked);
+    local.app.lock().unwrap().data["rooms"][0]["nativeRun"]["retryScope"] =
+        json!({"taskId":"writer","key":"fullAccess","prior":{}});
+    assert_eq!(
+        local.call("one", "quorum_run_command", &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    {
+        let mut s = local.app.lock().unwrap();
+        let room = &mut s.data["rooms"][0];
+        room["nativeRun"]["retryScope"] = Value::Null;
+        room["nativeClassicAccess"]["fullAccess"] = json!(false);
+    }
+    assert_eq!(
+        local.call("one", "quorum_run_command", &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+}
+
 #[tokio::test]
 async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_commands() {
     let (_tmp, app, project, mut run) = fixture();
@@ -1350,4 +1496,18 @@ async fn github_grant_requires_the_original_writer_account_and_repository() {
         local.call("one", github::NAME, &status).await,
         Err("GH_REMOTE")
     );
+}
+
+#[tokio::test]
+async fn linked_review_keeps_a_revoked_first_test_outstanding() {
+    let (_tmp, local, linked) = linked_review_fixture(true);
+    let args = json!({"command":"node --test","cwd":linked,"checkId":"edit"});
+    let proofs = &local.reports.proofs;
+    local.app.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] = json!([]);
+    assert_eq!(
+        local.call("one", "quorum_run_command", &args).await,
+        Err("PERMISSION_REQUIRED")
+    );
+    let view = proofs.finish_review(&local.project, "", &[]).await.unwrap();
+    assert!(!view.still_allowed(&[]));
 }

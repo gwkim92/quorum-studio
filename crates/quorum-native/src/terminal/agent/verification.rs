@@ -1,5 +1,5 @@
-//! Resolve a verification request to a fixed argv. Never interpret a related
-//! repository as a test project or execute its package scripts.
+//! Resolve a verification request to a fixed argv. Linked tests additionally
+//! require a live full-access review grant for that exact checkout.
 use super::*;
 use crate::studio::classic::devtools;
 use std::os::unix::fs::MetadataExt;
@@ -37,6 +37,129 @@ pub(super) fn resolve_command_cwd(
         return Err(DENIED);
     }
     Ok(canonical)
+}
+
+pub(super) fn selects_cargo_packages(command: &str) -> bool {
+    let mut args = command.split_ascii_whitespace();
+    args.next() == Some("cargo")
+        && args.next() == Some("test")
+        && args.take_while(|&a| a != "--").any(|arg| {
+            let flag = arg.split('=').next().unwrap_or_default();
+            matches!(flag, "--workspace" | "--all" | "--package" | "--exclude")
+                || flag.starts_with('-') && !flag.starts_with("--") && flag.contains('p')
+        })
+}
+
+// A member has its own Cargo.toml but can still select its siblings. Ask
+// Cargo itself outside the Studio lock, with the test runner's isolation.
+pub(super) async fn check_cargo_workspace(
+    root: &Path,
+    stop: watch::Receiver<bool>,
+    seconds: u64,
+) -> Result<()> {
+    let command = "cargo locate-project --workspace --message-format plain";
+    let argv = command
+        .split_ascii_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let result = run_read_only_verify(
+        root,
+        command,
+        Check::Command(argv),
+        stop,
+        seconds.min(10),
+        None,
+    )
+    .await?;
+    if result["ok"] != true
+        || result["truncated"] != false
+        || result["stdout"].as_str() != root.join("Cargo.toml").to_str()
+    {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
+// The shared argv policy rejects absolute paths and traversal. Also check
+// existing path components of explicit test operands, including flag values.
+// Ordinary filters and package names need not exist on disk.
+pub(super) fn linked_test_args(root: &Path, command: &str) -> Result<()> {
+    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
+    let args = test_args(&parts).ok_or(DENIED)?;
+    // Do not let a package runner walk up to an unrelated parent project.
+    let manifest = match parts.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "npx", ..] | ["bun", "run", ..] => Some("package.json"),
+        ["cargo", ..] => Some("Cargo.toml"),
+        ["swift", ..] => Some("Package.swift"),
+        _ => None,
+    };
+    if let Some(name) = manifest {
+        let meta = root.join(name).symlink_metadata().map_err(|_| DENIED)?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(DENIED);
+        }
+    }
+    // Do not let package managers redirect a test to another workspace.
+    // After the separator these are arguments to the test script itself.
+    if matches!(parts[0], "npm" | "npx" | "pnpm" | "yarn" | "bun")
+        && args.iter().take_while(|&&arg| arg != "--").any(|arg| {
+            let flag = arg.split('=').next().unwrap_or_default();
+            matches!(
+                flag,
+                "--ws"
+                    | "--workspace"
+                    | "--workspaces"
+                    | "--workspace-root"
+                    | "--include-workspace-root"
+                    | "--recursive"
+                    | "--dir"
+                    | "--top-level"
+                    | "--filter"
+                    | "--filter-prod"
+            ) || flag.starts_with('-')
+                && !flag.starts_with("--")
+                && flag.contains(['w', 'F', 'r', 'C', 'T'])
+        })
+    {
+        return Err(DENIED);
+    }
+    let pytest = matches!(
+        parts.as_slice(),
+        ["pytest", ..] | ["python" | "python3", "-m", "pytest", ..]
+    );
+    for (index, &arg) in args.iter().enumerate() {
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        // Do not delegate to a supplied reporter module, output file or tool.
+        if matches!(key, "--test-reporter-destination" | "-exec" | "-toolexec")
+            || (key == "--test-reporter"
+                && inline.or_else(|| args.get(index + 1).copied()) != Some("tap"))
+        {
+            return Err(DENIED);
+        }
+        let path = if arg.starts_with('-') {
+            let Some(value) = inline else { continue };
+            value
+        } else if pytest {
+            arg.split_once("::").map_or(arg, |(path, _)| path)
+        } else {
+            arg
+        };
+        if !safe_test_token(path) {
+            return Err(DENIED);
+        }
+        let mut candidate = root.to_owned();
+        for part in Path::new(path).components() {
+            candidate.push(part);
+            match candidate.symlink_metadata() {
+                Ok(meta) if meta.is_dir() || meta.is_file() && meta.nlink() == 1 => (),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                _ => return Err(DENIED),
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn split_git_c(command: &str) -> Option<(&str, String)> {
@@ -339,6 +462,101 @@ pub(super) async fn static_check_argv(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[tokio::test]
+    async fn cargo_package_selection_requires_the_linked_workspace_root() {
+        for command in [
+            "cargo test --workspace",
+            "cargo test --all",
+            "cargo test -p sibling",
+            "cargo test -qpsibling",
+            "cargo test --package=sibling",
+        ] {
+            assert!(selects_cargo_packages(command), "{command}");
+        }
+        assert!(!selects_cargo_packages("cargo test --all-features"));
+        assert!(!selects_cargo_packages("cargo test -- --workspace"));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let child = root.join("member");
+        fs::create_dir_all(child.join("src")).unwrap();
+        fs::write(child.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            child.join("Cargo.toml"),
+            "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let (_tx, stop) = watch::channel(false);
+        check_cargo_workspace(&root, stop.clone(), 10)
+            .await
+            .unwrap();
+        assert_eq!(check_cargo_workspace(&child, stop, 10).await, Err(DENIED));
+        assert!(!root.join("Cargo.lock").exists());
+    }
+
+    #[test]
+    fn linked_package_tests_require_their_own_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("linked");
+        fs::create_dir(&root).unwrap();
+        for (command, name) in [("npm test", "package.json"), ("cargo test", "Cargo.toml")] {
+            let parent = tmp.path().join(name);
+            fs::write(&parent, "").unwrap();
+            assert_eq!(linked_test_args(&root, command), Err(DENIED));
+            std::os::unix::fs::symlink(&parent, root.join(name)).unwrap();
+            assert_eq!(linked_test_args(&root, command), Err(DENIED));
+            fs::remove_file(root.join(name)).unwrap();
+            fs::write(root.join(name), "").unwrap();
+            assert!(linked_test_args(&root, command).is_ok());
+        }
+    }
+
+    #[test]
+    fn linked_test_operands_do_not_follow_file_or_directory_links() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("linked");
+        fs::create_dir(&root).unwrap();
+        fs::write(tmp.path().join("outside.mjs"), "").unwrap();
+        symlink(tmp.path(), root.join("alias")).unwrap();
+        symlink(tmp.path().join("outside.mjs"), root.join("file.mjs")).unwrap();
+        fs::hard_link(tmp.path().join("outside.mjs"), root.join("hard.mjs")).unwrap();
+        fs::write(root.join("inside.mjs"), "").unwrap();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fs::write(root.join("Cargo.toml"), "").unwrap();
+        for command in [
+            "node --test --test-reporter=tap inside.mjs",
+            "npm run test:unit -- --filter abc",
+            "cargo test -p my-library module::case",
+        ] {
+            assert!(review_test(command));
+            assert!(linked_test_args(&root, command).is_ok());
+        }
+        for command in [
+            "node --test alias/outside.mjs",
+            "npm test --workspaces",
+            "npm test --workspace=sibling",
+            "npm test -wsibling",
+            "pnpm test --filter sibling",
+            "pnpm test -Fsibling",
+            "yarn test --top-level",
+            "node --test file.mjs",
+            "node --test hard.mjs",
+            "node --test --test-reporter=file.mjs",
+            "node --test --test-reporter inside.mjs",
+            "node --test --test-reporter-destination=inside.mjs",
+            "go test -exec=sh",
+            "pytest file.mjs::case",
+        ] {
+            assert!(review_test(command));
+            assert_eq!(linked_test_args(&root, command), Err(DENIED));
+        }
+    }
 
     #[test]
     fn checksum_has_exactly_one_operand_and_no_shell_or_manifest_mode() {

@@ -55,7 +55,7 @@ pub(crate) async fn verification_stamp(project: &Path) -> Result<String> {
         None
     };
     let root = project.to_owned();
-    project_read(move || {
+    let (root, mut paths, mut hash) = project_read(move || {
         let mut paths = BTreeSet::new();
         if let Some(index) = index {
             hash.update(Sha256::digest(&index));
@@ -65,7 +65,31 @@ pub(crate) async fn verification_stamp(project: &Path) -> Result<String> {
             let mut remaining = LIMIT;
             walk(root_dir, "", 0, &mut remaining, &mut paths)?;
         }
-        digest_files(&root, paths, hash)
+        Ok((root, paths, hash))
+    })
+    .await?;
+
+    // The filesystem guard limits each blocking read, not an entire tree.
+    // Keep one ordered hash and one byte budget across bounded read batches.
+    let mut remaining = MAX_TOTAL;
+    let mut skipped = BTreeSet::new();
+    while !paths.is_empty() {
+        let checkout = root.clone();
+        (paths, skipped, remaining, hash) = project_read(move || {
+            digest_batch(
+                &checkout,
+                &mut paths,
+                &mut skipped,
+                &mut remaining,
+                &mut hash,
+            )?;
+            Ok((paths, skipped, remaining, hash))
+        })
+        .await?;
+    }
+    project_read(move || {
+        hash.update(skipped_stats(&root, &skipped).ok_or(CONFLICT)?);
+        Ok(format!("{:x}", hash.finalize()))
     })
     .await
 }
@@ -83,9 +107,11 @@ fn changed_paths(
     hash: &mut Sha256,
 ) -> Result<()> {
     let mut deleted = BTreeSet::new();
+    let mut hidden_links = 0;
     for raw in index.split(|b| *b == 0).filter(|s| !s.is_empty()) {
         let row = std::str::from_utf8(raw).map_err(|_| CONFLICT)?;
-        let path = match row.split_at_checked(2).ok_or(CONFLICT)? {
+        let (status, entry) = row.split_at_checked(2).ok_or(CONFLICT)?;
+        let path = match (status, entry) {
             ("? ", path) => path,
             ("H ", entry) if entry.starts_with("100644 ") || entry.starts_with("100755 ") => {
                 continue;
@@ -104,13 +130,82 @@ fn changed_paths(
             // Unmerged, assume-unchanged and sparse entries can hide edits.
             _ => return Err(CONFLICT),
         };
-        if paths.len() >= LIMIT {
+        if paths.len() + hidden_links >= LIMIT {
             return Err(TOO_LARGE);
         }
-        paths.insert(path.to_owned());
+        if status == "? " && stamp_hidden_link(root, path, hash)? {
+            hidden_links += 1;
+        } else {
+            paths.insert(path.to_owned());
+        }
     }
     paths.retain(|path| !deleted.contains(path.as_str()));
     Ok(())
+}
+
+// Only Git's untracked entries under hidden directories can be generated
+// links. Keep ordinary files on the existing skipped-metadata path.
+fn stamp_hidden_link(root: &Path, path: &str, hash: &mut Sha256) -> Result<bool> {
+    let Some((parent, _)) = path.rsplit_once('/') else {
+        return Ok(false);
+    };
+    if !parent.split('/').any(|p| p.starts_with('.')) || source::allowed(path) {
+        return Ok(false);
+    }
+    let (dir, name) = parent_no_links(root, path)?;
+    let st = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| CONFLICT)?;
+    if SFlag::from_bits_truncate(st.st_mode) != SFlag::S_IFLNK {
+        return Ok(false);
+    }
+    if st.st_nlink != 1 || path.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
+        return Err(CONFLICT);
+    }
+    let target = nix::fcntl::readlinkat(&dir, name).map_err(|_| CONFLICT)?;
+    let destination = Path::new(&target);
+    let relative = if destination.is_absolute() {
+        destination
+            .strip_prefix(root)
+            .map_err(|_| CONFLICT)?
+            .to_owned()
+    } else {
+        Path::new(parent).join(destination)
+    };
+    check_generated_target(root, &relative)?;
+    hash.update(path.as_bytes());
+    hash.update([0]);
+    hash.update(st.st_dev.to_le_bytes());
+    hash.update(st.st_ino.to_le_bytes());
+    hash.update(st.st_mode.to_le_bytes());
+    hash.update(st.st_size.to_le_bytes());
+    hash.update(st.st_mtime.to_le_bytes());
+    hash.update(st.st_mtime_nsec.to_le_bytes());
+    hash.update(st.st_ctime.to_le_bytes());
+    hash.update(st.st_ctime_nsec.to_le_bytes());
+    hash.update(Sha256::digest(target.as_encoded_bytes()));
+    Ok(true)
+}
+
+fn check_generated_target(root: &Path, relative: &Path) -> Result<()> {
+    // Validate the entire suffix before allowing any missing component.
+    if !relative.components().all(|part| {
+        matches!(part, Component::Normal(name) if !name.as_encoded_bytes().eq_ignore_ascii_case(b".git"))
+    }) {
+        return Err(CONFLICT);
+    }
+    let name = relative.file_name().ok_or(CONFLICT)?;
+    let mut dir = Dir::open(root, directory_flags(), Mode::empty()).map_err(|_| CONFLICT)?;
+    for part in relative.parent().ok_or(CONFLICT)? {
+        match Dir::openat(&dir, part, directory_flags(), Mode::empty()) {
+            Ok(next) => dir = next,
+            Err(Errno::ENOENT) => return Ok(()),
+            Err(_) => return Err(CONFLICT),
+        }
+    }
+    match fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(stat) => check_link_entry(&stat),
+        Err(Errno::ENOENT) => Ok(()),
+        Err(_) => Err(CONFLICT),
+    }
 }
 
 // Read the link itself, never its referent. Permit leading ../ within the
@@ -137,18 +232,29 @@ fn link_stamp(root: &Path, path: &str) -> Result<[u8; 32]> {
     }
     let (dir, name) = parent_no_links(root, resolved.to_str().ok_or(CONFLICT)?)?;
     let stat = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| CONFLICT)?;
+    check_link_entry(&stat)?;
+    Ok(Sha256::digest(target.as_encoded_bytes()).into())
+}
+
+fn check_link_entry(stat: &nix::sys::stat::FileStat) -> Result<()> {
     let kind = SFlag::from_bits_truncate(stat.st_mode);
     if kind != SFlag::S_IFDIR && !(kind == SFlag::S_IFREG && stat.st_nlink == 1) {
         return Err(CONFLICT);
     }
-    Ok(Sha256::digest(target.as_encoded_bytes()).into())
+    Ok(())
 }
 
-fn digest_files(root: &Path, paths: BTreeSet<String>, mut hash: Sha256) -> Result<String> {
-    let mut remaining = MAX_TOTAL;
-    let mut skipped = BTreeSet::new();
-    for path in paths {
-        if remaining == 0 || !readable(&path) {
+fn digest_batch(
+    root: &Path,
+    paths: &mut BTreeSet<String>,
+    skipped: &mut BTreeSet<String>,
+    remaining: &mut usize,
+    hash: &mut Sha256,
+) -> Result<()> {
+    let initial = *remaining;
+    for _ in 0..1024 {
+        let Some(path) = paths.pop_first() else { break };
+        if *remaining == 0 || !readable(&path) {
             skipped.insert(path);
             continue;
         }
@@ -157,19 +263,21 @@ fn digest_files(root: &Path, paths: BTreeSet<String>, mut hash: Sha256) -> Resul
         if stat.st_nlink != 1 || SFlag::from_bits_truncate(stat.st_mode) != SFlag::S_IFREG {
             return Err(CONFLICT);
         }
-        if stat.st_size as u64 > MAX_FILE.min(remaining as u64) {
+        if stat.st_size as u64 > MAX_FILE.min(*remaining as u64) {
             skipped.insert(path);
             continue;
         }
-        let image = read_limited(&dir, name, remaining as u64)?.ok_or(CONFLICT)?;
-        remaining -= image.bytes.len();
+        let image = read_limited(&dir, name, *remaining as u64)?.ok_or(CONFLICT)?;
+        *remaining -= image.bytes.len();
         hash.update(path.as_bytes());
         hash.update([0]);
         hash.update(image.mode.to_le_bytes());
         hash.update(Sha256::digest(image.bytes));
+        if initial - *remaining >= MAX_FILE as usize {
+            break;
+        }
     }
-    hash.update(skipped_stats(root, &skipped).ok_or(CONFLICT)?);
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(())
 }
 
 fn readable(path: &str) -> bool {
@@ -397,6 +505,68 @@ mod tests {
             run(&root, &["add", "src/link"]);
             assert!(verification_stamp(&root).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn untracked_hidden_links_bind_the_link_without_reading_its_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run(&root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "output/\n").unwrap();
+        fs::create_dir(root.join("output")).unwrap();
+        let target = root.join("output/item");
+        fs::write(&target, "first").unwrap();
+        let cache = root.join(".generated/cache");
+        fs::create_dir_all(&cache).unwrap();
+        let link = cache.join("current");
+        symlink(&target, &link).unwrap();
+        symlink(root.join("output/missing/subdir"), cache.join("pending")).unwrap();
+        symlink("local", cache.join("relative")).unwrap();
+        let initial = verification_stamp(&root).await.unwrap();
+        fs::write(&target, "second").unwrap();
+        assert_eq!(initial, verification_stamp(&root).await.unwrap());
+
+        // Even replacement by a different link with the same text is visible.
+        symlink(&target, cache.join("new")).unwrap();
+        fs::rename(cache.join("new"), &link).unwrap();
+        let replaced = verification_stamp(&root).await.unwrap();
+        assert_ne!(initial, replaced);
+        fs::remove_file(&link).unwrap();
+        symlink(root.join("output"), &link).unwrap();
+        assert_ne!(replaced, verification_stamp(&root).await.unwrap());
+        run(&root, &["add", ".generated/cache/current"]);
+        assert!(verification_stamp(&root).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn hidden_links_refuse_traversal_unsafe_ancestors_and_tracked_file_replacements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run(&root, &["init", "-q"]);
+        fs::create_dir(root.join(".generated")).unwrap();
+        fs::write(root.join(".gitignore"), "output/\n").unwrap();
+        fs::create_dir(root.join("output")).unwrap();
+        let outside = root.parent().unwrap();
+        symlink(outside, root.join("output/indirect")).unwrap();
+        let link = root.join(".generated/link");
+        for target in [
+            outside.to_owned(),
+            "../output".into(),
+            root.join("missing/../output"),
+            root.join("missing/.Git/config"),
+            root.join("output/indirect"),
+            root.join("output/indirect/missing"),
+            link.clone(),
+        ] {
+            symlink(&target, &link).unwrap();
+            assert!(verification_stamp(&root).await.is_err(), "{target:?}");
+            fs::remove_file(&link).unwrap();
+        }
+        fs::write(&link, "tracked").unwrap();
+        run(&root, &["add", ".generated/link"]);
+        fs::remove_file(&link).unwrap();
+        symlink(root.join("output"), &link).unwrap();
+        assert!(verification_stamp(&root).await.is_err());
     }
 
     #[tokio::test]
