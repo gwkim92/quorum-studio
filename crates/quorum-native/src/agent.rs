@@ -2,6 +2,7 @@
 //! authorize tools on the host, and no model can change the permission grant.
 mod activity;
 mod anti_edit;
+mod codex;
 mod usage;
 use crate::Result;
 use quorum_process::child;
@@ -53,7 +54,7 @@ fn args(agent: &str, write: bool, options: &Options) -> Vec<&'static str> {
     let full = write && options.full_access;
     // Restricted Claude writers use only the host check relay for shell work.
     let tests = write && !options.workspace_only && (options.test_shell || full);
-    match agent {
+    let mut flags = match agent {
         "codex" => vec![
             "app-server",
             "--listen",
@@ -99,7 +100,11 @@ fn args(agent: &str, write: bool, options: &Options) -> Vec<&'static str> {
             "--mcp-config",
             r#"{"mcpServers":{}}"#,
         ],
+    };
+    if agent == "claude" && !options.persist {
+        flags.push("--no-session-persistence");
     }
+    flags
 }
 
 fn turn_timeout(value: Option<&str>) -> Duration {
@@ -172,6 +177,7 @@ struct Link {
     anti: anti_edit::Turn,
     claude_start: bool,
     session: Option<String>,
+    codex_archive: Option<String>,
     selected: Vec<String>,
     servers: Value,
     local_scope: Option<crate::browser::Scope>,
@@ -358,7 +364,7 @@ impl Link {
             .await
             .map_err(|_| "DISCONNECTED")
     }
-    async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
+    async fn read_message(&mut self) -> Result<Value> {
         loop {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -373,7 +379,12 @@ impl Link {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let row: Value = serde_json::from_slice(&line).map_err(|_| "INVALID_RESPONSE")?;
+            return serde_json::from_slice(&line).map_err(|_| "INVALID_RESPONSE");
+        }
+    }
+    async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
+        loop {
+            let row = self.read_message().await?;
             if self.options.classify_only
                 && ((row.get("method").is_some() && !row["id"].is_null())
                     || row["params"]["update"]["sessionUpdate"] == "tool_call"
@@ -609,8 +620,15 @@ impl Link {
                     && matches!(method, "thread/resume" | "session/load" | "session/resume")
                 {
                     let text = row["error"]["message"].as_str().unwrap_or_default();
-                    if method == "thread/resume" && text.to_ascii_lowercase().contains("archived") {
-                        return Err("THREAD_ARCHIVED");
+                    if method == "thread/resume" {
+                        // "Method not found: thread/resume" is not an expired thread.
+                        if matches!(row["error"]["code"].as_i64(), Some(-32601 | -32602)) {
+                            return Err(reason);
+                        }
+                        let message = text.to_ascii_lowercase();
+                        if message.contains("is archived") || message.contains("thread archived") {
+                            return Err("THREAD_ARCHIVED");
+                        }
                     }
                     if expired_session(text)
                         || expired_session(row["error"]["data"].as_str().unwrap_or_default())
@@ -805,32 +823,8 @@ impl Link {
                 if let Some(model) = &self.options.model {
                     params["model"] = json!(model);
                 }
-                let init = if let Some(id) = self.options.resume.clone() {
-                    let mut resume = params.clone();
-                    resume["threadId"] = json!(id);
-                    resume["excludeTurns"] = json!(true);
-                    let result = match self.rpc(2, "thread/resume", resume.clone()).await {
-                        Err("THREAD_ARCHIVED") => {
-                            self.rpc(4, "thread/unarchive", json!({"threadId":id}))
-                                .await?;
-                            self.rpc(5, "thread/resume", resume).await
-                        }
-                        other => other,
-                    };
-                    match result {
-                        Err("SESSION_UNAVAILABLE") => {
-                            params["ephemeral"] = json!(false);
-                            self.rpc(6, "thread/start", params).await?
-                        }
-                        Err("THREAD_ARCHIVED") => return Err("SESSION_UNAVAILABLE"),
-                        other => other?,
-                    }
-                } else {
-                    params["ephemeral"] = json!(!self.options.persist);
-                    self.rpc(2, "thread/start", params).await?
-                };
-                let id = identifier(&init["thread"]["id"])?;
-                usage.model(&init["model"]);
+                let (id, model) = self.codex_thread(params).await?;
+                usage.model(&model);
                 let mut input = vec![json!({"type":"text","text":prompt})];
                 input.append(&mut self.images);
                 let mut turn = json!({"threadId":id,"cwd":cwd,"input":input});
@@ -1354,6 +1348,10 @@ pub struct Options {
     pub(crate) local: Option<(String, crate::browser::Local)>,
     pub persist: bool,
     pub resume: Option<String>,
+    // Only an explicit record of host creation grants archive rights.
+    pub(crate) resume_owned: bool,
+    // Older host records require independent confirmation from Codex.
+    pub(crate) resume_legacy: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub related_workspaces: Vec<std::path::PathBuf>,
@@ -1646,6 +1644,7 @@ async fn execute_once(
         anti: Default::default(),
         claude_start: agent == "claude" && options.resume.is_some(),
         session: None,
+        codex_archive: None,
         selected: protected
             .as_ref()
             .map(|(bundle, _)| bundle.0.iter().map(|p| p.name.clone()).collect())
@@ -1686,6 +1685,7 @@ async fn execute_once(
         }=>Err("SILENT_STALL"),
     };
     let claude_start = link.claude_start;
+    link.archive_codex_thread(7).await;
     drop(link);
     guard.stop().await.map_err(|_| "CLEANUP")?;
     // A provider error row is authoritative. Stderr may contain unrelated
@@ -1951,6 +1951,7 @@ mod transport_tests {
             anti: Default::default(),
             claude_start: agent == "claude" && options.resume.is_some(),
             session: None,
+            codex_archive: None,
             selected: vec![],
             servers: json!([]),
             local_scope: None,
@@ -1969,6 +1970,7 @@ mod transport_tests {
         .await
         .expect("turn hung")
         .map(|a| a.text);
+        link.archive_codex_thread(7).await;
         drop(link);
         let _ = child.kill().await;
         let mut log = String::new();
@@ -2438,6 +2440,20 @@ read -r l; printf '%s\n' "$l" >&2; printf '%s\n' {}
         }
     }
 
+    #[test]
+    fn claude_only_persists_reusable_sessions() {
+        let flag = "--no-session-persistence";
+        for write in [false, true] {
+            assert!(args("claude", write, &Options::default()).contains(&flag));
+            assert!(!args("claude", write, &resume_options()).contains(&flag));
+            let fresh = Options {
+                persist: true,
+                ..Default::default()
+            };
+            assert!(!args("claude", write, &fresh).contains(&flag));
+        }
+    }
+
     #[tokio::test]
     async fn claude_expiry_after_init_never_replays_started_work_or_quota_errors() {
         for (event, status, expected) in [
@@ -2481,31 +2497,232 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
         assert_eq!(prompts(&requests), vec![(3, "new".into(), "질문".into())]);
     }
 
+    // One response (or a series of notifications) per request after initialization.
+    fn codex_script(replies: &[Value]) -> String {
+        let mut script = String::from("read -r l; echo '{\"id\":1,\"result\":{}}'\nread -r l\n");
+        for reply in replies {
+            script.push_str("read -r l || exit; printf '%s\\n' \"$l\" >&2\n");
+            let rows = reply
+                .as_array()
+                .map_or(std::slice::from_ref(reply), Vec::as_slice);
+            for row in rows {
+                script.push_str(&format!("printf '%s\\n' {}\n", sq(row)));
+            }
+        }
+        script
+    }
+
+    fn codex_answer(id: &str) -> Value {
+        json!([
+            {"method":"item/agentMessage/delta","params":{"threadId":id,"delta":"ok"}},
+            {"method":"turn/completed","params":{"threadId":id,"turn":{"status":"completed"}}}
+        ])
+    }
+
+    #[tokio::test]
+    async fn codex_archives_only_persistent_host_threads_and_keeps_results_on_failure() {
+        let persistent = Options {
+            persist: true,
+            ..Default::default()
+        };
+        let owned = Options {
+            resume_owned: true,
+            ..resume_options()
+        };
+        let legacy = Options {
+            resume_legacy: true,
+            ..resume_options()
+        };
+        let real = json!({"id":"old","createdAt":1700000000,"originator":"quorum"});
+        for (options, thread, archive) in [
+            (Options::default(), real.clone(), false),
+            (
+                persistent.clone(),
+                json!({"id":"old","ephemeral":true,"path":"x"}),
+                false,
+            ),
+            (persistent.clone(), json!({"id":"old"}), false),
+            (persistent, real.clone(), true),
+            (resume_options(), real.clone(), false),
+            (legacy.clone(), real.clone(), true),
+            (
+                legacy,
+                json!({"id":"old","originator":"other","path":"x"}),
+                false,
+            ),
+            (owned, real, true),
+        ] {
+            let script = codex_script(&[
+                json!({"id":2,"result":{"thread":thread}}),
+                codex_answer("old"),
+                json!({"id":7,"error":{"message":"archive failed"}}),
+            ]);
+            let (result, requests, shown) =
+                scripted_with_options("codex", false, &script, options).await;
+            assert_eq!(result.as_deref(), Ok("ok"));
+            assert_eq!(shown, ["ok"]);
+            assert_eq!(requests.len(), if archive { 3 } else { 2 });
+            if archive {
+                assert_eq!(requests[2]["method"], "thread/archive");
+                assert_eq!(requests[2]["params"]["threadId"], "old");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_restores_an_archived_legacy_thread_only_with_matching_origin_and_id() {
+        for (thread, verified) in [
+            (json!({"id":"old","originator":"quorum"}), true),
+            (json!({"id":"other","originator":"quorum"}), false),
+            (json!({"id":"old","originator":"quorum-other"}), false),
+            (json!({"id":"old"}), false),
+        ] {
+            let script = codex_script(&[
+                json!({"id":2,"error":{"code":-32600,"message":"session old is archived"}}),
+                json!({"id":9,"result":{"thread":thread}}),
+                json!({"id":4,"result":{}}),
+                json!({"id":5,"result":{"thread":{"id":"old"}}}),
+                codex_answer("old"),
+                json!({"id":7,"result":{}}),
+            ]);
+            let options = Options {
+                resume_legacy: true,
+                ..resume_options()
+            };
+            let (result, requests, _) =
+                scripted_with_options("codex", false, &script, options).await;
+            assert_eq!(requests[1]["method"], "thread/read");
+            assert_eq!(
+                requests[1]["params"],
+                json!({"threadId":"old","includeTurns":false})
+            );
+            if verified {
+                assert_eq!(result.as_deref(), Ok("ok"));
+                assert_eq!(requests[2]["method"], "thread/unarchive");
+                assert_eq!(requests[3]["method"], "thread/resume");
+                assert_eq!(requests[4]["method"], "turn/start");
+                assert_eq!(requests[5]["method"], "thread/archive");
+                assert!(requests.iter().all(|r| r["params"]["threadId"] == "old"));
+            } else {
+                assert_eq!(result, Err("SESSION_UNAVAILABLE"));
+                assert_eq!(requests.len(), 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_cleanup_is_bounded_and_does_not_answer_late_approvals() {
+        let mut script = codex_script(&[
+            json!({"id":2,"result":{"thread":{"id":"new","path":"rollout.jsonl"}}}),
+            json!({"method":"turn/completed","params":{"threadId":"new","turn":{"status":"interrupted"}}}),
+            json!({"method":"item/commandExecution/requestApproval","id":7,"params":{"threadId":"new"}}),
+        ]);
+        // Simulate an app-server that never acknowledges the archive.
+        script.push_str("read -r l && printf '%s\\n' \"$l\" >&2\n");
+        let options = Options {
+            persist: true,
+            ..Default::default()
+        };
+        let (result, requests, _) = timeout(
+            Duration::from_secs(5),
+            scripted_with_options("codex", false, &script, options),
+        )
+        .await
+        .expect("archive stalled cleanup");
+        assert_eq!(result, Err("INCOMPLETE"));
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2]["method"], "thread/archive");
+    }
+
+    #[tokio::test]
+    async fn codex_never_claims_a_changed_resume_id_or_reused_import_id() {
+        for replies in [
+            vec![json!({"id":2,"result":{"thread":{"id":"other","path":"x"}}})],
+            vec![
+                json!({"id":2,"error":{"message":"no rollout found for thread"}}),
+                json!({"id":6,"result":{"thread":{"id":"old","path":"x"}}}),
+            ],
+        ] {
+            let (result, requests, _) =
+                scripted_with_options("codex", false, &codex_script(&replies), resume_options())
+                    .await;
+            assert_eq!(result, Err("INVALID_RESPONSE"));
+            assert_eq!(requests.len(), replies.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_leaves_archived_imports_and_unsupported_resumes_alone() {
+        for (code, message, reason) in [
+            (
+                -32600,
+                "session old is archived. Run `codex unarchive old` to unarchive it first.",
+                "SESSION_UNAVAILABLE",
+            ),
+            (-32601, "thread/resume method not found", "PROVIDER_ERROR"),
+        ] {
+            let script = codex_script(&[
+                json!({"id":2,"error":{"code":code,"message":message}}),
+                json!({"id":4,"error":{"message":"unexpected unarchive"}}),
+            ]);
+            let (result, requests, _) =
+                scripted_with_options("codex", false, &script, resume_options()).await;
+            assert_eq!(result, Err(reason));
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0]["method"], "thread/resume");
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_unarchive_errors_never_start_a_turn_or_hide_the_original_error() {
+        let archived = json!({"id":2,"error":{"message":"thread archived"}});
+        let denied = json!({"id":4,"error":{"message":"access denied"}});
+        let restored = json!({"id":4,"result":{"thread":{"id":"old"}}});
+        let failed = json!({"id":5,"error":{"message":"access denied"}});
+        let ack = json!({"id":7,"result":{}});
+        for (replies, rearchive) in [
+            (vec![archived.clone(), denied, ack.clone()], false),
+            (vec![archived, restored, failed, ack], true),
+        ] {
+            let options = Options {
+                resume_owned: true,
+                ..resume_options()
+            };
+            let (result, requests, _) =
+                scripted_with_options("codex", false, &codex_script(&replies), options).await;
+            assert_eq!(result, Err("PROVIDER_ERROR"));
+            assert_eq!(requests.len(), if rearchive { 4 } else { 2 });
+            assert!(requests.iter().all(|r| r["method"] != "turn/start"));
+            if rearchive {
+                assert_eq!(requests[3]["method"], "thread/archive");
+                assert_eq!(requests[3]["params"]["threadId"], "old");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn codex_recovers_only_failed_resume_and_sends_one_prompt() {
         for archived in [false, true] {
-            let mut script =
-                String::from("read -r l; echo '{\"id\":1,\"result\":{}}'\nread -r l\n");
-            let mut send = |row: Value| {
-                script.push_str(&format!(
-                    "read -r l; printf '%s\\n' \"$l\" >&2; printf '%s\\n' {}\n",
-                    sq(row)
-                ))
-            };
-            let id = if archived {
-                send(json!({"id":2,"error":{"message":"thread is archived"}}));
-                send(json!({"id":4,"result":{}}));
-                send(json!({"id":5,"result":{"thread":{"id":"old"}}}));
-                "old"
+            let id = if archived { "old" } else { "new" };
+            let mut replies = if archived {
+                vec![
+                    json!({"id":2,"error":{"message":"thread is archived"}}),
+                    json!({"id":4,"result":{}}),
+                    json!({"id":5,"result":{"thread":{"id":id,"path":"rollout.jsonl"}}}),
+                ]
             } else {
-                send(json!({"id":2,"error":{"message":"no rollout found for thread"}}));
-                send(json!({"id":6,"result":{"thread":{"id":"new"}}}));
-                "new"
+                vec![
+                    json!({"id":2,"error":{"message":"no rollout found for thread"}}),
+                    json!({"id":6,"result":{"thread":{"id":id,"createdAt":1700000000}}}),
+                ]
             };
-            send(json!({"method":"item/agentMessage/delta","params":{"threadId":id,"delta":"ok"}}));
-            script.push_str(&format!("printf '%s\\n' {}\n",sq(json!({"method":"turn/completed","params":{"threadId":id,"turn":{"status":"completed"}}}))));
+            replies.extend([codex_answer(id), json!({"id":7,"result":{}})]);
+            let options = Options {
+                resume_owned: archived,
+                ..resume_options()
+            };
             let (result, requests, _) =
-                scripted_with_options("codex", false, &script, resume_options()).await;
+                scripted_with_options("codex", false, &codex_script(&replies), options).await;
             assert_eq!(result.as_deref(), Ok("ok"));
             let methods: Vec<_> = requests
                 .iter()
@@ -2518,19 +2735,30 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
                         "thread/resume",
                         "thread/unarchive",
                         "thread/resume",
-                        "turn/start"
+                        "turn/start",
+                        "thread/archive"
                     ]
                 );
                 assert_eq!(requests[1]["params"]["threadId"], "old");
             } else {
-                assert_eq!(methods, ["thread/resume", "thread/start", "turn/start"]);
+                assert_eq!(
+                    methods,
+                    [
+                        "thread/resume",
+                        "thread/start",
+                        "turn/start",
+                        "thread/archive"
+                    ]
+                );
                 assert!(requests[1]["params"]["threadId"].is_null());
+                assert_eq!(requests[1]["params"]["ephemeral"], false);
             }
             assert_eq!(
-                requests[requests.len() - 2]["params"]["sandbox"],
+                requests[requests.len() - 3]["params"]["sandbox"],
                 "read-only"
             );
-            assert_eq!(requests.last().unwrap()["params"]["threadId"], id);
+            assert_eq!(requests[requests.len() - 2]["params"]["threadId"], id);
+            assert_eq!(requests.last().unwrap()["params"], json!({"threadId":id}));
         }
     }
 
