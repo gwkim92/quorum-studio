@@ -10,9 +10,9 @@ test('discoverSiblingRepos, validateRelatedWorkspace, and effectiveRelatedWorksp
   const raw = mkdtempSync(join(tmpdir(), 'quorum-related-'));
   t.after(() => rmSync(raw, { recursive: true, force: true }));
   const home = realpathSync(raw);
-  const wsGroup = join(home, 'beatoz');
-  const primary = join(wsGroup, 'beatoz-cpg');
-  const siblingGit = join(wsGroup, 'blink-terraform');
+  const wsGroup = join(home, 'example-team');
+  const primary = join(wsGroup, 'primary-app');
+  const siblingGit = join(wsGroup, 'sibling-infra');
   const siblingPlain = join(wsGroup, 'notes-only');
   const siblingHidden = join(wsGroup, '.hidden-repo');
   const sshDir = join(home, '.ssh');
@@ -30,7 +30,7 @@ test('discoverSiblingRepos, validateRelatedWorkspace, and effectiveRelatedWorksp
   assert.deepEqual(discoverSiblingRepos(docsProj, home), []);
 
   assert.equal(validateRelatedWorkspace(siblingGit, primary, home), siblingGit);
-  for (const bad of [primary, wsGroup, home, sshDir, '/etc', '../blink-terraform']) {
+  for (const bad of [primary, wsGroup, home, sshDir, '/etc', '../sibling-infra']) {
     assert.equal(validateRelatedWorkspace(bad, primary, home), null, String(bad));
   }
 
@@ -43,7 +43,7 @@ test('discoverSiblingRepos, validateRelatedWorkspace, and effectiveRelatedWorksp
   assert.deepEqual(effectiveRelatedWorkspaces(room, home), [siblingPlain, siblingGit]);
   assert.deepEqual(effectiveRelatedWorkspaces({ ...room, allowSiblingRepos: false }, home), [siblingPlain]);
 
-  assert.equal(await isAllowedAntiEditPath(primary, join(siblingGit, 'envs/ckyc.tf'), { full: false, relatedWorkspaces: [siblingGit] }), true);
+  assert.equal(await isAllowedAntiEditPath(primary, join(siblingGit, 'envs/main.tf'), { full: false, relatedWorkspaces: [siblingGit] }), true);
   assert.equal(await isAllowedAntiEditPath(primary, join(siblingGit, '.git/config'), { full: false, relatedWorkspaces: [siblingGit] }), false);
 
   // Discovery does not truncate at 12 when a group folder holds more sibling repos.

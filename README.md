@@ -268,6 +268,28 @@ loopback HTTP, public assets, SSE, CLI execution, workflow decisions and storage
 Node handles authentication and application routes over a private Unix socket.
 This server can use real accounts and write to the selected project.
 
+Run `npm run rust:space` to inspect the default debug and release directories
+of registered Git worktrees. The [Cargo development profile](https://doc.rust-lang.org/cargo/reference/profiles.html#dev)
+keeps line information and disables incremental compilation for builds and tests.
+For an interactive debugging session, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
+
+`npm run build:rust` and the `npm run test:rust` commands check free space
+before and after execution and decline to start below 2 GiB. In linked worktrees
+the test commands share a fresh temporary Cargo target for the run and remove
+it on success or failure. The primary checkout keeps its cache. An explicit
+`CARGO_TARGET_DIR` or a custom target path in Cargo configuration stays under
+your control. Direct Cargo commands use the profile without the npm checks.
+
+When a checkout is idle, inspect `cargo clean --profile dev --target-dir target --dry-run -v`
+before removing its debug artifacts. Omit `--dry-run -v` only after confirming
+the paths are disposable. Keep release binaries, review records and data
+directories separate from the debug cache.
+
+Keep live data, exports and backups outside the repository. The example paths
+below are ignored by Git. In a checkout, `npm run check` also flags files
+tracked despite the project's ignore rules. Check the staged diff and Git
+author email before publishing. Ignore rules do not change commit history.
+
 For read-only session browsing, backup and recovery, the [standalone Rust
 tool](crates/quorum-native) runs without Node.js. Install it with
 `cargo install --locked --path crates/quorum-native` and run

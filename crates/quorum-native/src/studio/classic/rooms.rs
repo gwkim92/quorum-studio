@@ -4069,8 +4069,8 @@ mod tests {
     fn related_and_sibling_workspaces_enforce_home_and_parent_boundaries() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        let ws_group = home.join("beatoz");
-        let primary = ws_group.join("beatoz-cpg");
+        let ws_group = home.join("example-team");
+        let primary = ws_group.join("primary-app");
         let sibling_git = ws_group.join("sibling-infra");
         let sibling_plain = ws_group.join("notes-only");
         let sibling_hidden = ws_group.join(".hidden-repo");

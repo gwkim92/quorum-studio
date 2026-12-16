@@ -1,11 +1,19 @@
 // Run from a checkout or an unpacked source candidate. Never address a running app.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+// Ignore rules do not protect an already tracked file, or one added with -f.
+// Use the repository's rules, never a user's global excludes. Source archives
+// don't have an index and must remain testable without Git.
+if (existsSync(join(root, '.git'))) {
+  const ignored = execFileSync('git', ['ls-files', '-ci', '-z', '--exclude-from=.gitignore'], { cwd: root });
+  assert.equal(ignored.length, 0,
+    'Git tracks ignored files. Check git ls-files -ci --exclude-from=.gitignore before publishing.');
+}
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
 const entry = lock.packages[''];

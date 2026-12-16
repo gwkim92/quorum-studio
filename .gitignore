@@ -1,4 +1,23 @@
 .data/
+# Native host, import and recovery examples in README and docs/rust-migration.md
+/native-data/
+/new-data/
+/recovered/
+/restored-data/
+/backup.json
+/copy.json
+/export/
+**/backups/rooms-*.json
+native-media/
+native-rooms.json
+host.json
+host.pid
+rooms.json
+rooms.*.json
+local-auth.json
+local-cli.json
+quorum.sqlite
+quorum.sqlite-*
 .tools/
 .claude/
 .env
