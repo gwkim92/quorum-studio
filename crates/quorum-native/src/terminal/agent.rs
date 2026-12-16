@@ -1116,7 +1116,6 @@ impl Terminal {
             .await;
             let environment = test
                 .as_ref()
-                .filter(|t| t.cases)
                 .and_then(|t| t.database.as_ref())
                 .map(database::Database::environment);
             if let Some(db) = test.and_then(|run| run.database) {
@@ -1125,7 +1124,9 @@ impl Terminal {
             let mut result = executed?;
             ensure_current()?;
             if let Some(environment) = environment {
-                if result["_testExecution"]["cases"].is_object() {
+                // Comparisons across repairs also use named reports without
+                // a Node location stream. Keep the private DB scope bound.
+                if result["_testExecution"].is_object() {
                     result["_testExecution"]["environment"] = json!(environment);
                 }
             }

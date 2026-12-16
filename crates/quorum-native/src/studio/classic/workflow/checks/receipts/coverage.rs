@@ -103,6 +103,19 @@ pub(super) struct Coverage {
 }
 
 impl Coverage {
+    pub(super) fn needs_supplement(&self, check: &str, cwd: &str) -> bool {
+        self.samples.iter().any(|s| {
+            s.suite.check == check
+                && s.suite.cwd == cwd
+                && s.skipped.iter().any(|case| {
+                    !self
+                        .samples
+                        .iter()
+                        .any(|other| s.same_target(other) && other.passed.contains(case))
+                })
+        })
+    }
+
     // A more recent failure supersedes the same case even if an earlier
     // green run used a different command. Keep the original cardinality and
     // require a new pass before the old sample can contribute again.
@@ -210,6 +223,7 @@ impl Coverage {
                     id: latest.id.clone(),
                     suite: latest.suite.clone(),
                     discharged: true,
+                    completed: None,
                     recovered: true,
                 });
             }

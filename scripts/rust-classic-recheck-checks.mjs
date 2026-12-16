@@ -98,8 +98,7 @@ async function provider({scenario, command, other, linked, discovery, testDataba
               : command+': reconciles receipt skipped'},
         ]});
       }
-      // Use the host's correction, including the working directory. The
-      // negative case deliberately runs the same green suite in the primary.
+      // The negative case requests the same suite in the primary checkout.
       for (const {check,command,cwd} of correction.pending) log('pending',{check,command,cwd});
       const [{check,command:retry,cwd}] = correction.pending;
       const result = await run({command:retry,checkId:check,cwd:scenario === 'wrong-root' ? '.' : cwd,testDatabase});
@@ -136,8 +135,10 @@ async function provider({scenario, command, other, linked, discovery, testDataba
       fs.writeFileSync(marker,'');
       while (fs.existsSync(marker)) await require('node:timers/promises').setTimeout(20);
     }
+    if (scenario === 'broad') await run({command:'node --test',checkId:'execute'});
     const input = {command:scenario === 'other' ? other : command,checkId:'execute',testDatabase};
     const result = await run(input);
+    if (scenario === 'duplicate') await run(input);
     // Even the negative cases claim PASS. Only actual matching proof can clear
     // the first skip, including when the command itself returned success.
     const evidence = scenario === 'mixed'
@@ -340,7 +341,7 @@ test('separate binaries',{skip:!active},async t=>{
     mkdirSync(join(root,'tests'),{recursive:true});
     writeFileSync(join(root,'ledger.mjs'),'const base = 1;\n'+(root === linked ? 'export const total = base + 1;\n' : ''));
     writeFileSync(join(root,'tests','sample.test.mjs'),source);
-    if (scenario === 'other') writeFileSync(join(root,'tests','other.test.mjs'),source);
+    if (['other','broad'].includes(scenario)) writeFileSync(join(root,'tests','other.test.mjs'),source);
     if (discovery || migration || coverage) {
       writeFileSync(join(root,'.npmrc'),'offline=true\nupdate-notifier=false\n');
       const scripts = coverage ? {test:'node --test tests/sample.test.mjs'} : migration ? {'db:migrate':'node tests/migrate.mjs'} : {test:'node tests/list.mjs'};
@@ -401,8 +402,20 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
   assert.deepEqual(rows('grant'),Array(reviews).fill({readOnly:true,required:['command'],checkId:'string'}));
   assert.deepEqual(room.tasks.map(task => [task.status,task.attempts]),[['done',1]]);
   const results = rows('results');
+  // Match the denial at the attempted call, then check only executed commands.
+  if (['wrong-root','other','broad'].includes(scenario)) {
+    const index = scenario === 'wrong-root' ? 0 : 1;
+    assert.deepEqual(results.splice(index,1),[{error:'PERMISSION_REQUIRED'}]);
+  }
   assert.deepEqual(results.flatMap(r => r.error ?? []),[]);
-  const passed = Boolean(coverage || discovery || testDatabase || ['declared','linked','recheck','mixed'].includes(scenario));
+  if (scenario === 'duplicate') {
+    const cached = results.pop();
+    assert.equal(cached.reused,true);
+    assert.equal(cached.verification.id,results.at(-1).verification.id);
+    assert.equal(cached.verification.complete,true);
+    assert.equal(cached.stdout,undefined);
+  }
+  const passed = Boolean(coverage || discovery || testDatabase || ['declared','linked','recheck','mixed','broad','duplicate'].includes(scenario));
   assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
   if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
   assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
@@ -418,11 +431,15 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
     return;
   }
   if (linked) {
-    const cwd = passed ? linked : workspace;
     assert.deepEqual(room.effectiveRelatedWorkspaces,[linked]);
     assert.deepEqual(rows('pending'),[{check:'execute',command,cwd:linked}]);
-    assert.equal(readFileSync(join(home,'attempts'),'utf8'),cwd);
-    assert.deepEqual(results.map(r => [r.command,r.cwd,r.exitCode,r.verification?.complete]),[[command,cwd,0,true]]);
+    if (scenario === 'wrong-root') {
+      assert.equal(results.length,0);
+      assert.ok(!existsSync(join(home,'attempts')),'Neither checkout should have run the suite');
+      return;
+    }
+    assert.equal(readFileSync(join(home,'attempts'),'utf8'),linked);
+    assert.deepEqual(results.map(r => [r.command,r.cwd,r.exitCode,r.verification?.complete]),[[command,linked,0,true]]);
     counts(results[0],2,0);
     return;
   }
@@ -439,9 +456,10 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
     assert.deepEqual(JSON.parse(list.stdout.trim().split('\n').at(-1)),['sample.test.mjs']);
     assert.deepEqual(rows('pending'),[{check:'execute',command}]);
   }
-  assert.equal(readFileSync(join(home,'attempts'),'utf8'),'xx');
-  assert.deepEqual(results.map(r => [r.command,r.exitCode]),[[command,0],[scenario === 'other' ? other : command,0]]);
-  if (scenario === 'recheck') assert.deepEqual(results.map(r => r.cwd),[workspace,workspace]);
+  const launches = scenario === 'other' ? 1 : 2;
+  assert.equal(readFileSync(join(home,'attempts'),'utf8'),'x'.repeat(launches));
+  assert.deepEqual(results.map(r => [r.command,r.exitCode]),Array(launches).fill([command,0]));
+  if (['recheck','broad'].includes(scenario)) assert.deepEqual(results.map(r => r.cwd),[workspace,workspace]);
   const [initial,recheck] = results;
   assert.match(initial.stdout,/ok 2 - reconciles receipt # SKIP/u);
   function counts({verification},passed,skipped) {
@@ -450,6 +468,7 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
     assert.ok(!JSON.stringify(room).includes(verification.id));
   }
   counts(initial,1,1);
+  if (scenario === 'other') return;
   if (scenario === 'empty') assert.match(recheck.stdout,/^# tests 0$/mu);
   else {
     if (scenario === 'persistent') assert.match(recheck.stdout,/ok 2 - reconciles receipt # SKIP/u);
@@ -502,13 +521,15 @@ async function submit(classic,workspace,home,scenario,linked) {
 
 for (const [scenario,description] of Object.entries({
   linked:'an omitted linked repository test runs once in the approved checkout without repeating edits',
-  'wrong-root':'a passing primary suite cannot clear the same command in a linked repository',
+  'wrong-root':'the primary suite cannot start in place of a pending linked repository test',
   declared:'executes the omitted syntax check once without repeating the independent project gate',
   recheck:'one new read-only review clears a skipped test with explicit project cwd',
   list:'npm test discovery grants no receipt and only the skipped test is rechecked',
   mixed:'same-turn proof clears an initial skip mentioned in passing evidence',
   persistent:'a second zero-exit skip stays blocked without another review',
-  other:'another green command with the same test names cannot clear a skip',
+  other:'another command with the same test names cannot start in place of a skipped test',
+  duplicate:'an identical successful correction is reused without another process or writer',
+  broad:'a denied full suite leaves the narrow retry available without repeating edits',
   stale:'a passing test cannot validate a report citing the earlier skipped receipt',
   changed:'a green replay on edited sources cannot clear a skip',
   renamed:'a replacement test with the same totals cannot clear a skip',

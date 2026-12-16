@@ -2,6 +2,7 @@ use super::*;
 
 fn primary(check: &str) -> Target {
     Target {
+        request: None,
         check: check.to_owned(),
         cwd: String::new(),
     }
@@ -942,6 +943,7 @@ async fn tap_coverage_stays_with_its_check_checkout_and_revision() {
         let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
         proofs.linked_roots.push(other.clone());
         let target = Target {
+            request: None,
             check: check.into(),
             cwd: cwd.into(),
         };
@@ -1281,7 +1283,10 @@ fn prompt_keeps_feedback_and_shows_only_the_current_obligations_once() {
     run["steps"][3]["reviewFeedback"]["findings"] = json!([{"evidence":"still important"}]);
     let saved = run.clone();
     let prompt = review_prompt(&run, &run["steps"][4]);
-    assert_eq!(prompt.matches("\"command\":\"npm test\"").count(), 6);
+    assert_eq!(prompt.matches("\"command\":\"npm test\"").count(), 1);
+    for count in [1, 3, 4, 6, 7, 9] {
+        assert!(prompt.contains(&format!("total:{count}")));
+    }
     assert!(prompt.contains("still important"));
     assert_eq!(run, saved);
 }
@@ -1295,4 +1300,254 @@ fn an_overflow_of_distinct_expectations_is_still_rejected() {
     run["steps"][2]["pendingVerification"] = json!(queue);
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
     assert!(proofs.state.lock().unwrap().invalid);
+}
+
+#[test]
+fn evidence_correction_executes_only_missing_proof_and_preserves_failures_for_repair() {
+    let mut run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let mut reply = report();
+    let failing = "npm test";
+    let root = Path::new("/project");
+    reply["checks"][0] = json!({"id":"A","status":"failed","basis":"command","evidence":"case A"});
+    reply["checks"][1] = json!({"id":"B","status":"passed","basis":"command","evidence":"scope B"});
+    reply["verdict"] = json!("FIX");
+    record(
+        &proofs,
+        "A",
+        failing,
+        "rev1",
+        json!({"format":"tap","failed":["a"]}),
+    );
+    let ReviewOutcome::Correct(mut correction) = evaluate(&run, &proofs, "rev1", &reply) else {
+        panic!("expected proof correction")
+    };
+    assert_eq!(correction["issue"], "insufficient_evidence");
+    assert_eq!(correction["checkIds"], json!(["B"]));
+    correction["runId"] = run["id"].clone();
+    let step = &mut run["steps"][2];
+    step["reviewCorrection"] = correction;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    assert_eq!(retry.ids, ["B"]);
+    let prompt = review_prompt(&run, &run["steps"][2]);
+    assert!(!prompt.contains(failing), "{prompt}");
+    for args in [
+        json!({"command":failing,"checkId":"A"}),
+        json!({"command":failing}),
+        json!({"command":failing,"checkId":"B"}),
+        json!({"command":"cargo build","checkId":"A"}),
+    ] {
+        assert!(retry.target(&args, root).is_err(), "{args}");
+    }
+    assert!(
+        retry
+            .target(&json!({"command":"git status --short"}), root)
+            .unwrap()
+            .is_none()
+    );
+    let args = json!({"command":TYPECHECK,"checkId":"B"});
+    assert!(retry.target(&args, root).unwrap().is_some());
+    let fresh = record(&retry, "B", TYPECHECK, "rev1", json!({"format":"command"}));
+    reply["checks"][1]["verificationId"] = fresh["id"].clone();
+    let ReviewOutcome::Fix(fix) = evaluate(&run, &retry, "rev1", &reply) else {
+        panic!("do not lose a verified failure while correcting a different ID")
+    };
+    assert_eq!(
+        fix["pendingVerification"],
+        run["steps"][2]["reviewCorrection"]["pending"]
+    );
+    assert!(matches!(
+        evaluate(&run, &retry, "rev2", &reply),
+        ReviewOutcome::Blocked
+    ));
+    run["id"] = json!("fresh");
+    let next = ReviewProofs::new(&run, &run["steps"][2]);
+    assert_eq!(next.ids, ["A", "B"]);
+    assert!(!next.state.lock().unwrap().failed("A"));
+}
+
+#[test]
+fn recheck_limits_commands_without_narrowing_the_review_contract() {
+    let mut run = run();
+    let original = ReviewProofs::new(&run, &run["steps"][2]);
+    let retry = schedule(&mut run, &original, &report());
+    let root = Path::new("/project");
+    assert_eq!(retry.ids, ["B"]);
+    assert_eq!(review_ids(&run, &run["steps"][2]), ["A", "B"]);
+    for command in ["npm test", " make test ", "sha256sum secret", "cargo build"] {
+        assert!(
+            retry.target(&json!({"command":command}), root).is_err(),
+            "{command}"
+        );
+    }
+    assert!(
+        retry
+            .target(&json!({"command":TYPECHECK,"checkId":"A"}), root)
+            .is_err()
+    );
+    assert!(
+        retry
+            .target(&json!({"command":TYPECHECK}), root)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        retry
+            .target(&json!({"command":TYPECHECK,"cwd":"subdir"}), root)
+            .is_err()
+    );
+}
+
+#[test]
+fn fresh_failure_on_the_requested_recheck_can_reach_repair_but_unavailability_cannot() {
+    for (cmd, exit, expected) in [
+        (TYPECHECK, 1, true),
+        (TYPECHECK, 127, false),
+        ("npm run lint", 1, false),
+    ] {
+        let mut run = run();
+        let mut reply = report();
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let retry = schedule(&mut run, &proofs, &reply);
+        let mut result = json!({"command":cmd,"ok":false,"exitCode":exit,"truncated":false});
+        retry
+            .record(
+                primary("B"),
+                Some("rev1".into()),
+                Some("rev1".into()),
+                &mut result,
+                json!({"format":"command"}),
+            )
+            .unwrap();
+        reply["verdict"] = json!("FIX");
+        reply["checks"][1] =
+            json!({"id":"B","status":"failed","basis":"command","evidence":"src/api:12"});
+        assert_eq!(
+            matches!(evaluate(&run,&retry,"rev1",&reply),ReviewOutcome::Fix(detail)
+            if detail["pendingVerification"][0]["command"]==TYPECHECK),
+            expected,
+            "{cmd}, {exit}"
+        );
+        assert!(matches!(
+            evaluate(&run, &retry, "rev2", &reply),
+            ReviewOutcome::Blocked
+        ));
+        reply["checks"][0]["status"] = json!("failed");
+        assert!(matches!(
+            evaluate(&run, &retry, "rev1", &reply),
+            ReviewOutcome::Blocked
+        ));
+    }
+}
+
+#[test]
+fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
+    let mut run = run();
+    let mut reply = report();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let command = "npm test";
+    record(
+        &proofs,
+        "B",
+        command,
+        "rev1",
+        json!({"format":"tap","passed":["abc"]}),
+    );
+    pass(&mut reply, &json!({"id":"not-the-live-id"}));
+    reply["checks"][1]["basis"] = json!("command");
+    let ReviewOutcome::Correct(mut detail) = evaluate(&run, &proofs, "rev1", &reply) else {
+        panic!()
+    };
+    assert_eq!(detail["issue"], "insufficient_evidence");
+    assert_eq!(detail["pending"][0]["command"], command);
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    assert!(
+        retry
+            .target(
+                &json!({"command":"sha256sum package.json","checkId":"B"}),
+                Path::new("/project")
+            )
+            .is_err()
+    );
+    let unrelated = record(&retry, "B", TYPECHECK, "rev1", json!({"format":"command"}));
+    pass(&mut reply, &unrelated);
+    assert!(!matches!(
+        evaluate(&run, &retry, "rev1", &reply),
+        ReviewOutcome::Pass
+    ));
+    let mut fix = reply.clone();
+    fix["verdict"] = json!("FIX");
+    fix["checks"][1] = json!({"id":"B","basis":"command","status":"failed","evidence":"case abc"});
+    record(
+        &retry,
+        "B",
+        command,
+        "rev1",
+        json!({"format":"tap","failed":["abc"]}),
+    );
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &fix),
+        ReviewOutcome::Fix(_)
+    ));
+    let green = record(
+        &retry,
+        "B",
+        command,
+        "rev1",
+        json!({"format":"tap","passed":["abc"]}),
+    );
+    pass(&mut reply, &green);
+    assert!(matches!(
+        evaluate(&run, &retry, "rev1", &reply),
+        ReviewOutcome::Pass
+    ));
+}
+
+#[test]
+fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
+    let mut run = run();
+    run["automatic"] = json!(true);
+    run["requiresEdit"] = json!(true);
+    let command = "node --test tests/one.test.js";
+    let root = Path::new("/project");
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!(command);
+    let initial = ReviewProofs::new(&run, &run["steps"][2]);
+    assert!(initial.needs_cases(&primary("B"), command));
+    assert!(!initial.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+    let ReviewOutcome::Correct(mut detail) = evaluate(&run, &initial, "rev1", &report) else {
+        panic!()
+    };
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let args = json!({"command":command,"checkId":"B"});
+    let target = retry.target(&args, root).unwrap().unwrap();
+    let mut result = json!({"command":command,"ok":true,"exitCode":0,"stdout":"private"});
+    retry
+        .record(
+            target.clone(),
+            Some("rev1".into()),
+            Some("rev1".into()),
+            &mut result,
+            json!({"format":"tap","passed":["one"]}),
+        )
+        .unwrap();
+    let cached = retry.reused(&target, Some("rev1"), root).unwrap();
+    assert_eq!(cached["verification"]["id"], result["verification"]["id"]);
+    assert!(!cached.to_string().contains("private"));
+    assert!(retry.reused(&target, Some("rev2"), root).is_none());
+    for extra in [json!({"caseCoverage":true}), json!({"testDatabase":{}})] {
+        let mut changed = args.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let other = retry.target(&changed, root).unwrap().unwrap();
+        assert!(retry.reused(&other, Some("rev1"), root).is_none());
+    }
+    retry.unexecuted(target.clone(), &args).unwrap();
+    assert!(retry.reused(&target, Some("rev1"), root).is_none());
 }

@@ -628,6 +628,15 @@ impl Gate {
             let review_shell = step["role"] == "review"
                 && step["write"] == false
                 && workflow::review_shell_access(r, step, &s.project);
+            // Provider commands have no check ID or receipt. During a targeted
+            // correction only Git inspection can bypass the managed runner.
+            if shell
+                && review_shell
+                && workflow::targeted_review(n, step)
+                && !(tool.starts_with("git ") && crate::terminal::is_read_only_verify_command(tool))
+            {
+                return Err("WORKSPACE_COMMAND_BLOCKED");
+            }
             if shell
                 && !opens_browser(tool)
                 && (access.0
@@ -815,6 +824,43 @@ mod tests {
         assert!(!gate.permits_command(&json!({"cwd": outside})));
         assert!(!gate.permits_related_read(&extra));
         assert!(!gate.permits_related_read(&outside));
+    }
+
+    #[tokio::test]
+    async fn targeted_review_requires_managed_checks_but_keeps_git_inspection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let gate = Gate::test_related_workspace(&root, &root.join("extra"), false);
+        {
+            let mut s = gate.shared.lock().unwrap();
+            let run = &mut s.data["rooms"][0]["nativeRun"];
+            run["requiresEdit"] = json!(true);
+            run["steps"][0]["stepId"] = json!("review");
+        }
+        let ask = |cmd| gate.ask("명령 실행", cmd, true);
+        assert_eq!(ask("npm test").await, Ok(true));
+        for issue in ["recheck", "insufficient_evidence"] {
+            gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"] =
+                json!({"runId":"run","issue":issue,"checkIds":["review"]});
+            assert_eq!(ask("git status --short").await, Ok(true));
+            for cmd in [
+                "npm test",
+                "cargo build",
+                "npm run typecheck",
+                "node --test tests/example.js",
+                "git status && npm test",
+            ] {
+                assert_eq!(
+                    timeout(Duration::from_secs(1), ask(cmd)).await.unwrap(),
+                    Err("WORKSPACE_COMMAND_BLOCKED"),
+                    "{issue}: {cmd}"
+                );
+            }
+            assert!(gate.shared.lock().unwrap().tool_access.pending.is_empty());
+        }
+        gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"]
+            ["runId"] = json!("previous");
+        assert_eq!(ask("cargo build").await, Ok(true));
     }
 
     #[test]

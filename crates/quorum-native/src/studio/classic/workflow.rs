@@ -44,7 +44,7 @@ use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
     ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks, quality_repair,
-    review_diff, review_prompt, verified_outcome,
+    review_diff, review_prompt, targeted_review, verified_outcome,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome};

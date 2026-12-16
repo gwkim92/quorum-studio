@@ -202,7 +202,9 @@ impl Local {
         if self.memory {
             prompt.push_str("\n이 방에서 확정한 결정이나 제약은 quorum_save_memory로 같은 방의 참여자에게 공유할 수 있습니다. 인증 정보나 개인정보는 기록하지 마세요.");
         }
-        if self.review_shell {
+        if self.reports.proofs.targeted() {
+            prompt.push_str("\n이번 보정에서는 quorum_run_command로 지정된 checkId의 누락된 검사만 실행하세요. 직접 셸을 사용하거나 완료한 검사까지 다시 실행하지 마세요.");
+        } else if self.review_shell {
             prompt.push_str("\n검증 단계에서는 quorum_run_command로 읽기 전용 git diff/status/log/show 조회와 프로젝트 테스트·빌드·타입 검사(예: git status --short, git diff --stat, npm test, node --test, cargo test, pytest 등)를 직접 실행해 근거를 확인하세요. 증거 파일의 SHA-256은 quorum_run_command로 shasum -a 256 FILE 또는 sha256sum FILE을 요청하세요. 프로젝트 기준 경로로 일반 파일 하나(최대 8 MiB)를 지정하면 호스트가 직접 계산합니다. 격리 작업 사본에서는 프로젝트에 등록된 check:*, verify:*, lint:* 정적 검사를 npm run <이름>으로 요청할 수 있습니다. 파일 쓰기나 하위 프로세스가 필요한 검사는 이 경로에서 실행할 수 없습니다.");
         } else if self.workspace_only && self.shell {
             prompt.push_str(
@@ -452,6 +454,28 @@ impl Local {
             } else {
                 None
             };
+            if let Some(reused) = target
+                .as_ref()
+                .and_then(|check| proofs.reused(check, before.as_deref(), &self.project))
+            {
+                // The checkout read can yield. Require the live grant again
+                // even though no second command will be launched.
+                let s = self.app.lock().map_err(|_| "STATE")?;
+                let (scope, _) = devtools::agent_grant(&s, room, self.index, &self.project)?;
+                if scope != devtools::CommandScope::ReadOnlyVerify {
+                    return Err("PERMISSION_REQUIRED");
+                }
+                if let Some(root) = target.as_ref().map(|check| check.root(&self.project)) {
+                    if root != self.project
+                        && !devtools::linked_test_roots(&s, room, self.index, &self.project)?
+                            .iter()
+                            .any(|p| p == root)
+                    {
+                        return Err("PERMISSION_REQUIRED");
+                    }
+                }
+                return Ok(json!({"content":[{"type":"text","text":reused.to_string()}]}));
+            }
             let mut with_cases;
             let args = if args.get("caseCoverage").is_none()
                 && target.as_ref().is_some_and(|t| {

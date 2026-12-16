@@ -4,6 +4,7 @@
 mod conflict;
 mod interrupted;
 mod reconnect;
+mod repair_progress;
 mod trees;
 use super::classic::workflow;
 use super::*;
@@ -816,7 +817,7 @@ async fn run_waves(
             })
         {
             let prior = &run["steps"][first]["reviewCorrection"];
-            let rechecking = prior["runId"] == run["id"] && prior["issue"] == "recheck";
+            let rechecking = workflow::targeted_review(&run, &run["steps"][first]);
             reused_tree = correction_tree(&run, first, async {
                 let main = shared.lock().map_err(|_| "STATE")?.project();
                 isolation::seal(&main, data, &run["worktree"]).await
@@ -1971,16 +1972,13 @@ fn advance_review(
             if run["automatic"] == true
                 && run["write"] == true
                 && run["requiresEdit"] == true
-                && run["computerUse"] != true
-                && !review_repairs_exhausted(run) =>
+                && run["computerUse"] != true =>
         {
             repair(run, index, report, enabled)
         }
         _ => Ok(false),
     }
 }
-
-const MAX_REVIEW_REPAIRS: u64 = 3;
 
 fn repair_number(step: &Value) -> Option<u64> {
     step["stepId"]
@@ -2003,45 +2001,28 @@ fn repair_count(run: &Value) -> Option<u64> {
 }
 
 fn review_repairs_exhausted(run: &Value) -> bool {
-    if run["verifyOnly"] == true || run["repairStalled"] == true {
+    if run["verifyOnly"] == true
+        || run["repairStalled"] == true
+        || run["steps"]
+            .as_array()
+            .is_some_and(|s| s.len() >= coordinator::MAX_STEPS)
+    {
         return true;
     }
     if let Some(count) = repair_count(run) {
-        return count >= MAX_REVIEW_REPAIRS;
+        // Until the review finishes a measured recovery remains possible.
+        // Keep this wave exclusive while its result might insert a writer.
+        return !repair_progress::can_attempt(run, count);
     }
     run["repaired"] == true
 }
 
-// Compare the full defect set, independent of ordering, changing repair IDs,
-// summary wording or progress on the checks that already passed.
-fn repair_fingerprint(report: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    let defects: std::collections::BTreeSet<_> = report["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|check| check["status"] == "failed")
-        .chain(report["findings"].as_array().into_iter().flatten())
-        .filter_map(|item| item["evidence"].as_str())
-        .map(|e| e.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
-    format!("{:x}", Sha256::digest(json!(defects).to_string()))
-}
-
-fn repair(run: &mut Value, index: usize, report: Value, enabled: &[String]) -> Result<bool> {
-    let fingerprint = repair_fingerprint(&report);
-    let count = repair_count(run).unwrap_or(if run["repaired"] == true { 1 } else { 0 });
-    if count >= MAX_REVIEW_REPAIRS || run["repairStalled"] == true {
+fn repair(run: &mut Value, index: usize, mut report: Value, enabled: &[String]) -> Result<bool> {
+    if review_repairs_exhausted(run) {
         return Ok(false);
     }
-    if count > 0 && run["lastRepairFeedback"] == fingerprint {
-        run["repairStalled"] = json!(true);
-        return Ok(false);
-    }
-    let steps = run["steps"].as_array_mut().ok_or("INVALID_PLAN")?;
-    if steps.len() >= 24 {
-        return Ok(false);
-    }
+    let count = repair_count(run).unwrap_or_default();
+    let steps = run["steps"].as_array().ok_or("INVALID_PLAN")?;
     // A new authorized follow-up gets its own budget, but retains the old
     // steps in the dependency graph. Never reuse one of their identifiers.
     let next = steps
@@ -2053,6 +2034,15 @@ fn repair(run: &mut Value, index: usize, report: Value, enabled: &[String]) -> R
         .checked_add(1)
         .ok_or("INVALID_PLAN")?;
     let step_id = format!("repair{next}");
+    let feedback = match repair_progress::assess(run, index, count, &step_id, &mut report) {
+        repair_progress::Decision::Continue(feedback) => feedback,
+        repair_progress::Decision::Stalled => {
+            run["repairStalled"] = json!(true);
+            return Ok(false);
+        }
+        repair_progress::Decision::Inconclusive => return Ok(false),
+    };
+    let steps = run["steps"].as_array_mut().ok_or("INVALID_PLAN")?;
     let checks = report["checks"].as_array().ok_or("INVALID_PLAN")?;
     // Prefer the owner of a failed check. For integration findings prefer
     // a verified dependency and keep the last eligible writer as a fallback.
@@ -2099,7 +2089,7 @@ fn repair(run: &mut Value, index: usize, report: Value, enabled: &[String]) -> R
     steps.insert(index, fix);
     run["repaired"] = json!(true);
     run["repairCount"] = json!(count + 1);
-    run["lastRepairFeedback"] = json!(fingerprint);
+    run["lastRepairFeedback"] = feedback;
     Ok(true)
 }
 
@@ -2119,6 +2109,179 @@ mod tests {
     fn submit_review(run: &mut Value, index: usize, report: &Value) -> bool {
         let outcome = workflow::review_outcome(&report.to_string(), run, index);
         advance_review(run, index, outcome, &workflow::enabled(&json!({}))).unwrap()
+    }
+
+    // Exercise the same host recording, checkout refresh and verdict path as
+    // a live review. Only the command execution itself is a fixture.
+    async fn observed_failure(
+        run: &mut Value,
+        project: &Path,
+        tests: Value,
+        evidence: &str,
+    ) -> bool {
+        let index = run["steps"].as_array().unwrap().len() - 1;
+        let step = &run["steps"][index];
+        let proofs = workflow::ReviewProofs::new(run, step);
+        let args = json!({"command":"npm test","checkId":"edit"});
+        let target = proofs.target(&args, project).unwrap().unwrap();
+        let revision = crate::undo::verification_stamp(project).await.unwrap();
+        let mut result = json!({"command":"npm test","exitCode":1,"ok":false,"truncated":false});
+        proofs
+            .record(
+                target,
+                Some(revision.clone()),
+                Some(revision),
+                &mut result,
+                tests,
+            )
+            .unwrap();
+        let checks: Vec<_> = proofs.ids.iter().map(|id| {
+            if id == "edit" {
+                json!({"id":id,"status":"failed","basis":"command","evidence":evidence})
+            } else {
+                json!({"id":id,"status":"passed","basis":"inspection","evidence":"src/main.rs:1"})
+            }
+        }).collect();
+        let text = json!({"message":"Review","verdict":"FIX","checks":checks}).to_string();
+        let view = proofs.finish_review(project, &text, &[]).await.unwrap();
+        let outcome = workflow::verified_outcome(&text, run, index, &view);
+        assert_eq!(outcome.verdict(), Some("FIX"));
+        if !advance_review(run, index, outcome, &["codex".into()]).unwrap() {
+            return false;
+        }
+        run["steps"][index]["status"] = json!("done");
+        run["steps"][index + 1]["status"] = json!("running");
+        true
+    }
+
+    fn observed_cases(passed: &[&str], failed: &[&str], skipped: &[&str]) -> Value {
+        use sha2::{Digest, Sha256};
+        let ids = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| format!("{:x}", Sha256::digest(format!("suite.mjs:1:1:{name}"))))
+                .collect::<Vec<_>>()
+        };
+        json!({"format":"tap","passed":passed,"skipped":skipped,"failed":failed,
+            "cases":{"passed":ids(passed),"skipped":ids(skipped),"failed":ids(failed)}})
+    }
+
+    #[tokio::test]
+    async fn review_repairs_follow_confirmed_case_recovery_beyond_three() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap();
+        let mut run = editing_run();
+        let cases = ["ok", "a", "b", "c", "d", "e"];
+        for round in 1..=5 {
+            std::fs::write(project.join("main.rs"), round.to_string()).unwrap();
+            let tests = observed_cases(&cases[..round], &cases[round..], &[]);
+            assert!(
+                observed_failure(&mut run, &project, tests, "suite failed").await,
+                "{round}"
+            );
+            assert_eq!(run["repairCount"], round);
+            assert!(
+                run["steps"][round]["reviewFeedback"]
+                    .get("observedProgress")
+                    .is_none()
+            );
+            assert_eq!(run["steps"][round + 1]["pendingCheckIds"], json!(["edit"]));
+            assert_eq!(
+                run["steps"][round + 1]["pendingVerification"][0]["check"],
+                "edit"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn review_repairs_stop_on_the_same_cases_even_with_new_wording() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap();
+        let mut run = editing_run();
+        let before = observed_cases(&["ok"], &["a", "b"], &[]);
+        assert!(observed_failure(&mut run, &project, before, "first failure").await);
+        std::fs::write(project.join("main.rs"), "changed").unwrap();
+        let after = observed_cases(&["ok"], &["b", "a"], &[]);
+        let mut independent = run.clone();
+        independent["steps"][2] = json!({"stepId":"another","role":"review","write":false,
+            "agent":"claude","status":"running","dependsOn":["edit"]});
+        assert!(observed_failure(&mut independent, &project, after.clone(), "first failure").await);
+        assert!(!observed_failure(&mut run, &project, after, "one fixed").await);
+        assert_eq!(run["repairStalled"], true);
+        assert_eq!(run["repairCount"], 1);
+    }
+
+    #[test]
+    fn review_repairs_never_trust_an_agent_supplied_snapshot() {
+        let mut run = editing_run();
+        let report = json!({"message":"Review","verdict":"FIX","checks":[
+            {"id":"edit","status":"failed","evidence":"app.rs:12"}
+        ],"observedProgress":[{"scope":"a".repeat(64),"revision":"b".repeat(64),
+            "inventory":"c".repeat(64),"failed":["d".repeat(64)],"skipped":[]}]});
+        assert!(!submit_review(&mut run, 1, &report));
+        assert_eq!(run, editing_run());
+    }
+
+    #[tokio::test]
+    async fn review_repairs_allow_new_findings_only_within_the_ordinary_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap();
+        let mut run = editing_run();
+        let before = observed_cases(&["ok"], &["a", "b"], &[]);
+        assert!(observed_failure(&mut run, &project, before, "failure").await);
+        std::fs::write(project.join("main.rs"), "before").unwrap();
+        let added = observed_cases(&["ok"], &["a", "b", "c"], &[]);
+        assert!(observed_failure(&mut run, &project, added, "failure").await);
+        std::fs::write(project.join("main.rs"), "after").unwrap();
+        let shifted = observed_cases(&["a"], &["ok", "b", "c"], &[]);
+        assert!(observed_failure(&mut run, &project, shifted, "failure").await);
+        assert_eq!(run["repairCount"], 3);
+        let current = observed_cases(&["a", "ok"], &["b", "c"], &[]);
+        let mut unchanged = run.clone();
+        assert!(!observed_failure(&mut unchanged, &project, current.clone(), "better").await);
+        std::fs::write(project.join("main.rs"), "repaired").unwrap();
+        let mut other_environment = current.clone();
+        other_environment["environment"] = json!("a".repeat(64));
+        for tests in [
+            observed_cases(&["a"], &["b", "c"], &["ok"]),
+            observed_cases(&["a"], &["b", "c"], &[]),
+            observed_cases(&["a", "new"], &["b", "c"], &[]),
+            observed_cases(&["ok", "b"], &["a", "c"], &[]),
+            observed_cases(&["a", "ok", "new"], &["b", "c"], &[]),
+            other_environment,
+            json!({"format":"summary","counts":{"passed":3,"failed":1,"skipped":0}}),
+        ] {
+            let mut limited = run.clone();
+            assert!(
+                !observed_failure(&mut limited, &project, tests.clone(), "improved").await,
+                "{tests}"
+            );
+            assert_eq!(limited["repairCount"], 3);
+            assert_eq!(limited["steps"], run["steps"]);
+        }
+        for (path, value) in [
+            ("/steps/3/status", json!("waiting")),
+            ("/steps/4/dependsOn", json!(["edit"])),
+            ("/lastRepairFeedback/review", json!("another")),
+            ("/lastRepairFeedback/observations", json!([])),
+        ] {
+            let mut unbound = run.clone();
+            *unbound.pointer_mut(path).unwrap() = value;
+            assert!(
+                !observed_failure(&mut unbound, &project, current.clone(), "improved").await,
+                "{path}"
+            );
+        }
+        let mut restricted = run.clone();
+        restricted["verifyOnly"] = json!(true);
+        assert!(!observed_failure(&mut restricted, &project, current.clone(), "better").await);
+        assert!(observed_failure(&mut run, &project, current, "failure").await);
+        assert_eq!(run["repairCount"], 4);
+        run["steps"]
+            .as_array_mut()
+            .unwrap()
+            .resize(coordinator::MAX_STEPS, Value::Null);
+        assert!(review_repairs_exhausted(&run));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MAX_TASKS: usize = 8;
-const MAX_STEPS: usize = 24; // Includes the plan, review and host-added repairs.
+pub(crate) const MAX_STEPS: usize = 24; // Includes the plan, review and host-added repairs.
 const INVALID: &str = "INVALID_PLAN";
 
 pub struct Decision {

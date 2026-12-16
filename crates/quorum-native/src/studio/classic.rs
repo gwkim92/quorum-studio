@@ -47,7 +47,21 @@ pub(crate) async fn project_read<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-    let permit = PERMITS.try_acquire().map_err(|_| "PROJECT_ACCESS")?;
+    read_with_capacity(&PERMITS, read).await
+}
+
+async fn read_with_capacity<T: Send + 'static>(
+    permits: &'static tokio::sync::Semaphore,
+    read: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    // A burst of verification stamps can fill every reader slot. Queue
+    // within the same deadline, without starting extra threads or extending
+    // the timeout for an inaccessible project.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+    let permit = tokio::time::timeout_at(deadline, permits.acquire())
+        .await
+        .map_err(|_| "PROJECT_ACCESS")?
+        .map_err(|_| "STATE")?;
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("quorum-project-read".into())
@@ -56,7 +70,7 @@ pub(crate) async fn project_read<T: Send + 'static>(
             let _ = send.send(read());
         })
         .map_err(|_| "PROJECT_ACCESS")?;
-    tokio::time::timeout(std::time::Duration::from_secs(4), receive)
+    tokio::time::timeout_at(deadline, receive)
         .await
         .map_err(|_| "PROJECT_ACCESS")?
         .map_err(|_| "STATE")?
@@ -406,6 +420,21 @@ impl Request<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn busy_project_readers_wait_for_capacity_instead_of_reporting_access_denied() {
+        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let busy = ONE.acquire().await.unwrap();
+        let waiting = read_with_capacity(&ONE, || Ok(42));
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            result = &mut waiting => panic!("failed before capacity was released: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(busy);
+        assert_eq!(waiting.await, Ok(42));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn blocked_project_lookup_cannot_stall_an_unrelated_request() {
         let (entered, started) = tokio::sync::oneshot::channel();

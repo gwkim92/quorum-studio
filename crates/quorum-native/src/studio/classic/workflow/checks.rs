@@ -120,6 +120,17 @@ pub(crate) async fn hooks(
     Ok(vec![row])
 }
 
+pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
+    let prior = &step["reviewCorrection"];
+    step["role"] == "review"
+        && run["id"].is_string()
+        && prior["runId"] == run["id"]
+        && matches!(
+            prior["issue"].as_str(),
+            Some("recheck" | "insufficient_evidence")
+        )
+}
+
 mod receipts;
 pub(crate) use receipts::ReviewProofs;
 mod verdict;

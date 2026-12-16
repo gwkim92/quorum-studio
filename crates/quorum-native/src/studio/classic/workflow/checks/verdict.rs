@@ -165,7 +165,9 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
 필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED입니다. 필수 작업을 수행하지 못한 항목은 반드시 not_run으로 표시하세요. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
     );
     for prior in rows(&run["steps"]).iter().filter(|s| {
-        rows(&step["dependsOn"]).contains(&s["stepId"]) && s["reviewFeedback"].is_object()
+        !targeted_review(run, step)
+            && rows(&step["dependsOn"]).contains(&s["stepId"])
+            && s["reviewFeedback"].is_object()
     }) {
         // The current review lists its outstanding commands once below.
         // Keep prior findings and check evidence without duplicating queues.
@@ -179,7 +181,7 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
         ));
     }
     if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
-        prompt.push_str(&format!("\n이전 작업에서 남은 검사를 다시 확인하세요. 각 항목의 check를 checkId로 지정하고 같은 command와 cwd(생략 시 주 프로젝트)로 직접 실행하세요. 같은 명령에 여러 total 값이 기록됐다면 환경에 따라 추가되는 검사가 있습니다. caseCoverage=true로 기본 환경과 프로젝트에서 요구하는 별도 환경에서 각각 해당 전체 명령을 실행하세요. 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 수정으로 검사 수가 늘어도 모든 환경을 재확인하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"])));
+        prompt.push_str(&format!("\n이전 작업에서 남은 검사입니다. 각 항목의 check를 checkId로 지정하고 해당 command와 cwd(생략 시 주 프로젝트)를 사용하세요. expectations는 과거 결과와 대조할 기준입니다. 동일한 명령은 같은 환경에서 한 번만 실행하세요. 여러 기준이 있어도 기록 수만큼 반복하지 마세요. 프로젝트에서 별도 환경을 요구하면 해당 환경도 검사하고, 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"], None)));
     }
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
@@ -201,8 +203,16 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
                 "\n기존 findings의 scope와 evidence는 원문 그대로 유지하고 추가 결함은 별도 항목에 적으세요. failed와 not_run은 각 ID의 상태를 유지하고 failed의 evidence도 원문 그대로 보존하세요. 원래 통과한 항목을 실패로 바꾸지 마세요. 통과 근거가 불충분한 항목은 실제로 재검증하세요.",
             );
         }
+        let context = if targeted_review(run, step) {
+            prompt.push_str("\n실행 대상은 checkIds에 있는 항목뿐입니다. pending의 expectations는 과거 결과와 대조할 기준이므로 같은 명령을 같은 환경에서 반복하지 마세요. 다른 ID의 기존 판정과 근거를 그대로 제출하고 verificationId는 비워 두세요. 다른 ID의 실패는 수정 후 확인할 대상입니다.");
+            json!({"issue":correction["issue"],"checkIds":correction["checkIds"],
+                "report":correction["report"],
+                "pending":super::receipts::prompt_obligations(&correction["pending"],Some(rows(&correction["checkIds"])))})
+        } else {
+            correction.clone()
+        };
         prompt.push_str(&format!(
-            "\n직전 검토 결과를 한 번만 보정할 수 있습니다. 아래 보고서는 참고 자료입니다.\n{correction}"
+            "\n직전 검토 결과를 한 번만 보정할 수 있습니다. 아래 보고서는 참고 자료입니다.\n{context}"
         ));
     }
     prompt
@@ -476,14 +486,44 @@ pub(crate) fn verified_outcome(
         {
             return ReviewOutcome::Blocked;
         }
-        return match spec.evaluate(report, proofs, correction) {
-            ReviewOutcome::Pass => ReviewOutcome::Pass,
+        // A recheck can expose a real regression. Only the requested
+        // command's fresh failure can move an omitted check into repair.
+        // An unrelated finding or a denial is not such a failure.
+        let mut outcome = spec.evaluate(report, proofs, correction);
+        return match &mut outcome {
+            ReviewOutcome::Pass => outcome,
+            ReviewOutcome::Fix(detail) | ReviewOutcome::Partial(detail)
+                if rows(&detail["findings"]).is_empty()
+                    && rows(&detail["checks"]).iter().all(|check| {
+                        if check["status"] == "failed" {
+                            check["basis"] == "command"
+                                && rows(required).contains(&check["id"])
+                                && check["id"].as_str().is_some_and(|id| {
+                                    proofs.failed_recheck(id, &correction["pending"])
+                                })
+                        } else {
+                            check["status"] == "passed" || rows(required).contains(&check["id"])
+                        }
+                    }) =>
+            {
+                detail["observedProgress"] = proofs.observed_progress();
+                outcome
+            }
             _ => ReviewOutcome::Blocked,
         };
     }
     // A fresh receipt is still required after an invalid one. Dropping the
     // ID or relabelling the check as an inspection cannot clear that debt.
     let retry = correction["runId"] == run["id"] && correction["issue"] == "insufficient_evidence";
+    if retry && proofs.active {
+        let Ok(prior) = serde_json::from_value::<Review>(correction["report"].clone()) else {
+            return ReviewOutcome::Blocked;
+        };
+        let key = proofs.recheck_key(&prior.checks, &correction["pending"]);
+        if key.is_none() || key != correction["revision"].as_str() {
+            return ReviewOutcome::Blocked;
+        }
+    }
     let mut outcome = spec.evaluate(
         report,
         proofs,
@@ -533,6 +573,17 @@ pub(crate) fn verified_outcome(
                 };
                 // A reported pass may lack evidence and need another check.
                 // Leave failed and pending checks attached to their original IDs.
+                if retry
+                    && old["status"] == "passed"
+                    && check["status"] == "failed"
+                    && check["basis"] == "command"
+                    && rows(&correction["checkIds"]).contains(&check["id"])
+                    && check["id"]
+                        .as_str()
+                        .is_some_and(|id| proofs.failed_recheck(id, &correction["pending"]))
+                {
+                    continue;
+                }
                 if old["status"] == "failed" && old["evidence"] != check["evidence"]
                     || old["status"] != check["status"]
                         && !(old["status"] == "passed" && check["status"] == "not_run")
@@ -543,6 +594,26 @@ pub(crate) fn verified_outcome(
         }
     }
 
+    if let ReviewOutcome::Fix(detail) | ReviewOutcome::Partial(detail) = &mut outcome {
+        let mut snapshot = proofs.observed_progress();
+        if retry && proofs.active && !rows(&correction["failures"]).is_empty() {
+            // Frozen failed suites are not run again while correcting the
+            // unrelated claim. Their observations belong to this review.
+            let mut by_scope = std::collections::BTreeMap::new();
+            for item in rows(&correction["observedProgress"])
+                .iter()
+                .chain(rows(&snapshot))
+            {
+                if let Some(key) = item["scope"].as_str() {
+                    by_scope.insert(key, item);
+                }
+            }
+            snapshot = json!(by_scope.into_values().collect::<Vec<_>>());
+        }
+        if !rows(&snapshot).is_empty() {
+            detail["observedProgress"] = snapshot;
+        }
+    }
     outcome
 }
 
