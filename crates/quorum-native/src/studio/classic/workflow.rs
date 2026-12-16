@@ -14,6 +14,8 @@ mod authored;
 mod automatic_turn;
 mod checks;
 pub(crate) mod conflict;
+mod continuity;
+pub(super) use continuity::has_work_session;
 mod delivery;
 mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
@@ -2503,36 +2505,31 @@ pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> b
 }
 
 pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> agent::Options {
+    prepare_session(room, st, project, write).0
+}
+
+pub(crate) fn prepare_session(
+    room: &Value,
+    st: &Value,
+    project: &Path,
+    write: bool,
+) -> (agent::Options, Option<continuity::Binding>) {
     let n = &room["nativeRun"];
     if n["classic"] != true || n["demo"] == true || n["automationId"].is_string() {
-        return agent::Options {
-            output_schema: if n["classic"] == true && st["role"] == "decide" {
-                reply::schema(n, st)
-            } else {
-                None
+        return (
+            agent::Options {
+                output_schema: if n["classic"] == true && st["role"] == "decide" {
+                    reply::schema(n, st)
+                } else {
+                    None
+                },
+                isolate_gh: workspace_only(n, st) || rooms::has_gh_account(room),
+                ..Default::default()
             },
-            isolate_gh: workspace_only(n, st) || rooms::has_gh_account(room),
-            ..Default::default()
-        };
+            None,
+        );
     }
     let agent = st["agent"].as_str().unwrap_or_default();
-    let saved = if st["taskId"].is_string() {
-        rows(&room["tasks"])
-            .iter()
-            .find(|t| t["id"] == st["taskId"])
-            .map(|t| &t["nativeSession"])
-            .unwrap_or(&Value::Null)
-    } else {
-        &room["nativeSessions"][agent]
-    };
-    let profile = n["profiles"][agent]
-        .as_str()
-        .unwrap_or(crate::profiles::DEFAULT);
-    let saved = if saved["profile"] == profile {
-        saved
-    } else {
-        &saved["byProfile"][profile]
-    };
     let host = host_retry_active(n, st);
     let persist = !host
         && n["mode"] != "consensus"
@@ -2555,54 +2552,21 @@ pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> 
     } else {
         rooms::related_workspaces(room, project)
     };
-    let mut related_strings: Vec<String> = related_workspaces
-        .iter()
-        .filter_map(|p| p.to_str().map(str::to_owned))
-        .collect();
-    related_strings.sort();
-    let saved_related: Vec<String> = rows(&saved["relatedWorkspaces"])
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    let workspace = if n["withoutWorkspace"] == true {
-        Some("")
-    } else {
-        project.to_str()
-    };
-    let resume = if persist
-        && st["freshSession"] != true
-        && saved["workspace"].as_str() == workspace
-        && saved["write"] == write
-        && saved["profile"] == profile
-        && (saved["workspaceOnly"] == true) == workspace_only
-        && (saved["fullAccess"] == true) == full_access
-        && (saved["allowTestShell"] == true) == test_shell
-        && saved_related == related_strings
-    {
-        saved["id"].as_str().map(str::to_owned)
-    } else {
-        None
-    };
-    agent::Options {
-        classify_only: false,
+    let mut opts = agent::Options {
         isolate_gh: host || workspace_only || rooms::has_gh_account(room),
         workspace_only,
         full_access,
         host_access: host && full_access,
-        recover_direct_denial: false,
         test_shell,
-        watchdog: None,
-        reports: None,
-        local: None,
-        gate: None,
         output_schema: reply::schema(n, st),
         persist,
-        resume,
         model: n["preferredModels"][agent].as_str().map(str::to_owned),
         effort: n["preferredEfforts"][agent].as_str().map(str::to_owned),
         related_workspaces,
-    }
+        ..Default::default()
+    };
+    let binding = continuity::Binding::prepare(room, st, project, write, &mut opts);
+    (opts, binding)
 }
 
 // Keep the current record at the existing path for older views and resets.
@@ -2630,6 +2594,7 @@ pub(super) fn store_session(slot: &mut Value, mut record: Value) {
     *slot = record;
 }
 
+#[cfg(test)]
 pub(crate) fn save_session(
     room: &mut Value,
     st: &Value,
@@ -2637,48 +2602,8 @@ pub(crate) fn save_session(
     write: bool,
     session: Option<String>,
 ) -> Result<()> {
-    if room["nativeRun"]["computerUse"] == true
-        || room["nativeRun"]["selectedWorktree"].is_string()
-        || host_retry_active(&room["nativeRun"], st)
-    {
-        return Ok(());
-    }
-    if let Some(id) = session {
-        let agent = input(st, "agent", 12)?;
-        let profile = room["nativeRun"]["profiles"][agent]
-            .as_str()
-            .unwrap_or(crate::profiles::DEFAULT);
-        let (full_access, test_shell) = step_access(room, st, project, write);
-        let workspace = if room["nativeRun"]["withoutWorkspace"] == true {
-            Some("")
-        } else {
-            project.to_str()
-        };
-        let mut related_strings: Vec<String> = if room["nativeRun"]["withoutWorkspace"] == true
-            || room["nativeRun"]["remote"] == true
-            || room["nativeRun"]["demo"] == true
-            || room["demo"] == true
-        {
-            Vec::new()
-        } else {
-            rooms::related_workspaces(room, project)
-                .into_iter()
-                .filter_map(|p| p.to_str().map(str::to_owned))
-                .collect()
-        };
-        related_strings.sort();
-        let record = json!({"id":id,"workspace":workspace,"write":write,"profile":profile,
-            "workspaceOnly":workspace_only(&room["nativeRun"],st),
-            "fullAccess":full_access,"allowTestShell":test_shell,
-            "relatedWorkspaces":related_strings});
-        if st["taskId"].is_string() {
-            store_session(&mut task(room, &st["taskId"])?["nativeSession"], record);
-        } else {
-            if !room["nativeSessions"].is_object() {
-                room["nativeSessions"] = json!({});
-            }
-            store_session(&mut room["nativeSessions"][agent], record);
-        }
+    if let (Some(binding), Some(id)) = (prepare_session(room, st, project, write).1, session) {
+        binding.save(room, st, id)?;
     }
     Ok(())
 }

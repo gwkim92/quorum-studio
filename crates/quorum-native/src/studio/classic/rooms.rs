@@ -419,7 +419,7 @@ fn coordinator(r: &Value) -> &str {
     }
 }
 
-fn visible(v: &Value) -> bool {
+pub(super) fn visible(v: &Value) -> bool {
     v["hidden"] != true && v["internal"] != true && v["private"] != true && v["author"] != "mail"
 }
 
@@ -894,6 +894,7 @@ pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     for agent in AGENTS {
         if r["sessions"][agent].is_string()
             || r["nativeSessions"][agent]["id"].is_string()
+            || workflow::has_work_session(r, agent)
             || r["accountSessions"][agent]
                 .as_object()
                 .is_some_and(|m| !m.is_empty())
@@ -1504,6 +1505,13 @@ fn reset(r: &mut Value, input: &Value) -> Result<()> {
         .as_str()
         .filter(|a| *a == "all" || AGENTS.contains(a))
         .ok_or(INVALID)?;
+    if let Some(heads) = r
+        .get_mut("nativeSessions")
+        .and_then(|s| s.get_mut("workHeads"))
+        .and_then(Value::as_object_mut)
+    {
+        heads.shift_remove(agent);
+    }
     for key in ["sessions", "accountSessions", "contexts", "nativeSessions"] {
         if agent == "all" {
             r[key] = json!({});
@@ -2415,7 +2423,8 @@ fn adopt(root: &Path, r: &mut Value, input: &Value) -> Result<Value> {
     let file = Path::new(input["filePath"].as_str().ok_or(INVALID)?);
     let imported = transcript(provider, &dir, file, root)?;
     let id = &imported["sessionId"];
-    let record = json!({"id":id,"profile":profile,"workspace":root,"write":false});
+    let record =
+        json!({"id":id,"profile":profile,"workspace":root,"write":false,"quorumOwned":false});
     if let Some(target) = input.get("reconnect") {
         if imported["cwd"].as_str() != root.to_str()
             || r["workspace"].as_str() != root.to_str()
