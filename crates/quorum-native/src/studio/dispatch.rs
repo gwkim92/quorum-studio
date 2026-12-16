@@ -1849,7 +1849,7 @@ async fn execute_attempt(
     if remote {
         output["remoteResult"] = json!(true);
     }
-    let review_result = if review {
+    let (review_result, review_proofs) = if review {
         let linked_roots = || {
             if reports.proofs.linked_roots.is_empty() {
                 return Ok(Vec::new());
@@ -1872,9 +1872,12 @@ async fn execute_attempt(
                 return Err("STALE_RUN");
             }
         }
-        Some(workflow::verified_outcome(result, &run, index, &proofs))
+        (
+            Some(workflow::verified_outcome(result, &run, index, &proofs)),
+            Some(proofs),
+        )
     } else {
-        None
+        (None, None)
     };
     let outcome = review_result
         .as_ref()
@@ -1920,6 +1923,9 @@ async fn execute_attempt(
             if advance_review(&mut room["nativeRun"], index, report, &enabled)? {
                 workflow::sync(room)?;
                 return Ok(Ok(()));
+            }
+            if let Some(proofs) = review_proofs {
+                proofs.preserve_unfinished(&mut room["nativeRun"]["steps"][index]);
             }
             return Ok(Err("REVIEW_BLOCKED"));
         }

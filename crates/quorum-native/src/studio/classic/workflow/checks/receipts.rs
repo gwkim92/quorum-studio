@@ -64,6 +64,7 @@ pub(crate) struct ProofView {
     pending: Vec<Suite>,
     receipts: Vec<Receipt>,
     failures: Vec<Suite>,
+    inventories: Vec<Suite>,
     invalid: bool,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
@@ -103,6 +104,15 @@ impl Workspace {
 }
 
 impl ProofView {
+    // A correction can uncover additional skipped suites. Even when its
+    // retry budget is exhausted, keep the observed obligations for resume.
+    // Never persist live receipt IDs or use these rows to grant access.
+    pub(crate) fn preserve_unfinished(&self, step: &mut Value) {
+        if self.active && !self.invalid && !self.pending.is_empty() {
+            step["pendingVerification"] = json!(self.pending);
+        }
+    }
+
     pub(super) fn save_bindings(&self, detail: &mut Value) {
         if !self.primary.files.is_empty() {
             detail["fileDigests"] = json!(self.primary.files);
@@ -158,7 +168,10 @@ impl ProofView {
     pub(super) fn obligations(&self, checks: &[super::verdict::Check]) -> Value {
         let mut pending = self.pending.clone();
         for check in checks {
-            if check.status == "not_run" && crate::terminal::review_check(&check.recheck_command) {
+            if check.status == "not_run"
+                && crate::terminal::review_check(&check.recheck_command)
+                && !crate::terminal::requests_inventory(&check.recheck_command)
+            {
                 // A declared path must have been resolved by the host. Never
                 // silently run an unknown workspace's check in the primary.
                 let Some(workspace) = self.workspace(&check.recheck_cwd) else {
@@ -187,6 +200,30 @@ impl ProofView {
             }
         }
         json!(pending)
+    }
+
+    // Older hosts recorded successful listing queries as unexecuted tests.
+    // Require both the original query and a real passing suite on this revision.
+    // Discovery never discharges named cases, counts or observed failures.
+    fn reconcile_inventories(&mut self) {
+        for listing in &self.inventories {
+            if self.failures.iter().any(|f| f.same_command(listing)) {
+                continue;
+            }
+            let verified = self.receipts.iter().any(|r| {
+                r.suite.check == listing.check
+                    && r.suite.cwd == listing.cwd
+                    && r.suite.revision == listing.revision
+                    && !r.suite.names.is_empty()
+            });
+            if verified {
+                self.pending.retain(|p| {
+                    !p.same_command(listing)
+                        || !p.names.is_empty()
+                        || (!p.revision.is_empty() && p.revision != listing.revision)
+                });
+            }
+        }
     }
 
     pub(super) fn missing(&self, check: &str) -> bool {
@@ -391,6 +428,10 @@ impl ReviewProofs {
             .collect();
         names.sort_unstable();
         let named = !names.is_empty();
+        // A named report is stronger than a totals-only observation. A rerun
+        // may gain identities (e.g. TAP instead of an aggregate reporter) but
+        // never discard previously known names or change the observed count.
+        let named_total = named.then(|| format!("total:{}", names.len()));
         let mut suite = Suite {
             check: target.check,
             cwd: target.cwd,
@@ -446,6 +487,20 @@ impl ReviewProofs {
             && result["aborted"] != true
             && result["exitCode"].is_i64()
             && !unavailable_check(result);
+        view.inventories.retain(|prior| !prior.same_command(&suite));
+        if report["format"] == "inventory"
+            && executed
+            && result["ok"] == true
+            && result["exitCode"] == 0
+        {
+            // Old hosts persisted listings as opaque pending tests. Record the
+            // new observation but issue no receipt and never displace a failure.
+            if view.pending.iter().any(|s| s.same_command(&suite)) && view.inventories.len() < 64 {
+                view.inventories.push(suite);
+            }
+            result["discovery"] = json!(true);
+            return Ok(());
+        }
         let complete = executed
             && result["ok"] == true
             && result["exitCode"] == 0
@@ -455,7 +510,9 @@ impl ReviewProofs {
         let matches = |prior: &Suite| {
             prior.same_command(&suite)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
-                && (prior.names.is_empty() || prior.names == suite.names)
+                && (prior.names.is_empty()
+                    || prior.names == suite.names
+                    || named_total.as_ref() == Some(&prior.names))
         };
         // A newer execution supersedes earlier receipts for this same
         // command. Never reuse a success after a later failure.
@@ -537,6 +594,9 @@ impl ReviewProofs {
                     view.invalid |= !workspace.refresh(Path::new(cwd)).await?;
                 }
                 view.invalid |= view.receipts.iter().any(|r| !view.current(&r.suite));
+                if !view.invalid {
+                    view.reconcile_inventories();
+                }
             }
         }
         Ok(view)
