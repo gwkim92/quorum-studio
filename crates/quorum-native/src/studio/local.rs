@@ -150,6 +150,9 @@ impl Local {
         if review_shell && run["requiresEdit"] == true {
             reports.proofs = workflow::ReviewProofs::new(run, &run["steps"][index]);
         }
+        if review_shell {
+            reports.proofs.linked_roots = devtools::linked_test_roots(&s, room, index, project)?;
+        }
         Ok(Some(Self {
             app: app.clone(),
             delivery: None,
@@ -210,7 +213,10 @@ impl Local {
             prompt.push_str("\nquorum_run_command로 테스트를 실행할 때 checkId에 필수 검사 ID를 지정하세요. 하나뿐이면 생략할 수 있습니다. 건너뛴 테스트가 있으면 프로젝트의 테스트 설정과 실행 조건을 확인하고 동일한 명령으로 다시 검증하세요. PostgreSQL이 필요하면 testDatabase에 engine=postgres, 설치된 major, 프로젝트의 테스트 포트 변수 portVariable, 필요한 roles 배열을 지정하세요. 각 역할은 name, login, connectionLimit을 포함합니다. 호스트는 명령마다 임시 DB를 만들고 PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD를 설정한 뒤 폐기합니다. 기존 DB나 운영 자격 증명을 사용하지 마세요.");
         }
         if self.review_shell || self.workspace_only && self.shell {
-            prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)만 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
+            prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)가 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
+        }
+        if !self.reports.proofs.linked_roots.is_empty() {
+            prompt.push_str("\n이 방에서는 연결된 저장소의 테스트도 직접 실행할 수 있습니다. 변경된 저장소 루트를 cwd로, 해당 필수 검사 ID를 checkId로 지정하고 테스트 명령과 별도로 전달하세요. 미실행 또는 건너뛴 검사는 같은 저장소에서 누락된 실행 조건을 확인하고 재검증하세요. 주 프로젝트의 결과로 대신할 수 없습니다.");
         }
         if self.tfvars.is_some() {
             prompt.push_str(tfvars::INSTRUCTIONS);
@@ -235,8 +241,13 @@ impl Local {
             if self.review_shell {
                 for check in &mut tools {
                     check["description"] = json!(
-                        "Run a read-only Git inspection or a workspace check. For a SHA-256 digest use shasum -a 256 FILE or sha256sum FILE (one regular workspace file up to 8 MiB). In a linked repository, cwd permits only read-only Git and supported static checks. git -C selects a linked repository for Git only."
+                        "Run a read-only Git inspection or a workspace check. For a SHA-256 digest use shasum -a 256 FILE or sha256sum FILE (one regular workspace file up to 8 MiB). In a linked repository use an absolute root cwd for Git or supported static checks. git -C selects a linked repository for Git only."
                     );
+                    if !self.reports.proofs.linked_roots.is_empty() {
+                        check["inputSchema"]["properties"]["cwd"]["description"] = json!(
+                            "For tests in an approved linked repository use its exact absolute root. Omit for the primary checkout. Repeat the same cwd on recheck."
+                        );
+                    }
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
                     if !self.reports.proofs.ids.is_empty() {
                         let properties = &mut check["inputSchema"]["properties"];
@@ -269,6 +280,11 @@ impl Local {
                     check["description"] = json!(
                         "Run approved project checks for exit code and duration, or read-only Git inspections for output. Linked repositories support read-only Git and approved static checks via cwd, or Git via git -C."
                     );
+                    if !self.reports.proofs.linked_roots.is_empty() {
+                        check["inputSchema"]["properties"]["cwd"]["description"] = json!(
+                            "For tests in an approved linked repository use its exact absolute root. Omit for the primary checkout. Repeat the same cwd on recheck."
+                        );
+                    }
                     check["inputSchema"]["properties"]["command"]["maxLength"] = json!(300);
                     check["annotations"] = json!({
                         "readOnlyHint": true,
@@ -388,15 +404,38 @@ impl Local {
                 .any(|t| t["name"] == name)
         {
             let proofs = &self.reports.proofs;
-            let target = proofs.target(args, &self.project)?;
+            let target = if self.review_shell {
+                proofs.target(args, &self.project)?
+            } else {
+                None
+            };
             if target.is_none() && args.get("testDatabase").is_some() {
                 return Err("PERMISSION_REQUIRED");
             }
             let file = args["command"]
                 .as_str()
                 .and_then(crate::terminal::review_checksum);
-            let before = if target.is_some() && file.is_none() {
-                crate::undo::verification_stamp(&self.project).await.ok()
+            // Never fingerprint a path supplied by a model. Resolve the
+            // frozen review scope and recheck its live grant before each read.
+            let ensure_live = |root: &Path| -> Result<()> {
+                if root != self.project {
+                    let s = self.app.lock().map_err(|_| "STATE")?;
+                    if !devtools::linked_test_roots(&s, room, self.index, &self.project)?
+                        .iter()
+                        .any(|p| p == root)
+                    {
+                        return Err("PERMISSION_REQUIRED");
+                    }
+                }
+                Ok(())
+            };
+            let before = if let Some(check) = target.as_ref().filter(|_| file.is_none()) {
+                let root = check.root(&self.project);
+                if let Err(error) = ensure_live(root) {
+                    proofs.unexecuted(check.clone(), args)?;
+                    return Err(error);
+                }
+                crate::undo::verification_stamp(root).await.ok()
             } else {
                 None
             };
@@ -418,6 +457,15 @@ impl Local {
                 .as_object_mut()
                 .and_then(|o| o.remove("_testExecution"));
             if let Some(check) = target {
+                let root = check.root(&self.project);
+                if let Err(error) = ensure_live(root) {
+                    proofs.unexecuted(check, args)?;
+                    return Err(error);
+                }
+                if result["cwd"].as_str().map(Path::new) != Some(root) {
+                    proofs.unexecuted(check, args)?;
+                    return Err("STALE_RUN");
+                }
                 let report = report.unwrap_or_else(|| json!({"format":"command"}));
                 // A native checksum observes one file, which may be ignored by
                 // Git. Bind the exact bytes returned by the host, never stdout
@@ -425,20 +473,21 @@ impl Local {
                 let (before, after) = if let Some(path) = file {
                     (
                         report["sha256"].as_str().map(str::to_owned),
-                        crate::terminal::checksum_digest(&self.project, &self.project, path)
+                        crate::terminal::checksum_digest(root, root, path)
                             .await
                             .ok(),
                     )
                 } else {
-                    (
-                        before,
-                        crate::undo::verification_stamp(&self.project).await.ok(),
-                    )
+                    (before, crate::undo::verification_stamp(root).await.ok())
                 };
                 proofs.record(check, before, after, &mut result, report)?;
-            } else if result["cwd"].as_str().map(Path::new) == Some(self.project.as_path()) {
-                if let Some(hash) = report.as_ref().and_then(|r| r["sha256"].as_str()) {
-                    proofs.observe_file(result["command"].as_str().ok_or("STATE")?, hash)?;
+            } else if let Some(hash) = report.as_ref().and_then(|r| r["sha256"].as_str()) {
+                let cwd = result["cwd"].as_str().ok_or("STATE")?;
+                let command = result["command"].as_str().ok_or("STATE")?;
+                if Path::new(cwd) == self.project {
+                    proofs.observe_file("", command, hash)?;
+                } else if proofs.linked_roots.iter().any(|p| p == Path::new(cwd)) {
+                    proofs.observe_file(cwd, command, hash)?;
                 }
             }
             result

@@ -6,7 +6,7 @@ mod test_report;
 mod verification;
 use super::*;
 use crate::studio::classic::{
-    devtools::{CommandScope, agent_grant, verification_roots},
+    devtools::{CommandScope, agent_grant, linked_test_roots, verification_roots},
     integrations::Gate,
     workflow,
 };
@@ -593,25 +593,26 @@ pub(crate) fn review_checksum(command: &str) -> Option<&str> {
 }
 
 pub(crate) fn review_test(command: &str) -> bool {
-    if !is_read_only_verify_command(command) {
-        return false;
-    }
-    let parts = command.split_ascii_whitespace().collect::<Vec<_>>();
-    match parts.as_slice() {
-        ["npm" | "pnpm" | "yarn" | "bun", "run", name, ..] => {
-            *name == "test" || name.starts_with("test:")
+    is_read_only_verify_command(command)
+        && test_args(&command.split_ascii_whitespace().collect::<Vec<_>>()).is_some()
+}
+
+fn test_args<'a>(parts: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    match parts {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", name, rest @ ..] => {
+            (*name == "test" || name.starts_with("test:")).then_some(rest)
         }
         [
             "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "go" | "swift" | "gradle" | "mvn" | "make"
             | "just",
             "test",
-            ..,
+            rest @ ..,
         ]
-        | ["node", "--test", ..]
-        | ["pytest" | "jest" | "vitest", ..]
-        | ["python" | "python3", "-m", "pytest" | "unittest", ..]
-        | ["npx", "vitest" | "jest", ..] => true,
-        _ => false,
+        | ["node", "--test", rest @ ..]
+        | ["pytest" | "jest" | "vitest", rest @ ..]
+        | ["python" | "python3", "-m", "pytest" | "unittest", rest @ ..]
+        | ["npx", "vitest" | "jest", rest @ ..] => Some(rest),
+        _ => None,
     }
 }
 
@@ -927,7 +928,11 @@ impl Terminal {
                 if current != scope || !live.same_channel(&lifetime) || *lifetime.borrow() {
                     return Err("STALE_RUN");
                 }
-                let (related, base) = verification_roots(&s, room)?;
+                let (related, base) = if review_test && cwd.is_some() {
+                    (linked_test_roots(&s, room, index, project)?, None)
+                } else {
+                    verification_roots(&s, room)?
+                };
                 // Only single-file checks accept a subdirectory of a linked root.
                 // Open the file relative to that live root, never to a link.
                 let owner = related
@@ -937,6 +942,12 @@ impl Terminal {
                     })
                     .map_or(project, PathBuf::as_path);
                 let target = resolve_command_cwd(owner, &related, cwd)?;
+                if review_test && target != project {
+                    if !related.contains(&target) {
+                        return Err("PERMISSION_REQUIRED");
+                    }
+                    verification::linked_test_args(&target, command)?;
+                }
                 Ok((target, owner.to_owned(), base))
             };
             let (target, owner, base) = recheck()?;
@@ -957,9 +968,7 @@ impl Terminal {
                 verification::git_check(&target, effective).await?
             } else if single_file {
                 syntax::check(&owner, &target, effective)?
-            } else if target != project {
-                // A linked checkout is never a working directory for a shell,
-                // package manager or a user-supplied executable.
+            } else if target != project && !review_test {
                 return Err("PERMISSION_REQUIRED");
             } else if scope == CommandScope::ChecksOnly && workflow::verification_command(command) {
                 gate.trace("executing", "검증 명령", command);
@@ -977,9 +986,9 @@ impl Terminal {
                     verification::static_check_argv(project, base.as_deref(), command).await?,
                 )
             };
-            let test = if review_test && target == project {
+            let test = if review_test {
                 let database = match args.get("testDatabase") {
-                    Some(spec) => Some(database::prepare(spec, project, lifetime.clone()).await?),
+                    Some(spec) => Some(database::prepare(spec, &target, lifetime.clone()).await?),
                     None => None,
                 };
                 Some(TestRun { database })
@@ -991,6 +1000,11 @@ impl Terminal {
             gate.trace("executing", "검증 명령", command);
             let executed = async {
                 ensure_current()?;
+                if review_test && target != project && verification::selects_cargo_packages(command)
+                {
+                    verification::check_cargo_workspace(&target, lifetime.clone(), seconds).await?;
+                    ensure_current()?;
+                }
                 run_read_only_verify(
                     &target,
                     command,

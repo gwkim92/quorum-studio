@@ -185,6 +185,27 @@ pub(crate) fn verification_roots(
     ))
 }
 
+// Running a linked project's tests executes its code. A read grant or a
+// capability renewed for one writer task does not extend to that checkout.
+pub(crate) fn linked_test_roots(
+    s: &Studio,
+    id: &str,
+    index: usize,
+    project: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>> {
+    let (scope, _) = agent_grant(s, id, index, project)?;
+    let r = room(s, id)?;
+    let retry = &r["nativeRun"]["retryScope"];
+    let (related, _) = verification_roots(s, id)?;
+    if scope != CommandScope::ReadOnlyVerify
+        || !rooms::access(r, &s.project, "fullAccess")
+        || (retry.is_object() && retry["prior"]["fullAccess"] != true)
+    {
+        return Ok(Vec::new());
+    }
+    Ok(related)
+}
+
 pub(crate) const VERIFY_GIT_OPTIONS: &[&str] = git::OPTIONS;
 
 pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()> {

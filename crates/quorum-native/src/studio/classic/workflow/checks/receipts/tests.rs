@@ -1,5 +1,12 @@
 use super::*;
 
+fn primary(check: &str) -> Target {
+    Target {
+        check: check.to_owned(),
+        cwd: String::new(),
+    }
+}
+
 const TYPECHECK: &str = "npm run typecheck";
 const RECOVERED: &str = "테스트 1개 건너뜀, 별도 실행 2개 통과";
 
@@ -29,7 +36,7 @@ fn record(
     let mut result = json!({"command":command,"ok":true,"exitCode":0,"truncated":false});
     proofs
         .record(
-            check.to_owned(),
+            primary(check),
             Some(revision.into()),
             Some(revision.into()),
             &mut result,
@@ -41,7 +48,7 @@ fn record(
 
 fn evaluate(run: &Value, proofs: &ReviewProofs, revision: &str, report: &Value) -> ReviewOutcome {
     let mut view = proofs.state.lock().unwrap().clone();
-    view.revision = Some(revision.into());
+    view.primary.revision = Some(revision.into());
     verified_outcome(&report.to_string(), run, 2, &view)
 }
 
@@ -251,7 +258,7 @@ fn declared_static_check_keeps_its_grant_and_new_failure_invalidates_prior_pass(
     let mut failed = json!({"command":command,"ok":false,"exitCode":1,"truncated":false});
     retry
         .record(
-            "B".into(),
+            primary("B"),
             Some("rev1".into()),
             Some("rev1".into()),
             &mut failed,
@@ -291,7 +298,7 @@ async fn a_recheck_reopens_previously_verified_files_even_outside_the_checkout_s
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
     let receipt = record(&proofs, "A", command, &digest, json!({"format":"command"}));
     report["checks"][0]["verificationId"] = receipt["id"].clone();
-    let view = proofs.finish(&root).await.unwrap();
+    let view = proofs.finish_review(&root, "", &[]).await.unwrap();
     let ReviewOutcome::Correct(mut detail) = verified_outcome(&report.to_string(), &run, 2, &view)
     else {
         panic!("expected recheck of B only");
@@ -310,23 +317,23 @@ async fn a_recheck_reopens_previously_verified_files_even_outside_the_checkout_s
     );
     report["checks"][0]["verificationId"] = json!("");
     pass(&mut report, &fresh);
-    let view = retry.finish(&root).await.unwrap();
+    let view = retry.finish_review(&root, "", &[]).await.unwrap();
     assert!(matches!(
         verified_outcome(&report.to_string(), &run, 2, &view),
         ReviewOutcome::Pass
     ));
     std::fs::write(&file, "modified").unwrap();
-    let view = retry.finish(&root).await.unwrap();
-    assert_eq!(view.revision.as_ref(), Some(&revision));
+    let view = retry.finish_review(&root, "", &[]).await.unwrap();
+    assert_eq!(view.primary.revision.as_ref(), Some(&revision));
     assert!(matches!(
         verified_outcome(&report.to_string(), &run, 2, &view),
         ReviewOutcome::Blocked
     ));
     std::fs::remove_file(&file).unwrap();
-    assert!(retry.finish(&root).await.unwrap().invalid);
+    assert!(retry.finish_review(&root, "", &[]).await.unwrap().invalid);
     std::fs::write(root.join("build/other"), "original").unwrap();
     std::os::unix::fs::symlink("other", &file).unwrap();
-    assert!(retry.finish(&root).await.unwrap().invalid);
+    assert!(retry.finish_review(&root, "", &[]).await.unwrap().invalid);
 }
 
 #[test]
@@ -370,7 +377,7 @@ fn host_results_take_precedence_over_the_same_report_in_any_language() {
             json!({"command":"npm test","ok":exit==0,"exitCode":exit,"truncated":false});
         proofs
             .record(
-                "B".into(),
+                primary("B"),
                 Some("v1".into()),
                 Some("v1".into()),
                 &mut result,
@@ -416,7 +423,7 @@ fn an_unexecuted_check_cannot_authorize_a_repair_or_be_hidden_by_an_observation(
     let run = run();
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
     proofs
-        .unexecuted("B".into(), &json!({"command":TYPECHECK}))
+        .unexecuted(primary("B"), &json!({"command":TYPECHECK}))
         .unwrap();
     let mut report = report();
     report["checks"][1] =
@@ -556,7 +563,7 @@ fn missing_executables_and_empty_collection_are_not_defects() {
         assert_eq!(verification_status(&result), Some("not_run"));
         proofs
             .record(
-                "B".into(),
+                primary("B"),
                 Some("rev1".into()),
                 Some("rev1".into()),
                 &mut result,
@@ -575,4 +582,108 @@ fn missing_executables_and_empty_collection_are_not_defects() {
         verification_status(&json!({"command":"npm test","exitCode":5})),
         Some("failed")
     );
+}
+
+#[tokio::test]
+async fn linked_recheck_preserves_each_checkout_and_revalidates_its_grant_and_stamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join("project");
+    let related = home.join("other project");
+    for path in [&root, &related] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("test.mjs"), "first").unwrap();
+    }
+    let live = std::slice::from_ref(&related);
+    let command = "node --test test.mjs";
+    let mut run = run();
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!(command);
+    report["checks"][1]["recheckCwd"] = json!(related);
+    let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    proofs.linked_roots = live.to_vec();
+    let primary_stamp = crate::undo::verification_stamp(&root).await.unwrap();
+    record(
+        &proofs,
+        "B",
+        command,
+        &primary_stamp,
+        json!({"format":"tap","skipped":["same"]}),
+    );
+    let view = proofs
+        .finish_review(&root, &report.to_string(), live)
+        .await
+        .unwrap();
+    let ReviewOutcome::Correct(mut detail) = verified_outcome(&report.to_string(), &run, 2, &view)
+    else {
+        panic!("expected recheck");
+    };
+    assert_eq!(rows(&detail["pending"]).len(), 2);
+    assert_eq!(detail["pending"][1]["cwd"], json!(related));
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let mut retry = ReviewProofs::new(&run, &run["steps"][2]);
+    retry.linked_roots = live.to_vec();
+    let tap = json!({"format":"tap","passed":["same"]});
+    let green = record(&retry, "B", command, &primary_stamp, tap.clone());
+    pass(&mut report, &green);
+    let view = retry.finish_review(&root, "", live).await.unwrap();
+    assert!(matches!(
+        verified_outcome(&report.to_string(), &run, 2, &view),
+        ReviewOutcome::Blocked
+    ));
+    let mut result = json!({"command":command,"ok":true,"exitCode":0,"truncated":false});
+    let target = retry
+        .target(
+            &json!({"cwd":related,"checkId":"B","command":command}),
+            &root,
+        )
+        .unwrap()
+        .unwrap();
+    let linked = crate::undo::verification_stamp(&related).await.unwrap();
+    retry
+        .record(target, Some(linked.clone()), Some(linked), &mut result, tap)
+        .unwrap();
+    pass(&mut report, &result["verification"]);
+    let view = retry.finish_review(&root, "", live).await.unwrap();
+    assert!(matches!(
+        verified_outcome(&report.to_string(), &run, 2, &view),
+        ReviewOutcome::Pass
+    ));
+    assert!(retry.finish_review(&root, "", &[]).await.unwrap().invalid);
+    std::fs::write(related.join("test.mjs"), "later").unwrap();
+    assert!(retry.finish_review(&root, "", live).await.unwrap().invalid);
+}
+
+#[tokio::test]
+async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join("primary");
+    let related = home.join("linked");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&related).unwrap();
+    std::os::unix::fs::symlink(&related, root.join("external")).unwrap();
+    let run = run();
+    let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    proofs.linked_roots.push(related.clone());
+    let mut report = report();
+    for check in report["checks"].as_array_mut().unwrap() {
+        check["status"] = json!("not_run");
+        check["recheckCommand"] = json!("node --test");
+        check["recheckCwd"] = json!(related);
+    }
+    let view = proofs
+        .finish_review(&root, &report.to_string(), &proofs.linked_roots)
+        .await
+        .unwrap();
+    assert!(view.primary.revision.is_none());
+    assert!(matches!(verified_outcome(&report.to_string(),&run,2,&view),
+        ReviewOutcome::Correct(detail) if detail["issue"]=="recheck" && detail["pending"][0]["revision"].as_str().is_some_and(|s| s.len()==64)));
+    report["checks"][0] =
+        json!({"id":"A","status":"passed","basis":"inspection","evidence":"file:1"});
+    assert!(matches!(
+        verified_outcome(&report.to_string(), &run, 2, &view),
+        ReviewOutcome::Blocked
+    ));
 }

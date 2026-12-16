@@ -13,12 +13,12 @@ import {fixture} from './rust-classic-fixture.mjs';
 const command = 'node --test tests/sample.test.mjs';
 const other = 'node --test tests/other.test.mjs';
 
-async function provider({scenario, command, other}) {
+async function provider({scenario, command, other, linked}) {
   const fs = require('node:fs');
   const args = process.argv.slice(2);
   const emit = row => console.log(JSON.stringify(row));
   if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
-  fs.readFileSync(0);
+  const prompt = fs.readFileSync(0,'utf8');
   const flag = key => args[args.indexOf(key) + 1];
   const done = structured_output => emit({type:'result',structured_output});
   const tools = flag('--tools');
@@ -65,6 +65,26 @@ async function provider({scenario, command, other}) {
     const tool = listed.find(t => t.name === 'quorum_run_command');
     log('grant',{readOnly:tool.annotations.readOnlyHint,required:tool.inputSchema.required,
       checkId:tool.inputSchema.properties.checkId?.type});
+    if (linked) {
+      const correction = prompt.split('\n').flatMap(line => {
+        try { return line.startsWith('{') ? [JSON.parse(line)] : []; } catch { return []; }
+      }).find(row => row.issue === 'recheck');
+      if (!correction) {
+        return done({message:'연결 저장소 검사 대기',verdict:'BLOCKED',findings:[],checks:[
+          {id:'execute',basis:'command',status:'not_run',verificationId:'',recheckCommand:command,
+            recheckCwd:linked,evidence:'연결 저장소의 합계 대조 테스트가 남았습니다.'},
+        ]});
+      }
+      // Use the host's correction, including the working directory. The
+      // negative case deliberately runs the same green suite in the primary.
+      const [{check,command:retry,cwd}] = correction.pending;
+      log('pending',{check,command:retry,cwd});
+      const result = await run({command:retry,checkId:check,cwd:scenario === 'wrong-root' ? '.' : cwd});
+      return done({message:'합계 대조 완료',verdict:'PASS',findings:[],checks:[
+        {id:check,basis:'command',status:'passed',verificationId:result.verification?.id ?? '',
+          recheckCommand:'',recheckCwd:'',evidence:retry+': 2 tests passed'},
+      ]});
+    }
     if (scenario === 'declared') {
       const recheckCommand = 'node --check ledger.mjs';
       if (!fs.existsSync(__dirname+'/requested')) {
@@ -149,8 +169,8 @@ import {describe, test} from 'node:test';
 import {total} from '../ledger.mjs';
 const scenario = ${JSON.stringify(scenario)};
 const counter = new URL('../../attempts',import.meta.url);
-const first = !existsSync(counter);
-appendFileSync(counter,'x');
+const first = scenario !== 'ready' && !existsSync(counter);
+appendFileSync(counter,scenario === 'ready' ? process.cwd() : 'x');
 if (!first && scenario === 'empty') {
   describe('empty suite',()=>{});
 } else {
@@ -165,27 +185,30 @@ if (!first && scenario === 'empty') {
 async function review(t,scenario) {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
+  const linked = ['linked','wrong-root'].includes(scenario) ? join(home,'related repo') : undefined;
   symlinkSync(execFileSync('which',['git'],{encoding:'utf8'}).trim(),join(home,'git'));
-  const git = (...args) => execFileSync(join(home,'git'),['-c','core.hooksPath=/dev/null',...args],{
-    cwd:workspace,env:{HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'},timeout:5000,
+  const git = (cwd,...args) => execFileSync(join(home,'git'),['-c','core.hooksPath=/dev/null',...args],{
+    cwd,env:{HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'},timeout:5000,
   });
-  mkdirSync(join(workspace,'tests'));
-  writeFileSync(join(workspace,'ledger.mjs'),'const base = 1;\n');
-  const source = sample(scenario);
-  writeFileSync(join(workspace,'tests','sample.test.mjs'),source);
-  if (scenario === 'other') writeFileSync(join(workspace,'tests','other.test.mjs'),source);
-  git('init','-q');
-  git('add','ledger.mjs','tests');
-  git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','fixture');
+  const source = sample(linked ? 'ready' : scenario);
+  for (const root of [workspace,linked].filter(Boolean)) {
+    mkdirSync(join(root,'tests'),{recursive:true});
+    writeFileSync(join(root,'ledger.mjs'),'const base = 1;\n'+(root === linked ? 'export const total = base + 1;\n' : ''));
+    writeFileSync(join(root,'tests','sample.test.mjs'),source);
+    if (scenario === 'other') writeFileSync(join(root,'tests','other.test.mjs'),source);
+    git(root,'init','-q');
+    git(root,'add','ledger.mjs','tests');
+    git(root,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','fixture');
+  }
   symlinkSync(process.execPath,join(home,'node'));
   if (scenario === 'declared') {
     writeFileSync(join(home,'npm'),'#!'+process.execPath+'\n'+
       "require('node:fs').appendFileSync(__dirname+'/gate',process.argv.slice(2).join(' '));\n",{mode:0o700});
   }
-  const args = JSON.stringify({scenario,command,other});
+  const args = JSON.stringify({scenario,command,other,linked});
   writeFileSync(join(home,'claude'),'#!'+process.execPath+'\n('+provider.toString()+')('+args+');\n',{mode:0o700});
   const {classic} = await start();
-  const room = await submit(classic,workspace,home,scenario);
+  const room = await submit(classic,workspace,home,scenario,linked);
   const rows = file => readFileSync(join(home,file),'utf8').trim().split('\n').map(line => JSON.parse(line));
   const reviews = scenario === 'mixed' ? 1 : 2;
   assert.deepEqual(rows('calls'),['write',...Array(reviews).fill(['Read,Glob,Grep','dontAsk'])],room.run.error);
@@ -193,11 +216,22 @@ async function review(t,scenario) {
   assert.deepEqual(room.tasks.map(task => [task.status,task.attempts]),[['done',1]]);
   const results = rows('results');
   assert.deepEqual(results.flatMap(r => r.error ?? []),[]);
+  const passed = ['declared','linked','recheck','mixed','postgres'].includes(scenario);
+  assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
+  if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
+  assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
+  if (linked) {
+    const cwd = passed ? linked : workspace;
+    assert.deepEqual(room.effectiveRelatedWorkspaces,[linked]);
+    assert.deepEqual(rows('pending'),[{check:'execute',command,cwd:linked}]);
+    assert.equal(readFileSync(join(home,'attempts'),'utf8'),cwd);
+    assert.deepEqual(results.map(r => [r.command,r.cwd,r.exitCode,r.verification?.complete]),[[command,cwd,0,true]]);
+    counts(results[0],2,0);
+    return;
+  }
   if (scenario === 'declared') {
     assert.equal(readFileSync(join(home,'gate'),'utf8'),'test');
     assert.deepEqual(results.map(r => [r.command,r.exitCode,r.verification?.complete]),[['node --check ledger.mjs',0,true]]);
-    assert.equal(room.run.status,'done',room.run.error);
-    assert.ok(room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
     return;
   }
   assert.equal(readFileSync(join(home,'attempts'),'utf8'),'xx');
@@ -220,10 +254,6 @@ async function review(t,scenario) {
     else counts(recheck,2,0);
     assert.notEqual(initial.verification.id,recheck.verification.id);
   }
-  const passed = ['recheck','mixed','postgres'].includes(scenario);
-  assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
-  if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
-  assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
   if (scenario === 'postgres') {
     const {port} = JSON.parse(readFileSync(join(home,'database'),'utf8'));
     const socket = createConnection({host:'127.0.0.1',port});
@@ -233,15 +263,15 @@ async function review(t,scenario) {
   }
 }
 
-async function submit(classic,workspace,home,scenario) {
+async function submit(classic,workspace,home,scenario,linked) {
   const settings = {name:'영수증 대조',workspace,enabledAgents:['claude']};
   const {id} = await classic('rooms',{body:settings,status:201});
   const path = 'rooms/'+id;
   await classic(path+'/settings',{body:{...settings,allowTestShell:true,nativeConfirmAccess:id,
+    ...(linked ? {fullAccess:true,relatedWorkspaces:[linked],allowSiblingRepos:false} : {}),
     ...(scenario === 'declared' ? {verifyCommand:'npm test'} : {})}});
-  const {runId} = await classic(path+'/message',{
-    body:{mode:'work',text:'@클로 ledger.mjs에 합계를 추가하고 영수증 대조 테스트를 실행해 줘.'},status:202,
-  });
+  const text = '@클로 ledger.mjs에 합계를 추가하고 '+(linked ? '연결 저장소의 ' : '')+'영수증 대조 테스트를 실행해 줘.';
+  const {runId} = await classic(path+'/message',{body:{mode:'work',text},status:202});
   const marker = join(home,'change');
   for (let i=0; i<(scenario === 'postgres' ? 900 : 400); i++) {
     if (scenario === 'changed' && existsSync(marker)) {
@@ -256,6 +286,8 @@ async function submit(classic,workspace,home,scenario) {
 }
 
 for (const [scenario,description] of Object.entries({
+  linked:'an omitted linked repository test runs once in the approved checkout without repeating edits',
+  'wrong-root':'a passing primary suite cannot clear the same command in a linked repository',
   declared:'executes the omitted syntax check once without repeating the independent project gate',
   recheck:'one new read-only review clears a skipped test with explicit project cwd',
   mixed:'same-turn proof clears an initial skip mentioned in passing evidence',

@@ -1259,7 +1259,7 @@ async fn execute_attempt(
         if write {
             prompt.push_str(&format!("\n연결된 관련 프로젝트 폴더 (읽기·수정 허용): {joined}. 요청 범위에 포함된 파일만 읽고 수정하세요."));
         } else {
-            prompt.push_str(&format!("\n연결된 관련 프로젝트 폴더 (읽기 전용): {joined}. 파일을 수정하지 마세요. 검토 도구가 제공되면 cwd에 해당 저장소의 루트 경로를 지정해 Git 조회와 허용된 정적 검사를 수행하세요."));
+            prompt.push_str(&format!("\n연결된 관련 프로젝트 폴더 (읽기 전용): {joined}. 파일을 수정하지 마세요. 검토 도구가 제공되면 cwd에 해당 저장소의 루트 경로를 지정해 검토 도구가 허용하는 검사를 수행하세요."));
         }
     }
     if run["isolated"] == true {
@@ -1850,7 +1850,20 @@ async fn execute_attempt(
         output["remoteResult"] = json!(true);
     }
     let review_result = if review {
-        let proofs = reports.proofs.finish(project).await?;
+        let linked_roots = || {
+            if reports.proofs.linked_roots.is_empty() {
+                return Ok(Vec::new());
+            }
+            let s = shared.lock().map_err(|_| "STATE")?;
+            classic::devtools::linked_test_roots(&s, id, index, project)
+        };
+        let proofs = reports
+            .proofs
+            .finish_review(project, result, &linked_roots()?)
+            .await?;
+        if !proofs.still_allowed(&linked_roots()?) {
+            return Err("PERMISSION_REQUIRED");
+        }
         if !reports.proofs.ids.is_empty() {
             let s = shared.lock().map_err(|_| "STATE")?;
             let (access, stop) = classic::devtools::agent_grant(&s, id, index, project)?;
