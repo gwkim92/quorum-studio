@@ -1,6 +1,9 @@
 //! Keep named results, runner totals and opaque commands distinct. Aggregate
 //! counts cannot identify which skipped cases ran in a subsequent invocation.
+mod node;
 mod summary;
+
+pub(super) use node::NodeCoverage;
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -11,6 +14,10 @@ pub(crate) const TEST_REPORT_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Default)]
 struct Report {
     seen: HashSet<String>,
+    // Only a separately observed file/position stream can disambiguate
+    // repeated display labels. Plain TAP retains its strict uniqueness rule.
+    with_locations: bool,
+    ambiguous_labels: bool,
     suites: usize,
     passed: Vec<String>,
     skipped: Vec<String>,
@@ -24,13 +31,21 @@ enum Outcome {
 }
 
 impl Report {
+    fn len(&self) -> usize {
+        self.passed.len() + self.skipped.len() + self.failed.len()
+    }
+
+    fn duplicate_label(&mut self) -> Option<()> {
+        self.ambiguous_labels = true;
+        self.with_locations.then_some(())
+    }
+
     fn record(&mut self, name: String, outcome: Outcome) -> Option<()> {
-        if self.seen.len() >= 4096
-            || name.len() > 1024
-            || super::checked(&name, 1024).ok()? != name
-            || !self.seen.insert(name.clone())
-        {
+        if self.len() >= 4096 || name.len() > 1024 || super::checked(&name, 1024).ok()? != name {
             return None;
+        }
+        if !self.seen.insert(name.clone()) {
+            self.duplicate_label()?;
         }
         match outcome {
             Outcome::Pass => self.passed.push(name),
@@ -38,6 +53,13 @@ impl Report {
             Outcome::Fail => self.failed.push(name),
         }
         Some(())
+    }
+
+    fn named(&self, format: &str) -> Value {
+        json!({
+            "format": format, "passed": self.passed,
+            "skipped": self.skipped, "failed": self.failed,
+        })
     }
 }
 
@@ -226,12 +248,7 @@ fn parse(stdout: &str) -> Option<Value> {
         libtest(lines, &mut report)?;
         "libtest"
     };
-    (!report.seen.is_empty()).then(|| {
-        json!({
-            "format": format, "passed": report.passed,
-            "skipped": report.skipped, "failed": report.failed,
-        })
-    })
+    (!report.seen.is_empty()).then(|| report.named(format))
 }
 
 fn duration(value: &str) -> Option<()> {
@@ -296,8 +313,22 @@ fn tap_group<'a>(
         return None;
     }
     let mut siblings = HashSet::new();
+    let mut count = 0;
     let mut label = None;
     loop {
+        // Node emits process stdout as column-zero TAP comments even
+        // between nested tests. Do not consume labels, plans or counters.
+        if !indent.is_empty()
+            && lines
+                .next_if(|line| {
+                    line.strip_prefix("# ").is_some_and(|body| {
+                        !tap_counter(body) && !body.starts_with("Subtest:") && !tap_marker(body)
+                    })
+                })
+                .is_some()
+        {
+            continue;
+        }
         let line = lines.peek()?.strip_prefix(indent)?;
         if let Some(comment) = line.strip_prefix("# ") {
             lines.next()?;
@@ -312,7 +343,7 @@ fn tap_group<'a>(
         }
         if line.starts_with("1..") {
             lines.next()?;
-            return (label.is_none() && line == format!("1..{}", siblings.len())).then_some(());
+            return (label.is_none() && line == format!("1..{count}")).then_some(());
         }
         let nested = line.starts_with("    ");
         let previous_failures = report.failed.len();
@@ -321,9 +352,13 @@ fn tap_group<'a>(
             tap_group(lines, report, &format!("{indent}    "), &group)?;
         }
         let point = lines.next()?.strip_prefix(indent)?;
-        let (name, outcome) = tap_point(point, siblings.len() + 1)?;
-        if label.take().is_some_and(|s| s != name) || !siblings.insert(name) {
+        count += 1;
+        let (name, outcome) = tap_point(point, count)?;
+        if label.take().is_some_and(|s| s != name) {
             return None;
+        }
+        if !siblings.insert(name) {
+            report.duplicate_label()?;
         }
         let full_name = tap_name(parent, name)?;
         let failed = matches!(outcome, Outcome::Fail);
@@ -374,7 +409,7 @@ fn tap_group<'a>(
 fn tap<'a>(lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<()> {
     let mut lines = lines.peekable();
     tap_group(&mut lines, report, "", "")?;
-    if lines.next()? != format!("# tests {}", report.seen.len()) {
+    if lines.next()? != format!("# tests {}", report.len()) {
         return None;
     }
     if (report.suites != 0 || lines.peek()?.starts_with("# suites"))
@@ -706,6 +741,25 @@ ok 2 - status
         );
         assert_eq!(parse(&tap), parse(TAP));
         assert_eq!(parse(&rust), parse(RUST));
+    }
+
+    #[test]
+    fn nested_node_output_accepts_outer_diagnostics_but_keeps_protocol_boundaries() {
+        let raw = "TAP version 13\n# Subtest: batch\n    ok 1 - first\n# diagnostic message\n    ok 2 - second\n    1..2\nok 1 - batch\n  ---\n  type: 'test'\n  ...\n1..1\n# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n";
+        assert_eq!(
+            parse(raw).unwrap()["passed"],
+            json!(["batch > first", "batch > second", "batch"])
+        );
+        for marker in [
+            "tests 3",
+            "pass 3",
+            "Subtest: foreign",
+            "1..1",
+            "TAP version 13",
+            "not ok 2 - wrong",
+        ] {
+            assert!(parse(&raw.replace("diagnostic message", marker)).is_none());
+        }
     }
 
     #[test]

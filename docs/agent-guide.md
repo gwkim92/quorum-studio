@@ -46,6 +46,20 @@ Tests needing a local PostgreSQL instance can request `testDatabase` on the same
 
 If tests start a second cluster themselves, include the project's binary directory variable in the same request, for example `"binVariable":"TEST_PG_BIN"` or `"binVariable":"APP_PG17_BIN"`. The host resolves the installed version and supplies a private temporary directory. Test code must shut down any server it starts. If cleanup cannot be verified, the host preserves the directory and reports an error.
 
+### Tests that need different environments
+
+For Node test suites, pass `caseCoverage: true` on the original test and its targeted reruns. The host checks the TAP stream against the Node reporter's file, location and test hierarchy. Inspect `verification.skippedFiles` to identify which tests need a different environment. Run those tests with the same check ID and checkout in this review. A case imported by two entry points has one source identity. Ambiguous repetitions in one entry point cannot prove coverage.
+
+The per-command counts remain unchanged. When `verification.coverage.complete` is true, submit that result's `verification.id`. A later failure invalidates the combination. Counts alone cannot be added across environments. If an older review recorded multiple totals for one command, each total must be observed again. After a completed repair adds regression tests, all prior totals may grow by the same amount on a new revision. Each size still needs a separate run with real case evidence. For an older list of names the host requires an exact match of its fingerprint, allowing added names only when it can reconstruct that fingerprint within bounded work. A failed case needs fresh evidence before it can contribute again.
+
+Use only the options required by the project.
+
+- Use `urlOnly: true` with just `binVariables` for tests that start their own servers. Ordinary tests will see no global PostgreSQL connection variables.
+- For CI integration tests, `urlVariables` names the connection variables. `testFlags` enables supported local database test switches. `migrationScript` selects an existing npm database initialization script to run first in the same disposable cluster. Setup pins libpq to the temporary server even in URL-only mode. A failed migration stops the test and earns no receipt.
+- With `fixtureFrom`, a GitHub Actions workflow must declare a matching PostgreSQL service and literal loopback test URL in one job. Only the test identity is reused. The host allocates its own port. This profile allows inspection of ephemeral server settings on PostgreSQL 16 and later. `createRole` separately enables role creation on supported versions. Do not supply secrets, SQL, paths to binaries or external database URLs.
+
+These options require an existing test execution grant. Only run trusted project scripts. The offline npm option limits package fetching. Project code still runs as the local user.
+
 ## 2. Module Map (`lib/` & Root)
 
 | Path | Responsibility |

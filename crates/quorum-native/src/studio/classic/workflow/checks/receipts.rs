@@ -1,5 +1,6 @@
 //! Receipt IDs belong to one review invocation. Obligations and fingerprints
 //! may cross into a correction, never capabilities or raw test output.
+mod coverage;
 use super::*;
 use crate::terminal::{checksum_digest, review_checksum};
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub(crate) struct ProofView {
     receipts: Vec<Receipt>,
     failures: Vec<Suite>,
     inventories: Vec<Suite>,
+    coverage: coverage::Coverage,
     invalid: bool,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
@@ -303,6 +305,7 @@ impl ReviewProofs {
             active: true,
             ..Default::default()
         };
+        view.coverage = coverage::Coverage::for_review(run, step);
         let prior = &step["reviewCorrection"];
         if run["id"].is_string() && prior["runId"] == run["id"] {
             if !prior["fileDigests"].is_null() {
@@ -349,6 +352,25 @@ impl ReviewProofs {
             state: Arc::new(Mutex::new(view)),
             linked_roots: Vec::new(),
         }
+    }
+
+    // Recover case evidence on subsequent Node runs even when an adapter
+    // resubmits just the saved command. Never replace a selected reporter.
+    pub(crate) fn needs_cases(&self, target: &Target, command: &str) -> bool {
+        let mut words = command.split_ascii_whitespace();
+        matches!(words.next(), Some("node" | "npm" | "pnpm" | "yarn"))
+            && crate::terminal::review_test(command)
+            && !crate::terminal::requests_inventory(command)
+            && !words.any(|s| s.replace('_', "-").starts_with("--test-reporter"))
+            && self.state.lock().is_ok_and(|view| {
+                view.pending.iter().any(|p| {
+                    p.check == target.check
+                        && p.cwd == target.cwd
+                        && (p.names.starts_with("cases:")
+                            || p.names.starts_with("total:")
+                            || view.coverage.after_repair(p))
+                })
+            })
     }
 
     pub(crate) fn target(&self, args: &Value, project: &Path) -> Result<Option<Target>> {
@@ -432,19 +454,20 @@ impl ReviewProofs {
         // may gain identities (e.g. TAP instead of an aggregate reporter) but
         // never discard previously known names or change the observed count.
         let named_total = named.then(|| format!("total:{}", names.len()));
+        let labels = if named {
+            format!(
+                "{:x}",
+                Sha256::digest(json!([report["format"], names]).to_string())
+            )
+        } else {
+            String::new()
+        };
         let mut suite = Suite {
             check: target.check,
             cwd: target.cwd,
             command,
             revision: before.clone().unwrap_or_default(),
-            names: if named {
-                format!(
-                    "{:x}",
-                    Sha256::digest(json!([report["format"], names]).to_string())
-                )
-            } else {
-                String::new()
-            },
+            names: coverage::fingerprint(&report).unwrap_or_else(|| labels.clone()),
         };
         let id = uuid();
         let stable = before.is_some() && before == after;
@@ -475,7 +498,9 @@ impl ReviewProofs {
         // A successful opaque command can establish only its own exit status.
         // It cannot stand in for a previously missing or skipped test suite.
         let supported = match report["format"].as_str() {
-            Some("tap" | "libtest" | "go" | "summary") => passed.is_some_and(|n| n > 0),
+            Some("tap" | "libtest" | "go" | "summary" | "node-events") => {
+                passed.is_some_and(|n| n > 0)
+            }
             Some("command") => result["truncated"] == false,
             Some("opaque") => {
                 result["truncated"] == false && !view.pending.iter().any(|s| s.check == suite.check)
@@ -501,6 +526,18 @@ impl ReviewProofs {
             result["discovery"] = json!(true);
             return Ok(());
         }
+        let failed_execution =
+            executed && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0));
+        if failed_execution && crate::terminal::review_test(&suite.command) {
+            view.coverage.invalidate_failures(&suite, &report);
+        }
+        let observed = view.coverage.observe(
+            &id,
+            &suite,
+            &report,
+            &labels,
+            executed && result["ok"] == true && result["exitCode"] == 0 && failed == Some(0),
+        );
         let complete = executed
             && result["ok"] == true
             && result["exitCode"] == 0
@@ -512,10 +549,12 @@ impl ReviewProofs {
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
                 && (prior.names.is_empty()
                     || prior.names == suite.names
+                    || prior.names == labels
                     || named_total.as_ref() == Some(&prior.names))
         };
         // A newer execution supersedes earlier receipts for this same
         // command. Never reuse a success after a later failure.
+        let check = suite.check.clone();
         let prior = view.receipts.iter().find(|r| r.suite == suite);
         let discharged =
             complete && (view.pending.iter().any(matches) || prior.is_some_and(|r| r.discharged));
@@ -527,10 +566,7 @@ impl ReviewProofs {
                     .any(|s| matches(s) && !s.names.is_empty()));
         view.receipts.retain(|r| !r.suite.same_command(&suite));
         view.failures.retain(|s| !s.same_command(&suite));
-        if executed
-            && view.failures.len() < 64
-            && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0))
-        {
+        if failed_execution && view.failures.len() < 64 {
             view.failures.push(suite.clone());
         }
         if view.receipts.len() + view.pending.len() >= 64 {
@@ -562,6 +598,19 @@ impl ReviewProofs {
         };
         result["verification"] = json!({"id":id,"reason":reason,"passed":passed,"skipped":skipped,
             "failed":failed,"complete":complete,"recovered":recovered});
+        if observed {
+            if report["caseFiles"].is_array() {
+                result["verification"]["skippedFiles"] = report["caseFiles"].clone();
+            }
+            let mut pending = view.pending.clone();
+            let mut receipts = view.receipts.clone();
+            view.coverage.reconcile(&mut pending, &mut receipts);
+            let remaining = pending.iter().filter(|s| s.check == check).count();
+            let covered = !view.invalid
+                && remaining == 0
+                && receipts.iter().any(|r| r.id == id && r.recovered);
+            result["verification"]["coverage"] = json!({"complete":covered,"remaining":remaining});
+        }
         Ok(())
     }
 
@@ -593,6 +642,10 @@ impl ReviewProofs {
                 for (cwd, workspace) in &mut view.linked {
                     view.invalid |= !workspace.refresh(Path::new(cwd)).await?;
                 }
+                // Recompute using only the latest observations, so later
+                // failures invalidate even previously complete combinations.
+                view.coverage
+                    .reconcile(&mut view.pending, &mut view.receipts);
                 view.invalid |= view.receipts.iter().any(|r| !view.current(&r.suite));
                 if !view.invalid {
                     view.reconcile_inventories();
