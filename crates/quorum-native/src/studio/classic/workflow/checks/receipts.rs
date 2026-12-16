@@ -1,6 +1,9 @@
 //! Receipt IDs belong to one review invocation. Obligations and fingerprints
 //! may cross into a correction, never capabilities or raw test output.
+mod cache;
+pub(crate) use cache::ReviewCache;
 mod coverage;
+mod progress;
 use super::*;
 use crate::terminal::{checksum_digest, review_checksum};
 #[cfg(test)]
@@ -12,8 +15,13 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default, Clone)]
 pub(crate) struct ReviewProofs {
+    pub(crate) cache: ReviewCache,
     pub(crate) ids: Vec<String>,
     state: Arc<Mutex<ProofView>>,
+    // Frozen separately from the mutable proof state. Satisfying the last
+    // obligation must never turn a correction back into an open review.
+    correction: Option<Vec<Suite>>,
+    track_cases: bool,
     pub(crate) linked_roots: Vec<PathBuf>,
 }
 
@@ -55,14 +63,44 @@ impl Suite {
     }
 }
 
-pub(super) fn prompt_obligations(raw: &Value) -> Value {
-    Suite::pending(raw, false).map_or_else(|| raw.clone(), |items| json!(items))
+// Historical signatures are constraints on a result, not independent
+// invocations. Keep the full list for reconciliation and group only the
+// execution plan shown to the reviewer.
+pub(super) fn prompt_obligations(raw: &Value, selected: Option<&[Value]>) -> Value {
+    let Some(items) = Suite::pending(raw, false) else {
+        return json!([]);
+    };
+    let mut commands = Vec::<Value>::new();
+    for item in items {
+        if selected.is_some_and(|ids| !ids.iter().any(|id| id == &item.check)) {
+            continue;
+        }
+        if let Some(row) = commands.iter_mut().find(|row| {
+            row["check"] == item.check
+                && row["command"] == item.command
+                && row["cwd"].as_str().unwrap_or_default() == item.cwd
+        }) {
+            row["expectations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(item.names));
+        } else {
+            let mut row =
+                json!({"check":item.check,"command":item.command,"expectations":[item.names]});
+            if !item.cwd.is_empty() {
+                row["cwd"] = json!(item.cwd);
+            }
+            commands.push(row);
+        }
+    }
+    json!(commands)
 }
 
 #[derive(Clone)]
 pub(crate) struct Target {
     check: String,
     cwd: String,
+    request: Option<[u8; 32]>,
 }
 
 impl Target {
@@ -81,6 +119,8 @@ struct Receipt {
     suite: Suite,
     recovered: bool,
     discharged: bool,
+    // Scoped to one invocation. No stdout, secrets, or prior-run IDs.
+    completed: Option<([u8; 32], Value)>,
 }
 
 #[derive(Clone, Default)]
@@ -91,6 +131,9 @@ pub(crate) struct ProofView {
     failures: Vec<Suite>,
     inventories: Vec<Suite>,
     coverage: coverage::Coverage,
+    progress: progress::Progress,
+    executed: usize,
+    reused: usize,
     invalid: bool,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
@@ -139,7 +182,90 @@ impl ProofView {
         }
     }
 
+    // Count the required checks, not individual commands. A full corrected
+    // report includes earlier passes and any now-discharged obligations.
+    pub(crate) fn statistics(&self, run: &Value, step: &Value, verdict: &ReviewOutcome) -> Value {
+        let ids = review_ids(run, step);
+        let mut passed = 0;
+        let mut failed = 0;
+        for id in &ids {
+            let find = |checks: &Value| {
+                rows(checks).iter().find(|c| c["id"] == *id).and_then(|c| {
+                    match c["status"].as_str() {
+                        Some("passed") => Some(true),
+                        Some("failed") => Some(false),
+                        _ => None,
+                    }
+                })
+            };
+            let outcome = match verdict {
+                ReviewOutcome::Pass => Some(true),
+                ReviewOutcome::Fix(d) | ReviewOutcome::Partial(d) => find(&d["checks"]),
+                ReviewOutcome::Correct(d) if !rows(&d["checkIds"]).iter().any(|v| v == id) => {
+                    find(&d["report"]["checks"])
+                }
+                _ => None,
+            };
+            if self.failed(id) || outcome == Some(false) {
+                failed += 1;
+            } else if outcome == Some(true) && !self.missing(id) {
+                passed += 1;
+            }
+        }
+        json!({"executed":self.executed,"reused":self.reused,"passed":passed,"failed":failed,
+            "pending":ids.len()-passed-failed})
+    }
+
+    pub(crate) fn baseline_requests(&self, prior: &Value) -> Vec<(String, String, bool)> {
+        self.progress.requests(self, prior)
+    }
+
+    pub(crate) fn baseline(&self, scope: &str, report: &Value, base: &str) -> Option<Value> {
+        self.progress.baseline(scope, report, base)
+    }
+
+    pub(crate) fn observed_progress(&self) -> Value {
+        self.progress.snapshot(self)
+    }
+
     pub(super) fn save_bindings(&self, detail: &mut Value) {
+        if self.active && !self.invalid && detail["issue"] == "insufficient_evidence" {
+            // Preserve only independently observed failures, never live
+            // receipt IDs. Revalidate the tree and linked grants on return.
+            detail["revision"] = json!(self.primary.revision);
+            // A malformed citation should not open the entire command set
+            // to substitution. Pin the last eligible command for that ID.
+            let mut pending = detail["pending"].take();
+            for id in rows(&detail["checkIds"]).iter().filter_map(Value::as_str) {
+                if rows(&pending).iter().any(|p| p["check"] == id) {
+                    continue;
+                }
+                if let Some(r) =
+                    self.receipts.iter().rev().find(|r| {
+                        id == r.suite.check && self.confirms(&r.suite.check, &r.id, false)
+                    })
+                {
+                    if let Some(items) = pending.as_array_mut() {
+                        items.push(json!(r.suite));
+                    }
+                }
+            }
+            detail["pending"] = pending;
+            let failed: Vec<_> = self
+                .failures
+                .iter()
+                .filter(|s| {
+                    self.current(s)
+                        && rows(&detail["report"]["checks"])
+                            .iter()
+                            .any(|c| c["id"] == s.check && c["status"] == "failed")
+                })
+                .collect();
+            if !failed.is_empty() {
+                detail["failures"] = json!(failed);
+                detail["observedProgress"] = self.observed_progress();
+            }
+        }
         if !self.primary.files.is_empty() {
             detail["fileDigests"] = json!(self.primary.files);
         }
@@ -264,6 +390,20 @@ impl ProofView {
                 .any(|s| s.check == check && self.current(s))
     }
 
+    pub(super) fn failed_recheck(&self, check: &str, pending: &Value) -> bool {
+        self.active
+            && !self.invalid
+            && self.failures.iter().any(|suite| {
+                suite.check == check
+                    && self.current(suite)
+                    && rows(pending).iter().any(|row| {
+                        row["check"] == check
+                            && row["command"] == suite.command
+                            && row["cwd"].as_str().unwrap_or_default() == suite.cwd
+                    })
+            })
+    }
+
     pub(super) fn confirms(&self, check: &str, id: &str, recovered: bool) -> bool {
         let bound = self
             .receipts
@@ -321,7 +461,7 @@ impl ProofView {
 
 impl ReviewProofs {
     pub(crate) fn new(run: &Value, step: &Value) -> Self {
-        let ids: Vec<_> = review_ids(run, step)
+        let mut ids: Vec<_> = review_ids(run, step)
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -363,15 +503,38 @@ impl ReviewProofs {
                 _ => view.invalid = true,
             }
         }
+        let correction = targeted_review(run, step).then(|| {
+            let requested = rows(&prior["checkIds"]);
+            ids.retain(|id| requested.iter().any(|key| key == id));
+            view.invalid |= ids.is_empty() || ids.len() != requested.len() || !correcting;
+            if prior["issue"] == "insufficient_evidence" && !prior["failures"].is_null() {
+                match Suite::pending(&prior["failures"], true) {
+                    Some(items)
+                        if items.iter().all(|s| {
+                            !ids.contains(&s.check)
+                                && view.pending.contains(s)
+                                && !s.revision.is_empty()
+                        }) =>
+                    {
+                        view.failures = items
+                    }
+                    _ => view.invalid = true,
+                }
+            }
+            view.pending.clone()
+        });
         Self {
+            cache: Default::default(),
             ids,
+            correction,
+            track_cases: run["automatic"] == true && run["requiresEdit"] == true,
             state: Arc::new(Mutex::new(view)),
             linked_roots: Vec::new(),
         }
     }
 
-    // Recover case evidence on subsequent Node runs even when an adapter
-    // resubmits just the saved command. Never replace a selected reporter.
+    // Use the same case identities from the first automatic edit review
+    // through its repairs. Never replace an explicitly selected reporter.
     pub(crate) fn needs_cases(&self, target: &Target, command: &str) -> bool {
         let mut words = command.split_ascii_whitespace();
         matches!(words.next(), Some("node" | "npm" | "pnpm" | "yarn"))
@@ -379,20 +542,33 @@ impl ReviewProofs {
             && !crate::terminal::requests_inventory(command)
             && !words.any(|s| s.replace('_', "-").starts_with("--test-reporter"))
             && self.state.lock().is_ok_and(|view| {
-                view.pending.iter().any(|p| {
-                    p.check == target.check
-                        && p.cwd == target.cwd
-                        && (p.names.starts_with("cases:")
-                            || p.names.starts_with("total:")
-                            || view.coverage.after_repair(p))
-                })
+                self.track_cases
+                    || view.pending.iter().any(|p| {
+                        p.check == target.check
+                            && p.cwd == target.cwd
+                            && (p.names.starts_with("cases:")
+                                || p.names.starts_with("total:")
+                                || view.coverage.after_repair(p))
+                    })
             })
     }
 
+    pub(crate) fn targeted(&self) -> bool {
+        self.correction.is_some()
+    }
+
     pub(crate) fn target(&self, args: &Value, project: &Path) -> Result<Option<Target>> {
-        let command = args["command"].as_str().unwrap_or_default();
-        if !(crate::terminal::review_test(command)
-            || args.get("checkId").is_some() && crate::terminal::review_check(command))
+        let command = args["command"].as_str().unwrap_or_default().trim();
+        let test = crate::terminal::review_test(command);
+        if self.targeted() {
+            // The terminal still applies its normal allowlist to Git reads.
+            if command.starts_with("git ") {
+                return Ok(None);
+            }
+            if self.ids.is_empty() || !crate::terminal::review_check(command) {
+                return Err("PERMISSION_REQUIRED");
+            }
+        } else if !(test || args.get("checkId").is_some() && crate::terminal::review_check(command))
         {
             return Ok(None);
         }
@@ -401,7 +577,7 @@ impl ReviewProofs {
             String::new()
         } else if let Some(root) = self.linked_roots.iter().find(|root| **root == path) {
             root.to_str().ok_or("PERMISSION_REQUIRED")?.to_owned()
-        } else if crate::terminal::review_test(command) {
+        } else if test || self.targeted() {
             return Err("PERMISSION_REQUIRED");
         } else {
             return Ok(None);
@@ -414,7 +590,81 @@ impl ReviewProofs {
             Some(Value::String(id)) if self.ids.contains(id) => id.clone(),
             _ => return Err("INVALID_INPUT"),
         };
-        Ok(Some(Target { check, cwd }))
+        if let Some(plan) = &self.correction {
+            let view = self.state.lock().map_err(|_| "STATE")?;
+            let cmd = command
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let exact = plan
+                .iter()
+                .any(|s| s.check == check && s.cwd == cwd && s.command == cmd);
+            // A missing receipt can lack a recorded command. Never let that
+            // ID be used to relabel a deferred suite. Supplemental case
+            // coverage becomes available only after an observed skip.
+            let reserved = plan
+                .iter()
+                .any(|s| s.check != check && s.cwd == cwd && s.command == cmd);
+            let pinned = plan.iter().any(|s| s.check == check);
+            if view.invalid
+                || !exact
+                    && (reserved
+                        || pinned && !(test && view.coverage.needs_supplement(&check, &cwd)))
+            {
+                return Err("PERMISSION_REQUIRED");
+            }
+        }
+        // A disposable DB has its own setup and lifecycle. Include the host
+        // reporting mode even when the requester did not specify a reporter.
+        let request = (test
+            && args.get("testDatabase").is_none()
+            && !crate::terminal::requests_inventory(command))
+        .then(|| Sha256::digest(json!([args, self.track_cases]).to_string()).into());
+        Ok(Some(Target {
+            check,
+            cwd,
+            request,
+        }))
+    }
+
+    pub(crate) fn reused(
+        &self,
+        target: &Target,
+        stamp: Option<&str>,
+        primary: &Path,
+    ) -> Option<Value> {
+        let request = target.request?;
+        let stamp = stamp?;
+        let mut view = self.state.lock().ok()?;
+        if view.missing(&target.check) {
+            return None;
+        }
+        let result = view.receipts.iter().rev().find_map(|r| {
+            let (key, verification) = r.completed.as_ref()?;
+            (*key == request
+                && r.suite.check == target.check
+                && r.suite.cwd == target.cwd
+                && r.suite.revision == stamp)
+                .then(|| {
+                    json!({
+                        "command":r.suite.command, "cwd":target.root(primary), "reused":true,
+                        "ok":true,"exitCode":0,"verification":verification
+                    })
+                })
+        });
+        // Corrections must produce their own evidence. The same invocation
+        // may still refer to an already completed command above.
+        let result = result.or_else(|| {
+            if self.targeted() {
+                None
+            } else {
+                self.cache.restore(&mut view, target, stamp, primary)
+            }
+        });
+        if result.is_some() {
+            view.reused += 1;
+        }
+        result
     }
 
     // An observation without a check ID never clears any obligation, but
@@ -547,19 +797,19 @@ impl ReviewProofs {
         if failed_execution && crate::terminal::review_test(&suite.command) {
             view.coverage.invalidate_failures(&suite, &report);
         }
-        let observed = view.coverage.observe(
-            &id,
-            &suite,
-            &report,
-            &labels,
-            executed && result["ok"] == true && result["exitCode"] == 0 && failed == Some(0),
-        );
+        let success =
+            executed && result["ok"] == true && result["exitCode"] == 0 && failed == Some(0);
+        view.progress.observe(&suite, &report, executed, success);
+        let observed = view
+            .coverage
+            .observe(&id, &suite, &report, &labels, success);
         let complete = executed
             && result["ok"] == true
             && result["exitCode"] == 0
             && supported
             && skipped == Some(0)
             && failed == Some(0);
+        view.executed += usize::from(executed);
         let matches = |prior: &Suite| {
             prior.same_command(&suite)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
@@ -585,6 +835,20 @@ impl ReviewProofs {
         if failed_execution && view.failures.len() < 64 {
             view.failures.push(suite.clone());
         }
+        let reusable = complete
+            && named
+            && !view.invalid
+            && !discharged
+            && result["truncated"] != true
+            && suite.cwd.is_empty()
+            && report.get("environment").is_none()
+            && matches!(
+                report["format"].as_str(),
+                Some("node-events" | "tap" | "go" | "libtest")
+            )
+            && view.progress.has_complete(&suite);
+        self.cache
+            .observe(&suite, target.request, passed.filter(|_| reusable));
         if complete {
             if review_checksum(&suite.command).is_some() {
                 view.bind_file(&suite.cwd, &suite.command, &suite.revision);
@@ -598,6 +862,7 @@ impl ReviewProofs {
                     suite,
                     recovered,
                     discharged,
+                    completed: None,
                 });
             }
         } else if let Some(existing) = view.pending.iter_mut().find(|s| {
@@ -638,6 +903,13 @@ impl ReviewProofs {
                 && remaining == 0
                 && receipts.iter().any(|r| r.id == id && r.recovered);
             result["verification"]["coverage"] = json!({"complete":covered,"remaining":remaining});
+        }
+        if complete && named && result["truncated"] != true {
+            if let Some(receipt) = view.receipts.last_mut().filter(|r| r.id == id) {
+                receipt.completed = target
+                    .request
+                    .map(|key| (key, result["verification"].clone()));
+            }
         }
         Ok(())
     }

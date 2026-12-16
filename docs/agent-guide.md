@@ -27,6 +27,14 @@ Each review covers the host's exact requirement IDs. Report a structured status 
 
 During a local review with full access, use `quorum_run_command` with the exact approved linked root in `cwd` for a test. A test can execute repository code, so a read-only link or test-shell grant alone does not enable linked tests. The host checks live access before invoking a test and again before accepting its evidence. Recheck each outstanding combination of requirement, root and command. A passing run elsewhere cannot replace it.
 
+### Targeted corrections and repair progress
+
+During a correction, submit the full review and run only the checks listed in `checkIds`. Keep the other verdicts and evidence unchanged. Each entry in `pending` groups historical `expectations` for one check, root and command. Run that command once per required environment. Use the managed runner for supplemental tests when it identifies skipped cases. A fresh failure of the requested command can support a `FIX` verdict. A denied request cannot.
+
+Within one correction, an identical request for a completed named test can return `reused: true` with the original verification ID and no process output. The host checks the source stamp and current grant. Requests for a disposable database always run separately.
+
+Automatic reviews normally allow up to three repairs. Further repairs require a host-observed failure to pass on a changed revision with matching test identities, command, repository and environment. Every unresolved suite must remain comparable, with no new failures or skips. Completed suites can drop out of the comparison. Repeated failures can stop the loop earlier. The plan limit includes all repair steps. This comparison never grants a pass, changes access or replaces a required project check.
+
 ### How the host resolves conflicting results
 
 | Decision | Required observation |

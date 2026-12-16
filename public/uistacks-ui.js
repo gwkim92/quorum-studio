@@ -1,6 +1,8 @@
 // UI Stacks (MIT) 기반 재사용 UI 프리미티브 모음입니다.
 // Strict CSP 준수: DOM createElement / createElementNS만 사용하며 인라인 CSS 접근을 하지 않습니다.
 
+import { elapsedLabel } from './ui-format.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function svgEl(tag, attrs = {}) {
@@ -174,6 +176,101 @@ export function renderGenerationRail(container, state = {}) {
   });
 
   container.replaceChildren(list);
+}
+
+// 완료된 검토 단계의 집계입니다. 전체 실행 시간이나 토큰 수로 검토 시간·비용을 추정하지 않습니다.
+function reviewParts(p) {
+  if (!p) return null;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const positive = n => count(n) && n > 0;
+  const ratio = (n, total) => count(n) && positive(total) && n <= total;
+  const checks = ratio(p.passed, p.total);
+  const result = [];
+  const usage = [];
+  const more = [];
+  if (checks) result.push(`${p.passed}/${p.total} 통과`);
+  if (positive(p.failed)) result.push(`실패 ${p.failed}건`);
+  if (positive(p.pending)) result.push(`미확인 ${p.pending}건`);
+  const req = p.requirements;
+  if (ratio(req?.done, req?.total)) result.push(`요구사항 ${req.done}/${req.total} 확인`);
+  if (positive(req?.partial)) more.push(`승인된 범위만 확인한 요구사항 ${req.partial}건`);
+  if (p.browser === 'not_run') {
+    result.push('브라우저 확인 필요');
+    const reason = new Map([
+      ['BROWSER_URL', '사용할 로컬 페이지 주소를 요청에 하나만 적어 주세요.'],
+      ['PERMISSION_REQUIRED', '세션의 브라우저 사용 권한을 확인하세요.'],
+      ['BROWSER_ISOLATED', '격리 사본과 연결된 페이지를 확인할 수 없습니다.'],
+      ['BROWSER_REVISION', '확인 중 파일이 변경되어 다시 검토해야 합니다.'],
+      ['BROWSER_NOT_OPEN', '검토자가 페이지를 열지 못했습니다.'],
+      ['BROWSER_ACTION_REQUIRED', '입력이나 클릭을 확인하지 못했습니다.'],
+      ['BROWSER_RESULT_REQUIRED', '조작 후 화면을 확인하지 못했습니다.'],
+      ['BROWSER_UNCHANGED', '조작 후 화면 변화가 감지되지 않았습니다.'],
+      ['BROWSER_PAGE', '페이지 응답을 확인하지 못했습니다.']
+    ]).get(p.browserReason);
+    if (reason) more.push(reason);
+  }
+  if (p.browser === 'observed') more.push('브라우저 실행 확인');
+  if (positive(p.elapsedMs)) usage.push('누적 ' + (p.elapsedMs < 1000 ? '1초 미만' : elapsedLabel(p.elapsedMs)));
+  const tokens = [];
+  if (count(p.inputTokens)) tokens.push('입력 ' + p.inputTokens.toLocaleString('ko-KR'));
+  if (count(p.outputTokens)) tokens.push('출력 ' + p.outputTokens.toLocaleString('ko-KR'));
+  const hasCost = Number.isFinite(p.costUsd) && p.costUsd >= 0;
+  if (hasCost) {
+    const amount = p.costUsd.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+    usage.push('보고된 비용 ' + (p.costUsd > 0 && p.costUsd < 1e-8 ? '0.00000001 USD 미만' : amount + ' USD'));
+  }
+  if (tokens.length) (hasCost ? more : usage).push('토큰 ' + tokens.join(' · '));
+  if (positive(p.executed)) more.push(`검증 명령 ${p.executed}회 실행`);
+  if (positive(p.reused)) more.push(`검증 결과 ${p.reused}건 재사용`);
+  const scope = p.impact;
+  if (positive(scope?.changedFiles) && positive(scope.candidates)) {
+    more.push(`변경 파일 ${scope.changedFiles}개에서 관련 검사 ${scope.candidates}개 추천`);
+    if (scope.requiresFull === true) more.push('전체 검증 필요');
+  }
+  const baseline = p.baseline;
+  if (positive(baseline?.existing)) more.push(`수정 전에도 실패한 검사 ${baseline.existing}건`);
+  if (positive(baseline?.new)) more.push(`수정 후 새로 실패한 검사 ${baseline.new}건`);
+  if (positive(baseline?.unknown)) more.push(`비교 불가 ${baseline.unknown}건`);
+  if (!result.length && !usage.length && !more.length) return null;
+  return { checks, result: result.length ? '검토 ' + result.join(' · ') : '검토 내역', usage: usage.join(' · '), more: more.join(' · ') };
+}
+
+export function renderReviewProgress(host, run) {
+  const p = run?.reviewProgress;
+  const parts = reviewParts(p);
+  host.hidden = !parts;
+  if (!parts) {
+    if (host.firstElementChild) host.replaceChildren();
+    return;
+  }
+  const { checks, result, usage, more } = parts;
+  // 같은 실행의 수치가 바뀌어도 펼침 상태와 키보드 초점을 보존합니다.
+  let body = host.firstElementChild;
+  const tag = more ? 'details' : 'div';
+  const runId = run.id || run.batch || '';
+  if (body?.localName !== tag || body.dataset.run !== runId) {
+    body = document.createElement(tag);
+    body.dataset.run = runId;
+    const head = document.createElement(more ? 'summary' : 'div');
+    head.className = 'review-head' + (more ? ' disclosure' : '');
+    const label = document.createElement('span');
+    label.setAttribute('role', 'status');
+    const meter = document.createElement('progress');
+    meter.setAttribute('aria-hidden', 'true'); // 바로 옆에 통과 수와 전체 수가 있습니다.
+    head.append(label, meter, document.createElement('span'));
+    body.append(head);
+    if (more) body.append(document.createElement('p'));
+    host.replaceChildren(body);
+  }
+  const [label, meter, metrics] = body.firstElementChild.children;
+  if (label.textContent !== result) label.textContent = result;
+  if (metrics.textContent !== usage) metrics.textContent = usage;
+  if (more && body.lastElementChild.textContent !== more) body.lastElementChild.textContent = more;
+  meter.hidden = !checks;
+  if (checks) {
+    meter.max = p.total;
+    meter.value = p.passed;
+  }
 }
 
 export function computeRingMetrics(percent, size = 34, stroke = 3.25) {

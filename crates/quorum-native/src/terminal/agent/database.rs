@@ -4,6 +4,7 @@ mod fixture;
 
 use crate::Result;
 use fixture::Identity;
+pub(crate) use fixture::document as workflow_document;
 use nix::{
     dir::{Dir, Type},
     fcntl::OFlag,

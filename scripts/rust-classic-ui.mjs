@@ -16,7 +16,10 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
   // Seed a completed automatic reply without running a provider.
   const workspace=projects[0].root, runId=randomUUID(), text='설정에 저장 버튼을 추가해 줘';
   const at=new Date().toISOString();
-  const room={id:randomUUID(),name:'테스트 세션',workspace,coordinator:'claude',tasks:[],history:[],
+  const archived={id:randomUUID(),mode:'work',request:'이전 검토',startedAt:new Date(Date.parse(at)-90000).toISOString(),endedAt:at,status:'error',taskIds:[],
+    reviewProgress:{passed:2,failed:1,pending:1,total:4,elapsedMs:61500,inputTokens:15000,outputTokens:740,
+      costUsd:0.000041,executed:2,reused:1,requirements:{done:1,total:3},browser:'not_run',baseline:{existing:1}}};
+  const room={id:randomUUID(),name:'테스트 세션',workspace,coordinator:'claude',tasks:[],history:[archived],
     nativeRun:{id:runId,batch:runId,classic:true,status:'done',mode:'discuss',requestedMode:'auto',
       hasWorkspace:true,action:'direct',write:false,automatic:true,text,coordinator:'claude',startedAt:at,endedAt:at,
       steps:[{stepId:'decide',role:'decide',agent:'claude',status:'done',write:false}]},
@@ -167,6 +170,19 @@ esac
     await until('document.body.classList.contains("show-rooms")');
     await click('#sidebar-engines');
     await until(item('#connection-dialog')+'.open');
+    // The archived run owns the review totals. The current direct reply has no review.
+    await page('Page.navigate',{url:new URL('/?room='+room.id+'&run='+archived.id,address).href});
+    const review=item('#run-review');
+    await until(item('#run-dialog')+'?.open && '+review+'?.getClientRects().length');
+    assert.equal(await run(item('#review-progress')+'.hidden'),true);
+    assert.match(await run(review+'.innerText'),/검토 2\/4 통과 · 실패 1건 · 미확인 1건 · 요구사항 1\/3 확인 · 브라우저 확인 필요/);
+    assert.match(await run(review+'.innerText'),/누적 1분 1초 .*0\.000041 USD/);
+    await click('#run-review summary');
+    assert.match(await run(review+'.innerText'),/토큰 입력 15,000 · 출력 740 .*검증 결과 1건 재사용 · 수정 전에도 실패한 검사 1건/);
+    for(const width of [320,1350]){
+      await viewport(width);
+      assert.ok(await run(review+'.scrollWidth<='+review+'.clientWidth'),'review overflows '+width);
+    }
     assert.deepEqual(failures,[]);
   }finally{
     client.send('Browser.close').catch(()=>{});

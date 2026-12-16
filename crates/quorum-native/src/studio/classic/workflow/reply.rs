@@ -612,13 +612,15 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
             base.push_str(&format!("\n필요하면 진행자를 제외한 참여자 {} 중 자문할 사람을 골라 마지막 줄에 HABLYU_CONSULT [{{\"agent\":\"ID\",\"question\":\"질문\"}}]를 쓰세요.",n["pool"]));
         }
     }
-    if st["role"] == "plan" && matches!(st["agent"].as_str(), Some("codex" | "claude")) {
-        base.push_str("\n구조화 출력 스키마가 있으면 해당 형식을 우선하세요. summary 대신 message, write 대신 phase(implement 또는 verify)를 사용하세요. computerUse는 false입니다. 사용자 결정이 필요하지 않으면 questions와 questionOptions는 빈 배열입니다.");
+    if st["role"] == "plan" {
+        base.push_str("\n이번 계획은 message, tasks, requirements, questions, questionOptions를 포함한 JSON으로 반환하세요. summary와 reviewer는 생략하고 각 과제는 write 대신 phase(implement 또는 verify)를 사용하세요. computerUse는 false입니다. 사용자 결정이 필요하지 않으면 questions와 questionOptions는 빈 배열입니다.");
+        requirements::plan_prompt(n, base);
     }
     if n["mode"] == "team" && st["role"] == "plan" {
-        base.push_str("\n사용자 결정이 꼭 필요하다면 작업은 시작하지 말고 {\"message\":\"안내\",\"tasks\":[],\"questions\":[\"질문\"],\"questionOptions\":[[\"선택지\"]]}를 반환하세요.");
+        base.push_str("\n사용자 결정이 꼭 필요하다면 작업은 시작하지 말고 {\"message\":\"안내\",\"tasks\":[],\"requirements\":[],\"questions\":[\"질문\"],\"questionOptions\":[[\"선택지\"]]}를 반환하세요.");
     }
     if st["write"] == true {
+        requirements::prompt(n, st, base);
         base.push_str("\n막힌 방법과 요청 자체를 구분하세요. 기존 작업과 성공한 검사를 보존하고 실제로 남은 목표, 제한 조건, 현재 도구와 작업 지침을 대조하세요. 한 경로가 다른 변경과 충돌하면 같은 범위에서 목표를 달성할 다른 경로를 확인하세요. 안전하고 검증 가능한 방법이 있으면 직접 적용하고 결과를 확인하세요. 이미 실행했거나 결과가 불명확한 작업은 다시 실행하지 마세요. 거절된 작업을 다른 방법으로 우회하지 마세요. 해결할 수 없을 때만 충돌 근거, 살펴본 대안과 그 한계, 완료한 부분, 남은 최소 조치를 보고하세요. 사용자만 결정할 수 있는 사항이 있을 때만 need=userAction으로 두세요.");
         base.push_str("\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.");
         base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
@@ -728,6 +730,10 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     }
     if st["role"] == "review" && n["requiresEdit"] == true {
         record_review(row, &d);
+        if st["requirementIds"].is_array() {
+            let attempt = n["id"].clone();
+            requirements::record(&mut n["steps"][index], &d["checks"], attempt);
+        }
         if row["nativeReview"] != true {
             n["steps"][index]["resultStatus"] = json!("unverified");
             row["taskStatus"] = json!("unverified");
@@ -823,6 +829,9 @@ pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
                 json!({"agent":agent,"title":string,"instruction":string,"stepId":string,"scope":{"type":"string","enum":["workspace","external"]},"phase":{"type":"string","enum":["implement","verify"]},"dependsOn":strings,"computerUse":boolean}),
             );
             properties["tasks"] = json!({"type":"array","items":task});
+            if !deciding || !delivery::routing(n) {
+                properties["requirements"] = requirements::schema();
+            }
         }
         if deciding {
             properties["action"] = json!({"type":"string","enum":automatic_turn::offered(n)});

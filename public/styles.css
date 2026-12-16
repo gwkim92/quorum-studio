@@ -1664,6 +1664,26 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .run-live-heading strong { display: inline-flex; align-items: center; gap: 7px; color: var(--accent-ink); }
 .run-live-heading strong::before { content: ""; width: 6.5px; height: 6.5px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
 .run-live-heading span, .run-live-age { color: var(--muted); font-size: var(--text-min); font-variant-numeric: tabular-nums; }
+.review-progress {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-min);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.composer-area > .review-progress { margin-bottom: 6px; }
+.review-head { display: flex; flex-wrap: wrap; align-items: center; min-height: var(--control-h); gap: 2px 10px; }
+.review-head span, .review-progress p { text-wrap: balance; }
+.review-head > [role="status"] { color: var(--body); font-weight: 620; }
+.review-head progress { width: 5em; height: 6px; accent-color: var(--accent); }
+.review-head > span:empty { display: none; }
+.review-head.disclosure { position: relative; padding-inline-start: 14px; }
+.review-head.disclosure::before { position: absolute; inset-inline-start: 2px; }
+.review-head.disclosure:hover, .review-head.disclosure:hover > [role="status"] { color: var(--ink); }
+.review-head:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.review-progress p { padding: 2px 0 4px 14px; }
 .run-live-list:empty { display: none; }
 .run-live-list { margin-top: 5px; border-top: 1px solid var(--line); padding-top: 4px; }
 .run-live-agent { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: baseline; gap: 6px; padding-block: 2px; font-size: var(--text-min); }
@@ -3217,6 +3237,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .run-live-agent.is-task.is-running .run-live-doing { flex: 1 1 1px; }
   /* 마지막 활동 시각은 줄 대신 머리줄 오른쪽에 둡니다(app.js placeAge). 줄의 오른쪽 칸은 없고, 하는 일이 줄 폭을 다 씁니다. */
   .run-live-agent { grid-template-columns: 46px minmax(0, 1fr); }
+  .review-head.disclosure { min-height: var(--touch-h-sub); }
+  .review-head progress { order: 1; width: 100%; height: 5px; }
   .live-task-preview { max-height: calc(2.9em + 14px); }
   /* 대기 카드는 머리 줄 한 줄입니다. 과제 제목은 화면 읽기 프로그램용으로 남기고, 빈 활동 상자와 버튼은 두지 않습니다. */
   .live-task.is-queued .message-task-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

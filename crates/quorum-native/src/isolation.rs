@@ -360,6 +360,16 @@ pub async fn prepare(project: &Path, data: &Path, batch: &str) -> Result<Value> 
     create(&root, data, batch, &branch, &base).await
 }
 async fn create(root: &Path, data: &Path, batch: &str, branch: &str, base: &str) -> Result<Value> {
+    create_with_timeout(root, data, batch, branch, base, WORKTREE_TIMEOUT).await
+}
+async fn create_with_timeout(
+    root: &Path,
+    data: &Path,
+    batch: &str,
+    branch: &str,
+    base: &str,
+    limit: Duration,
+) -> Result<Value> {
     let git = Git::new(root);
     let path = directory(data, batch, true)?;
     if path.starts_with(root)
@@ -382,10 +392,70 @@ async fn create(root: &Path, data: &Path, batch: &str, branch: &str, base: &str)
             path.to_str().ok_or(UNSAFE)?,
             base,
         ],
-        WORKTREE_TIMEOUT,
+        limit,
     )
     .await?;
     Ok(json!({"id":batch,"path":path,"branch":branch,"base":base,"stamp":stamp}))
+}
+
+// The parent may itself have started on a private snapshot of the working
+// copy. Never compare to today's HEAD or fork the already edited tree.
+pub(crate) async fn baseline(
+    project: &Path,
+    data: &Path,
+    parent: &Value,
+    id: &str,
+) -> Result<Value> {
+    resume(project, data, parent).await?;
+    Git::new(project).settings().await?;
+    let mut record = create_with_timeout(
+        project,
+        data,
+        id,
+        string(parent, "branch")?,
+        object(string(parent, "base")?)?,
+        Duration::from_secs(10),
+    )
+    .await?;
+    record["baselineOf"] = parent["id"].clone();
+    Ok(record)
+}
+
+// Reject hidden changes and ignored output both before executing a test
+// and before removing its checkout.
+pub(crate) async fn pristine_baseline(
+    project: &Path,
+    data: &Path,
+    record: &Value,
+) -> Result<PathBuf> {
+    if !record["baselineOf"].is_string() || record["baselineOf"] == record["id"] {
+        return Err(UNSAFE);
+    }
+    let path = resume(project, data, record).await?;
+    let git = Git::new(&path);
+    if !git
+        .run(&["ls-files", "-v", "-z"])
+        .await?
+        .split_terminator('\0')
+        .all(|s| s.starts_with("H "))
+        || !git.status(true).await?.is_empty()
+    {
+        return Err(DIRTY);
+    }
+    Ok(path)
+}
+
+// A comparison is never integrated, staged or reset.
+pub(crate) async fn clean_baseline(project: &Path, data: &Path, record: &Value) -> Result<()> {
+    let path = pristine_baseline(project, data, record).await?;
+    Git::new(project).settings().await?;
+    Git::new(project)
+        .run_timeout(
+            &["worktree", "remove", "--", path.to_str().ok_or(UNSAFE)?],
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(())
 }
 
 pub async fn resume(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
@@ -835,6 +905,48 @@ mod tests {
         async fn publish(&self, r: &Value) -> Result<Value> {
             merge(&self.root, &self.data, r).await
         }
+    }
+
+    #[tokio::test]
+    async fn baseline_uses_the_original_snapshot_and_retains_ignored_or_dirty_output() {
+        let repo = Repo::new().await;
+        fs::write(repo.root.join("shared"), "before").unwrap();
+        let (parent, live) = repo.shared("owner").await;
+        fs::write(live.join("shared"), "after").unwrap();
+        let key = Uuid::new_v4().to_string();
+        let record = baseline(&repo.root, &repo.data, &parent, &key)
+            .await
+            .unwrap();
+        let path = resume(&repo.root, &repo.data, &record).await.unwrap();
+        assert_eq!(fs::read_to_string(path.join("shared")).unwrap(), "before");
+        assert_eq!(
+            clean_baseline(&repo.root, &repo.data, &parent).await,
+            Err(UNSAFE)
+        );
+        fs::write(path.join("ignored"), "unrelated").unwrap();
+        assert_eq!(
+            clean_baseline(&repo.root, &repo.data, &record).await,
+            Err(DIRTY)
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("ignored")).unwrap(),
+            "unrelated"
+        );
+        fs::remove_file(path.join("ignored")).unwrap();
+        fs::write(path.join("shared"), "late edit").unwrap();
+        assert_eq!(
+            clean_baseline(&repo.root, &repo.data, &record).await,
+            Err(DIRTY)
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("shared")).unwrap(),
+            "late edit"
+        );
+        assert_eq!(fs::read_to_string(live.join("shared")).unwrap(), "after");
+        assert_eq!(
+            fs::read_to_string(repo.root.join("shared")).unwrap(),
+            "before"
+        );
     }
 
     #[tokio::test]

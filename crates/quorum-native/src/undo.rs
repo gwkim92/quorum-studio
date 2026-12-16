@@ -512,28 +512,40 @@ pub(crate) fn review_files(
         return Ok(vec![]);
     };
     let data = checkpoint(store, record, first, false)?;
-    fn text(image: &Value) -> Option<String> {
+    if data["rows"].as_array().ok_or(IO)?.len() != record["changes"].as_array().ok_or(IO)?.len() {
+        return Err(CONFLICT);
+    }
+    fn text(image: &Value, remaining: &mut usize) -> Option<String> {
         if image.is_null() {
             return Some(String::new());
         }
-        if image["data"].as_str()?.len() > (512 * 1024usize).div_ceil(3) * 4 {
+        let allowed = (*remaining).min(512 * 1024);
+        if image["data"].as_str()?.len() > allowed.div_ceil(3) * 4 {
             return None;
         }
         let bytes = Image::decode(image).ok()??.bytes;
-        if bytes.len() > 512 * 1024 || bytes.contains(&0) {
+        *remaining = remaining.checked_sub(bytes.len())?;
+        if bytes.len() > allowed || bytes.contains(&0) {
             return None;
         }
         String::from_utf8(bytes).ok()
     }
+    // Reuse a single authenticated checkpoint for both the four inline
+    // excerpts and dependency analysis. Preserve the original decoded-byte
+    // bound across both images, even for a checkpoint full of small edits.
+    let mut remaining = 4 * 2 * 512 * 1024;
     let mut result = Vec::new();
-    for &index in indices.iter().take(4) {
+    for &index in indices.iter().take(250) {
         let change = &record["changes"][index];
         let row = &data["rows"][index];
         let name = row["path"].as_str().ok_or(IO)?;
         if change["undone"] != false || change["path"] != name || !crate::source::allowed(name) {
             return Err(CONFLICT);
         }
-        if let (Some(before), Some(after)) = (text(&row["before"]), text(&row["after"])) {
+        if let (Some(before), Some(after)) = (
+            text(&row["before"], &mut remaining),
+            text(&row["after"], &mut remaining),
+        ) {
             result.push((name.to_owned(), before, after));
         }
     }

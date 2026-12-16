@@ -58,6 +58,16 @@ fn local_copies(c: &Call<'_>) -> Result<bool> {
     Ok(s.edits && !s.remote_room(room(&s, c.room)?))
 }
 
+// Preview and manual publication must agree. A completed peer review cannot
+// release a retained tree while another step or required check is unfinished.
+fn reviewed_tree(run: &Value) -> bool {
+    let steps = rows(&run["steps"]);
+    run["worktree"]["reviewTree"].is_string()
+        && steps.last().is_some_and(|step| step["role"] == "review")
+        && steps.iter().all(|step| step["status"] == "done")
+        && workflow::requirements::complete(run)
+}
+
 pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
     let requested = if c.method == "GET" {
         c.param("worktree")
@@ -80,10 +90,7 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
         return Ok(result);
     };
     isolation::resume(project, data, record).await?;
-    let reviewed = rows(&run["steps"])
-        .last()
-        .is_some_and(|step| step["role"] == "review" && step["status"] == "done")
-        && record["reviewTree"].is_string();
+    let reviewed = reviewed_tree(&run);
     let merged = run["merge"]["head"].is_string();
     let branch = record["branch"].as_str().ok_or("WORKTREE_CHANGED")?;
     let id = field(record, "id", 64)?;
@@ -395,6 +402,31 @@ async fn restore_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_merge_needs_all_steps_and_declared_checks_even_with_a_sealed_tree() {
+        let mut run = json!({"worktree":{"reviewTree":"seal"},"steps":[
+            {"stepId":"edit","role":"work","write":true,"status":"done"},
+            {"stepId":"peer","role":"review","status":"done"},
+            {"stepId":"final","role":"review","status":"done"}
+        ]});
+        assert!(reviewed_tree(&run)); // Completed before requirement tracking.
+        for status in ["waiting", "running", "stopped", "failed"] {
+            run["steps"][1]["status"] = json!(status);
+            assert!(!reviewed_tree(&run), "{status}");
+        }
+        run["steps"][1]["status"] = json!("done");
+        run["requirements"] = json!([{"id":"R1","stepIds":["edit"],"browser":false}]);
+        assert!(!reviewed_tree(&run));
+        run["steps"][2]["requirementIds"] = json!(["R1"]);
+        run["steps"][2]["requirementChecks"] = json!([{"id":"R1","status":"passed"}]);
+        assert!(!reviewed_tree(&run));
+        run["steps"][2]["reviewAccepted"] = json!(true);
+        assert!(reviewed_tree(&run));
+        run["steps"][2]["requirementChecks"][0]["status"] = json!("not_run");
+        assert!(!reviewed_tree(&run));
+    }
+
     #[test]
     fn restoration_requires_latest_native_batch_and_confirmed_step() {
         let r = json!({"nativeRun":{"id":"run","batch":"new","status":"stopped","steps":[{"taskId":"x"},{"taskId":"y"}]},

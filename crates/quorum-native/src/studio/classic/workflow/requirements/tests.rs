@@ -1,0 +1,326 @@
+use super::*;
+
+fn work() -> Value {
+    json!({
+        "action":"work","write":true,"message":"two changes",
+        "tasks":[{"agent":"codex","stepId":"edit","title":"Edit","instruction":"Change both",
+            "scope":"workspace","phase":"implement","dependsOn":[],"computerUse":false}],
+        "requirements":[
+            {"id":"R1","source":"S1","criterion":"settings stored","stepIds":["edit"],"browser":false},
+            {"id":"R2","source":"S2","criterion":"button works","stepIds":["edit"],"browser":true}
+        ]
+    })
+}
+
+fn room() -> Value {
+    let mut room = json!({"id":"room","workspace":"/project","coordinator":"codex",
+        "enabledAgents":["codex","claude"],"tasks":[],"messages":[],"history":[]});
+    let body = json!({"mode":"auto","text":"Save file.cfg. 按鈕也要能使用。"});
+    let project = Path::new("/project");
+    let mut run = prepare(&room, &body, true, project).unwrap();
+    automatic_turn::arm(&room, &mut run, &body, true, project).unwrap();
+    run["id"] = json!("run");
+    run["status"] = json!("running");
+    room["nativeRun"] = run;
+    room
+}
+
+fn report(ids: &[&str]) -> Value {
+    json!({"message":"Checked","verdict":"PASS","findings":[],
+        "checks":ids.iter().map(|id| json!({"id":id,"status":"passed","evidence":format!("observed {id}")})).collect::<Vec<_>>()})
+}
+
+#[test]
+fn automatic_omissions_are_corrected_before_any_task_is_materialized() {
+    for (field, value) in [
+        ("id", json!("edit")),
+        ("id", json!("R1")),
+        ("id", json!("repair2")),
+        ("source", json!("S1")),
+        ("source", json!("Unrelated sentence")),
+        ("criterion", json!(" ")),
+        ("stepIds", json!(["unknown"])),
+        ("stepIds", json!(["edit", "edit"])),
+        ("stepIds", json!([])),
+        ("browser", json!("false")),
+        ("skip", json!(true)),
+    ] {
+        let mut room = room();
+        let mut proposal = work();
+        proposal["requirements"][1][field] = value;
+        decision(&mut room, 0, &proposal.to_string(), None).unwrap();
+        assert_eq!(
+            room["nativeRun"]["decisionRetry"], INVALID_PLAN,
+            "{proposal}"
+        );
+        assert!(rows(&room["tasks"]).is_empty());
+        assert!(room["nativeRun"]["requirements"].is_null());
+        decision(&mut room, 0, &work().to_string(), None).unwrap();
+        assert_eq!(
+            room["nativeRun"]["steps"][1]["requirementIds"],
+            json!(["R1", "R2"])
+        );
+    }
+}
+
+#[test]
+fn one_writer_owes_every_criterion_after_a_repair_and_browser_evidence_must_match() {
+    let mut room = room();
+    decision(&mut room, 0, &work().to_string(), None).unwrap();
+    let run = &mut room["nativeRun"];
+    assert_eq!(run["requirements"][0]["source"], "Save file.cfg.");
+    assert_eq!(run["requirements"][1]["source"], "按鈕也要能使用。");
+    let review = &run["steps"][1];
+    assert_eq!(review["browserRequired"], true);
+    assert_eq!(browser_ids(run, review), ["R2"]);
+    assert_eq!(checks::review_ids(run, review), ["edit", "R1", "R2"]);
+    let prompt = review_prompt(run, review);
+    assert!(prompt.contains("button works"));
+    let mut writer_prompt = String::new();
+    reply::prompt(run, &run["steps"][0], &mut writer_prompt);
+    assert!(writer_prompt.contains("settings stored"));
+    assert_eq!(
+        review_decision(&report(&["edit", "R1"]).to_string(), run, 1),
+        None
+    );
+    let mut first = report(&["edit", "R1", "R2"]);
+    first["checks"][1]["status"] = json!("failed");
+    first["checks"][2]["status"] = json!("not_run");
+    first["verdict"] = json!("FIX");
+    assert_eq!(review_decision(&first.to_string(), run, 1), Some("FIX"));
+    link_repair(
+        &mut run["steps"][1],
+        "repair1",
+        Some(rows(&first["checks"])),
+    )
+    .unwrap();
+    run["steps"][0]["status"] = json!("done");
+    array(&mut run["steps"]).unwrap().insert(1,json!({
+        "stepId":"repair1","status":"done","role":"work","agent":"codex","write":true,"dependsOn":["edit"]
+    }));
+    let review = &run["steps"][2];
+    assert_eq!(checks::review_ids(run, review), ["repair1", "R1", "R2"]);
+    assert_eq!(browser_ids(run, review), ["R2"]);
+    assert_eq!(
+        review_decision(&report(&["repair1"]).to_string(), run, 2),
+        None
+    );
+    let accepted = report(&["repair1", "R1", "R2"]);
+    assert_eq!(review_decision(&accepted.to_string(), run, 2), Some("PASS"));
+    let mut row = json!({"text":accepted.to_string(),"nativeReview":true});
+    reply::interpret(&mut room, 2, &mut row).unwrap();
+    let run = &mut room["nativeRun"];
+    run["steps"][2]["status"] = json!("done");
+    run["steps"][2]["reviewAccepted"] = json!(true);
+    assert!(!complete(run));
+    assert_eq!(status(run, &run["requirements"][0]), "passed");
+    assert_eq!(status(run, &run["requirements"][1]), "not_run");
+    run["steps"][2]["browserProof"] = json!({"runId":"run","stepId":"final-review","status":"observed",
+        "checks":[{"id":"R1","status":"observed"}]});
+    assert!(!complete(run));
+    run["steps"][2]["browserProof"]["checks"][0]["id"] = json!("R2");
+    assert!(complete(run));
+    run["steps"][2]["browserProof"]["runId"] = json!("earlier");
+    assert!(!complete(run));
+    run["steps"][2]["browserProof"]["runId"] = json!("run");
+    run["id"] = json!("retry");
+    assert!(complete(run)); // A new attempt retains completed steps.
+    let mut incomplete = run.clone();
+    incomplete["requirements"].as_array_mut().unwrap().pop();
+    assert!(!complete(&incomplete));
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("requirements");
+    assert!(!complete(&incomplete));
+    run["steps"][2]["reviewAccepted"] = json!(false);
+    assert!(!complete(run));
+    run["steps"][2]["reviewAccepted"] = json!(true);
+    run["steps"][2]["requirementChecks"] = json!([]);
+    assert!(!complete(run));
+}
+
+#[test]
+fn an_appended_fix_keeps_old_checks_and_renames_conflicting_ids() {
+    let mut room = room();
+    decision(&mut room, 0, &work().to_string(), None).unwrap();
+    let mut run = room["nativeRun"].take();
+    let incoming = run.clone();
+    let mut steps = rows(&run["steps"]).to_vec();
+    steps.insert(1, step("fix-edit", "claude", "work", "fix", &[], true));
+    let renames = HashMap::from([("edit".into(), "fix-edit".into())]);
+    append(&mut run, &incoming, &renames, &mut steps).unwrap();
+    assert_eq!(run["requirements"][0]["stepIds"], json!(["edit"]));
+    assert_eq!(run["requirements"][2]["stepIds"], json!(["fix-edit"]));
+    assert_eq!(
+        steps[2]["requirementIds"],
+        json!(["R1", "R2", "followup-1", "followup-2"])
+    );
+    assert_eq!(browser_ids(&run, &steps[2]), ["R2", "followup-2"]);
+}
+
+#[test]
+fn planning_correction_is_bounded_and_cannot_downgrade_to_legacy() {
+    let mut run = room()["nativeRun"].take();
+    run["steps"][0]["role"] = json!("plan");
+    let mut steps = [
+        step("edit", "codex", "work", "save settings", &[], true),
+        step(
+            "review",
+            "claude",
+            "review",
+            "review",
+            &["edit".into()],
+            false,
+        ),
+    ];
+    let mut proposal = work();
+    proposal["requirements"] = json!([]);
+    assert!(!admit_plan(&mut run, 0, &proposal.to_string(), &mut steps).unwrap());
+    assert_eq!(run["steps"][0]["status"], "waiting");
+    assert!(run.get("requirements").is_none());
+    assert_eq!(
+        admit_plan(&mut run, 0, &proposal.to_string(), &mut steps),
+        Err(INVALID_PLAN)
+    );
+    proposal
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("requirements");
+    assert_eq!(
+        admit_plan(&mut run, 0, &proposal.to_string(), &mut steps),
+        Err(INVALID_PLAN)
+    );
+    assert!(admit_plan(&mut run, 0, &work().to_string(), &mut steps).unwrap());
+    assert_eq!(steps[1]["requirementIds"], json!(["R1", "R2"]));
+}
+
+#[test]
+fn structured_plans_and_approval_preserve_only_selected_writers() {
+    let mut plan = work();
+    plan.as_object_mut().unwrap().shift_remove("action");
+    plan.as_object_mut().unwrap().shift_remove("write");
+    let mut second = plan["tasks"][0].clone();
+    second["stepId"] = json!("toggle");
+    array(&mut plan["tasks"]).unwrap().push(second);
+    let mut run = room()["nativeRun"].take();
+    run["mode"] = json!("plan");
+    let mut steps = coordinator::decide(&plan.to_string(), &["codex".into()], true).unwrap();
+    assert!(!steps.fallback);
+    for raw in [json!([]), json!(null), plan["requirements"].clone()] {
+        let mut missing = plan.clone();
+        missing["requirements"] = raw;
+        assert_eq!(
+            bind_plan(&mut run, &missing.to_string(), &mut steps.steps),
+            Err(INVALID_PLAN)
+        );
+    }
+    plan["requirements"][1]["source"] = json!("按鈕也要能使用。");
+    plan["requirements"][1]["stepIds"] = json!(["toggle"]);
+    bind_plan(&mut run, &plan.to_string(), &mut steps.steps).unwrap();
+    assert!(complete(&run));
+    let mut executing = json!({"mode":"work"});
+    approved(&mut executing, &run, &steps.steps[1..]).unwrap();
+    assign(&executing, &mut steps.steps[1..]).unwrap();
+    assert_eq!(rows(&executing["requirements"]).len(), 1);
+    assert_eq!(executing["partialApproval"], true);
+    assert_eq!(steps.steps[2]["requirementIds"], json!(["R2"]));
+    assert_eq!(steps.steps[2]["browserRequired"], true);
+    assert!(!complete(&executing));
+}
+
+#[test]
+fn clarification_requires_both_the_original_request_and_the_latest_answer() {
+    let mut room = room();
+    room["nativeRun"] = json!({"id":"first","status":"done","mode":"discuss","awaitingReply":true,
+        "text":"Change the button","priorRequest":"Change the button","priorAnswers":["On mobile"]});
+    let body = json!({"mode":"auto","text":"Use the primary variant"});
+    let run = prepare(&room, &body, true, Path::new("/project")).unwrap();
+    assert_eq!(
+        sources(&run),
+        ["Change the button", "On mobile", "Use the primary variant"]
+    );
+    let steps = [step("edit", "codex", "work", "edit", &[], true)];
+    let mut entries = work()["requirements"].take();
+    entries[0]["source"] = json!("S3");
+    assert_eq!(validate(&run, &entries, &steps), Err(INVALID_PLAN));
+    entries
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"R3","source":"S1","criterion":"button changes",
+        "stepIds":["edit"],"browser":true}));
+    assert!(validate(&run, &entries, &steps).is_ok());
+    assert_eq!(
+        legacy(&run, &steps)[0]["source"],
+        "Change the button\nOn mobile\nUse the primary variant"
+    );
+    let current = "가".repeat(1900);
+    let long = json!({"priorRequest":"initial","priorAnswers":[utf16_prefix(&current,1800)],"text":current});
+    assert_eq!(sources(&long), ["initial", &current]);
+}
+
+#[test]
+fn one_selected_owner_can_finish_only_its_part_of_a_shared_requirement() {
+    let plan = json!({"requirements":[{"id":"R1","source":"Two modules","criterion":"Both modules delivered",
+        "stepIds":["selected","deferred"],"browser":false}]});
+    let mut steps = [
+        step("selected", "codex", "work", "Update parser only", &[], true),
+        step(
+            "review",
+            "claude",
+            "review",
+            "Review",
+            &["selected".into()],
+            false,
+        ),
+    ];
+    let mut run = json!({"id":"current","mode":"work"});
+    approved(&mut run, &plan, &steps).unwrap();
+    assign(&run, &mut steps).unwrap();
+    assert_eq!(run["requirements"][0]["stepIds"], json!(["selected"]));
+    assert_eq!(run["requirements"][0]["partial"], true);
+    assert_eq!(
+        plan["requirements"][0]["stepIds"],
+        json!(["selected", "deferred"])
+    );
+    run["steps"] = json!(steps);
+    let scoped = review_prompt(&run, &run["steps"][1]);
+    assert!(scoped.contains("Update parser only"));
+    assert!(!scoped.contains("Both modules delivered") && !scoped.contains("deferred"));
+    run["steps"][0]["status"] = json!("done");
+    run["steps"][1]["status"] = json!("done");
+    run["steps"][1]["reviewAccepted"] = json!(true);
+    assert!(!complete(&run));
+    run["steps"][1]["requirementChecks"] = json!([{"id":"R1","status":"passed"}]);
+    assert!(complete(&run));
+    assert_eq!(status(&run, &run["requirements"][0]), "partial");
+    assert_eq!(metrics::project(&run).unwrap()["requirements"]["done"], 0);
+    run["partialApproval"] = json!(false);
+    assert!(!complete(&run));
+}
+
+#[test]
+fn legacy_manifests_keep_existing_ids_and_inspections_need_no_extra_review() {
+    let mut room = room();
+    let mut proposal = work();
+    proposal
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("requirements");
+    decision(&mut room, 0, &proposal.to_string(), None).unwrap();
+    let run = &room["nativeRun"];
+    assert_eq!(run["requirements"][0]["source"], run["text"]);
+    assert_eq!(checks::review_ids(run, &run["steps"][1]), ["edit"]);
+    assert!(!complete(run));
+    let mut audit = json!({"classic":true,"mode":"work"});
+    let mut steps = [json!({"stepId":"inspect","role":"review","write":false})];
+    bind_plan(
+        &mut audit,
+        r#"{"message":"read only","requirements":[]}"#,
+        &mut steps,
+    )
+    .unwrap();
+    assert!(audit.get("requirements").is_none());
+    assert!(complete(&audit));
+    assert!(complete(&json!({"mode":"work","write":true})));
+}

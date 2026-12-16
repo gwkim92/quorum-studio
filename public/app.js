@@ -46,7 +46,7 @@ import {
   taskStates, taskStateLabel, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
-  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, ringBellButton,
+  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -2886,6 +2886,8 @@ function renderLiveProgress() {
   const railHost = $('run-live-rail');
   const run = running() ? room.run : undefined;
   const accepted = awaitingRun();
+  // 검토 결과는 종료 뒤에도 남기되 다음 요청을 보내는 동안 이전 실행 수치를 보이지 않습니다.
+  renderReviewProgress($('review-progress'), sending || accepted ? undefined : room?.run);
   panel.hidden = !room || (!run && !sending && !accepted);
   if (panel.hidden) {
     if (railHost) railHost.hidden = true;
@@ -3980,6 +3982,7 @@ function runTasksSummary(run) {
 }
 
 function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
+  renderReviewProgress($(isModal ? 'run-review' : 'studio-run-review'), run);
   const rows = (run.taskIds || []).map(id => {
     const task = byId(room.tasks || [], id);
     if (!task) return node('p', 'field-hint', '작업 세션 기록을 찾을 수 없습니다.');

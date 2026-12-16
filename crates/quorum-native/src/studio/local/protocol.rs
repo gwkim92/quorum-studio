@@ -27,6 +27,12 @@ impl Decision {
         };
         self.actions.contains(&action)
             && v["message"].is_string()
+            && if matches!(action, "work" | "plan") {
+                v["requirements"].is_array()
+            } else {
+                v.get("requirements")
+                    .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty))
+            }
             && (action != "direct" || workflow::direct_proposal(v))
             && (action != "approve"
                 || v["planTaskIds"]
@@ -87,14 +93,20 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
         if !decision.may_edit {
             write["enum"] = json!([false]);
         }
-        tools.push(tool(DECIDE,"Submit one decision. For approve, enumerate each selected ID in planTaskIds, including when selecting all. Only workspace tasks can run. When offered, direct requires a user-requested external action, write=true and tasks=[].",vec!["action","message","write"],json!({
+        let mut required = vec!["action", "message", "write"];
+        let mut properties = json!({
             "action":{"type":"string","enum":decision.actions},"message":text,"tasks":{"type":"array","items":task},
             "consultations":{"type":"array","items":{"type":"object","required":["agent","question"],"properties":{"agent":agent,"question":text}}},
             "preset":{"type":"string","enum":["","general","review","architecture","redteam"]},
             "participants":{"type":"array","items":agent.clone()},
             "temporaryRoles":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["agent","role"],"properties":{"agent":agent,"role":text}}},
             "questions":items,"questionOptions":{"type":"array","items":items},"planTaskIds":items,"taskId":text,
-            "write":write,"computerUse":no_computer,"brief":brief})));
+            "write":write,"computerUse":no_computer,"brief":brief});
+        if !decision.actions.contains(&"direct") {
+            properties["requirements"] = workflow::requirements::schema();
+            required.push("requirements");
+        }
+        tools.push(tool(DECIDE,"Submit one decision. Map each requested edit to its source and implementation steps in requirements. For approve, enumerate each selected ID in planTaskIds, including when selecting all. Only workspace tasks can run. When offered, direct requires a user-requested external action, write=true and tasks=[].",required,properties));
     } else {
         tools.push(tool(RESULT,"Report this step's outcome. Check alternatives within current permissions first. If a user decision remains unresolved, report blocked with need=userAction and state the decision in message. Use reason=conflict for conflicting changes.",vec!["status","reason"],json!({
             "status":{"type":"string","enum":["done","blocked"]},"reason":{"type":"string","enum":["none","permission","external","tool","conflict","other"]},
@@ -349,6 +361,34 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_tool_advertises_and_preserves_the_planner_requirement_schema() {
+        let run = json!({"pool":["codex"],"mayEdit":true,"hasWorkspace":true});
+        let reports = Reports::new(Some(&run));
+        let catalog = tools(&reports);
+        let input = &catalog.iter().find(|t| t["name"] == DECIDE).unwrap()["inputSchema"];
+        assert_eq!(
+            input["properties"]["requirements"],
+            workflow::requirements::schema()
+        );
+        assert!(
+            input["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("requirements"))
+        );
+        let mut proposal = json!({"action":"work","message":"Edit","write":true,
+            "tasks":[{"stepId":"edit","agent":"codex","title":"Edit","instruction":"Fix control",
+            "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}]});
+        assert_eq!(reports.submit(DECIDE, &proposal), Err(INVALID));
+        proposal["requirements"] = json!([{"id":"R1","source":"S1","criterion":"click navigates",
+            "stepIds":["edit"],"browser":true}]);
+        reports.submit(DECIDE, &proposal).unwrap();
+        let raw = reports.finish(String::new(), |_| unreachable!()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), proposal);
+    }
+
     #[test]
     fn review_tool_preserves_new_findings_and_only_accepts_the_host_scope() {
         let run = json!({"classic":true,"requiresEdit":true,"steps":[

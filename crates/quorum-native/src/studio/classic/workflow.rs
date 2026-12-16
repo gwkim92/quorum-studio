@@ -15,6 +15,8 @@ mod automatic_turn;
 mod checks;
 pub(crate) mod conflict;
 mod continuity;
+pub(crate) mod metrics;
+pub(crate) mod pipeline;
 pub(super) use continuity::has_work_session;
 mod delivery;
 mod host_retry;
@@ -32,6 +34,7 @@ mod parallel_failure_tests;
 #[cfg(test)]
 mod parity_tests;
 mod reply;
+pub(crate) mod requirements;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -43,8 +46,8 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks, quality_repair,
-    review_diff, review_prompt, verified_outcome,
+    ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks,
+    quality_repair, review_diff, review_prompt, targeted_review, verified_outcome,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome};
@@ -172,6 +175,9 @@ pub(super) fn run(room: &Value) -> Value {
     let n = &room["nativeRun"];
     let mut out = json!({"id":n["id"],"lineageId":n["batch"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
         "request":bounded(&n["text"],1000),"agents":{},"progress":{},"taskIds":[],"taskResults":[]});
+    if let Some(progress) = metrics::project(n) {
+        out["reviewProgress"] = progress;
+    }
     if n["error"] == "QUOTA_LIMIT" {
         out["lastErrorClass"] = json!("usage_limit");
     }
@@ -950,6 +956,8 @@ fn prepare_turn(
         "fromRoom":body["fromRoom"]==true,"target":target,"nativeSkills":authored::references(&direct, '$'),
         "discover":discover,"routeByHistory":discover && room["smartRouting"]!=false && room["nativeSmartRouting"]!=false,
         "isolated":!demo && write && body["isolate"]==true,"named":!named.is_empty()});
+    // Resolve from the actual arguments before any project template or agent text.
+    n["authoredBrowserTarget"] = json!(single_target(&direct));
     if let Some(path) = selected_tree {
         if mode != "team" {
             return Err("WORKTREE_GRANT");
@@ -970,6 +978,9 @@ fn prepare_turn(
         n["answering"] = json!(true);
         n["carriedFrom"] = room["nativeRun"]["id"].clone();
         let prior = &room["nativeRun"];
+        if prior["authoredBrowserTarget"].is_string() && !direct.contains("://") {
+            n["authoredBrowserTarget"] = prior["authoredBrowserTarget"].clone();
+        }
         if prior["retry"] == true {
             n["carriedBatch"] = prior["batch"].clone();
         }
@@ -1175,6 +1186,13 @@ pub(crate) fn schedule(n: &mut Value, pool: &[String]) -> Result<()> {
         }
         _ => return Err(INVALID),
     }
+    if n["browserVerification"]["required"] == true {
+        let review = plan
+            .last_mut()
+            .filter(|s| s["role"] == "review")
+            .ok_or("INVALID_PLAN")?;
+        review["browserRequired"] = json!(true);
+    }
     n["coordinator"] = json!(lead);
     n["steps"] = json!(plan);
     Ok(())
@@ -1308,6 +1326,21 @@ pub(super) fn submit(
             n["isolated"] = json!(true);
         }
         bind_settings(room, &mut n, &s.project, s.remote_room(room), mcp.is_some())?;
+        if !body["browserVerification"].is_null() {
+            if n["retry"] == true
+                || !n["browserVerification"]["url"].is_string()
+                || body["browserVerification"]["url"] != n["browserVerification"]["url"]
+                || n["nativeAccess"]["computerUse"] != true
+            {
+                return Err("PERMISSION_REQUIRED");
+            }
+            let review = array(&mut n["steps"])?
+                .last_mut()
+                .filter(|step| step["role"] == "review")
+                .ok_or("INVALID_PLAN")?;
+            review["browserRequired"] = json!(true);
+            n["browserVerification"]["required"] = json!(true);
+        }
     }
     s.admit(id, write, n["isolated"] == true, mcp.as_deref())?;
     if !demo {
@@ -1642,6 +1675,8 @@ pub(crate) fn approve(
         "coordinator":pool[0],"batch":uuid(),"automatic":true,"write":write,"requiresEdit":write,
         "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
+    n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+    requirements::approved(&mut n, plan, &steps)?;
     let roles = agent_roles(r);
     if roles.as_object().is_some_and(|m| !m.is_empty()) {
         n["agentRoles"] = roles;
@@ -1670,6 +1705,7 @@ pub(crate) fn approve(
     }
     ensure_independent_reviewer(&mut steps, &pool, &[]);
     verification_dependencies(&mut steps)?;
+    requirements::assign(&n, &mut steps)?;
     coordinator::ready(&steps)?;
     materialize(r, &mut n, &mut steps)?;
     n["steps"] = json!(steps);
@@ -1894,6 +1930,33 @@ pub(super) fn retry(
         retire_retries(r, &n["id"], None)?;
     }
     inspection::narrow_access(&mut n);
+    n.as_object_mut()
+        .ok_or("INVALID_STORE")?
+        .shift_remove("browserRetry");
+    if let Some((step, earlier)) = rows(&n["steps"]).split_last() {
+        if step["browserRequired"] == true
+            && step["role"] == "review"
+            && matches!(step["status"].as_str(), Some("failed" | "stopped"))
+            && earlier.iter().all(|s| s["status"] == "done")
+        {
+            if s.remote_room(r)
+                || n["nativeAccess"]["computerUse"] != true
+                || n["nativeAccess"] != current_access(r, &n, &s.project)
+                || n["nativeAccess"] != r["nativeRun"]["nativeAccess"]
+                || !n["retryScope"].is_null()
+                || !n["quotaRetryOf"].is_null()
+                || browser_target(&n).as_deref() != n["browserVerification"]["url"].as_str()
+            {
+                return Err("RETRY_GRANT");
+            }
+            let index = earlier.len();
+            n["browserRetry"] = json!({"prior":n["id"],"stepId":step["stepId"],"url":n["browserVerification"]["url"],"grant":n["nativeAccess"]});
+            n["steps"][index]
+                .as_object_mut()
+                .ok_or("INVALID_STORE")?
+                .shift_remove("browserProof");
+        }
+    }
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
@@ -2015,6 +2078,10 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
         r["plan"] = json!({"id":plan_id,"status":"pending","request":n["text"],"workspace":r["workspace"],
           "createdAt":now(),"tasks":tasks,"nativePool":n["pool"],"requestedMode":n["requestedMode"]});
         r["plan"]["nativeSkills"] = n["nativeSkills"].clone();
+        r["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+        if n["requirements"].is_array() {
+            r["plan"]["requirements"] = n["requirements"].clone();
+        }
         n["planId"] = json!(plan_id);
     } else {
         materialize(r, &mut n, &mut steps)?;
@@ -2297,6 +2364,29 @@ fn local_write(room: &Value, n: &Value, project: &Path) -> bool {
             .is_some_and(|path| Some(path) == project.to_str())
 }
 
+// A planner may request a browser check, but can never choose its target.
+pub(crate) fn browser_target(n: &Value) -> Option<String> {
+    if let Some(url) = n.get("authoredBrowserTarget") {
+        return url
+            .as_str()
+            .filter(|s| crate::browser::valid_review_url(s))
+            .map(str::to_owned);
+    }
+    single_target(&direct_input(n["text"].as_str()?))
+}
+
+fn single_target(authored: &str) -> Option<String> {
+    let mut targets = authored
+        .split_whitespace()
+        .map(|word| {
+            word.trim_start_matches(['(', '<', '['])
+                .trim_end_matches(['.', ',', ')', '>', ']'])
+        })
+        .filter(|word| crate::browser::valid_review_url(word));
+    let url = targets.next()?;
+    targets.all(|other| other == url).then(|| url.to_owned())
+}
+
 fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     if !local_write(room, n, project)
         || n["selectedWorktree"].is_string()
@@ -2320,8 +2410,15 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
             Value::Null
         };
     }
-    if full || tests {
-        json!({"workspace":project,"fullAccess":full,"allowTestShell":tests})
+    let browser = n["browserVerification"]["url"].is_string()
+        && browser_target(n).as_deref() == n["browserVerification"]["url"].as_str()
+        && rooms::access(room, project, "computerUse");
+    if full || tests || browser {
+        let mut grant = json!({"workspace":project,"fullAccess":full,"allowTestShell":tests});
+        if browser {
+            grant["computerUse"] = json!(true);
+        }
+        grant
     } else {
         Value::Null
     }
@@ -3109,7 +3206,7 @@ pub(crate) fn steer_decision(
     let st = &mut n["steps"][index];
     if write || isolated {
         let key = input(st, "stepId", 40)?.to_owned();
-        let review = step(
+        let mut review = step(
             &format!("{key}-check"),
             input(st, "reviewer", 12)?,
             "review",
@@ -3117,6 +3214,9 @@ pub(crate) fn steer_decision(
             std::slice::from_ref(&key),
             false,
         );
+        if write {
+            requirements::assign(n, std::slice::from_mut(&mut review))?;
+        }
         array(&mut n["steps"])?.push(review);
     }
     let st = &mut n["steps"][index];
@@ -3441,9 +3541,25 @@ fn bind_settings(
         .count()
         > 1
         || (rows(&n["pool"]).len() > 1 && rows(&n["steps"]).iter().any(|s| s["role"] == "plan"));
-    if multiple && !mcp && rooms::parallel(room) {
+    // A user-selected live page belongs to this checkout. Avoid optional
+    // parallel checkouts, but never lift explicit or concurrency isolation.
+    let local_page = browser_target(n).is_some() && rooms::access(room, project, "computerUse");
+    if multiple && !mcp && !local_page && rooms::parallel(room) {
         n["parallelWorktrees"] = json!(true);
         n["isolated"] = json!(true);
+    }
+    if !mcp
+        && n["isolated"] != true
+        && n["demo"] != true
+        && n["fromRoom"] != true
+        && n["transfer"] != true
+        && n["automationId"].is_null()
+        && n["mailId"].is_null()
+        && n["followupId"].is_null()
+    {
+        if let Some(url) = browser_target(n) {
+            n["browserVerification"] = json!({"url":url});
+        }
     }
     n["nativeAccess"] = current_access(room, n, project);
     if n["agentRoles"].is_null() {
@@ -3677,6 +3793,50 @@ pub(crate) async fn timed_check(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn browser_validation_ignores_quotes_code_and_ambiguous_origins() {
+        let url = "http://127.0.0.1:51342/app";
+        let target = |text: String| browser_target(&json!({"text":text}));
+        assert_eq!(target(format!("Open {url}.")), Some(url.into()));
+        assert!(target(format!("> {url}\n`{url}`")).is_none());
+        assert!(target(format!("{url} http://localhost:51343/app")).is_none());
+        assert!(target("https://example.com:8443".to_owned()).is_none());
+    }
+
+    #[test]
+    fn project_templates_cannot_supply_browser_targets_or_erase_approved_checks() {
+        let url = "http://127.0.0.1:51342/app";
+        let cmd = ProjectCommand {
+            expanded: format!("Review {url}"),
+            agent: None,
+            mode: "plan".into(),
+        };
+        let r = room();
+        let turn = |text: &str| {
+            prepare_turn(
+                &r,
+                &json!({"text":text}),
+                true,
+                Path::new("/project"),
+                Some(&cmd),
+            )
+            .unwrap()
+        };
+        assert!(browser_target(&turn("/local")).is_none());
+        assert_eq!(
+            browser_target(&turn(&format!("/local {url}"))).as_deref(),
+            Some(url)
+        );
+        let mut run = request(&r, json!({"mode":"ship","text":"Ship changes"})).unwrap();
+        run["browserVerification"] = json!({"url":url,"required":true});
+        schedule(&mut run, &["claude".into()]).unwrap();
+        assert_eq!(rows(&run["steps"]).last().unwrap()["browserRequired"], true);
+        let mut ask = room();
+        ask["nativeRun"] = json!({"id":"prior","awaitingReply":true,"mode":"work","text":url,"authoredBrowserTarget":url});
+        let answer = request(&ask, json!({"mode":"work","text":"Proceed"})).unwrap();
+        assert_eq!(browser_target(&answer).as_deref(), Some(url));
+    }
 
     #[test]
     fn project_verification_requires_consistent_execution_and_counts() {

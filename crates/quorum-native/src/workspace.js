@@ -1,6 +1,6 @@
 import {mountAutomation} from './automation.js';
 import {shortPath} from './layout-rules.js';
-import {attachInlineTitleEdit, renderGenerationRail} from './uistacks-ui.js';
+import {attachInlineTitleEdit, renderGenerationRail, renderReviewProgress} from './uistacks-ui.js';
 import {people} from './conversation.js';
 
 const $ = id => document.getElementById(id);
@@ -230,6 +230,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
     if(usage.open)showUsage(room);
     const key=JSON.stringify([room?.id,run?.id,run?.status]);
     if(key!==gitKey){gitKey=key;void git();}
+    renderReviewProgress($('review-progress'),run);
     live.hidden=!running;
     if(running){
       const count=run.steps.filter(s=>s.status==='done').length;
