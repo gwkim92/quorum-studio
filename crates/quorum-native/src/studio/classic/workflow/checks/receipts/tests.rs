@@ -847,3 +847,276 @@ fn a_blocked_correction_keeps_new_obligations_without_reusing_receipts() {
         ReviewOutcome::Pass
     ));
 }
+
+fn tap_cases(passed: &[&str], skipped: &[&str], failed: &[&str]) -> Value {
+    let ids = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("{:x}", Sha256::digest(format!("test.mjs:1:1:{name}"))))
+            .collect::<Vec<_>>()
+    };
+    json!({"format":"tap","passed":passed,"skipped":skipped,"failed":failed,
+        "cases":{"passed":ids(passed),"skipped":ids(skipped),"failed":ids(failed)}})
+}
+
+async fn accepts_tap(run: &Value, proofs: &ReviewProofs, root: &Path, receipt: &Value) -> bool {
+    let mut reply = report();
+    pass(&mut reply, receipt);
+    reply["checks"][1]["basis"] = json!("command");
+    reply["checks"][1]["evidence"] = json!("TAP results");
+    let text = reply.to_string();
+    let view = proofs
+        .finish_review(root, &text, &proofs.linked_roots)
+        .await
+        .unwrap();
+    matches!(verified_outcome(&text, run, 2, &view), ReviewOutcome::Pass)
+}
+
+#[tokio::test]
+async fn complementary_tap_runs_issue_one_citable_result_until_a_later_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let observe = |command, cases| record(&proofs, "B", command, &rev, cases);
+    let first = observe("npm test", tap_cases(&["one"], &["two"], &[]));
+    assert_ne!(first["coverage"]["complete"], true);
+    let last = observe("node --test", tap_cases(&["two"], &["one"], &[]));
+    assert_eq!(last["complete"], false);
+    assert_eq!(last["coverage"]["complete"], true);
+    assert!(accepts_tap(&run, &proofs, &root, &last).await);
+    assert!(!accepts_tap(&run, &proofs, &root, &first).await);
+    observe("npm test", tap_cases(&["one"], &[], &["two"]));
+    assert!(!accepts_tap(&run, &proofs, &root, &last).await);
+}
+
+#[tokio::test]
+async fn only_identified_skips_can_be_covered_by_another_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let run = run();
+    let skipped = tap_cases(&["one"], &["two"], &[]);
+    let passed = tap_cases(&["two"], &[], &[]);
+    let mut other_file = passed.clone();
+    other_file["cases"]["passed"][0] = json!(format!("{:x}", Sha256::digest("other.mjs:1:1:two")));
+    let mut malformed = skipped.clone();
+    malformed["cases"]["skipped"] = json!(["z".repeat(64)]);
+    let mut malformed_pass = passed.clone();
+    malformed_pass["cases"]["passed"] = malformed["cases"]["skipped"].clone();
+    let mut mismatched = skipped.clone();
+    mismatched["cases"]["passed"] = json!([]);
+    for (prior, latest) in [
+        (skipped.clone(), other_file),
+        (skipped, json!({"format":"tap","passed":["two"]})),
+        (malformed, malformed_pass),
+        (mismatched, passed.clone()),
+        (tap_cases(&["one"], &[], &["two"]), passed),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        record(&proofs, "B", "npm test", &rev, prior.clone());
+        let last = record(&proofs, "B", "node --test", &rev, latest.clone());
+        assert_ne!(last["coverage"]["complete"], true, "{prior} {latest}");
+        assert!(
+            !accepts_tap(&run, &proofs, &root, &last).await,
+            "{prior} {latest}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tap_coverage_stays_with_its_check_checkout_and_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let linked = tempfile::tempdir().unwrap();
+    let other = linked.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let other_rev = crate::undo::verification_stamp(&other).await.unwrap();
+    let run = run();
+    for (check, cwd, stamp) in [
+        ("A", "", &rev),
+        ("B", "", &"0".repeat(64)),
+        ("B", other.to_str().unwrap(), &other_rev),
+    ] {
+        let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        proofs.linked_roots.push(other.clone());
+        let target = Target {
+            check: check.into(),
+            cwd: cwd.into(),
+        };
+        let mut result = json!({"command":"node --test","ok":true,"exitCode":0,"truncated":false});
+        proofs
+            .record(
+                target,
+                Some(stamp.clone()),
+                Some(stamp.clone()),
+                &mut result,
+                tap_cases(&["two"], &[], &[]),
+            )
+            .unwrap();
+        let last = record(
+            &proofs,
+            "B",
+            "npm test",
+            &rev,
+            tap_cases(&["one"], &["two"], &[]),
+        );
+        assert_ne!(last["coverage"]["complete"], true);
+        assert!(!accepts_tap(&run, &proofs, &root, &last).await);
+    }
+}
+
+#[tokio::test]
+async fn each_legacy_total_needs_an_exact_rerun_even_when_environments_complement_each_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let mut run = run();
+    run["steps"][2]["pendingVerification"] = json!([
+        {"command":"npm test","check":"B","revision":"old","names":"total:2"},
+        {"command":"npm test","check":"B","revision":"old","names":"total:3"}
+    ]);
+    for (environment, passed, expected) in [
+        ("b", &["two"][..], false),
+        ("b", &["two", "three", "four"][..], false),
+        ("a", &["two", "three"][..], false),
+        ("b", &["two", "three"][..], true),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let mut first = tap_cases(&["one"], &["two"], &[]);
+        first["environment"] = json!("a".repeat(64));
+        record(&proofs, "B", "npm test", &rev, first);
+        let mut second = tap_cases(passed, &["one"], &[]);
+        second["environment"] = json!(environment.repeat(64));
+        let last = record(&proofs, "B", "npm test", &rev, second);
+        assert_eq!(last["coverage"]["complete"] == true, expected, "{last}");
+        assert_eq!(
+            accepts_tap(&run, &proofs, &root, &last).await,
+            expected,
+            "{last}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn case_identity_never_downgrades_to_a_label_or_a_different_file_on_the_same_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let run = run();
+    let skipped = tap_cases(&[], &["same"], &[]);
+    let passed = tap_cases(&["same"], &[], &[]);
+    let mut foreign = passed.clone();
+    foreign["cases"]["passed"][0] = json!("c".repeat(64));
+    for (first, next, allowed) in [
+        (skipped.clone(), foreign, false),
+        (
+            skipped.clone(),
+            json!({"format":"tap","passed":["same"]}),
+            false,
+        ),
+        (
+            json!({"format":"tap","skipped":["same"]}),
+            passed.clone(),
+            true,
+        ),
+        (skipped, passed, true),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        record(&proofs, "B", "npm test", &rev, first);
+        let latest = record(&proofs, "B", "npm test", &rev, next);
+        assert_eq!(accepts_tap(&run, &proofs, &root, &latest).await, allowed);
+    }
+}
+
+#[tokio::test]
+async fn a_skip_after_failure_needs_new_evidence_even_across_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let observe = |cmd, data| record(&proofs, "B", cmd, &rev, data);
+    observe("node --test", tap_cases(&["x"], &[], &[]));
+    observe("npm test", tap_cases(&[], &[], &["x"]));
+    let skip = observe("npm test", tap_cases(&[], &["x"], &[]));
+    assert_ne!(skip["coverage"]["complete"], true);
+    assert!(!accepts_tap(&run, &proofs, &root, &skip).await);
+    let fresh = observe("node --test", tap_cases(&["x"], &[], &[]));
+    assert_eq!(fresh["coverage"]["complete"], true);
+    assert!(accepts_tap(&run, &proofs, &root, &fresh).await);
+}
+
+fn repaired_run(fingerprints: &[&str]) -> Value {
+    let mut run = run();
+    let pending: Vec<_> = fingerprints
+        .iter()
+        .map(|name| {
+            json!({
+                "check":"B","command":"npm test","revision":"previous","names":name
+            })
+        })
+        .collect();
+    run["repaired"] = json!(true);
+    run["steps"][1]["status"] = json!("done");
+    run["steps"][1]["reviewFeedback"] = json!({"pendingVerification":pending});
+    run["steps"][2]["pendingVerification"] = json!(pending);
+    run
+}
+
+#[tokio::test]
+async fn repaired_inventory_must_prove_each_old_name_when_adding_regressions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let hash = format!(
+        "{:x}",
+        Sha256::digest(json!(["tap", ["b", "d"]]).to_string())
+    );
+    for (cases, repaired, allowed) in [
+        (&["a", "b", "c", "d"][..], true, true),
+        (&["a", "b", "c", "d"][..], false, false),
+        (&["b", "c", "x", "y"][..], true, false),
+    ] {
+        let mut run = repaired_run(&[&hash]);
+        run["repaired"] = json!(repaired);
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        assert_eq!(proofs.needs_cases(&primary("B"), "npm test"), repaired);
+        assert!(!proofs.needs_cases(&primary("A"), "npm test"));
+        assert!(!proofs.needs_cases(&primary("B"), "npm test -- --list"));
+        assert!(!proofs.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+        let last = record(&proofs, "B", "npm test", &rev, tap_cases(cases, &[], &[]));
+        assert_eq!(accepts_tap(&run, &proofs, &root, &last).await, allowed);
+    }
+}
+
+#[tokio::test]
+async fn only_a_completed_repair_can_grow_both_observed_environments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    for (status, second, eligible) in [
+        ("done", &["b", "c", "d", "e"][..], true),
+        ("done", &["b", "c", "d", "e", "f"][..], false),
+        ("waiting", &["b", "c", "d", "e"][..], false),
+        ("done", &["other", "c", "d", "e"][..], false),
+    ] {
+        let mut run = repaired_run(&["total:2", "total:4"]);
+        run["steps"][1]["status"] = json!(status);
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let first = record(
+            &proofs,
+            "B",
+            "npm test",
+            &rev,
+            tap_cases(&["a", "c"], &["b"], &[]),
+        );
+        assert_ne!(first["coverage"]["complete"], true);
+        let mut after = tap_cases(second, &["a"], &[]);
+        after["environment"] = json!("e".repeat(64));
+        let last = record(&proofs, "B", "npm test", &rev, after);
+        assert_eq!(last["coverage"]["complete"] == true, eligible, "{last}");
+        assert_eq!(accepts_tap(&run, &proofs, &root, &last).await, eligible);
+    }
+}

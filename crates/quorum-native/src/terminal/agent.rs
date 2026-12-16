@@ -658,7 +658,37 @@ fn scrub_output(bytes: &[u8]) -> String {
 }
 
 struct TestRun {
+    cases: bool,
     database: Option<database::Database>,
+}
+
+// A migration is a prerequisite of one authorized test, never a standalone
+// shell command. Require the checkout's own manifest. npm must not walk up
+// to a parent workspace, install dependencies or run lifecycle hooks.
+fn migration_check(project: &Path, script: &str) -> Result<Check> {
+    let manifest = crate::undo::read_text(project, "package.json", 512 * 1024)
+        .map_err(|_| "TEST_DATABASE_MIGRATION")?;
+    let package: Value = serde_json::from_str(&manifest).map_err(|_| "TEST_DATABASE_MIGRATION")?;
+    if package["scripts"][script]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err("TEST_DATABASE_MIGRATION");
+    }
+    Ok(Check::Command(
+        [
+            "npm",
+            "--offline",
+            "--prefix",
+            ".",
+            "--ignore-scripts",
+            "run",
+            script,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    ))
 }
 
 async fn run_read_only_verify(
@@ -728,10 +758,24 @@ async fn run_read_only_verify(
     let db = test.and_then(|run| run.database.as_ref());
     if let Some(db) = db {
         db.apply(&mut cmd);
+        if db.migration_script().is_some() && !review_test(command) {
+            db.pin_migration(&mut cmd)?;
+        }
     }
+    let coverage = if test.is_some_and(|t| t.cases) && review_test(command) {
+        Some(test_report::NodeCoverage::prepare(
+            &mut cmd,
+            home.path(),
+            project,
+            command,
+        )?)
+    } else {
+        None
+    };
     // Keep output independent of the installed Node version and TTY.
     let mut tap_args;
     let args = if test.is_some()
+        && coverage.is_none()
         && tool == "node"
         && args.first().is_some_and(|a| a == "--test")
         && !args
@@ -781,18 +825,33 @@ async fn run_read_only_verify(
         .ok()
         .and_then(std::result::Result::ok)
         .unwrap_or_else(|| (Vec::new(), true));
-    if let Some(db) = db {
-        db.redact(&mut stdout_bytes);
-        db.redact(&mut stderr_bytes);
-    }
     let outcome = outcome?;
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
-    let report = if inspect {
+    let mut report = if let Some(coverage) = coverage {
+        coverage.review_report(command, &stdout_bytes, &stderr_bytes, out_cut || err_cut)
+    } else if inspect {
         test_report::review_report(command, &stdout_bytes, &stderr_bytes, out_cut || err_cut)
     } else {
         None
     };
+    // Verify the reporter's byte digest before redaction. Only the masked
+    // preview and safe relative hints ever leave the host.
+    if let Some(db) = db {
+        db.redact(&mut stdout_bytes);
+        db.redact(&mut stderr_bytes);
+        if let Some(report) = &mut report {
+            if let Some(files) = report.get_mut("caseFiles").and_then(Value::as_array_mut) {
+                files.retain(|hint| {
+                    hint.as_str().is_some_and(|path| {
+                        let mut raw = path.as_bytes().to_vec();
+                        db.redact(&mut raw);
+                        raw == path.as_bytes()
+                    })
+                });
+            }
+        }
+    }
     let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
     let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
     stdout_bytes.truncate(OUTPUT_BYTES);
@@ -901,7 +960,9 @@ impl Terminal {
         let review_test = scope == CommandScope::ReadOnlyVerify
             && name == "quorum_run_command"
             && review_test(command);
-        if args.get("testDatabase").is_some() && !review_test {
+        if (args.get("testDatabase").is_some() || args.get("caseCoverage").is_some())
+            && !review_test
+        {
             return Err("PERMISSION_REQUIRED");
         }
         if restricted || requested_cwd.is_some() || command.trim_start().starts_with("git -C") {
@@ -987,11 +1048,20 @@ impl Terminal {
                 )
             };
             let test = if review_test {
+                let cases = match args.get("caseCoverage") {
+                    Some(Value::Bool(value)) => *value,
+                    None => false,
+                    _ => return Err(INVALID),
+                };
+                let cases = cases && !requests_inventory(command);
+                if args.get("testDatabase").is_some() && requests_inventory(command) {
+                    return Err(INVALID);
+                }
                 let database = match args.get("testDatabase") {
                     Some(spec) => Some(database::prepare(spec, &target, lifetime.clone()).await?),
                     None => None,
                 };
-                Some(TestRun { database })
+                Some(TestRun { cases, database })
             } else {
                 None
             };
@@ -1005,22 +1075,60 @@ impl Terminal {
                     verification::check_cargo_workspace(&target, lifetime.clone(), seconds).await?;
                     ensure_current()?;
                 }
+                // Each migration shares only this fresh cluster with its test.
+                // Do not pass setup stdout, credentials or a setup receipt back.
+                let mut remaining = seconds;
+                if let Some(script) = test
+                    .as_ref()
+                    .and_then(|t| t.database.as_ref())
+                    .and_then(database::Database::migration_script)
+                {
+                    let migration = migration_check(&target, script)?;
+                    let start = Instant::now();
+                    let setup = run_read_only_verify(
+                        &target,
+                        "database setup",
+                        migration,
+                        lifetime.clone(),
+                        seconds.min(120),
+                        test.as_ref(),
+                    )
+                    .await?;
+                    if setup["ok"] != true || setup["exitCode"] != 0 {
+                        return Err("TEST_DATABASE_MIGRATION");
+                    }
+                    ensure_current()?;
+                    remaining = seconds
+                        .checked_sub(start.elapsed().as_secs())
+                        .filter(|n| *n > 0)
+                        .ok_or("TIMEOUT")?;
+                }
                 run_read_only_verify(
                     &target,
                     command,
                     check,
                     lifetime.clone(),
-                    seconds,
+                    remaining,
                     test.as_ref(),
                 )
                 .await
             }
             .await;
+            let environment = test
+                .as_ref()
+                .filter(|t| t.cases)
+                .and_then(|t| t.database.as_ref())
+                .map(database::Database::environment);
             if let Some(db) = test.and_then(|run| run.database) {
                 db.close().await?;
             }
             let mut result = executed?;
             ensure_current()?;
+            if let Some(environment) = environment {
+                if result["_testExecution"]["cases"].is_object() {
+                    result["_testExecution"]["environment"] = json!(environment);
+                }
+            }
             if scope == CommandScope::ChecksOnly && !effective.starts_with("git ") {
                 if let Some(row) = result.as_object_mut() {
                     row.remove("stdout");
@@ -1277,7 +1385,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let (_sender, stop) = watch::channel(false);
-        let run = TestRun { database: None };
+        let run = TestRun {
+            cases: false,
+            database: None,
+        };
         let execute = |command: &'static str| {
             assert!(review_test(command));
             let argv = command
@@ -1326,6 +1437,39 @@ mod tests {
         assert_eq!(failed["ok"], false);
         assert_ne!(failed["exitCode"], 0);
         assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
+    }
+
+    #[test]
+    fn migration_requires_a_local_regular_manifest_and_the_requested_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let name = "db:migrate";
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"db:migrate":"node setup.js"}}"#,
+        )
+        .unwrap();
+        assert!(migration_check(&sub, name).is_err());
+        assert!(migration_check(&root, "db:init").is_err());
+        std::os::unix::fs::symlink(root.join("package.json"), sub.join("package.json")).unwrap();
+        assert!(migration_check(&sub, name).is_err());
+        let Check::Command(argv) = migration_check(&root, name).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            argv,
+            [
+                "npm",
+                "--offline",
+                "--prefix",
+                ".",
+                "--ignore-scripts",
+                "run",
+                name
+            ]
+        );
     }
 
     #[test]

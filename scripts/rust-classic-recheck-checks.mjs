@@ -2,6 +2,7 @@
 // Claude is scripted. All counters and the provider live outside the project.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {createConnection} from 'node:net';
@@ -43,7 +44,7 @@ async function provider({scenario, command, other, linked, discovery, testDataba
   async function run(input) {
     if (scenario === 'recheck') input.cwd = '.';
     const reply = await request('tools/call',{name:'quorum_run_command',arguments:input});
-    if (input.testDatabase && !reply.isError) {
+    if (input.testDatabase && !reply.isError && !input.testDatabase.binVariables) {
       // Check the MCP reply before logging anything. Only a fingerprint and
       // the length of the generated credential leave the test process.
       const {size,digest} = JSON.parse(fs.readFileSync(__dirname+'/database','utf8'));
@@ -66,10 +67,22 @@ async function provider({scenario, command, other, linked, discovery, testDataba
     const tool = listed.find(t => t.name === 'quorum_run_command');
     if (testDatabase) {
       const db = tool.inputSchema.properties.testDatabase;
-      log('database-schema',{required:db.required,binVariable:db.properties.binVariable?.type});
+      log('database-schema',{required:db.required,...Object.fromEntries([
+        'binVariable','urlVariables','testFlags','createRole','migrationScript','fixtureFrom','urlOnly',
+      ].map(key => [key,db.properties[key]?.type]))});
     }
     log('grant',{readOnly:tool.annotations.readOnlyHint,required:tool.inputSchema.required,
       checkId:tool.inputSchema.properties.checkId?.type});
+    if (scenario === 'coverage') {
+      const options = {command:'npm test',checkId:'execute',caseCoverage:true};
+      await run(options);
+      const second = await run({...options,testDatabase:{engine:'postgres',major:17,
+        portVariable:'PGPORT',urlOnly:true,roles:[],binVariables:['PORTABLE_PG17_BIN','OTHER_PG17_BIN']}});
+      return done({message:'Both environments verified',verdict:'PASS',findings:[],checks:[
+        {id:'execute',status:'passed',basis:'command',verificationId:second.verification?.id ?? '',
+         recheckCommand:'',recheckCwd:'',evidence:'Both cases ran across two environments'},
+      ]});
+    }
     if (linked || discovery) {
       const correction = prompt.split('\n').flatMap(line => {
         try { return line.startsWith('{') ? [JSON.parse(line)] : []; } catch { return []; }
@@ -205,9 +218,60 @@ async function checkDatabase(binRequired) {
   }
 }
 
-function sample(scenario) {
-  const check = scenario.startsWith('postgres')
-    ? `()=> (${checkDatabase.toString()})(${scenario === 'postgres-list'})` : '()=>assert.equal(total,2)';
+// The npm migration and the subsequent node:test process each connect via the
+// generated URL. Keep the credential out of psql arguments and assertion output.
+async function checkMigration(urlOnly,migrate) {
+  const {spawnSync} = await import('node:child_process');
+  const {createHash} = await import('node:crypto');
+  const {readFileSync,writeFileSync} = await import('node:fs');
+  const {DATABASE_URL,RUN_DB_TESTS,ALLOW_LOCAL_DB} = process.env;
+  assert.deepEqual([RUN_DB_TESTS,ALLOW_LOCAL_DB],['1','1']);
+  assert.ok(!Object.keys(process.env).some(key => /_PG_URL$|_PG_DISPOSABLE$|^RUN_(PG|POSTGRES|DATABASE)_TESTS$/u.test(key)));
+  const url = new URL(DATABASE_URL);
+  assert.ok(['postgres:','postgresql:'].includes(url.protocol));
+  assert.ok(url.hostname === '127.0.0.1' && Number(url.port)>1024 && url.password);
+  const pg = {PGHOST:url.hostname,PGPORT:url.port,PGUSER:decodeURIComponent(url.username),
+    PGDATABASE:decodeURIComponent(url.pathname.slice(1)),PGPASSWORD:decodeURIComponent(url.password)};
+  if (urlOnly) {
+    if (migrate) {
+      for (const [key,value] of Object.entries(pg)) assert.ok(process.env[key] === value,key);
+    } else assert.deepEqual(Object.keys(process.env).filter(key => key.startsWith('PG')),[]);
+    const ci = readFileSync('.github/workflows/ci.yml','utf8');
+    const expected = new URL(ci.match(/DATABASE_URL: (\S+)/u)[1]);
+    assert.notEqual(url.port,expected.port);
+    assert.ok(url.username === expected.username && url.password === expected.password && url.pathname === expected.pathname);
+  } else {
+    for (const [key,value] of Object.entries(pg)) assert.ok(process.env[key] === value,key);
+  }
+  const proof = new URL('../../database',import.meta.url);
+  const fingerprint = {port:Number(pg.PGPORT),size:pg.PGPASSWORD.length,
+    digest:createHash('sha256').update(pg.PGPASSWORD).digest('hex')};
+  function query(sql) {
+    const result = spawnSync('psql',['-XAtqw','-v','ON_ERROR_STOP=1','-c',sql],{
+      encoding:'utf8',timeout:5000,env:migrate ? process.env : {...process.env,...pg},
+    });
+    assert.equal(result.status,0);
+    return result.stdout.trim();
+  }
+  assert.equal(query(`SELECT current_setting('server_version_num')::int / 10000, rolsuper, rolcreaterole,
+    rolreplication, rolbypassrls FROM pg_roles WHERE rolname = current_user`),'17|f|t|f|f');
+  if (migrate) {
+    assert.equal(process.env.npm_lifecycle_event,'db:migrate');
+    assert.equal(readFileSync(new URL('../../attempts',import.meta.url),'utf8'),'x');
+    writeFileSync(proof,JSON.stringify(fingerprint),{flag:'wx'});
+    query(`CREATE ROLE migration_reader NOLOGIN;
+      CREATE TABLE migration_probe AS SELECT pg_postmaster_start_time() AS started, current_user AS actor`);
+  } else {
+    assert.deepEqual(fingerprint,JSON.parse(readFileSync(proof,'utf8')));
+    assert.equal(query(`SELECT started = pg_postmaster_start_time(), actor = current_user, rolsuper, rolcanlogin
+      FROM migration_probe CROSS JOIN pg_roles WHERE rolname = 'migration_reader'`),'t|t|f|f');
+  }
+}
+
+function sample(scenario,testDatabase) {
+  let check = '()=>assert.equal(total,2)';
+  if (testDatabase?.migrationScript) check = `()=> (${checkMigration.toString()})(${Boolean(testDatabase.urlOnly)},false)`;
+  else if (testDatabase) check = `()=> (${checkDatabase.toString()})(${Boolean(testDatabase.binVariable)})`;
   return `
 import assert from 'node:assert/strict';
 import {appendFileSync, existsSync} from 'node:fs';
@@ -222,7 +286,10 @@ if (!first && scenario === 'empty') {
 } else {
   test('computes total',()=>assert.equal(total,2));
   const name = !first && scenario === 'renamed' ? 'checks date' : 'reconciles receipt';
-  const skip = scenario.startsWith('postgres') ? !process.env.SAMPLE_TEST_PORT : first || scenario === 'persistent';
+  const migration = scenario.startsWith('postgres-migration');
+  if (migration && first) assert.ok(!Object.keys(process.env).some(k => /^(PG|DATABASE_URL$|RUN_DB_TESTS$|ALLOW_LOCAL_DB$)/u.test(k)));
+  const skip = migration ? !process.env.RUN_DB_TESTS
+    : scenario.startsWith('postgres') ? !process.env.SAMPLE_TEST_PORT : first || scenario === 'persistent';
   test(name,{skip},${check});
 }
 `;
@@ -231,9 +298,15 @@ if (!first && scenario === 'empty') {
 async function review(t,scenario) {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
+  const coverage = scenario === 'coverage';
   const linked = ['linked','wrong-root'].includes(scenario) ? join(home,'related repo') : undefined;
   const discovery = ['list','postgres-list'].includes(scenario) ? listCommand : undefined;
-  const testDatabase = scenario.startsWith('postgres') ? {
+  const migration = scenario.startsWith('postgres-migration');
+  const testDatabase = migration ? {
+    engine:'postgres',major:17,portVariable:'PGPORT',roles:[],urlVariables:['DATABASE_URL'],
+    testFlags:['RUN_DB_TESTS','ALLOW_LOCAL_DB'],createRole:true,migrationScript:'db:migrate',
+    ...(scenario === 'postgres-migration-url' ? {fixtureFrom:'.github/workflows/ci.yml',urlOnly:true} : {}),
+  } : scenario.startsWith('postgres') ? {
     engine:'postgres',major:17,portVariable:'SAMPLE_TEST_PORT',
     roles:[{name:'fixture_reader',login:true,connectionLimit:1}],
   } : undefined;
@@ -241,7 +314,7 @@ async function review(t,scenario) {
     testDatabase.binVariable = 'SAMPLE_PG17_BIN';
     testDatabase.roles.push({name:'fixture_group',login:false,connectionLimit:2});
   }
-  if (discovery) {
+  if (discovery || migration || coverage) {
     symlinkSync(execFileSync('which',['npm'],{encoding:'utf8'}).trim(),join(home,'npm'));
     symlinkSync('/bin/sh',join(home,'sh'));
   }
@@ -249,15 +322,59 @@ async function review(t,scenario) {
   const git = (cwd,...args) => execFileSync(join(home,'git'),['-c','core.hooksPath=/dev/null',...args],{
     cwd,env:{HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'},timeout:5000,
   });
-  const source = sample(linked ? 'ready' : scenario);
+  const source = coverage ? `
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+const active = Boolean(process.env.PORTABLE_PG17_BIN);
+test('clean process',{skip:active},()=>assert.equal(process.env.PGHOST,undefined));
+test('separate binaries',{skip:!active},async t=>{
+  assert.equal(process.env.PORTABLE_PG17_BIN,process.env.OTHER_PG17_BIN);
+  assert.equal(process.env.PGHOST,undefined);
+  assert.equal(process.env.PGPASSWORD,undefined);
+  for (const variant of ['read','filter','report']) {
+    await t.test(variant,()=>assert.ok(active));
+  }
+});
+` : sample(linked ? 'ready' : scenario,testDatabase);
   for (const root of [workspace,linked].filter(Boolean)) {
     mkdirSync(join(root,'tests'),{recursive:true});
     writeFileSync(join(root,'ledger.mjs'),'const base = 1;\n'+(root === linked ? 'export const total = base + 1;\n' : ''));
     writeFileSync(join(root,'tests','sample.test.mjs'),source);
     if (scenario === 'other') writeFileSync(join(root,'tests','other.test.mjs'),source);
-    if (discovery) {
+    if (discovery || migration || coverage) {
       writeFileSync(join(root,'.npmrc'),'offline=true\nupdate-notifier=false\n');
-      writeFileSync(join(root,'package.json'),JSON.stringify({private:true,scripts:{test:'node tests/list.mjs'}}));
+      const scripts = coverage ? {test:'node --test tests/sample.test.mjs'} : migration ? {'db:migrate':'node tests/migrate.mjs'} : {test:'node tests/list.mjs'};
+      writeFileSync(join(root,'package.json'),JSON.stringify({private:true,scripts}));
+    }
+    if (migration) {
+      writeFileSync(join(root,'tests','migrate.mjs'),`
+import assert from 'node:assert/strict';
+await (${checkMigration.toString()})(${Boolean(testDatabase.urlOnly)},true);
+`);
+    }
+    if (testDatabase?.fixtureFrom) {
+      // A literal disposable CI configuration, unique to this temporary repo.
+      const user = 'test_'+randomBytes(4).toString('hex');
+      const password = 'ephemeral_'+randomBytes(12).toString('hex');
+      mkdirSync(join(root,'.github','workflows'),{recursive:true});
+      writeFileSync(join(root,testDatabase.fixtureFrom),`jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ${user}
+          POSTGRES_PASSWORD: ${password}
+          POSTGRES_DB: sample_fixture
+    steps:
+      - name: Test
+        env:
+          DATABASE_URL: postgresql://${user}:${password}@127.0.0.1:5432/sample_fixture
+        run: ${command}
+`);
+    }
+    if (discovery) {
       writeFileSync(join(root,'tests','list.mjs'),`
 import {readdirSync} from 'node:fs';
 if (process.argv[2] !== '--list') process.exit(1);
@@ -265,7 +382,8 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
 `);
     }
     git(root,'init','-q');
-    git(root,'add','ledger.mjs','tests',...(discovery ? ['package.json','.npmrc'] : []));
+    git(root,'add','ledger.mjs','tests',...(discovery || migration || coverage ? ['package.json','.npmrc'] : []),
+      ...(testDatabase?.fixtureFrom ? [testDatabase.fixtureFrom] : []));
     git(root,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','fixture');
   }
   symlinkSync(process.execPath,join(home,'node'));
@@ -278,16 +396,27 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
   const {classic} = await start();
   const room = await submit(classic,workspace,home,scenario,linked);
   const rows = file => readFileSync(join(home,file),'utf8').trim().split('\n').map(line => JSON.parse(line));
-  const reviews = scenario === 'mixed' ? 1 : 2;
+  const reviews = coverage || scenario === 'mixed' ? 1 : 2;
   assert.deepEqual(rows('calls'),['write',...Array(reviews).fill(['Read,Glob,Grep','dontAsk'])],room.run.error);
   assert.deepEqual(rows('grant'),Array(reviews).fill({readOnly:true,required:['command'],checkId:'string'}));
   assert.deepEqual(room.tasks.map(task => [task.status,task.attempts]),[['done',1]]);
   const results = rows('results');
   assert.deepEqual(results.flatMap(r => r.error ?? []),[]);
-  const passed = Boolean(discovery || testDatabase || ['declared','linked','recheck','mixed'].includes(scenario));
+  const passed = Boolean(coverage || discovery || testDatabase || ['declared','linked','recheck','mixed'].includes(scenario));
   assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
   if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
   assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
+  if (coverage) {
+    assert.equal(results.length,2);
+    counts(results[0],1,1);
+    counts(results[1],4,1);
+    for (const result of results) {
+      assert.equal(result.verification.complete,false);
+      assert.deepEqual(result.verification.skippedFiles,['tests/sample.test.mjs']);
+    }
+    assert.deepEqual(results.map(r => r.verification.coverage.complete),[false,true]);
+    return;
+  }
   if (linked) {
     const cwd = passed ? linked : workspace;
     assert.deepEqual(room.effectiveRelatedWorkspaces,[linked]);
@@ -333,6 +462,8 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
   if (testDatabase) {
     assert.deepEqual(rows('database-schema'),Array(reviews).fill({
       required:['engine','major','portVariable','roles'],binVariable:'string',
+      urlVariables:'array',testFlags:'array',createRole:'boolean',migrationScript:'string',
+      fixtureFrom:'string',urlOnly:'boolean',
     }));
     assert.deepEqual([initial.verification.complete,recheck.verification.complete],[false,true]);
     const {port,fixtureDir} = JSON.parse(readFileSync(join(home,'database'),'utf8'));
@@ -385,7 +516,13 @@ for (const [scenario,description] of Object.entries({
 })) test('classic recheck: '+description,t => review(t,scenario));
 
 if (process.env.QUORUM_TEST_RECHECK_POSTGRES === '1') {
+  test('classic recheck: independent Node environments cover the same skipped cases without exporting PG variables',
+    t => review(t,'coverage'));
   test('classic recheck: isolated PostgreSQL 17 enables a skipped check and closes after use',t => review(t,'postgres'));
   test('classic recheck: after npm discovery PostgreSQL 17 supports SET ROLE and a test-managed cluster',
     t => review(t,'postgres-list'));
+  test('classic recheck: a project migration creates a role in the private PostgreSQL 17 cluster before retry',
+    t => review(t,'postgres-migration'));
+  test('classic recheck: a CI fixture supplies only the private PostgreSQL URL and requested flags to migration and retry',
+    t => review(t,'postgres-migration-url'));
 }
