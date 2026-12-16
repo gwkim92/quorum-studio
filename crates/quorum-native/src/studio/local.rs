@@ -210,7 +210,7 @@ impl Local {
             );
         }
         if !self.reports.proofs.ids.is_empty() {
-            prompt.push_str("\nquorum_run_command로 테스트를 실행할 때 checkId에 필수 검사 ID를 지정하세요. 하나뿐이면 생략할 수 있습니다. 건너뛴 테스트가 있으면 프로젝트의 테스트 설정과 실행 조건을 확인하고 동일한 명령으로 다시 검증하세요. PostgreSQL이 필요하면 testDatabase에 engine=postgres, 설치된 major, 프로젝트의 테스트 포트 변수 portVariable, 필요한 roles 배열을 지정하세요. 각 역할은 name, login, connectionLimit을 포함합니다. 호스트는 명령마다 임시 DB를 만들고 PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD를 설정한 뒤 폐기합니다. 기존 DB나 운영 자격 증명을 사용하지 마세요.");
+            prompt.push_str("\nquorum_run_command로 테스트를 실행할 때 checkId에 필수 검사 ID를 지정하세요. 하나뿐이면 생략할 수 있습니다. discovery=true인 목록 조회는 실행한 테스트 수에 포함하지 마세요. 미완료 명령을 다시 실행한 경우 그 명령에서 받은 verification.id를 제출하세요. 미실행·건너뜀이 있으면 프로젝트의 테스트 코드, CI 설정, 마이그레이션에서 전제 조건을 확인하고 같은 명령으로 직접 재검증하세요. PostgreSQL이 필요하면 quorum_run_command의 testDatabase에 engine=postgres, major, 테스트용 포트 환경 변수 이름 portVariable(별도 이름이 없으면 PGPORT), 필요한 roles 배열을 지정하세요. 각 역할에는 name, login, connectionLimit을 넣고 SET ROLE 대상과 마이그레이션에 필요한 역할을 포함하세요. 호스트가 명령마다 임시 DB를 만들고 PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD를 설정하며 요청한 임시 역할로 전환할 수 있게 합니다. 테스트가 직접 initdb와 pg_ctl을 사용하면 binVariable에 프로젝트가 읽는 PostgreSQL 실행 폴더 환경 변수 이름을 추가하세요. 포트와 실행 폴더가 모두 필요한 묶음은 한 번의 호출에 함께 지정하세요. 호스트가 설치된 버전의 실제 경로를 제공합니다. 경로·접속 URL·비밀번호·기존 DB는 사용하지 마세요.");
         }
         if self.review_shell || self.workspace_only && self.shell {
             prompt.push_str("\n연결된 저장소에서는 quorum_run_command의 cwd에 해당 저장소 루트의 절대 경로를 지정하세요. 읽기 전용 Git 조회(예: git ls-files -- terraform/dev scripts/)와 허용된 정적 검사(예: bash -n scripts/check.sh, tofu fmt -check terraform/dev/main.tf)가 가능합니다. Git 조회에는 git -C <경로>도 사용할 수 있습니다.");
@@ -255,11 +255,12 @@ impl Local {
                             "description":"Required for test commands when multiple check IDs are assigned."});
                         properties["testDatabase"] = json!({
                             "type":"object","additionalProperties":false,
-                            "description":"Disposable local PostgreSQL for this test only. Use PGPORT or a project test port variable and unprivileged fixture roles.",
+                            "description":"Disposable PostgreSQL for one test command. Use PGPORT or the project test port variable. Include roles required by migrations and SET ROLE. For tests that start their own clusters, also set binVariable.",
                             "required":["engine","major","portVariable","roles"],"properties":{
                                 "engine":{"type":"string","enum":["postgres"]},
                                 "major":{"type":"integer","minimum":10,"maximum":99},
                                 "portVariable":{"type":"string"},
+                                "binVariable":{"type":"string","description":"Optional test environment variable name for the host-resolved binary directory, e.g. APP_PG17_BIN or TEST_PG_BIN. No paths or URLs."},
                                 "roles":{"type":"array","items":{"type":"object","additionalProperties":false,
                                     "required":["name","login","connectionLimit"],"properties":{
                                         "name":{"type":"string"},"login":{"type":"boolean"},

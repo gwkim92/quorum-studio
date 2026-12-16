@@ -12,8 +12,9 @@ import {fixture} from './rust-classic-fixture.mjs';
 
 const command = 'node --test tests/sample.test.mjs';
 const other = 'node --test tests/other.test.mjs';
+const listCommand = 'npm test -- --list';
 
-async function provider({scenario, command, other, linked}) {
+async function provider({scenario, command, other, linked, discovery, testDatabase}) {
   const fs = require('node:fs');
   const args = process.argv.slice(2);
   const emit = row => console.log(JSON.stringify(row));
@@ -63,23 +64,32 @@ async function provider({scenario, command, other, linked}) {
     send({method:'notifications/initialized'});
     const {tools:listed} = await request('tools/list',{});
     const tool = listed.find(t => t.name === 'quorum_run_command');
+    if (testDatabase) {
+      const db = tool.inputSchema.properties.testDatabase;
+      log('database-schema',{required:db.required,binVariable:db.properties.binVariable?.type});
+    }
     log('grant',{readOnly:tool.annotations.readOnlyHint,required:tool.inputSchema.required,
       checkId:tool.inputSchema.properties.checkId?.type});
-    if (linked) {
+    if (linked || discovery) {
       const correction = prompt.split('\n').flatMap(line => {
         try { return line.startsWith('{') ? [JSON.parse(line)] : []; } catch { return []; }
       }).find(row => row.issue === 'recheck');
       if (!correction) {
-        return done({message:'연결 저장소 검사 대기',verdict:'BLOCKED',findings:[],checks:[
+        if (discovery) {
+          await run({command:discovery,checkId:'execute'});
+          await run({command,checkId:'execute'});
+        }
+        return done({message:'합계 대조 검사 대기',verdict:'BLOCKED',findings:[],checks:[
           {id:'execute',basis:'command',status:'not_run',verificationId:'',recheckCommand:command,
-            recheckCwd:linked,evidence:'연결 저장소의 합계 대조 테스트가 남았습니다.'},
+            recheckCwd:linked ?? '',evidence:linked ? '연결 저장소의 합계 대조 테스트가 남았습니다.'
+              : command+': reconciles receipt skipped'},
         ]});
       }
       // Use the host's correction, including the working directory. The
       // negative case deliberately runs the same green suite in the primary.
+      for (const {check,command,cwd} of correction.pending) log('pending',{check,command,cwd});
       const [{check,command:retry,cwd}] = correction.pending;
-      log('pending',{check,command:retry,cwd});
-      const result = await run({command:retry,checkId:check,cwd:scenario === 'wrong-root' ? '.' : cwd});
+      const result = await run({command:retry,checkId:check,cwd:scenario === 'wrong-root' ? '.' : cwd,testDatabase});
       return done({message:'합계 대조 완료',verdict:'PASS',findings:[],checks:[
         {id:check,basis:'command',status:'passed',verificationId:result.verification?.id ?? '',
           recheckCommand:'',recheckCwd:'',evidence:retry+': 2 tests passed'},
@@ -113,11 +123,7 @@ async function provider({scenario, command, other, linked}) {
       fs.writeFileSync(marker,'');
       while (fs.existsSync(marker)) await require('node:timers/promises').setTimeout(20);
     }
-    const input = {command:scenario === 'other' ? other : command,checkId:'execute'};
-    if (scenario === 'postgres') input.testDatabase = {
-      engine:'postgres',major:17,portVariable:'SAMPLE_TEST_PORT',
-      roles:[{name:'fixture_reader',login:true,connectionLimit:1}],
-    };
+    const input = {command:scenario === 'other' ? other : command,checkId:'execute',testDatabase};
     const result = await run(input);
     // Even the negative cases claim PASS. Only actual matching proof can clear
     // the first skip, including when the command itself returned success.
@@ -135,33 +141,73 @@ async function provider({scenario, command, other, linked}) {
   }
 }
 
-async function checkDatabase() {
-  const {spawnSync} = await import('node:child_process');
+async function checkDatabase(binRequired) {
+  const {execFileSync,spawnSync} = await import('node:child_process');
   const {createHash} = await import('node:crypto');
-  const {writeFileSync} = await import('node:fs');
-  const {PGHOST,PGPORT,PGUSER,PGDATABASE,PGPASSWORD,SAMPLE_TEST_PORT} = process.env;
+  const {mkdtempSync,rmSync,statSync,writeFileSync} = await import('node:fs');
+  const {isAbsolute,join} = await import('node:path');
+  const {PGHOST,PGPORT,PGUSER,PGDATABASE,PGPASSWORD,SAMPLE_TEST_PORT,SAMPLE_PG17_BIN,TMPDIR} = process.env;
+  writeFileSync(new URL('../../database',import.meta.url),JSON.stringify({
+    port:Number(PGPORT),size:PGPASSWORD.length,digest:createHash('sha256').update(PGPASSWORD).digest('hex'),
+    fixtureDir:binRequired ? TMPDIR : undefined,
+  }));
   assert.deepEqual([PGHOST,PGUSER,PGDATABASE],['127.0.0.1','postgres','postgres']);
   assert.ok(Number(PGPORT)>1024 && PGPORT === SAMPLE_TEST_PORT && PGPASSWORD);
+  assert.ok(!Object.keys(process.env).some(k => /(?:^|_)PG_URL$|_DISPOSABLE$/u.test(k)));
+  if (binRequired) assert.ok(isAbsolute(SAMPLE_PG17_BIN));
+  else assert.equal(SAMPLE_PG17_BIN,undefined);
+  const psql = binRequired ? join(SAMPLE_PG17_BIN,'psql') : 'psql';
   function query(sql,...args) {
-    const result = spawnSync('psql',['-XAtqw','-v','ON_ERROR_STOP=1',...args,'-c',sql],{encoding:'utf8',timeout:5000});
+    const result = spawnSync(psql,['-XAtqw','-v','ON_ERROR_STOP=1',...args,'-c',sql],{encoding:'utf8',timeout:5000});
     assert.equal(result.status,0);
     return result.stdout.trim();
   }
-  writeFileSync(new URL('../../database',import.meta.url),JSON.stringify({
-    port:Number(PGPORT),size:PGPASSWORD.length,digest:createHash('sha256').update(PGPASSWORD).digest('hex'),
-  }));
   const flags = query('SELECT rolsuper, rolcreatedb FROM pg_roles WHERE rolname = current_user');
   assert.equal(flags,'f|t');
+  if (binRequired) {
+    assert.equal(query('SET ROLE fixture_group; SELECT current_user, session_user; RESET ROLE;'),
+      'fixture_group|postgres');
+  }
   query('CREATE DATABASE sample_fixture');
   const rows = query(`SELECT current_setting('server_version_num')::int / 10000,
     current_database(), current_user, rolconnlimit, rolsuper FROM pg_roles WHERE rolname = current_user`,
     '-U','fixture_reader','-d','sample_fixture');
   assert.equal(rows,'17|sample_fixture|fixture_reader|1|f');
   query('DROP DATABASE sample_fixture');
+  if (!binRequired) return;
+
+  // Run the project's own cluster without inheriting the host's libpq credentials.
+  assert.ok(isAbsolute(TMPDIR));
+  assert.equal(statSync(TMPDIR).mode & 0o077,0);
+  const root = mkdtempSync(join(TMPDIR,'pg-'));
+  const data = join(root,'data');
+  const pid = join(data,'postmaster.pid');
+  const run = (tool,...args) => execFileSync(join(SAMPLE_PG17_BIN,tool),args,{
+    cwd:root,encoding:'utf8',timeout:10000,
+    env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,LC_ALL:'C'},
+  }).trim();
+  const local = sql => run('psql','-XAtqw','-v','ON_ERROR_STOP=1','-h',root,'-p','5432',
+    '-U','fixture_owner','-d','postgres','-c',sql);
+  try {
+    run('initdb','-D',data,'-U','fixture_owner','--no-locale','--no-sync',
+      '--auth-local=trust','--auth-host=reject');
+    run('pg_ctl','-D',data,'-l',join(root,'server.log'),'-w','-t','5','-o',
+      '-c listen_addresses= -k "$TMPDIR" -c unix_socket_permissions=0700 -p 5432','start');
+    assert.equal(local(`SELECT current_setting('server_version_num')::int / 10000, current_user,
+      inet_server_addr() IS NULL, current_setting('listen_addresses') = '', current_setting('data_directory')`),
+      '17|fixture_owner|t|t|'+data);
+    local('CREATE DATABASE nested_fixture');
+    assert.equal(local("SELECT datname FROM pg_database WHERE datname = 'nested_fixture'"),'nested_fixture');
+  } finally {
+    if (existsSync(pid)) run('pg_ctl','-D',data,'-w','-t','5','-m','fast','stop');
+    assert.ok(!existsSync(pid));
+    rmSync(root,{recursive:true,force:true});
+  }
 }
 
 function sample(scenario) {
-  const check = scenario === 'postgres' ? checkDatabase.toString() : '()=>assert.equal(total,2)';
+  const check = scenario.startsWith('postgres')
+    ? `()=> (${checkDatabase.toString()})(${scenario === 'postgres-list'})` : '()=>assert.equal(total,2)';
   return `
 import assert from 'node:assert/strict';
 import {appendFileSync, existsSync} from 'node:fs';
@@ -176,7 +222,7 @@ if (!first && scenario === 'empty') {
 } else {
   test('computes total',()=>assert.equal(total,2));
   const name = !first && scenario === 'renamed' ? 'checks date' : 'reconciles receipt';
-  const skip = scenario === 'postgres' ? !process.env.SAMPLE_TEST_PORT : first || scenario === 'persistent';
+  const skip = scenario.startsWith('postgres') ? !process.env.SAMPLE_TEST_PORT : first || scenario === 'persistent';
   test(name,{skip},${check});
 }
 `;
@@ -186,6 +232,19 @@ async function review(t,scenario) {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
   const linked = ['linked','wrong-root'].includes(scenario) ? join(home,'related repo') : undefined;
+  const discovery = ['list','postgres-list'].includes(scenario) ? listCommand : undefined;
+  const testDatabase = scenario.startsWith('postgres') ? {
+    engine:'postgres',major:17,portVariable:'SAMPLE_TEST_PORT',
+    roles:[{name:'fixture_reader',login:true,connectionLimit:1}],
+  } : undefined;
+  if (testDatabase && discovery) {
+    testDatabase.binVariable = 'SAMPLE_PG17_BIN';
+    testDatabase.roles.push({name:'fixture_group',login:false,connectionLimit:2});
+  }
+  if (discovery) {
+    symlinkSync(execFileSync('which',['npm'],{encoding:'utf8'}).trim(),join(home,'npm'));
+    symlinkSync('/bin/sh',join(home,'sh'));
+  }
   symlinkSync(execFileSync('which',['git'],{encoding:'utf8'}).trim(),join(home,'git'));
   const git = (cwd,...args) => execFileSync(join(home,'git'),['-c','core.hooksPath=/dev/null',...args],{
     cwd,env:{HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'},timeout:5000,
@@ -196,8 +255,17 @@ async function review(t,scenario) {
     writeFileSync(join(root,'ledger.mjs'),'const base = 1;\n'+(root === linked ? 'export const total = base + 1;\n' : ''));
     writeFileSync(join(root,'tests','sample.test.mjs'),source);
     if (scenario === 'other') writeFileSync(join(root,'tests','other.test.mjs'),source);
+    if (discovery) {
+      writeFileSync(join(root,'.npmrc'),'offline=true\nupdate-notifier=false\n');
+      writeFileSync(join(root,'package.json'),JSON.stringify({private:true,scripts:{test:'node tests/list.mjs'}}));
+      writeFileSync(join(root,'tests','list.mjs'),`
+import {readdirSync} from 'node:fs';
+if (process.argv[2] !== '--list') process.exit(1);
+console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.test.mjs'))));
+`);
+    }
     git(root,'init','-q');
-    git(root,'add','ledger.mjs','tests');
+    git(root,'add','ledger.mjs','tests',...(discovery ? ['package.json','.npmrc'] : []));
     git(root,'-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','fixture');
   }
   symlinkSync(process.execPath,join(home,'node'));
@@ -205,7 +273,7 @@ async function review(t,scenario) {
     writeFileSync(join(home,'npm'),'#!'+process.execPath+'\n'+
       "require('node:fs').appendFileSync(__dirname+'/gate',process.argv.slice(2).join(' '));\n",{mode:0o700});
   }
-  const args = JSON.stringify({scenario,command,other,linked});
+  const args = JSON.stringify({scenario,command,other,linked,discovery,testDatabase});
   writeFileSync(join(home,'claude'),'#!'+process.execPath+'\n('+provider.toString()+')('+args+');\n',{mode:0o700});
   const {classic} = await start();
   const room = await submit(classic,workspace,home,scenario,linked);
@@ -216,7 +284,7 @@ async function review(t,scenario) {
   assert.deepEqual(room.tasks.map(task => [task.status,task.attempts]),[['done',1]]);
   const results = rows('results');
   assert.deepEqual(results.flatMap(r => r.error ?? []),[]);
-  const passed = ['declared','linked','recheck','mixed','postgres'].includes(scenario);
+  const passed = Boolean(discovery || testDatabase || ['declared','linked','recheck','mixed'].includes(scenario));
   assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
   if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
   assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
@@ -233,6 +301,14 @@ async function review(t,scenario) {
     assert.equal(readFileSync(join(home,'gate'),'utf8'),'test');
     assert.deepEqual(results.map(r => [r.command,r.exitCode,r.verification?.complete]),[['node --check ledger.mjs',0,true]]);
     return;
+  }
+  if (discovery) {
+    const list = results.shift();
+    assert.deepEqual([list.command,list.exitCode,list.discovery],[listCommand,0,true]);
+    assert.ok(!Object.hasOwn(list,'verification'));
+    // npm can print its script banner before the JSON file list.
+    assert.deepEqual(JSON.parse(list.stdout.trim().split('\n').at(-1)),['sample.test.mjs']);
+    assert.deepEqual(rows('pending'),[{check:'execute',command}]);
   }
   assert.equal(readFileSync(join(home,'attempts'),'utf8'),'xx');
   assert.deepEqual(results.map(r => [r.command,r.exitCode]),[[command,0],[scenario === 'other' ? other : command,0]]);
@@ -254,8 +330,16 @@ async function review(t,scenario) {
     else counts(recheck,2,0);
     assert.notEqual(initial.verification.id,recheck.verification.id);
   }
-  if (scenario === 'postgres') {
-    const {port} = JSON.parse(readFileSync(join(home,'database'),'utf8'));
+  if (testDatabase) {
+    assert.deepEqual(rows('database-schema'),Array(reviews).fill({
+      required:['engine','major','portVariable','roles'],binVariable:'string',
+    }));
+    assert.deepEqual([initial.verification.complete,recheck.verification.complete],[false,true]);
+    const {port,fixtureDir} = JSON.parse(readFileSync(join(home,'database'),'utf8'));
+    if (testDatabase.binVariable) {
+      assert.ok(fixtureDir);
+      assert.ok(!existsSync(fixtureDir),'Host should remove the private test TMPDIR');
+    }
     const socket = createConnection({host:'127.0.0.1',port});
     try {
       await assert.rejects(once(socket,'connect',{signal:AbortSignal.timeout(2000)}),{code:'ECONNREFUSED'});
@@ -273,7 +357,7 @@ async function submit(classic,workspace,home,scenario,linked) {
   const text = '@클로 ledger.mjs에 합계를 추가하고 '+(linked ? '연결 저장소의 ' : '')+'영수증 대조 테스트를 실행해 줘.';
   const {runId} = await classic(path+'/message',{body:{mode:'work',text},status:202});
   const marker = join(home,'change');
-  for (let i=0; i<(scenario === 'postgres' ? 900 : 400); i++) {
+  for (let i=0; i<(scenario.startsWith('postgres') ? 900 : 400); i++) {
     if (scenario === 'changed' && existsSync(marker)) {
       appendFileSync(join(workspace,'ledger.mjs'),'// independent edit\n');
       unlinkSync(marker);
@@ -290,6 +374,7 @@ for (const [scenario,description] of Object.entries({
   'wrong-root':'a passing primary suite cannot clear the same command in a linked repository',
   declared:'executes the omitted syntax check once without repeating the independent project gate',
   recheck:'one new read-only review clears a skipped test with explicit project cwd',
+  list:'npm test discovery grants no receipt and only the skipped test is rechecked',
   mixed:'same-turn proof clears an initial skip mentioned in passing evidence',
   persistent:'a second zero-exit skip stays blocked without another review',
   other:'another green command with the same test names cannot clear a skip',
@@ -301,4 +386,6 @@ for (const [scenario,description] of Object.entries({
 
 if (process.env.QUORUM_TEST_RECHECK_POSTGRES === '1') {
   test('classic recheck: isolated PostgreSQL 17 enables a skipped check and closes after use',t => review(t,'postgres'));
+  test('classic recheck: after npm discovery PostgreSQL 17 supports SET ROLE and a test-managed cluster',
+    t => review(t,'postgres-list'));
 }

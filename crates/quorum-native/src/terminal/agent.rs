@@ -11,7 +11,7 @@ use crate::studio::classic::{
     workflow,
 };
 use std::path::Path;
-pub(crate) use test_report::{TEST_REPORT_BYTES, summarize_test_run};
+pub(crate) use test_report::{TEST_REPORT_BYTES, requests_inventory, summarize_test_run};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,

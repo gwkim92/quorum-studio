@@ -687,3 +687,163 @@ async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable
         ReviewOutcome::Blocked
     ));
 }
+
+#[tokio::test]
+async fn legacy_inventories_require_fresh_discovery_and_real_tests_at_the_same_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let list = "npm test -- --list";
+    let mut run = run();
+    run["steps"][2]["pendingVerification"] =
+        json!([{"command":list,"check":"B","revision":"old","names":""}]);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let inventory = json!({"format":"inventory"});
+    let tests = json!({"format":"tap","passed":["search"]});
+    assert!(record(&proofs, "B", list, &rev, inventory.clone()).is_null());
+    record(&proofs, "A", "npm test", &rev, tests.clone());
+    record(&proofs, "B", TYPECHECK, &rev, json!({"format":"command"}));
+    assert!(
+        proofs
+            .finish_review(&root, "", &[])
+            .await
+            .unwrap()
+            .missing("B")
+    );
+    let real = record(&proofs, "B", "npm test", &rev, tests.clone());
+    let view = proofs.finish_review(&root, "", &[]).await.unwrap();
+    assert!(view.confirms("B", real["id"].as_str().unwrap(), false));
+    let mut reply = report();
+    pass(&mut reply, &real);
+    assert!(matches!(
+        verified_outcome(&reply.to_string(), &run, 2, &view),
+        ReviewOutcome::Pass
+    ));
+
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    record(&proofs, "B", "npm test", &rev, tests.clone());
+    record(&proofs, "B", list, "stale", inventory.clone());
+    assert!(
+        proofs
+            .finish_review(&root, "", &[])
+            .await
+            .unwrap()
+            .missing("B")
+    );
+    record(&proofs, "B", list, &rev, inventory.clone());
+    record(&proofs, "B", list, &rev, json!({"format":"incomplete"}));
+    assert!(
+        proofs
+            .finish_review(&root, "", &[])
+            .await
+            .unwrap()
+            .missing("B")
+    );
+
+    run["steps"][2]["pendingVerification"][0]["names"] = json!("total:1");
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    record(&proofs, "B", list, &rev, inventory);
+    record(&proofs, "B", "npm test", &rev, tests);
+    assert!(
+        proofs
+            .finish_review(&root, "", &[])
+            .await
+            .unwrap()
+            .missing("B")
+    );
+}
+
+#[test]
+fn a_named_rerun_can_upgrade_aggregate_coverage_but_never_the_reverse() {
+    let run = run();
+    let summary = json!({"format":"summary","counts":{"passed":2,"skipped":0,"failed":0}});
+    let skipped = json!({"format":"summary","counts":{"passed":1,"skipped":1,"failed":0}});
+    for (prior, latest, covered) in [
+        (
+            skipped.clone(),
+            json!({"format":"tap","passed":["one"]}),
+            false,
+        ),
+        (
+            skipped.clone(),
+            json!({"format":"tap","passed":["one","two","three"]}),
+            false,
+        ),
+        (
+            skipped.clone(),
+            json!({"format":"tap","passed":["one"],"skipped":["two"]}),
+            false,
+        ),
+        (
+            skipped,
+            json!({"format":"tap","passed":["one","two"]}),
+            true,
+        ),
+        (
+            json!({"format":"tap","passed":["one"],"skipped":["two"]}),
+            summary,
+            false,
+        ),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        record(&proofs, "B", "npm test", "rev", prior);
+        let id = record(&proofs, "B", "npm test", "rev", latest);
+        let mut reply = report();
+        pass(&mut reply, &id);
+        assert_eq!(id["recovered"], covered);
+        assert_eq!(
+            matches!(evaluate(&run, &proofs, "rev", &reply), ReviewOutcome::Pass),
+            covered
+        );
+    }
+}
+
+#[test]
+fn a_blocked_correction_keeps_new_obligations_without_reusing_receipts() {
+    let mut run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let correction = schedule(&mut run, &proofs, &report());
+    let passed = record(
+        &correction,
+        "B",
+        TYPECHECK,
+        "rev1",
+        json!({"format":"command"}),
+    );
+    record(
+        &correction,
+        "B",
+        "npm test",
+        "rev1",
+        json!({"format":"tap","skipped":["one"]}),
+    );
+    correction
+        .state
+        .lock()
+        .unwrap()
+        .preserve_unfinished(&mut run["steps"][2]);
+    run["id"] = json!("fresh");
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    let pending = &run["steps"][2]["pendingVerification"];
+    assert_eq!(rows(pending).len(), 1);
+    assert_eq!(pending[0]["command"], "npm test");
+    assert!(!pending.to_string().contains(passed["id"].as_str().unwrap()));
+    let mut reply = report();
+    pass(&mut reply, &passed);
+    assert!(!matches!(
+        evaluate(&run, &retry, "rev2", &reply),
+        ReviewOutcome::Pass
+    ));
+    let complete = record(
+        &retry,
+        "B",
+        "npm test",
+        "rev2",
+        json!({"format":"tap","passed":["one"]}),
+    );
+    pass(&mut reply, &complete);
+    assert!(matches!(
+        evaluate(&run, &retry, "rev2", &reply),
+        ReviewOutcome::Pass
+    ));
+}

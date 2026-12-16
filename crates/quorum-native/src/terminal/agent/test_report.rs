@@ -123,6 +123,15 @@ pub(crate) fn summarize_test_run(
             report = Some(candidate);
         }
     }
+    // Prefer actual runner evidence if a wrapper ignored the listing flag.
+    // An inventory can never satisfy the project gate (zero executed cases).
+    if report.is_none() && requests_inventory(command) && super::review_test(command) {
+        return Some(if inventory(stdout) {
+            json!({"format":"inventory"})
+        } else {
+            incomplete()
+        });
+    }
     // Direct test runners have a known report contract. Build-only modes,
     // empty output or custom reporters cannot stand in for a completed run.
     report
@@ -143,6 +152,49 @@ pub(crate) fn summarize_test_run(
             .then(incomplete)
         })
         .filter(|r| r["format"] != "packages")
+}
+
+// An inventory request is still subject to the normal test execution policy.
+// Only runner options count, never filenames, script names or human output.
+pub(crate) fn requests_inventory(command: &str) -> bool {
+    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
+    super::test_args(&words).is_some_and(|args| {
+        args.iter().any(|arg| {
+            matches!(
+                *arg,
+                "--list" | "--listTests" | "--list-tests" | "--collect-only" | "--co"
+            )
+        }) || matches!(
+            words.as_slice(),
+            ["vitest", "list", ..] | ["npx", "vitest", "list", ..]
+        )
+    })
+}
+
+// Package managers may prefix stdout with their own launch banner. Require
+// a complete machine-readable inventory, not arbitrary log lines or a zero exit.
+fn inventory(bytes: &[u8]) -> bool {
+    let Ok(mut text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    text = text.trim();
+    while text.starts_with("> ") {
+        let Some((_, rest)) = text.split_once('\n') else {
+            return false;
+        };
+        text = rest.trim_start();
+    }
+    let items = |v: &Value| {
+        v.as_array().is_some_and(|list| {
+            list.iter()
+                .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+        })
+    };
+    serde_json::from_str::<Value>(text).is_ok_and(|v| {
+        items(&v)
+            || v.as_object()
+                .is_some_and(|fields| fields.values().any(items))
+    })
 }
 
 // An opaque project script can establish its own exit status, never coverage
@@ -525,6 +577,49 @@ ok 2 - status
                 assert_eq!(review_report(command, log.as_bytes(), b"", false), None);
             }
         }
+    }
+
+    #[test]
+    fn inventory_requires_an_option_and_intact_data_and_never_masks_test_results() {
+        let cmd = "npm test -- --list --filter module";
+        let data = "> suite@1 test\n> runner --list\n\n{\"파일\":[\"a.js\",\"b.js\"]}".as_bytes();
+        for (command, bytes) in [
+            (cmd, data),
+            ("npx jest --listTests", br#"["a.test.js"]"#.as_slice()),
+        ] {
+            assert_eq!(
+                review_report(command, bytes, b"", false),
+                Some(json!({"format":"inventory"}))
+            );
+            assert_eq!(review_report(command, bytes, b"", true), Some(incomplete()));
+            assert_eq!(
+                review_report(command, bytes, b"TAP version 13", false),
+                Some(incomplete())
+            );
+        }
+        for bytes in [
+            b"".as_slice(),
+            b"passed",
+            b"{}",
+            b"[1]",
+            b"[",
+            b"[]\0",
+            b"[] ERROR",
+        ] {
+            assert_eq!(review_report(cmd, bytes, b"", false), Some(incomplete()));
+        }
+        for command in [
+            "npm test -- file--list",
+            "npm run test:list",
+            "npm test -- --list-all",
+            "npm run build -- --list",
+        ] {
+            assert!(!requests_inventory(command));
+        }
+        let tap = b"TAP version 13\nok 1 - first # SKIP\nnot ok 2 - second\n1..2\n# tests 2\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 1\n# todo 0\n";
+        let report = review_report(cmd, tap, b"", false).unwrap();
+        assert_eq!(report["skipped"], json!(["first"]));
+        assert_eq!(report["failed"], json!(["second"]));
     }
 
     #[test]
