@@ -1,6 +1,7 @@
 //! A batch owns its workspace until all approved steps, including review,
 //! have finished. Each transition reloads the latest store so concurrent
 //! rooms and incoming mail cannot overwrite one another.
+mod conflict;
 mod interrupted;
 mod reconnect;
 mod trees;
@@ -1114,7 +1115,7 @@ async fn execute_attempt(
     } else {
         None
     };
-    let (mut history, root, store, mut options, has_project, auto_memory) = {
+    let (mut history, root, store, mut options, has_project, auto_memory, binding) = {
         let s = shared.lock().map_err(|_| "STATE")?;
         let room = s.data["rooms"]
             .as_array()
@@ -1140,6 +1141,8 @@ async fn execute_attempt(
             },
             empty.is_none() && room["workspace"] != "" && room["demo"] != true,
             room["autoSessionMemory"] != false,
+            (write && resumed.is_none() && workflow::conflict::eligible(&run, step))
+                .then(|| workflow::conflict::binding(room, index)),
         )
     };
     if let Some(prior) = resumed {
@@ -1415,6 +1418,7 @@ async fn execute_attempt(
         };
     }
     let registered = shared.lock().map_err(|_| "STATE")?.project();
+    let fallback = binding.map(|binding| conflict::Scope::new(binding, &options));
     let started = std::time::Instant::now();
     let scoped_retry = resumed.is_none()
         && !has_external_tools
@@ -1504,6 +1508,31 @@ async fn execute_attempt(
     drop(browser_scope);
     let elapsed = started.elapsed();
     let latest = partial(shared, id, index, "");
+    // Keep both edits inside the original undo boundary. Never reopen a tool
+    // grant or recursively re-enter this dispatcher for an alternative.
+    let resolution = if let (Some(scope), Ok(answer)) = (fallback, &result) {
+        if let Some(report) = reports.conflict(&answer.text) {
+            scope
+                .resolve(
+                    conflict::Turn {
+                        shared,
+                        id,
+                        project,
+                        index,
+                        run: &run,
+                        history: &history,
+                        stop: rx.clone(),
+                    },
+                    report,
+                    before.as_ref(),
+                )
+                .await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut unchanged = !write;
     if let Some(before) = before {
         let snapshot = undo::finish(before, project, &store).await;
@@ -1823,6 +1852,9 @@ async fn execute_attempt(
             output["nativeStep"] = json!("answer");
         }
         workflow::record_output(room, index, output)?;
+        if let Some(resolution) = resolution {
+            resolution.record(room, index, result)?;
+        }
         if let Some(reason) = workflow::result_error(room, index) {
             return Ok(Err(reason));
         }

@@ -691,6 +691,10 @@ impl Gate {
                 request["onceReason"] = json!("local-command")
             }
             accounts::notify_approval(r);
+            // A conflict fallback cannot cross an interactive decision. Keep only
+            // a revision marker, never the prompt, credentials or an approval.
+            let room = find(&mut s.data, &self.room)?;
+            room["nativeRun"]["steps"][self.index]["approvalRevision"] = json!(id);
             s.tool_access.pending.push(Pending {
                 id: id.clone(),
                 batch: self.batch.clone(),
