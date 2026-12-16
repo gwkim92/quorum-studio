@@ -16,6 +16,7 @@ use tokio::{
     net::TcpStream,
     time::{sleep, timeout},
 };
+pub(crate) use verification::checksum_digest;
 use verification::{Check, resolve_command_cwd, split_git_c};
 
 pub(crate) fn agent_tools() -> Vec<Value> {
@@ -582,8 +583,12 @@ pub(crate) fn review_check(command: &str) -> bool {
         && !command.starts_with("git ")
         && (is_read_only_verify_command(command)
             || verification::static_check_name(command).is_ok()
-            || verification::checksum_path(command).is_ok_and(|p| p.is_some())
+            || review_checksum(command).is_some()
             || syntax::requested(command))
+}
+
+pub(crate) fn review_checksum(command: &str) -> Option<&str> {
+    verification::checksum_path(command).ok().flatten()
 }
 
 pub(crate) fn review_test(command: &str) -> bool {

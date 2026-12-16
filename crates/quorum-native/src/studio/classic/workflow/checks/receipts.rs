@@ -1,9 +1,11 @@
-//! Evidence belongs to one review invocation. Only unresolved obligations
-//! cross into the next turn, never a reusable capability or raw test output.
+//! Receipt IDs belong to one review invocation. Obligations and fingerprints
+//! may cross into a correction, never capabilities or raw test output.
 use super::*;
+use crate::terminal::{checksum_digest, review_checksum};
 #[cfg(test)]
 mod tests;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default, Clone)]
@@ -36,9 +38,29 @@ pub(crate) struct ProofView {
     receipts: Vec<Receipt>,
     invalid: bool,
     revision: Option<String>,
+    pub(super) files: BTreeMap<String, String>,
 }
 
 impl ProofView {
+    fn bind_file(&mut self, command: &str, digest: &str) {
+        if let Some(expected) = self.files.get(command) {
+            self.invalid |= expected != digest;
+        } else if self.files.len() >= 64 {
+            self.invalid = true;
+        } else {
+            self.files.insert(command.to_owned(), digest.to_owned());
+        }
+    }
+
+    fn current(&self, suite: &Suite) -> bool {
+        let expected = if review_checksum(&suite.command).is_some() {
+            self.files.get(&suite.command)
+        } else {
+            self.revision.as_ref()
+        };
+        expected == Some(&suite.revision)
+    }
+
     // Declarations are obligations, never instructions to the shell. The
     // provider must request the actual check again under the live grant.
     pub(super) fn obligations(&self, checks: &[super::verdict::Check]) -> Value {
@@ -55,7 +77,13 @@ impl ProofView {
                         .split_ascii_whitespace()
                         .collect::<Vec<_>>()
                         .join(" "),
-                    revision: self.revision.clone().unwrap_or_default(),
+                    // An unexecuted checksum has no file digest yet. The
+                    // correction separately pins the checkout for other checks.
+                    revision: if review_checksum(check.recheck_command.trim()).is_some() {
+                        String::new()
+                    } else {
+                        self.revision.clone().unwrap_or_default()
+                    },
                     names: String::new(),
                 });
             }
@@ -77,13 +105,33 @@ impl ProofView {
                 (!bound || r.discharged)
                     && r.id == id
                     && r.suite.check == check
-                    && Some(&r.suite.revision) == self.revision.as_ref()
+                    && self.current(&r.suite)
                     && (!recovered || r.recovered)
             })
     }
 
-    pub(super) fn revision(&self) -> Option<&str> {
-        self.revision.as_deref()
+    pub(super) fn recheck_key(
+        &self,
+        checks: &[super::verdict::Check],
+        pending: &Value,
+    ) -> Option<&str> {
+        if !self.active || self.invalid {
+            return None;
+        }
+        // No checkout can be reused without a stamp. A fresh set of file
+        // reads needs no such reuse when every item is still outstanding.
+        let files_only = !rows(pending).is_empty()
+            && rows(pending)
+                .iter()
+                .all(|s| s["command"].as_str().and_then(review_checksum).is_some())
+            && checks
+                .iter()
+                .all(|c| c.status == "not_run" && rows(pending).iter().any(|s| s["check"] == c.id));
+        if files_only {
+            Some("fresh-file-checks")
+        } else {
+            self.revision.as_deref()
+        }
     }
 }
 
@@ -98,6 +146,22 @@ impl ReviewProofs {
             ..Default::default()
         };
         let prior = &step["reviewCorrection"];
+        if run["id"].is_string() && prior["runId"] == run["id"] && !prior["fileDigests"].is_null() {
+            match serde_json::from_value::<BTreeMap<String, String>>(prior["fileDigests"].clone()) {
+                Ok(files)
+                    if files.len() <= 64
+                        && files.iter().all(|(cmd, sha)| {
+                            crate::terminal::review_check(cmd)
+                                && review_checksum(cmd).is_some()
+                                && sha.len() == 64
+                                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                        }) =>
+                {
+                    view.files = files
+                }
+                _ => view.invalid = true,
+            }
+        }
         let rechecking = prior["runId"] == run["id"] && prior["issue"] == "recheck";
         let pending = if rechecking {
             &prior["pending"]
@@ -142,6 +206,16 @@ impl ReviewProofs {
             Some(Value::String(id)) if self.ids.contains(id) => Ok(Some(id.clone())),
             _ => Err("INVALID_INPUT"),
         }
+    }
+
+    // An observation without a check ID never clears any obligation, but
+    // the review must still fail if its source changes before the verdict.
+    pub(crate) fn observe_file(&self, command: &str, digest: &str) -> Result<()> {
+        let mut view = self.state.lock().map_err(|_| "STATE")?;
+        if view.active && review_checksum(command).is_some() {
+            view.bind_file(command, digest);
+        }
+        Ok(())
     }
 
     pub(crate) fn record(
@@ -219,6 +293,9 @@ impl ReviewProofs {
         if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
         } else if complete {
+            if review_checksum(&suite.command).is_some() {
+                view.bind_file(&suite.command, &suite.revision);
+            }
             view.pending.retain(|s| !matches(s));
             view.receipts.push(Receipt {
                 id: id.clone(),
@@ -249,12 +326,15 @@ impl ReviewProofs {
         let mut view = self.state.lock().map_err(|_| "STATE")?.clone();
         if view.active {
             view.revision = crate::undo::verification_stamp(project).await.ok();
-            if view
-                .receipts
-                .iter()
-                .any(|r| Some(&r.suite.revision) != view.revision.as_ref())
-            {
-                view.invalid = true;
+            view.invalid |= view.receipts.iter().any(|r| !view.current(&r.suite));
+            // The reviewer may omit an ID or keep a passed check through a
+            // correction. Reopen every observed file before accepting either.
+            for (command, expected) in &view.files {
+                let path = review_checksum(command).ok_or("STATE")?;
+                if checksum_digest(project, project, path).await.as_ref() != Ok(expected) {
+                    view.invalid = true;
+                    break;
+                }
             }
         }
         Ok(view)

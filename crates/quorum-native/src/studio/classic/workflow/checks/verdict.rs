@@ -292,8 +292,8 @@ impl ReviewSpec {
             }
         }
         let defects = failed || !report.findings.is_empty();
-        if proofs.active
-            && proofs.revision().is_some()
+        let key = proofs.recheck_key(&report.checks, &pending);
+        if key.is_some()
             && !recheck.is_empty()
             && recheck
                 .iter()
@@ -303,7 +303,7 @@ impl ReviewSpec {
             && matches!(report.verdict.as_str(), "BLOCKED" | "FIX" | "PASS")
         {
             return Correct(json!({"issue":"recheck","checkIds":recheck,"report":report,
-                "pending":pending,"revision":proofs.revision(),"recovered":recovered}));
+                "pending":pending,"revision":key,"recovered":recovered}));
         }
         if !recheck.is_empty() && report.verdict == "FIX" && defects && proofs.active {
             let mut remaining = rows(&pending).to_vec();
@@ -385,14 +385,16 @@ pub(crate) fn verified_outcome(
         // obligations from the original report and the host's pending suites.
         let previous = &correction["report"];
         let required = &correction["checkIds"];
-        if !proofs.active
-            || !run["id"].is_string()
-            || proofs.revision().is_none()
-            || correction["revision"] != proofs.revision().unwrap_or_default()
+        let Ok(prior) = serde_json::from_value::<Review>(previous.clone()) else {
+            return ReviewOutcome::Blocked;
+        };
+        let key = proofs.recheck_key(&prior.checks, &correction["pending"]);
+        if !run["id"].is_string()
+            || key.is_none()
+            || correction["revision"].as_str() != key
             || rows(required).is_empty()
             || !rows(&previous["findings"]).is_empty()
-            || !serde_json::from_value(previous.clone())
-                .is_ok_and(|prior| !matches!(spec.classify(prior), ReviewOutcome::Invalid))
+            || matches!(spec.classify(prior), ReviewOutcome::Invalid)
             || rows(&previous["checks"]).iter().any(|check| {
                 let missing = check["status"] == "not_run"
                     || rows(&correction["pending"])
@@ -408,7 +410,12 @@ pub(crate) fn verified_outcome(
             _ => ReviewOutcome::Blocked,
         };
     }
-    let outcome = spec.evaluate(report, proofs, &Value::Null);
+    let mut outcome = spec.evaluate(report, proofs, &Value::Null);
+    if let ReviewOutcome::Correct(detail) = &mut outcome {
+        if !proofs.files.is_empty() {
+            detail["fileDigests"] = json!(proofs.files);
+        }
+    }
     // A correction may add evidence, never erase a defect or turn an
     // unexecuted check into authorization to write. Match checks by host ID.
     if correction.is_object() && correction["runId"] == run["id"] {

@@ -392,7 +392,10 @@ impl Local {
             if target.is_none() && args.get("testDatabase").is_some() {
                 return Err("PERMISSION_REQUIRED");
             }
-            let before = if target.is_some() {
+            let file = args["command"]
+                .as_str()
+                .and_then(crate::terminal::review_checksum);
+            let before = if target.is_some() && file.is_none() {
                 crate::undo::verification_stamp(&self.project).await.ok()
             } else {
                 None
@@ -405,8 +408,27 @@ impl Local {
                 .and_then(|o| o.remove("_testExecution"));
             if let Some(check) = target {
                 let report = report.unwrap_or_else(|| json!({"format":"command"}));
-                let after = crate::undo::verification_stamp(&self.project).await.ok();
+                // A native checksum observes one file, which may be ignored by
+                // Git. Bind the exact bytes returned by the host, never stdout
+                // from a provider process, to a fresh read of that same path.
+                let (before, after) = if let Some(path) = file {
+                    (
+                        report["sha256"].as_str().map(str::to_owned),
+                        crate::terminal::checksum_digest(&self.project, &self.project, path)
+                            .await
+                            .ok(),
+                    )
+                } else {
+                    (
+                        before,
+                        crate::undo::verification_stamp(&self.project).await.ok(),
+                    )
+                };
                 proofs.record(check, before, after, &mut result, report)?;
+            } else if result["cwd"].as_str().map(Path::new) == Some(self.project.as_path()) {
+                if let Some(hash) = report.as_ref().and_then(|r| r["sha256"].as_str()) {
+                    proofs.observe_file(result["command"].as_str().ok_or("STATE")?, hash)?;
+                }
             }
             result
         } else if (self.reports.deciding() || self.reports.reviewing() || self.direct)
