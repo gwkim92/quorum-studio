@@ -306,13 +306,15 @@ const RELAY_BUDGET: usize = 24000;
 const RELAY_COUNT: usize = 12;
 const RELAY_MAX: usize = 12000;
 
-/// A stored opinion counts only if it carries an answer, not a provider
-/// failure notice saved by an older host.
+/// Stored messages use author, relayed snapshots use agent. ACP notices
+/// are only ambiguous on old Antigravity records without a receipt.
 pub(super) fn received(m: &Value) -> bool {
-    m["received"] != false
-        && m["text"].as_str().is_some_and(|t| {
-            !t.trim().is_empty() && (m["author"] == "user" || !agent::failure_notice(t))
-        })
+    let Some(text) = m["text"].as_str().filter(|t| !t.trim().is_empty()) else {
+        return false;
+    };
+    m["received"].as_bool().unwrap_or_else(|| {
+        m.get("author").unwrap_or(&m["agent"]) != "anti" || !agent::legacy_anti_notice(text)
+    })
 }
 
 fn omission(count: usize) -> String {
@@ -654,6 +656,17 @@ fn record_review(row: &mut Value, report: &Value) {
     }
 }
 
+fn display_report(row: &mut Value, report: &Value) {
+    if let Some(message) = report["message"].as_str() {
+        row["text"] = json!(bounded(&report["message"], 48000));
+        // Preserve the transport result before the structured envelope is
+        // discarded. A quoted ACP diagnostic is just part of this message.
+        if row["author"] == "anti" && row["received"].is_null() {
+            row["received"] = json!(!message.trim().is_empty());
+        }
+    }
+}
+
 pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Result<()> {
     let n = &room["nativeRun"];
     let st = n["steps"][index].clone();
@@ -679,9 +692,7 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
             let d = extract_review_json(&raw)
                 .map(decode)
                 .unwrap_or_else(|| decode(&raw));
-            if d["message"].is_string() {
-                row["text"] = json!(bounded(&d["message"], 48000));
-            }
+            display_report(row, &d);
             record_review(row, &d);
         }
         return Ok(());
@@ -698,9 +709,7 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     } else {
         decode(&raw)
     };
-    if d["message"].is_string() {
-        row["text"] = json!(bounded(&d["message"], 48000));
-    }
+    display_report(row, &d);
     mark_discussion(n, &st, row);
     if row["coordinator"] == true {
         if st["stepId"] == "answer"
@@ -858,6 +867,34 @@ mod tests {
 
     fn text_len(item: &Value) -> usize {
         item["text"].as_str().unwrap().chars().count()
+    }
+
+    #[test]
+    fn quoted_acp_notices_survive_relay_but_legacy_anti_failures_do_not() {
+        let text = format!("Example diagnostic\n{}", agent::ACP_NOT_FOUND);
+        for author in ["claude", "codex", "user"] {
+            let message = json!({"author":author,"text":text});
+            let snapshot = relay(&message, RELAY_MAX);
+            assert!(received(&snapshot));
+            assert_eq!(snapshot["text"], text);
+        }
+        assert!(!received(&json!({"author":"anti","text":text})));
+        assert!(!received(&json!({"agent":"anti","text":text})));
+        assert!(!received(
+            &json!({"author":"claude","received":false,"text":text})
+        ));
+        assert!(!received(
+            &json!({"author":"anti","received":true,"text":" "})
+        ));
+
+        let mut room = json!({"nativeRun":{"classic":true,"steps":[
+            {"agent":"anti","stepId":"consult-anti","write":false}
+        ]}});
+        let mut row = json!({"author":"anti","text":json!({"message":text}).to_string()});
+        interpret(&mut room, 0, &mut row).unwrap();
+        assert_eq!(row["text"], text);
+        assert!(received(&row));
+        assert!(received(&relay(&row, RELAY_MAX)));
     }
 
     #[test]

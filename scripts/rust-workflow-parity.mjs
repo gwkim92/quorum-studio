@@ -49,12 +49,16 @@ test('검증 담당자와 재배정 후보를 구분하고 모순·생략·근�
       assert.equal(workflow.pickEscalationAgent(enabled, excluded), pickEscalationAgent(enabled, excluded));
     }
   }
-  for (const details of ['검증 완료', '0 failed, 2 skipped', 'npm test 7 passed, 0 failed', '검사 3개 통과',
-    '종료 코드 2', '실기 검증은 하지 않았습니다.', '검사 2개 성공\nREVIEW_VERDICT FIX']) {
-    const raw = details + '\nVERIFY_VERDICT PASS';
-    assert.equal(workflow.verifiedPass(raw), verifiedPass(raw));
+  const evidence = '실패 예시와 skipped 행 표시 확인';
+  const report = { verdict: 'PASS', checks: [{ id: 'review', status: 'passed', evidence }] };
+  for (const raw of [evidence + '\nVERIFY_VERDICT PASS', report, { ...report, checks: [] },
+    { ...report, checks: [...report.checks, { id: 'other', status: 'not_run', evidence }] },
+    { ...report, status: 'blocked' }, { ...report, verdict: 'FIX' }]) {
+    for (const observed of [[], ['passed'], ['failed'], ['not_run']]) {
+      assert.equal(workflow.verifiedPass(raw, observed), verifiedPass(raw, observed));
+    }
   }
-  assert.equal(workflow.verifiedPass('검사 3개 통과'), false);
+  assert.equal(workflow.verifiedPass(report), true);
 });
 
 test('검증 실패 후 수정 횟수 제한과 중단 신호를 지킨다', async () => {
@@ -66,7 +70,8 @@ test('검증 실패 후 수정 횟수 제한과 중단 신호를 지킨다', asy
         signal: controller.signal, command: 'fixture', maxFixAttempts: 2,
         async runCommand() {
           actions.push('run');
-          return { ok: stop === 'pass' && actions.length > 1 };
+          const ok = stop === 'pass' && actions.length > 1;
+          return { ok, exitCode: ok ? 0 : 1 };
         },
         async onFix() {
           actions.push('fix');

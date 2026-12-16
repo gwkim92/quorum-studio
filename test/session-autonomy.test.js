@@ -8,11 +8,12 @@ import { createCollaboration, hasDeployIntent } from '../lib/collaboration.js';
 import { resolveContinuation } from '../lib/task-continuation.js';
 import { resolveAutoMode, writeBlocked } from '../lib/auto-mode.js';
 import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
+import { passedVerification } from './fixtures/verification.js';
 
 const work = { action: 'work', message: '문구를 수정합니다.',
   tasks: [{ agent: 'codex', title: '문구', instruction: '인사말을 수정하세요.' }] };
 const done = '인사말 저장\nHABLYU_RESULT done';
-const pass = '인사말 파일을 다시 열어 새 문자열 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+const pass = passedVerification('greeting', '인사말 파일을 다시 열어 새 문자열 확인');
 
 async function session(t, respond, settings = {}, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'quorum-session-'));
@@ -97,7 +98,7 @@ test('한 단계 작업도 등록된 명령을 실행하고 실패 원인을 수
   }, { verifyCommand: 'grep -qx hello greeting.txt' });
   await ctx.send('인사말을 고쳐줘');
   assert.equal(ctx.room.run.status, 'done');
-  assert.deepEqual(ctx.room.run.verification, { ok: true, attempts: 2, exitCode: 0 });
+  assert.deepEqual(ctx.room.run.verification, { ok: true, status: 'passed', attempts: 2, exitCode: 0 });
   assert.deepEqual(ctx.room.tasks.map(t => t.commandGate || false), [false, true]);
   assert.equal(await readFile(join(ctx.dir, 'greeting.txt'), 'utf8'), 'hello');
   assert.equal(writes, 2);
@@ -106,7 +107,7 @@ test('한 단계 작업도 등록된 명령을 실행하고 실패 원인을 수
 test('구현이 막히면 명령을 시작하지 않고 재시도 전까지 검증을 대기시킨다', async t => {
   let commands = 0;
   const { room, send } = await session(t, o => o.stage === 'decide' ? work : '권한 필요\nHABLYU_RESULT blocked permission',
-    { verifyCommand: 'npm test' }, { verifyRunner: async () => { commands++; return { ok: true }; } });
+    { verifyCommand: 'npm test' }, { verifyRunner: async () => { commands++; return { ok: true, exitCode: 0 }; } });
   await send('문구 수정해줘');
   assert.equal(commands, 0);
   assert.notEqual(room.run.status, 'done');

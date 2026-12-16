@@ -1,8 +1,12 @@
-//! Accept complete, named test results only. Aggregate counts alone cannot
-//! identify which skipped cases ran in a subsequent invocation.
+//! Keep named results, runner totals and opaque commands distinct. Aggregate
+//! counts cannot identify which skipped cases ran in a subsequent invocation.
+mod summary;
+
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::iter::Peekable;
+
+pub(crate) const TEST_REPORT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct Report {
@@ -37,38 +41,124 @@ impl Report {
     }
 }
 
+fn digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn tap_counter(line: &str) -> bool {
-    matches!(
-        line.split_ascii_whitespace().next(),
-        Some(
-            "tests" | "suites" | "pass" | "fail" | "cancelled" | "skipped" | "todo" | "duration_ms"
-        )
-    )
+    match line.split_once(' ') {
+        Some(("tests" | "suites" | "pass" | "fail" | "cancelled" | "skipped" | "todo", count)) => {
+            digits(count)
+        }
+        Some(("duration_ms", value)) => duration(value).is_some(),
+        _ => false,
+    }
 }
 
 fn tap_marker(line: &str) -> bool {
-    line.starts_with("TAP version")
+    line.strip_prefix("TAP version ").is_some_and(digits)
         || line.starts_with("Bail out!")
-        || line.starts_with("# Subtest:")
+        || line.starts_with("# Subtest: ")
         || line.strip_prefix("# ").is_some_and(tap_counter)
-        || line.starts_with("1..")
-        || line.starts_with("ok ")
-        || line.starts_with("not ok ")
+        || line.strip_prefix("1..").is_some_and(digits)
+        || line
+            .strip_prefix("ok ")
+            .or_else(|| line.strip_prefix("not ok "))
+            .and_then(|point| point.split_once(" - "))
+            .is_some_and(|(ordinal, _)| digits(ordinal))
 }
 
-// A recognizable fragment must never fall back to an ordinary successful check.
-pub(super) fn looks_like_report(stdout: &str) -> bool {
+// A protocol fragment must not fall back to a successful command. Keep plain
+// log lines (including "ok" and "running" messages) out of this decision.
+fn looks_like_report(stdout: &str) -> bool {
     stdout.lines().any(|line| {
         let line = line.trim_start();
         tap_marker(line)
-            || line.starts_with("test result:")
-            || line.starts_with("running ") && line.contains(" test")
-            || line.starts_with("test ") && line.contains(" ...")
+            || line.starts_with("test result: ok. ")
+            || line.starts_with("test result: FAILED. ")
+            || line
+                .strip_prefix("running ")
+                .and_then(|header| header.split_once(' '))
+                .is_some_and(|(count, unit)| digits(count) && matches!(unit, "test" | "tests"))
+            || line
+                .strip_prefix("test ")
+                .and_then(|point| point.split_once(" ... "))
+                .is_some_and(|(_, result)| libtest_outcome(result).is_some())
     })
 }
 
-pub(super) fn parse(stdout: &str) -> Option<Value> {
-    if stdout.len() > 2 * 1024 * 1024 || stdout.contains(['\u{fffd}', '\0']) {
+fn incomplete() -> Value {
+    json!({"format":"incomplete"})
+}
+
+// A configured project command can have its own exit-code contract. Return
+// None for opaque output so the caller can distinguish it from a broken report.
+pub(crate) fn summarize_test_run(
+    command: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+    truncated: bool,
+) -> Option<Value> {
+    let truncated = truncated || stdout.len().max(stderr.len()) > TEST_REPORT_BYTES;
+    if truncated && super::review_test(command) {
+        return Some(incomplete());
+    }
+    let mut report = None;
+    for stream in [stdout, stderr] {
+        let raw = String::from_utf8_lossy(&stream[..stream.len().min(TEST_REPORT_BYTES)]);
+        if raw.contains(['\u{fffd}', '\0']) && super::review_test(command) {
+            return Some(incomplete());
+        }
+        let candidate = if looks_like_report(&raw) {
+            Some(parse(&raw).unwrap_or_else(incomplete))
+        } else {
+            summary::parse(command, &raw)
+        };
+        if let Some(candidate) = candidate {
+            // Separate streams have no shared ordering. Never combine two
+            // reports, or let an intact one obscure an incomplete second one.
+            if truncated || report.is_some() {
+                return Some(incomplete());
+            }
+            report = Some(candidate);
+        }
+    }
+    // Direct test runners have a known report contract. Build-only modes,
+    // empty output or custom reporters cannot stand in for a completed run.
+    report
+        .or_else(|| {
+            let mut words = command.split_ascii_whitespace();
+            matches!(
+                (words.next(), words.next(), words.next()),
+                (Some("node"), Some("--test"), _)
+                    | (Some("cargo" | "go"), Some("test"), _)
+                    | (Some("pytest" | "jest" | "vitest"), _, _)
+                    | (
+                        Some("python" | "python3"),
+                        Some("-m"),
+                        Some("pytest" | "unittest")
+                    )
+                    | (Some("npx"), Some("vitest" | "jest"), _)
+            )
+            .then(incomplete)
+        })
+        .filter(|r| r["format"] != "packages")
+}
+
+// An opaque project script can establish its own exit status, never coverage
+// of a missing or previously skipped test.
+pub(super) fn review_report(
+    command: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+    truncated: bool,
+) -> Option<Value> {
+    summarize_test_run(command, stdout, stderr, truncated)
+        .or_else(|| super::review_test(command).then(|| json!({"format":"opaque"})))
+}
+
+fn parse(stdout: &str) -> Option<Value> {
+    if stdout.len() > TEST_REPORT_BYTES || stdout.contains(['\u{fffd}', '\0']) {
         return None;
     }
     let mut lines = stdout
@@ -94,7 +184,6 @@ pub(super) fn parse(stdout: &str) -> Option<Value> {
 
 fn duration(value: &str) -> Option<()> {
     let mut parts = value.split('.');
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (digits(parts.next()?) && parts.next().is_none_or(digits) && parts.next().is_none())
         .then_some(())
 }
@@ -258,6 +347,16 @@ fn tap<'a>(lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<
     lines.next().is_none().then_some(())
 }
 
+fn libtest_outcome(result: &str) -> Option<Outcome> {
+    match result {
+        "ok" => Some(Outcome::Pass),
+        "FAILED" => Some(Outcome::Fail),
+        "ignored" => Some(Outcome::Skip),
+        _ if result.starts_with("ignored, ") => Some(Outcome::Skip),
+        _ => None,
+    }
+}
+
 // Cargo may run more than one test binary. Check each binary independently,
 // then require unambiguous names over the entire invocation.
 fn libtest<'a>(mut lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<()> {
@@ -273,15 +372,11 @@ fn libtest<'a>(mut lines: impl Iterator<Item = &'a str>, report: &mut Report) ->
             if let Some(summary) = line.strip_prefix("test result: ") {
                 break summary;
             }
-            if let Some(point) = line.strip_prefix("test ") {
-                let (name, result) = point.split_once(" ... ")?;
-                let outcome = match result {
-                    "ok" => Outcome::Pass,
-                    "FAILED" => Outcome::Fail,
-                    "ignored" => Outcome::Skip,
-                    _ if result.starts_with("ignored, ") => Outcome::Skip,
-                    _ => return None,
-                };
+            if let Some((name, result)) = line
+                .strip_prefix("test ")
+                .and_then(|point| point.split_once(" ... "))
+            {
+                let outcome = libtest_outcome(result)?;
                 let name = name.strip_suffix(" - should panic").unwrap_or(name);
                 report.record(name.to_owned(), outcome)?;
             } else if line == "failures:" {
@@ -387,6 +482,136 @@ ok 2 - status
 # todo 0
 # duration_ms 2.3
 ";
+
+    #[test]
+    fn opaque_output_cannot_prove_named_coverage_or_change_an_ordinary_command() {
+        for log in [
+            "",
+            "all 42 tests passed\n0 skipped\nexit code 0",
+            "ok build finished\nrunning a second test phase\n# fail safely\n# skipped migrations",
+            "test configuration ... loading\n# tests took 8 seconds\n실패 없음",
+            "Tests:  human summary",
+            "Tests are being evaluated (10)",
+        ] {
+            assert_eq!(
+                summarize_test_run("npm test", log.as_bytes(), b"", false),
+                None
+            );
+            for command in ["npm test", "pnpm run test:unit"] {
+                assert_eq!(
+                    review_report(command, log.as_bytes(), b"", false),
+                    Some(json!({"format":"opaque"}))
+                );
+            }
+            for command in [
+                "cargo test --no-run",
+                "node --test",
+                "pytest -q",
+                "python3 -m pytest",
+                "python -m unittest",
+                "go test ./...",
+                "vitest run",
+                "jest --listTests",
+                "npx jest --listTests",
+                "npx vitest list",
+            ] {
+                assert_eq!(
+                    review_report(command, log.as_bytes(), b"", false),
+                    Some(incomplete()),
+                    "{command} {log}"
+                );
+            }
+            for command in ["npm run check", "cargo build", "npm run verify:graph"] {
+                assert_eq!(review_report(command, log.as_bytes(), b"", false), None);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_runners_require_real_results_but_accept_normal_default_output() {
+        assert_eq!(
+            review_report("npx jest --listTests", b"/tmp/test.js\n", b"", false),
+            Some(incomplete())
+        );
+        assert_eq!(
+            review_report("pytest", b"collected 2 items\n", b"", false),
+            Some(incomplete())
+        );
+        assert_eq!(
+            review_report("pytest -q", b"..\n2 passed in 0.58s", b"", false).unwrap()["counts"]["passed"],
+            2
+        );
+        assert_eq!(
+            review_report(
+                "go test ./...",
+                b"ok\tpkg/a\t0.008s\n?\tpkg/b\t[no test files]",
+                b"",
+                false
+            )
+            .unwrap()["format"],
+            "opaque"
+        );
+    }
+
+    #[test]
+    fn report_integrity_is_independent_of_command_alias_and_exit_status() {
+        for command in ["npm run check", "npm test"] {
+            for sample in [TAP, NESTED, RUST] {
+                let raw = sample.as_bytes();
+                let expected = parse(sample).unwrap();
+                assert_eq!(
+                    review_report(command, raw, b"warning", false),
+                    Some(expected.clone())
+                );
+                assert_eq!(review_report(command, b"", raw, false), Some(expected));
+                for (stdout, stderr, cut) in [
+                    (raw, raw, false),
+                    (raw, b"", true),
+                    (raw, b"TAP version 13\n1..0", false),
+                ] {
+                    assert_eq!(
+                        review_report(command, stdout, stderr, cut),
+                        Some(incomplete())
+                    );
+                }
+            }
+            for fragment in [
+                "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0",
+                "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+                "TAP version 13\nok 1 - unfinished",
+                "running 1 test\ntest crate::waiting ... ignored",
+                "# tests 1\n# pass 1\n# fail 0\n# skipped 0",
+            ] {
+                assert_eq!(
+                    summarize_test_run(command, fragment.as_bytes(), b"", false),
+                    Some(incomplete())
+                );
+            }
+        }
+        assert_eq!(
+            summarize_test_run("npm test", b"", b"", true),
+            Some(incomplete())
+        );
+        assert_eq!(
+            summarize_test_run("npm test", b"\xff", b"", false),
+            Some(incomplete())
+        );
+        assert_eq!(summarize_test_run("npm run build", b"", b"", true), None);
+    }
+
+    #[test]
+    fn protocol_comments_and_interleaved_logs_cannot_change_named_results() {
+        let tap = TAP.replace(
+            "# cleanup complete",
+            "# skipped cache\n# tests ready\n# fail fast",
+        );
+        let rust = RUST.replace(
+            "logging",
+            "test fixture ready\nrunning some test cases\nok ready\nlogging",
+        );
+        assert_eq!(parse(&tap), parse(TAP));
+        assert_eq!(parse(&rust), parse(RUST));
+    }
 
     #[test]
     fn nested_tap_keeps_full_names_and_reconciles_each_plan_and_suite() {

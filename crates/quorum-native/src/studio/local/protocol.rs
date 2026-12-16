@@ -230,13 +230,12 @@ impl Reports {
     }
     // A successful provider turn can finish with just a terminal MCP report.
     // A validated result can omit its optional message. Decisions still need one.
+    // The message may quote a transport error. Only the CLI reports that error.
     pub(crate) fn has_answer(&self) -> bool {
         self.state.lock().is_ok_and(|s| {
             s.report.as_ref().is_some_and(|r| {
                 (r["status"].is_string() && r["message"].is_null())
-                    || r["message"]
-                        .as_str()
-                        .is_some_and(|m| !m.trim().is_empty() && !crate::agent::failure_notice(m))
+                    || r["message"].as_str().is_some_and(|m| !m.trim().is_empty())
             })
         })
     }

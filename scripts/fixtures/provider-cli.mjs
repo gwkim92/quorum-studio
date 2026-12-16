@@ -114,7 +114,8 @@ if (provider === 'claude') {
             { stepId: 'write', agent: 'claude', title: '저장', instruction: 'fixture.txt 저장', dependsOn: ['prepare'] },
           ],
         } : acp && readFileSync('fixture.txt', 'utf8') === 'ready'
-          ? { message: 'fixture.txt의 ready 값 확인\nVERIFY_VERDICT PASS', status: 'done', reason: 'none' }
+          ? { message: 'fixture.txt의 ready 값 확인', status: 'done', reason: 'none', verdict: 'PASS',
+            checks: [{ id: 'write', status: 'passed', evidence: 'fixture.txt contains ready', command: '' }] }
           : { message: '값을 ready로 결정했습니다.', status: 'done', reason: 'none' };
         complete(id, session, [JSON.stringify(result)]);
         continue;

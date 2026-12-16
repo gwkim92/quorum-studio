@@ -5,7 +5,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectBoard, projectBrief, projectPrompt, saveProjectBrief, inspectProject } from '../lib/project-board.js';
-import { portableProject } from '../public/project-board.js';
+import { portableProject, projectCheckLabel } from '../public/project-board.js';
 import { recordWorkflowHandoff } from '../lib/project-memory.js';
 import { openStore } from '../lib/store.js';
 import { checkOutputs } from '../lib/output-checks.js';
@@ -18,6 +18,21 @@ async function temp(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('보드와 인수인계는 검증 미완료를 실패와 구분한다', () => {
+  for (const [status, label] of [['passed', '통과'], ['failed', '실패'], ['not_run', '미완료']]) {
+    const room = make('a');
+    const verification = {status, ok:status === 'passed', exitCode:status === 'failed' ? 1 : 0};
+    room.run = {id:'r', workflowId:'w', status:verification.ok ? 'done' : 'error', verification};
+    room.tasks.push({workflowId:'w', title:'검증', phase:'verify', status:'done', requiresCommand:true});
+    recordWorkflowHandoff(room, room.run, new Date().toISOString());
+    const board = projectBoard({rooms:[room]}, room);
+    assert.equal(projectCheckLabel(board.rooms[0].check), label);
+    assert.equal(portableProject(board).rooms[0].verification, status);
+    assert.equal(room.handoffs[0].check, status);
+    assert.deepEqual(room.handoffs[0].verified, verification.ok ? ['검증'] : []);
+  }
+});
 
 test('프로젝트 기준은 버전별로 저장하고 동시 수정, 인증 정보, 저장 실패를 처리한다', async t => {
   const path = await temp(t);

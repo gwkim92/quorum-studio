@@ -517,7 +517,7 @@ test('a chosen GitHub account covers the mock push and default ready PR without 
   await classic(url,{body:{title:'Wrong repo',push:true},status:409});
 });
 
-async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',checkId,change,omitId,defer}) {
+async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',checkId,change,omitId,defer,passEvidence}) {
   const fs = require('node:fs');
   const args = process.argv.slice(2);
   const emit = row => console.log(JSON.stringify(row));
@@ -552,19 +552,23 @@ async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',c
     require('node:assert/strict').equal(check?.annotations.readOnlyHint, true);
     const reply = await request(3, 'tools/call', {name:check.name,arguments:{command,checkId}});
     const result = reply.isError ? {} : JSON.parse(reply.content[0].text);
-    const verificationId = checkId && !omitId ? result.verification?.id : undefined;
-    fs.appendFileSync(__dirname + '/reviews', JSON.stringify({tools,permission:flag('--permission-mode'),reply,verificationId}) + '\n');
+    // A reviewer can claim PASS even when the host denied or failed the check.
+    const passed = passEvidence !== undefined || result.ok;
+    const message = passed ? '검증 명령 실행 완료' : '검증 명령 실행 대기';
+    const evidence = passEvidence ?? (result.ok && command.startsWith('node --test ') ? command + ' exit 0' : result.stdout || message);
+    const observedId = result.ok ? result.verification?.id : '';
+    const verificationId = checkId && !omitId ? observedId : undefined;
+    const review = {message,verdict:passed ? 'PASS' : 'BLOCKED',findings:[],checks:[
+      {id:'execute',status:passed ? 'passed' : 'not_run',evidence,verificationId,recheckCommand:checkId ? '' : undefined},
+    ]};
+    fs.appendFileSync(__dirname + '/reviews', JSON.stringify({tools,permission:flag('--permission-mode'),reply,review}) + '\n');
     if (change && result.ok) {
       // Let the harness replace the evidence after the digest, before PASS.
       const marker = __dirname + '/change';
       fs.writeFileSync(marker,'');
       while (fs.existsSync(marker)) await require('node:timers/promises').setTimeout(20);
     }
-    const message = result.ok ? '검증 명령 실행 완료' : '검증 명령 실행 대기';
-    const evidence = result.ok && command.startsWith('node --test ') ? command + ' exit 0' : result.stdout || message;
-    done({message,verdict:result.ok ? 'PASS' : 'BLOCKED',findings:[],checks:[
-      {id:'execute',status:result.ok ? 'passed' : 'not_run',evidence,verificationId,recheckCommand:checkId ? '' : undefined},
-    ]});
+    done(review);
   } finally { relay.stdin.end(); }
 }
 
@@ -663,11 +667,17 @@ test('classic /work checks an unlabelled file observation again before PASS', as
   assert.equal(room.run.error,'REVIEW_BLOCKED');
 });
 
-for (const [description, {externalLink,command,...options}] of [
+for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.json',blocked=false,...options}] of [
   ['accepts a file digest despite an unrelated tracked external link',
-    {externalLink:true,command:'shasum -a 256 artifacts/receipt.json'}],
+    {externalLink:true}],
+  ['accepts a verified digest on the first review despite an unrelated skip in the evidence',
+    {passEvidence:'unrelated workflow skipped, install success'}],
+  ['accepts a verified digest on the first review despite a hypothetical failure in Korean',
+    {passEvidence:'해시가 다르면 실패.'}],
+  ['rejects blank evidence even with a verified digest',
+    {passEvidence:'   ',blocked:true}],
   ['rejects a digest after ignored evidence changes before PASS',
-    {externalLink:true,command:'shasum -a 256 artifacts/receipt.json',change:true}],
+    {externalLink:true,change:true,passEvidence:'Receipt SHA-256 verified successfully.'}],
   ['rejects changed ignored evidence even without verificationId',
     {command:'sha256sum -- artifacts/receipt.json',change:true,omitId:true}],
 ]) {
@@ -680,21 +690,64 @@ for (const [description, {externalLink,command,...options}] of [
     const rows = reviews();
     assert.doesNotMatch(JSON.stringify([rows,room]), /(?:PRIVATE|CHANGED)_RECEIPT_MARKER/);
     assert.deepEqual(rows.map(r => [r.tools,r.permission]), [['Read,Glob,Grep','dontAsk']]);
-    const [{reply,verificationId}] = rows;
+    const [{reply,review}] = rows;
+    const [{verificationId,evidence,status}] = review.checks;
+    assert.deepEqual([review.verdict,status],['PASS','passed']);
     assert.ok(!reply.isError, reply.content[0].text);
     const result = JSON.parse(reply.content[0].text);
     assert.deepEqual([result.command,result.ok,result.exitCode],[command,true,0]);
     assert.equal(result.stdout, createHash('sha256').update(receipt).digest('hex') + '  artifacts/receipt.json\n');
+    assert.equal(evidence,options.passEvidence ?? result.stdout);
     assert.equal(result.verification?.complete,true,result.verification?.reason);
     assert.ok(result.verification.id);
     assert.equal(verificationId,options.omitId ? undefined : result.verification.id);
     assert.ok(!JSON.stringify(room).includes(result.verification.id));
     if (options.change) {
       assert.equal(readFileSync(join(repo.root,'artifacts','receipt.json'),'utf8'),changedReceipt);
-      assert.equal(room.run.error,'REVIEW_BLOCKED');
     }
-    assert.equal(room.run.status,options.change ? 'error' : 'done',room.run.error);
-    assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!options.change);
+    const rejected = options.change || blocked;
+    if (rejected) assert.equal(room.run.error,'REVIEW_BLOCKED');
+    assert.equal(room.run.status,rejected ? 'error' : 'done',room.run.error);
+    assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!rejected);
+    assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
+    assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
+  });
+}
+
+for (const [description, command, denied] of [
+  ['a denied digest of a missing receipt','shasum -a 256 artifacts/receipt.json',true],
+  ['a failing syntax check','node --check receipt.mjs',false],
+]) {
+  test('classic /work with checkId rejects a claimed pass after ' + description, async t => {
+    const repo = repository(t);
+    if (!denied) {
+      symlinkSync(process.execPath,join(repo.home,'node'));
+      writeFileSync(join(repo.root,'receipt.mjs'),'export const receipt = ;\n');
+    }
+    const passEvidence = command + ' passed successfully';
+    const {run,reviews} = await receiptReview(repo,{command,checkId:'execute',passEvidence});
+    const room = await run('message',denied ? receiptTask : {
+      mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 receipt.mjs 문법을 검사해 줘.',
+    });
+    const rows = reviews();
+    assert.ok(rows.length === 1 || rows.length === 2);
+    for (const {tools,permission,reply,review} of rows) {
+      assert.deepEqual([tools,permission],['Read,Glob,Grep','dontAsk']);
+      assert.equal(review.verdict,'PASS');
+      assert.deepEqual(review.checks,[{id:'execute',status:'passed',evidence:passEvidence,verificationId:'',recheckCommand:''}]);
+      if (denied) {
+        assert.equal(reply.isError,true);
+        assert.equal(reply.content[0].text,'PERMISSION_REQUIRED');
+      } else {
+        assert.ok(!reply.isError,reply.content[0].text);
+        const result = JSON.parse(reply.content[0].text);
+        assert.deepEqual([result.command,result.ok,result.exitCode],[command,false,1]);
+        assert.equal(result.verification?.complete,false);
+        assert.equal(result.verification.reason,'CHECK_FAILED');
+      }
+    }
+    assert.deepEqual([room.run.status,room.run.error],['error','REVIEW_BLOCKED']);
+    assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
   });
@@ -984,12 +1037,15 @@ async function ciFixture(t) {
   const headSha=git('rev-parse','HEAD');
   const fail={headSha,headBranch:'fiture/local',event:'push',number:4,attempt:2,status:'completed',
     conclusion:'failure',workflowName:'Unit tests',workflowDatabaseId:11,databaseId:52};
+  const view={...fail,jobs:[{databaseId:71,name:'build',status:'completed',conclusion:'failure',
+    steps:[{name:'Type check',number:2,status:'completed',conclusion:'failure'}]}]};
   const pass={...fail,workflowName:'Lint',workflowDatabaseId:12,databaseId:53,conclusion:'success'};
   const pr={number:42,headRefName:fail.headBranch,headRefOid:headSha,isCrossRepository:false,mergeStateStatus:'CLEAN'};
   const checks=[{name:'build',workflow:'Unit tests',bucket:'pass'}];
   const save=(name,data)=>writeFileSync(join(home,name+'.json'),JSON.stringify(data));
   save('prs',[pr]);
   save('checks',checks);
+  save('view',view);
   writeFileSync(join(home,'gh'),[
     '#!/bin/sh',
     'case "$*" in',
@@ -998,9 +1054,10 @@ async function ciFixture(t) {
     '  "pr checks 42 --required --json "*" --repo fixture/isolated")',
     '    if test -f "$HOME/changed.json"; then /bin/mv "$HOME/changed.json" "$HOME/prs.json"; fi',
     '    /bin/cat "$HOME/checks.json";;',
-    '  "run view 52 --attempt 2 --json jobs --repo fixture/isolated") echo \'{"jobs":[{"name":"build","conclusion":"failure","steps":[{"name":"Type check","conclusion":"failure"}]}]}\';;',
+    '  "run view 52 --attempt 2 --json databaseId,attempt,headSha,headBranch,status,conclusion,jobs --repo fixture/isolated") /bin/cat "$HOME/view.json";;',
     '  "run view 52 --attempt 2 --log-failed --repo fixture/isolated")',
     '    if test -f "$HOME/move.json"; then "$HOME/git" remote set-url origin https://github.com/fixture/moved.git || exit 74; fi',
+    '    if test -f "$HOME/log.json"; then /bin/cat "$HOME/log.json"; exit 0; fi',
     '    echo "file.ts(3,2): error TS2345: type mismatch"; echo "Error: GH_TOKEN=unsafe-fixture";;',
     '  "run view 54 --attempt 1 --log-failed --repo fixture/isolated") echo "Error: missing package";;',
     '  *) exit 75;;',
@@ -1039,7 +1096,7 @@ async function ciFixture(t) {
     }
     assert.fail('Timed out waiting for mock CI');
   };
-  return {classic,root,id,grant,git,fail,pass,pr,checks,save,send};
+  return {classic,root,id,grant,git,fail,pass,pr,checks,save,send,view};
 }
 
 test('heal-ci checks the exact commit, latest attempts and required PR checks without clearing a dependent room',async t=>{
@@ -1066,6 +1123,8 @@ test('heal-ci checks the exact commit, latest attempts and required PR checks wi
     [[{...fail,headSha:'b'.repeat(40)}],[pr],checks,'none'],
     [[pass,{...pass,attempt:3,status:'in_progress',conclusion:''}],[pr],checks,'pending'],
     [[pass,{...fail,conclusion:'cancelled'}],[pr],checks,'incomplete'],
+    [[pass,{...fail,conclusion:'startup_failure'}],[pr],checks,'incomplete'],
+    [[pass,{...fail,conclusion:'action_required'}],[pr],checks,'incomplete'],
     [[pass],[],checks,'observed'],
     [[pass],[{...pr,headRefOid:'c'.repeat(40)}],checks,'unconfirmed'],
     [[pass],[pr],[],'unconfirmed'],
@@ -1149,6 +1208,38 @@ test('heal-ci only grants an explicit first --push with current access, HEAD and
   assert.equal(moved.prompt,'');
   assert.equal(git('rev-parse','HEAD'),fail.headSha);
   assert.equal(git('status','--porcelain'),'');
+});
+
+test('heal-ci gates edits and push on matching failed jobs and steps, independently of log wording',async t=>{
+  const {send,save,grant,fail,view}=await ciFixture(t);
+  const explicit='/heal-ci --push @클로 CI를 수정해줘';
+  const logOnly={...fail,databaseId:54,workflowDatabaseId:14,attempt:1};
+  await grant();
+  const mixed=await send([fail,logOnly],explicit);
+  assert.match(mixed.args,/--permission-mode acceptEdits/);
+  assert.doesNotMatch(mixed.args,/bypassPermissions/);
+  assert.match(mixed.prompt,/missing package/);
+  for(const log of ['Error: failed assertion', '검사를 마치지 못했습니다', '']){
+    save('log',log);
+    save('view',view);
+    assert.match((await send([fail],explicit)).args,/--permission-mode bypassPermissions/);
+    save('view',{...view,jobs:[]});
+    const noJob=await send([fail],explicit);
+    assert.equal(noJob.run.ciStatus,'incomplete');
+    assert.equal(noJob.run.write,false);
+    assert.equal(noJob.prompt,'');
+  }
+  save('log','Error: failed assertion');
+  for(const changed of [
+    {...view,attempt:1},
+    {...view,jobs:[{...view.jobs[0],steps:[]}]},
+    {...view,jobs:[{...view.jobs[0],conclusion:'action_required'}]},
+  ]){
+    save('view',changed);
+    const result=await send([fail],explicit);
+    assert.equal(result.run.ciStatus,'incomplete');
+    assert.equal(result.prompt,'');
+  }
 });
 
 test('rollback requires the confirmed local tip, matches the checkpoint parent and preserves the original history in the reflog',async t=>{

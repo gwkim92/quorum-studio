@@ -10,6 +10,7 @@ import { isBareDirective, refersToPrior, resolveAutoMode, stripQuestionReply, wr
 import { createCollaboration, recipients } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { composeStage } from '../public/layout-rules.js';
+import { passedVerification } from './fixtures/verification.js';
 
 const all = ['anti', 'claude', 'codex'];
 const fresh = { run: null, plan: null };
@@ -231,7 +232,7 @@ function discussedRoom(store, id) {
 }
 
 const safety = '이 실행은 승인받은 범위의 로컬 작업입니다. 외부 전송, 커밋, 푸시, 배포는 별도 요청이 있을 때 진행합니다.';
-const pass = '홈 화면 문구와 예상 문자열 일치\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+const pass = passedVerification('home', '홈 화면 문구와 예상 문자열 일치');
 
 test('직전 논의 결론은 원래 1,000자에서 잘려 전달되므로, 자동 짧은 지시의 배정 턴에 결론 전체를 따로 붙인다', async t => {
   const args = await sandbox(t);
@@ -339,7 +340,7 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
   }
   // CLI를 막아 판단 턴이 실패하므로 규칙 결과로 이어서 진행하고, 대체 경로를 탔다는 표시(autoFallback)를 남긴다.
   // 접수 응답은 판단 전이라 mode가 'auto'다.
-  const expected = [['진행해', 'team', 'directive'], ['이거 왜 이래?', 'discuss', 'question'], ['계획 세워줘', 'plan', 'plan-cue']];
+  const expected = [['진행해', 'discuss', 'decision-required'], ['이거 왜 이래?', 'discuss', 'question'], ['계획 세워줘', 'plan', 'plan-cue']];
   for (const [text, mode, reason] of expected) {
     const response = await send({ text });
     assert.equal(response.status, 202, text);
@@ -352,9 +353,10 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
     assert.equal(current.run.requestedMode, 'auto');
     assert.equal(current.run.autoReason, reason);
     assert.equal(current.run.autoFallback, 'failed', text);
+    assert.ok(!current.tasks.some(task => task.runId === accepted.runId));
     assert.equal(current.messages.filter(item => item.author === 'user' && item.runId === accepted.runId).length, 1, '사용자 메시지는 한 번만 남는다');
   }
-  // 컴퓨터 사용을 켠 자동 메시지도 판단 턴으로 접수한다. 판단 턴이 실패하면 규칙(computer-use)으로 이어간다.
+  // 자동 판단이 실패한 뒤에는 컴퓨터 사용을 이어가지 않는다.
   {
     const response = await send({ text: '화면 확인해줘', mode: 'auto', computerUse: true });
     assert.equal(response.status, 202);
@@ -362,7 +364,7 @@ test('메시지 API: auto는 진행자 판단 턴으로 접수하고(CLI가 없�
     assert.equal(accepted.mode, 'auto');
     const current = await settle();
     assert.equal(current.run.mode, 'discuss');
-    assert.equal(current.run.computerUse, true);
+    assert.equal(current.run.computerUse, undefined);
     assert.equal(current.run.autoReason, 'computer-use');
     assert.equal(current.run.autoFallback, 'failed');
   }

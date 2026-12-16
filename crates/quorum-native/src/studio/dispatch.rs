@@ -714,8 +714,7 @@ async fn correction_tree(
             && (prior["runId"] != run["id"]
                 || prior["stepId"] != step["stepId"]
                 || prior["command"] != run["verifyCommand"]
-                || prior["ok"] != true
-                || prior["exitCode"] != 0)
+                || workflow::verification_status(prior) != Some("passed"))
     {
         return Ok(None);
     }
@@ -863,8 +862,7 @@ async fn run_waves(
                     if previous["runId"] != run["id"]
                         || previous["stepId"] != run["steps"][first]["stepId"]
                         || previous["command"] != command
-                        || previous["ok"] != true
-                        || previous["exitCode"] != 0
+                        || workflow::verification_status(previous) != Some("passed")
                         || previous["revision"] != current
                         || prior["revision"] != current
                     {
@@ -885,7 +883,13 @@ async fn run_waves(
                             "system",
                             &format!(
                                 "자동 검증 {} · {command} · exit {}",
-                                if ok { "통과" } else { "실패" },
+                                if ok {
+                                    "통과"
+                                } else if result["status"] == "not_run" {
+                                    "미완료"
+                                } else {
+                                    "실패"
+                                },
                                 result["exitCode"]
                             ),
                         );
@@ -907,6 +911,11 @@ async fn run_waves(
                 }
                 let enabled = workflow::enabled(room);
                 let n = &mut room["nativeRun"];
+                // An incomplete run is not evidence of a code defect. Keep
+                // the writer's result and retry only the outstanding gate.
+                if n["verification"]["status"] == "not_run" {
+                    return Err("VERIFY_INCOMPLETE");
+                }
                 if n["verification"]["ok"] == false || n["quality"]["ok"] == false {
                     if !rechecking && workflow::quality_repair(n, first, &enabled)? {
                         return Ok(true);
@@ -1926,7 +1935,10 @@ fn advance_review(
             if run["steps"][index]["reviewCorrection"].is_null()
                 || run["steps"][index]["reviewCorrection"]["runId"] != run["id"] =>
         {
-            if correction["issue"] == "recheck" {
+            if correction["pending"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+            {
                 // An explicit retry may use a new invocation, but it still
                 // owes these checks. Never carry the old receipt across.
                 run["steps"][index]["pendingVerification"] = correction["pending"].clone();
@@ -2059,12 +2071,12 @@ fn repair(run: &mut Value, index: usize, report: Value, enabled: &[String]) -> R
     let fix = json!({"stepId":step_id,"title":title,"role":"work","agent":writer["agent"],
         "write":true,"status":"waiting","dependsOn":steps[index]["dependsOn"],
         "instruction":instruction,"reviewFeedback":report});
-    workflow::link_repair(&mut steps[index], &step_id, Some(checks))?;
     if let Some(pending) = report.get("pendingVerification") {
         steps[index]["pendingVerification"] = pending.clone();
     } else if let Some(step) = steps[index].as_object_mut() {
         step.shift_remove("pendingVerification");
     }
+    workflow::link_repair(&mut steps[index], &step_id, Some(checks))?;
     steps.insert(index, fix);
     run["repaired"] = json!(true);
     run["repairCount"] = json!(count + 1);

@@ -316,3 +316,38 @@ test('classifyCommand and createShellService allow multiline and longer scripts 
   const badRes = await call('echo ok\nrm -rf /');
   assert.equal(badRes.status, 403);
 });
+
+test('runShellCommand preserves multibyte output until the full byte limit is exceeded', async () => {
+  const text = 'x'.repeat(8191) + '확인' + 'y'.repeat(32768 - 8191 - 6);
+  for (const size of [9000, 32768, 32769]) {
+    const output = size < 32768 ? text.slice(0, size - 4) : text + 'z'.repeat(size - 32768);
+    const result = await runShellCommand(`printf '%s' '${output}'`);
+    assert.equal(result.exitCode, 0);
+    assert.equal(Boolean(result.truncated), size > 32768);
+    if (size <= 32768) assert.equal(result.output, output);
+    else assert.match(result.output, /중간 출력 생략/);
+  }
+});
+
+test('runShellCommand determines test status before shortening the visible log', async t => {
+  const { commandStatus, verificationSummary } = await import('../lib/check-result.js');
+  const { runVerifyLoop } = await import('../lib/verify-loop.js');
+  const cwd = await mkdtemp(join(tmpdir(), 'quorum-shell-report-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  for (const skip of [false, true]) {
+    await writeFile(join(cwd, 'cases.js'), `
+      const test = require('node:test');
+      for (let i = 0; i < 500; i++) test('case ' + i, { skip: ${skip} && i === 150 }, () => {});
+    `);
+    const command = 'node --test --test-reporter=tap cases.js';
+    const result = await runShellCommand('env -u NODE_TEST_CONTEXT ' + command, { cwd });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.truncated, true);
+    assert.match(result.output, /중간 출력 생략/);
+    const expected = skip ? 'not_run' : 'passed';
+    assert.equal(commandStatus(result, command), expected);
+    const verified = await runVerifyLoop({ command, runCommand: async () => result });
+    assert.equal(verified.status, expected);
+    assert.equal(verificationSummary(verified).status, expected);
+  }
+});

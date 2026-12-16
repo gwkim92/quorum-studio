@@ -2072,7 +2072,11 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         ),
         "VERIFY_FAILED" => (
             "unknown",
-            "자동 검증 명령에 실패했습니다. 실행 기록에서 종료 코드를 확인하세요.",
+            "자동 검증에 실패했습니다. 실행 기록에서 검사 결과와 종료 코드를 확인하세요.",
+        ),
+        "VERIFY_INCOMPLETE" => (
+            "unknown",
+            "테스트 완료를 확인할 수 없어 자동 수정 없이 검토를 멈췄습니다. 건너뛴 테스트나 누락된 결과를 확인한 뒤 다시 시도하세요.",
         ),
         "REVIEW_BLOCKED" => (
             "unknown",
@@ -3480,6 +3484,71 @@ fn bind_settings(
     Ok(())
 }
 
+// Project gates, rechecks and history must agree, including on stored runs
+// from before the host recorded a status or recognized runner summaries.
+pub(crate) fn verification_status(result: &Value) -> Option<&'static str> {
+    if result.as_object().is_none_or(|fields| fields.is_empty()) {
+        return None;
+    }
+    if unavailable_check(result)
+        || result["status"] == "not_run"
+        || result["executed"] == false
+        || [
+            "timedOut",
+            "aborted",
+            "denied",
+            "skipped",
+            "notRun",
+            "truncated",
+        ]
+        .iter()
+        .any(|key| result[*key] == true)
+    {
+        return Some("not_run");
+    }
+    let tests = &result["tests"];
+    if result["status"] == "failed"
+        || result["exitCode"].as_i64().is_some_and(|code| code != 0)
+        || tests["failed"].as_u64().is_some_and(|n| n > 0)
+    {
+        return Some("failed");
+    }
+    if (!result["status"].is_null() && result["status"] != "passed")
+        || result.get("tests").is_some()
+            && (tests["complete"] != true
+                || tests["passed"].as_u64().unwrap_or_default() == 0
+                || tests["failed"] != 0
+                || tests["skipped"] != 0)
+    {
+        return Some("not_run");
+    }
+    if result["ok"] == true && result["exitCode"] == 0 {
+        Some("passed")
+    } else {
+        Some("not_run")
+    }
+}
+
+// The shell can finish without starting the requested program. A
+// direct pytest run may also explicitly report that it collected no tests.
+fn unavailable_check(result: &Value) -> bool {
+    match result["exitCode"].as_i64() {
+        Some(126 | 127) => true,
+        Some(5) => {
+            let cmd = result["command"]
+                .as_str()
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>();
+            matches!(
+                cmd.as_slice(),
+                ["pytest", ..] | ["python" | "python3", "-m", "pytest", ..]
+            )
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn verify_project(
     project: &Path,
     command: &str,
@@ -3493,6 +3562,7 @@ pub(crate) async fn timed_check(
     mut stop: tokio::sync::watch::Receiver<bool>,
     seconds: u64,
 ) -> Result<Value> {
+    use crate::terminal::{TEST_REPORT_BYTES, read_bounded, summarize_test_run};
     use quorum_process::child;
     use tokio::{
         process::Command,
@@ -3540,34 +3610,108 @@ pub(crate) async fn timed_check(
     let start = Instant::now();
     let child::AgentChild {
         stdin,
-        mut stdout,
-        mut stderr,
+        stdout,
+        stderr,
         mut guard,
     } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
     drop(stdin);
-    // Avoid copying test output or credentials to the transcript or disk.
-    tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
-    });
-    tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-    });
-    let outcome = tokio::select! {
-        biased;
-        _=stop.changed()=>Err("STOPPED"),
-        status=timeout(Duration::from_secs(seconds),guard.leader())=>status.map_err(|_|"TIMEOUT").and_then(|v|v.map_err(|_|"CLI_EXIT")),
+    // Drain both pipes while the child runs. Keep the readers scoped to this
+    // invocation even if an inherited pipe outlives the command group.
+    let capture = async {
+        tokio::join!(
+            read_bounded(stdout, TEST_REPORT_BYTES),
+            read_bounded(stderr, TEST_REPORT_BYTES)
+        )
     };
-    guard.stop().await.map_err(|_| "CLEANUP")?;
-    let outcome = outcome?;
-    Ok(
-        json!({"command":command,"exitCode":outcome.code(),"ok":outcome.success(),"at":now(),"durationMs":start.elapsed().as_millis()}),
-    )
+    let wait = async {
+        let outcome = tokio::select! {
+            biased;
+            _ = stop.changed() => Err("STOPPED"),
+            status = timeout(Duration::from_secs(seconds), guard.leader()) => status
+                .map_err(|_| "TIMEOUT").and_then(|v| v.map_err(|_| "CLI_EXIT")),
+        };
+        guard.stop().await.map_err(|_| "CLEANUP")?;
+        outcome
+    };
+    tokio::pin!(capture, wait);
+    let (outcome, output) = tokio::select! {
+        status = &mut wait => (status?, timeout(Duration::from_secs(2), capture).await.ok()),
+        data = &mut capture => (wait.await?, Some(data)),
+    };
+    let report = match output {
+        Some(((out, out_cut), (err, err_cut))) => {
+            summarize_test_run(command, &out, &err, out_cut || err_cut)
+        }
+        None => Some(json!({"format":"incomplete"})),
+    };
+    // Opaque project checks retain their exit-code contract. Only counts
+    // from a recognized report may reach the room, never raw test names.
+    let mut result = json!({"command":command,"exitCode":outcome.code(),"ok":outcome.success(),
+        "at":now(),"durationMs":start.elapsed().as_millis()});
+    if let Some(report) = report {
+        let count = |field: &str| {
+            if report["format"] == "summary" {
+                report["counts"][field].as_u64().unwrap_or_default()
+            } else {
+                rows(&report[field]).len() as u64
+            }
+        };
+        let passed = count("passed");
+        let skipped = count("skipped");
+        let failed = count("failed");
+        let complete = outcome.success()
+            && report["format"] != "incomplete"
+            && passed > 0
+            && skipped == 0
+            && failed == 0;
+        result["tests"] = json!({"passed":passed,"skipped":skipped,"failed":failed,
+            "complete":complete});
+    }
+    let status = verification_status(&result).unwrap_or("not_run");
+    result["ok"] = json!(status == "passed");
+    result["status"] = json!(status);
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn project_verification_requires_consistent_execution_and_counts() {
+        assert_eq!(verification_status(&Value::Null), None);
+        let mut result = json!({"ok":true,"exitCode":0});
+        assert_eq!(verification_status(&result), Some("passed"));
+        result["status"] = json!("passed");
+        result["tests"] = json!({"complete":true,"passed":1,"skipped":0,"failed":0});
+        assert_eq!(verification_status(&result), Some("passed"));
+        for (field, value, expected) in [
+            ("ok", json!(false), "not_run"),
+            ("exitCode", json!(1), "failed"),
+            ("exitCode", Value::Null, "not_run"),
+            ("timedOut", json!(true), "not_run"),
+            ("aborted", json!(true), "not_run"),
+            ("status", json!("not_run"), "not_run"),
+            ("status", json!("failed"), "failed"),
+            ("status", json!("pending"), "not_run"),
+            ("tests", json!({}), "not_run"),
+        ] {
+            let mut changed = result.clone();
+            changed[field] = value;
+            assert_eq!(verification_status(&changed), Some(expected), "{field}");
+        }
+        for (field, value, expected) in [
+            ("complete", json!(false), "not_run"),
+            ("passed", json!(0), "not_run"),
+            ("skipped", json!(1), "not_run"),
+            ("failed", json!(1), "failed"),
+        ] {
+            let mut changed = result.clone();
+            changed["tests"][field] = value;
+            assert_eq!(verification_status(&changed), Some(expected), "{field}");
+        }
+    }
 
     #[test]
     fn only_running_steps_project_watchdog_health() {

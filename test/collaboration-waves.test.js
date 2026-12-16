@@ -12,6 +12,7 @@ import {
 import { snapshotProject } from '../lib/project-changes.js';
 import { createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
 import { openStore } from '../lib/store.js';
+import { passedResult, passedReview } from './fixtures/verification.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,7 +24,7 @@ async function git(cwd, ...args) {
 async function verifyOutput(cwd, filename, expected, { committed = false } = {}) {
   assert.equal(await readFile(join(cwd, filename), 'utf8'), expected);
   if (committed) assert.equal(await git(cwd, 'show', 'HEAD:' + filename), expected);
-  return JSON.stringify({ message: `${filename} 파일에서 ${expected.trim()} 확인\nVERIFY_VERDICT PASS`, status: 'done' });
+  return JSON.stringify(passedResult('file', `${filename} 파일에서 ${expected.trim()} 확인`));
 }
 
 async function initRepo(dir) {
@@ -89,7 +90,8 @@ test('two-wave execution: implement tasks run in parallel worktrees & merge BEFO
           antiRanInMainWorkspace = opts.cwd === repoDir;
           antiSawBothMergedFiles = existsSync(join(opts.cwd, 'a.js')) && existsSync(join(opts.cwd, 'b.js'));
           timeline.push('anti:end');
-          return JSON.stringify({ message: 'a.js·b.js 통합 확인 완료', status: 'done' });
+          assert.ok(antiSawBothMergedFiles);
+          return JSON.stringify(passedResult('merge', 'a.js·b.js 통합 확인 완료'));
         }
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '전체 작업 취합 완료' });
@@ -163,7 +165,7 @@ test('autoReview triggers across direct git commits during work and write:true r
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id}이 ${filename} 커밋의 변경분 검토 완료\nREVIEW_VERDICT PASS`;
+        return passedReview('commit', `${id}이 ${filename} 커밋의 변경분 검토 완료`);
       }
       return 'ok';
     },
@@ -245,6 +247,7 @@ test('runTeam: skips redundant inspect turn when a recent message already observ
           questionOptions: [],
         });
       }
+      if (opts.taskPhase === 'verify') return JSON.stringify(passedResult('portal', '포털 화면에서 변경 문구 확인'));
       if (opts.stage === 'work') return JSON.stringify({ message: `${id} 완료`, status: 'done' });
       if (opts.stage === 'summary') return JSON.stringify({ message: '정리 완료' });
       return 'ok';
@@ -315,7 +318,7 @@ test('autoReview & snapshotProject handle repos with >160 preexisting untracked 
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id}이 tracked.js 변경분의 n = 2 확인\nREVIEW_VERDICT PASS`;
+        return passedReview('tracked', `${id}이 tracked.js 변경분의 n = 2 확인`);
       }
       return 'ok';
     },
@@ -375,7 +378,7 @@ test('parallelWorktrees + computerUse: implement wave isolates worktrees & auto-
           await writeFile(join(opts.cwd, file), `export const ${id} = 1;\n`);
           return JSON.stringify({ message: `${file} 완료`, status: 'done' });
         }
-        return JSON.stringify({ message: '브라우저 검증 완료', status: 'done' });
+        return JSON.stringify(passedResult('browser', '브라우저에서 A와 B 모두 표시됨'));
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '요약 완료' });
       return 'ok';
@@ -520,7 +523,7 @@ test('autoReview detects changes inside manual registered .worktrees/* mentioned
       }
       if (opts.stage === 'review') {
         reviews.push({ id, prompt: opts.prompt });
-        return `${id}이 fix.js 변경분의 fixed = true 확인\nREVIEW_VERDICT PASS`;
+        return passedReview('fix', `${id}이 fix.js 변경분의 fixed = true 확인`);
       }
       return 'ok';
     },
@@ -630,7 +633,7 @@ test('Wave 1 quota limit automatically hands off to healthy peer and proceeds to
         return JSON.stringify({ message: '클로 작업 이어받아 dashboard.js 완료', status: 'done' });
       }
       if (opts.stage === 'work' && id === 'anti') {
-        return JSON.stringify({ message: 'Chrome 검증 완료', status: 'done' });
+        return JSON.stringify(passedResult('dashboard', 'Chrome에서 대시보드 표시 확인'));
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '요약: 코덱 인계 후 완료 및 검증 통과' });
       return 'ok';
@@ -872,11 +875,12 @@ test('parallel verify wave + dependsOn: independent verify tasks run concurrentl
         if (id === 'codex' || id === 'anti') {
           await new Promise(r => setTimeout(r, 80));
           timeline.push(`${id}:end`);
-          return JSON.stringify({ message: `${id} 검수 완료`, status: 'done' });
+          const evidence = id === 'codex' ? '방정식 계산값과 기대값 일치' : 'Unity 화면에서 계산값 표시 확인';
+          return JSON.stringify(passedResult(id, evidence, `${id} 검수 완료`));
         }
         claudePrompt = opts.prompt;
         timeline.push(`${id}:end`);
-        return JSON.stringify({ message: '최종 출시 판정 완료', status: 'done' });
+        return JSON.stringify(passedResult('release', '수치와 화면 검수 결과 모두 일치', '최종 출시 판정 완료'));
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '검수 종료' });
       return 'ok';
@@ -955,7 +959,8 @@ test('computerUse mutex in parallel verify wave serializes GUI tasks while non-G
           await new Promise(r => setTimeout(r, 80));
           claudeWindow = { start, end: Date.now() };
         }
-        return JSON.stringify({ message: `${id} 완료`, status: 'done' });
+        const evidence = opts.computerUse ? `${id} 화면의 기대값 일치` : '로그에서 정상 종료 확인';
+        return JSON.stringify(passedResult(id, evidence, `${id} 완료`));
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '요약 완료' });
       return 'ok';

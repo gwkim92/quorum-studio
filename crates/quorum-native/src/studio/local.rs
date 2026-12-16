@@ -400,9 +400,20 @@ impl Local {
             } else {
                 None
             };
-            let mut result = terminal
+            let response = terminal
                 .agent_call(&self.app, room, self.index, &self.project, name, args)
-                .await?;
+                .await;
+            // Rejection, launch failure and timeout have no process report.
+            // Keep the obligation even if the reviewer later omits the ID.
+            let mut result = match response {
+                Ok(result) => result,
+                Err(error) => {
+                    if let Some(check) = target {
+                        proofs.unexecuted(check, args)?;
+                    }
+                    return Err(error);
+                }
+            };
             let report = result
                 .as_object_mut()
                 .and_then(|o| o.remove("_testExecution"));

@@ -12,6 +12,7 @@ import { createDaemonService } from '../lib/daemon-service.js';
 import { commitWorktreeChanges, createTaskWorktree, mergeWorktree, removeTaskWorktree, worktreeMergeStatus } from '../lib/git-checkpoints.js';
 import { snapshotProject } from '../lib/project-changes.js';
 import { openStore } from '../lib/store.js';
+import { passedReview } from './fixtures/verification.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,7 +76,7 @@ test('parallelWorktrees auto-merge computes gitRangeChanges and passes merged di
       }
       if (opts.stage === 'review') {
         reviewPrompt = opts.prompt;
-        return '교차 리뷰: 병합된 변경 모두 이상 없습니다.';
+        return passedReview('merge', '교차 리뷰: a.js와 b.js의 병합된 변경 모두 이상 없습니다.');
       }
       if (opts.stage === 'summary') {
         return JSON.stringify({ message: '작업 취합 완료', brief: { goal: '병렬 작성', done: ['a.js', 'b.js'], next: [], blocked: [] } });
