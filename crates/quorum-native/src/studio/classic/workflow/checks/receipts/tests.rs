@@ -1120,3 +1120,179 @@ async fn only_a_completed_repair_can_grow_both_observed_environments() {
         assert_eq!(accepts_tap(&run, &proofs, &root, &last).await, eligible);
     }
 }
+
+fn chained_repairs(first_pair: [usize; 2]) -> Value {
+    let mut steps = vec![json!({"role":"work","stepId":"B","write":true,"status":"done"})];
+    let mut dependencies = json!(["B"]);
+    let mut pending = Vec::<Value>::new();
+    for (id, sizes) in [
+        ("repair1", first_pair),
+        ("repair2", [4, 6]),
+        ("repair3", [7, 9]),
+    ] {
+        // Each review carries older obligations forward without their stamp.
+        for suite in &mut pending {
+            suite["revision"] = json!("");
+        }
+        for size in sizes {
+            pending.push(json!({"check":"B","command":"npm test",
+                "revision":format!("before-{id}"),"names":format!("total:{size}")}));
+        }
+        steps.push(
+            json!({"role":"work","stepId":id,"write":true,"status":"done",
+            "dependsOn":dependencies,"reviewFeedback":{"pendingVerification":pending}}),
+        );
+        dependencies = json!([id, "B"]);
+    }
+    steps.push(json!({"role":"review","stepId":"review","write":false,
+        "dependsOn":dependencies,"pendingCheckIds":["B"],"pendingVerification":pending}));
+    json!({"id":"run","classic":true,"repaired":true,"repairCount":3,"steps":steps})
+}
+
+fn rerun_repaired_environments(run: &Value, first_rev: &str, rev: &str) -> (ReviewProofs, Value) {
+    let proofs = ReviewProofs::new(run, &run["steps"][4]);
+    let mut first = tap_cases(&["a", "c", "d", "e", "f", "g", "h"], &["b"], &[]);
+    first["environment"] = json!("a".repeat(64));
+    let partial = record(&proofs, "B", "npm test", first_rev, first);
+    assert_eq!(partial["coverage"]["complete"], false);
+    let mut second = tap_cases(&["b", "c", "d", "e", "f", "g", "h", "i", "j"], &["a"], &[]);
+    second["environment"] = json!("b".repeat(64));
+    let last = record(&proofs, "B", "npm test", rev, second);
+    (proofs, last)
+}
+
+#[tokio::test]
+async fn fresh_environments_must_cover_every_revision_in_the_repair_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rev = crate::undo::verification_stamp(&root).await.unwrap();
+    let run = chained_repairs([1, 3]);
+    // The fresh pair (8, 10) grows both environments by 7, 4 and 1 respectively.
+    let (proofs, last) = rerun_repaired_environments(&run, &rev, &rev);
+    assert_eq!(last["coverage"]["remaining"], 0);
+    assert_eq!(last["coverage"]["complete"], true);
+    let mut reply = report();
+    pass(&mut reply, &last);
+    reply["checks"][0]["id"] = json!("repair3");
+    reply["checks"][1]["basis"] = json!("command");
+    reply["checks"][1]["evidence"] = json!("TAP results");
+    let text = reply.to_string();
+    let view = proofs.finish_review(&root, &text, &[]).await.unwrap();
+    assert!(matches!(
+        verified_outcome(&text, &run, 4, &view),
+        ReviewOutcome::Pass
+    ));
+
+    record(&proofs, "B", "npm test", &rev, tap_cases(&[], &[], &["b"]));
+    let failed = proofs.finish_review(&root, &text, &[]).await.unwrap();
+    assert!(failed.missing("B"));
+    assert!(!matches!(
+        verified_outcome(&text, &run, 4, &failed),
+        ReviewOutcome::Pass
+    ));
+}
+
+#[test]
+fn missing_or_unrelated_repair_history_cannot_authorize_growth() {
+    let run = chained_repairs([1, 3]);
+    let mut missing = run.clone();
+    missing["steps"][1]["reviewFeedback"]["pendingVerification"] = json!([]);
+    let mut unrelated = run.clone();
+    unrelated["steps"][2]["dependsOn"] = json!(["B"]);
+    let mut unfinished = run.clone();
+    unfinished["steps"][2]["status"] = json!("waiting");
+    for (reason, run, first_rev) in [
+        ("missing first pair", missing, "now"),
+        ("unrelated first repair", unrelated, "now"),
+        ("unfinished middle repair", unfinished, "now"),
+        ("different gap", chained_repairs([1, 2]), "now"),
+        ("stale first environment", run, "stale"),
+    ] {
+        let (_, last) = rerun_repaired_environments(&run, first_rev, "now");
+        assert_eq!(last["coverage"]["complete"], false, "{reason}");
+        assert!(
+            last["coverage"]["remaining"].as_u64().unwrap() > 0,
+            "{reason}"
+        );
+    }
+}
+
+fn pending_row(check: &str, command: &str, rev: &str, label: &str) -> Value {
+    json!({"command":command, "check":check, "revision":rev, "names":label})
+}
+
+#[test]
+fn carried_obligations_are_unique_without_spending_the_live_limit_on_replays() {
+    let task = json!({"role":"work","stepId":"write","write":true});
+    let mut step = json!({"role":"review","dependsOn":["write"]});
+    let run = json!({"id":"run","classic":true,"steps":[task]});
+    let row = pending_row("write", "npm test", "old", "total:2");
+    step["pendingVerification"] = json!(vec![row; 64]);
+    step["pendingVerification"][1]["revision"] = json!("older");
+    let proofs = ReviewProofs::new(&run, &step);
+    {
+        let view = proofs.state.lock().unwrap();
+        assert!(!view.invalid);
+        assert_eq!(view.pending.len(), 1);
+        assert_eq!(view.pending[0].revision, "");
+    }
+    for skipped in [1, 0] {
+        let mut result = json!({"command":"npm test","ok":true,"exitCode":0});
+        let counts = json!({"passed":2-skipped,"failed":0,"skipped":skipped});
+        proofs
+            .record(
+                primary("write"),
+                Some("new".into()),
+                Some("new".into()),
+                &mut result,
+                json!({"format":"summary","counts":counts}),
+            )
+            .unwrap();
+        let view = proofs.state.lock().unwrap();
+        assert!(!view.invalid);
+        assert_eq!(view.pending.len(), skipped);
+    }
+}
+
+#[test]
+fn different_obligations_and_correction_stamps_remain_distinct() {
+    let rows = [
+        pending_row("a", "npm test", "old", "total:1"),
+        pending_row("a", "npm test", "new", "total:1"),
+        pending_row("a", "npm test", "old", "total:2"),
+        pending_row("a", "node --test", "old", "total:1"),
+        pending_row("b", "npm test", "old", "total:1"),
+        json!({"check":"a","command":"npm test","cwd":"/other","revision":"old","names":"total:1"}),
+    ];
+    let run = json!({"id":"run","classic":true,"steps":[
+        {"role":"work","stepId":"a","write":true},{"role":"work","stepId":"b","write":true}
+    ]});
+    let mut step = json!({"role":"review","dependsOn":["a","b"],"pendingVerification":rows});
+    let next = ReviewProofs::new(&run, &step);
+    assert_eq!(next.state.lock().unwrap().pending.len(), 5);
+    step["reviewCorrection"] = json!({"runId":"run","pending":rows});
+    let correction = ReviewProofs::new(&run, &step);
+    assert_eq!(correction.state.lock().unwrap().pending.len(), 6);
+}
+
+#[test]
+fn prompt_keeps_feedback_and_shows_only_the_current_obligations_once() {
+    let mut run = chained_repairs([1, 3]);
+    run["steps"][3]["reviewFeedback"]["findings"] = json!([{"evidence":"still important"}]);
+    let saved = run.clone();
+    let prompt = review_prompt(&run, &run["steps"][4]);
+    assert_eq!(prompt.matches("\"command\":\"npm test\"").count(), 6);
+    assert!(prompt.contains("still important"));
+    assert_eq!(run, saved);
+}
+
+#[test]
+fn an_overflow_of_distinct_expectations_is_still_rejected() {
+    let mut run = run();
+    let queue: Vec<_> = (0..65)
+        .map(|i| pending_row("B", "npm test", "before", &format!("total:{}", i + 1)))
+        .collect();
+    run["steps"][2]["pendingVerification"] = json!(queue);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    assert!(proofs.state.lock().unwrap().invalid);
+}

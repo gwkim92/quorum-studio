@@ -30,9 +30,33 @@ struct Suite {
 }
 
 impl Suite {
+    // New reviews cannot reuse a prior pass. Collapse identical obligations
+    // only after removing the old checkout stamp. Corrections on the same
+    // attempt keep their original stamps.
+    fn pending(raw: &Value, correcting: bool) -> Option<Vec<Self>> {
+        if raw.as_array()?.len() > 64 {
+            return None;
+        }
+        let mut pending = Vec::new();
+        for row in rows(raw) {
+            let mut item: Self = serde_json::from_value(row.clone()).ok()?;
+            if !correcting {
+                item.revision.clear();
+            }
+            if !pending.contains(&item) {
+                pending.push(item);
+            }
+        }
+        Some(pending)
+    }
+
     fn same_command(&self, other: &Self) -> bool {
         self.check == other.check && self.cwd == other.cwd && self.command == other.command
     }
+}
+
+pub(super) fn prompt_obligations(raw: &Value) -> Value {
+    Suite::pending(raw, false).map_or_else(|| raw.clone(), |items| json!(items))
 }
 
 #[derive(Clone)]
@@ -305,7 +329,6 @@ impl ReviewProofs {
             active: true,
             ..Default::default()
         };
-        view.coverage = coverage::Coverage::for_review(run, step);
         let prior = &step["reviewCorrection"];
         if run["id"].is_string() && prior["runId"] == run["id"] {
             if !prior["fileDigests"].is_null() {
@@ -332,17 +355,10 @@ impl ReviewProofs {
             &step["pendingVerification"]
         };
         if !pending.is_null() {
-            match serde_json::from_value::<Vec<Suite>>(pending.clone()) {
-                Ok(pending)
-                    if pending.len() <= 64 && pending.iter().all(|s| ids.contains(&s.check)) =>
-                {
-                    view.pending = pending;
-                    if !correcting {
-                        // A repair changes the expected revision, never the required cases.
-                        for suite in &mut view.pending {
-                            suite.revision.clear();
-                        }
-                    }
+            match Suite::pending(pending, correcting) {
+                Some(items) if items.iter().all(|s| ids.contains(&s.check)) => {
+                    view.coverage = coverage::Coverage::for_review(run, step, &items);
+                    view.pending = items;
                 }
                 _ => view.invalid = true,
             }
@@ -569,20 +585,32 @@ impl ReviewProofs {
         if failed_execution && view.failures.len() < 64 {
             view.failures.push(suite.clone());
         }
-        if view.receipts.len() + view.pending.len() >= 64 {
-            view.invalid = true;
-        } else if complete {
+        if complete {
             if review_checksum(&suite.command).is_some() {
                 view.bind_file(&suite.cwd, &suite.command, &suite.revision);
             }
             view.pending.retain(|s| !matches(s));
-            view.receipts.push(Receipt {
-                id: id.clone(),
-                suite,
-                recovered,
-                discharged,
-            });
-        } else if !view.pending.contains(&suite) {
+            if view.receipts.len() + view.pending.len() >= 64 {
+                view.invalid = true;
+            } else {
+                view.receipts.push(Receipt {
+                    id: id.clone(),
+                    suite,
+                    recovered,
+                    discharged,
+                });
+            }
+        } else if let Some(existing) = view.pending.iter_mut().find(|s| {
+            s.same_command(&suite)
+                && s.names == suite.names
+                && (s.revision.is_empty() || s.revision == suite.revision)
+        }) {
+            // Replace an inherited obligation with this observation rather
+            // than queuing the exact same test again on every repair.
+            existing.revision = suite.revision;
+        } else if view.receipts.len() + view.pending.len() >= 64 {
+            view.invalid = true;
+        } else {
             view.pending.push(suite);
         }
         let reason = if !stable {
