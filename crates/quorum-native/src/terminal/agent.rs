@@ -11,6 +11,7 @@ use crate::studio::classic::{
     workflow,
 };
 use std::path::Path;
+pub(crate) use test_report::{TEST_REPORT_BYTES, summarize_test_run};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -614,7 +615,10 @@ pub(crate) fn review_test(command: &str) -> bool {
     }
 }
 
-async fn read_bounded(mut stream: impl AsyncRead + Unpin, limit: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_bounded(
+    mut stream: impl AsyncRead + Unpin,
+    limit: usize,
+) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
     let mut buf = [0u8; 4096];
@@ -750,14 +754,14 @@ async fn run_read_only_verify(
         mut guard,
     } = child::spawn_command(cmd, args, cwd).map_err(|_| "CLI_START")?;
     drop(stdin);
-    let parse_tests = test.is_some();
-    let limit = if parse_tests {
-        2 * 1024 * 1024
+    let inspect = matches!(check, Check::Command(_)) && tool != "git";
+    let limit = if inspect {
+        TEST_REPORT_BYTES
     } else {
         OUTPUT_BYTES
     };
     let out_task = tokio::spawn(read_bounded(stdout, limit));
-    let err_task = tokio::spawn(read_bounded(stderr, OUTPUT_BYTES));
+    let err_task = tokio::spawn(read_bounded(stderr, limit));
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => Err("STOPPED"),
@@ -783,21 +787,15 @@ async fn run_read_only_verify(
     let outcome = outcome?;
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
-    let report = parse_tests.then(|| {
-        let raw = String::from_utf8_lossy(&stdout_bytes);
-        if out_cut || err_cut {
-            return json!({"format":"incomplete"});
-        }
-        test_report::parse(&raw).unwrap_or_else(|| {
-            if test_report::looks_like_report(&raw) {
-                json!({"format":"incomplete"})
-            } else {
-                Value::Null
-            }
-        })
-    });
+    let report = if inspect {
+        test_report::review_report(command, &stdout_bytes, &stderr_bytes, out_cut || err_cut)
+    } else {
+        None
+    };
     let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
+    let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
     stdout_bytes.truncate(OUTPUT_BYTES);
+    stderr_bytes.truncate(OUTPUT_BYTES);
     let (stdout, stderr) = match check {
         Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
         Check::ListFiles(_) => (
@@ -1259,6 +1257,63 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn review_distinguishes_capture_limits_from_the_public_output_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (_sender, stop) = watch::channel(false);
+        let run = TestRun { database: None };
+        let execute = |command: &'static str| {
+            assert!(review_test(command));
+            let argv = command
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect();
+            run_read_only_verify(
+                &root,
+                command,
+                Check::Command(argv),
+                stop.clone(),
+                15,
+                Some(&run),
+            )
+        };
+        let file = root.join("review.test.mjs");
+        std::fs::write(
+            &file,
+            r#"import { test } from 'node:test';
+               test('first', () => console.log('build log\n'.repeat(7000)));
+               test.skip('second', () => {});"#,
+        )
+        .unwrap();
+        let result = execute("node --test review.test.mjs").await.unwrap();
+        assert_eq!(result["exitCode"], 0);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(
+            result["_testExecution"],
+            json!({
+                "format":"tap", "passed":["first"], "skipped":["second"], "failed":[]
+            })
+        );
+
+        let opaque = execute("node --test --test-reporter=dot review.test.mjs")
+            .await
+            .unwrap();
+        assert_eq!(opaque["exitCode"], 0);
+        assert_eq!(opaque["_testExecution"]["format"], "incomplete");
+
+        std::fs::write(
+            &file,
+            "import { test } from 'node:test'; test('third', () => { throw Error('failed'); });",
+        )
+        .unwrap();
+        let failed = execute("node --test review.test.mjs").await.unwrap();
+        assert_eq!(failed["ok"], false);
+        assert_ne!(failed["exitCode"], 0);
+        assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
+    }
+
     #[test]
     fn command_scope_and_probe_boundaries() {
         assert!(automatic("cargo test", false));

@@ -10,6 +10,7 @@ import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { projectMediaFile } from '../public/markdown-text.js';
 import { portableProject } from '../public/project-board.js';
+import { passedVerification } from './fixtures/verification.js';
 
 async function fixture(t, messages = []) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'quorum-project-integration-')));
@@ -30,7 +31,7 @@ if (process.argv.includes('--version')) { console.log('2.1.327'); process.exit(0
 if (process.argv.includes('auth')) { console.log('{"loggedIn":true}'); process.exit(0); }
 if (process.argv.includes('obsolete-session')) process.exit(1);
 console.log(JSON.stringify({type:'system',subtype:'init',session_id:'fresh-session',model:'fixture-v2'}));
-console.log(JSON.stringify({type:'result',session_id:'fresh-session',result:'proof.txt 내용과 수치 검토 완료\\nVERIFY_VERDICT PASS\\nHABLYU_RESULT done'}));
+console.log(JSON.stringify({type:'result',session_id:'fresh-session',result:${JSON.stringify(passedVerification('proof', 'proof.txt 내용과 수치 검토 완료'))}}));
 `, { mode: 0o700 });
   const room = id => ({ id, name: id, workspace, sessions: {}, enabledAgents: ['claude'], coordinator: 'claude',
     messages: [], tasks: [], run: null, autoReview: false, autoSessionMemory: true });

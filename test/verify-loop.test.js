@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { passedReview } from './fixtures/verification.js';
 import { createCollaboration } from '../lib/collaboration.js';
 import { createComputerUseService } from '../lib/computer-use.js';
 import { pickCrossReviewer, runVerifyLoop, validateVerifyCommand } from '../lib/verify-loop.js';
@@ -92,7 +93,7 @@ test('createCollaboration runs auto verify + self-heal + cross-review and passes
     shell: { open: async () => ({ mcp: { command: 'node', args: [], env: { QUORUM_SHELL_URL: 'y' } }, async close() {} }) },
     provider: async (agent, opts) => {
       providerCalls.push({ agent, stage: opts.stage, writable: opts.writable, hasBrowser: Boolean(opts.browser), hasShell: Boolean(opts.shell) });
-      if (opts.stage === 'review') return '검토 결과: 문제 없음';
+      if (opts.stage === 'review') return passedReview('review', '검토 결과: 문제 없음');
       return '수정 완료\nHABLYU_RESULT done';
     },
   });

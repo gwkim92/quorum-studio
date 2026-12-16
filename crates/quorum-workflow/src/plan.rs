@@ -194,13 +194,6 @@ pub(crate) fn complete(mut input: Value) -> Decision {
         .iter()
         .flat_map(|s| s.depends_on.iter().cloned())
         .collect();
-    if !legacy && !command && rows.len() > 1 && input["inferLastVerify"] == true {
-        let last = rows.last_mut().ok_or("missing last step")?;
-        if last.phase.as_deref().unwrap_or_default().is_empty() && !required.contains(&last.step_id)
-        {
-            last.phase = Some("verify".into());
-        }
-    }
     if legacy {
         for step in &mut rows {
             step.step_id.clone_from(&step.agent);
@@ -415,17 +408,28 @@ mod tests {
     }
 
     #[test]
-    fn terminal_check_preserves_transitive_coverage_and_inferred_phase() {
+    fn terminal_check_preserves_transitive_coverage_and_explicit_phase() {
         let rows = complete(json!({"steps":[
             {"stepId":"a"}, {"stepId":"b","dependsOn":["a"]}, {"stepId":"c"},
             {"stepId":"early","phase":"verify","dependsOn":["c"]},
-            {"stepId":"last","dependsOn":["b"]},
-        ],"inferLastVerify":true}))
+            {"stepId":"last","phase":"verify","dependsOn":["b"]},
+        ]}))
         .unwrap();
         assert_eq!(rows[3]["dependsOn"], json!(["c"]));
         assert_eq!(rows[4]["dependsOn"], json!(["b", "c"]));
         assert_eq!(rows[4]["phase"], "verify");
         assert_eq!(complete(json!({"steps":rows})).unwrap(), rows);
+    }
+
+    #[test]
+    fn missing_phase_does_not_replace_a_final_check() {
+        let rows = complete(json!({"steps":[
+            {"stepId":"a","agent":"a"}, {"stepId":"b","agent":"b","dependsOn":["a"]},
+        ]}))
+        .unwrap();
+        assert!(rows[1].get("phase").is_none());
+        assert_eq!(rows[2]["phase"], "verify");
+        assert_eq!(rows[2]["dependsOn"], json!(["a", "b"]));
     }
 
     #[test]

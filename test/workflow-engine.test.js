@@ -13,6 +13,7 @@ import { projectHandoffPrompt, recordWorkflowHandoff } from '../lib/project-memo
 import { removeTaskWorktree } from '../lib/git-checkpoints.js';
 import { parallelWave } from '../lib/workflow-execution.js';
 import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
+import { failedReport, passedReport, passedVerification } from './fixtures/verification.js';
 
 const step = (id, agent = 'codex', dependsOn = [], phase = 'implement') =>
   ({ stepId: id, title: id, instruction: id, agent, dependsOn, phase });
@@ -47,8 +48,8 @@ async function setup(t, work, settings = {}, extra = {}) {
     for (let n = 0; app.isActive(room.id) && n < 1200; n++) await wait(10);
     assert.equal(app.isActive(room.id), false);
   }
-  return { room, app, calls, git, workspace, base, store, settle, async run(selection) {
-    app.start(room, { mode: 'work', text: '기능 구현 후 검증해 줘', selection });
+  return { room, app, calls, git, workspace, base, store, settle, async run(selection, options = {}) {
+    app.start(room, { mode: 'work', text: '기능 구현 후 검증해 줘', selection, ...options });
     await settle();
   } };
 }
@@ -90,12 +91,12 @@ test('첫 응답 정체는 같은 단계 한 번만 재연결하며 내부 계�
     opts.onPlan([{ title: '내부 검토', status: 'done' }]);
     return '권한 필요\nHABLYU_RESULT blocked external';
   }, {}, { hangWatchdog });
-  await ctx.run([step('a'), step('b', 'codex', ['a'])]);
+  await ctx.run([step('a'), step('b', 'codex', ['a'])], { requestedMode: 'auto', text: '배포해' });
   assert.equal(ctx.calls.length, 2);
   assert.equal(ctx.calls[1].session, 'session-A');
   assert.equal(ctx.room.tasks[0].recoveries, 1);
   assert.equal(ctx.room.tasks[0].agentPlan[0].status, 'done');
-  assert.deepEqual(ctx.room.tasks.map(t => t.status), ['blocked', 'blocked']);
+  assert.deepEqual(ctx.room.tasks.map(t => t.status), ['blocked', 'blocked', 'blocked']);
   assert.equal(hangWatchdog.stats().activeTurns, 0);
 });
 
@@ -109,7 +110,7 @@ test('반복 무응답도 무한 재시도하지 않으며 실행 중 명령과 
     hangWatchdog.sweep();
     opts.signal.throwIfAborted();
   }, {}, { hangWatchdog });
-  await ctx.run([step('a'), step('b'), step('c')]);
+  await ctx.run([step('a'), step('b'), step('c')], { requestedMode: 'auto' });
   assert.equal(ctx.calls.length, 4);
   assert.equal(ctx.room.tasks[0].status, 'error');
   assert.equal(ctx.room.tasks[1].status, 'done');
@@ -118,8 +119,8 @@ test('반복 무응답도 무한 재시도하지 않으며 실행 중 명령과 
 
 test('검증 FIX는 해당 선행 구현만 한 번 수정하고 재검증이 통과한 뒤 다음 단계를 연다', async t => {
   const ctx = await setup(t, (id, opts, index) => {
-    if (index === 2) return '계산 오류\nVERIFY_VERDICT FIX\nHABLYU_RESULT done';
-    if (index === 4) return '테스트 5개 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (index === 2) return failedReport('check', '계산 오류') + '\nHABLYU_RESULT done';
+    if (index === 4) return passedVerification('calculation', '테스트 5개 통과');
   });
   await ctx.run([step('a'), step('b', 'claude', ['a'], 'verify'), step('c', 'codex', ['b'])]);
   assert.deepEqual(ctx.calls.map(c => c.id), ['codex', 'claude', 'codex', 'claude', 'codex']);
@@ -128,7 +129,7 @@ test('검증 FIX는 해당 선행 구현만 한 번 수정하고 재검증이 �
 });
 
 test('검증이 다시 실패하면 수정 반복 없이 후속 단계를 보류한다', async t => {
-  const ctx = await setup(t, id => id === 'claude' ? '잘못된 경로\nVERIFY_VERDICT FIX\nHABLYU_RESULT blocked tool' : done);
+  const ctx = await setup(t, id => id === 'claude' ? failedReport('check', '잘못된 경로') + '\nHABLYU_RESULT blocked tool' : done);
   await ctx.run([step('a'), step('b', 'claude', ['a'], 'verify'), step('c', 'codex', ['b'])]);
   assert.equal(ctx.calls.length, 4);
   assert.deepEqual(ctx.room.tasks.map(t => t.status), ['done', 'blocked', 'blocked']);
@@ -166,7 +167,7 @@ for (const conflict of [false, true]) test('실제 Git 격리 병렬 실행 · '
   let active = 0;
   let simultaneous = 0;
   const ctx = await setup(t, async (agent, opts) => {
-    if (opts.cwd === ctx.workspace) return '통합 파일 2개 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (opts.cwd === ctx.workspace) return passedVerification('merge', '통합 파일 2개 확인');
     active++;
     simultaneous = Math.max(active, simultaneous);
     await wait(50);
@@ -215,24 +216,40 @@ test('프로젝트 인수인계는 같은 경로에서만 복원되고 비밀 �
   assert.equal(prompt(), '');
 });
 
+test('작업 폴더 전용이 아니면 첫 응답이 늦어도 자동 재연결하지 않는다', async t => {
+  let now = 0;
+  const hangWatchdog = createHangWatchdog({ now: () => now, checkIntervalMs: 0, stallAfterMs: 10 });
+  const ctx = await setup(t, (id, opts) => {
+    assert.equal(opts.workspaceOnly, false);
+    now += 15;
+    hangWatchdog.sweep();
+    opts.signal.throwIfAborted();
+  }, { fullAccess: true }, { hangWatchdog });
+  await ctx.run([step('a')]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.room.tasks[0].recoveries, undefined);
+});
+
 test('첫 응답 일부 또는 도구 실행 신호를 받은 뒤 모델 대기 상태로 바뀌어도 다시 실행하지 않는다', async t => {
   let now = 0;
   const hangWatchdog = createHangWatchdog({ now: () => now, checkIntervalMs: 0, stallAfterMs: 10 });
   const ctx = await setup(t, (id, opts, index) => {
     if (index === 1) opts.onText('구현 중');
-    else opts.onActivity('executing');
+    else if (index === 2) opts.onActivity('executing');
+    else if (index === 3) opts.onCommandResult({ ok: true, exitCode: 0 }, 'shell');
+    else return passedVerification('check', '작업 확인');
     opts.onActivity('waiting');
     now += 15;
     hangWatchdog.sweep();
     opts.signal.throwIfAborted();
   }, {}, { hangWatchdog });
-  await ctx.run([step('a'), step('b')]);
-  assert.equal(ctx.calls.length, 2);
+  await ctx.run([step('a'), step('b'), step('c')], { requestedMode: 'auto' });
+  assert.equal(ctx.calls.length, 4);
   assert.equal(ctx.room.run.status, 'done');
 });
 
 test('검증에서 외부 조건을 보고하면 수정 턴을 실행하지 않는다', async t => {
-  const ctx = await setup(t, id => id === 'claude' ? '계정 필요\nVERIFY_VERDICT FIX\nHABLYU_RESULT blocked external' : done);
+  const ctx = await setup(t, id => id === 'claude' ? failedReport('check', '계정 필요') + '\nHABLYU_RESULT blocked external' : done);
   await ctx.run([step('a'), step('v', 'claude', ['a'], 'verify'), step('b', 'codex', ['v'])]);
   assert.equal(ctx.calls.length, 2);
   assert.equal(ctx.room.tasks[1].blockedReason, 'external');
@@ -263,7 +280,7 @@ test('격리 사본을 만들 수 없는 프로젝트는 같은 순서로 안전
 
 test('첫 검증에서 수정한 뒤 근거 없이 완료만 보고하면 후속 단계를 실행하지 않는다', async t => {
   const ctx = await setup(t, (id, opts, index) => {
-    if (index === 2) return '오류 발견\nVERIFY_VERDICT FIX\nHABLYU_RESULT done';
+    if (index === 2) return failedReport('check', '오류 발견') + '\nHABLYU_RESULT done';
     if (index === 4) return '완료\nHABLYU_RESULT done';
   });
   await ctx.run([step('a'), step('v', 'claude', ['a'], 'verify'), step('b', 'codex', ['v'])]);
@@ -273,7 +290,7 @@ test('첫 검증에서 수정한 뒤 근거 없이 완료만 보고하면 후속
 });
 
 test('검증 결과가 불명확하면 첫 실행과 재시도, 수동 완료 모두 후속 단계를 열지 않는다', async t => {
-  const responses = ['테스트를 실행하지 못했습니다.', '완료\nVERIFY_VERDICT PASS', '검사 2건 성공\nVERIFY_VERDICT PASS'];
+  const responses = ['테스트를 실행하지 못했습니다.', '완료\nVERIFY_VERDICT PASS', passedReport('retry', '검사 2건 성공')];
   const ctx = await setup(t, id => id === 'claude' ? responses.shift() + '\nHABLYU_RESULT done' : done);
   await ctx.run([step('a'), step('v', 'claude', ['a'], 'verify'), step('b', 'codex', ['v'])]);
   const check = ctx.room.tasks[1];
@@ -294,8 +311,8 @@ test('수정 이후 같은 구현을 의존하는 검사만 다시 하고 다른
   const ctx = await setup(t, (id, opts) => {
     const title = /배정된 작업은 "([^"]+)"/u.exec(opts.prompt)?.[1] || 'repair';
     order.push(title);
-    if (title === 'v2' && !order.includes('repair')) return '계산 오류\nVERIFY_VERDICT FIX\nHABLYU_RESULT done';
-    if (title.startsWith('v')) return '검사 3개 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (title === 'v2' && !order.includes('repair')) return failedReport('check', '계산 오류') + '\nHABLYU_RESULT done';
+    if (title.startsWith('v')) return passedVerification(title, '검사 3개 통과');
     return done;
   });
   await ctx.run([step('a'), step('b'), step('v0','claude',['b'],'verify'), step('v1','claude',['a'],'verify'),
@@ -307,7 +324,7 @@ test('수정 이후 같은 구현을 의존하는 검사만 다시 하고 다른
 test('명령 실패를 수정한 뒤 이전 통과 기록을 다시 확인하고 검증이 실패하면 중단한다', async t => {
   let checks = 0;
   const ctx = await setup(t, id => id === 'claude' ?
-    ++checks === 1 ? '검사 4개 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done' : done : done,
+    ++checks === 1 ? passedVerification('initial', '검사 4개 통과') : done : done,
     { verifyCommand: 'npm test' }, { verifyRunner: async () => ({ok: false, exitCode: 1}) });
   await ctx.run([step('a'), step('v','claude',['a'],'verify')]);
   assert.equal(checks, 2);
@@ -358,7 +375,7 @@ test('MCP의 검증 판정을 보존하고 최종 응답과 서로 다른 판정
   } };
   const ctx = await setup(t, id => {
     if (id !== 'claude') return done;
-    report = {status: 'done', visible: '실행 검사 6건 통과\nVERIFY_VERDICT PASS'};
+    report = {status: 'done', visible: passedReport('run', '실행 검사 6건 통과')};
     return '확인했습니다.';
   }, {}, {protocol});
   await ctx.run([step('a'),step('v','claude',['a'],'verify')]);
@@ -366,8 +383,8 @@ test('MCP의 검증 판정을 보존하고 최종 응답과 서로 다른 판정
   assert.match(ctx.room.tasks[1].messages.at(-1).text, /6건/);
   const conflict = await setup(t, id => {
     if (id !== 'claude') return done;
-    report = {status: 'done', visible: '버그 발견\nVERIFY_VERDICT FIX'};
-    return '실행 검사 6건 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    report = {status: 'done', visible: failedReport('run', '버그 발견')};
+    return passedVerification('run', '실행 검사 6건 통과');
   }, {}, {protocol});
   await conflict.run([step('a'),step('v','claude',['a'],'verify')]);
   assert.equal(conflict.room.tasks[1].status, 'unverified');
@@ -696,4 +713,50 @@ test('직접 요청을 시작하면 같은 세션의 후속 예약을 함께 취
   await queue.tick();
   assert.equal(room.followup.status, 'cancelled');
   assert.equal(calls.length, 0);
+});
+
+test('필수 명령이 스킵되면 수정 권한을 주지 않고 같은 검증만 재개한다', async t => {
+  let skipped = true;
+  const ctx = await setup(t, null, { verifyCommand: 'npm test', outputFiles: ['proof.txt'] }, {
+    verifyRunner: async () => ({ ok: true, exitCode: 0, skipped }),
+  });
+  await writeFile(join(ctx.workspace, 'proof.txt'), 'verified');
+  await ctx.run([step('implementation')]);
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.room.run.status, 'partial');
+  assert.equal(ctx.room.run.verification.status, 'not_run');
+  const gate = ctx.room.tasks.at(-1);
+  assert.equal(gate.status, 'blocked');
+  skipped = false;
+  ctx.app.retryTask(ctx.room, gate.id);
+  await ctx.settle();
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.room.run.status, 'done');
+  assert.equal(ctx.room.run.verification.status, 'passed');
+});
+
+test('실제 명령 실패는 성공 보고보다 우선하며 통과하지 못한 단계는 후속 작업을 열지 않는다', async t => {
+  const ctx = await setup(t, (agent, opts) => {
+    if (opts.taskPhase !== 'verify') return done;
+    opts.onCommandResult({ ok: false, exitCode: 2 }, 'run', 'npm test');
+    return passedVerification('check', '검사 결과 확인');
+  });
+  await ctx.run([step('a'), step('check', 'claude', ['a'], 'verify'), step('next', 'codex', ['check'])]);
+  assert.deepEqual(ctx.room.tasks.map(t => t.status), ['done', 'unverified', 'blocked']);
+  assert.equal(ctx.calls.length, 2);
+});
+
+test('근거 없는 FIX와 두 보고 채널의 충돌은 구현 수정 권한을 주지 않는다', async t => {
+  for (const withTool of [false, true]) {
+    let report;
+    const ctx = await setup(t, (agent, opts) => {
+      if (opts.taskPhase !== 'verify') return done;
+      if (!withTool) return 'fix it\nVERIFY_VERDICT FIX\nHABLYU_RESULT done';
+      report = { status: 'done', visible: failedReport('check', 'A') };
+      return failedReport('check', 'B') + '\nHABLYU_RESULT blocked external';
+    }, {}, { protocol: { open({ tools }) { return { tools, snapshot: () => ({ result: report }), close() {} }; } } });
+    await ctx.run([step('a'), step('check', 'claude', ['a'], 'verify'), step('next', 'codex', ['check'])]);
+    assert.deepEqual(ctx.room.tasks.map(t => t.status), ['done', withTool ? 'blocked' : 'unverified', 'blocked']);
+    assert.equal(ctx.calls.length, 2);
+  }
 });

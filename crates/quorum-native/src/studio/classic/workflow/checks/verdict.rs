@@ -25,11 +25,24 @@ struct Finding {
     evidence: String,
 }
 
+// A file or design inspection is the reviewer's own assessment. An executed
+// check is a claim about a host event and needs a matching live receipt.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Basis {
+    Inspection,
+    Command,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Check {
     pub(super) id: String,
     pub(super) status: String,
+    // Older structured reviews did not label inspections. They can never
+    // satisfy an outstanding command or substitute for the project gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<Basis>,
     #[serde(
         default,
         rename = "recheckCommand",
@@ -95,6 +108,7 @@ impl ReviewSpec {
         let check = reply::object(json!({
             "id":{"type":"string","enum":self.ids},
             "status":{"type":"string","enum":["passed","failed","not_run"]},
+            "basis":{"type":"string","enum":["inspection","command"]},
             "evidence":string, "verificationId":string,"recheckCommand":string
         }));
         let finding = reply::object(json!({
@@ -124,8 +138,9 @@ pub(crate) fn review_prompt(run: &Value, step: &Value) -> String {
 검토 결과는 message, verdict, checks, findings 네 필드만 포함한 JSON 객체 한 개로 반환하세요. 다음은 호스트가 정한 필수 검사 ID와 현재 검토 범위입니다.
 {required}
 이번 단계에 요구된 결과와 필수 검증을 기준으로 판정하세요. 조사·보고 단계라면 조사와 보고의 완료 여부를 확인하세요. 이번 단계에 포함되지 않은 배포·외부 변경 등 후속 작업은 실행하지 마세요. 후속 작업만 남았다면 이를 이유로 BLOCKED로 판정하지 마세요.
-message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, evidence, verificationId, recheckCommand가 필요합니다. not_run이면 recheckCommand에 프로젝트에서 확인한 실제 검증 명령을 기입하세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
-status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 파일·줄 번호와 통과한 명령·테스트 결과만 적으세요. 범위 밖 후속 작업의 미실행 사실과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
+message에는 요약을 적고 checks 배열에는 requiredCheckIds의 각 ID에 해당하는 객체를 한 개씩 넣으세요. 각 항목에는 id, status, basis, evidence, verificationId, recheckCommand가 필요합니다. not_run이면 recheckCommand에 프로젝트에서 확인한 실제 검증 명령을 기입하세요. 명령으로 확인할 수 없거나 이미 통과했으면 빈 문자열입니다. 이 필드만으로 명령이 실행되지 않습니다. 빌드·정적 검사·파일 해시도 재검증할 때는 quorum_run_command에 checkId를 지정하세요. quorum_run_command로 테스트를 실행했다면 해당 ID의 마지막 완전한 통과 결과(verification.complete=true)에 있는 verification.id를 verificationId에 그대로 넣으세요. 그 외에는 빈 문자열입니다. 이전 호출의 ID를 재사용하지 마세요. 건너뛴 항목은 실제 통과를 확인할 때까지 not_run입니다. 별도로 통과한 검사는 passed로 기록하고 이전 시도의 경과는 message에 적으세요.
+각 항목에 basis도 넣으세요. 직접 파일·설계·산출물을 검토했다면 inspection입니다. 필수 명령이나 테스트를 검증한다면 command이고, 통과에는 이번 checkId로 발급된 verification.complete=true의 verificationId가 필요합니다. 실행할 수 없는 검사를 inspection으로 대신하지 마세요. 이번에 실행한 필수 검사 중 하나라도 미완료이면 그 상태를 그대로 보고하세요.
+checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요. 조건 설명, 범위 밖 후속 작업과 필요한 승인, 이번 변경과 무관한 기존 실패는 message 본문에 분리해 적으세요.
 필수 검사가 통과하지 못했다면 status를 failed 또는 not_run으로 표시하세요. 직접 확인한 실패에는 failed와 실패 위치·관찰 결과를, 실행하지 못한 검사에는 not_run과 그 이유를 적으세요. 미실행 자체를 결함으로 기록하지 마세요.
 승인된 변경을 통합해 검토하면서 새로 확인한 결함은 findings 배열에 한 건씩 기록하세요. 각 항목은 scope에 위 findingScope 값을 그대로 넣고 evidence에 파일·위치, 재현 조건, 실제 문제를 구체적으로 적으세요. 이전 수정이 통과했다면 해당 check는 passed로 유지하세요. 새 결함이 없으면 findings는 빈 배열입니다.
 필수 검사가 모두 통과하고 결함이 없을 때만 PASS입니다. 승인 범위 안에서 수정할 failed 항목이나 findings의 구체적인 결함이 있으면 다른 검사에 not_run이 있어도 FIX입니다. 미실행 항목은 not_run으로 남겨 다음 검토에서 다시 확인하세요. 수정할 결함 없이 미실행 검사만 남았거나 이번 단계의 필수 작업 자체에 추가 승인이 필요하면 BLOCKED입니다. 필수 작업을 수행하지 못한 항목은 반드시 not_run으로 표시하세요. 호스트가 승인한 검증 명령의 결과를 대신 보고하거나 변경하지 마세요."#
@@ -145,6 +160,8 @@ status가 passed인 항목의 checks[].evidence에는 직접 확인한 로컬 �
     if correction.is_object() && correction["runId"] == run["id"] {
         if correction["issue"] == "recheck" {
             prompt.push_str("\n직전 보고에서 미완료된 checkIds만 읽기 전용으로 다시 검증하세요. pending에 기록된 각 command는 같은 checkId와 동일한 명령으로 직접 실행하세요. 해당 목록이 비어 있으면 프로젝트의 테스트 설정에서 해당 항목을 검증할 명령을 확인하세요. 필요한 전제 조건을 확인하고, 임시 PostgreSQL은 testDatabase로 요청할 수 있습니다. 코드 수정이나 외부 작업을 하지 마세요. 재검증한 각 항목은 이번 호출에서 받은 verification.complete=true인 결과의 verification.id를 제출해야 통과합니다. 나머지 항목은 기존 통과 근거를 그대로 유지하고 verificationId는 비워 두세요. 실행 불가 또는 미통과 시 실제 상태와 구체적인 원인을 남기세요.");
+        } else if correction["issue"] == "insufficient_evidence" {
+            prompt.push_str("\ncheckIds에 표시된 명령의 실행 기록을 확인할 수 없습니다. 해당 ID로 허용된 검사를 다시 실행하고 이번에 발급된 완전한 verificationId를 제출하세요. 실행하지 못했다면 not_run으로 보고하세요. 이전 실행의 ID나 설명만으로는 통과할 수 없습니다.");
         } else if correction["issue"] == SCOPE_BLOCK {
             prompt.push_str(
                 "\n직전 보고는 모든 검사가 passed이고 findings가 비어 있지만 판정은 BLOCKED입니다. 읽기 전용으로 이번 단계의 완료 조건과 근거를 다시 대조하세요. 범위 밖 후속 작업만 남고 필수 검증을 모두 확인했다면 근거와 함께 PASS를 명시하세요. 실제로 실패한 항목은 failed, 수행하지 못한 필수 항목은 not_run으로 정정하고 BLOCKED를 유지하세요.",
@@ -233,6 +250,24 @@ impl ReviewSpec {
         let mut bad_evidence = vec![];
         let mut recheck = vec![];
         let mut recovered = vec![];
+        // Missing inputs, denials and incomplete reports do not prove a
+        // defect. Only an observed failure can authorize a command-based fix.
+        if proofs.active {
+            for check in &mut report.checks {
+                if check.status == "failed"
+                    && (check.basis == Some(Basis::Command) || proofs.missing(&check.id))
+                    && !proofs.failed(&check.id)
+                {
+                    check.status = "not_run".into();
+                }
+            }
+        } else if report
+            .checks
+            .iter()
+            .any(|c| c.basis == Some(Basis::Command) && c.status == "failed")
+        {
+            return Blocked;
+        }
         let pending = proofs.obligations(&report.checks);
         for check in &report.checks {
             if !self.ids.contains(&check.id)
@@ -255,7 +290,9 @@ impl ReviewSpec {
                         .find(|c| c["id"] == check.id);
                     if !must_prove
                         && old.is_some_and(|c| {
-                            c["status"] != "passed" || c["evidence"] != check.evidence
+                            c["status"] != "passed"
+                                || c["evidence"] != check.evidence
+                                || c["basis"] != json!(check.basis)
                         })
                     {
                         return Invalid;
@@ -272,13 +309,13 @@ impl ReviewSpec {
                     if proofs.missing(&check.id) {
                         recheck.push(&check.id);
                     }
-                    if (!receipt.is_empty() || must_prove)
+                    // Never infer whether a command ran from a sentence.
+                    // Host failures are tracked even when no ID is cited.
+                    let command_claim = (check.basis == Some(Basis::Command)
+                        || !check.recheck_command.is_empty())
+                        && old.is_none();
+                    if (!receipt.is_empty() || must_prove || command_claim)
                         && !proofs.confirms(&check.id, receipt, false)
-                        || !(super::super::verification::valid_pass_evidence(&check.evidence)
-                            || covered
-                                && super::super::verification::valid_rechecked_evidence(
-                                    &check.evidence,
-                                ))
                     {
                         bad_evidence.push(&check.id);
                     }
@@ -306,8 +343,7 @@ impl ReviewSpec {
                 "pending":pending,"revision":key,"recovered":recovered}));
         }
         if !recheck.is_empty() && report.verdict == "FIX" && defects && proofs.active {
-            let mut remaining = rows(&pending).to_vec();
-            remaining.retain(|s| recheck.iter().any(|id| s["check"] == **id));
+            let remaining = rows(&pending).to_vec();
             if !remaining.is_empty() && bad_evidence.iter().all(|id| recheck.contains(id)) {
                 let missing: Vec<_> = recheck.into_iter().cloned().collect();
                 for item in &mut report.checks {
@@ -329,14 +365,23 @@ impl ReviewSpec {
             "FIX" if !defects => "missing_defect",
             "PASS" | "FIX" if !bad_evidence.is_empty() => "insufficient_evidence",
             "PASS" => return Pass,
-            "FIX" if incomplete => return Partial(json!(report)),
-            "FIX" => return Fix(json!(report)),
+            "FIX" => {
+                let mut result = json!(report);
+                if !rows(&pending).is_empty() {
+                    result["pendingVerification"] = pending;
+                }
+                return if incomplete {
+                    Partial(result)
+                } else {
+                    Fix(result)
+                };
+            }
             "BLOCKED" if incomplete && defects => "mixed_block",
             "BLOCKED" if self.read_only && !incomplete && !defects => SCOPE_BLOCK,
             "BLOCKED" => return Blocked,
             _ => return Invalid,
         };
-        Correct(json!({"issue":issue,"checkIds":bad_evidence,"report":report}))
+        Correct(json!({"issue":issue,"checkIds":bad_evidence,"report":report,"pending":pending}))
     }
 }
 
@@ -363,8 +408,7 @@ pub(crate) fn verified_outcome(
                     || result["runId"] != run["id"]
                     || result["stepId"] != step["stepId"]
                     || result["command"] != run["verifyCommand"]
-                    || result["ok"] != true
-                    || result["exitCode"] != 0)
+                    || verification_status(result) != Some("passed"))
         {
             return ReviewOutcome::Blocked;
         }
@@ -410,7 +454,14 @@ pub(crate) fn verified_outcome(
             _ => ReviewOutcome::Blocked,
         };
     }
-    let mut outcome = spec.evaluate(report, proofs, &Value::Null);
+    // A fresh receipt is still required after an invalid one. Dropping the
+    // ID or relabelling the check as an inspection cannot clear that debt.
+    let retry = correction["runId"] == run["id"] && correction["issue"] == "insufficient_evidence";
+    let mut outcome = spec.evaluate(
+        report,
+        proofs,
+        if retry { correction } else { &Value::Null },
+    );
     if let ReviewOutcome::Correct(detail) = &mut outcome {
         if !proofs.files.is_empty() {
             detail["fileDigests"] = json!(proofs.files);

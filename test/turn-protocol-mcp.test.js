@@ -11,6 +11,7 @@ import { claudeArgs, isCaptureCall, withCaptureServer } from '../lib/providers.j
 import { createCollaboration, checkDecision, sanitizeVisibleReply, stripInternalTags, unwrapProtocolJson } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
 import { captureScript } from '../lib/screen-capture.js';
+import { passedResult } from './fixtures/verification.js';
 
 const until = async (fn, ms = 5000) => {
   const start = Date.now();
@@ -201,8 +202,7 @@ test('createCollaboration completes decide -> work -> brief via MCP protocol too
       await post({
         tool: 'quorum_report_result',
         args: {
-          status: 'done',
-          message: opts.taskPhase === 'verify' ? '로그인 회귀 테스트 2건 통과\nVERIFY_VERDICT PASS' : '테스트 수정 완료',
+          ...(opts.taskPhase === 'verify' ? passedResult('login', '로그인 회귀 테스트 2건 통과') : { status: 'done', message: '테스트 수정 완료' }),
           brief: { goal: '테스트 수정', done: ['수정 및 통과'], next: [] },
         },
       });
@@ -348,8 +348,7 @@ test('MCP 프로토콜 도구와 outputSchema JSON 응답이 겹쳐도 원본 JS
       await post({
         tool: 'quorum_report_result',
         args: {
-          status: 'done',
-          message: opts.taskPhase === 'verify' ? 'Sandbox 응답 코드 200 확인\nVERIFY_VERDICT PASS' : '짧은 요약',
+          ...(opts.taskPhase === 'verify' ? passedResult('sandbox', 'Sandbox 응답 코드 200 확인') : { status: 'done', message: '짧은 요약' }),
           brief: { goal: '검증', done: ['검증 완료'], next: [] },
         },
       });
@@ -520,7 +519,7 @@ test('quorum_save_memory rejects secrets and shares auto-updated session memory 
       if (opts.stage === 'summary') return JSON.stringify({ message: '전체 요약 완료' });
       if (opts.taskPhase === 'verify') {
         assert.match(opts.prompt, /API 응답은 항상 한국어 UTC ISO 형식으로 통일/);
-        return JSON.stringify({ message: '공용 세션 메모리의 API 응답 규칙 일치\nVERIFY_VERDICT PASS', status: 'done' });
+        return JSON.stringify(passedResult('memory', '공용 세션 메모리의 API 응답 규칙 일치'));
       }
       return JSON.stringify({ message: `${agent} 확인 완료`, status: 'done' });
     },

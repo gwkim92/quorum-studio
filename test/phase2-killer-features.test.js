@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { failedReport, passedReport } from './fixtures/verification.js';
 import { createCollaboration } from '../lib/collaboration.js';
+import { executeHealCiRun } from '../lib/collab-autopilot.js';
 import { saveProjectRule } from '../lib/project-memory.js';
 import { composerCommands } from '../public/composer-extras.js';
 import { builtInAutopilotCommands, fetchLatestFailedCiLog, matchAutopilotSlash, parseShipReviewVerdict } from '../lib/ship-pipeline.js';
@@ -72,12 +74,15 @@ test('matchAutopilotSlash and parseShipReviewVerdict handle /ship, /heal-ci, PAS
   assert.equal(matchAutopilotSlash('/heal-ci\n--push').pushRequested, undefined);
   assert.equal(matchAutopilotSlash('그냥 대화'), null);
 
-  const fix = parseShipReviewVerdict('- 널 체크 누락\n- 테스트 미작성\nSHIP_VERDICT FIX');
+  const fix = parseShipReviewVerdict(failedReport('checks', '- 널 체크 누락\n- 테스트 미작성', 'SHIP_VERDICT'));
   assert.equal(fix.verdict, 'FIX');
   assert.equal(fix.blockers.length, 2);
   assert.doesNotMatch(fix.cleanText, /SHIP_VERDICT/);
 
-  const pass = parseShipReviewVerdict('문제 없습니다.\nSHIP_VERDICT PASS');
+  for (const raw of ['', '{}', '문제 없습니다.\nSHIP_VERDICT PASS', 'SHIP_VERDICT PASS\nSHIP_VERDICT FIX']) {
+    assert.equal(parseShipReviewVerdict(raw).verdict, 'unverified');
+  }
+  const pass = parseShipReviewVerdict(passedReport('review', '변경 대상 확인', 'SHIP_VERDICT'));
   assert.equal(pass.verdict, 'PASS');
 });
 
@@ -89,7 +94,10 @@ test('heal-ci checks the current SHA and latest attempt of every workflow before
     databaseId: 90, status: 'completed', conclusion: 'success', headSha: head, headBranch: branch };
   const fail = { ...pass, workflowDatabaseId: 2, workflowName: 'Tests', databaseId: 91, conclusion: 'failure' };
   const pending = { ...fail, status: 'queued', conclusion: '', attempt: 2 };
-  async function check(runs, { pushRequested = false, pushOrigin = origin, moved = false, log = 'Tests failed' } = {}) {
+  const step = { number: 1, status: 'completed', conclusion: 'failure' };
+  const job = { databaseId: 92, status: 'completed', conclusion: 'failure', steps: [step] };
+  const details = { ...fail, jobs: [job] };
+  async function check(runs, { pushRequested = false, pushOrigin = origin, moved = false, log = 'Tests failed', view = details } = {}) {
     let headReads = 0;
     return fetchLatestFailedCiLog('/example/project', { pushRequested, async execFileImpl(cmd, args) {
       if (cmd === 'git') {
@@ -103,25 +111,79 @@ test('heal-ci checks the current SHA and latest attempt of every workflow before
         assert.equal(args[args.indexOf('--commit') + 1], head);
         return { stdout: JSON.stringify(runs) };
       }
-      assert.deepEqual(args.slice(0, 6), ['run', 'view', '91', '--attempt', '1', '--log-failed']);
+      assert.deepEqual(args.slice(0, 5), ['run', 'view', '91', '--attempt', '1']);
+      if (args[5] === '--json') {
+        assert.equal(args[6], 'databaseId,attempt,headSha,headBranch,status,conclusion,jobs');
+        return { stdout: JSON.stringify(view) };
+      }
+      assert.equal(args[5], '--log-failed');
       return { stdout: log };
     } });
   }
   const failed = await check([pass, fail]);
   assert.equal(failed.status, 'failed');
   assert.equal(failed.run.databaseId, 91);
+  assert.deepEqual(failed.run.failedJobs, [{ id: 92, steps: [1] }]);
   assert.match(failed.logSnippet, /Tests failed/);
   assert.equal(failed.canPush, false);
   assert.equal((await check([pass, fail], { pushRequested: true })).canPush, true);
   assert.equal((await check([pass, fail], { pushRequested: true, pushOrigin: 'git@github.com:other/project.git' })).canPush, false);
   assert.equal((await check([pass, fail], { pushRequested: true, moved: true })).ok, false);
-  assert.equal((await check([pass, fail], { pushRequested: true, log: '' })).ok, false);
+  for (const log of ['', '검사가 중단되었습니다', 'No errors']) {
+    assert.equal((await check([pass, fail], { pushRequested: true, log })).canPush, true);
+  }
+  for (const view of [
+    null, { ...details, databaseId: 92 }, { ...details, attempt: 2 }, { ...details, headSha: 'b'.repeat(40) },
+    { ...details, headBranch: 'other' }, { ...details, status: 'queued' }, { ...details, conclusion: 'success' },
+    { ...details, jobs: [] }, { ...details, jobs: [job, job] }, { ...details, jobs: [{ ...job, steps: [] }] },
+    { ...details, jobs: [{ ...job, conclusion: 'action_required' }] },
+    { ...details, jobs: [{ ...job, steps: [{ ...step, status: 'in_progress' }] }] },
+    { ...details, jobs: [{ ...job, steps: [{ ...step, conclusion: 'skipped' }] }] },
+  ]) {
+    const result = await check([fail], { view, pushRequested: true });
+    assert.equal(result.status, 'incomplete');
+    assert.equal(result.canPush, false);
+    assert.equal(result.run, undefined);
+  }
+  for (const conclusion of ['startup_failure', 'action_required', 'timed_out']) {
+    const result = await check([{ ...fail, conclusion }], { pushRequested: true });
+    assert.equal(result.status, 'incomplete');
+    assert.equal(result.canPush, false);
+    const mixed = await check([fail, { ...pass, conclusion }], { pushRequested: true });
+    assert.equal(mixed.status, 'failed');
+    assert.equal(mixed.canPush, false);
+  }
   assert.equal((await check([pass, pending, fail])).status, 'pending');
   assert.equal((await check([pass, fail, { ...fail, attempt: 2, conclusion: 'success' }])).status, 'observed');
   assert.equal((await check([pass, { ...fail, event: 'pull_request', workflowDatabaseId: 1 }])).status, 'failed');
   assert.equal((await check([{ ...fail, headSha: 'b'.repeat(40) }])).status, 'none');
   assert.equal((await check([pass, { ...fail, conclusion: 'cancelled' }])).status, 'incomplete');
   assert.equal((await check(new Array(1000).fill(pass))).status, 'incomplete');
+});
+
+test('heal-ci never substitutes a default account for a missing or changed selection', async () => {
+  for (const scenario of ['missing', 'lookupFailed', 'changed']) {
+    const room = { fullAccess: true, ghAccount: 'selected', messages: [] };
+    const runState = {};
+    let lookups = 0;
+    const result = await executeHealCiRun({
+      room, runState, pushRequested: true, beginWriting() {}, refresh() {}, commit() {},
+      note: (author, text, flags) => ({ author, text, ...flags }),
+      async resolveGhToken() {
+        if (scenario === 'lookupFailed') throw Error('auth unavailable');
+        return scenario === 'missing' ? '' : 'mock-token';
+      },
+      async ciFetcher() {
+        lookups++;
+        room.ghAccount = 'another';
+        return { ok: true, status: 'passing' };
+      },
+    });
+    assert.deepEqual(result, [false]);
+    assert.equal(runState.ciStatus, 'error');
+    assert.equal(lookups, scenario === 'changed' ? 1 : 0);
+    assert.equal(room.messages[0].error, true);
+  }
 });
 
 test('CI 조회와 검증되지 않은 수리는 후속 세션의 선행 결과로 인정하지 않는다', () => {
@@ -150,7 +212,9 @@ test('mode=ship runs implement -> cross-review (FIX) -> auto-fix and saves ship 
       }
       if (options.stage === 'review') {
         assert.notEqual(agent, 'codex');
-        return '예외 처리가 필요합니다.\nSHIP_VERDICT FIX';
+        return stages.filter(s => s.stage === 'review').length === 1
+          ? failedReport('exception', '예외 처리가 필요합니다.', 'SHIP_VERDICT')
+          : passedReport('review', '예외 처리 재확인', 'SHIP_VERDICT');
       }
       return '리뷰 지적 수정 완료\nHABLYU_RESULT done';
     },
@@ -159,11 +223,34 @@ test('mode=ship runs implement -> cross-review (FIX) -> auto-fix and saves ship 
   app.start(room, { text: 'v2 업데이트', mode: 'ship' });
   await until(() => room.run?.status === 'done');
   assert.equal(room.run.stage, 'Ship 오토파일럿 완료');
-  assert.deepEqual(stages.map(s => s.stage), ['work', 'review', 'work']);
+  assert.deepEqual(stages.map(s => s.stage), ['work', 'review', 'work', 'review']);
   const shipArtifact = room.artifacts.find(a => a.kind === 'ship');
   assert.ok(shipArtifact);
   assert.match(shipArtifact.content, /FIX/);
   assert.match(shipArtifact.content, /app\.js/);
+});
+
+test('heal-ci verifies the selected account again before dispatching a push-capable writer', async t => {
+  const { store, room, emptyWorkspace } = await makeGitSandbox(t);
+  room.fullAccess = true;
+  room.ghAccount = 'selected';
+  let lookups = 0;
+  let dispatched = false;
+  const app = createCollaboration({
+    store, emptyWorkspace, publish() {},
+    async resolveGhToken() { return ++lookups === 1 ? 'fixture-token' : ''; },
+    async ciFetcher() {
+      return { ok: true, status: 'failed', canPush: true, branch: 'feat/ship', repo: 'org/project', head: 'a'.repeat(40),
+        run: { databaseId: 99, workflowName: 'CI', failedJobs: [{ id: 100, steps: [1] }] } };
+    },
+    async provider() { dispatched = true; return 'done\nHABLYU_RESULT done'; },
+  });
+  app.start(room, matchAutopilotSlash('/heal-ci --push'));
+  await until(() => room.run?.status === 'error');
+  assert.equal(lookups, 2);
+  assert.equal(dispatched, false);
+  assert.equal(room.run.ciCanPush, false);
+  assert.doesNotMatch(JSON.stringify(room), /fixture-token/);
 });
 
 test('mode=heal-ci handles passing and failed CI runs with mocked ciFetcher', async t => {

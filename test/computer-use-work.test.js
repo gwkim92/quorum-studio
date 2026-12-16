@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { openStore } from '../lib/store.js';
 import { checkDecision, cleanTasks, computerOffNotes, createCollaboration, decisionInstructions, parsePlan } from '../lib/collaboration.js';
 import { resolveTurnPolicy } from '../lib/turn-policy.js';
+import { passedVerification } from './fixtures/verification.js';
 
 const blank = { tasks: [], consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false, computerUse: false };
 const decision = extra => JSON.stringify({ ...blank, message: '', ...extra });
@@ -46,7 +47,7 @@ function fake(args, stages = {}, { computerReady = async () => true } = {}) {
         const implementations = calls.filter(c => c.taskPhase === 'implement' && c.request === options.request);
         assert.ok(implementations.length);
         assert.match(options.prompt, /앞서 끝난 작업 결과/);
-        return `선행 과제 ${implementations.length}건의 컴퓨터 사용 기록 대조 완료\nVERIFY_VERDICT PASS\nHABLYU_RESULT done`;
+        return passedVerification('computer', `선행 과제 ${implementations.length}건의 컴퓨터 사용 기록 대조 완료`);
       }
       if (options.stage === 'summary') return JSON.stringify({ message: '모았습니다.' });
       return options.writable ? '완료했습니다.\nHABLYU_RESULT done' : '답했습니다.';

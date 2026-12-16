@@ -159,7 +159,10 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     }
     if run["verification"]["ok"] == false
         || (!command.is_empty()
-            && (run["verification"]["ok"] != true || run["verification"]["command"] != command))
+            && (super::super::workflow::verification_status(&run["verification"])
+                != Some("passed")
+                || run["verification"]["command"] != command
+                || run["verification"]["runId"] != run["id"]))
     {
         return "검증 명령 확인 필요";
     }
@@ -430,7 +433,8 @@ mod tests {
         assert!(!invalid(&r, last_write(&r), 0).is_empty());
         r["verifyCommand"] = json!("npm test");
         r["nativeClassicVerify"] = json!("npm test");
-        r["nativeRun"]["verification"] = json!({"command":"npm run lint","ok":true});
+        r["nativeRun"]["verification"] =
+            json!({"command":"npm run lint","ok":true,"runId":"repair","exitCode":0});
         assert!(!invalid(&r, last_write(&r), 0).is_empty());
         r["nativeRun"]["verification"]["command"] = json!("npm test");
         assert_eq!(invalid(&r, last_write(&r), 0), "");

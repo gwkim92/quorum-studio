@@ -333,6 +333,8 @@ esac
   assert.equal(done.messages.at(-1).reviewPassed, true);
   assert.equal(done.run.verification.ok, true);
   assert.equal(done.run.verification.exitCode, 0);
+  assert.equal(done.run.verification.status, 'passed');
+  assert.equal(done.run.verification.tests, undefined);
   assert.equal(readFileSync(join(root, 'verification.txt'), 'utf8'), 'checked');
   assert.equal(readFileSync(join(root, 'local-fixture.txt'), 'utf8'), 'edited');
   const next = await send({mode: 'discuss', taskId: task.id, text: '작업 대화에서만 확인'});
@@ -516,6 +518,80 @@ async function providerRoom(t, edits) {
 function providerCalls(home) {
   return readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
+
+test('project verification preserves completed work on incomplete reports and never publishes test output', async t => {
+  const {classic, path, home, workspace, result} = await providerRoom(t, true);
+  await classic(path + '/settings', {body: {
+    name:'자동 작업', workspace, enabledAgents:['claude'], verifyCommand:'npm test',
+  }});
+  const tap = (point, passed, failed, skipped) => [
+    'TAP version 13', point, '1..1', '# tests 1', '# pass ' + passed, '# fail ' + failed,
+    '# cancelled 0', '# skipped ' + skipped, '# todo 0', '',
+  ].join('\n');
+  const pass = tap('ok 1 - PRIVATE_CASE', 1, 0, 0);
+  const skip = tap('ok 1 - PRIVATE_CASE # SKIP PRIVATE_REASON', 0, 0, 1);
+  const fail = tap('not ok 1 - PRIVATE_CASE', 0, 1, 0);
+  const setReport = ({out = '', err = 'PRIVATE_LOG', padding = 0, spec}) => {
+    if (spec) {
+      writeFileSync(join(home, 'npm'), '#!' + process.execPath + ' --test-reporter=spec\n' + `
+        const {test} = require('node:test');
+        test('PRIVATE_CASE', () => {});
+        if (${spec === 'skip'}) test.skip('PRIVATE_REASON', () => {});
+      `, {mode:0o700});
+      return;
+    }
+    writeFileSync(join(home, 'npm'), '#!' + process.execPath + '\n' + `
+      if (process.argv.slice(2).join(' ') !== 'test') process.exit(9);
+      process.stdout.write(${JSON.stringify(out)} + '\\n'.repeat(${padding}));
+      process.stderr.write(${JSON.stringify(err)});
+    `, {mode:0o700});
+  };
+  const run = async (report, status, counts) => {
+    setReport(report);
+    writeFileSync(join(home, 'calls'), '');
+    const {runId} = await classic(path + '/message', {
+      body:{mode:'work',text:'@클로 result.txt에 한 줄을 추가하세요.'},status:202,
+    });
+    const ok = status === 'passed';
+    const room = await finished(classic, path, runId, ok ? 'done' : 'error');
+    const gate = room.run.verification;
+    assert.equal(gate.exitCode, 0);
+    assert.equal(gate.ok, ok);
+    assert.equal(gate.status, status);
+    const board = await classic('projects/board?roomId=' + room.id);
+    assert.equal(board.rooms.find(row => row.id === room.id).check, status);
+    assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok, ...counts});
+    if (!ok) assert.equal(room.run.error, status === 'failed' ? 'VERIFY_FAILED' : 'VERIFY_INCOMPLETE');
+    const calls = providerCalls(home);
+    assert.doesNotMatch(JSON.stringify([room, board, calls]), /PRIVATE_(CASE|REASON|LOG)/u);
+    if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
+    else if (status === 'not_run') assert.deepEqual(calls.map(c => c.stage), ['write']);
+    else assert.ok(calls.filter(c => c.stage === 'write').length > 1);
+    return room;
+  };
+
+  const held = await run({out:skip}, 'not_run', {skipped:1});
+  assert.equal(readFileSync(result, 'utf8'), 'original\nwritten\n');
+  const notice = held.messages.find(m => m.runId === held.run.id && m.failure?.retryable);
+  assert.ok(notice);
+  setReport({out:pass});
+  const retry = await classic(path + '/retry-message', {body:{messageId:notice.id},status:202});
+  const done = await finished(classic, path, retry.runId);
+  assert.equal(done.run.verification.status, 'passed');
+  assert.deepEqual(done.run.verification.tests, {passed:1, skipped:0, failed:0, complete:true});
+  assert.deepEqual(providerCalls(home).map(c => c.stage), ['write', 'review']);
+  assert.equal(readFileSync(result, 'utf8'), 'original\nwritten\n');
+  assert.doesNotMatch(JSON.stringify(done), /PRIVATE_(CASE|REASON|LOG)/u);
+
+  await run({err:skip}, 'not_run', {skipped:1});
+  await run({out:pass, err:skip}, 'not_run');
+  await run({out:'TAP version 13\nok 1 - PRIVATE_CASE\n'}, 'not_run');
+  await run({out:'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'}, 'not_run');
+  await run({out:pass, padding:2 * 1024 * 1024}, 'not_run');
+  await run({spec:'skip'}, 'not_run', {passed:1, skipped:1});
+  await run({spec:'pass'}, 'passed', {passed:1});
+  await run({out:fail}, 'failed', {failed:1});
+});
 
 function assertDirectExecution(calls, text) {
   assert.deepEqual(calls.map(c => c.stage), ['write','review']);

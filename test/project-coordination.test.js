@@ -140,3 +140,33 @@ test('중복 결과물을 참여자에게 알리되 자동 기억이 꺼진 선�
   assert.equal(check(b).inputs.size,1);
   assert.equal(check(b).shareable.size,0);
 });
+
+test('후속 작업과 프로젝트 기록은 명령의 실제 통과, 실패, 미완료를 동일하게 구분한다', async () => {
+  const { projectBoard } = await import('../lib/project-board.js');
+  const { recordWorkflowHandoff } = await import('../lib/project-memory.js');
+  const { a, b, edit, check, store } = fixture();
+  edit(b, ['a']);
+  a.verifyCommand = 'npm test';
+  a.run = { ...run('a1'), workflowId: 'w', taskIds: ['gate'] };
+  assert.throws(() => check(b), /단계 기록 누락/);
+  a.tasks = [{ id: 'gate', title: '확인', workflowId: 'w', commandGate: true, requiresCommand: true, phase: 'verify', status: 'done' }];
+  for (const [verification, status] of [
+    [undefined, 'not_run'],
+    [{ ok: true }, 'not_run'],
+    [{ ok: false, status: 'not_run', exitCode: 126 }, 'not_run'],
+    [{ ok: true, status: 'not_run', exitCode: 0 }, 'not_run'],
+    [{ ok: true, skipped: 1, exitCode: 0 }, 'not_run'],
+    [{ ok: true, status: 'passed', exitCode: 1 }, 'failed'],
+    [{ ok: false, status: 'failed', exitCode: 1 }, 'failed'],
+    [{ ok: true, exitCode: 0 }, 'passed'],
+    [{ ok: true, status: 'passed', exitCode: 0 }, 'passed'],
+  ]) {
+    a.run.verification = verification;
+    recordWorkflowHandoff(a, a.run, '2026-12-16');
+    assert.equal(a.handoffs.at(-1).check, status);
+    assert.deepEqual(a.handoffs.at(-1).verified, status === 'passed' ? ['확인'] : []);
+    assert.equal(projectBoard(store.data, a).rooms[0].check, status);
+    if (status === 'passed') assert.equal(check(b).state.blocked, '');
+    else assert.throws(() => check(b), /검증 명령 확인 필요/);
+  }
+});

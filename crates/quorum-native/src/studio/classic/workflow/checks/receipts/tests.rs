@@ -346,3 +346,233 @@ fn a_file_only_recheck_cannot_carry_any_unsealed_project_pass_or_test() {
         matches!(outcome(&report), ReviewOutcome::Correct(detail) if detail["issue"]=="recheck")
     );
 }
+
+#[test]
+fn host_results_take_precedence_over_the_same_report_in_any_language() {
+    let run = run();
+    let mut report = report();
+    report["checks"][1]["basis"] = json!("command");
+    for (exit, execution) in [
+        (1, json!({"format":"command"})),
+        (0, json!({"format":"tap","passed":["a"],"skipped":["b"]})),
+        (
+            0,
+            json!({"format":"summary","counts":{"passed":2,"skipped":0,"failed":1}}),
+        ),
+        (
+            0,
+            json!({"format":"summary","counts":{"passed":0,"skipped":0,"failed":0}}),
+        ),
+        (0, json!({"format":"incomplete"})),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let mut result =
+            json!({"command":"npm test","ok":exit==0,"exitCode":exit,"truncated":false});
+        proofs
+            .record(
+                "B".into(),
+                Some("v1".into()),
+                Some("v1".into()),
+                &mut result,
+                execution,
+            )
+            .unwrap();
+        assert_eq!(result["verification"]["complete"], false);
+        pass(&mut report, &result["verification"]);
+        for evidence in ["조회 2건 통과", "success", "exécution réussie"] {
+            report["checks"][1]["evidence"] = json!(evidence);
+            assert!(!matches!(
+                evaluate(&run, &proofs, "v1", &report),
+                ReviewOutcome::Pass
+            ));
+        }
+    }
+    for result in [
+        json!({"format":"tap","passed":["real"]}),
+        json!({"format":"summary","counts":{"passed":2,"skipped":0,"failed":0}}),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let verified = record(&proofs, "B", "npm test", "v1", result);
+        assert_eq!(verified["complete"], true);
+        pass(&mut report, &verified);
+        report["checks"][1]["basis"] = json!("command");
+        for text in [
+            "Plan/Apply/Sync/Smoke skipped, install success",
+            "실측값 200. 다르면 실패.",
+            "exit code 1 is returned on invalid input",
+            "外部検査は対象外",
+        ] {
+            report["checks"][1]["evidence"] = json!(text);
+            assert!(matches!(
+                evaluate(&run, &proofs, "v1", &report),
+                ReviewOutcome::Pass
+            ));
+        }
+    }
+}
+
+#[test]
+fn an_unexecuted_check_cannot_authorize_a_repair_or_be_hidden_by_an_observation() {
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    proofs
+        .unexecuted("B".into(), &json!({"command":TYPECHECK}))
+        .unwrap();
+    let mut report = report();
+    report["checks"][1] =
+        json!({"id":"B","basis":"command","status":"failed","evidence":"test refused"});
+    report["verdict"] = json!("FIX");
+    assert!(
+        matches!(evaluate(&run,&proofs,"rev1",&report),ReviewOutcome::Correct(v) if v["issue"]=="recheck")
+    );
+    report["verdict"] = json!("PASS");
+    report["checks"][1]["status"] = json!("passed");
+    report["checks"][1]["basis"] = json!("inspection");
+    assert!(!matches!(
+        evaluate(&run, &proofs, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+    let unrelated = record(
+        &proofs,
+        "B",
+        "npm run lint",
+        "rev1",
+        json!({"format":"command"}),
+    );
+    pass(&mut report, &unrelated);
+    assert!(!matches!(
+        evaluate(&run, &proofs, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+    let fresh = record(&proofs, "B", TYPECHECK, "rev1", json!({"format":"command"}));
+    pass(&mut report, &fresh);
+    assert!(matches!(
+        evaluate(&run, &proofs, "rev1", &report),
+        ReviewOutcome::Pass
+    ));
+}
+
+#[test]
+fn a_real_failure_requires_the_same_suite_after_repair() {
+    let mut run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let failure = record(
+        &proofs,
+        "B",
+        "npm test",
+        "rev1",
+        json!({"format":"tap","failed":["a"]}),
+    );
+    assert_eq!(failure["complete"], false);
+    let mut report = report();
+    report["checks"][1] = json!({"id":"B","status":"failed","basis":"command","evidence":"case a"});
+    report["verdict"] = json!("FIX");
+    let ReviewOutcome::Fix(fix) = evaluate(&run, &proofs, "rev1", &report) else {
+        panic!("confirmed failure")
+    };
+    assert_eq!(fix["pendingVerification"][0]["command"], "npm test");
+    run["steps"][2]["pendingVerification"] = fix["pendingVerification"].clone();
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    for (name, expected) in [("different", false), ("a", true)] {
+        let result = record(
+            &retry,
+            "B",
+            "npm test",
+            "rev2",
+            json!({"format":"tap","passed":[name]}),
+        );
+        pass(&mut report, &result);
+        assert_eq!(
+            matches!(evaluate(&run, &retry, "rev2", &report), ReviewOutcome::Pass),
+            expected
+        );
+    }
+}
+
+#[test]
+fn totals_must_include_the_previously_skipped_tests() {
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let mut reply = report();
+    for (passed, skipped, expected) in [(3, 1, false), (3, 0, false), (4, 0, true)] {
+        let receipt = record(
+            &proofs,
+            "B",
+            "pytest",
+            "rev1",
+            json!({"format":"summary","counts":{"passed":passed,"skipped":skipped,"failed":0}}),
+        );
+        pass(&mut reply, &receipt);
+        assert_eq!(
+            matches!(evaluate(&run, &proofs, "rev1", &reply), ReviewOutcome::Pass),
+            expected
+        );
+    }
+}
+
+#[test]
+fn verdict_corrections_preserve_skips_even_without_a_declared_command() {
+    let mut run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let mut reply = report();
+    reply["checks"][1]["recheckCommand"] = json!("");
+    reply["findings"] = json!([{"scope":"review","evidence":"a.rs:1 invalid key"}]);
+    record(
+        &proofs,
+        "B",
+        "npm test",
+        "rev1",
+        json!({"format":"tap","skipped":["case"]}),
+    );
+    let ReviewOutcome::Correct(mut detail) = evaluate(&run, &proofs, "rev1", &reply) else {
+        panic!("correction")
+    };
+    assert_eq!(detail["issue"], "mixed_block");
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = ReviewProofs::new(&run, &run["steps"][2]);
+    reply["verdict"] = json!("FIX");
+    let ReviewOutcome::Partial(partial) = evaluate(&run, &retry, "rev1", &reply) else {
+        panic!("expected partial")
+    };
+    assert_eq!(partial["pendingVerification"][0]["command"], "npm test");
+    assert_eq!(
+        partial["pendingVerification"],
+        run["steps"][2]["reviewCorrection"]["pending"]
+    );
+}
+
+#[test]
+fn missing_executables_and_empty_collection_are_not_defects() {
+    let run = run();
+    for (command, exit) in [
+        ("npm test", 126),
+        ("npm test", 127),
+        ("pytest", 5),
+        ("python3 -m pytest", 5),
+    ] {
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        let mut result = json!({"command":command,"ok":false,"exitCode":exit});
+        assert_eq!(verification_status(&result), Some("not_run"));
+        proofs
+            .record(
+                "B".into(),
+                Some("rev1".into()),
+                Some("rev1".into()),
+                &mut result,
+                json!({"format":"incomplete"}),
+            )
+            .unwrap();
+        let mut reply = report();
+        reply["checks"][1] =
+            json!({"id":"B","basis":"command","status":"failed","evidence":"no report"});
+        reply["verdict"] = json!("FIX");
+        assert!(
+            matches!(evaluate(&run,&proofs,"rev1",&reply),ReviewOutcome::Correct(v) if v["issue"]=="recheck")
+        );
+    }
+    assert_eq!(
+        verification_status(&json!({"command":"npm test","exitCode":5})),
+        Some("failed")
+    );
+}

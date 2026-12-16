@@ -1294,9 +1294,9 @@ fn anti_failure(text: &str) -> Option<&'static str> {
     classify(text).or_else(|| classify(text.trim_end().rsplit('\n').next()?))
 }
 
-/// A stored answer that is only a provider error notice. Rows saved before
-/// these notices failed the turn must not count as a received opinion.
-pub(crate) fn failure_notice(text: &str) -> bool {
+/// Older hosts saved ACP transport notices as Antigravity answers.
+/// Use only for legacy Antigravity rows without a receipt.
+pub(crate) fn legacy_anti_notice(text: &str) -> bool {
     anti_failure(text).is_some()
 }
 
@@ -2053,6 +2053,31 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"result":{"sessionId":"s1"}}'
         assert_eq!(
             scripted_with_options("anti", true, &script, blank).await.0,
             Err("EMPTY_RESPONSE")
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_reports_can_quote_acp_errors_without_masking_transport_failures() {
+        let example = format!("Example diagnostic\n{ACP_NOT_FOUND}");
+        let reports = crate::studio::local::Reports::test_result(&example);
+        let options = || Options {
+            reports: Some(reports.clone()),
+            ..Default::default()
+        };
+        let failed =
+            r#"cat >/dev/null; echo '{"type":"result","is_error":true,"api_error_status":429}'"#;
+        assert_eq!(
+            scripted_with_options("claude", true, failed, options())
+                .await
+                .0,
+            Err("QUOTA_LIMIT")
+        );
+        let success = r#"cat >/dev/null; echo '{"type":"result","result":""}'"#;
+        let (raw, _, _) = scripted_with_options("claude", true, success, options()).await;
+        let text = reports.finish(raw.unwrap(), |_| unreachable!()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["message"],
+            example
         );
     }
 

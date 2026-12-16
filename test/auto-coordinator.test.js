@@ -8,13 +8,14 @@ import { usesCoordinator } from '../lib/auto-mode.js';
 import { autoActions, autoOffer, checkDecision, createCollaboration, decisionInstructions, parseDecision, stripInternalTags } from '../lib/collaboration.js';
 import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
 import { composeStage } from '../public/layout-rules.js';
+import { passedVerification } from './fixtures/verification.js';
 
 const safety = '이 실행은 승인받은 범위의 로컬 작업입니다. 외부 전송, 커밋, 푸시, 배포는 별도 요청이 있을 때 진행합니다.';
 const folderNotice = '프로젝트 폴더를 지정한 뒤 작업을 요청하세요.';
 const busyNotice = '이 프로젝트에서 진행 중인 요청을 마친 뒤 다시 보내세요.';
 const blank = { tasks: [], consultations: [], questions: [], questionOptions: [], planTaskIds: [], taskId: '', write: false };
 const decision = extra => JSON.stringify({ ...blank, message: '', ...extra });
-const pass = '로컬 화면 테스트 3건 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+const pass = passedVerification('screen', '로컬 화면 테스트 3건 통과');
 
 async function until(check, label = 'Run did not settle in time') {
   for (let i = 0; i < 200; i++) {
@@ -125,7 +126,7 @@ test('방에 저장한 외부 명령은 자동 작업의 최종 검증에서도 
   const commands = [];
   const { app } = fake({
     ...args,
-    verifyRunner: async command => { commands.push(command); return { ok: true }; },
+    verifyRunner: async command => { commands.push(command); return { ok: true, exitCode: 0 }; },
   }, decision({ action: 'work', tasks: [{ agent: 'codex', title: '수정', instruction: '홈 수정' }] }));
   app.start(room, { mode: 'auto', text: '홈을 수정해 줘' });
   await until(settled(room));
@@ -352,7 +353,7 @@ test('자동 계획: 같은 에이전트의 여러 단계를 기록하고, 선�
       return 'SDK가 필요합니다.\nHABLYU_RESULT blocked external';
     }
     if (stage === 'BUILD') assert.equal(options.session, 'build-session');
-    if (stage === 'LAUNCH') return '빌드 실행 후 첫 화면 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (stage === 'LAUNCH') return passedVerification('launch', '빌드 실행 후 첫 화면 확인');
     return '확인 근거입니다.\nHABLYU_RESULT done';
   };
   const first = fake(args, decision({ action: 'work', message: '계획을 세워 진행합니다.', tasks }), { others: executor });
@@ -384,10 +385,10 @@ test('명시적으로 지목한 한 명에게 복잡한 일을 요청해도 먼�
   const args = await sandbox(t);
   const room = makeRoom(args.store, 'direct-plan');
   const { app, stages } = fake(args, undefined, { others(_agent, { stage }) {
-    if (stage === 'work') return '실행 검사 2개 통과\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+    if (stage === 'work') return passedVerification('run', '실행 검사 2개 통과');
     if (stage === 'assign') return JSON.stringify({ message: '두 단계로 진행합니다.', tasks: [
       { stepId: 'build', agent: 'codex', title: '빌드', instruction: '컴파일', dependsOn: [] },
-      { stepId: 'test', agent: 'codex', title: '테스트', instruction: '검증', dependsOn: ['build'] },
+      { stepId: 'test', agent: 'codex', title: '테스트', phase: 'verify', instruction: '검증', dependsOn: ['build'] },
     ] });
   } });
   app.start(room, { text: '@코덱 빌드하고 테스트까지 해 줘', mode: 'work', requestedMode: 'auto' });
@@ -552,6 +553,32 @@ test('승인 이외의 잘못된 판단은 기존 규칙 판단으로 이어간�
     assert.equal(other.run.mode, 'discuss', label);
     assert.equal(other.run.autoReason, 'question', label);
   }
+});
+
+test('자동 판단 실패 시 지시어와 방 권한만으로 쓰기나 컴퓨터 사용을 시작하지 않는다', async t => {
+  const args = await sandbox(t);
+  for (const [kind, value, text] of [
+    ['invalid', decision({ action: 'deploy' }), '수정하고 배포해'],
+    ['unreadable', '이미 완료했습니다', 'fix the login form'],
+    ['failed', () => { throw Error('offline'); }, '진행해'],
+  ]) {
+    const room = makeRoom(args.store, kind, { fullAccess: true, computerUse: true, ghAccount: 'example' });
+    const { app, calls } = fake(args, value);
+    app.start(room, { text, mode: 'auto' });
+    await until(settled(room));
+    assert.equal(room.run.autoFallback, kind);
+    assert.equal(room.run.status, 'error');
+    assert.equal(room.run.mode, 'discuss');
+    assert.equal(room.run.autoReason, 'decision-required');
+    assert.equal(room.tasks.length, 0);
+    assert.deepEqual(calls.map(c => [c.stage, c.writable, c.computerUse, c.fullAccess]), [['decide', false, false, false]]);
+  }
+  const room = makeRoom(args.store, 'readonly', { computerUse: true });
+  const { app, calls } = fake(args, 'no decision');
+  app.start(room, { text: '이거 왜 이래?', mode: 'auto' });
+  await until(settled(room));
+  assert.equal(room.run.mode, 'discuss');
+  assert(calls.every(c => !c.writable && !c.computerUse));
 });
 
 test('판단 턴이 실패하거나 결정을 읽지 못하면 사용자 메시지를 잃지 않고 규칙 결과로 진행한다', async t => {

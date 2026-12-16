@@ -34,7 +34,7 @@ import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
-import { connectProjectBoard } from './project-board.js';
+import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
 import { createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
@@ -2341,7 +2341,7 @@ function renderHandoff(scope) {
     item.completed.length && '완료 · ' + item.completed.join(', '),
     item.blocked.length && '확인 필요 · ' + item.blocked.join(', '),
     item.remaining.length && '남은 단계 · ' + item.remaining.join(', '),
-    item.check && '검증 명령 · ' + (item.check === 'passed' ? '통과' : '실패'),
+    item.check && '검증 명령 · ' + projectCheckLabel(item.check),
   ].filter(Boolean);
   handoffPanel.querySelector('ul').replaceChildren(...lines.map(text => node('li', '', text)));
 }

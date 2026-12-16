@@ -8,6 +8,7 @@ import { loadProjectHooks, runProjectHooks } from '../lib/project-hooks.js';
 import { removeArtifact, upsertArtifact } from '../lib/artifacts.js';
 import { createCollaboration } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
+import { passedReview } from './fixtures/verification.js';
 
 test('pickEscalationAgent chooses a distinct agent not in failedAgents', () => {
   assert.equal(pickEscalationAgent(['anti', 'claude', 'codex'], ['claude'], 'codex'), 'codex');
@@ -95,7 +96,7 @@ test('executeTasks escalates to peer agent on 2nd failed verify attempt, runs po
         return JSON.stringify({ message: `${id} 수정 완료`, status: 'done', brief: { goal: '테스트', done: [id], next: [], blocked: [] } });
       }
       if (opts.stage === 'review') {
-        return '교차 리뷰 결과: 문제 없음';
+        return passedReview('app', '교차 리뷰 결과: app.js 구문 검사 통과');
       }
       return JSON.stringify({ message: '확인', brief: { goal: '테스트', done: [], next: [], blocked: [] } });
     },

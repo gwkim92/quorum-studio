@@ -11,7 +11,12 @@ const labels = {
 };
 const label = key => labels[key] || key;
 const busy = r => r.status === 'running' || r.status === 'stopping';
-const needsReview = r => r.unfinished.length || r.attention || r.stale || r.isolated || r.historicalOutput?.separateCopy || r.check === 'failed' || r.outputs.some(o => o.error);
+const needsReview = r => r.unfinished.length || r.attention || r.stale || r.isolated || r.historicalOutput?.separateCopy || r.check === 'failed' || r.check === 'not_run' || r.outputs.some(o => o.error);
+
+export function projectCheckLabel(status) {
+  if (status === 'not_run') return '미완료';
+  return status === 'passed' ? '통과' : '실패';
+}
 
 // Portable, explicitly downloaded project state. No absolute workspace path,
 // provider session identifiers, raw chat or provider logs.
@@ -102,7 +107,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     if (r.isolated) box.append(node('p', 'pb-alert', '별도 사본에서 작업 · 원본 반영 확인 필요'));
     if (r.stale) box.append(node('p', 'pb-alert', '이전 기준으로 진행한 작업 포함 · 재검토 필요'));
     if (!r.sharing) box.append(node('p', 'field-hint', '자동 기억 꺼짐 · 인수인계 내보내기 제외'));
-    if (r.check) box.append(node('p', r.check === 'passed' ? 'field-hint' : 'pb-alert', r.check === 'passed' ? '검증 명령 통과' : '검증 명령 실패'));
+    if (r.check) box.append(node('p', r.check === 'passed' ? 'field-hint' : 'pb-alert', '검증 명령 ' + projectCheckLabel(r.check)));
     if (r.outputs.length || r.declared.length) {
       const files = node('details', 'pb-steps');
       files.dataset.key = r.id + '/files';

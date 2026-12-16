@@ -19,9 +19,24 @@ This document is structured for AI coding agents (`Antigravity`, `Claude Code`, 
 
 ### Automatic verification in the native host
 
-In a local post-edit review with permission to run checks, report each requirement using its host-supplied ID. Use `quorum_run_command` with `checkId` for test runs. A single requirement is selected automatically. A complete named test result returns a short-lived `verification.id`. Cite it in the corresponding check's `verificationId`, or use an empty string when there is no receipt. Keep prior attempts in the summary. For a check that has not yet run, supply the exact project verification command in `recheckCommand`. Use an empty string when no command applies. The field only identifies what needs verification. Each invocation still goes through the authorized command tool.
+Each review covers the host's exact requirement IDs. Report a structured status of `passed`, `failed` or `not_run` for each ID. Supply a nonempty explanation in `evidence`. The explanation is for the reader. Its language, historical failures, quotations and conditional statements have no effect on the result.
 
-If a required check did not run, Quorum can give the reviewer one additional read-only turn. It preserves completed work and requests just the missing evidence. To cover a previous skip, rerun the same command against the same sources. The host compares test identities in complete Node TAP and Rust libtest reports. Empty, ambiguous or truncated reports, a changed checkout and unrelated commands cannot clear an outstanding skip. The project's required verification command and output checks remain independent. If prerequisites are still missing, the review stays blocked with the reviewer's explanation.
+- Use `basis: "inspection"` for a direct observation about the source or an artifact. An inspection cannot clear an outstanding command or the project's configured verification gate.
+- Use `basis: "command"` for an executed check. Pass the matching `checkId` to `quorum_run_command`. Test runs with a single requirement can select it automatically. A pass needs the returned `verification.complete` and a fresh `verification.id` cited in `verificationId`. Leave the ID empty when there is no receipt. An ID belongs to this review, check and source version. A file digest is checked again against the file before acceptance.
+- Use `not_run` when the check could not run or the report was incomplete. Supply the exact project command in `recheckCommand` if known, otherwise an empty string. This declaration cannot grant permission or execute a command. A read-only correction can request the missing evidence once. Completed work is retained. An observed failure or a concrete finding can still trigger an authorized repair, with outstanding checks carried forward to the next review.
+
+### How the host resolves conflicting results
+
+| Decision | Required observation |
+| --- | --- |
+| Configured project check | The same run, step and command, a successful exit and a consistent result. A recognized test report also needs positive coverage without skipped or failed cases. |
+| Recheck | Same requirement, command and source. A repair permits a new source revision. Named reports must cover the same cases. Totals-only reports must retain the observed total and cannot prove individual case identity. |
+| Unavailable check | Execution denied, executable missing, timeout, cancellation or an incomplete recognized report leaves verification open. A custom script without a recognized report can establish its own exit status only. It cannot clear a previously skipped test suite. |
+| Independent review | Structured findings and blockers must agree across channels. A protocol error, quoted diagnostic or model summary alone cannot grant a pass or a repair. |
+| CI repair | The failed job and step must belong to the relevant commit and run attempt. Existing permissions and branch checks still apply. |
+| Board and handoff | Stored results must have a consistent status and exit code. Missing evidence stays unverified. |
+
+The development server also requires observed command results for command-based reviews. Older messages remain readable. A verdict tag alone does not complete a new review. External deployments still require their own service or pipeline checks. A successful local command cannot establish the state of an unrelated remote service.
 
 Tests needing a local PostgreSQL instance can request `testDatabase` on the same command. An example for a project using the standard PostgreSQL port variable is `{"engine":"postgres","major":17,"portVariable":"PGPORT","roles":[]}`. The matching server tools must be installed. A project can use its own `*_TEST_PORT` or `TEST_*_PORT` and request fixture roles with `name`, `login` and `connectionLimit`. The host creates a temporary cluster on loopback, supplies the connection through the standard PostgreSQL environment, and tears it down after the invocation. It never needs production credentials.
 

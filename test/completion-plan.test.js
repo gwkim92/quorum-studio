@@ -63,12 +63,16 @@ test('중간 검증은 순환 없이 유지하고 자동 검증 ID의 충돌을 
   assert.equal(orderPlanSteps(plan).length, 4);
 });
 
-test('단계 구분이 생략된 마지막 테스트를 별도의 검증과 중복 실행하지 않는다', () => {
-  for (const instruction of ['검증', '테스트 실행', '테스트 수행']) {
-    const plan = completionPlan([step('build'), { ...step('테스트', ['build']), instruction }]);
-    assert.equal(plan.length, 2);
-    assert.equal(plan[1].phase, 'verify');
-    assert.equal(plan[1].instruction, instruction);
+test('지시 언어에 관계없이 phase를 명시한 검증 단계만 최종 검사로 재사용한다', () => {
+  for (const [title, instruction] of [['테스트', '검증'], ['verify', 'run tests'], ['確認', '確認する']]) {
+    const last = { ...step('check', ['build']), title, instruction };
+    const plan = completionPlan([step('build'), last]);
+    assert.equal(plan.length, 3);
+    assert.equal(plan[1].phase, undefined);
+    assert.deepEqual(plan[2].dependsOn, ['build', 'check']);
+    const declared = completionPlan([step('build'), { ...last, phase: 'verify' }]);
+    assert.equal(declared.length, 2);
+    assert.equal(declared[1].instruction, instruction);
   }
 });
 

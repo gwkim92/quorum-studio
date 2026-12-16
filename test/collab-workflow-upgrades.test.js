@@ -13,6 +13,7 @@ import { cleanupCompletedWorktrees, createTaskWorktree, removeTaskWorktree } fro
 import { snapshotProject } from '../lib/project-changes.js';
 import { openStore } from '../lib/store.js';
 import { parseReviewVerdict } from '../lib/verify-loop.js';
+import { failedReport, passedReport, passedVerification } from './fixtures/verification.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -100,7 +101,7 @@ test('Part A: decisionInstructions promotes team/consensus, recentDiscussionGap,
 
 test('Part B: parseReviewVerdict and stripInternalTags handle FIX/PASS and untagged reviews safely', () => {
   assert.deepEqual(parseReviewVerdict('문제 없습니다'), {
-    verdict: 'PASS',
+    verdict: 'unverified',
     explicit: false,
     cleanText: '문제 없습니다',
   });
@@ -159,7 +160,7 @@ test('Part B: autoReview REVIEW_VERDICT FIX triggers bounded 1-round auto-fix + 
         reviewCalls += 1;
         visibleReviewPrompts.push(opts.prompt);
         // Even if the 2nd review still returns FIX, it must never trigger a 2nd fix loop.
-        return `경계 조건 누락 (${reviewCalls}차)\nREVIEW_VERDICT FIX`;
+        return failedReport('boundary', `경계 조건 누락 (${reviewCalls}차)`, 'REVIEW_VERDICT');
       }
       return 'ok';
     },
@@ -177,6 +178,7 @@ test('Part B: autoReview REVIEW_VERDICT FIX triggers bounded 1-round auto-fix + 
 
   assert.equal(codexWorkCalls, 2, '초기 구현 1회 + 자동 수정 1회만 실행된다');
   assert.equal(reviewCalls, 2, '초기 교차 리뷰 1회 + 수정 후 확인 리뷰 1회로 제한된다');
+  assert.equal(room.run.status, 'partial', '해소되지 않은 FIX는 완료가 아니다');
   assert.equal(verifyCmdCalls, 2, '초기 검증 1회 + 수정 후 재검증 1회 실행된다');
   assert.match(visibleReviewPrompts[0], /REVIEW_VERDICT FIX/);
   assert.equal(room.messages.some(m => m.text.includes('REVIEW_VERDICT')), false, '태그 줄은 채팅 메시지에 노출되지 않는다');
@@ -219,10 +221,10 @@ test('Part B: Wave 2 VERIFY_VERDICT FIX triggers bounded 1-round fix + recheck b
         return JSON.stringify({ message: codexCount === 1 ? '초안 완료' : '결함 수정 완료', status: 'done' });
       }
       if (opts.stage === 'work' && id === 'anti') {
-        return 'ready 값이 false로 고정되어 있습니다.\nVERIFY_VERDICT FIX\nHABLYU_RESULT done';
+        return failedReport('check', 'ready 값이 false로 고정되어 있습니다.') + '\nHABLYU_RESULT done';
       }
       if (opts.stage === 'review' && id === 'anti') {
-        return '수정 후 ready=true 확인했습니다.\nVERIFY_VERDICT PASS';
+        return passedReport('ready', '수정 후 ready=true 확인했습니다.');
       }
       if (opts.stage === 'summary') {
         return JSON.stringify({ message: '수정 및 재확인 완료 요약' });
@@ -246,6 +248,8 @@ test('Part B: Wave 2 VERIFY_VERDICT FIX triggers bounded 1-round fix + recheck b
     'codex:assign', 'codex:work', 'anti:work', 'codex:work', 'anti:review', 'codex:summary',
   ]);
   assert.equal(room.messages.some(m => m.text.includes('VERIFY_VERDICT')), false);
+  assert.equal(room.run.status, 'done');
+  assert.equal(room.tasks.find(item => item.phase === 'verify').status, 'done');
   assert.equal(await readFile(join(repoDir, 'feature.js'), 'utf8'), 'export const ready = true;\n');
 });
 
@@ -429,7 +433,7 @@ test('Part D: only explicit work mode injects pre-deploy instructions and cleans
         if (opts.taskPhase === 'verify') {
           const merged = await git(opts.cwd, 'show', 'HEAD:m.js');
           assert.equal(merged, 'export const m = 1;\n');
-          return 'HEAD의 m.js에서 병합된 m = 1 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+          return passedVerification('merge', 'HEAD의 m.js에서 병합된 m = 1 확인');
         }
         return JSON.stringify({ message: '배포 완료', status: 'done' });
       }
@@ -569,7 +573,7 @@ test('Cross-room write isolation: concurrent second write room auto-isolates in 
       if (opts.taskPhase === 'verify') {
         cwds.verifyB = opts.cwd;
         assert.equal(await readFile(join(opts.cwd, 'b-room.js'), 'utf8'), 'export const b = 2;\n');
-        return '격리 사본의 b-room.js에서 b = 2 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done';
+        return passedVerification('isolated', '격리 사본의 b-room.js에서 b = 2 확인');
       }
       if (opts.writable) {
         if (opts.request.includes('방 A')) {
@@ -793,7 +797,7 @@ test('Shared quota limit + no auto-switch + cross-room peer handoff (discuss, wo
         const writer = roomB.tasks.find(task => task.phase !== 'verify').agent;
         assert.notEqual(writer, 'claude');
         assert.equal(await readFile(join(opts.cwd, 'shared.js'), 'utf8'), `export const by = ${JSON.stringify(writer)};\n`);
-        return `shared.js에서 인계 담당자 ${writer} 일치 확인\nVERIFY_VERDICT PASS\nHABLYU_RESULT done`;
+        return passedVerification('handoff', `shared.js에서 인계 담당자 ${writer} 일치 확인`);
       }
       if (opts.writable) {
         await writeFile(join(opts.cwd, 'shared.js'), `export const by = ${JSON.stringify(id)};\n`);

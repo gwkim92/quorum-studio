@@ -18,6 +18,7 @@ import { snapshotProject } from '../lib/project-changes.js';
 import { openStore } from '../lib/store.js';
 import { createTurnProtocolService, permissionRequestLimit } from '../lib/turn-protocol-mcp.js';
 import { resolveTurnPolicy } from '../lib/turn-policy.js';
+import { passedVerification } from './fixtures/verification.js';
 
 const execFileAsync = promisify(execFile);
 const until = async (fn, ms = 8000) => {
@@ -112,7 +113,7 @@ test('규칙 1: 구조화 출력(Codex)의 reason과 reason 없는 옛 JSON을 �
   assert.equal(codex.reason, 'tool');
   const legacy = parseResult(JSON.stringify({ message: '옛 형식', status: 'blocked' }));
   assert.equal(legacy.reason, 'other');
-  assert.equal(parseResult(JSON.stringify({ message: '완료', status: 'done', reason: 'tool' })).reason, 'none');
+  assert.equal(parseResult(JSON.stringify({ message: '완료', status: 'done', reason: 'tool' })).status, 'unverified');
 });
 
 test('규칙 1: 세 공급자(코덱 구조화 출력·클로 MCP 보고·안티 결과 줄)의 blocked 이유를 작업·메시지·실행 기록에 남긴다', async t => {
@@ -440,7 +441,7 @@ function waveProvider({ implement }) {
       }
       if (opts.stage === 'summary') return JSON.stringify({ message: '요약', brief: { goal: '', done: [], next: [], blocked: [] } });
       if (opts.stage === 'work' && (id === 'claude' || /인계합니다/u.test(opts.prompt))) return implement(opts);
-      if (opts.stage === 'work') return '검증했습니다.\nHABLYU_RESULT done';
+      if (opts.stage === 'work') return passedVerification('feature', 'feature.js에서 half = true 확인');
       return JSON.stringify({ message: '의견', questions: [] });
     },
   };
@@ -464,6 +465,7 @@ test('규칙 3: 이번 실행만 허용은 요청한 에이전트·작업에만 
       await post(opts, 'quorum_report_result', { status: 'blocked', reason: 'permission', message: '권한이 없어 멈췄습니다.' });
       return '권한이 없어 멈췄습니다.';
     }
+    if (opts.taskPhase === 'verify') return passedVerification('permission', '검증 담당자의 셸 권한이 비활성 상태임을 확인');
     if (opts.stage === 'work') return '마쳤습니다.\nHABLYU_RESULT done';
     return JSON.stringify({ message: '의견', questions: [] });
   };

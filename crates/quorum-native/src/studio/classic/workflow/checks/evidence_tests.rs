@@ -239,32 +239,39 @@ fn manually_ordered_cli_work_keeps_free_answers_but_not_explicit_failures() {
 }
 
 #[test]
-fn structured_pass_checks_enforce_shared_evidence_policy_across_all_56_fixtures() {
+fn descriptions_in_any_language_cannot_supply_a_command_receipt() {
     let cases: Value = serde_json::from_str(include_str!(
         "../../../../../../../test/fixtures/verification-evidence.json"
     ))
     .unwrap();
-    let check = |evidence: &str| {
-        let report = json!({
-            "message": "파일 검토 결과입니다.",
-            "verdict": "PASS",
-            "checks": [{"id": "edit", "status": "passed", "evidence": evidence}]
-        });
-        review_decision(&report.to_string(), &editing_run(), 1)
-    };
-    for group in ["unsupported", "contradicted"] {
-        for evidence in rows(&cases[group]) {
-            let text = evidence.as_str().unwrap();
-            assert_eq!(check(text), None, "{group}: {text:?}");
+    for group in ["unsupported", "contradicted", "supported"] {
+        for text in rows(&cases[group]) {
+            let report = json!({
+                "message":"review", "verdict":"PASS", "findings":[],
+                "checks":[{"id":"edit","status":"passed","basis":"command","evidence":text}]
+            });
+            assert_ne!(
+                review_decision(&report.to_string(), &editing_run(), 1),
+                Some("PASS")
+            );
         }
     }
-    for trivial in ["a", "ok"] {
-        assert_eq!(check(trivial), None, "trivial: {trivial:?}");
-    }
-    for evidence in rows(&cases["supported"]) {
-        let text = evidence.as_str().unwrap();
-        assert_eq!(check(text), Some("PASS"), "supported: {text:?}");
-    }
+}
+
+#[test]
+fn a_correction_cannot_drop_a_command_claim_or_guess_a_receipt() {
+    let mut run = editing_run();
+    let mut claim: Value = serde_json::from_str(PASSED).unwrap();
+    claim["checks"][0]["basis"] = json!("command");
+    let mut issue = correction(&claim.to_string(), &run, 1).unwrap();
+    assert_eq!(issue["issue"], "insufficient_evidence");
+    issue["runId"] = run["id"].clone();
+    run["steps"][1]["reviewCorrection"] = issue;
+    assert_ne!(review_decision(PASSED, &run, 1), Some("PASS"));
+    claim["checks"][0]["basis"] = json!("inspection");
+    assert_ne!(review_decision(&claim.to_string(), &run, 1), Some("PASS"));
+    claim["checks"][0]["verificationId"] = json!("invented");
+    assert_ne!(review_decision(&claim.to_string(), &run, 1), Some("PASS"));
 }
 
 #[test]
@@ -375,8 +382,10 @@ fn read_only_scope_conflict_requires_one_explicit_reassessment_and_current_evide
 
     let mut pass = blocked.clone();
     pass["verdict"] = json!("PASS");
+    pass["checks"][0]["basis"] = json!("command");
     pass["checks"][0]["evidence"] = json!("ok");
     assert_eq!(review_decision(&pass.to_string(), &run, 1), None);
+    pass["checks"][0]["basis"] = json!("inspection");
     pass["checks"][0]["evidence"] = json!("report.md:12 분석 결과 5건 확인");
     assert_eq!(review_decision(&pass.to_string(), &run, 1), Some("PASS"));
     run["verifyCommand"] = json!("npm test");
@@ -460,6 +469,7 @@ fn mixed_block_requires_explicit_fix_and_preserves_defects_and_pending_ids() {
     assert!(matches!(review_outcome(&fix.to_string(), &run, 3),
         ReviewOutcome::Partial(report) if report == fix));
     let mut insufficient = fix.clone();
+    insufficient["checks"][0]["basis"] = json!("command");
     insufficient["checks"][0]["evidence"] = json!("ok");
     assert_eq!(decide(&insufficient), None);
     for (i, status) in [(0, "failed"), (1, "failed"), (1, "passed"), (2, "passed")] {
@@ -540,7 +550,7 @@ fn quality_repair_preserves_pending_requirements_without_duplicate_or_cyclic_dep
 }
 
 #[test]
-fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence() {
+fn review_corrections_target_unproven_commands_and_never_operational_caveats() {
     let run = editing_run();
     let mixed_caveat = json!({
         "message": "로컬 검증을 마쳤습니다.",
@@ -552,9 +562,12 @@ fn review_evidence_issue_targets_only_schema_valid_pass_with_rejected_evidence()
         }]
     })
     .to_string();
-    assert_eq!(review_decision(&mixed_caveat, &run, 1), None);
+    assert_eq!(review_decision(&mixed_caveat, &run, 1), Some("PASS"));
+    assert!(correction(&mixed_caveat, &run, 1).is_none());
+    let mut command: Value = serde_json::from_str(&mixed_caveat).unwrap();
+    command["checks"][0]["basis"] = json!("command");
     assert_eq!(
-        correction(&mixed_caveat, &run, 1).unwrap()["checkIds"],
+        correction(&command.to_string(), &run, 1).unwrap()["checkIds"],
         json!(["edit"])
     );
 

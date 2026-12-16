@@ -365,7 +365,7 @@ fn summary(r: &Value, rev: u64) -> Value {
         "sharing":r["autoSessionMemory"]!=false,"unfinished":recovery::unfinished(r),"history":history,"agents":agents,
         "done":steps.iter().filter(|t|t["status"]=="done").count(),"steps":steps,"outputs":outputs,
         "historicalOutput":evidence.map(|h|json!({"revision":num(&h["revision"]),"separateCopy":h["isolated"]==true})),
-        "checkedAt":text(&quality["at"]),"check":match run["verification"]["ok"].as_bool(){Some(true)=>"passed",Some(false)=>"failed",None=>""},
+        "checkedAt":text(&quality["at"]),"check":super::workflow::verification_status(&run["verification"]).unwrap_or_default(),
         "declared":arr(&r["outputFiles"])})
 }
 fn board(data: &Value) -> Value {

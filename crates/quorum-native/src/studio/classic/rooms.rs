@@ -1678,8 +1678,8 @@ pub(crate) fn finish_memory(r: &mut Value) {
             if current["quality"]["files"].is_array() {
                 record["quality"] = current["quality"].clone();
             }
-            if let Some(ok) = current["verification"]["ok"].as_bool() {
-                record["check"] = json!(if ok { "passed" } else { "failed" });
+            if let Some(status) = workflow::verification_status(&current["verification"]) {
+                record["check"] = json!(status);
             }
             let mut handoffs: Vec<_> = rows(&r["handoffs"])
                 .iter()
@@ -3314,9 +3314,11 @@ mod tests {
                 "steps":[{"agent":"codex","taskId":"a","status":"done"},{"agent":"claude","taskId":"b","status":"done"}]},
             "tasks":[{"id":"a","title":"파일 정리","status":"done","workflowId":"w","messages":[{"text":"private-content"}]},
             {"id":"b","title":"password=private-content","status":"done","workflowId":"w","messages":[]} ]});
+        r["nativeRun"]["verification"] = json!({"ok":false,"status":"not_run","exitCode":0});
         finish_memory(&mut r);
         finish_memory(&mut r);
         assert_eq!(r["handoffs"][0]["completed"], json!(["파일 정리"]));
+        assert_eq!(r["handoffs"][0]["check"], "not_run");
         assert_eq!(r["projectJournal"][0]["count"], 1);
         assert!(!r["sessionMemory"].to_string().contains("private-content"));
         r["autoSessionMemory"] = json!(false);

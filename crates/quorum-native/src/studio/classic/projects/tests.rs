@@ -210,6 +210,20 @@ fn only_an_approved_local_verification_command_holds_dependencies() {
         admission(data, "b", &root, true),
         Err("PREREQUISITES_BLOCKED")
     );
-    find(data, "a").unwrap()["nativeRun"]["verification"] = json!({"ok":true,"command":"npm test"});
+    for result in [
+        json!({"ok":true,"command":"npm test"}),
+        json!({"ok":true,"command":"npm test","exitCode":0,"runId":"previous"}),
+        json!({"ok":true,"command":"npm test","exitCode":1,"runId":"written"}),
+        json!({"ok":true,"command":"npm test","exitCode":0,"runId":"written","status":"not_run"}),
+        json!({"ok":true,"command":"npm test","exitCode":0,"runId":"written","tests":{"complete":false,"skipped":1}}),
+    ] {
+        find(data, "a").unwrap()["nativeRun"]["verification"] = result;
+        assert_eq!(
+            admission(data, "b", &root, true),
+            Err("PREREQUISITES_BLOCKED")
+        );
+    }
+    find(data, "a").unwrap()["nativeRun"]["verification"] =
+        json!({"ok":true,"command":"npm test","exitCode":0,"runId":"written"});
     assert!(admission(data, "b", &root, true).is_ok());
 }

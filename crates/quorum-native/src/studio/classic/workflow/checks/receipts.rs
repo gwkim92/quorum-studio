@@ -36,6 +36,7 @@ pub(crate) struct ProofView {
     pub(super) active: bool,
     pending: Vec<Suite>,
     receipts: Vec<Receipt>,
+    failures: Vec<Suite>,
     invalid: bool,
     revision: Option<String>,
     pub(super) files: BTreeMap<String, String>,
@@ -95,6 +96,14 @@ impl ProofView {
         self.invalid || self.pending.iter().any(|s| s.check == check)
     }
 
+    pub(super) fn failed(&self, check: &str) -> bool {
+        !self.invalid
+            && self
+                .failures
+                .iter()
+                .any(|s| s.check == check && self.current(s))
+    }
+
     pub(super) fn confirms(&self, check: &str, id: &str, recovered: bool) -> bool {
         let bound = self
             .receipts
@@ -127,11 +136,9 @@ impl ProofView {
             && checks
                 .iter()
                 .all(|c| c.status == "not_run" && rows(pending).iter().any(|s| s["check"] == c.id));
-        if files_only {
-            Some("fresh-file-checks")
-        } else {
-            self.revision.as_deref()
-        }
+        self.revision
+            .as_deref()
+            .or(files_only.then_some("fresh-file-checks"))
     }
 }
 
@@ -162,8 +169,9 @@ impl ReviewProofs {
                 _ => view.invalid = true,
             }
         }
-        let rechecking = prior["runId"] == run["id"] && prior["issue"] == "recheck";
-        let pending = if rechecking {
+        let correcting =
+            run["id"].is_string() && prior["runId"] == run["id"] && prior["pending"].is_array();
+        let pending = if correcting {
             &prior["pending"]
         } else {
             &step["pendingVerification"]
@@ -174,7 +182,7 @@ impl ReviewProofs {
                     if pending.len() <= 64 && pending.iter().all(|s| ids.contains(&s.check)) =>
                 {
                     view.pending = pending;
-                    if !rechecking {
+                    if !correcting {
                         // A repair changes the expected revision, never the required cases.
                         for suite in &mut view.pending {
                             suite.revision.clear();
@@ -218,6 +226,19 @@ impl ReviewProofs {
         Ok(())
     }
 
+    pub(crate) fn unexecuted(&self, check: String, args: &Value) -> Result<()> {
+        // target() only admits known primary-project verification commands.
+        // Never serialize a tool error, arguments or database credentials.
+        let mut result = json!({"command":args["command"],"ok":false});
+        self.record(
+            check,
+            None,
+            None,
+            &mut result,
+            json!({"format":"incomplete"}),
+        )
+    }
+
     pub(crate) fn record(
         &self,
         check: String,
@@ -226,11 +247,6 @@ impl ReviewProofs {
         result: &mut Value,
         report: Value,
     ) -> Result<()> {
-        // Unknown output formats remain ordinary observations. They can't
-        // discharge a skipped test, even if the command returned zero.
-        if !report.is_object() {
-            return Ok(());
-        }
         let mut view = self.state.lock().map_err(|_| "STATE")?;
         let command = result["command"]
             .as_str()
@@ -249,7 +265,7 @@ impl ReviewProofs {
             .collect();
         names.sort_unstable();
         let named = !names.is_empty();
-        let suite = Suite {
+        let mut suite = Suite {
             check,
             command,
             revision: before.clone().unwrap_or_default(),
@@ -264,13 +280,51 @@ impl ReviewProofs {
         };
         let id = uuid();
         let stable = before.is_some() && before == after;
-        let complete = stable
+        let counts = &report["counts"];
+        let summary = report["format"] == "summary";
+        let count = |key: &str, entries: &[Value]| {
+            if summary {
+                counts[key].as_u64()
+            } else {
+                Some(entries.len() as u64)
+            }
+        };
+        let passed = count("passed", passed);
+        let failed = count("failed", failed);
+        let skipped = count("skipped", skipped);
+        // A totals-only reporter cannot establish case identity. Keep its
+        // observed size so a smaller rerun cannot clear an earlier skip.
+        if summary {
+            let total = passed
+                .zip(skipped)
+                .zip(failed)
+                .and_then(|((p, s), f)| p.checked_add(s)?.checked_add(f));
+            if let Some(n) = total.filter(|n| *n > 0) {
+                suite.names = format!("total:{n}");
+            }
+        }
+        let opaque = report["format"] == "opaque";
+        // A successful opaque command can establish only its own exit status.
+        // It cannot stand in for a previously missing or skipped test suite.
+        let supported = match report["format"].as_str() {
+            Some("tap" | "libtest" | "go" | "summary") => passed.is_some_and(|n| n > 0),
+            Some("command") => result["truncated"] == false,
+            Some("opaque") => {
+                result["truncated"] == false && !view.pending.iter().any(|s| s.check == suite.check)
+            }
+            _ => false,
+        };
+        let executed = stable
+            && result["timedOut"] != true
+            && result["aborted"] != true
+            && result["exitCode"].is_i64()
+            && !unavailable_check(result);
+        let complete = executed
             && result["ok"] == true
             && result["exitCode"] == 0
-            && (!passed.is_empty()
-                || report["format"] == "command" && result["truncated"] == false)
-            && skipped.is_empty()
-            && failed.is_empty();
+            && supported
+            && skipped == Some(0)
+            && failed == Some(0);
         let matches = |prior: &Suite| {
             prior.check == suite.check
                 && prior.command == suite.command
@@ -290,6 +344,14 @@ impl ReviewProofs {
                     .any(|s| matches(s) && !s.names.is_empty()));
         view.receipts
             .retain(|r| r.suite.check != suite.check || r.suite.command != suite.command);
+        view.failures
+            .retain(|s| s.check != suite.check || s.command != suite.command);
+        if executed
+            && view.failures.len() < 64
+            && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0))
+        {
+            view.failures.push(suite.clone());
+        }
         if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
         } else if complete {
@@ -308,17 +370,17 @@ impl ReviewProofs {
         }
         let reason = if !stable {
             "SOURCE_NOT_STABLE"
-        } else if report["format"] == "incomplete" {
+        } else if !executed || report["format"] == "incomplete" || opaque && !supported {
             "INCOMPLETE_REPORT"
-        } else if !skipped.is_empty() {
+        } else if skipped.is_some_and(|n| n > 0) {
             "SKIPPED_TESTS"
         } else if !complete {
             "CHECK_FAILED"
         } else {
             ""
         };
-        result["verification"] = json!({"id":id,"reason":reason,"passed":passed.len(),"skipped":skipped.len(),
-            "failed":failed.len(),"complete":complete,"recovered":recovered});
+        result["verification"] = json!({"id":id,"reason":reason,"passed":passed,"skipped":skipped,
+            "failed":failed,"complete":complete,"recovered":recovered});
         Ok(())
     }
 

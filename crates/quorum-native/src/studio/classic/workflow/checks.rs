@@ -101,6 +101,7 @@ pub(crate) async fn hooks(
         } else {
             let verdict = match timed_check(project, cmd, rx.clone(), 60).await {
                 Ok(v) if v["ok"] == true => "통과".to_owned(),
+                Ok(v) if v["status"] == "not_run" => "미완료".to_owned(),
                 Ok(v) => format!("실패 (종료 코드 {})", v["exitCode"].as_i64().unwrap_or(1)),
                 Err("STOPPED") => return Err("STOPPED"),
                 Err(e) => format!("실행 실패 ({e})"),
@@ -143,7 +144,10 @@ pub(crate) fn link_repair(
     if let Some(checks) = reviewed {
         let mut pending = rows(&review["pendingCheckIds"]).to_vec();
         for check in checks {
-            if check["status"] == "not_run" && !pending.contains(&check["id"]) {
+            let outstanding = rows(&review["pendingVerification"])
+                .iter()
+                .any(|s| s["check"] == check["id"]);
+            if (check["status"] == "not_run" || outstanding) && !pending.contains(&check["id"]) {
                 pending.push(check["id"].clone());
             }
         }
@@ -272,8 +276,13 @@ pub(super) fn artifact(r: &mut Value) -> Result<()> {
                 bounded(&st["status"], 30)
             ));
         }
-        if let Some(ok) = n["verification"]["ok"].as_bool() {
-            lines.push(format!("자동 검증 {}", if ok { "통과" } else { "실패" }));
+        if let Some(status) = verification_status(&n["verification"]) {
+            let label = match status {
+                "passed" => "통과",
+                "not_run" => "미완료",
+                _ => "실패",
+            };
+            lines.push(format!("자동 검증 {label}"));
         }
         for file in rows(&run(r)["changes"]["files"]).iter().take(8) {
             lines.push(format!("- {}", bounded(&file["path"], 320)));
