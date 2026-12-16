@@ -513,15 +513,22 @@ async fn tree_mode(path: &Path, base: &str, approved: Option<&approved::Files>) 
     };
     seed_index(git, &index, source_index.as_deref(), base).await?;
     let changes = git.status_mode(false, approved.is_none()).await?;
-    let mut args = vec!["add", "-A", "--"];
+    // The temporary index is based on the snapshot, not the user's staging
+    // area. An explicit add -A can fail on a tracked path if its parent is
+    // now ignored. Update only tracked entries and keep new paths subject
+    // to the ordinary ignore checks, including reviewed additions.
+    let mut tracked = Vec::new();
+    let mut additions = Vec::new();
     let mut total = 0u64;
-    let names = changes.split_terminator('\0').map(|row| row.get(3..));
+    let names = changes
+        .split_terminator('\0')
+        .map(|row| (row.get(3..), row.starts_with("?? ")));
     let extra = approved
         .into_iter()
-        .flat_map(|files| files.keys().map(|name| Some(name.as_str())));
-    for name in names.chain(extra) {
+        .flat_map(|files| files.keys().map(|name| (Some(name.as_str()), true)));
+    for (name, new) in names.chain(extra) {
         let name = name.filter(|s| safe(s)).ok_or(UNSAFE)?;
-        if args.len() >= 515 || changes.len() > 100_000 {
+        if tracked.len() + additions.len() >= 512 || changes.len() > 100_000 {
             return Err(UNSAFE);
         }
         match path.join(name).symlink_metadata() {
@@ -534,10 +541,17 @@ async fn tree_mode(path: &Path, base: &str, approved: Option<&approved::Files>) 
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             _ => return Err(UNSAFE),
         }
-        args.push(name);
+        if new {
+            additions.push(name);
+        } else {
+            tracked.push(name);
+        }
     }
-    if args.len() > 3 {
-        git.run(&args).await?;
+    for (flag, paths) in [("-u", tracked), ("-A", additions)] {
+        if !paths.is_empty() {
+            git.run(&[&["add", flag, "--"][..], &paths].concat())
+                .await?;
+        }
     }
     let staged = git
         .run(&[
@@ -1112,6 +1126,58 @@ mod tests {
         assert_eq!(fs::read_to_string(paths[0].join("shared")).unwrap(), "0");
         assert_eq!(fs::read_to_string(paths[1].join("shared")).unwrap(), "1");
     }
+    #[tokio::test]
+    async fn snapshot_and_review_keep_tracked_edits_under_an_ignored_parent() {
+        let repo = Repo::new().await;
+        let source = Git::new(&repo.root);
+        let dir = repo.root.join("outputs");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("tracked file"), "original").unwrap();
+        fs::write(dir.join("deleted"), "old").unwrap();
+        source.run(&["add", "--", "outputs"]).await.unwrap();
+        fs::write(repo.root.join(".gitignore"), "outputs/\n").unwrap();
+        source.run(&["add", "--", ".gitignore"]).await.unwrap();
+        source
+            .run(&["commit", "-qm", "ignore new output only"])
+            .await
+            .unwrap();
+        let head = source.oid("HEAD").await.unwrap();
+        fs::write(repo.root.join("shared"), "already staged").unwrap();
+        source.run(&["add", "shared"]).await.unwrap();
+        let index = source.run(&["write-tree"]).await.unwrap();
+        fs::write(dir.join("tracked file"), "local").unwrap();
+        fs::remove_file(dir.join("deleted")).unwrap();
+        fs::write(dir.join("local"), "private").unwrap();
+        fs::write(repo.root.join("personal"), "not approved").unwrap();
+
+        let (mut record, path) = repo.shared("owner").await;
+        assert_eq!(
+            fs::read_to_string(path.join("outputs/tracked file")).unwrap(),
+            "local"
+        );
+        assert!(!path.join("outputs/deleted").exists());
+        assert!(!path.join("outputs/local").exists());
+        assert!(!path.join("personal").exists());
+        fs::write(path.join("outputs/tracked file"), "reviewed").unwrap();
+        fs::write(path.join("outputs/untracked"), "cache").unwrap();
+        fs::write(path.join("new file"), "addition").unwrap();
+        repo.review(&mut record).await;
+        assert_eq!(repo.publish(&record).await.unwrap()["patched"], true);
+        assert_eq!(source.oid("HEAD").await.unwrap(), head);
+        assert_eq!(source.run(&["write-tree"]).await.unwrap(), index);
+        assert_eq!(
+            fs::read_to_string(dir.join("tracked file")).unwrap(),
+            "reviewed"
+        );
+        assert_eq!(fs::read_to_string(dir.join("local")).unwrap(), "private");
+        assert!(!dir.join("deleted").exists());
+        assert!(!dir.join("untracked").exists());
+        assert_eq!(
+            fs::read_to_string(repo.root.join("new file")).unwrap(),
+            "addition"
+        );
+    }
+
     #[tokio::test]
     async fn dirty_snapshot_preserves_existing_index_and_untracked_data() {
         let repo = Repo::new().await;
