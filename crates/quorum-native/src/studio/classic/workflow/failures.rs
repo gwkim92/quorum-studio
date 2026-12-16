@@ -31,7 +31,7 @@ pub(super) fn details(error: &str, item: &Value) -> (&'static str, &'static str)
         (Some("permission"), _) => failure_details("PERMISSION_REQUIRED"),
         (Some("conflict"), _) => (
             "conflict",
-            "기존 변경 사항과 충돌한 부분을 확인한 뒤 재개하세요.",
+            "현재 조건으로는 작업을 마칠 수 없습니다. 위 보고에서 충돌한 조건과 다음 조치를 확인하세요.",
         ),
         (Some("external"), _) | (_, Some("userAction")) => (
             "external",

@@ -101,6 +101,60 @@ async fn memory_is_durable_room_only_and_rechecked_at_call_time() {
 }
 
 #[tokio::test]
+async fn result_tool_preserves_blocked_needs_through_writer_output_without_granting_access() {
+    let (_tmp, app, project, run) = fixture();
+    let local = Local::open(&app, "one", 0, &project, &run, true)
+        .unwrap()
+        .unwrap();
+    let tools = local.tools();
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "quorum_report_result")
+        .unwrap();
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["required"], json!(["status", "reason"]));
+    let room = app.lock().unwrap().data["rooms"][0].clone();
+    let writer = workflow::options(&room, &run["steps"][0], &project, true)
+        .output_schema
+        .unwrap();
+    for key in ["need", "blockedNeed"] {
+        assert_eq!(
+            schema["properties"][key]["enum"],
+            writer["properties"]["need"]["enum"]
+        );
+    }
+    for (reason, key, need) in [
+        ("conflict", "need", "userAction"),
+        ("external", "blockedNeed", "userAction"),
+        ("permission", "need", "fullAccess"),
+        ("tool", "blockedNeed", "testShell"),
+        ("permission", "need", "computerUse"),
+    ] {
+        let mut input = json!({"status":"blocked","reason":reason,"message":"pending"});
+        input[key] = json!(need);
+        local
+            .call("one", "quorum_report_result", &input)
+            .await
+            .unwrap();
+        let reports = local.reports();
+        assert_eq!(reports.take_approval().unwrap(), None);
+        let raw = reports.finish(String::new(), |_| unreachable!()).unwrap();
+        let canonical: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(canonical["need"], need);
+        assert!(canonical.get("blockedNeed").is_none());
+        let mut current = room.clone();
+        workflow::record_output(&mut current, 0, json!({"text":raw})).unwrap();
+        assert_eq!(workflow::result_error(&current, 0), Some("TASK_BLOCKED"));
+        for row in [&current["nativeRun"]["steps"][0], &current["messages"][0]] {
+            assert_eq!(row["blockedReason"], reason);
+            assert_eq!(row["blockedNeed"], need);
+        }
+    }
+}
+
+#[tokio::test]
 async fn summary_only_follow_up_cannot_call_local_tools() {
     let (_tmp, app, project, run) = fixture();
     let local = Local::open(&app, "one", 0, &project, &run, true)

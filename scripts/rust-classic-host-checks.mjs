@@ -8,6 +8,28 @@ import {join} from 'node:path';
 import {projectMediaFile} from '../public/markdown-text.js';
 import {fixture} from './rust-classic-fixture.mjs';
 
+async function moduleGraph(address,entry) {
+  const seen=new Set([entry]);
+  for(const path of seen){
+    const response=await fetch(new URL(path,address));
+    assert.equal(response.status,200,path);
+    assert.match(response.headers.get('content-type'),/javascript/u,path);
+    const src=await response.text();
+    for(const [,file] of src.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.\/[^'"]+\.js)['"]/gu)){
+      seen.add(new URL(file,new URL(path,address)).pathname);
+    }
+  }
+  return seen;
+}
+
+test('standalone local client serves every transitive dependency from its own asset list',async t=>{
+  const {nativeServer,workspace}=await import('./rust-native-fixture.mjs');
+  const {origin}=await nativeServer(t,workspace(t));
+  const seen=await moduleGraph(origin,'/app.js');
+  assert.ok(seen.has('/layout-rules.js'));
+  assert.equal((await fetch(new URL('/server.js',origin))).status,403);
+});
+
 test('installed client serves the original layout and the complete local module graph',async t=>{
   const {address}=await fixture(t).start();
   const read=async path=>{
@@ -25,13 +47,7 @@ test('installed client serves the original layout and the complete local module 
     assert.equal(await read(path),readFileSync(new URL('../public/'+file,import.meta.url),'utf8'));
   }
   assert.match(await read('/app.js'),/startNativeSession/u);
-  const seen=new Set(['/classic/app.js']);
-  for(const path of seen){
-    const src=await read(path);
-    for(const [,file] of src.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.\/[^'"]+\.js)['"]/gu)){
-      seen.add(new URL(file,new URL(path,address)).pathname);
-    }
-  }
+  const seen=await moduleGraph(address,'/classic/app.js');
   assert.ok(seen.size>=36);
   assert.equal((await fetch(new URL('/classic/server.js',address))).status,403);
 });

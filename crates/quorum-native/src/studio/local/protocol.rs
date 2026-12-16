@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 const DECIDE: &str = "quorum_submit_decision";
 const REVIEW: &str = "quorum_submit_review";
 const RESULT: &str = "quorum_report_result";
+use workflow::RESULT_NEEDS;
 const PERMISSION: &str = "quorum_request_permission";
 const BRIEF: &str = "quorum_update_brief";
 pub(super) const MEMORY: &str = "quorum_save_memory";
@@ -95,12 +96,43 @@ pub(super) fn tools(reports: &Reports) -> Vec<Value> {
             "questions":items,"questionOptions":{"type":"array","items":items},"planTaskIds":items,"taskId":text,
             "write":write,"computerUse":no_computer,"brief":brief})));
     } else {
-        tools.push(tool(RESULT,"Report the outcome of this work step.",vec!["status","reason"],json!({
-            "status":{"type":"string","enum":["done","blocked"]},"reason":{"type":"string","enum":["none","permission","external","tool","conflict","other"]},"message":text,"brief":brief})));
-        tools.push(tool(PERMISSION,"Ask the user to act or request access for a blocked step. Stop work until authorized.",vec!["why","capability"],json!({
+        tools.push(tool(RESULT,"Report this step's outcome. Check alternatives within current permissions first. If a user decision remains unresolved, report blocked with need=userAction and state the decision in message. Use reason=conflict for conflicting changes.",vec!["status","reason"],json!({
+            "status":{"type":"string","enum":["done","blocked"]},"reason":{"type":"string","enum":["none","permission","external","tool","conflict","other"]},
+            "need":{"type":"string","enum":RESULT_NEEDS,"description":"Omit or leave empty for done. Reporting a need does not grant access."},
+            "blockedNeed":{"type":"string","enum":RESULT_NEEDS,"description":"Legacy alias for need. Supply only one."},
+            "message":text,"brief":brief})));
+        tools.push(tool(PERMISSION,"Check alternatives within current permissions before asking the user to act or grant access. Stop work until authorized.",vec!["why","capability"],json!({
             "capability":{"type":"string","enum":["testShell","fullAccess","computerUse","userAction"]},"why":{"type":"string","maxLength":300}})));
     }
     tools
+}
+
+fn result_report(v: &Value) -> Result<Value> {
+    let fields = v.as_object().ok_or(INVALID)?;
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "status" | "reason" | "need" | "blockedNeed" | "message" | "brief"
+        )
+    }) || v.get("message").is_some_and(|m| !m.is_string())
+    {
+        return Err(INVALID);
+    }
+    // Match TaskReport's default and reject duplicate aliases even when they agree.
+    let need = match (v.get("need"), v.get("blockedNeed")) {
+        (None, None) => "",
+        (Some(n), None) | (None, Some(n)) => n.as_str().ok_or(INVALID)?,
+        (Some(_), Some(_)) => return Err(INVALID),
+    };
+    let consistent = workflow::valid_outcome(
+        v["status"].as_str().ok_or(INVALID)?,
+        v["reason"].as_str().ok_or(INVALID)?,
+        need,
+    );
+    if !consistent {
+        return Err(INVALID);
+    }
+    Ok(json!({"status":v["status"],"reason":v["reason"],"need":need,"message":v["message"]}))
 }
 
 pub(super) fn why(v: &Value) -> Result<&str> {
@@ -238,17 +270,7 @@ impl Reports {
             }
             DECIDE if self.decision.as_ref().is_some_and(|d| d.accepts(v)) => v.clone(),
             REVIEW if self.review.as_ref().is_some_and(|spec| spec.accepts(v)) => v.clone(),
-            RESULT
-                if (v["status"] == "done" && v["reason"] == "none"
-                    || v["status"] == "blocked"
-                        && matches!(
-                            v["reason"].as_str(),
-                            Some("permission" | "external" | "tool" | "conflict" | "other")
-                        ))
-                    && (v.get("message").is_none() || v["message"].is_string()) =>
-            {
-                json!({"status":v["status"],"reason":v["reason"],"message":v["message"]})
-            }
+            RESULT => result_report(v)?,
             PERMISSION
                 if matches!(
                     v["capability"].as_str(),
@@ -272,6 +294,22 @@ impl Reports {
             json!({"ok":true})
         })
     }
+    // Inspect the original reports before finish() fills missing display text.
+    // An omitted outcome, a permission turn or two incompatible answers must
+    // not turn into an automatic second write.
+    pub(crate) fn conflict(&self, raw: &str) -> Option<Value> {
+        let state = self.state.lock().ok()?;
+        if state.summary_only || state.approved.is_some() {
+            return None;
+        }
+        let Some(mcp) = &state.report else {
+            return workflow::conflict::blocked(raw);
+        };
+        let report = workflow::conflict::blocked(&mcp.to_string())?;
+        let cli = workflow::task_result(raw);
+        (cli.is_null() || cli == report).then_some(report)
+    }
+
     pub(crate) fn finish(
         &self,
         raw: String,
@@ -284,6 +322,14 @@ impl Reports {
         let Some(mut row) = state.report.take() else {
             return Ok(raw);
         };
+        // Missing MCP fields cannot cancel an explicit request for a user
+        // decision in a simultaneous structured final answer.
+        if row["status"] == "blocked" && row["need"] == "" {
+            let cli = workflow::task_result(&raw);
+            if cli["status"] == "blocked" && cli["need"] != "" {
+                row["need"] = cli["need"].clone();
+            }
+        }
         if !row["action"].is_string()
             && !row["verdict"].is_string()
             && row["message"].as_str().is_none_or(|s| s.trim().is_empty())
@@ -337,12 +383,64 @@ mod tests {
                 let result: Value = serde_json::from_str(&raw).unwrap();
                 assert_eq!(result["status"], status);
                 assert_eq!(result["reason"], reason);
+                assert_eq!(result["need"], "");
                 assert!(!result["message"].as_str().unwrap().is_empty());
                 if !body.is_empty() {
                     assert_eq!(result["message"], body);
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_conflicting_or_incomplete_mcp_report_cannot_start_an_alternative() {
+        let raw =
+            r#"{"status":"blocked","reason":"conflict","need":"userAction","message":"choose"}"#;
+        for report in [
+            json!({"status":"blocked","reason":"conflict"}),
+            json!({"status":"blocked","reason":"conflict","message":"choose"}),
+        ] {
+            let reports = Reports::default();
+            reports.submit(RESULT, &report).unwrap();
+            assert!(reports.conflict(raw).is_none());
+            let resolved = reports.finish(raw.into(), |_| unreachable!()).unwrap();
+            assert_eq!(workflow::task_result(&resolved)["need"], "userAction");
+        }
+        let reports = Reports::default();
+        reports
+            .submit(RESULT, &json!({"status":"blocked","reason":"conflict"}))
+            .unwrap();
+        assert!(reports.conflict("").is_none());
+        let reports = Reports::default();
+        reports.begin_summary().unwrap();
+        assert!(reports.conflict(raw).is_none());
+    }
+
+    #[test]
+    fn invalid_result_needs_do_not_consume_the_report_or_update_the_brief() {
+        let reports = Reports::default();
+        for mut invalid in [
+            json!({"status":"done","reason":"none","need":"userAction"}),
+            json!({"status":"done","reason":"none","blockedNeed":"testShell"}),
+            json!({"status":"blocked","reason":"none","need":"testShell"}),
+            json!({"status":"blocked","reason":"other","need":null}),
+            json!({"status":"blocked","reason":"other","blockedNeed":false}),
+            json!({"status":"blocked","reason":"permission","need":"admin"}),
+            json!({"status":"blocked","reason":"tool","blockedNeed":" testShell"}),
+            json!({"status":"blocked","reason":"conflict","need":"userAction","blockedNeed":"userAction"}),
+            json!({"status":"blocked","reason":"conflict","need":"userAction","blockedNeed":"fullAccess"}),
+            json!({"status":"blocked","reason":"external","message":[]}),
+            json!({"status":"blocked","reason":"permission","capability":"fullAccess"}),
+        ] {
+            invalid["brief"] = json!({"goal":"ignored"});
+            assert_eq!(reports.submit(RESULT, &invalid), Err(INVALID), "{invalid}");
+        }
+        assert!(!reports.has_answer());
+        reports
+            .submit(RESULT, &json!({"status":"done","reason":"none","need":""}))
+            .unwrap();
+        let raw = reports.finish("ok".into(), |_| unreachable!()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["need"], "");
     }
 
     #[test]

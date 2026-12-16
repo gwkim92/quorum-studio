@@ -13,6 +13,7 @@ use std::path::Path;
 mod authored;
 mod automatic_turn;
 mod checks;
+pub(crate) mod conflict;
 mod delivery;
 mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
@@ -45,7 +46,10 @@ pub(crate) use checks::{
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome};
-pub(crate) use reply::{ask_plan, mark_discussion, plan_question, result_error, review_schema};
+pub(crate) use reply::{
+    RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
+    task_result, valid_outcome,
+};
 
 const INVALID: &str = "INVALID_INPUT";
 const AGENTS: [&str; 3] = ["codex", "claude", "anti"];
@@ -2733,6 +2737,7 @@ pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
     }
     let mut previous = history;
     reply::context(room, st, &mut previous);
+    delivery::prior_scope(room, st, &mut previous);
     if let Some(fragment) = quota_excerpt(room, st) {
         previous
             .push_str("\n한도 회복 전 같은 단계의 미완성 답변입니다. 진행 상황만 참고하세요.\n");

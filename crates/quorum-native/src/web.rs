@@ -92,6 +92,7 @@ fn module_source(path: &str) -> Option<&'static str> {
         "/uistacks-ui.js" => include_str!("../../../public/uistacks-ui.js"),
         "/search-ui.js" => include_str!("../../../public/search-ui.js"),
         "/layout-rules.js" => include_str!("../../../public/layout-rules.js"),
+        "/ui-format.js" => include_str!("../../../public/ui-format.js"),
         "/markdown-text.js" => include_str!("../../../public/markdown-text.js"),
         "/api-client.js" => include_str!("../../../public/api-client.js"),
         "/markdown-it.js" => markdown::library()?,
