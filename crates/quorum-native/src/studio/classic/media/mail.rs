@@ -589,13 +589,29 @@ fn run(
     Ok(response)
 }
 
+fn unthreaded(m: &Value) -> bool {
+    m["author"] == "mail" && m["mail"]["id"].is_string() && m["nativeThreaded"] != true
+}
+
+// A settled room contains no legacy mail to bridge. Check all sibling
+// records as well because a host can import or recover older snapshots.
+pub(crate) fn needs_settlement(data: &Value, draft: &Value) -> bool {
+    items(&data["sessionThreads"])
+        .iter()
+        .any(|t| t["state"] == "running")
+        || items(&data["rooms"])
+            .iter()
+            .map(|r| if r["id"] == draft["id"] { draft } else { r })
+            .any(|r| items(&r["messages"]).iter().any(unthreaded))
+}
+
 // Import the older native host's mirrored rows once per message. Preserve
 // those rows for archive clients and never copy a peer's chat transcript.
 fn bridge(data: &mut Value) {
     let mut rows = Vec::new();
     for r in data["rooms"].as_array_mut().into_iter().flatten() {
         for m in r["messages"].as_array_mut().into_iter().flatten() {
-            if m["author"] == "mail" && m["mail"]["id"].is_string() && m["nativeThreaded"] != true {
+            if unthreaded(m) {
                 rows.push(m.clone());
                 m["nativeThreaded"] = json!(true);
             }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::studio::classic::devtools;
 
-pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &Transcript) -> Value {
+pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInfo) -> Value {
     let mut out = fields(
         r,
         "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain limitedAgents rejoinedAgents",
@@ -92,7 +92,7 @@ fn capabilities(s: &Studio, id: &str, r: &Value, out: &mut Value) {
     }
 }
 
-fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &Transcript, out: &mut Value) {
+fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &mut Value) {
     if let Some(enabled) = r["nativeSmartRouting"].as_bool() {
         out["smartRouting"] = json!(enabled);
     }
@@ -113,7 +113,7 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &Transcript, out: &m
     out["mcpAllowed"] = s.tool_access.allowed(r);
     out["messages"] = json!([]);
     if out["nativeEditable"] == true && out["fullAccess"] == true && out["computerUse"] != true {
-        if let Some(draft) = workflow::direct_work_draft(r, &history.data) {
+        if let Some(draft) = workflow::direct_work_draft(r, &history.last_user) {
             if workflow::direct_work_available(s, id) {
                 out["directWorkDraft"] = draft;
             }

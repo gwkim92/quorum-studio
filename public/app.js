@@ -959,17 +959,7 @@ function messageNode(item, enableActions = false) {
   const body = node('div', 'message-body');
   // 글자를 고르는 중이면(선택 영역이 있으면) 동작 버튼을 띄우지 않습니다.
   if (enableActions && item.author === 'user') body.addEventListener('click', () => { if (!String(getSelection?.() || '')) revealUserActions(article); });
-  const quorumCard = node('section', 'quorum-card');
-  const attachments = node('div', 'message-attachments');
-  const trace = document.createElement('details');
-  trace.className = 'message-trace';
-  const traceSummary = node('summary', 'message-trace-summary disclosure');
-  const traceList = node('ul', 'trace-list');
-  trace.append(traceSummary, traceList);
-  const reviewers = node('p', 'message-reviewers');
-  const questions = node('div', 'message-questions');
-  quorumCard.hidden = attachments.hidden = trace.hidden = reviewers.hidden = questions.hidden = true;
-  content.append(head, quorumCard, body, attachments, trace, reviewers, questions);
+  content.append(head, body);
   article.append(avatar(item.author), content);
   if (item.taskId) {
     const task = taskById(item.taskId);
@@ -1285,6 +1275,18 @@ function feedAnchor(element, scroll) {
   return null;
 }
 
+// 첨부나 도구 기록이 뒤늦게 도착해도 기존 본문·초점·펼침 상태는 옮기지 않습니다.
+const messageOrder = ['quorum-card', 'message-body', 'message-attachments', 'message-trace', 'message-reviewers', 'message-questions', 'message-task'];
+function messagePart(item, tag, klass, needed) {
+  const existing = item.querySelector('.' + klass);
+  if (existing || !needed) return existing;
+  const part = node(tag, klass);
+  const content = item.querySelector('.message-content');
+  const after = messageOrder.slice(messageOrder.indexOf(klass) + 1);
+  content.insertBefore(part, content.querySelector('.' + after.join(', .')));
+  return part;
+}
+
 // 전체 갱신과 실시간 갱신에서 본문·진행 배지·도구 기록을 같은 규칙으로 그립니다.
 function renderMessageContent(item, entry, body) {
   const signal = room?.run?.progress?.[entry.author];
@@ -1320,9 +1322,10 @@ function renderMessageContent(item, entry, body) {
   if (entry.agentPlan) renderAgentPlan(body, entry.agentPlan);
   body.classList.toggle('error', Boolean(entry.error) && !notice && result?.state !== 'blocked' && result?.state !== 'unverified');
   body.classList.toggle('pending', Boolean(entry.pending));
-  const traceEl = item.querySelector('.message-trace');
+  const traceListData = Array.isArray(entry.trace) ? entry.trace : [];
+  const traceEl = messagePart(item, 'details', 'message-trace', traceListData.length);
   if (traceEl) {
-    const traceListData = Array.isArray(entry.trace) ? entry.trace : [];
+    if (!traceEl.firstChild) traceEl.append(node('summary', 'message-trace-summary disclosure'), node('ul', 'trace-list'));
     const traceKey = JSON.stringify(traceListData);
     if (traceEl.dataset.list !== traceKey) {
       traceEl.dataset.list = traceKey;
@@ -1370,6 +1373,16 @@ function patchLiveFeed(element, scroll, taskId) {
   return true;
 }
 
+// 방 전체를 다시 받아도 끝난 일반 메시지는 본문과 표시 조건이 같으면 DOM을 건드리지 않습니다.
+// 본문은 긴 문자열을 복제하지 않고 비교합니다. 실행·권한·과제·Git 상태에 따라 달라지는 행은 매번 확인합니다.
+const renderedMessages = new WeakMap();
+function settledMessageKey(entry, latest, showMeta) {
+  if (entry.author === 'system' || entry.pending || entry.taskId || entry.failure || heldEntry(entry)
+      || entry.quorum || entry.questions?.length || entry.reviewedBy?.length || entry.attachments?.length || entry.agentPlan) return;
+  const liveImages = entry.runId && room.run?.id === entry.runId && running();
+  return JSON.stringify([latest, showMeta, entry.model, entry.error, entry.trace, liveImages]);
+}
+
 function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId) {
   const tail = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   const cached = new Map([...element.querySelectorAll(':scope > [data-id], :scope > .message-opinions > .message-opinions-list > [data-id], :scope > .message-retries > .message-retries-list > [data-id]')]
@@ -1413,14 +1426,26 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   for (const [entryIndex, entry] of entries.entries()) {
     keep.add(entry.id);
     let item = cached.get(entry.id);
+    const previous = renderedMessages.get(item);
+    // 같은 ID라도 다른 방·과제의 버튼과 링크를 물려받지 않습니다.
+    const frame = JSON.stringify([room.id, feedTaskId, showDates, entry.author, entry.taskId, entry.at,
+      entry.runId, entry.coordinator, entry.steering, entry.computerUse]);
+    if (item && previous?.frame !== frame) {
+      item.remove();
+      item = null;
+    }
     if (!item) {
       item = messageNode(entry, showDates);
       item.dataset.id = entry.id;
     }
     items[entryIndex] = item;
+    const latest = entry.id === latestId;
+    const showMeta = metaShown[entryIndex];
+    const key = settledMessageKey(entry, latest, showMeta);
+    if (key && previous?.frame === frame && previous.key === key && previous.text === entry.text) continue;
+    renderedMessages.set(item, { frame, key, text: entry.text });
     const body = item.querySelector('.message-body');
     if (!body) continue;
-    const latest = entry.id === latestId;
     let label = item.querySelector('.message-latest');
     if (latest && !label) {
       label = node('span', 'message-latest', '마지막 메시지');
@@ -1428,7 +1453,6 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     } else if (!latest) label?.remove();
     item.classList.toggle('latest-message', latest);
     item.classList.toggle('is-latest-task', entryIndex === latestTaskIndex);
-    const showMeta = metaShown[entryIndex];
     const product = item.querySelector('.message-product');
     if (product) product.classList.toggle('sr-only', !showMeta);
     const model = item.querySelector('.message-model');
@@ -1450,11 +1474,11 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
     const heldTask = entry.taskId || feedTaskId;
     renderHeld(item, entry, latestReplies.get(heldTask) === entryIndex, feedTaskId, entry.id === latestHeldId);
-    const quorumEl = item.querySelector('.quorum-card');
+    const quorumEl = messagePart(item, 'section', 'quorum-card', !entry.pending && entry.quorum);
     if (quorumEl) {
       quorumUi.renderVerdictCard(quorumEl, entry, { room, gitInfo, isBusy: running() || sending });
     }
-    const attachmentsEl = item.querySelector('.message-attachments');
+    const attachmentsEl = messagePart(item, 'div', 'message-attachments', entry.attachments?.length);
     if (attachmentsEl) {
       const attachList = Array.isArray(entry.attachments) ? entry.attachments : [];
       const attachKey = JSON.stringify(attachList);
@@ -1492,13 +1516,16 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
         attachmentsEl.replaceChildren(...nodes);
       }
     }
-    const reviewers = item.querySelector('.message-reviewers');
     const names = Array.isArray(entry.reviewedBy) ? entry.reviewedBy.map(id => people[id]?.name).filter(Boolean) : [];
     const showReviewers = names.length > 0 && !groupedConclusions.has(entryIndex);
-    reviewers.hidden = !showReviewers;
-    statusText(reviewers, showReviewers ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
-    const questions = item.querySelector('.message-questions');
+    const reviewers = messagePart(item, 'p', 'message-reviewers', showReviewers);
+    if (reviewers) {
+      reviewers.hidden = !showReviewers;
+      statusText(reviewers, showReviewers ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
+    }
     const list = Array.isArray(entry.questions) ? entry.questions : [];
+    const questions = messagePart(item, 'div', 'message-questions', list.length);
+    if (!questions) continue;
     const choices = entry.id === questionTarget && Array.isArray(entry.questionOptions)
       ? list.map((_, index) => (Array.isArray(entry.questionOptions[index]) ? entry.questionOptions[index] : []).filter(option => typeof option === 'string' && option))
       : [];
@@ -4574,22 +4601,37 @@ function applyRoomDelta(delta) {
   if (delta.type === 'activity') scheduleLiveRender();
 }
 
-// 실시간 갱신(방 전체·글 흐름·활동·도구 기록)은 받은 즉시 데이터에 반영하고, 화면은 200ms에 한 번까지만 다시 그립니다
-// (초당 5회 이하, 바뀐 뒤 늦어도 200ms 안에 보입니다). 쉬고 있었으면 바로 그립니다.
-// 방 전체 갱신이 끼어 있으면 전체(render)를, 아니면 진행 표시에 필요한 부분만 다시 그립니다.
+// 연속된 글·도구 기록은 200ms 단위로 묶습니다. 사용자 입력을 기다리거나 실행 상태가
+// 전환되면 예약된 부분 갱신을 앞당겨 최신 방 전체를 한 번만 그립니다.
+function promptRoomRender(previous, next) {
+  const before = previous?.run;
+  const after = next.run;
+  return after?.status !== 'running' || before?.status !== after.status || before.id !== after.id
+    || Boolean(before.awaitingReply) !== Boolean(after.awaitingReply)
+    || (before.mcpPermissions?.length || 0) !== (after.mcpPermissions?.length || 0)
+    || after.mcpPermissions?.some((request, i) => request.id !== before.mcpPermissions[i].id)
+    || previous.name !== next.name || previous.workspace !== next.workspace;
+}
+
 let liveRenderTimer = 0;
 let liveRenderAt = -Infinity;
 let liveRenderFull = false;
+let liveRenderImmediate = false;
 // 예약된 화면 갱신(scheduleLiveRender, 늦어도 200ms)이 끝난 다음 프레임에 fn을 부릅니다.
 function afterLiveRender(fn) {
   setTimeout(() => requestAnimationFrame(() => fn()), 220);
 }
 
-function scheduleLiveRender(full = false) {
+function scheduleLiveRender(full = false, immediate = false) {
   liveRenderFull ||= full;
-  if (liveRenderTimer) return;
+  if (liveRenderTimer) {
+    if (!immediate || liveRenderImmediate) return;
+    clearTimeout(liveRenderTimer);
+  }
+  liveRenderImmediate = immediate;
   liveRenderTimer = setTimeout(() => {
     liveRenderTimer = 0;
+    liveRenderImmediate = false;
     liveRenderAt = performance.now();
     const whole = liveRenderFull;
     liveRenderFull = false;
@@ -4606,7 +4648,7 @@ function scheduleLiveRender(full = false) {
     renderLiveProgress();
     renderMembers();
     renderTask(false, true);
-  }, Math.max(0, 200 - (performance.now() - liveRenderAt)));
+  }, immediate ? 0 : Math.max(0, 200 - (performance.now() - liveRenderAt)));
 }
 
 function handleServerVersion(nextVersion, { autoReloadIfClean = false } = {}) {
@@ -4772,9 +4814,10 @@ function connectRoom(id) {
     } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
       soundUi?.playAttention?.();
     }
+    const immediate = promptRoomRender(room, nextRoom);
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
-    scheduleLiveRender(true);
+    scheduleLiveRender(true, immediate);
     if (['running', 'stopping'].includes(prevStatus) && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
       previewUi?.reloadIfInteractive();
     }

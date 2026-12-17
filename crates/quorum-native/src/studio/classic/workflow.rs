@@ -17,6 +17,8 @@ pub(crate) mod conflict;
 mod continuity;
 pub(crate) mod metrics;
 pub(crate) mod pipeline;
+pub(in crate::studio) use checks::ProofView;
+pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
 mod delivery;
 mod host_retry;

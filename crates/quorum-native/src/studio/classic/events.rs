@@ -157,7 +157,7 @@ impl Subscription {
         out: &mut String,
         room: rooms::Frame,
     ) -> crate::Result<()> {
-        let data: Arc<str> = serde_json::to_string(&room).map_err(|_| "STATE")?.into();
+        let data = room.encode()?;
         let (seq, replay) =
             journal
                 .lock()

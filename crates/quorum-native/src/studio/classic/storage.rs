@@ -187,6 +187,62 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn single_room_save_preserves_sibling_buffers_and_rolls_back_failed_writes() {
+        use crate::studio::classic::rooms::Frame;
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("workspace");
+        let dir = tmp.path().join("data");
+        fs::create_dir(&project).unwrap();
+        let app = Studio::open(&dir, &project, true, None).unwrap();
+        let mut s = app.lock().unwrap();
+        let mut data = s.data.clone();
+        data["rooms"] = json!([
+            {"id":"one","name":"first","messages":[],"tasks":[]},
+            {"id":"two","name":"other","messages":[{"id":"m","author":"user","text":"other content"}],"tasks":[]}
+        ]);
+        s.commit(data).unwrap();
+        let sibling = |s: &Studio| {
+            s.data["rooms"][1]["messages"][0]["text"]
+                .as_str()
+                .unwrap()
+                .as_ptr()
+        };
+        let saved = sibling(&s);
+        let before = Frame::read(&mut s, "one").unwrap();
+        let other = Frame::read(&mut s, "two").unwrap();
+        let mut draft = s.draft_room("one").unwrap();
+        draft["name"] = json!("renamed");
+        draft["messages"] = json!([{"id":"new","author":"user","text":"saved"}]);
+        s.commit_room("one", draft).unwrap();
+        let after = Frame::read(&mut s, "one").unwrap();
+        assert!(!after.same_history(&before));
+        assert!(other.same_history(&Frame::read(&mut s, "two").unwrap()));
+        assert_eq!(sibling(&s), saved);
+        assert_eq!(crate::load(&s.file).unwrap()["rooms"][0]["name"], "renamed");
+
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        s.active
+            .insert("two".into(), crate::studio::Live::new(stop));
+        let mut draft = s.draft_room("one").unwrap();
+        draft["name"] = json!("not durable");
+        draft["messages"][0]["text"] = json!("not durable");
+        let held = dir.join("held");
+        fs::rename(&s.file, &held).unwrap();
+        fs::create_dir(&s.file).unwrap();
+        assert!(s.commit_room("one", draft).is_err());
+        assert!(s.fault && *rx.borrow());
+        assert_eq!(s.data["rooms"][0]["name"], "renamed");
+        assert!(after.same_history(&Frame::read(&mut s, "one").unwrap()));
+        assert_eq!(s.data["rooms"][0]["messages"][0]["text"], "saved");
+        assert_eq!(sibling(&s), saved);
+        s.active.clear();
+        fs::remove_dir(&s.file).unwrap();
+        fs::rename(held, &s.file).unwrap();
+        s.retry_persistence().unwrap();
+        assert_eq!(crate::load(&s.file).unwrap()["rooms"][0]["name"], "renamed");
+    }
+
+    #[test]
     fn retry_does_not_resurrect_a_run_or_commit_an_unsaved_rename() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("workspace");

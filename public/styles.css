@@ -1152,6 +1152,16 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .day-divider::before, .day-divider::after { content: ""; height: 1px; background: var(--line); flex: 1; }
 /* 열은 칸 폭을 넘지 않습니다(minmax(0, 1fr)). 그렇지 않으면 긴 과제 제목(한 줄 말줄임) 하나가 대화 열 전체를 화면 밖으로 넓힙니다. */
 .messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+/* 검색·키보드 이동에 필요한 메시지는 DOM에 유지합니다. 최근 대화와 펼친 묶음은 바로 실측하고,
+   과거 대화만 브라우저가 화면에 가까울 때 계산합니다. 읽던 위치를 지킬 수 없는 엔진은 기존 배치를 씁니다.
+   마우스를 올릴 때 실측 높이를 잃지 않도록 동작 버튼과 초점 테두리만큼 그릴 여백을 둡니다. */
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 10rem) and (overflow-anchor: auto) and (overflow-clip-margin: 20rem) {
+  #messages > .message:nth-last-child(n + 33) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 10rem;
+    overflow-clip-margin: 20rem;
+  }
+}
 
 /* Editorial Thread (Agents) & Sleek Bubble (User) */
 .message {

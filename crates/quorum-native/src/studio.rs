@@ -329,6 +329,43 @@ impl Studio {
         self.updates.commits.send_replace(());
     }
 
+    fn draft_room(&self, id: &str) -> Result<Value> {
+        self.data["rooms"]
+            .as_array()
+            .ok_or("INVALID_STORE")?
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+            .ok_or("ROOM_NOT_FOUND")
+    }
+
+    // Only the requested row is mutable in a room draft. Callers hold the
+    // Studio lock from draft to commit, so no sibling state can be lost.
+    fn commit_room(&mut self, id: &str, draft: Value) -> Result<()> {
+        if draft["id"] != id {
+            return Err("INVALID_STORE");
+        }
+        if self.fault || classic::media::needs_settlement(&self.data, &draft) {
+            // Recovery and mail delivery are cross-room transactions.
+            let mut next = self.data.clone();
+            *find(&mut next, id)? = draft;
+            return self.commit(next);
+        }
+        let position = self.data["rooms"]
+            .as_array()
+            .ok_or("INVALID_STORE")?
+            .iter()
+            .position(|r| r["id"] == id)
+            .ok_or("ROOM_NOT_FOUND")?;
+        let previous = std::mem::replace(&mut self.data["rooms"][position], draft);
+        if let Err(e) = self.save_current() {
+            self.data["rooms"][position] = previous;
+            return Err(e);
+        }
+        self.transcripts.remove(id);
+        Ok(())
+    }
+
     fn commit(&mut self, mut next: Value) -> Result<()> {
         if self.fault {
             self.storage.verify_retry(&self.data)?;
@@ -355,11 +392,23 @@ impl Studio {
             }
         }
         classic::media::settle(&mut next);
+        let previous = std::mem::replace(&mut self.data, next);
+        if let Err(e) = self.save_current() {
+            self.data = previous;
+            return Err(e);
+        }
+        self.transcripts = Default::default();
+        Ok(())
+    }
+
+    // The candidate is installed only under the exclusive Studio lock.
+    // Restore the previous value before releasing that lock on failure.
+    fn save_current(&mut self) -> Result<()> {
         // Keep the project lock and the original durability order. Let the
         // installed host schedule unrelated requests during fsync and SQLite.
         let result = blocking(|| {
-            persist(&next, &self.file)?;
-            self.storage.saved(&next);
+            persist(&self.data, &self.file)?;
+            self.storage.saved(&self.data);
             Ok(fs::symlink_metadata(&self.file)
                 .and_then(|f| f.modified())
                 .ok()
@@ -379,8 +428,6 @@ impl Studio {
         };
         self.fault = false;
         self.last_saved = saved_at;
-        self.data = next;
-        self.transcripts = Default::default();
         self.changed();
         Ok(())
     }

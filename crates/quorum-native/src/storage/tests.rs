@@ -298,3 +298,99 @@ fn status_reads_snapshot_without_group_lock_and_combined_uses_cached_stores() {
         .collect();
     assert_eq!(ids, vec!["room-0-updated", "room-1"]);
 }
+
+#[test]
+fn failed_aggregate_writes_keep_all_committed_changes_for_export_and_retry() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let selections = [selection(&root, "one"), selection(&root, "two")];
+    let _group = register_host(&root, &selections).unwrap();
+    let mut stores = selections
+        .each_ref()
+        .map(|s| Store::new(&s.data.join("native-rooms.json")));
+    let mut first = store(&selections[0].root, "a");
+    first["rooms"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("b", &selections[0].root));
+    first["rooms"][1]["nativeRun"] = json!({"id":"active","status":"running"});
+    first["sessionThreads"] = json!([{"id":"mail-1"}]);
+    let mut second = store(&selections[1].root, "c");
+    second["sessionThreads"] = json!([{"id":"mail-2"},{"id":"mail-3"}]);
+    let save = |s: &mut Store, data: &Value| {
+        quorum_files::write(&s.file, &crate::encode(data, false).unwrap()).unwrap();
+        s.saved(data);
+    };
+    save(&mut stores[0], &first);
+    save(&mut stores[1], &second);
+    let aggregate = root.join("rooms.json");
+    fs::rename(&aggregate, root.join("held")).unwrap();
+    fs::create_dir(&aggregate).unwrap();
+    first["rooms"][0]["name"] = json!("renamed");
+    first["rooms"][1]["nativeRun"] = json!({"status":"running","id":"active"});
+    first["sessionThreads"][0]["posts"] = json!([{"id":"reply"}]);
+    save(&mut stores[0], &first);
+    assert_eq!(status(&root).unwrap()["mirrorError"], true);
+    assert_eq!(crate::load(&stores[0].file).unwrap(), first);
+    fs::remove_file(&stores[0].file).unwrap();
+    let backup = quorum_store::validate_backup(&export(&root).unwrap()).unwrap();
+    let mut live = backup["data"].clone();
+    for (s, expected) in selections.iter().zip([&first, &second]) {
+        let restored = extract(&mut live, &s.root).unwrap();
+        for key in ["rooms", "sessionThreads"] {
+            // Compare canonical bytes, including a key-order-only mutation in b.
+            assert_eq!(
+                quorum_store::stringify(&restored[key]),
+                quorum_store::stringify(&expected[key])
+            );
+        }
+    }
+    fs::remove_dir(&aggregate).unwrap();
+    save(&mut stores[1], &second);
+    assert_eq!(status(&root).unwrap()["mirrorError"], false);
+    assert_eq!(
+        fs::read_to_string(aggregate).unwrap(),
+        crate::encode(&live, false).unwrap()
+    );
+}
+
+#[test]
+fn aggregate_returns_borrowed_rows_on_partial_and_full_validation_errors() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut members = [
+        Member::new(&root, root.join("one")),
+        Member::new(&root, root.join("two")),
+    ];
+    let mut first = store(&root, "first");
+    first["rooms"][0]["messages"] = json!([{"text":"long transcript".repeat(1000)}]);
+    first["sessionThreads"] = json!([{"id":"thread"}]);
+    members[0].remember(&first);
+    let mut second = store(&root, "second");
+    members[1].remember(&second);
+    let text_address = |v: &Value| {
+        v["rooms"][0]["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .as_ptr()
+    };
+    let original = text_address(Combined::new(&mut members, HashMap::new()).unwrap().data());
+    first["rooms"][0]["name"] = json!("changed");
+    members[0].remember(&first);
+    second["nativePendingRoomMove"] = json!({});
+    members[1].remember(&second);
+    assert_eq!(
+        Combined::new(&mut members, HashMap::new()).err(),
+        Some("BUSY")
+    );
+    members[1].remember(&store(&root, "first"));
+    assert_eq!(
+        Combined::new(&mut members, HashMap::new()).err(),
+        Some("INVALID_STORE")
+    );
+    members[1].remember(&store(&root, "second"));
+    let view = Combined::new(&mut members, HashMap::new()).unwrap();
+    assert_eq!(text_address(view.data()), original);
+    assert_eq!(view.data()["rooms"][0], first["rooms"][0]);
+    assert_eq!(view.data()["sessionThreads"], first["sessionThreads"]);
+}

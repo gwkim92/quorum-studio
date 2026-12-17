@@ -18,10 +18,16 @@ function code(first, next) {
 function fixture(room) {
   let lookups = 0;
   const timers = [];
+  const optional = new Set(['.quorum-card', '.message-attachments', '.message-trace', '.message-reviewers', '.message-questions']);
   function node(tag, cls, textContent) {
     const parts = new Map();
+    const classes = new Set();
     return {
-      dataset: {}, classList: { toggle() {} }, children: [], textContent, hidden: false,
+      dataset: {}, className: cls, children: [], textContent, hidden: false,
+      classList: {
+        toggle(key, show) { if (show) classes.add(key); else classes.delete(key); },
+        contains: key => classes.has(key),
+      },
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
       get firstChild() { return this.children[0]; },
@@ -43,7 +49,12 @@ function fixture(room) {
       addEventListener() {}, setAttribute() {},
       querySelector(selector) {
         lookups++;
-        if (['.message-held', '.message-failure', '.message-latest', '.quorum-card', '.message-attachments'].includes(selector)) return null;
+        if (selector === ':scope > .message-opinions[open]') return this.children.find(child => child.className === 'message-opinions' && child.open);
+        if (['.message-held', '.message-failure', '.message-latest'].includes(selector)) return null;
+        if (optional.has(selector)) return parts.get('.message-content')?.children.find(child => '.' + child.className === selector) || null;
+        if (selector.includes(', .')) return this.children.find(child => selector.split(', ').includes('.' + child.className)) || null;
+        const direct = this.children.find(child => child.className?.split(' ').includes(selector.slice(1)));
+        if (direct) return direct;
         if (!parts.has(selector)) parts.set(selector, node());
         return parts.get(selector);
       },
@@ -57,8 +68,9 @@ function fixture(room) {
   const feed = node();
   const noop = () => {};
   const context = {
-    ...groups, ...format, room, node, messageNode: node,
+    ...groups, ...format, room, node, messageNode: () => node('article', 'message'),
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
+    composerExtras: {}, modelText: model => model.id,
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },
     sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
     renderMarkdown: (body, value) => { body.textContent = value; },
@@ -86,6 +98,83 @@ function fixture(room) {
 const pending = (id, author = 'codex') => ({ id, author, runId: 'run', pending: true, text: '' });
 const sample = messages => ({ id: 'room', run: { id: 'run', status: 'running' }, tasks: [], messages });
 const body = item => item.querySelector('.message-body');
+
+test('a full snapshot keeps all saved text searchable and only touches changed bodies', () => {
+  const history = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'm' + i, author: i % 2 ? 'user' : 'codex', text: 'saved ' + i,
+    trace: i % 2 ? [] : [{ label: 'checked' }],
+  }));
+  const ui = fixture(sample(history));
+  const { feed, context } = ui;
+  const refresh = () => context.renderFeed(feed, context.roomFeedEntries(), feed, false, undefined, true);
+  const original = feed.children.slice();
+  feed.scrollTop = 175;
+  context.room = structuredClone(context.room);
+  refresh();
+  assert.ok(ui.lookups() < 10, 'no descendant queries in 1,000 unchanged messages');
+  assert.equal(feed.scrollTop, 175);
+  assert.equal(feed.children.length, history.length);
+  context.room.messages[7].text = 'updated';
+  context.room.messages[96].trace[0].label = 'rechecked';
+  refresh();
+  assert.ok(ui.lookups() < 55, 'only changed messages require descendant queries');
+  assert.equal(feed.scrollTop, 175);
+  for (const [i, item] of feed.children.entries()) {
+    assert.equal(item, original[i]);
+    assert.equal(body(item).textContent, context.room.messages[i].text);
+  }
+  assert.equal(feed.children[96].querySelector('.message-trace').dataset.list, '[{"label":"rechecked"}]');
+  ui.delta({ type: 'stream', messageId: 'm7', text: 'late update' });
+  ui.flush();
+  assert.equal(body(original[7]).dataset.copy, 'late update');
+});
+
+test('optional sections arrive in display order without replacing an open trace or the message', () => {
+  const ui = fixture(sample([{ id: 'q', author: 'codex', text: 'saved' }]));
+  const { feed, context } = ui;
+  const item = feed.firstChild;
+  const refresh = () => context.renderFeed(feed, context.roomFeedEntries(), feed, false, undefined, true);
+  assert.equal(item.querySelector('.message-trace'), null);
+  assert.equal(item.querySelector('.message-questions'), null);
+  context.people.claude = { name: 'Claude' };
+  const entry = context.room.messages[0];
+  entry.questions = ['question'];
+  refresh();
+  entry.trace = [{ label: 'tool' }];
+  refresh();
+  const trace = item.querySelector('.message-trace');
+  trace.open = true;
+  entry.reviewedBy = ['claude'];
+  refresh();
+  assert.equal(feed.firstChild, item);
+  assert.equal(item.querySelector('.message-trace'), trace);
+  assert.equal(trace.open, true);
+  assert.deepEqual(item.querySelector('.message-content').children.map(el => el.className),
+    ['message-trace', 'message-reviewers', 'message-questions']);
+  entry.trace = entry.questions = entry.reviewedBy = [];
+  refresh();
+  for (const name of ['.message-trace', '.message-reviewers', '.message-questions']) assert.equal(item.querySelector(name).hidden, true);
+});
+
+test('history insertion, run completion and room switches invalidate the appropriate message state', () => {
+  const ui = fixture(sample([{ id: 'a', author: 'codex', model: { id: 'x' }, runId: 'run', text: '[link]' }]));
+  const { feed, context } = ui;
+  const refresh = () => context.renderFeed(feed, context.roomFeedEntries(), feed, false, undefined, true);
+  const item = feed.firstChild;
+  const model = item.querySelector('.message-model');
+  assert.equal(model.classList.contains('sr-only'), false);
+  assert.equal(body(item).dataset.imagePhase, 'live');
+  context.room.messages.unshift({ id: 'older', author: 'codex', model: { id: 'x' }, text: 'old' });
+  refresh();
+  assert.equal(feed.children[1], item);
+  assert.equal(model.classList.contains('sr-only'), true);
+  context.room.run.status = 'done';
+  refresh();
+  assert.equal(body(item).dataset.imagePhase, 'saved');
+  context.room = { ...structuredClone(context.room), id: 'other' };
+  refresh();
+  assert.notEqual(feed.children[1], item);
+});
 
 test('stream bursts keep history untouched and update text, copy data, activity and trace together', () => {
   let reads = 0;

@@ -2,6 +2,7 @@
 //! mirror from committed, locked project stores. The mirrors never grant
 //! access to a project or authorize a pending run.
 mod cloud;
+mod combined;
 mod import;
 mod snapshots;
 // These Rust-only modules have no dependency on the development N-API bridge.
@@ -14,6 +15,7 @@ use crate::{
     Result,
     projects::{Selection, folder_key},
 };
+use combined::{Combined, Member};
 pub(crate) use import::{import_room, prepare_import};
 use serde_json::{Value, json};
 use std::{
@@ -69,9 +71,7 @@ fn host(root: &Path) -> Option<Shared> {
 
 pub(crate) struct Group {
     root: PathBuf,
-    members: Vec<(PathBuf, PathBuf)>,
-    ready: HashSet<PathBuf>,
-    latest: HashMap<PathBuf, Value>,
+    members: Vec<Member>,
     imports: HashMap<PathBuf, Value>,
     interrupted: HashMap<PathBuf, Value>,
     seen_rooms: bool,
@@ -98,8 +98,6 @@ impl Group {
         Self {
             root: root.to_owned(),
             members: vec![],
-            ready: HashSet::new(),
-            latest: HashMap::new(),
             imports: HashMap::new(),
             interrupted: HashMap::new(),
             seen_rooms: false,
@@ -124,95 +122,42 @@ impl Group {
 
     // Read only the stores named by the installed configuration. A save may
     // already hold a Studio lock, so never acquire another Studio lock here.
-    fn combined(&self) -> Result<Value> {
-        self.combined_with(&mut HashMap::new())
-    }
-
-    fn combined_with(&self, originals: &mut HashMap<PathBuf, Value>) -> Result<Value> {
-        let mut rooms = vec![];
-        let mut mail = vec![];
-        let mut projects = json!({});
-        let mut sources = json!({});
-        for (project, file) in &self.members {
-            let mut data = match originals.remove(file) {
-                Some(data) => data,
-                None => match self.latest.get(file) {
-                    Some(data) => data.clone(),
-                    None => crate::load(file)?,
-                },
-            };
-            let path = project.to_str().ok_or("PROJECT")?;
-            if data["nativeProject"] != path {
-                return Err("WRONG_PROJECT");
-            }
-            if data["nativePendingRoomMove"].is_object() {
-                return Err("BUSY");
-            }
-            let mut prefs = data["projects"][path].clone();
-            if !prefs.is_object() {
-                prefs = json!({});
-            }
-            if let Some(name) = data["nativePreferences"]["projectName"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-            {
-                prefs["name"] = json!(name);
-            }
-            projects[path] = prefs;
-            let mut manifest = json!({"first":rooms.len(),"mailFirst":mail.len()});
-            for key in [
-                "nativePreferences",
-                "nextId",
-                "recoveredAt",
-                "recoveredBackupAt",
-            ] {
-                if let Some(value) = data.get(key) {
-                    manifest[key] = value.clone();
-                }
-            }
-            rooms.append(data["rooms"].as_array_mut().ok_or("INVALID_STORE")?);
-            if let Some(list) = data["sessionThreads"].as_array_mut() {
-                mail.append(list);
-            }
-            manifest["end"] = json!(rooms.len());
-            manifest["mailEnd"] = json!(mail.len());
-            sources[folder_key(project)] = manifest;
-        }
-        let mut value = json!({"version":1,"projects":projects,"nativeSources":sources});
-        value["rooms"] = Value::Array(rooms);
-        value["sessionThreads"] = Value::Array(mail);
-        quorum_store::validate_data(&value).map_err(|_| "INVALID_STORE")?;
-        Ok(value)
+    fn aggregate_backup(&mut self, originals: HashMap<PathBuf, Value>) -> Result<String> {
+        let combined = Combined::new(&mut self.members, originals)?;
+        crate::encode(combined.data(), true)
     }
 
     fn sync(&mut self, file: &Path, data: &Value) -> Result<()> {
         let grouped = !self.members.is_empty();
-        let combined;
-        let data = if grouped {
-            self.ready.insert(file.to_owned());
-            self.latest.insert(file.to_owned(), data.clone());
-            if self.ready.len() != self.members.len() {
+        let combined = if grouped {
+            self.members
+                .iter_mut()
+                .find(|member| member.file == file)
+                .ok_or("WRONG_PROJECT")?
+                .remember(data);
+            if !self.members.iter().all(Member::ready) {
                 return Ok(());
             }
-            combined = self.combined()?;
+            let combined = Combined::new(&mut self.members, HashMap::new())?;
             let destination = self.root.join("rooms.json");
-            let text = crate::encode(&combined, false)?;
+            let text = crate::encode(combined.data(), false)?;
             if self.preserve_combined {
                 quorum_files::preserve(&self.root)?;
                 self.preserve_combined = false;
             }
             quorum_files::write(&destination, &text)?;
-            &combined
+            Some(combined)
         } else {
-            data
+            None
         };
+        let snapshot = combined.as_ref().map_or(data, Combined::data);
         if self.mirror.is_none() {
             self.mirror = snapshots::open_mirror(&self.root).ok();
         }
         if self
             .mirror
             .as_mut()
-            .is_some_and(|db| db.sync_all(data, &now()) != Ok(true))
+            .is_some_and(|db| db.sync_all(snapshot, &now()) != Ok(true))
         {
             self.mirror = None;
         }
@@ -221,20 +166,18 @@ impl Group {
             .as_mut()
             .and_then(|db| db.request("stats", Value::Null).ok())
             .unwrap_or_else(|| json!({"engine":"json"}));
+        let populated = snapshot["rooms"]
+            .as_array()
+            .is_some_and(|rooms| !rooms.is_empty());
+        drop(combined);
         // As in the original host, preserve the interrupted run independently
         // of the hourly timer. Wait until every project has its store lock.
         if !self.interrupted.is_empty() {
-            let mut originals = std::mem::take(&mut self.interrupted);
-            if let Ok(text) = self
-                .combined_with(&mut originals)
-                .and_then(|value| crate::encode(value, true))
-            {
+            let originals = std::mem::take(&mut self.interrupted);
+            if let Ok(text) = self.aggregate_backup(originals) {
                 let _ = self.checkpoint(&text);
             }
         }
-        let populated = data["rooms"]
-            .as_array()
-            .is_some_and(|rooms| !rooms.is_empty());
         // An empty installed host starts its hourly timer without storing
         // an empty revision. Standalone stores start at the first message.
         if !grouped && !populated {
@@ -244,7 +187,12 @@ impl Group {
         if self.catalog.due(OffsetDateTime::now_utc())
             && (self.seen_rooms || self.catalog.has_entries())
         {
-            if let Ok(text) = crate::encode(data, true) {
+            let backup = if grouped {
+                self.aggregate_backup(HashMap::new())
+            } else {
+                crate::encode(data, true)
+            };
+            if let Ok(text) = backup {
                 let _ = self.checkpoint(&text);
             }
         }
@@ -282,9 +230,10 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         if entry.data != root.join("projects").join(folder_key(&entry.root)) {
             return Err("WRONG_PROJECT");
         }
-        group
-            .members
-            .push((entry.root.clone(), entry.data.join("native-rooms.json")));
+        group.members.push(Member::new(
+            &entry.root,
+            entry.data.join("native-rooms.json"),
+        ));
     }
     let existing = root.join("rooms.json");
     let importing = selections.iter().any(|s| s.import.is_some());
@@ -421,7 +370,7 @@ impl Store {
             .and_then(host)
             .filter(|g| {
                 g.lock()
-                    .is_ok_and(|g| g.members.iter().any(|(_, path)| path == file))
+                    .is_ok_and(|g| g.members.iter().any(|member| member.file == file))
             });
         let grouped = shared.is_some();
         Self {
@@ -549,8 +498,8 @@ impl Store {
         let shared = host(root).ok_or("STATE")?;
         {
             let mut group = shared.lock().map_err(|_| "STATE")?;
-            if !group.members.iter().any(|(_, f)| f == &file) {
-                group.members.push((project.to_owned(), file));
+            if !group.members.iter().any(|member| member.file == file) {
+                group.members.push(Member::new(project, file));
             }
         }
         self.group = shared;
@@ -605,8 +554,8 @@ pub(crate) fn backup(root: &Path, text: &str) -> Result<()> {
 }
 pub(crate) fn export(root: &Path) -> Result<String> {
     let shared = host(root).ok_or("STATE")?;
-    let group = shared.lock().map_err(|_| "STATE")?;
-    crate::encode(group.combined()?, true)
+    let mut group = shared.lock().map_err(|_| "STATE")?;
+    group.aggregate_backup(HashMap::new())
 }
 pub(crate) fn download(root: &Path, name: &str) -> Result<String> {
     snapshots::download(root, name)

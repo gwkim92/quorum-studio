@@ -1,10 +1,9 @@
 //! Only the sanitized, persisted rows are shareable. Permissions, workspace
 //! status, task state and live text are projected again for every response.
-use super::{AGENTS, messages, room, rows};
+use super::{AGENTS, fields, messages, room, rows};
 use crate::{Result, studio::Studio};
-use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, fmt, sync::Arc};
 
 const MAX_ROOMS: usize = 8;
 const MAX_WEIGHT: usize = 4 * 1024 * 1024;
@@ -21,26 +20,66 @@ fn weight(v: &Value) -> usize {
         }
 }
 
-pub(super) struct Transcript {
-    pub(super) data: Value,
-    latest: [Option<usize>; AGENTS.len()],
+// Current capabilities and delivery rules are still evaluated at read time.
+// Keep just the fields needed for those decisions, not a second JSON tree.
+pub(super) struct MessageInfo {
+    pub(super) last_user: Value,
+    latest: [Value; AGENTS.len()],
 }
-impl Transcript {
-    pub(super) fn project(id: &str, r: &Value) -> Self {
-        let data = messages(id, r, r);
+
+impl MessageInfo {
+    pub(super) fn from_rows(data: &Value) -> Self {
         let latest = AGENTS.map(|agent| {
-            rows(&data).iter().rposition(|m| {
-                m["author"] == agent && !m["taskId"].is_string() && m["usage"].is_object()
-            })
+            rows(data)
+                .iter()
+                .rev()
+                .find(|m| {
+                    m["author"] == agent && !m["taskId"].is_string() && m["usage"].is_object()
+                })
+                .map(|m| fields(m, "model context"))
+                .unwrap_or_default()
         });
-        Self { data, latest }
+        let last_user = Value::Array(
+            rows(data)
+                .iter()
+                .rev()
+                .find(|m| m["author"] == "user")
+                .map(|m| fields(m, "author runId text taskId relayed error"))
+                .into_iter()
+                .collect(),
+        );
+        Self { last_user, latest }
     }
 
     pub(super) fn outputs(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         AGENTS
             .into_iter()
-            .zip(self.latest)
-            .filter_map(|(agent, index)| Some((agent, &self.data[index?])))
+            .zip(&self.latest)
+            .filter(|(_, m)| m.is_object())
+    }
+}
+
+struct Transcript {
+    entries: Arc<str>,
+    info: MessageInfo,
+}
+
+impl Transcript {
+    fn new(data: &Value) -> Self {
+        let info = MessageInfo::from_rows(data);
+        // The source is an array produced by messages(). Store its encoded
+        // elements once, without the brackets, for snapshots and SSE replay.
+        // Serialize directly to a byte buffer, avoiding the Display adapter
+        // on a cache miss. serde_json::Value contains only valid JSON data.
+        let array = serde_json::to_string(data).expect("projected messages are JSON");
+        let entries = Arc::from(&array[1..array.len() - 1]);
+        Self { entries, info }
+    }
+
+    fn weight(&self) -> usize {
+        self.entries.len()
+            + weight(&self.info.last_user)
+            + self.info.latest.iter().map(weight).sum::<usize>()
     }
 }
 
@@ -51,8 +90,19 @@ pub(in crate::studio) struct Cache {
 }
 
 impl Cache {
+    pub(in crate::studio) fn remove(&mut self, id: &str) {
+        self.entries.retain(|(key, _, weight)| {
+            if key == id {
+                self.bytes -= weight;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     fn insert(&mut self, id: &str, transcript: Arc<Transcript>) {
-        let bytes = weight(&transcript.data) + id.len();
+        let bytes = transcript.weight() + id.len();
         if bytes > MAX_WEIGHT {
             return;
         }
@@ -80,8 +130,8 @@ impl Frame {
         let cached = s.transcripts.entries.iter().find(|entry| entry.0 == id);
         let history = cached
             .map(|entry| entry.1.clone())
-            .unwrap_or_else(|| Arc::new(Transcript::project(id, r)));
-        let current = super::current_view(s, id, r, &history);
+            .unwrap_or_else(|| Arc::new(Transcript::new(&messages(id, r, r))));
+        let current = super::current_view(s, id, r, &history.info);
         if cached.is_none() {
             s.transcripts.insert(id, history.clone());
         }
@@ -89,29 +139,90 @@ impl Frame {
     }
 
     pub(in crate::studio::classic) fn same_history(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.history, &other.history) || self.history.data == other.history.data
+        Arc::ptr_eq(&self.history, &other.history) || self.history.entries == other.history.entries
+    }
+
+    pub(in crate::studio::classic) fn encode(&self) -> Result<Encoded> {
+        Encoded::join(&self.current, self.history.entries.clone()).map_err(|_| "STATE")
     }
 }
 
-struct Joined<'a>(&'a Value, &'a Value);
-impl Serialize for Joined<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_seq(rows(self.0).iter().chain(rows(self.1)))
-    }
+// Journal entries keep a reference to the unchanged message bytes. Only a
+// client that needs a snapshot (not a delta) flattens the three pieces.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::studio::classic) struct Encoded {
+    head: Arc<str>,
+    entries: Arc<str>,
+    tail: Arc<str>,
 }
 
-impl Serialize for Frame {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let fields = self.current.as_object().expect("room view is an object");
-        let mut map = serializer.serialize_map(Some(fields.len()))?;
-        for (key, value) in fields {
+impl Encoded {
+    fn join(current: &Value, entries: Arc<str>) -> serde_json::Result<Self> {
+        let mut head = Vec::new();
+        let mut buf = vec![b'{'];
+        for (index, (key, value)) in current
+            .as_object()
+            .expect("room view is an object")
+            .iter()
+            .enumerate()
+        {
+            if index > 0 {
+                buf.push(b',');
+            }
+            serde_json::to_writer(&mut buf, key)?;
+            buf.push(b':');
             if key == "messages" {
-                map.serialize_entry(key, &Joined(&self.history.data, value))?;
+                buf.push(b'[');
+                head = std::mem::take(&mut buf);
+                for (i, pending) in rows(value).iter().enumerate() {
+                    if !entries.is_empty() || i != 0 {
+                        buf.push(b',');
+                    }
+                    serde_json::to_writer(&mut buf, pending)?;
+                }
+                buf.push(b']');
             } else {
-                map.serialize_entry(key, value)?;
+                serde_json::to_writer(&mut buf, value)?;
             }
         }
-        map.end()
+        buf.push(b'}');
+        let utf8 = |bytes| Arc::from(String::from_utf8(bytes).expect("JSON is UTF-8"));
+        Ok(Self {
+            head: utf8(head),
+            entries,
+            tail: utf8(buf),
+        })
+    }
+
+    pub(in crate::studio::classic) fn len(&self) -> usize {
+        self.head.len() + self.entries.len() + self.tail.len()
+    }
+
+    pub(in crate::studio::classic) fn flatten(&self) -> String {
+        let mut text = String::with_capacity(self.len());
+        text.push_str(&self.head);
+        text.push_str(&self.entries);
+        text.push_str(&self.tail);
+        text
+    }
+}
+
+impl fmt::Display for Encoded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.head)?;
+        f.write_str(&self.entries)?;
+        f.write_str(&self.tail)
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Encoded {
+    fn from(text: &str) -> Self {
+        Self {
+            head: text.into(),
+            entries: "".into(),
+            tail: "".into(),
+        }
     }
 }
 
@@ -121,14 +232,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn joined_json_preserves_field_order_escaping_and_empty_boundaries() {
+        let tricky = json!({"text":"🧭\n[]\"},\"messages\":[", "nested":{"messages":[1]}});
+        for saved in [json!([]), json!([tricky, null])] {
+            let history = Transcript::new(&saved);
+            for pending in [json!([]), json!([tricky, 2])] {
+                let mut current = json!({"first":tricky, "messages":pending,"last":[tricky]});
+                let encoded = Encoded::join(&current, history.entries.clone()).unwrap();
+                let all: Vec<_> = rows(&saved).iter().chain(rows(&pending)).cloned().collect();
+                current["messages"] = Value::Array(all);
+                assert!(Arc::ptr_eq(&encoded.entries, &history.entries));
+                assert_eq!(encoded.flatten(), current.to_string());
+                assert_eq!(encoded.to_string(), current.to_string());
+                assert_eq!(encoded.len(), current.to_string().len());
+            }
+        }
+    }
+
+    #[test]
     fn cache_bounds_room_count_and_estimated_heap_without_evicting_for_oversize_rows() {
         let mut cache = Cache::default();
-        let rows = |bytes| {
-            Arc::new(Transcript {
-                data: json!([{"text":"x".repeat(bytes)}]),
-                latest: [None; AGENTS.len()],
-            })
-        };
+        let rows = |bytes| Arc::new(Transcript::new(&json!([{"text":"x".repeat(bytes)}])));
         for i in 0..=MAX_ROOMS {
             cache.insert(&i.to_string(), rows(4));
         }

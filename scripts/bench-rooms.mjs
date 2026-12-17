@@ -7,14 +7,16 @@ import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fixture } from './rust-classic-fixture.mjs';
 
-const binary = resolve(process.argv[2] || 'target/release/quorum-native');
+const binary = resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'target/release/quorum-native');
+const chrome = process.argv.includes('--chrome');
+const plain = process.argv.includes('--plain');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const config = { rooms: 24, messages: 180, tasks: 6, samples: 33 };
 const at = '2025-01-01T00:00:00Z';
 function seed(dir, root) {
   const message = i => ({ id: 'message-' + i, author: i % 2 ? 'codex' : 'user',
     at, text: 'Synthetic benchmark content. '.repeat(12) + i,
-    trace: [{ label: 'check', kind: 'tool', at, detail: 'test complete' }] });
+    trace: plain ? undefined : [{ label: 'check', kind: 'tool', at, detail: 'test complete' }] });
   const rooms = Array.from({length: config.rooms}, (_, i) => ({
     id: 'room-' + i, name: 'Workspace ' + i, workspace: root, createdAt: at, coordinator: 'codex',
     messages: Array.from({length: i ? config.messages : config.messages * 8}, (_, j) => message(j)),
@@ -42,31 +44,57 @@ async function sample(action, n = config.samples) {
 
 const cleanup = [];
 try {
-  const {dir, projects, token, start} = fixture({ after: fn => cleanup.push(fn) }, {binary});
+  const {dir, home, projects, token, start} = fixture({ after: fn => cleanup.push(fn) }, {binary});
   const bytes = seed(dir, projects[0].root);
   const {address, classic} = await start();
   const list = () => classic('rooms');
   const read = i => classic('rooms/room-' + i);
   const readLong = async () => assert.equal((await read(0)).messages.length, config.messages * 8);
   const results = { runtime: hash(readFileSync(binary)).slice(0, 12), config, bytes };
-  results.list = await sample(async () => assert.equal((await list()).length, config.rooms));
-  results.longRoom = await sample(readLong);
-  results.switchRoom = await sample(async i => {
-    const id = i % (config.rooms - 1) + 1;
-    assert.equal((await read(id)).id, 'room-' + id);
-  });
-  results.parallel = await sample(() => Promise.all([readLong(), readLong(), list(), list()]), 15);
-  results.rename = await sample(async i => {
-    const name = 'changed-' + i;
-    await classic('rooms/room-0/rename', { body: {name} });
-    assert.equal((await read(0)).name, name);
-    assert.equal((await list()).find(r => r.id === 'room-0').name, name);
-  }, 9);
+  if (chrome) {
+    const {measureRoom} = await import('./bench-room-browser.mjs');
+    results.browser = await measureRoom({home, address, classic, token, messages:config.messages * 8, sample});
+    results.plain = plain;
+  } else {
+    results.list = await sample(async () => assert.equal((await list()).length, config.rooms));
+    results.longRoom = await sample(readLong);
+    results.switchRoom = await sample(async i => {
+      const id = i % (config.rooms - 1) + 1;
+      assert.equal((await read(id)).id, 'room-' + id);
+    });
+    results.parallel = await sample(() => Promise.all([readLong(), readLong(), list(), list()]), 15);
+    results.rename = await sample(async i => {
+      const name = 'changed-' + i;
+      await classic('rooms/room-0/rename', { body: {name} });
+      assert.equal((await read(0)).name, name);
+      assert.equal((await list()).find(r => r.id === 'room-0').name, name);
+    }, 9);
+    async function subscribers(id, count) {
+      const streams = await Promise.all(Array.from({length:count}, () => subscribe(address,token,id)));
+      const rename = async i => {
+        const name = 'notification-' + count + '-' + i;
+        await classic('rooms/' + id + '/rename', { body: {name} });
+        await Promise.all(streams.map(async stream => assert.equal((await stream.nextRoom()).name,name)));
+      };
+      const timings = await sample(rename, count === 1 ? 11 : 7);
+      await Promise.all(streams.map(stream => stream.close()));
+      return timings;
+    }
+    results.saveToEvent = await subscribers('room-1', 1);
+    results.eightViewers = await subscribers('room-0', 8);
+  }
+  console.log(JSON.stringify(results));
+} finally {
+  for (const close of cleanup.reverse()) await close();
+}
+
+
+async function subscribe(address,token,id) {
   const controller = new AbortController();
   cleanup.push(() => controller.abort());
-  const response = await fetch(new URL('/api/rooms/room-1/events', address), {
+  const response = await fetch(new URL('/api/rooms/' + id + '/events', address), {
     headers: { 'x-quorum-auth': token, 'x-quorum-classic': '1' },
-    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
   });
   assert.equal(response.status, 200);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -86,14 +114,6 @@ try {
       }
     }
   }
-  assert.equal((await nextRoom()).id, 'room-1');
-  results.saveToEvent = await sample(async i => {
-    const name = 'notification-' + i;
-    await classic('rooms/room-1/rename', { body: {name} });
-    assert.equal((await nextRoom()).name, name);
-  }, 11);
-  await reader.cancel();
-  console.log(JSON.stringify(results));
-} finally {
-  for (const close of cleanup.reverse()) await close();
+  assert.equal((await nextRoom()).id, id);
+  return {nextRoom, close: () => reader.cancel()};
 }

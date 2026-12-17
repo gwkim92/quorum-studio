@@ -301,8 +301,8 @@ fn room_response(c: &Call<'_>) -> Reply {
         .lock()
         .map_err(|_| "STATE")
         .and_then(|mut s| rooms::Frame::read(&mut s, c.room));
-    match frame.and_then(|f| serde_json::to_vec(&f).map_err(|_| "STATE")) {
-        Ok(bytes) => reply(200, "application/json", bytes),
+    match frame.and_then(|f| f.encode()) {
+        Ok(snapshot) => reply(200, "application/json", snapshot.flatten()),
         Err(e) => fail(e),
     }
 }

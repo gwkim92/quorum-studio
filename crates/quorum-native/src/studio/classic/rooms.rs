@@ -4,7 +4,7 @@ use super::{Call, media, projects, workflow};
 use crate::{
     Result,
     projects::Projects,
-    studio::{Studio, find, message, now, preference, uuid},
+    studio::{Studio, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -22,8 +22,8 @@ pub(crate) use context::project_context;
 pub(super) use context::references;
 use projection::current_view;
 pub(in crate::studio) use transcript::Cache as TranscriptCache;
-pub(super) use transcript::Frame;
-use transcript::Transcript;
+use transcript::MessageInfo;
+pub(super) use transcript::{Encoded, Frame};
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
@@ -834,14 +834,12 @@ fn journal(s: &Studio, r: &Value) -> Vec<Value> {
 
 pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
-    let mut history = Transcript::project(id, r);
-    let mut out = current_view(s, id, r, &history);
-    history
-        .data
-        .as_array_mut()
+    let mut data = messages(id, r, r);
+    let mut out = current_view(s, id, r, &MessageInfo::from_rows(&data));
+    data.as_array_mut()
         .unwrap()
         .append(out["messages"].as_array_mut().unwrap());
-    out["messages"] = history.data;
+    out["messages"] = data;
     Ok(out)
 }
 
@@ -2300,8 +2298,8 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     if s.active.contains_key(id) {
         return Err("BUSY");
     }
-    let mut next = s.data.clone();
-    let r = find(&mut next, id)?;
+    let mut draft = s.draft_room(id)?;
+    let r = &mut draft;
     if c.action == "ack-failure"
         && (r["demo"] == true
             || r["acknowledgedFailureRunId"] == run(r)["id"].as_str().unwrap_or("legacy"))
@@ -2321,6 +2319,7 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
             if r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done" {
                 return Err("WORKTREE_PENDING");
             }
+            let mut next = s.data.clone();
             media::remove(&mut next, id)?;
             next["rooms"]
                 .as_array_mut()
@@ -2406,7 +2405,7 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         }
         _ => return Err("UNKNOWN_ROUTE"),
     }
-    s.commit(next)?;
+    s.commit_room(id, draft)?;
     let mut output = view(s, id)?;
     if ack {
         return Ok(json!({"room":output,"summary":summary(s,room(s,id)?)}));
@@ -2912,10 +2911,7 @@ mod tests {
             let projected = view(&s, "r").unwrap();
             assert!(!projected.to_string().contains("secret-value"));
             let first = Frame::read(&mut s, "r").unwrap();
-            assert_eq!(
-                serde_json::to_string(&first).unwrap(),
-                projected.to_string()
-            );
+            assert_eq!(first.encode().unwrap().flatten(), projected.to_string());
             s.active
                 .get_mut("r")
                 .unwrap()
@@ -2924,7 +2920,7 @@ mod tests {
             let second = Frame::read(&mut s, "r").unwrap();
             assert!(first.same_history(&second));
             assert_eq!(
-                serde_json::to_value(&second).unwrap(),
+                serde_json::from_str::<Value>(&second.encode().unwrap().flatten()).unwrap(),
                 view(&s, "r").unwrap()
             );
             let mut next = s.data.clone();
@@ -2933,7 +2929,8 @@ mod tests {
             let third = Frame::read(&mut s, "r").unwrap();
             assert!(!second.same_history(&third));
             assert_eq!(
-                serde_json::to_value(&third).unwrap()["messages"][0]["text"],
+                serde_json::from_str::<Value>(&third.encode().unwrap().flatten()).unwrap()["messages"]
+                    [0]["text"],
                 "changed"
             );
             assert_eq!(projected["workspace"], json!(s.project));
