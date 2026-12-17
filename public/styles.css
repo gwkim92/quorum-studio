@@ -3274,7 +3274,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .markdown-table :is(th, td) { min-width: 4.5em; padding: .4em .55em; }
   /* 메시지 동작(G5): 메시지마다 ⋯ 버튼 하나(터치 44px)만 두고, 복사·인용·@이름은 아래쪽 목록에서 누릅니다. */
   .message-head { row-gap: 2px; }
-  .message-menu-trigger { display: inline-grid; place-items: center; flex: none; width: var(--touch-h); height: var(--touch-h); margin: -11px -10px -11px auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; }
+  .message-menu-trigger { display: inline-grid; place-items: center; flex: none; width: var(--touch-h); height: var(--touch-h); margin: -11px 0 -11px auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; }
   .message-menu-trigger:hover, .message-menu-trigger:focus-visible { color: var(--ink); background: var(--surface-hover); }
   .message.user .message-menu-trigger { order: -1; margin: -14px 0 -14px -10px; opacity: 0; pointer-events: none; }
   .message.user:is(.is-revealed, :focus-within) .message-menu-trigger { opacity: 1; pointer-events: auto; }

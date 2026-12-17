@@ -213,6 +213,15 @@ esac
     const saved=await classic('rooms/'+room.id);
     assert.equal(saved.run.status,'done');
     assert.equal(saved.messages.filter(m=>m.text==='First chunk then second').length,1);
+    const menu='#messages .message:not(.user) .message-menu-trigger';
+    for(const width of [390,320]){
+      await viewport(width);
+      assert.ok(await run(item('#messages')+'.scrollWidth<='+item('#messages')+'.clientWidth'),'chat overflows '+width);
+      assert.ok(await run(item(menu)+'.offsetWidth>=44 && '+item(menu)+'.offsetHeight>=44'));
+      await click(menu);
+      await until(item('#messages .message-actions:popover-open')+'?.getClientRects().length');
+      await run(item('#messages .message-actions:popover-open')+'.hidePopover()');
+    }
     assert.deepEqual(failures,[]);
   }finally{
     client.send('Browser.close').catch(()=>{});
