@@ -7,7 +7,7 @@ pub(crate) use mail::mail_tool;
 
 use super::Call;
 use crate::{
-    Result, media as native,
+    Result, document, media as native,
     studio::{Shared, Studio, find},
     web::{Reply, reply},
 };
@@ -80,7 +80,7 @@ fn extension(mime: &str) -> Option<&'static str> {
         "video/mp4" => "mp4",
         "video/quicktime" => "mov",
         "video/webm" => "webm",
-        _ => return None,
+        _ => return document::extension(mime),
     })
 }
 
@@ -107,7 +107,7 @@ fn attachment(id: &str, file: &Value) -> Option<Value> {
     )
 }
 
-// The original attachment strip accepts images. Standalone native videos
+// The attachment strip accepts images and documents. Standalone native videos
 // use the same Markdown video renderer as archived project results.
 pub(super) fn project_message(id: &str, msg: &mut Value) {
     if !msg.is_object() {
@@ -180,11 +180,14 @@ pub(super) fn resolve(r: &Value, body: &Value) -> Result<Vec<Value>> {
         .ok_or("MEDIA_COUNT")?
         .iter()
         .map(|file| {
-            let meta = resolve_file(r, file)?;
-            if meta["mime"] != file["mimeType"] {
+            let meta = by_name(r, file["file"].as_str().ok_or("MEDIA_ID")?).ok_or("MEDIA_ID")?;
+            let mime = meta["mime"].as_str().ok_or("MEDIA_FORMAT")?;
+            if meta["mime"] != file["mimeType"]
+                || !(mime.starts_with("image/") || document::extension(mime).is_some())
+            {
                 return Err("MEDIA_FORMAT");
             }
-            Ok(json!({"id":meta["id"],"name":meta["name"]}))
+            Ok(meta.clone())
         })
         .collect()
 }
@@ -204,14 +207,20 @@ fn upload(app: &Shared, id: &str, body: &Value) -> Result<Value> {
         return Err("MEDIA_SIZE");
     }
     let bytes = STANDARD.decode(encoded).map_err(|_| "MEDIA_FORMAT")?;
-    if !mime.starts_with("image/") || native::kind(&bytes, 6 * 1024 * 1024)?.0 != mime {
-        return Err("MEDIA_FORMAT");
-    }
-    let mut file = native::save(&root, &bytes)?;
-    let clean = basename(body["name"].as_str().unwrap_or_default());
-    if !clean.is_empty() {
-        file["name"] = json!(clean);
-    }
+    let name = body["name"].as_str().unwrap_or_default();
+    let file = if mime.starts_with("image/") {
+        if native::kind(&bytes, 6 * 1024 * 1024)?.0 != mime {
+            return Err("MEDIA_FORMAT");
+        }
+        let mut file = native::save(&root, &bytes)?;
+        let clean = basename(name);
+        if !clean.is_empty() {
+            file["name"] = json!(clean);
+        }
+        file
+    } else {
+        document::save(&root, name, mime, &bytes)?
+    };
     let result = attachment(id, &file).ok_or("MEDIA_FORMAT")?;
     let mut s = app.lock().map_err(|_| "STATE")?;
     let mut next = s.data.clone();
@@ -360,7 +369,7 @@ fn serve(mime: &str, source: native::Source, header: &str, download: Option<&str
     res
 }
 
-fn lookup(s: &Studio, id: &str, action: &str, path: &str, run: &str) -> Result<String> {
+fn lookup(s: &Studio, id: &str, action: &str, path: &str, run: &str) -> Result<Value> {
     let found = if path.starts_with("/api/captures/") {
         native::capture_path(&json!({"url":path,"mimeType":"image/png"})).ok_or("MEDIA_ID")?;
         items(&s.data["rooms"])
@@ -375,10 +384,7 @@ fn lookup(s: &Studio, id: &str, action: &str, path: &str, run: &str) -> Result<S
             .filter(|f| run.is_empty() || !f["link"].is_string() || f["file"] != name)
             .or_else(|| archive::lookup(r, run, name))
     };
-    found
-        .and_then(|f| f["id"].as_str())
-        .map(str::to_owned)
-        .ok_or("MEDIA_ID")
+    found.cloned().ok_or("MEDIA_ID")
 }
 
 pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
@@ -449,7 +455,14 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
                 let s = app.lock().map_err(|_| "STATE")?;
                 (s.media_root(), lookup(&s, &id, &action, &path, &run)?)
             };
-            native_reply(&root, &file, &range)
+            let key = file["id"].as_str().ok_or("MEDIA_ID")?;
+            if let Some((_, mime)) = document::format(&file) {
+                let mut source = native::Source::native(&root, key)?;
+                document::verify(&mut source, &file)?;
+                Ok(serve(mime, source, &range, file["name"].as_str()))
+            } else {
+                native_reply(&root, key, &range)
+            }
         }
     })
     .await;
@@ -460,8 +473,8 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
 }
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
-    let upload_image = c.method == "POST" && c.action == "attachments";
-    if !upload_image && (c.action != "mail" || !matches!(c.method, "GET" | "POST")) {
+    let is_upload = c.method == "POST" && c.action == "attachments";
+    if !is_upload && (c.action != "mail" || !matches!(c.method, "GET" | "POST")) {
         return None;
     }
     let app = c.entry.app.clone();
@@ -474,7 +487,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
         .any(|s| s.split('=').next() == Some("feed"));
     Some(
         tokio::task::spawn_blocking(move || {
-            if upload_image {
+            if is_upload {
                 upload(&app, &id, &body)
             } else if view {
                 mail::view(&app, &id, feed)

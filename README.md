@@ -26,6 +26,7 @@
 
 - **[Ask another session](docs/project-overview.md#세션-메시지로-협의하기)** — In two sessions using the same project folder on your Mac, ask “디자인 방에 검토가 끝났는지 물어봐” or open **세션 메시지**. A direct question can start a read-only reply using the receiving session's model. The reply appears in the original chat, even if it arrives later. Work requests require separate approval.
 
+- **Attach documents in chat** — In the main room composer, choose **이미지·문서 첨부**, paste files, or drop them into the draft. Attach up to four documents and images together, each up to 6 MiB. Download the original from its message. See [supported formats and extraction limits](docs/rust-migration.md#설치형-호스트에서-문서-첨부하기).
 - **Review files in chat** — Open project images and play or download videos linked in agent replies. Use **협의 보기** to inspect a session's request, reply and shared files. If a session reply fails, use **다시 요청** in that conversation to preserve its original scope.
 
 - **Cross-session dependencies** — Open **프로젝트 현황 → 세션 연결** to require upstream sessions to finish before work begins. Quorum checks recorded output hashes at launch, flags stale dependencies and can block concurrent work on matching declared output paths. Start manually or use **후속 작업 예약** on this Mac to approve one request or a complete local plan in advance. Choose whether to accept current results or wait for new ones. Pending reservations require approval again after a server restart.
@@ -214,7 +215,7 @@ public/
   app.js                       # Zero-build UI controller, SSE updates, toasts & inspector/split views
   feed-groups.js               # Opinion grouping, one-line collapsed preview & retry grouping helpers
   quorum-ui.js                 # Verdict card renderer, Decision Ledger & Reputation telemetry modals
-  composer-extras.js           # Image upload, canvas Before/After compare slider, click-to-pin & @mentions
+  composer-extras.js           # Document and image attachments, image comparison, click-to-pin & @mentions
   voice-ui.js                  # Browser & mobile Korean Web Speech (STT) input controller
   mcp-ui.js                    # Shared 3-agent MCP server registry dialog & local CLI discovery UI
   remote-ui.js                 # Remote QR pairing, named Cloudflare domain & device session UI

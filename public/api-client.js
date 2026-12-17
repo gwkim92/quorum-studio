@@ -159,10 +159,13 @@ export async function api(path, data, options = {}) {
   const response = await fetch(path, {
     method,
     headers,
+    ...(options.responseType === 'blob' ? { redirect: 'error', cache: 'no-store' } : {}),
     ...(studioPage ? { credentials: 'same-origin', redirect: 'error', cache: 'no-store' } : {}),
     ...(nativeSession || pairing ? { redirect: 'error', credentials: 'omit' } : {}),
     ...(hasBody ? { body: JSON.stringify(data) } : {}),
   });
+  // 첨부 문서도 같은 헤더로 요청합니다. 인증 실패 등 오류 응답은 아래의 공통 JSON 처리를 거칩니다.
+  if (response.ok && options.responseType === 'blob') return response.blob();
   const result = await response.json().catch(() => ({}));
   if (studioPage && (response.status === 401 || (response.status === 403 && result?.error === 'AUTH'))) {
     if (studioMarker) {

@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {chromeArgs,findChrome,pipeClient} from '../lib/screen-capture.js';
 import {fixture} from './rust-classic-fixture.mjs';
 
-test('installed Rust uses the original workspace, agent dock, settings and live session updates', {timeout:45000}, async t=>{
+test('installed Rust uses the original workspace, agent dock, settings, document attachments and live session updates', {timeout:45000}, async t=>{
   const {dir,home,start,token,projects}=fixture(t);
   // Seed a completed automatic reply without running a provider.
   const workspace=projects[0].root, runId=randomUUID(), text='설정에 저장 버튼을 추가해 줘';
@@ -36,7 +36,7 @@ case "$*" in
   "--version") echo 'fixture 1.2.3';;
   "auth status --json") echo '{"loggedIn":true}';;
   "--print --verbose "*)
-    /bin/cat >/dev/null
+    /bin/cat >"$HOME/fixture-prompt"
     wait_for() {
       i=0
       while [ ! -f "$HOME/$1" ]; do
@@ -61,11 +61,24 @@ esac
     const {targetId}=await client.send('Target.createTarget',{url:'about:blank'});
     const {sessionId}=await client.send('Target.attachToTarget',{targetId,flatten:true});
     const page=(method,params)=>client.send(method,params,sessionId);
-    const failures=[];
+    const origin=new URL(address).origin;
+    const failures=[],documentReads=[];
+    let expectSend=false;
     client.on(({sessionId:id,method,params})=>{
       if(id!==sessionId)return;
-      if(method==='Network.requestWillBeSent'&&params.request.method==='POST'&&new URL(params.request.url).pathname.endsWith('/message')){
-        failures.push('Editing a draft must not send a message');
+      if(method==='Network.requestWillBeSent'){
+        const request=params.request,url=new URL(request.url);
+        const auth=Object.entries(request.headers).find(([key])=>key.toLowerCase()==='x-quorum-auth')?.[1];
+        if(request.url.includes(token)||(url.origin!==origin&&(auth||url.searchParams.has('qa')))){
+          failures.push('Browser credentials must stay on the fixture origin and out of document URLs');
+        }
+        if(request.method==='POST'&&url.pathname.endsWith('/message')){
+          if(!expectSend)failures.push('Editing a draft must not send a message');
+          expectSend=false;
+        }
+        if(request.method==='GET'&&url.pathname.includes('/attachments/')){
+          documentReads.push({path:url.pathname,authenticated:url.origin===origin&&auth===token&&!url.search});
+        }
       }
       if(method==='Runtime.exceptionThrown')failures.push(params.exceptionDetails.exception?.description?.split('\n')[0]||'JS exception');
       if(method==='Network.responseReceived'&&params.response.status>=400){
@@ -200,9 +213,53 @@ esac
       assert.ok(await run(review+'.scrollWidth<='+review+'.clientWidth'),'review overflows '+width);
     }
     await run(item('#run-dialog')+'.close()');
-    await classic('rooms/'+room.id+'/message',{body:{text:'@클로 확인해 줘',mode:'discuss'},status:202});
+    // The file picker and a failed drop must preserve the draft. Removing
+    // the staged file must also remove it from the eventual provider input.
+    await viewport(320);
+    const draft='/discuss @클로 확인해 줘',strip=item('#composer-attachments');
+    await setDraft(draft);
+    await click('#composer-tools-trigger');
+    await until(item('#attach-image-btn')+'?.getClientRects().length');
+    assert.ok(await run(item('#attach-file-input')+'.accept.split(",").includes(".md")'));
+    await click('#composer-tools-trigger');
+    const removed=join(home,'removed.txt');
+    writeFileSync(removed,'discarded-95127');
+    const {root}=await page('DOM.getDocument');
+    const {nodeId}=await page('DOM.querySelector',{nodeId:root.nodeId,selector:'#attach-file-input'});
+    await page('DOM.setFileInputFiles',{nodeId,files:[removed]});
+    await until(strip+'.textContent.includes("removed.txt")');
+    assert.equal(await run(`(()=>{
+      const dataTransfer=new DataTransfer();
+      dataTransfer.items.add(new File(["unsupported"],"unsupported.exe"));
+      return document.querySelector('#composer').dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));
+    })()`),false);
+    await until(item('#compose-status.error')+'?.textContent.includes("unsupported.exe")');
+    assert.equal(await run(item('#draft')+'.value'),draft);
+    await click('#composer-attachments .attachment-remove');
+    assert.ok(await run(strip+'.hidden && '+item('#draft')+'.required'));
+
+    // Clipboard files can have no MIME. Exercise the long, non-ASCII name
+    // on the narrowest viewport, through to an actual browser download.
+    const name='프로젝트 회의록과 변경 요청 사항을 정리한 문서 12월.md';
+    const content='# 첨부 확인\r\nbrowser-document-64723\r\n';
+    assert.equal(await run(`(()=>{
+      const clipboardData=new DataTransfer();
+      clipboardData.items.add(new File([${JSON.stringify(content)}],${JSON.stringify(name)}));
+      return document.querySelector('#draft').dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+    })()`),false);
+    await until(item('#composer-attachments .attachment-name')+'?.textContent==='+JSON.stringify(name));
+    assert.ok(await run('!'+strip+'.querySelector("img") && !'+item('#draft')+'.required'));
+    assert.ok(await run(strip+'.scrollWidth<='+strip+'.clientWidth'),'attachment strip overflows 320px');
+    assert.equal(await run(item('#draft')+'.value'),draft);
+    expectSend=true;
+    await click('#send');
     const pending=item('#messages .message-body.pending');
     await until(pending+'?.textContent.includes("First chunk")');
+    assert.equal(expectSend,false);
+    assert.ok(await run(strip+'.hidden && !'+item('#draft')+'.value'));
+    const prompt=readFileSync(join(home,'fixture-prompt'),'utf8');
+    assert.match(prompt,/browser-document-64723/);
+    assert.doesNotMatch(prompt,/discarded-95127/);
     await run('window.pendingReply='+pending+'; true');
     writeFileSync(join(home,'next-chunk'),'');
     await until(pending+'?.textContent.includes("First chunk then second")');
@@ -213,6 +270,31 @@ esac
     const saved=await classic('rooms/'+room.id);
     assert.equal(saved.run.status,'done');
     assert.equal(saved.messages.filter(m=>m.text==='First chunk then second').length,1);
+    const files=saved.messages.findLast(m=>m.author==='user').attachments;
+    assert.deepEqual(files.map(f=>[f.name,f.mimeType]),[[name,'text/markdown']]);
+    const download='#messages .user .document-download';
+    await until(item(download)+'?.getClientRects().length');
+    await run('window.beforeNavigation=true');
+    await page('Page.navigate',{url:new URL('/?room='+room.id,address).href});
+    await until('!window.beforeNavigation && '+item(download)+'?.getClientRects().length');
+    assert.equal(await run(item(download+' .attachment-name')+'.textContent'),name);
+    assert.equal(await run('Boolean('+item('#messages .user .message-attachment-img')+')'),false);
+    assert.deepEqual(documentReads,[],'documents should not be fetched before clicking download');
+    const downloadPath=join(home,'downloads');
+    mkdirSync(downloadPath);
+    await client.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath,eventsEnabled:true});
+    let started,completed;
+    client.on(({method,params})=>{
+      if(method==='Browser.downloadWillBegin')started=params;
+      if(method==='Browser.downloadProgress'&&params.state==='completed')completed=params.guid;
+    });
+    await click(download);
+    for(let i=0;i<120&&!completed;i++)await wait(60);
+    assert.ok(started?.url.startsWith('blob:'+origin+'/'),'download must use a same-origin blob');
+    assert.equal(completed,started.guid);
+    assert.equal(started.suggestedFilename.normalize(),name);
+    assert.equal(readFileSync(join(downloadPath,name),'utf8'),content);
+    assert.deepEqual(documentReads,[{path:files[0].url,authenticated:true}]);
     const menu='#messages .message:not(.user) .message-menu-trigger';
     for(const width of [390,320]){
       await viewport(width);

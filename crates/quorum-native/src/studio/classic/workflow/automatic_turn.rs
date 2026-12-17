@@ -871,6 +871,7 @@ fn apply(
                 room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
                 room["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+                bind_plan_source(&mut room["plan"], n);
                 if n["requirements"].is_array() {
                     room["plan"]["requirements"] = n["requirements"].clone();
                 }
@@ -1064,6 +1065,17 @@ pub(crate) fn commit_decision(
         return Err("STOPPED");
     }
     decision(room, index, raw, usage)?;
+    if room["nativeRun"]["action"] == "approve" && room["plan"]["attachmentRunId"].is_string() {
+        let source = plan_source(room, id)?;
+        let mut files = super::super::media::resolve(room, &source)?;
+        for extra in rows(&room["nativeRun"]["attachments"]) {
+            if !files.iter().any(|file| file["id"] == extra["id"]) {
+                files.push(extra.clone());
+            }
+        }
+        room["nativeRun"]["attachments"] =
+            json!(crate::media::resolve_room(&s.media_root(), &files)?);
+    }
     if room["nativeRun"]["automationId"].is_string() && room["nativeRun"]["write"] == true {
         s.validate_scheduled_retry(room)?;
     }

@@ -1398,6 +1398,11 @@ fn submit_draft(
         n["followupId"] = r["followup"]["id"].clone();
     }
     n["id"] = json!(uuid());
+    // Retries replace the attempt ID, but keep the one user message that
+    // owns these inputs. Bind it before any attempt can be interrupted.
+    if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
+        n["attachmentRunId"] = n["id"].clone();
+    }
     n["startedAt"] = json!(now());
     n["status"] = json!("running");
     n["stage"] = json!("queued");
@@ -1552,10 +1557,7 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
     n["profiles"] = crate::profiles::validate(&profiles)?;
     if !retry {
         let files = super::media::resolve(r, body)?;
-        n["attachments"] = json!(crate::media::resolve(
-            &s.media_root(),
-            &json!({"attachments":files})
-        )?);
+        n["attachments"] = json!(crate::media::resolve_room(&s.media_root(), &files)?);
         n["preferredModels"] = r["preferredModels"].clone();
         n["preferredEfforts"] = r["preferredEfforts"].clone();
     }
@@ -1841,7 +1843,36 @@ pub(crate) fn approve(
     coordinator::ready(&steps)?;
     materialize(r, &mut n, &mut steps)?;
     n["steps"] = json!(steps);
-    submit(s, shared, next, id, n, &json!({}), mcp)
+    let source = plan_source(r, id)?;
+    submit(s, shared, next, id, n, &source, mcp)
+}
+
+fn bind_plan_source(plan: &mut Value, n: &Value) {
+    if !rows(&n["attachments"]).is_empty() {
+        plan["attachmentRunId"] = n["attachmentRunId"].clone();
+    }
+}
+
+// Approval from either the editor or chat is a new invocation. Resolve
+// only the initiating message in this room, never the latest upload.
+fn plan_source(r: &Value, id: &str) -> Result<Value> {
+    let mut source = json!({});
+    if let Some(run_id) = r["plan"]["attachmentRunId"].as_str() {
+        let original = rows(&r["messages"])
+            .iter()
+            .find(|m| m["author"] == "user" && m["runId"] == run_id)
+            .ok_or("MISSING_MEDIA")?;
+        source["nativeMedia"] = original["nativeMedia"].clone();
+        super::media::project_message(id, &mut source);
+        let count = rows(&source["attachments"]).len();
+        if count == 0
+            || count != rows(&original["nativeMedia"]).len()
+            || original["mediaMissing"] == true
+        {
+            return Err("MISSING_MEDIA");
+        }
+    }
+    Ok(source)
 }
 
 // Older hosts saved a transport diagnostic as a successful opinion. Only
@@ -2211,6 +2242,7 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
           "createdAt":now(),"tasks":tasks,"nativePool":n["pool"],"requestedMode":n["requestedMode"]});
         r["plan"]["nativeSkills"] = n["nativeSkills"].clone();
         r["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+        bind_plan_source(&mut r["plan"], &n);
         if n["requirements"].is_array() {
             r["plan"]["requirements"] = n["requirements"].clone();
         }
@@ -2240,6 +2272,19 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "참여자의 사용 한도를 모두 소진했습니다. 한도가 갱신된 뒤 다시 시도하세요.",
         ),
         "PERMISSION_REQUIRED" => ("permission", "작업에 필요한 실행 권한을 확인하세요."),
+        "DOCUMENT_LOCKED" => ("input", "문서의 암호를 해제한 뒤 다시 첨부하세요."),
+        "DOCUMENT_LIMIT" => (
+            "input",
+            "문서를 처리할 수 있는 한도를 넘었습니다. 필요한 부분만 나눠서 첨부하세요.",
+        ),
+        "MISSING_MEDIA" | "MEDIA_ID" => (
+            "input",
+            "첨부 파일이 변경됐거나 없습니다. 원본을 다시 첨부하세요.",
+        ),
+        "MEDIA_FORMAT" => (
+            "input",
+            "첨부 파일을 읽지 못했습니다. 형식과 내용을 확인한 뒤 다시 첨부하세요.",
+        ),
         "PROJECT_PREREQUISITES" => (
             "project",
             "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
@@ -4743,6 +4788,55 @@ mod tests {
         assert_eq!(plan["runId"], attempt["runId"]);
         assert_eq!(plan["lineageId"], batch);
         assert_eq!(messages.len(), 5); // two opinions, failure, retry notice, plan
+    }
+
+    #[tokio::test]
+    async fn plan_approval_resolves_the_original_attachment_in_the_same_room() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), false, None).unwrap();
+        let mut r = room();
+        r["demo"] = json!(true);
+        r["workspace"] = json!("");
+        let (original, mut interrupted) = {
+            let mut s = app.lock().unwrap();
+            let item = crate::document::save(&s.media_root(), "notes.txt", "text/plain", b"scope")
+                .unwrap();
+            r["nativeUploads"] = json!([item]);
+            let mut next = s.data.clone();
+            let b = json!({"text":"계획을 세워줘","mode":"plan","attachments":[
+                {"file":format!("{}.txt", item["id"].as_str().unwrap()),"mimeType":"text/plain"}]});
+            let n = request(&r, b.clone()).unwrap();
+            next["rooms"] = json!([r]);
+            submit(&mut s, &app, next, "r", n, &b, None).unwrap();
+            (item, s.data.clone())
+        };
+        wait_for_demo(&app).await;
+        // Replay a host interruption before the planning step completed.
+        // The retry must keep the input message despite a new attempt ID.
+        let first = interrupted["rooms"][0]["nativeRun"]["id"].clone();
+        let room = &mut interrupted["rooms"][0];
+        room["nativeRun"]["status"] = json!("failed");
+        room["nativeRun"]["error"] = json!("TIMEOUT");
+        room["nativeRun"]["steps"][0]["status"] = json!("failed");
+        sync(room).unwrap();
+        let body = json!({"messageId":rows(&room["messages"]).last().unwrap()["id"]});
+        {
+            let mut s = app.lock().unwrap();
+            retry(&mut s, &app, interrupted, "r", "retry-message", &body).unwrap();
+        }
+        let r = wait_for_demo(&app).await;
+        assert_ne!(r["nativeRun"]["id"], first);
+        assert_eq!(r["plan"]["attachmentRunId"], first);
+        {
+            let mut s = app.lock().unwrap();
+            let mut next = s.data.clone();
+            next["rooms"][0]["nativeUploads"] = json!([]);
+            let approval = json!({"planId":r["plan"]["id"],"tasks":r["plan"]["tasks"]});
+            approve(&mut s, &app, next, "r", &approval, None).unwrap();
+        }
+        let r = wait_for_demo(&app).await;
+        assert_eq!(r["nativeRun"]["attachments"], json!([original]));
     }
 
     #[tokio::test]

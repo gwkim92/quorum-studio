@@ -101,7 +101,9 @@ test('B: 펼친 보드는 넘칠 때만 아래 끝 24px 흐림 띠를 두고, �
   assert.match(fade, /opacity: 0;/);
   assert.match(css, /\.room-brief-body\.has-more::after \{ opacity: 1; \}/);
   assert.match(app, /body\.classList\.toggle\('has-more', body\.scrollHeight - body\.clientHeight - body\.scrollTop > 2\)/);
-  assert.doesNotMatch(narrowCss(), /32dvh/, '390px도 넓은 화면과 같은 40% 상한(목표 45% 이하)');
+  assert.match(body, /max-height: calc\(40dvh - 42px\);/);
+  assert.doesNotMatch(narrowCss(), /\.room-brief-body\s*\{[^}]*max-height\s*:/u,
+    '좁은 화면의 보드도 넓은 화면과 같은 높이 상한을 사용한다');
 });
 
 test('B: 사이드바에서 선택된 방 제목은 굵기를 바꾸지 않아 선택 안 된 때보다 짧게 잘리지 않는다', () => {

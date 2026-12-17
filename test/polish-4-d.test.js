@@ -28,7 +28,7 @@ test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 보내기(실행 중
   assert.doesNotMatch(outside, /data-mode=|mode-menu|mode-segment/);
   for (const id of ['mentions', 'attach-image-btn', 'show-commands', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
   assert.match(tools, /^<div id="composer-tools" class="composer-tools" popover aria-label="[^"]+"/);
-  assert.match(html, /<button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용 열기">/,
+  assert.match(html, /<button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용 열기">/,
     '+ 버튼은 popovertarget으로 목록과 이어져 키보드·화면 읽기 프로그램에서 열린다');
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
@@ -55,9 +55,9 @@ test('D: 컴퓨터 사용은 이름 왼쪽, 켜짐·꺼짐 스위치 오른쪽�
   assert.match(app, /\$\('computer-use'\)\.onchange = event => toggleRoomComputerUse\(event\.currentTarget\.checked\);/, '방 설정에 즉시 반영');
 });
 
-test('D: 이미지 첨부는 목록 안 글자 버튼이고 ⌘V 붙여넣기 첨부는 그대로다', () => {
-  assert.match(tools, /<button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 ⌘V로 붙여넣어도 첨부됩니다.">이미지 첨부<\/button>/);
-  assert.match(app, /statusText\(attachBtn, uploadingAttachment \? '업로드 중…' : '이미지 첨부'\);/);
+test('D: 이미지·문서 첨부 버튼은 목록에 있고 입력란에서도 붙여넣을 수 있다', () => {
+  assert.match(tools, /<button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="[^"]*붙여넣[^"]*">이미지·문서 첨부<\/button>/);
+  assert.match(app, /statusText\(attachBtn, uploadingAttachment \? '업로드 중…' : '이미지·문서 첨부'\);/);
   assert.match(app, /\$\('draft'\)\.addEventListener\('paste', event => \{/);
 });
 

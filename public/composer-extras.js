@@ -1,5 +1,6 @@
-// 작성창 이미지 첨부 미리보기·업로드 및 @멘션 자동완성 팝오버 컨트롤러입니다.
+// 작성창 파일 첨부, 대화의 첨부 파일 및 @멘션 자동완성 팝오버 컨트롤러입니다.
 import { authUrl } from './api-client.js';
+import { documentMimeType, maxAttachmentBytes, maxAttachments } from './attachment-types.js';
 import { formatOutgoingWithCitations } from './citations-ui.js';
 
 // 요청별 명령은 입력에만 남긴다. 다음 메시지나 다른 세션에는 선택 상태가 없다.
@@ -120,13 +121,51 @@ export function fileToBase64(file) {
   });
 }
 
+const imageTypes = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['webp', 'image/webp'], ['gif', 'image/gif'],
+]);
+
+function uploadMimeType(file) {
+  const ext = /\.([^.]+)$/u.exec(file.name)?.[1].toLowerCase();
+  if (ext) return documentMimeType(file.name) || imageTypes.get(ext);
+  // 클립보드의 이미지는 확장자가 없을 수 있습니다.
+  if ([...imageTypes.values()].includes(file.type)) return file.type;
+}
+
+const attachmentErrors = new Map([
+  ['MEDIA_FORMAT', '파일 형식과 내용을 확인해 주세요. 텍스트는 UTF-8로 저장해 주세요.'],
+  ['MEDIA_SIZE', '파일당 6MB 이하로 첨부해 주세요.'],
+  ['MEDIA_COUNT', `이미지와 문서를 합쳐 최대 ${maxAttachments}개까지 첨부할 수 있습니다.`],
+  ['MEDIA_ID', '첨부 파일을 다시 선택해 주세요.'],
+  ['MISSING_MEDIA', '첨부 파일을 찾을 수 없습니다. 원본을 다시 첨부해 주세요.'],
+  ['MEDIA_IO', '파일을 처리하지 못했습니다. 다시 첨부해 주세요.'],
+  ['DOCUMENT_LOCKED', '암호가 없는 문서를 첨부해 주세요.'],
+  ['DOCUMENT_LIMIT', '문서 처리 한도를 넘었습니다. 필요한 부분만 나눠서 첨부해 주세요.'],
+]);
+
+export function attachmentErrorMessage(error) {
+  if (error instanceof TypeError) return '연결을 확인한 뒤 다시 시도해 주세요.';
+  return attachmentErrors.get(error.message) || error.message || attachmentErrors.get(error.code) || '파일을 다시 첨부해 주세요.';
+}
+
+// 이전 대화의 캡처는 파일 ID 없이 이미지 주소만 갖기도 합니다.
+export function isDocumentAttachment(att) {
+  return Boolean(documentMimeType(att.file));
+}
+
+// 다운로드 확장자는 서버가 검증해 저장한 형식과 일치시킵니다.
+function downloadName({ name, file }) {
+  const base = String(name || file).split(/[\\/]/u).at(-1).replace(/[\p{Cc}\p{Cf}]/gu, '').trim() || file;
+  return documentMimeType(base) === documentMimeType(file) ? base : base + file.slice(file.lastIndexOf('.'));
+}
+
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
-  closeComposerTools, renderComposer, people, enabledAgentIds, getRoom, getComposerTaskId,
+  closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, getComposerTaskId,
   getCommands = () => [], isTaskReadOnly = () => false, isRunning, isSending, setComposerError, onPinLocation,
 }) {
   let pendingAttachments = [];
-  let uploadingAttachment = false;
+  let activeUpload = null;
   let mentionState = null;
   let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
   let modalState = { src: '', title: '첨부 이미지', peerImages: [], compare: false, pinMode: false, beforeImg: null, afterImg: null };
@@ -263,6 +302,64 @@ export function createComposerExtras({
     if (modalState.compare) loadCompareImages();
   }
 
+  function documentButton(att) {
+    // 기록에 담긴 URL은 인증 헤더를 보낼 대상으로 쓰지 않습니다.
+    const url = route() + '/attachments/' + encodeURIComponent(att.file);
+    const name = downloadName(att);
+    const btn = button('message-attachment-btn document-download', undefined, async () => {
+      btn.disabled = true;
+      try {
+        const file = await api(url, undefined, { responseType: 'blob' });
+        const link = node('a');
+        link.download = name;
+        link.href = URL.createObjectURL(file);
+        try { link.click(); }
+        finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+      } catch (error) {
+        showAppToast({ kind: 'error', title: '파일을 다운로드하지 못했습니다.', body: error.status === 404
+          ? attachmentErrors.get('MISSING_MEDIA') : '연결을 확인한 뒤 다시 시도해 주세요.' });
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    btn.title = name;
+    btn.setAttribute('aria-label', name + ' 다운로드');
+    btn.append(node('span', 'attachment-name', name), node('span', 'download-action', '다운로드'));
+    return btn;
+  }
+
+  function messageAttachmentNodes(attachList) {
+    const peerImages = attachList.filter(att => !isDocumentAttachment(att)).map(att => ({
+      url: att.url || (route() + '/attachments/' + encodeURIComponent(att.file)),
+      name: att.name || '첨부 이미지',
+    }));
+    const nodes = attachList.map(att => {
+      if (isDocumentAttachment(att)) return documentButton(att);
+      const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
+      const btn = button('message-attachment-btn', undefined, () => openImageModal(url, att.name, { peerImages }));
+      btn.title = att.name || '첨부 이미지';
+      btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
+      const img = node('img', 'message-attachment-img');
+      img.src = authUrl(url);
+      img.alt = att.name || '첨부 이미지';
+      img.loading = 'eager';
+      img.addEventListener('error', () => {
+        if (img.dataset.retry) {
+          btn.append(node('span','attachment-error','미리보기 실패 · 눌러서 다시 열기'));
+          return;
+        }
+        img.dataset.retry = '1';
+        img.src = authUrl(url + (url.includes('?') ? '&' : '?') + 'retry=1');
+      });
+      btn.append(img);
+      return btn;
+    });
+    if (peerImages.length >= 2) {
+      nodes.push(button('quiet-button message-compare-btn', '전후 비교', () => openImageModal(peerImages.at(-1).url, peerImages.at(-1).name, { peerImages, compare: true })));
+    }
+    return nodes;
+  }
+
   function renderAttachmentsStrip() {
     const strip = $('composer-attachments');
     const draft = $('draft');
@@ -270,7 +367,7 @@ export function createComposerExtras({
     const room = getRoom();
     const show = Boolean(room && !room.demo && !getComposerTaskId() && pendingAttachments.length);
     strip.hidden = !show;
-    const key = show ? JSON.stringify(pendingAttachments.map(a => a.url)) : '';
+    const key = show ? JSON.stringify(pendingAttachments.map(a => a.file)) : '';
     if (draft) draft.required = !show;
     if (strip.dataset.files === key) return;
     strip.dataset.files = key;
@@ -280,12 +377,19 @@ export function createComposerExtras({
     }
     strip.replaceChildren(...pendingAttachments.map((att, index) => {
       const chip = node('div', 'attachment-chip');
-      const preview = button('attachment-thumb', undefined, () => openImageModal(att.url, att.name));
-      preview.setAttribute('aria-label', att.name + ' 크게 보기');
-      const img = document.createElement('img');
-      img.src = authUrl(att.url);
-      img.alt = att.name;
-      preview.append(img);
+      if (isDocumentAttachment(att)) {
+        const kind = node('span', 'attachment-kind', att.file.split('.').at(-1).toUpperCase());
+        kind.setAttribute('aria-hidden', 'true');
+        chip.append(kind);
+      } else {
+        const preview = button('attachment-thumb', undefined, () => openImageModal(att.url, att.name));
+        preview.setAttribute('aria-label', att.name + ' 크게 보기');
+        const img = node('img');
+        img.src = authUrl(att.url);
+        img.alt = att.name;
+        preview.append(img);
+        chip.append(preview);
+      }
       const label = node('span', 'attachment-name', att.name);
       label.title = att.name;
       const removeBtn = button('attachment-remove', undefined, () => {
@@ -295,51 +399,77 @@ export function createComposerExtras({
       });
       removeBtn.append(svgIcon('close'));
       removeBtn.setAttribute('aria-label', att.name + ' 첨부 제거');
-      chip.append(preview, label, removeBtn);
+      chip.append(label, removeBtn);
       return chip;
     }));
   }
 
-  async function uploadImageFiles(fileList) {
+  function attachmentBlocker() {
     const room = getRoom();
-    if (!room || room.demo || isRunning() || isSending() || getComposerTaskId()) return;
-    const files = [...(fileList || [])].filter(f => f && f.type && f.type.startsWith('image/'));
+    if (!room || room.demo) return '일반 채팅방에서 파일을 첨부하세요.';
+    if (getComposerTaskId()) return '공용 채팅에서 파일을 첨부하세요.';
+    if (activeUpload) return '업로드가 끝나면 파일을 추가해 주세요.';
+    if (isRunning() || isSending()) return '진행 중인 요청이 끝나면 파일을 첨부해 주세요.';
+    return '';
+  }
+
+  async function uploadFiles(fileList) {
+    const files = [...(fileList || [])];
     if (!files.length) return;
-    const roomId = room.id;
-    uploadingAttachment = true;
-    setComposerError('');
+    const blocked = attachmentBlocker();
+    setComposerError(blocked);
+    if (blocked) {
+      renderComposer();
+      return;
+    }
+    const roomId = getRoom().id;
+    activeUpload = files;
+    const current = () => activeUpload === files && getRoom()?.id === roomId;
+    const errors = [];
     renderComposer();
     try {
       for (const file of files) {
-        if (pendingAttachments.length >= 4) {
-          setComposerError('이미지는 한 번에 최대 4개까지 첨부할 수 있습니다.');
+        if (!current()) return;
+        if (pendingAttachments.length >= maxAttachments) {
+          errors.push(attachmentErrors.get('MEDIA_COUNT'));
           break;
         }
-        if (file.size > 6 * 1024 * 1024) {
-          setComposerError(`${file.name || '이미지'} 크기가 6MB를 초과합니다.`);
+        const name = file?.name || 'screenshot.png';
+        const mimeType = file && uploadMimeType(file);
+        if (!mimeType) {
+          errors.push(file ? name + ' · 지원하지 않는 형식입니다. 이미지나 PDF, 한글, Office 문서 등을 선택해 주세요.' : '파일을 읽지 못했습니다. 다시 선택해 주세요.');
           continue;
         }
-        const dataBase64 = await fileToBase64(file);
-        const uploaded = await api(route(roomId) + '/attachments', {
-          name: file.name || 'screenshot.png',
-          mimeType: file.type,
-          dataBase64,
-        });
-        if (getRoom()?.id === roomId) {
+        if (!file.size || file.size > maxAttachmentBytes) {
+          errors.push(name + ' · ' + (file.size ? attachmentErrors.get('MEDIA_SIZE') : '내용이 있는 파일을 선택해 주세요.'));
+          continue;
+        }
+        try {
+          const dataBase64 = await fileToBase64(file);
+          if (!current()) return;
+          const uploaded = await api(route(roomId) + '/attachments', { name, mimeType, dataBase64 });
+          if (!current()) return;
+          if (!uploaded?.file) throw new Error('MEDIA_ID');
           pendingAttachments.push({
             file: uploaded.file,
-            name: uploaded.name || file.name || 'image.png',
-            mimeType: uploaded.mimeType || file.type,
+            name: uploaded.name || name,
+            mimeType: uploaded.mimeType || mimeType,
             url: uploaded.url,
           });
+        } catch (error) {
+          errors.push(name + ' · ' + attachmentErrorMessage(error));
+          if (error.status === 401 || error.status === 403) break;
         }
       }
-    } catch (error) {
-      setComposerError(error.message);
     } finally {
-      uploadingAttachment = false;
-      renderAttachmentsStrip();
-      renderComposer();
+      if (activeUpload === files) {
+        if (errors.length && current()) {
+          setComposerError(errors.length > 1 ? '첨부 오류 ' + errors.length + '건 · ' + errors[0] : errors[0]);
+        }
+        activeUpload = null;
+        renderAttachmentsStrip();
+        renderComposer();
+      }
     }
   }
 
@@ -512,26 +642,23 @@ export function createComposerExtras({
 
   $('attach-image-btn')?.addEventListener('click', () => {
     closeComposerTools();
-    const room = getRoom();
-    if (!room || room.demo || isRunning() || isSending() || uploadingAttachment) return;
+    if (attachmentBlocker()) return;
     $('attach-file-input')?.click();
   });
 
   $('attach-file-input')?.addEventListener('change', event => {
     const input = event.currentTarget;
-    if (input.files?.length) uploadImageFiles(input.files);
+    if (input.files?.length) uploadFiles(input.files);
     input.value = '';
   });
 
   function handleDraftPaste(event) {
-    const room = getRoom();
-    if (!room || room.demo || getComposerTaskId()) return;
-    const items = [...(event.clipboardData?.items || [])];
-    const files = items.filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
-    const direct = files.length ? files : [...(event.clipboardData?.files || [])].filter(f => f.type?.startsWith('image/'));
-    if (!direct.length) return;
+    const data = event.clipboardData;
+    const files = data?.files?.length ? data.files : [...(data?.items || [])]
+      .filter(item => item.kind === 'file').map(item => item.getAsFile());
+    if (!files.length) return;
     event.preventDefault();
-    uploadImageFiles(direct);
+    return uploadFiles(files);
   }
 
   $('draft').addEventListener('blur', () => {
@@ -544,19 +671,21 @@ export function createComposerExtras({
   const composerForm = $('composer');
   if (composerForm) {
     let dragDepth = 0;
-    const canDrop = event => {
-      const room = getRoom();
-      return Boolean(room && !room.demo && !getComposerTaskId() && !isRunning() && !isSending() && event.dataTransfer?.types?.includes('Files'));
-    };
+    const draggingFiles = event => event.dataTransfer?.types?.includes('Files');
     composerForm.addEventListener('dragenter', event => {
-      if (!canDrop(event)) return;
+      if (!draggingFiles(event)) return;
       event.preventDefault();
+      if (attachmentBlocker()) return;
       dragDepth += 1;
       composerForm.classList.add('is-drag-over');
     });
     composerForm.addEventListener('dragover', event => {
-      if (!canDrop(event)) return;
+      if (!draggingFiles(event)) return;
       event.preventDefault();
+      if (attachmentBlocker()) {
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
       event.dataTransfer.dropEffect = 'copy';
       composerForm.classList.add('is-drag-over');
     });
@@ -567,27 +696,29 @@ export function createComposerExtras({
     composerForm.addEventListener('drop', event => {
       dragDepth = 0;
       composerForm.classList.remove('is-drag-over');
-      if (!canDrop(event)) return;
+      if (!draggingFiles(event)) return;
       event.preventDefault();
-      uploadImageFiles(event.dataTransfer.files);
+      return uploadFiles(event.dataTransfer.files);
     });
   }
 
   return {
     openImageModal,
     renderAttachmentsStrip,
-    uploadImageFiles,
+    messageAttachmentNodes,
+    uploadFiles,
     hideMentionPopover,
     refreshMentionPopover,
     handleDraftKeydown,
     handleDraftPaste,
-    isUploading: () => uploadingAttachment,
+    isUploading: () => Boolean(activeUpload),
     getOutgoingAttachments: () => pendingAttachments.map(({ file, name, mimeType }) => ({ file, name, mimeType })),
     clearAttachments: () => {
       pendingAttachments = [];
       renderAttachmentsStrip();
     },
     resetRoom: () => {
+      activeUpload = null;
       pendingAttachments = [];
       fileListCache = { roomId: '', files: [], fetchedAt: 0 };
       hideMentionPopover();
