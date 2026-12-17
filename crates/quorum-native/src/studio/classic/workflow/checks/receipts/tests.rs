@@ -1352,6 +1352,7 @@ fn evidence_correction_executes_only_missing_proof_and_preserves_failures_for_re
     reply["checks"][0] = json!({"id":"A","status":"failed","basis":"command","evidence":"case A"});
     reply["checks"][1] = json!({"id":"B","status":"passed","basis":"command","evidence":"scope B"});
     reply["verdict"] = json!("FIX");
+    reply["findings"] = json!([{"scope":"review","evidence":"missing boundary check"}]);
     record(
         &proofs,
         "A",
@@ -1396,6 +1397,19 @@ fn evidence_correction_executes_only_missing_proof_and_preserves_failures_for_re
         fix["pendingVerification"],
         run["steps"][2]["reviewCorrection"]["pending"]
     );
+    let mut paraphrased = reply.clone();
+    paraphrased["checks"][0]["evidence"] = json!("rephrased failure");
+    paraphrased["findings"] = json!([]);
+    let ReviewOutcome::Fix(retained) = evaluate(&run, &retry, "rev1", &paraphrased) else {
+        panic!("the host must keep the original confirmed failure")
+    };
+    assert_eq!(retained, fix);
+    paraphrased["verdict"] = json!("PASS");
+    paraphrased["checks"][0]["status"] = json!("passed");
+    assert!(!matches!(
+        evaluate(&run, &retry, "rev1", &paraphrased),
+        ReviewOutcome::Pass
+    ));
     assert!(matches!(
         evaluate(&run, &retry, "rev2", &reply),
         ReviewOutcome::Blocked
@@ -1481,6 +1495,117 @@ fn fresh_failure_on_the_requested_recheck_can_reach_repair_but_unavailability_ca
 }
 
 #[test]
+fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_only() {
+    let mut run = run();
+    let mut reply = report();
+    pass(&mut reply, &json!({"id":""}));
+    reply["checks"][1]["basis"] = json!("command");
+    let original = ReviewProofs::new(&run, &run["steps"][2]);
+    let ReviewOutcome::Correct(mut detail) = evaluate(&run, &original, "rev1", &reply) else {
+        panic!("expected missing receipt")
+    };
+    assert_eq!(detail["issue"], "insufficient_evidence");
+    assert_eq!(detail["checkIds"], json!(["B"]));
+    assert_eq!(detail["pending"], json!([]));
+    detail["runId"] = run["id"].clone();
+    run["steps"][2]["reviewCorrection"] = detail;
+    let retry = || ReviewProofs::new(&run, &run["steps"][2]);
+    let root = Path::new("/project");
+    let args = json!({"command":"npm test","checkId":"B"});
+    let proofs = retry();
+    let target = proofs.target(&args, root).unwrap().unwrap();
+    for bad in [
+        json!({"command":"npm test","checkId":"A"}),
+        json!({"command":"npm test","checkId":"B","cwd":"unapproved"}),
+    ] {
+        assert!(proofs.target(&bad, root).is_err());
+    }
+    reply["verdict"] = json!("FIX");
+    reply["checks"][1] = json!({"id":"B","basis":"command","status":"failed","evidence":"case B"});
+    let blocked = |proofs: &ReviewProofs, rev| {
+        assert!(!matches!(
+            evaluate(&run, proofs, rev, &reply),
+            ReviewOutcome::Fix(_) | ReviewOutcome::Partial(_) | ReviewOutcome::Pass
+        ));
+    };
+    blocked(&proofs, "rev1");
+    let denied = retry();
+    denied.unexecuted(target.clone(), &args).unwrap();
+    blocked(&denied, "rev1");
+    let mut invented = reply.clone();
+    invented["findings"] = json!([{"scope":"review","evidence":"new unverified defect"}]);
+    assert!(matches!(
+        evaluate(&run, &denied, "rev1", &invented),
+        ReviewOutcome::Blocked
+    ));
+    for (id, command, exit, revision, report) in [
+        (
+            "B",
+            "node --test absent.test.mjs",
+            1,
+            "rev1",
+            json!({"format":"incomplete"}),
+        ),
+        ("B", "npm test", 1, "rev1", json!({"format":"opaque"})),
+        (
+            "B",
+            "npm test",
+            1,
+            "rev1",
+            json!({"format":"tap","passed":["ok"],"failed":[]}),
+        ),
+        ("A", "npm test", 1, "rev1", json!({"format":"command"})),
+        ("B", "npm test", 127, "rev1", json!({"format":"command"})),
+        ("B", "npm test", 1, "old", json!({"format":"command"})),
+        (
+            "B",
+            "npm test",
+            0,
+            "rev1",
+            json!({"format":"tap","skipped":["b"]}),
+        ),
+        (
+            "B",
+            "npm test -- --list",
+            1,
+            "rev1",
+            json!({"format":"inventory"}),
+        ),
+    ] {
+        let other = retry();
+        let mut result = json!({"command":command,"exitCode":exit,"ok":exit==0,"truncated":false});
+        other
+            .record(
+                primary(id),
+                Some(revision.into()),
+                Some(revision.into()),
+                &mut result,
+                report,
+            )
+            .unwrap();
+        blocked(&other, "rev1");
+    }
+    let mut result = json!({"command":"npm test","exitCode":1,"ok":false,"truncated":false});
+    proofs
+        .record(
+            target,
+            Some("rev1".into()),
+            Some("rev1".into()),
+            &mut result,
+            json!({"format":"tap","failed":["b"]}),
+        )
+        .unwrap();
+    blocked(&proofs, "rev2");
+    let ReviewOutcome::Fix(fix) = evaluate(&run, &proofs, "rev1", &reply) else {
+        panic!("the targeted command failed on the original checkout")
+    };
+    assert_eq!(fix["checks"][0]["status"], "passed");
+    assert_eq!(fix["checks"][1], reply["checks"][1]);
+    assert_eq!(fix["pendingVerification"][0]["check"], "B");
+    assert_eq!(fix["pendingVerification"][0]["command"], "npm test");
+}
+
+#[test]
 fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     let mut run = run();
     let mut reply = report();
@@ -1520,6 +1645,18 @@ fn wrong_receipt_cannot_be_replaced_by_running_an_unrelated_green_command() {
     let mut fix = reply.clone();
     fix["verdict"] = json!("FIX");
     fix["checks"][1] = json!({"id":"B","basis":"command","status":"failed","evidence":"case abc"});
+    let unrelated_failure = ReviewProofs::new(&run, &run["steps"][2]);
+    record(
+        &unrelated_failure,
+        "B",
+        TYPECHECK,
+        "rev1",
+        json!({"format":"tap","failed":["other"]}),
+    );
+    assert!(matches!(
+        evaluate(&run, &unrelated_failure, "rev1", &fix),
+        ReviewOutcome::Invalid
+    ));
     record(
         &retry,
         "B",

@@ -220,7 +220,7 @@ impl Attempt<'_> {
                     return Ok(Ok(()));
                 }
                 let enabled = workflow::enabled(room);
-                if advance_review(&mut room["nativeRun"], index, report, &enabled)? {
+                if review::advance_live(&mut room["nativeRun"], index, report, &enabled)? {
                     workflow::sync(room)?;
                     return Ok(Ok(()));
                 }

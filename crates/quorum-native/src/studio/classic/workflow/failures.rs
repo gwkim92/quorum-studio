@@ -11,7 +11,62 @@ pub(in crate::studio::classic) fn blocked(run: &Value) -> bool {
             )
 }
 
+pub(super) fn review_stop(run: &Value) -> Option<&str> {
+    if run["error"] != "REVIEW_BLOCKED" {
+        return None;
+    }
+    rows(&run["steps"])
+        .iter()
+        .filter(|s| s["role"] == "review" && s["status"] == "failed")
+        .find_map(|s| {
+            s["reviewStop"]
+                .as_str()
+                .filter(|v| review_hint(v).is_some())
+        })
+}
+
+fn review_hint(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "review_only" => {
+            "수정이 필요한 항목이 있지만 이번 검토에서는 자동으로 수정할 수 없습니다. 변경할 범위를 지정해 수정을 요청하세요."
+        }
+        "plan_limit" => {
+            "이번 계획의 단계 수가 한도에 도달했습니다. 남은 결함을 지정해 후속 수정을 요청하세요."
+        }
+        "progress" => {
+            "이전 수정으로 실패한 검사가 줄었는지 확인하지 못했습니다. 같은 조건에서 실패한 검사를 다시 확인하세요."
+        }
+        "writer" => {
+            "수정할 수 있는 담당자를 찾지 못했습니다. 기존 작업을 맡은 에이전트의 연결 상태를 확인하세요."
+        }
+        "stalled" => {
+            "수정 후에도 같은 문제가 남아 자동 수정을 멈췄습니다. 실패한 검사의 원인을 확인한 뒤 다른 방법으로 수정을 요청하세요."
+        }
+        "invalid_report" => {
+            "검토 보고서에서 필수 항목과 결과를 대조할 수 없습니다. 누락되거나 서로 다른 항목을 확인하고 검토를 다시 시도하세요."
+        }
+        "evidence" => {
+            "재검증 후에도 검사 결과를 확인하지 못했습니다. 실행 기록과 검토 보고서의 근거를 대조하세요."
+        }
+        "browser" => {
+            "필수 화면 확인을 마치지 못했습니다. 검사할 페이지와 브라우저 연결을 확인한 뒤 검토를 다시 시도하세요."
+        }
+        "pending" => {
+            "완료를 확인하지 못한 검사가 있습니다. 실행 기록에서 미완료 항목과 필요한 조건을 확인하세요."
+        }
+        "blocked" => {
+            "검토가 보류됐습니다. 직전 보고서에서 남은 조건을 확인한 뒤 검토를 다시 시도하세요."
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn details(error: &str, item: &Value) -> (&'static str, &'static str) {
+    if error == "REVIEW_BLOCKED" {
+        if let Some(hint) = item["reviewStop"].as_str().and_then(review_hint) {
+            return ("blocked", hint);
+        }
+    }
     if error != "TASK_BLOCKED" {
         return failure_details(error);
     }

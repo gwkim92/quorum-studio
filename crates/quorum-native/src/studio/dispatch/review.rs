@@ -3,6 +3,21 @@
 use super::*;
 use std::time::Instant;
 
+// Persist the host decision separately from provider output. The wire error
+// remains REVIEW_BLOCKED, so existing retry and recovery routes still apply.
+pub(super) fn advance_live(
+    run: &mut Value,
+    index: usize,
+    outcome: workflow::ReviewOutcome,
+    enabled: &[String],
+) -> Result<bool> {
+    let Some(reason) = advance_review(run, index, outcome, enabled)? else {
+        return Ok(true);
+    };
+    run["steps"][index]["reviewStop"] = json!(reason);
+    Ok(false)
+}
+
 pub(super) struct Evidence {
     verdict: workflow::ReviewOutcome,
     proofs: workflow::ProofView,
@@ -15,7 +30,7 @@ pub(super) struct Evidence {
 fn consistent_replay(observed: &Value, restricted: &Value) -> bool {
     observed.as_array().is_some_and(|checks| {
         checks.iter().any(|original| {
-            ["scope", "inventory", "failed", "skipped"]
+            ["scope", "inventory", "failed", "skipped", "skippedSet"]
                 .iter()
                 .all(|k| original[*k] == restricted[*k])
         })
@@ -140,6 +155,7 @@ impl Attempt<'_> {
             crate::browser::unavailable(run, step)
         };
         let mut verdict = workflow::verified_outcome(result, run, index, &proofs);
+        repair_progress::bind_recovery(run, index, &mut verdict, &proofs);
         if step["browserRequired"] == true
             && browser_proof["status"] != "observed"
             && matches!(verdict, workflow::ReviewOutcome::Pass)

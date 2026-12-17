@@ -220,6 +220,7 @@ impl Coverage {
                 receipts.push(Receipt {
                     id: latest.id.clone(),
                     suite: latest.suite.clone(),
+                    labels: None,
                     discharged: true,
                     completed: None,
                     recovered: true,

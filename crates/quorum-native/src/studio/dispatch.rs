@@ -739,7 +739,7 @@ fn finish_peer_reviews(
             .iter()
             .position(|s| s["stepId"] == id && s["role"] == "review" && s["status"] == "running")
             .ok_or("STALE_RUN")?;
-        if !blocked && advance_review(run, index, outcome, &enabled)? {
+        if !blocked && review::advance_live(run, index, outcome, &enabled)? {
             continue;
         }
         blocked = true;
@@ -941,6 +941,7 @@ async fn run_waves(
                     fields.shift_remove("usage");
                     fields.shift_remove("health");
                     fields.shift_remove("dependencyNotice");
+                    fields.shift_remove("reviewStop");
                 }
             }
             workflow::sync(room)
@@ -1571,14 +1572,18 @@ async fn execute_attempt(
 
 // A correction is one read-only turn for this exact set of prerequisites.
 // Only a validated FIX can schedule another already-authorized write.
+// Return the reason at the point where the host actually stops. None means
+// that a correction or a repair was scheduled.
 fn advance_review(
     run: &mut Value,
     index: usize,
     outcome: workflow::ReviewOutcome,
     enabled: &[String],
-) -> Result<bool> {
+) -> Result<Option<&'static str>> {
+    use workflow::ReviewOutcome::*;
+    let step = &run["steps"][index];
     match outcome {
-        workflow::ReviewOutcome::Correct(mut correction)
+        Correct(mut correction)
             if run["steps"][index]["reviewCorrection"].is_null()
                 || run["steps"][index]["reviewCorrection"]["runId"] != run["id"] =>
         {
@@ -1593,9 +1598,9 @@ fn advance_review(
             correction["runId"] = run["id"].clone();
             run["steps"][index]["reviewCorrection"] = correction;
             run["steps"][index]["status"] = json!("waiting");
-            Ok(true)
+            Ok(None)
         }
-        workflow::ReviewOutcome::Fix(report) | workflow::ReviewOutcome::Partial(report)
+        Fix(report) | Partial(report)
             if run["automatic"] == true
                 && run["write"] == true
                 && run["requiresEdit"] == true
@@ -1603,7 +1608,16 @@ fn advance_review(
         {
             repair(run, index, report, enabled)
         }
-        _ => Ok(false),
+        Fix(_) | Partial(_) => Ok(Some("review_only")),
+        Invalid => Ok(Some("invalid_report")),
+        Correct(_) => Ok(Some("evidence")),
+        Blocked
+            if step["browserRequired"] == true && step["browserProof"]["status"] != "observed" =>
+        {
+            Ok(Some("browser"))
+        }
+        Blocked if step["reviewStats"]["pending"].as_u64().unwrap_or(0) > 0 => Ok(Some("pending")),
+        _ => Ok(Some("blocked")),
     }
 }
 
@@ -1627,24 +1641,36 @@ fn repair_count(run: &Value) -> Option<u64> {
     (existing > 0).then_some(existing)
 }
 
-fn review_repairs_exhausted(run: &Value) -> bool {
-    if run["verifyOnly"] == true
-        || run["repairStalled"] == true
-        || run["steps"]
-            .as_array()
-            .is_some_and(|s| s.len() >= coordinator::MAX_STEPS)
+fn repair_blocker(run: &Value, report: &Value) -> Option<&'static str> {
+    if run["verifyOnly"] == true {
+        return Some("review_only");
+    }
+    if run["repairStalled"] == true {
+        return Some("stalled");
+    }
+    if run["steps"]
+        .as_array()
+        .is_some_and(|s| s.len() >= coordinator::MAX_STEPS)
     {
-        return true;
+        return Some("plan_limit");
     }
-    if let Some(count) = repair_count(run) {
-        return !repair_progress::can_attempt(run, count);
-    }
-    run["repaired"] == true
+    let exhausted = match repair_count(run) {
+        Some(count) => {
+            !repair_progress::can_attempt(run, count) && report["recoveredPriorSuite"] != true
+        }
+        None => run["repaired"] == true,
+    };
+    exhausted.then_some("progress")
 }
 
-fn repair(run: &mut Value, index: usize, mut report: Value, enabled: &[String]) -> Result<bool> {
-    if review_repairs_exhausted(run) {
-        return Ok(false);
+fn repair(
+    run: &mut Value,
+    index: usize,
+    mut report: Value,
+    enabled: &[String],
+) -> Result<Option<&'static str>> {
+    if let Some(reason) = repair_blocker(run, &report) {
+        return Ok(Some(reason));
     }
     let count = repair_count(run).unwrap_or_default();
     let steps = run["steps"].as_array().ok_or("INVALID_PLAN")?;
@@ -1675,11 +1701,11 @@ fn repair(run: &mut Value, index: usize, mut report: Value, enabled: &[String]) 
             handoff.as_ref().map(|_| feedback)
         }
         Decision::Stalled => None,
-        Decision::Inconclusive => return Ok(false),
+        Decision::Inconclusive => return Ok(Some("progress")),
     };
     let Some(feedback) = feedback else {
         run["repairStalled"] = json!(true);
-        return Ok(false);
+        return Ok(Some("stalled"));
     };
     let checks = report["checks"].as_array().ok_or("INVALID_PLAN")?;
     // Prefer the owner of a failed check. For integration findings prefer
@@ -1698,7 +1724,7 @@ fn repair(run: &mut Value, index: usize, mut report: Value, enabled: &[String]) 
         })
         .max_by_key(|s| workflow::requirements::repair_priority(run, s, checks))
     else {
-        return Ok(false);
+        return Ok(Some("writer"));
     };
     let instruction = "기존 작업을 보존하고 원래 요청 범위 안에서 실패한 검사와 확인된 결함만 수정하세요. 미실행 항목은 결함 근거로 삼지 마세요. 수정 후 검증 근거와 남은 제약을 보고하세요.";
     let title = if count == 0 {
@@ -1730,7 +1756,7 @@ fn repair(run: &mut Value, index: usize, mut report: Value, enabled: &[String]) 
     run["repaired"] = json!(true);
     run["repairCount"] = json!(count + 1);
     run["lastRepairFeedback"] = feedback;
-    Ok(true)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1748,7 +1774,9 @@ mod tests {
 
     fn submit_review(run: &mut Value, index: usize, report: &Value) -> bool {
         let outcome = workflow::review_outcome(&report.to_string(), run, index);
-        advance_review(run, index, outcome, &workflow::enabled(&json!({}))).unwrap()
+        advance_review(run, index, outcome, &workflow::enabled(&json!({})))
+            .unwrap()
+            .is_none()
     }
 
     // Exercise the same host recording, checkout refresh and verdict path as
@@ -1786,7 +1814,10 @@ mod tests {
         let view = proofs.finish_review(project, &text, &[]).await.unwrap();
         let outcome = workflow::verified_outcome(&text, run, index, &view);
         assert_eq!(outcome.verdict(), Some("FIX"));
-        if !advance_review(run, index, outcome, &workflow::enabled(&json!({}))).unwrap() {
+        if advance_review(run, index, outcome, &workflow::enabled(&json!({})))
+            .unwrap()
+            .is_some()
+        {
             return false;
         }
         run["steps"][index]["status"] = json!("done");
@@ -1992,14 +2023,19 @@ mod tests {
             restricted[field] = value;
             let outcome = workflow::ReviewOutcome::Fix(report.clone());
             assert!(
-                !advance_review(&mut restricted, 2, outcome, &enabled).unwrap(),
+                advance_review(&mut restricted, 2, outcome, &enabled)
+                    .unwrap()
+                    .is_some(),
                 "{field}"
             );
             assert_eq!(restricted["steps"], run["steps"], "{field}");
             assert_eq!(restricted["repairCount"], 1);
         }
         let mut disabled = run.clone();
-        assert!(!repair(&mut disabled, 2, report, &["codex".into(), "claude".into()]).unwrap());
+        assert_eq!(
+            repair(&mut disabled, 2, report, &["codex".into(), "claude".into()]).unwrap(),
+            Some("stalled")
+        );
         assert_eq!(disabled["repairStalled"], true);
         let skipped = observed_cases(&[], &["a", "b"], &["ok"]);
         assert!(!observed_failure(&mut run, &project, skipped, "same failures").await);
@@ -2076,7 +2112,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .resize(coordinator::MAX_STEPS, Value::Null);
-        assert!(review_repairs_exhausted(&run));
+        assert_eq!(repair_blocker(&run, &Value::Null), Some("plan_limit"));
     }
 
     #[test]
@@ -2110,7 +2146,10 @@ mod tests {
             assert_eq!(restricted["steps"], run["steps"]);
         }
         let mut disabled = run.clone();
-        assert!(!repair(&mut disabled, 2, report.clone(), &["anti".into()]).unwrap());
+        assert_eq!(
+            repair(&mut disabled, 2, report.clone(), &["anti".into()]).unwrap(),
+            Some("writer")
+        );
         assert!(!workflow::quality_repair(&mut disabled, 2, &["anti".into()]).unwrap());
         assert_eq!(disabled["steps"], run["steps"]);
         assert!(
@@ -2121,6 +2160,7 @@ mod tests {
                 &["claude".into(), "anti".into()]
             )
             .unwrap()
+            .is_none()
         );
         assert_eq!(disabled["steps"][2]["agent"], "claude");
         assert!(submit_review(&mut run, 2, &report));
@@ -2238,7 +2278,7 @@ mod tests {
             run["steps"][idx]["status"] = json!("done");
             run["steps"][idx + 1]["status"] = json!("running");
         }
-        assert!(review_repairs_exhausted(&run));
+        assert_eq!(repair_blocker(&run, &Value::Null), Some("progress"));
         assert_eq!(run["steps"][1]["stepId"], "repair1");
         assert_eq!(run["steps"][2]["stepId"], "repair2");
     }
@@ -2269,10 +2309,10 @@ mod tests {
                 ]});
                 assert!(!submit_review(&mut stalled, 2, &duplicate));
                 assert_eq!(stalled["repairStalled"], true);
-                assert!(review_repairs_exhausted(&stalled));
+                assert_eq!(repair_blocker(&stalled, &Value::Null), Some("stalled"));
             }
         }
-        assert!(review_repairs_exhausted(&run));
+        assert_eq!(repair_blocker(&run, &Value::Null), Some("progress"));
         assert!(!submit_review(
             &mut run,
             4,
@@ -2345,7 +2385,7 @@ mod tests {
     #[test]
     fn legacy_repaired_flag_still_marks_exhausted() {
         let legacy = json!({"repaired": true});
-        assert!(review_repairs_exhausted(&legacy));
+        assert_eq!(repair_blocker(&legacy, &Value::Null), Some("progress"));
     }
 
     #[test]
@@ -2358,9 +2398,13 @@ mod tests {
                 {"stepId":"review","role":"review","write":false,"agent":"codex","status":"done","dependsOn":["repair1"]}
             ]
         });
-        assert!(!review_repairs_exhausted(&run));
+        assert_eq!(repair_blocker(&run, &Value::Null), None);
         let report = json!({"message":"추가 경계 결함","verdict":"FIX","checks":[{"id":"repair1","status":"failed","evidence":"make.mjs:171"}]});
-        assert!(repair(&mut run, 2, report, &["codex".into()]).unwrap());
+        assert!(
+            repair(&mut run, 2, report, &["codex".into()])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(run["repairCount"], 2);
         assert_eq!(run["steps"][2]["stepId"], "repair2");
         assert_eq!(run["steps"][3]["dependsOn"], json!(["repair2"]));

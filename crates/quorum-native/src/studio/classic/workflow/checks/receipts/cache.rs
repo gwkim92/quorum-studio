@@ -64,6 +64,7 @@ impl ReviewCache {
         view.receipts.push(Receipt {
             id,
             suite,
+            labels: None,
             recovered: false,
             discharged: false,
             completed: Some((request, verification)),

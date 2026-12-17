@@ -37,6 +37,7 @@ mod parallel_failure_tests;
 mod parity_tests;
 mod reply;
 pub(crate) mod requirements;
+mod retained;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -216,6 +217,9 @@ pub(super) fn run(room: &Value) -> Value {
         }
     }
     let blocker = failures::blocked_step(n);
+    if let Some(reason) = failures::review_stop(n) {
+        out["reviewStop"] = json!(reason);
+    }
     if let Some(step) = blocker {
         for key in ["blockedReason", "blockedNeed"] {
             if step[key].is_string() {
@@ -1517,18 +1521,7 @@ fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
     n["steerClosed"] = json!(false);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
-            for key in [
-                "blockedNeed",
-                "blockedReason",
-                "error",
-                "waitingFor",
-                "resultStatus",
-                "incomplete",
-                "trace",
-                "health",
-            ] {
-                st.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
-            }
+            retained::reset_step(st)?;
         }
     }
     Ok(())
