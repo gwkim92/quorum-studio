@@ -7,6 +7,7 @@ pub(super) struct Member {
     project: PathBuf,
     pub file: PathBuf,
     latest: Option<Value>,
+    pub(super) encoded: Encoded,
 }
 
 impl Member {
@@ -15,6 +16,7 @@ impl Member {
             project: project.to_owned(),
             file,
             latest: None,
+            encoded: Encoded::default(),
         }
     }
 
@@ -22,8 +24,37 @@ impl Member {
         self.latest.is_some()
     }
 
+    pub fn reusable(&self, rooms: &[Value]) -> Vec<Option<encoding::Row>> {
+        self.latest
+            .as_ref()
+            .map(|data| self.encoded.reusable(data, rooms))
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub fn remember(&mut self, data: &Value) {
-        refresh(self.latest.get_or_insert(Value::Null), data);
+        self.accept(data, Encoded::default());
+    }
+
+    pub fn accept(&mut self, data: &Value, encoded: Encoded) -> Option<String> {
+        let edit = encoded.single_edit(&self.encoded);
+        self.encoded = encoded;
+        let prev = self.latest.get_or_insert(Value::Null);
+        if let (Some(index), Some(old), Some(new)) = (edit, prev.as_object_mut(), data.as_object())
+        {
+            if old.keys().eq(new.keys()) {
+                for ((key, before), after) in old.iter_mut().zip(new.values()) {
+                    if key == "rooms" {
+                        refresh(&mut before[index], &after[index]);
+                    } else {
+                        refresh(before, after);
+                    }
+                }
+                return data["rooms"][index]["id"].as_str().map(str::to_owned);
+            }
+        }
+        refresh(prev, data);
+        None
     }
 }
 

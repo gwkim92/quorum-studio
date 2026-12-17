@@ -32,22 +32,12 @@ pub(super) fn stats() -> Value {
     json!({"connections":CONNECTIONS.load(Relaxed),"eventsSent":SENT.load(Relaxed),"backpressureDrops":DROPPED.load(Relaxed)})
 }
 
-const MAX_QUEUED: usize = 2_000_000;
-struct Stream(mpsc::UnboundedReceiver<Bytes>, Arc<AtomicUsize>);
-fn enqueue(tx: &mpsc::UnboundedSender<Bytes>, queued: &AtomicUsize, chunk: Bytes) -> bool {
-    let size = chunk.len();
-    // A single initial snapshot may itself be larger than the stream budget.
-    // Limit already queued bytes, as in lib/runtime-diagnostics.js.
-    if queued.load(Relaxed) > MAX_QUEUED {
-        return false;
-    }
-    queued.fetch_add(size, Relaxed);
-    if tx.send(chunk).is_err() {
-        queued.fetch_sub(size, Relaxed);
-        return false;
-    }
-    true
-}
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+// A full room can be larger than the old byte budget by itself. Keep at
+// most one frame waiting for transport. The watch receivers coalesce newer
+// revisions while the reader catches up, before any more snapshots are built.
+struct Stream(mpsc::Receiver<Bytes>);
 
 impl Drop for Stream {
     fn drop(&mut self) {
@@ -61,12 +51,9 @@ impl Body for Stream {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<std::result::Result<Frame<Bytes>, Infallible>>> {
-        self.0.poll_recv(cx).map(|item| {
-            item.map(|data| {
-                self.1.fetch_sub(data.len(), Relaxed);
-                Ok(Frame::data(data))
-            })
-        })
+        self.0
+            .poll_recv(cx)
+            .map(|item| item.map(|data| Ok(Frame::data(data))))
     }
 }
 
@@ -188,9 +175,8 @@ impl Subscription {
 
 pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Reply {
     let mut res = reply(200, "text/event-stream; charset=utf-8", Bytes::new());
-    let (tx, rx) = mpsc::unbounded_channel();
-    let queued = Arc::new(AtomicUsize::new(0));
-    *res.body_mut() = Stream(rx, queued.clone()).boxed_unsync();
+    let (tx, rx) = mpsc::channel(1);
+    *res.body_mut() = Stream(rx).boxed_unsync();
     CONNECTIONS.fetch_add(1, Relaxed);
     let devices = req.host.browsers.clone();
     let pass = req.pass.to_owned();
@@ -244,7 +230,7 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
             let current = projects.updates.stream_revision();
             let changed = committed || current != streams;
             streams = current;
-            let heartbeat = ping.elapsed() >= Duration::from_secs(15);
+            let heartbeat = ping.elapsed() >= HEARTBEAT;
             // Process output changes independently of the durable room store.
             let jobs_due = active.is_none()
                 && (last_jobs.is_none() || jobs_sent.elapsed() >= Duration::from_millis(800));
@@ -254,6 +240,16 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
             if !changed && !heartbeat && !preview_changed && !initial_preview && !jobs_due {
                 continue;
             }
+            // Never wait with a Studio or journal lock held. Check the grant
+            // after the wait, before reading even a single project snapshot.
+            let slot = match tokio::time::timeout(HEARTBEAT, tx.reserve()).await {
+                Ok(Ok(slot)) => slot,
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    DROPPED.fetch_add(1, Relaxed);
+                    break;
+                }
+            };
             if !active.as_ref().map_or_else(
                 || crate::installed_auth::readable(&devices, &key, &pass),
                 |check| check(),
@@ -277,7 +273,7 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
                     }
                 }
                 if !present {
-                    let _ = enqueue(&tx, &queued, out.into());
+                    slot.send(out.into());
                     break;
                 }
             }
@@ -307,9 +303,8 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
                 );
                 ping = Instant::now();
             }
-            if !out.is_empty() && !enqueue(&tx, &queued, std::mem::take(&mut out).into()) {
-                DROPPED.fetch_add(1, Relaxed);
-                break;
+            if !out.is_empty() {
+                slot.send(std::mem::take(&mut out).into());
             }
         }
     });

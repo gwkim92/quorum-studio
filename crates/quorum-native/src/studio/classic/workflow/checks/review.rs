@@ -93,26 +93,71 @@ fn excerpt(before: &str, after: &str) -> Option<String> {
     Some(patch)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewOutput {
+    DiffOnly,
+    TestsOnly,
+    Both,
+}
+
+impl ReviewOutput {
+    // Discovery cannot expand a queued check or correction. If no source
+    // excerpts are requested either, do not open any checkpoint files.
+    fn for_step(step: &Value, excerpts: bool) -> Option<Self> {
+        let select_tests = !step["reviewCorrection"].is_object()
+            && rows(&step["pendingVerification"]).is_empty()
+            && rows(&step["pendingCheckIds"]).is_empty();
+        match (excerpts, select_tests) {
+            (false, false) => None,
+            (true, false) => Some(Self::DiffOnly),
+            (false, true) => Some(Self::TestsOnly),
+            (true, true) => Some(Self::Both),
+        }
+    }
+}
+
+#[cfg(test)]
 fn render(store: &Path, records: &[Value]) -> (String, impact::Changes) {
+    render_output(store, records, ReviewOutput::Both)
+}
+
+fn render_output(
+    store: &Path,
+    records: &[Value],
+    output: ReviewOutput,
+) -> (String, impact::Changes) {
+    const MAX_EXCERPTS: usize = 4;
     let mut changes: Vec<(String, String, String)> = vec![];
     let mut scope = impact::Changes::default();
     scope.incomplete |= records.len() >= crate::undo::REVIEW_HISTORY;
     for record in records {
+        let selected = |c: &Value| changes.iter().any(|(path, _, _)| c["path"] == *path);
+        // Once all excerpt slots are taken, only a continuation of one
+        // of those edits can affect a retry. Still authenticate every
+        // checkpoint contributing to the diff, even beyond unrelated edits.
+        if output == ReviewOutput::DiffOnly
+            && changes.len() == MAX_EXCERPTS
+            && !rows(&record["changes"]).iter().any(selected)
+        {
+            continue;
+        }
         // Prioritize displayed files in the byte budget, but authenticate all
         // available edits for dependency analysis, including non-displayed ones.
         let eligible = rows(&record["changes"])
             .iter()
             .enumerate()
-            .filter(|(_, c)| c["undone"] == false && c["path"].as_str().is_some_and(permitted));
-        let selected = |c: &Value| changes.iter().any(|(path, _, _)| c["path"] == *path);
+            .filter(|(_, c)| c["undone"] == false);
         let indices: Vec<_> = eligible
             .clone()
             .filter(|(_, c)| selected(c))
             .chain(eligible.filter(|(_, c)| !selected(c)))
+            .filter(|(_, c)| c["path"].as_str().is_some_and(permitted))
             .map(|(idx, _)| idx)
             .take(250)
             .collect();
-        scope.observe(record, indices.len());
+        if output != ReviewOutput::DiffOnly {
+            scope.observe(record, indices.len());
+        }
         let Ok(files) = crate::undo::review_files(store, record, &indices) else {
             scope.incomplete = true;
             continue;
@@ -121,19 +166,24 @@ fn render(store: &Path, records: &[Value]) -> (String, impact::Changes) {
         // Checkpoints are newest first. Fold only a continuous sequence of
         // edits to avoid attributing intervening, unrelated edits to a model.
         for (path, before, after) in files {
-            scope.include(&path, &before, &after);
+            if output != ReviewOutput::DiffOnly {
+                scope.include(&path, &before, &after);
+            }
             if let Some((_, first, _)) = changes.iter_mut().find(|(p, _, _)| p == &path) {
                 if *first == after {
                     *first = before;
                 } else {
                     scope.incomplete = true;
                 }
-            } else if changes.len() < 4 {
+            } else if changes.len() < MAX_EXCERPTS {
                 changes.push((path, before, after));
             }
         }
     }
     scope.finish();
+    if output == ReviewOutput::TestsOnly {
+        return (String::new(), scope);
+    }
     let snippets: Vec<_> = changes
         .into_iter()
         .filter_map(|(path, before, after)| {
@@ -160,6 +210,11 @@ pub(crate) async fn review_diff(
     if !scope(n, st) {
         return Default::default();
     }
+    let isolated = n["isolated"] == true;
+    let share_diff = n["autoReview"] == true || n["mode"] == "ship";
+    let Some(output) = ReviewOutput::for_step(st, share_diff && !isolated) else {
+        return Default::default();
+    };
     let (store, main, records, grant) = {
         let Ok(s) = shared.lock() else {
             return Default::default();
@@ -176,10 +231,6 @@ pub(crate) async fn review_diff(
         {
             return Default::default();
         }
-        let records: Vec<_> = review_checkpoints(room, n)
-            .take(crate::undo::REVIEW_HISTORY)
-            .cloned()
-            .collect();
         let grant = rows(&room["nativeRun"]["steps"])
             .iter()
             .position(|step| {
@@ -193,31 +244,28 @@ pub(crate) async fn review_diff(
                     Ok((CommandScope::ReadOnlyVerify, _))
                 )
             });
+        if !share_diff && grant.is_none() {
+            return Default::default();
+        }
+        let records: Vec<_> = if isolated {
+            Vec::new()
+        } else {
+            review_checkpoints(room, n)
+                .take(crate::undo::REVIEW_HISTORY)
+                .cloned()
+                .collect()
+        };
         (s.file.clone(), s.project.clone(), records, grant)
     };
-    // Ordinary planned reviews may use the test selector with a shell grant.
-    // The room's existing diff-sharing setting still controls source excerpts.
-    let share_diff = n["autoReview"] == true || n["mode"] == "ship";
-    if !share_diff && grant.is_none() {
-        return Default::default();
-    }
-    let (mut diff, mut changes) = if n["isolated"] == true {
+    let (mut diff, mut changes) = if isolated {
         Default::default()
     } else {
         let file = store.clone();
-        crate::studio::classic::project_read(move || Ok(render(&file, &records)))
+        crate::studio::classic::project_read(move || Ok(render_output(&file, &records, output)))
             .await
             .unwrap_or_default()
     };
-    if !share_diff {
-        diff.clear();
-    }
-    // Keep queued commands and targeted corrections exact. Optional discovery
-    // must never expand the scope of a retry or supersede a prior obligation.
-    if st["reviewCorrection"].is_object()
-        || !rows(&st["pendingVerification"]).is_empty()
-        || !rows(&st["pendingCheckIds"]).is_empty()
-    {
+    if output == ReviewOutput::DiffOnly {
         return (diff, Value::Null);
     }
     changes.incomplete |= rows(&n["steps"]).iter().any(|s| {
@@ -226,7 +274,7 @@ pub(crate) async fn review_diff(
                 .as_str()
                 .is_some_and(|v| !matches!(v, "ready" | "partial"))
     });
-    let selection = if n["isolated"] == true {
+    let selection = if isolated {
         impact::isolated(project, &main, &store, n, grant.is_some()).await
     } else {
         impact::recommend(project, changes, grant.is_some()).await
@@ -404,6 +452,97 @@ mod tests {
         let (prompt, plan) = review_diff(&app, "r", &n, &st, &root).await;
         assert_eq!(plan["mode"], "restricted");
         assert!(!prompt.contains("node --test"));
+    }
+
+    #[tokio::test]
+    async fn repeated_reviews_keep_only_the_authorized_diff_across_unrelated_edits() {
+        let measure = std::env::var_os("QUORUM_BENCH_REVIEW").is_some();
+        check_repeated_review(8, 1600, measure).await;
+        if measure {
+            for (blocks, lines) in [(0, 1600), (1, 1600), (22, 1600), (8, 6400), (22, 6400)] {
+                check_repeated_review(blocks, lines, true).await;
+            }
+        }
+    }
+
+    async fn check_repeated_review(blocks: usize, lines: usize, measure: bool) {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let app = Studio::open(data.path(), &root, true, None).unwrap();
+        let access = json!({"workspace":root, "allowTestShell":true, "fullAccess":false});
+        let st = json!({"role":"review","stepId":"review","status":"running","write":false,
+            "reviewCorrection":{"issue":"recheck"}});
+        let mut n = json!({"id":"current","batch":"batch","mode":"work","classic":true,
+            "status":"running","steps":[st],"automatic":true,"requiresEdit":true,
+            "write":true,"nativeAccess":access});
+        let file = app.lock().unwrap().file.clone();
+        let mut records = vec![multi_record(
+            &file,
+            &["src/main.rs", "b.rs", "c.rs", "d.rs"],
+            "middle",
+            "latest",
+        )];
+        let body = "line\n".repeat(lines);
+        for i in 0..blocks {
+            let paths: Vec<_> = (0..16).map(|j| format!("src/other-{i}-{j}.rs")).collect();
+            let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+            records.push(multi_record(&file, &paths, &body, &format!("{body}new")));
+        }
+        records.push(record(&file, "first", "middle"));
+        for item in &mut records {
+            item["batch"] = n["batch"].clone();
+            item["runId"] = n["id"].clone();
+        }
+        let expected = render(&file, &records).0;
+        assert!(expected.contains("-first") && expected.contains("+latest"));
+        {
+            let mut s = app.lock().unwrap();
+            s.data["rooms"] = json!([{"id":"r","workspace":root,"nativeRun":n,
+                "nativeClassicAccess":access,"nativeCheckpoints":records}]);
+            s.active.insert(
+                "r".into(),
+                crate::studio::Live::new(tokio::sync::watch::channel(false).0),
+            );
+            assert!(matches!(
+                agent_grant(&s, "r", 0, &root),
+                Ok((CommandScope::ReadOnlyVerify, _))
+            ));
+        }
+        for shared in [false, true] {
+            use std::hint::black_box;
+            n["autoReview"] = json!(shared);
+            app.lock().unwrap().data["rooms"][0]["nativeRun"] = n.clone();
+            let goal = if shared {
+                (expected.clone(), Value::Null)
+            } else {
+                Default::default()
+            };
+            let mut times = Vec::new();
+            for round in 0..if measure { 15 } else { 1 } {
+                let start = std::time::Instant::now();
+                let result = review_diff(&app, "r", black_box(&n), black_box(&st), &root).await;
+                assert_eq!(black_box(result), goal);
+                if round >= 2 {
+                    times.push(start.elapsed().as_nanos());
+                }
+            }
+            if measure {
+                println!(
+                    "{}",
+                    json!({"shared":shared, "extra_edits":blocks * 16,
+                    "bytes_per_side":body.len(), "samples_ns":times})
+                );
+            }
+        }
+        // The next request must authenticate the older continuation again.
+        app.lock().unwrap().data["rooms"][0]["nativeCheckpoints"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["hash"] = json!("stale");
+        let (diff, plan) = review_diff(&app, "r", &n, &st, &root).await;
+        assert!(plan.is_null() && diff.contains("-middle") && !diff.contains("-first"));
     }
 
     #[tokio::test]

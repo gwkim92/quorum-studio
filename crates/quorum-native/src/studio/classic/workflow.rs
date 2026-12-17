@@ -456,140 +456,82 @@ async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
     super::project_read(move || project_command(&project, &name, &args)).await
 }
 
-fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
-    let id = c.room;
+enum TurnDraft {
+    Room(Value),
+    Project(Value),
+}
+
+impl TurnDraft {
+    fn room(&mut self, id: &str) -> Result<&mut Value> {
+        match self {
+            Self::Room(room) => Ok(room),
+            Self::Project(data) => find(data, id),
+        }
+    }
+}
+
+fn request_mcp(c: &Call<'_>) -> Result<Option<String>> {
     let body = c.body;
     if body.get("nativeConfirmHost").is_some() && c.action != "retry-task" {
         return Err("PERMISSION_REQUIRED");
     }
-    let shared = &c.entry.app;
-    let mcp = if body["computerUse"] == true {
+    let direct = matches!(c.action, "message" | "messages");
+    if body["computerUse"] == true {
         // A private browser turn does not inherit MCP servers selected for
         // other work in this room. Browser transport is bound by dispatch.
-        if !matches!(c.action, "message" | "messages") {
+        if !direct {
             return Err("PERMISSION_REQUIRED");
         }
-        None
-    } else if c.action == "approve-plan"
-        || (matches!(c.action, "message" | "messages")
+        return Ok(None);
+    }
+    if c.action == "approve-plan"
+        || (direct
             && matches!(
                 body["mode"].as_str(),
                 Some("work" | "team" | "ship" | "heal-ci")
             ))
     {
-        super::integrations::approved_mcp(c)?
-    } else {
-        None
-    };
+        return super::integrations::approved_mcp(c);
+    }
+    Ok(None)
+}
+
+fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
+    let id = c.room;
+    let body = c.body;
+    let shared = &c.entry.app;
+    let mcp = request_mcp(c)?;
     let mut s = shared.lock().map_err(|_| "STATE")?;
     if s.recovery.available_permits() == 0 {
         return Err("BUSY");
     }
-    let mut next = s.data.clone();
-    let r = find(&mut next, id)?;
-    if c.action == "stop" {
-        let Some(live) = s.active.get(id) else {
-            return Ok(json!({"stopped":false}));
-        };
-        if body.get("runId").is_some() && body["runId"] != r["nativeRun"]["id"] {
-            return Err("STALE_RUN");
-        }
-        if matches!(
-            r["nativeRun"]["stage"].as_str(),
-            Some("merging" | "cleanup")
-        ) {
+    if matches!(c.action, "message" | "messages") {
+        let room = s.draft_room(id)?;
+        if s.active.contains_key(id) {
             return Err("BUSY");
         }
-        let _ = live.stop.send(true);
-        r["nativeRun"]["stopping"] = json!(true);
-        s.commit(next)?;
-        return Ok(json!({"stopped":true}));
+        return start_turn(&mut s, c, TurnDraft::Room(room), cmd, mcp);
     }
-    if c.action == "steer" {
-        if r["demo"] == true {
-            return Err(INVALID);
-        }
-        let text = body["text"].as_str().unwrap_or("").trim();
-        if text.is_empty() || text.contains('\0') || text.encode_utf16().count() > 2000 {
-            return Err(INVALID);
-        }
-        let n = &mut r["nativeRun"];
-        if body.get("runId").is_some() && body["runId"] != n["id"] {
-            return Err("STALE_RUN");
-        }
-        if !s.active.contains_key(id)
-            || n["classic"] != true
-            || n["status"] != "running"
-            || n["stopping"] == true
-            || matches!(
-                n["stage"].as_str(),
-                Some("merging" | "mergeWait" | "cleanup" | "finishing")
-            )
-            || n["steerClosed"] == true
-        {
-            return Err("NOT_RUNNING");
-        }
-        let seq = n["steeringCount"]
-            .as_u64()
-            .unwrap_or_default()
-            .saturating_add(1);
-        n["steeringCount"] = json!(seq);
-        let queue = array(&mut n["steeringQueue"])?;
-        queue.push(json!(text));
-        let count = queue.len();
-        let mut row = message("user", text);
-        row["runId"] = n["id"].clone();
-        row["nativeBatch"] = n["batch"].clone();
-        row["steering"] = json!(true);
-        array(&mut r["messages"])?.push(row);
-        s.commit(next)?;
-        return Ok(json!({"steered":true,"count":count}));
-    }
-    if s.active.contains_key(id) {
-        return Err("BUSY");
-    }
+
+    let mut next = s.data.clone();
+    let r = find(&mut next, id)?;
     let mut verdict = None;
     match c.action {
-        "dismiss-plan" => {
-            if r["plan"]["status"] != "pending" || r["plan"]["id"] != input(body, "planId", 512)? {
-                return Err("STALE_PLAN");
+        "stop" => {
+            let stopped = stop_run(&s, r, c)?;
+            if stopped {
+                s.commit(next)?;
             }
-            r["plan"]["status"] = json!("dismissed");
+            return Ok(json!({"stopped":stopped}));
         }
-        "resolve-task" => {
-            if r["demo"] == true {
-                return Err("DEMO_ROOM");
-            }
-            let t = task(r, &body["taskId"])?.clone();
-            if matches!(t["status"].as_str(), Some("running" | "queued"))
-                || t["phase"] == "verify"
-                || t["commandGate"] == true
-                || t["pendingIntegration"] == true
-            {
-                return Err("BUSY");
-            }
-            check_deps(r, &t)?;
-            let t = task(r, &body["taskId"])?;
-            t["status"] = json!("done");
-            t["resolvedAt"] = json!(now());
-            for k in ["blockedReason", "blockedNeed", "waitingFor"] {
-                t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(k);
-            }
-            if r["nativeRun"]["classic"] == true
-                && r["nativeRun"]["status"] == "failed"
-                && rows(&r["nativeRun"]["steps"])
-                    .iter()
-                    .any(|st| st["taskId"] == body["taskId"])
-                && rows(&r["nativeRun"]["steps"]).iter().all(|st| {
-                    st["status"] == "done"
-                        || rows(&r["tasks"])
-                            .iter()
-                            .any(|t| t["id"] == st["taskId"] && t["status"] == "done")
-                })
-            {
-                r["acknowledgedFailureRunId"] = r["nativeRun"]["id"].clone();
-            }
+        "steer" => {
+            let count = steer_run(&s, r, c)?;
+            s.commit(next)?;
+            return Ok(json!({"steered":true,"count":count}));
         }
+        _ if s.active.contains_key(id) => return Err("BUSY"),
+        "dismiss-plan" => dismiss_plan(r, body)?,
+        "resolve-task" => resolve_task(r, body)?,
         "consensus-decide" => verdict = Some(human(r, body)?),
         "approve-plan" => {
             if r["plan"]["transfer"].is_object() {
@@ -605,55 +547,17 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             return retry(&mut s, shared, next, id, c.action, body);
         }
         _ => {
-            if c.action == "continue" && !body["taskId"].is_string() {
-                return Err(INVALID);
+            if let Some(tid) = continuation_task(&s, r, c)? {
+                return retry(
+                    &mut s,
+                    shared,
+                    next,
+                    id,
+                    "retry-task",
+                    &json!({"taskId":tid}),
+                );
             }
-            if c.action == "continue" && !s.remote_room(r) {
-                if let Some(tid) = prepare_pending_continue(r, body)? {
-                    return retry(
-                        &mut s,
-                        shared,
-                        next,
-                        id,
-                        "retry-task",
-                        &json!({"taskId": tid}),
-                    );
-                }
-            }
-            let mut b = body.clone();
-            if c.action == "continue" && b.get("text").is_none() {
-                b["text"] = json!("이어서 진행해 주세요.");
-            }
-            if cmd.is_some()
-                && (s.remote_room(r)
-                    || r["demo"] == true
-                    || r["workspace"].as_str() != s.project.to_str())
-            {
-                return Err("WRONG_PROJECT");
-            }
-            let mut n = prepare_turn(r, &b, s.edits, &s.project, cmd)?;
-            if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
-                return Err("WORKTREE_GRANT");
-            }
-            if !s.remote_room(r) {
-                super::recovery::prepare_runtime(r, &mut n, c.accounts);
-            }
-            if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
-                automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
-                if n["directEligible"] == true
-                    && (!delivery::available(&s, id)
-                        || rooms::catalog(&s.project, false)
-                            .iter()
-                            .any(|c| c["name"] == "work"))
-                {
-                    n["directEligible"] = json!(false);
-                }
-                if mcp.is_none() && s.active.is_empty() {
-                    delivery::bind(r, &mut n, &b, &s.project)?;
-                }
-            }
-            super::recovery::bind_quota(r, &mut n, c.accounts, &s.project);
-            return submit(&mut s, shared, next, id, n, &b, mcp);
+            return start_turn(&mut s, c, TurnDraft::Project(next), cmd, mcp);
         }
     }
     r["updatedAt"] = json!(now());
@@ -668,6 +572,166 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
     } else {
         Ok(value)
     }
+}
+
+fn continuation_task(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<Option<Value>> {
+    if c.action != "continue" {
+        return Ok(None);
+    }
+    if !c.body["taskId"].is_string() {
+        return Err(INVALID);
+    }
+    if s.remote_room(r) {
+        return Ok(None);
+    }
+    prepare_pending_continue(r, c.body)
+}
+
+fn stop_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<bool> {
+    let body = c.body;
+    let Some(live) = s.active.get(c.room) else {
+        return Ok(false);
+    };
+    if body.get("runId").is_some() && body["runId"] != r["nativeRun"]["id"] {
+        return Err("STALE_RUN");
+    }
+    if matches!(
+        r["nativeRun"]["stage"].as_str(),
+        Some("merging" | "cleanup")
+    ) {
+        return Err("BUSY");
+    }
+    let _ = live.stop.send(true);
+    r["nativeRun"]["stopping"] = json!(true);
+    Ok(true)
+}
+
+fn steer_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<usize> {
+    let body = c.body;
+    if r["demo"] == true {
+        return Err(INVALID);
+    }
+    let text = body["text"].as_str().unwrap_or("").trim();
+    if text.is_empty() || text.contains('\0') || text.encode_utf16().count() > 2000 {
+        return Err(INVALID);
+    }
+    let n = &mut r["nativeRun"];
+    if body.get("runId").is_some() && body["runId"] != n["id"] {
+        return Err("STALE_RUN");
+    }
+    if !s.active.contains_key(c.room)
+        || n["classic"] != true
+        || n["status"] != "running"
+        || n["stopping"] == true
+        || matches!(
+            n["stage"].as_str(),
+            Some("merging" | "mergeWait" | "cleanup" | "finishing")
+        )
+        || n["steerClosed"] == true
+    {
+        return Err("NOT_RUNNING");
+    }
+    let seq = n["steeringCount"]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_add(1);
+    n["steeringCount"] = json!(seq);
+    let queue = array(&mut n["steeringQueue"])?;
+    queue.push(json!(text));
+    let count = queue.len();
+    let mut row = message("user", text);
+    row["runId"] = n["id"].clone();
+    row["nativeBatch"] = n["batch"].clone();
+    row["steering"] = json!(true);
+    array(&mut r["messages"])?.push(row);
+    Ok(count)
+}
+
+fn dismiss_plan(r: &mut Value, body: &Value) -> Result<()> {
+    if r["plan"]["status"] != "pending" || r["plan"]["id"] != input(body, "planId", 512)? {
+        return Err("STALE_PLAN");
+    }
+    r["plan"]["status"] = json!("dismissed");
+    Ok(())
+}
+
+fn resolve_task(r: &mut Value, body: &Value) -> Result<()> {
+    if r["demo"] == true {
+        return Err("DEMO_ROOM");
+    }
+    let t = task(r, &body["taskId"])?.clone();
+    if matches!(t["status"].as_str(), Some("running" | "queued"))
+        || t["phase"] == "verify"
+        || t["commandGate"] == true
+        || t["pendingIntegration"] == true
+    {
+        return Err("BUSY");
+    }
+    check_deps(r, &t)?;
+    let t = task(r, &body["taskId"])?;
+    t["status"] = json!("done");
+    t["resolvedAt"] = json!(now());
+    for k in ["blockedReason", "blockedNeed", "waitingFor"] {
+        t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(k);
+    }
+    if r["nativeRun"]["classic"] == true
+        && r["nativeRun"]["status"] == "failed"
+        && rows(&r["nativeRun"]["steps"])
+            .iter()
+            .any(|st| st["taskId"] == body["taskId"])
+        && rows(&r["nativeRun"]["steps"]).iter().all(|st| {
+            st["status"] == "done"
+                || rows(&r["tasks"])
+                    .iter()
+                    .any(|t| t["id"] == st["taskId"] && t["status"] == "done")
+        })
+    {
+        r["acknowledgedFailureRunId"] = r["nativeRun"]["id"].clone();
+    }
+    Ok(())
+}
+
+fn start_turn(
+    s: &mut Studio,
+    c: &Call<'_>,
+    mut next: TurnDraft,
+    cmd: Option<&ProjectCommand>,
+    mcp: Option<String>,
+) -> Result<Value> {
+    let id = c.room;
+    let r = next.room(id)?;
+    let mut b = c.body.clone();
+    if c.action == "continue" && b.get("text").is_none() {
+        b["text"] = json!("이어서 진행해 주세요.");
+    }
+    if cmd.is_some()
+        && (s.remote_room(r) || r["demo"] == true || r["workspace"].as_str() != s.project.to_str())
+    {
+        return Err("WRONG_PROJECT");
+    }
+    let mut n = prepare_turn(r, &b, s.edits, &s.project, cmd)?;
+    if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
+        return Err("WORKTREE_GRANT");
+    }
+    if !s.remote_room(r) {
+        super::recovery::prepare_runtime(r, &mut n, c.accounts);
+    }
+    if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
+        automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
+        if n["directEligible"] == true
+            && (!delivery::available(s, id)
+                || rooms::catalog(&s.project, false)
+                    .iter()
+                    .any(|c| c["name"] == "work"))
+        {
+            n["directEligible"] = json!(false);
+        }
+        if mcp.is_none() && s.active.is_empty() {
+            delivery::bind(r, &mut n, &b, &s.project)?;
+        }
+    }
+    super::recovery::bind_quota(r, &mut n, c.accounts, &s.project);
+    submit_draft(s, &c.entry.app, next, id, n, &b, mcp)
 }
 
 fn check_deps(room: &Value, t: &Value) -> Result<()> {
@@ -1299,12 +1363,71 @@ pub(crate) fn archive(r: &mut Value) -> Result<()> {
 pub(super) fn submit(
     s: &mut Studio,
     shared: &Shared,
-    mut next: Value,
+    next: Value,
+    id: &str,
+    n: Value,
+    body: &Value,
+    mcp: Option<String>,
+) -> Result<Value> {
+    submit_draft(s, shared, TurnDraft::Project(next), id, n, body, mcp)
+}
+
+fn submit_draft(
+    s: &mut Studio,
+    shared: &Shared,
+    mut next: TurnDraft,
     id: &str,
     mut n: Value,
     body: &Value,
     mcp: Option<String>,
 ) -> Result<Value> {
+    let mcp = admit_turn(s, &mut next, id, &mut n, body, mcp)?;
+    let r = next.room(id)?;
+    prepare_workspace(r, &mut n)?;
+    let retry = n["retry"] == true;
+    if retry {
+        reset_retry(r, &mut n)?;
+    }
+    bind_providers(s, r, &mut n, body)?;
+    n["mcp"] = json!(mcp);
+    if r["followup"]["status"] == "started" {
+        n["followupId"] = r["followup"]["id"].clone();
+    }
+    n["id"] = json!(uuid());
+    n["startedAt"] = json!(now());
+    n["status"] = json!("running");
+    n["stage"] = json!("queued");
+    n["error"] = Value::Null;
+    n["endedAt"] = Value::Null;
+    n["stopping"] = json!(false);
+    host_retry::bind_attempt(s, r, &mut n, body)?;
+    record_attempt(s, r, &mut n, retry)?;
+    let mut result = json!({"runId":n["id"],"mode":if n["deciding"]==true{json!("auto")}else{n["mode"].clone()}});
+    for k in ["preset", "requestedMode"] {
+        if n[k].is_string() {
+            result[k] = n[k].clone();
+        }
+    }
+    r["nativeRun"] = n;
+    sync(r)?;
+    match next {
+        TurnDraft::Room(room) => {
+            s.commit_room(id, room)?;
+            s.start_committed(shared, id);
+        }
+        TurnDraft::Project(data) => s.launch(shared, data, id)?,
+    }
+    Ok(result)
+}
+
+fn admit_turn(
+    s: &Studio,
+    next: &mut TurnDraft,
+    id: &str,
+    n: &mut Value,
+    body: &Value,
+    mcp: Option<String>,
+) -> Result<Option<String>> {
     let demo = n["demo"] == true;
     let write = n["write"] == true;
     if n["computerUse"] == true
@@ -1313,43 +1436,58 @@ pub(super) fn submit(
         return Err("PERMISSION_REQUIRED");
     }
     let mcp = mcp.filter(|_| write && !demo);
+    let room = next.room(id)?;
+    if !s.active.is_empty()
+        && write
+        && matches!(n["mode"].as_str(), Some("team" | "work"))
+        && mcp.is_none()
+        && n["retry"] != true
+        && n["computerUse"] != true
+        && n["selectedWorktree"].is_null()
+        && !s.remote_room(room)
+        && local_write(room, n, &s.project)
     {
-        let room = find(&mut next, id)?;
-        if !s.active.is_empty()
-            && write
-            && matches!(n["mode"].as_str(), Some("team" | "work"))
-            && mcp.is_none()
-            && n["retry"] != true
-            && n["computerUse"] != true
-            && n["selectedWorktree"].is_null()
-            && !s.remote_room(room)
-            && local_write(room, &n, &s.project)
-        {
-            n["isolated"] = json!(true);
-        }
-        bind_settings(room, &mut n, &s.project, s.remote_room(room), mcp.is_some())?;
-        if !body["browserVerification"].is_null() {
-            if n["retry"] == true
-                || !n["browserVerification"]["url"].is_string()
-                || body["browserVerification"]["url"] != n["browserVerification"]["url"]
-                || n["nativeAccess"]["computerUse"] != true
-            {
-                return Err("PERMISSION_REQUIRED");
-            }
-            let review = array(&mut n["steps"])?
-                .last_mut()
-                .filter(|step| step["role"] == "review")
-                .ok_or("INVALID_PLAN")?;
-            review["browserRequired"] = json!(true);
-            n["browserVerification"]["required"] = json!(true);
-        }
+        n["isolated"] = json!(true);
     }
+    bind_settings(room, n, &s.project, s.remote_room(room), mcp.is_some())?;
+    bind_browser_verification(n, body)?;
     s.admit(id, write, n["isolated"] == true, mcp.as_deref())?;
     if !demo {
-        let admission = projects::admission(&next, id, &s.project, write)?;
-        projects::pin(&mut n, admission);
+        // A direct turn stages only quota bookkeeping before admission.
+        // Read the entire dependency graph under the same Studio lock.
+        let data: &Value = match next {
+            TurnDraft::Room(_) => &s.data,
+            TurnDraft::Project(data) => data,
+        };
+        let admission = projects::admission(data, id, &s.project, write)?;
+        projects::pin(n, admission);
     }
-    let r = find(&mut next, id)?;
+    Ok(mcp)
+}
+
+fn bind_browser_verification(n: &mut Value, body: &Value) -> Result<()> {
+    if body["browserVerification"].is_null() {
+        return Ok(());
+    }
+    if n["retry"] == true
+        || !n["browserVerification"]["url"].is_string()
+        || body["browserVerification"]["url"] != n["browserVerification"]["url"]
+        || n["nativeAccess"]["computerUse"] != true
+    {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let review = array(&mut n["steps"])?
+        .last_mut()
+        .filter(|step| step["role"] == "review")
+        .ok_or("INVALID_PLAN")?;
+    review["browserRequired"] = json!(true);
+    n["browserVerification"]["required"] = json!(true);
+    Ok(())
+}
+
+fn prepare_workspace(r: &mut Value, n: &mut Value) -> Result<()> {
+    let demo = n["demo"] == true;
+    let write = n["write"] == true;
     if (r["demo"] == true) != demo || (demo && write) {
         return Err("DEMO_ROOM");
     }
@@ -1368,30 +1506,37 @@ pub(super) fn submit(
         let saved = json!({"at":now(),"path":r["nativeRun"]["worktree"]["path"],"base":r["nativeRun"]["worktree"]["base"]});
         array(&mut r["savedTrees"])?.push(saved);
     }
-    let retry = n["retry"] == true;
-    if retry {
-        // Automatic quota recovery also has task-local copies of the notice.
-        if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
-            retire_retries(r, &n["quotaRetryOf"], None)?;
-        }
-        n["steerClosed"] = json!(false);
-        for st in array(&mut n["steps"])? {
-            if st["status"] != "done" {
-                for key in [
-                    "blockedNeed",
-                    "blockedReason",
-                    "error",
-                    "waitingFor",
-                    "resultStatus",
-                    "incomplete",
-                    "trace",
-                    "health",
-                ] {
-                    st.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
-                }
+    Ok(())
+}
+
+fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
+    // Automatic quota recovery also has task-local copies of the notice.
+    if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
+        retire_retries(r, &n["quotaRetryOf"], None)?;
+    }
+    n["steerClosed"] = json!(false);
+    for st in array(&mut n["steps"])? {
+        if st["status"] != "done" {
+            for key in [
+                "blockedNeed",
+                "blockedReason",
+                "error",
+                "waitingFor",
+                "resultStatus",
+                "incomplete",
+                "trace",
+                "health",
+            ] {
+                st.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(key);
             }
         }
     }
+    Ok(())
+}
+
+fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<()> {
+    let demo = n["demo"] == true;
+    let retry = n["retry"] == true;
     let mut profiles = if demo {
         json!({})
     } else if retry {
@@ -1421,7 +1566,7 @@ pub(super) fn submit(
         n["preferredModels"] = r["preferredModels"].clone();
         n["preferredEfforts"] = r["preferredEfforts"].clone();
     }
-    super::accounts::validate_allowances(&mut n);
+    super::accounts::validate_allowances(n);
     if !retry && !demo && n["mode"] == "consensus" {
         let mut weights = json!({});
         for agent in rows(&n["pool"]).iter().filter_map(Value::as_str) {
@@ -1431,31 +1576,33 @@ pub(super) fn submit(
         }
         n["weights"] = weights;
     }
-    n["mcp"] = json!(mcp);
-    if r["followup"]["status"] == "started" {
-        n["followupId"] = r["followup"]["id"].clone();
-    }
-    n["id"] = json!(uuid());
-    n["startedAt"] = json!(now());
-    n["status"] = json!("running");
-    n["stage"] = json!("queued");
-    n["error"] = Value::Null;
-    n["endedAt"] = Value::Null;
-    n["stopping"] = json!(false);
-    host_retry::bind_attempt(s, r, &mut n, body)?;
+    Ok(())
+}
+
+fn record_attempt(s: &Studio, r: &mut Value, n: &mut Value, retry: bool) -> Result<()> {
     if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
         archive(r)?;
     }
-    if !retry
-        && ((n["mode"] == "work" && n["named"] == true)
-            || matches!(n["mode"].as_str(), Some("ship" | "heal-ci")))
+    if retry {
+        return append_retry(r, n);
+    }
+    if ((n["mode"] == "work" && n["named"] == true)
+        || matches!(n["mode"].as_str(), Some("ship" | "heal-ci")))
         && n["target"].is_null()
         && n["steps"][0]["stepId"] == "execute"
     {
-        materialize_assignment(r, &mut n)?;
+        materialize_assignment(r, n)?;
     }
-    if !retry && n["planId"].is_null() {
-        let mut row = message("user", input(&n, "text", 9000)?);
+    append_request(r, n)?;
+    if n["discover"] == true && n["allowances"].is_object() {
+        super::recovery::arm(s, r, n);
+    }
+    Ok(())
+}
+
+fn append_request(r: &mut Value, n: &Value) -> Result<()> {
+    if n["planId"].is_null() {
+        let mut row = message("user", input(n, "text", 9000)?);
         row["runId"] = n["id"].clone();
         if n["computerUse"] == true {
             row["computerUse"] = json!(true);
@@ -1468,8 +1615,7 @@ pub(super) fn submit(
         if !n["target"].is_string() || n["fromRoom"] == true {
             array(&mut r["messages"])?.push(row);
         }
-    }
-    if n["planId"].is_string() && !retry {
+    } else if n["planId"].is_string() {
         r["plan"]["executionId"] = n["id"].clone();
         let count = rows(&r["plan"]["approvedTasks"]).len();
         let mut notice = message(
@@ -1479,40 +1625,31 @@ pub(super) fn submit(
         notice["runId"] = n["id"].clone();
         array(&mut r["messages"])?.push(notice);
     }
-    if retry {
-        n.as_object_mut()
-            .ok_or("INVALID_STORE")?
-            .shift_remove("nativeResumeRequest");
-        let mut notice = message(
-            "system",
-            if n["quotaContinuation"].is_number() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
-                "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
-            } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
-                "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
-            } else {
-                "이전 결과를 유지하고 남은 단계부터 다시 시작합니다."
-            },
-        );
-        notice["runId"] = n["id"].clone();
-        notice["retryOf"] = r["nativeRun"]["id"].clone();
-        if n["target"].is_string() && n["fromRoom"] != true {
-            array(&mut task(r, &n["target"])?["messages"])?.push(notice);
+    Ok(())
+}
+
+fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
+    n.as_object_mut()
+        .ok_or("INVALID_STORE")?
+        .shift_remove("nativeResumeRequest");
+    let mut notice = message(
+        "system",
+        if n["quotaContinuation"].is_number() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
+            "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
+        } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
+            "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
         } else {
-            array(&mut r["messages"])?.push(notice);
-        }
-    } else if n["discover"] == true && n["allowances"].is_object() {
-        super::recovery::arm(s, r, &mut n);
+            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다."
+        },
+    );
+    notice["runId"] = n["id"].clone();
+    notice["retryOf"] = r["nativeRun"]["id"].clone();
+    if n["target"].is_string() && n["fromRoom"] != true {
+        array(&mut task(r, &n["target"])?["messages"])?.push(notice);
+    } else {
+        array(&mut r["messages"])?.push(notice);
     }
-    let mut result = json!({"runId":n["id"],"mode":if n["deciding"]==true{json!("auto")}else{n["mode"].clone()}});
-    for k in ["preset", "requestedMode"] {
-        if n[k].is_string() {
-            result[k] = n[k].clone();
-        }
-    }
-    r["nativeRun"] = n;
-    sync(r)?;
-    s.launch(shared, next, id)?;
-    Ok(result)
+    Ok(())
 }
 
 // Only workspace operations are executable as generated steps. An external
@@ -4467,6 +4604,66 @@ mod tests {
         .await
         .unwrap()
     }
+
+    #[tokio::test]
+    async fn direct_message_checks_project_dependencies_and_preserves_sibling_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let projects =
+            crate::projects::Projects::from_args(&tmp.path().join("data"), vec![root], true, None)
+                .unwrap();
+        let entries = projects.entries().unwrap();
+        let entry = &entries[0];
+        let mut call = Call {
+            owner: "local",
+            method: "POST",
+            path: "/api/rooms/r/message",
+            query: "",
+            room: "r",
+            action: "message",
+            range: "",
+            body: &json!({"mode":"work","text":"@codex update"}),
+            projects: &projects,
+            entry,
+            accounts: &crate::accounts::Accounts::default(),
+            root: tmp.path(),
+        };
+        let sibling = |s: &Studio| {
+            s.data["rooms"][1]["messages"][0]["text"]
+                .as_str()
+                .unwrap()
+                .as_ptr()
+        };
+        let saved = {
+            let mut s = entry.app.lock().unwrap();
+            let mut r = room();
+            r["workspace"] = json!(s.project);
+            r["prerequisites"] = json!(["other"]);
+            s.data["rooms"] = json!([r, {"id":"other","name":"Other","workspace":s.project,
+                "messages":[{"author":"user","text":"unrelated history"}],"tasks":[]}]);
+            sibling(&s)
+        };
+        assert_eq!(route(&call).await.unwrap(), Err("PREREQUISITES_BLOCKED"));
+        {
+            let mut s = entry.app.lock().unwrap();
+            assert!(s.idle());
+            let r = &mut s.data["rooms"][0];
+            assert!(rows(&r["messages"]).is_empty());
+            r["demo"] = json!(true);
+            r["workspace"] = json!("");
+        }
+        let discuss = json!({"mode":"discuss","text":"@codex hello"});
+        call.body = &discuss;
+        call.action = "messages";
+        call.path = "/api/rooms/r/messages";
+        let launched = route(&call).await.unwrap().unwrap();
+        assert_eq!(sibling(&entry.app.lock().unwrap()), saved);
+        assert_eq!(route(&call).await.unwrap(), Err("BUSY"));
+        let r = wait_for_demo(&entry.app).await;
+        assert_eq!(r["messages"][0]["runId"], launched["runId"]);
+    }
+
     #[tokio::test]
     async fn live_consult_and_conclusion_keep_their_request_metadata() {
         let data = tempfile::tempdir().unwrap();

@@ -109,3 +109,29 @@ test('subscriptions keep sidebar changes separate and follow a room into a read-
   await classic(path + '/delete', {body:{}});
   assert.equal((await next('room-deleted')).id, current.id);
 });
+
+test('a slow long-room reader catches up without blocking writers or losing its subscription', async t => {
+  const {seed, subscribe} = await import('./bench-room-fixture.mjs');
+  const {dir, projects, token, start} = fixture(t);
+  seed(dir, projects[0].root);
+  const {address, classic} = await start();
+  const cleanup = [];
+  t.after(() => { for (const close of cleanup) close(); });
+  const {nextRoom} = await subscribe(address, token, 'room-0', cleanup);
+  // Deliberately leave the stream unread while several megabytes of updates
+  // would be waiting. Each save must finish independently of the reader.
+  for (let i = 0; i < 14; i++) {
+    await classic('rooms/room-0/rename', {body: {name: 'edit-' + i}});
+  }
+  let latest;
+  do {
+    latest = await nextRoom();
+  } while (latest.name !== 'edit-13');
+  assert.equal(latest.messages.length, 1440);
+  assert.equal((await classic('diagnostics')).sse.backpressureDrops, 0);
+  await classic('rooms/room-0/rename', {body: {name: 'after'}});
+  do {
+    latest = await nextRoom();
+  } while (latest.name !== 'after');
+  assert.equal(latest.id, 'room-0');
+});

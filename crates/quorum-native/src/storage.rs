@@ -3,6 +3,7 @@
 //! access to a project or authorize a pending run.
 mod cloud;
 mod combined;
+mod encoding;
 mod import;
 mod snapshots;
 // These Rust-only modules have no dependency on the development N-API bridge.
@@ -16,6 +17,7 @@ use crate::{
     projects::{Selection, folder_key},
 };
 use combined::{Combined, Member};
+use encoding::Encoded;
 pub(crate) use import::{import_room, prepare_import};
 use serde_json::{Value, json};
 use std::{
@@ -83,6 +85,21 @@ pub(crate) struct Group {
     combined_error: bool,
     preserve_combined: bool,
 }
+
+fn sync_mirror(
+    db: &mut sqlite::Mirror,
+    snapshot: &Value,
+    edited: Option<&str>,
+    at: &str,
+) -> Result<bool> {
+    if let Some(id) = edited {
+        if db.sync_edited_room(snapshot, id, at)? {
+            return Ok(true);
+        }
+    }
+    db.sync_all(snapshot, at)
+}
+
 impl Group {
     fn new(root: &Path) -> Self {
         let catalog = snapshots::Catalog::open(root);
@@ -127,20 +144,32 @@ impl Group {
         crate::encode(combined.data(), true)
     }
 
-    fn sync(&mut self, file: &Path, data: &Value) -> Result<()> {
+    fn sync(&mut self, file: &Path, data: &Value, encoded: Encoded) -> Result<()> {
         let grouped = !self.members.is_empty();
+        let mut edited = None;
         let combined = if grouped {
-            self.members
-                .iter_mut()
-                .find(|member| member.file == file)
-                .ok_or("WRONG_PROJECT")?
-                .remember(data);
-            if !self.members.iter().all(Member::ready) {
+            let position = self
+                .members
+                .iter()
+                .position(|member| member.file == file)
+                .ok_or("WRONG_PROJECT")?;
+            let change = self.members[position].accept(data, encoded);
+            let ready = self.members.iter().all(Member::ready);
+            let bytes = Encoded::combined(&self.members);
+            if bytes.bytes() > encoding::MAX_CACHED_BYTES {
+                self.members[position].encoded = Encoded::default();
+            }
+            if !ready {
                 return Ok(());
+            }
+            // The prior aggregate must have reached disk before its database
+            // is eligible for a delta. Failed publishes leave all rows dirty.
+            if !self.combined_error {
+                edited = change;
             }
             let combined = Combined::new(&mut self.members, HashMap::new())?;
             let destination = self.root.join("rooms.json");
-            let text = crate::encode(combined.data(), false)?;
+            let text = bytes.envelope(combined.data())?;
             if self.preserve_combined {
                 quorum_files::preserve(&self.root)?;
                 self.preserve_combined = false;
@@ -157,7 +186,7 @@ impl Group {
         if self
             .mirror
             .as_mut()
-            .is_some_and(|db| db.sync_all(snapshot, &now()) != Ok(true))
+            .is_some_and(|db| sync_mirror(db, snapshot, edited.as_deref(), &now()) != Ok(true))
         {
             self.mirror = None;
         }
@@ -527,10 +556,42 @@ impl Store {
             "채팅을 저장하지 못했습니다. 폴더 권한을 확인한 뒤 다시 시도하세요."
         };
     }
+    pub fn persist(&mut self, data: &Value) -> Result<()> {
+        quorum_store::validate_data(data).map_err(|_| "INVALID_STORE")?;
+        let rooms = data["rooms"].as_array().ok_or("INVALID_STORE")?;
+        let encoded = if self.grouped {
+            let reuse = self
+                .group
+                .lock()
+                .ok()
+                .and_then(|group| {
+                    group
+                        .members
+                        .iter()
+                        .find(|member| member.file == self.file)
+                        .map(|member| member.reusable(rooms))
+                })
+                .unwrap_or_default();
+            Encoded::prepare(rooms, reuse, encoding::MAX_CACHED_BYTES)
+        } else {
+            Encoded::default()
+        };
+        // No other Studio may publish this project while we hold its lock.
+        // Retain no candidate bytes if the authoritative write fails.
+        quorum_files::write(&self.file, &encoded.envelope(data)?)?;
+        self.publish(data, encoded);
+        Ok(())
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
     pub fn saved(&mut self, data: &Value) {
+        self.publish(data, Encoded::default());
+    }
+
+    fn publish(&mut self, data: &Value, encoded: Encoded) {
         self.save_error = "";
         if let Ok(mut group) = self.group.lock() {
-            group.combined_error = group.sync(&self.file, data).is_err();
+            group.combined_error = group.sync(&self.file, data, encoded).is_err();
             group.publish_status();
         }
     }

@@ -159,12 +159,6 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
     }
     Ok(plan)
 }
-fn persist(data: &Value, path: &Path) -> Result<()> {
-    quorum_store::validate_data(data).map_err(|_| "INVALID_STORE")?;
-    let text = crate::encode(data, false)?;
-    quorum_files::write(path, &text)
-}
-
 fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
     if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
         let run = &mut r["nativeRun"];
@@ -285,8 +279,7 @@ impl Studio {
         }
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
-        persist(&data, &file)?;
-        storage.saved(&data);
+        storage.persist(&data)?;
         let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
         Ok(Arc::new(Mutex::new(Self {
             storage,
@@ -407,8 +400,7 @@ impl Studio {
         // Keep the project lock and the original durability order. Let the
         // installed host schedule unrelated requests during fsync and SQLite.
         let result = blocking(|| {
-            persist(&self.data, &self.file)?;
-            self.storage.saved(&self.data);
+            self.storage.persist(&self.data)?;
             Ok(fs::symlink_metadata(&self.file)
                 .and_then(|f| f.modified())
                 .ok()
@@ -971,101 +963,137 @@ impl Studio {
         Ok(())
     }
     fn launch(&mut self, shared: &Shared, next: Value, id: &str) -> Result<()> {
-        let s = self;
-        s.commit(next)?;
-        let (stop, rx) = watch::channel(false);
-        s.review_caches.insert(id.into(), Default::default());
-        s.active.insert(id.into(), Live::new(stop));
-        tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
+        self.commit(next)?;
+        self.start_committed(shared, id);
         Ok(())
     }
+    fn start_committed(&mut self, shared: &Shared, id: &str) {
+        let (stop, rx) = watch::channel(false);
+        self.review_caches.insert(id.into(), Default::default());
+        self.active.insert(id.into(), Live::new(stop));
+        tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
+    }
 }
+fn prerequisite_messages(
+    messages: &[Value],
+    deps: &[Value],
+    batch: &Value,
+    visible: impl Fn(&Value) -> bool,
+) -> Vec<Option<usize>> {
+    // A prerequisite can be older than the entire ordinary history window.
+    // Keep only its newest visible index and stop once all are accounted for.
+    let mut selected = vec![None; deps.len()];
+    if batch.is_string() && !deps.is_empty() {
+        let mut missing = deps.len();
+        for (i, m) in messages.iter().enumerate().rev() {
+            if m["nativeBatch"] != *batch || !visible(m) {
+                continue;
+            }
+            for (id, slot) in deps.iter().zip(&mut selected) {
+                if slot.is_none() && m["nativeStep"] == *id {
+                    *slot = Some(i);
+                    missing -= 1;
+                }
+            }
+            if missing == 0 {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+fn prerequisite_line(m: &Value, cap: usize) -> String {
+    let mut line = format!(
+        "[선행 단계 {} · {}] ",
+        m["nativeStep"].as_str().unwrap_or_default(),
+        m["author"].as_str().unwrap_or_default()
+    );
+    let text = m["text"].as_str().unwrap_or_default();
+    if text.len() > cap {
+        let mut head = cap / 2;
+        let mut tail = text.len() - head;
+        while !text.is_char_boundary(head) {
+            head -= 1;
+        }
+        while !text.is_char_boundary(tail) {
+            tail += 1;
+        }
+        line.push_str(&text[..head]);
+        line.push_str(" … ");
+        line.push_str(&text[tail..]);
+    } else {
+        line.push_str(text);
+    }
+    line
+}
+
 // Keep an excerpt from each prerequisite, even when another agent's
 // response alone exceeds the history budget. Never include hidden or mail rows.
 fn context(room: &Value, step: &Value) -> String {
     let run = &room["nativeRun"];
     let deps = step["dependsOn"].as_array().map_or(&[][..], Vec::as_slice);
-    let visible: Vec<_> = room["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| {
-            (!run["automationId"].is_string() || m["nativeBatch"] == run["batch"])
-                && m["author"] != "mail"
-                && m["hidden"] != true
-                && m["internal"] != true
-                && m["private"] != true
-                && m["pending"] != true
-                && m["error"] != true
-                && m["interrupted"] != true
-                && m["relayed"] != true
-                // Legacy consultations can predate the relayed flag. The
-                // classic prompt selects peers by request and dependency.
-                && !(run["classic"] == true
-                    && run["mode"] != "consensus"
-                    && !run["automationId"].is_string()
-                    && (m["opinion"] == true
-                        || (run["retry"] == true
-                            && run["mode"] == "discuss"
-                            && run["batch"].is_string()
-                            && m["nativeBatch"] == run["batch"]
-                            && m["runId"] != run["id"]
-                            && m["stepId"] == "conclude")))
-                && (run["mode"] != "consensus"
-                    || m["nativeBatch"] != run["batch"]
-                    || deps.iter().any(|id| *id == m["nativeStep"]))
-                && m["text"].is_string()
-        })
-        .collect();
+    let messages = room["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    let batch = &run["batch"];
+    let automated = run["automationId"].is_string();
+    let consensus = run["mode"] == "consensus";
+    let classic_peers = run["classic"] == true && !consensus && !automated;
+    let retry_discussion = run["retry"] == true && run["mode"] == "discuss" && batch.is_string();
+    let visible = |m: &Value| {
+        (!automated || m["nativeBatch"] == *batch)
+            && m["author"] != "mail"
+            && m["hidden"] != true
+            && m["internal"] != true
+            && m["private"] != true
+            && m["pending"] != true
+            && m["error"] != true
+            && m["interrupted"] != true
+            && m["relayed"] != true
+            // Legacy consultations can predate the relayed flag. The
+            // classic prompt selects peers by request and dependency.
+            && !(classic_peers
+                && (m["opinion"] == true
+                    || (retry_discussion
+                        && m["nativeBatch"] == *batch
+                        && m["runId"] != run["id"]
+                        && m["stepId"] == "conclude")))
+            && (!consensus || m["nativeBatch"] != *batch || deps.contains(&m["nativeStep"]))
+            && m["text"].is_string()
+    };
+
+    let selected = prerequisite_messages(messages, deps, batch, visible);
     let mut lines = Vec::new();
     let mut remaining = 60_000;
-    let mut selected = vec![false; visible.len()];
-    for id in deps {
-        if let Some((i, m)) = visible.iter().enumerate().rev().find(|(_, m)| {
-            run["batch"].is_string() && m["nativeBatch"] == run["batch"] && m["nativeStep"] == *id
-        }) {
-            let prefix = format!(
-                "[선행 단계 {} · {}] ",
-                id.as_str().unwrap_or_default(),
-                m["author"].as_str().unwrap_or_default()
-            );
-            let text = m["text"].as_str().unwrap_or_default();
-            let cap = 40_000 / deps.len();
-            let excerpt = if text.len() > cap {
-                let mut head = cap / 2;
-                let mut tail = text.len() - head;
-                while !text.is_char_boundary(head) {
-                    head -= 1;
-                }
-                while !text.is_char_boundary(tail) {
-                    tail += 1;
-                }
-                format!("{} … {}", &text[..head], &text[tail..])
-            } else {
-                text.to_owned()
-            };
-            let line = prefix + &excerpt;
-            remaining -= line.len();
-            lines.push((i, line));
-            selected[i] = true;
-        }
+    for &i in selected.iter().flatten() {
+        let line = prerequisite_line(&messages[i], 40_000 / deps.len());
+        remaining -= line.len();
+        lines.push((i, line));
     }
-    for (i, m) in visible.iter().enumerate().rev() {
-        if selected[i] {
+    for (i, m) in messages.iter().enumerate().rev() {
+        if selected.contains(&Some(i)) || !visible(m) {
             continue;
         }
         let text = m["text"].as_str().unwrap_or_default();
-        let line = format!("{}: {}", m["author"].as_str().unwrap_or("user"), text);
-        if line.len() > remaining {
+        let author = m["author"].as_str().unwrap_or("user");
+        if author.len() + 2 + text.len() > remaining {
             if remaining > 256 {
-                let mut start = line.len() - remaining;
-                while !line.is_char_boundary(start) {
+                // Avoid copying an oversized tool report just to keep its tail.
+                let line;
+                let source = if text.len() >= remaining {
+                    text
+                } else {
+                    line = format!("{author}: {text}");
+                    &line
+                };
+                let mut start = source.len() - remaining;
+                while !source.is_char_boundary(start) {
                     start += 1;
                 }
-                lines.push((i, format!("…{}", &line[start..])));
+                lines.push((i, format!("…{}", &source[start..])));
             }
             break;
         }
+        let line = format!("{author}: {text}");
         remaining -= line.len();
         lines.push((i, line));
     }
@@ -1080,6 +1108,49 @@ fn context(room: &Value, step: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_history_keeps_the_latest_visible_prerequisite_outside_the_window() {
+        let report = "가🧪".repeat(20_000);
+        let room = json!({"nativeRun":{"batch":"b"},"messages":[
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"superseded"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"completed"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","private":true,"text":"private"},
+            {"author":"codex","text":format!("start{report}")},
+            {"author":"user","text":"next"}
+        ]});
+        let history = context(&room, &json!({"dependsOn":["a","missing"]}));
+        let prefix = "[선행 단계 a · claude] completed";
+        let tail = history
+            .strip_prefix(&format!("{prefix}\n…"))
+            .unwrap()
+            .strip_suffix("\nuser: next")
+            .unwrap();
+        let budget = 60_000 - prefix.len() - "user: next".len();
+        assert!(report.ends_with(tail));
+        assert!((budget - 3..=budget).contains(&tail.len()));
+    }
+
+    #[test]
+    fn restricted_history_filters_both_prerequisites_and_ordinary_rows() {
+        let mut room = json!({"nativeRun":{"batch":"b","mode":"consensus"},"messages":[
+            {"author":"user","nativeBatch":"other","text":"older"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"first"},
+            {"author":"codex","nativeStep":"b","nativeBatch":"b","text":"peer"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"latest"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","pending":true,"text":"pending"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"other","text":"unrelated"}
+        ]});
+        let step = json!({"dependsOn":["a"]});
+        let expected = "claude: first\n[선행 단계 a · claude] latest";
+        assert_eq!(
+            context(&room, &step),
+            format!("user: older\n{expected}\nclaude: unrelated")
+        );
+        room["nativeRun"]["automationId"] = json!("timer");
+        assert_eq!(context(&room, &step), expected);
+    }
+
     #[test]
     fn parallel_results_keep_both_ends_and_omit_private_rows() {
         let long = "결과".repeat(20_000);

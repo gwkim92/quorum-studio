@@ -248,7 +248,11 @@ fn an_unrelated_sqlite_file_is_never_replaced_or_pruned() {
     drop(prior);
     let mut group = Group::new(&root);
     group
-        .sync(&root.join("native-rooms.json"), &store(&root, "new"))
+        .sync(
+            &root.join("native-rooms.json"),
+            &store(&root, "new"),
+            Encoded::default(),
+        )
         .unwrap();
     assert!(group.mirror.is_none());
     let rows = sqlite::Mirror::open(&path)
@@ -393,4 +397,123 @@ fn aggregate_returns_borrowed_rows_on_partial_and_full_validation_errors() {
     assert_eq!(text_address(view.data()), original);
     assert_eq!(view.data()["rooms"][0], first["rooms"][0]);
     assert_eq!(view.data()["sessionThreads"], first["sessionThreads"]);
+}
+
+#[test]
+fn canonical_rooms_reuse_only_unchanged_ordered_rows() {
+    let root = Path::new("/project");
+    let mut member = Member::new(root, root.join("store"));
+    let mut value = store(root, "a");
+    value["rooms"].as_array_mut().unwrap().push(row("b", root));
+    value["rooms"][0]["messages"] = json!([{"text":"🧭\n\"]},\"rooms\":[", "checksum":"nested"}]);
+    value["rooms"][1]["options"] = json!({"z":1,"a":2});
+    value["\n\""] = json!({"b":4,"2":1,"1":0,"escaped":"\t", "small":1e-7});
+    let save = |member: &mut Member, data: &Value| {
+        let rooms = data["rooms"].as_array().unwrap();
+        let encoded = Encoded::prepare(rooms, member.reusable(rooms), encoding::MAX_CACHED_BYTES);
+        if rooms.len() > 1 {
+            let over = Encoded::prepare(rooms, member.reusable(rooms), encoded.bytes() - 1);
+            assert_eq!(over.bytes(), 0);
+            assert_eq!(
+                over.envelope(data).unwrap(),
+                crate::encode(data, false).unwrap()
+            );
+        }
+        assert_eq!(
+            encoded.envelope(data).unwrap(),
+            crate::encode(data, false).unwrap()
+        );
+        member.accept(data, encoded)
+    };
+    assert_eq!(save(&mut member, &value), None);
+    value["rooms"][0]["name"] = json!("edited");
+    assert_eq!(save(&mut member, &value).as_deref(), Some("a"));
+    // Value equality alone ignores the insertion order used by JS checksums.
+    value["rooms"][1]["options"] = json!({"a":2,"z":1});
+    assert_eq!(save(&mut member, &value).as_deref(), Some("b"));
+    value["rooms"][0]["name"] = json!("edited again");
+    value["rooms"][1]["nativeRun"] = json!({"health":"ok"});
+    assert_eq!(save(&mut member, &value), None);
+    value["rooms"].as_array_mut().unwrap().swap(0, 1);
+    value["9"] = json!("index");
+    assert_eq!(save(&mut member, &value), None);
+    value["rooms"].as_array_mut().unwrap().clear();
+    assert_eq!(save(&mut member, &value), None);
+}
+
+#[test]
+fn failed_project_or_mirror_writes_cannot_advance_a_partial_sqlite_baseline() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let selections = [selection(&root, "one"), selection(&root, "two")];
+    let shared = register_host(&root, &selections).unwrap();
+    let mut stores = selections
+        .each_ref()
+        .map(|s| Store::new(&s.data.join("native-rooms.json")));
+    let mut a = store(&selections[0].root, "a");
+    let mut b = store(&selections[1].root, "b");
+    a["rooms"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("sibling", &selections[0].root));
+    stores[0].persist(&a).unwrap();
+    stores[1].persist(&b).unwrap();
+    let check = |a: &Value, b: &Value| {
+        let bytes = fs::read_to_string(root.join("rooms.json")).unwrap();
+        let data = quorum_store::validate_store(&bytes).unwrap();
+        let rooms = json!([a["rooms"][0], a["rooms"][1], b["rooms"][0]]);
+        assert_eq!(
+            quorum_store::stringify(&data["rooms"]),
+            quorum_store::stringify(&rooms)
+        );
+        let mut host = shared.lock().unwrap();
+        let mirror = host
+            .mirror
+            .as_mut()
+            .unwrap()
+            .request("readRooms", Value::Null)
+            .unwrap();
+        assert_eq!(
+            quorum_store::stringify(&mirror["rooms"]),
+            quorum_store::stringify(&rooms)
+        );
+    };
+    check(&a, &b);
+    // The attempted draft must not enter either durable mirror.
+    let mut rejected = a.clone();
+    rejected["rooms"][1]["name"] = json!("lost draft");
+    let file = stores[0].file.clone();
+    fs::rename(&file, root.join("held")).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(stores[0].persist(&rejected).is_err());
+    fs::remove_dir(&file).unwrap();
+    fs::rename(root.join("held"), &file).unwrap();
+    b["rooms"][0]["name"] = json!("accepted");
+    stores[1].persist(&b).unwrap();
+    check(&a, &b);
+    // A durable project edit survives a failed aggregate replacement. The
+    // next project must flush BOTH changes, even with a single edited row.
+    let aggregate = root.join("rooms.json");
+    fs::rename(&aggregate, root.join("old")).unwrap();
+    fs::create_dir(&aggregate).unwrap();
+    a["rooms"][0]["name"] = json!("committed during outage");
+    stores[0].persist(&a).unwrap();
+    assert_eq!(status(&root).unwrap()["mirrorError"], true);
+    assert_eq!(crate::load(&file).unwrap(), a);
+    fs::remove_dir(&aggregate).unwrap();
+    b["rooms"][0]["name"] = json!("after outage");
+    stores[1].persist(&b).unwrap();
+    assert_eq!(status(&root).unwrap()["mirrorError"], false);
+    check(&a, &b);
+    a["rooms"][0]["name"] = json!("rename");
+    a["rooms"][1]["nativeRun"] = json!({"steps":[{"trace":[{"detail":"live"}]}]});
+    stores[0].persist(&a).unwrap();
+    check(&a, &b);
+    // An external writer invalidates the fast path. The next edit rebuilds it.
+    let db = rusqlite::Connection::open(root.join("quorum.sqlite")).unwrap();
+    db.execute("DELETE FROM rooms WHERE id='b'", []).unwrap();
+    drop(db);
+    a["rooms"][0]["name"] = json!("refresh");
+    stores[0].persist(&a).unwrap();
+    check(&a, &b);
 }

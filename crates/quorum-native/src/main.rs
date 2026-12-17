@@ -52,7 +52,10 @@ fn load(path: &Path) -> Result<Value> {
 
 fn encode(data: impl std::borrow::Borrow<Value>, backup: bool) -> Result<String> {
     let data = data.borrow();
-    let mut text = stringify(data);
+    seal(data, stringify(data), backup)
+}
+
+fn seal(data: &Value, mut text: String, backup: bool) -> Result<String> {
     let hash = format!("{:x}", Sha256::digest(&text));
     if backup {
         let now = OffsetDateTime::now_utc()

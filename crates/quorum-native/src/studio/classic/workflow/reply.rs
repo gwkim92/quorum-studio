@@ -488,17 +488,24 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
         ));
     }
     let carried_team = n["mode"] == "team" && n["priorOpinions"].is_array();
+    let carried = n["carriedFrom"].is_string();
+    let review = st["role"] == "review";
     let mut picked: Vec<_> = rows(&room["messages"])
         .iter()
         .rev()
-        .filter(|m| completed_exchange(m))
         .filter(|m| {
             let opinion = m["opinion"] == true
                 || m["stepId"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("consult-"));
+            let steering = review && m["steering"] == true;
+            // Most historical messages cannot be relayed. Only check lineage
+            // and visibility for candidates, including legacy consultations.
+            if !opinion && !steering && !carried {
+                return false;
+            }
             if request_message(n, m) {
-                if st["role"] == "review" && m["steering"] == true {
+                if steering {
                     return true;
                 }
                 // Earlier attempts' peers belong only to the conclusion or
@@ -513,7 +520,7 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             }
             // A team answer uses its bounded snapshot below. Do not also
             // inject those same opinions from the preceding run or batch.
-            n["carriedFrom"].is_string()
+            carried
                 && m["taskId"].is_null()
                 && !(carried_team && opinion)
                 && (m["runId"] == n["carriedFrom"]
@@ -521,6 +528,7 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                         && n["carriedBatch"].is_string()
                         && m["nativeBatch"] == n["carriedBatch"]))
         })
+        .filter(|m| completed_exchange(m))
         .chain(carried_opinions(n).filter(|_| carried_team))
         .take(RELAY_COUNT)
         .collect();
@@ -1006,6 +1014,27 @@ mod tests {
         for item in &items[..10] {
             assert_eq!(item["length"], 15008);
             assert_eq!(item["text"].as_str().unwrap().matches("이하 ").count(), 1);
+        }
+    }
+
+    #[test]
+    fn relay_filters_unfinished_candidates_before_limiting_legacy_opinions_and_steering() {
+        let mut room = json!({"nativeRun":{"id":"r","batch":"b"},"messages":[
+            {"runId":"r","author":"claude","stepId":"consult-claude","text":"legacy opinion"},
+            {"runId":"r","author":"user","steering":true,"text":"review instruction"},
+            {"runId":"r","author":"user","text":"ordinary"}
+        ]});
+        for _ in 0..RELAY_COUNT {
+            array(&mut room["messages"]).unwrap().push(json!({
+                "runId":"r","author":"anti","opinion":true,"pending":true,"text":"unfinished"
+            }));
+        }
+        for role in ["review", "work"] {
+            let mut prompt = String::new();
+            context(&room, &json!({"role":role}), &mut prompt);
+            assert!(prompt.contains("legacy opinion"));
+            assert_eq!(prompt.contains("review instruction"), role == "review");
+            assert!(!prompt.contains("ordinary") && !prompt.contains("unfinished"));
         }
     }
 

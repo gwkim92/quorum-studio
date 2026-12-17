@@ -1,34 +1,16 @@
 // Run against an explicitly chosen installed-mode executable with synthetic
 // projects, private credentials and an ephemeral loopback server.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { hash, historyConfig, seed, subscribe, summarize } from './bench-room-fixture.mjs';
 import { fixture } from './rust-classic-fixture.mjs';
 
 const binary = resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'target/release/quorum-native');
 const chrome = process.argv.includes('--chrome');
 const plain = process.argv.includes('--plain');
-const hash = value => createHash('sha256').update(value).digest('hex');
-const config = { rooms: 24, messages: 180, tasks: 6, samples: 33 };
-const at = '2025-01-01T00:00:00Z';
-function seed(dir, root) {
-  const message = i => ({ id: 'message-' + i, author: i % 2 ? 'codex' : 'user',
-    at, text: 'Synthetic benchmark content. '.repeat(12) + i,
-    trace: plain ? undefined : [{ label: 'check', kind: 'tool', at, detail: 'test complete' }] });
-  const rooms = Array.from({length: config.rooms}, (_, i) => ({
-    id: 'room-' + i, name: 'Workspace ' + i, workspace: root, createdAt: at, coordinator: 'codex',
-    messages: Array.from({length: i ? config.messages : config.messages * 8}, (_, j) => message(j)),
-    tasks: Array.from({length: config.tasks}, (_, k) => ({
-      id: 'task-' + k, title: 'Review ' + k, agent: 'codex', status: 'done', messages: [message(k)],
-    })),
-  }));
-  const data = { version: 1, rooms, nativeProject: root };
-  const bytes = JSON.stringify({ ...data, checksum: hash(JSON.stringify(data)) });
-  writeFileSync(join(dir, 'projects', hash(root), 'native-rooms.json'), bytes, {mode: 0o600});
-  return bytes.length;
-}
+const config = { ...historyConfig, samples: 33 };
 
 async function sample(action, n = config.samples) {
   const times = [];
@@ -37,15 +19,13 @@ async function sample(action, n = config.samples) {
     await action(i);
     if (i >= 3) times.push(performance.now() - start);
   }
-  times.sort((a, b) => a - b);
-  const percentile = p => Number(times[Math.ceil(p * n) - 1].toFixed(3));
-  return { count: n, medianMs: percentile(0.5), p95Ms: percentile(0.95) };
+  return summarize(times);
 }
 
 const cleanup = [];
 try {
   const {dir, home, projects, token, start} = fixture({ after: fn => cleanup.push(fn) }, {binary});
-  const bytes = seed(dir, projects[0].root);
+  const bytes = seed(dir, projects[0].root, plain);
   const {address, classic} = await start();
   const list = () => classic('rooms');
   const read = i => classic('rooms/room-' + i);
@@ -70,7 +50,7 @@ try {
       assert.equal((await list()).find(r => r.id === 'room-0').name, name);
     }, 9);
     async function subscribers(id, count) {
-      const streams = await Promise.all(Array.from({length:count}, () => subscribe(address,token,id)));
+      const streams = await Promise.all(Array.from({length:count}, () => subscribe(address,token,id,cleanup)));
       const rename = async i => {
         const name = 'notification-' + count + '-' + i;
         await classic('rooms/' + id + '/rename', { body: {name} });
@@ -86,34 +66,4 @@ try {
   console.log(JSON.stringify(results));
 } finally {
   for (const close of cleanup.reverse()) await close();
-}
-
-
-async function subscribe(address,token,id) {
-  const controller = new AbortController();
-  cleanup.push(() => controller.abort());
-  const response = await fetch(new URL('/api/rooms/' + id + '/events', address), {
-    headers: { 'x-quorum-auth': token, 'x-quorum-classic': '1' },
-    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
-  });
-  assert.equal(response.status, 200);
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  async function nextRoom() {
-    while (true) {
-      const end = buffer.indexOf('\n\n');
-      if (end >= 0) {
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const room = frame.match(/(?:^|\n)event: room\ndata: (.+)$/u);
-        if (room) return JSON.parse(room[1]);
-      } else {
-        const { value, done } = await reader.read();
-        assert.equal(done, false);
-        buffer += value;
-      }
-    }
-  }
-  assert.equal((await nextRoom()).id, id);
-  return {nextRoom, close: () => reader.cancel()};
 }

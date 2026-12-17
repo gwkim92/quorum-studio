@@ -52,6 +52,14 @@ fn private_file(file: &Path) -> Result<PathBuf, &'static str> {
 
 pub(crate) struct Mirror {
     db: Connection,
+    baseline: Option<Baseline>,
+}
+
+// Native edits are relative to the last complete snapshot on this connection.
+// The roster tracks snapshot order, which need not match historical rowids.
+struct Baseline {
+    ids: Vec<String>,
+    data_version: i64,
 }
 
 impl Mirror {
@@ -86,7 +94,7 @@ impl Mirror {
              COMMIT;",
         )
         .map_err(|_| SQL)?;
-        Ok(Self { db })
+        Ok(Self { db, baseline: None })
     }
 
     pub(crate) fn request(&mut self, op: &str, input: Value) -> Result<Value, &'static str> {
@@ -115,6 +123,7 @@ impl Mirror {
                 tx.execute(UPSERT_META, ["updatedAt", now])
                     .map_err(|_| SQL)?;
                 tx.commit().map_err(|_| SQL)?;
+                self.baseline = None;
                 Ok(Value::Bool(true))
             }
             "syncAll" => self
@@ -146,6 +155,7 @@ impl Mirror {
     }
 
     pub(crate) fn sync_all(&mut self, data: &Value, now: &str) -> Result<bool, &'static str> {
+        self.baseline = None;
         let Some(rooms) = data["rooms"].as_array() else {
             return Ok(false);
         };
@@ -173,23 +183,62 @@ impl Mirror {
                 upsert(&tx, id, room, now).map_err(|_| SQL)?;
             }
         }
-        if let Some(value) = data.get("nextId") {
-            let id = value
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| stringify(value));
-            tx.execute(UPSERT_META, ["nextId", &id]).map_err(|_| SQL)?;
-        }
-        let projects = data
-            .get("projects")
-            .filter(|p| p.is_object())
-            .map(stringify)
-            .unwrap_or_else(|| "{}".into());
-        tx.execute(UPSERT_META, ["projects", &projects])
-            .map_err(|_| SQL)?;
-        tx.execute(UPSERT_META, ["updatedAt", now])
-            .map_err(|_| SQL)?;
+        sync_metadata(&tx, data, now).map_err(|_| SQL)?;
+        let version = data_version(&tx)?;
         tx.commit().map_err(|_| SQL)?;
+        if keep.len() == rooms.len() && supported_version(data) {
+            self.baseline = Some(Baseline {
+                ids: rooms
+                    .iter()
+                    .filter_map(room_id)
+                    .map(str::to_owned)
+                    .collect(),
+                data_version: version,
+            });
+        }
+        Ok(true)
+    }
+
+    /// The host proves that only this room's contents changed. Return false
+    /// before writing if the caller must resync the entire snapshot instead.
+    #[allow(dead_code)] // Only the native host supplies an edit hint.
+    pub(crate) fn sync_edited_room(
+        &mut self,
+        data: &Value,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, &'static str> {
+        let (Some(base), Some(rooms)) = (self.baseline.take(), data["rooms"].as_array()) else {
+            return Ok(false);
+        };
+        if !supported_version(data)
+            || rooms.len() != base.ids.len()
+            || !rooms
+                .iter()
+                .zip(&base.ids)
+                .all(|(room, old)| room_id(room) == Some(old.as_str()))
+        {
+            return Ok(false);
+        }
+        let Some(index) = base.ids.iter().position(|old| old == id) else {
+            return Ok(false);
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| SQL)?;
+        // Compare under the write lock so another connection cannot change an
+        // unrelated row between the check and commit.
+        if data_version(&tx)? != base.data_version {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM checkpoints", []).map_err(|_| SQL)?;
+        // Tasks and messages live inside this row, including their deletions.
+        // Unedited rooms without updatedAt keep their last write's fallback time.
+        upsert(&tx, id, &rooms[index], now).map_err(|_| SQL)?;
+        sync_metadata(&tx, data, now).map_err(|_| SQL)?;
+        tx.commit().map_err(|_| SQL)?;
+        self.baseline = Some(base);
         Ok(true)
     }
 
@@ -342,6 +391,34 @@ fn room_id(room: &Value) -> Option<&str> {
     text(&room["id"])
 }
 
+fn supported_version(data: &Value) -> bool {
+    data.get("version").is_none_or(|v| v.as_f64() == Some(1.0))
+}
+
+fn data_version(db: &Connection) -> Result<i64, &'static str> {
+    db.query_row("PRAGMA data_version", [], |r| r.get(0))
+        .map_err(|_| SQL)
+}
+
+fn sync_metadata(db: &Connection, data: &Value, now: &str) -> rusqlite::Result<()> {
+    let mut stmt = db.prepare_cached(UPSERT_META)?;
+    if let Some(value) = data.get("nextId") {
+        let id = value
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| stringify(value));
+        stmt.execute(["nextId", &id])?;
+    }
+    let projects = data
+        .get("projects")
+        .filter(|p| p.is_object())
+        .map(stringify)
+        .unwrap_or_else(|| "{}".into());
+    stmt.execute(["projects", &projects])?;
+    stmt.execute(["updatedAt", now])?;
+    Ok(())
+}
+
 fn upsert(db: &Connection, id: &str, room: &Value, now: &str) -> rusqlite::Result<String> {
     let body = stringify(room);
     db.prepare_cached(UPSERT_ROOM)?.execute(params![
@@ -371,6 +448,132 @@ mod tests {
     fn snapshot() -> Value {
         json!({"nextId":9,"projects":{"/test":{"revision":1}},
             "rooms":[{"id":"r","name":"검사 📁","messages":[],"tasks":[]}]})
+    }
+
+    #[test]
+    fn edited_room_matches_full_sync_without_rewriting_other_transcripts() {
+        let dir = tempdir().unwrap();
+        let mut db = Mirror::open(&dir.path().join("edited.sqlite")).unwrap();
+        let mut full = Mirror::open(&dir.path().join("full.sqlite")).unwrap();
+        let mut data = snapshot();
+        data["version"] = json!(1);
+        data["rooms"][0]["messages"] = json!([{"text":"remove me"}]);
+        data["rooms"][0]["tasks"] = json!([
+            {"id":"one","messages":[{"text":"old"}]}, {"id":"two","messages":[]}
+        ]);
+        for i in 1..64 {
+            data["rooms"].as_array_mut().unwrap().push(json!({
+                "id":format!("other-{i}"),"name":"unchanged",
+                "messages":[{"text":"transcript".repeat(1024)}],"tasks":[]
+            }));
+        }
+        for mirror in [&mut db, &mut full] {
+            mirror.sync_all(&data, NOW).unwrap();
+            mirror.append("r", "room", "{}", 0).unwrap();
+        }
+        data["rooms"][0]["messages"] = json!([]);
+        data["rooms"][0]["tasks"] = json!([{"id":"one","messages":[],"extra":{"b":1,"a":2}}]);
+        data["projects"] = json!({"/test":{"revision":2,"unknown":true}});
+        data["nextId"] = json!("42");
+        let changes = db.db.total_changes();
+        let all_changes = full.db.total_changes();
+        assert_eq!(db.sync_edited_room(&data, "r", "later"), Ok(true));
+        full.sync_all(&data, "later").unwrap();
+        assert_eq!(db.db.total_changes() - changes, 1 + 3);
+        assert_eq!(full.db.total_changes() - all_changes, 64 + 3);
+        assert_eq!(
+            stringify(&db.read_rooms().unwrap()),
+            stringify(&full.read_rooms().unwrap())
+        );
+        assert_eq!(db.stats().unwrap(), full.stats().unwrap());
+        assert_eq!(db.stats().unwrap()["eventCount"], 1);
+        let timestamp = |id: &str| {
+            db.db
+                .query_row("SELECT updated_at FROM rooms WHERE id=?", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(timestamp("r"), "later");
+        assert_eq!(timestamp("other-1"), NOW);
+
+        // Reuse the committed baseline. Missing nextId retains its last value.
+        data.as_object_mut().unwrap().shift_remove("nextId");
+        data["projects"] = Value::Null;
+        data["rooms"][1]["messages"] = json!([]);
+        assert_eq!(db.sync_edited_room(&data, "other-1", "again"), Ok(true));
+        let read = db.read_rooms().unwrap();
+        assert_eq!(read["rooms"], data["rooms"]);
+        assert_eq!(read["nextId"].as_f64(), Some(42.0));
+        assert!(read.get("projects").is_none());
+    }
+
+    #[test]
+    fn edits_require_a_known_roster_and_no_intervening_writes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("quorum.sqlite");
+        let mut db = Mirror::open(&path).unwrap();
+        let mut data = snapshot();
+        data["rooms"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"s","name":"s","messages":[],"tasks":[]}));
+        assert_eq!(db.sync_edited_room(&data, "r", NOW), Ok(false));
+        for (id, candidate) in [
+            ("missing", data.clone()),
+            ("r", snapshot()),
+            ("r", json!({"rooms":[{"id":"s"},{"id":"r"}]})),
+            ("r", json!({"rooms":[{"id":"r"},{"id":"r"}]})),
+            ("r", json!({"version":2,"rooms":data["rooms"]})),
+        ] {
+            db.sync_all(&data, NOW).unwrap();
+            let changes = db.db.total_changes();
+            assert_eq!(db.sync_edited_room(&candidate, id, NOW), Ok(false));
+            assert_eq!(db.db.total_changes(), changes);
+        }
+        db.sync_all(&data, NOW).unwrap();
+        let mut writer = Mirror::open(&path).unwrap();
+        writer.sync_all(&snapshot(), NOW).unwrap();
+        assert_eq!(db.sync_edited_room(&data, "r", NOW), Ok(false));
+        assert_eq!(db.stats().unwrap()["roomCount"], 1);
+        db.sync_all(&data, NOW).unwrap();
+        db.request(
+            "syncRoom",
+            json!({"room":data["rooms"][1],"now":NOW,"base":"base"}),
+        )
+        .unwrap();
+        assert_eq!(db.sync_edited_room(&data, "r", NOW), Ok(false));
+        assert_eq!(db.checkpoints("base").unwrap().len(), 1);
+        db.sync_all(&data, NOW).unwrap();
+        assert!(db.checkpoints("base").unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_edit_rolls_back_room_metadata_and_checkpoint_clear() {
+        let dir = tempdir().unwrap();
+        let mut db = Mirror::open(&dir.path().join("quorum.sqlite")).unwrap();
+        let mut data = snapshot();
+        db.sync_all(&data, NOW).unwrap();
+        db.db
+            .execute(
+                "INSERT INTO checkpoints VALUES ('r', 'base', ?)",
+                [digest(&stringify(&data["rooms"][0]))],
+            )
+            .unwrap();
+        db.db
+            .execute_batch(
+                "CREATE TRIGGER fixture BEFORE UPDATE ON meta WHEN NEW.key='updatedAt'
+             BEGIN SELECT RAISE(ABORT,'private fixture diagnostic'); END;",
+            )
+            .unwrap();
+        let before = db.read_rooms().unwrap();
+        data["rooms"][0]["name"] = json!("edit");
+        data["nextId"] = json!(12);
+        data["projects"] = json!({});
+        assert_eq!(db.sync_edited_room(&data, "r", "later"), Err(SQL));
+        assert_eq!(db.read_rooms().unwrap(), before);
+        assert_eq!(db.checkpoints("base").unwrap().len(), 1);
+        assert_eq!(db.sync_edited_room(&data, "r", "later"), Ok(false));
     }
 
     #[test]
