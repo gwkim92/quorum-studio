@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 pub(crate) use archive::archive;
 pub(crate) use files::copy_mail;
-pub(crate) use mail::settle;
+pub(crate) use mail::{needs_settlement, settle};
 pub(super) use mail::{remove, summary};
 
 fn items(v: &Value) -> &[Value] {

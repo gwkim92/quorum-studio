@@ -217,7 +217,7 @@ test('automations schedule parsing/dedup, env doctor, and hang watchdog behave d
   );
 
   const doctor = await runEnvironmentDoctor({
-    execCommand: async bin => ({ stdout: bin === 'git' ? 'git version 2.45.0\n' : 'Logged in to github.com account gwkim92\n', stderr: '' }),
+    execCommand: async bin => ({ stdout: bin === 'git' ? 'git version 2.45.0\n' : 'Logged in to github.com account example-writer\n', stderr: '' }),
   });
   assert.equal(doctor.ok, true);
   assert.ok(doctor.checks.some(c => c.id === 'gh' && c.status === 'pass'));

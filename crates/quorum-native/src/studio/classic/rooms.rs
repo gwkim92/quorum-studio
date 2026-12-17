@@ -4,7 +4,7 @@ use super::{Call, media, projects, workflow};
 use crate::{
     Result,
     projects::Projects,
-    studio::{Studio, find, message, now, preference, uuid},
+    studio::{Studio, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -16,8 +16,14 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
 mod context;
+mod projection;
+mod transcript;
 pub(crate) use context::project_context;
 pub(super) use context::references;
+use projection::current_view;
+pub(in crate::studio) use transcript::Cache as TranscriptCache;
+use transcript::MessageInfo;
+pub(super) use transcript::{Encoded, Frame};
 
 const AGENTS: [&str; 3] = ["anti", "claude", "codex"];
 const LOCAL_PERMISSIONS: [&str; 3] = ["allowTestShell", "fullAccess", "computerUse"];
@@ -276,7 +282,14 @@ fn related_workspaces_with_home(r: &Value, project: &Path, home: &Path) -> Vec<P
         return Vec::new();
     }
     let mut paths = explicit_related_workspaces(r, project, home);
-    let allow_siblings = match r["nativeClassicRelated"]
+    if allows_siblings(r, project) {
+        include_siblings(&mut paths, &discover_sibling_repos_under(project, home));
+    }
+    paths
+}
+
+fn allows_siblings(r: &Value, project: &Path) -> bool {
+    match r["nativeClassicRelated"]
         .get("allowSiblingRepos")
         .and_then(Value::as_bool)
         .filter(|_| {
@@ -289,16 +302,16 @@ fn related_workspaces_with_home(r: &Value, project: &Path, home: &Path) -> Vec<P
         }) {
         Some(v) => v,
         None => access(r, project, "fullAccess"),
-    };
-    if allow_siblings {
-        for sib in discover_sibling_repos_under(project, home) {
-            if !paths.contains(&sib) {
-                paths.push(sib);
-            }
+    }
+}
+
+fn include_siblings(paths: &mut Vec<PathBuf>, siblings: &[PathBuf]) {
+    for sib in siblings {
+        if !paths.contains(sib) {
+            paths.push(sib.clone());
         }
     }
     paths.truncate(MAX_SIBLING_REPOS);
-    paths
 }
 
 pub(crate) fn format_related_workspaces(paths: &[PathBuf]) -> String {
@@ -774,10 +787,11 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
     Value::Array(items)
 }
 
-fn latest_output<'a>(owner: &'a Value, author: &str, task: bool) -> Option<&'a Value> {
-    rows(&owner["messages"]).iter().rev().find(|m| {
-        m["author"] == author && (task || !m["taskId"].is_string()) && m["usage"].is_object()
-    })
+fn latest_task_output<'a>(owner: &'a Value, author: &str) -> Option<&'a Value> {
+    rows(&owner["messages"])
+        .iter()
+        .rev()
+        .find(|m| m["author"] == author && m["usage"].is_object())
 }
 
 fn journal(s: &Studio, r: &Value) -> Vec<Value> {
@@ -820,226 +834,12 @@ fn journal(s: &Studio, r: &Value) -> Vec<Value> {
 
 pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
-    let mut out = fields(
-        r,
-        "id name createdAt updatedAt notes ghAccount enabledAgents preferredModels preferredEfforts agentRoles autoReview autoSessionMemory smartRouting outputFiles contexts plan brief compactedMemory acknowledgedFailureRunId models handoffs decisionChain limitedAgents rejoinedAgents",
-    );
-    out["workspace"] = json!(workspace(s, r));
-    out["demo"] = json!(r["demo"] == true);
-    out["coordinator"] = json!(coordinator(r));
-    let scoped = local_workspace(s, r);
-    let local = s.edits && scoped;
-    let available =
-        scoped && !s.active.contains_key(id) && !s.fault && s.recovery.available_permits() > 0;
-    out["nativeEditable"] = json!(s.edits && available);
-    out["nativeBrowserAvailable"] = json!(cfg!(target_os = "macos") && s.edits && available);
-    out["nativePreflightAvailable"] = json!(scoped);
-    out["nativeResumeAvailable"] = json!(available);
-    out["autoResumeOnLimit"] = json!(scoped && auto_resume(r, &s.project));
-    if r["limitRecovery"].is_object() && visible(&r["limitRecovery"]) {
-        out["limitRecovery"] = fields(
-            &r["limitRecovery"],
-            "runId resetAt dispatchedAt recoveredAgents",
-        );
-    }
-    for key in LOCAL_PERMISSIONS {
-        out[key] = json!(local && access(r, &s.project, key));
-    }
-    out["parallelWorktrees"] = json!(local && parallel(r));
-    out["verifyCommand"] = json!(if local { verification(r) } else { "" });
-    if local {
-        let explicit: Vec<String> = crate::tools::home()
-            .ok()
-            .map(|h| explicit_related_workspaces(r, &s.project, &h))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.to_str().map(str::to_owned))
-            .collect();
-        let allow_siblings = match r["nativeClassicRelated"]
-            .get("allowSiblingRepos")
-            .and_then(Value::as_bool)
-            .filter(|_| {
-                r["id"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty() && r["nativeClassicRelated"]["roomId"] == id)
-                    && s.project
-                        .to_str()
-                        .is_some_and(|path| r["nativeClassicRelated"]["workspace"] == path)
-            }) {
-            Some(v) => v,
-            None => access(r, &s.project, "fullAccess"),
-        };
-        let effective: Vec<String> = related_workspaces(r, &s.project)
-            .into_iter()
-            .filter_map(|p| p.to_str().map(str::to_owned))
-            .collect();
-        let detected: Vec<Value> = discover_sibling_repos(&s.project)
-            .into_iter()
-            .filter_map(|p| {
-                let path = p.to_str()?.to_owned();
-                let name = p.file_name()?.to_str()?.to_owned();
-                Some(json!({"name": name, "path": path}))
-            })
-            .collect();
-        out["relatedWorkspaces"] = json!(explicit);
-        out["allowSiblingRepos"] = json!(allow_siblings);
-        out["effectiveRelatedWorkspaces"] = json!(effective);
-        out["detectedSiblingRepos"] = json!(detected);
-    } else {
-        out["relatedWorkspaces"] = json!([]);
-        out["allowSiblingRepos"] = json!(false);
-        out["effectiveRelatedWorkspaces"] = json!([]);
-        out["detectedSiblingRepos"] = json!([]);
-    }
-    if let Some(enabled) = r["nativeSmartRouting"].as_bool() {
-        out["smartRouting"] = json!(enabled);
-    }
-    out["sessions"] = json!({});
-    for agent in AGENTS {
-        if r["sessions"][agent].is_string()
-            || r["nativeSessions"][agent]["id"].is_string()
-            || workflow::has_work_session(r, agent)
-            || r["accountSessions"][agent]
-                .as_object()
-                .is_some_and(|m| !m.is_empty())
-        {
-            out["sessions"][agent] = json!(true);
-        }
-    }
-    out["run"] = run(r);
-    s.tool_access.project(r, &mut out["run"]);
-    out["mcpAllowed"] = s.tool_access.allowed(r);
-    out["messages"] = messages(id, r, r);
-    if out["nativeEditable"] == true && out["fullAccess"] == true && out["computerUse"] != true {
-        if let Some(draft) = workflow::direct_work_draft(r, &out["messages"]) {
-            if workflow::direct_work_available(s, id) {
-                out["directWorkDraft"] = draft;
-            }
-        }
-    }
-    for agent in AGENTS {
-        if let Some(m) = latest_output(&out, agent, false) {
-            let model = m["model"].clone();
-            let context = m["context"].clone();
-            if model["id"].is_string() {
-                if !out["models"].is_object() {
-                    out["models"] = json!({});
-                }
-                out["models"][agent] = model;
-            }
-            if context["limit"].is_number() && r["nativeSessions"][agent]["id"].is_string() {
-                if !out["contexts"].is_object() {
-                    out["contexts"] = json!({});
-                }
-                out["contexts"][agent] = context;
-            }
-        }
-    }
-    if out["plan"]["status"] == "pending" && !pending_plan(r) {
-        out["plan"] = Value::Null;
-    }
-    out["handoffs"] = Value::Array(
-        rows(&out["handoffs"])
-            .iter()
-            .filter(|h| h["workflowId"].is_string())
-            .map(|h| {
-                let mut record = h.clone();
-                for key in ["completed", "blocked", "remaining"] {
-                    if !record[key].is_array() {
-                        record[key] = json!([]);
-                    }
-                }
-                record
-            })
-            .collect(),
-    );
-    let mut history: Vec<_> = rows(&r["history"])
-        .iter()
-        .filter(|h| visible(h) && h["id"].is_string())
-        .map(archived_run)
-        .collect();
-    // The native store archives the latest run on the next submission. Make
-    // the same terminal record searchable and selectable immediately.
-    let current = &out["run"];
-    if current["id"].is_string()
-        && matches!(
-            current["status"].as_str(),
-            Some("done" | "partial" | "error" | "blocked" | "stopped")
-        )
-        && !history.iter().any(|h| h["id"] == current["id"])
-    {
-        history.push(current.clone());
-    }
-    super::devtools::filter_checkpoints(r, &mut history);
-    out["history"] = Value::Array(history);
-    out["tasks"] = Value::Array(rows(&r["tasks"]).iter().filter(|t| visible(t)).map(|t| {
-        let mut task = fields(t, "id title agent status phase description instruction request result summary worktree createdAt updatedAt startedAt endedAt resolvedAt runId taskId agentPlan attempts recoveries workflowId workflowTitle workflowIndex workflowTotal stepId dependsOn waitingFor dependencyIds context model usage blockedReason blockedNeed error failure commandGate pendingIntegration recoveredByHandoff computerUse readOnly canRetry changes checkpoint review");
-        task["messages"] = messages(id,r,t);
-        if workflow::can_retry_host(s, r, t) { task["canRetryHost"] = json!(true); }
-        if task["agent"] == "agy" { task["agent"]=json!("anti"); }
-        if matches!(task["status"].as_str(),Some("running" | "queued"))
-            && !(s.active.contains_key(id) && rows(&r["nativeRun"]["steps"]).iter().any(|step| step["taskId"]==task["id"]))
-        {
-            task["status"]=json!("stopped");
-        }
-        if let Some(m) = latest_output(&task,task["agent"].as_str().unwrap_or_default(),true) {
-            let model = m["model"].clone();
-            let context = m["context"].clone();
-            if model["id"].is_string() {task["model"] = model;}
-            if context["limit"].is_number() && t["nativeSession"]["id"].is_string() {
-                task["context"] = context;
-            }
-        }
-        task["session"] = json!(t["session"].is_string() || t["nativeSession"]["id"].is_string() || t["accountSessions"].as_object().is_some_and(|m| !m.is_empty()));
-        task
-    }).collect());
-    out["automations"] = projects::automations(r);
-    out["artifacts"] = super::devtools::artifacts(r);
-    let mail = media::summary(&s.data, r);
-    if !mail["version"].is_null() {
-        out["mailVersion"] = mail["version"].clone();
-    }
-    let log = journal(s, r);
-    if !log.is_empty() {
-        out["projectJournal"] = Value::Array(log);
-    }
-    if let Some(live) = s.active.get(id) {
-        for (&index, text) in &live.streams {
-            let step = &r["nativeRun"]["steps"][index];
-            let mut pending = json!({"id":format!("{id}-{index}-stream"), "text":text, "pending":true,
-                "author":step["agent"].as_str().unwrap_or("system"),"runId":out["run"]["id"],"at":out["run"]["startedAt"]});
-            pending["trace"] = step["trace"].clone();
-            workflow::mark_discussion(&r["nativeRun"], step, &mut pending);
-            if pending["opinion"] == true || pending["coordinator"] == true {
-                pending["lineageId"] = r["nativeRun"]["batch"].clone();
-            }
-            if step["computerUse"] == true
-                || (out["run"]["computerUse"] == true && step["write"] == true)
-            {
-                pending["computerUse"] = json!(true);
-            }
-            if let Some(agent) = step["agent"].as_str() {
-                if out["run"]["progress"][agent].is_object() {
-                    out["run"]["progress"][agent]["messageId"] = pending["id"].clone();
-                }
-            }
-            if let Some(task) = out["tasks"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|t| t["id"] == step["taskId"])
-            {
-                pending["taskId"] = task["id"].clone();
-                task["messages"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(pending.clone());
-            }
-            if !r["nativeRun"]["target"].is_string() || r["nativeRun"]["fromRoom"] == true {
-                out["messages"].as_array_mut().unwrap().push(pending);
-            }
-        }
-    }
+    let mut data = messages(id, r, r);
+    let mut out = current_view(s, id, r, &MessageInfo::from_rows(&data));
+    data.as_array_mut()
+        .unwrap()
+        .append(out["messages"].as_array_mut().unwrap());
+    out["messages"] = data;
     Ok(out)
 }
 
@@ -2486,10 +2286,7 @@ fn adopt(root: &Path, r: &mut Value, input: &Value) -> Result<Value> {
 fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Value> {
     let id = c.room;
     if c.method == "GET" {
-        return match c.action {
-            "" | "settings" | "config" => view(s, id),
-            _ => Err("UNKNOWN_ROUTE"),
-        };
+        return Err("UNKNOWN_ROUTE");
     }
     if s.recovery.available_permits() == 0 {
         return Err("BUSY");
@@ -2501,8 +2298,8 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     if s.active.contains_key(id) {
         return Err("BUSY");
     }
-    let mut next = s.data.clone();
-    let r = find(&mut next, id)?;
+    let mut draft = s.draft_room(id)?;
+    let r = &mut draft;
     if c.action == "ack-failure"
         && (r["demo"] == true
             || r["acknowledgedFailureRunId"] == run(r)["id"].as_str().unwrap_or("legacy"))
@@ -2522,6 +2319,7 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
             if r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done" {
                 return Err("WORKTREE_PENDING");
             }
+            let mut next = s.data.clone();
             media::remove(&mut next, id)?;
             next["rooms"]
                 .as_array_mut()
@@ -2607,7 +2405,7 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         }
         _ => return Err("UNKNOWN_ROUTE"),
     }
-    s.commit(next)?;
+    s.commit_room(id, draft)?;
     let mut output = view(s, id)?;
     if ack {
         return Ok(json!({"room":output,"summary":summary(s,room(s,id)?)}));
@@ -2714,23 +2512,21 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     } else if c.room.is_empty()
         || !matches!(
             (c.method, c.action),
-            (
-                "GET",
-                "" | "config" | "settings" | "memory" | "markdown-memory" | "external-sessions"
-            ) | (
-                "POST",
-                "config"
-                    | "settings"
-                    | "rename"
-                    | "reset-session"
-                    | "ack-failure"
-                    | "delete"
-                    | "adopt-session"
-                    | "memory"
-                    | "markdown-memory"
-                    | "rules"
-                    | "compact"
-            )
+            ("GET", "memory" | "markdown-memory" | "external-sessions")
+                | (
+                    "POST",
+                    "config"
+                        | "settings"
+                        | "rename"
+                        | "reset-session"
+                        | "ack-failure"
+                        | "delete"
+                        | "adopt-session"
+                        | "memory"
+                        | "markdown-memory"
+                        | "rules"
+                        | "compact"
+                )
         )
     {
         return None;
@@ -3109,12 +2905,34 @@ mod tests {
                 "r".to_string(),
                 crate::studio::Live {
                     stop,
-                    partial: "stream".into(),
                     streams: [(0, "stream".to_string())].into(),
                 },
             );
             let projected = view(&s, "r").unwrap();
             assert!(!projected.to_string().contains("secret-value"));
+            let first = Frame::read(&mut s, "r").unwrap();
+            assert_eq!(first.encode().unwrap().flatten(), projected.to_string());
+            s.active
+                .get_mut("r")
+                .unwrap()
+                .streams
+                .insert(0, "updated".into());
+            let second = Frame::read(&mut s, "r").unwrap();
+            assert!(first.same_history(&second));
+            assert_eq!(
+                serde_json::from_str::<Value>(&second.encode().unwrap().flatten()).unwrap(),
+                view(&s, "r").unwrap()
+            );
+            let mut next = s.data.clone();
+            next["rooms"][0]["messages"][0]["text"] = json!("changed");
+            s.commit(next).unwrap();
+            let third = Frame::read(&mut s, "r").unwrap();
+            assert!(!second.same_history(&third));
+            assert_eq!(
+                serde_json::from_str::<Value>(&third.encode().unwrap().flatten()).unwrap()["messages"]
+                    [0]["text"],
+                "changed"
+            );
             assert_eq!(projected["workspace"], json!(s.project));
             assert_eq!(projected["sessions"], json!({"claude":true,"codex":true}));
             assert_eq!(projected["fullAccess"], false);
@@ -3138,6 +2956,24 @@ mod tests {
                 .iter()
                 .any(|v| v["status"] == "running" && v["coordinator"] == "claude")
         );
+    }
+
+    #[test]
+    fn transcript_reuse_does_not_cache_edit_capabilities() {
+        let (_tmp, p) = fixture();
+        let entries = p.entries().unwrap();
+        let mut s = entries[1].app.lock().unwrap();
+        s.edits = true;
+        let body = json!({"name":"Test", "workspace":s.project});
+        let room = create(&mut s, &body).unwrap();
+        let id = room["id"].as_str().unwrap();
+        let first = Frame::read(&mut s, id).unwrap();
+        assert_eq!(first.current["nativeEditable"], true);
+        s.edits = false;
+        let second = Frame::read(&mut s, id).unwrap();
+        assert!(first.same_history(&second));
+        assert_eq!(second.current["nativeEditable"], false);
+        assert_eq!(second.current["effectiveRelatedWorkspaces"], json!([]));
     }
 
     #[test]
@@ -3649,14 +3485,7 @@ mod tests {
         assert_eq!(handle(&mut s, &c, None), Err("EDIT_DISABLED"));
         s.shared_rooms.clear();
         let (stop, _) = tokio::sync::watch::channel(false);
-        s.active.insert(
-            "r".into(),
-            crate::studio::Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
+        s.active.insert("r".into(), crate::studio::Live::new(stop));
         assert_eq!(view(&s, "r").unwrap()["nativeBrowserAvailable"], false);
         assert_eq!(handle(&mut s, &c, None), Err("BUSY"));
         s.active.remove("r");
@@ -4069,8 +3898,8 @@ mod tests {
     fn related_and_sibling_workspaces_enforce_home_and_parent_boundaries() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        let ws_group = home.join("beatoz");
-        let primary = ws_group.join("beatoz-cpg");
+        let ws_group = home.join("example-team");
+        let primary = ws_group.join("primary-app");
         let sibling_git = ws_group.join("sibling-infra");
         let sibling_plain = ws_group.join("notes-only");
         let sibling_hidden = ws_group.join(".hidden-repo");

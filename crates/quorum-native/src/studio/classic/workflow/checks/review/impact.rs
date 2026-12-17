@@ -2,7 +2,7 @@
 //! verification command or generate evidence from a recommendation.
 use super::*;
 use crate::studio::classic::{devtools, project_read};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -422,8 +422,7 @@ fn directory(name: &str) -> &str {
     name.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-// Edges run from a dependency to its consumers. Walk separately for each
-// changed file so an unrelated edit cannot hide behind another file's tests.
+// Edges run from a dependency to its consumers.
 #[derive(Default)]
 struct Graph {
     consumers: BTreeMap<String, BTreeSet<String>>,
@@ -447,34 +446,55 @@ impl Graph {
 
     fn affected(&self, edits: &[String]) -> Result<(Vec<String>, usize)> {
         let mut matched = 0;
-        let mut visits = 0;
+        let mut visits = edits.len();
         let mut ranked = BTreeMap::<&str, usize>::new();
-        for edit in edits {
-            let mut queue = VecDeque::from([(edit.as_str(), 0)]);
-            let mut seen = BTreeSet::new();
-            let mut found = false;
-            while let Some((name, distance)) = queue.pop_front() {
-                visits += 1;
-                if visits > 500_000 {
-                    return Err(LIMIT);
-                }
-                if !seen.insert(name) {
-                    continue;
-                }
-                for test in self.tests.get(name).into_iter().flatten() {
-                    found = true;
-                    let best = ranked.entry(test).or_insert(distance);
-                    *best = (*best).min(distance);
-                }
-                for next in self.consumers.get(name).into_iter().flatten() {
-                    queue.push_back((next, distance + 1));
-                }
+        // One bit per edit, including files in the same Go package. Merge
+        // overlapping walks at each distance without crediting unrelated edits.
+        for group in edits.chunks(u64::BITS as usize) {
+            let mut frontier = BTreeMap::<&str, u64>::new();
+            for (bit, name) in group.iter().enumerate() {
+                *frontier.entry(name).or_default() |= 1 << bit;
             }
-            matched += usize::from(found);
+            let mut seen = BTreeMap::<&str, u64>::new();
+            let mut found = 0u64;
+            let mut distance = 0;
+            while !frontier.is_empty() {
+                let mut next = BTreeMap::<&str, u64>::new();
+                for (name, origins) in frontier {
+                    let visited = seen.entry(name).or_default();
+                    let fresh = origins & !*visited;
+                    if fresh == 0 {
+                        continue;
+                    }
+                    *visited |= fresh;
+                    for test in self.tests.get(name).into_iter().flatten() {
+                        found |= fresh;
+                        let best = ranked.entry(test).or_insert(distance);
+                        *best = (*best).min(distance);
+                    }
+                    if let Some(consumers) = self.consumers.get(name) {
+                        // Charge each original edge traversal, even cycle
+                        // edges and duplicates that the next layer coalesces.
+                        visits += consumers.len() * fresh.count_ones() as usize;
+                        if visits > 500_000 {
+                            return Err(LIMIT);
+                        }
+                        for consumer in consumers {
+                            *next.entry(consumer).or_default() |= fresh;
+                        }
+                    }
+                }
+                frontier = next;
+                distance += 1;
+            }
+            matched += found.count_ones() as usize;
         }
-        let mut tests: Vec<_> = ranked.keys().map(|p| p.to_string()).collect();
-        tests.sort_by_key(|p| ranked[p.as_str()]);
-        Ok((tests, matched))
+        let mut tests: Vec<_> = ranked.into_iter().collect();
+        tests.sort_by_key(|&(_, distance)| distance);
+        Ok((
+            tests.into_iter().map(|(p, _)| p.to_owned()).collect(),
+            matched,
+        ))
     }
 }
 

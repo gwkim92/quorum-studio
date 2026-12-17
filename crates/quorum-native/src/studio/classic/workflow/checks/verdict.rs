@@ -25,6 +25,46 @@ struct Finding {
     evidence: String,
 }
 
+impl Review {
+    // An evidence correction cannot re-run other failed commands. Use the
+    // frozen report for those failures, even if the reviewer paraphrased
+    // them. Only a live, unchanged checkout and the same explicit FIX may
+    // do this. Never fill in statuses or promote a BLOCKED report.
+    fn retain_failed_commands(&mut self, prior: Review, proofs: &ProofView) {
+        if self.verdict != "FIX" || prior.verdict != "FIX" {
+            return;
+        }
+        let mut retained = false;
+        for old in prior.checks {
+            if old.status != "failed"
+                || old.basis != Some(Basis::Command)
+                || !proofs.failed(&old.id)
+            {
+                continue;
+            }
+            if let Some(now) = self
+                .checks
+                .iter_mut()
+                .find(|c| c.id == old.id && c.status == old.status && c.basis == old.basis)
+            {
+                *now = old;
+                retained = true;
+            }
+        }
+        if retained {
+            for finding in prior.findings {
+                if !self
+                    .findings
+                    .iter()
+                    .any(|f| f.scope == finding.scope && f.evidence == finding.evidence)
+                {
+                    self.findings.push(finding);
+                }
+            }
+        }
+    }
+}
+
 // A file or design inspection is the reviewer's own assessment. An executed
 // check is a claim about a host event and needs a matching live receipt.
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -457,7 +497,7 @@ pub(crate) fn verified_outcome(
         }
     }
     // Deserialize directly to reject duplicate and unknown fields.
-    let Some(report) =
+    let Some(mut report) =
         reply::extract_review_json(text).and_then(|raw| serde_json::from_str(raw).ok())
     else {
         return ReviewOutcome::Invalid;
@@ -504,15 +544,15 @@ pub(crate) fn verified_outcome(
                         if check["status"] == "failed" {
                             check["basis"] == "command"
                                 && rows(required).contains(&check["id"])
-                                && check["id"].as_str().is_some_and(|id| {
-                                    proofs.failed_recheck(id, &correction["pending"])
-                                })
+                                && check["id"]
+                                    .as_str()
+                                    .is_some_and(|id| proofs.failed_recheck(id, correction))
                         } else {
                             check["status"] == "passed" || rows(required).contains(&check["id"])
                         }
                     }) =>
             {
-                detail["observedProgress"] = proofs.observed_progress();
+                detail["observedProgress"] = proofs.corrected_progress(correction);
                 outcome
             }
             _ => ReviewOutcome::Blocked,
@@ -529,6 +569,7 @@ pub(crate) fn verified_outcome(
         if key.is_none() || key != correction["revision"].as_str() {
             return ReviewOutcome::Blocked;
         }
+        report.retain_failed_commands(prior, proofs);
     }
     let mut outcome = spec.evaluate(
         report,
@@ -564,6 +605,16 @@ pub(crate) fn verified_outcome(
             }
         }
         if let ReviewOutcome::Fix(updated) | ReviewOutcome::Partial(updated) = &outcome {
+            // A targeted command retry cannot inspect a new defect. In
+            // particular a denied command plus a new finding is no reason
+            // to let a formerly clean review initiate a write.
+            if retry
+                && rows(&updated["findings"])
+                    .iter()
+                    .any(|finding| !rows(&previous["findings"]).contains(finding))
+            {
+                return ReviewOutcome::Blocked;
+            }
             if rows(&previous["findings"])
                 .iter()
                 .any(|finding| !rows(&updated["findings"]).contains(finding))
@@ -586,7 +637,7 @@ pub(crate) fn verified_outcome(
                     && rows(&correction["checkIds"]).contains(&check["id"])
                     && check["id"]
                         .as_str()
-                        .is_some_and(|id| proofs.failed_recheck(id, &correction["pending"]))
+                        .is_some_and(|id| proofs.failed_recheck(id, correction))
                 {
                     continue;
                 }
@@ -601,21 +652,11 @@ pub(crate) fn verified_outcome(
     }
 
     if let ReviewOutcome::Fix(detail) | ReviewOutcome::Partial(detail) = &mut outcome {
-        let mut snapshot = proofs.observed_progress();
-        if retry && proofs.active && !rows(&correction["failures"]).is_empty() {
-            // Frozen failed suites are not run again while correcting the
-            // unrelated claim. Their observations belong to this review.
-            let mut by_scope = std::collections::BTreeMap::new();
-            for item in rows(&correction["observedProgress"])
-                .iter()
-                .chain(rows(&snapshot))
-            {
-                if let Some(key) = item["scope"].as_str() {
-                    by_scope.insert(key, item);
-                }
-            }
-            snapshot = json!(by_scope.into_values().collect::<Vec<_>>());
-        }
+        let snapshot = if retry {
+            proofs.corrected_progress(correction)
+        } else {
+            proofs.observed_progress()
+        };
         if !rows(&snapshot).is_empty() {
             detail["observedProgress"] = snapshot;
         }

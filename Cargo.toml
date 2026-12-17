@@ -8,6 +8,12 @@ edition = "2024"
 rust-version = "1.86"
 license = "MIT"
 
+# Tests inherit this profile. Keep locations in backtraces without retaining
+# incremental object graphs for every crate and test binary in each checkout.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 [workspace.dependencies]
 quorum-wire = { path = "crates/quorum-wire" }
 quorum-store = { path = "crates/quorum-store" }

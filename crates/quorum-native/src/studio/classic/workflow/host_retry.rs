@@ -438,14 +438,8 @@ mod tests {
             let opts = options(&r, &run["steps"][0], &s.project, true);
             assert!(opts.host_access && opts.isolate_gh && !opts.persist);
             s.data["rooms"] = json!([r]);
-            s.active.insert(
-                "r".into(),
-                Live {
-                    stop: tokio::sync::watch::channel(false).0,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
+            s.active
+                .insert("r".into(), Live::new(tokio::sync::watch::channel(false).0));
             s.project.clone()
         };
         let local = Local::open(&app, "r", 0, &project, &run, true)
@@ -499,14 +493,8 @@ mod tests {
             bind_settings(&r, &mut run, &s.project, false, false).unwrap();
             r["nativeRun"] = run.clone();
             s.data["rooms"] = json!([r]);
-            s.active.insert(
-                "r".into(),
-                Live {
-                    stop: tokio::sync::watch::channel(false).0,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
+            s.active
+                .insert("r".into(), Live::new(tokio::sync::watch::channel(false).0));
             s.project.clone()
         };
         let local = Local::open(&app, "r", 0, &project, &run, true)

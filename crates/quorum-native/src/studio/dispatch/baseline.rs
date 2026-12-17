@@ -331,14 +331,7 @@ mod tests {
             let mut s = app.lock().unwrap();
             s.data["rooms"] = json!([{"id":"room","name":"room","workspace":main,"messages":[],
                 "tasks":[],"nativeRun":run,"nativeClassicAccess":grant}]);
-            s.active.insert(
-                "room".to_owned(),
-                Live {
-                    stop: stop.clone(),
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
+            s.active.insert("room".to_owned(), Live::new(stop.clone()));
         }
         let command = "node --test sample.mjs".to_owned();
         let requests = [

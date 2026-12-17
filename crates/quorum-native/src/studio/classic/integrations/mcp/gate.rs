@@ -234,7 +234,7 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
         if s.tool_access.grants.len() == n {
             return Err("APPROVAL_EXPIRED");
         }
-        s.revision += 1;
+        s.changed();
         return rooms::view(&s, c.room);
     }
     let allow = b["allow"].as_bool().ok_or("INVALID_INPUT")?;
@@ -283,7 +283,7 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
         return Err("CUSTOM_LIMIT");
     }
     let p = s.tool_access.pending.remove(pos);
-    s.revision += 1;
+    s.changed();
     p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
     if remember && !capability {
         s.tool_access
@@ -314,7 +314,7 @@ impl Drop for Waiting {
             let n = s.tool_access.pending.len();
             s.tool_access.pending.retain(|p| p.id != self.1);
             if n != s.tool_access.pending.len() {
-                s.revision += 1;
+                s.changed();
             }
         }
     }
@@ -554,7 +554,7 @@ impl Gate {
         if let Some(live) = s.active.get_mut(&self.room) {
             live.streams.entry(self.index).or_default();
         }
-        s.revision += 1;
+        s.changed();
     }
 
     pub(crate) async fn capability(&self, key: &str, why: &str) -> Result<bool> {
@@ -713,7 +713,7 @@ impl Gate {
                 request,
                 sender,
             });
-            s.revision += 1;
+            s.changed();
         }
         let _wait = Waiting(self.shared.clone(), id);
         let response = timeout(Duration::from_secs(600), receiver).await;
@@ -784,14 +784,7 @@ mod tests {
                     }
                 }]);
                 let (stop, _) = watch::channel(false);
-                s.active.insert(
-                    "room".into(),
-                    Live {
-                        stop,
-                        partial: String::new(),
-                        streams: Default::default(),
-                    },
-                );
+                s.active.insert("room".into(), Live::new(stop));
             }
 
             Self::open(shared, "room", 0, &primary, write)

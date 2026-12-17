@@ -134,14 +134,14 @@ impl Scope {
         } else {
             "현재 권한으로 진행할 다른 방법을 확인하고 있습니다."
         };
-        partial(t.shared, t.id, t.index, progress);
+        output::partial(t.shared, t.id, t.index, progress);
         let result = tokio::select! {
             biased;
             _ = stop.changed() => Err("STOPPED"),
             answer = &mut call => Ok(answer),
             _ = tokio::time::sleep(timeout) => Err("TIMEOUT"),
         };
-        partial(t.shared, t.id, t.index, "");
+        output::partial(t.shared, t.id, t.index, "");
         match result {
             Ok(answer) => answer,
             Err(reason) => {

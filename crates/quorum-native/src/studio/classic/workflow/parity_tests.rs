@@ -1495,6 +1495,8 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
     {
         let mut s = app.lock().unwrap();
         let mut r = room_fixture();
+        r["nativeRun"]["steps"][1]["reviewStats"] = json!({"failed":1});
+        r["nativeRun"]["steps"][1]["pendingCheckIds"] = json!(["t1"]);
         let body = json!({"text": "검증만 다시 돌려줘", "mode": "auto"});
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
@@ -1532,6 +1534,8 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert_eq!(resumed["batch"], "batch-wt");
         assert_eq!(resumed["steps"][0]["status"], "done");
         assert_eq!(resumed["steps"][1]["status"], "waiting");
+        assert!(resumed["steps"][1]["reviewStats"].is_null());
+        assert_eq!(resumed["steps"][1]["pendingCheckIds"], json!(["t1"]));
         assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
         assert!(resumed["retryScope"].is_null());
     }
@@ -1589,6 +1593,191 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert_eq!(resumed["steps"][2]["dependsOn"], json!(["t1", "fix-t1"]));
         assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
         assert!(resumed["appendWorktreeSteps"].is_null());
+    }
+
+    // A blocked peer must neither stall the new writer nor disappear
+    // from the final gate. A completed peer keeps its original result.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = room_fixture();
+        let steps = array(&mut r["nativeRun"]["steps"]).unwrap();
+        steps[0]["projectRevision"] = json!(0);
+        steps.insert(
+            1,
+            json!({"stepId":"passed","agent":"claude","role":"review",
+            "write":false,"status":"done","dependsOn":["t1"],"reviewAccepted":true,"projectRevision":0}),
+        );
+        steps.insert(2, json!({"stepId":"peer","taskId":"peer","agent":"anti","role":"review",
+            "write":false,"approvalStep":true,"status":"failed","error":"REVIEW_BLOCKED",
+            "dependsOn":["t1"],"pendingVerification":[{"check":"t1","command":"npm test"}],
+            "reviewCorrection":{"runId":"run-old"},"reviewAccepted":false,
+            "reviewStats":{"failed":1},"reviewStop":"blocked","browserProof":{"status":"observed"}}));
+        steps[3]["status"] = json!("waiting");
+        steps[3]["dependsOn"] = json!(["t1", "passed", "peer"]);
+        let original = steps.clone();
+        array(&mut r["tasks"])
+            .unwrap()
+            .push(json!({"id":"peer","stepId":"peer",
+            "workflowId":"batch-wt","agent":"anti","phase":"verify","status":"unverified",
+            "title":"Peer","messages":[]}));
+        let body = json!({"text":"Repair the reviewed issue","mode":"auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        n["id"] = json!("new");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default","anti":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+        let proposal = json!({"action":"work","write":true,"tasks":[{
+            "stepId":"fix","agent":"codex","phase":"implement","scope":"workspace",
+            "title":"Fix","instruction":"Repair the reviewed issue","dependsOn":[]
+        }]})
+        .to_string();
+        s.data["rooms"][0]["enabledAgents"] = json!(["codex", "claude"]);
+        assert_eq!(
+            automatic_turn::commit_decision(&mut s, "r", 0, &proposal, None),
+            Err("INVALID_AGENTS")
+        );
+        s.data["rooms"][0]["enabledAgents"] = json!(["codex", "claude", "anti"]);
+        let prior = &mut s.data["rooms"][0]["nativeRun"]["pendingWorktreeRun"];
+        prior["steps"][2]["dependsOn"] = json!(["t2"]);
+        assert_eq!(
+            automatic_turn::commit_decision(&mut s, "r", 0, &proposal, None),
+            Err("INVALID_PLAN")
+        );
+        assert_eq!(rows(&s.data["rooms"][0]["tasks"]).len(), 3);
+        s.data["rooms"][0]["nativeRun"]["pendingWorktreeRun"]["steps"] = json!(original);
+        automatic_turn::commit_decision(&mut s, "r", 0, &proposal, None).unwrap();
+        let mut resumed = rows(&s.data["rooms"][0]["nativeRun"]["steps"]).to_vec();
+        assert_eq!(resumed[..2], original[..2]);
+        assert_eq!(resumed[2]["stepId"], "fix");
+        assert_eq!(coordinator::ready(&resumed).unwrap().first(), Some(&2));
+        let peer = &resumed[3];
+        assert_eq!(peer["stepId"], "peer");
+        assert_eq!(peer["status"], "waiting");
+        assert_eq!(peer["dependsOn"], original[2]["dependsOn"]);
+        assert_eq!(
+            peer["pendingVerification"],
+            original[2]["pendingVerification"]
+        );
+        for key in [
+            "error",
+            "reviewCorrection",
+            "reviewAccepted",
+            "reviewStats",
+            "reviewStop",
+            "browserProof",
+        ] {
+            assert!(peer[key].is_null(), "{key}");
+        }
+        resumed[2]["status"] = json!("done");
+        assert_eq!(coordinator::ready(&resumed).unwrap(), vec![3]);
+        resumed[3]["status"] = json!("done");
+        assert_eq!(coordinator::ready(&resumed).unwrap(), vec![4]);
+    }
+}
+
+#[test]
+fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
+    let data = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let app = Studio::open(data.path(), project_dir.path(), true, None).unwrap();
+    let mut s = app.lock().unwrap();
+    let project = s.project();
+    let r = json!({
+        "id":"r","name":"r","workspace":project,"coordinator":"codex","enabledAgents":["codex","claude"],
+        "messages":[{"runId":"old","text":"Review failed","failure":{"retryable":true}},
+                    {"runId":"other","text":"Earlier request","failure":{"retryable":true}}],
+        "tasks":[{"id":"task","stepId":"edit","workflowId":"b","agent":"codex","phase":"implement","status":"done","messages":[]}],
+        "nativeRun":{"id":"old","batch":"b","classic":true,"automatic":true,"mode":"work","text":"Original",
+            "write":true,"requiresEdit":true,"isolated":true,"worktree":{"id":"b","path":data.path().join("b")},
+            "pool":["codex","claude"],"coordinator":"codex","status":"failed","error":"REVIEW_BLOCKED",
+            "steps":[{"stepId":"edit","role":"work","agent":"codex","write":true,"taskId":"task","status":"done","dependsOn":[]},
+                     {"stepId":"final-review","role":"review","agent":"claude","write":false,"status":"failed",
+                      "error":"REVIEW_BLOCKED","dependsOn":["edit"],"pendingCheckIds":["edit"]}]}
+    });
+    let arm = |r: &Value, edits: bool| {
+        let body = json!({"text":"Continue with the review","mode":"auto"});
+        let mut n = prepare(r, &body, edits, &project).unwrap();
+        automatic_turn::arm(r, &mut n, &body, edits, &project).unwrap();
+        n
+    };
+    assert_eq!(
+        automatic_turn::offered(&arm(&r, false)),
+        vec!["answer", "ask"]
+    );
+    for (pointer, value) in [
+        ("/nativeRun/steps/1/write", json!(true)),
+        ("/nativeRun/steps/1/stepId", json!("edit")),
+        ("/nativeRun/steps/0/status", json!("waiting")),
+        ("/nativeRun/worktree/id", json!("other")),
+        ("/tasks/0/id", json!("final-review")),
+        ("/enabledAgents", json!(["codex"])),
+    ] {
+        let mut invalid = r.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let n = arm(&invalid, true);
+        assert!(
+            !rows(&n["resumable"])
+                .iter()
+                .any(|t| t["hostReview"] == true),
+            "{pointer}"
+        );
+        assert!(!automatic_turn::offered(&n).contains(&"work"), "{pointer}");
+    }
+    let recheck = json!({"action":"resume","taskId":"final-review","write":false}).to_string();
+    let fix = json!({"action":"work","write":true,"tasks":[{
+        "stepId":"fix","agent":"codex","phase":"implement","scope":"workspace",
+        "title":"Fix","instruction":"Repair the reviewed issue","dependsOn":[]
+    }]})
+    .to_string();
+    for (proposal, verify_only) in [(&recheck, true), (&fix, false)] {
+        let mut n = arm(&r, true);
+        assert_eq!(
+            automatic_turn::offered(&n),
+            vec!["answer", "ask", "resume", "work"]
+        );
+        assert_eq!(n["resumable"][0]["id"], "final-review");
+        assert_eq!(n["resumable"][0]["canEdit"], false);
+        n["status"] = json!("running");
+        n["id"] = json!("new");
+        s.data["rooms"] = json!([r]);
+        n["projectRevision"] =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"] = n.clone();
+        s.data["rooms"][0]["nativeRun"]["pendingWorktreeRun"]["steps"][1]["write"] = json!(true);
+        assert_eq!(
+            automatic_turn::commit_decision(&mut s, "r", 0, proposal, None),
+            Err("STALE_RUN")
+        );
+        s.data["rooms"][0]["nativeRun"] = n;
+        let illegal = json!({"action":"resume","taskId":"final-review","write":true}).to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &illegal, None).unwrap();
+        assert_eq!(s.data["rooms"][0]["nativeRun"]["decisionRetry"], INVALID);
+        automatic_turn::commit_decision(&mut s, "r", 0, proposal, None).unwrap();
+        let room = &s.data["rooms"][0];
+        let run = &room["nativeRun"];
+        assert_eq!(run["verifyOnly"], verify_only);
+        assert_eq!(run["worktree"], r["nativeRun"]["worktree"]);
+        assert_eq!(run["steps"][0]["status"], "done");
+        assert_eq!(rows(&room["tasks"]).len(), if verify_only { 1 } else { 2 });
+        let review = rows(&run["steps"]).last().unwrap();
+        assert_eq!(review["stepId"], "final-review");
+        assert_eq!(review["status"], "waiting");
+        assert!(review["taskId"].is_null());
+        assert_eq!(review["pendingCheckIds"], json!(["edit"]));
+        assert_eq!(room["messages"][0]["failure"]["retryable"], false);
+        assert_eq!(room["messages"][1]["failure"]["retryable"], true);
+        if verify_only {
+            assert_eq!(rows(&run["steps"]).len(), 2);
+            assert_eq!(review["instruction"], "Continue with the review");
+        } else {
+            assert_eq!(run["steps"][1]["stepId"], "fix");
+            assert_eq!(review["dependsOn"], json!(["edit", "fix"]));
+        }
     }
 }
 

@@ -591,7 +591,7 @@ mod tests {
             scope.permits(&json!({"kind":"edit","rawInput":{"path":primary.join("src/a.ts")}}))
         );
         assert!(
-            scope.permits(&json!({"kind":"edit","rawInput":{"path":sibling.join("envs/ckyc.tf")}}))
+            scope.permits(&json!({"kind":"edit","rawInput":{"path":sibling.join("envs/main.tf")}}))
         );
         assert!(
             !scope.permits(&json!({"kind":"edit","rawInput":{"path":sibling.join(".git/config")}}))

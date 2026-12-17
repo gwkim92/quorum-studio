@@ -315,14 +315,8 @@ mod tests {
             s.data["rooms"] = json!([{"id":"one","workspace":project,"nativeRun":run,
                 "nativeClassicAccess":{"workspace":project,"allowTestShell":true,"fullAccess":false},
                 "nativeClassicRelated":{"roomId":"one","workspace":project,"paths":[linked],"allowSiblingRepos":false}}]);
-            s.active.insert(
-                "one".to_owned(),
-                Live {
-                    stop: watch::channel(false).0,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
+            s.active
+                .insert("one".to_owned(), Live::new(watch::channel(false).0));
         }
         let local = Local::open(&app, "one", 0, &project, &run, false)
             .unwrap()

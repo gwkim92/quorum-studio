@@ -22,11 +22,7 @@ fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Va
         {"id":"two","name":"two","workspace":project,"messages":[],"tasks":[]}]);
     s.active.insert(
         "one".to_owned(),
-        Live {
-            stop: tokio::sync::watch::channel(false).0,
-            partial: String::new(),
-            streams: Default::default(),
-        },
+        Live::new(tokio::sync::watch::channel(false).0),
     );
     drop(s);
     (tmp, app, project, run)

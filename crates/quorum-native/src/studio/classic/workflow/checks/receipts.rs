@@ -117,6 +117,9 @@ impl Target {
 struct Receipt {
     id: String,
     suite: Suite,
+    // Same execution's name-only fingerprint, for older checkpoints.
+    // Never reconstruct this from a previously issued receipt or a count.
+    labels: Option<String>,
     recovered: bool,
     discharged: bool,
     // Scoped to one invocation. No stdout, secrets, or prior-run IDs.
@@ -228,6 +231,11 @@ impl ProofView {
         self.progress.snapshot(self)
     }
 
+    pub(super) fn corrected_progress(&self, correction: &Value) -> Value {
+        self.progress
+            .corrected(self, &correction["observedProgress"])
+    }
+
     pub(super) fn save_bindings(&self, detail: &mut Value) {
         if self.active && !self.invalid && detail["issue"] == "insufficient_evidence" {
             // Preserve only independently observed failures, never live
@@ -263,7 +271,16 @@ impl ProofView {
                 .collect();
             if !failed.is_empty() {
                 detail["failures"] = json!(failed);
-                detail["observedProgress"] = self.observed_progress();
+            }
+        }
+        if matches!(
+            detail["issue"].as_str(),
+            Some("recheck" | "insufficient_evidence")
+        ) && detail["revision"].is_string()
+        {
+            let frozen = self.progress.excluding(self, rows(&detail["checkIds"]));
+            if !rows(&frozen).is_empty() {
+                detail["observedProgress"] = frozen;
             }
         }
         if !self.primary.files.is_empty() {
@@ -390,17 +407,55 @@ impl ProofView {
                 .any(|s| s.check == check && self.current(s))
     }
 
-    pub(super) fn failed_recheck(&self, check: &str, pending: &Value) -> bool {
+    // Older repairs did not retain per-case progress. A newly completed,
+    // named suite on a different revision can establish a recovery for
+    // that same check. A count, a cached pass or a missing row cannot.
+    pub(crate) fn recovered_suite(&self, prior: &Value) -> bool {
+        let Ok(old) = serde_json::from_value::<Suite>(prior.clone()) else {
+            return false;
+        };
+        self.active
+            && !self.missing(&old.check)
+            && !self.failed(&old.check)
+            && !old.names.is_empty()
+            && !old.names.starts_with("total:")
+            && old.revision.len() == 64
+            && old.revision.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.receipts.iter().any(|r| {
+                r.suite.same_command(&old)
+                    && r.suite.revision != old.revision
+                    && self.current(&r.suite)
+                    && self.progress.has_complete(&r.suite)
+                    && (r.suite.names == old.names || r.labels.as_deref() == Some(&old.names))
+            })
+    }
+
+    pub(super) fn failed_recheck(&self, check: &str, correction: &Value) -> bool {
+        let Some(plan) = correction["pending"].as_array() else {
+            return false;
+        };
+        // An omitted receipt may have no command to pin. Only that correction
+        // can use a newly observed failure, never another check's reserved suite.
+        let unpinned = correction["issue"] == "insufficient_evidence"
+            && !plan.iter().any(|row| row["check"] == check);
         self.active
             && !self.invalid
             && self.failures.iter().any(|suite| {
-                suite.check == check
-                    && self.current(suite)
-                    && rows(pending).iter().any(|row| {
-                        row["check"] == check
-                            && row["command"] == suite.command
-                            && row["cwd"].as_str().unwrap_or_default() == suite.cwd
-                    })
+                if suite.check != check || !self.current(suite) {
+                    return false;
+                }
+                let matches = |row: &Value| {
+                    row["command"] == suite.command
+                        && row["cwd"].as_str().unwrap_or_default() == suite.cwd
+                };
+                if unpinned {
+                    self.pending.contains(suite)
+                        && crate::terminal::review_check(&suite.command)
+                        && !crate::terminal::requests_inventory(&suite.command)
+                        && !plan.iter().any(matches)
+                } else {
+                    plan.iter().any(|row| row["check"] == check && matches(row))
+                }
             })
     }
 
@@ -460,6 +515,33 @@ impl ProofView {
 }
 
 impl ReviewProofs {
+    fn can_record_failure(
+        &self,
+        suite: &Suite,
+        report: &Value,
+        result: &Value,
+        failed: Option<u64>,
+    ) -> bool {
+        // A command introduced by the correction has no prior execution to
+        // compare with. A test runner exiting before it reported any failing
+        // case cannot turn the missing evidence into a new write request.
+        let unpinned = self
+            .correction
+            .as_ref()
+            .is_some_and(|plan| !plan.iter().any(|old| old.check == suite.check));
+        if !unpinned {
+            return true;
+        }
+        if crate::terminal::review_test(&suite.command) {
+            matches!(
+                report["format"].as_str(),
+                Some("tap" | "go" | "node-events" | "libtest" | "summary")
+            ) && failed.is_some_and(|n| n > 0)
+        } else {
+            report["format"] == "command" && result["truncated"] == false
+        }
+    }
+
     pub(crate) fn new(run: &Value, step: &Value) -> Self {
         let mut ids: Vec<_> = review_ids(run, step)
             .into_iter()
@@ -832,7 +914,10 @@ impl ReviewProofs {
                     .any(|s| matches(s) && !s.names.is_empty()));
         view.receipts.retain(|r| !r.suite.same_command(&suite));
         view.failures.retain(|s| !s.same_command(&suite));
-        if failed_execution && view.failures.len() < 64 {
+        if failed_execution
+            && view.failures.len() < 64
+            && self.can_record_failure(&suite, &report, result, failed)
+        {
             view.failures.push(suite.clone());
         }
         let reusable = complete
@@ -860,6 +945,7 @@ impl ReviewProofs {
                 view.receipts.push(Receipt {
                     id: id.clone(),
                     suite,
+                    labels: named.then_some(labels),
                     recovered,
                     discharged,
                     completed: None,

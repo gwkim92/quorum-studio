@@ -1,0 +1,241 @@
+//! Interpret protocol replies first. Regular output, session ownership and
+//! review decisions share a single room transaction.
+use super::*;
+use std::time::{Duration, Instant};
+
+pub(super) struct Completion<'a> {
+    pub answer: agent::Answer,
+    pub reports: local::Reports,
+    pub browser_review: Option<crate::browser::Review>,
+    pub root: &'a Path,
+    pub impact: Value,
+    pub session_binding: Option<workflow::Binding>,
+    pub resolution: Option<conflict::Resolution>,
+    pub started: Instant,
+    pub elapsed: Duration,
+}
+
+impl Attempt<'_> {
+    fn finish_plan(&self, result: &str, usage: Option<Value>, elapsed: Duration) -> Result<()> {
+        let Self {
+            run, index, step, ..
+        } = *self;
+        if run["classic"] == true && workflow::plan_question(result) {
+            return update(self.shared, self.id, |room| {
+                workflow::ask_plan(room, index, result, usage)
+            });
+        }
+        let mut decision = coordinator::decide(result, &pool(run)?, self.plan_writes())?;
+        update(self.shared, self.id, |room| {
+            if !decision.fallback
+                && missing_implementation(&room["nativeRun"], index, &decision.steps)
+            {
+                routing::observe(room, index, false, elapsed, usage.as_ref());
+                return reconcile_plan(room, index, usage);
+            }
+            if !decision.fallback
+                && !workflow::requirements::admit_plan(
+                    &mut room["nativeRun"],
+                    index,
+                    result,
+                    &mut decision.steps,
+                )?
+            {
+                routing::observe(room, index, false, elapsed, usage.as_ref());
+                return Ok(());
+            }
+            routing::assign(room, &mut decision.steps);
+            routing::observe(room, index, !decision.fallback, elapsed, usage.as_ref());
+            let mut msg = message(self.agent, &decision.summary);
+            if run["classic"] == true {
+                msg["runId"] = run["id"].clone();
+                msg["coordinator"] = json!(true);
+            }
+            if !self.remote {
+                msg["trace"] = room["nativeRun"]["steps"][index]["trace"].clone();
+            }
+            msg["nativeBatch"] = run["batch"].clone();
+            msg["nativeStep"] = step["stepId"].clone();
+            if let Some(stats) = usage {
+                msg["nativeUsage"] = stats.clone();
+                room["nativeRun"]["steps"][index]["usage"] = stats;
+            }
+            room["messages"]
+                .as_array_mut()
+                .ok_or("INVALID_STORE")?
+                .push(msg);
+            let run = &mut room["nativeRun"];
+            run["steps"][index]["status"] = json!("done");
+            run["fallback"] = json!(decision.fallback);
+            workflow::planned(room, decision.steps)
+        })
+    }
+
+    fn output_message(&self, root: &Path, result: &str) -> Value {
+        let Self { run, step, .. } = *self;
+        let collect_media =
+            !self.remote && run["demo"] != true && !workflow::protocol_step(run, step);
+        let (files, missing) = if collect_media {
+            media::collect(root, self.project, result)
+        } else {
+            (Vec::new(), false)
+        };
+        let mut output = message(self.agent, result);
+        output["nativeStep"] = step["stepId"].clone();
+        output["nativeMedia"] = json!(files);
+        output["mediaMissing"] = json!(missing);
+
+        if collect_media && run["classic"] == true {
+            classic::media::archive(
+                root,
+                self.project,
+                self.id,
+                run["id"].as_str().unwrap_or_default(),
+                &mut output,
+            );
+        }
+        if self.remote {
+            output["remoteResult"] = json!(true);
+        }
+
+        output
+    }
+
+    pub(super) async fn finish_output(
+        &self,
+        completion: Completion<'_>,
+        peer_repair: Option<&mut Option<workflow::ReviewOutcome>>,
+    ) -> Result<()> {
+        let Self {
+            run,
+            index,
+            step,
+            id,
+            ..
+        } = *self;
+        let Completion {
+            answer,
+            reports,
+            browser_review,
+            root,
+            impact,
+            session_binding,
+            resolution,
+            started,
+            elapsed,
+        } = completion;
+        let agent::Answer {
+            text: result,
+            usage,
+            session,
+        } = answer;
+        let result = reports.finish(result, |brief| {
+            update(self.shared, id, |room| {
+                if room["nativeRun"]["id"] != run["id"]
+                    || room["nativeRun"]["steps"][index]["status"] != "running"
+                {
+                    return Err("STALE_RUN");
+                }
+                local::apply_brief(room, brief)
+            })
+        })?;
+        if result.trim().is_empty() {
+            return Err("INVALID_RESPONSE");
+        }
+        let direct = self
+            .allow_answer()
+            .then(|| coordinator::direct_answer(&result))
+            .flatten();
+        if self.planning && direct.is_none() {
+            return self.finish_plan(&result, usage, elapsed);
+        }
+        if run["classic"] == true && self.phase == "steer" {
+            return update(self.shared, id, |room| {
+                workflow::steer_decision(room, index, &result, usage)
+            });
+        }
+        if run["classic"] == true && self.phase == "decide" {
+            let mut s = self.shared.lock().map_err(|_| "STATE")?;
+            return workflow::commit_decision(&mut s, id, index, &result, usage);
+        }
+        let result = direct.as_deref().unwrap_or(&result);
+
+        let mut output = self.output_message(root, result);
+        let evidence = if self.review {
+            Some(
+                self.verify(&reports, browser_review.as_ref(), result)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let outcome = evidence.as_ref().and_then(review::Evidence::verdict);
+        if let Some(decision) = outcome {
+            output["nativeReview"] = json!(decision == "PASS");
+        }
+        update(self.shared, id, |room| {
+            routing::observe(
+                room,
+                index,
+                !self.review || outcome.is_some(),
+                elapsed,
+                usage.as_ref(),
+            );
+
+            let reviewed = evidence
+                .map(|evidence| evidence.record(room, self, impact, started, usage.as_ref()))
+                .transpose()?;
+            if let Some(stats) = usage {
+                output["nativeUsage"] = stats.clone();
+                room["nativeRun"]["steps"][index]["usage"] = stats;
+            }
+            if let (None, Some(binding), Some(id)) = (self.resumed, session_binding, session) {
+                binding.save(room, step, id)?;
+            }
+            interrupted::discard(room, index);
+            if !self.remote {
+                output["trace"] = room["nativeRun"]["steps"][index]["trace"].clone();
+            }
+            if direct.is_some() {
+                let answer = &mut room["nativeRun"]["steps"][index];
+                answer["role"] = json!("work");
+                answer["stepId"] = json!("answer");
+                answer["title"] = json!("답변");
+                output["nativeStep"] = json!("answer");
+            }
+            workflow::record_output(room, index, output)?;
+            if let Some(resolution) = resolution {
+                resolution.record(room, index, result)?;
+            }
+            if let Some(reason) = workflow::result_error(room, index) {
+                return Ok(Err(reason));
+            }
+
+            if let Some((report, proofs)) = reviewed.filter(|_| outcome != Some("PASS")) {
+                if let Some(slot) = peer_repair.filter(|_| outcome == Some("FIX")) {
+                    // Save unfinished checks with the output even if another job
+                    // is stopped. Only the in-memory verdict can authorize a fix.
+                    proofs.preserve_unfinished(&mut room["nativeRun"]["steps"][index]);
+                    *slot = Some(report);
+                    return Ok(Ok(()));
+                }
+                let enabled = workflow::enabled(room);
+                if review::advance_live(&mut room["nativeRun"], index, report, &enabled)? {
+                    workflow::sync(room)?;
+                    return Ok(Ok(()));
+                }
+                proofs.preserve_unfinished(&mut room["nativeRun"]["steps"][index]);
+                return Ok(Err("REVIEW_BLOCKED"));
+            }
+            let run = &mut room["nativeRun"];
+            let role = run["steps"][index]["role"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            run["steps"][index]["status"] = json!("done");
+            classic::recovery::mark_step_succeeded(room, self.agent, &role);
+            workflow::sync(room)?;
+            Ok(Ok(()))
+        })?
+    }
+}

@@ -1,14 +1,15 @@
 //! In-memory replay is confined to one installed host and one room. A stale
 //! cursor, host restart, deletion or eviction falls back to the current room.
+use super::rooms::Encoded;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, fmt::Write, sync::Arc};
+use std::{collections::VecDeque, fmt::Write};
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EVENTS: usize = 100;
 
 struct Item {
     seq: u64,
     room: String,
-    data: Arc<str>,
+    data: Encoded,
 }
 
 pub(crate) struct Journal {
@@ -37,9 +38,9 @@ impl Journal {
     pub(super) fn publish(
         &mut self,
         room: &str,
-        data: Arc<str>,
+        data: Encoded,
         cursor: Option<u64>,
-    ) -> (u64, Vec<(u64, Arc<str>)>) {
+    ) -> (u64, Vec<(u64, Encoded)>) {
         let latest = self.items.iter().rev().find(|it| it.room == room);
         let seq = if let Some(current) = latest.filter(|it| it.data == data) {
             current.seq
@@ -49,7 +50,7 @@ impl Journal {
                 self.forget(room);
                 return (self.sequence, vec![]);
             }
-            while self.items.len() > MAX_EVENTS || self.bytes + data.len() > MAX_BYTES {
+            while self.items.len() >= MAX_EVENTS || self.bytes + data.len() > MAX_BYTES {
                 let Some(old) = self.items.pop_front() else {
                     break;
                 };
@@ -118,7 +119,7 @@ pub(super) fn deltas(previous: &mut Value, room: &Value) -> Option<Vec<Value>> {
     (!changes.is_empty() && *previous == *room).then_some(changes)
 }
 
-pub(super) fn snapshot(out: &mut String, seq: u64, data: &str) {
+pub(super) fn snapshot(out: &mut String, seq: u64, data: &Encoded) {
     let _ = writeln!(out, "id: {seq}\nevent: room\ndata: {data}\n");
     super::SENT.fetch_add(1, super::Relaxed);
 }
@@ -139,8 +140,9 @@ mod tests {
             (last, vec![])
         );
         for i in 0..100 {
-            journal.publish("a", i.to_string().into(), None);
+            journal.publish("a", i.to_string().as_str().into(), None);
         }
+        assert_eq!(journal.items.len(), MAX_EVENTS);
         assert!(journal.publish("a", "end".into(), Some(first)).1.is_empty());
         journal.forget("a");
         assert_eq!(journal.bytes, 0);

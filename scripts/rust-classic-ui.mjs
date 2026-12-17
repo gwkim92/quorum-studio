@@ -29,11 +29,27 @@ test('installed Rust uses the original workspace, agent dock, settings and live 
   const hash=value=>createHash('sha256').update(value).digest('hex');
   writeFileSync(join(dir,'projects',hash(workspace),'native-rooms.json'),
     JSON.stringify({...data,checksum:hash(JSON.stringify(data))}));
-  // The composer requires an available agent. This stub only answers connection probes.
+  // Hold each chunk until the browser observes the previous one. The fixture
+  // uses only its private HOME and never launches a real provider.
   writeFileSync(join(home,'claude'),`#!/bin/sh
 case "$*" in
   "--version") echo 'fixture 1.2.3';;
   "auth status --json") echo '{"loggedIn":true}';;
+  "--print --verbose "*)
+    /bin/cat >/dev/null
+    wait_for() {
+      i=0
+      while [ ! -f "$HOME/$1" ]; do
+        [ "$i" -lt 150 ] || exit 1
+        i=$((i+1))
+        /bin/sleep 0.1
+      done
+    }
+    echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"First chunk"}}}'
+    wait_for next-chunk
+    echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":" then second"}}}'
+    wait_for finish-stream
+    echo '{"type":"result","session_id":"fixture","result":"First chunk then second"}';;
   *) exit 1;;
 esac
 `,{mode:0o700});
@@ -182,6 +198,29 @@ esac
     for(const width of [320,1350]){
       await viewport(width);
       assert.ok(await run(review+'.scrollWidth<='+review+'.clientWidth'),'review overflows '+width);
+    }
+    await run(item('#run-dialog')+'.close()');
+    await classic('rooms/'+room.id+'/message',{body:{text:'@클로 확인해 줘',mode:'discuss'},status:202});
+    const pending=item('#messages .message-body.pending');
+    await until(pending+'?.textContent.includes("First chunk")');
+    await run('window.pendingReply='+pending+'; true');
+    writeFileSync(join(home,'next-chunk'),'');
+    await until(pending+'?.textContent.includes("First chunk then second")');
+    assert.equal(await run('window.pendingReply==='+pending),true);
+    assert.equal(await run(pending+'.dataset.copy'),'First chunk then second');
+    writeFileSync(join(home,'finish-stream'),'');
+    await until('!'+pending+' && '+item('#messages')+'.textContent.includes("First chunk then second")');
+    const saved=await classic('rooms/'+room.id);
+    assert.equal(saved.run.status,'done');
+    assert.equal(saved.messages.filter(m=>m.text==='First chunk then second').length,1);
+    const menu='#messages .message:not(.user) .message-menu-trigger';
+    for(const width of [390,320]){
+      await viewport(width);
+      assert.ok(await run(item('#messages')+'.scrollWidth<='+item('#messages')+'.clientWidth'),'chat overflows '+width);
+      assert.ok(await run(item(menu)+'.offsetWidth>=44 && '+item(menu)+'.offsetHeight>=44'));
+      await click(menu);
+      await until(item('#messages .message-actions:popover-open')+'?.getClientRects().length');
+      await run(item('#messages .message-actions:popover-open')+'.hidePopover()');
     }
     assert.deepEqual(failures,[]);
   }finally{

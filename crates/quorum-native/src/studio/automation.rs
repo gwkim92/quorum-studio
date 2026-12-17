@@ -462,7 +462,7 @@ impl Studio {
                 }
             }
             self.shared_rooms = rooms;
-            self.revision += 1;
+            self.changed();
         }
     }
 
@@ -924,14 +924,7 @@ mod tests {
             }
             s.commit(next).unwrap();
             let (stop, _) = watch::channel(false);
-            s.active.insert(
-                busy.clone(),
-                Live {
-                    stop,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
-            );
+            s.active.insert(busy.clone(), Live::new(stop));
         }
         Studio::tick(&app, false).unwrap();
         Studio::tick_classic(&app, true).unwrap();
@@ -1011,14 +1004,7 @@ mod tests {
         let job = &room["nativeAutomations"][0];
         assert_eq!(s.job_blocked("r", &room, job, approved(&room, job)), None);
         let (stop, _) = watch::channel(false);
-        s.active.insert(
-            "r".into(),
-            Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
+        s.active.insert("r".into(), Live::new(stop));
         assert_eq!(
             s.job_blocked("r", &room, job, approved(&room, job)),
             Some("busy")

@@ -293,6 +293,20 @@ pub(crate) struct Request<'a> {
     pub key: &'a str,
     pub version: &'a str,
 }
+fn room_response(c: &Call<'_>) -> Reply {
+    // Serialize immutable messages outside the studio lock.
+    let frame = c
+        .entry
+        .app
+        .lock()
+        .map_err(|_| "STATE")
+        .and_then(|mut s| rooms::Frame::read(&mut s, c.room));
+    match frame.and_then(|f| f.encode()) {
+        Ok(snapshot) => reply(200, "application/json", snapshot.flatten()),
+        Err(e) => fail(e),
+    }
+}
+
 impl Request<'_> {
     fn resolve(&self, id: &str, root: &Path) -> Result<Arc<Project>> {
         if !id.is_empty() {
@@ -376,16 +390,18 @@ impl Request<'_> {
             room: &room,
             action,
         };
-        if self.method == "GET" && action == "events" {
-            return events::open(&self, entry, room);
-        }
-        if self.method == "GET" {
-            if let Some(res) = media::binary(&c).await {
-                return res;
+        match (self.method, room.is_empty(), action) {
+            ("GET", false, "" | "config" | "settings") => return room_response(&c),
+            ("GET", false, "events") => return events::open(&self, entry, room),
+            ("GET", _, _) => {
+                if let Some(res) = media::binary(&c).await {
+                    return res;
+                }
+                if let Some(res) = storage::download(&c) {
+                    return res;
+                }
             }
-            if let Some(res) = storage::download(&c) {
-                return res;
-            }
+            _ => {}
         }
         match dispatch(&c).await {
             Ok(value) => {

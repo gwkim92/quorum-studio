@@ -228,6 +228,27 @@ fn mail_rejects_secret_hidden_and_linked_paths() {
 }
 
 #[test]
+fn room_local_save_detects_cross_room_mail_and_recovers_legacy_posts() {
+    let (_tmp, app) = fixture();
+    let mut s = app.lock().unwrap();
+    let draft = s.draft_room("room").unwrap();
+    assert!(!needs_settlement(&s.data, &draft));
+    s.data["sessionThreads"] = json!([{"id":"t","state":"running"}]);
+    assert!(needs_settlement(&s.data, &draft));
+    s.data["sessionThreads"] = json!([]);
+    s.data["rooms"][1]["messages"] = json!([{"author":"mail", "id":"m", "text":"new post",
+        "mail":{"id":"p","from":"peer","to":"room","kind":"request"}}]);
+    assert!(needs_settlement(&s.data, &draft));
+    s.commit_room("room", draft).unwrap();
+    assert_eq!(s.data["rooms"][1]["messages"][0]["nativeThreaded"], true);
+    assert_eq!(s.data["sessionThreads"][0]["posts"][0]["id"], "p");
+    let mut next = s.draft_room("room").unwrap();
+    next["messages"] = s.data["rooms"][1]["messages"].clone();
+    next["messages"][0]["nativeThreaded"] = json!(false);
+    assert!(needs_settlement(&s.data, &next));
+}
+
+#[test]
 fn mail_settles_only_the_approved_batch_once() {
     let mut data = json!({"rooms":[{"id":"room","messages":[]},{"id":"peer","messages":[
         {"author":"codex","text":"expected","nativeBatch":"selected"},

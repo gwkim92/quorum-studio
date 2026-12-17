@@ -32,9 +32,26 @@ enum Origin<'a> {
 }
 struct Live {
     stop: watch::Sender<bool>,
-    partial: String,
     streams: std::collections::BTreeMap<usize, String>,
 }
+impl Live {
+    fn new(stop: watch::Sender<bool>) -> Self {
+        Self {
+            stop,
+            streams: Default::default(),
+        }
+    }
+
+    // Only the standalone client needs all agents in a single string.
+    fn combined(&self) -> String {
+        self.streams
+            .values()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
 pub struct Studio {
     pub(crate) terminal: crate::terminal::Terminal,
     storage: crate::storage::Store,
@@ -44,11 +61,13 @@ pub struct Studio {
     project: PathBuf,
     edits: bool,
     data: Value,
+    transcripts: classic::rooms::TranscriptCache,
     active: HashMap<String, Live>,
     review_caches: HashMap<String, classic::workflow::ReviewCache>,
     project_watches: HashMap<String, classic::preflight::Watch>,
     shared_rooms: Vec<String>,
     revision: u64,
+    pub(crate) updates: Arc<crate::projects::Updates>,
     fault: bool,
     last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
@@ -140,12 +159,6 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
     }
     Ok(plan)
 }
-fn persist(data: &Value, path: &Path) -> Result<()> {
-    quorum_store::validate_data(data).map_err(|_| "INVALID_STORE")?;
-    let text = crate::encode(data.clone(), false)?;
-    quorum_files::write(path, &text)
-}
-
 fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
     if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
         let run = &mut r["nativeRun"];
@@ -266,8 +279,7 @@ impl Studio {
         }
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
-        persist(&data, &file)?;
-        storage.saved(&data);
+        storage.persist(&data)?;
         let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
         Ok(Arc::new(Mutex::new(Self {
             storage,
@@ -278,11 +290,13 @@ impl Studio {
             project,
             edits,
             data,
+            transcripts: Default::default(),
             active: HashMap::new(),
             review_caches: HashMap::new(),
             project_watches: HashMap::new(),
             shared_rooms: Vec::new(),
             revision: 1,
+            updates: Default::default(),
             fault: false,
             last_saved,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -301,6 +315,48 @@ impl Studio {
             return Err("BUSY");
         }
         self.commit(self.data.clone()).map_err(|_| "SAVE_FAILED")
+    }
+
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.updates.commits.send_replace(());
+    }
+
+    fn draft_room(&self, id: &str) -> Result<Value> {
+        self.data["rooms"]
+            .as_array()
+            .ok_or("INVALID_STORE")?
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+            .ok_or("ROOM_NOT_FOUND")
+    }
+
+    // Only the requested row is mutable in a room draft. Callers hold the
+    // Studio lock from draft to commit, so no sibling state can be lost.
+    fn commit_room(&mut self, id: &str, draft: Value) -> Result<()> {
+        if draft["id"] != id {
+            return Err("INVALID_STORE");
+        }
+        if self.fault || classic::media::needs_settlement(&self.data, &draft) {
+            // Recovery and mail delivery are cross-room transactions.
+            let mut next = self.data.clone();
+            *find(&mut next, id)? = draft;
+            return self.commit(next);
+        }
+        let position = self.data["rooms"]
+            .as_array()
+            .ok_or("INVALID_STORE")?
+            .iter()
+            .position(|r| r["id"] == id)
+            .ok_or("ROOM_NOT_FOUND")?;
+        let previous = std::mem::replace(&mut self.data["rooms"][position], draft);
+        if let Err(e) = self.save_current() {
+            self.data["rooms"][position] = previous;
+            return Err(e);
+        }
+        self.transcripts.remove(id);
+        Ok(())
     }
 
     fn commit(&mut self, mut next: Value) -> Result<()> {
@@ -329,11 +385,22 @@ impl Studio {
             }
         }
         classic::media::settle(&mut next);
+        let previous = std::mem::replace(&mut self.data, next);
+        if let Err(e) = self.save_current() {
+            self.data = previous;
+            return Err(e);
+        }
+        self.transcripts = Default::default();
+        Ok(())
+    }
+
+    // The candidate is installed only under the exclusive Studio lock.
+    // Restore the previous value before releasing that lock on failure.
+    fn save_current(&mut self) -> Result<()> {
         // Keep the project lock and the original durability order. Let the
         // installed host schedule unrelated requests during fsync and SQLite.
         let result = blocking(|| {
-            persist(&next, &self.file)?;
-            self.storage.saved(&next);
+            self.storage.persist(&self.data)?;
             Ok(fs::symlink_metadata(&self.file)
                 .and_then(|f| f.modified())
                 .ok()
@@ -347,14 +414,13 @@ impl Studio {
                 for live in self.active.values() {
                     let _ = live.stop.send(true);
                 }
-                self.revision += 1;
+                self.changed();
                 return Err(e);
             }
         };
         self.fault = false;
         self.last_saved = saved_at;
-        self.data = next;
-        self.revision += 1;
+        self.changed();
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -383,7 +449,7 @@ impl Studio {
                 }
                 let mut row=json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
                     "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,
-              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(|l|l.partial.as_str())});
+              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(Live::combined)});
                 row["run"]=run;
                 row
             })
@@ -897,108 +963,137 @@ impl Studio {
         Ok(())
     }
     fn launch(&mut self, shared: &Shared, next: Value, id: &str) -> Result<()> {
-        let s = self;
-        s.commit(next)?;
-        let (stop, rx) = watch::channel(false);
-        s.review_caches.insert(id.into(), Default::default());
-        s.active.insert(
-            id.into(),
-            Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
-        tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
+        self.commit(next)?;
+        self.start_committed(shared, id);
         Ok(())
     }
+    fn start_committed(&mut self, shared: &Shared, id: &str) {
+        let (stop, rx) = watch::channel(false);
+        self.review_caches.insert(id.into(), Default::default());
+        self.active.insert(id.into(), Live::new(stop));
+        tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
+    }
 }
+fn prerequisite_messages(
+    messages: &[Value],
+    deps: &[Value],
+    batch: &Value,
+    visible: impl Fn(&Value) -> bool,
+) -> Vec<Option<usize>> {
+    // A prerequisite can be older than the entire ordinary history window.
+    // Keep only its newest visible index and stop once all are accounted for.
+    let mut selected = vec![None; deps.len()];
+    if batch.is_string() && !deps.is_empty() {
+        let mut missing = deps.len();
+        for (i, m) in messages.iter().enumerate().rev() {
+            if m["nativeBatch"] != *batch || !visible(m) {
+                continue;
+            }
+            for (id, slot) in deps.iter().zip(&mut selected) {
+                if slot.is_none() && m["nativeStep"] == *id {
+                    *slot = Some(i);
+                    missing -= 1;
+                }
+            }
+            if missing == 0 {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+fn prerequisite_line(m: &Value, cap: usize) -> String {
+    let mut line = format!(
+        "[선행 단계 {} · {}] ",
+        m["nativeStep"].as_str().unwrap_or_default(),
+        m["author"].as_str().unwrap_or_default()
+    );
+    let text = m["text"].as_str().unwrap_or_default();
+    if text.len() > cap {
+        let mut head = cap / 2;
+        let mut tail = text.len() - head;
+        while !text.is_char_boundary(head) {
+            head -= 1;
+        }
+        while !text.is_char_boundary(tail) {
+            tail += 1;
+        }
+        line.push_str(&text[..head]);
+        line.push_str(" … ");
+        line.push_str(&text[tail..]);
+    } else {
+        line.push_str(text);
+    }
+    line
+}
+
 // Keep an excerpt from each prerequisite, even when another agent's
 // response alone exceeds the history budget. Never include hidden or mail rows.
 fn context(room: &Value, step: &Value) -> String {
     let run = &room["nativeRun"];
     let deps = step["dependsOn"].as_array().map_or(&[][..], Vec::as_slice);
-    let visible: Vec<_> = room["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| {
-            (!run["automationId"].is_string() || m["nativeBatch"] == run["batch"])
-                && m["author"] != "mail"
-                && m["hidden"] != true
-                && m["internal"] != true
-                && m["private"] != true
-                && m["pending"] != true
-                && m["error"] != true
-                && m["interrupted"] != true
-                && m["relayed"] != true
-                // Legacy consultations can predate the relayed flag. The
-                // classic prompt selects peers by request and dependency.
-                && !(run["classic"] == true
-                    && run["mode"] != "consensus"
-                    && !run["automationId"].is_string()
-                    && (m["opinion"] == true
-                        || (run["retry"] == true
-                            && run["mode"] == "discuss"
-                            && run["batch"].is_string()
-                            && m["nativeBatch"] == run["batch"]
-                            && m["runId"] != run["id"]
-                            && m["stepId"] == "conclude")))
-                && (run["mode"] != "consensus"
-                    || m["nativeBatch"] != run["batch"]
-                    || deps.iter().any(|id| *id == m["nativeStep"]))
-                && m["text"].is_string()
-        })
-        .collect();
+    let messages = room["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    let batch = &run["batch"];
+    let automated = run["automationId"].is_string();
+    let consensus = run["mode"] == "consensus";
+    let classic_peers = run["classic"] == true && !consensus && !automated;
+    let retry_discussion = run["retry"] == true && run["mode"] == "discuss" && batch.is_string();
+    let visible = |m: &Value| {
+        (!automated || m["nativeBatch"] == *batch)
+            && m["author"] != "mail"
+            && m["hidden"] != true
+            && m["internal"] != true
+            && m["private"] != true
+            && m["pending"] != true
+            && m["error"] != true
+            && m["interrupted"] != true
+            && m["relayed"] != true
+            // Legacy consultations can predate the relayed flag. The
+            // classic prompt selects peers by request and dependency.
+            && !(classic_peers
+                && (m["opinion"] == true
+                    || (retry_discussion
+                        && m["nativeBatch"] == *batch
+                        && m["runId"] != run["id"]
+                        && m["stepId"] == "conclude")))
+            && (!consensus || m["nativeBatch"] != *batch || deps.contains(&m["nativeStep"]))
+            && m["text"].is_string()
+    };
+
+    let selected = prerequisite_messages(messages, deps, batch, visible);
     let mut lines = Vec::new();
     let mut remaining = 60_000;
-    let mut selected = vec![false; visible.len()];
-    for id in deps {
-        if let Some((i, m)) = visible.iter().enumerate().rev().find(|(_, m)| {
-            run["batch"].is_string() && m["nativeBatch"] == run["batch"] && m["nativeStep"] == *id
-        }) {
-            let prefix = format!(
-                "[선행 단계 {} · {}] ",
-                id.as_str().unwrap_or_default(),
-                m["author"].as_str().unwrap_or_default()
-            );
-            let text = m["text"].as_str().unwrap_or_default();
-            let cap = 40_000 / deps.len();
-            let excerpt = if text.len() > cap {
-                let mut head = cap / 2;
-                let mut tail = text.len() - head;
-                while !text.is_char_boundary(head) {
-                    head -= 1;
-                }
-                while !text.is_char_boundary(tail) {
-                    tail += 1;
-                }
-                format!("{} … {}", &text[..head], &text[tail..])
-            } else {
-                text.to_owned()
-            };
-            let line = prefix + &excerpt;
-            remaining -= line.len();
-            lines.push((i, line));
-            selected[i] = true;
-        }
+    for &i in selected.iter().flatten() {
+        let line = prerequisite_line(&messages[i], 40_000 / deps.len());
+        remaining -= line.len();
+        lines.push((i, line));
     }
-    for (i, m) in visible.iter().enumerate().rev() {
-        if selected[i] {
+    for (i, m) in messages.iter().enumerate().rev() {
+        if selected.contains(&Some(i)) || !visible(m) {
             continue;
         }
         let text = m["text"].as_str().unwrap_or_default();
-        let line = format!("{}: {}", m["author"].as_str().unwrap_or("user"), text);
-        if line.len() > remaining {
+        let author = m["author"].as_str().unwrap_or("user");
+        if author.len() + 2 + text.len() > remaining {
             if remaining > 256 {
-                let mut start = line.len() - remaining;
-                while !line.is_char_boundary(start) {
+                // Avoid copying an oversized tool report just to keep its tail.
+                let line;
+                let source = if text.len() >= remaining {
+                    text
+                } else {
+                    line = format!("{author}: {text}");
+                    &line
+                };
+                let mut start = source.len() - remaining;
+                while !source.is_char_boundary(start) {
                     start += 1;
                 }
-                lines.push((i, format!("…{}", &line[start..])));
+                lines.push((i, format!("…{}", &source[start..])));
             }
             break;
         }
+        let line = format!("{author}: {text}");
         remaining -= line.len();
         lines.push((i, line));
     }
@@ -1013,6 +1108,49 @@ fn context(room: &Value, step: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_history_keeps_the_latest_visible_prerequisite_outside_the_window() {
+        let report = "가🧪".repeat(20_000);
+        let room = json!({"nativeRun":{"batch":"b"},"messages":[
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"superseded"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"completed"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","private":true,"text":"private"},
+            {"author":"codex","text":format!("start{report}")},
+            {"author":"user","text":"next"}
+        ]});
+        let history = context(&room, &json!({"dependsOn":["a","missing"]}));
+        let prefix = "[선행 단계 a · claude] completed";
+        let tail = history
+            .strip_prefix(&format!("{prefix}\n…"))
+            .unwrap()
+            .strip_suffix("\nuser: next")
+            .unwrap();
+        let budget = 60_000 - prefix.len() - "user: next".len();
+        assert!(report.ends_with(tail));
+        assert!((budget - 3..=budget).contains(&tail.len()));
+    }
+
+    #[test]
+    fn restricted_history_filters_both_prerequisites_and_ordinary_rows() {
+        let mut room = json!({"nativeRun":{"batch":"b","mode":"consensus"},"messages":[
+            {"author":"user","nativeBatch":"other","text":"older"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"first"},
+            {"author":"codex","nativeStep":"b","nativeBatch":"b","text":"peer"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","text":"latest"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"b","pending":true,"text":"pending"},
+            {"author":"claude","nativeStep":"a","nativeBatch":"other","text":"unrelated"}
+        ]});
+        let step = json!({"dependsOn":["a"]});
+        let expected = "claude: first\n[선행 단계 a · claude] latest";
+        assert_eq!(
+            context(&room, &step),
+            format!("user: older\n{expected}\nclaude: unrelated")
+        );
+        room["nativeRun"]["automationId"] = json!("timer");
+        assert_eq!(context(&room, &step), expected);
+    }
+
     #[test]
     fn parallel_results_keep_both_ends_and_omit_private_rows() {
         let long = "결과".repeat(20_000);

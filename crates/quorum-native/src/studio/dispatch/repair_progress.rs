@@ -19,6 +19,123 @@ pub(super) fn can_attempt(run: &Value, count: u64) -> bool {
         || count < coordinator::MAX_STEPS as u64 && run["lastRepairFeedback"]["count"] == count
 }
 
+// Preserve only a recovery witness for a different, already checked ID
+// across a targeted correction. The verdict gate independently verifies
+// its checkout, run, current grants and the fresh command result.
+pub(super) fn bind_recovery(
+    run: &Value,
+    index: usize,
+    verdict: &mut workflow::ReviewOutcome,
+    proofs: &workflow::ProofView,
+) {
+    use workflow::ReviewOutcome::*;
+    if run["repairCount"] != INSPECTION_LIMIT || !run["lastRepairFeedback"].is_string() {
+        return;
+    }
+    match verdict {
+        Fix(report) | Partial(report) if bootstrap(run, index, report, proofs) => {
+            report["recoveredPriorSuite"] = json!(true);
+        }
+        Correct(detail)
+            if matches!(
+                detail["issue"].as_str(),
+                Some("recheck" | "insufficient_evidence")
+            ) && digest(&detail["revision"]).is_some() =>
+        {
+            if let Some(writer) = recent(run, INSPECTION_LIMIT).next() {
+                let recovered = writer["reviewFeedback"]["pendingVerification"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| {
+                        detail["checkIds"]
+                            .as_array()
+                            .is_some_and(|ids| !ids.contains(&s["check"]))
+                            && proofs.recovered_suite(s)
+                    })
+                    .map(witness)
+                    .collect::<Vec<_>>();
+                if !recovered.is_empty() {
+                    detail["recoveredSuites"] = json!(recovered);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn witness(suite: &Value) -> String {
+    format!("{:x}", Sha256::digest(suite.to_string()))
+}
+
+// Old runs have a feedback fingerprint but no comparable case snapshot.
+// Bootstrap exactly once at the boundary, and only on a fresh review of
+// the same completed repair. Subsequent decisions require case recovery.
+fn bootstrap(run: &Value, index: usize, report: &Value, proofs: &workflow::ProofView) -> bool {
+    if run["repairCount"] != INSPECTION_LIMIT
+        || run["classic"] != true
+        || run["retry"] != true
+        || run["status"] != "running"
+        || run["repaired"] != true
+        || !run["lastRepairFeedback"].is_string()
+        || report["verdict"] != "FIX"
+        || !snapshot(&report["observedProgress"])
+            .is_some_and(|s| s.values().any(|v| !v.failed.is_empty()))
+    {
+        return false;
+    }
+    let step = &run["steps"][index];
+    let Some(writer) = recent(run, INSPECTION_LIMIT).next() else {
+        return false;
+    };
+    let prior = &writer["reviewFeedback"];
+    if step["role"] != "review"
+        || step["write"] != false
+        || step["status"] != "running"
+        || writer["write"] != true
+        || writer["status"] != "done"
+        || !step["dependsOn"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&writer["stepId"]))
+        || prior["verdict"] != "FIX"
+        || run["lastRepairFeedback"] != fingerprint(prior)
+    {
+        return false;
+    }
+    let command = |report: &Value, id: &Value, status: &str| {
+        report["checks"].as_array().is_some_and(|checks| {
+            checks.iter().any(|check| {
+                check["id"] == *id && check["status"] == status && check["basis"] == "command"
+            })
+        })
+    };
+    let correction = &step["reviewCorrection"];
+    let carried = |suite: &Value| {
+        run["id"].is_string()
+            && correction["runId"] == run["id"]
+            && matches!(
+                correction["issue"].as_str(),
+                Some("recheck" | "insufficient_evidence")
+            )
+            && digest(&correction["revision"]).is_some()
+            && command(&correction["report"], &suite["check"], "passed")
+            && correction["checkIds"]
+                .as_array()
+                .is_some_and(|ids| !ids.contains(&suite["check"]))
+            && correction["recoveredSuites"]
+                .as_array()
+                .is_some_and(|keys| keys.contains(&json!(witness(suite))))
+    };
+    prior["pendingVerification"].as_array().is_some_and(|old| {
+        old.iter().any(|suite| {
+            let id = &suite["check"];
+            command(prior, id, "failed")
+                && command(report, id, "passed")
+                && (proofs.recovered_suite(suite) || carried(suite))
+        })
+    })
+}
+
 // Retain the old duplicate guard for inspections and pre-upgrade runs.
 // A different sentence never extends the inspection budget.
 fn fingerprint(report: &Value) -> String {
@@ -39,11 +156,29 @@ struct Sample<'a> {
     inventory: &'a str,
     failed: BTreeSet<&'a str>,
     skipped: BTreeSet<&'a str>,
+    skipped_set: Option<&'a str>,
 }
 
 impl Sample<'_> {
     fn resolved(&self) -> bool {
-        self.failed.is_empty() && self.skipped.is_empty()
+        self.failed.is_empty() && self.skipped.is_empty() && self.skipped_set.is_none()
+    }
+
+    // A compacted set proves equality only. A different set might include
+    // a formerly failing case, even if its total became smaller.
+    fn skips_covered_by(&self, prior: &Self) -> bool {
+        match (self.skipped_set, prior.skipped_set) {
+            (Some(new), Some(old)) => new == old,
+            (Some(new), None) if !prior.skipped.is_empty() => {
+                new == workflow::ProofView::skipped_set(prior.skipped.iter().copied())
+            }
+            (None, Some(old)) if !self.skipped.is_empty() => {
+                old == workflow::ProofView::skipped_set(self.skipped.iter().copied())
+            }
+            (None, _) if self.skipped.is_empty() => true,
+            (None, None) => self.skipped.is_subset(&prior.skipped),
+            _ => false,
+        }
     }
 }
 
@@ -69,8 +204,13 @@ fn snapshot(raw: &Value) -> Option<Snapshot<'_>> {
             inventory: digest(&row["inventory"])?,
             failed: cases(&row["failed"])?,
             skipped: cases(&row["skipped"])?,
+            skipped_set: match row.get("skippedSet") {
+                Some(value) => Some(digest(value)?),
+                None => None,
+            },
         };
-        if !item.failed.is_disjoint(&item.skipped)
+        if item.skipped_set.is_some() && !item.skipped.is_empty()
+            || !item.failed.is_disjoint(&item.skipped)
             || entries.insert(digest(&row["scope"])?, item).is_some()
         {
             return None;
@@ -111,9 +251,10 @@ fn recovered(before: &Snapshot<'_>, after: &Snapshot<'_>) -> Option<Comparison> 
         if new.inventory != old.inventory || !new.failed.is_subset(&old.failed) {
             return None;
         }
-        unchanged &= new.failed == old.failed && new.skipped == old.skipped;
+        let covered = new.skips_covered_by(old);
+        unchanged &= new.failed == old.failed && covered && old.skips_covered_by(new);
         failures += new.failed.len();
-        regressed |= !new.skipped.is_subset(&old.skipped);
+        regressed |= !covered;
         if new.failed.len() < old.failed.len() {
             regressed |= old.revision == new.revision;
             progress = true;
@@ -161,6 +302,10 @@ pub(super) fn assess(
     report: &mut Value,
 ) -> Decision {
     use Decision::*;
+    let bootstrap = report
+        .as_object_mut()
+        .and_then(|fields| fields.shift_remove("recoveredPriorSuite"))
+        .is_some_and(|v| v == true);
     let observed = report
         .as_object_mut()
         .and_then(|fields| fields.shift_remove("observedProgress"))
@@ -177,7 +322,17 @@ pub(super) fn assess(
             Some(Comparison::Stalled) => return Stalled,
             Some(Comparison::Unchanged(failures)) => return Unchanged(feedback(), failures),
             Some(Comparison::Recovered) if has_failures => return Recovered(feedback()),
-            None if count >= INSPECTION_LIMIT => return Inconclusive,
+            None if count >= INSPECTION_LIMIT => {
+                return if count == INSPECTION_LIMIT
+                    && bootstrap
+                    && has_failures
+                    && run["lastRepairFeedback"].is_string()
+                {
+                    Recovered(feedback())
+                } else {
+                    Inconclusive
+                };
+            }
             _ => {}
         }
     }
@@ -205,9 +360,10 @@ fn recent(run: &Value, count: u64) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) fn assigned(run: &Value, count: u64) -> Option<&Value> {
+    let review = run["lastRepairFeedback"]["review"].as_str()?;
     recent(run, count)
-        .find(|s| s["repairHandoff"]["reviewStepId"] == run["lastRepairFeedback"]["review"])
-        .map(|s| &s["repairHandoff"]["to"])
+        .find(|s| s["repairHandoff"]["reviewStepId"] == review)
+        .and_then(|s| s["repairHandoff"].get("to").filter(|to| to.is_string()))
 }
 
 // Only the host's admitted local writer pool can supply a replacement.
@@ -326,7 +482,7 @@ pub(super) fn classify_failures(before: &Value, after: &Value) -> Value {
         for case in current.failed {
             let key = match same {
                 Some(old) if old.failed.contains(case) => "existing",
-                Some(old) if !old.skipped.contains(case) => "new",
+                Some(old) if old.skipped_set.is_none() && !old.skipped.contains(case) => "new",
                 _ => "unknown",
             };
             result[key] = json!(result[key].as_u64().unwrap_or(0) + 1);
@@ -338,6 +494,213 @@ pub(super) fn classify_failures(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_skips_compare_across_storage_formats() {
+        let skipped = ["a", "b", "c", "d", "e"].map(|v| v.repeat(64));
+        let prior = json!([{"scope":"1".repeat(64),"inventory":"2".repeat(64),
+            "revision":"3".repeat(64),"failed":["4".repeat(64),"5".repeat(64)],"skipped":skipped}]);
+        let mut after = prior.clone();
+        after[0]["revision"] = json!("6".repeat(64));
+        after[0]["skipped"] = json!([]);
+        after[0]["skippedSet"] = json!(workflow::ProofView::skipped_set(
+            skipped.iter().map(String::as_str)
+        ));
+        let compare = |new: &Value| recovered(&snapshot(&prior).unwrap(), &snapshot(new).unwrap());
+        assert_eq!(compare(&after), Some(Comparison::Unchanged(2)));
+        after[0]["failed"] = json!(["4".repeat(64)]);
+        assert_eq!(compare(&after), Some(Comparison::Recovered));
+        after[0]["skippedSet"] = json!("7".repeat(64));
+        assert_eq!(compare(&after), Some(Comparison::Stalled));
+    }
+
+    #[test]
+    fn skipped_groups_cannot_hide_regressions_or_establish_a_baseline_pass() {
+        let before = json!([{"scope":"1".repeat(64),"revision":"a".repeat(64),
+            "inventory":"2".repeat(64), "failed":["3".repeat(64),"4".repeat(64)],
+            "skipped":[], "skippedSet":"5".repeat(64)}]);
+        let old = snapshot(&before).unwrap();
+        let mut after = before.clone();
+        after[0]["revision"] = json!("b".repeat(64));
+        after[0]["failed"] = json!(["3".repeat(64)]);
+        assert_eq!(
+            recovered(&old, &snapshot(&after).unwrap()),
+            Some(Comparison::Recovered)
+        );
+        after[0]["skippedSet"] = json!("6".repeat(64));
+        assert_eq!(
+            recovered(&old, &snapshot(&after).unwrap()),
+            Some(Comparison::Stalled)
+        );
+        after[0]["failed"] = json!(["3".repeat(64), "7".repeat(64)]);
+        assert_eq!(
+            classify_failures(&before, &after),
+            json!({"existing":1,"new":0,"unknown":1})
+        );
+        after[0]["skipped"] = json!(["8".repeat(64)]);
+        assert!(snapshot(&after).is_none());
+        after[0]["skipped"] = json!([]);
+        after[0]["skippedSet"] = json!("invalid");
+        assert!(snapshot(&after).is_none());
+    }
+
+    #[tokio::test]
+    async fn retained_repairs_require_a_fresh_recovery_and_a_remaining_measured_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let revision = crate::undo::verification_stamp(&root).await.unwrap();
+        let original = json!({"verdict":"FIX","checks":[
+            {"id":"a","basis":"command","status":"failed","evidence":"first failure"}],
+            "pendingVerification":[{"check":"a","command":"npm test","revision":"c".repeat(64),
+                "names":format!("{:x}",Sha256::digest(json!(["tap",["one"]]).to_string()))}]});
+        let run = json!({"id":"current","classic":true,"retry":true,"repaired":true,"repairCount":3,
+            "automatic":true,"requiresEdit":true,"write":true,"status":"running",
+            "lastRepairFeedback":fingerprint(&original),"steps":[
+                {"stepId":"a","agent":"codex","write":true,"role":"work","status":"done"},
+                {"stepId":"repair1","write":true,"role":"work","status":"done"},
+                {"stepId":"repair2","write":true,"role":"work","status":"done"},
+                {"stepId":"repair3","agent":"codex","write":true,"role":"work","status":"done",
+                    "reviewFeedback":original,"dependsOn":["a","repair2"]},
+                {"stepId":"verify","role":"review","write":false,"status":"running",
+                    "pendingVerification":original["pendingVerification"],"dependsOn":["a","repair3"]}]});
+        let proofs = workflow::ReviewProofs::new(&run, &run["steps"][4]);
+        let mut pass = json!({"command":"npm test","ok":true,"exitCode":0,"truncated":false});
+        let mut fail =
+            json!({"command":"npm run test:all","ok":false,"exitCode":1,"truncated":false});
+        let target = |id: &str, cmd: &str| {
+            proofs
+                .target(&json!({"command":cmd,"checkId":id}), &root)
+                .unwrap()
+                .unwrap()
+        };
+        proofs
+            .record(
+                target("a", "npm test"),
+                Some(revision.clone()),
+                Some(revision.clone()),
+                &mut pass,
+                json!({"format":"tap","passed":["one"],"failed":[],"skipped":[]}),
+            )
+            .unwrap();
+        // The same prior recovery must survive an unrelated missing proof.
+        // The correction can execute only the second command.
+        let first = json!({"message":"review","verdict":"PASS","checks":[
+            {"id":"a","status":"passed","basis":"command","evidence":"verified","verificationId":pass["verification"]["id"]},
+            {"id":"repair3","status":"passed","basis":"command","evidence":"missing proof"}]}).to_string();
+        let initial = proofs.finish_review(&root, &first, &[]).await.unwrap();
+        let mut decision = workflow::verified_outcome(&first, &run, 4, &initial);
+        bind_recovery(&run, 4, &mut decision, &initial);
+        let mut correcting = run.clone();
+        assert!(review::advance_live(&mut correcting, 4, decision, &["codex".into()]).unwrap());
+        correcting["steps"][4]["status"] = json!("running");
+        let second = workflow::ReviewProofs::new(&correcting, &correcting["steps"][4]);
+        assert_eq!(second.ids, ["repair3"]);
+        second
+            .record(
+                second
+                    .target(
+                        &json!({"command":"npm run test:all","checkId":"repair3"}),
+                        &root,
+                    )
+                    .unwrap()
+                    .unwrap(),
+                Some(revision.clone()),
+                Some(revision.clone()),
+                &mut fail.clone(),
+                json!({"format":"tap","passed":["two"],"failed":["three"],"skipped":[]}),
+            )
+            .unwrap();
+        let fixed = json!({"message":"review","verdict":"FIX","checks":[
+            {"id":"a","status":"passed","basis":"command","evidence":"verified"},
+            {"id":"repair3","status":"failed","basis":"command","evidence":"three failed"}]})
+        .to_string();
+        let fresh = second.finish_review(&root, &fixed, &[]).await.unwrap();
+        let mut changed = correcting.clone();
+        changed["steps"][4]["reviewCorrection"]["revision"] = json!("e".repeat(64));
+        assert!(matches!(
+            workflow::verified_outcome(&fixed, &changed, 4, &fresh),
+            workflow::ReviewOutcome::Blocked
+        ));
+        let mut decision = workflow::verified_outcome(&fixed, &correcting, 4, &fresh);
+        bind_recovery(&correcting, 4, &mut decision, &fresh);
+        let workflow::ReviewOutcome::Fix(ref corrected) = decision else {
+            panic!("expected a fresh failure with the other scope preserved")
+        };
+        let scopes = snapshot(&corrected["observedProgress"]).unwrap();
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes.values().filter(|row| row.resolved()).count(), 1);
+        assert!(review::advance_live(&mut correcting, 4, decision, &["codex".into()]).unwrap());
+        assert_eq!(correcting["repairCount"], 4);
+
+        proofs
+            .record(
+                target("repair3", "npm run test:all"),
+                Some(revision.clone()),
+                Some(revision.clone()),
+                &mut fail,
+                json!({"format":"tap","passed":["two"],"failed":["three"],"skipped":[]}),
+            )
+            .unwrap();
+        let text = json!({"message":"review","verdict":"FIX","checks":[
+            {"id":"a","status":"passed","basis":"command","evidence":"verified","verificationId":pass["verification"]["id"]},
+            {"id":"repair3","status":"failed","basis":"command","evidence":"three failed"}]}).to_string();
+        let view = proofs.finish_review(&root, &text, &[]).await.unwrap();
+        let workflow::ReviewOutcome::Fix(report) =
+            workflow::verified_outcome(&text, &run, 4, &view)
+        else {
+            panic!("expected fresh failure")
+        };
+        assert!(bootstrap(&run, 4, &report, &view));
+        for (key, value) in [
+            ("/retry", json!(false)),
+            ("/repairCount", json!(4)),
+            ("/lastRepairFeedback", json!("other")),
+            ("/steps/3/status", json!("waiting")),
+            ("/steps/4/dependsOn", json!(["a"])),
+            (
+                "/steps/3/reviewFeedback/pendingVerification/0/names",
+                json!("total:1"),
+            ),
+            (
+                "/steps/3/reviewFeedback/pendingVerification/0/names",
+                json!("f".repeat(64)),
+            ),
+            (
+                "/steps/3/reviewFeedback/pendingVerification/0/revision",
+                json!(revision),
+            ),
+            (
+                "/steps/3/reviewFeedback/pendingVerification/0/command",
+                json!("npm run lint"),
+            ),
+        ] {
+            let mut invalid = run.clone();
+            *invalid.pointer_mut(key).unwrap() = value;
+            assert!(!bootstrap(&invalid, 4, &report, &view), "{key}");
+        }
+        let mut unmeasured = report.clone();
+        unmeasured["observedProgress"] = json!([]);
+        assert!(!bootstrap(&run, 4, &unmeasured, &view));
+        let mut resumed = run.clone();
+        assert_eq!(
+            repair(&mut resumed, 4, report.clone(), &["codex".into()]).unwrap(),
+            Some("progress")
+        );
+        let mut live = workflow::ReviewOutcome::Fix(report.clone());
+        bind_recovery(&resumed, 4, &mut live, &view);
+        assert!(review::advance_live(&mut resumed, 4, live, &["codex".into()]).unwrap());
+        assert_eq!(resumed["repairCount"], 4);
+        assert_eq!(resumed["lastRepairFeedback"]["repair"], "repair4");
+        assert!(
+            resumed["steps"][4]["reviewFeedback"]
+                .get("recoveredPriorSuite")
+                .is_none()
+        );
+        assert_eq!(
+            resumed["steps"][5]["pendingVerification"][0]["check"],
+            "repair3"
+        );
+    }
     #[test]
     fn completed_commands_can_drop_out_but_missing_failures_do_not_count_as_progress() {
         let row = |name: &str, rev: &str, failures: &[&str]| {

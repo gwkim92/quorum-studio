@@ -68,7 +68,7 @@ test('resolveTurnPolicy centralizes shell, daemon, browser, gh, and protocol rul
   // Read-only review with ghAccount allows read-only shell for gh access
   const reviewWithGh = resolveTurnPolicy({
     agent: 'codex',
-    room: { ...baseRoom, ghAccount: 'gwkim92' },
+    room: { ...baseRoom, ghAccount: 'example-writer' },
     stage: 'review',
     writable: false,
     targetCwd: '/tmp/repo',
@@ -76,7 +76,7 @@ test('resolveTurnPolicy centralizes shell, daemon, browser, gh, and protocol rul
   assert.equal(reviewWithGh.shell.enabled, true);
   assert.equal(reviewWithGh.shell.readOnly, true);
   assert.equal(reviewWithGh.gh.enabled, true);
-  assert.equal(reviewWithGh.gh.account, 'gwkim92');
+  assert.equal(reviewWithGh.gh.account, 'example-writer');
 
   // Writable turn with allowTestShell enables shell & daemon & quorum_report_result
   const workPolicy = resolveTurnPolicy({
@@ -97,7 +97,7 @@ test('resolveTurnPolicy centralizes shell, daemon, browser, gh, and protocol rul
   // Demo room locks down all tools
   const demoPolicy = resolveTurnPolicy({
     agent: 'codex',
-    room: { ...baseRoom, demo: true, fullAccess: true, ghAccount: 'gwkim92' },
+    room: { ...baseRoom, demo: true, fullAccess: true, ghAccount: 'example-writer' },
     stage: 'work',
     writable: true,
     targetCwd: '/tmp/repo',

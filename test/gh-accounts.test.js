@@ -13,7 +13,7 @@ import { message } from '../lib/store.js';
 
 const sampleAuthStatus = `
 github.com
-  ✓ Logged in to github.com account gwkim92 (keyring)
+  ✓ Logged in to github.com account example-writer (keyring)
   - Active account: true
   - Git operations protocol: https
   - Token: gho_************************************
@@ -27,11 +27,11 @@ github.com
 test('parseGhAuthStatus extracts multi-account entries cleanly without tokens', () => {
   const parsed = parseGhAuthStatus(sampleAuthStatus);
   assert.deepEqual(parsed, [
-    { account: 'gwkim92', host: 'github.com', active: true },
+    { account: 'example-writer', host: 'github.com', active: true },
     { account: 'example-reader', host: 'github.com', active: false },
   ]);
   assert.equal(validGhAccount('example-reader'), true);
-  assert.equal(validGhAccount('gwkim92'), true);
+  assert.equal(validGhAccount('example-writer'), true);
   assert.equal(validGhAccount('bad/name'), false);
   assert.equal(validGhAccount(''), false);
 });
@@ -140,8 +140,8 @@ test('collaboration saveSettings persists ghAccount and turn injects GH_TOKEN in
   const taskReply = room.tasks.at(-1)?.messages?.findLast(m => m.author === 'codex' && !m.pending);
   assert.ok(taskReply?.text.includes('gh=***GH_TOKEN***'), `Expected masked output, got: ${taskReply?.text}`);
 
-  collab.saveSettings(room, { name: room.name, workspace: work, notes: '', ghAccount: 'gwkim92' });
-  assert.equal(room.ghAccount, 'gwkim92');
+  collab.saveSettings(room, { name: room.name, workspace: work, notes: '', ghAccount: 'example-writer' });
+  assert.equal(room.ghAccount, 'example-writer');
   collab.saveSettings(room, { name: room.name, workspace: work, notes: '', ghAccount: '' });
   assert.equal(room.ghAccount, undefined);
 });

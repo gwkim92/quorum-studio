@@ -50,17 +50,38 @@ fn load(path: &Path) -> Result<Value> {
     Ok(backup["data"].take())
 }
 
-fn encode(mut data: Value, backup: bool) -> Result<String> {
-    let hash = format!("{:x}", Sha256::digest(stringify(&data)));
-    let text = if backup {
+fn encode(data: impl std::borrow::Borrow<Value>, backup: bool) -> Result<String> {
+    let data = data.borrow();
+    seal(data, stringify(data), backup)
+}
+
+fn seal(data: &Value, mut text: String, backup: bool) -> Result<String> {
+    let hash = format!("{:x}", Sha256::digest(&text));
+    if backup {
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .map_err(|_| "TIME")?;
-        stringify(&json!({"backupVersion":1,"createdAt":now,"sha256":hash,"data":data}))
+        let prefix =
+            format!(r#"{{"backupVersion":1,"createdAt":"{now}","sha256":"{hash}","data":"#);
+        text.reserve(prefix.len() + 1);
+        text.insert_str(0, &prefix);
+        text.push('}');
+    } else if let Some(fields) = data.as_object().filter(|m| !m.contains_key("checksum")) {
+        // A new named key follows all JS indices and existing named keys.
+        // Keep the exact canonical bytes hashed above, including nested checksums.
+        text.pop();
+        if !fields.is_empty() {
+            text.push(',');
+        }
+        text.push_str(r#""checksum":""#);
+        text.push_str(&hash);
+        text.push_str(r#""}"#);
     } else {
+        // Replacing an existing key must retain its original position.
+        let mut data = data.clone();
         data["checksum"] = json!(hash);
-        stringify(&data)
-    };
+        return Ok(stringify(&data));
+    }
     Ok(text)
 }
 fn save(data: Value, path: &Path, backup: bool) -> Result<()> {
@@ -221,6 +242,37 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn borrowed_snapshots_match_the_original_envelopes_byte_for_byte() {
+        for data in [
+            json!({}),
+            json!({"version":1,"rooms":[]}),
+            json!({
+                "version":1,"rooms":[],"12":"last index","0":"first index","01":true,
+                "metadata":{"checksum":"nested","n":[-0.0,1e-6,1e-7,1e21,9007199254740993u64]},
+                "text":"한글🚀\n\t\\\"},\"checksum\":\""
+            }),
+            json!({"version":1,"checksum":"existing","rooms":[]}),
+        ] {
+            let hash = format!("{:x}", Sha256::digest(stringify(&data)));
+            let mut store = data.clone();
+            store["checksum"] = json!(hash);
+            let text = encode(&data, false).unwrap();
+            assert_eq!(text, stringify(&store));
+
+            let backup = encode(&data, true).unwrap();
+            let parsed = serde_json::from_str::<Value>(&backup).unwrap();
+            let expected = json!({
+                "backupVersion":1,"createdAt":parsed["createdAt"],"sha256":hash,"data":data
+            });
+            assert_eq!(backup, stringify(&expected));
+            if data.get("version").is_some() && data.get("checksum").is_none() {
+                validate_store(&text).unwrap();
+                validate_backup(&backup).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn export_restore_preserves_unknown_fields_and_never_overwrites() {
