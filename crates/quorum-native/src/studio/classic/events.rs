@@ -4,7 +4,7 @@
 mod journal;
 use super::{Request, rooms, storage};
 use crate::{
-    projects::Project,
+    projects::{Project, Projects},
     web::{Reply, reply},
 };
 use http_body_util::BodyExt;
@@ -76,6 +76,116 @@ fn frame(out: &mut String, name: &str, data: &Value) {
     SENT.fetch_add(1, Relaxed);
 }
 
+fn summaries(out: &mut String, id: &str, previous: &mut HashMap<String, Value>, list: Vec<Value>) {
+    let mut next = HashMap::with_capacity(list.len());
+    for item in list {
+        let Some(room) = item["id"].as_str() else {
+            continue;
+        };
+        if !previous.is_empty() && previous.get(room) != Some(&item) {
+            frame(out, "room-summary", &item);
+        }
+        next.insert(room.to_owned(), item);
+    }
+    for old in previous
+        .keys()
+        .filter(|k| !next.contains_key(*k) && k.as_str() != id)
+    {
+        frame(out, "room-deleted", &json!({"id":old}));
+    }
+    *previous = next;
+}
+
+struct Subscription {
+    revision: Option<u64>,
+    prior: Option<rooms::Frame>,
+    cursor: Option<u64>,
+}
+
+impl Subscription {
+    // Stay on the selected project for ordinary changes. Search other
+    // projects only after a move, without holding two studio locks.
+    fn refresh(
+        &mut self,
+        projects: &Projects,
+        entry: &mut Arc<Project>,
+        id: &str,
+        journal: &std::sync::Mutex<Journal>,
+        out: &mut String,
+    ) -> crate::Result<bool> {
+        let current = {
+            let mut s = entry.app.lock().map_err(|_| "STATE")?;
+            if self.revision == Some(s.revision) {
+                return Ok(true);
+            }
+            rooms::Frame::read(&mut s, id).map(|room| (s.revision, room))
+        };
+        let (revision, room) = match current {
+            Ok(current) => current,
+            Err("ROOM_NOT_FOUND") => {
+                let mut moved = None;
+                for p in projects.entries()? {
+                    let mut s = p.app.lock().map_err(|_| "STATE")?;
+                    match rooms::Frame::read(&mut s, id) {
+                        Ok(room) => {
+                            *entry = p.clone();
+                            moved = Some((s.revision, room));
+                            break;
+                        }
+                        Err("ROOM_NOT_FOUND") => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                let Some(moved) = moved else {
+                    journal.lock().map_err(|_| "STATE")?.forget(id);
+                    frame(out, "room-deleted", &json!({"id":id}));
+                    return Ok(false);
+                };
+                moved
+            }
+            Err(e) => return Err(e),
+        };
+        self.revision = Some(revision);
+        self.emit(id, journal, out, room)?;
+        Ok(true)
+    }
+
+    fn emit(
+        &mut self,
+        id: &str,
+        journal: &std::sync::Mutex<Journal>,
+        out: &mut String,
+        room: rooms::Frame,
+    ) -> crate::Result<()> {
+        let data: Arc<str> = serde_json::to_string(&room).map_err(|_| "STATE")?.into();
+        let (seq, replay) =
+            journal
+                .lock()
+                .map_err(|_| "STATE")?
+                .publish(id, data.clone(), self.cursor.take());
+        if !replay.is_empty() {
+            for (key, old) in replay {
+                journal::snapshot(out, key, &old);
+            }
+        } else if let Some(changes) = self
+            .prior
+            .as_mut()
+            .filter(|old| old.same_history(&room))
+            .and_then(|old| journal::deltas(&mut old.current, &room.current))
+        {
+            use std::fmt::Write;
+            for delta in changes {
+                let _ = writeln!(out, "id: {seq}");
+                frame(out, "room-delta", &delta);
+            }
+        } else {
+            journal::snapshot(out, seq, &data);
+        }
+        self.prior = Some(room);
+        Ok(())
+    }
+}
+
 pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Reply {
     let mut res = reply(200, "text/event-stream; charset=utf-8", Bytes::new());
     let (tx, rx) = mpsc::unbounded_channel();
@@ -93,8 +203,11 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
     } else {
         None
     };
-    let mut cursor = req.last_event_id;
-    let mut prior_view = Value::Null;
+    let mut selected = Subscription {
+        revision: None,
+        prior: None,
+        cursor: req.last_event_id,
+    };
     let mut out = String::new();
     frame(
         &mut out,
@@ -103,16 +216,22 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
     );
     tokio::spawn(async move {
         let mut previous = HashMap::new();
-        let mut revisions = Vec::new();
-        let mut selected = None;
+        let mut commits = projects.updates.commits.subscribe();
+        let mut streams = projects.updates.stream_revision();
         let mut ping = Instant::now();
-        let mut interval = tokio::time::interval(Duration::from_millis(350));
+        let mut interval = tokio::time::interval(Duration::from_millis(150));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut initial_preview = true;
         let mut last_jobs = None;
         let mut jobs_sent = Instant::now();
         loop {
+            let mut committed = selected.revision.is_none();
             let preview_changed = tokio::select! {
+                ready=commits.changed()=>{
+                    if ready.is_err() { break; }
+                    committed = true;
+                    false
+                },
                 _=tx.closed()=>break,
                 _=interval.tick()=>false,
                 ready=async {
@@ -122,15 +241,9 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
                     }
                 }=>if ready {true} else {break},
             };
-            let Ok(open) = projects.entries() else { break };
-            let Ok(current) = open
-                .iter()
-                .map(|e| e.app.lock().map(|s| s.revision).map_err(|_| "STATE"))
-                .collect::<crate::Result<Vec<_>>>()
-            else {
-                break;
-            };
-            let changed = current != revisions;
+            let current = projects.updates.stream_revision();
+            let changed = committed || current != streams;
+            streams = current;
             let heartbeat = ping.elapsed() >= Duration::from_secs(15);
             // Process output changes independently of the durable room store.
             let jobs_due = active.is_none()
@@ -148,70 +261,22 @@ pub(super) fn open(req: &Request<'_>, mut entry: Arc<Project>, id: String) -> Re
                 break;
             }
             if changed {
-                let mut deleted = false;
-                let view = |p: &Project| {
-                    let s = p.app.lock().ok()?;
-                    rooms::view(&s, &id).ok().map(|value| (s.revision, value))
+                let Ok(present) = selected.refresh(&projects, &mut entry, &id, &journal, &mut out)
+                else {
+                    break;
                 };
-                if entry.app.lock().is_ok_and(|s| selected != Some(s.revision)) {
-                    // A workspace transfer keeps the selected room and its stream.
-                    if let Some((project, (revision, room))) =
-                        open.iter().find_map(|p| view(p).map(|r| (p, r)))
-                    {
-                        selected = Some(revision);
-                        entry = project.clone();
-                        let data: Arc<str> = room.to_string().into();
-                        let Ok(mut log) = journal.lock() else { break };
-                        let (seq, replay) = log.publish(&id, data.clone(), cursor.take());
-                        drop(log);
-                        if !replay.is_empty() {
-                            for (key, old) in replay {
-                                journal::snapshot(&mut out, key, &old);
-                            }
-                        } else if let Some(changes) = journal::deltas(&mut prior_view, &room) {
-                            use std::fmt::Write;
-                            for delta in changes {
-                                let _ = writeln!(&mut out, "id: {seq}");
-                                frame(&mut out, "room-delta", &delta);
-                            }
-                        } else {
-                            journal::snapshot(&mut out, seq, &data);
+                // Plain text updates affect neither the sidebar nor storage.
+                if committed {
+                    if let Ok(Value::Array(list)) = rooms::list(&projects) {
+                        summaries(&mut out, &id, &mut previous, list);
+                    }
+                    if let Some(root) = devices.parent().filter(|_| active.is_none()) {
+                        if let Ok(status) = storage::status(&projects, root) {
+                            frame(&mut out, "storage", &status);
                         }
-                        prior_view = room;
-                    } else {
-                        if let Ok(mut log) = journal.lock() {
-                            log.forget(&id);
-                        }
-                        frame(&mut out, "room-deleted", &json!({"id":id}));
-                        deleted = true;
                     }
                 }
-                if let Ok(Value::Array(list)) = rooms::list(&projects) {
-                    let mut next = HashMap::new();
-                    for item in list {
-                        let Some(room) = item["id"].as_str() else {
-                            continue;
-                        };
-                        if !revisions.is_empty() && previous.get(room) != Some(&item) {
-                            frame(&mut out, "room-summary", &item);
-                        }
-                        next.insert(room.to_owned(), item);
-                    }
-                    for old in previous
-                        .keys()
-                        .filter(|k| !next.contains_key(*k) && **k != id)
-                    {
-                        frame(&mut out, "room-deleted", &json!({"id":old}));
-                    }
-                    previous = next;
-                }
-                if let Some(root) = devices.parent().filter(|_| active.is_none()) {
-                    if let Ok(status) = storage::status(&projects, root) {
-                        frame(&mut out, "storage", &status);
-                    }
-                }
-                revisions = current;
-                if deleted {
+                if !present {
                     let _ = enqueue(&tx, &queued, out.into());
                     break;
                 }

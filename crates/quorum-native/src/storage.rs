@@ -196,7 +196,7 @@ impl Group {
             }
             combined = self.combined()?;
             let destination = self.root.join("rooms.json");
-            let text = crate::encode(combined.clone(), false)?;
+            let text = crate::encode(&combined, false)?;
             if self.preserve_combined {
                 quorum_files::preserve(&self.root)?;
                 self.preserve_combined = false;
@@ -244,7 +244,7 @@ impl Group {
         if self.catalog.due(OffsetDateTime::now_utc())
             && (self.seen_rooms || self.catalog.has_entries())
         {
-            if let Ok(text) = crate::encode(data.clone(), true) {
+            if let Ok(text) = crate::encode(data, true) {
                 let _ = self.checkpoint(&text);
             }
         }

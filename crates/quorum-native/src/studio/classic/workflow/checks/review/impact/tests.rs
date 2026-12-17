@@ -333,3 +333,54 @@ fn no_command_for_stale_or_linked_files_or_missing_tools() {
     std::os::unix::fs::symlink(root.join("redirect.js"), root.join(file)).unwrap();
     assert_eq!(select(&root, &names, &changes, |_| true)["mode"], "full");
 }
+
+#[test]
+fn shared_imports_keep_per_edit_coverage_distance_and_visit_budget() {
+    let edits: Vec<_> = (0..250).map(|i| format!("src/{i}.js")).collect();
+    let start = std::time::Instant::now();
+    let mut graph = Graph::default();
+    for edit in &edits[..249] {
+        graph.edge(edit, "shared.js");
+    }
+    graph.edge("shared.js", "loop.js");
+    graph.edge("loop.js", "shared.js");
+    graph.edge("loop.js", "a.test.js");
+    graph.test("a.test.js", "a.test.js");
+    graph.edge(&edits[0], "z.test.js");
+    graph.test("z.test.js", "z.test.js");
+    for i in 0..1200 {
+        graph.edge("shared.js", &format!("src/consumer-{i}.js"));
+    }
+    let (tests, matched) = graph.affected(&edits).unwrap();
+    assert_eq!(tests, ["z.test.js", "a.test.js"]);
+    assert_eq!(matched, 249);
+    eprintln!(
+        "review graph with 250 edits and 1200 consumers: {:?}",
+        start.elapsed()
+    );
+    for i in 0..1200 {
+        graph.edge("loop.js", &format!("src/consumer-{i}.js"));
+    }
+    assert_eq!(graph.affected(&edits), Err(LIMIT));
+}
+
+#[test]
+fn edits_in_one_package_each_count_towards_the_exact_visit_limit() {
+    let edits = vec!["pkg".to_owned(); 250];
+    let mut graph = Graph::default();
+    graph.test("pkg", "pkg/z_test.go");
+    graph.test("dep0", "dep0/b_test.go");
+    graph.test("dep0", "dep0/a_test.go");
+    for i in 0..999 {
+        let dep = format!("dep{i}");
+        graph.edge("pkg", &dep);
+        graph.edge("dep0", &dep);
+    }
+    graph.edge("dep0", "pkg");
+    // 250 edits times one starting visit and 1,999 edges, including cycles.
+    let (tests, matched) = graph.affected(&edits).unwrap();
+    assert_eq!(matched, 250);
+    assert_eq!(tests, ["pkg/z_test.go", "dep0/a_test.go", "dep0/b_test.go"]);
+    graph.edge("dep1", "pkg");
+    assert_eq!(graph.affected(&edits), Err(LIMIT));
+}

@@ -155,11 +155,9 @@ impl Coverage {
                         && run.suite.same_command(&sample.suite)
                         && Some(run.passed.len() + run.skipped.len()) == size.checked_add(delta)
                         && run.skipped.iter().all(|id| {
-                            self.samples.iter().any(|other| {
-                                other.same_target(run)
-                                    && other.id != run.id
-                                    && other.passed.contains(id)
-                            })
+                            self.samples
+                                .iter()
+                                .any(|other| other.id != run.id && other.covers(run, id))
                         })
                 })
             })

@@ -4480,7 +4480,6 @@ mod tests {
             "r".into(),
             crate::studio::Live {
                 stop: tokio::sync::watch::channel(false).0,
-                partial: String::new(),
                 streams: [(0, "opinion".into()), (1, "conclusion".into())]
                     .into_iter()
                     .collect(),

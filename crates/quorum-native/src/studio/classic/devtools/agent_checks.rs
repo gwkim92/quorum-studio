@@ -40,14 +40,7 @@ async fn mock_cli_lifetime_is_bound_to_the_approved_room() {
                      {"role":"review","write":false,"agent":"claude","status":"running"}]
         }}]);
         let (stop, _) = watch::channel(false);
-        s.active.insert(
-            "room".into(),
-            Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
+        s.active.insert("room".into(), Live::new(stop));
     }
     {
         let mut s = shared.lock().unwrap();
@@ -158,14 +151,7 @@ async fn scoped_gh_agent_commands_keep_data_arguments_isolated_and_block_exec() 
             "steps":[{"role":"work","write":true,"agent":"codex","status":"running"}]
         }}]);
         let (stop, _) = watch::channel(false);
-        s.active.insert(
-            "room".into(),
-            Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
+        s.active.insert("room".into(), Live::new(stop));
     }
     let allowed = terminal
         .agent_call(

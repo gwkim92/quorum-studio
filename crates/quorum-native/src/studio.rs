@@ -32,9 +32,26 @@ enum Origin<'a> {
 }
 struct Live {
     stop: watch::Sender<bool>,
-    partial: String,
     streams: std::collections::BTreeMap<usize, String>,
 }
+impl Live {
+    fn new(stop: watch::Sender<bool>) -> Self {
+        Self {
+            stop,
+            streams: Default::default(),
+        }
+    }
+
+    // Only the standalone client needs all agents in a single string.
+    fn combined(&self) -> String {
+        self.streams
+            .values()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
 pub struct Studio {
     pub(crate) terminal: crate::terminal::Terminal,
     storage: crate::storage::Store,
@@ -44,11 +61,13 @@ pub struct Studio {
     project: PathBuf,
     edits: bool,
     data: Value,
+    transcripts: classic::rooms::TranscriptCache,
     active: HashMap<String, Live>,
     review_caches: HashMap<String, classic::workflow::ReviewCache>,
     project_watches: HashMap<String, classic::preflight::Watch>,
     shared_rooms: Vec<String>,
     revision: u64,
+    pub(crate) updates: Arc<crate::projects::Updates>,
     fault: bool,
     last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
@@ -142,7 +161,7 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
 }
 fn persist(data: &Value, path: &Path) -> Result<()> {
     quorum_store::validate_data(data).map_err(|_| "INVALID_STORE")?;
-    let text = crate::encode(data.clone(), false)?;
+    let text = crate::encode(data, false)?;
     quorum_files::write(path, &text)
 }
 
@@ -278,11 +297,13 @@ impl Studio {
             project,
             edits,
             data,
+            transcripts: Default::default(),
             active: HashMap::new(),
             review_caches: HashMap::new(),
             project_watches: HashMap::new(),
             shared_rooms: Vec::new(),
             revision: 1,
+            updates: Default::default(),
             fault: false,
             last_saved,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -301,6 +322,11 @@ impl Studio {
             return Err("BUSY");
         }
         self.commit(self.data.clone()).map_err(|_| "SAVE_FAILED")
+    }
+
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.updates.commits.send_replace(());
     }
 
     fn commit(&mut self, mut next: Value) -> Result<()> {
@@ -347,14 +373,15 @@ impl Studio {
                 for live in self.active.values() {
                     let _ = live.stop.send(true);
                 }
-                self.revision += 1;
+                self.changed();
                 return Err(e);
             }
         };
         self.fault = false;
         self.last_saved = saved_at;
         self.data = next;
-        self.revision += 1;
+        self.transcripts = Default::default();
+        self.changed();
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -383,7 +410,7 @@ impl Studio {
                 }
                 let mut row=json!({"id":r["id"],"name":r["name"],"coordinator":preference(r),
                     "createdAt":r["createdAt"].as_str(),"updatedAt":r["updatedAt"].as_str(),"messages":messages(r),"tasks":tasks,
-              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(|l|l.partial.as_str())});
+              "routing":routing::summary(r),"automationRemote":self.remote_room(r),"automations":r["nativeAutomations"].as_array(),"savedTrees":r["savedTrees"].as_array(),"checkpoints":r["nativeCheckpoints"].as_array(),"partial":live.map(Live::combined)});
                 row["run"]=run;
                 row
             })
@@ -901,14 +928,7 @@ impl Studio {
         s.commit(next)?;
         let (stop, rx) = watch::channel(false);
         s.review_caches.insert(id.into(), Default::default());
-        s.active.insert(
-            id.into(),
-            Live {
-                stop,
-                partial: String::new(),
-                streams: Default::default(),
-            },
-        );
+        s.active.insert(id.into(), Live::new(stop));
         tokio::spawn(dispatch::drive(shared.clone(), id.into(), rx));
         Ok(())
     }

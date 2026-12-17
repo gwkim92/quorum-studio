@@ -57,3 +57,55 @@ test('reconnect replays an authenticated room in order, rejects cross-room histo
     await conn.cancel();
   }
 });
+
+test('subscriptions keep sidebar changes separate and follow a room into a read-only project', async t => {
+  const {projects, token, start} = fixture(t);
+  const {address, classic} = await start();
+  const make = (name, project) => classic('rooms', {
+    body: {name, workspace: projects[project].root}, status: 201,
+  });
+  const current = await make('Active', 0);
+  const other = await make('Other', 1);
+  const path = 'rooms/' + current.id;
+  const response = await fetch(new URL('/api/' + path + '/events', address), {
+    headers: {'x-quorum-classic':'1', 'x-quorum-auth':token},
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel());
+  let buffer = '';
+  async function next(kind) {
+    while (true) {
+      const end = buffer.indexOf('\n\n');
+      if (end < 0) {
+        const {value, done} = await reader.read();
+        assert.equal(done, false, 'closed before receiving ' + kind);
+        buffer += value;
+        continue;
+      }
+      const chunk = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const event = chunk.match(/^event: (.+)$/mu)?.[1];
+      if (event !== kind && event !== 'room' && event !== 'room-deleted') continue;
+      const data = JSON.parse(chunk.match(/^data: (.+)$/mu)[1]);
+      if (event === 'room' || event === 'room-deleted') assert.equal(data.id, current.id);
+      if (event === kind) return data;
+      assert.notEqual(event, 'room-deleted', 'room transfer interrupted the subscription');
+    }
+  }
+  assert.equal((await next('room')).nativeEditable, true);
+  await classic('rooms/' + other.id + '/rename', {body:{name:'Renamed'}});
+  const summary = await next('room-summary');
+  assert.equal(summary.id, other.id);
+  assert.equal(summary.name, 'Renamed');
+  assert.equal('messages' in summary, false);
+  await classic(path + '/settings', {body:{name:'Moved', workspace:projects[1].root}});
+  const moved = await next('room');
+  assert.equal(moved.workspace, projects[1].root);
+  assert.equal(moved.nativeEditable, false);
+  await classic(path + '/rename', {body:{name:'Still connected'}});
+  assert.equal((await next('room')).name, 'Still connected');
+  await classic(path + '/delete', {body:{}});
+  assert.equal((await next('room-deleted')).id, current.id);
+});

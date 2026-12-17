@@ -8,12 +8,14 @@ import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
-import {binary} from './rust-native-fixture.mjs';
+import {rustBinary} from './rust-binary.mjs';
+
+let built;
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const save=(path,value)=>writeFileSync(path,JSON.stringify(value),{mode:0o600});
 
-export function fixture(t,{env={}}={}){
+export function fixture(t,{env={},binary=(built ??= rustBinary('quorum-native'))}={}){
   const home=realpathSync(mkdtempSync(join(tmpdir(),'quorum-installed-')));
   const dir=join(home,'private host');
   const auth=join(dir,'local-auth.json');

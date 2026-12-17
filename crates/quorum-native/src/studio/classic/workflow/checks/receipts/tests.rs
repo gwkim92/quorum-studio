@@ -1701,3 +1701,43 @@ fn review_counts_include_unchanged_passes_and_missing_check_without_a_command() 
     assert_eq!(result["passed"], 2);
     assert_eq!(result["pending"], 0);
 }
+
+#[test]
+fn large_complementary_repairs_require_a_fresh_pass_after_invalidation() {
+    let run = repaired_run(&["total:4095"]);
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let labels: Vec<_> = (0..4096).map(|i| format!("case-{i}")).collect();
+    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+    let (left, right) = labels.split_at(2048);
+    let first = tap_cases(left, right, &[]);
+    let mut second = tap_cases(right, left, &[]);
+    second["environment"] = json!("b".repeat(64));
+    let needs_supplement = || {
+        proofs
+            .state
+            .lock()
+            .unwrap()
+            .coverage
+            .needs_supplement("B", "")
+    };
+    let revision = "a".repeat(64);
+    let start = std::time::Instant::now();
+    let partial = record(&proofs, "B", "npm test", &revision, first);
+    assert_eq!(partial["coverage"]["complete"], false);
+    assert!(needs_supplement());
+    let latest = record(&proofs, "B", "npm test", &revision, second);
+    assert_eq!(latest["coverage"]["complete"], true);
+    let recorded = start.elapsed();
+    assert!(!needs_supplement());
+    eprintln!(
+        "review case coverage with 2 x 4096 cases: recorded={recorded:?}, total={:?}",
+        start.elapsed()
+    );
+    let failed = tap_cases(&[], &[], &[right[0]]);
+    record(&proofs, "B", "node --test", &revision, failed);
+    assert!(needs_supplement());
+    let fresh = tap_cases(&[right[0]], &[], &[]);
+    let recovered = record(&proofs, "B", "node --test", &revision, fresh);
+    assert_eq!(recovered["coverage"]["complete"], true);
+    assert!(!needs_supplement());
+}

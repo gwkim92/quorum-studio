@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -32,8 +35,26 @@ pub struct Project {
     root: PathBuf,
     data: PathBuf,
 }
+/// One notification domain per host. Only revision hints cross project
+/// boundaries; an authenticated reader always resolves its own room again.
+#[derive(Default)]
+pub(crate) struct Updates {
+    pub(crate) commits: tokio::sync::watch::Sender<()>,
+    streams: AtomicU64,
+}
+
+impl Updates {
+    pub(crate) fn stream_changed(&self) {
+        self.streams.fetch_add(1, Ordering::Release);
+    }
+    pub(crate) fn stream_revision(&self) -> u64 {
+        self.streams.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Default)]
 pub struct Projects {
+    pub(crate) updates: Arc<Updates>,
     list: Mutex<Vec<Arc<Project>>>,
     #[cfg(target_os = "macos")]
     chooser: tokio::sync::Mutex<()>,
@@ -133,6 +154,12 @@ impl Projects {
         .cloned()
         .ok_or("PROJECT_MISSING")
     }
+    fn publish(&self, entry: Arc<Project>) -> Result<()> {
+        entry.app.lock().map_err(|_| "STATE")?.updates = self.updates.clone();
+        self.list.lock().map_err(|_| "STATE")?.push(entry);
+        self.updates.commits.send_replace(());
+        Ok(())
+    }
     pub fn add(&self, selection: Selection) -> Result<String> {
         let root = selection.root.canonicalize().map_err(|_| "PROJECT")?;
         let data = destination(&selection.data)?;
@@ -167,7 +194,7 @@ impl Projects {
             data,
             remote: Default::default(),
         });
-        self.list.lock().map_err(|_| "STATE")?.push(entry);
+        self.publish(entry)?;
         Ok(id)
     }
     pub fn index(&self, selected: &Project) -> Result<Value> {
@@ -282,7 +309,7 @@ impl Projects {
             let entry = new.resolve(None)?;
             crate::installed::add_grant(&dir, &root, edits)?;
             entry.app.lock().map_err(|_| "STATE")?.attach_host(&dir)?;
-            store.list.lock().map_err(|_| "STATE")?.push(entry);
+            store.publish(entry)?;
             Ok(if general {
                 json!({"workspace":""})
             } else {

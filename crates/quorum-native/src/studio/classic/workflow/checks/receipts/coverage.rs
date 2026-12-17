@@ -59,11 +59,14 @@ impl Sample {
             }
             ids.iter().map(digest).collect::<Option<Vec<_>>>()
         };
-        let passed = cases("passed")?;
+        let mut passed = cases("passed")?;
         let skipped = cases("skipped")?;
         if !cases("failed")?.is_empty() || !(1..=4096).contains(&(passed.len() + skipped.len())) {
             return None;
         }
+        // Retain duplicate IDs for the original suite size. Removing failed
+        // cases with retain() below preserves the order used by covers().
+        passed.sort_unstable();
         let environment = match report.get("environment") {
             None => String::new(),
             Some(value) => digest(value)?,
@@ -94,6 +97,14 @@ impl Sample {
             && self.suite.cwd == other.suite.cwd
             && self.suite.revision == other.suite.revision
     }
+
+    fn covers(&self, sample: &Self, case: &str) -> bool {
+        self.same_target(sample)
+            && self
+                .passed
+                .binary_search_by(|id| id.as_str().cmp(case))
+                .is_ok()
+    }
 }
 
 #[derive(Default, Clone)]
@@ -107,12 +118,9 @@ impl Coverage {
         self.samples.iter().any(|s| {
             s.suite.check == check
                 && s.suite.cwd == cwd
-                && s.skipped.iter().any(|case| {
-                    !self
-                        .samples
-                        .iter()
-                        .any(|other| s.same_target(other) && other.passed.contains(case))
-                })
+                && s.skipped
+                    .iter()
+                    .any(|case| !self.samples.iter().any(|other| other.covers(s, case)))
         })
     }
 
@@ -190,29 +198,19 @@ impl Coverage {
             if !pending.iter().any(matches) {
                 continue;
             }
-            let mut needed = sample.skipped.iter().collect::<HashSet<_>>();
-            let mut last = index;
-            for (i, other) in self
-                .samples
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(i, s)| s.same_target(sample) && *i != index)
-            {
-                let before = needed.len();
-                for id in &other.passed {
-                    needed.remove(id);
-                }
-                if needed.len() != before {
-                    last = last.max(i);
-                }
-                if needed.is_empty() {
-                    break;
-                }
-            }
-            if !needed.is_empty() {
+            // Every skip needs a pass from another sample. Attribute the
+            // receipt to the newest contributing execution, including this one.
+            let last = sample.skipped.iter().try_fold(index, |latest, case| {
+                self.samples
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(i, other)| *i != index && other.covers(sample, case))
+                    .map(|(i, _)| latest.max(i))
+            });
+            let Some(last) = last else {
                 continue;
-            }
+            };
             pending.retain(|p| !matches(p));
             let latest = &self.samples[last];
             if let Some(r) = receipts.iter_mut().find(|r| r.id == latest.id) {

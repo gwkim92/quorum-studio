@@ -368,11 +368,7 @@ mod tests {
                 "nativeClassicAccess":access,"nativeCheckpoints":[edit]}]);
             s.active.insert(
                 "r".into(),
-                crate::studio::Live {
-                    stop: tokio::sync::watch::channel(false).0,
-                    partial: String::new(),
-                    streams: Default::default(),
-                },
+                crate::studio::Live::new(tokio::sync::watch::channel(false).0),
             );
         }
         let (prompt, selection) = review_diff(&app, "r", &n, &st, &root).await;
