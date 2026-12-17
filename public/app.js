@@ -13,7 +13,10 @@ import {
 import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
-import { commandBodyStart, composerCommands, composerRequest, createComposerExtras, directWorkDraft, inlinePlanSelection } from './composer-extras.js';
+import {
+  attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras,
+  directWorkDraft, inlinePlanSelection, isDocumentAttachment,
+} from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
@@ -1485,35 +1488,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       if (attachmentsEl.dataset.list !== attachKey) {
         attachmentsEl.dataset.list = attachKey;
         attachmentsEl.hidden = !attachList.length;
-        const peerImages = attachList.map(att => ({
-          url: att.url || (route() + '/attachments/' + encodeURIComponent(att.file)),
-          name: att.name || '첨부 이미지',
-        }));
-        const nodes = attachList.map(att => {
-          const url = att.url || (route() + '/attachments/' + encodeURIComponent(att.file));
-          const btn = button('message-attachment-btn', undefined, () => composerExtras.openImageModal(url, att.name, { peerImages }));
-          btn.title = att.name || '첨부 이미지';
-          btn.setAttribute('aria-label', (att.name || '첨부 이미지') + ' 크게 보기');
-          const img = document.createElement('img');
-          img.className = 'message-attachment-img';
-          img.src = authUrl(url);
-          img.alt = att.name || '첨부 이미지';
-          img.loading = 'eager';
-          img.addEventListener('error', () => {
-            if (img.dataset.retry) {
-              btn.append(node('span','attachment-error','미리보기 실패 · 눌러서 다시 열기'));
-              return;
-            }
-            img.dataset.retry = '1';
-            img.src = authUrl(url + (url.includes('?') ? '&' : '?') + 'retry=1');
-          });
-          btn.append(img);
-          return btn;
-        });
-        if (peerImages.length >= 2) {
-          nodes.push(button('quiet-button message-compare-btn', '전후 비교', () => composerExtras.openImageModal(peerImages.at(-1).url, peerImages.at(-1).name, { peerImages, compare: true })));
-        }
-        attachmentsEl.replaceChildren(...nodes);
+        attachmentsEl.replaceChildren(...composerExtras.messageAttachmentNodes(attachList));
       }
     }
     const names = Array.isArray(entry.reviewedBy) ? entry.reviewedBy.map(id => people[id]?.name).filter(Boolean) : [];
@@ -3503,7 +3478,7 @@ function renderComposer() {
   if (attachBtn) {
     attachBtn.hidden = Boolean(task || room?.demo);
     attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
-    statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지 첨부');
+    statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지·문서 첨부');
   }
   const isRunningNow = running();
   const busy = !room || sending || isRunningNow || awaitingRun();
@@ -3523,7 +3498,8 @@ function renderComposer() {
   citationsUi?.renderChips?.();
   const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
-  const status = composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
+  const status = uploadingAttachment && !busy ? { text: '파일 업로드 중…' }
+    : composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
   $('compose-status').classList.toggle('error', Boolean(composerError || status.error));
   // 과제 요약('과제 2개 완료 · 1개 실패')은 실패 조각만 위험 색이고, 앞의 점도 위험 색입니다.
   $('compose-status').classList.toggle('has-failure', !composerError && Boolean(status.failed));
@@ -5109,6 +5085,10 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   const inRoom = textarea === $('draft');
   const inSplit = textarea === $('split-task-draft');
   const sourceTask = inRoom ? composerTaskId : taskId;
+  // A continuation choice can supply a target after the room draft was
+  // composed. Only the source determines which draft owns the attachments.
+  const roomDraft = inRoom && !sourceTask;
+  if (roomDraft && composerExtras.isUploading()) return;
   const scope = draftScope(roomId, sourceTask);
   const computerId = inRoom ? 'computer-use' : inSplit ? 'split-task-computer-use' : 'task-computer-use';
   const errorId = inRoom ? null : inSplit ? 'split-task-error' : 'task-error';
@@ -5127,10 +5107,10 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   mode = request.mode;
   const worktreeOption = inRoom && !taskId && mode === 'team' && !$('worktree-picker').hidden
     ? $('worktree-select').value || undefined : undefined;
-  const staged = inRoom && !taskId ? composerExtras.getOutgoingAttachments() : [];
+  const staged = roomDraft ? composerExtras.getOutgoingAttachments() : [];
   const outgoingAttachments = staged.length ? staged : undefined;
   if (!content && !outgoingAttachments?.length && !stagedCitations.length) return;
-  const outgoingText = request.text || '첨부 이미지를 확인해 주세요.';
+  const outgoingText = request.text || (staged.some(isDocumentAttachment) ? '첨부 파일을 확인해 주세요.' : '첨부 이미지를 확인해 주세요.');
   const computerUse = request.allowComputer && computerOption.checked && !computerOption.disabled
     && (!window.quorumNativeClassic || (inRoom && !sourceTask && nativeBrowserRequest(room, {
       mode, text: outgoingText, taskId, preset, worktree: worktreeOption,
@@ -5186,7 +5166,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     if (room.id === roomId) {
       if (inRoom && composerTaskId === (sourceTask || '') && textarea.value.trim() === content) {
         if (error.continuation) askContinuation(error, content);
-        else composerError = error.message;
+        else composerError = outgoingAttachments ? attachmentErrorMessage(error) : error.message;
       }
       if (errorId && (inSplit ? splitTaskId === taskId : sessionTaskId === taskId)) $(errorId).textContent = error.message;
     }
@@ -5946,7 +5926,7 @@ const terminalUi = createTerminalDrawerController({
 });
 const composerExtras = createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
-  closeComposerTools, renderComposer, people, enabledAgentIds,
+  closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds,
   getRoom: () => room,
   getComposerTaskId: () => composerTaskId,
   getCommands: roomCommands,

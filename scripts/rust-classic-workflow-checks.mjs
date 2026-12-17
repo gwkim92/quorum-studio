@@ -648,11 +648,16 @@ test('classic /work gives only the direct writer the project delivery request, w
 async function autoRoom(t, {edits = true} = {}) {
   const {classic, path, home, result} = await providerRoom(t, edits);
   return async (text, replies, {
-    write, isolate, planSelection, authored = text, mayEdit = edits && write !== false, expected = 'done',
+    write, isolate, planSelection, document, authored = text, mayEdit = edits && write !== false, expected = 'done',
   } = {}) => {
     writeFileSync(join(home, 'decisions'), JSON.stringify(replies));
     writeFileSync(join(home, 'calls'), '');
     const body = {mode:'auto',text,computerUse:false,write,isolate,planSelection};
+    if (document) {
+      body.attachments = [await classic(path + '/attachments', {status:201,body:{
+        name:'plan.txt',mimeType:'text/plain',dataBase64:Buffer.from(document).toString('base64'),
+      }})];
+    }
     const turn = await classic(path + '/message', {body,status:202});
     assert.equal(turn.mode, 'auto');
     const room = await finished(classic, path, turn.runId, expected);
@@ -1535,7 +1540,9 @@ esac
 test('automatic plan approval requires an explicit subset of the current visible selection', async t => {
   const send = await autoRoom(t);
   const tasks = ['first','second'].map(stepId => ({...autoWork.tasks[0],stepId,instruction:'Edit '+stepId}));
-  const {room:{plan}} = await send('두 항목을 따로 계획해 줘.', [declineDirect, {...autoAnswer,action:'plan',tasks}]);
+  // Attachments bypass the external-delivery shortcut and go straight to the coordinator.
+  const {room:{plan}} = await send('두 항목을 따로 계획해 줘.', [{...autoAnswer,action:'plan',tasks}],
+    {document:'original-plan-input-48213'});
   assert.equal(plan.status, 'pending');
   const [first,second] = plan.tasks.map(task => task.id);
   const planSelection = {planId:plan.id,taskIds:[second]};
@@ -1551,6 +1558,7 @@ test('automatic plan approval requires an explicit subset of the current visible
   assert.equal(room.plan.status,'approved');
   assert.deepEqual(room.tasks.map(task=>task.instruction),['Edit second']);
   assert.deepEqual(calls.map(c=>c.stage),['decide','write','review']);
+  for (const call of calls.slice(1)) assert.match(call.prompt, /original-plan-input-48213/u);
   assertWorkspaceExecution(calls.slice(1));
   assert.equal(content,'original\nwritten\n');
 });

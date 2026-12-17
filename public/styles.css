@@ -1396,10 +1396,23 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .trace-label { font-weight: 650; color: var(--ink); flex: none; }
 .trace-detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); color: var(--muted); overflow-wrap: anywhere; }
 
-.message-attachments { display: flex; flex-wrap: wrap; gap: 7px; padding: 8px 0 2px; }
+.message-attachments { display: flex; flex-wrap: wrap; gap: 7px; padding: 8px 0 2px; max-width: 100%; }
 .message.user .message-attachments { padding: 8px 0 0; justify-content: flex-end; }
 .message-attachment-btn { padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
 .message-attachment-img { display: block; max-width: 180px; max-height: 120px; object-fit: cover; }
+.document-download {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--touch-h);
+  max-width: min(100%, 320px);
+  padding: 8px 12px;
+  font-size: var(--text-min);
+  color: var(--ink);
+}
+.document-download:hover { background: var(--surface-hover); }
+.document-download .download-action { flex: none; color: var(--accent-ink); }
 .image-dialog { width: min(860px, calc(100vw - 28px)); }
 .image-dialog-content { display: grid; place-items: center; padding: 14px; background: var(--paper); }
 .image-dialog-content img { max-width: 100%; max-height: 75dvh; border-radius: 8px; }
@@ -1800,8 +1813,9 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 }
 .attachment-thumb { padding: 0; border: 0; background: transparent; display: inline-flex; flex: none; cursor: pointer; }
 .attachment-chip img { width: 26px; height: 26px; border-radius: 5px; object-fit: cover; flex: none; }
-.attachment-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-remove { display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: 4px; line-height: 1; }
+.attachment-chip span, .document-download .attachment-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-kind { flex: none; margin-inline-start: 5px; color: var(--muted); font-weight: 600; }
+.attachment-remove { display: inline-grid; place-items: center; flex: none; min-width: 24px; min-height: 24px; border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: 4px; line-height: 1; }
 .attachment-remove svg { width: 13px; height: 13px; display: block; }
 .attachment-remove:hover { color: var(--red); background: var(--surface-hover); }
 
@@ -2129,7 +2143,7 @@ input[type="checkbox"][role="switch"]:disabled,
 .status-line { margin-left: auto; color: var(--body); text-align: right; }
 .status-line:not(:empty) { display: inline-flex; align-items: baseline; gap: 6px; }
 .status-line:not(:empty)::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.status-line.error { color: var(--red); }
+.status-line.error { color: var(--red); overflow-wrap: anywhere; word-break: keep-all; }
 .status-line.error::before { background: currentColor; }
 /* 과제 요약('과제 2개 완료 · 1개 실패'): 실패 조각과 앞의 점만 위험 색입니다. */
 .status-line .status-failure { color: var(--red); }
@@ -3297,6 +3311,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-area { padding: 6px 12px max(9px, env(safe-area-inset-bottom, 0px)); }
   /* 입력 영역(C1): 입력란, [보낼 대상][+][모드][전송] 한 줄의 2단으로 100px 안에 둡니다. 작업을 고르면 대상이 한 줄을 차지합니다. 16px 글자는 iOS의 입력 확대를 막습니다. */
   .composer { padding: 6px; border-radius: 14px; }
+  .attachment-strip { max-height: 32dvh; overflow-y: auto; }
   .composer textarea { font-size: 16px; }
   .composer-target select { height: var(--touch-h-sub); max-width: 100%; min-width: 0; padding-left: 7px; font-size: 13px; }
   /* 390px 도구 줄([보낼 대상][+][모드 44px × 4][보내기 44px])에서 '공용 채팅'이 말줄임 없이 들어가도록 꺾쇠 자리를 줄입니다. */
@@ -5716,7 +5731,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 #session-mail .mail-clear { position: absolute; top: 2px; right: 2px; background: var(--paper); color: var(--ink); width: 24px; min-height: 24px; height: 24px; border-radius: 50%; padding: 0; }
 .mail-missing, .attachment-error { max-width: 190px; padding: 10px; font-size: var(--text-min); color: var(--red); white-space: normal; }
 .attachment-chip img { width: 68px; height: 58px; object-fit: contain; }
-.attachment-chip { max-width: 235px; }
+.attachment-chip { max-width: min(235px, 100%); }
 .message-attachment-img { max-width: min(290px, 100%); max-height: 216px; object-fit: contain; }
 @media (max-height: 780px) { #mail-log { min-height: 84px; } }
 

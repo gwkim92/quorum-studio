@@ -1,6 +1,6 @@
 //! Binary media stays outside the JSON snapshot. Clients can only dereference
 //! opaque native IDs. Provider output may name a file below the project root.
-use crate::Result;
+use crate::{Result, document};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -157,7 +157,7 @@ fn check_size(mime: &str, size: u64, send: bool) -> Result<()> {
     }
 }
 
-fn create_dir(root: &Path) -> Result<()> {
+pub(crate) fn create_dir(root: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -191,15 +191,36 @@ pub fn resolve(root: &Path, body: &Value) -> Result<Vec<Value>> {
         .as_array()
         .filter(|a| a.len() <= 4)
         .ok_or("MEDIA_COUNT")?;
+    resolve_items(root, items, false)
+}
+
+// Only classic room lookup can provide a trusted document descriptor. The raw
+// native endpoint accepts user-supplied IDs, and stays limited to media.
+pub(crate) fn resolve_room(root: &Path, items: &[Value]) -> Result<Vec<Value>> {
+    resolve_items(root, items, true)
+}
+
+fn resolve_items(root: &Path, items: &[Value], room_scoped: bool) -> Result<Vec<Value>> {
+    if items.len() > 4 {
+        return Err("MEDIA_COUNT");
+    }
     let mut total = 0;
     let mut out = Vec::new();
     for item in items {
         let id = item["id"].as_str().ok_or("MEDIA_ID")?;
-        let source = Source::native(root, id)?;
-        let (mime, _) = source.format(true)?;
+        let mut source = Source::native(root, id)?;
         total += source.size as usize;
         if total > LIMIT {
             return Err("MEDIA_SIZE");
+        }
+        if room_scoped && document::format(item).is_some() {
+            document::verify(&mut source, item)?;
+            out.push(item.clone());
+            continue;
+        }
+        let (mime, _) = source.format(true)?;
+        if room_scoped && item["mime"] != mime {
+            return Err("MEDIA_FORMAT");
         }
         let name: String = item["name"]
             .as_str()
@@ -230,8 +251,13 @@ impl Inputs {
         let dir = tempfile::tempdir().map_err(|_| "MEDIA_DIR")?;
         let mut budget = LIMIT as u64;
         for (index, item) in items.iter().enumerate() {
-            let source = Source::native(root, item["id"].as_str().ok_or("MEDIA_ID")?)?;
-            let (mime, ext) = source.format(true)?;
+            let mut source = Source::native(root, item["id"].as_str().ok_or("MEDIA_ID")?)?;
+            let (mime, ext) = if let Some((ext, mime)) = document::format(item) {
+                document::verify(&mut source, item)?;
+                (mime, ext)
+            } else {
+                source.format(true)?
+            };
             budget = budget.checked_sub(source.size).ok_or("MEDIA_SIZE")?;
             let path = dir.path().join(format!("input-{}.{ext}", index + 1));
             quorum_files::create_from_reader(&path, source.size, source)?;
@@ -293,6 +319,7 @@ fn copy_media(
     path: PathBuf,
     base: &Path,
     destination: &Path,
+    meta: &Value,
     copied: &mut std::collections::HashMap<PathBuf, Value>,
 ) -> Result<Value> {
     if let Some(saved) = copied.get(&path) {
@@ -304,7 +331,46 @@ fn copy_media(
     } else {
         ARCHIVE_LIMIT
     };
-    let source = Source::open(base, &path, limit)?;
+    let mut source = Source::open(base, &path, limit)?;
+    let mime = meta["mime"]
+        .as_str()
+        .or_else(|| meta["mimeType"].as_str())
+        .unwrap_or_default();
+    if !capture && document::extension(mime).is_some() {
+        if source.size > document::LIMIT as u64 {
+            return Err("MEDIA_SIZE");
+        }
+        if path.starts_with("native-media") {
+            document::verify(&mut source, meta)?;
+        } else {
+            // Node keeps the authenticated name and digest in a sibling record.
+            // Do not seal a modified file under a fresh native digest.
+            let filename = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("MEDIA_ID")?;
+            let info = path.with_file_name(format!("{filename}.info"));
+            let record = Source::open(base, &info, 2048)?;
+            let record: Value =
+                serde_json::from_reader(record.take(2049)).map_err(|_| "MEDIA_FORMAT")?;
+            if record["name"] != meta["name"] || record["sha256"] != source.digest()? {
+                return Err("MISSING_MEDIA");
+            }
+        }
+        let mut bytes = Vec::with_capacity(source.size as usize);
+        let len = source.size;
+        source
+            .take(len + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "MEDIA_IO")?;
+        if bytes.len() as u64 != len {
+            return Err("MISSING_MEDIA");
+        }
+        let name = meta["name"].as_str().ok_or("MEDIA_ID")?;
+        let item = document::save(destination, name, mime, &bytes)?;
+        copied.insert(path, item.clone());
+        return Ok(item);
+    }
     if capture && source.format(false)?.0 != "image/png" {
         return Err("MEDIA_FORMAT");
     }
@@ -383,7 +449,7 @@ pub fn migrate(room: &mut Value, source: &Path, destination: &Path) {
                 };
                 let native_path = path.starts_with("native-media");
                 let copied_file =
-                    copy_media(path, base, destination, &mut copied).or_else(|error| {
+                    copy_media(path, base, destination, file, &mut copied).or_else(|error| {
                         if !native_path {
                             return Err(error);
                         }
@@ -396,7 +462,7 @@ pub fn migrate(room: &mut Value, source: &Path, destination: &Path) {
                             capture_path(&json!({"mimeType":file["mime"],"url":file["capture"]}))
                                 .ok_or(error)?
                         };
-                        copy_media(fallback, base, destination, &mut copied)
+                        copy_media(fallback, base, destination, file, &mut copied)
                     });
                 match copied_file {
                     Ok(mut item) => {
@@ -413,7 +479,10 @@ pub fn migrate(room: &mut Value, source: &Path, destination: &Path) {
                                 item[key] = json!(alias);
                             }
                         }
-                        if let Some(name) = file["name"].as_str().filter(|s| component(s)) {
+                        if let Some(name) = file["name"]
+                            .as_str()
+                            .filter(|s| component(s) && document::format(&item).is_none())
+                        {
                             item["name"] = json!(name.chars().take(120).collect::<String>());
                         }
                         native.push(item);
@@ -434,12 +503,12 @@ pub fn migrate(room: &mut Value, source: &Path, destination: &Path) {
 // Publish the JSON last. If a referenced file cannot be copied, callers
 // must never mistake an incomplete folder for a restorable backup.
 pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
-    use std::collections::HashSet;
+    use std::collections::HashMap;
     let data = crate::load(source)?;
     if !data["nativeProject"].is_string() {
         return Err("NATIVE_ONLY");
     }
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     for room in data["rooms"].as_array().ok_or("INVALID_STORE")? {
         for row in std::iter::once(room).chain(room["tasks"].as_array().into_iter().flatten()) {
             for m in row["messages"].as_array().into_iter().flatten() {
@@ -449,7 +518,7 @@ pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
                 for file in m["nativeMedia"].as_array().into_iter().flatten() {
                     let id = file["id"].as_str().ok_or("MEDIA_ID")?;
                     valid(id)?;
-                    ids.insert(id.to_owned());
+                    ids.insert(id.to_owned(), file);
                 }
             }
         }
@@ -464,9 +533,13 @@ pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
         .mode(0o700)
         .create(&target)
         .map_err(|_| "MEDIA_DIR")?;
-    for id in &ids {
+    for (id, file) in &ids {
         let mut input = Source::native(&root(source), id)?;
-        input.format(false)?;
+        if document::format(file).is_some() {
+            document::verify(&mut input, file)?;
+        } else {
+            input.format(false)?;
+        }
         let digest = input.digest()?;
         quorum_files::create_from_reader(&target.join(id), input.size, input)?;
         if Source::native(&target, id)?.digest()? != digest {
@@ -474,7 +547,7 @@ pub fn bundle(source: &Path, destination: &Path) -> Result<Value> {
         }
     }
     let mail = crate::studio::classic::media::copy_mail(&data, source, destination)?;
-    let text = crate::encode(data, true)?;
+    let text = crate::encode(&data, true)?;
     quorum_files::create(&destination.join("backup.json"), &text)?;
     Ok(json!({"rooms":count,"files":ids.len()+mail,"ok":true}))
 }

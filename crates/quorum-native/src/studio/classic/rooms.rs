@@ -2667,7 +2667,11 @@ fn copy_attachments(src: &Studio, dst: &Studio, r: &Value) -> Result<()> {
             continue;
         }
         let mut file = crate::media::Source::native(&src.media_root(), id)?;
-        file.format(false)?;
+        if crate::document::format(attachment).is_some() {
+            crate::document::verify(&mut file, attachment)?;
+        } else {
+            file.format(false)?;
+        }
         let hash = file.digest()?;
         let destination = dst.media_root();
         fs::DirBuilder::new()

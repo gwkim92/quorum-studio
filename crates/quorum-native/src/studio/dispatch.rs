@@ -1437,13 +1437,33 @@ async fn execute_attempt(
     } else {
         None
     };
-    let inputs = media::Inputs::prepare(&setup.root, &run["attachments"])?;
+    // Only stage originals selected for this turn. Document parsing and PDF
+    // rendering can involve blocking file I/O and a bounded native child.
+    let (inputs, excerpts) =
+        if run["attachments"].as_array().is_some_and(|a| !a.is_empty()) && confirmation.is_none() {
+            let root = setup.root.clone();
+            let files = run["attachments"].clone();
+            let previews = phase != "plan" && run["deciding"] != true;
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut inputs = media::Inputs::prepare(&root, &files)?;
+                let text = crate::document::append(&mut inputs, &files, previews)?;
+                Ok((inputs, text))
+            })
+            .await
+            .map_err(|_| "MEDIA_IO")??
+        } else {
+            (
+                media::Inputs::prepare(&setup.root, &Value::Null)?,
+                String::new(),
+            )
+        };
     if !remote && !planning && !review && !workflow::protocol_step(&run, step) {
         prompt.push_str("\n이미지나 영상 결과물이 있으면 한 줄에 QUORUM_MEDIA 뒤에 공백과 프로젝트 기준 상대 경로 한 개를 적으세요. 최대 네 개입니다.");
     }
     for (path, mime) in &inputs.paths {
         prompt.push_str(&format!("\n사용자 첨부 자료 ({mime}) {}", path.display()));
     }
+    prompt.push_str(&excerpts);
     let before = if write && run["isolated"] != true {
         Some(undo::snapshot(project).await)
     } else {

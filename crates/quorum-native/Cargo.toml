@@ -27,6 +27,10 @@ subtle = "2.6"
 
 tempfile = "3"
 yaml-rust2 = { version = "0.13.2", default-features = false }
+cfb = "0.17"
+flate2 = "1.1"
+quick-xml = "0.42"
+rawzip = "0.5.3"
 
 # The sha2 0.10 ARM backend dispatches to SHA instructions at runtime,
 # retaining its software fallback on cores without the extension.

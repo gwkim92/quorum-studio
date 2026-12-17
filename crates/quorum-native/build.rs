@@ -27,8 +27,41 @@ fn hash_dir(root: &Path, dir: &Path, hash: &mut Sha256) {
 }
 #[path = "src/studio/classic/integrations/computer/build.rs"]
 mod computer;
+
+// Keep PDFKit out of the server process. Embed the signed executable in
+// the native binary so the single-file installer needs no companion files.
+fn build_pdf_helper() {
+    const SOURCE: &str = "src/document/pdf/QuorumPDF.swift";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rustc-check-cfg=cfg(quorum_pdf_helper)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+        || std::env::var("HOST") != std::env::var("TARGET")
+    {
+        return;
+    }
+    let out = std::env::var_os("OUT_DIR").expect("OUT_DIR");
+    let status = std::process::Command::new("/usr/bin/swiftc")
+        .args([
+            "-swift-version",
+            "5",
+            "-O",
+            "-Xlinker",
+            "-adhoc_codesign",
+            SOURCE,
+            "-o",
+        ])
+        .arg(Path::new(&out).join("quorum-pdf"))
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        println!("cargo:rustc-cfg=quorum_pdf_helper");
+    } else {
+        println!("cargo:warning=Optional PDFKit reader unavailable (Swift compiler)");
+    }
+}
+
 fn main() {
     computer::build();
+    build_pdf_helper();
     let root = Path::new("../..");
     println!("cargo:rerun-if-changed=../../package.json");
     println!("cargo:rerun-if-changed=../../public");

@@ -14,12 +14,12 @@ fn identifier(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 fn media(file: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "png", "jpg", "jpeg", "webp", "gif", "mp4", "m4v", "mov", "webm", "pdf", "docx", "xlsx",
+        "pptx", "hwp", "hwpx", "txt", "md", "csv", "tsv", "json", "doc", "xls", "ppt",
+    ];
     file.split_once('.').is_some_and(|(id, ext)| {
-        identifier(id)
-            && matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "mp4" | "m4v" | "mov" | "webm"
-            )
+        identifier(id) && TYPES.contains(&ext.to_ascii_lowercase().as_str())
     })
 }
 
@@ -340,6 +340,10 @@ mod tests {
     #[test]
     fn malformed_routes_never_alias_writes() {
         let id = "a".repeat(36);
+        assert!(media(&format!("{id}.pdf")));
+        assert!(media(&format!("{id}.HWPX")));
+        assert!(!media(&format!("{id}.pdf.html")));
+        assert!(!media(&format!("../{id}.md")));
         for tail in [
             "delete",
             "message",

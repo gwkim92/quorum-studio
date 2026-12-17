@@ -263,14 +263,14 @@
           </div>
 
           <div id="composer-citations" class="composer-citations" aria-label="인용 및 터미널 첨부" hidden></div>
-          <div id="composer-attachments" class="attachment-strip" aria-label="첨부 이미지" hidden></div>
+          <div id="composer-attachments" class="attachment-strip" role="group" aria-live="polite" aria-label="첨부 파일" hidden></div>
           <div id="voice-live-bar" class="voice-live-bar" role="status" aria-live="polite" hidden>
             <span class="voice-dot" aria-hidden="true"></span>
             <span id="voice-live-text" class="voice-live-text">음성을 듣고 있습니다…</span>
             <button type="button" id="voice-stop-btn" class="quiet-button">종료</button>
           </div>
           <div id="mention-popover" class="mention-popover" role="listbox" aria-label="참여자, 파일 및 명령 추천" hidden></div>
-          <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+          <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.hwp,.hwpx,.txt,.md,.csv,.tsv,.json,.doc,.xls,.ppt" multiple hidden>
 
           <label for="draft" class="sr-only">메시지</label>
           <textarea id="draft" aria-describedby="composer-hint" aria-controls="mention-popover" aria-autocomplete="list" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
@@ -285,10 +285,10 @@
             </div>
             <div class="composer-left-tools">
               <!-- 모든 폭에서 멘션·이미지·컴퓨터 사용을 이 + 버튼 뒤의 목록(popover)에 둡니다(4차 D). 컴퓨터 사용을 켜면 + 버튼이 강조색이 됩니다. -->
-              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
-              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지 첨부 · 명령 · 컴퓨터 사용">
+              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
+              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용">
                 <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
-                <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 ⌘V로 붙여넣어도 첨부됩니다.">이미지 첨부</button>
+                <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 붙여넣거나 끌어다 놓아도 됩니다. 파일당 최대 6MB, 총 4개까지 첨부할 수 있습니다.">이미지·문서 첨부</button>
                 <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden>음성으로 입력</button>
                 <button type="button" id="show-commands" class="mention-chip" aria-controls="mention-popover" data-i18n="composer.commands">명령 목록</button>
                 <label class="computer-option" id="target-readonly-label" hidden><span data-i18n="composer.readOnly">읽기 전용</span><input id="target-readonly" type="checkbox" role="switch"></label>

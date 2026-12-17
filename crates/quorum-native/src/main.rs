@@ -8,6 +8,7 @@ mod coordinator;
 mod custom;
 #[cfg(target_os = "macos")]
 mod desktop;
+mod document;
 mod install;
 mod installed;
 mod installed_auth;

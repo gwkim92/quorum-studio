@@ -119,6 +119,7 @@ fn classic_source(path: &str) -> Option<&'static str> {
         "account-ui.js",
         "api-client.js",
         "app.js",
+        "attachment-types.js",
         "billing-ui.js",
         "citations-ui.js",
         "code-ui.js",
