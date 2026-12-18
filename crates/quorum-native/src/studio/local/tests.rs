@@ -4,7 +4,7 @@ use crate::{
     studio::{Live, classic::workflow},
 };
 
-fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
+pub(super) fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
     fixture_in(tempfile::tempdir().unwrap())
 }
 

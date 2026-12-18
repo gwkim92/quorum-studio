@@ -15,7 +15,7 @@ let built;
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const save=(path,value)=>writeFileSync(path,JSON.stringify(value),{mode:0o600});
 
-export function fixture(t,{env={},binary=(built ??= rustBinary('quorum-native'))}={}){
+export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBinary('quorum-native'))}={}){
   const home=realpathSync(mkdtempSync(join(tmpdir(),'quorum-installed-')));
   const dir=join(home,'private host');
   const auth=join(dir,'local-auth.json');
@@ -27,8 +27,10 @@ export function fixture(t,{env={},binary=(built ??= rustBinary('quorum-native'))
     rmSync(home,{recursive:true,force:true});
   });
   mkdirSync(dir,{mode:0o700});
+  const parent=groupProjects ? join(home,'group') : home;
+  if(groupProjects) mkdirSync(parent,{mode:0o700});
   const projects=[true,false].map((edits,i)=>{
-    const root=join(home,'workspace '+i);
+    const root=join(parent,'workspace '+i);
     mkdirSync(root,{mode:0o700});
     const store=join(dir,'projects',hash(root));
     mkdirSync(store,{recursive:true,mode:0o700});

@@ -44,6 +44,37 @@ async function room(classic, root, name='Test') {
   return 'rooms/'+encodeURIComponent(created.id)+'/';
 }
 
+test('idle room responses defer sibling discovery to local settings without changing grants',async t=>{
+  const {projects,start}=fixture(t,{groupProjects:true});
+  const [{root:workspace},{root:other}]=projects;
+  mkdirSync(join(other,'.git'));
+  const {classic}=await start();
+  const path=await room(classic,workspace);
+  const readOnly=await room(classic,other);
+  const initial=await classic(path);
+  assert.equal(initial.siblingDiscoveryDeferred,true);
+  assert.deepEqual(initial.detectedSiblingRepos,[]);
+  assert.equal(initial.allowSiblingRepos,false);
+  await classic(path+'sibling-repos',{key:null,status:401});
+  await classic(readOnly+'sibling-repos',{status:403});
+  const preview=await classic(path+'sibling-repos');
+  assert.equal(preview.workspace,workspace);
+  assert.deepEqual(preview.detectedSiblingRepos,[{name:'workspace 1',path:other}]);
+  assert.deepEqual(preview.effectiveRelatedWorkspaces,[]);
+  assert.deepEqual((await classic(path)).relatedWorkspaces,[]);
+  const settings={name:'Test',workspace,allowSiblingRepos:true};
+  await classic(path+'settings',{body:settings});
+  const allowed=await classic(path);
+  assert.equal(allowed.allowSiblingRepos,true);
+  assert.deepEqual(allowed.detectedSiblingRepos,[]);
+  assert.deepEqual((await classic(path+'sibling-repos')).effectiveRelatedWorkspaces,[other]);
+  rmSync(join(other,'.git'),{recursive:true});
+  assert.deepEqual((await classic(path+'sibling-repos')).detectedSiblingRepos,[]);
+  await classic(path+'settings',{body:{...settings,allowSiblingRepos:false,relatedWorkspaces:[other]}});
+  assert.deepEqual((await classic(path)).effectiveRelatedWorkspaces,[other]);
+  assert.deepEqual((await classic(path+'sibling-repos')).effectiveRelatedWorkspaces,[other]);
+});
+
 test('classic code panel lists and reads granted files, searches symbols, and checks JSON',async t => {
   const {home,root,start} = repository(t);
   writeFileSync(join(root,'new.js'),'export function beta() {}\n');

@@ -19,6 +19,8 @@ struct Events {
     skipped: Vec<(String, String)>,
     failed: Vec<(String, String)>,
     files: Vec<String>,
+    #[serde(default)]
+    passed_files: Vec<String>,
 }
 
 impl NodeCoverage {
@@ -135,6 +137,7 @@ impl Events {
         if report.len() == 0 || self.files.len() > 32.min(report.skipped.len()) {
             return None;
         }
+        let passed_count = report.passed.len();
         let mut observed = HashMap::new();
         let mut cases = json!({});
         for (key, points, names) in [
@@ -170,6 +173,17 @@ impl Events {
             report.named("tap")
         };
         value["cases"] = cases;
+        if !self.passed_files.is_empty() {
+            if self.passed_files.len() > 64.min(passed_count)
+                || self
+                    .passed_files
+                    .iter()
+                    .any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return None;
+            }
+            value["passedFileIds"] = json!(self.passed_files);
+        }
         let files: Vec<_> = self.files.into_iter().filter(|f| safe_hint(f)).collect();
         if !files.is_empty() {
             value["caseFiles"] = json!(files);

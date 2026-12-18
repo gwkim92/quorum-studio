@@ -1878,3 +1878,105 @@ fn large_complementary_repairs_require_a_fresh_pass_after_invalidation() {
     assert_eq!(recovered["coverage"]["complete"], true);
     assert!(!needs_supplement());
 }
+
+#[test]
+fn read_recovery_preserves_real_obligations_and_never_creates_a_pass() {
+    let mut run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let cmd = "node --test a.test.mjs";
+    assert!(proofs.reserve_read_retry().unwrap());
+    assert!(!proofs.clone().reserve_read_retry().unwrap());
+    record(
+        &proofs,
+        "B",
+        cmd,
+        "rev1",
+        json!({"format":"tap","passed":["one"],"skipped":["two"]}),
+    );
+    let mut failure =
+        json!({"command":cmd,"ok":false,"exitCode":1,"sourceReadError":true,"truncated":false});
+    proofs
+        .record(
+            primary("B"),
+            Some("rev1".into()),
+            Some("rev1".into()),
+            &mut failure,
+            json!({"format":"tap","failed":["a.test.mjs"],"passed":[],"skipped":[]}),
+        )
+        .unwrap();
+    assert_eq!(failure["verification"]["complete"], false);
+    assert_eq!(failure["verification"]["reason"], "SOURCE_UNREADABLE");
+    let view = proofs.state.lock().unwrap().clone();
+    let stats = view.statistics(&run, &run["steps"][2], &ReviewOutcome::Blocked);
+    assert_eq!(stats["sourceReadError"], true);
+    assert_eq!(stats["failed"], 0);
+    run["steps"][2]["reviewStats"] = stats;
+    run["steps"][2]["reviewCorrection"] = json!({"runId":"run"});
+    let correction = ReviewProofs::new(&run, &run["steps"][2]);
+    assert!(!correction.reserve_read_retry().unwrap());
+    record(
+        &proofs,
+        "B",
+        cmd,
+        "rev1",
+        json!({"format":"tap","passed":["one"]}),
+    );
+    assert!(proofs.state.lock().unwrap().missing("B"));
+    record(
+        &proofs,
+        "B",
+        cmd,
+        "rev1",
+        json!({"format":"tap","passed":["one","two"]}),
+    );
+    assert!(!proofs.state.lock().unwrap().missing("B"));
+    assert!(proofs.state.lock().unwrap().unreadable.is_none());
+}
+
+#[test]
+fn read_recovery_requires_a_test_report_even_on_zero_exit() {
+    let run = run();
+    let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    let mut result = json!({"command":"node --test a.test.mjs","ok":true,"exitCode":0,"readRetry":true,"truncated":false});
+    proofs
+        .record(
+            primary("B"),
+            Some("rev1".into()),
+            Some("rev1".into()),
+            &mut result,
+            json!({"format":"opaque"}),
+        )
+        .unwrap();
+    assert_eq!(result["verification"]["complete"], false);
+    assert!(proofs.state.lock().unwrap().missing("B"));
+}
+
+#[test]
+fn legacy_entry_point_failures_need_passing_cases_in_every_input() {
+    let command = "node --test z.test.mjs src/a.test.mjs";
+    let digest = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+    let files = digest(r#"["tap",["src/a.test.mjs","z.test.mjs"]]"#);
+    let real = digest(r#"["tap",["another case","case"]]"#);
+    let both = json!([digest("src/a.test.mjs"), digest("z.test.mjs")]);
+    for (names, paired, ids, skipped, clear) in [
+        (&files, true, both.clone(), false, true),
+        (&files, false, both.clone(), false, false),
+        (&files, true, both.clone(), true, false),
+        (&files, true, json!([digest("z.test.mjs")]), false, false),
+        (&files, true, Value::Null, false, false),
+        (&real, true, both, false, false),
+    ] {
+        let mut run = run();
+        let mut pending = vec![pending_row("B", command, "", names)];
+        if paired {
+            pending.push(pending_row("B", command, "", ""));
+        }
+        run["steps"][2]["pendingVerification"] = json!(pending);
+        let proofs = ReviewProofs::new(&run, &run["steps"][2]);
+        assert_eq!(proofs.needs_cases(&primary("B"), command), names == &files);
+        let mut result = tap_cases(&["one", "two"], if skipped { &["skip"] } else { &[] }, &[]);
+        result["passedFileIds"] = ids;
+        record(&proofs, "B", command, "new", result);
+        assert_eq!(proofs.state.lock().unwrap().pending.is_empty(), clear);
+    }
+}

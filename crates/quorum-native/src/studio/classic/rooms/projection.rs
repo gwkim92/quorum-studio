@@ -50,46 +50,20 @@ fn capabilities(s: &Studio, id: &str, r: &Value, out: &mut Value) {
     }
     out["parallelWorktrees"] = json!(local && parallel(r));
     out["verifyCommand"] = json!(if local { verification(r) } else { "" });
-    if local {
-        // Use one filesystem snapshot within this response. No directory or
-        // permission decision is reused by a later request or tool invocation.
-        let (explicit, siblings) = crate::tools::home()
-            .ok()
-            .map(|h| {
-                (
-                    explicit_related_workspaces(r, &s.project, &h),
-                    discover_sibling_repos_under(&s.project, &h),
-                )
-            })
-            .unwrap_or_default();
-        let allow_siblings = allows_siblings(r, &s.project);
-        let mut effective = explicit.clone();
-        if allow_siblings {
-            include_siblings(&mut effective, &siblings);
-        }
-        let detected: Vec<Value> = siblings
-            .into_iter()
-            .filter_map(|p| {
-                let path = p.to_str()?.to_owned();
-                let name = p.file_name()?.to_str()?.to_owned();
-                Some(json!({"name": name, "path": path}))
-            })
-            .collect();
-        out["relatedWorkspaces"] = json!(explicit);
-        out["allowSiblingRepos"] = json!(allow_siblings);
-        out["effectiveRelatedWorkspaces"] = json!(
-            effective
-                .iter()
-                .filter_map(|p| p.to_str())
-                .collect::<Vec<_>>()
-        );
-        out["detectedSiblingRepos"] = json!(detected);
+    // A restored event stream holds the studio lock here. Directory enumeration
+    // can wait for macOS consent, so only the settings request discovers siblings.
+    let explicit = if local {
+        crate::tools::home()
+            .map(|home| explicit_related_workspaces(r, &s.project, &home))
+            .unwrap_or_default()
     } else {
-        out["relatedWorkspaces"] = json!([]);
-        out["allowSiblingRepos"] = json!(false);
-        out["effectiveRelatedWorkspaces"] = json!([]);
-        out["detectedSiblingRepos"] = json!([]);
-    }
+        Vec::new()
+    };
+    out["relatedWorkspaces"] = json!(explicit);
+    out["allowSiblingRepos"] = json!(local && allows_siblings(r, &s.project));
+    out["effectiveRelatedWorkspaces"] = out["relatedWorkspaces"].clone();
+    out["detectedSiblingRepos"] = json!([]);
+    out["siblingDiscoveryDeferred"] = json!(local);
 }
 
 fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &mut Value) {

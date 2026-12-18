@@ -199,6 +199,44 @@ pub(crate) fn discover_sibling_repos(project: &Path) -> Vec<PathBuf> {
     discover_sibling_repos_under(project, &home)
 }
 
+// A local settings preview only. Tool calls resolve their own scope at use time.
+async fn sibling_repos(c: &Call<'_>) -> Result<Value> {
+    let snapshot = || {
+        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        let r = room(&s, c.room)?;
+        if !local_project(&s, r) {
+            return Err("FORBIDDEN");
+        }
+        Ok((
+            s.project(),
+            fields(r, "id nativeClassicRelated"),
+            allows_siblings(r, &s.project),
+        ))
+    };
+    let state = snapshot()?;
+    let (root, record, allowed) = state.clone();
+    let preview = super::project_read(move || {
+        require_project(&root)?;
+        let home = crate::tools::home()?;
+        let siblings = discover_sibling_repos_under(&root, &home);
+        let mut effective = explicit_related_workspaces(&record, &root, &home);
+        if allowed {
+            include_siblings(&mut effective, &siblings);
+        }
+        let detected: Vec<Value> = siblings
+            .iter()
+            .filter_map(|p| Some(json!({"name":p.file_name()?.to_str()?, "path":p.to_str()?})))
+            .collect();
+        Ok(json!({"workspace":root, "detectedSiblingRepos":detected,
+            "effectiveRelatedWorkspaces":effective}))
+    })
+    .await?;
+    if snapshot()? != state {
+        return Err("WRONG_PROJECT");
+    }
+    Ok(preview)
+}
+
 pub(crate) fn validate_related_workspace_with_home(
     raw: &str,
     primary: &Path,
@@ -2502,6 +2540,9 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
 }
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
+    if !c.room.is_empty() && c.method == "GET" && c.action == "sibling-repos" {
+        return Some(sibling_repos(c).await);
+    }
     if c.path == "/api/rooms" {
         if c.method == "GET" {
             return Some(list(c.projects));

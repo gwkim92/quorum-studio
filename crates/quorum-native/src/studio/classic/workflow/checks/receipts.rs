@@ -58,6 +58,40 @@ impl Suite {
         Some(pending)
     }
 
+    // Older Node runs recorded synthetic TAP file names as case names when
+    // every entry point failed to load. Only consider the exact explicit
+    // file list, never a filter, glob, aggregate total, or real case digest.
+    fn loader_files(&self) -> Option<Vec<&str>> {
+        if !self.revision.is_empty() || self.names.len() != 64 {
+            return None;
+        }
+        let mut files: Vec<_> = self
+            .command
+            .strip_prefix("node --test ")?
+            .split_ascii_whitespace()
+            .collect();
+        if files.is_empty()
+            || files.len() > 64
+            || files.iter().any(|f| {
+                ![".js", ".mjs", ".cjs"]
+                    .iter()
+                    .any(|suffix| f.ends_with(suffix))
+                    || f.split('/').any(|part| {
+                        part.is_empty()
+                            || part.starts_with(['.', '-'])
+                            || !part
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || "_-.@".contains(c))
+                    })
+            })
+        {
+            return None;
+        }
+        files.sort_unstable();
+        let labels = format!("{:x}", Sha256::digest(json!(["tap", files]).to_string()));
+        (self.names == labels).then_some(files)
+    }
+
     fn same_command(&self, other: &Self) -> bool {
         self.check == other.check && self.cwd == other.cwd && self.command == other.command
     }
@@ -137,6 +171,8 @@ pub(crate) struct ProofView {
     progress: progress::Progress,
     executed: usize,
     reused: usize,
+    read_retry_reserved: bool,
+    unreadable: Option<Suite>,
     invalid: bool,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
@@ -215,8 +251,15 @@ impl ProofView {
                 passed += 1;
             }
         }
-        json!({"executed":self.executed,"reused":self.reused,"passed":passed,"failed":failed,
-            "pending":ids.len()-passed-failed})
+        let mut stats = json!({"executed":self.executed,"reused":self.reused,"passed":passed,"failed":failed,
+            "pending":ids.len()-passed-failed});
+        if self.read_retry_reserved {
+            stats["readRetryReserved"] = json!(true);
+        }
+        if self.unreadable.is_some() {
+            stats["sourceReadError"] = json!(true);
+        }
+        stats
     }
 
     pub(crate) fn baseline_requests(&self, prior: &Value) -> Vec<(String, String, bool)> {
@@ -553,6 +596,7 @@ impl ReviewProofs {
         };
         let prior = &step["reviewCorrection"];
         if run["id"].is_string() && prior["runId"] == run["id"] {
+            view.read_retry_reserved = step["reviewStats"]["readRetryReserved"] == true;
             if !prior["fileDigests"].is_null() {
                 match serde_json::from_value(prior["fileDigests"].clone()) {
                     Ok(files) => view.primary.files = files,
@@ -630,9 +674,21 @@ impl ReviewProofs {
                             && p.cwd == target.cwd
                             && (p.names.starts_with("cases:")
                                 || p.names.starts_with("total:")
+                                || p.command == command && p.loader_files().is_some()
                                 || view.coverage.after_repair(p))
                     })
             })
+    }
+
+    // One budget shared by all concurrent tool calls and the automatic
+    // report correction. A manual retry always starts a new run.
+    pub(crate) fn reserve_read_retry(&self) -> Result<bool> {
+        let mut view = self.state.lock().map_err(|_| "STATE")?;
+        if !view.active || view.invalid || view.read_retry_reserved {
+            return Ok(false);
+        }
+        view.read_retry_reserved = true;
+        Ok(true)
     }
 
     pub(crate) fn targeted(&self) -> bool {
@@ -817,6 +873,20 @@ impl ReviewProofs {
             revision: before.clone().unwrap_or_default(),
             names: coverage::fingerprint(&report).unwrap_or_else(|| labels.clone()),
         };
+        let unavailable = result["sourceReadError"] == true;
+        if unavailable {
+            // A loader failure generates a file name instead of test case
+            // identities. Preserve earlier obligations and require a fresh,
+            // non-opaque successful run of the very same command.
+            suite.names.clear();
+            view.unreadable = Some(suite.clone());
+        } else if view
+            .unreadable
+            .as_ref()
+            .is_some_and(|s| s.same_command(&suite))
+        {
+            view.unreadable = None;
+        }
         let id = uuid();
         let stable = before.is_some() && before == after;
         let counts = &report["counts"];
@@ -851,11 +921,14 @@ impl ReviewProofs {
             }
             Some("command") => result["truncated"] == false,
             Some("opaque") => {
-                result["truncated"] == false && !view.pending.iter().any(|s| s.check == suite.check)
+                result["truncated"] == false
+                    && result["readRetry"] != true
+                    && !view.pending.iter().any(|s| s.check == suite.check)
             }
             _ => false,
         };
         let executed = stable
+            && !unavailable
             && result["timedOut"] != true
             && result["aborted"] != true
             && result["exitCode"].is_i64()
@@ -892,13 +965,34 @@ impl ReviewProofs {
             && skipped == Some(0)
             && failed == Some(0);
         view.executed += usize::from(executed);
+        // Only a fresh, complete, case-bound run can retire the paired
+        // "not run" and file-name obligations. Other signatures still apply.
+        let loader_recheck = complete
+            && matches!(report["format"].as_str(), Some("tap" | "node-events"))
+            && result["truncated"] == false
+            && report["cases"]["passed"]
+                .as_array()
+                .is_some_and(|cases| !cases.is_empty() && Some(cases.len() as u64) == passed)
+            && view
+                .pending
+                .iter()
+                .any(|s| s.same_command(&suite) && s.names.is_empty() && s.revision.is_empty());
         let matches = |prior: &Suite| {
             prior.same_command(&suite)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
                 && (prior.names.is_empty()
                     || prior.names == suite.names
                     || prior.names == labels
-                    || named_total.as_ref() == Some(&prior.names))
+                    || named_total.as_ref() == Some(&prior.names)
+                    || loader_recheck
+                        && prior.loader_files().is_some_and(|files| {
+                            files.iter().all(|file| {
+                                let digest = format!("{:x}", Sha256::digest(file.as_bytes()));
+                                rows(&report["passedFileIds"])
+                                    .iter()
+                                    .any(|id| id == &digest)
+                            })
+                        }))
         };
         // A newer execution supersedes earlier receipts for this same
         // command. Never reuse a success after a later failure.
@@ -964,7 +1058,9 @@ impl ReviewProofs {
         } else {
             view.pending.push(suite);
         }
-        let reason = if !stable {
+        let reason = if unavailable {
+            "SOURCE_UNREADABLE"
+        } else if !stable {
             "SOURCE_NOT_STABLE"
         } else if !executed || report["format"] == "incomplete" || opaque && !supported {
             "INCOMPLETE_REPORT"

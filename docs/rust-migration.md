@@ -584,3 +584,17 @@ cargo run --locked -q -p quorum-compat -- replay anti < test/fixtures/replay/ant
 - `quorum-compat`는 재생 기록 8 MiB, 저장 데이터 128 MiB까지 읽고 v1 형식과 RFC 3339 백업 날짜를 검사한다. 개발 서버의 `quorum-storage`는 버전이 없는 예전 `rooms.json`도 검증한 뒤 v1으로 저장한다.
 
 새 공급자 동작을 추가할 때는 개인정보와 계정 정보를 제거한 최소 기록으로 기존 처리기와 Rust 재생 결과를 먼저 비교한다. 같은 세션에서 양쪽 실행기를 동시에 호출하거나 같은 데이터 폴더에 쓰지 않는다.
+
+### macOS 사용자 LaunchAgent 업데이트
+
+`com.woody.hablyu`로 이미 설치한 Rust 호스트의 경우, 실행 중인 작업과 터미널이 없을 때 저장소 루트에서 다음 명령을 사용합니다.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+cargo build --release --locked --target-dir target -p quorum-native
+python3 scripts/install-native-host-macos.py
+```
+
+설치기는 기존 데이터와 실행 설정을 백업하고, 최초 한 번만 사용자별 Application Support의 `Quorum Studio/Quorum Host.app`을 만들고 서명합니다. 이후 실행기는 그대로 두고 `host-release.json`에서 선택하는 엔진만 바꿉니다. 실행기는 소유자와 파일 접근권, 엔진 이름과 SHA-256을 확인하고서 기존 `Quorum Native` 세션을 엽니다. 업데이트 도중에는 두 호스트가 동시에 실행되지 않게 합니다. `host.pid`는 엔진의 PID이고 LaunchAgent의 PID는 상위 실행기의 PID입니다.
+
+최초 사용 시 macOS가 Quorum Host에 문서 폴더 접근 허용을 요청할 수 있습니다. 사용자가 시스템 설정에서 권한을 철회했거나 실행기 자체를 다시 설치하거나 서명이 바뀌면 다시 물을 수 있습니다. 실행기 교체가 필요하면 별도 변경으로 취급하고 사용자에게 이유를 설명합니다. 일반 업데이트에서는 실행기를 덮어쓰거나 다시 서명하지 말고, 버전별 엔진을 LaunchAgent에서 직접 실행하지 마세요. 이 설치 절차는 소스 빌드용이며 공개 배포는 별도의 정식 코드 서명과 공증이 필요합니다.

@@ -97,6 +97,88 @@ export function isBlockedFailure(entry) {
     || (entry?.blockedReason === 'conflict' && failureKind(entry) === 'conflict');
 }
 
+// A prior reply is display evidence only. Never change permissions, retry
+// eligibility, execution status or auto-resume based on an agent's prose.
+const verificationIssues = {
+  SOURCE_NOT_STABLE: ['소스 상태 확인 실패', '검사 전후에 같은 소스를 사용했는지 확인하지 못했습니다.', '작업 폴더의 파일과 Git 상태가 안정된 뒤 검사를 다시 실행하세요.'],
+  SKIPPED_TESTS: ['검사 누락', '건너뛴 테스트가 있습니다.', '실행 기록에서 제외된 항목과 실행 조건을 확인하세요.'],
+  INCOMPLETE_REPORT: ['검사 결과 누락', '검사 결과가 불완전합니다.', '실행 기록에서 검사 종료 여부와 보고서 형식을 확인하세요.'],
+  CHECK_FAILED: ['검사 실패', '통과하지 못한 검사가 있습니다.', '실행 기록에서 실패한 검사와 출력을 확인한 뒤 다시 검증하세요.'],
+};
+
+function blockerExcerpt(text) {
+  // Quote a short, explicitly labelled blocker, never a full report or executable action.
+  const match = text.match(/^[\t *#>-]*(?:남은\s*)?(?:차단 조건|차단 사유|보류 사유|실패 원인|막힌 이유|blockers?|blocked by|failure reason)\**(?:은|는|이|가|[:：])\s*([^\n]+)/imu);
+  if (!match) return '';
+  const line = match[1].replace(/[*`]/gu, '').replace(/\s+/gu, ' ').trim().split(/(?<=\.) /u)[0];
+  if (!line || /QUORUM_MEDIA|:\/\/|[<>|;]|(?:password|token|secret|api[_-]?key|비밀번호)\s*[:=]|^[$#]|\b(?:bearer|sudo|curl)\s/iu.test(line)) return '';
+  return line.length > 140 ? line.slice(0, 139) + '…' : line;
+}
+
+function failureGuide(code, report, run) {
+  const review = code === 'REVIEW_BLOCKED';
+  if (!review && !['TASK_BLOCKED', 'TASK_UNVERIFIED', 'VERIFY_FAILED', 'VERIFY_INCOMPLETE'].includes(code)) return;
+  if (review && run?.reviewStop && !['source_unreadable', 'pending', 'evidence', 'blocked'].includes(run.reviewStop)) {
+    // A specific host decision (for example a missing browser check) takes
+    // precedence over an unrelated issue mentioned in the review report.
+    return { label: '검토 미완료', action: '' };
+  }
+  const text = typeof report?.text === 'string' ? report.text.slice(0, 16000) : '';
+  const excerpt = blockerExcerpt(text);
+  if (code === 'TASK_BLOCKED' && excerpt) {
+    return { label: '담당자 보고', cause: excerpt, action: '보고된 조건을 해결한 뒤 보류된 단계부터 다시 실행하세요.' };
+  }
+  const reason = run?.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
+  const readError = /resource deadlock avoided|mmap failed|unknown system error -11\b/iu.exec(text);
+  if (run?.reviewStop === 'source_unreadable' || readError) {
+    const context = readError ? text.slice(Math.max(0, readError.index - 180), readError.index + 80) : '';
+    const cloud = /\bdataless\b/iu.test(context);
+    const file = context.match(/`(?:[^\n`]*\/)?([\p{L}\d_.-]{1,85}\.[a-z\d]{1,10})`/iu)?.[1];
+    const detail = cloud ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '작업 폴더의 파일을 읽지 못했습니다.';
+    return {
+      label: cloud ? '로컬 파일 필요' : '파일 읽기 실패',
+      cause: (file ? file + ' · ' : '') + detail,
+      action: cloud ? '프로젝트 파일을 로컬에 내려받고 Git 상태를 확인한 뒤 다시 검증하세요.'
+        : '파일 접근 권한과 동기화 상태를 확인한 뒤 로컬에서 다시 검증하세요.',
+    };
+  }
+  if (Object.hasOwn(verificationIssues, reason)) {
+    const [label, cause, action] = verificationIssues[reason];
+    return { label, cause, action };
+  }
+  if (excerpt) return { label: '담당자 보고', cause: excerpt, action: '보고된 문제를 해결한 뒤 다시 검증하세요.' };
+  if (review) return { label: '검토 미완료', action: run?.reviewStop ? '' : '실행 기록에서 통과하지 못한 검사와 누락된 근거를 확인하세요.' };
+  if (code !== 'TASK_BLOCKED') return { label: code === 'VERIFY_FAILED' ? '검사 실패' : '검증 미완료', action: '' };
+}
+
+// Pair each failure with the last reply on its exact attempt, never with
+// another task, agent, retry (same lineage), or an ordinary chat message.
+export function failureGuides(entries, run) {
+  const reports = new Map();
+  const byEntry = new Map();
+  let current;
+  for (const entry of entries) {
+    if (!entry?.runId || !entry.author || entry.author === 'system' || entry.author === 'user') continue;
+    const report = !entry.error && !entry.failure && (['blocked', 'unverified', 'error'].includes(entry.taskStatus) || entry.reviewPassed === false);
+    if (!report && !entry.failure && !reports.size) continue;
+    const key = JSON.stringify([entry.runId, entry.author, entry.taskId, entry.stepId]);
+    const prior = reports.get(key);
+    reports.delete(key);
+    if (entry.interrupted || entry.pending) continue;
+    if (report && (entry.taskId || entry.stepId)) {
+      reports.set(key, entry);
+      continue;
+    }
+    if (entry.error !== true || !entry.failure) continue;
+    const code = entry.failure.code || /\(([A-Z_]+)\)\s*$/u.exec(entry.text || '')?.[1];
+    const active = run?.id === entry.runId && ['error', 'failed', 'blocked', 'partial'].includes(run.status) && run.error === code;
+    const guide = failureGuide(code, prior, active ? run : undefined);
+    if (guide) byEntry.set(entry, { ...guide, code });
+    if (active) current = guide;
+  }
+  return { byEntry, current };
+}
+
 export function runDate(startedAt) {
   const time = Date.parse(startedAt);
   return Number.isFinite(time) ? shortDate.format(time) : '';

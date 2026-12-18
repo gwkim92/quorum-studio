@@ -21,6 +21,9 @@ export default async function* report(source) {
   const hash = createHash('sha256');
   const stack = [];
   const files = new Set();
+  // A prior loader failure can be repaired only by an observed passing
+  // case in each requested file. Keep paths out of the result.
+  const passedFiles = new Set();
   const entryIds = new Set();
   const cases = { passed: [], failed: [], skipped: [] };
   let valid = true;
@@ -78,6 +81,7 @@ export default async function* report(source) {
     }
     entryIds.add(id);
     cases[status].push([id, sha(labels.join(' > '))]);
+    if (status === 'passed' && passedFiles.size < 64) passedFiles.add(sha(path));
     if (status === 'skipped' && files.size < 32) {
       if (path.length <= 256) files.add(path);
     }
@@ -96,7 +100,7 @@ export default async function* report(source) {
     }
     if (valid && counts?.tests === total && total > 0 &&
         Object.keys(cases).every(key => counts[key] === cases[key].length)) {
-      writeFileSync(fd, JSON.stringify({ digest: hash.digest('hex'), ...cases, files: [...files] }));
+      writeFileSync(fd, JSON.stringify({ digest: hash.digest('hex'), ...cases, files: [...files], passed_files: [...passedFiles] }));
     }
   } finally {
     closeSync(fd);

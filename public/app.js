@@ -46,7 +46,7 @@ import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStates, taskStateLabel, failureKind, isBlockedFailure,
+  taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
   attachInlineTitleEdit, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
@@ -1010,7 +1010,8 @@ const failureNotes = {
   },
   empty: { label: '빈 응답', retry: '다시 시도하면 같은 요청을 다시 보냅니다.', rest: '' },
   stopped: { label: '중단됨', retry: '필요하면 같은 요청으로 다시 시도하세요.', rest: '' },
-  unknown: { label: '원인 미확인', retry: '위 내용을 확인한 뒤 다시 시도하세요.', rest: '위 내용을 확인하세요.' },
+  input: { label: '첨부 확인 필요', retry: '', rest: '' },
+  unknown: { label: '실행 실패', retry: '실행 기록에서 마지막 오류를 확인한 뒤 다시 시도하세요.', rest: '실행 기록에서 마지막 오류를 확인하세요.' },
 };
 let messageRetrying = false;
 
@@ -1117,7 +1118,7 @@ function renderHeld(item, entry, latest, feedTaskId, filled = true) {
   actions.hidden = !show;
 }
 
-function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
+function renderFailure(item, entry, retryOpen, feedTaskId, notice = '', guide) {
   const note = !entry.pending && !heldEntry(entry) && failureNotes[failureKind(entry)];
   let box = item.querySelector('.message-failure');
   if (!note) {
@@ -1147,11 +1148,13 @@ function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
   statusText(box.querySelector('.message-failure-sr'), blocked ? '보류 ' : '실패 ');
   box.classList.toggle('is-stopped', entry.interrupted === true && entry.error !== true);
   const noticeEl = box.querySelector('.message-failure-notice');
-  statusText(noticeEl, notice);
-  noticeEl.hidden = !notice;
+  const detail = guide?.cause ? guide.cause + ' (' + guide.code + ')' : notice;
+  statusText(noticeEl, detail);
+  noticeEl.title = detail !== notice ? notice : '';
+  noticeEl.hidden = !detail;
   const inTask = Boolean(feedTaskId || entry.taskId);
-  const action = retryOpen ? (inTask && note.taskRetry) || note.retry : (inTask && note.taskRest) || note.rest;
-  statusText(box.querySelector('.message-failure-kind'), note.label);
+  const action = guide?.action ?? (retryOpen ? (inTask && note.taskRetry) || note.retry : (inTask && note.taskRest) || note.rest);
+  statusText(box.querySelector('.message-failure-kind'), guide?.label || note.label);
   const text = box.querySelector('.message-failure-text');
   statusText(text, action);
   text.hidden = !action;
@@ -1160,7 +1163,7 @@ function renderFailure(item, entry, retryOpen, feedTaskId, notice = '') {
   retryButton.disabled = running() || sending || awaitingRun() || taskRetrying || messageRetrying;
   const hostTask = taskById(feedTaskId || entry.taskId)?.canRetryHost;
   const environment = box.querySelector('.message-environment');
-  environment.hidden = !retryOpen || !preflight.available() || !(blocked || hostTask);
+  environment.hidden = !retryOpen || !preflight.available() || !(blocked || hostTask || guide?.cause);
   environment.disabled = retryButton.disabled;
   statusText(environment, hostTask ? '호스트 실행 검토' : '실행 환경 확인');
   box.querySelector('.message-failure-controls').hidden = !retryOpen;
@@ -1419,6 +1422,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   // 복구 버튼이 있는 보류 메시지 중 가장 최근 것만 채움 버튼이고, 그 앞의 보류 메시지는 테두리 버튼입니다.
   const latestHeldId = entries.findLast(entry => agentIds.includes(entry.author) && heldEntry(entry) && canEnableRetry(taskById(entry.taskId || feedTaskId)))?.id;
   // 보류 메시지마다 전체 기록을 거슬러 올라가지 않고 과제별 마지막 응답을 한 번만 찾습니다.
+  const { byEntry } = failureGuides(entries, room.run);
   const latestReplies = new Map();
   entries.forEach((entry, index) => {
     const taskId = entry.taskId || feedTaskId;
@@ -1474,7 +1478,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     }
     const notice = renderMessageContent(item, entry, body);
     if (entry.pending) pending.push({ item, entry, body });
-    renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice);
+    renderFailure(item, entry, canRetryEntry(entry, entryIndex, lastUserIndex, feedTaskId), feedTaskId, notice, byEntry.get(entry));
     const heldTask = entry.taskId || feedTaskId;
     renderHeld(item, entry, latestReplies.get(heldTask) === entryIndex, feedTaskId, entry.id === latestHeldId);
     const quorumEl = messagePart(item, 'section', 'quorum-card', !entry.pending && entry.quorum);
@@ -3824,9 +3828,18 @@ function heldBrief(brief) {
 
 function renderBrief() {
   const stored = briefOf(room?.brief);
-  const waiting = waitingBrief() || heldBrief(stored);
+  // The host can reuse an unchanged brief from a previous run. Only add
+  // details derived from the current terminal run, never from its lineage.
+  const current = room?.run?.error && failureGuides((room.messages || []).filter(m => m.runId === room.run.id), room.run).current;
+  const evidence = current?.cause ? { label: current.label, text: current.cause,
+    kind: room.run.status === 'blocked' ? 'is-held' : 'is-blocked' } : null;
+  const waiting = waitingBrief() || (evidence ? { urgent: evidence, hideGoal: true } : heldBrief(stored));
   const brief = waiting ? { goal: '', done: [], next: [], blocked: [], ...(stored || {}), ...(waiting.goal && { goal: waiting.goal }) } : stored;
-  // 보류 줄은 작업 이름을 안에 담으므로 접힌 줄에서 이전 목표를 따로 보이지 않습니다(펼친 보드에는 그대로 남습니다).
+  if (evidence) {
+    brief.blocked = [evidence.text, ...brief.blocked];
+    brief.next = [current.action, ...brief.next];
+  }
+  // 접힌 줄에는 원인이나 보류된 작업을 먼저 표시합니다. 목표와 원문은 펼친 보드에 남습니다.
   const collapsedGoal = waiting?.hideGoal ? '' : brief?.goal;
   const section = $('room-brief');
   section.hidden = !brief;
@@ -3843,7 +3856,7 @@ function renderBrief() {
   urgentNode.hidden = !urgent || open;
   urgentNode.className = 'room-brief-urgent' + (urgent ? ' ' + urgent.kind : '');
   // 막힌 것이 대화의 실패 안내와 같은 문장이면 접힌 줄에는 '코덱 응답 실패'처럼 줄여 적고(4차 B), 원문은 title과 펼친 보드에서 봅니다.
-  const blocked = urgent?.kind === 'is-blocked' ? briefBlockedText(urgent.text, briefFailures()) : null;
+  const blocked = !evidence && urgent?.kind === 'is-blocked' ? briefBlockedText(urgent.text, briefFailures()) : null;
   urgentNode.title = blocked?.short ? urgent.text : '';
   urgentNode.replaceChildren(...(urgent ? labeled('room-brief-pair', urgent.label, blocked?.short ? blocked.text : urgent.text).childNodes : []));
   // 좁은 화면에서 접힌 보드는 급한 항목이 있으면 그것만 보이고 시킨 일은 화면 읽기 프로그램용으로만 남깁니다(CSS).
@@ -6292,8 +6305,10 @@ function showAttachConfirm(show) {
   }
 }
 
+let settingsRevision = 0;
 function openSettingsModal() {
   if (!room || room.demo) return;
+  const revision = ++settingsRevision;
   const form = $('settings-form');
   const fields = form.elements;
   showAttachConfirm(false);
@@ -6336,14 +6351,13 @@ function openSettingsModal() {
   }
   const siblingRow = $('settings-sibling-repo-chips');
   if (siblingRow) {
-    const detected = Array.isArray(room.detectedSiblingRepos) ? room.detectedSiblingRepos : [];
     const syncSiblingChips = () => {
       const selected = new Set(String(fields.relatedWorkspaces?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean));
       for (const btn of siblingRow.querySelectorAll('button[data-sibling-path]')) {
         btn.setAttribute('aria-pressed', String(selected.has(btn.dataset.siblingPath)));
       }
     };
-    const buttons = detected.map(item => {
+    const siblingChip = item => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'verify-preset-chip';
@@ -6361,11 +6375,27 @@ function openSettingsModal() {
         syncSiblingChips();
       };
       return btn;
-    });
-    siblingRow.replaceChildren(...buttons);
-    siblingRow.hidden = buttons.length === 0;
+    };
+    const showSiblings = detected => {
+      const buttons = Array.isArray(detected) ? detected.map(siblingChip) : [];
+      siblingRow.replaceChildren(...buttons);
+      siblingRow.hidden = buttons.length === 0;
+      syncSiblingChips();
+    };
     if (fields.relatedWorkspaces) fields.relatedWorkspaces.oninput = syncSiblingChips;
-    syncSiblingChips();
+    showSiblings(room.detectedSiblingRepos);
+    if (room.siblingDiscoveryDeferred && canLinkRelated && !studioPage && !staticPreview) {
+      const { id, workspace } = room;
+      const current = () => revision === settingsRevision && $('settings-dialog').open
+        && room?.id === id && room.workspace === workspace && fields.workspace.value === workspace;
+      api(route(id) + '/sibling-repos').then(info => {
+        if (current() && info.workspace === workspace) showSiblings(info.detectedSiblingRepos);
+      }).catch(() => {
+        if (!current()) return;
+        siblingRow.textContent = '관련 프로젝트를 불러오지 못했어요. 폴더 경로를 직접 입력할 수 있어요.';
+        siblingRow.hidden = false;
+      });
+    }
   }
   if (fields.autoResumeOnLimit) {
     fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);

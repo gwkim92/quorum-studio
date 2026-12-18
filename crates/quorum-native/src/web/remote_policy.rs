@@ -319,6 +319,7 @@ mod tests {
             "/api/preferences/notify",
             "/api/mcp/servers",
             "/api/rooms/r/project-mcp",
+            "/api/rooms/r/sibling-repos",
             "/api/rooms/r/settings",
             "/api/rooms/r/mail",
             "/api/rooms/r/events",

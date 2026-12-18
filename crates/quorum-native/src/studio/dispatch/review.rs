@@ -14,6 +14,13 @@ pub(super) fn advance_live(
     let Some(reason) = advance_review(run, index, outcome, enabled)? else {
         return Ok(true);
     };
+    let reason = if matches!(reason, "pending" | "evidence" | "blocked")
+        && run["steps"][index]["reviewStats"]["sourceReadError"] == true
+    {
+        "source_unreadable"
+    } else {
+        reason
+    };
     run["steps"][index]["reviewStop"] = json!(reason);
     Ok(false)
 }

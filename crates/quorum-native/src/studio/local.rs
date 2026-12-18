@@ -2,6 +2,7 @@
 //! The MCP client never supplies a project, sender, command grant or run ID.
 mod github;
 mod protocol;
+mod read_recovery;
 #[cfg(test)]
 mod tests;
 mod tfvars;
@@ -499,7 +500,7 @@ impl Local {
                 }
                 Ok(())
             };
-            let before = if let Some(check) = target.as_ref().filter(|_| file.is_none()) {
+            let mut before = if let Some(check) = target.as_ref().filter(|_| file.is_none()) {
                 let root = check.root(&self.project);
                 if let Err(error) = ensure_live(root) {
                     proofs.unexecuted(check.clone(), args)?;
@@ -542,6 +543,7 @@ impl Local {
             } else {
                 args
             };
+            let started = std::time::Instant::now();
             let response = terminal
                 .agent_call(&self.app, room, self.index, &self.project, name, args)
                 .await;
@@ -556,6 +558,22 @@ impl Local {
                     return Err(error);
                 }
             };
+            if let Some(check) = target.as_ref() {
+                if let Err(error) = self
+                    .retry_load(
+                        room,
+                        args,
+                        check.root(&self.project),
+                        &mut before,
+                        &mut result,
+                        started,
+                    )
+                    .await
+                {
+                    proofs.unexecuted(check.clone(), args)?;
+                    return Err(error);
+                }
+            }
             let report = result
                 .as_object_mut()
                 .and_then(|o| o.remove("_testExecution"));

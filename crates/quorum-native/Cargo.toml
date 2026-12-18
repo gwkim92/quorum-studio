@@ -1,5 +1,6 @@
 [package]
 name = "quorum-native"
+default-run = "quorum-native"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +13,7 @@ md-5 = "0.10"
 base64 = "0.22.1"
 quorum-runtime = { path = "../quorum-runtime" }
 serde.workspace = true
-nix = { workspace = true, features = ["fs"] }
+nix = { workspace = true, features = ["fs", "user"] }
 quorum-files = { path = "../quorum-files" }
 quorum-store.workspace = true
 serde_json.workspace = true
