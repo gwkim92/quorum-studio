@@ -48,6 +48,11 @@ fn sources(run: &Value) -> Vec<String> {
             parts.push(line[start..].trim());
         }
     }
+    // "그래 진행해" asks for nothing that a review could check.
+    let asks = |part: &&str| continuation::agreement(part).is_none();
+    if parts.iter().any(asks) {
+        parts.retain(asks);
+    }
     // Leave room for several criteria sharing one reference.
     let size = parts.len().div_ceil(MAX_REQUIREMENTS / 2).max(1);
     parts.chunks(size).map(|group| group.join("\n")).collect()
@@ -82,7 +87,7 @@ pub(super) fn plan_prompt(run: &Value, base: &mut String) {
 "#, parts = json!(parts)));
 }
 
-fn writer(s: &Value) -> bool {
+pub(super) fn writer(s: &Value) -> bool {
     s["role"] == "work" && s["write"] == true
 }
 
@@ -285,6 +290,25 @@ pub(super) fn append(
         array(&mut run["requirements"])?.push(item);
     }
     assign(run, steps)
+}
+
+/// One more thing for the review to check that no plan has listed: a wish
+/// that came later, or the request that this work goes on with.
+pub(super) fn add(run: &mut Value, kind: &str, text: &str, owners: Vec<Value>) -> Result<()> {
+    let taken = |id: &String| {
+        rows(&run["requirements"]).iter().any(|r| r["id"] == *id)
+            || rows(&run["steps"]).iter().any(|s| s["stepId"] == *id)
+            || owners.iter().any(|owner| owner == id)
+    };
+    let id = (1..)
+        .map(|i| format!("added-{i}"))
+        .find(|id| !taken(id))
+        .ok_or(INVALID_PLAN)?;
+    let text = json!(text);
+    let item = json!({"id":id,"source":bounded(&text, 4000),
+        "criterion":format!("{kind}: {}", bounded(&text, 700)),"stepIds":owners,"browser":false});
+    array(&mut run["requirements"])?.push(item);
+    Ok(())
 }
 
 // Attach the aggregate checks exactly once to the final post-edit review.

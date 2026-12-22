@@ -875,8 +875,10 @@ test('classic auto retries an invalid task once and only executes a validated re
   assert.equal(failed.room.tasks.length, 0);
   assert.ok(!failed.room.messages.some(m => m.text === invalid.message));
   assert.equal(failed.content, 'original\n');
-  const recovered = await send('다시 부탁해', [declineDirect, invalid, autoWork]);
-  assert.deepEqual(recovered.calls.map(c => c.stage), ['confirm','decide','decide','write','review']);
+  // Asking for it again repeats the first request and not these two words.
+  const recovered = await send('다시 부탁해', [invalid, autoWork]);
+  assert.deepEqual(recovered.calls.map(c => c.stage), ['decide','decide','write','review']);
+  assert.ok(recovered.calls[0].prompt.includes('파일을 수정해줘'));
   assert.equal(recovered.room.run.action, 'work');
   assert.equal(recovered.content, 'original\nwritten\n');
 });

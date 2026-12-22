@@ -12,8 +12,16 @@ pub(in crate::studio::classic) fn needs_user(state: &str) -> bool {
     )
 }
 
-fn unfinished(n: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn unfinished(n: &Value) -> impl Iterator<Item = &Value> {
     rows(&n["steps"]).iter().filter(|s| s["status"] != "done")
+}
+
+/// Ended without the result that was asked for, and there is a way on.
+pub(super) fn open(room: &Value, n: &Value) -> bool {
+    n["classic"] == true
+        && outcome::verdict(room, n).is_some_and(|v| {
+            needs_user(v.state) || v.state == "stopped" && unfinished(n).next().is_some()
+        })
 }
 
 /// Later turns that only answer a question must not hide work that is still
@@ -24,13 +32,7 @@ pub(super) fn keep_open(room: &mut Value, next: &Value) {
         return replace_open(room);
     }
     let n = &room["nativeRun"];
-    if n["batch"] == next["batch"] || n["write"] != true || n["isolated"] == true {
-        return;
-    }
-    let open = outcome::verdict(room, n).is_some_and(|v| {
-        needs_user(v.state) || v.state == "stopped" && unfinished(n).next().is_some()
-    });
-    if open {
+    if n["batch"] != next["batch"] && n["write"] == true && n["isolated"] != true && open(room, n) {
         room["nativeOpenRun"] = n.clone();
     }
 }
@@ -150,7 +152,7 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
     }
 }
 
-fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
     let state = result["state"].as_str().unwrap_or_default();
     let cause = result["cause"].as_str().unwrap_or_default();
     let mut ids = menu(state, cause).to_vec();
@@ -191,8 +193,13 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
         }
         "accept" => n["classic"] == true,
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
-        _ => restartable(s, room, n) && restarts(s, room, n, id),
+        _ => continues(s, room, n, id),
     }
+}
+
+/// Whether the run itself still allows an action that goes on with it.
+pub(super) fn continues(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    restartable(s, room, n) && restarts(s, room, n, id)
 }
 
 fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
@@ -267,7 +274,7 @@ fn changed_since(s: &Studio, room: &Value, n: &Value) -> bool {
 }
 
 /// The step that ended the run, or the first one that never started.
-fn stopped_step(n: &Value) -> Option<&Value> {
+pub(super) fn stopped_step(n: &Value) -> Option<&Value> {
     unfinished(n)
         .find(|s| matches!(s["status"].as_str(), Some("failed" | "stopped")))
         .or_else(|| unfinished(n).next())
@@ -288,10 +295,51 @@ fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
     list
 }
 
-/// Carry out one of the offered actions on the latest or the open run.
-pub(super) fn perform(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
+/// The names of the buttons that only the user can press, so that an agent
+/// can point to them. A test compares them with the screen.
+pub(super) fn label(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "allow_tests_retry" => "테스트 허용하고 이어서",
+        "accept" => "이대로 완료",
+        "merge_retry" => "지금 프로젝트에 다시 반영",
+        "keep_copy" => "따로 보관하고 새로 시작",
+        "discard_copy" => "작업 결과 버리기",
+        "undo" => "되돌리기",
+        "login" => "다시 로그인",
+        "environment" => "실행 환경 확인",
+        _ => return None,
+    })
+}
+
+pub(super) fn notice(action: &str) -> &'static str {
+    match action {
+        "fix_findings" => "지적된 부분을 고치고 다시 검토합니다.",
+        "retry_review" => "이전 결과를 유지하고 검토만 다시 진행합니다.",
+        "allow_tests_retry" => "테스트·빌드 실행을 허용하고 남은 단계를 이어서 진행합니다.",
+        "switch_agent" => "이전 결과를 유지하고 다른 에이전트가 남은 단계를 이어서 진행합니다.",
+        "accept" => "확인하지 못한 항목을 남기고 작업 결과를 프로젝트에 반영합니다.",
+        _ => "이전 결과를 유지하고 남은 단계부터 다시 시작합니다.",
+    }
+}
+
+/// A button on the latest or the open run.
+pub(super) fn perform(s: &mut Studio, c: &Call<'_>, next: Value) -> Result<Value> {
     let action = input(c.body, "action", 32)?;
     let id = c.body["runId"].as_str().ok_or(INVALID)?;
+    let started = carry_out(s, c, next, id, action, None)?;
+    Ok(json!({"ok":true,"runId":started["runId"]}))
+}
+
+/// Do one of the offered actions. `said` is the message of a user who asked
+/// for it in words instead of pressing the button.
+pub(super) fn carry_out(
+    s: &mut Studio,
+    c: &Call<'_>,
+    mut next: Value,
+    id: &str,
+    action: &str,
+    said: Option<&str>,
+) -> Result<Value> {
     let r = find(&mut next, c.room)?;
     let target = ["nativeRun", "nativeOpenRun"]
         .into_iter()
@@ -311,20 +359,37 @@ pub(super) fn perform(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<V
     }
     let old = n["id"].clone();
     retire_retries(r, &old, None)?;
-    let mut shell = None;
-    match action {
-        "accept" => return accept(s, c, next),
-        "allow_tests_retry" => {
-            allow_tests(r, &mut n, &s.project)?;
-            shell = blocked_shell(&n);
-        }
-        "fix_findings" => fix(r, &mut n)?,
-        "switch_agent" => switch(r, &mut n, &c.body["agent"])?,
-        "resume" | "retry_review" => refresh(r, &mut n),
-        _ => return Err(INVALID),
+    n["continued"] = json!({"action":action,"said":said});
+    if action == "accept" {
+        r["nativeRun"] = n;
+        return accept(s, c, next);
     }
-    let started = relaunch(s, &c.entry.app, next, c.room, n, c.body, shell)?;
-    Ok(json!({"ok":true,"runId":started["runId"]}))
+    prepare(r, &mut n, action, &c.body["agent"], &s.project)?;
+    let shell = (action == "allow_tests_retry")
+        .then(|| blocked_shell(&n))
+        .flatten();
+    let body = json!({"runId":id,"action":action});
+    relaunch(s, &c.entry.app, next, c.room, n, &body, shell)
+}
+
+/// Turn the stored record into one whose unfinished steps do what was asked.
+pub(super) fn prepare(
+    r: &mut Value,
+    n: &mut Value,
+    action: &str,
+    agent: &Value,
+    project: &Path,
+) -> Result<()> {
+    match action {
+        "allow_tests_retry" => allow_tests(r, n, project),
+        "fix_findings" => fix(r, n),
+        "switch_agent" => switch(r, n, agent),
+        "resume" | "retry_review" => {
+            refresh(r, n);
+            Ok(())
+        }
+        _ => Err(INVALID),
+    }
 }
 
 // Antigravity asks for each command. Its cancelled conversation cannot take
@@ -391,24 +456,18 @@ fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
     let writer = steps
         .iter()
         .any(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done");
-    if !writer
-        || n["write"] != true
-        || n["verifyOnly"] == true
-        || steps.len() >= coordinator::MAX_STEPS
-    {
+    if !writer || n["write"] != true || steps.len() >= coordinator::MAX_STEPS {
         return None;
     }
     if verification_status(&n["verification"]) == Some("failed") || n["quality"]["ok"] == false {
         return Some(Repair::ProjectCheck(index));
     }
     let report = outcome::report(room, n, review);
-    let defects = !rows(&report["nativeFindings"]).is_empty()
-        || rows(&report["nativeChecks"])
-            .iter()
-            .any(|c| c["status"] == "failed");
+    let checks = outcome::checks(review, report);
+    let findings = rows(&report["nativeFindings"]);
+    let defects = !findings.is_empty() || checks.iter().any(|c| c["status"] == "failed");
     defects.then(|| {
-        let mut feedback = json!({"verdict":"FIX","checks":rows(&report["nativeChecks"]),
-            "findings":rows(&report["nativeFindings"])});
+        let mut feedback = json!({"verdict":"FIX","checks":checks,"findings":findings});
         if review["pendingVerification"].is_array() {
             feedback["pendingVerification"] = review["pendingVerification"].clone();
         }
@@ -419,6 +478,8 @@ fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
 fn fix(r: &Value, n: &mut Value) -> Result<()> {
     let stalled = n["repairStalled"] == true;
     let everyone = AGENTS.map(str::to_owned);
+    // Its last attempt may have been asked to look only.
+    n["verifyOnly"] = json!(false);
     // Both kinds put the new step right before the review.
     let index = match repair_source(r, n).ok_or("STALE_RUN")? {
         Repair::Findings(index, report) => {
@@ -527,10 +588,12 @@ fn accept(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
         let mut n = r["nativeRun"].clone();
         n["accepted"] = accepted;
         n["retry"] = json!(true);
-        let started = submit(s, &c.entry.app, next, c.room, n, &json!({}), None)?;
-        return Ok(json!({"ok":true,"runId":started["runId"]}));
+        return submit(s, &c.entry.app, next, c.room, n, &json!({}), None);
     }
     let n = &mut r["nativeRun"];
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("continued");
+    }
     n["accepted"] = accepted;
     n["status"] = json!("done");
     n["stage"] = json!("done");
@@ -539,7 +602,7 @@ fn accept(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
     projects::finish(&s.project, r);
     sync(r)?;
     s.commit(next)?;
-    Ok(json!({"ok":true,"runId":id}))
+    Ok(json!({"runId":id}))
 }
 
 #[cfg(test)]

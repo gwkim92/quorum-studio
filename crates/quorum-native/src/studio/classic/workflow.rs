@@ -14,6 +14,7 @@ mod authored;
 mod automatic_turn;
 mod checks;
 pub(crate) mod conflict;
+mod continuation;
 mod continuity;
 pub(crate) mod metrics;
 pub(crate) mod pipeline;
@@ -31,6 +32,8 @@ pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_acti
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
 mod inspection;
+#[cfg(test)]
+mod lab;
 mod outcome;
 pub(crate) use outcome::cause as failure_cause;
 #[cfg(test)]
@@ -529,6 +532,11 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
         if s.active.contains_key(id) {
             return Err("BUSY");
         }
+        if let Some(action) = continuation::direct(&s, &room, body) {
+            let (next, said) = (s.data.clone(), body["text"].as_str().map(str::trim));
+            let run = room["nativeRun"]["id"].as_str().ok_or("STALE_RUN")?;
+            return run_action::carry_out(&mut s, c, next, run, &action, said);
+        }
         return start_turn(&mut s, c, TurnDraft::Room(room), cmd, mcp);
     }
 
@@ -738,6 +746,7 @@ fn start_turn(
     }
     if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
         automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
+        continuation::describe(s, r, &mut n);
         if n["directEligible"] == true
             && (!delivery::available(s, id)
                 || rooms::catalog(&s.project, false)
@@ -1057,36 +1066,25 @@ fn prepare_turn(
     if computer {
         n["computerUse"] = json!(true);
     }
-    if room["nativeRun"]["awaitingReply"] == true
-        && target.is_none()
-        && matches!(mode, "discuss" | "team" | "work" | "plan")
-    {
-        n["answering"] = json!(true);
-        n["carriedFrom"] = room["nativeRun"]["id"].clone();
-        let prior = &room["nativeRun"];
-        if prior["authoredBrowserTarget"].is_string() && !direct.contains("://") {
-            n["authoredBrowserTarget"] = prior["authoredBrowserTarget"].clone();
-        }
-        if prior["retry"] == true {
-            n["carriedBatch"] = prior["batch"].clone();
-        }
-        n["priorRequest"] = json!(bounded(
-            if prior["priorRequest"].is_string() {
-                &prior["priorRequest"]
-            } else {
-                &prior["text"]
-            },
-            9000
-        ));
-        let mut answers = rows(&prior["priorAnswers"]).to_vec();
-        answers.push(json!(utf16_prefix(text, 1800)));
-        answers.drain(..answers.len().saturating_sub(5));
-        n["priorAnswers"] = json!(answers);
-        if prior["mode"] == "team"
-            && matches!(requested, "team" | "auto")
-            && prior["status"] == "done"
-        {
-            n["priorOpinions"] = reply::prior_opinions(room);
+    if target.is_none() && matches!(mode, "discuss" | "team" | "work" | "plan") {
+        let latest = &room["nativeRun"];
+        let earlier = if latest["awaitingReply"] == true {
+            n["answering"] = json!(true);
+            if latest["mode"] == "team"
+                && matches!(requested, "team" | "auto")
+                && latest["status"] == "done"
+            {
+                n["priorOpinions"] = reply::prior_opinions(room);
+            }
+            Some(latest)
+        } else {
+            continuation::recall(room, &n)
+        };
+        if let Some(earlier) = earlier {
+            continuation::carry_run(&mut n, earlier);
+            if earlier["authoredBrowserTarget"].is_string() && !direct.contains("://") {
+                n["authoredBrowserTarget"] = earlier["authoredBrowserTarget"].clone();
+            }
         }
     }
     if room["nativeRun"]["status"] == "done" && room["nativeRun"]["computerUse"] == true {
@@ -1648,9 +1646,14 @@ fn append_request(r: &mut Value, n: &Value) -> Result<()> {
 }
 
 fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("nativeResumeRequest");
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    fields.shift_remove("nativeResumeRequest");
+    let continued = fields.shift_remove("continued").unwrap_or_default();
+    if let Some(text) = continued["said"].as_str() {
+        let mut row = message("user", text);
+        row["runId"] = n["id"].clone();
+        array(&mut r["messages"])?.push(row);
+    }
     let mut notice = message(
         "system",
         if n["quotaContinuation"].is_number() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
@@ -1658,7 +1661,7 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
         } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
             "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
         } else {
-            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다."
+            run_action::notice(continued["action"].as_str().unwrap_or_default())
         },
     );
     notice["runId"] = n["id"].clone();
@@ -2131,13 +2134,27 @@ fn relaunch(
     retry_shell: Option<String>,
 ) -> Result<Value> {
     let r = find(&mut next, id)?;
-    inspection::narrow_access(&mut n);
+    rearm(s, r, &mut n, retry_shell.as_deref())?;
+    let mcp = n["mcp"].as_str().map(String::from);
+    let result = submit(s, shared, next, id, n, body, mcp)?;
+    // The launch and this binding share the Studio lock. No approval is
+    // carried over or written to disk, even for a retry of the same batch.
+    if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
+        s.tool_access.retry_shell(id, run, &task);
+    }
+    Ok(result)
+}
+
+/// Open the unfinished steps of a stored run again, without anything that
+/// belonged only to its last attempt.
+fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Result<()> {
+    inspection::narrow_access(n);
     let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
-    for key in ["browserRetry", "accepted", "proof"] {
+    for key in ["browserRetry", "accepted", "proof", "rollback"] {
         fields.shift_remove(key);
     }
-    if browser_review(&n) {
-        let grant = browser_grant(s, r, &n).ok_or("RETRY_GRANT")?;
+    if browser_review(n) {
+        let grant = browser_grant(s, r, n).ok_or("RETRY_GRANT")?;
         let index = rows(&n["steps"]).len() - 1;
         n["nativeAccess"] = grant.clone();
         n["browserRetry"] = json!({"prior":n["id"],"stepId":n["steps"][index]["stepId"],"url":n["browserVerification"]["url"],"grant":grant});
@@ -2154,29 +2171,19 @@ fn relaunch(
             }
             // The cancelled ACP conversation can hang before accepting any
             // prompt. Keep the task history, and start only this CLI afresh.
-            if retry_shell.as_ref().is_some_and(|id| st["taskId"] == *id) {
+            if retry_shell.is_some_and(|id| st["taskId"] == id) {
                 st["freshSession"] = json!(true);
             }
             st["status"] = json!("waiting");
         }
     }
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("rollback");
     if n["deciding"] == true {
         n.as_object_mut()
             .ok_or("INVALID_STORE")?
             .shift_remove("decisionRetry");
     }
     n["retry"] = json!(true);
-    let mcp = n["mcp"].as_str().map(String::from);
-    let result = submit(s, shared, next, id, n, body, mcp)?;
-    // The launch and this binding share the Studio lock. No approval is
-    // carried over or written to disk, even for a retry of the same batch.
-    if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
-        s.tool_access.retry_shell(id, run, &task);
-    }
-    Ok(result)
+    Ok(())
 }
 
 /// Only the final check in the browser is left.
@@ -2371,6 +2378,18 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         "WORKTREE_APPROVED_CHANGED" => (
             "conflict",
             "검토한 새 파일과 원본 상태가 달라 반영을 멈췄습니다. 원본과 작업 사본의 변경을 확인하세요.",
+        ),
+        "BUSY" => (
+            "unknown",
+            "이 프로젝트에서 다른 작업이 진행 중이라 시작하지 못했습니다. 그 작업이 끝난 뒤 다시 시도하세요.",
+        ),
+        "STALE_RUN" => (
+            "unknown",
+            "그사이 작업 상태가 바뀌어 이어서 진행하지 못했습니다. 작업 상태를 확인한 뒤 다시 요청하세요.",
+        ),
+        "RETRY_GRANT" => (
+            "permission",
+            "이 작업에 필요한 권한이 꺼져 있어 시작하지 못했습니다. 세션 설정에서 권한을 확인한 뒤 다시 시도하세요.",
         ),
         "VERIFY_FAILED" => (
             "unknown",

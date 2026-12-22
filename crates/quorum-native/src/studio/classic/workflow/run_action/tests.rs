@@ -1,99 +1,5 @@
+use super::lab::{Lab, ids};
 use super::*;
-use crate::{accounts::Accounts, projects::Projects};
-
-struct Lab {
-    root: tempfile::TempDir,
-    projects: Projects,
-}
-
-impl Lab {
-    /// A room whose edit is finished while its review could not run tests.
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let data = root.path().join("data");
-        let projects = Projects::from_args(&data, vec![project], true, None).unwrap();
-        let lab = Self { root, projects };
-        lab.edit(|room, project| {
-            *room = json!({"id":"r","name":"R","workspace":project,"coordinator":"codex","history":[],
-                "tasks":[{"id":"t","runId":"first","workflowId":"batch","agent":"codex","status":"done",
-                    "title":"합계 고치기","messages":[]}],
-                "messages":[
-                    {"id":"q","author":"user","text":"합계를 고쳐줘","runId":"first"},
-                    {"id":"a","author":"claude","text":"검토 결과","runId":"first","nativeBatch":"batch",
-                     "nativeStep":"review","nativeFindings":[],"nativeChecks":[{"id":"r1","basis":"command",
-                        "status":"not_run","evidence":"실행하지 못했습니다","recheckCommand":"npm test"}]}],
-                "nativeRun":{"id":"first","batch":"batch","classic":true,"mode":"work","text":"합계를 고쳐줘",
-                    "write":true,"requiresEdit":true,"isolated":false,"status":"failed","error":"REVIEW_BLOCKED",
-                    "pool":["codex","claude"],"coordinator":"codex","profiles":{},
-                    "requirements":[{"id":"r1","criterion":"합계가 맞다"}],
-                    "steps":[{"stepId":"edit","taskId":"t","role":"work","agent":"codex","write":true,
-                              "status":"done","dependsOn":[],"instruction":"고치기","requirementIds":["r1"]},
-                             {"stepId":"review","role":"review","agent":"claude","write":false,
-                              "status":"failed","error":"REVIEW_BLOCKED","dependsOn":["edit"],
-                              "instruction":"검토"}]}});
-        });
-        lab
-    }
-
-    fn edit(&self, change: impl FnOnce(&mut Value, &Path)) {
-        let entries = self.projects.entries().unwrap();
-        let mut s = entries[0].app.lock().unwrap();
-        let project = s.project.clone();
-        if rows(&s.data["rooms"]).is_empty() {
-            s.data["rooms"] = json!([{}]);
-        }
-        change(&mut s.data["rooms"][0], &project);
-    }
-
-    /// The driver of a started run never gets a turn on this thread. End it
-    /// before a CLI starts and return what was admitted.
-    fn act(&self, body: Value) -> Result<Value> {
-        let entries = self.projects.entries().unwrap();
-        let call = Call {
-            owner: "local",
-            method: "POST",
-            path: "/api/rooms/r/run-action",
-            query: "",
-            room: "r",
-            action: "run-action",
-            range: "",
-            body: &body,
-            projects: &self.projects,
-            entry: &entries[0],
-            accounts: &Accounts::default(),
-            root: self.root.path(),
-        };
-        let result = change(&call, None);
-        let mut s = entries[0].app.lock().unwrap();
-        if let Some(live) = s.active.remove("r") {
-            live.stop.send_replace(true);
-        }
-        result
-    }
-
-    fn room(&self) -> Value {
-        let entries = self.projects.entries().unwrap();
-        let s = entries[0].app.lock().unwrap();
-        s.data["rooms"][0].clone()
-    }
-
-    fn view(&self) -> Value {
-        let entries = self.projects.entries().unwrap();
-        let s = entries[0].app.lock().unwrap();
-        rooms::view(&s, "r").unwrap()
-    }
-
-    fn actions(&self) -> Vec<String> {
-        ids(&self.view()["run"]["outcome"]["actions"])
-    }
-}
-
-fn ids(actions: &Value) -> Vec<String> {
-    let text = |a: &Value| a["id"].as_str().unwrap().to_owned();
-    rows(actions).iter().map(text).collect()
-}
 
 fn action(id: &str) -> Value {
     json!({"runId":"first","action":id})
@@ -171,18 +77,9 @@ async fn only_an_offered_action_on_the_current_run_is_carried_out() {
     assert_eq!(lab.room(), before);
 }
 
-fn with_finding(room: &mut Value) {
-    room["messages"][1]["nativeFindings"] =
-        json!([{"id":"r1","evidence":"할인이 두 번 적용됩니다."}]);
-    room["nativeRun"]["repairCount"] = json!(3);
-    room["nativeRun"]["repairStalled"] = json!(true);
-    room["nativeRun"]["steps"][1]["reviewStop"] = json!("stalled");
-}
-
 #[tokio::test]
 async fn fixing_opens_one_round_with_the_findings_for_another_agent() {
-    let lab = Lab::new();
-    lab.edit(|room, _| with_finding(room));
+    let lab = Lab::with_finding();
     let view = lab.view();
     assert_eq!(view["state"], "needs_fix");
     assert_eq!(lab.actions()[..2], ["fix_findings", "retry_review"]);
@@ -346,4 +243,23 @@ async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     let view = lab.view();
     assert!(view["openRun"].is_null());
     assert_eq!(view["state"], "answered");
+}
+
+#[test]
+fn an_agent_names_the_buttons_as_the_screen_does() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/run-state.js");
+    let screen = std::fs::read_to_string(path).unwrap();
+    for id in [
+        "allow_tests_retry",
+        "accept",
+        "merge_retry",
+        "keep_copy",
+        "discard_copy",
+        "undo",
+        "login",
+        "environment",
+    ] {
+        let shown = format!("{id}: {{ label: '{}'", label(id).unwrap());
+        assert!(screen.contains(&shown), "{id}");
+    }
 }

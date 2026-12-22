@@ -274,6 +274,28 @@ pub(super) fn report<'a>(room: &'a Value, n: &'a Value, step: &'a Value) -> &'a 
         .unwrap_or(&Value::Null)
 }
 
+/// The checks of a report. The word of a reviewer that a check passed does
+/// not count where the host itself saw the command fail.
+pub(super) fn checks(step: &Value, report: &Value) -> Vec<Value> {
+    let mut checks = rows(&report["nativeChecks"]).to_vec();
+    let admitted = checks.iter().filter(|c| c["status"] == "failed").count() as u64;
+    if step["reviewStats"]["failed"].as_u64().unwrap_or_default() <= admitted {
+        return checks;
+    }
+    for check in checks.iter_mut().filter(|c| c["status"] == "passed") {
+        let unmet = rows(&step["pendingVerification"])
+            .iter()
+            .find(|p| p["check"] == check["id"]);
+        if let Some(unmet) = unmet {
+            check["status"] = json!("failed");
+            check["basis"] = json!("command");
+            check["evidence"] = json!("명령을 실행했지만 실패했습니다.");
+            check["recheckCommand"] = unmet["command"].clone();
+        }
+    }
+    checks
+}
+
 fn item(id: &str, kind: &str, label: &str, evidence: &str, command: &str) -> Value {
     json!({
         "id":id, "kind":kind,
@@ -372,7 +394,8 @@ fn reviewed(room: &Value, n: &Value) -> Verdict {
     };
     // Without an execution, "failed" on a command only means it never ran.
     let (mut wrong, mut failing, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-    for check in rows(&report["nativeChecks"]) {
+    let checks = checks(step, report);
+    for check in &checks {
         match check["status"].as_str() {
             Some("failed") if check["basis"] != "command" => wrong.push(check),
             _ if unsupported(check) => missing.push(check),

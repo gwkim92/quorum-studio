@@ -603,6 +603,10 @@ async function receiptProvider({command='shasum -a 256 artifacts/receipt.json',c
   } finally { relay.stdin.end(); }
 }
 
+// The work itself is done. Only the review of it did not pass.
+const unproven = run => assert.deepEqual([run.status,run.error,run.outcome.state,run.outcome.code],
+  ['done',undefined,'unverified','REVIEW_BLOCKED']);
+
 const receipt = '{"reference":"PRIVATE_RECEIPT_MARKER"}\n';
 const changedReceipt = receipt.replace('PRIVATE','CHANGED');
 const receiptTask = {mode:'work',text:'@클로 other.txt에 결제 완료를 기록하고 영수증 해시를 확인해 줘.'};
@@ -644,7 +648,7 @@ test('classic /work retries only read-only review and hashes ignored evidence wi
   const repo = repository(t);
   const {run,provideReceipt,reviews} = await receiptReview(repo);
   const held = await run('message', receiptTask);
-  assert.equal(held.run.error, 'REVIEW_BLOCKED');
+  unproven(held.run);
   assert.equal(held.tasks[0].status, 'done');
   const failure = held.messages.findLast(m => m.runId === held.run.id && m.failure?.retryable && !m.taskId);
   assert.ok(failure);
@@ -695,7 +699,7 @@ test('classic /work checks an unlabelled file observation again before PASS', as
   assert.equal(result.ok,true);
   assert.equal(result.verification,undefined);
   assert.equal(result._testExecution,undefined);
-  assert.equal(room.run.error,'REVIEW_BLOCKED');
+  unproven(room.run);
 });
 
 for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.json',blocked=false,...options}] of [
@@ -737,8 +741,8 @@ for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.
       assert.equal(readFileSync(join(repo.root,'artifacts','receipt.json'),'utf8'),changedReceipt);
     }
     const rejected = options.change || blocked;
-    if (rejected) assert.equal(room.run.error,'REVIEW_BLOCKED');
-    assert.equal(room.run.status,rejected ? 'error' : 'done',room.run.error);
+    if (rejected) unproven(room.run);
+    else assert.equal(room.run.outcome.state,'done',room.run.error);
     assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!rejected);
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
@@ -777,7 +781,14 @@ for (const [description, command, denied] of [
         assert.equal(result.verification.reason,'CHECK_FAILED');
       }
     }
-    assert.deepEqual([room.run.status,room.run.error],['error','REVIEW_BLOCKED']);
+    if (denied) unproven(room.run);
+    else {
+      // The host saw the command fail, whatever the reviewer says about it.
+      const {state,cause,code,open} = room.run.outcome;
+      assert.deepEqual([room.run.status,state,cause,code],['blocked','needs_fix','check_failed','REVIEW_BLOCKED']);
+      assert.deepEqual(open.map(item => [item.id,item.command]),[['execute',command]]);
+      assert.equal(room.run.outcome.actions[0].id,'fix_findings');
+    }
     assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
@@ -803,7 +814,7 @@ test('classic /work keeps the tracked external link guard for a passing test sui
   assert.deepEqual([result.command,result.ok,result.exitCode,result.verification?.passed],[command,true,0,1]);
   assert.equal(result.verification.complete,false);
   assert.equal(result.verification.reason,'SOURCE_NOT_STABLE');
-  assert.equal(room.run.error,'REVIEW_BLOCKED');
+  unproven(room.run);
   assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
 });
 

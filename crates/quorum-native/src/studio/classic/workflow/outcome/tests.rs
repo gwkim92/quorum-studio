@@ -118,6 +118,26 @@ fn defects_and_failing_checks_need_a_fix() {
 }
 
 #[test]
+fn a_claimed_pass_does_not_hide_a_command_that_the_host_saw_fail() {
+    let claim = json!({"checks":[{"id":"r1","status":"passed","evidence":"npm test passed"}],"findings":[]});
+    let mut room = reviewed_room(claim);
+    let review = &mut room["nativeRun"]["steps"][1];
+    review["reviewStats"] = json!({"executed":1,"reused":0,"passed":0,"failed":1,"pending":0});
+    review["pendingVerification"] = json!([{"check":"r1","command":"npm test"}]);
+    let run = outcome(&room);
+    assert_eq!(run["status"], "blocked");
+    assert_eq!(run["outcome"]["state"], "needs_fix");
+    assert_eq!(run["outcome"]["cause"], "check_failed");
+    let open = &run["outcome"]["open"][0];
+    assert_eq!(open["command"], "npm test");
+    assert_ne!(open["evidence"], "npm test passed");
+
+    // A command that never ran failed nothing.
+    room["nativeRun"]["steps"][1]["reviewStats"] = json!({"executed":0,"failed":0,"pending":1});
+    assert_eq!(outcome(&room)["outcome"]["state"], "unverified");
+}
+
+#[test]
 fn one_reason_is_listed_once_under_the_name_the_user_knows() {
     let said = "배송비까지 할인됩니다.";
     let check = |id: &str, evidence: &str| json!({"id":id,"status":"failed","basis":"inspection","evidence":evidence});

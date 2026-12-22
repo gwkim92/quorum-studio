@@ -11,6 +11,17 @@ fn scope(room: &Value, project: &Path) -> Value {
     scope
 }
 
+// The user can change a permission while the coordinator is thinking. Work
+// is admitted with what the room allows now. Only direct work relied on the
+// permission itself, so it may not have changed.
+fn admits(s: &Studio, room: &Value, n: &Value) -> bool {
+    s.edits
+        && n["mayEdit"] == true
+        && !s.remote_room(room)
+        && local_write(room, n, &s.project)
+        && (n["action"] != "direct" || n["decisionScope"] == scope(room, &s.project))
+}
+
 // UI state can narrow the current proposal, never add authority. The
 // decision still has to identify every job, even for an all-tasks request.
 fn approval_limit(plan: &Value, selection: Option<&Value>) -> Vec<Value> {
@@ -270,7 +281,18 @@ pub(super) fn arm(
             .into_iter()
             .map(|r| {
                 let agents: Vec<_> = run_participants(r, &pool);
-                json!({"mode":r["mode"],"action":r["action"],"status":r["status"],"agents":agents})
+                let mut item = json!({"mode":r["mode"],"action":r["action"],"status":r["status"],"agents":agents});
+                let outcome = if std::ptr::eq(r, &room["nativeRun"]) {
+                    project_run(room, r)["outcome"].take()
+                } else {
+                    r["outcome"].clone()
+                };
+                if outcome["state"].is_string() {
+                    item["result"] = outcome["state"].clone();
+                    item["cause"] = outcome["cause"].clone();
+                    item["files"] = outcome["files"]["count"].clone();
+                }
+                item
             })
             .collect::<Vec<_>>()
     );
@@ -316,7 +338,7 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
         return vec!["direct", "ask"];
     }
     let mut list = vec!["answer", "ask"];
-    if !rows(&n["resumable"]).is_empty() {
+    if !rows(&n["resumable"]).is_empty() || continuation::can_continue(n) {
         list.push("resume");
     }
     if n["pendingWorktreeRun"].is_object() {
@@ -383,6 +405,11 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     }
     if n["pendingWorktree"].is_object() {
         facts["pendingWorktree"] = n["pendingWorktree"].clone();
+    }
+    for (name, record) in [("openRun", "openRecord"), ("lastFailure", "lastFailure")] {
+        if n[record].is_object() {
+            facts[name] = n[record].clone();
+        }
     }
     if pool.len() > 1 {
         facts["parallelWorktrees"] = json!(n["parallelAvailable"] == true);
@@ -456,6 +483,7 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
             hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
         }
     }
+    continuation::hints(n, &mut hints);
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
         n["recentSolo"]["count"].as_u64(),
@@ -802,6 +830,7 @@ fn apply(
         n["pool"] = json!(effective_pool);
     }
     row["text"] = json!(bounded(&d["message"], 48000));
+    let earlier = continuation::followed(n, d).cloned();
     match action {
         "answer" if row["text"] != "" => {}
         "ask" => {
@@ -819,6 +848,9 @@ fn apply(
                 return Err(INVALID);
             }
             n["mode"] = json!(action);
+            if let Some(earlier) = earlier.filter(|_| action == "team") {
+                continuation::extend(n, &earlier, &[])?;
+            }
             if action == "consensus" {
                 n["preset"] = json!(
                     d["preset"]
@@ -838,6 +870,9 @@ fn apply(
                 return Err("INVALID_PLAN");
             }
             requirements::bind(n, d, &steps)?;
+            if let Some(earlier) = earlier {
+                continuation::extend(n, &earlier, &steps)?;
+            }
             if action == "work" && n["pendingWorktreeRun"].is_object() {
                 if n["pendingWorktreeReviewOnly"] != true || !write {
                     return Err(INVALID);
@@ -925,6 +960,9 @@ fn apply(
             room["plan"]["approvedTasks"] = json!(steps);
             room["plan"]["executionId"] = n["id"].clone();
             execute(room, n, steps, pool)?;
+        }
+        "resume" if earlier.is_some() => {
+            n["continueOpenRun"] = continuation::way(&earlier.unwrap_or_default(), write)?;
         }
         "resume" => {
             let tid = input(d, "taskId", 512)?;
@@ -1080,17 +1118,16 @@ pub(crate) fn commit_decision(
         s.validate_scheduled_retry(room)?;
     }
     let mut n = room["nativeRun"].take();
+    if n["deciding"] != true && n["continueOpenRun"].is_string() {
+        continuation::resume(s, room, id, &n)?;
+        return s.commit(next);
+    }
     let taskless = retained::validate_host_review(room, &n, &s.project)?;
     if n["deciding"] != true
         && n["appendWorktreeSteps"].is_array()
         && n["pendingWorktreeRun"].is_object()
     {
-        if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         let mut resumed = n["pendingWorktreeRun"].take();
@@ -1302,7 +1339,7 @@ pub(crate) fn commit_decision(
         // request cannot authorize a new agent write in the old checkout.
         resumed["verifyOnly"] = json!(verify_only);
         if verify_only {
-            if !s.edits || s.remote_room(room) || n["decisionScope"] != scope(room, &s.project) {
+            if !s.edits || s.remote_room(room) {
                 return Err("RETRY_GRANT");
             }
             if !rows(&resumed["steps"])
@@ -1312,12 +1349,7 @@ pub(crate) fn commit_decision(
             {
                 return Err(INVALID);
             }
-        } else if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        } else if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         if resumed["parallelWorktrees"] == true && !rooms::parallel(room) {
@@ -1357,17 +1389,15 @@ pub(crate) fn commit_decision(
         retire_retries(room, &old_id, (!taskless).then_some(&tid))?;
         room["nativeRun"] = resumed.clone();
         archive(room)?;
-        let extra = n["text"].as_str().unwrap_or_default().to_owned();
-        if let Some(steps) = resumed["steps"].as_array_mut() {
-            for st in steps {
-                if st["status"] != "done" {
-                    retained::reset_step(st)?;
-                    if st[if taskless { "stepId" } else { "taskId" }] == tid {
-                        append_step_followup(st, &extra);
-                    }
-                }
+        for st in array(&mut resumed["steps"])? {
+            if st["status"] != "done" {
+                retained::reset_step(st)?;
             }
         }
+        let key = if taskless { "stepId" } else { "taskId" };
+        continuation::follow(&mut resumed, n["text"].as_str().unwrap_or_default(), |st| {
+            st[key] == tid
+        })?;
         if let Some(map) = resumed.as_object_mut() {
             map.shift_remove("rollback");
         }
@@ -1382,17 +1412,13 @@ pub(crate) fn commit_decision(
         )?;
         return s.commit(next);
     } else if n["deciding"] != true && n["write"] == true && n["automationId"].is_null() {
-        if !s.edits
-            || n["mayEdit"] != true
-            || !local_write(room, &n, &s.project)
-            || s.remote_room(room)
-            || n["decisionScope"] != scope(room, &s.project)
-        {
+        if !admits(s, room, &n) {
             return Err("RETRY_GRANT");
         }
         if n["action"] == "direct" && !delivery::available_during(s, id, room) {
             return Err("RETRY_GRANT");
         }
+        run_action::replace_open(room);
         if n["isolateOnWrite"] == true || s.active.keys().any(|other| other != id) {
             n["isolated"] = json!(true);
         }
@@ -1457,6 +1483,8 @@ pub(crate) fn commit_decision(
             "pendingWorktreeReviewOnly",
             "appendWorktreeSteps",
             "resumeWorktreeTaskId",
+            "openRecord",
+            "lastFailure",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
         }
