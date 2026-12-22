@@ -98,15 +98,18 @@ fn shell_script(words: Vec<String>) -> Option<String> {
     (!script.trim().is_empty()).then(|| script.clone())
 }
 
-/// Whether the text chains, pipes, redirects, substitutes or runs in the
-/// background, also inside quotes that another program may evaluate.
-fn joins_commands(command: &str) -> bool {
-    command.contains([';', '&', '|', '<', '>', '`', '$', '\n', '\r'])
+/// The characters of a command that can be remembered. A chain, a redirect,
+/// an expansion or an invisible character has no place here, not even inside
+/// quotes that another program may evaluate.
+fn plain(c: char) -> bool {
+    c.is_alphanumeric() || " _-./@+%,:=~#!'\"\\*?[]{}()".contains(c)
 }
 
 /// The words of a text that runs exactly one command as written.
 pub(crate) fn single_command(command: &str) -> Option<Vec<String>> {
-    (!joins_commands(command))
+    command
+        .chars()
+        .all(plain)
         .then(|| words(command))
         .flatten()
         .filter(|words| !words.is_empty())
@@ -214,6 +217,8 @@ mod tests {
             "rm *.log",
             "npm test\nid",
             "npm test # note",
+            "npm test ^ id",
+            "npm\u{200b} test",
         ] {
             assert_eq!(single_command(text), None, "{text}");
         }
