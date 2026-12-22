@@ -1,0 +1,149 @@
+// 새 세션과 첫 화면: 폴더와 첫 요청만으로 시작하고, 세션이 하나도 없어도 쓴 글과 다음 할 일이 남는다.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createSidebarController, defaultSessionName, detectTestCommand, sessionName } from '../public/sidebar-ui.js';
+import { sendControls } from '../public/composer-extras.js';
+import { fakeDocument } from './fixtures/dom.js';
+
+const read = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8');
+const app = read('app.js');
+const html = read('index.html');
+const css = read('styles.css');
+const body = (source, head, end = '\n}\n') => {
+  const at = source.indexOf(head);
+  assert.notEqual(at, -1, head + ' 가 있어야 한다');
+  return source.slice(at, source.indexOf(end, at));
+};
+const form = html.slice(html.indexOf('<form id="create-form"'), html.indexOf('</form>', html.indexOf('<form id="create-form"')));
+
+test('세션 이름은 첫 요청의 첫 줄에서 따오고 서버가 받는 길이를 넘지 않는다', () => {
+  assert.equal(sessionName('결제 오류 원인을 찾아서 고쳐 주세요\n\n로그는 아래에 있습니다'), '결제 오류 원인을 찾아서 고쳐 주세요');
+  assert.equal(sessionName('\n  /work   장바구니  합계를 고쳐줘 '), '장바구니 합계를 고쳐줘', '명령과 겹친 공백은 뺀다');
+  assert.equal(sessionName(''), defaultSessionName);
+  assert.equal(sessionName('/plan'), defaultSessionName, '명령만 있으면 이름이 될 말이 없다');
+  const long = sessionName('할인 쿠폰을 쓰면 결제 금액이 달라지는 문제를 찾아서 고치고 비슷한 곳이 더 있는지도 확인해 주세요 부탁드립니다');
+  assert.ok(long.length <= 48, long);
+  assert.match(long, /^할인 쿠폰을 쓰면 .*…$/);
+  assert.doesNotMatch(long, /\s…$/, '줄임표 앞에 빈칸을 남기지 않는다');
+  const emoji = sessionName('🙂'.repeat(60));
+  assert.ok(emoji.length <= 48 && emoji.isWellFormed(), '글자 하나를 반으로 자르지 않는다');
+  assert.equal(sessionName('a\u0007b'), 'a b', '제어 문자는 서버가 거절하므로 뺀다');
+});
+
+const project = files => ({
+  list: async () => Object.keys(files),
+  read: async name => files[name],
+});
+
+test('테스트 명령은 프로젝트 파일에서 찾고, 없거나 자리만 잡아 둔 명령은 묻지 않는다', async () => {
+  const scripts = test => JSON.stringify({ scripts: { test } });
+  assert.equal(await detectTestCommand(project({ 'package.json': scripts('node --test') })), 'npm test');
+  assert.equal(await detectTestCommand(project({ 'package.json': scripts('vitest'), 'pnpm-lock.yaml': '' })), 'pnpm test');
+  assert.equal(await detectTestCommand(project({ 'package.json': scripts('jest'), 'yarn.lock': '' })), 'yarn test');
+  assert.equal(await detectTestCommand(project({ 'package.json': scripts('jest'), 'bun.lock': '' })), 'bun run test', 'bun test는 스크립트가 아니라 bun의 테스트 도구를 부른다');
+  assert.equal(await detectTestCommand(project({ 'package.json': scripts('echo "Error: no test specified" && exit 1') })), '');
+  assert.equal(await detectTestCommand(project({ 'package.json': '{"name":"api"}' })), '');
+  assert.equal(await detectTestCommand(project({ 'package.json': '{"scripts":', 'Cargo.toml': '' })), 'cargo test', '읽을 수 없는 파일은 건너뛴다');
+  assert.equal(await detectTestCommand(project({ 'go.mod': '' })), 'go test ./...');
+  assert.equal(await detectTestCommand(project({ 'Package.swift': '' })), 'swift test');
+  assert.equal(await detectTestCommand(project({ 'pyproject.toml': '[tool.pytest.ini_options]' })), 'pytest');
+  assert.equal(await detectTestCommand(project({ 'pyproject.toml': '[project]' })), '');
+  assert.equal(await detectTestCommand(project({ 'pytest.ini': '' })), 'pytest');
+  assert.equal(await detectTestCommand(project({ Makefile: 'build:\n\tcc a.c\ntest: build\n\t./a.out\n' })), 'make test');
+  assert.equal(await detectTestCommand(project({ Makefile: 'build:\n\tcc a.c\n' })), '');
+  assert.equal(await detectTestCommand(project({ 'README.md': '' })), '');
+  assert.equal(await detectTestCommand({ list: async () => { throw Error('접근할 수 없음'); } }), '', '읽지 못해도 세션은 시작할 수 있다');
+});
+
+test('새 세션 창은 폴더와 첫 요청만 묻고 나머지는 설정 안에 접어 둔다', () => {
+  const options = form.slice(form.indexOf('<details id="create-options"'), form.indexOf('</details>'));
+  const asked = form.replace(options, '');
+  assert.match(asked, /name="workspace"/);
+  assert.match(asked, /<textarea[^>]*id="create-request"[^>]*autofocus/);
+  for (const name of ['name="name"', 'name="coordinator"', 'name="ghAccount"', 'name="role_codex"']) {
+    assert.ok(options.includes(name), name + ': 설정 안');
+    assert.ok(!asked.includes(name), name + ': 먼저 묻지 않는다');
+  }
+  assert.doesNotMatch(form, /\srequired/, '이름은 첫 요청에서 따온다');
+  assert.match(form, /type="submit" class="primary">시작</);
+});
+
+test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 않고, 쓰던 첫 요청은 다시 열어도 남는다', () => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
+  doc.body.append(...[['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
+  const dialogForm = Object.assign(make('form', 'create-form'), {
+    reset() {}, elements: Object.fromEntries(['workspace', 'request', 'coordinator', 'ghAccount'].map(name => [name, doc.createElement('input')])),
+  });
+  doc.body.append(dialogForm);
+  const { openCreateSession } = createSidebarController({
+    $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
+    pathBase: path => path.split('/').at(-1), relativeAge: () => '', agentIds: ['codex', 'claude', 'anti'], collapsedProjects: new Set(), saveCollapsedProjects() {},
+    projectKeyForRoom: room => room.workspace, getRooms: () => [{ id: 'a', name: '세션', workspace: '/work/shop' }], getRoom: () => undefined, selectRoom() {},
+    chooseProject: async () => ({}), newRequest: () => '쓰던 요청',
+  });
+  const pressed = () => doc.querySelectorAll('.project-pick-chip').filter(chip => chip.classList.contains('is-active')).map(chip => chip.textContent);
+  openCreateSession();
+  assert.deepEqual(pressed(), [], '폴더 없음도 폴더 선택…도 미리 고르지 않는다');
+  assert.equal(dialogForm.elements.request.value, '쓰던 요청');
+  assert.equal(doc.activeElement, dialogForm.elements.request, '바로 적을 수 있게 초점을 첫 요청에 둔다');
+  openCreateSession({ workspace: '/work/shop' });
+  assert.deepEqual(pressed(), ['shop']);
+  doc.querySelectorAll('.project-pick-chip').find(chip => chip.textContent === '폴더 없음').click();
+  assert.deepEqual(pressed(), ['폴더 없음']);
+  assert.equal(dialogForm.elements.workspace.value, '');
+});
+
+test('첫 요청은 세션을 만든 뒤 입력창과 같은 길로 보내고, 실패해도 입력창에 남긴다', () => {
+  assert.match(body(app, 'function newSessionPayload('), /payload\.name = payload\.name\.trim\(\) \|\| sessionName\(request\)/);
+  const start = body(app, 'async function startSession(');
+  const order = ['await selectRoom(', "$('draft').value = request", 'keepDraft(', "keepDraft('new', '')", 'sendMessage({ textarea'].map(part => start.indexOf(part));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? -1)), '입력창에 먼저 옮기고 나서 보낸다: ' + order);
+});
+
+test('이름 없이 만든 세션은 처음 보낸 요청에서 이름을 얻는다', () => {
+  const send = body(app, 'async function sendMessage(');
+  assert.match(send, /await nameFromRequest\(roomId, content\)/);
+  assert.match(body(app, 'async function nameFromRequest('), /room\.name !== defaultSessionName \|\| room\.messages\.some\(entry => entry\.author === 'user'\)/, '사용자가 지은 이름은 바꾸지 않는다');
+});
+
+test('테스트 실행은 찾은 명령을 보여 주고 프로젝트마다 한 번 묻는다', () => {
+  const panel = html.slice(html.indexOf('id="create-tests"'), html.indexOf('</section>', html.indexOf('id="create-tests"')));
+  assert.match(panel, /<code id="create-test-command">/);
+  assert.match(panel, /id="create-tests-allow"[^>]*>허용하고 시작</);
+  assert.match(panel, /id="create-tests-skip"[^>]*>허용하지 않고 시작</);
+  assert.match(panel, /프로젝트에 있는 코드가 실행됩니다/, '무엇을 허용하는지 말한다');
+  assert.match(panel, /이 프로젝트의 새 세션에도/, '답이 미치는 범위를 말한다');
+  const ask = body(app, 'async function askTests(');
+  assert.match(ask, /testAnswers\.get\(created\.workspace\)/, '답한 프로젝트는 다시 묻지 않는다');
+  assert.match(ask, /nativeEditable === false/, '읽기 전용 프로젝트에는 묻지 않는다');
+  assert.match(ask, /\$\('create-tests'\)\.focus\(/, 'Enter를 두 번 눌러도 허용되지 않도록 초점은 단추가 아니라 질문에 둔다');
+  assert.match(body(app, 'async function allowTests('), /allowTestShell: true, nativeConfirmAccess: created\.id, workspace: created\.workspace/);
+});
+
+test('세션이 하나도 없으면 첫 화면에 폴더 열기와 에이전트 상태를 보이고 입력창이 동작한다', () => {
+  assert.match(html, /id="welcome"[\s\S]*?id="welcome-open"[^>]*class="primary"|id="welcome"[\s\S]*?class="primary"[^>]*id="welcome-open"/);
+  const render = body(app, 'function render(force = false)');
+  assert.match(render, /if \(!room\) return renderWelcome\(\);/);
+  assert.match(render, /classList\.remove\('no-session'\)/);
+  assert.match(body(app, 'function renderWelcome('), /classList\.add\('no-session'\)/);
+  assert.match(css, /\n\.no-session :is\(#messages, [^{}]*#inspector, [^{}]*\) \{ display: none; \}/, '지운 세션의 대화와 패널이 남지 않는다');
+  assert.doesNotMatch(html, /불러오는 중입니다/);
+  assert.equal(sendControls({ hasRoom: false, text: '' }).sendDisabled, false);
+  assert.equal(sendControls({ hasRoom: false, text: '' }).sendLabel, '새 세션 시작');
+  assert.match(body(app, "$('composer').onsubmit", '\n};'), /if \(!room\) \{\s*openCreateSession\(\);/);
+  assert.match(app, /keepDraft\(draftScope\(room\?\.id \|\| 'new', composerTaskId\), \$\('draft'\)\.value\)/, '세션이 없을 때 쓴 글도 저장한다');
+});
+
+test('마지막 세션을 지우면 연결을 닫고 첫 화면으로 돌아간다', () => {
+  const leave = body(app, 'function leaveRoom(');
+  assert.match(leave, /stream\?\.close\(\)/);
+  assert.match(leave, /room = undefined/);
+  assert.match(leave, /render\(\)/);
+  const next = body(app, 'function openNextRoom(');
+  assert.match(next, /rooms\[0\] \? selectRoom\(rooms\[0\]\.id\) : leaveRoom\(\)/);
+  assert.match(body(app, "$('delete-room').onclick", '\n};'), /openNextRoom\(\)/);
+  assert.match(body(app, "connection.addEventListener('room-deleted'", '\n  });'), /openNextRoom\(\)/);
+});

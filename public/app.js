@@ -39,7 +39,7 @@ import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
-import { createSettingsHub, createSidebarController, moveFocus } from './sidebar-ui.js';
+import { createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand, moveFocus, sessionName } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
@@ -148,6 +148,15 @@ const collapsedProjects = new Set((() => {
 })());
 function saveCollapsedProjects() {
   try { localStorage.setItem(collapsedProjectsKey, JSON.stringify([...collapsedProjects])); } catch {}
+}
+// 프로젝트의 테스트 실행을 허용할지 물어 받은 답입니다(폴더 경로 → true·false). 그 프로젝트의 새 세션에 적용합니다.
+const testAnswersKey = 'quorum:test-answers';
+const testAnswers = new Map((() => {
+  try { return Object.entries(JSON.parse(localStorage.getItem(testAnswersKey)) || {}); } catch { return []; }
+})());
+function saveTestAnswer(workspace, allowed) {
+  testAnswers.set(workspace, allowed);
+  try { localStorage.setItem(testAnswersKey, JSON.stringify(Object.fromEntries(testAnswers))); } catch {}
 }
 const projectKeyForRoom = value => (value?.demo ? '__demo__' : (value?.workspace || '__general__'));
 const themeOrder = ['system', 'light', 'dark'];
@@ -764,6 +773,7 @@ function renderEngineStrip() {
   $('sidebar-engines').title = label;
   statusText($('sidebar-engines-text'), notice || t('sidebar.engines'));
   renderCreateCoordinatorHealth();
+  if (!room) renderWelcomeAgents();
 }
 
 function syncInspectorToggle() {
@@ -826,7 +836,6 @@ let stopShownAt = 0;
 
 let sidebarUi;
 const collectProjects = () => sidebarUi?.collectProjects() || [];
-const renderCreateProjectPicks = selectedWorkspace => sidebarUi?.renderCreateProjectPicks(selectedWorkspace);
 const openCreateSession = opts => sidebarUi?.openCreateSession(opts);
 const renderRooms = () => sidebarUi?.renderRooms();
 const updateRoomSummary = summary => {
@@ -1693,7 +1702,12 @@ function connectionLabel(id) {
 
 function renderCreateCoordinatorHealth({ init = false } = {}) {
   const form = $('create-form');
-  if (!form) return;
+  // 폴더를 고르면 그 프로젝트에서 이미 받은 답을 보입니다.
+  const workspace = form.elements.workspace.value.trim();
+  if (init || form.dataset.workspace !== workspace) {
+    form.dataset.workspace = workspace;
+    form.elements.allowTests.checked = testAnswers.get(workspace) === true;
+  }
   if (init && links.length) {
     let checkedCount = 0;
     for (const id of agentIds) {
@@ -1732,6 +1746,12 @@ function renderCreateCoordinatorHealth({ init = false } = {}) {
   const needsSetup = link && (!link.installed || link.loggedIn !== true || link.connectionIssue);
   $('create-connection-action').hidden = !needsSetup;
   statusText($('create-connection-status'), needsSetup ? `${people[id].product} · ${connectionLabel(id)}` : '');
+  // 접어 둔 설정도 지금 값은 보입니다.
+  statusText($('create-options-summary'), [
+    people[id].name + ' 진행',
+    checked.length < agentIds.length && checked.length + '명 참여',
+    form.elements.allowTests.checked && '테스트·빌드 실행 허용',
+  ].filter(Boolean).join(' · '));
 }
 
 // 펼친 로스터 카드(에이전트 id)입니다. 이 화면에서만 기억하고 저장하지 않습니다.
@@ -3399,7 +3419,7 @@ function renderTargets(task) {
   $('clear-target-task').hidden = !task;
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
-  $('draft').placeholder = running() && !room.demo
+  $('draft').placeholder = !room ? '첫 요청을 먼저 적어도 됩니다' : running() && !room.demo
     ? '실행 중인 작업에 추가 지시를 입력하세요'
     : draftPlaceholder({ agentName: task ? assignedName(task) : '', narrow: narrowScreen.matches });
 }
@@ -4457,8 +4477,34 @@ function renderRoomState() {
   slot.replaceChildren(createStatusIcon(info.icon), node('span', 'state-word', [info.word, count].filter(Boolean).join(' · ')));
 }
 
+// 세션이 하나도 없을 때의 첫 화면입니다. 지운 세션의 대화·패널·권한은 .no-session이 한꺼번에 가립니다.
+function renderWelcome() {
+  document.body.classList.add('no-session');
+  $('room-title').textContent = 'Quorum';
+  $('empty-state').hidden = true;
+  $('welcome').hidden = false;
+  for (const id of ['mail-direction', 'demo-tag', 'git-branch-pill', 'room-state', 'open-settings']) $(id).hidden = true;
+  if (!$('draft').value) $('draft').value = savedDraft('new');
+  renderWelcomeAgents();
+  renderComposer();
+}
+
+function renderWelcomeAgents() {
+  $('welcome-agents').replaceChildren(...agentIds.map(id => {
+    const link = byId(links, id);
+    const row = node('li', 'empty-roster-row ' + id);
+    const name = node('span', 'empty-roster-name');
+    name.append(node('span', 'room-model-dot'), node('strong', '', people[id].name), node('small', '', people[id].product));
+    row.append(name, node('span', 'empty-roster-role', connectionLabel(id)));
+    if (link && !engineReady(link)) row.append(button('quiet-button', '연결하기', showUsage));
+    return row;
+  }));
+}
+
 function render(force = false) {
-  if (!room) return;
+  if (!room) return renderWelcome();
+  document.body.classList.remove('no-session');
+  $('welcome').hidden = true;
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
@@ -4823,7 +4869,7 @@ function connectRoom(id) {
     const { id: deletedId } = JSON.parse(event.data);
     rooms = rooms.filter(item => item.id !== deletedId);
     renderRooms();
-    if (room?.id === deletedId && rooms[0]) selectRoom(rooms[0].id);
+    if (room?.id === deletedId) openNextRoom();
   });
   connection.addEventListener('storage', event => {
     if (stream === connection) storageUi.setStorageState(JSON.parse(event.data));
@@ -4839,13 +4885,7 @@ function connectRoom(id) {
           rooms = current;
           renderRooms();
           if (byId(rooms, id)) connectRoom(id);
-          else if (rooms[0]) await selectRoom(rooms[0].id);
-          else {
-            stream = null;
-            room = null;
-            composerError = '';
-            render();
-          }
+          else await openNextRoom();
         } else {
           composerError = '브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.';
           renderComposer();
@@ -4876,6 +4916,32 @@ async function fetchGitInfo(id) {
   const info = await readGitInfo(() => api(route(id) + '/git-info'), gitInfo);
   if (room?.id !== id || revision !== gitRevision) return;
   gitInfo = info;
+  render();
+}
+
+// 열려 있던 세션이 없어지면 다음 세션을, 남은 세션이 없으면 첫 화면을 엽니다.
+function openNextRoom() {
+  return rooms[0] ? selectRoom(rooms[0].id) : leaveRoom();
+}
+
+function closeRoomDialogs() {
+  for (const dialog of ['task-dialog', 'plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
+}
+
+function leaveRoom() {
+  switched += 1;
+  stream?.close();
+  stream = undefined;
+  room = undefined;
+  gitInfo = null;
+  composerTaskId = '';
+  composerError = '';
+  composerExtras.resetRoom();
+  $('draft').value = '';
+  previewUi.onRoomChanged();
+  hideAppToast();
+  closeRoomDialogs();
+  togglePanel(null);
   render();
 }
 
@@ -4914,8 +4980,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       clearContinuation();
       $('draft').value = savedDraft(id);
       togglePanel(null);
-      if ($('task-dialog').open) $('task-dialog').close();
-      for (const dialog of ['plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
+      closeRoomDialogs();
     }
     room = selected;
     if (!selected.demo) {
@@ -5067,6 +5132,15 @@ function askContinuation(error, text) {
   panel.focus({ preventScroll: true });
 }
 
+// 이름을 짓지 않은 세션은 처음 보낸 요청에서 이름을 얻습니다. 이름을 못 바꿔도 요청은 보냅니다.
+async function nameFromRequest(id, request) {
+  if (room.name !== defaultSessionName || room.messages.some(entry => entry.author === 'user')) return;
+  const name = sessionName(request);
+  if (name === defaultSessionName) return;
+  const updated = await api(route(id) + '/settings', { name, notes: room.notes || '', coordinator: room.coordinator || 'codex' }).catch(() => null);
+  if (updated && room?.id === id) room = updated;
+}
+
 async function sendMessage({ textarea, mode, preset, taskId }) {
   if (!room || sending || running() || awaitingRun() || savingComputerUse) return;
   const roomId = room.id;
@@ -5115,6 +5189,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   renderComposer();
   renderTask();
   try {
+    await nameFromRequest(roomId, content);
     const { runId } = await api(route(roomId) + '/message', {
       text: outgoingText,
       mode,
@@ -5837,10 +5912,13 @@ ghAccountUi = createGhAccountController({
   saveRoomSettings,
   endpoint: '/api/gh/accounts',
 });
+// 설치한 Mac 앱에서만 폴더 선택 창을 열 수 있습니다. 다른 곳에서는 폴더 경로를 적습니다.
+const chooseProject = window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
+  ? () => api('/api/projects/choose', { action: 'choose' }) : null;
 sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
-  chooseProject: window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
-    ? () => api('/api/projects/choose', { action: 'choose' }) : null,
+  chooseProject,
+  newRequest: () => savedDraft('new'),
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
@@ -6218,13 +6296,26 @@ document.addEventListener('keydown', event => {
 
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {
-  const activeProject = room && !room.demo ? collectProjects().find(p => p.workspace === room.workspace) : null;
+  if (!room || room.demo) return openCreateSession();
   openCreateSession({
-    workspace: room && !room.demo ? room.workspace : '',
-    coordinator: room && !room.demo ? room.coordinator : 'codex',
-    ghAccount: room && !room.demo ? (room.ghAccount || '') : '',
-    projectName: activeProject?.workspace ? activeProject.name : '',
+    workspace: room.workspace || '',
+    coordinator: room.coordinator,
+    ghAccount: room.ghAccount || '',
+    projectName: collectProjects().find(p => p.workspace && p.workspace === room.workspace)?.name || '',
   });
+};
+$('welcome-open').onclick = async event => {
+  const opener = event.currentTarget;
+  opener.disabled = true;
+  try {
+    const { workspace } = chooseProject ? await chooseProject() : {};
+    if (workspace || !chooseProject) openCreateSession({ workspace });
+  } catch (error) {
+    composerError = error.message;
+    renderComposer();
+  } finally {
+    opener.disabled = false;
+  }
 };
 function showUsage() {
   openModal($('connection-dialog'));
@@ -6390,7 +6481,7 @@ $('delete-room').onclick = async () => {
     rooms = rooms.filter(item => item.id !== id);
     $('settings-dialog').close();
     renderRooms();
-    if (rooms[0]) await selectRoom(rooms[0].id);
+    await openNextRoom();
   } catch (error) {
     $('settings-error').textContent = error.message;
   } finally {
@@ -6620,10 +6711,11 @@ $('create-form').elements.workspace.addEventListener('input', event => {
   const val = event.currentTarget.value.trim();
   const match = collectProjects().find(p => p.workspace === val);
   $('create-title').textContent = match ? `새 세션 · ${match.name}` : val ? `새 세션 · ${pathBase(val)}` : '새 세션';
-  for (const chip of document.querySelectorAll('#create-project-picks .project-pick-chip')) {
-    chip.classList.toggle('is-active', chip.dataset.workspace === val);
-  }
+  sidebarUi.markCreateProject(val);
+  renderCreateCoordinatorHealth();
 });
+$('create-form').elements.request.addEventListener('input', event => keepDraft('new', event.currentTarget.value));
+$('create-form').elements.allowTests.addEventListener('change', () => renderCreateCoordinatorHealth());
 $('create-form').elements.coordinator.addEventListener('change', () => renderCreateCoordinatorHealth());
 $('create-participants')?.addEventListener('change', event => {
   const target = event.target;
@@ -6637,46 +6729,106 @@ $('create-participants')?.addEventListener('change', event => {
 });
 $('create-open-connections').onclick = showUsage;
 
+// 폼에서 서버가 받는 값만 뽑습니다. 고르지 않은 것이 있으면 무엇을 하면 되는지 말합니다.
+function newSessionPayload(form) {
+  const { request, allowTests, ...payload } = Object.fromEntries(new FormData(form));
+  if (!payload.workspace.trim() && !$('create-project-picks').querySelector('.is-active')) {
+    form.elements.workspace.focus();
+    throw Error('프로젝트 폴더를 고르세요. 폴더 없이 질문만 하려면 폴더 없음을 누르세요.');
+  }
+  payload.name = payload.name.trim() || sessionName(request);
+  payload.enabledAgents = agentIds.filter(id => form.elements['enabled_' + id].checked);
+  if (!payload.enabledAgents.length) throw Error('참여할 에이전트를 하나 이상 켜세요.');
+  if (!payload.enabledAgents.includes(payload.coordinator)) payload.coordinator = payload.enabledAgents[0];
+  const agentRoles = {};
+  for (const id of agentIds) {
+    const role = payload['role_' + id].trim();
+    if (role) agentRoles[id] = role;
+    delete payload['role_' + id];
+    delete payload['enabled_' + id];
+  }
+  if (Object.keys(agentRoles).length) payload.agentRoles = agentRoles;
+  return payload;
+}
+
+function listNewSession(created) {
+  const project = created.workspace && collectProjects().find(p => p.workspace === created.workspace);
+  updateRoomSummary({
+    id: created.id, name: created.name, workspace: created.workspace, demo: false,
+    coordinator: created.coordinator || 'codex', pendingPlan: false,
+    updatedAt: new Date().toISOString(),
+    ghAccount: created.ghAccount || '',
+    projectName: project?.hasCustomName ? project.name : '',
+  });
+  if (created.workspace && collapsedProjects.delete(created.workspace)) saveCollapsedProjects();
+}
+
+// 테스트를 실행할 수 없으면 결과를 확인하지 못한 채 끝납니다. 찾은 명령을 보여 주고 프로젝트마다 한 번 묻습니다.
+// 돌려주는 값: true 허용, false 허용하지 않음, undefined 답하지 않고 닫음
+async function askTests(created) {
+  if (studioPage || !created.workspace || created.nativeEditable === false) return false;
+  if (testAnswers.has(created.workspace)) return testAnswers.get(created.workspace);
+  const command = await detectTestCommand({
+    list: async () => (await api(route(created.id) + '/tree?dir=')).entries.map(entry => entry.name),
+    read: async name => (await api(route(created.id) + '/file?path=' + encodeURIComponent(name) + '&start=1&end=400')).lines.map(line => line.text).join('\n'),
+  });
+  if (!command) return false;
+  $('create-test-command').textContent = command;
+  $('create-form').hidden = true;
+  $('create-tests').hidden = false;
+  // 방금 누른 Enter가 이어져도 허용되지 않도록 초점은 단추가 아니라 질문에 둡니다.
+  $('create-tests').focus({ preventScroll: true });
+  const answer = await new Promise(resolve => {
+    $('create-tests-allow').onclick = () => resolve(true);
+    $('create-tests-skip').onclick = () => resolve(false);
+    $('create-dialog').addEventListener('close', () => resolve(undefined), { once: true });
+  });
+  if (answer !== undefined) saveTestAnswer(created.workspace, answer);
+  return answer;
+}
+
+async function allowTests(created) {
+  await api(route(created.id) + '/settings', {
+    name: created.name, notes: '', coordinator: created.coordinator,
+    allowTestShell: true, nativeConfirmAccess: created.id, workspace: created.workspace,
+  });
+}
+
+// 첫 요청은 입력창에 옮긴 뒤 입력창과 같은 길로 보냅니다. 보내지 못해도 글은 그 입력창에 남습니다.
+async function startSession(created, request, { send, problem }) {
+  await selectRoom(created.id);
+  if (room?.id !== created.id) return;
+  $('draft').value = request;
+  keepDraft(draftScope(created.id), request);
+  keepDraft('new', '');
+  if (request && send) await sendMessage({ textarea: $('draft') });
+  else {
+    composerError = problem;
+    renderComposer();
+  }
+  focusDraft();
+}
+
 $('create-form').onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
   submit.disabled = true;
   $('create-error').textContent = '';
   try {
-    const payload = Object.fromEntries(new FormData(form));
-    const enabledAgents = [];
-    const agentRoles = {};
-    for (const id of agentIds) {
-      if (form.elements['enabled_' + id]?.checked) enabledAgents.push(id);
-      delete payload['enabled_' + id];
-      const key = 'role_' + id;
-      const val = typeof payload[key] === 'string' ? payload[key].trim() : '';
-      delete payload[key];
-      if (val) agentRoles[id] = val;
-    }
-    if (!enabledAgents.length) throw new Error('최소 한 명 이상의 참여자를 선택하세요.');
-    payload.enabledAgents = enabledAgents;
-    if (!enabledAgents.includes(payload.coordinator)) payload.coordinator = enabledAgents[0];
-    if (Object.keys(agentRoles).length) payload.agentRoles = agentRoles;
+    const payload = newSessionPayload(form);
+    const request = form.elements.request.value.trim();
     await resolveSessionFolder(payload);
-    const selected = await api('/api/rooms', payload);
-    const existingProject = selected.workspace ? collectProjects().find(p => p.workspace === selected.workspace) : null;
-    updateRoomSummary({
-      id: selected.id, name: selected.name, workspace: selected.workspace, demo: false,
-      coordinator: selected.coordinator || 'codex', pendingPlan: false,
-      updatedAt: new Date().toISOString(),
-      ghAccount: selected.ghAccount || '',
-      projectName: existingProject?.hasCustomName ? existingProject.name : '',
-    });
-    if (selected.workspace) {
-      collapsedProjects.delete(selected.workspace);
-      saveCollapsedProjects();
-    }
-    form.reset();
+    const created = await api('/api/rooms', payload);
+    listNewSession(created);
+    const chosen = form.elements.allowTests.checked;
+    if (created.workspace && chosen !== (testAnswers.get(created.workspace) === true)) saveTestAnswer(created.workspace, chosen);
+    const allowed = await askTests(created);
+    let problem = '';
+    if (allowed) await allowTests(created).catch(error => { problem = '테스트·빌드 실행을 허용하지 못했습니다. ' + error.message; });
     $('create-dialog').close();
-    await selectRoom(selected.id);
-    $('draft').focus();
+    await startSession(created, request, { send: allowed !== undefined && !problem, problem });
   } catch (error) {
     $('create-error').textContent = error.message;
   } finally {
@@ -6746,6 +6898,10 @@ $('split-task-stop').onclick = stopMessage;
 
 $('composer').onsubmit = event => {
   event.preventDefault();
+  if (!room) {
+    openCreateSession();
+    return;
+  }
   if (running() && !room?.demo && $('draft').value.trim()) {
     sendSteer();
     return;
@@ -6952,7 +7108,7 @@ $('draft').addEventListener('paste', event => {
   composerExtras.handleDraftPaste(event);
 });
 
-for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form']]) {
+for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-form'], ['split-task-draft', 'split-task-form'], ['create-request', 'create-form']]) {
   $(textareaId).addEventListener('keydown', event => {
     if (textareaId === 'draft' && composerExtras.handleDraftKeydown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
@@ -6965,7 +7121,7 @@ for (const [textareaId, formId] of [['draft', 'composer'], ['task-draft', 'task-
 $('draft').addEventListener('input', () => {
   fitDraft();
   clearContinuation();
-  if (room) keepDraft(draftScope(room.id, composerTaskId), $('draft').value);
+  keepDraft(draftScope(room?.id || 'new', composerTaskId), $('draft').value);
   composerExtras.refreshMentionPopover();
   if (running() || composerError) {
     composerError = '';
@@ -7038,8 +7194,9 @@ try {
   const linkedRoom = linkedId && byId(rooms, linkedId);
   const selected = linkedRoom || byId(rooms, persisted) || rooms[0];
   if (selected) await selectRoom(selected.id, { runId: linkedRoom ? pageParams.get('run') : undefined });
+  else render();
   if (linkedId && !linkedRoom) {
-    composerError = '링크의 채팅방을 찾을 수 없습니다.';
+    composerError = '링크의 세션을 찾을 수 없습니다.';
     renderComposer();
   }
 } catch (error) {

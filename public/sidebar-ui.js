@@ -96,6 +96,46 @@ export function createSettingsHub(dialog, openModal) {
   return { show };
 }
 
+export const defaultSessionName = '새 세션';
+
+// 세션 이름은 첫 요청의 첫 줄에서 따옵니다. 서버는 48자(UTF-16)까지 받습니다.
+const nameLimit = 48;
+export function sessionName(request) {
+  const name = request.split('\n')
+    .map(line => line.replace(/\p{Cc}/gu, ' ').trim().replace(/^\/[\w-]+(?=\s|$)/u, '').replace(/\s+/gu, ' ').trim())
+    .find(Boolean) || defaultSessionName;
+  if (name.length <= nameLimit) return name;
+  let short = '';
+  for (const char of name) {
+    if (short.length + char.length >= nameLimit) break;
+    short += char;
+  }
+  const lastWord = short.lastIndexOf(' ');
+  return (lastWord > nameLimit / 2 ? short.slice(0, lastWord) : short).trimEnd() + '…';
+}
+
+const lockRunners = [['pnpm-lock.yaml', 'pnpm test'], ['yarn.lock', 'yarn test'], ['bun.lock', 'bun run test'], ['bun.lockb', 'bun run test']];
+
+function hasTestScript(source) {
+  try {
+    const script = JSON.parse(source).scripts?.test;
+    return Boolean(script) && !/no test specified/u.test(script);
+  } catch { return false; }
+}
+
+// 프로젝트 맨 위 폴더의 파일에서 테스트 명령을 찾습니다. 찾지 못하면 빈 글자를 돌려주고 묻지 않습니다.
+// list(): 파일 이름 목록, read(name): 파일 내용
+export async function detectTestCommand({ list, read }) {
+  const files = new Set(await list().catch(() => []));
+  const text = async name => (files.has(name) ? read(name).catch(() => '') : '');
+  if (hasTestScript(await text('package.json'))) return lockRunners.find(([lock]) => files.has(lock))?.[1] || 'npm test';
+  if (files.has('Cargo.toml')) return 'cargo test';
+  if (files.has('go.mod')) return 'go test ./...';
+  if (files.has('Package.swift')) return 'swift test';
+  if (files.has('pytest.ini') || files.has('conftest.py') || /pytest/u.test(await text('pyproject.toml'))) return 'pytest';
+  return /^test\s*:(?!=)/mu.test(await text('Makefile')) ? 'make test' : '';
+}
+
 export function createSidebarController({
   $,
   node,
@@ -114,6 +154,7 @@ export function createSidebarController({
   renderCreateCoordinatorHealth,
   renderOtherProjects,
   chooseProject,
+  newRequest,
 }) {
   // 세션 줄과 프로젝트 묶음은 화면에 있는 동안 같은 요소를 씁니다.
   const sessionLinks = new Map(), projectSections = new Map();
@@ -224,70 +265,72 @@ export function createSidebarController({
     form.elements.name.focus();
   }
 
-  function renderCreateProjectPicks(selectedWorkspace) {
+  // selected: 고른 폴더 경로, ''는 폴더 없음, undefined는 아직 고르지 않음
+  function renderCreateProjectPicks(selected) {
     const box = $('create-project-picks');
-    if (!box) return;
-    const projects = collectProjects().filter(g => g.workspace);
-    if (!projects.length && !chooseProject) {
-      box.hidden = true;
-      box.replaceChildren();
-      return;
-    }
-    box.hidden = false;
     const form = $('create-form');
-    const setSelection = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
+    const pick = (workspace, projectName = '', coordinator = '', ghAccount = '') => {
       form.elements.workspace.value = workspace;
       if (coordinator) form.elements.coordinator.value = coordinator;
-      renderCreateCoordinatorHealth?.();
-      if (form.elements.ghAccount && ghAccount !== undefined) form.elements.ghAccount.value = ghAccount;
+      form.elements.ghAccount.value = ghAccount;
       $('create-title').textContent = projectName ? `새 세션 · ${projectName}` : '새 세션';
-      for (const chip of box.querySelectorAll('.project-pick-chip')) {
-        chip.classList.toggle('is-active', chip.dataset.workspace === workspace);
-      }
+      markCreateProject(workspace);
+      renderCreateCoordinatorHealth?.();
     };
-    const chips = projects.map(p => {
-      const chip = button('project-pick-chip' + (selectedWorkspace === p.workspace ? ' is-active' : ''), p.name, () => {
-        setSelection(p.workspace, p.name, p.coordinator, p.ghAccount);
-      });
-      chip.dataset.workspace = p.workspace;
-      chip.title = p.workspace;
-      return chip;
-    });
-    const noneChip = button('project-pick-chip' + (!selectedWorkspace ? ' is-active' : ''), '폴더 없음', () => {
-      setSelection('', '', '', '');
-    });
-    noneChip.dataset.workspace = '';
-    box.replaceChildren(...chips, noneChip);
+    const chip = (workspace, name, action) => {
+      const item = button('project-pick-chip', name, action);
+      item.dataset.workspace = workspace;
+      item.title = workspace;
+      return item;
+    };
+    box.hidden = false;
+    box.replaceChildren(
+      ...collectProjects().filter(group => group.workspace).map(p => chip(p.workspace, p.name, () => pick(p.workspace, p.name, p.coordinator, p.ghAccount))),
+      chip('', '폴더 없음', () => pick('')),
+    );
     if (chooseProject) {
-      const pick = button('project-pick-chip', '폴더 선택…', async () => {
-        pick.disabled = true;
+      const choose = button('project-pick-chip', '폴더 선택…', async () => {
+        choose.disabled = true;
         $('create-error').textContent = '';
         try {
           const result = await chooseProject();
-          if (result.workspace && pick.isConnected) setSelection(result.workspace, pathBase(result.workspace));
+          if (result.workspace && choose.isConnected) pick(result.workspace, pathBase(result.workspace));
         } catch (error) {
           $('create-error').textContent = error.message;
         } finally {
-          pick.disabled = false;
+          choose.disabled = false;
         }
       });
-      box.append(pick);
+      box.append(choose);
+    }
+    markCreateProject(selected);
+  }
+
+  function markCreateProject(selected) {
+    for (const chip of $('create-project-picks').querySelectorAll('[data-workspace]')) {
+      const active = chip.dataset.workspace === selected;
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
     }
   }
 
-  function openCreateSession({ workspace = '', coordinator = '', ghAccount = '', projectName = '' } = {}) {
+  function openCreateSession({ workspace, coordinator = '', ghAccount = '', projectName = '' } = {}) {
     const form = $('create-form');
     form.reset();
+    form.hidden = false;
+    $('create-tests').hidden = true;
+    $('create-options').open = false;
     form.elements.workspace.value = workspace || '';
+    form.elements.request.value = newRequest?.() || '';
     if (coordinator && agentIds.includes(coordinator)) form.elements.coordinator.value = coordinator;
-    if (form.elements.ghAccount) form.elements.ghAccount.value = ghAccount || '';
+    form.elements.ghAccount.value = ghAccount || '';
     const resolvedName = projectName || (workspace ? (collectProjects().find(p => p.workspace === workspace)?.name || pathBase(workspace)) : '');
     $('create-title').textContent = resolvedName ? `새 세션 · ${resolvedName}` : '새 세션';
     $('create-error').textContent = '';
-    renderCreateProjectPicks(workspace || '');
-    openModal($('create-dialog'));
+    renderCreateProjectPicks(workspace);
     renderCreateCoordinatorHealth?.({ init: true });
-    form.elements.name.focus();
+    openModal($('create-dialog'));
+    form.elements.request.focus();
   }
 
   function projectSection(key) {
@@ -387,7 +430,7 @@ export function createSidebarController({
   return {
     collectProjects,
     openProjectRename,
-    renderCreateProjectPicks,
+    markCreateProject,
     openCreateSession,
     renderRooms,
     updateRoomSummary,

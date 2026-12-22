@@ -208,11 +208,16 @@
               </div>
             </section>
             <div id="empty-state" class="empty-state" hidden>
-              <span aria-hidden="true" class="empty-mark"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 13.75 8 8 13.75 2.25 8Z"/><circle cx="8" cy="8" r="1.75"/></svg></span>
               <h2 data-i18n="composer.startTitle">무엇을 도와드릴까요?</h2>
               <p data-i18n="composer.startHint">질문이나 원하는 결과를 알려주세요. 여러 단계가 필요하면 계획을 세우고 작업한 뒤 결과를 확인합니다.</p>
               <div id="empty-roster" class="empty-roster" hidden></div>
             </div>
+            <section id="welcome" class="empty-state" aria-labelledby="welcome-title" hidden>
+              <h2 id="welcome-title">프로젝트 폴더를 열어 시작하세요</h2>
+              <p>원하는 결과를 적으면 에이전트가 폴더 안에서 작업하고 결과를 확인합니다.</p>
+              <button type="button" id="welcome-open" class="primary">폴더 열기</button>
+              <ul id="welcome-agents" class="empty-roster" aria-label="에이전트 상태"></ul>
+            </section>
           </div>
         </div>
       </div>
@@ -588,52 +593,65 @@
   <dialog id="create-dialog" aria-labelledby="create-title">
     <div class="dialog-header"><h2 id="create-title">새 세션</h2><button type="button" class="icon-button" data-close="create-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
     <form id="create-form" class="dialog-content">
-      <label class="field">세션 이름<input name="name" type="text" maxlength="48" required autofocus placeholder="예: 결제 오류 수정, 포털 UX 개선"></label>
       <div class="field">
-        <span>프로젝트 폴더 <span class="optional">선택</span></span>
-        <div id="create-project-picks" class="project-picks" role="group" aria-label="기존 프로젝트 선택" hidden></div>
-        <input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" placeholder="예: ~/projects/checkout">
+        <span id="create-project-label">프로젝트 폴더 <span class="optional">에이전트는 이 폴더 안에서 작업합니다</span></span>
+        <div id="create-project-picks" class="project-picks" role="group" aria-labelledby="create-project-label" hidden></div>
+        <input name="workspace" type="text" maxlength="2500" spellcheck="false" list="recent-workspaces" aria-labelledby="create-project-label" placeholder="폴더 경로 (예: ~/projects/checkout)">
       </div>
-      <label class="field">기본 진행자
-        <select name="coordinator">
-          <option value="codex">코덱 (Codex)</option>
-          <option value="claude">클로 (Claude Code)</option>
-          <option value="anti">안티 (Antigravity)</option>
-        </select>
+      <label class="field" id="create-request-wrap">첫 요청
+        <textarea name="request" id="create-request" rows="3" maxlength="9000" autofocus placeholder="예: 결제 오류 원인을 찾아서 고쳐 주세요"></textarea>
       </label>
       <div id="create-connection-action" class="account-actions" hidden>
         <span id="create-connection-status" class="field-hint" role="status"></span>
-        <button type="button" id="create-open-connections" class="secondary" data-i18n="hub.connection">연결 · 사용량</button>
+        <button type="button" id="create-open-connections" class="secondary" data-i18n="hub.connection">에이전트와 사용량</button>
       </div>
-      <label class="field" id="create-gh-account-wrap">GitHub (gh) 계정
-        <select name="ghAccount" id="create-gh-account">
-          <option value="">기본 계정 (시스템 설정)</option>
-        </select>
-      </label>
-      <div id="create-participants" class="create-participants" role="group" aria-labelledby="create-participants-label">
-        <div class="create-participants-head">
-          <span id="create-participants-label">참여자 및 역할 <span class="optional">선택</span></span>
-          <span class="field-hint">사용할 AI만 켜고 세션 역할을 지정하세요.</span>
-        </div>
-        <div class="create-participants-rows">
+      <details id="create-options" class="create-options">
+        <summary class="disclosure">설정<span id="create-options-summary" class="create-options-summary"></span></summary>
+        <label class="field">세션 이름<input name="name" type="text" maxlength="48" placeholder="비워 두면 첫 요청에서 따옵니다"></label>
+        <label class="field">진행자
+          <select name="coordinator">
+            <option value="codex">코덱 (Codex)</option>
+            <option value="claude">클로 (Claude Code)</option>
+            <option value="anti">안티 (Antigravity)</option>
+          </select>
+        </label>
+        <div id="create-participants" class="create-participants" role="group" aria-labelledby="create-participants-label" aria-describedby="create-participants-hint">
+          <span id="create-participants-label">참여 에이전트와 역할</span>
           <div class="create-participant-row">
             <label class="create-participant-toggle"><input type="checkbox" name="enabled_codex" data-create-enabled="codex" checked><span>코덱</span><span class="create-agent-state" data-create-state="codex" hidden></span></label>
-            <input name="role_codex" type="text" maxlength="160" placeholder="역할 (예: 구현 · 백엔드)" aria-label="코덱 세션 역할">
+            <input name="role_codex" type="text" maxlength="160" placeholder="예: 구현 · 백엔드" aria-label="코덱 역할">
           </div>
           <div class="create-participant-row">
             <label class="create-participant-toggle"><input type="checkbox" name="enabled_claude" data-create-enabled="claude" checked><span>클로</span><span class="create-agent-state" data-create-state="claude" hidden></span></label>
-            <input name="role_claude" type="text" maxlength="160" placeholder="역할 (예: 아키텍처 · 독립 검토)" aria-label="클로 세션 역할">
+            <input name="role_claude" type="text" maxlength="160" placeholder="예: 아키텍처 · 독립 검토" aria-label="클로 역할">
           </div>
           <div class="create-participant-row">
             <label class="create-participant-toggle"><input type="checkbox" name="enabled_anti" data-create-enabled="anti" checked><span>안티</span><span class="create-agent-state" data-create-state="anti" hidden></span></label>
-            <input name="role_anti" type="text" maxlength="160" placeholder="역할 (예: UI · 프론트엔드)" aria-label="안티 세션 역할">
+            <input name="role_anti" type="text" maxlength="160" placeholder="예: UI · 프론트엔드" aria-label="안티 역할">
           </div>
+          <p id="create-participants-hint" class="field-hint">끄면 이 세션에 참여하지 않습니다. 역할은 비워 두어도 됩니다.</p>
         </div>
-      </div>
-      <p class="field-hint">실제 세션의 메시지와 관련 프로젝트 내용은 선택한 에이전트의 서비스로 전달될 수 있습니다.</p>
+        <label class="field" id="create-gh-account-wrap">GitHub (gh) 계정
+          <select name="ghAccount" id="create-gh-account">
+            <option value="">기본 계정 (시스템 설정)</option>
+          </select>
+        </label>
+        <div class="setting" id="create-allow-tests">
+          <label class="checkbox-field"><input type="checkbox" name="allowTests" aria-describedby="create-allow-tests-hint">테스트·빌드 실행 허용</label>
+          <p class="field-hint" id="create-allow-tests-hint">에이전트가 이 프로젝트의 테스트와 빌드 명령을 실행합니다. 프로젝트에 있는 코드가 실행됩니다.</p>
+        </div>
+      </details>
+      <p class="field-hint">요청과 관련 프로젝트 내용은 참여하는 에이전트의 서비스로 전달될 수 있습니다.</p>
       <p class="form-error" id="create-error" role="alert"></p>
-      <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">세션 만들기</button></div>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close="create-dialog">취소</button><button type="submit" class="primary">시작</button></div>
     </form>
+    <section id="create-tests" class="dialog-content create-tests" aria-labelledby="create-tests-title" tabindex="-1" hidden>
+      <h3 id="create-tests-title">에이전트가 이 프로젝트의 테스트를 실행해도 될까요?</h3>
+      <p>찾은 명령 <code id="create-test-command"></code></p>
+      <p>허용하면 에이전트가 테스트와 빌드 명령으로 결과를 확인합니다. 프로젝트에 있는 코드가 실행됩니다. 허용하지 않으면 테스트하지 않은 채로 끝날 수 있습니다.</p>
+      <p class="field-hint">답은 이 프로젝트의 새 세션에도 적용됩니다. 새 세션의 설정이나 입력창의 권한에서 바꿀 수 있습니다.</p>
+      <div class="dialog-actions"><button type="button" class="secondary" id="create-tests-skip">허용하지 않고 시작</button><button type="button" class="primary" id="create-tests-allow">허용하고 시작</button></div>
+    </section>
   </dialog>
 
   <dialog id="session-mail" aria-labelledby="mail-title">

@@ -39,8 +39,8 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
   }
   settings.replaceChildren(...['name','workspace','coordinator'].map(name=>valueOf(settings,name).closest('label')), $('settings-path-hint'),access,shortcuts,$('settings-error'),controls);
   const automation=mountAutomation({node,label,getState,current,api,refresh,report,shortcuts});
-  $('create-gh-account-wrap').hidden=true;
-  $('create-project-picks').hidden=true;
+  // This client asks for a name and a coordinator only; it does not read the other fields.
+  for(const id of ['create-project-picks','create-request-wrap','create-participants','create-gh-account-wrap','create-allow-tests','create-options-summary'])$(id).hidden=true;
   const path=valueOf(newForm,'workspace');
   path.closest('.field').querySelector('.optional').textContent='선택한 프로젝트';
   for(const field of [host,valueOf(newForm,'coordinator'),valueOf(settings,'coordinator')]){
@@ -66,7 +66,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
     $('create-error').textContent=$('settings-error').textContent='';
     $('settings-path-hint').textContent='이 세션의 프로젝트는 생성할 때 지정한 폴더로 고정됩니다.';
     access.textContent=getState().edits?'편집 권한과 Git 사본 사용은 입력창에서 요청마다 선택합니다.':'읽기 전용으로 연 프로젝트입니다.';
-    if(!room)projects.populate();
+    if(!room){projects.populate();$('create-options').open=true;}
     form.closest('dialog').showModal();
     valueOf(form,'name').focus();
   }

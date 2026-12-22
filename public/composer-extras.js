@@ -110,7 +110,8 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
 
 // 보내기와 중단의 상태입니다. 실행 중의 보내기는 추가 지시를 전하므로 자리를 지키고, 중단은 그 앞에 따로 나타납니다.
 export function sendControls({ hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
-  const blocked = !hasRoom || sending || waiting || uploading || saving;
+  if (!hasRoom) return { sendLabel: '새 세션 시작', sendDisabled: false, stopHidden: true, stopDisabled: false };
+  const blocked = sending || waiting || uploading || saving;
   return {
     sendLabel: running && !demo ? '실행 중인 작업에 전달' : '메시지 보내기',
     sendDisabled: Boolean(blocked || (running && (demo || stopping || !text))),
