@@ -45,11 +45,12 @@ import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
-  runDate, runDateSeconds, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
+  runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
+  taskStateKey, taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
+import { runStateKey, stageText, stateInfo } from './run-state.js';
 import {
-  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
+  attachInlineTitleEdit, createStateMark, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -98,7 +99,6 @@ const activityPhases = {
 };
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
-const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', blocked: '보류', review: '확인 필요' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
@@ -302,10 +302,10 @@ function statusText(element, value) {
   if (element && element.textContent !== value) element.textContent = value;
 }
 
-// 조각(글자, 실패 조각은 위험 색)을 ' · '로 이어 넣습니다. 같으면 다시 넣지 않습니다.
-function renderStatusParts(element, parts, held = false) {
+// 조각(글자, 실패 조각은 위험 색)을 ' · '로 이어 넣습니다. 같으면 다시 넣지 않습니다. state가 있으면 앞에 그 상태의 그림을 둡니다.
+function renderStatusParts(element, parts, state = '') {
   const list = parts.filter(part => part.text);
-  const key = JSON.stringify([list, held]);
+  const key = JSON.stringify([list, state]);
   if (element.dataset.parts === key) return;
   element.dataset.parts = key;
   if (!list.length) {
@@ -319,7 +319,7 @@ function renderStatusParts(element, parts, held = false) {
   // 글자 묶음을 한 span에 넣어 아이콘과 글자 사이 간격(gap)이 조각마다 생기지 않게 합니다.
   const text = node('span', 'status-line-text');
   text.append(...pieces);
-  element.replaceChildren(...(held && list.length ? [createStatusIcon('blocked', 14), text] : [text]));
+  element.replaceChildren(...(state ? [createStatusIcon(state, 14), text] : [text]));
 }
 
 const route = (id = room?.id) => '/api/rooms/' + encodeURIComponent(id);
@@ -2484,7 +2484,10 @@ function renderTasks() {
   if (plan || showRun) {
     const ids = plan ? tasks.map(task => task.id) : room.run.taskIds || [];
     const processed = plan ? plan.done : tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
-    $('execution-stage').textContent = plan ? (plan.done === plan.total ? '계획 완료' : plan.current ? '계획 진행 중' : plan.issues.length ? '계획 확인 필요' : '계획 대기') : room.run.stage;
+    // 작업이 모두 끝나도 검토에서 멈출 수 있어, 지금 실행의 계획이면 작업 수가 아니라 실행의 상태를 적습니다.
+    const own = !plan || room.run?.workflowId === planScope;
+    $('execution-stage').textContent = running() && own ? stageText(room.run.stage) || stateInfo('running').word
+      : own ? stateInfo(runStateKey(room.run)).word : plan.done === plan.total ? stateInfo('done').word : plan.issues.length ? '확인 필요' : stateInfo('queued').word;
     $('execution-count').textContent = ids.length ? processed + '/' + ids.length + (plan ? '단계 완료' : '개') : '';
     const bar = $('execution-bar');
     bar.hidden = !ids.length;
@@ -2534,7 +2537,7 @@ function renderTasks() {
     const needsReview = step ? step.attention : retryable.has(task.status);
     const mark = node('span', 'task-mark' + (needsReview ? ' needs-review' : ''));
     mark.setAttribute('aria-hidden', 'true');
-    mark.append(createStatusIcon(step?.state || task.status, 14));
+    mark.append(createStatusIcon(taskStateKey(step?.state || task.status), 14));
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
     const info = node('span', 'task-info');
     // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
@@ -3502,15 +3505,15 @@ function renderComposer() {
   citationsUi?.renderChips?.();
   const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
+  const plan = room?.plan?.status === 'pending';
   const status = uploadingAttachment && !busy ? { text: '파일 업로드 중…' }
-    : composeStage({ run: room?.run, entries: room?.messages, busy: running() || awaitingRun() || sending, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
-  $('compose-status').classList.toggle('error', Boolean(composerError || status.error));
-  // 과제 요약('과제 2개 완료 · 1개 실패')은 실패 조각만 위험 색이고, 앞의 점도 위험 색입니다.
-  $('compose-status').classList.toggle('has-failure', !composerError && Boolean(status.failed));
-  // 보류가 있으면 앞의 점 대신 작업 패널·대화와 같은 호박색 느낌표 아이콘을 둡니다(실패가 함께 있으면 실패 색이 먼저입니다).
-  const heldMark = !composerError && !status.failed && Boolean(status.held);
-  $('compose-status').classList.toggle('has-held', heldMark);
-  renderStatusParts($('compose-status'), composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }], heldMark);
+    : composeStage({ run: room?.run, entries: room?.messages, busy, plan, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
+  const line = $('compose-status');
+  line.classList.toggle('error', Boolean(composerError || status.error));
+  // 끝난 실행은 앞의 점 대신 사이드바·결과 카드와 같은 상태 그림을 둡니다.
+  const state = composerError || busy || uploadingAttachment || !status.text ? '' : runStateKey(room?.run, { plan });
+  line.classList.toggle('has-state', Boolean(state));
+  renderStatusParts(line, composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }], state);
   renderLiveProgress();
   // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
   const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage });
@@ -4251,7 +4254,7 @@ function renderHistory() {
   $('history-empty').hidden = history.length > 0;
   if (selectedRunId && !byId(history, selectedRunId)) selectedRunId = '';
   const list = $('history');
-  const signature = JSON.stringify([selectedRunId, history.map(run => run.id)]);
+  const signature = JSON.stringify([selectedRunId, history.map(run => [run.id, runStateKey(run)])]);
   if (signature !== list.dataset.signature) {
     list.dataset.signature = signature;
     list.replaceChildren(...history.toReversed().map(run => {
@@ -4262,8 +4265,9 @@ function renderHistory() {
         $('studio-pane-history').scrollTop = 0;
       });
       const line = node('span', 'history-main');
-      line.append(node('strong', 'history-request', run.request || modeNames[run.mode]),
-        node('span', 'history-status', runLabel(run)));
+      const status = node('span', 'history-status');
+      status.append(createStateMark(runStateKey(run), { size: 13 }));
+      line.append(node('strong', 'history-request', run.request || modeNames[run.mode]), status);
       const changes = run.changes?.kind === 'git' ? '변경 ' + run.changes.files.length + '개' : '';
       row.append(line, node('span', 'history-meta', [runDate(run.startedAt), changes].filter(Boolean).join(' · ')));
       item.append(row);
@@ -5859,8 +5863,8 @@ ghAccountUi = createGhAccountController({
   endpoint: '/api/gh/accounts',
 });
 sidebarUi = createSidebarController({
-  $, node, button, openModal, t, pathBase, relativeAge, attentionLabels,
-  sessionDotClass, agentIds, collapsedProjects, saveCollapsedProjects,
+  $, node, button, openModal, t, pathBase, relativeAge,
+  agentIds, collapsedProjects, saveCollapsedProjects,
   projectKeyForRoom, renderNeedsYouInbox,
   chooseProject: window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
     ? () => api('/api/projects/choose', { action: 'choose' }) : null,

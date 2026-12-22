@@ -2,6 +2,7 @@
 // Strict CSP 준수: DOM createElement / createElementNS만 사용하며 인라인 CSS 접근을 하지 않습니다.
 
 import { elapsedLabel } from './ui-format.js';
+import { RUN_STATES, stateInfo } from './run-state.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -24,64 +25,64 @@ export function normalizeStatusKind(status) {
   return 'queued';
 }
 
+const ring = attrs => svgEl('circle', { cx: 8, cy: 8, r: 6.25, ...attrs });
+const stroke = d => svgEl('path', { d });
+const dot = cy => svgEl('circle', { cx: 8, cy, r: 0.65, fill: 'currentColor', stroke: 'none' });
+// 색을 구분하지 못해도 알아볼 수 있게 상태마다 모양이 다릅니다.
+const stateShapes = {
+  done: () => [ring(), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
+  unverified: () => [ring({ 'stroke-dasharray': '2.4 2.2' }), stroke('M5.25 8.2 7.1 10.05 10.9 6.25')],
+  running: () => [svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'us-spinner-track' }), svgEl('path', { d: 'M8 2a6 6 0 0 1 6 6', class: 'us-spinner-arc' })],
+  failed: () => [ring(), stroke('M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25')],
+  approval: () => [stroke('M8 2.25 13.75 12.75H2.25L8 2.25Z'), stroke('M8 6.25v3'), dot(11)],
+  reply: () => [ring(), stroke('M6.3 6.6a1.75 1.75 0 1 1 2.5 1.6c-.5.25-.8.55-.8 1.1'), dot(11.2)],
+  review: () => [ring(), stroke('M8 4.9v3.5'), dot(10.9)],
+  blocked: () => [ring(), stroke('M6.5 6v4M9.5 6v4')],
+  stopped: () => [ring(), svgEl('rect', { x: 5.75, y: 5.75, width: 4.5, height: 4.5, rx: 0.75, fill: 'currentColor', stroke: 'none' })],
+  queued: () => [ring({ r: 5.75, 'stroke-dasharray': '2.4 2.2' })],
+  idle: () => [],
+};
+
+// status는 run-state.js의 상태 이름입니다. 작업 기록에만 있는 예전 값은 가까운 상태로 읽습니다.
 export function createStatusIcon(status, size = 14) {
-  const kind = normalizeStatusKind(status);
+  const info = Object.hasOwn(RUN_STATES, status || '') ? RUN_STATES[status] : null;
+  const kind = info ? info.icon : normalizeStatusKind(status);
   const wrap = document.createElement('span');
   wrap.className = `us-status-icon is-${kind}`;
+  wrap.dataset.icon = kind;
+  if (info) wrap.dataset.tone = info.tone;
   wrap.setAttribute('aria-hidden', 'true');
-
   const svg = svgEl('svg', {
-    viewBox: '0 0 16 16',
-    width: size,
-    height: size,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.6',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
+    viewBox: '0 0 16 16', width: size, height: size, fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
   });
-
-  if (kind === 'done') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M5.25 8.2 7.1 10.05 10.9 6.25' }),
-    );
-  } else if (kind === 'running') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'us-spinner-track' }),
-      svgEl('path', { d: 'M8 2a6 6 0 0 1 6 6', class: 'us-spinner-arc' }),
-    );
-  } else if (kind === 'failed') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25' }),
-    );
-  } else if (kind === 'approval') {
-    svg.append(
-      svgEl('path', { d: 'M8 2.25 13.75 12.75H2.25L8 2.25Z' }),
-      svgEl('path', { d: 'M8 6.25v3' }),
-      svgEl('circle', { cx: 8, cy: 11, r: 0.65, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else if (kind === 'review') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('path', { d: 'M8 4.9v3.5' }),
-      svgEl('circle', { cx: 8, cy: 10.9, r: 0.65, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else if (kind === 'stopped') {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 6.25 }),
-      svgEl('rect', { x: 5.75, y: 5.75, width: 4.5, height: 4.5, rx: 0.75, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else {
-    svg.append(
-      svgEl('circle', { cx: 8, cy: 8, r: 5.75, 'stroke-dasharray': '2.4 2.2' }),
-    );
-  }
-
+  svg.append(...stateShapes[kind]());
   wrap.append(svg);
   return wrap;
+}
+
+// 상태 하나를 어디서나 같은 그림·말·색으로 그립니다.
+export function createStateMark(key, { size = 14 } = {}) {
+  const info = stateInfo(key);
+  const mark = document.createElement('span');
+  mark.className = 'state-mark';
+  mark.dataset.state = key;
+  mark.dataset.tone = info.tone;
+  const word = document.createElement('span');
+  word.className = 'state-word';
+  word.textContent = info.word;
+  mark.append(createStatusIcon(key, size), word);
+  return mark;
+}
+
+// 목록 한 줄의 오른쪽 끝에 붙는 상태 말입니다. 그림은 줄 앞에 이미 있습니다.
+export function createStatePill(key) {
+  const info = stateInfo(key);
+  const pill = document.createElement('span');
+  pill.className = 'state-pill';
+  pill.dataset.tone = info.tone;
+  pill.textContent = info.word;
+  return pill;
 }
 
 const STAGE_DEFS = [

@@ -1,18 +1,6 @@
 // Sidebar project groups, Needs-You inbox wiring, session list, and room creation helpers (strict CSP safe).
-import { createStatusIcon } from './uistacks-ui.js';
-
-function sidebarStatusKind(value) {
-  if (!value) return 'queued';
-  if (['running', 'stopping'].includes(value.status)) return 'running';
-  if (value.attention === 'approval') return 'approval';
-  if (value.attention === 'failed') return 'failed';
-  if (value.attention === 'blocked' || value.status === 'blocked') return 'blocked';
-  if (value.attention === 'reply' || value.attention === 'review' || value.pendingPlan) return 'review';
-  if (value.status === 'done') return 'done';
-  if (value.status === 'stopped') return 'stopped';
-  if (value.status === 'partial') return 'review';
-  return 'queued';
-}
+import { createStatePill, createStatusIcon } from './uistacks-ui.js';
+import { mostUrgent, needsUser, sessionStateKey } from './run-state.js';
 
 function sidebarSvg(paths, className) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -51,8 +39,6 @@ export function createSidebarController({
   t,
   pathBase,
   relativeAge,
-  attentionLabels,
-  sessionDotClass,
   agentIds,
   collapsedProjects,
   saveCollapsedProjects,
@@ -69,19 +55,12 @@ export function createSidebarController({
     const room = getRoom?.();
     const link = button('room-link', undefined, () => selectRoom(value.id, { ackFailure: true }));
     link.dataset.roomId = value.id;
-    const statusIcon = createStatusIcon(sidebarStatusKind(value), 13);
+    const state = sessionStateKey(value);
     const title = node('span', 'room-name', value.name);
-    link.append(statusIcon, title);
+    link.append(createStatusIcon(state, 13), title);
     if (value.mail?.unread) link.append(node('span', 'mail-dot', '새 글 ' + value.mail.unread));
-    // 확인 필요(review)의 까닭이 보류 작업이면 작업 패널·대화와 같은 낱말 '보류'로 적습니다.
-    const attention = value.attention === 'review' && value.held ? '보류' : attentionLabels[value.attention];
-    if (['running', 'stopping'].includes(value.status)) {
-      link.append(node('span', 'room-activity', '진행 중'));
-      if (value.attention === 'approval') link.append(node('span', 'room-attention is-approval', attention));
-    } else if (attention) {
-      link.append(node('span', 'room-attention is-' + value.attention, attention));
-    } else if (value.pendingPlan) {
-      link.append(node('span', 'room-activity', '계획 대기'));
+    if (needsUser(state) || ['running', 'stopping', 'queued'].includes(state)) {
+      link.append(createStatePill(state));
     } else if (isDemo) {
       link.append(node('span', 'room-demo', '데모'));
     } else {
@@ -130,12 +109,7 @@ export function createSidebarController({
       const latest = rankSession(group.sessions[0]);
       const name = group.workspace ? (group.rawName || pathBase(group.workspace)) : t('sidebar.generalGroup');
       const hasRunning = sessions.some(s => ['running', 'stopping'].includes(s.status));
-      const urgent = sessions.find(s => s.attention === 'approval')?.attention
-        || sessions.find(s => s.attention === 'reply')?.attention
-        || sessions.find(s => s.attention === 'failed')?.attention
-        || sessions.find(s => s.attention === 'blocked')?.attention
-        || sessions.find(s => s.attention === 'review')?.attention
-        || '';
+      const urgent = mostUrgent(sessions.map(sessionStateKey));
       const sample = sessions[0];
       return {
         key: group.key,

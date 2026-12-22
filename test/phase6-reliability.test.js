@@ -645,7 +645,8 @@ test('사이드바: 확인 필요의 까닭이 보류 작업이면 보류 수를
   const { collectNeedsYouItems } = await import('../public/needs-you-ui.js');
   const [item] = collectNeedsYouItems([{ id: 'a', name: '방', attention: 'review', held: 1 }]);
   assert.equal(item.label, '보류');
-  assert.equal(collectNeedsYouItems([{ id: 'b', name: '방', attention: 'review' }])[0].label, '확인 필요');
+  // 상태 이름은 run-state.js 한 곳에서 정합니다. 보류가 없는 확인 대상은 결과를 확인하지 못한 실행입니다.
+  assert.equal(collectNeedsYouItems([{ id: 'b', name: '방', attention: 'review' }])[0].label, '완료 · 미확인');
 });
 
 test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아래 줄에 둔다', async () => {

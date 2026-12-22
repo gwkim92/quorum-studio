@@ -542,27 +542,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   border-radius: 3px;
   background: var(--accent);
 }
-.session-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--line-strong);
-}
-.session-dot.is-running {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
-  animation: sessionPulse 1.6s ease-in-out infinite;
-}
-.session-dot.is-approval { background: var(--amber); }
-.session-dot.is-reply { background: var(--anti); }
-.session-dot.is-failed { background: var(--red); }
-.session-dot.is-review { background: var(--amber); }
-.session-dot.is-plan { background: var(--accent-ink); }
-@keyframes sessionPulse {
-  0%, 100% { box-shadow: 0 0 0 2px var(--accent-wash); }
-  50% { box-shadow: 0 0 0 4px var(--accent-wash); }
-}
 .room-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-time {
   flex: none;
@@ -583,35 +562,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 @media (hover: none) {
   .project-actions { opacity: 1; }
 }
-.room-attention {
-  flex: none;
-  white-space: nowrap;
-  font-size: var(--text-min);
-  font-weight: 680;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--ink);
-  border: 1px solid var(--line-strong);
-}
-/* 상태 칩의 색은 배경과 테두리로 두고 글자는 본문 색입니다. 라이트 테마에서 색 글자가 옅은 배경 위 대비 4.5:1에 못 미쳐서입니다(5차 B: 실패 4.0, 답변 대기 4.2, 승인 3.5). */
-.room-attention.is-approval { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
-.room-attention.is-reply { background: var(--anti-wash); color: var(--ink); border-color: var(--anti-border); }
-.room-attention.is-failed { background: var(--red-wash); color: var(--ink); border-color: var(--red-border); }
-.room-attention.is-review { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
-.room-attention.is-blocked { background: var(--amber-wash); color: var(--ink); border-color: var(--amber-border); }
-.room-activity {
-  flex: none;
-  white-space: nowrap;
-  font-size: var(--text-min);
-  font-weight: 680;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-wash);
-  color: var(--accent-ink);
-  border: 1px solid var(--accent-border);
-}
-
 .sidebar-footer { flex: none; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--sidebar-border); display: grid; gap: 8px; }
 .sidebar-engines {
   display: flex;
@@ -2167,12 +2117,8 @@ input[type="checkbox"][role="switch"]:disabled,
 .status-line:not(:empty)::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .status-line.error { color: var(--red); overflow-wrap: anywhere; word-break: keep-all; }
 .status-line.error::before { background: currentColor; }
-/* 과제 요약('과제 2개 완료 · 1개 실패'): 실패 조각과 앞의 점만 위험 색입니다. */
+/* 과제 요약('과제 2개 완료 · 1개 실패'): 실패 조각만 위험 색입니다. */
 .status-line .status-failure { color: var(--red); }
-.status-line.has-failure::before { background: var(--red); }
-/* 이번 실행에 보류가 있으면 점 대신 작업 패널·대화와 같은 호박색 느낌표 아이콘을 둡니다. */
-.status-line.has-held::before { display: none; }
-.status-line.has-held .us-status-icon { flex: none; align-self: center; color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 
 .continuation-choice { margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-wash); font-size: 13px; }
 #continuation-question { margin-bottom: 6px; font-weight: 700; color: var(--ink); }
@@ -4974,13 +4920,9 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   flex: none;
   color: var(--muted);
 }
-.us-status-icon.is-done { color: var(--accent-ink); }
-.us-status-icon.is-running { color: var(--accent-ink); }
+.us-status-icon:is(.is-done, .is-running) { color: var(--accent-ink); }
 .us-status-icon.is-failed { color: var(--red); }
-.us-status-icon.is-approval,
-.us-status-icon.is-review { color: var(--amber); }
-.us-status-icon.is-stopped,
-.us-status-icon.is-queued { color: var(--muted); }
+.us-status-icon:is(.is-approval, .is-reply, .is-review, .is-blocked, .is-unverified) { color: var(--amber); }
 .us-status-icon.is-running .us-spinner-track { opacity: .25; }
 .us-status-icon.is-running svg { animation: us-spin .9s linear infinite; }
 @keyframes us-spin {
@@ -5802,3 +5744,20 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   #open-preflight { min-height: var(--touch-h-sub); max-width: 100%; }
   .composer-meta:has(#open-preflight:not([hidden])) { padding-inline: 12px; }
 }
+
+/* === 실행 이야기(run story) === */
+/* 상태 표시: 그림 + 말 + 색 한 벌입니다. 사이드바, 상단 바, 결과 카드, 작업, 기록, 상태 줄이 함께 씁니다. */
+.state-mark { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; color: var(--body); font-size: var(--font-xs); line-height: 16px; font-weight: 500; white-space: nowrap; }
+.state-mark[data-tone="danger"] { color: var(--red); }
+.state-mark[data-tone="attention"] { color: var(--amber); }
+.state-mark[data-tone="live"] { color: var(--accent-ink); }
+.state-mark[data-tone="quiet"] { color: var(--muted); }
+.us-status-icon[data-tone="attention"] { color: var(--amber); }
+.us-status-icon[data-tone="quiet"] { color: var(--muted); }
+/* 목록 오른쪽 끝의 상태 말입니다. 라이트 테마에서도 읽히게 글자는 본문 색, 상태는 바탕색과 줄 앞의 그림으로 알립니다. */
+.state-pill { flex: none; padding: 0 6px; border-radius: var(--radius-full); background: var(--quiet-fill); color: var(--ink); font-size: var(--font-xs); line-height: 18px; font-weight: 500; white-space: nowrap; }
+.state-pill[data-tone="attention"] { background: var(--amber-wash); }
+.state-pill[data-tone="danger"] { background: var(--red-wash); }
+.state-pill[data-tone="live"] { background: transparent; color: var(--accent-ink); padding-inline: 0; }
+.status-line.has-state { align-items: center; }
+.status-line.has-state::before { display: none; }

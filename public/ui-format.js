@@ -1,14 +1,14 @@
 // Pure formatting & sizing helpers extracted from app.js (strict CSP safe).
+import { runStateKey, stateInfo } from './run-state.js';
 
-export const taskStates = {
-  queued: '대기 중',
-  running: '진행 중',
-  done: '완료',
-  error: '실패',
-  blocked: '보류 · 확인 필요',
-  stopped: '중단됨',
-  unverified: '확인 필요',
-};
+// 작업 기록의 status를 화면 상태 이름으로 바꿉니다. 말은 run-state.js에서만 정합니다.
+const taskStateKeys = { error: 'failed' };
+export const taskStateKey = status => taskStateKeys[status] || status;
+export const taskStates = Object.fromEntries(['queued', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
+  .map(status => [status, stateInfo(taskStateKey(status)).word]));
+
+export const agentNames = { anti: '안티', claude: '클로', codex: '코덱' };
+export const agentName = id => agentNames[id] || id || '';
 
 export const shortDate = new Intl.DateTimeFormat('ko-KR', {
   month: 'numeric',
@@ -34,17 +34,6 @@ export function relativeAge(iso, t, nowMs = Date.now()) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function sessionDotClass(value) {
-  if (['running', 'stopping'].includes(value.status)) return 'is-running';
-  if (value.attention === 'approval') return 'is-approval';
-  if (value.attention === 'reply') return 'is-reply';
-  if (value.attention === 'failed') return 'is-failed';
-  if (value.attention === 'blocked') return 'is-review';
-  if (value.attention === 'review') return 'is-review';
-  if (value.pendingPlan) return 'is-plan';
-  return 'is-idle';
-}
-
 export function elapsedLabel(milliseconds) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   if (seconds < 60) return seconds + '초';
@@ -52,14 +41,13 @@ export function elapsedLabel(milliseconds) {
   return Math.floor(seconds / 3600) + '시간 ' + Math.floor((seconds % 3600) / 60) + '분';
 }
 
+// 실행 기록·검색 결과의 상태 말입니다. 결과가 없는 예전 기록은 보류·계획 오류의 까닭까지 적습니다.
 export function runLabel(run) {
-  if (run.status === 'blocked') return blockedLabel(run);
-  if (run.failure?.kind === 'plan') return '계획 오류';
-  if (run.planId) return '계획 검토';
-  if (run.awaitingReply) return '사용자 답변 대기';
-  if (run.status === 'done') return '완료';
-  if (run.status === 'stopped') return '중단됨';
-  return '확인 필요';
+  if (!run.outcome) {
+    if (run.status === 'blocked') return blockedLabel(run);
+    if (run.failure?.kind === 'plan') return '계획 오류';
+  }
+  return stateInfo(runStateKey(run)).word;
 }
 
 export function blockedLabel(item) {

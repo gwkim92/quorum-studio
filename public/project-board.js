@@ -2,14 +2,16 @@ import { connectFollowups } from './project-followups.js';
 import { connectCoordination } from './project-coordination.js';
 import { connectTransfer } from './project-transfer.js';
 import { connectRecovery } from './project-recovery.js';
+import { sessionStateKey, stageText, stateInfo } from './run-state.js';
+import { agentName, taskStateKey } from './ui-format.js';
+import { createStateMark } from './uistacks-ui.js';
 
-const labels = {
-  idle: '시작 전', running: '진행 중', stopping: '중단 중', queued: '대기', done: '완료', partial: '일부 완료',
-  unverified: '미검증', error: '오류', stopped: '중단', blocked: '보류', failed: '실패', review: '확인 필요',
-  reply: '답변 필요', approval: '승인 필요', thinking: '생각 중', executing: '실행 중', waiting: '응답 대기',
-  replying: '응답 중', tool: '도구 실행', preparing: '준비 중', permission: '권한 대기',
+// 실행·작업 상태는 공용 이름표(run-state.js)를 쓰고, 에이전트가 지금 하는 일만 여기서 이름 붙입니다.
+const activities = {
+  idle: '시작 전', partial: '일부 완료', thinking: '생각 중', executing: '명령 실행 중', waiting: '응답 대기',
+  replying: '답하는 중', tool: '도구 사용 중', preparing: '준비 중', permission: '권한 대기',
 };
-const label = key => labels[key] || key;
+export const boardLabel = key => activities[key] || stateInfo(taskStateKey(key)).word || key;
 const busy = r => r.status === 'running' || r.status === 'stopping';
 const needsReview = r => r.unfinished.length || r.attention || r.stale || r.isolated || r.historicalOutput?.separateCopy || r.check === 'failed' || r.check === 'not_run' || r.outputs.some(o => o.error);
 
@@ -50,7 +52,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     set('pb-error', '기준 수정이나 파일 비교를 마친 뒤 예약하세요.');
     return false;
   } });
-  const review = connectRecovery({ ...shared, label, canOpen: () => {
+  const review = connectRecovery({ ...shared, label: boardLabel, canOpen: () => {
     if (!editing && !checking) return true;
     set('pb-error', '기준 수정이나 비교를 마친 뒤 재배정하세요.');
     return false;
@@ -59,12 +61,12 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
   function card(r) {
     const box = node('article', 'pb-card');
     const line = node('div', 'pb-tools');
-    const state = node('span', 'pb-badge', label(r.attention || r.status));
-    state.dataset.tone = r.attention ? 'review' : busy(r) ? 'live' : 'quiet';
+    const key = sessionStateKey(r);
+    const state = key === 'idle' ? node('span', 'field-hint', boardLabel(key)) : createStateMark(key);
     const go = button('quiet-button', '세션 열기 ↗', () => { dialog.close(); selectRoom(r.id); });
     line.append(node('strong', '', r.name), state, go);
     box.append(line);
-    if (r.stage) box.append(node('p', 'pb-stage', r.stage));
+    if (busy(r) && r.stage) box.append(node('p', 'pb-stage', stageText(r.stage)));
     connections.decorate(box, r);
     followups.decorate(box, r, board.coordination.states.find(s => s.id === r.id)?.required.length);
     if (r.steps.length) {
@@ -76,14 +78,14 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       detail.dataset.key = r.id + '/steps';
       detail.append(node('summary', '', r.done + ' / ' + r.steps.length + '단계 완료'));
       const list = node('ol');
-      for (const step of r.steps) list.append(node('li', '', [step.title, step.agent, label(step.status), step.status === 'done' && 'v' + step.revision].filter(Boolean).join(' · ')));
+      for (const step of r.steps) list.append(node('li', '', [step.title, agentName(step.agent), boardLabel(step.status), step.status === 'done' && 'v' + step.revision].filter(Boolean).join(' · ')));
       detail.append(list);
       box.append(progress, detail);
     }
     for (const a of r.agents) {
       const model = a.model ? (a.basis === 'reported' ? '보고 ' : '설정 ') + a.model
         : a.selected ? '배정 기준 ' + a.selected : '모델 미확인';
-      const info = [a.id, model, label(a.state)];
+      const info = [agentName(a.id), model, boardLabel(a.state)];
       if (a.changed) info.push('모델 변경 ' + a.changed.from + ' → ' + a.changed.to);
       if (a.selected && a.model && a.selected !== a.model) info.push('배정 기준 ' + a.selected);
       box.append(node('p', 'field-hint', info.filter(Boolean).join(' · ')));
@@ -101,7 +103,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     }
     for (const step of r.steps.filter(s => s.transfers?.length)) {
       const change = step.transfers.at(-1);
-      const who = change.from === change.to ? change.to + ' 새 세션' : change.from + ' → ' + change.to;
+      const who = change.from === change.to ? agentName(change.to) + ' 새 세션' : agentName(change.from) + ' → ' + agentName(change.to);
       box.append(node('p', 'field-hint', '인계 · ' + step.title + ' · ' + who));
     }
     if (r.isolated) box.append(node('p', 'pb-alert', '별도 사본에서 작업 · 원본 반영 확인 필요'));
@@ -125,7 +127,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       detail.dataset.key = r.id + '/history';
       detail.append(node('summary', '', '이전 작업 기록 ' + r.history.length + '개'));
       for (const h of r.history) {
-        detail.append(node('p', '', [new Date(h.at).toLocaleString('ko-KR'), label(h.status), 'v' + h.revision,
+        detail.append(node('p', '', [new Date(h.at).toLocaleString('ko-KR'), boardLabel(h.status), 'v' + h.revision,
           h.separateCopy && '별도 사본'].filter(Boolean).join(' · ')));
         for (const [key, list] of [['완료', h.completed], ['검증', h.verified], ['남은 일', h.remaining], ['이전 기준', h.priorCriteria]]) {
           if (list.length) detail.append(node('p', 'field-hint', key + ' · ' + list.join(', ')));

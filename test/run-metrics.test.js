@@ -164,7 +164,7 @@ test('metrics-ui helpers format summary, labels and stacked bar segments', () =>
   assert.equal(minutesText(4.25), '4.3분');
   assert.equal(minutesText(125), '2시간 5분');
   assert.equal(minutesText(null), '—');
-  assert.equal(statusCountsText({ done: 2, partial: 0, error: 1 }), '완료\u00a02 · 오류\u00a01');
+  assert.equal(statusCountsText({ done: 2, partial: 0, error: 1 }), '완료\u00a02 · 실패\u00a01');
   const segments = dayBarSegments({ runs: 4, done: 2, partial: 1, stopped: 0, error: 1 }, 4, 100);
   assert.deepEqual(segments.map(item => [item.status, item.height]), [['done', 50], ['partial', 25], ['error', 25]]);
   assert.equal(segments.at(-1).y, 0);
@@ -199,7 +199,7 @@ test('metrics-ui scale, cause rows, agent task totals and failure causes', () =>
   assert.equal(causesNote(rows), '38건 중 37건은 이유가 남지 않았습니다.');
   assert.equal(causesNote(causeRows([{ reason: 'unclassified', failureKind: 'stopped', count: 9 }, { reason: 'unclassified', failureKind: 'unclassified', count: 20 }])), '29건 모두 이유가 남지 않아 오류 종류로만 나눕니다.');
   assert.equal(causesNote(causeRows([{ reason: 'permission', failureKind: 'none', count: 2 }])), '');
-  assert.deepEqual(agentTasksParts({ done: 6, error: 2 }), { total: '작업 8건', detail: '완료\u00a06 · 오류\u00a02' });
+  assert.deepEqual(agentTasksParts({ done: 6, error: 2 }), { total: '작업 8건', detail: '완료\u00a06 · 실패\u00a02' });
   assert.deepEqual(agentTasksParts({ blocked: 3, done: 6 }), { total: '작업 9건', detail: '완료\u00a06 · 보류\u00a03' });
   assert.deepEqual(agentTasksParts({}), { total: '맡은 작업 없음', detail: '' });
   assert.match(loadFailureCause(new TypeError('Failed to fetch')), /앱 서버에 연결하지 못했습니다/u);

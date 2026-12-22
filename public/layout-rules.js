@@ -1,5 +1,6 @@
 // 화면 배치에서 쓰는 순수 규칙입니다. DOM 없이 쓰며 브라우저(app.js)와 테스트가 함께 씁니다.
 import { blockedLabel, isBlockedFailure } from './ui-format.js';
+import { runStateKey, stageText, stateInfo } from './run-state.js';
 
 // 입력란이 늘어날 수 있는 최대 줄 수입니다. 넘으면 입력란 안에서 스크롤합니다.
 export const draftMaxRows = 8;
@@ -95,9 +96,18 @@ function verificationPart(run, tasks) {
   return { text: '검증 통과' };
 }
 
+// 결과 카드·사이드바와 같은 상태 말에, 작업이 둘 이상이면 끝낸 수를 붙입니다.
+function stateStage(key, tasks) {
+  const { word, tone } = stateInfo(key);
+  const done = tasks.filter(task => task?.status === 'done').length;
+  const parts = [{ text: word, error: tone === 'danger' }];
+  if (tasks.length > 1) parts.push({ text: '작업 ' + done + '/' + tasks.length });
+  return { text: parts.map(part => part.text).join(' · '), error: false, failed: tone === 'danger', held: tone === 'attention', parts };
+}
+
 // tasks: 이번 실행이 나눈 과제(runTasks). 있으면 끝난 뒤의 단계 대신 '과제 3개 완료'처럼 대상을 적습니다.
 // 과제 요약은 parts(조각 목록, 실패 조각은 error)로도 돌려주어 화면이 실패 부분만 위험 색으로 칠합니다.
-export function composeStage({ run, entries = [], busy = false, tasks = [] } = {}) {
+export function composeStage({ run, entries = [], busy = false, tasks = [], plan = false } = {}) {
   const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
   if (busy) {
     // 진행 중에는 단계 대신 자동이 고른 방식만 알립니다. 보내는 중(아직 새 실행이 오기 전)에는 이전 실행을 쓰지 않습니다.
@@ -109,6 +119,8 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     if (live && run.requestedMode === 'auto' && run.mode === 'auto') return { text: '자동 · 진행자가 판단 중', error: false };
     return auto && live ? { text: '자동 · ' + auto[1] + ' 진행 중', error: false } : { text: '', error: false };
   }
+  const key = runStateKey(run, { plan });
+  if (run?.outcome || key === 'reply' || key === 'plan') return stateStage(key, tasks);
   if (run?.status === 'blocked' && !tasks.length) return { text: blockedLabel(run), error: false, held: true };
   if (!run?.stage && run?.status !== 'blocked') return { text: '', error: false };
   const verification = verificationPart(run, tasks);
@@ -120,6 +132,8 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     if (auto && !verification) parts.push({ text: '자동 · ' + auto[0] });
     if (run.workflowId) {
       const plan = workflowProgress(tasks);
+      // 검토는 작업으로 세지 않습니다. 작업이 모두 끝났어도 실행이 실패했으면 실패를 먼저 적습니다.
+      if (run.status === 'error') parts.push({ text: stateInfo('failed').word, error: true });
       parts.push({ text: (verification ? '' : '계획 ') + plan.done + '/' + plan.total + '단계 완료' });
       if (verification) parts.push(verification);
       if (run.status === 'blocked') parts.push({ text: blockedLabel(run) });
@@ -144,7 +158,7 @@ export function composeStage({ run, entries = [], busy = false, tasks = [] } = {
     // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.
     return { text: auto ? '자동 · ' + auto[0] : '', error: false };
   }
-  const stage = run.stage;
+  const stage = stageText(run.stage, { ended: true });
   // 끝난 자동 실행은 단계 앞에 고른 방식을 붙입니다. 단계에 이미 방식 이름이 있으면('논의 정리 완료') 되풀이하지 않습니다.
   const text = !auto ? stage : stage.includes(auto[0]) ? '자동 · ' + stage : '자동 · ' + auto[0] + ' · ' + stage;
   return { text, error: run.status === 'partial' || run.status === 'error' };
@@ -159,8 +173,7 @@ const stageWords = {
   '하위 세션 응답 중': '작업 대화에서 답하는 중',
 };
 export function liveStageText(stage) {
-  const text = String(stage || '');
-  return stageWords[text] || text;
+  return stageWords[stage] || stageText(stage);
 }
 
 // 서버의 run.progress[agent]에는 마지막 도구 대상(detail, detailKind)이 실립니다. 아래 함수는 그 값을 화면 글자로 바꿉니다.

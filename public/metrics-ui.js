@@ -1,11 +1,13 @@
 // 데이터 백업 창의 "실행 결과" 탭입니다. GET /api/metrics 결과를 DOM API와 SVG 속성만으로 그립니다(strict CSP).
+import { stateInfo } from './run-state.js';
+import { agentName, taskStates } from './ui-format.js';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 export const metricsDayOptions = [7, 14, 30];
 export const smallSampleRuns = 10;
 
 export const runStatusOrder = ['done', 'partial', 'stopped', 'error'];
-export const runStatusLabels = { done: '완료', partial: '일부 완료', stopped: '중단', error: '오류' };
+export const runStatusLabels = { done: stateInfo('done').word, partial: '일부 완료', stopped: stateInfo('stopped').word, error: stateInfo('failed').word };
 // 무늬가 있는 상태입니다. 색을 구분하기 어려워도 막대와 범례에서 같은 무늬로 알아볼 수 있게 합니다.
 const patternedStatuses = { partial: 'run-metrics-pattern-partial', stopped: 'run-metrics-pattern-stopped', error: 'run-metrics-pattern-error' };
 
@@ -20,14 +22,13 @@ const actionLabels = {
   answer: '답변', ask: '질문', consult: '의견 묻기', discuss: '논의', consensus: '정족수 합의', team: '협업 작업',
   work: '작업', plan: '계획 검토', approve: '계획 실행', resume: '이어서 하기', ship: '배포', 'heal-ci': 'CI 고치기', unknown: '알 수 없음',
 };
-const agentLabels = { anti: '안티', claude: '클로', codex: '코덱' };
 export const taskStatusOrder = ['done', 'blocked', 'unverified', 'error', 'stopped'];
-export const taskStatusLabels = { done: '완료', blocked: '보류', unverified: '확인 필요', error: '오류', stopped: '중단', queued: '대기', running: '진행 중' };
+export const taskStatusLabels = taskStates;
 
 export const reasonLabel = value => reasonLabels[value] || value || reasonLabels.unclassified;
 export const failureKindLabel = value => failureKindLabels[value] || value || failureKindLabels.unclassified;
 export const actionLabel = value => actionLabels[value] || value || '알 수 없음';
-export const agentLabel = value => agentLabels[value] || value;
+export const agentLabel = agentName;
 
 export function percentText(rate) {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) return '—';

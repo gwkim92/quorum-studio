@@ -113,11 +113,12 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
 
 test('5B: 사이드바 상태 칩 글자는 라이트 테마에서도 대비 4.5:1 이상이다', () => {
   const sidebarBg = hex(lightToken('sidebar-bg'));
-  for (const kind of ['approval', 'reply', 'failed']) {
-    const body = rule(css, '.room-attention.is-' + kind);
-    const color = body.match(/[^-]color: var\(--([a-z-]+)\)/)?.[1];
-    assert.ok(color, kind + ': 글자 색');
-    const wash = lightToken({ approval: 'amber-wash', reply: 'anti-wash', failed: 'red-wash' }[kind]).match(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/).slice(1).map(Number);
+  // 상태 말은 공용 부품 하나(.state-pill)로 그립니다. 글자 색은 바탕과 상관없이 같습니다.
+  const color = rule(css, '.state-pill').match(/[^-]color: var\(--([a-z-]+)\)/)?.[1];
+  assert.ok(color, '글자 색');
+  for (const kind of ['attention', 'danger']) {
+    const token = rule(css, '.state-pill[data-tone="' + kind + '"]').match(/background: var\(--([a-z-]+)\)/)?.[1];
+    const wash = lightToken(token).match(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/).slice(1).map(Number);
     const bg = sidebarBg.map((v, i) => wash[i] * wash[3] + v * (1 - wash[3]));
     assert.ok(contrast(hex(lightToken(color)), bg) >= 4.5, kind + ': ' + contrast(hex(lightToken(color)), bg).toFixed(2));
   }

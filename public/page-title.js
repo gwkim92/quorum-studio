@@ -5,8 +5,10 @@
 // - 승인 대기: '승인 필요 · 방 이름 · Quorum'
 // - 실행 중: 'Quorum · 단계'(단계가 비어 있으면 평소 제목)
 // - 평소: '방 이름 · Quorum', 방이 없으면 'Quorum · Multi-Agent Studio'
+import { stageText } from './run-state.js';
+
 export function pageTitle({ name = '', running = false, approval = false, stage = '' } = {}) {
   if (approval) return '승인 필요 · ' + (name || '') + ' · Quorum';
-  if (running && stage) return 'Quorum · ' + stage;
+  if (running && stage) return 'Quorum · ' + stageText(stage);
   return name ? name + ' · Quorum' : 'Quorum · Multi-Agent Studio';
 }

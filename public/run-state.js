@@ -119,13 +119,16 @@ export function sessionStateKey(room) {
   if (room.pendingPlan) return 'plan';
   if (room.attention === 'failed') return 'failed';
   if (room.attention === 'blocked') return 'blocked';
-  if (room.attention === 'review') return room.held ? 'blocked' : 'needs_fix';
+  if (room.attention === 'review') return room.held ? 'blocked' : run.status === 'partial' ? 'needs_fix' : 'unverified';
   return runStateKey(run);
 }
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
-// 사용자가 볼 일이 있는 상태입니다. '확인 필요' 거르기, 앱 배지, 알림이 같은 기준을 씁니다.
-export const needsUser = key => ['approval', 'reply', 'plan', 'needs_fix', 'merge_pending', 'blocked', 'unverified', 'failed', 'interrupted'].includes(key);
+// 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. '확인 필요' 거르기, 앱 배지, 알림이 같은 기준을 씁니다.
+const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
+export const attentionRank = key => attentionOrder.indexOf(key);
+export const needsUser = key => attentionRank(key) >= 0;
+export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key)) || '';
 
 export function causeInfo(outcome) {
   return RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
