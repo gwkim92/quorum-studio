@@ -93,6 +93,7 @@ impl Entry {
 pub(crate) struct SourceState {
     revision: String,
     entries: BTreeMap<String, Entry>,
+    left_out: Vec<String>,
 }
 
 impl SourceState {
@@ -109,6 +110,7 @@ impl SourceState {
             root: project.to_owned(),
             repository: None,
             entries: BTreeMap::new(),
+            left_out: Vec::new(),
             bytes: MAX_TOTAL as u64,
         };
         let mut folders = scan.folder("").await?;
@@ -131,11 +133,18 @@ impl SourceState {
         Ok(Self {
             revision: format!("{:x}", hash.finalize()),
             entries: scan.entries,
+            left_out: scan.left_out,
         })
     }
 
     pub(crate) fn revision(&self) -> &str {
         &self.revision
+    }
+
+    /// Folders of a project without Git that hold generated files by their
+    /// name. Changes in them do not show.
+    pub(crate) fn left_out(&self) -> &[String] {
+        &self.left_out
     }
 
     /// The paths whose content differs between both moments, in order.
@@ -154,6 +163,7 @@ struct Scan {
     // The repository of the project. Its other worktrees are separate copies.
     repository: Option<PathBuf>,
     entries: BTreeMap<String, Entry>,
+    left_out: Vec<String>,
     bytes: u64,
 }
 
@@ -163,6 +173,7 @@ struct Listing {
     clean: Vec<(String, Entry)>,
     open: BTreeSet<String>,
     folders: Vec<String>,
+    left_out: Vec<String>,
     // None when Git does not list the folder.
     git: Option<Checkout>,
 }
@@ -179,18 +190,19 @@ impl Scan {
             .map_err(|e| unreadable(path, e))?;
         let listing = match kind {
             Kind::Copy => return Ok(Vec::new()),
-            Kind::Plain => plain_files(&dir).await,
+            Kind::Plain => plain_files(&dir, !nested).await,
             Kind::Repository => match repository_files(&dir).await {
                 // Its settings or its state keep Git from listing it. Then all
-                // files count, also the ignored ones. A commit alone would
-                // hide edits.
-                Err(_) if nested => plain_files(&dir).await,
+                // files count, also ignored and generated ones. A commit alone
+                // would hide edits.
+                Err(_) if nested => plain_files(&dir, false).await,
                 listing => listing,
             },
         }
         .map_err(|e| unreadable(&join(path, &e.path), e.reason))?;
         if !nested {
             self.repository = listing.git.as_ref().map(|git| git.repository.clone());
+            self.left_out.clone_from(&listing.left_out);
         }
         self.describe(path, &dir, listing).await
     }
@@ -584,21 +596,21 @@ async fn blobs(
     Ok(found)
 }
 
-async fn plain_files(dir: &Path) -> Read<Listing> {
+async fn plain_files(dir: &Path, skip_generated: bool) -> Read<Listing> {
     let place = dir.to_owned();
     project_read(move || {
         let mut listing = Listing::default();
         let mut remaining = LIMIT;
         let result = Dir::open(&place, directory_flags(), Mode::empty())
             .map_err(|_| unreadable("", IO))
-            .and_then(|root| walk(root, "", 0, &mut remaining, &mut listing));
+            .and_then(|root| walk(root, "", skip_generated, &mut remaining, &mut listing));
         Ok(result.map(|()| listing))
     })
     .await
     .map_err(|e| unreadable("", e))?
 }
 
-// Common places for generated files, which a folder without Git cannot name.
+// Common places for generated files, which a project without Git cannot name.
 const GENERATED: &[&str] = &[
     "node_modules",
     "target",
@@ -615,19 +627,19 @@ const GENERATED: &[&str] = &[
 fn walk(
     mut dir: Dir,
     prefix: &str,
-    depth: usize,
+    skip_generated: bool,
     remaining: &mut usize,
     listing: &mut Listing,
 ) -> Read<()> {
     let fail = |reason| unreadable(prefix, reason);
-    if depth > 64 {
+    if prefix.matches('/').count() > 64 {
         return Err(fail(TOO_LARGE));
     }
     let mut names = Vec::new();
     for entry in dir.iter() {
         let entry = entry.map_err(|_| fail(IO))?;
         let name = entry.file_name().to_str().map_err(|_| fail(CONFLICT))?;
-        if matches!(name, "." | "..") || name == ".git" && depth == 0 {
+        if matches!(name, "." | "..") || name == ".git" && prefix.is_empty() {
             continue;
         }
         if name == ".git" {
@@ -646,10 +658,13 @@ fn walk(
         let path = format!("{prefix}{name}");
         if SFlag::from_bits_truncate(stat.st_mode) != SFlag::S_IFDIR {
             listing.open.insert(path);
-        } else if !GENERATED.contains(&name.as_str()) {
+        } else if skip_generated && GENERATED.contains(&name.as_str()) {
+            listing.left_out.push(path);
+        } else {
             match Dir::openat(&dir, name.as_str(), directory_flags(), Mode::empty()) {
                 Ok(child) => {
-                    walk(child, &format!("{path}/"), depth + 1, remaining, listing)?;
+                    let inside = format!("{path}/");
+                    walk(child, &inside, skip_generated, remaining, listing)?;
                 }
                 Err(_) => drop(listing.open.insert(path)),
             }
@@ -890,6 +905,9 @@ mod tests {
             fs::write(root.join(dir).join("output"), "build").unwrap();
         }
         assert_eq!(empty.revision(), state(&root).await.revision());
+        let mut left_out = state(&root).await.left_out().to_vec();
+        left_out.sort();
+        assert_eq!(left_out, ["node_modules", "target", "tmp"]);
         fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join("src/file"), "content").unwrap();
         fs::write(root.join(".env"), "test").unwrap();
@@ -1047,6 +1065,11 @@ mod tests {
             let (_tmp, root) = shop();
             run(&root, &["clone", "-q", "../lib", "vendor"]);
             let inner = root.join("vendor");
+            for folder in ["dist", "node_modules/tool"] {
+                fs::create_dir_all(inner.join(folder)).unwrap();
+                fs::write(inner.join(folder).join("file.js"), "built").unwrap();
+            }
+            save(&inner);
             arrange(&inner);
             let before = state(&root).await;
             assert_eq!(
@@ -1054,15 +1077,37 @@ mod tests {
                 before.revision(),
                 "{layout} is steady"
             );
-            fs::write(inner.join("src/cart.js"), layout).unwrap();
-            fs::write(inner.join("new.js"), layout).unwrap();
-            assert_eq!(
-                state(&root).await.changed_since(&before),
-                ["vendor/new.js", "vendor/src/cart.js"],
-                "{layout}"
-            );
+            let edited = [
+                "vendor/dist/file.js",
+                "vendor/new.js",
+                "vendor/node_modules/tool/file.js",
+                "vendor/src/cart.js",
+            ];
+            for file in edited {
+                fs::write(root.join(file), layout).unwrap();
+            }
+            let after = state(&root).await;
+            assert_eq!(after.changed_since(&before), edited, "{layout}");
+            assert!(after.left_out().is_empty(), "{layout}");
             assert!(!inner.join("ran-remote").exists(), "{layout}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_generated_folder_above_the_limit_is_named() {
+        let (_tmp, root) = shop();
+        run(&root, &["clone", "-q", "../lib", "vendor"]);
+        let inner = root.join("vendor");
+        run(&inner, &["config", "core.sshcommand", "touch ran-remote"]);
+        fs::create_dir(inner.join("dist")).unwrap();
+        for i in 0..=LIMIT {
+            fs::write(inner.join("dist").join(i.to_string()), "").unwrap();
+        }
+        let error = SourceState::read(&root).await.unwrap_err();
+        assert_eq!(
+            (error.path.as_str(), error.reason),
+            ("vendor/dist", TOO_LARGE)
+        );
     }
 
     #[tokio::test]
@@ -1073,11 +1118,14 @@ mod tests {
         fs::create_dir(&inner).unwrap();
         fs::copy(root.join("../copy/.git"), inner.join(".git")).unwrap();
         fs::write(inner.join("tool.js"), "one").unwrap();
+        fs::create_dir(inner.join("dist")).unwrap();
+        fs::write(inner.join("dist/tool.js"), "one").unwrap();
         let before = state(&root).await;
         fs::write(inner.join("tool.js"), "two").unwrap();
+        fs::write(inner.join("dist/tool.js"), "two").unwrap();
         assert_eq!(
             state(&root).await.changed_since(&before),
-            ["vendor/tool.js"]
+            ["vendor/dist/tool.js", "vendor/tool.js"]
         );
         // A link to the repository itself is no registration either.
         let link = format!("gitdir: {}\n", root.join(".git").display());
