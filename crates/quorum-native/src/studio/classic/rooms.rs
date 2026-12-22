@@ -870,7 +870,7 @@ fn journal(s: &Studio, r: &Value) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn view(s: &Studio, id: &str) -> Result<Value> {
+pub(in crate::studio) fn view(s: &Studio, id: &str) -> Result<Value> {
     let r = room(s, id)?;
     let mut data = messages(id, r, r);
     let mut out = current_view(s, id, r, &MessageInfo::from_rows(&data));
@@ -2951,6 +2951,7 @@ mod tests {
                 crate::studio::Live {
                     stop,
                     streams: [(0, "stream".to_string())].into(),
+                    composing: Default::default(),
                 },
             );
             let projected = view(&s, "r").unwrap();

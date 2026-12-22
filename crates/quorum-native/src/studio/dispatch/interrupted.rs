@@ -29,8 +29,8 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
     if saved["batch"] != n["batch"]
         || n["remote"] == true
         || st["status"] == "done"
-        || (n["automatic"] == true && st["role"] == "plan")
-        || workflow::protocol_step(n, st)
+        || workflow::internal_step(n, st)
+        || (reason != "STOPPED" && workflow::draft_step(n, st))
     {
         return Ok(());
     }
@@ -184,11 +184,25 @@ mod tests {
     }
 
     #[test]
+    fn stopping_keeps_what_was_shown_of_a_decision_and_a_rejection_does_not() {
+        for (reason, kept) in [("STOPPED", 1), ("INVALID_RESPONSE", 0)] {
+            let mut r = room();
+            r["nativeRun"]["steps"][0] =
+                json!({"agent":"codex","stepId":"decide","role":"decide","status":"running"});
+            checkpoint(&mut r, 0, "할인 순서가");
+            save(&mut r, 0, reason).unwrap();
+            assert_eq!(r["messages"].as_array().unwrap().len(), kept, "{reason}");
+            assert!(r.get("nativeTurnPartials").is_none());
+        }
+    }
+
+    #[test]
     fn recovery_never_exposes_protocol_data_or_unrelated_turns() {
         for patch in [
             json!({"batch":"another"}),
             json!({"remote":true}),
             json!({"automatic":true,"steps":[{"agent":"codex","role":"plan"}]}),
+            json!({"steps":[{"agent":"codex","role":"decide"}]}),
             json!({"mode":"consensus","steps":[{"agent":"codex","stepId":"vote-1"}]}),
             json!({"steps":[{"agent":"codex","status":"done"}]}),
         ] {

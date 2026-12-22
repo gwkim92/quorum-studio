@@ -33,12 +33,15 @@ enum Origin<'a> {
 struct Live {
     stop: watch::Sender<bool>,
     streams: std::collections::BTreeMap<usize, String>,
+    // Steps that write something nobody can read yet.
+    composing: std::collections::BTreeSet<usize>,
 }
 impl Live {
     fn new(stop: watch::Sender<bool>) -> Self {
         Self {
             stop,
             streams: Default::default(),
+            composing: Default::default(),
         }
     }
 

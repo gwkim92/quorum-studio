@@ -1,5 +1,8 @@
 use super::*;
 
+mod preview;
+pub(crate) use preview::readable;
+
 pub(super) fn content(raw: &str) -> &str {
     let mut clean = raw.trim();
     if let Some(fenced) = clean
@@ -635,6 +638,32 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     }
 }
 
+/// Votes and the second reading of a request are for the host alone.
+pub(crate) fn internal_step(n: &Value, st: &Value) -> bool {
+    match st["role"].as_str() {
+        Some("decide") => delivery::checking(n),
+        Some("steer") => false,
+        _ => protocol_step(n, st),
+    }
+}
+
+/// The coordinator's words until the host accepts or rejects the decision.
+pub(crate) fn draft_step(n: &Value, st: &Value) -> bool {
+    match st["role"].as_str() {
+        Some("decide" | "steer") => !internal_step(n, st),
+        Some("plan") => n["automatic"] == true,
+        _ => false,
+    }
+}
+
+/// Steps that owe the host a report. Its JSON is not meant for people.
+pub(crate) fn owes_report(n: &Value, st: &Value) -> bool {
+    protocol_step(n, st)
+        || draft_step(n, st)
+        || st["write"] == true
+        || st["role"] == "review" && n["requiresEdit"] == true
+}
+
 pub(crate) fn mark_discussion(n: &Value, st: &Value, row: &mut Value) {
     if n["classic"] != true || n["demo"] == true || n["mode"] == "consensus" {
         return;
@@ -719,7 +748,11 @@ pub(super) fn interpret(room: &mut Value, index: usize, row: &mut Value) -> Resu
     } else {
         decode(&raw)
     };
-    display_report(row, &d);
+    if d["message"].is_string() {
+        display_report(row, &d);
+    } else {
+        row["text"] = json!(preview::undecoded(&raw, owes_report(n, &st)));
+    }
     mark_discussion(n, &st, row);
     if row["coordinator"] == true {
         if st["stepId"] == "answer"
@@ -884,6 +917,39 @@ mod tests {
 
     fn text_len(item: &Value) -> usize {
         item["text"].as_str().unwrap().chars().count()
+    }
+
+    #[test]
+    fn a_report_the_host_cannot_decode_never_reaches_the_chat_as_json() {
+        let mut room = json!({"nativeRun":{"classic":true,"requiresEdit":true,"mode":"work","steps":[
+            {"agent":"anti","stepId":"execute","role":"work","write":true},
+            {"agent":"anti","stepId":"check","role":"review","write":false},
+            {"agent":"anti","stepId":"answer","role":"work","write":false}
+        ]}});
+        for (index, raw, shown) in [
+            // Two required fields are missing, or the reply was cut off.
+            (
+                0,
+                r#"{"message":"고쳤습니다.","status":"done"}"#,
+                "고쳤습니다.",
+            ),
+            (0, r#"{"message":"고치는 "중"#, "고치는 "),
+            (
+                1,
+                "검토했습니다.\n{\"message\":\"통과\",\"verdict\":\"PASS\",\"checks\":[]}",
+                "검토했습니다.",
+            ),
+            // A plain question can be answered with JSON.
+            (2, r#"{"name":"shop"}"#, r#"{"name":"shop"}"#),
+        ] {
+            let mut row = json!({"author":"anti","text":raw});
+            interpret(&mut room, index, &mut row).unwrap();
+            assert_eq!(row["text"], shown);
+        }
+        let mut row = json!({"author":"codex","text":r#"{"status":"done","reason":"none"}"#});
+        interpret(&mut room, 0, &mut row).unwrap();
+        assert!(!row["text"].as_str().unwrap().contains(['{', '"']));
+        assert_eq!(row["taskStatus"], "unverified");
     }
 
     #[test]

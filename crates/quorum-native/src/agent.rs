@@ -875,6 +875,8 @@ impl Link {
         }
         let mut answer = String::new();
         let mut remaining = 120_000;
+        // Codex can write several messages in one turn. The last one counts.
+        let mut item = Value::Null;
         // The request ID distinguishes the original turn, its one summary,
         // and the optional new-session retry after a completely silent turn.
         let mut prompt_id = ANTI_PROMPT;
@@ -980,7 +982,11 @@ impl Link {
                     p["update"]["content"]["text"].as_str()
                 }
                 "codex" if p["threadId"].as_str() == session.as_deref() => match method {
-                    Some("item/agentMessage/delta") => p["delta"].as_str(),
+                    Some("item/agentMessage/delta") => {
+                        replace = p["itemId"] != item;
+                        item = p["itemId"].clone();
+                        p["delta"].as_str()
+                    }
                     Some("item/completed") if p["item"]["type"] == "agentMessage" => {
                         replace = true;
                         p["item"]["text"].as_str()
@@ -2589,6 +2595,35 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
             {"method":"item/agentMessage/delta","params":{"threadId":id,"delta":"ok"}},
             {"method":"turn/completed","params":{"threadId":id,"turn":{"status":"completed"}}}
         ])
+    }
+
+    #[tokio::test]
+    async fn codex_shows_one_message_at_a_time_and_answers_with_the_last() {
+        let delta = |item: &str, text: &str| {
+            json!({"method":"item/agentMessage/delta",
+                "params":{"threadId":"t1","itemId":item,"delta":text}})
+        };
+        let script = codex_script(&[
+            json!({"id":2,"result":{"thread":{"id":"t1"}}}),
+            json!([
+                delta("a", "먼저 "),
+                delta("a", "확인합니다."),
+                delta("b", "{\"message\":"),
+                delta("b", "\"끝\"}"),
+                {"method":"turn/completed","params":{"threadId":"t1","turn":{"status":"completed"}}}
+            ]),
+        ]);
+        let (result, _, shown) = scripted("codex", true, &script).await;
+        assert_eq!(result.as_deref(), Ok(r#"{"message":"끝"}"#));
+        assert_eq!(
+            shown,
+            [
+                "먼저 ",
+                "먼저 확인합니다.",
+                r#"{"message":"#,
+                r#"{"message":"끝"}"#
+            ]
+        );
     }
 
     #[tokio::test]

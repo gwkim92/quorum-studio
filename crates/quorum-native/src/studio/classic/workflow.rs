@@ -55,8 +55,8 @@ pub(crate) use checks::{
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome};
 pub(crate) use reply::{
-    RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
-    task_result, valid_outcome,
+    RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, owes_report, plan_question,
+    readable, result_error, review_schema, task_result, valid_outcome,
 };
 
 const INVALID: &str = "INVALID_INPUT";
@@ -4714,6 +4714,7 @@ mod tests {
                 streams: [(0, "opinion".into()), (1, "conclusion".into())]
                     .into_iter()
                     .collect(),
+                composing: Default::default(),
             },
         );
         let view = rooms::view(&s, "r").unwrap();

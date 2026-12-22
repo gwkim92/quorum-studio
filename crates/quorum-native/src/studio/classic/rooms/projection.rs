@@ -182,7 +182,15 @@ fn live_replies(s: &Studio, id: &str, r: &Value, out: &mut Value) {
             let mut pending = json!({"id":format!("{id}-{index}-stream"), "text":text, "pending":true,
                 "author":step["agent"].as_str().unwrap_or("system"),"runId":out["run"]["id"],"at":out["run"]["startedAt"]});
             pending["trace"] = step["trace"].clone();
+            if live.composing.contains(&index) {
+                pending["composing"] = json!(true);
+            }
             workflow::mark_discussion(&r["nativeRun"], step, &mut pending);
+            let draft = workflow::draft_step(&r["nativeRun"], step);
+            if draft {
+                pending["draft"] = json!(true);
+                pending["coordinator"] = json!(true);
+            }
             if pending["opinion"] == true || pending["coordinator"] == true {
                 pending["lineageId"] = r["nativeRun"]["batch"].clone();
             }
@@ -196,11 +204,17 @@ fn live_replies(s: &Studio, id: &str, r: &Value, out: &mut Value) {
                     out["run"]["progress"][agent]["messageId"] = pending["id"].clone();
                 }
             }
+            // A decision about one task has no task of its own.
+            let owner = if draft {
+                &r["nativeRun"]["target"]
+            } else {
+                &step["taskId"]
+            };
             if let Some(task) = out["tasks"]
                 .as_array_mut()
                 .unwrap()
                 .iter_mut()
-                .find(|t| t["id"] == step["taskId"])
+                .find(|t| t["id"] == *owner)
             {
                 pending["taskId"] = task["id"].clone();
                 task["messages"]

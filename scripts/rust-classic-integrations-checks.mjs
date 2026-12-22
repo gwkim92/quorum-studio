@@ -580,7 +580,10 @@ test('HTTP and legacy SSE probes keep credentials in the transport and prevent m
 
 // A Codex stand-in. `work` is the writing turn. It asks for commands in the
 // form the CLI sends them and returns the report. Every start is counted.
-function fakeCodex(home, work) {
+const passed=()=>({message:'검사 결과 확인',verdict:'PASS',
+  checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]});
+
+function fakeCodex(home, work, read=passed) {
   writeFileSync(join(home,'codex'),'#!'+process.execPath+'\n'+String.raw`
     const assert=require('node:assert/strict');
     const fs=require('node:fs');
@@ -596,18 +599,18 @@ function fakeCodex(home, work) {
       send({id,method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),
         command:"/bin/zsh -lc '"+command+"'",proposedExecpolicyAmendment:command.split(' '),...extra}});
     });
-    const work=${work};
+    const work=${work}, read=${read};
     let write=false;
     require('node:readline').createInterface({input:process.stdin}).on('line',async line=>{
       const {id,method,params,result}=JSON.parse(line);
       if(method==='initialize')send({id,result:{}});
       if(method==='thread/start'){
         write=params.sandbox==='workspace-write';
-        assert.equal(params.approvalPolicy,write?'on-request':'never');
+        assert.equal(params.approvalPolicy==='on-request',write);
         send({id,result:{thread:{id:threadId}}});
       }
       if(method==='turn/start'){
-        if(!write)return finish('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
+        if(!write)return finish(JSON.stringify(await read({send,threadId})));
         fs.appendFileSync(process.env.HOME+'/turns',params.input[0].text.replaceAll('\n',' ')+'\n');
         finish(JSON.stringify({status:'done',reason:'none',need:'',...await work({ask,send,threadId})}));
       }
@@ -625,7 +628,7 @@ async function follow(api, path, runId, card) {
       answered.add(row.id);
       await card(row);
     }
-    if(state.run.status!=='running')return state;
+    if(!['running','stopping'].includes(state.run.status))return state;
     await new Promise(r=>setTimeout(r,35));
   }
   assert.fail('The run did not end');
@@ -719,4 +722,95 @@ test('a card without an answer pauses the task, frees the run and comes back on 
   const turns=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
   assert.equal(turns.length,2);
   assert.match(turns[1],/기다리던 요청.*npm install lodash.*한 번 허용/u);
+});
+
+// Collect every text that a viewer of the room sees while a run goes on.
+async function watch(f, address, path) {
+  const controller=new AbortController();
+  const response=await fetch(new URL('/api/'+path+'/events',address),{
+    headers:{'x-quorum-classic':'1','x-quorum-auth':f.token},signal:controller.signal,
+  });
+  const seen=[];
+  const add=(text,draft)=>seen.push({text,draft:draft===true});
+  const reading=(async()=>{
+    let buffer='';
+    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+      const rows=(buffer+chunk).split('\n\n');
+      buffer=rows.pop();
+      for(const row of rows){
+        const data=row.match(/^data: (.+)$/mu);
+        if(!data)continue;
+        const value=JSON.parse(data[1]);
+        if(value.type==='stream')add(value.text);
+        for(const m of value.messages||[])if(m.pending)add(m.text,m.draft);
+      }
+    }
+  })().catch(error=>{if(!controller.signal.aborted)throw error;});
+  return {seen,async stop(){controller.abort();await reading;}};
+}
+
+const MESSAGE='할인 순서를 고쳤습니다.\n"쿠폰"은 C:\\shop 에서 확인하세요. '.repeat(4).trim();
+
+test('a report is shown as growing text and a stopped run keeps no JSON', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({send,threadId})=>{
+    const message='할인 순서를 고쳤습니다.\n"쿠폰"은 C:\\shop 에서 확인하세요. '.repeat(4).trim();
+    for(const delta of JSON.stringify({status:'done',message})){
+      send({method:'item/agentMessage/delta',params:{threadId,itemId:'report',delta}});
+      await new Promise(done=>setTimeout(done,8));
+    }
+    return {message};
+  });
+  const {address,classic:api}=await f.start();
+  for(const stopped of [false,true]){
+    const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+    const view=await watch(f,address,path);
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    let state;
+    if(stopped){
+      while(!view.seen.some(row=>row.text.length>40))await new Promise(done=>setTimeout(done,20));
+      await post(api,path+'/stop',{runId});
+    }
+    state=await follow(api,path,runId,()=>{});
+    await view.stop();
+    const texts=view.seen.map(row=>row.text).filter(text=>text&&text!=='검사 결과 확인');
+    assert.ok(texts.length>2,'the text did not grow');
+    for(const text of texts)assert.ok(MESSAGE.startsWith(text),text);
+    assert.equal(state.run.status,stopped?'stopped':'done',state.run.error);
+    const stored=state.messages.filter(m=>m.author==='codex').map(m=>m.text);
+    if(stopped)assert.ok(MESSAGE.startsWith(stored[0].split('\n\n요청을 중단')[0]),stored[0]);
+    else assert.ok(stored.includes(MESSAGE));
+  }
+});
+
+test('a decision is shown while it is written and disappears when the host rejects it', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,()=>({}),async({send,threadId})=>{
+    const fs=require('node:fs'), file=process.env.HOME+'/decisions';
+    const first=!fs.existsSync(file);
+    fs.appendFileSync(file,'x');
+    const decision={message:first?'이 답은 쓸 수 없습니다. '.repeat(6):'할인은 쿠폰보다 먼저 적용됩니다.',
+      action:first?'resume':'answer',taskId:first?'missing':'',write:false,computerUse:false,preset:'',
+      ...Object.fromEntries(['questions','questionOptions','consultations','tasks','requirements',
+        'planTaskIds','participants','temporaryRoles'].map(key=>[key,[]]))};
+    for(const delta of JSON.stringify(decision).match(/.{1,6}/gsu)){
+      send({method:'item/agentMessage/delta',params:{threadId,itemId:'decision',delta}});
+      await new Promise(done=>setTimeout(done,15));
+    }
+    return decision;
+  });
+  const {address,classic:api}=await f.start();
+  const room=await post(api,'rooms',{name:'Test',workspace:f.projects[0].root,enabledAgents:['codex']},201);
+  const path='rooms/'+room.id;
+  const view=await watch(f,address,path);
+  const {runId}=await post(api,path+'/message',{mode:'auto',text:'할인 순서를 알려줘'},202);
+  const state=await follow(api,path,runId,()=>{});
+  await view.stop();
+  const drafts=view.seen.filter(row=>row.text);
+  assert.ok(drafts.some(row=>row.text.startsWith('이 답은')));
+  assert.ok(drafts.some(row=>row.text.startsWith('할인은')));
+  assert.ok(view.seen.some(row=>row.draft));
+  assert.ok(drafts.every(row=>!/[{}]/u.test(row.text)));
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(state.messages.filter(m=>m.author==='codex').map(m=>m.text),['할인은 쿠폰보다 먼저 적용됩니다.']);
 });
