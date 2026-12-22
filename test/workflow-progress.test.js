@@ -71,15 +71,3 @@ test('완료된 계획에는 재개할 단계가 없다', () => {
   assert.equal(plan.focus, undefined);
   assert.equal(plan.done, plan.total);
 });
-
-test('실행 상태는 권한 요청과 장시간 무응답, 모델 대기, 정상 작업을 구분한다', async () => {
-  const { executionHealth } = await import('../public/layout-rules.js');
-  const run = { status: 'running', progress: {
-    codex: { kind: 'executing', health: 'stalled' }, claude: { kind: 'waiting' }, anti: { kind: 'editing' },
-  } };
-  assert.deepEqual(executionHealth(run).map(s => s.state), ['stalled', 'waiting', 'active']);
-  run.mcpPermissions = [{agent:'codex'}];
-  assert.equal(executionHealth(run)[0].state, 'approval');
-  run.status = 'stopped';
-  assert.deepEqual(executionHealth(run), []);
-});

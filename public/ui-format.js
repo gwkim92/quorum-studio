@@ -114,7 +114,7 @@ function failureGuide(code, report, run) {
   const text = typeof report?.text === 'string' ? report.text.slice(0, 16000) : '';
   const excerpt = blockerExcerpt(text);
   if (code === 'TASK_BLOCKED' && excerpt) {
-    return { label: '담당자 보고', cause: excerpt, action: '보고된 조건을 해결한 뒤 보류된 단계부터 다시 실행하세요.' };
+    return { label: '에이전트 보고', cause: excerpt, action: '보고된 조건을 해결한 뒤 보류된 단계부터 다시 실행하세요.' };
   }
   const reason = run?.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
   const readError = /resource deadlock avoided|mmap failed|unknown system error -11\b/iu.exec(text);
@@ -134,7 +134,7 @@ function failureGuide(code, report, run) {
     const [label, cause, action] = verificationIssues[reason];
     return { label, cause, action };
   }
-  if (excerpt) return { label: '담당자 보고', cause: excerpt, action: '보고된 문제를 해결한 뒤 다시 검증하세요.' };
+  if (excerpt) return { label: '에이전트 보고', cause: excerpt, action: '보고된 문제를 해결한 뒤 다시 검증하세요.' };
   if (review) return { label: '검토 미완료', action: run?.reviewStop ? '' : '실행 기록에서 통과하지 못한 검사와 누락된 근거를 확인하세요.' };
   if (code !== 'TASK_BLOCKED') return { label: code === 'VERIFY_FAILED' ? '검사 실패' : '검증 미완료', action: '' };
 }

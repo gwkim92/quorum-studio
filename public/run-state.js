@@ -24,7 +24,7 @@ export const RUN_STATES = {
   idle: { word: '', tone: 'quiet', icon: 'idle' },
 };
 
-// 실행 단계(run.stage)입니다. 예전 기록에는 한국어 문장이 그대로 남아 있어 그 값은 바꾸지 않습니다.
+// 실행 단계(run.stage)입니다. 예전 호스트는 한국어 문장을 보내므로 그 문장은 두고, 작업을 부르던 옛말만 바꿉니다.
 const STAGES = {
   preparing: '준비 중', connecting: '연결 중', queued: '차례 기다리는 중', decide: '할 일 정하는 중',
   steer: '추가 지시 확인 중', plan: '계획 세우는 중', work: '작업 중', write: '작업 중', discuss: '의견 나누는 중',
@@ -36,8 +36,15 @@ export function stageText(stage, { ended = false } = {}) {
   const value = String(stage || '').trim();
   if (!value) return '';
   if (Object.hasOwn(STAGES, value)) return STAGES[value];
-  if (/[가-힣]/u.test(value)) return value;
+  if (/[가-힣]/u.test(value)) return value.replace(/하위 세션에서 /u, '').replace(/하위 (?:세션|작업)/u, '작업');
   return ended ? '' : '진행 중';
+}
+// 진행 중인 실행이 지금 하는 일입니다. 서버는 논의와 계획도 작업 단계(work)로 보내므로 요청한 방식을 함께 봅니다.
+const workStages = { plan: 'plan', discuss: 'discuss', consensus: 'consensus' };
+export function runStageText(run) {
+  if (run?.stage !== 'work' || !Object.hasOwn(workStages, run.mode || '')) return stageText(run?.stage);
+  const alone = run.mode === 'discuss' && Object.keys(run.progress || {}).length < 2;
+  return alone ? '답변 쓰는 중' : stageText(workStages[run.mode]);
 }
 
 // 멈춘 까닭입니다. title은 카드 첫 줄, next는 기본 동작이 없을 때의 안내입니다.

@@ -61,16 +61,17 @@ export function createStatusIcon(status, size = 14) {
   return wrap;
 }
 
-// 상태 하나를 어디서나 같은 그림·말·색으로 그립니다.
-export function createStateMark(key, { size = 14 } = {}) {
+// 상태 하나를 어디서나 같은 그림·말·색으로 그립니다. text는 상태에 덧붙일 것이 있을 때의 글이고,
+// quiet이면 옆의 글이 같은 말을 하므로 그림만 보이고 말은 화면 읽기 프로그램에만 남깁니다.
+export function createStateMark(key, { size = 14, text = '', quiet = false } = {}) {
   const info = stateInfo(key);
   const mark = document.createElement('span');
   mark.className = 'state-mark';
   mark.dataset.state = key;
   mark.dataset.tone = info.tone;
   const word = document.createElement('span');
-  word.className = 'state-word';
-  word.textContent = info.word;
+  word.className = 'state-word' + (quiet ? ' sr-only' : '');
+  word.textContent = text || info.word;
   mark.append(createStatusIcon(key, size), word);
   return mark;
 }
@@ -441,7 +442,7 @@ export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave
     if (allowed) {
       titleEl.tabIndex = 0;
       titleEl.setAttribute('role', 'button');
-      titleEl.title = '클릭하여 채팅방 이름 수정';
+      titleEl.title = '클릭하면 세션 이름을 바꿉니다';
     } else {
       titleEl.removeAttribute('tabindex');
       titleEl.removeAttribute('role');
@@ -461,7 +462,7 @@ export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave
     input.className = 'us-inline-edit-input';
     input.value = original;
     input.maxLength = 80;
-    input.setAttribute('aria-label', '채팅방 이름 수정');
+    input.setAttribute('aria-label', '세션 이름');
 
     titleEl.hidden = true;
     titleEl.after(input);

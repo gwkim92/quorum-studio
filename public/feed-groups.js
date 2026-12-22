@@ -211,7 +211,7 @@ export function splitFailureText(entry) {
 
 // 접힌 줄의 문구입니다. nameOf(author)는 화면 이름을 돌려줍니다. 기본 문구 뒤에 참여자 이름을 덧붙입니다.
 export function opinionSummary(group, nameOf = author => author) {
-  const parts = [`참여자 의견 ${group.total}건`];
+  const parts = [`에이전트 의견 ${group.total}건`];
   if (group.failed) parts.push(`실패 ${group.failed}건`);
   if (group.blocked) parts.push(`보류 ${group.blocked}건`);
   const names = group.authors.map(author => nameOf(author)).filter(Boolean);

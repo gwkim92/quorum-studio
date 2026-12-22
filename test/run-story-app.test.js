@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as cards from '../public/run-card.js';
 import * as choices from '../public/diff-review-ui.js';
+import * as diff from '../public/diff.js';
 import * as format from '../public/ui-format.js';
 import * as icons from '../public/uistacks-ui.js';
+import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -324,4 +326,112 @@ test('Git 상태를 읽지 못하면 한 번 더 읽고, 그래도 안 되면 �
   failures = 2;
   await context.fetchGitInfo('r');
   assert.equal(context.gitInfo, known);
+});
+
+// ── 실행 중 화면 ──
+function liveRoom(extra = {}) {
+  const at = new Date(Date.now() - 65000).toISOString();
+  return {
+    id: 'r', workspace: '/tmp/shop', history: [], messages: [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }],
+    tasks: [
+      { id: 't1', agent: 'codex', title: '원인 조사', status: 'done', runId: 'a', createdAt: at, messages: [{ id: 'm1', author: 'codex', runId: 'a', text: '찾았습니다.' }] },
+      { id: 't2', agent: 'claude', title: '순서 수정', status: 'running', runId: 'a', createdAt: at, messages: [{ id: 'm2', author: 'claude', runId: 'a', pending: true, text: '고치는 중' }] },
+      { id: 't3', agent: 'anti', title: '검수', status: 'queued', createdAt: at, messages: [] },
+    ],
+    run: {
+      id: 'a', status: 'running', stage: 'work', mode: 'work', startedAt: at, taskIds: ['t1', 't2', 't3'],
+      progress: { claude: { kind: 'editing', label: '파일 수정', detail: '/tmp/shop/src/cart.js', taskId: 't2', messageId: 'm2', updatedAt: at } },
+    },
+    ...extra,
+  };
+}
+
+function feedOf(t, room) {
+  installDom(t);
+  const context = {
+    ...rules, ...format, room, sessionMail: { feed: () => [] }, running: () => ['running', 'stopping'].includes(context.room.run?.status),
+    taskById: id => context.room.tasks.find(task => task.id === id),
+  };
+  runInNewContext(part('// 이번 실행에서 작업을 맡은', '// 지금 실행이 하는 일을') + part('function roomFeedEntries(', 'function renderFullAccessToggle('), context);
+  return { ...context, feed: () => [...context.roomFeedEntries()] };
+}
+
+// VIS-03: 같은 작업이 대화에 두 번 그려졌습니다.
+test('진행 중인 작업의 답은 호스트가 어디에 보내든 대화에 하나만 보인다', t => {
+  const context = feedOf(t, liveRoom());
+  const replies = () => context.feed().filter(entry => entry.author === 'claude');
+  assert.deepEqual(replies().map(entry => [entry.id, entry.taskId, entry.text]), [['m2', 't2', '고치는 중']], '작업 대화에만 쌓는 호스트');
+  context.room.tasks[1].messages[0].text = '고치는 중입니다';
+  assert.equal(replies()[0].text, '고치는 중입니다');
+  context.room.messages.push({ id: 'm2', author: 'claude', runId: 'a', taskId: 't2', pending: true, text: '고치는 중' });
+  assert.equal(replies().length, 1, '공용 대화에도 보내는 호스트');
+  assert.deepEqual(context.feed().map(entry => entry.id), ['u', 'm2'], '시작하지 않은 작업과 끝난 작업은 만들지 않는다');
+});
+
+test('결과를 남기지 못하고 멈춘 작업의 글은 대화에 남고, 결과가 오면 그것만 보인다', t => {
+  const room = liveRoom();
+  room.run.status = 'stopped';
+  Object.assign(room.tasks[1], { status: 'stopped' });
+  Object.assign(room.tasks[1].messages[0], { pending: false, interrupted: true });
+  const context = feedOf(t, room);
+  assert.deepEqual(context.feed().map(entry => entry.id), ['u', 'm1', 'm2']);
+  room.messages.push({ id: 'done1', author: 'codex', runId: 'a', taskId: 't1', text: '찾았습니다.' }, { id: 'done2', author: 'claude', runId: 'a', taskId: 't2', text: '중단했습니다.', interrupted: true });
+  assert.deepEqual(context.feed().map(entry => entry.id), ['u', 'done1', 'done2']);
+});
+
+// VIS-20: 끝난 작업마다 '완료 · 0초'로 보였습니다.
+test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 것이 아니거나 모르면 적지 않는다', t => {
+  const room = liveRoom();
+  Object.assign(room.tasks[0], { startedAt: '2026-12-23T01:00:00Z', endedAt: '2026-12-23T01:02:13Z' });
+  const same = '2026-12-23T01:02:13Z';
+  room.tasks[0].messages[0].at = same;
+  const context = feedOf(t, room);
+  const badge = extra => context.taskResultBadge({ id: 'x', author: 'codex', runId: 'a', taskId: 't1', at: same, ...extra });
+  assert.deepEqual({ ...badge() }, { order: '작업 1/3', badge: '완료 · 2분 13초', state: 'done' });
+  room.tasks[0].runId = 'later';
+  assert.equal(badge().badge, '완료', '다시 실행한 작업의 시각을 지난 실행에 쓰지 않는다');
+  // 작업 시각을 남기지 않는 호스트는 요청과 결과의 시각이 다르면 그 차이로 센다.
+  Object.assign(room.tasks[0], { runId: 'a', startedAt: undefined, endedAt: undefined });
+  assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '완료 · 15초');
+});
+
+test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계 막대를 한 번만 그린다', t => {
+  installDom(t);
+  const nodes = new Map();
+  const $ = id => nodes.get(id) || nodes.set(id, node('div')).get(id);
+  const opened = [];
+  const context = {
+    $, ...rules, ...format, ...icons, ...states, ...cards, ...diff, node, button, people: { claude: { name: '클로' }, codex: { name: '코덱' } }, agentIds: ['anti', 'claude', 'codex'],
+    room: liveRoom(), sending: false, acceptedRun: null, awaitingRun: () => false, showRunTasks: () => opened.push('tasks'),
+    taskById: id => context.room.tasks.find(task => task.id === id),
+    running: () => ['running', 'stopping'].includes(context.room.run?.status), setInterval: () => {},
+    document: { ...globalThis.document, querySelectorAll: () => [$('run-live-elapsed'), ...$('run-live-agents').querySelectorAll('[data-age]')] },
+  };
+  runInNewContext(part('function statusText(', 'function renderStatusParts(') + part('// 상태 그림과 말을 한자리에', 'const route =')
+    + part('function renderProgressTimes(', '// 이번 실행에서 작업을') + part('// 지금 실행이 하는 일을', '// 작업 대화 아래의 이어가기 줄입니다'), context);
+  context.renderRunStrip();
+  assert.equal($('room-progress').hidden, false);
+  assert.equal($('run-live-state').querySelector('.state-word').textContent, '진행 중');
+  assert.deepEqual([$('run-live-count').textContent, $('run-live-stage').textContent], ['작업 2/3', '순서 수정']);
+  const doing = $('run-live-agents').children[0];
+  assert.equal(doing.textContent, '클로파일 수정src/cart.js1분 5초 전');
+  assert.equal($('run-live-elapsed').textContent, '전체 1분 5초');
+  const rail = $('run-live-rail').querySelector('.workflow-rail');
+  assert.equal(rail.querySelectorAll('.workflow-segment').length, 3);
+  assert.equal(rail.getAttribute('aria-label'), '작업 3개 중 1개 완료 · 작업 보기');
+  rail.click();
+  assert.deepEqual(opened, ['tasks']);
+  context.renderRunStrip();
+  assert.equal($('run-live-agents').children[0], doing, '같은 내용이면 다시 그리지 않는다');
+  // 여럿이 일할 때는 이름과 하는 일만 두고, 응답이 끊긴 에이전트는 얼마나 됐는지 알린다.
+  Object.assign(context.room.run.progress, { codex: { ...context.room.run.progress.claude, kind: 'executing', label: '명령 실행', detail: 'npm test', health: 'delayed' } });
+  context.renderRunStrip();
+  assert.deepEqual($('run-live-agents').children.map(item => [item.dataset.tone, item.textContent]), [[undefined, '클로파일 수정src/cart.js'], ['attention', '코덱1분 5초째 응답이 없습니다.']]);
+  context.room.run = { id: 'b', status: 'running', stage: 'decide', mode: 'auto', progress: {}, startedAt: context.room.run.startedAt };
+  context.renderRunStrip();
+  assert.equal($('run-live-elapsed').textContent, '1분 5초');
+  assert.deepEqual([$('run-live-count').hidden, $('run-live-stage').textContent, $('run-live-rail').hidden], [true, '할 일 정하는 중', true]);
+  context.room.run.status = 'done';
+  context.renderRunStrip();
+  assert.equal($('room-progress').hidden, true);
 });

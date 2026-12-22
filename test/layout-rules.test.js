@@ -159,9 +159,9 @@ test('보류된 작업은 실패 대신 보류 배지와 요약을 사용한다'
 
 test('작업 계획은 대화 흐름 안(#inline-plan)에 바로 펼치고, 화면에 보일 때 상단 #plan-banner를 숨긴다', () => {
   const scrollHtml = html.slice(html.indexOf('id="scroll"'), html.indexOf('class="composer-area"'));
-  const livePos = scrollHtml.indexOf('id="live-tasks"');
+  const feedPos = scrollHtml.indexOf('id="messages"');
   const inlinePos = scrollHtml.indexOf('id="inline-plan"');
-  assert.ok(livePos > 0 && inlinePos > livePos, '#inline-plan은 #scroll 안 #live-tasks 바로 뒤에 있다');
+  assert.ok(feedPos > 0 && inlinePos > feedPos, '#inline-plan은 #scroll 안 대화 바로 뒤에 있다');
   for (const id of ['inline-plan-tasks', 'inline-edit-plan', 'inline-dismiss-plan', 'inline-approve-plan']) {
     assert.match(scrollHtml, new RegExp(`id="${id}"`), `#inline-plan 안에 ${id}가 있다`);
   }

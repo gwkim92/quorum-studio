@@ -7,8 +7,7 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
 import {
-  executionHealth, activityParts, activityText, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
-  resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows, isTaskRunning, workflowGroups, workflowProgress,
+  composeStage, draftPlaceholder, draftRows, isTaskRunning, resultBadge, runStrip, runTasks, shortPath, workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
@@ -48,10 +47,10 @@ import {
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, failureGuides,
 } from './ui-format.js';
-import { RUN_ACTIONS, needsUser, runStateKey, sessionStateKey, stageText, stateInfo } from './run-state.js';
-import { createRunCards, heldReply, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
+import { RUN_ACTIONS, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo } from './run-state.js';
+import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
 import {
-  attachInlineTitleEdit, createStateMark, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
+  attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, ringBellButton,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -93,11 +92,6 @@ const agentIds = ['anti', 'claude', 'codex'];
 const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업', consensus: '정족수 합의' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
-const activityPhases = {
-  inspect: '화면 확인', consult: '의견 검토', propose: '초기 의견', coordinate: '진행자', assign: '업무 배정',
-  'team-assign': '업무 배정', work: '하위 작업', review: '교차 리뷰', 'steer-followup': '개입 반영', summary: '결과 정리', conclude: '결론',
-  'consensus-draft': '독립 분석', 'consensus-critique': '교차 반박', 'consensus-synthesize': '정족수 판정',
-};
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -322,6 +316,14 @@ function renderStatusParts(element, parts, state = '') {
   const text = node('span', 'status-line-text');
   text.append(...pieces);
   element.replaceChildren(...(state ? [createStatusIcon(state, 14), text] : [text]));
+}
+
+// 상태 그림과 말을 한자리에 그립니다. 달라지지 않았으면 그대로 두어 움직이는 그림이 처음으로 돌아가지 않게 합니다.
+function showState(slot, key, options = {}) {
+  const shown = JSON.stringify([key, options]);
+  if (slot.dataset.shown === shown) return;
+  slot.dataset.shown = shown;
+  slot.replaceChildren(createStateMark(key, options));
 }
 
 const route = (id = room?.id) => '/api/rooms/' + encodeURIComponent(id);
@@ -873,15 +875,14 @@ function messageNode(item, enableActions = false) {
   head.append(node('span', 'message-author', person.name));
   // 머리 줄에 늘 보이는 것은 이름·진행자 표시·시각입니다(4차 A). 도구 이름과 모델 칩은 renderFeed가 headMeta로
   // 바뀌었을 때만 보이고, 그 밖에는 화면 읽기 프로그램용 글(sr-only)과 이름의 title로 남깁니다.
-  // 시각은 이름·진행자(과제 결과는 '과제 n/3'과 상태 배지) 뒤에 두어, 도구 칩이 있든 없든 시각 자리가 흔들리지 않게 합니다.
+  // 시각은 이름·진행자(작업의 답은 '작업 n/3'과 상태) 뒤에 두어, 도구 칩이 있든 없든 시각 자리가 흔들리지 않게 합니다.
   if (item.coordinator && person.product) head.append(node('span', 'message-role', '진행자'));
-  // 과제 결과 메시지는 이름 뒤에 '과제 1/3'을 둡니다(renderFeed가 채웁니다). 진행 중 과제 카드와 같은 자리입니다.
   if (item.taskId) {
     const order = node('span', 'message-role message-task-order');
     order.hidden = true;
     head.append(order);
   }
-  // 상태 배지(답변 작성 중, 완료 · 15초)는 모든 폭에서 이름 묶음 바로 뒤, 시각 앞입니다(과제 카드: 이름 · 과제 n/3 · 배지 · N초째).
+  // 쓰는 중인 답과 작업의 답에는 상태(진행 중, 완료 · 15초)를 이름 묶음 바로 뒤, 시각 앞에 둡니다.
   const activity = node('span', 'message-activity');
   activity.hidden = true;
   head.append(activity, time);
@@ -891,9 +892,9 @@ function messageNode(item, enableActions = false) {
     model.hidden = !item.model?.id;
     head.append(model);
   }
-  // 사용자 메시지는 '컴퓨터 사용 요청', 코덱이 컴퓨터 사용으로 답하거나 과제를 한 메시지는 '컴퓨터 사용'입니다.
+  // 사용자 메시지는 '컴퓨터 사용 요청', 코덱이 컴퓨터 사용으로 답하거나 작업한 메시지는 '컴퓨터 사용'입니다.
   if (item.computerUse) head.append(node('span', 'message-route', item.author === 'user' ? '컴퓨터 사용 요청' : '컴퓨터 사용'));
-  if (item.steering) head.append(node('span', 'steering-badge', '실시간 개입'));
+  if (item.steering) head.append(node('span', 'steering-badge', '추가 지시'));
 
   if (enableActions) {
     // 넓은 화면에서는 메시지에 마우스를 올리거나 초점이 가면 버튼이 그대로 보입니다.
@@ -955,12 +956,12 @@ function messageNode(item, enableActions = false) {
         }
       }));
     }
-    // 작업 카드의 '스플릿 보기'·'이어서 지시'는 가장 최근 작업 카드에만 늘 보이고(.is-latest-task),
-    // 이전 카드에서는 이 동작 묶음(넓은 화면은 마우스 올림·초점, 좁은 화면은 ⋯ 목록)에서 누릅니다.
+    // 작업의 답에 붙는 '작업 대화 열기'·'이어서 지시'는 가장 최근 답에만 늘 보이고(.is-latest-task),
+    // 이전 답에서는 이 동작 묶음(넓은 화면은 마우스 올림·초점, 좁은 화면은 ⋯ 목록)에서 누릅니다.
     if (item.taskId) {
       actions.append(
-        button('msg-action-btn task-pair', '스플릿 보기', () => { closeActions(); openTaskSplit(item.taskId); }),
-        button('msg-action-btn task-pair', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
+        button('msg-action-btn task-pair', '작업 대화 열기', () => { closeActions(); openTaskSplit(item.taskId); }),
+        button('msg-action-btn task-pair task-continue', '이어서 지시', () => { closeActions(); selectTarget(item.taskId, true); }),
       );
     }
     const menu = node('button', 'message-menu-trigger');
@@ -979,21 +980,21 @@ function messageNode(item, enableActions = false) {
   if (item.taskId) {
     const task = taskById(item.taskId);
     // 메시지 안 글자 버튼은 공용 조용한 버튼(.quiet-button)입니다(5차 공용 값). .message-task는 자리만 정합니다.
-    const link = button('message-task task-pair quiet-button', '스플릿 보기', () => openTaskSplit(item.taskId));
+    const link = button('message-task task-pair quiet-button', '작업 대화 열기', () => openTaskSplit(item.taskId));
     if (task) {
       // 작업 라벨은 모든 폭에서 머리 줄 바로 아래 왼쪽 한 자리입니다(4차 A).
       const label = node('p', 'message-task-label', task.title);
       label.title = task.title;
       head.after(label);
-      link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
+      link.setAttribute('aria-label', task.title + ' 작업 대화 열기');
     }
-    content.append(link, button('message-task task-pair quiet-button', '이어서 지시', () => selectTarget(item.taskId, true)));
+    content.append(link, button('message-task task-pair task-continue quiet-button', '이어서 지시', () => selectTarget(item.taskId, true)));
   }
   return article;
 }
 
 function assignedName(task) {
-  return people[task.agent]?.name || '담당자 미지정';
+  return people[task.agent]?.name || '에이전트 미정';
 }
 
 function dayKey(at) {
@@ -1401,18 +1402,23 @@ function messagePart(item, tag, klass, needed) {
 }
 
 // 전체 갱신과 실시간 갱신에서 본문·진행 배지·도구 기록을 같은 규칙으로 그립니다.
+// 쓰는 중인 답의 상태입니다. 무엇을 하는 중인지는 입력창 위 표시줄이 말하므로 여기에는 같은 상태 말만 둡니다.
+function liveReplyState(entry) {
+  if (!entry.pending || !running()) return null;
+  const asking = room.run.mcpPermissions?.some(item => item.agent === entry.author && (!item.taskId || item.taskId === entry.taskId));
+  if (asking) return { key: 'approval' };
+  return { key: runStateKey(room.run), text: isUnreadableYet(entry) ? '답을 쓰는 중' : undefined };
+}
+
 function renderMessageContent(item, entry, body) {
-  const signal = room?.run?.progress?.[entry.author];
-  const activity = entry.pending && running() && signal?.messageId === entry.id ? activityFor(entry.author, entry.taskId) : undefined;
-  const activityBadge = item.querySelector('.message-activity');
-  // 끝난 과제의 결과 메시지는 '과제 1/3'과 '완료 · 15초'를 남겨 상태 상자의 완료 줄과 이어지게 합니다(저장된 값으로만 셉니다).
-  const result = !activity && !entry.pending && entry.taskId ? taskResultBadge(entry) : null;
-  activityBadge.hidden = !activity && !result;
-  statusText(activityBadge, activity?.label || result?.badge || '');
-  activityBadge.classList.toggle('is-idle', Boolean(result));
-  // 끝난 상태는 글자 말고 모양으로도 나눕니다(완료 체크, 실패 × 위험 색, 중단 네모). styles.css [data-state].
-  if (result) activityBadge.dataset.state = result.state;
-  else delete activityBadge.dataset.state;
+  const badge = item.querySelector('.message-activity');
+  const live = liveReplyState(entry);
+  // 작업의 답에는 몇 번째 작업인지와, 끝났으면 상태와 걸린 시간을 남깁니다.
+  const result = entry.taskId ? taskResultBadge(entry) : null;
+  const state = live || (result && !entry.pending ? { key: result.state, text: result.badge } : null);
+  badge.hidden = !state;
+  if (state) showState(badge, state.key, { text: state.text });
+  item.classList.toggle('is-live', Boolean(live));
   const taskOrder = item.querySelector('.message-task-order');
   if (taskOrder) {
     statusText(taskOrder, result?.order || '');
@@ -1420,7 +1426,7 @@ function renderMessageContent(item, entry, body) {
   }
   // 실패한 응답은 받은 내용만 본문에 두고, 까닭은 실행 카드(또는 답변 아래 한 줄)에 한 번만 적습니다.
   const trouble = replyTrouble(entry);
-  const text = trouble ? trouble.body : entry.text || (entry.pending && !activity ? '답변을 준비하고 있어요…' : '');
+  const text = trouble ? trouble.body : isUnreadableYet(entry) ? '' : entry.text || '';
   body.hidden = !text;
   const imageRun = agentIds.includes(entry.author) && !entry.pending && entry.runId && text.includes('[') ? entry.runId : '';
   const imagePhase = imageRun && running() && room.run?.id === imageRun ? 'live' : 'saved';
@@ -1431,7 +1437,8 @@ function renderMessageContent(item, entry, body) {
     body.dataset.text = text;
   }
   body.dataset.copy = entry.text || '';
-  if (entry.agentPlan) renderAgentPlan(body, entry.agentPlan);
+  const agentPlan = entry.agentPlan || (entry.pending && taskById(entry.taskId)?.agentPlan);
+  if (agentPlan) renderAgentPlan(body, agentPlan);
   body.classList.toggle('error', Boolean(entry.error) && !trouble);
   body.classList.toggle('pending', Boolean(entry.pending));
   const traceListData = Array.isArray(entry.trace) ? entry.trace : [];
@@ -1486,7 +1493,7 @@ function patchLiveFeed(element, scroll, taskId) {
 }
 
 // 방 전체를 다시 받아도 끝난 일반 메시지는 본문과 표시 조건이 같으면 DOM을 건드리지 않습니다.
-// 본문은 긴 문자열을 복제하지 않고 비교합니다. 실행·권한·과제·Git 상태에 따라 달라지는 행은 매번 확인합니다.
+// 본문은 긴 문자열을 복제하지 않고 비교합니다. 실행·권한·작업·Git 상태에 따라 달라지는 행은 매번 확인합니다.
 const renderedMessages = new WeakMap();
 function settledMessageKey(entry, latest, showMeta) {
   if (entry.author === 'system' || entry.pending || entry.taskId || entry.failure || heldReply(entry)
@@ -1513,7 +1520,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   const questionTarget = activeQuestionId(feedTaskId);
   const answering = sending || running() || awaitingRun();
   // 그릴 순서를 정합니다. 공용 채팅은 같은 실행의 참여자 의견을 진행자 결론 앞의 묶음으로 모으고,
-  // 하위 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
+  // 작업 대화(feedTaskId)는 접지 않습니다. 이미 제자리에 있는 요소는 옮기지 않습니다.
   const layout = feedTaskId
     ? { units: entries.map((_, index) => ({ kind: 'entry', index })) }
     : opinionGroups(entries, running() ? { activeRunId: room?.run?.id, activeLineageId: room?.run?.lineageId } : {});
@@ -1523,18 +1530,18 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   // 도구 이름·모델 칩은 그 에이전트의 바로 앞 메시지와 달라졌을 때만 보입니다. 접는 묶음에 든 메시지는 묶음 밖의 앞 메시지로 세지 않습니다.
   const grouped = new Set([...(layout.groupOf?.keys() || []), ...(retry?.groupOf.keys() || [])]);
   const metaShown = headMeta(entries, { grouped });
-  // 작업 카드의 스플릿 보기·이어서 지시는 가장 최근 작업 카드에만 늘 보입니다.
+  // 작업 대화 열기·이어서 지시는 가장 최근 작업의 답에만 늘 보입니다.
   const latestTaskIndex = feedTaskId ? -1 : entries.findLastIndex(entry => entry.taskId && entry.author !== 'system');
   // 실행마다 마지막 실패의 자리입니다. 그 까닭은 실행 카드가 말합니다.
   const lastTrouble = new Map();
   entries.forEach((entry, index) => { if (entry.failure || heldReply(entry)) lastTrouble.set(entry.runId, index); });
-  // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 참여자' 줄은 숨깁니다.
+  // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 에이전트' 줄은 숨깁니다.
   const groupedConclusions = new Set(layout.units.filter(unit => unit.kind === 'group' && unit.conclusion >= 0).map(unit => unit.conclusion));
   for (const [entryIndex, entry] of entries.entries()) {
     keep.add(entry.id);
     let item = cached.get(entry.id);
     const previous = renderedMessages.get(item);
-    // 같은 ID라도 다른 방·과제의 버튼과 링크를 물려받지 않습니다.
+    // 같은 ID라도 다른 세션·작업의 버튼과 링크를 물려받지 않습니다.
     const frame = JSON.stringify([room.id, feedTaskId, showDates, entry.author, entry.taskId, entry.at,
       entry.runId, entry.coordinator, entry.steering, entry.computerUse]);
     if (item && previous?.frame !== frame) {
@@ -1601,7 +1608,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     const reviewers = messagePart(item, 'p', 'message-reviewers', showReviewers);
     if (reviewers) {
       reviewers.hidden = !showReviewers;
-      statusText(reviewers, showReviewers ? '의견을 보탠 참여자 · ' + names.join(', ') : '');
+      statusText(reviewers, showReviewers ? '의견을 보탠 에이전트 · ' + names.join(', ') : '');
     }
     const list = Array.isArray(entry.questions) ? entry.questions : [];
     const questions = messagePart(item, 'div', 'message-questions', list.length);
@@ -2029,7 +2036,7 @@ function renderMembers() {
       const inactive = !activeMember || /실패|필요|중단/.test(state);
       const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
       const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
-      label.append(node('span', 'state-dot'), document.createTextNode(state === '하위 에이전트 작업 중' ? '하위 작업 중' : state));
+      label.append(node('span', 'state-dot'), document.createTextNode(state));
       row.append(avatar(id, true), info, label);
       const li = node('li', 'member-card' + (activeMember ? '' : ' is-disabled'));
       li.dataset.agent = id;
@@ -2435,9 +2442,9 @@ function syncPlanPicker(groups) {
   planPicker.title = planPicker.selectedOptions[0]?.textContent || '';
 }
 
-function showCurrentPlan() {
-  if (!room?.run?.workflowId) return;
-  planScope = room.run.workflowId;
+// 지금 실행의 작업 목록을 엽니다. 계획으로 나눈 실행이면 그 계획만 골라 보입니다.
+function showRunTasks() {
+  planScope = room?.run?.workflowId || '';
   taskFilter = 'all';
   splitTaskId = '';
   setStudioTab('tasks');
@@ -2445,7 +2452,7 @@ function showCurrentPlan() {
   renderSplitTask();
   renderTasks();
   $('studio-pane-tasks').scrollTop = 0;
-  planPicker.focus({ preventScroll: true });
+  (planScope ? planPicker : $('tasks').querySelector('button'))?.focus({ preventScroll: true });
 }
 
 const planDetail = node('section', 'workflow-detail');
@@ -2486,7 +2493,8 @@ function renderPlanDetail(plan) {
 
 const handoffPanel = node('details', 'workflow-handoff');
 handoffPanel.append(node('summary', '', '인수인계 기록'), node('ul'));
-$('execution-progress').after(handoffPanel);
+const runReview = node('div', 'review-progress');
+$('execution-progress').after(runReview, handoffPanel);
 function renderHandoff(scope) {
   const item = room?.autoSessionMemory !== false && scope && room?.handoffs?.find(h => h.workflowId === scope);
   handoffPanel.hidden = !item;
@@ -2589,19 +2597,21 @@ function renderTasks() {
     return true;
   });
   $('tasks-empty').hidden = filtered.length > 0;
-  statusText($('tasks-empty'), tasks.length && !filtered.length ? '선택한 필터에 맞는 작업이 없습니다.' : '작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.');
+  statusText($('tasks-empty'), tasks.length && !filtered.length ? '선택한 필터에 맞는 작업이 없습니다.' : '작업을 시작하면 맡은 에이전트와 진행 상태를 여기에 표시합니다.');
 
   const workflowId = planScope || room?.run?.workflowId;
   const showRun = !room?.run?.workflowId && running() && (!['discuss', 'auto'].includes(room.run.mode) || room.run.taskIds?.length);
   $('execution-progress').hidden = !plan && !showRun;
   $('execution-progress').classList.toggle('has-issue', Boolean(plan?.issues.length));
   renderPlanDetail(plan);
+  // 검토 요구사항 수는 진행 중에만 여기에 두고, 끝난 뒤에는 실행 기록의 상세가 보입니다.
+  renderReviewProgress(runReview, running() && (!plan || room.run.workflowId === planScope) ? room.run : null);
   if (plan || showRun) {
     const ids = plan ? tasks.map(task => task.id) : room.run.taskIds || [];
     const processed = plan ? plan.done : tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
     // 작업이 모두 끝나도 검토에서 멈출 수 있어, 지금 실행의 계획이면 작업 수가 아니라 실행의 상태를 적습니다.
     const own = !plan || room.run?.workflowId === planScope;
-    $('execution-stage').textContent = running() && own ? stageText(room.run.stage) || stateInfo('running').word
+    $('execution-stage').textContent = running() && own ? runStageText(room.run) || stateInfo('running').word
       : own ? stateInfo(runStateKey(room.run)).word : plan.done === plan.total ? stateInfo('done').word : plan.issues.length ? '확인 필요' : stateInfo('queued').word;
     $('execution-count').textContent = ids.length ? processed + '/' + ids.length + (plan ? '단계 완료' : '개') : '';
     const bar = $('execution-bar');
@@ -2653,7 +2663,7 @@ function renderTasks() {
     const mark = node('span', 'task-mark' + (needsReview ? ' needs-review' : ''));
     mark.setAttribute('aria-hidden', 'true');
     mark.append(createStatusIcon(taskStateKey(step?.state || task.status), 14));
-    // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 스플릿 보기가 열립니다.
+    // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 작업 대화가 열립니다.
     const info = node('span', 'task-info');
     // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
     const metaText = step
@@ -2738,7 +2748,7 @@ function renderMcpPermissions(container, taskId) {
   area.replaceChildren(...requests.map(request => {
     const card = node('div', 'mcp-permission');
     const info = node('div', 'us-approval-body');
-    const agent = people[request.agent]?.name || '참여자';
+    const agent = people[request.agent]?.name || '에이전트';
     const task = taskById(request.taskId);
     const titleRow = node('div', 'mcp-permission-title-row');
     const capability = request.kind === 'capability' ? request.capability : '';
@@ -2878,7 +2888,7 @@ function renderMcpAllowed() {
   list.replaceChildren(...allowed.map(item => {
     const li = node('li', 'mcp-allowed-item');
     const info = node('div', 'mcp-allowed-info');
-    const agent = people[item.agent]?.name || '참여자';
+    const agent = people[item.agent]?.name || '에이전트';
     info.append(node('span', 'mcp-allowed-agent', agent), node('code', 'mcp-tool-name', allowedToolLabel(item)));
     const key = JSON.stringify([item.agent, item.server, item.tool]);
     const release = button('member-reset', '허용 해제', async () => {
@@ -2966,348 +2976,113 @@ function renderProgressTimes() {
       continue;
     }
     const elapsed = elapsedLabel(now - timestamp);
-    // run: 요청 전체(상태 상자 머리줄), task: 이 과제를 시작한 뒤(카드), signal: 담당자의 마지막 활동 뒤(상태 상자 줄),
-    // signal-head: 620px 이하에서 머리줄로 올린 가장 최근 활동 시각.
-    const labels = { run: '전체 ' + elapsed, queued: elapsed + '째', task: elapsed + '째', signal: '마지막 활동 ' + elapsed + ' 전', 'signal-head': '활동 ' + elapsed + ' 전' };
+    // run: 작업이 여럿인 요청 전체, since: 요청 하나, queued: 기다린 시간, signal·ago: 마지막 활동 뒤, delayed·stalled: 응답이 끊긴 뒤
+    const labels = {
+      run: '전체 ' + elapsed, since: elapsed, queued: elapsed + '째', signal: '마지막 활동 ' + elapsed + ' 전', ago: elapsed + ' 전',
+      delayed: elapsed + '째 응답이 없습니다.', stalled: elapsed + '째 응답이 없습니다. 중단해도 끝난 작업은 남습니다.',
+    };
     statusText(element, labels[element.dataset.age]);
   }
 }
 
-// 지금 하는 일(활동 + 대상)을 한 칸에 넣습니다. 대상(파일 이름·명령)은 textContent로만 넣고 전체는 title로 봅니다.
-// 순서는 layout-rules.js activityText와 같습니다: '파일 수정 중 page.tsx' 또는 'page.tsx 수정 후 생각 중'.
-// 폭이 모자라면 대상(파일 이름·명령)만 말줄임하고 활동 낱말('수정 후 생각 중')은 늘 다 보입니다(.has-target).
-// 활동 낱말이 지금 상태를 말하므로, 잘려서 '수정 …'처럼 다른 뜻으로 읽히지 않게 합니다.
-function appendActivity(element, parts) {
-  if (!parts) return;
-  if (!parts.target) {
-    element.append(parts.label);
-    return;
-  }
-  element.classList.add('has-target');
-  const target = node('span', 'run-live-target', parts.target.text);
-  if (parts.target.title !== parts.target.text) target.title = parts.target.title;
-  if (parts.after) element.append(target, node('span', 'run-live-words', ' ' + parts.after + ' ' + parts.label));
-  else element.append(node('span', 'run-live-words', parts.label + ' '), target);
-}
-
-// 이번 실행에서 과제를 맡은 담당자의 턴 메시지(하위 세션)와 공용 대화의 결과 메시지입니다.
+// 이번 실행에서 작업을 맡은 에이전트가 작업 대화에 쓴 마지막 글과, 공용 대화로 보낸 결과입니다.
 const taskTurn = (task, run) => task.messages?.findLast(item => item.author === task.agent && item.runId === run.id);
-const taskResult = (task, run) => room.messages.find(item => item.taskId === task.id && item.runId === run.id && !item.pending);
+const taskResult = (task, run) => room.messages.findLast(item => item.taskId === task.id && item.runId === run.id && !item.pending);
 
-// 끝난 과제의 걸린 시간(담당 턴 시작 → 결과 메시지)입니다. 모르면 빈 글자입니다.
-function taskDuration(task, run) {
-  const started = Date.parse(taskTurn(task, run)?.at);
-  const ended = Date.parse(taskResult(task, run)?.at);
-  return Number.isFinite(started) && Number.isFinite(ended) ? elapsedLabel(ended - started) : '';
+// 작업에 걸린 시간입니다. 작업의 시각은 다시 실행하면 새 실행의 것이 되므로 이 실행의 작업일 때만 씁니다.
+// 작업의 시각을 남기지 않는 호스트는 맡긴 때와 결과의 시각으로 셉니다. 모르면 빈 글자입니다.
+function taskDuration(task, run, resultAt) {
+  if (!task || !run) return '';
+  const own = task.runId === run.id && task.startedAt && task.endedAt;
+  const elapsed = own ? Date.parse(task.endedAt) - Date.parse(task.startedAt) : Date.parse(resultAt) - Date.parse(taskTurn(task, run)?.at);
+  return elapsed >= 1000 ? elapsedLabel(elapsed) : '';
 }
 
-// 공용 대화의 과제 결과 메시지에 붙일 차례와 상태·걸린 시간입니다. 실행 기록(room.run·room.history)에서 찾고,
-// 찾지 못하면(예전 기록) 차례 없이 상태만 씁니다.
+// 작업의 답에 붙일 차례와 상태·걸린 시간입니다. 실행 기록에서 찾지 못하면(예전 기록) 차례 없이 상태만 씁니다.
 function taskResultBadge(entry) {
   const run = room?.run?.id === entry.runId ? room.run : (room?.history || []).find(item => item.id === entry.runId);
   const task = taskById(entry.taskId);
   const runResult = run?.taskResults?.find(item => item.id === entry.taskId);
   const list = run ? runTasks(run, room.tasks) : [];
   const index = list.findIndex(item => item.id === entry.taskId);
-  const started = Date.parse(task && run ? taskTurn(task, run)?.at : '');
-  const ended = Date.parse(entry.at);
-  const duration = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? elapsedLabel(ended - started) : '';
-  return resultBadge({ entry, task, taskStatus: entry.taskStatus || runResult?.status, order: index + 1, total: list.length, duration });
+  return resultBadge({ entry, task, taskStatus: entry.taskStatus || runResult?.status, order: index + 1, total: list.length, duration: taskDuration(task, run, entry.at) });
 }
 
-// 과제 담당자의 진행 상태입니다. 승인 대기면 그 안내를 지금 하는 일로 씁니다.
-function taskProgress(task) {
-  const activity = activityFor(task.agent, task.id);
-  if (activity && !activity.kind) return { label: activity.label, kind: 'approval', taskId: task.id };
-  return activity;
+// 지금 실행이 하는 일을 입력창 위 표시줄 하나로 보입니다. 사이드바의 그림과 대화의 답 말고 다른 진행 중 표시는 두지 않습니다.
+function renderRunStrip() {
+  const strip = $('room-progress');
+  const run = running() ? room.run : undefined;
+  const accepted = awaitingRun();
+  strip.hidden = !room || (!run && !sending && !accepted);
+  if (strip.hidden) return;
+  const tasks = run ? runTasks(run, room.tasks) : [];
+  const model = runStrip({ run, tasks, agents: agentIds, workspace: room.workspace, accepted, writing: isWriting });
+  // 하는 일을 적은 글이 이미 말하는 상태는 그림만 보입니다.
+  showState($('run-live-state'), model.state, { size: 16, quiet: ['running', 'queued'].includes(model.state) });
+  const count = $('run-live-count');
+  statusText(count, model.count);
+  count.hidden = !model.count;
+  const title = $('run-live-stage');
+  statusText(title, model.title);
+  title.title = model.title;
+  const time = $('run-live-elapsed');
+  time.dataset.age = model.count ? 'run' : 'since';
+  time.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
+  renderDoings($('run-live-agents'), model);
+  renderRunRail($('run-live-rail'), tasks);
+  renderProgressTimes();
 }
 
-// 긴 계획은 실제 단계 수만큼 표시합니다. 클릭하면 같은 계획의 전체 목록을 엽니다.
-function renderWorkflowRail(host, plan) {
-  const sig = JSON.stringify(plan.steps.map(({ task, state }) => [task.id, task.title, state]));
-  if (host.dataset.signature === sig) return;
-  host.dataset.signature = sig;
-  const view = host.querySelector('.workflow-rail') || button('workflow-rail', '', showCurrentPlan);
+function isWriting(agent) {
+  const { messageId, taskId } = room.run.progress?.[agent] || {};
+  if (!messageId) return false;
+  return isUnreadableYet((taskById(taskId)?.messages || room.messages).findLast(item => item.id === messageId));
+}
+
+function renderDoings(list, { note, doings }) {
+  const signature = JSON.stringify([note, doings]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...(note ? [node('li', 'run-doing', note)] : doings.map(({ agent, text, file, at, tone }) => {
+    const row = node('li', 'run-doing');
+    if (tone) row.dataset.tone = tone;
+    row.append(node('span', 'run-doing-agent', people[agent]?.name || agent));
+    if (text) row.append(node('span', '', text));
+    if (file) row.append(pathNode(file, 'run-doing-file'));
+    // 여럿이 일하면 자리가 모자라므로, 마지막 활동이 언제였는지는 응답이 끊겼을 때만 적습니다.
+    if (tone || doings.length === 1) {
+      const age = node('span', 'run-doing-age');
+      age.dataset.age = { attention: 'delayed', danger: 'stalled' }[tone] || 'ago';
+      age.dataset.timestamp = at || '';
+      row.append(age);
+    }
+    return row;
+  })));
+}
+
+// 작업이 둘 이상이면 작업마다 한 칸인 막대를 두고, 누르면 작업 패널을 엽니다.
+function renderRunRail(host, tasks) {
+  host.hidden = tasks.length < 2;
+  if (host.hidden) return;
+  const { steps, done, total, issues } = workflowProgress(tasks);
+  const signature = JSON.stringify(steps.map(({ task, state }) => [task.id, task.title, state]));
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
   const track = node('span', 'workflow-track');
   track.setAttribute('aria-hidden', 'true');
-  for (const { task, number, state } of plan.steps) {
+  for (const { task, number, state } of steps) {
     const segment = node('span', 'workflow-segment is-' + state);
-    const label = state === 'waiting' ? '선행 단계 대기' : state === 'ready' ? '재개 가능' : taskStates[state];
-    segment.title = number + '단계 · ' + task.title + ' · ' + label;
+    segment.title = number + '번째 작업 · ' + task.title + ' · ' + ({ waiting: '앞 작업을 기다림', ready: '이어갈 수 있음' }[state] || taskStates[state]);
     track.append(segment);
   }
-  const label = plan.issues.length ? '확인 필요 ' + plan.issues.length + '개 · 계획 보기' : '계획 보기';
+  const label = tasks[0].workflowId ? '계획 보기' : '작업 보기';
+  const view = host.querySelector('.workflow-rail') || button('workflow-rail', '', showRunTasks);
   view.replaceChildren(track, node('span', 'workflow-link', label + ' ›'));
-  view.setAttribute('aria-label', plan.done + '/' + plan.total + '단계 완료 · ' + label);
+  view.setAttribute('aria-label', '작업 ' + total + '개 중 ' + done + '개 완료' + (issues.length ? ', 확인 필요 ' + issues.length + '개' : '') + ' · ' + label);
   if (view.parentNode !== host) host.replaceChildren(view);
 }
 
-function renderLiveProgress() {
-  const panel = $('room-progress');
-  const list = $('run-live-agents');
-  const railHost = $('run-live-rail');
-  const run = running() ? room.run : undefined;
-  const accepted = awaitingRun();
-  // 끝난 뒤의 검토 결과는 실행 카드가 보입니다.
-  renderReviewProgress($('review-progress'), run);
-  panel.hidden = !room || (!run && !sending && !accepted);
-  if (panel.hidden) {
-    if (railHost) railHost.hidden = true;
-    return;
-  }
-  const monitor = $('run-health');
-  const healthSignals = executionHealth(run);
-  monitor.hidden = !healthSignals.length;
-  const signatureHealth = JSON.stringify(healthSignals);
-  if (monitor.dataset.signature !== signatureHealth) {
-    monitor.dataset.signature = signatureHealth;
-    monitor.replaceChildren(...healthSignals.map(({ agent, state, label, at, hint }) => {
-      const chip = node('span', 'run-health-chip');
-      chip.dataset.state = state;
-      chip.title = hint;
-      chip.append(node('strong', '', people[agent]?.name || agent), node('span', '', label));
-      if (at && ['approval', 'stalled', 'delayed'].includes(state)) {
-        const age = node('span', 'run-health-age');
-        age.dataset.age = state === 'approval' ? 'queued' : 'signal';
-        age.dataset.timestamp = at;
-        chip.append(age);
-      }
-      return chip;
-    }));
-  }
-  const duration = $('run-live-elapsed');
-  duration.dataset.age = 'run';
-  duration.dataset.timestamp = run?.startedAt || (accepted ? acceptedRun.at : '');
-  // 순차 계획에서는 현재 단계만 펼치고 전체 단계 수와 완료 수는 진행 막대에 표시합니다.
-  const tasks = run ? runTasks(run, room.tasks) : [];
-  const plan = run?.workflowId && tasks.length ? workflowProgress(tasks) : null;
-  if (railHost) {
-    railHost.hidden = false;
-    if (plan) renderWorkflowRail(railHost, plan);
-    else renderGenerationRail(railHost, { run, tasks, active: Boolean(run || sending || accepted) });
-  }
-  const count = $('run-live-count');
-  const stage = plan?.current && run.status === 'running' && run.stage?.startsWith('단계 진행 중')
-    ? plan.current.number + '단계 진행 중' : liveStageText(run?.stage);
-  statusText($('run-live-stage'), stage || (accepted ? '요청 접수 · 실행 상태 확인 중' : '요청 보내는 중'));
-  statusText(count, plan ? plan.done + '/' + plan.total + '단계 완료' : taskCount(tasks));
-  count.hidden = !count.textContent;
-  const nextIndex = tasks.findIndex(task => task.status === 'queued');
-  const visibleTasks = plan ? plan.executing.map(step => step.task) : tasks;
-  const taskRows = visibleTasks.map((task, index) => {
-    const progress = taskProgress(task);
-    return { id: task.agent, task, progress, row: taskRow({ task, order: index + 1, next: index === nextIndex, progress, duration: plan ? '' : taskDuration(task, run) }) };
-  });
-  const shown = visibleTaskRows(taskRows.map(item => item.row.state));
-  // 과제와 상관없는 활동(진행자 판단·결과 정리·논의 답변)은 참여자 줄로 둡니다. 과제가 있으면 끝났거나 대기 중인 참여자 줄은 뺍니다.
-  const taskIds = new Set(tasks.map(task => task.id));
-  const agentRows = run ? agentIds.flatMap(id => {
-    const activity = activityFor(id);
-    if (!activity) return [];
-    if (tasks.length && (taskIds.has(run.progress?.[id]?.taskId) || finishedActivity.has(activity.kind) || activity.kind === 'queued')) return [];
-    return [{ id, activity }];
-  }) : [];
-  const rows = [...shown.indexes.map(index => taskRows[index]), ...agentRows];
-  // 620px 이하: 보이는 줄 가운데 가장 최근 활동 시각을 머리줄 '· 활동 0초 전'으로 보입니다.
-  const signals = rows.map(item => item.task ? item.row.signal && item.progress?.updatedAt
-    : !finishedActivity.has(item.activity.kind) && item.activity.kind !== 'queued' && item.activity.updatedAt).filter(Boolean);
-  const latest = signals.reduce((last, at) => Date.parse(at) > Date.parse(last || 0) ? at : last, '');
-  const signal = $('run-live-signal');
-  signal.hidden = !narrowScreen.matches || !latest;
-  signal.dataset.age = 'signal-head';
-  signal.dataset.timestamp = signal.hidden ? '' : latest;
-  const signature = JSON.stringify([rows.map(item => [item.id, item.task?.id, item.row, item.progress?.updatedAt, item.activity]), shown.hidden, narrowScreen.matches]);
-  if (list.dataset.signature !== signature) {
-    list.dataset.signature = signature;
-    const items = rows.map(item => item.task ? taskLiveRow(item) : agentLiveRow(item.id, item.activity));
-    if (shown.hidden) items.push(node('li', 'run-live-agent run-live-more', '외 ' + shown.hidden + '개는 작업 탭에서 확인할 수 있습니다'));
-    list.replaceChildren(...items);
-  }
-  renderProgressTimes();
-}
-
-// 마지막 활동 시각('마지막 활동 3초 전')은 넓은 화면에서 줄 오른쪽 칸입니다. 620px 이하에서는 줄에 두지 않고
-// 머리줄 오른쪽 '전체 23초 · 활동 0초 전'으로 올려, 줄 전체 폭을 지금 하는 일에 줍니다(renderLiveProgress).
-function placeAge(row, age) {
-  if (!narrowScreen.matches) row.append(age);
-}
-
-function agentLiveRow(id, activity) {
-  const row = node('li', 'run-live-agent' + (finishedActivity.has(activity.kind) || activity.kind === 'queued' ? '' : ' is-running'));
-  const status = node('span', 'run-live-activity');
-  const doing = node('span', 'run-live-doing');
-  const phase = activityPhases[activity.phase];
-  if (phase) doing.append(node('span', 'run-live-phase', phase + ' · '));
-  const parts = activityParts(activity) || { label: activity.label, target: null, after: '' };
-  appendActivity(doing, parts);
-  status.append(doing);
-  const age = node('span', 'run-live-age');
-  setActivityAge(age, activity);
-  row.title = people[id].name + ' · ' + (phase ? phase + ' · ' : '') + activityText(parts) + (parts.target ? '\n' + parts.target.title : '');
-  row.append(node('span', 'run-live-agent-name', people[id].name), status);
-  placeAge(row, age);
-  return row;
-}
-
-function taskLiveRow({ id, task, progress, row: data }) {
-  const row = node('li', 'run-live-agent is-task is-' + data.state);
-  const status = node('span', 'run-live-activity');
-  const title = node('span', 'run-live-title', data.title);
-  const doing = node('span', 'run-live-doing');
-  if (data.activity) appendActivity(doing, data.activity);
-  else doing.append(data.status);
-  status.append(title, node('span', 'run-live-phase', ' · '), doing);
-  const age = node('span', 'run-live-age');
-  if (data.signal) setActivityAge(age, progress);
-  else age.hidden = true;
-  const now = data.activity ? activityText(data.activity) : data.status;
-  row.title = [people[id].name, data.title, now].filter(Boolean).join(' · ') + (data.activity?.target ? '\n' + data.activity.target.title : '');
-  row.dataset.taskId = task.id;
-  row.append(node('span', 'run-live-agent-name', people[id].name), status);
-  placeAge(row, age);
-  return row;
-}
-
-// 대화의 진행 중 과제 카드입니다. 진행자가 과제를 나누면 과제마다 대화 맨 아래에 카드가 생기고,
-// 과제가 끝나 결과 메시지가 올라오면 카드는 사라지고 그 자리에 결과 메시지가 옵니다(같은 내용을 두 번 보이지 않습니다).
-// 실행이 끝났는데 시작하지 못한 과제는 '시작 전 중단' 카드로 남습니다. 모두 room 데이터에서 다시 그리므로 새로고침해도 같습니다.
-function liveTaskNode(task) {
-  const article = node('article', 'message live-task ' + task.agent);
-  article.dataset.taskId = task.id;
-  const content = node('div', 'message-content');
-  const head = node('div', 'message-head');
-  head.append(
-    node('strong', 'message-author', assignedName(task)),
-    node('span', 'message-role live-task-order'),
-    node('span', 'message-activity live-task-state'),
-    node('span', 'message-time live-task-age'),
-  );
-  // 코덱이 컴퓨터 사용으로 하는 과제는 결과 메시지와 같은 자리에 '컴퓨터 사용'을 둡니다(과제를 만들 때 정해져 바뀌지 않습니다).
-  if (task.computerUse) head.append(node('span', 'message-route', '컴퓨터 사용'));
-  const label = node('p', 'message-task-label', task.title);
-  label.title = task.title;
-  const box = node('div', 'live-task-box');
-  const trace = node('ul', 'trace-list live-task-trace');
-  trace.setAttribute('aria-label', '최근 활동');
-  // 쓰는 중인 글: '지금까지 쓴 글' 머리말 뒤에 글의 끝부분(지금 쓰는 곳)을 넓은 화면 1줄, 620px 이하 2줄에 맞춰 보입니다.
-  const preview = node('p', 'live-task-preview');
-  preview.append(node('span', 'live-task-writing'), ' ', node('span', 'live-task-preview-text'));
-  box.append(trace, preview);
-  const link = button('message-task quiet-button', '스플릿 보기', () => openTaskSplit(task.id));
-  link.setAttribute('aria-label', task.title + ' 작업 대화 보기');
-  content.append(head, label, box, link);
-  article.append(avatar(task.agent), content);
-  return article;
-}
-
-function renderLiveTasks(follow = false) {
-  const area = $('live-tasks');
-  const scroll = $('scroll');
-  const before = area.offsetHeight;
-  const run = room?.run;
-  const live = running();
-  const tasks = run ? runTasks(run, room.tasks) : [];
-  const nextIndex = live ? tasks.findIndex(task => task.status === 'queued') : -1;
-  const cards = tasks.map((task, index) => {
-    // 대기 단계는 계획에서 확인합니다. 재시도 때 건너뛴 완료 단계도 새 메시지처럼 반복하지 않습니다.
-    if (run.workflowId && task.status !== 'running') return null;
-    const entry = taskTurn(task, run);
-    const card = taskCard({
-      task, order: index + 1, total: tasks.length, next: index === nextIndex, live, progress: live ? taskProgress(task) : undefined,
-      entry, resulted: Boolean(taskResult(task, run)),
-    });
-    return card && { task, card, entry };
-  }).filter(Boolean);
-  const cached = new Map([...area.children].map(child => [child.dataset.taskId, child]));
-  // 미리보기 폭을 재려면 칸이 화면에 있어야 하므로 먼저 보입니다.
-  area.hidden = !cards.length;
-  let previous = null;
-  for (const { task, card, entry } of cards) {
-    const item = cached.get(task.id) || liveTaskNode(task);
-    cached.delete(task.id);
-    const expected = previous ? previous.nextSibling : area.firstChild;
-    if (expected !== item) area.insertBefore(item, expected);
-    previous = item;
-    renderAgentPlan(item.querySelector('.live-task-box'), task.agentPlan);
-    const signature = JSON.stringify([card, entry?.at]);
-    if (item.dataset.signature === signature) continue;
-    item.dataset.signature = signature;
-    item.classList.toggle('is-active', card.active);
-    // 620px 이하에서 대기 카드는 머리 줄 한 줄(담당 · 과제 n/3 · 대기 · 차례)만 보입니다(제목은 화면 읽기 프로그램용으로 남깁니다).
-    item.classList.toggle('is-queued', card.state === 'queued');
-    const order = item.querySelector('.live-task-order');
-    statusText(order, card.order ? '작업 ' + card.order : '');
-    order.hidden = !card.order;
-    const state = item.querySelector('.live-task-state');
-    statusText(state, card.badge);
-    state.classList.toggle('is-idle', !card.active);
-    // 대기는 속 빈 원, 완료는 체크, 실패는 × 위험 색, 중단은 네모입니다(진행 중은 기존 점).
-    if (card.active) delete state.dataset.state;
-    else state.dataset.state = card.state;
-    const age = item.querySelector('.live-task-age');
-    // 카드의 시간은 이 과제를 시작한 뒤 흐른 시간('7초째')입니다. 상태 상자 머리줄의 '경과'(요청 전체)와 이름을 나눕니다.
-    age.hidden = !card.active || !entry?.at;
-    age.dataset.age = 'task';
-    age.dataset.timestamp = age.hidden ? '' : entry.at;
-    const trace = item.querySelector('.live-task-trace');
-    trace.hidden = !card.trace.length;
-    trace.replaceChildren(...card.trace.map(line => {
-      const li = node('li', 'trace-item');
-      const dot = node('span', 'trace-dot');
-      dot.setAttribute('aria-hidden', 'true');
-      li.append(dot, node('span', 'trace-label', line.label));
-      if (line.target) {
-        const detail = node('span', 'trace-detail', line.target.text);
-        detail.title = line.target.title;
-        li.append(detail);
-      }
-      const at = Date.parse(line.at);
-      if (Number.isFinite(at)) li.title = clock.format(new Date(at));
-      return li;
-    }));
-    const preview = item.querySelector('.live-task-preview');
-    // 머리말은 상태가 아니라 이름입니다(상태 낱말은 카드에 배지 하나뿐).
-    statusText(preview.querySelector('.live-task-writing'), card.active ? '지금까지 쓴 글' : '멈추기 전까지 쓴 글');
-    preview.dataset.text = card.preview;
-    preview.hidden = !card.preview;
-    item.querySelector('.live-task-box').hidden = trace.hidden && preview.hidden;
-    item.querySelector('.message-task').hidden = !card.openable;
-  }
-  for (const [, item] of cached) item.remove();
-  fitPreviews();
-  renderProgressTimes();
-  // 맨 아래를 따라가던 중이면 카드 높이가 바뀐 만큼 다시 맨 아래로 갑니다. 위로 올려 읽던 중이면 그대로 둡니다
-  // (카드는 대화 맨 아래에만 있으므로 읽던 자리 위쪽 내용은 바뀌지 않습니다).
-  if (follow && area.offsetHeight !== before) scroll.scrollTop = scroll.scrollHeight;
-}
-
 setInterval(renderProgressTimes, 1000);
-
-// 미리보기를 칸 폭에 맞춥니다: 넓은 화면 1줄, 620px 이하 2줄. 넘치면 앞을 단어 경계에서 자르고 '…'를 붙입니다(layout-rules.js fitTail).
-// 줄 수는 꼬리표와 글 조각의 줄 상자 위치(getClientRects)로 셉니다. 같은 글·같은 폭이면 다시 재지 않습니다.
-function fitPreview(preview) {
-  const text = preview.dataset.text || '';
-  const span = preview.querySelector('.live-task-preview-text');
-  const tag = preview.querySelector('.live-task-writing');
-  const lines = narrowScreen.matches ? 2 : 1;
-  const width = preview.clientWidth;
-  const key = width + ':' + lines + ':' + text;
-  if (preview.hidden || !width || preview.dataset.fitted === key) return;
-  const lineCount = () => new Set([...tag.getClientRects(), ...span.getClientRects()].map(rect => Math.round(rect.bottom))).size;
-  const shown = fitTail(text, candidate => {
-    span.textContent = candidate;
-    return lineCount() <= lines;
-  });
-  span.textContent = shown;
-  preview.title = shown === text ? '' : text;
-  preview.dataset.fitted = key;
-}
-
-function fitPreviews() {
-  for (const preview of document.querySelectorAll('#live-tasks .live-task-preview')) fitPreview(preview);
-}
-
-new ResizeObserver(fitPreviews).observe($('live-tasks'));
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
 function renderTaskRecovery(prefix, task) {
@@ -3354,9 +3129,9 @@ function renderSplitTask(force = false, live = false) {
   $('split-task-stop').disabled = room.run?.status === 'stopping';
   const activity = thisTaskRunning ? activityFor(task.agent, task.id) : undefined;
   statusText($('split-task-status'), running()
-    ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
-    : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
-    : sending ? '요청 보내는 중' : '');
+    ? thisTaskRunning ? activity?.label || runStageText(room.run) : '이 세션의 실행이 끝나면 보낼 수 있습니다.'
+    : awaitingRun() && acceptedRun.taskId === task.id ? '실행을 시작하는 중'
+    : sending ? '요청을 보내는 중' : '');
   setActivityAge($('split-task-age'), activity);
   const pane = $('split-task-messages');
   if (live && patchLiveFeed(pane, pane, task.id)) return;
@@ -3410,9 +3185,9 @@ function renderTask(force = false, live = false) {
   $('task-stop').disabled = room.run?.status === 'stopping';
   const activity = thisTaskRunning ? activityFor(task.agent, task.id) : undefined;
   statusText($('task-send-status'), running()
-    ? thisTaskRunning ? activity?.label || room.run.stage : '이 방의 실행이 끝나면 보낼 수 있습니다.'
-    : awaitingRun() && acceptedRun.taskId === task.id ? '요청 접수 · 실행 상태 확인 중'
-    : sending ? '요청 보내는 중'
+    ? thisTaskRunning ? activity?.label || runStageText(room.run) : '이 세션의 실행이 끝나면 보낼 수 있습니다.'
+    : awaitingRun() && acceptedRun.taskId === task.id ? '실행을 시작하는 중'
+    : sending ? '요청을 보내는 중'
     : computer ? '전용 브라우저 켜짐 — 끌 때까지 에이전트 전용 Chrome 창(독립 마우스)을 사용합니다.' : '');
   setActivityAge($('task-live-age'), activity);
   renderProgressTimes();
@@ -3429,7 +3204,7 @@ function renderTask(force = false, live = false) {
   }
 }
 
-// 같은 과제의 초안이 세 입력창에 공유되므로 읽기 전용 선택도 같은 범위에 유지합니다.
+// 같은 작업의 초안이 세 입력창에 공유되므로 읽기 전용 선택도 같은 범위에 유지합니다.
 const readOnlyTasks = new Map();
 const taskReadOnlyKey = id => 'quorum:task-readonly:' + draftScope(room.id, id);
 function readOnlyTask(id) {
@@ -3606,7 +3381,6 @@ function renderComposer() {
   renderPermissionMenuExtras();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
-  const stage = room?.run?.stage;
   const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   const plan = room?.plan?.status === 'pending';
   const status = uploadingAttachment && !busy ? { text: '파일 업로드 중…' }
@@ -3617,9 +3391,9 @@ function renderComposer() {
   const state = composerError || busy || uploadingAttachment || !status.text ? '' : currentStateKey();
   line.classList.toggle('has-state', Boolean(state));
   renderStatusParts(line, composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }], state);
-  renderLiveProgress();
+  renderRunStrip();
   // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
-  const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage });
+  const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage: runStageText(room?.run) });
   if (document.title !== title) document.title = title;
 }
 
@@ -3642,7 +3416,7 @@ function syncPlanBanner() {
   }
   banner.hidden = inlineVisible;
   if (!inlineVisible) {
-    $('plan-banner-detail').textContent = '하위 작업 ' + plan.tasks.length + '개가 대화 아래에서 실행 대기 중입니다.';
+    $('plan-banner-detail').textContent = '작업 ' + plan.tasks.length + '개가 대화 아래에서 확인을 기다립니다.';
   }
 }
 
@@ -3726,7 +3500,7 @@ function inlinePlanExecutionMeta(plan) {
 
   const hint = parallelAny
     ? '서로 기다리지 않는 작업은 함께 진행하고, 나머지는 앞 작업이 끝난 뒤 이어집니다.'
-    : (room?.demo ? '실행할 항목을 선택하고 바로 실행해 보세요.' : '아래 하위 작업을 확인하고 실행할 항목을 고르세요.');
+    : (room?.demo ? '실행할 항목을 선택하고 바로 실행해 보세요.' : '아래 작업을 확인하고 실행할 항목을 고르세요.');
   return { byId, hint };
 }
 
@@ -3767,7 +3541,7 @@ function rebuildInlinePlanTasks(plan) {
   const list = $('inline-plan-tasks');
   if (!list || !plan) return;
   const countEl = $('inline-plan-count');
-  if (countEl) countEl.textContent = (plan.transfer ? '가져온 계획 · 지시 확인 필요 · ' : '') + '하위 작업 ' + plan.tasks.length + '개';
+  if (countEl) countEl.textContent = (plan.transfer ? '가져온 계획 · 지시 확인 필요 · ' : '') + '작업 ' + plan.tasks.length + '개';
   list.replaceChildren(...(plan.tasks || []).map((task, idx) => {
     const item = node('li', 'inline-plan-item');
     item.dataset.planTask = task.id;
@@ -3966,7 +3740,7 @@ function showPlan() {
   planViewId = plan.id;
   $('plan-workspace').textContent = room.demo ? '협업 예시 · 데모' : room.workspace;
   $('plan-hint').textContent = plan.transfer
-    ? '인수인계에서 만든 초안입니다. 각 지시와 담당자를 확인하세요. 실행하면 현재 프로젝트 파일을 수정할 수 있습니다.'
+    ? '인수인계에서 만든 초안입니다. 각 지시와 맡은 에이전트를 확인하세요. 실행하면 현재 프로젝트 파일을 수정할 수 있습니다.'
     : room.demo
     ? '실행할 항목을 선택하고 필요한 지시를 다듬어 보세요.'
     : '선택한 작업은 승인한 지시로 프로젝트 파일을 수정할 수 있습니다.';
@@ -4124,7 +3898,7 @@ function pathCode(path) {
   return pathNode(path);
 }
 
-// 실행 상세의 하위 작업 목록은 '하위 작업 N개 · 완료 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
+// 실행 상세의 작업 목록은 '작업 N개 · 완료 N · 확인 필요 N' 한 줄로 접어 두고 펼쳐 봅니다(C).
 // 다시 그려도 펼친 상태는 그대로 둡니다(목록 자리 id와 실행 id로 기억합니다).
 const runTasksOpen = new Set();
 
@@ -4511,21 +4285,27 @@ function roomFeedEntries() {
     const after = entries.findLastIndex(m => m.at <= item.at);
     entries.splice(after + 1,0,item);
   }
-  if (!running() || room.run.taskIds?.length !== 1) return entries;
-  const task = taskById(room.run.taskIds[0]);
-  const reply = task?.messages.at(-1);
-  const request = task?.messages.at(-2);
-  if (!reply?.pending || request?.author !== 'user') return entries;
-  // 공용 대화에도 같은 답변을 보내는 호스트라면 그 메시지만 갱신합니다.
-  if (entries.findLast(item => item.id === reply.id) || !entries.findLast(item => item.id === request.id)) return entries;
-  // 대화에 함께 보이는 과제 답변도 원본에 도착하는 실시간 변경을 읽습니다.
-  return [...entries, {
-    ...reply, taskId: task.id,
-    get text() { return reply.text; },
-    get trace() { return reply.trace; },
-  }];
+  const replies = taskReplies(entries);
+  return replies.length ? [...entries, ...replies] : entries;
 }
-
+// 작업의 답을 작업 대화에만 쌓는 호스트에서도 공용 대화에 작업마다 답이 하나 보이게 합니다: 쓰는 중인 답과, 결과를 남기지 못하고 멈춘 답입니다.
+// 있던 작업에 이어서 지시한 실행은 그 지시가 공용 대화에 있을 때만 여기에 둡니다.
+function taskReplies(entries) {
+  const run = room.run;
+  if (!run?.taskIds?.length) return [];
+  const live = running();
+  const created = new Set(runTasks(run, room.tasks));
+  const shown = id => entries.findLast(item => item.id === id);
+  return run.taskIds.flatMap(id => {
+    const task = taskById(id);
+    const reply = task && taskTurn(task, run);
+    if (!reply || (live ? !reply.pending : !reply.text) || shown(reply.id) || taskResult(task, run)) return [];
+    const asked = task.messages.findLast(item => item.author === 'user');
+    if (!created.has(task) && !(asked && shown(asked.id))) return [];
+    // 원본에 도착하는 실시간 변경을 그대로 읽습니다.
+    return [{ ...reply, taskId: id, get text() { return reply.text; }, get trace() { return reply.trace; } }];
+  });
+}
 function renderFullAccessToggle() {
   const btn = $('composer-full-access');
   const label = $('composer-full-access-label');
@@ -4631,11 +4411,9 @@ function renderPermissionMenuExtras() {
 // 상단 바의 제목 옆에 세션 상태를 사이드바와 같은 그림과 말로 둡니다.
 function renderRoomState() {
   const slot = $('room-state');
-  const key = currentStateKey();
+  const key = running() ? 'idle' : currentStateKey();
   slot.hidden = key === 'idle';
-  if (slot.dataset.state === key) return;
-  slot.dataset.state = key;
-  slot.replaceChildren(createStateMark(key));
+  if (!slot.hidden) showState(slot, key);
 }
 
 function render(force = false) {
@@ -4677,7 +4455,6 @@ function render(force = false) {
   renderFeed($('messages'), entries, scroll, follow, undefined, true, undefined, runCardModels());
   renderRoomDiffRail();
   syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages'));
-  renderLiveTasks(follow);
   renderPlan(follow);
   if ($('run-dialog').open) renderRunTaskStates();
   renderTask();
@@ -4790,11 +4567,9 @@ function scheduleLiveRender(full = false, immediate = false) {
       return;
     }
     const scroll = $('scroll');
-    const follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     const feed = $('messages');
     if (!patchLiveFeed(feed, scroll)) renderFeed(feed, roomFeedEntries(), scroll, false, undefined, true, undefined, runCardModels());
-    renderLiveTasks(follow);
-    renderLiveProgress();
+    renderRunStrip();
     renderMembers();
     renderTask(false, true);
   }, immediate ? 0 : Math.max(0, 200 - (performance.now() - liveRenderAt)));
@@ -5141,7 +4916,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
   } catch (error) {
     if (!current()) return false;
     if (fromSearch) {
-      searchUi.setRunSearchStatus(error.status === 404 ? '이 실행의 채팅방을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
+      searchUi.setRunSearchStatus(error.status === 404 ? '이 실행의 세션을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
     } else {
       composerError = error.message;
       renderComposer();

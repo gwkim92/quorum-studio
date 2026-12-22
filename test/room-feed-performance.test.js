@@ -6,6 +6,7 @@ import * as groups from '../public/feed-groups.js';
 import * as format from '../public/ui-format.js';
 import * as cards from '../public/run-card.js';
 import * as states from '../public/run-state.js';
+import * as rules from '../public/layout-rules.js';
 
 // Exercise the actual feed and SSE handlers without booting the server or connecting providers.
 // Stand in for the browser only at the DOM, Markdown, unrelated panels and timer boundaries.
@@ -70,22 +71,23 @@ function fixture(room) {
   const feed = node();
   const noop = () => {};
   const context = {
-    ...groups, ...format, ...cards, ...states, room, node, button: noop, messageNode: () => node('article', 'message'),
+    ...groups, ...format, ...cards, ...states, ...rules, room, node, button: noop, messageNode: () => node('article', 'message'),
     createRunCards: () => ({ render: () => node('section', 'run-card') }), createFilePicker: () => noop, openModal: noop,
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
     composerExtras: {}, modelText: model => model.id,
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },
     sending: false, acceptedRun: null, agentIds: ['codex', 'claude'], people: {},
     renderMarkdown: (body, value) => { body.textContent = value; },
-    renderLiveTasks: noop, renderLiveProgress: noop, renderMembers: noop, renderTask: noop,
-    renderDirectWorkDraft: noop, renderRoomModels: noop, taskResultBadge: () => null,
+    renderRunStrip: noop, renderMembers: noop, renderTask: noop,
+    renderDirectWorkDraft: noop, renderRoomModels: noop, createStateMark: (key, { text }) => ({ textContent: text || key }),
   };
   runInNewContext([
     code('function statusText(', 'function renderStatusParts('),
+    code('// 상태 그림과 말을 한자리에', 'const route ='),
     code('const running =', 'const preflight ='),
     code('function dayKey(', 'function fillAnswer('),
     code('const opinionOpen =', 'const hasSharedSession ='),
-    code('function activityFor(', 'function setActivityAge('),
+    code('// 이번 실행에서 작업을 맡은', '// 지금 실행이 하는 일을'),
     code('function roomFeedEntries(', 'function renderFullAccessToggle('),
     code('const streamingMessages =', 'function handleServerVersion('),
   ].join('\n'), context);
@@ -196,7 +198,7 @@ test('stream bursts keep history untouched and update text, copy data, activity 
   assert.ok(ui.lookups() < 12, 'only the pending reply needs DOM queries');
   assert.equal(body(reply).textContent, 'token 39');
   assert.equal(body(reply).dataset.copy, 'token 39');
-  assert.equal(reply.querySelector('.message-activity').textContent, 'writing');
+  assert.deepEqual(reply.querySelector('.message-activity').children.map(mark => mark.textContent), ['running'], '하는 일은 입력창 위 표시줄만 말한다');
   assert.equal(reply.querySelector('.message-trace').querySelector('.trace-list').children.length, 2);
   assert.equal(ui.feed.scrollTop, ui.feed.scrollHeight);
   ui.feed.scrollTop = 40;
@@ -226,7 +228,7 @@ test('a task stream updates the room mirror and its own pane with channel-local 
   const room = sample([request]);
   room.run.taskIds = ['t'];
   const messages = [request, pending('reply')];
-  room.tasks.push({ id: 't', messages });
+  room.tasks.push({ id: 't', agent: 'codex', messages });
   const ui = fixture(room);
   const pane = ui.node();
   ui.context.renderFeed(pane, messages, pane, false, undefined, false, 't');
@@ -248,7 +250,7 @@ test('a reply already streamed in both channels appears once and is removed by t
   const reply = { ...pending('room-0-stream'), taskId: 't' };
   const room = sample([request, reply]);
   room.run.taskIds = ['t'];
-  room.tasks.push({ id: 't', messages: structuredClone(room.messages) });
+  room.tasks.push({ id: 't', agent: 'codex', messages: structuredClone(room.messages) });
   const ui = fixture(room);
   const pane = ui.node();
   ui.context.renderFeed(pane, room.tasks[0].messages, pane, false, undefined, false, 't');

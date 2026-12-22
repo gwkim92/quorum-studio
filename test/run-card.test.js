@@ -243,5 +243,10 @@ test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드
   const held = replyTrouble({ author: 'claude', text: '빌드를 실행해야 합니다.', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' });
   assert.deepEqual(held, { state: 'blocked', body: '빌드를 실행해야 합니다.', title: RUN_CAUSES.permission_tests.title });
   assert.equal(replyTrouble({ author: 'claude', text: '마쳤습니다.' }), null);
+  // 형식대로 쓰다가 끊긴 답은 글로 보이지 않고, 끝까지 쓴 JSON 답은 그대로 둔다.
+  const cut = text => replyTrouble({ author: 'codex', text: text + '\n\n요청을 중단했습니다.', interrupted: true, failure: { kind: 'stopped' } }).body;
+  assert.equal(cut('{"status":"done","message":"고쳤'), '');
+  assert.equal(cut('{"name":"할인"}'), '{"name":"할인"}');
+  assert.equal(cut('고쳤'), '고쳤');
   assert.equal(replyTrouble({ author: 'claude', text: '', pending: true, failure: { kind: 'timeout' } }), null);
 });

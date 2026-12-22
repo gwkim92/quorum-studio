@@ -199,7 +199,6 @@
           <div class="conversation-inner">
             <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
             <div id="messages" class="messages" aria-label="채팅 메시지"></div>
-            <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
             <section id="inline-plan" class="inline-plan" aria-labelledby="inline-plan-title" hidden>
               <div class="inline-plan-head">
                 <div class="inline-plan-heading">
@@ -235,16 +234,17 @@
         <button type="button" id="chat-jump-latest" class="chat-jump-latest" aria-label="최신 메시지로 이동" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
         <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
         <div id="room-project-mcp" class="mcp-permissions room-mcp-permissions project-mcp-approval" aria-live="polite" hidden></div>
-        <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
-          <div class="run-live-heading">
-            <strong id="run-live-stage" role="status"></strong>
-            <span id="run-live-count" class="run-live-count" hidden></span>
-            <span id="run-live-elapsed"></span>
-            <span id="run-live-signal" class="run-live-signal" hidden></span>
+        <section id="room-progress" class="run-strip" aria-label="요청 진행 상황" hidden>
+          <div class="run-strip-line">
+            <span id="run-live-state"></span>
+            <span id="run-live-count" class="run-strip-count" hidden></span>
+            <strong id="run-live-stage" class="run-strip-title" role="status"></strong>
+            <span id="run-live-elapsed" class="run-strip-time"></span>
           </div>
-          <div id="run-health" class="run-health" role="status" hidden></div>
-          <div id="run-live-rail" class="us-gen-rail-host" hidden></div>
-          <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
+          <div class="run-strip-line">
+            <ul id="run-live-agents" class="run-strip-doings" aria-label="에이전트별 활동"></ul>
+            <div id="run-live-rail" class="run-strip-rail" hidden></div>
+          </div>
         </section>
         <div id="review-progress" class="review-progress" hidden></div>
 

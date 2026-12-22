@@ -70,7 +70,7 @@ export function statusCountsText(counts, order = runStatusOrder, labels = runSta
   return keys.filter(key => counts?.[key]).map(key => `${labels[key] || key}\u00a0${counts[key]}`).join(' · ');
 }
 
-// 에이전트가 맡은 하위 작업의 결과를 "8건 (완료 6 · 오류 2)"처럼 합과 함께 적습니다.
+// 에이전트가 맡은 작업의 결과를 "8건 (완료 6 · 오류 2)"처럼 합과 함께 적습니다.
 // 맡은 작업 칸은 건수 한 줄과 상태별 내역 한 줄로 나눠, 옆 칸의 실행 수와 붙어 읽히지 않게 합니다.
 export function agentTasksParts(tasks) {
   const total = Object.values(tasks || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
@@ -462,7 +462,7 @@ export function createRunMetricsController({ container, api, node }) {
   function agentPart(metrics) {
     const list = metrics.byAgent || [];
     const section = tableSection('에이전트별', list.length
-      ? ['보류는 끝내지 못하고 멈춘 작업이며, 보류가 하나라도 있으면 그 실행은 일부 완료가 됩니다. 참여한 실행은 응답한 실행 수이고, 맡은 작업은 답변·논의만 한 실행을 빼고 하위 작업을 센 것입니다.']
+      ? ['보류는 끝내지 못하고 멈춘 작업이며, 보류가 하나라도 있으면 그 실행은 일부 완료가 됩니다. 참여한 실행은 응답한 실행 수이고, 맡은 작업은 답변·논의만 한 실행을 뺀 수입니다.']
       : []);
     if (!list.length) {
       section.append(node('p', 'field-hint', '참여 기록이 없습니다.'));

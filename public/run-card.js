@@ -53,8 +53,15 @@ export function replyTrouble(entry) {
   const cause = causeInfo(entry.failure) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
   const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : 'failed';
   const text = notice.replace(/\s*\([A-Z_]+\)\s*$/u, '');
-  return { state, body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
+  return { state, body: isCutReport(body) ? '' : body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
 }
+// 정해진 형식(JSON)으로 쓰다가 끊긴 답입니다. 읽을 수 있는 글이 아니므로 화면에 두지 않습니다.
+function isCutReport(text) {
+  if (!/^\s*\{\s*"[\w-]+"\s*:/u.test(text)) return false;
+  try { JSON.parse(text); return false; } catch { return true; }
+}
+// 쓰는 중이지만 아직 읽을 수 있는 글이 아닌 답입니다. 정해진 형식으로 쓰는 답은 끝나야 글이 됩니다.
+export const isUnreadableYet = entry => Boolean(entry?.pending) && (entry.text ? /^\s*\{/u.test(entry.text) : entry.composing === true);
 // 답은 왔지만 맡은 작업이 보류된 메시지입니다.
 export const heldReply = entry => Boolean(!entry.pending && !entry.failure && entry.taskStatus === 'blocked' && entry.blockedReason);
 

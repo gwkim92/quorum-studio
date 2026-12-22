@@ -80,9 +80,9 @@ test('5A: 아바타 아래 세로선은 메시지마다 긋지 않고, 펼친 �
   assert.match(rule(css, '.message-retries-list'), /border-inline-start: 2px solid var\(--line\);/);
 });
 
-test('5A: 메시지 안 글자 버튼(작업 카드 동작, 코드 복사)은 공용 조용한 버튼 클래스를 쓴다', () => {
-  assert.match(app, /button\('message-task task-pair quiet-button', '스플릿 보기'/);
-  assert.match(app, /button\('message-task task-pair quiet-button', '이어서 지시'/);
+test('5A: 메시지 안 글자 버튼(작업 동작, 코드 복사)은 공용 조용한 버튼 클래스를 쓴다', () => {
+  assert.match(app, /button\('message-task task-pair quiet-button', '작업 대화 열기'/);
+  assert.match(app, /button\('message-task task-pair task-continue quiet-button', '이어서 지시'/);
   assert.match(markdown, /copyButton\.className = 'code-copy quiet-button';/);
   const task = rule(css, '.message-task');
   assert.doesNotMatch(task, /background|padding|font-size|border-radius/, '모양은 .quiet-button이 정한다');
