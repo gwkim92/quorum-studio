@@ -1,0 +1,256 @@
+//! The change list. Every changed path appears by name, and one place decides
+//! what a commit takes by default and what the user has to pick.
+use super::{Result, Value, json};
+use crate::{
+    file_rule::{self, Reason},
+    refusal,
+};
+use std::path::Path;
+
+const LISTED: usize = 10_000;
+
+/// One row of `git status`.
+#[derive(Clone, Copy)]
+pub(super) struct Entry<'a> {
+    pub path: &'a str,
+    pub status: &'a str,
+    pub reason: Option<Reason>,
+}
+
+pub(super) fn entries(raw: &str) -> impl Iterator<Item = Entry<'_>> {
+    raw.split_terminator('\0').filter_map(|row| {
+        let (status, path) = (row.get(..2)?, row.get(3..)?);
+        Some(Entry {
+            path,
+            status,
+            reason: file_rule::reason(path, status != "??"),
+        })
+    })
+}
+
+impl Entry<'_> {
+    pub(super) fn untracked(&self) -> bool {
+        self.status == "??"
+    }
+
+    pub(super) fn deleted(&self) -> bool {
+        self.status.ends_with('D') || self.status == "D "
+    }
+
+    fn unmerged(&self) -> bool {
+        self.status.contains('U') || matches!(self.status, "AA" | "DD")
+    }
+
+    /// Look at the file itself. One with a second name elsewhere may show
+    /// content from outside of the project, and one that was only taken out
+    /// of the index would come back with a commit of its path.
+    pub(super) fn inspect(mut self, root: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = root.join(self.path).symlink_metadata() {
+            let linked = meta.is_file() && meta.nlink() != 1;
+            if self.ordinary() && (linked || self.deleted()) {
+                self.reason = Some(Reason::Special);
+            }
+        }
+        self
+    }
+
+    /// What a commit takes unless the user picks files.
+    pub(super) fn ordinary(&self) -> bool {
+        matches!(self.reason, None | Some(Reason::Automation))
+    }
+
+    fn row(&self) -> Value {
+        let other = self.untracked();
+        let mut row = json!({"path":self.path,"status":self.status.trim(),"after":self.status,
+            "before":"","staged":!other && !self.status.starts_with(' '),
+            "unstaged":!other && !self.status.ends_with(' '),"untracked":other});
+        if let Some(reason) = self.reason {
+            reason.mark(&mut row);
+        }
+        row
+    }
+}
+
+pub(super) fn summary<'a>(entries: impl Iterator<Item = Entry<'a>>) -> Value {
+    let (mut files, mut left_out) = (Vec::new(), Vec::new());
+    let mut entries = entries.peekable();
+    for entry in entries.by_ref().take(LISTED) {
+        if entry.ordinary() {
+            files.push(entry.row());
+        } else {
+            left_out.push(entry.row());
+        }
+    }
+    let paths = |key: &str| -> Vec<Value> {
+        let rows = files.iter().filter(|row| row[key] == true);
+        rows.map(|row| row["path"].clone()).collect()
+    };
+    let (staged, unstaged, untracked) = (paths("staged"), paths("unstaged"), paths("untracked"));
+    json!({"dirtyCount":files.len(),"changedCount":files.len(),"hasChanges":!files.is_empty(),
+        "stagedCount":staged.len(),"unstagedCount":unstaged.len(),"untrackedCount":untracked.len(),
+        "staged":staged,"unstaged":unstaged,"untracked":untracked,"files":files,
+        "skippedSensitive":left_out.len(),"groups":file_rule::groups(&left_out),"leftOut":left_out,
+        "truncated":entries.peek().is_some()})
+}
+
+/// The files of one commit, and those that stay out and why.
+pub(super) fn selection<'a>(
+    entries: Vec<Entry<'a>>,
+    body: &Value,
+) -> Result<(Vec<Entry<'a>>, Vec<Value>)> {
+    let Some(files) = body.get("files").filter(|files| !files.is_null()) else {
+        let (taken, rest): (Vec<_>, Vec<_>) = entries.into_iter().partition(Entry::ordinary);
+        return Ok((bounded(taken)?, rest.iter().map(Entry::row).collect()));
+    };
+    let files = files.as_array().ok_or("INVALID_INPUT")?;
+    let mut taken: Vec<Entry<'_>> = Vec::new();
+    for file in files.iter().take(LISTED) {
+        let path = file.as_str().ok_or("INVALID_INPUT")?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .ok_or_else(|| refusal::file("STALE_RUN", path))?;
+        if taken.iter().all(|other| other.path != path) {
+            taken.push(*entry);
+        }
+    }
+    let refuse = |code, unwanted: &dyn Fn(&Entry<'_>) -> bool| {
+        let rows: Vec<_> = taken
+            .iter()
+            .filter(|e| unwanted(e))
+            .map(Entry::row)
+            .collect();
+        if rows.is_empty() {
+            Ok(())
+        } else {
+            Err(refusal::files(code, rows))
+        }
+    };
+    refuse("COMMIT_UNSAFE", &|entry| {
+        matches!(entry.reason, Some(Reason::Special | Reason::Foreign))
+    })?;
+    if body["confirmSecret"] != true {
+        refuse("COMMIT_SECRET", &|entry| {
+            entry.reason == Some(Reason::Secret)
+        })?;
+    }
+    Ok((bounded(taken)?, Vec::new()))
+}
+
+fn bounded(taken: Vec<Entry<'_>>) -> Result<Vec<Entry<'_>>> {
+    if taken.is_empty() {
+        return Err("NO_CHANGES");
+    }
+    // An argument list has a limit, and so has a commit somebody can review.
+    if taken.len() > 512
+        || taken
+            .iter()
+            .map(|entry| entry.path.len() + 1)
+            .sum::<usize>()
+            > 90_000
+    {
+        return Err("TOO_LARGE");
+    }
+    if let Some(entry) = taken.iter().find(|entry| entry.unmerged()) {
+        return Err(refusal::file("GIT_UNMERGED", entry.path));
+    }
+    Ok(taken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW: &str = "M  .env\0 M a/b\0?? c\0MM d\0?? dist/app.js\0 M dist/kept.js\0?? .github/workflows/ci.yml\0 M .gitignore\0";
+
+    fn names(entries: &[Entry<'_>]) -> Vec<String> {
+        entries.iter().map(|entry| entry.path.to_owned()).collect()
+    }
+
+    fn paths(rows: &Value) -> Vec<&str> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.filter_map(|row| row["path"].as_str()).collect()
+    }
+
+    #[test]
+    fn every_changed_path_is_listed_by_name_with_its_reason() {
+        let view = summary(entries(RAW));
+        assert_eq!(
+            paths(&view["files"]),
+            [
+                "a/b",
+                "c",
+                "d",
+                "dist/kept.js",
+                ".github/workflows/ci.yml",
+                ".gitignore"
+            ]
+        );
+        assert_eq!(view["files"][4]["sensitive"], true);
+        assert_eq!(view["files"][4]["label"], "자동 실행 설정");
+        assert_eq!(paths(&view["leftOut"]), [".env", "dist/app.js"]);
+        assert_eq!(view["leftOut"][0]["hidden"], true);
+        assert!(view["leftOut"][1]["hidden"].is_null());
+        assert_eq!(
+            view["groups"],
+            json!([{"reason":"output","label":"빌드 결과","count":1},
+                {"reason":"secret","label":"비밀 파일","count":1}])
+        );
+        assert_eq!(view["skippedSensitive"], 2);
+        assert_eq!(view["dirtyCount"], 6);
+    }
+
+    #[test]
+    fn staged_unstaged_and_untracked_counts_are_independent() {
+        let view = summary(entries(
+            "MM src/test.rs\0 M a b\0?? c\0?? .env\0A  secret.key\0",
+        ));
+        assert_eq!(view["stagedCount"], 1);
+        assert_eq!(view["unstagedCount"], 2);
+        assert_eq!(view["untrackedCount"], 1);
+        assert_eq!(view["skippedSensitive"], 2);
+        assert_eq!(view["files"][1]["path"], "a b");
+    }
+
+    #[test]
+    fn a_commit_takes_ordinary_files_and_names_what_it_leaves_out() {
+        let all: Vec<_> = entries(RAW).collect();
+        let (taken, left_out) = selection(all.clone(), &json!({})).unwrap();
+        assert_eq!(names(&taken).len(), 6);
+        assert_eq!(paths(&json!(left_out)), [".env", "dist/app.js"]);
+        let (taken, left_out) =
+            selection(all.clone(), &json!({"files":["dist/app.js","d","d"]})).unwrap();
+        assert_eq!(names(&taken), ["dist/app.js", "d"]);
+        assert!(left_out.is_empty());
+        let secret = json!({"files":["d",".env"]});
+        assert_eq!(selection(all.clone(), &secret).err(), Some("COMMIT_SECRET"));
+        let confirmed = json!({"files":[".env"],"confirmSecret":true});
+        assert_eq!(
+            names(&selection(all.clone(), &confirmed).unwrap().0),
+            [".env"]
+        );
+        for files in [json!([]), json!(["a"]), json!(["*"]), json!("c")] {
+            assert!(selection(all.clone(), &json!({"files":files})).is_err());
+        }
+        let unmerged = entries("UU a\0 M b\0").collect();
+        assert_eq!(selection(unmerged, &json!({})).err(), Some("GIT_UNMERGED"));
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_outside_stays_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("outside"), "x").unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::hard_link(dir.path().join("outside"), root.join("a.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
+        let found: Vec<_> = entries("?? a.txt\0?? link\0")
+            .map(|entry| entry.inspect(&root))
+            .collect();
+        assert_eq!(found[0].reason, Some(Reason::Special));
+        assert!(found[1].ordinary());
+        let body = json!({"files":["a.txt"]});
+        assert_eq!(selection(found, &body).err(), Some("COMMIT_UNSAFE"));
+    }
+}

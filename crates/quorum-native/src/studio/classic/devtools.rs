@@ -2,6 +2,7 @@
 //! storage directory from the HTTP payload or an imported room's workspace.
 #[cfg(test)]
 mod agent_checks;
+mod changes;
 mod ci;
 mod code;
 mod diagnostics;

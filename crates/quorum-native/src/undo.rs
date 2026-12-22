@@ -210,6 +210,13 @@ pub(crate) fn read_text(project: &Path, path: &str, limit: u64) -> Result<String
     text(read_limited(&dir, name, limit)?)
 }
 
+/// The text of a changed file for the change list. The caller applies the
+/// shared file rule first.
+pub(crate) fn changed_text(project: &Path, path: &str, limit: u64) -> Result<String> {
+    let (dir, name) = parent(project, path)?;
+    text(read_limited(&dir, name, limit)?)
+}
+
 fn text(image: Option<Image>) -> Result<String> {
     let bytes = image.ok_or(IO)?.bytes;
     if bytes.contains(&0) {

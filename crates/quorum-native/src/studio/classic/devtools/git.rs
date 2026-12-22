@@ -1,7 +1,11 @@
 //! Derive all path choices from the granted checkout. A single exact, literal
 //! path is required for a diff or restore, never a directory or a pathspec.
-use super::{Result, Value, code, json};
-use crate::{tools, undo};
+use super::{
+    Result, Value,
+    changes::{Entry, entries, summary},
+    code, json,
+};
+use crate::{file_rule, tools, undo};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -130,44 +134,18 @@ pub(super) async fn raw_status(root: &Path) -> Result<String> {
     .await
 }
 
-fn summary(raw: &str) -> Value {
-    let mut files = Vec::new();
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
-    let mut untracked = Vec::new();
-    let mut skipped = 0;
-    let mut truncated = false;
-    for row in raw.split_terminator('\0') {
-        if files.len() == 10_000 {
-            truncated = true;
-            break;
-        }
-        let Some(path) = row.get(3..).filter(|p| code::allowed(p)) else {
-            skipped += 1;
-            continue;
-        };
-        let Some(xy) = row.get(..2) else { continue };
-        let other = xy == "??";
-        let in_index = !other && !xy.starts_with(' ');
-        let in_tree = !other && !xy.ends_with(' ');
-        if other {
-            untracked.push(path);
-        }
-        if in_index {
-            staged.push(path);
-        }
-        if in_tree {
-            unstaged.push(path);
-        }
-        files.push(
-            json!({"path":path,"status":xy.trim(),"after":xy,"before":"",
-            "staged":in_index,"unstaged":in_tree,"untracked":other}),
-        );
-    }
-    json!({"files":files,"staged":staged,"unstaged":unstaged,"untracked":untracked,
-        "dirtyCount":files.len(),"changedCount":files.len(),"hasChanges":!files.is_empty(),
-        "stagedCount":staged.len(),"unstagedCount":unstaged.len(),"untrackedCount":untracked.len(),
-        "skippedSensitive":skipped,"truncated":truncated})
+/// The changed files, each looked at on the disk once.
+pub(super) async fn inspected<'a>(root: &Path, raw: &'a str) -> Result<Vec<Entry<'a>>> {
+    let (folder, text) = (root.to_owned(), raw.to_owned());
+    let reasons: Vec<_> = super::super::project_read(move || {
+        let found = entries(&text).map(|entry| entry.inspect(&folder).reason);
+        Ok(found.collect())
+    })
+    .await?;
+    Ok(entries(raw)
+        .zip(reasons)
+        .map(|(entry, reason)| Entry { reason, ..entry })
+        .collect())
 }
 
 fn worktrees(raw: &str, root: &Path, allowed: &[String]) -> Vec<Value> {
@@ -274,7 +252,7 @@ fn draft(files: &[Value], branch: &str) -> Value {
 }
 
 pub(super) fn empty() -> Value {
-    let mut view = summary("");
+    let mut view = summary(entries(""));
     view.as_object_mut().unwrap().extend(
         json!({"isGit":false,"branch":"","worktrees":[],
         "head":"","diffHash":"","defaultBranch":"","hasRemote":false,"aheadCount":0,
@@ -299,7 +277,7 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
                 .unwrap_or_else(|_| "HEAD".into()),
         )
     })?;
-    let mut result = summary(&raw);
+    let mut result = summary(inspected(root, &raw).await?.into_iter());
     result["isGit"] = json!(true);
     result["branch"] = json!(branch);
     if workflow {
@@ -372,7 +350,9 @@ pub(super) async fn status(root: &Path, workflow: bool, data: Option<&Path>) -> 
             .map(|dir| crate::isolation::available(&trees, root, dir))
             .unwrap_or_default();
         result["worktrees"] = json!(worktrees(&trees, root, &allowed));
-        result["files"].as_array_mut().ok_or(GIT)?.truncate(40);
+        for list in ["files", "leftOut"] {
+            result[list].as_array_mut().ok_or(GIT)?.truncate(40);
+        }
     }
     Ok(result)
 }
@@ -397,7 +377,7 @@ pub(super) fn no_diff(path: &str, kind: &str) -> Value {
 }
 
 pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
-    if !code::allowed(path) {
+    if !file_rule::readable(path, true) {
         return Ok(no_diff(path, "denied"));
     }
     check(root).await?;
@@ -415,27 +395,29 @@ pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
         ],
     )
     .await?;
-    let mut rows = status.split_terminator('\0');
-    let Some(row) = rows.next() else {
+    let mut rows = entries(&status);
+    let Some(entry) = rows.next() else {
         return Ok(no_diff(path, "empty"));
     };
-    if row.get(3..) != Some(path) || rows.next().is_some() {
+    if entry.path != path || rows.next().is_some() {
         return Ok(no_diff(path, "unavailable"));
     }
-    if code::size(root, path).is_none()
-        && !matches!(root.join(path).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    let entry = entry.inspect(root);
+    if !file_rule::readable(path, !entry.untracked())
+        || entry.reason == Some(file_rule::Reason::Special)
     {
         return Ok(no_diff(path, "denied"));
     }
-    let (kind, raw, truncated) = if row.starts_with("?? ") {
-        let Some(size) = code::size(root, path) else {
-            return Ok(no_diff(path, "unavailable"));
-        };
-        if size > 512 * 1024 {
-            return Ok(no_diff(path, "unavailable"));
-        }
-        let Ok(source) = undo::read_text(root, path, 512 * 1024) else {
-            return Ok(no_diff(path, "binary"));
+    let (kind, raw, truncated) = if entry.untracked() {
+        let source = match root.join(path).read_link() {
+            Ok(target) => target.to_string_lossy().into_owned(),
+            Err(_) => match code::regular_size(root, path) {
+                None | Some(524_289..) => return Ok(no_diff(path, "unavailable")),
+                Some(_) => match undo::changed_text(root, path, 512 * 1024) {
+                    Ok(source) => source,
+                    Err(_) => return Ok(no_diff(path, "binary")),
+                },
+            },
         };
         let lines = source.lines().collect::<Vec<_>>();
         let raw = format!(
@@ -502,17 +484,10 @@ mod tests {
         assert_eq!(check_registration(&linked), Err("WORKTREE_UNSAFE"));
     }
     #[test]
-    fn staged_unstaged_and_untracked_counts_are_independent() {
-        let result = summary("MM src/test.rs\0 M a b\0?? c\0?? .env\0A  secret.key\0");
-        assert_eq!(result["stagedCount"], 1);
-        assert_eq!(result["unstagedCount"], 2);
-        assert_eq!(result["untrackedCount"], 1);
-        assert_eq!(result["skippedSensitive"], 2);
-        assert_eq!(result["files"][1]["path"], "a b");
-        assert_eq!(
-            draft(result["files"].as_array().unwrap(), "main")["title"],
-            "Update test.rs, a b, c"
-        );
+    fn a_draft_names_the_first_files() {
+        let view = summary(entries("MM src/test.rs\0 M a b\0?? c\0"));
+        let draft = draft(view["files"].as_array().unwrap(), "main");
+        assert_eq!(draft["title"], "Update test.rs, a b, c");
     }
     #[test]
     fn ref_names_and_worktrees_cannot_expand_the_grant() {

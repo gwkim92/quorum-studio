@@ -136,7 +136,10 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.deepEqual(state.unstaged,['src/one file.js']);
   assert.deepEqual(state.untracked,['new.txt']);
   assert.match(state.draft.message,/^Update /u);
-  assert.ok(!JSON.stringify(state).includes('.env'));
+  // A secret is named, so that nobody has to guess what stayed out.
+  assert.deepEqual(state.leftOut.map(f=>[f.path,f.reason,f.hidden]),[['.env','secret',true]]);
+  assert.deepEqual(state.groups,[{reason:'secret',label:'비밀 파일',count:1}]);
+  assert.ok(!JSON.stringify(state).includes('must not be committed'));
   const diff=await classic(path+'diff?path=src%2Fone%20file.js');
   assert.equal(diff.kind,'diff');
   assert.ok(diff.content.includes('+// changed'));
@@ -150,6 +153,10 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.ok(unknown.error.includes('src/one file.js'));
   assert.equal(readFileSync(join(root,'src','one file.js'),'utf8'),'// changed\n');
   await classic(path+'restore-file',{body:{path:'.env'},status:403});
+  const secret=await classic(path+'git-commit',{body:{message:'Secret',files:['new.txt','.env']},status:409});
+  assert.equal(secret.code,'COMMIT_SECRET');
+  assert.deepEqual(secret.paths.map(f=>f.path),['.env']);
+  assert.ok(secret.error.endsWith('.env'));
   git('restore','src/one file.js');
   const commit=await classic(path+'git-commit',{body:{message:'Add fixture file',files:['new.txt']}});
   assert.equal(commit.committed,true);
@@ -160,6 +167,8 @@ test('classic Git panel status, literal diff, restore, selected commit and offli
   assert.equal(commit.room.id,path.split('/')[1]);
   const all=await classic(path+'git-commit',{body:{message:'Update fixture text'}});
   assert.deepEqual(all.filesCommitted,['other.txt']);
+  assert.deepEqual(all.leftOut.map(f=>f.path),['.env']);
+  assert.ok(all.room.messages.at(-1).text.includes('.env'));
   assert.equal(git('ls-files','.env'),'');
   git('remote','add','origin','https://github.com/fixture/isolated.git');
   writeFileSync(join(home,'gh'),[

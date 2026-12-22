@@ -52,9 +52,15 @@ fn root_dir(root: &Path) -> Result<Dir> {
 }
 
 pub(super) fn size(root: &Path, name: &str) -> Option<u64> {
-    if !allowed(name) {
-        return None;
+    if allowed(name) {
+        regular_size(root, name)
+    } else {
+        None
     }
+}
+
+/// The caller decides whether the name may be read.
+pub(super) fn regular_size(root: &Path, name: &str) -> Option<u64> {
     let mut dir = root_dir(root).ok()?;
     let mut parts = name.split('/').peekable();
     while let Some(part) = parts.next() {

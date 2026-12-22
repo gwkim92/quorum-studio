@@ -4,13 +4,13 @@ mod agent;
 pub(crate) use agent::{publish_topic, push_topic, verify_topic};
 
 use super::{
-    Call, Result, Value, code,
+    Call, Result, Value, changes,
     git::{self, GIT, git, valid_ref},
     json, save,
 };
-use crate::{accounts, tools};
+use crate::{accounts, refusal, tools};
 use quorum_process::child;
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 pub(super) async fn exec(
@@ -78,45 +78,6 @@ fn write_git() -> Result<Command> {
     Ok(cmd)
 }
 
-fn selection<'a>(raw: &'a str, body: &Value) -> Result<Vec<&'a str>> {
-    let mut dirty = BTreeMap::new();
-    for row in raw.split_terminator('\0') {
-        let Some(path) = row.get(3..).filter(|s| code::allowed(s)) else {
-            continue;
-        };
-        if !matches!(
-            &row[..2],
-            " M" | "M " | "MM" | " D" | "D " | "A " | "AM" | "??"
-        ) {
-            return Err("GIT_UNMERGED");
-        }
-        dirty.insert(path, &row[..2]);
-    }
-    let mut paths = Vec::new();
-    if let Some(files) = body.get("files") {
-        let files = files.as_array().ok_or("INVALID_INPUT")?;
-        if files.len() > 512 {
-            return Err("TOO_LARGE");
-        }
-        for raw in files {
-            let path = raw.as_str().ok_or("INVALID_INPUT")?;
-            let (&key, _) = dirty.get_key_value(path).ok_or("STALE_RUN")?;
-            if !paths.contains(&key) {
-                paths.push(key);
-            }
-        }
-    } else {
-        paths.extend(dirty.keys().copied());
-    }
-    if paths.is_empty() {
-        return Err("NO_CHANGES");
-    }
-    if paths.len() > 512 || paths.iter().map(|s| s.len() + 1).sum::<usize>() > 90_000 {
-        return Err("TOO_LARGE");
-    }
-    Ok(paths)
-}
-
 async fn identity(root: &Path, key: &str) -> Result<String> {
     let mut cmd = command("git")?;
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -140,24 +101,15 @@ pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
         identity(root, "user.name"),
         identity(root, "user.email")
     )?;
-    let paths = selection(&status, c.body)?;
-    let mut new = Vec::new();
-    for row in status.split_terminator('\0') {
-        let Some(path) = row.get(3..).filter(|p| paths.contains(p)) else {
-            continue;
-        };
-        if row.starts_with("?? ") {
-            new.push(path);
-        }
-        if row.starts_with(" D ") || row.starts_with("D  ") {
-            if !matches!(root.join(path).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-            {
-                return Err("WORKTREE_UNSAFE");
-            }
-        } else if code::size(root, path).is_none() {
-            return Err("WORKTREE_UNSAFE");
+    let (taken, left_out) = changes::selection(git::inspected(root, &status).await?, c.body)?;
+    for entry in &taken {
+        if root.join(entry.path).symlink_metadata().is_err() != entry.deleted() {
+            return Err(refusal::file("STALE_RUN", entry.path));
         }
     }
+    let paths: Vec<_> = taken.iter().map(|entry| entry.path).collect();
+    let new = taken.iter().filter(|entry| entry.untracked());
+    let new: Vec<_> = new.map(|entry| entry.path).collect();
     if !new.is_empty() {
         // Intent-to-add makes new paths eligible for --only without staging
         // the contents of new files or disturbing any existing staged hunk.
@@ -174,10 +126,14 @@ pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
     args.extend_from_slice(&paths);
     exec(root, cmd, &args, "GIT_COMMIT").await?;
     let sha = git(root, &["rev-parse", "--short", "HEAD"]).await?;
-    let text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
+    let mut text = format!("Git 커밋 완료 ({sha} · {branch}) {message}");
+    if !left_out.is_empty() {
+        text += &format!(" · 넣지 않은 파일: {}", refusal::names(&left_out));
+    }
     save(
         c,
-        json!({"committed":true,"sha":sha,"branch":branch,"message":message,"filesCommitted":paths}),
+        json!({"committed":true,"sha":sha,"branch":branch,"message":message,
+            "filesCommitted":paths,"leftOut":left_out}),
         Some(&text),
         |_| Ok(()),
     )
@@ -355,21 +311,6 @@ pub(super) async fn pull_request(c: &Call<'_>, root: &Path, account: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn selection_is_exact_and_protects_staged_secrets() {
-        let raw = "M  .env\0 M a/b\0?? c\0MM d\0";
-        assert_eq!(selection(raw, &json!({})).unwrap(), ["a/b", "c", "d"]);
-        assert_eq!(selection(raw, &json!({"files":["d","d"]})).unwrap(), ["d"]);
-        for v in [
-            json!([]),
-            json!([".env"]),
-            json!(["a"]),
-            json!(["*"]),
-            json!("c"),
-        ] {
-            assert!(selection(raw, &json!({"files":v})).is_err());
-        }
-    }
     #[test]
     fn publication_accepts_single_github_origin_only() {
         assert_eq!(github_repo("git@github.com:a/b.git"), Some("a/b"));
