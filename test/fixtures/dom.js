@@ -75,6 +75,7 @@ class FakeElement {
   detach(nodes) { for (const item of nodes) if (item instanceof FakeElement) item.remove(); return nodes.map(item => { if (item instanceof FakeElement) item.parentElement = this; return item instanceof FakeElement ? item : String(item); }); }
   append(...nodes) { this.childNodes.push(...this.detach(nodes)); }
   prepend(...nodes) { this.childNodes.unshift(...this.detach(nodes)); }
+  insertBefore(item, next) { this.detach([item]); this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, item); return item; }
   replaceChildren(...nodes) { for (const child of this.children) child.parentElement = null; this.childNodes = []; this.append(...nodes); }
   remove() { const parent = this.parentElement; if (!parent) return; parent.childNodes = parent.childNodes.filter(child => child !== this); this.parentElement = null; }
   contains(other) { for (let item = other; item; item = item.parentElement) if (item === this) return true; return false; }

@@ -6,6 +6,7 @@ const dictionaries = {
   ko: {
     'sidebar.newSession': '새 세션',
     'sidebar.projects': '프로젝트',
+    'sidebar.search': '검색',
     'sidebar.searchAria': '통합 검색 · 이동',
     'sidebar.collapse': '사이드바 접기',
     'sidebar.open': '사이드바 열기',
@@ -132,6 +133,7 @@ const dictionaries = {
   en: {
     'sidebar.newSession': 'New session',
     'sidebar.projects': 'Projects',
+    'sidebar.search': 'Search',
     'sidebar.searchAria': 'Search & jump',
     'sidebar.collapse': 'Collapse sidebar',
     'sidebar.open': 'Open sidebar',

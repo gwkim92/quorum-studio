@@ -1,14 +1,13 @@
 // Each tab displays one project at a time. Project the visible room data into
 // the same sidebar, inbox and command palette used by the regular client.
 import { createSettingsHub, createSidebarController, projectIcons } from './sidebar-ui.js';
-import { renderNeedsYouInbox } from './needs-you-ui.js';
+import { collectNeedsYouItems } from './needs-you-ui.js';
 import { createSearchController } from './search-ui.js';
 import { foldQuery, highlightParts, snippetAround } from './markdown-text.js';
 
 const $ = id => document.getElementById(id);
 const pathBase = path => path.split('/').filter(Boolean).at(-1) || path;
 const mailKinds = {message:'메시지', request:'작업 요청', result:'결과 전달'};
-const attentionLabels = {failed:'실패', review:'확인 필요'};
 const themes = ['system', 'light', 'dark'];
 const date = new Intl.DateTimeFormat('ko-KR', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
 const runDate = value => Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : '';
@@ -28,9 +27,9 @@ function relativeAge(value) {
 function summary(room, workspace, projectName, name = room.name) {
   const status = room.run?.status;
   const unread = room.messages.filter(m => m.mail?.unread && m.mail.to === room.id).length;
-  const attention = status === 'failed' ? 'failed' : status === 'stopped' ? 'review' : '';
+  const attention = status === 'failed' ? 'failed' : '';
   return {
-    id:room.id, name, workspace, projectName, status, attention, mail:{unread},
+    id:room.id, name, workspace, projectName, status, error:room.run?.error, attention, mail:{unread},
     updatedAt:room.messages.at(-1)?.at || room.updatedAt || room.createdAt,
   };
 }
@@ -106,8 +105,8 @@ export function mountNavigation({
     create();
   }
   const sidebar = createSidebarController({
-    $, node:element, button, renderOtherProjects, pathBase, relativeAge, attentionLabels, collapsedProjects,
-    projectKeyForRoom:r => r.workspace, saveCollapsedProjects, renderNeedsYouInbox,
+    $, node:element, button, renderOtherProjects, pathBase, relativeAge, collapsedProjects,
+    projectKeyForRoom:r => r.workspace, saveCollapsedProjects,
     getRooms:() => rooms, getRoom:current, selectRoom,
     agentIds:['codex','claude','anti'], t:() => '일반',
     openModal(dialog) {
@@ -240,7 +239,7 @@ export function mountNavigation({
     $('pb-path').textContent = workspace;
     const totals = [
       ['전체 세션', rooms.length], ['진행 중', rooms.filter(r => r.status === 'running').length],
-      ['확인 필요', rooms.filter(r => r.attention).length], ['읽지 않은 메시지', unread()],
+      ['확인 필요', collectNeedsYouItems(rooms).length], ['읽지 않은 메시지', unread()],
     ];
     $('pb-totals').replaceChildren(...totals.map(([title, n]) => {
       const item = node('div', title);

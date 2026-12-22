@@ -1,5 +1,4 @@
-// Orca-inspired Needs-You inbox summarizing rooms awaiting approval, reply, plan review, or failure recovery (strict CSP safe).
-import { createStatusIcon } from './uistacks-ui.js';
+// Sessions that wait for the user: approval, reply, plan review or failure recovery, most urgent first.
 
 const KIND_PRIORITY = {
   approval: 0,
@@ -41,47 +40,4 @@ export function collectNeedsYouItems(rooms) {
   }
   items.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'ko'));
   return items;
-}
-
-export function renderNeedsYouInbox({ container, rooms, activeRoomId = '', node, onSelectRoom }) {
-  if (!container) return;
-  const items = collectNeedsYouItems(rooms);
-  if (!items.length) {
-    container.hidden = true;
-    container.dataset.signature = '';
-    container.replaceChildren();
-    return;
-  }
-
-  const signature = JSON.stringify([activeRoomId, items.map(i => [i.id, i.kind, i.name, i.label])]);
-  if (container.dataset.signature === signature) {
-    container.hidden = false;
-    return;
-  }
-  container.dataset.signature = signature;
-  container.hidden = false;
-
-  const head = node('div', 'needs-you-head');
-  head.append(
-    // 이 묶음이 세는 것은 작업이 아니라 세션입니다(승인·답변·실패·보류가 남은 세션 수).
-    node('span', 'needs-you-title', '확인할 세션'),
-    node('span', 'needs-you-count', String(items.length)),
-  );
-
-  const list = node('div', 'needs-you-list');
-  for (const item of items) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'needs-you-row' + (item.id === activeRoomId ? ' is-selected' : '');
-    btn.title = `${item.name} — ${item.label}`;
-    btn.append(
-      createStatusIcon(item.kind, 13),
-      node('span', 'needs-you-name', item.name),
-      node('span', 'needs-you-badge', item.label),
-    );
-    btn.addEventListener('click', () => onSelectRoom?.(item.id));
-    list.append(btn);
-  }
-
-  container.replaceChildren(head, list);
 }

@@ -18,7 +18,7 @@
 </head>
 <body>
   <div class="layout" id="app-layout">
-    <aside class="sidebar" id="room-sidebar" aria-label="워크스페이스 탐색">
+    <aside class="sidebar" id="room-sidebar" aria-label="프로젝트와 세션">
       <div class="sidebar-top">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
@@ -43,20 +43,24 @@
 
       <div class="sidebar-actions">
         <button type="button" id="open-create" class="new-room"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg><span data-i18n="sidebar.newSession">새 세션</span></button>
-        <button type="button" id="open-run-search" class="sidebar-search" aria-label="통합 검색 · 이동" title="통합 검색 · 이동 (⌘K)" data-i18n-aria="sidebar.searchAria">
+        <button type="button" id="open-run-search" class="sidebar-search" title="통합 검색 · 이동 (⌘K)" data-i18n-aria="sidebar.searchAria" aria-label="통합 검색 · 이동">
           <svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
-          <kbd class="shortcut-kbd" aria-hidden="true">⌘K</kbd>
+          <span data-i18n="sidebar.search">검색</span>
         </button>
       </div>
 
-      <button type="button" id="open-session-mail" aria-haspopup="dialog" hidden>
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="16" height="12" rx="3"/><path d="m3 6 7 5 7-5"/></svg>
-        세션 메시지 <span id="mail-count" hidden></span>
-        <span id="mail-active" hidden></span>
+      <button type="button" id="open-session-mail" class="sidebar-row" aria-haspopup="dialog" hidden>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="3.25" width="12.5" height="9.5" rx="2"/><path d="m2.5 5 5.5 4 5.5-4"/></svg>
+        <span>세션 메시지</span>
+        <span id="mail-active" class="sidebar-row-note" hidden></span>
+        <span id="mail-count" class="count-badge" hidden></span>
       </button>
-      <section id="needs-you-inbox" class="needs-you-inbox" aria-label="확인이 필요한 세션" hidden></section>
-      <div class="rooms-header project-nav"><span data-i18n="sidebar.projects">프로젝트</span>
-        <button type="button" id="open-project-board" aria-haspopup="dialog">프로젝트 현황 ↗</button>
+      <button type="button" id="open-project-board" class="sidebar-row" aria-haspopup="dialog">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6.5 2.5v11M6.5 7H14"/></svg>
+        <span>프로젝트 현황</span>
+      </button>
+      <div class="rooms-header"><span data-i18n="sidebar.projects">프로젝트</span>
+        <button type="button" id="needs-you-filter" class="filter-chip" aria-pressed="false" hidden></button>
       </div>
       <nav id="rooms" aria-label="프로젝트 및 세션 선택"></nav>
 

@@ -33,7 +33,6 @@ import { formatCapabilitiesSummary } from './diagnostics-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import { createDiffReviewController, isTestFilePath } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
-import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
 import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
@@ -45,7 +44,7 @@ import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
-  runDate, runDateSeconds, runLabel, sessionDotClass, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
+  runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
@@ -100,7 +99,6 @@ const activityPhases = {
 };
 const finishedActivity = new Set(['done', 'failed', 'blocked', 'stopped']);
 const retryable = new Set(['error', 'stopped', 'unverified', 'blocked']);
-const attentionLabels = { approval: '승인 필요', reply: '답변 대기', failed: '실패', blocked: '보류', review: '확인 필요' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dateLabel = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
 const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
@@ -5827,9 +5825,7 @@ ghAccountUi = createGhAccountController({
   endpoint: '/api/gh/accounts',
 });
 sidebarUi = createSidebarController({
-  $, node, button, openModal, t, pathBase, relativeAge, attentionLabels,
-  sessionDotClass, agentIds, collapsedProjects, saveCollapsedProjects,
-  projectKeyForRoom, renderNeedsYouInbox,
+  $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
   chooseProject: window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
     ? () => api('/api/projects/choose', { action: 'choose' }) : null,
   getRooms: () => rooms,

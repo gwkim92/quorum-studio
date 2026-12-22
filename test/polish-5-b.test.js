@@ -108,18 +108,6 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
   assert.doesNotMatch(rule(css, '.account-confirm'), /line-height/, '확인 상자의 줄 간격이 버튼 높이를 바꾸지 않는다');
 });
 
-test('5B: 사이드바 상태 칩 글자는 라이트 테마에서도 대비 4.5:1 이상이다', () => {
-  const sidebarBg = hex(lightToken('sidebar-bg'));
-  for (const kind of ['approval', 'reply', 'failed']) {
-    const body = rule(css, '.room-attention.is-' + kind);
-    const color = body.match(/[^-]color: var\(--([a-z-]+)\)/)?.[1];
-    assert.ok(color, kind + ': 글자 색');
-    const wash = lightToken({ approval: 'amber-wash', reply: 'anti-wash', failed: 'red-wash' }[kind]).match(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/).slice(1).map(Number);
-    const bg = sidebarBg.map((v, i) => wash[i] * wash[3] + v * (1 - wash[3]));
-    assert.ok(contrast(hex(lightToken(color)), bg) >= 4.5, kind + ': ' + contrast(hex(lightToken(color)), bg).toFixed(2));
-  }
-});
-
 // ---------- 5차 보정 B ----------
 test('5B2: 넓은 화면의 상단 바 높이는 공용 값 --head-h(56px)이고 글자 크기는 그대로다', () => {
   assert.match(css, /--head-h: 56px;/);
