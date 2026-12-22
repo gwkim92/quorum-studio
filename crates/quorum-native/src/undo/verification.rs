@@ -10,11 +10,12 @@ use std::path::PathBuf;
 
 // Changed files of a repository, or all entries of a folder without Git.
 const LIMIT: usize = 20_000;
-// Repositories inside the project whose files are listed one by one.
-const NESTED: usize = 32;
+// Repositories inside the project. Listing one takes a few Git calls.
+const NESTED: usize = 128;
 const LISTING: u64 = 64 * 1024 * 1024;
 const ARGUMENTS: usize = 128 * 1024;
 const TOO_LARGE: &str = "UNDO_LIMIT";
+const UNSAFE: &str = "WORKTREE_UNSAFE";
 const FILES: &[&str] = &[
     "ls-files",
     "-z",
@@ -66,8 +67,6 @@ enum Entry {
     Link([u8; 32]),
     // Secrets, large files and hard links are described without reading them.
     Metadata([u8; 32]),
-    // A repository inside the project whose files cannot be listed.
-    Commit(String),
 }
 
 impl Entry {
@@ -85,10 +84,6 @@ impl Entry {
                 hash.update([3]);
                 hash.update(digest);
             }
-            Self::Commit(id) => {
-                hash.update([4]);
-                hash.update(id);
-            }
         }
         hash.update([0]);
     }
@@ -103,25 +98,27 @@ pub(crate) struct SourceState {
 impl SourceState {
     pub(crate) async fn read(project: &Path) -> Read<Self> {
         let root = project.to_owned();
-        let main = project_read(move || {
-            if root.canonicalize().as_deref().ok() != Some(root.as_path()) {
-                return Err(CONFLICT);
-            }
-            shared_repository(&root)
+        project_read(move || {
+            (root.canonicalize().as_deref().ok() == Some(root.as_path()))
+                .then_some(())
+                .ok_or(CONFLICT)
         })
         .await
         .map_err(|e| unreadable("", e))?;
         let mut scan = Scan {
             root: project.to_owned(),
-            main,
+            repository: None,
             entries: BTreeMap::new(),
             bytes: MAX_TOTAL as u64,
         };
-        let mut folders = scan.folder("", true).await?;
-        let mut listed = 0;
+        let mut folders = scan.folder("").await?;
+        let mut inside = 0;
         while let Some(path) = folders.pop() {
-            listed += 1;
-            folders.extend(scan.folder(&path, listed <= NESTED).await?);
+            inside += 1;
+            if inside > NESTED {
+                return Err(unreadable(&path, TOO_LARGE));
+            }
+            folders.extend(scan.folder(&path).await?);
         }
         let mut hash = Sha256::new();
         hash.update(project.as_os_str().as_encoded_bytes());
@@ -155,7 +152,7 @@ impl SourceState {
 struct Scan {
     root: PathBuf,
     // The repository of the project. Its other worktrees are separate copies.
-    main: Option<PathBuf>,
+    repository: Option<PathBuf>,
     entries: BTreeMap<String, Entry>,
     bytes: u64,
 }
@@ -166,38 +163,36 @@ struct Listing {
     clean: Vec<(String, Entry)>,
     open: BTreeSet<String>,
     folders: Vec<String>,
-    // Options that keep this repository from starting programs. None when Git
-    // does not manage the folder.
-    git: Option<Vec<String>>,
+    // None when Git does not list the folder.
+    git: Option<Checkout>,
 }
 
 impl Scan {
     /// Describe one repository or plain folder. Returns the repositories
     /// inside it, relative to the project.
-    async fn folder(&mut self, path: &str, list: bool) -> Read<Vec<String>> {
+    async fn folder(&mut self, path: &str) -> Read<Vec<String>> {
         let dir = self.root.join(path);
         let nested = !path.is_empty();
-        let place = dir.clone();
-        let repository = project_read(move || shared_repository(&place))
+        let (place, main) = (dir.clone(), self.repository.clone());
+        let kind = project_read(move || kind(&place, main.as_deref()))
             .await
             .map_err(|e| unreadable(path, e))?;
-        if nested && repository.is_some() && repository == self.main {
-            return Ok(Vec::new());
+        let listing = match kind {
+            Kind::Copy => return Ok(Vec::new()),
+            Kind::Plain => plain_files(&dir).await,
+            Kind::Repository => match repository_files(&dir).await {
+                // Its settings or its state keep Git from listing it. Then all
+                // files count, also the ignored ones. A commit alone would
+                // hide edits.
+                Err(_) if nested => plain_files(&dir).await,
+                listing => listing,
+            },
         }
-        let listing = match repository {
-            None => plain_files(&dir).await,
-            Some(_) if list => repository_files(&dir).await,
-            Some(_) => Err(unreadable("", TOO_LARGE)),
-        };
-        match listing {
-            Ok(listing) => self.describe(path, &dir, listing).await,
-            Err(_) if nested && repository.is_some() => {
-                let commit = commit(&dir).await.map_err(|e| unreadable(path, e))?;
-                self.entries.insert(path.to_owned(), Entry::Commit(commit));
-                Ok(Vec::new())
-            }
-            Err(e) => Err(unreadable(&join(path, &e.path), e.reason)),
+        .map_err(|e| unreadable(&join(path, &e.path), e.reason))?;
+        if !nested {
+            self.repository = listing.git.as_ref().map(|git| git.repository.clone());
         }
+        self.describe(path, &dir, listing).await
     }
 
     async fn describe(&mut self, path: &str, dir: &Path, listing: Listing) -> Read<Vec<String>> {
@@ -233,7 +228,7 @@ impl Scan {
             .map_err(fail)?;
             (open, self.bytes) = (rest, left);
             let named = match &listing.git {
-                Some(options) => blobs(dir, options, files).await.map_err(fail)?,
+                Some(git) => blobs(dir, &git.options, files).await.map_err(fail)?,
                 None => Vec::new(),
             };
             for (name, entry) in entries.into_iter().chain(named) {
@@ -256,33 +251,30 @@ fn join(folder: &str, name: &str) -> String {
     }
 }
 
-// The directory that all worktrees of a repository share, or None when this
-// folder is not the top of a checkout.
-fn shared_repository(dir: &Path) -> Result<Option<PathBuf>> {
-    let marker = dir.join(".git");
-    let meta = match marker.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(IO),
-    };
-    if !meta.is_file() {
-        return Ok(Some(marker));
-    }
-    let text = quorum_files::read_bounded(&marker, 8192).map_err(|_| CONFLICT)?;
-    let target = dir.join(text.trim_end().strip_prefix("gitdir: ").ok_or(CONFLICT)?);
-    let shared = match target.parent() {
-        Some(list) if list.file_name() == Some(std::ffi::OsStr::new("worktrees")) => {
-            list.parent().ok_or(CONFLICT)?
-        }
-        _ => target.as_path(),
-    };
-    Ok(Some(
-        shared.canonicalize().unwrap_or_else(|_| shared.to_owned()),
-    ))
+enum Kind {
+    Plain,
+    Repository,
+    // Another worktree of the project. Whoever works there has separate files.
+    Copy,
 }
 
+fn kind(dir: &Path, main: Option<&Path>) -> Result<Kind> {
+    match dir.join(".git").symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kind::Plain),
+        Err(_) => Err(IO),
+        Ok(_) if main.is_some() && devtools::worktree_repository(dir).as_deref() == main => {
+            Ok(Kind::Copy)
+        }
+        Ok(_) => Ok(Kind::Repository),
+    }
+}
+
+// Edits must show even where a repository asks Git to trust less of the file
+// attributes.
+const STRICT: &[&str] = &["-c", "core.trustctime=true", "-c", "core.checkStat=default"];
+
 async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<String> {
-    let mut all: Vec<&str> = devtools::VERIFY_GIT_OPTIONS.to_vec();
+    let mut all = [devtools::VERIFY_GIT_OPTIONS, STRICT].concat();
     all.extend(options.iter().map(String::as_str));
     all.extend(args);
     let (out, truncated) = git_bytes(dir, &all, LISTING).await?;
@@ -292,22 +284,15 @@ async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<Strin
     String::from_utf8(out).map_err(|_| CONFLICT)
 }
 
-async fn commit(dir: &Path) -> Result<String> {
-    let id = git_text(dir, &[], &["rev-parse", "--verify", "HEAD"]).await?;
-    Ok(id.trim_end().to_owned())
-}
-
-// A failed check must never fall back to walking the folder. That would count
-// ignored files as part of the source.
 async fn repository_files(dir: &Path) -> Read<Listing> {
     let fail = |e| unreadable(".git", e);
-    let options = quiet_options(dir).await.map_err(fail)?;
-    let raw = git_text(dir, &options, FILES).await.map_err(fail)?;
+    let git = checkout(dir).await?;
+    let raw = git_text(dir, &git.options, FILES).await.map_err(fail)?;
     let mut listing = parse(&raw).ok_or_else(|| fail(CONFLICT))?;
     if listing.open.len() > LIMIT {
         return Err(unreadable(&largest_folder(&listing.open), TOO_LARGE));
     }
-    listing.git = Some(options);
+    listing.git = Some(git);
     Ok(listing)
 }
 
@@ -320,22 +305,95 @@ fn largest_folder(files: &BTreeSet<String>) -> String {
     largest.map_or_else(String::new, |(folder, _)| folder.to_owned())
 }
 
-// Filters are programs that Git starts to compare or hash a file. Empty
-// commands switch them off for this call only.
-async fn quiet_options(dir: &Path) -> Result<Vec<String>> {
-    let program = crate::tools::locate("git")?;
+/// A repository that Git may list without starting a program or a connection.
+struct Checkout {
+    // The directory that all worktrees of the repository share.
+    repository: PathBuf,
+    // Switch off the filters of this repository.
+    options: Vec<String>,
+}
+
+async fn checkout(dir: &Path) -> Read<Checkout> {
+    let fail = |e| unreadable(".git", e);
+    let program = crate::tools::locate("git").map_err(fail)?;
     if program.canonicalize().map_or(true, |p| p.starts_with(dir)) {
-        return Err("PERMISSION_REQUIRED");
+        return Err(fail("PERMISSION_REQUIRED"));
     }
-    let (top, keys) = tokio::try_join!(
-        git_text(dir, &[], &["rev-parse", "--show-toplevel"]),
-        git_text(dir, &[], &["config", "--name-only", "--list", "-z"])
-    )?;
-    if Path::new(top.trim_end_matches('\n')) != dir {
-        return Err(CONFLICT);
+    let place = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let (place, keys) = tokio::try_join!(
+        git_text(dir, &[], &place),
+        git_text(
+            dir,
+            &[],
+            &["config", "--show-scope", "--name-only", "--list", "-z"]
+        )
+    )
+    .map_err(fail)?;
+    let (top, repository) = place.trim_end().split_once('\n').ok_or(fail(CONFLICT))?;
+    let mut rows = keys.split_terminator('\0');
+    // The options of this very call are listed as well, under "command".
+    let keys: Vec<_> = std::iter::from_fn(|| Some((rows.next()?, rows.next()?)))
+        .filter(|(scope, _)| *scope != "command")
+        .map(|(_, key)| key)
+        .collect();
+    if Path::new(top) != dir || !linked_here(dir, &keys) {
+        return Err(fail(CONFLICT));
     }
+    if let Some(key) = keys.iter().find(|key| refused(key)) {
+        return Err(unreadable(&format!(".git/config: {key}"), UNSAFE));
+    }
+    Ok(Checkout {
+        repository: repository.into(),
+        options: without_filters(&keys).ok_or(fail(UNSAFE))?,
+    })
+}
+
+// A .git file can name any repository. It belongs here when that repository
+// names this folder in return: a worktree by its registration, a submodule by
+// its work tree, which Git reported as the top level.
+fn linked_here(dir: &Path, keys: &[&str]) -> bool {
+    match dir.join(".git").symlink_metadata() {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(meta) if meta.is_file() => {
+            keys.contains(&"core.worktree") || devtools::worktree_repository(dir).is_some()
+        }
+        _ => false,
+    }
+}
+
+// Settings that let Git reach for another place, or start a program.
+fn refused(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let last = key.rsplit('.').next().unwrap_or_default();
+    match key.split('.').next() {
+        Some("url") => true,
+        Some("remote") => matches!(last, "promisor" | "partialclonefilter"),
+        Some("protocol") => last == "allow",
+        _ => {
+            matches!(last, "driver" | "mergeoptions")
+                || matches!(
+                    key.as_str(),
+                    "core.sparsecheckout"
+                        | "extensions.partialclone"
+                        | "core.alternaterefscommand"
+                        | "core.attributesfile"
+                        | "core.sshcommand"
+                        | "core.gitproxy"
+                )
+        }
+    }
+}
+
+// Filters are programs that Git starts to compare or hash a file. Large file
+// storage needs them in ordinary projects, so they are switched off instead.
+fn without_filters(keys: &[&str]) -> Option<Vec<String>> {
     let filters: BTreeSet<_> = keys
-        .split_terminator('\0')
+        .iter()
         .filter(|key| {
             key.get(..7)
                 .is_some_and(|s| s.eq_ignore_ascii_case("filter."))
@@ -347,13 +405,13 @@ async fn quiet_options(dir: &Path) -> Result<Vec<String>> {
     for filter in filters {
         // Git splits the option at the first equals sign.
         if filter.contains('=') {
-            return Err(CONFLICT);
+            return None;
         }
         for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
             options.extend(["-c".to_owned(), format!("{filter}.{key}={value}")]);
         }
     }
-    Ok(options)
+    Some(options)
 }
 
 // The index already names the content of clean files. Git lists a changed path
@@ -569,10 +627,10 @@ fn walk(
     for entry in dir.iter() {
         let entry = entry.map_err(|_| fail(IO))?;
         let name = entry.file_name().to_str().map_err(|_| fail(CONFLICT))?;
-        if matches!(name, "." | "..") {
+        if matches!(name, "." | "..") || name == ".git" && depth == 0 {
             continue;
         }
-        if name == ".git" && depth > 0 {
+        if name == ".git" {
             listing
                 .folders
                 .push(prefix.trim_end_matches('/').to_owned());
@@ -902,5 +960,172 @@ mod tests {
         run(&root, &["config", "filter.a=b.clean", "touch ran-filter"]);
         assert_eq!(SourceState::read(&root).await.unwrap_err().path, ".git");
         assert!(!root.join("ran-filter").exists());
+    }
+
+    // Settings that reach for another place, or name a program for it.
+    const REACHING: [(&str, &str); 10] = [
+        ("extensions.partialclone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"),
+        ("protocol.ext.allow", "always"),
+        ("url.ext::touch ran-remote.insteadof", "https://"),
+        ("core.sshcommand", "touch ran-remote"),
+        ("core.gitproxy", "touch ran-remote"),
+        ("core.alternaterefscommand", "touch ran-remote"),
+        ("core.attributesfile", "../attributes"),
+        ("merge.ours.driver", "touch ran-remote"),
+    ];
+
+    #[tokio::test]
+    async fn names_a_setting_that_reaches_for_another_place() {
+        for (key, value) in REACHING {
+            let (_tmp, root) = shop();
+            run(&root, &["config", key, value]);
+            fs::write(root.join("src/cart.js"), "edited").unwrap();
+            let error = SourceState::read(&root).await.unwrap_err();
+            assert_eq!(error.reason, UNSAFE, "{key}");
+            assert_eq!(error.path, format!(".git/config: {key}"));
+            assert!(!root.join("ran-remote").exists(), "{key}");
+        }
+        let (_tmp, root) = shop();
+        run(&root, &["config", "core.worktree", "../../lib"]);
+        assert_eq!(SourceState::read(&root).await.unwrap_err().path, ".git");
+    }
+
+    #[tokio::test]
+    async fn a_missing_object_starts_no_download() {
+        let (_tmp, root) = shop();
+        let blob = root.join(".git/objects");
+        let (name, _) = git_bytes(&root, &["rev-parse", "HEAD:src/cart.js"], 100)
+            .await
+            .unwrap();
+        let name = String::from_utf8(name).unwrap();
+        for (key, value) in [
+            ("extensions.partialclone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", "ext::touch ran-remote"),
+            ("protocol.ext.allow", "always"),
+        ] {
+            run(&root, &["config", key, value]);
+        }
+        fs::remove_file(blob.join(&name[..2]).join(name[2..].trim_end())).unwrap();
+        fs::write(root.join("src/cart.js"), "edited").unwrap();
+        assert!(
+            git_bytes(&root, &["diff", "HEAD", "--", "."], 4096)
+                .await
+                .is_err()
+        );
+        assert!(!root.join("ran-remote").exists());
+    }
+
+    // Git may not list these. Their files count all the same.
+    #[tokio::test]
+    async fn edits_show_in_a_nested_repository_that_git_may_not_list() {
+        let arrangements: [(&str, fn(&Path)); 5] = [
+            ("empty .git folder", |inner| {
+                fs::remove_dir_all(inner.join(".git")).unwrap();
+                fs::create_dir(inner.join(".git")).unwrap();
+            }),
+            ("remote settings", |inner| {
+                run(inner, &["config", "extensions.partialclone", "origin"]);
+                run(inner, &["config", "remote.origin.promisor", "true"]);
+                let url = "ext::touch ran-remote";
+                run(inner, &["config", "remote.origin.url", url]);
+            }),
+            ("work tree elsewhere", |inner| {
+                run(inner, &["config", "core.worktree", "../../../lib"]);
+            }),
+            (".git as a link", |inner| {
+                fs::rename(inner.join(".git"), inner.join("../moved")).unwrap();
+                symlink("../moved", inner.join(".git")).unwrap();
+            }),
+            ("damaged index", |inner| {
+                fs::write(inner.join(".git/index"), "damaged").unwrap();
+            }),
+        ];
+        for (layout, arrange) in arrangements {
+            let (_tmp, root) = shop();
+            run(&root, &["clone", "-q", "../lib", "vendor"]);
+            let inner = root.join("vendor");
+            arrange(&inner);
+            let before = state(&root).await;
+            assert_eq!(
+                state(&root).await.revision(),
+                before.revision(),
+                "{layout} is steady"
+            );
+            fs::write(inner.join("src/cart.js"), layout).unwrap();
+            fs::write(inner.join("new.js"), layout).unwrap();
+            assert_eq!(
+                state(&root).await.changed_since(&before),
+                ["vendor/new.js", "vendor/src/cart.js"],
+                "{layout}"
+            );
+            assert!(!inner.join("ran-remote").exists(), "{layout}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forged_worktree_link_hides_nothing() {
+        let (_tmp, root) = shop();
+        run(&root, &["worktree", "add", "-q", "../copy", "-b", "copy"]);
+        let inner = root.join("vendor");
+        fs::create_dir(&inner).unwrap();
+        fs::copy(root.join("../copy/.git"), inner.join(".git")).unwrap();
+        fs::write(inner.join("tool.js"), "one").unwrap();
+        let before = state(&root).await;
+        fs::write(inner.join("tool.js"), "two").unwrap();
+        assert_eq!(
+            state(&root).await.changed_since(&before),
+            ["vendor/tool.js"]
+        );
+        // A link to the repository itself is no registration either.
+        let link = format!("gitdir: {}\n", root.join(".git").display());
+        fs::write(inner.join(".git"), link).unwrap();
+        let before = state(&root).await;
+        fs::write(inner.join("tool.js"), "three").unwrap();
+        assert_eq!(
+            state(&root).await.changed_since(&before),
+            ["vendor/tool.js"]
+        );
+        // The project itself needs a genuine link too.
+        let copy = root.join("../copy").canonicalize().unwrap();
+        assert!(SourceState::read(&copy).await.is_ok());
+        let (_other_tmp, other) = shop();
+        fs::remove_dir_all(other.join(".git")).unwrap();
+        fs::copy(copy.join(".git"), other.join(".git")).unwrap();
+        assert_eq!(SourceState::read(&other).await.unwrap_err().path, ".git");
+    }
+
+    #[tokio::test]
+    async fn more_nested_repositories_than_the_limit_are_named() {
+        let (_tmp, root) = shop();
+        for i in 0..=NESTED {
+            let path = format!("fixtures/{i}");
+            run(&root, &["init", "-q", "--template=", &path]);
+            fs::write(root.join(path).join("file"), "").unwrap();
+        }
+        let error = SourceState::read(&root).await.unwrap_err();
+        assert_eq!(error.reason, TOO_LARGE);
+        assert!(error.path.starts_with("fixtures/"), "{}", error.path);
+    }
+
+    #[tokio::test]
+    async fn an_edit_with_a_restored_time_still_shows() {
+        let (_tmp, root) = shop();
+        run(&root, &["config", "core.trustctime", "false"]);
+        run(&root, &["config", "core.checkStat", "minimal"]);
+        let file = root.join("src/cart.js");
+        let time = fs::metadata(&file).unwrap().modified().unwrap();
+        run(&root, &["status", "--short"]);
+        let before = state(&root).await;
+        fs::write(&file, "SHOP").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(state(&root).await.changed_since(&before), ["src/cart.js"]);
     }
 }

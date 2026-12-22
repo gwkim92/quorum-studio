@@ -480,10 +480,14 @@ pub async fn git(project: &Path, diff: bool) -> Result<Value> {
     Ok(json!({"text":String::from_utf8_lossy(&out),"truncated":truncated}))
 }
 
+// For reading a repository only. A missing object must not start a download, or
+// the program that the repository names for one.
 pub async fn git_bytes(project: &Path, tail: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
     let mut cmd = Command::new(locate("git")?);
     cmd.env_clear()
         .env("LANG", "C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");

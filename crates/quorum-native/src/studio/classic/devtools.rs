@@ -219,6 +219,14 @@ pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()
     git::check(root).await.map_err(|_| "PERMISSION_REQUIRED")
 }
 
+/// The repository of a linked worktree whose registration names this folder.
+pub(crate) fn worktree_repository(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    git::check_registration(root).ok()?;
+    let link = quorum_files::read_bounded(&root.join(".git"), 8192).ok()?;
+    let admin = std::path::Path::new(link.trim_end().strip_prefix("gitdir: ")?);
+    admin.ancestors().nth(2).map(Into::into)
+}
+
 fn visible_artifact(a: &Value) -> bool {
     a["id"].is_string()
         && a["content"].is_string()
