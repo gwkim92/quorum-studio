@@ -1,0 +1,132 @@
+// 실행·세션 상태의 공용 이름표입니다. DOM 없이 쓰며 화면과 테스트가 함께 읽습니다.
+// 사이드바, 상단 바, 대화, 작업 패널, 기록, 알림, 탭 제목이 모두 이 파일의 결과만 씁니다.
+// 서버가 보낸 단계 값(stage)과 오류 코드는 그대로 두고, 사람이 읽는 말은 여기서만 정합니다.
+
+// tone: live(진행 중) · good(완료) · attention(사용자가 볼 것) · danger(실패) · quiet(그 밖)
+export const RUN_STATES = {
+  running: { word: '진행 중', tone: 'live', icon: 'running' },
+  stopping: { word: '멈추는 중', tone: 'live', icon: 'running' },
+  queued: { word: '차례 대기', tone: 'quiet', icon: 'queued' },
+  approval: { word: '승인 필요', tone: 'attention', icon: 'approval' },
+  reply: { word: '답변 대기', tone: 'attention', icon: 'reply' },
+  plan: { word: '계획 확인', tone: 'attention', icon: 'reply' },
+  needs_fix: { word: '고칠 것 있음', tone: 'attention', icon: 'review' },
+  merge_pending: { word: '반영 대기', tone: 'attention', icon: 'review' },
+  blocked: { word: '보류', tone: 'attention', icon: 'blocked' },
+  unverified: { word: '완료 · 미확인', tone: 'attention', icon: 'unverified' },
+  failed: { word: '실패', tone: 'danger', icon: 'failed' },
+  stopped: { word: '중단함', tone: 'quiet', icon: 'stopped' },
+  interrupted: { word: '끊김', tone: 'attention', icon: 'stopped' },
+  reverted: { word: '되돌림', tone: 'quiet', icon: 'stopped' },
+  accepted: { word: '완료', tone: 'good', icon: 'done' },
+  done: { word: '완료', tone: 'good', icon: 'done' },
+  answered: { word: '답변함', tone: 'quiet', icon: 'done' },
+  idle: { word: '', tone: 'quiet', icon: 'idle' },
+};
+
+// 실행 단계(run.stage)입니다. 예전 기록에는 한국어 문장이 그대로 남아 있어 그 값은 바꾸지 않습니다.
+const STAGES = {
+  preparing: '준비 중', connecting: '연결 중', queued: '차례 기다리는 중', decide: '할 일 정하는 중',
+  steer: '추가 지시 확인 중', plan: '계획 세우는 중', work: '작업 중', write: '작업 중', discuss: '의견 나누는 중',
+  opinion: '의견 나누는 중', consensus: '의견 모으는 중', summary: '정리하는 중', verification: '검사 중',
+  verify: '검사 중', review: '검토 중', mergeWait: '반영 차례 기다리는 중', merging: '변경 합치는 중',
+  cleanup: '정리 중', done: '완료', stopped: '중단함',
+};
+export function stageText(stage, { ended = false } = {}) {
+  const value = String(stage || '').trim();
+  if (!value) return '';
+  if (Object.hasOwn(STAGES, value)) return STAGES[value];
+  if (/[가-힣]/u.test(value)) return value;
+  return ended ? '' : '진행 중';
+}
+
+// 멈춘 까닭입니다. title은 카드 첫 줄, next는 기본 동작이 없을 때의 안내입니다.
+export const RUN_CAUSES = {
+  permission_tests: { title: '테스트 실행이 허용되지 않아 확인하지 못했습니다', next: '테스트 실행을 허용하면 검토만 이어서 합니다.' },
+  permission_full: { title: '이 작업에 필요한 권한이 없습니다', next: '필요한 권한을 허용한 뒤 이어서 진행하세요.' },
+  tests_unavailable: { title: '실행할 수 있는 테스트가 없어 확인하지 못했습니다', next: '바뀐 내용을 직접 확인하세요.' },
+  report_incomplete: { title: '검토 보고가 완전하지 않습니다', next: '검토만 다시 실행하세요.' },
+  source_changed: { title: '검토하는 동안 파일이 바뀌었습니다', next: '지금 파일로 검사를 다시 실행하세요.' },
+  defect: { title: '검토에서 고칠 점을 찾았습니다', next: '지적된 부분을 고친 뒤 다시 검토하세요.' },
+  check_failed: { title: '통과하지 못한 검사가 있습니다', next: '실패한 검사를 고친 뒤 다시 확인하세요.' },
+  browser_check: { title: '화면 확인을 마치지 못했습니다', next: '미리보기 주소를 정하거나 직접 확인하세요.' },
+  quota: { title: '사용 한도에 도달했습니다', next: '한도가 풀리면 이어서 진행하거나 다른 에이전트로 바꾸세요.' },
+  login: { title: '로그인이 만료됐습니다', next: '다시 로그인한 뒤 이어서 진행하세요.' },
+  overloaded: { title: '제공사 서버가 혼잡합니다', next: '잠시 뒤 이어서 진행하세요.' },
+  offline: { title: '인터넷에 연결하지 못했습니다', next: '연결을 확인한 뒤 이어서 진행하세요.' },
+  context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.' },
+  model_missing: { title: '선택한 모델을 쓸 수 없습니다', next: '다른 모델을 고르세요.' },
+  cli: { title: '에이전트를 실행하지 못했습니다', next: '설치와 로그인 상태를 확인하세요.' },
+  timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
+  merge_changed: { title: '그사이 프로젝트가 바뀌어 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
+  user_action: { title: '직접 하실 일이 있습니다', next: '아래 내용을 마친 뒤 이어서 진행하세요.' },
+  external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.' },
+  project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.' },
+  interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  stopped_user: { title: '요청을 중단했습니다', next: '' },
+  unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+};
+
+// 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.
+export const RUN_ACTIONS = {
+  allow_tests_retry: { label: '테스트 허용하고 이어서', path: 'run-action' },
+  retry_review: { label: '검토만 다시', path: 'run-action' },
+  fix_findings: { label: '고치고 다시 검토', path: 'run-action' },
+  resume: { label: '이어서 진행', path: 'run-action' },
+  switch_agent: { label: '다른 에이전트로 이어서', path: 'run-action' },
+  accept: { label: '이대로 완료', path: 'run-action' },
+  merge_retry: { label: '지금 프로젝트에 다시 반영', path: 'worktree-remerge' },
+  keep_copy: { label: '따로 보관하고 새로 시작', path: 'worktree-keep' },
+  discard_copy: { label: '작업 결과 버리기', path: 'worktree-discard', confirm: true },
+  undo: { label: '되돌리기', path: '' },
+  redo: { label: '되돌리기 취소', path: '' },
+  view_changes: { label: '변경 보기', path: '' },
+  commit: { label: '커밋', path: '' },
+  login: { label: '다시 로그인', path: '' },
+  environment: { label: '실행 환경 확인', path: '' },
+};
+
+const outcomeOf = run => (run?.outcome && typeof run.outcome === 'object' ? run.outcome : null);
+
+// 한 실행의 상태입니다. 서버가 outcome을 보내면 그 값을 따르고, 예전 기록이면 status만으로 정합니다.
+export function runStateKey(run, { approval = false, plan = false } = {}) {
+  if (!run) return 'idle';
+  const status = run.status;
+  if (status === 'stopping') return 'stopping';
+  if (status === 'running') return approval ? 'approval' : run.stage === 'queued' ? 'queued' : 'running';
+  if (run.awaitingReply) return 'reply';
+  if (plan) return 'plan';
+  const outcome = outcomeOf(run);
+  if (outcome && Object.hasOwn(RUN_STATES, outcome.state)) return outcome.state;
+  if (status === 'done') return 'done';
+  if (status === 'stopped') return 'stopped';
+  if (status === 'blocked') return 'blocked';
+  if (status === 'partial') return 'needs_fix';
+  if (status === 'error' || status === 'failed') return 'failed';
+  return 'idle';
+}
+
+// 세션(방 목록의 한 줄) 상태입니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
+export function sessionStateKey(room) {
+  if (!room) return 'idle';
+  const run = room.run || room;
+  if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' });
+  if (Object.hasOwn(RUN_STATES, room.state)) return room.state;
+  if (room.openRun) return runStateKey(room.openRun);
+  if (room.attention === 'approval') return 'approval';
+  if (room.attention === 'reply') return 'reply';
+  if (room.pendingPlan) return 'plan';
+  if (room.attention === 'failed') return 'failed';
+  if (room.attention === 'blocked') return 'blocked';
+  if (room.attention === 'review') return room.held ? 'blocked' : 'needs_fix';
+  return runStateKey(run);
+}
+
+export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
+// 사용자가 볼 일이 있는 상태입니다. '확인 필요' 거르기, 앱 배지, 알림이 같은 기준을 씁니다.
+export const needsUser = key => ['approval', 'reply', 'plan', 'needs_fix', 'merge_pending', 'blocked', 'unverified', 'failed', 'interrupted'].includes(key);
+
+export function causeInfo(outcome) {
+  return RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
+}

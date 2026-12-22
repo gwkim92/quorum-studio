@@ -150,6 +150,8 @@ fn classic_source(path: &str) -> Option<&'static str> {
         "quorum-ui.js",
         "quota-ui.js",
         "remote-ui.js",
+        "run-card.js",
+        "run-state.js",
         "search-ui.js",
         "session-mail.js",
         "sidebar-ui.js",
