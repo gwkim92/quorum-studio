@@ -768,7 +768,7 @@ impl Studio {
             return Ok(());
         }
         let mut s = shared.lock().map_err(|_| "STATE")?;
-        if s.fault || s.recovery.available_permits() == 0 {
+        if s.retry_persistence().is_err() || s.recovery.available_permits() == 0 {
             return Ok(());
         }
         if !classic_sweep {

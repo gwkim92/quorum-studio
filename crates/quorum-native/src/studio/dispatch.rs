@@ -113,50 +113,76 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 }
 
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
+    let run = run_record(&shared, &id).map(|run| run["id"].clone());
     let result = run_batch(&shared, &id, rx).await;
-    if let Ok(mut s) = shared.lock() {
-        s.review_caches.remove(&id);
-        if s.active.remove(&id).is_some() {
-            // A completed turn can be observed before its reservation is
-            // released. Publish the newly available composer actions too.
-            s.changed();
+    let result = result.map_err(|code| saving::cause(&shared, code));
+    let mut pauses = saving::pauses();
+    while !conclude(&shared, &id, result) {
+        // Only this task knows how the run ended.
+        tokio::time::sleep(pauses.next().unwrap_or_default()).await;
+        if run_record(&shared, &id).map(|run| run["id"].clone()) != run {
+            return;
         }
-        if let Err(e) = result {
-            let mut next = s.data.clone();
-            if let Ok(room) = find(&mut next, &id) {
-                let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
-                    return;
-                };
-                if !merged {
-                    let run = &mut room["nativeRun"];
-                    let status = if e == "STOPPED" { "stopped" } else { "failed" };
-                    run["status"] = json!(status);
-                    run["error"] = json!(e);
-                    if let Some(steps) = run["steps"].as_array_mut() {
-                        for step in steps {
-                            if step["status"] == "running"
-                                || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
-                            {
-                                step["status"] = json!(status);
-                            }
-                        }
-                    }
-                    let _ = recover_partials(room);
-                    automation::sync_status(room);
-                    let _ = workflow::sync(room);
-                    let _ = workflow::restore_pending_worktree(room);
-                    classic::recovery::arm_interrupted(&s, room);
-                }
-                let _ = s.commit(next);
+    }
+}
+
+// Whether the end of this run is on record. A failed save is tried again.
+fn conclude(shared: &Shared, id: &str, result: Result<()>) -> bool {
+    let Ok(mut s) = shared.lock() else {
+        return true;
+    };
+    s.review_caches.remove(id);
+    if s.active.remove(id).is_some() {
+        // A completed turn can be observed before its reservation is
+        // released. Publish the newly available composer actions too.
+        s.changed();
+    }
+    if let Err(e) = result {
+        let mut next = s.data.clone();
+        if let Ok(room) = find(&mut next, id) {
+            let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
+                return true;
+            };
+            if !merged {
+                fail(&s, room, e);
             }
-        }
-        // Only terminal records successfully committed by this invocation.
-        if !s.fault {
-            if let Ok(room) = find(&mut s.data, &id) {
-                classic::accounts::notify_finished(room);
+            if s.commit(next).is_err() {
+                return !s.fault;
             }
         }
     }
+    // Only terminal records successfully committed by this invocation.
+    if !s.fault {
+        if let Ok(room) = find(&mut s.data, id) {
+            classic::accounts::notify_finished(room);
+        }
+    }
+    true
+}
+
+fn fail(s: &Studio, room: &mut Value, e: &str) {
+    let run = &mut room["nativeRun"];
+    let status = if matches!(e, "STOPPED" | "SAVE_FAILED") {
+        "stopped"
+    } else {
+        "failed"
+    };
+    run["status"] = json!(status);
+    run["error"] = json!(e);
+    if let Some(steps) = run["steps"].as_array_mut() {
+        for step in steps {
+            if step["status"] == "running"
+                || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
+            {
+                step["status"] = json!(status);
+            }
+        }
+    }
+    let _ = recover_partials(room);
+    automation::sync_status(room);
+    let _ = workflow::sync(room);
+    let _ = workflow::restore_pending_worktree(room);
+    classic::recovery::arm_interrupted(s, room);
 }
 
 fn pool(run: &Value) -> Result<Vec<String>> {

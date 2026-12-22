@@ -33,11 +33,17 @@ fn normal_write_retries_do_not_initialize_a_db_on_an_unopened_target() {
     quorum_files::write(&file, &crate::encode(data.clone(), false).unwrap()).unwrap();
     state.saved(&data);
     assert!(state.save_error.is_empty());
-    assert_eq!(state.verify_retry(&data), Ok(()));
-    assert_eq!(
-        state.verify_retry(&store(&root, "other")),
-        Err("SAVE_FAILED")
-    );
+    // Written by another program as far as this store knows.
+    assert_eq!(state.verify_retry(), Err("SAVE_FAILED"));
+    state.persist(&data).unwrap();
+    assert_eq!(state.verify_retry(), Ok(()));
+    // A write can reach the disk and fail afterwards. It is still our own.
+    let landed = crate::encode(store(&root, "landed"), false).unwrap();
+    quorum_files::write(&file, &landed).unwrap();
+    assert_eq!(state.verify_retry(), Err("SAVE_FAILED"));
+    state.attempted = fingerprint(&landed);
+    assert_eq!(state.verify_retry(), Ok(()));
+    quorum_files::write(&file, &crate::encode(data.clone(), false).unwrap()).unwrap();
     assert_eq!(crate::load(&file).unwrap(), data);
     assert!(root.join("quorum.sqlite").exists());
     assert!(!root.join("backups").exists());

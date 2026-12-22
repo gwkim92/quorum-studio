@@ -1,8 +1,8 @@
 // All paths, project grants, tokens and failures in this suite are temporary.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {fixture} from './rust-classic-fixture.mjs';
@@ -108,4 +108,29 @@ test('a verified journal entry can recover one project without conflating other 
   const aggregateEvidence=readdirSync(f.dir).find(name=>name.startsWith('rooms.corrupt-'));
   assert.equal(readFileSync(join(f.dir,aggregateEvidence),'utf8'),'broken aggregate');
   assert.deepEqual(parseStore(join(f.dir,'rooms.json')).rooms.map(r=>r.name),['project-0','project-1']);
+});
+
+test('a run that ended while nothing could be saved settles by itself', async t => {
+  if(process.getuid()===0)return t.skip('root ignores permissions');
+  const f=fixture(t);
+  // The agent program does not answer until the test lets it fail.
+  writeFileSync(join(f.home,'codex'),'#!/bin/sh\n: > "$HOME/asked"\nwhile [ ! -e "$HOME/go" ]; do /bin/sleep 0.05; done\nexit 1\n',{mode:0o700});
+  const {classic}=await f.start();
+  const {id}=await classic('rooms',{body:{workspace:f.projects[0].root,name:'cut off'},status:201});
+  await classic('rooms/'+id+'/message',{body:{text:'안녕',agent:'codex'},status:202});
+  const until=async (label,probe)=>{
+    for(let i=0;i<200;i++){if(await probe())return;await new Promise(done=>setTimeout(done,50));}
+    assert.fail('no result: '+label);
+  };
+  await until('agent start',()=>existsSync(join(f.home,'asked')));
+  const folder=dirname(storePath(f,0));
+  t.after(()=>existsSync(folder)&&chmodSync(folder,0o700));
+  chmodSync(folder,0o500);
+  writeFileSync(join(f.home,'go'),'');
+  await until('save error',async()=>(await classic('storage')).health==='error');
+  chmodSync(folder,0o700);
+  await until('settled run',async()=>!['running','queued','stopping'].includes((await classic('rooms/'+id)).run?.status));
+  assert.equal((await classic('storage')).health,'ok');
+  assert.notEqual(parseStore(storePath(f,0)).rooms[0].nativeRun.status,'running');
+  await classic('rooms/'+id+'/message',{body:{text:'다시',agent:'codex'},status:202});
 });

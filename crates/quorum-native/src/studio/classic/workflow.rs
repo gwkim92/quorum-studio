@@ -513,6 +513,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
     if s.recovery.available_permits() == 0 {
         return Err("BUSY");
     }
+    s.retry_persistence()?;
     if matches!(c.action, "message" | "messages") {
         let room = s.draft_room(id)?;
         if s.active.contains_key(id) {

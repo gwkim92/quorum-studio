@@ -10,6 +10,7 @@ pub(crate) mod local;
 mod moved;
 mod preferences;
 mod routing;
+mod saving;
 use crate::{
     Result, agent, coordinator, media, projects::folder, undo, web::local_messages as messages,
 };
@@ -341,19 +342,6 @@ impl Studio {
         })))
     }
 
-    // A previous failure may have happened before the rename or while
-    // syncing the directory. A fresh user request can retry the last
-    // committed state, but must not replace a different on-disk snapshot.
-    fn retry_persistence(&mut self) -> Result<()> {
-        if !self.fault {
-            return Ok(());
-        }
-        if !self.idle() {
-            return Err("BUSY");
-        }
-        self.commit(self.data.clone()).map_err(|_| "SAVE_FAILED")
-    }
-
     fn changed(&mut self) {
         self.revision += 1;
         self.updates.commits.send_replace(());
@@ -369,100 +357,6 @@ impl Studio {
             .ok_or("ROOM_NOT_FOUND")
     }
 
-    // Only the requested row is mutable in a room draft. Callers hold the
-    // Studio lock from draft to commit, so no sibling state can be lost.
-    fn commit_room(&mut self, id: &str, draft: Value) -> Result<()> {
-        if draft["id"] != id {
-            return Err("INVALID_STORE");
-        }
-        if self.fault || classic::media::needs_settlement(&self.data, &draft) {
-            // Recovery and mail delivery are cross-room transactions.
-            let mut next = self.data.clone();
-            *find(&mut next, id)? = draft;
-            return self.commit(next);
-        }
-        let position = self.data["rooms"]
-            .as_array()
-            .ok_or("INVALID_STORE")?
-            .iter()
-            .position(|r| r["id"] == id)
-            .ok_or("ROOM_NOT_FOUND")?;
-        let previous = std::mem::replace(&mut self.data["rooms"][position], draft);
-        if let Err(e) = self.save_current() {
-            self.data["rooms"][position] = previous;
-            return Err(e);
-        }
-        self.transcripts.remove(id);
-        Ok(())
-    }
-
-    fn commit(&mut self, mut next: Value) -> Result<()> {
-        if self.fault {
-            self.storage.verify_retry(&self.data)?;
-            // Cancellation may have completed while there was no room to
-            // persist its terminal state. Do not resurrect a stopped job.
-            for room in next["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
-                if room["nativeRun"]["status"] != "running" {
-                    continue;
-                }
-                let id = room["id"].as_str().ok_or("INVALID_STORE")?;
-                if !self.active.contains_key(id)
-                    && self.data["rooms"]
-                        .as_array()
-                        .ok_or("INVALID_STORE")?
-                        .iter()
-                        .any(|old| {
-                            old["id"] == id
-                                && old["nativeRun"]["status"] == "running"
-                                && old["nativeRun"]["id"] == room["nativeRun"]["id"]
-                        })
-                {
-                    settle_interrupted(room, "SAVE_FAILED", &self.project, &self.file)?;
-                }
-            }
-        }
-        classic::media::settle(&mut next);
-        let previous = std::mem::replace(&mut self.data, next);
-        if let Err(e) = self.save_current() {
-            self.data = previous;
-            return Err(e);
-        }
-        self.transcripts = Default::default();
-        Ok(())
-    }
-
-    // The candidate is installed only under the exclusive Studio lock.
-    // Restore the previous value before releasing that lock on failure.
-    fn save_current(&mut self) -> Result<()> {
-        // Keep the project lock and the original durability order. Let the
-        // installed host schedule unrelated requests during fsync and SQLite.
-        if self.lock.is_none() {
-            return Err("PROJECT_MISSING");
-        }
-        let result = blocking(|| {
-            self.storage.persist(&self.data)?;
-            Ok(fs::symlink_metadata(&self.file)
-                .and_then(|f| f.modified())
-                .ok()
-                .or_else(|| Some(std::time::SystemTime::now())))
-        });
-        let saved_at = match result {
-            Ok(saved_at) => saved_at,
-            Err(e) => {
-                self.storage.failed(e);
-                self.fault = true;
-                for live in self.active.values() {
-                    let _ = live.stop.send(true);
-                }
-                self.changed();
-                return Err(e);
-            }
-        };
-        self.fault = false;
-        self.last_saved = saved_at;
-        self.changed();
-        Ok(())
-    }
     #[cfg(target_os = "macos")]
     pub fn snapshot(&self) -> PathBuf {
         self.file.clone()
@@ -972,7 +866,11 @@ impl Studio {
             || !isolated
                 && s.data["rooms"].as_array().unwrap().iter().any(|row| {
                     let run = &row["nativeRun"];
-                    run["status"] == "running" && run["write"] == true && run["isolated"] != true
+                    row["id"]
+                        .as_str()
+                        .is_some_and(|id| s.active.contains_key(id))
+                        && run["write"] == true
+                        && run["isolated"] != true
                 })
         {
             return Err("BUSY");

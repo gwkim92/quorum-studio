@@ -20,6 +20,7 @@ use combined::{Combined, Member};
 use encoding::Encoded;
 pub(crate) use import::{import_room, prepare_import};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -456,7 +457,19 @@ pub(crate) struct Store {
     file: PathBuf,
     group: Shared,
     grouped: bool,
+    /// What the file held after the last successful read or write, and what a
+    /// failed write may have left there.
+    known: String,
+    attempted: String,
     pub save_error: &'static str,
+}
+
+// The checksum inside a valid file, else that of the whole text.
+fn fingerprint(raw: &str) -> String {
+    quorum_store::validate_store(raw)
+        .ok()
+        .and_then(|value| value["checksum"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{:x}", Sha256::digest(raw)))
 }
 
 impl Store {
@@ -475,15 +488,18 @@ impl Store {
             file: file.to_owned(),
             group: shared.unwrap_or_else(|| Arc::new(Mutex::new(Group::new(dir)))),
             grouped,
+            known: String::new(),
+            attempted: String::new(),
             save_error: "",
         }
     }
-    pub fn open(&self, project: &Path, import: bool) -> Result<Option<Value>> {
+    pub fn open(&mut self, project: &Path, import: bool) -> Result<Option<Value>> {
         let missing = match quorum_files::read(&self.file) {
             Ok(raw) => {
                 if import {
                     return Err("NOT_EMPTY");
                 }
+                self.known = fingerprint(&raw);
                 match quorum_store::validate_store(&raw) {
                     Ok(mut value) => {
                         if value["nativeProject"].as_str() != project.to_str() {
@@ -603,20 +619,24 @@ impl Store {
             group.members[index] = Member::new(project, file.to_owned());
         }
         self.file = file.to_owned();
+        self.known = fingerprint(&quorum_files::read(file)?);
         self.saved(data);
         Ok(())
     }
 
-    pub fn verify_retry(&self, committed: &Value) -> Result<()> {
-        let raw = quorum_files::read(&self.file).map_err(|_| "SAVE_FAILED")?;
-        let mut disk = quorum_store::validate_store(&raw).map_err(|_| "SAVE_FAILED")?;
-        disk.as_object_mut()
-            .ok_or("SAVE_FAILED")?
-            .shift_remove("checksum");
-        if &disk != committed {
-            return Err("SAVE_FAILED");
+    /// Only records that this process wrote or read may be replaced. Memory
+    /// is no measure for that: live progress changes it without a save.
+    pub fn verify_retry(&self) -> Result<()> {
+        let found = match quorum_files::read(&self.file) {
+            Ok(raw) => fingerprint(&raw),
+            Err("ENOENT") => return Ok(()),
+            Err(_) => return Err("SAVE_FAILED"),
+        };
+        if found == self.known || found == self.attempted {
+            Ok(())
+        } else {
+            Err("SAVE_FAILED")
         }
-        Ok(())
     }
 
     pub fn failed(&mut self, code: &str) {
@@ -648,7 +668,14 @@ impl Store {
         };
         // No other Studio may publish this project while we hold its lock.
         // Retain no candidate bytes if the authoritative write fails.
-        quorum_files::write(&self.file, &encoded.envelope(data)?)?;
+        let text = encoded.envelope(data)?;
+        let (_, checksum) = text.rsplit_once(r#""checksum":""#).ok_or("INVALID_STORE")?;
+        let checksum = checksum.trim_end_matches(r#""}"#).to_owned();
+        if let Err(code) = quorum_files::write(&self.file, &text) {
+            self.attempted = checksum;
+            return Err(code);
+        }
+        self.known = checksum;
         self.publish(data, encoded);
         Ok(())
     }
