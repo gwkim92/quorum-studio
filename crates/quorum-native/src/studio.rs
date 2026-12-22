@@ -573,45 +573,28 @@ impl Studio {
         } else {
             project.clone()
         };
-        undo::apply(&target, &path, record, file, redo).await?;
+        let mut plan = undo::plan(&path, std::slice::from_ref(record), redo).await?;
+        plan.retain(|entry| entry.cells == [(0, file)]);
+        if plan.is_empty() {
+            return Err("UNDO_CONFLICT");
+        }
+        let keeper = Arc::new(undo::Keeper::new(&path));
+        let done = undo::apply(&target, plan, Some(keeper)).await?;
         record["changes"][file]["undone"] = json!(!redo);
         let batch = record["batch"].clone();
-        let step = record["index"].as_u64().unwrap_or_default() as usize;
+        let step = record["index"].as_u64().unwrap_or_default();
         let run = &mut room["nativeRun"];
         if !batch.is_null() && batch == run["batch"] {
-            let token = format!("{checkpoint}/{file}");
-            if !redo {
-                if run["rollback"].is_null() {
-                    run["rollback"] = json!({"status":run["status"],"error":run["error"],"steps":run["steps"],"files":{}});
-                }
-                run["rollback"]["files"][&token] = json!(step);
-            } else if let Some(files) = run["rollback"]["files"].as_object_mut() {
-                files.shift_remove(&token);
-            }
-            if !run["rollback"].is_null() {
-                let saved = &run["rollback"];
-                let earliest = saved["files"]
-                    .as_object()
-                    .and_then(|files| files.values().filter_map(Value::as_u64).min());
-                let mut rows = saved["steps"].clone();
-                if let Some(index) = earliest {
-                    run["status"] = json!("stopped");
-                    run["error"] = json!("RESTORED");
-                    if let Some(rows) = rows.as_array_mut() {
-                        for row in rows.iter_mut().skip(index as usize) {
-                            row["status"] = json!("waiting");
-                        }
-                    }
-                } else {
-                    let saved = run["rollback"].take();
-                    run["status"] = saved["status"].clone();
-                    run["error"] = saved["error"].clone();
-                }
-                run["steps"] = rows;
-            }
+            let cell = (format!("{checkpoint}/{file}"), step);
+            classic::devtools::settle(run, &[cell], redo, true)?;
         }
-        shared.lock().map_err(|_| "STATE")?.commit(next)?;
-        Ok(json!({"ok":true}))
+        let saved = shared.lock().map_err(|_| "STATE")?.commit(next);
+        if saved.is_err() {
+            undo::apply(&target, done, None)
+                .await
+                .map_err(|_| "UNDO_PARTIAL")?;
+        }
+        saved.map(|()| json!({"ok":true}))
     }
     pub fn change(shared: &Shared, path: &str, body: Value) -> Result<Value> {
         Self::change_from(shared, path, body, None)

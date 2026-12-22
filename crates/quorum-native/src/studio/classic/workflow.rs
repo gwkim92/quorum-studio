@@ -266,6 +266,10 @@ pub(super) fn run(room: &Value) -> Value {
         }
     }
     project_failure(&mut out);
+    let undo = super::devtools::undo_state(room, &n["id"]);
+    if undo.is_object() {
+        out["undo"] = undo;
+    }
     if let Some(record) = rows(&room["nativeCheckpoints"]).iter().find(|r| {
         r["batch"] == n["batch"] && rows(&r["changes"]).iter().any(|f| f["undone"] != true)
     }) {

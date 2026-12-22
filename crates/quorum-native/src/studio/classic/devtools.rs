@@ -32,6 +32,7 @@ pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
 mod publish;
 mod recovery;
 mod revision;
+mod rollback;
 mod script;
 mod typecheck;
 
@@ -42,7 +43,7 @@ use crate::{
 };
 pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
-pub(crate) use recovery::filter_checkpoints;
+pub(crate) use rollback::{filter_checkpoints, settle, undo_state};
 use serde_json::{Value, json};
 
 fn rows(v: &Value) -> &[Value] {
@@ -398,25 +399,22 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             typecheck::run(&project, c.body).await
         }
         ("POST", "diagnostics") => diagnostics::run(&project).await,
+        ("GET", "diff") if !c.param("runId").is_empty() => {
+            rollback::diff(c, &project, &store, &c.param("path")).await
+        }
         ("GET", "diff") => {
             let target = recovery::target(c, &project, &store, &c.param("worktree")).await?;
             git::diff(&target, &c.param("path")).await
         }
+        ("GET", "rollback") => rollback::files(c, &project, &store).await,
         ("GET", "worktree-merge") => recovery::worktree(c, &project, &store).await,
         ("POST", action) => {
-            let _guard = controlled(c)?;
+            let guard = controlled(c)?;
             match action {
                 "git-commit" => publish::commit(c, &project).await,
                 "git-pr" => publish::pull_request(c, &project, &account).await,
-                "restore-file" => {
-                    let requested = match c.body.get("worktree") {
-                        None => "",
-                        Some(v) => v.as_str().ok_or("INVALID_INPUT")?,
-                    };
-                    let target = recovery::target(c, &project, &store, requested).await?;
-                    publish::restore(&target, c.body).await
-                }
-                "restore-step" | "rollback" => recovery::rollback(c, project, store, _guard).await,
+                "restore-file" => rollback::restore_file(c, project, store, guard).await,
+                "restore-step" | "rollback" => rollback::rollback(c, project, store, guard).await,
                 "worktree-merge" | "worktree-remove" => {
                     recovery::worktree(c, &project, &store).await
                 }
@@ -434,11 +432,9 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     let (read, write) = match c.action {
         "git-info" | "git-workflow" | "tree" | "file" | "files" | "symbols" | "diff"
         | "daemons" | "artifacts" => (true, false),
-        "worktree-merge" => (true, true),
-        "worktree-remove" | "restore-step" | "restore-file" | "rollback" | "git-commit"
-        | "git-pr" | "diagnostics" | "terminal" | "daemons/stop" | "artifacts/delete" => {
-            (false, true)
-        }
+        "worktree-merge" | "rollback" => (true, true),
+        "worktree-remove" | "restore-step" | "restore-file" | "git-commit" | "git-pr"
+        | "diagnostics" | "terminal" | "daemons/stop" | "artifacts/delete" => (false, true),
         _ => return None,
     };
     if !((read && c.method == "GET") || (write && c.method == "POST")) {

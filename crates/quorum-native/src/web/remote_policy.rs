@@ -176,7 +176,7 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             &["title", "body"],
         ),
         "restore-file" if crate::source::allowed(body["path"].as_str()?) => (
-            "파일을 Git HEAD 상태로 되돌립니다. 이 파일의 커밋하지 않은 변경 사항이 사라집니다.",
+            "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
             &["path", "worktree"],
         ),
         "worktree-merge" => (

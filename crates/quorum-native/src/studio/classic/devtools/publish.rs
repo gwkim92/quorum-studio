@@ -8,7 +8,7 @@ use super::{
     git::{self, GIT, git, valid_ref},
     json, save,
 };
-use crate::{accounts, source, tools};
+use crate::{accounts, tools};
 use quorum_process::child;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
@@ -181,51 +181,6 @@ pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
         Some(&text),
         |_| Ok(()),
     )
-}
-
-pub(super) async fn restore(root: &Path, body: &Value) -> Result<Value> {
-    let path = body["path"]
-        .as_str()
-        .filter(|s| code::allowed(s))
-        .ok_or("SOURCE_UNAVAILABLE")?;
-    git::check(root).await?;
-    let entry = git(root, &["ls-files", "--stage", "-z", "--", path]).await?;
-    let record = entry
-        .as_bytes()
-        .strip_suffix(&[0])
-        .and_then(source::regular);
-    if record != Some(path) {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    let head = git(root, &["ls-tree", "-z", "HEAD", "--", path]).await?;
-    if !(head.starts_with("100644 blob ") || head.starts_with("100755 blob "))
-        || head
-            .split_once('\t')
-            .map(|(_, name)| name.strip_suffix('\0'))
-            != Some(Some(path))
-    {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    if code::size(root, path).is_none()
-        && !matches!(root.join(path).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-    {
-        return Err("SOURCE_UNAVAILABLE");
-    }
-    exec(
-        root,
-        write_git()?,
-        &[
-            "restore",
-            "--source=HEAD",
-            "--staged",
-            "--worktree",
-            "--",
-            path,
-        ],
-        GIT,
-    )
-    .await?;
-    Ok(json!({"restored":true,"path":path}))
 }
 
 pub(super) fn github_repo(origin: &str) -> Option<&str> {

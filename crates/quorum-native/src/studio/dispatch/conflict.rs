@@ -17,6 +17,7 @@ pub(super) struct Scope {
     binding: String,
     related: Vec<PathBuf>,
     local_only: bool,
+    touched: undo::Touched,
 }
 
 impl Scope {
@@ -25,6 +26,7 @@ impl Scope {
             binding,
             related: options.related_workspaces.clone(),
             local_only: !options.full_access && !options.host_access && options.resume.is_none(),
+            touched: options.touched.clone(),
         }
     }
 
@@ -79,6 +81,7 @@ impl Scope {
             workspace_only: true,
             model: t.run["preferredModels"][agent].as_str().map(str::to_owned),
             effort: t.run["preferredEfforts"][agent].as_str().map(str::to_owned),
+            touched: self.touched.clone(),
             ..Default::default()
         };
         let registered = self.access(t)?;

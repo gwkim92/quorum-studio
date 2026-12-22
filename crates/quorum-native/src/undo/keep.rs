@@ -1,0 +1,133 @@
+//! A copy of everything a restore is about to replace. It lives next to the
+//! rooms, outside the project, so neither Git nor the agents see it.
+use super::*;
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+const FOLDER: &str = "recovery";
+const SETS: usize = 30;
+const TOTAL: u64 = 1024 * 1024 * 1024;
+
+/// One restore. Nothing is created until there is something to keep.
+pub(crate) struct Keeper {
+    root: PathBuf,
+    name: String,
+}
+
+impl Keeper {
+    pub(crate) fn new(store: &Path) -> Self {
+        let time = OffsetDateTime::now_utc().format(&Rfc3339);
+        let time: String = time
+            .unwrap_or_default()
+            .chars()
+            .take(19)
+            .map(|c| if c == ':' { '-' } else { c })
+            .collect();
+        let id = Uuid::new_v4().simple().to_string();
+        Self {
+            root: store.with_file_name(FOLDER),
+            name: format!("{time}-{}", &id[..8]),
+        }
+    }
+
+    /// The place of the copies relative to the data folder.
+    pub(crate) fn label(&self) -> String {
+        format!("{FOLDER}/{}", self.name)
+    }
+
+    pub(super) fn save(&self, path: &str, image: &Image) -> Result<()> {
+        let target = self.root.join(&self.name).join(path);
+        private_folder(target.parent().ok_or(IO)?)?;
+        quorum_files::create_bytes(&target, &image.bytes)
+    }
+
+    /// Drop the oldest sets. The newest one always stays.
+    pub(crate) fn expire(&self) {
+        let mut sets: Vec<_> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| ours(path))
+            .collect();
+        sets.sort();
+        let mut total = 0;
+        for (age, set) in sets.iter().rev().enumerate() {
+            total += size(set);
+            if age > 0 && (age >= SETS || total > TOTAL) {
+                let _ = if set.is_dir() {
+                    fs::remove_dir_all(set)
+                } else {
+                    fs::remove_file(set)
+                };
+            }
+        }
+    }
+}
+
+/// A name made by `new`. Anything else in the folder is not ours to remove.
+fn ours(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let parts = name.and_then(|name| name.split_at_checked(19));
+    parts.is_some_and(|(time, rest)| {
+        let id = rest.strip_prefix('-').and_then(|rest| rest.get(..8));
+        time.as_bytes()[10] == b'T'
+            && id.is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
+fn private_folder(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|_| IO)
+}
+
+fn size(path: &Path) -> u64 {
+    let Ok(meta) = path.symlink_metadata() else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| size(&entry.path()))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_are_private_and_the_oldest_sets_expire() {
+        let data = tempfile::tempdir().unwrap();
+        let store = data.path().join("rooms.json");
+        let image = Image {
+            mode: 0o755,
+            bytes: b"mine".to_vec(),
+        };
+        let keeper = Keeper::new(&store);
+        keeper.save("src/한글.js", &image).unwrap();
+        let copy = data.path().join(keeper.label()).join("src/한글.js");
+        assert_eq!(fs::read(&copy).unwrap(), b"mine");
+        assert_eq!(copy.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            copy.parent().unwrap().metadata().unwrap().mode() & 0o777,
+            0o700
+        );
+
+        let root = data.path().join(FOLDER);
+        fs::create_dir(root.join("notes of the user")).unwrap();
+        for n in 0..SETS + 5 {
+            fs::create_dir(root.join(format!("2020-01-01T00-00-{n:02}-0123abcd"))).unwrap();
+        }
+        keeper.expire();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), SETS + 1);
+        assert!(copy.exists() && root.join("notes of the user").exists());
+        assert!(!root.join("2020-01-01T00-00-00-0123abcd").exists());
+    }
+}

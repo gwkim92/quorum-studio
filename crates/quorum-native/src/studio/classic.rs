@@ -16,6 +16,7 @@ use crate::{
     Result,
     accounts::Accounts,
     projects::{Project, Projects},
+    refusal,
     web::{Reply, reply},
 };
 use serde_json::{Value, json};
@@ -110,6 +111,10 @@ pub(crate) fn downloadable(path: &str, query: &str) -> bool {
 }
 
 fn fail(code: &str) -> Reply {
+    refuse(code, Vec::new())
+}
+
+fn refuse(code: &str, details: refusal::Details) -> Reply {
     let (status, msg) = match code {
         "ROOM_NOT_FOUND" => (404, "이 세션을 찾지 못했습니다. 목록을 새로고침하세요."),
         "UNKNOWN_ROUTE" => (404, "이 기능은 현재 호스트에서 지원하지 않습니다."),
@@ -207,14 +212,6 @@ fn fail(code: &str) -> Reply {
             "완료되지 않은 작업 사본(worktree)이 남아 있습니다. 진행 중인 작업을 이어서 완료하거나 사본을 따로 보관한 뒤 새 요청을 보내세요.",
         ),
         "REVIEW_BLOCKED" => (409, "리뷰 결과를 확인하고 문제를 해결하세요."),
-        "UNDO_GIT_CHANGED" => (
-            409,
-            "Git 커밋이나 스테이징 상태가 달라졌습니다. 마지막 커밋과 작업 폴더를 확인하세요.",
-        ),
-        "UNDO_CONFLICT" | "UNDO_PARTIAL" => (
-            409,
-            "일부 변경을 되돌릴 수 없습니다. 현재 파일 내용을 확인하세요.",
-        ),
         "PROJECT_OVERLAP" => (
             409,
             "기존 프로젝트 또는 데이터 폴더와 겹치지 않는 폴더를 선택하세요.",
@@ -252,13 +249,13 @@ fn fail(code: &str) -> Reply {
         "TERMINAL_BLOCKED" | "FORBIDDEN" | "PERMISSION_REQUIRED" => {
             (403, "실행 권한을 확인하세요.")
         }
-        _ => (400, code),
+        _ => refusal::text(code).unwrap_or((400, code)),
     };
-    reply(
-        status,
-        "application/json",
-        json!({"error":msg,"code":code}).to_string(),
-    )
+    let mut body = json!({"error":refusal::sentence(msg, &details),"code":code});
+    for (key, value) in details {
+        body[key] = value;
+    }
+    reply(status, "application/json", body.to_string())
 }
 
 async fn dispatch(c: &Call<'_>) -> Result<Value> {
@@ -417,7 +414,7 @@ impl Request<'_> {
             }
             _ => {}
         }
-        match dispatch(&c).await {
+        match refusal::scope(dispatch(&c)).await {
             Ok(value) => {
                 let status = match (c.method, c.path, c.action) {
                     (
@@ -442,7 +439,7 @@ impl Request<'_> {
                 };
                 reply(status, "application/json", value.to_string())
             }
-            Err(e) => fail(e),
+            Err((code, details)) => refuse(code, details),
         }
     }
 }

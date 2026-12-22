@@ -9,6 +9,7 @@ mod custom;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod document;
+mod file_rule;
 mod install;
 mod installed;
 mod installed_auth;
@@ -18,6 +19,7 @@ mod isolation;
 mod media;
 mod profiles;
 mod projects;
+mod refusal;
 mod remote;
 mod review_cli;
 mod source;

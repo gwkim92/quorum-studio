@@ -1283,6 +1283,7 @@ impl Attempt<'_> {
         &self,
         before: Option<Result<undo::Snapshot>>,
         store: &Path,
+        touched: &undo::Touched,
     ) -> Result<bool> {
         let Self {
             shared,
@@ -1296,7 +1297,7 @@ impl Attempt<'_> {
         let Some(before) = before else {
             return Ok(!write);
         };
-        let snapshot = undo::finish(before, project, store).await;
+        let snapshot = undo::finish(before, project, store, touched).await;
         let (unchanged, expired) = update(shared, id, |room| {
             let mut unchanged = false;
             let mut expired = Vec::new();
@@ -1505,6 +1506,7 @@ async fn execute_attempt(
     }
     let registered = shared.lock().map_err(|_| "STATE")?.project();
     let fallback = binding.map(|binding| conflict::Scope::new(binding, &options));
+    let touched = options.touched.clone();
     let started = std::time::Instant::now();
 
     let retry = retry::RetryScope::new(&options, resumed.is_some(), mcp.is_some() || browser);
@@ -1552,7 +1554,7 @@ async fn execute_attempt(
     let resolution = attempt
         .resolve_conflict(fallback, &result, &reports, &history, before.as_ref())
         .await;
-    let unchanged = attempt.finish_snapshot(before, &store).await?;
+    let unchanged = attempt.finish_snapshot(before, &store, &touched).await?;
     let answer = attempt
         .check_result(&retry, &watch, result, unchanged, latest, elapsed)
         .await?;

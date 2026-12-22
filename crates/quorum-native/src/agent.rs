@@ -893,6 +893,9 @@ impl Link {
             if let Some(gate) = &self.options.gate {
                 activity::observe(gate, agent, session.as_deref(), &row);
             }
+            self.options
+                .touched
+                .observe(agent, session.as_deref(), &row);
             let p = &row["params"];
             let method = row["method"].as_str();
             match agent {
@@ -1355,6 +1358,8 @@ pub struct Options {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub related_workspaces: Vec<std::path::PathBuf>,
+    /// The files this turn's own tools change, for the undo of its step.
+    pub(crate) touched: crate::undo::Touched,
 }
 // Model selection, discovery and recorded usage share one wire format.
 // Keep session IDs separate: the CLI accepts a narrower alphabet there.
