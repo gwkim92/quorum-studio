@@ -36,7 +36,7 @@ const dictionaries = {
     'composer.commands': '명령 목록',
     'composer.readOnly': '읽기 전용',
     'composer.placeholder': '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈',
-    'composer.sharedTarget': '공용 채팅',
+    'composer.sharedTarget': '이 세션',
     'composer.fullAccess': '전체 권한',
     'composer.setFolder': '폴더 지정',
     'hub.connection': '연결 · 사용량',

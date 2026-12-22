@@ -276,12 +276,12 @@
           <textarea id="draft" aria-describedby="composer-hint" aria-controls="mention-popover" aria-autocomplete="list" rows="1" maxlength="9000" placeholder="메시지를 입력하거나 @이름으로 부르세요" required></textarea>
 
           <div class="composer-toolbar">
-            <!-- 보낼 대상(C1): 도구 줄 맨 앞의 작은 선택입니다. 작업을 고르면 스플릿 보기·공용으로 버튼이 바로 옆에 붙습니다. -->
+            <!-- 보낼 대상(C1): 도구 줄 맨 앞의 작은 선택입니다. 작업을 고르면 작업 대화 열기·이 세션으로 버튼이 바로 옆에 붙습니다. -->
             <div id="composer-target" class="composer-target" hidden>
               <label for="target-task" class="sr-only">보낼 대상</label>
               <span class="select-chevron"><select id="target-task" title="보낼 대상" aria-describedby="composer-hint"></select></span>
-              <button type="button" id="open-target-task" class="quiet-button" hidden>스플릿 보기</button>
-              <button type="button" id="clear-target-task" class="quiet-button" hidden>공용으로</button>
+              <button type="button" id="open-target-task" class="quiet-button" hidden>작업 대화 열기</button>
+              <button type="button" id="clear-target-task" class="quiet-button" hidden>이 세션으로</button>
             </div>
             <div class="composer-left-tools">
               <!-- 모든 폭에서 멘션·이미지·컴퓨터 사용을 이 + 버튼 뒤의 목록(popover)에 둡니다(4차 D). 컴퓨터 사용을 켜면 + 버튼이 강조색이 됩니다. -->
@@ -295,22 +295,22 @@
                 <label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용</span><input id="computer-use" type="checkbox" role="switch" aria-describedby="composer-hint"></label>
               </div>
             </div>
-            <button type="button" id="composer-full-access" class="full-access-toggle" popovertarget="permission-menu" aria-haspopup="menu" aria-expanded="false" title="에이전트 권한 모드 선택" hidden>
-              <span class="full-access-dot" aria-hidden="true"></span>
+            <button type="button" id="composer-full-access" class="full-access-toggle" popovertarget="permission-menu" aria-haspopup="menu" aria-expanded="false" hidden>
               <span id="composer-full-access-label">기본 권한</span>
               <svg class="full-access-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>
             </button>
-            <div id="permission-menu" class="permission-menu" popover role="menu" aria-label="에이전트 권한 모드">
+            <div id="permission-menu" class="permission-menu" popover role="menu" aria-label="에이전트 권한" aria-describedby="permission-menu-note">
               <p class="permission-menu-title" aria-hidden="true">에이전트 권한</p>
+              <p id="permission-menu-note" class="permission-menu-note" hidden></p>
               <button type="button" class="permission-menu-item" role="menuitemradio" aria-checked="true" data-permission="safe">
                 <span class="permission-menu-name">기본 권한</span>
                 <span class="permission-menu-hint">읽기·테스트는 자동, Git·네트워크·외부 셸은 승인 후 실행합니다.</span>
               </button>
               <button type="button" class="permission-menu-item" role="menuitemradio" aria-checked="false" data-permission="full">
-                <span class="permission-menu-name">전체 권한 (Full Access)</span>
-                <span class="permission-menu-hint">안티·클로·코덱 샌드박스 해제 및 Git·네트워크·셸 자동 승인. 일부 위험 명령만 막으며 차단을 보장하지 않습니다. 외부 사이트 열기는 계속 묻습니다.</span>
+                <span class="permission-menu-name">전체 권한</span>
+                <span class="permission-menu-hint">프로젝트 밖의 파일, 네트워크와 셸까지 묻지 않고 씁니다. 일부 위험 명령만 막으며 차단을 보장하지 않습니다. 외부 사이트 열기는 계속 묻습니다.</span>
               </button>
-              <div id="permission-menu-extras" class="permission-menu-extras" role="group" aria-label="실행 옵션" hidden></div>
+              <div id="permission-menu-extras" class="permission-menu-extras" role="group" aria-label="작업 방식"></div>
             </div>
             <button type="button" id="composer-gh-account" class="gh-account-toggle" popovertarget="gh-account-menu" aria-haspopup="menu" aria-expanded="false" title="이 방에서 사용할 GitHub (gh) 계정 선택" hidden>
               <svg class="gh-account-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.33.06.45-.14.45-.31v-1.1c-1.82.4-2.2-.88-2.2-.88-.3-.75-.73-.95-.73-.95-.6-.4.04-.4.04-.4.66.05 1 .68 1 .68.59 1 1.54.71 1.91.54.06-.42.23-.71.42-.88-1.45-.16-2.98-.72-2.98-3.23 0-.71.26-1.3.68-1.75-.07-.17-.3-.83.06-1.73 0 0 .55-.18 1.8.67a6.3 6.3 0 0 1 3.28 0c1.25-.85 1.8-.67 1.8-.67.36.9.13 1.56.06 1.73.42.45.68 1.04.68 1.75 0 2.52-1.53 3.07-2.99 3.23.24.2.45.6.45 1.22v1.8c0 .17.12.38.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>
@@ -319,8 +319,8 @@
             </button>
             <div id="gh-account-menu" class="gh-account-menu" popover role="menu" aria-label="GitHub (gh) 계정 선택"></div>
             <div class="send-controls">
+              <button id="stop" class="stop-run" type="button" aria-label="중단" title="실행 중단" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg></button>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
-              <button id="stop" class="secondary stop" type="button" hidden>중단</button>
             </div>
           </div>
         </form>
@@ -328,7 +328,6 @@
           <button type="button" id="open-preflight" class="text-toggle" aria-label="실행 환경 점검 및 권한 관리" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경</button>
           <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
           <span class="composer-hint-line"><span id="composer-hint">@로 참여자 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
-          <button id="steer" class="quiet-button steer" type="button" hidden>개입 전달</button>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
       </div>

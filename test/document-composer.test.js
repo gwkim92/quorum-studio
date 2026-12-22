@@ -66,7 +66,7 @@ function composer(t, api) {
 
 const file = (name, type = '', size = 1) => ({ name, type, size });
 
-test('공용 채팅 파일 선택창에는 지원 문서와 기존 이미지 형식만 노출한다', () => {
+test('세션의 파일 선택창에는 지원 문서와 기존 이미지 형식만 노출한다', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const accept = /id="attach-file-input"[^>]*accept="([^"]+)"/u.exec(html)[1].split(',');
   assert.deepEqual(accept, ['image/png', 'image/jpeg', 'image/webp', 'image/gif', ...Object.keys(documentTypes).map(ext => '.' + ext)]);
@@ -131,7 +131,7 @@ test('작업·데모·중복 업로드를 차단하고 방 전환 뒤 늦은 응
   const c = composer(t, () => pending.promise);
   c.state.taskId = 'task';
   await c.handleDraftPaste({ preventDefault() {}, clipboardData: { files: [file('task.pdf')] } });
-  assert.match(c.state.error, /공용 채팅/u);
+  assert.match(c.state.error, /이 세션으로 바꾼 뒤/u);
   c.state.taskId = '';
   c.state.room.demo = true;
   await c.uploadFiles([file('demo.pdf')]);

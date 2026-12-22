@@ -21,10 +21,10 @@ const form = html.slice(html.indexOf('<form id="composer"'), html.indexOf('</for
 const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
 const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<button type="button" id="composer-full-access"'));
 
-test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 보내기(실행 중에는 중단)만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
+test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 중단(실행 중), 보내기만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
   const outside = toolbar.replace(tools, '');
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
-  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'send', 'stop']);
+  assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'stop', 'send']);
   assert.doesNotMatch(outside, /data-mode=|mode-menu|mode-segment/);
   for (const id of ['mentions', 'attach-image-btn', 'show-commands', 'computer-use-label']) assert.match(tools, new RegExp('id="' + id + '"'), id + '는 + 뒤 목록 안');
   assert.match(tools, /^<div id="composer-tools" class="composer-tools" popover aria-label="[^"]+"/);
@@ -32,7 +32,6 @@ test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 보내기(실행 중
     '+ 버튼은 popovertarget으로 목록과 이어져 키보드·화면 읽기 프로그램에서 열린다');
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger'), /display: inline-grid;/, '넓은 화면에서도 + 버튼이 보인다');
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
-  assert.match(css, /\.composer:has\(#stop:not\(\[hidden\]\)\) #send \{ display: none; \}/, '실행 중에는 중단이 보내기 자리를 대신한다');
 });
 
 test('D: 컴퓨터 사용이 켜져 있거나 실행 중이면 목록을 닫아도 + 버튼이 강조색이다', () => {
@@ -74,12 +73,13 @@ test('D: 보낼 대상 선택은 브라우저 기본 화살표 대신 12px 칸, 
   assert.match(rule(css, '\n.select-chevron'), /position: relative;/, '진행자 선택처럼 select를 마지막 자식으로 가진 요소에 붙이면 같은 모양이 된다');
 });
 
-test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 항목은 테두리 없이 왼쪽 정렬, 높이 44px이다', () => {
+test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 항목은 테두리 없이 왼쪽 정렬이고, 높이는 목록 한 줄(32px)·좁은 화면 44px이다', () => {
   const head = ':is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),\n.header-more:popover-open > button:where(:not([hidden]))';
   const item = rule(css, head);
   assert.match(item, /justify-content: flex-start;/);
   assert.match(item, /text-align: left;/);
-  assert.match(item, /height: 44px;/);
+  assert.match(item, /min-height: var\(--row-h\);/);
+  assert.match(rule(narrowCss, head.replace('\n', '\n  ')), /min-height: var\(--touch-h\);/);
   assert.match(item, /border: 0;/);
   assert.match(item, /background: transparent;/);
   // hidden 속성과 메시지 구역의 task-pair 숨김 규칙을 이기지 않도록 :where()로 우선순위를 낮춘다.

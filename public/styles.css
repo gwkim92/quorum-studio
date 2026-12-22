@@ -1949,15 +1949,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   max-width: 220px;
   height: 32px;
   padding: 0 4px 0 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  border-color: transparent;
+  background: transparent;
   color: var(--body);
-  font-size: var(--font-xs);
-  font-weight: 600;
-  text-overflow: ellipsis;
+  font-weight: 500;
 }
-.composer-target select:hover { border-color: var(--line-strong); color: var(--ink); }
+.composer-target select:hover { background: var(--surface-hover); color: var(--ink); }
 .composer-target .select-chevron { flex: 0 1 auto; }
 
 /* 선택 상자 화살표(4차 D, 공통): <select>를 마지막 자식으로 가진 감싸는 요소에 붙입니다(보낼 대상, 진행자).
@@ -2030,7 +2027,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 
 /* 팝오버 목록 공통 모양(4차 D): 입력 도구(#composer-tools), 메시지 동작(.message-actions), 상단 ⋯(#header-more)이 같은 규칙을 씁니다.
    목록 안에 무엇이 들어가는지는 각 구역이 정하고, 여기서는 열린 목록과 그 항목의 모양만 정합니다.
-   항목은 개별 테두리 없이 왼쪽 정렬, 높이 44px이고, 마우스를 올리거나 초점이 가면 배경만 바뀝니다.
+   항목은 개별 테두리 없이 왼쪽 정렬, 높이 32px(620px 이하 44px)이고, 마우스를 올리거나 초점이 가면 배경만 바뀝니다.
    숨김 조건(hidden 속성, 메시지 구역의 task-pair 숨김 규칙)을 이기지 않도록 :where()로 우선순위를 낮춰 둡니다. */
 :is(.composer-tools, .message-actions, .header-more):popover-open {
   display: grid;
@@ -2038,7 +2035,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   gap: 2px;
   padding: 6px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-lg);
@@ -2052,12 +2049,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
   gap: 10px;
   width: 100%;
   min-width: 0;
-  height: 44px;
-  min-height: 44px;
+  height: auto;
+  min-height: var(--row-h);
   margin: 0;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
   font-size: var(--font-sm);
@@ -2077,11 +2074,14 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 .composer-tools:popover-open .computer-option:has(input:disabled) { color: var(--muted); background: transparent; }
 .composer-tools:popover-open .mention-chip .tiny-mark { display: inline-grid; place-items: center; width: 16px; margin: 0; }
 .composer-tools:popover-open .attach-btn::before { content: "+"; display: inline-grid; place-items: center; width: 16px; color: var(--muted); font-size: var(--font-md); font-weight: 400; }
+.composer-tools:popover-open .voice-btn::before { content: ""; flex: none; box-sizing: border-box; width: 6px; height: 11px; margin-inline: 5px; border: 1.5px solid var(--muted); border-radius: var(--radius-full); }
 .composer-tools:popover-open #show-commands::before { content: "/"; display: inline-grid; place-items: center; width: 16px; color: var(--muted); }
 
 /* 컴퓨터 사용 스위치(단일 규격): 모든 컴퓨터 사용 토글(입력 도구·스플릿 보기·작업 창)이 같은 30×18 스위치를 씁니다. */
+.switch-mark,
 input[type="checkbox"][role="switch"],
 .composer-tools .computer-option input {
+  flex: none;
   width: 30px;
   height: 18px;
   border: 1.5px solid var(--muted);
@@ -2090,6 +2090,9 @@ input[type="checkbox"][role="switch"],
   color: var(--muted);
 }
 .composer-tools .computer-option input { margin-left: auto; }
+.switch-mark { display: inline-grid; place-items: center; }
+.switch-mark::before { content: ""; background: currentColor; }
+.switch-mark::before,
 input[type="checkbox"][role="switch"]::before,
 .composer-tools .computer-option input::before {
   width: 10px;
@@ -2099,17 +2102,20 @@ input[type="checkbox"][role="switch"]::before,
   transform: translateX(-6px);
   transition: transform .12s ease;
 }
+[aria-checked="true"] > .switch-mark,
 input[type="checkbox"][role="switch"]:checked,
 .composer-tools .computer-option input:checked { border-color: var(--accent); background: var(--accent); color: var(--paper); }
+[aria-checked="true"] > .switch-mark::before,
 input[type="checkbox"][role="switch"]:checked::before,
 .composer-tools .computer-option input:checked::before { transform: translateX(6px); }
 input[type="checkbox"][role="switch"]:disabled,
 .composer-tools .computer-option input:disabled { opacity: .5; cursor: default; }
 .composer-tools .computer-option:has(input:checked) { color: var(--accent-ink); }
 /* 이름 글자를 아이콘 칸(16px)이 있는 다른 항목의 글자와 같은 세로줄에 맞춥니다. 실행 중 표시 점(::before)도 그 칸에 둡니다. */
-.composer-tools .computer-option:not(.active) #computer-use-text { margin-left: 26px; }
+.composer-tools .computer-option:not(.active) > span { margin-left: 26px; }
 .composer-tools .computer-option.active::before { margin-inline: 5px; }
 @media (prefers-reduced-motion: reduce) {
+  .switch-mark::before,
   input[type="checkbox"][role="switch"]::before,
   .composer-tools .computer-option input::before { transition: none; }
 }
@@ -2162,10 +2168,12 @@ input[type="checkbox"][role="switch"]:disabled,
   min-height: 32px;
 }
 .secondary:hover:not(:disabled) { background: var(--surface-hover); }
-.secondary.stop { color: var(--red); border-color: var(--red-border); background: var(--red-wash); }
-.secondary.steer { color: var(--ink); border-color: var(--line-strong); }
-/* 실행 중에는 중단 버튼이 보내기 자리를 대신합니다(보내기는 실행 중 늘 꺼져 있습니다). 좁은 도구 줄이 넘치지 않게 합니다(4차 D). */
-.composer:has(#stop:not([hidden])) #send { display: none; }
+.secondary.stop:not(:disabled) { color: var(--red); border-color: var(--red-border); background: var(--red-wash); }
+/* 실행 중에도 보내기는 제자리에 있고, 중단은 그 왼쪽에 따로 나타납니다. */
+.stop-run { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); }
+.stop-run[hidden] { display: none; }
+.stop-run:hover:not(:disabled) { background: var(--surface-hover); }
+.stop-run:disabled { color: var(--muted); cursor: default; }
 
 /* 입력 아래 안내 줄(5차 D): 글자가 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 10px + 입력란 5px)에서 시작합니다. */
 .composer-meta { min-height: 22px; padding: 6px 16px 0; display: flex; gap: 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
@@ -3319,7 +3327,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
     :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
-  .header-more:popover-open > button:where(:not([hidden])) { font-size: 15px; }
+  .header-more:popover-open > button:where(:not([hidden])) { min-height: var(--touch-h); font-size: var(--font-md); }
   .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
   .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
@@ -3347,6 +3355,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-toolbar .full-access-toggle,
   .composer-toolbar .gh-account-toggle { height: var(--touch-h-sub); padding: 0 9px; font-size: 12px; }
   .send-controls { gap: 4px; }
+  .stop-run { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   /* 좁은 화면에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .composer-meta:not(:has(#set-folder:not([hidden]))):has(#compose-status:empty) { min-height: 0; padding: 0; }
@@ -3511,24 +3520,18 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .code-git-pr-actions { display: flex; justify-content: flex-end; }
 
 /* 에이전트 권한 */
+/* 상자는 대화 입력란에만 두고, 권한은 글자로 읽히는 조용한 버튼입니다. 넓은 권한을 켜면 글자가 주의색이 됩니다. */
 .full-access-toggle {
   anchor-name: --permission-trigger;
-  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap;
-  height: 32px; padding: 0 9px 0 10px; border: 1px solid var(--line-strong); border-radius: 999px;
-  background: var(--surface-2); color: var(--body); font-size: var(--font-xs); font-weight: 600; cursor: pointer;
-  transition: border-color .15s, background .15s, color .15s;
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; white-space: nowrap;
+  height: 32px; padding: 0 8px; border-radius: var(--radius-sm);
+  background: transparent; color: var(--body); font-size: var(--font-sm); font-weight: 500;
 }
 .full-access-toggle[hidden] { display: none; }
-.full-access-toggle:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
-.full-access-toggle:disabled { color: var(--muted); cursor: not-allowed; }
-.full-access-toggle.is-on {
-  border-color: var(--amber-border); background: var(--amber-wash); color: var(--amber);
-}
-.full-access-dot {
-  width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0;
-}
-.full-access-toggle.is-on .full-access-dot { background: var(--amber); }
-.full-access-chevron { flex: none; opacity: .75; }
+.full-access-toggle:hover { background: var(--surface-hover); color: var(--ink); }
+.full-access-toggle.is-on { background: var(--amber-wash); color: var(--amber); }
+#composer-full-access-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.full-access-chevron { flex: none; }
 .permission-menu:not(:popover-open) { display: none; }
 .permission-menu:popover-open {
   position: fixed;
@@ -3538,74 +3541,30 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   width: 300px;
   max-width: calc(100vw - 20px);
   display: grid; align-content: start; gap: 2px; padding: 6px;
-  border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-md);
   background: var(--surface); color: var(--ink); box-shadow: var(--shadow-lg);
 }
 @supports not (position-anchor: --permission-trigger) {
   .permission-menu:popover-open { inset: auto auto 120px 10px; margin: 0; }
 }
 .permission-menu-title { margin: 0; padding: 4px 10px 6px; font-size: var(--font-xs); font-weight: 600; color: var(--muted); }
+.permission-menu-note { margin: 0; padding: 0 10px 8px; color: var(--body); font-size: var(--font-xs); }
+.permission-menu-note[hidden] { display: none; }
 .permission-menu-item {
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
-  width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 8px 10px; border: 0; border-radius: var(--radius-md);
-  background: transparent; color: var(--ink); font-size: var(--font-sm); font-weight: 500; line-height: 1.35; text-align: left;
-  white-space: normal; cursor: pointer;
+  display: grid; gap: 2px; width: 100%; min-width: 0; padding: 6px 10px; border-radius: var(--radius-sm);
+  background: transparent; color: var(--ink); font-size: var(--font-sm); font-weight: 500; line-height: 1.4; text-align: left; white-space: normal;
 }
-.permission-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
-.permission-menu-item[aria-checked="true"] { background: var(--surface-2); }
-.permission-menu-item:disabled { color: var(--muted); cursor: not-allowed; }
-.permission-menu-name { font-weight: 600; }
-.permission-menu-hint { color: var(--muted); font-size: var(--font-xs); font-weight: 400; white-space: normal; }
-.permission-menu-item[data-permission="safe"][aria-checked="true"] .permission-menu-name::after { content: " ✓"; color: var(--accent-ink); }
-.permission-menu-item[data-permission="full"][aria-checked="true"] .permission-menu-name::after { content: " ✓"; color: var(--amber); }
-.permission-menu-extras {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-  display: grid;
-  gap: 2px;
-}
-.permission-menu-extras[hidden] { display: none; }
-.permission-extras-title {
-  margin: 0;
-  padding: 4px 10px 4px;
-  font-size: var(--font-xs);
-  font-weight: 600;
-  color: var(--muted);
-}
+.permission-menu-hint { color: var(--muted); font-size: var(--font-xs); font-weight: 400; }
+.permission-menu-item[aria-checked="true"] { background: var(--quiet-fill); }
+.permission-menu-item[aria-checked="true"] .permission-menu-name::after { content: " ✓"; }
+.permission-menu-item[data-permission="full"][aria-checked="true"] .permission-menu-name { color: var(--amber); }
+.permission-menu-extras { display: grid; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
 .permission-extra-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--font-sm);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: var(--row-h); padding: 4px 10px;
+  border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--font-sm); font-weight: 500; text-align: left;
 }
-.permission-extra-item:not(:disabled):is(:hover, :focus-visible) {
-  background: var(--surface-hover);
-}
-.permission-extra-item:disabled {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-.permission-extra-state {
-  font-size: var(--font-xs);
-  font-weight: 600;
-  color: var(--muted);
-}
-.permission-extra-item.is-on .permission-extra-state {
-  color: var(--accent-ink);
-}
+:is(.permission-menu-item, .permission-extra-item):is(:hover, :focus-visible) { background: var(--surface-hover); }
+:is(.permission-menu-item, .permission-extra-item)[aria-disabled="true"] { background: transparent; color: var(--muted); cursor: default; }
 
 .gh-account-toggle {
   anchor-name: --gh-account-trigger;
@@ -3650,6 +3609,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
     inset: auto 0 0 0; width: auto; max-width: none; margin: 0;
     border-radius: 16px 16px 0 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
   }
+  .permission-extra-item { min-height: var(--touch-h-sub); }
   .permission-menu::backdrop,
   .gh-account-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
 }

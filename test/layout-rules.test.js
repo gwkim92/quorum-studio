@@ -50,9 +50,9 @@ test('공용 값 토큰이 :root에 있다', () => {
   }
 });
 
-test('전송과 중단은 한 묶음이고, 멘션·이미지·컴퓨터 사용은 모든 폭에서 + 버튼 뒤로 모은다(4차 D)', () => {
+test('중단과 보내기는 한 묶음이고 보내기가 늘 오른쪽 끝이며, 멘션·이미지·컴퓨터 사용은 모든 폭에서 + 버튼 뒤로 모은다(4차 D)', () => {
   const send = html.slice(html.indexOf('<div class="send-controls">'), html.indexOf('</form>', html.indexOf('<div class="send-controls">')));
-  assert.match(send, /id="send"[\s\S]*id="stop"/);
+  assert.match(send, /id="stop"[\s\S]*id="send"/);
   assert.match(rule(css, '.send-controls'), /flex-wrap: nowrap;/);
   const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<div class="send-controls">'));
   assert.match(tools, /popover/);
@@ -135,7 +135,6 @@ test('입력 도구는 화면 폭과 상관없이 + 버튼 뒤에 있고 도구 
   assert.match(rule(css, '.composer-toolbar'), /flex-wrap: nowrap;/);
   assert.doesNotMatch(css, /@container composer/, '입력 상자 폭에 따라 펼치고 접는 규칙이 없다');
   assert.doesNotMatch(app, /syncComposerCompact/, '+ 버튼이 늘 보이므로 폭 변화로 목록을 닫는 확인이 필요 없다');
-  assert.match(css, /\.composer:has\(#stop:not\(\[hidden\]\)\) #send \{ display: none; \}/, '진행 중에는 중단 버튼이 보내기 자리를 대신해 줄이 넘치지 않는다');
 });
 
 test('대화 본문의 인라인 코드·파일 이름은 표·목록 안에서도 12px 밑으로 작아지지 않는다(보완)', () => {

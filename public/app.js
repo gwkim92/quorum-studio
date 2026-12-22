@@ -14,8 +14,8 @@ import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
 import {
-  attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras,
-  directWorkDraft, inlinePlanSelection, isDocumentAttachment,
+  attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras, createPermissionMenu,
+  directWorkDraft, inlinePlanSelection, isDocumentAttachment, runNote, sendControls, stopAccepts,
 } from './composer-extras.js';
 import { createCodeController } from './code-ui.js';
 import { createQuorumController } from './quorum-ui.js';
@@ -106,6 +106,12 @@ const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
 const nativeAccessHint = '작업이 끝난 뒤 편집이 허용된 로컬 프로젝트에서 변경하세요. 공유 중인 세션에서는 사용할 수 없습니다.';
 const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창 아래 실행 환경에서 확인하세요.';
+const nativePermissionHints = {
+  safe: '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.',
+  full: '프로젝트 밖의 파일, 네트워크와 셸까지 쓸 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다.',
+};
+// 쉬고 있는 세션을 이어갈 수는 있는데(nativeResumeAvailable) 편집은 안 되면, 폴더를 읽기 전용으로 연결한 것입니다.
+const readOnlyProject = () => Boolean(room?.workspace && room.nativeResumeAvailable === true && room.nativeEditable === false);
 const nativeAccessLocked = () => Boolean(studioPage || (window.quorumNativeClassic && !room?.nativeEditable));
 const nativeBrowserHint = '이 Mac에서 /work로 직접 요청할 때마다 새 임시 프로필로 전용 Chrome 창을 엽니다. 에이전트가 이 창의 화면을 읽고 조작할 수 있습니다. 기존 Chrome 프로필은 사용하지 않습니다. Mac 창을 읽거나 입력하려면 작업마다 Mac에서 별도로 승인해야 합니다. 요청이 끝나면 창을 닫고 임시 프로필을 삭제합니다.';
 let savingComputerUse = false;
@@ -789,6 +795,8 @@ function setStudioTab(tab) {
 }
 
 const relativeAge = iso => formatRelativeAge(iso, t);
+let permissionMenu;
+let stopShownAt = 0;
 
 let sidebarUi;
 const collectProjects = () => sidebarUi?.collectProjects() || [];
@@ -3345,7 +3353,7 @@ function renderTargets(task) {
   const signature = JSON.stringify(tasks.map(({ id, title }) => [id, title]));
   if (select.dataset.signature !== signature) {
     select.dataset.signature = signature;
-    const shared = node('option', '', '공용 채팅');
+    const shared = node('option', '', '이 세션');
     shared.value = '';
     const existing = node('optgroup');
     existing.label = '기존 작업';
@@ -3362,7 +3370,9 @@ function renderTargets(task) {
   $('clear-target-task').hidden = !task;
   $('mentions').hidden = Boolean(task);
   renderTaskReadOnly('target', task);
-  $('draft').placeholder = draftPlaceholder({ agentName: task ? assignedName(task) : '', narrow: narrowScreen.matches });
+  $('draft').placeholder = running() && !room.demo
+    ? '실행 중인 작업에 추가 지시를 입력하세요'
+    : draftPlaceholder({ agentName: task ? assignedName(task) : '', narrow: narrowScreen.matches });
 }
 
 function renderWorktrees(modeValue, task) {
@@ -3466,6 +3476,30 @@ function renderRequestTools(task) {
   $('set-folder').hidden = !needsWorkspace;
 }
 
+function focusDraft() {
+  const input = $('draft');
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function renderSendControls(uploading) {
+  const state = sendControls({
+    hasRoom: Boolean(room), demo: room?.demo, running: running(), stopping: room?.run?.status === 'stopping',
+    sending, waiting: awaitingRun(), uploading, saving: savingComputerUse, text: $('draft').value.trim(),
+  });
+  const send = $('send');
+  send.disabled = state.sendDisabled;
+  send.title = state.sendLabel;
+  send.setAttribute('aria-label', state.sendLabel);
+  const stop = $('stop');
+  if (stop.hidden && !state.stopHidden) stopShownAt = performance.now();
+  // 중단을 누른 자리가 사라지면 이어서 쓸 입력란으로 초점을 옮깁니다.
+  const leaving = document.activeElement === stop && (state.stopHidden || state.stopDisabled);
+  stop.hidden = state.stopHidden;
+  stop.disabled = state.stopDisabled;
+  if (leaving) focusDraft();
+}
+
 function renderComposer() {
   const task = taskById(composerTaskId);
   renderTargets(task);
@@ -3484,20 +3518,12 @@ function renderComposer() {
     attachBtn.disabled = !room || room.demo || Boolean(task) || running() || sending || uploadingAttachment;
     statusText(attachBtn, uploadingAttachment ? '업로드 중…' : '이미지·문서 첨부');
   }
-  const isRunningNow = running();
-  const busy = !room || sending || isRunningNow || awaitingRun();
+  const busy = !room || sending || running() || awaitingRun();
   $('show-commands').disabled = busy;
-  $('send').disabled = busy || uploadingAttachment || savingComputerUse;
-  $('stop').hidden = !isRunningNow;
-  $('stop').disabled = room?.run?.status === 'stopping';
-  const steerBtn = $('steer');
-  if (steerBtn) {
-    steerBtn.hidden = !(isRunningNow && !room?.demo);
-    steerBtn.disabled = sending || !$('draft').value.trim();
-  }
+  renderSendControls(uploadingAttachment);
   renderRequestTools(task);
   renderDirectWorkDraft();
-  renderPermissionMenuExtras();
+  renderFullAccessToggle();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
   const stage = room?.run?.stage;
@@ -4378,32 +4404,7 @@ function roomFeedEntries() {
 }
 
 function renderFullAccessToggle() {
-  const btn = $('composer-full-access');
-  const label = $('composer-full-access-label');
-  if (!btn) return;
-  const show = Boolean(room && !room.demo);
-  const hasWorkspace = Boolean(room?.workspace);
-  const on = Boolean(hasWorkspace && room?.fullAccess);
-  const host = preflight.alwaysHost();
-  const modeLabel = host ? 'Mac 실행 허용' : on ? (window.quorumNativeClassic ? '전체 권한 설정' : '전체 권한') : '기본 권한';
-  btn.hidden = !show;
-  btn.disabled = !show || !hasWorkspace || sending;
-  btn.title = hasWorkspace ? '에이전트 권한 모드 선택' : '프로젝트 폴더를 지정하면 권한 모드를 변경할 수 있습니다.';
-  btn.classList.toggle('is-on', on || host);
-  btn.setAttribute('aria-label', '에이전트 권한: ' + modeLabel);
-  if (label) label.textContent = modeLabel;
-  for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
-    const isSelected = (item.dataset.permission === 'full') === on;
-    item.setAttribute('aria-checked', String(isSelected));
-    const unavailable = nativeAccessLocked() && item.dataset.permission === 'full';
-    item.disabled = !hasWorkspace || sending || Boolean(unavailable) || host;
-    if (window.quorumNativeClassic) {
-      item.title = unavailable ? nativeAccessHint : '';
-      statusText(item.querySelector('.permission-menu-hint'), host ? 'Mac 실행을 항상 허용하고 있습니다. 실행 환경에서 해제할 수 있습니다.' : item.dataset.permission === 'full'
-        ? nativeFullHint : '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.');
-    }
-  }
-  renderPermissionMenuExtras();
+  permissionMenu?.sync();
 }
 
 function syncTerminalToggle() {
@@ -4416,69 +4417,6 @@ function syncTerminalToggle() {
   btn.setAttribute('aria-expanded', String(open));
 }
 
-function renderPermissionMenuExtras() {
-  const box = $('permission-menu-extras');
-  if (!box) return;
-  if (!room || room.demo) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  box.hidden = false;
-  const busy = running() || sending;
-  const hasWorkspace = Boolean(room.workspace);
-  const defs = [
-    {
-      key: 'allowTestShell',
-      label: '셸 허용',
-      active: Boolean(room.allowTestShell),
-      disabled: !hasWorkspace || busy || nativeAccessLocked(),
-      onClick: () => saveRoomSettings({ allowTestShell: !room.allowTestShell }),
-    },
-    {
-      key: 'autoReview',
-      label: '자동 리뷰',
-      active: Boolean(room.autoReview),
-      disabled: !hasWorkspace || busy,
-      onClick: () => saveRoomSettings({ autoReview: !room.autoReview }),
-    },
-    {
-      key: 'parallelWorktrees',
-      label: 'Worktree 병렬',
-      active: Boolean(room.parallelWorktrees),
-      disabled: !hasWorkspace || busy,
-      onClick: () => saveRoomSettings({ parallelWorktrees: !room.parallelWorktrees }),
-    },
-    {
-      key: 'sound',
-      label: '알림음',
-      active: soundUi?.isEnabled?.() ?? true,
-      disabled: false,
-      onClick: () => {
-        soundUi?.toggle?.();
-        renderPermissionMenuExtras();
-      },
-    },
-  ];
-  const heading = node('p', 'permission-extras-title', '실행 옵션');
-  heading.setAttribute('aria-hidden', 'true');
-  const rows = defs.map(def => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'permission-extra-item' + (def.active ? ' is-on' : '');
-    btn.setAttribute('role', 'menuitemcheckbox');
-    btn.setAttribute('aria-checked', String(def.active));
-    btn.disabled = def.disabled;
-    btn.append(
-      node('span', 'permission-extra-label', def.label),
-      node('span', 'permission-extra-state', def.active ? '켬' : '끔'),
-    );
-    btn.addEventListener('click', def.onClick);
-    return btn;
-  });
-  box.replaceChildren(heading, ...rows);
-}
-
 function render(force = false) {
   if (!room) return;
   const scroll = $('scroll');
@@ -4488,7 +4426,6 @@ function render(force = false) {
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
   preflight.sync();
-  renderFullAccessToggle();
   renderGhAccountControls();
   $('open-settings').hidden = room.demo;
   if ($('open-decisions')) $('open-decisions').hidden = room.demo;
@@ -5255,16 +5192,20 @@ async function saveCompactedMemory() {
 
 async function sendSteer() {
   if (!running() || !room || room.demo || sending) return;
-  const textarea = $('draft');
-  const text = textarea.value.trim();
-  if (!text) return;
-  sending = true;
-  composerError = '';
+  const roomId = room.id;
+  const scope = draftScope(roomId, composerTaskId);
+  const content = $('draft').value.trim();
+  if (!content) return;
+  const note = runNote(content, citationsUi?.getCitations(roomId));
+  composerError = note.error || '';
+  sending = !note.error;
   renderComposer();
+  if (note.error) return;
   try {
-    await api(route(room.id) + '/steer', { text });
-    if ($('draft').value.trim() === text) $('draft').value = '';
-    keepDraft(draftScope(room.id, composerTaskId), '');
+    await api(route(roomId) + '/steer', note);
+    citationsUi?.clearCitations(roomId);
+    if (savedDraft(scope).trim() === content) keepDraft(scope, '');
+    if (room?.id === roomId && $('draft').value.trim() === content) $('draft').value = '';
     fitDraft();
   } catch (error) {
     composerError = error.message;
@@ -6790,8 +6731,7 @@ for (const prefix of ['target', 'task', 'split-task']) {
 $('target-task').onchange = event => selectTarget(event.currentTarget.value);
 $('open-target-task').onclick = () => openTaskSplit(composerTaskId);
 $('clear-target-task').onclick = () => selectTarget('', true);
-$('stop').onclick = stopMessage;
-$('steer')?.addEventListener('click', sendSteer);
+$('stop').onclick = () => { if (stopAccepts(stopShownAt, performance.now())) stopMessage(); };
 $('task-stop').onclick = stopMessage;
 $('split-task-stop').onclick = stopMessage;
 
@@ -6992,36 +6932,13 @@ $('team-full-access')?.addEventListener('change', event => {
 $('team-gh-account')?.addEventListener('change', event => {
   saveRoomSettings({ ghAccount: event.currentTarget.value });
 });
-const permissionMenuItems = () => [...($('permission-menu')?.querySelectorAll('.permission-menu-item') || [])].filter(item => !item.disabled);
-$('permission-menu')?.addEventListener('toggle', event => {
-  const open = event.newState === 'open';
-  $('composer-full-access')?.setAttribute('aria-expanded', String(open));
-  if (open) {
-    const items = permissionMenuItems();
-    (items.find(item => item.getAttribute('aria-checked') === 'true') || items[0])?.focus();
-  } else if (document.activeElement === document.body || $('permission-menu')?.contains(document.activeElement)) {
-    $('composer-full-access')?.focus();
-  }
+permissionMenu = createPermissionMenu({
+  $, node, menu: $('permission-menu'), trigger: $('composer-full-access'), save: saveRoomSettings,
+  getState: () => ({
+    room, sending, running: running(), locked: nativeAccessLocked(), readOnly: readOnlyProject(), remote: studioPage, host: preflight.alwaysHost(),
+    hints: window.quorumNativeClassic && nativePermissionHints,
+  }),
 });
-$('permission-menu')?.addEventListener('keydown', event => {
-  const items = permissionMenuItems();
-  const index = items.indexOf(document.activeElement);
-  const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
-  if (next === undefined || !items.length) return;
-  event.preventDefault();
-  items[(next + items.length) % items.length].focus();
-});
-for (const item of document.querySelectorAll('#permission-menu .permission-menu-item')) {
-  item.addEventListener('click', () => {
-    if (item.disabled) return;
-    const wantFull = item.dataset.permission === 'full';
-    $('permission-menu')?.hidePopover();
-    $('composer-full-access')?.focus();
-    if (wantFull !== Boolean(room?.fullAccess)) {
-      saveRoomSettings({ fullAccess: wantFull });
-    }
-  });
-}
 
 $('draft').addEventListener('paste', event => {
   composerExtras.handleDraftPaste(event);

@@ -77,7 +77,7 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   const mode = shortcut?.name || 'auto';
   const body = match ? raw.slice(match[0].length) : raw;
   if (shortcut) {
-    if (taskId && ['plan', 'team'].includes(mode)) return { error: '공용 채팅에서 이 명령을 사용하세요.' };
+    if (taskId && ['plan', 'team'].includes(mode)) return { error: '보낼 대상을 이 세션으로 바꾼 뒤 이 명령을 사용하세요.' };
     if (mode !== 'discuss' && !room?.demo && !room?.workspace) return { error: '프로젝트 폴더를 먼저 지정하세요.' };
     if (restricted && mode === 'work') return { error: '이 작업은 읽기 전용입니다. 수정하려면 읽기 전용을 해제하세요.' };
     if (mode === 'plan' && room?.plan?.status === 'pending') return { error: '검토 중인 계획을 먼저 확인하세요.' };
@@ -106,6 +106,124 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
     allowComputer: mode !== 'plan' && !noComputer,
     hint: shortcut?.description || '',
   };
+}
+
+// 보내기와 중단의 상태입니다. 실행 중의 보내기는 추가 지시를 전하므로 자리를 지키고, 중단은 그 앞에 따로 나타납니다.
+export function sendControls({ hasRoom, demo, running, stopping, sending, waiting, uploading, saving, text }) {
+  const blocked = !hasRoom || sending || waiting || uploading || saving;
+  return {
+    sendLabel: running && !demo ? '실행 중인 작업에 전달' : '메시지 보내기',
+    sendDisabled: Boolean(blocked || (running && (demo || stopping || !text))),
+    stopHidden: !running,
+    stopDisabled: Boolean(stopping),
+  };
+}
+
+// 보내기를 두 번 누른 손이 방금 나타난 중단까지 누르지 않도록, 나타난 직후의 클릭은 받지 않습니다.
+const stopGuardMs = 600;
+export const stopAccepts = (shownAt, now) => now - shownAt >= stopGuardMs;
+
+// 실행 중에 보내는 추가 지시입니다. 붙여 둔 인용도 함께 보내고, 서버가 받지 않을 길이는 보내기 전에 알립니다.
+const noteLimit = 2000;
+export function runNote(draft, citations = []) {
+  const text = formatOutgoingWithCitations(citations, draft.trim());
+  return text.length > noteLimit
+    ? { error: '추가 지시는 2,000자까지 보낼 수 있습니다. 지금은 ' + text.length.toLocaleString('ko-KR') + '자입니다.' }
+    : { text };
+}
+
+export function permissionLabel({ host, full, tests }) {
+  if (host) return 'Mac에서 직접 실행';
+  if (full) return '전체 권한';
+  return tests ? '테스트·빌드 실행' : '기본 권한';
+}
+
+const permissionRows = [
+  { key: 'allowTestShell', label: '테스트·빌드 실행', access: true },
+  { key: 'autoReview', label: '다른 에이전트가 검토' },
+  { key: 'parallelWorktrees', label: '작업 사본에서 동시에 작업' },
+];
+
+function permissionNote({ room, host, remote, readOnly, locked, running }) {
+  if (!room?.workspace) return '프로젝트 폴더를 지정하면 권한을 바꿀 수 있습니다.';
+  if (host) return 'Mac에서 직접 실행을 항상 허용하고 있습니다. 입력창 아래 실행 환경에서 해제하세요.';
+  if (remote) return '권한은 Quorum을 실행 중인 Mac에서만 바꿀 수 있습니다.';
+  if (readOnly) return '읽기 전용으로 연결한 프로젝트라 편집과 실행을 허용할 수 없습니다.';
+  return locked || running ? '실행이 끝나면 바꿀 수 있습니다.' : '';
+}
+
+// 권한 메뉴입니다. 실행 중 화면이 새로 그려질 때마다 불리므로, 항목을 다시 만들지 않고 값만 바꿔 키보드 위치를 지킵니다.
+// getState(): { room, sending, running, locked, readOnly, remote, host, hints }
+export function createPermissionMenu({ $, node, menu, trigger, getState, save }) {
+  const note = $('permission-menu-note');
+  const modes = menu.querySelectorAll('.permission-menu-item');
+  const rows = permissionRows.map(row => {
+    const item = node('button', 'permission-extra-item');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitemcheckbox');
+    item.append(node('span', 'permission-extra-label', row.label), node('span', 'switch-mark'));
+    item.addEventListener('click', () => {
+      if (item.getAttribute('aria-disabled') !== 'true') save({ [row.key]: !getState().room?.[row.key] });
+    });
+    return { ...row, item };
+  });
+  $('permission-menu-extras').append(...rows.map(row => row.item));
+
+  // 꺼진 항목도 초점을 받아 까닭을 읽을 수 있게, disabled 대신 aria-disabled를 씁니다.
+  const setItem = (item, checked, blocked) => {
+    item.setAttribute('aria-checked', String(checked));
+    item.setAttribute('aria-disabled', String(blocked));
+  };
+
+  function sync() {
+    const state = getState();
+    const { room, sending, running, locked, host, hints } = state;
+    const usable = Boolean(room?.workspace) && !sending;
+    const full = Boolean(room?.workspace && room.fullAccess);
+    const label = permissionLabel({ host, full, tests: room?.allowTestShell });
+    trigger.hidden = !room || Boolean(room.demo);
+    trigger.classList.toggle('is-on', full || Boolean(host));
+    trigger.setAttribute('aria-label', '에이전트 권한: ' + label);
+    trigger.title = '에이전트 권한 바꾸기';
+    $('composer-full-access-label').textContent = label;
+    for (const item of modes) {
+      const wantsFull = item.dataset.permission === 'full';
+      setItem(item, full === wantsFull, !usable || Boolean(host) || (wantsFull && Boolean(locked)));
+      if (hints) item.querySelector('.permission-menu-hint').textContent = hints[item.dataset.permission];
+    }
+    for (const row of rows) {
+      setItem(row.item, Boolean(room?.[row.key]), !usable || Boolean(running) || Boolean(row.access && locked));
+    }
+    note.textContent = permissionNote(state);
+    note.hidden = !note.textContent;
+  }
+
+  const items = () => [...modes, ...rows.map(row => row.item)];
+  for (const item of modes) {
+    item.addEventListener('click', () => {
+      if (item.getAttribute('aria-disabled') === 'true') return;
+      const fullAccess = item.dataset.permission === 'full';
+      menu.hidePopover?.();
+      trigger.focus();
+      if (fullAccess !== Boolean(getState().room?.fullAccess)) save({ fullAccess });
+    });
+  }
+  menu.addEventListener('toggle', event => {
+    const open = event.newState === 'open';
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0]).focus();
+    else if (document.activeElement === document.body || menu.contains(document.activeElement)) trigger.focus();
+  });
+  menu.addEventListener('keydown', event => {
+    const list = items();
+    const index = list.indexOf(event.target.closest('[role^="menuitem"]'));
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: list.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    list[(next + list.length) % list.length].focus();
+  });
+
+  return { sync };
 }
 
 export function fileToBase64(file) {
@@ -406,8 +524,8 @@ export function createComposerExtras({
 
   function attachmentBlocker() {
     const room = getRoom();
-    if (!room || room.demo) return '일반 채팅방에서 파일을 첨부하세요.';
-    if (getComposerTaskId()) return '공용 채팅에서 파일을 첨부하세요.';
+    if (!room || room.demo) return '이 세션에는 파일을 첨부할 수 없습니다. 새 세션에서 첨부하세요.';
+    if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 보낼 대상을 이 세션으로 바꾼 뒤 첨부하세요.';
     if (activeUpload) return '업로드가 끝나면 파일을 추가해 주세요.';
     if (isRunning() || isSending()) return '진행 중인 요청이 끝나면 파일을 첨부해 주세요.';
     return '';
