@@ -10,6 +10,7 @@ import * as format from '../public/ui-format.js';
 import * as icons from '../public/uistacks-ui.js';
 import * as rules from '../public/layout-rules.js';
 import * as states from '../public/run-state.js';
+import * as attention from '../public/page-title.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -38,7 +39,7 @@ function appWith(t, room, extra = {}) {
     render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]),
     ...extra.context,
   };
-  runInNewContext(part('const capabilityLabels =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
+  runInNewContext(part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
     + '\nObject.assign(globalThis, { needsHost, runCards });', context);
   return { context, calls };
 }
@@ -434,4 +435,232 @@ test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계
   context.room.run.status = 'done';
   context.renderRunStrip();
   assert.equal($('room-progress').hidden, true);
+});
+
+// ── 알림 ──
+// 실제 방 연결(connectRoom)에 가짜 스트림을 물려, 이벤트 하나가 화면 알림·소리·제목에 무엇을 남기는지 봅니다.
+function attentionApp(t, { room, rooms = [], ...extra } = {}) {
+  installDom(t);
+  const nodes = new Map();
+  const $ = id => nodes.get(id) || nodes.set(id, node('div')).get(id);
+  $('app-toast').hidden = true;
+  const box = (top, bottom) => ({ top, bottom, height: bottom - top });
+  const place = { latest: box(500, 600) };
+  $('scroll').getBoundingClientRect = () => box(0, 700);
+  const result = node('section', 'run-card');
+  result.getBoundingClientRect = () => place.latest;
+  $('messages').append(result);
+  const log = { sounds: [], notices: [], opened: [], calls: [], badges: [] };
+  const streams = [];
+  class Stream {
+    constructor(url) { this.url = url; this.on = {}; this.readyState = 1; streams.push(this); }
+    addEventListener(type, handler) { this.on[type] = handler; }
+    close() { this.readyState = 2; }
+    send(type, data) { this.on[type]({ data: JSON.stringify(data) }); }
+  }
+  Stream.OPEN = 1; Stream.CLOSED = 2;
+  class Alert {
+    constructor(title, options) { Object.assign(this, { title, ...options }); log.notices.push(this); }
+    close() {}
+  }
+  Alert.permission = 'granted';
+  const saved = new Map();
+  const context = {
+    $, ...rules, ...format, ...icons, ...states, ...attention, node, button, room, rooms, nodes, log, place, saved,
+    document: { hidden: false, title: '', hasFocus: () => true, activeElement: null }, window: { quorumNativeClassic: true, addEventListener() {}, focus() {} },
+    navigator: { setAppBadge: async n => { log.badges.push(n); }, clearAppBadge: async () => { log.badges.push(0); } },
+    localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
+    byId: (list, id) => list.find(item => item.id === id), route: (id = context.room.id) => '/api/rooms/' + id, authUrl: url => url,
+    running: () => ['running', 'stopping'].includes(context.room?.run?.status), staticPreview: false, studioPage: false,
+    api: async (path, body) => { log.calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path) ?? {}; },
+    EventSource: Stream, Notification: Alert, setTimeout: () => 0, clearTimeout() {}, afterLiveRender: run => run(),
+    statusText: (element, text) => { element.textContent = text; }, renderRooms() {}, renderRoomState() {}, scheduleLiveRender() {}, promptRoomRender: () => true,
+    soundUi: { playAttention: () => log.sounds.push('attention'), playCompletion: () => log.sounds.push('completion') },
+    sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
+    notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
+    sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; },
+  };
+  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
+    + part('// 연결이 끊긴 동안 바뀐 세션은', 'async function fetchReputation()') + '\nObject.assign(globalThis, { connectRoom, renderAttention, offerNotifications, replaceRooms });', context);
+  context.connectRoom(room.id);
+  const toast = () => ($('app-toast').hidden ? null : { title: $('app-toast-title').textContent, body: $('app-toast-text').textContent, action: $('app-toast-view').hidden ? '' : $('app-toast-view').textContent });
+  return { context, log, place, saved, stream: streams[0], toast, press: id => $(id).dispatch('click'), said: () => $('announcer').textContent };
+}
+const sessionRow = (id, extra) => ({ id, name: id === 'other' ? '환불 화면' : '결제 화면', status: 'running', ...extra });
+const openSession = extra => ({ id: 'r', name: '결제 화면', messages: [], ...extra, run: { id: 'a', status: 'running', ...extra?.run } });
+
+// FLOW-10: 열지 않은 세션의 질문·실패·승인 요청은 사이드바를 볼 때까지 알 수 없었습니다.
+test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 함께 알리고, 열기를 누르면 그 세션을 연다', async t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')] });
+  app.stream.send('room-summary', sessionRow('other', { status: 'error', state: 'failed', attention: 'failed' }));
+  assert.deepEqual(app.toast(), { title: '환불 화면', body: '요청을 마치지 못했습니다.', action: '열기' });
+  assert.deepEqual(app.log.sounds, ['attention']);
+  assert.match(app.context.document.title, /^\(1\) /u);
+  assert.deepEqual(app.log.badges, [1]);
+  app.stream.send('room-summary', sessionRow('other', { status: 'error', state: 'failed', attention: 'failed' }));
+  assert.equal(app.log.sounds.length, 1, '같은 소식은 한 번만');
+  await app.press('app-toast-view');
+  assert.deepEqual(plain(app.log.opened), [['other', { ackFailure: true }]]);
+  assert.equal(app.toast(), null);
+});
+
+test('기다리는 세션의 알림은 덜 급한 소식에 덮이지 않고, 해결되면 스스로 사라진다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other'), sessionRow('third')] });
+  app.stream.send('room-summary', sessionRow('other', { attention: 'approval' }));
+  app.stream.send('room-summary', sessionRow('third', { status: 'done', state: 'done' }));
+  assert.equal(app.toast().title, '환불 화면');
+  assert.deepEqual(app.log.sounds, ['attention', 'completion']);
+  app.stream.send('room-summary', sessionRow('other', { attention: null }));
+  assert.equal(app.toast(), null, '승인했거나 다른 창에서 처리한 요청');
+  assert.doesNotMatch(app.context.document.title, /\(/u);
+  assert.deepEqual(app.log.badges, [1, 0]);
+});
+
+// code-14, code-19: 끝날 때 소리가 두 번 나거나, 실패는 아무 소리 없이 끝났습니다.
+test('실행 하나가 끝나면 소리는 한 번이고, 실패와 질문은 완료와 다른 소리를 낸다', t => {
+  for (const [ending, sounds] of [
+    [{ status: 'done', outcome: { state: 'done' } }, ['completion']], [{ status: 'done', outcome: { state: 'unverified' } }, ['attention']], [{ status: 'error' }, ['attention']],
+    [{ status: 'blocked' }, ['attention']], [{ status: 'done', awaitingReply: true }, ['attention']], [{ status: 'stopped' }, []],
+  ]) {
+    const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+    app.context.notifyEnabled = true;
+    app.stream.send('room', openSession({ run: ending }));
+    assert.deepEqual(app.log.sounds, sounds, JSON.stringify(ending));
+  }
+  const native = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+  native.context.nativeNotificationsOn = true;
+  native.stream.send('room', openSession({ run: { status: 'error' } }));
+  assert.deepEqual(native.log.sounds, [], 'Mac이 보내는 알림이 이미 소리를 낸다');
+});
+
+test('열린 세션은 결과가 보이면 읽어 주기만 하고, 위로 올려 읽는 중이면 결과로 가는 알림을 띄운다', async t => {
+  const ended = openSession({ messages: [{ id: 'm', author: 'codex', text: '고쳤습니다.' }], run: { status: 'done', outcome: { state: 'unverified', cause: 'permission_tests' } } });
+  const near = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+  near.stream.send('room', ended);
+  assert.equal(near.toast(), null);
+  assert.equal(near.said(), '코덱이 답했습니다. 테스트 실행이 허용되지 않아 확인하지 못했습니다.');
+  const away = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+  away.place.latest = { top: 900, bottom: 1100, height: 200 };
+  away.stream.send('room', ended);
+  assert.deepEqual(away.toast(), { title: '결제 화면', body: '테스트 실행이 허용되지 않아 확인하지 못했습니다.', action: '결과 보기' });
+  assert.equal(away.said(), '코덱이 답했습니다.', '화면 알림이 스스로 읽히는 말은 되풀이하지 않는다');
+  await away.press('app-toast-view');
+  assert.equal(document.activeElement, away.context.$('messages').lastElementChild, '초점이 결과로 간다');
+});
+
+test('가려진 창에는 소리 없는 데스크톱 알림을 세션마다 하나씩 보내고, 누르면 그 세션을 연다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other')] });
+  Object.assign(app.context, { notifyEnabled: true });
+  app.context.document.hidden = true;
+  app.stream.send('room-summary', sessionRow('other', { status: 'done', state: 'reply', attention: 'reply' }));
+  assert.equal(app.log.notices.length, 1);
+  assert.deepEqual([app.log.notices[0].title, app.log.notices[0].silent, app.log.notices[0].tag], ['환불 화면', true, 'quorum-other']);
+  app.log.notices[0].onclick();
+  assert.equal(app.log.opened[0][0], 'other');
+  app.context.nativeNotificationsOn = true;
+  app.stream.send('room-summary', sessionRow('other', { status: 'running' }));
+  app.stream.send('room-summary', sessionRow('other', { status: 'error', state: 'failed' }));
+  assert.equal(app.log.notices.length, 1, 'Mac이 직접 보내면 겹쳐 보내지 않는다');
+});
+
+test('연결이 끊긴 동안 여러 세션이 끝났으면 가장 급한 것 하나만 알린다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other'), sessionRow('third')] });
+  app.context.replaceRooms([sessionRow('r'), sessionRow('third', { status: 'done', state: 'done' }), sessionRow('other', { status: 'done', state: 'reply', attention: 'reply' })]);
+  assert.equal(app.toast().title, '환불 화면');
+  assert.deepEqual(app.log.sounds, ['attention']);
+});
+
+test('보고 있는 세션의 실패는 한 번만 본 것으로 적고, 창을 보고 있지 않으면 적지 않는다', async t => {
+  const failed = sessionRow('r', { status: 'error', state: 'failed', attention: 'failed' });
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')], reply: () => ({ summary: failed }) });
+  app.context.document.hasFocus = () => false;
+  app.stream.send('room', openSession({ run: { status: 'error' } }));
+  app.stream.send('room-summary', failed);
+  assert.deepEqual(app.log.calls, []);
+  assert.match(app.context.document.title, /^\(1\) /u);
+  app.context.document.hasFocus = () => true;
+  app.stream.send('room-summary', failed);
+  await new Promise(setImmediate);
+  app.stream.send('room-summary', failed);
+  assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/ack-failure', {}]], '호스트가 표시를 거두지 않아도 되풀이하지 않는다');
+});
+
+// G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.
+test('실행이 2분을 넘으면 데스크톱 알림을 한 번만 권하고, 켜는 일은 알림 스위치에 맡긴다', async t => {
+  const started = ms => openSession({ run: { startedAt: new Date(Date.now() - ms).toISOString() } });
+  const app = attentionApp(t, { room: started(60_000), rooms: [sessionRow('r')] });
+  app.context.Notification.permission = 'default';
+  let turned = 0;
+  app.context.$('toggle-notify').onclick = async () => { turned += 1; app.context.notifyEnabled = true; };
+  app.context.offerNotifications();
+  assert.equal(app.toast(), null);
+  app.context.room = started(121_000);
+  app.context.offerNotifications();
+  assert.equal(app.toast().action, '알림 켜기');
+  assert.equal(turned, 0, '권하기만 한다');
+  await app.press('app-toast-view');
+  await new Promise(setImmediate);
+  assert.equal(turned, 1);
+  assert.match(app.toast().title, /알림을 켰습니다/u);
+  await app.press('app-toast-close');
+  app.context.notifyEnabled = false;
+  app.context.offerNotifications();
+  assert.equal(app.toast(), null, '한 번만 권한다');
+  assert.equal(app.saved.get('quorum:notify-offered'), '1');
+});
+
+// 실행 중에 에이전트가 묻는 카드: 무엇을 허용하는지, 얼마나 오래 허용하는지가 분명해야 합니다.
+test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른 범위만 허용한다', async t => {
+  installDom(t);
+  const area = node('div');
+  const calls = [];
+  const context = {
+    ...format, ...icons, ...states, node, button, $: () => area, people: { claude: { name: '클로' }, codex: { name: '코덱' } }, running: () => true, render() {},
+    taskById: id => ({ t: { id: 't', title: '순서 수정', messages: [] } })[id], route: id => '/api/rooms/' + id, stream: { readyState: 1 }, EventSource: { OPEN: 1 },
+    api: async (path, body) => { calls.push([path, body]); return {}; },
+    room: { id: 'r', messages: [{ id: 'm', author: 'claude', runId: 'a', trace: [{ label: '파일 확인', detail: 'src/cart.js' }, { label: '파일 수정' }] }], run: { id: 'a', status: 'running', mcpPermissions: [] } },
+  };
+  runInNewContext(part('// 요청한 에이전트가 이번 실행에서', '// 계속 허용 목록의 표시 이름입니다'), context);
+  const show = request => {
+    context.room.run.mcpPermissions = [{ id: 'p-' + JSON.stringify(request).length, agent: 'claude', ...request }];
+    context.renderMcpPermissions('room-mcp-permissions');
+    const card = area.querySelector('.mcp-permission');
+    return { card, text: card.textContent, title: card.querySelector('strong').textContent, buttons: card.querySelectorAll('.mcp-permission-actions button') };
+  };
+  const labels = view => view.buttons.map(item => item.textContent);
+
+  const tests = show({ kind: 'capability', capability: 'testShell', why: '테스트를 돌려야 합니다.', taskId: 't' });
+  assert.equal(tests.title, '클로가 테스트·빌드 실행 권한을 요청했습니다');
+  assert.deepEqual(labels(tests), ['거절', '이 세션에서 계속 허용', '이번 실행만 허용']);
+  assert.match(tests.text, /직전에 한 일 2개/u, '무엇을 하다가 묻는지');
+  assert.doesNotMatch(tests.text, /순서 수정/u, '어느 작업인지는 바로 아래 표시줄이 말한다');
+  assert.equal(tests.card.querySelector('.mcp-badge'), null, '상태는 그림 하나로 알린다');
+  await tests.buttons[2].click();
+  await tests.buttons[1].click();
+  const { id } = context.room.run.mcpPermissions[0];
+  assert.deepEqual(plain(calls), [['/api/rooms/r/mcp-permission', { id, allow: true }]], '답한 뒤에는 다시 누를 수 없다');
+  const again = show({ kind: 'capability', capability: 'testShell', why: '한 번 더 돌려야 합니다.' });
+  await again.buttons[1].click();
+  assert.deepEqual(plain(calls.at(-1)[1]), { id: context.room.run.mcpPermissions[0].id, allow: true, remember: true });
+
+  assert.equal(show({ kind: 'capability', capability: 'fullAccess', why: '' }).title, '클로가 전체 권한을 요청했습니다');
+  const own = show({ kind: 'capability', capability: 'userAction', why: '기기에서 로그인하세요.' });
+  assert.equal(own.title, '직접 하실 일이 있습니다');
+  assert.deepEqual(labels(own), ['건너뛰기', '완료하고 계속']);
+
+  const command = 'npm run build && ' + 'x'.repeat(300);
+  const chained = show({ kind: 'shell', tool: command });
+  assert.equal(chained.title, '클로가 명령 실행을 요청했습니다');
+  assert.equal(chained.card.querySelector('code').textContent, command, '명령은 자르지 않는다');
+  assert.deepEqual(labels(chained), ['거절', '이번만 허용'], '서버가 허락하지 않은 요청에는 계속 허용이 없다');
+  assert.deepEqual(labels(show({ kind: 'shell', tool: 'npm test', rememberable: true })), ['거절', '이 세션에서 계속 허용', '이번만 허용']);
+  assert.deepEqual(labels(show({ kind: 'computer', tool: 'Finder', rememberable: true })), ['거절', '이번만 허용']);
+  for (const view of [tests, own, chained]) assert.doesNotMatch(view.text, /방|전체 권한 권한/u);
+
+  context.room.run.mcpPermissions = [{ id: 'x', agent: 'claude', kind: 'shell', tool: 'npm test', taskId: 't' }, { id: 'y', agent: 'codex', kind: 'shell', tool: 'npm run lint' }];
+  context.renderMcpPermissions('room-mcp-permissions');
+  assert.match(area.children[0].textContent, /작업: 순서 수정/u, '요청이 여럿이면 카드가 작업을 말한다');
+  context.room.messages[0].trace[0].detail = '';
+  assert.doesNotMatch(show({ kind: 'shell', tool: 'npm start' }).text, /직전에 한 일/u, '대화에 이미 보이는 단계 이름뿐이면 되풀이하지 않는다');
 });

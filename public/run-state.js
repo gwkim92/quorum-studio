@@ -114,20 +114,20 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   return 'idle';
 }
 
-// 세션(방 목록의 한 줄) 상태입니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
+// 세션의 상태입니다. 목록의 한 줄과 방 전체를 모두 받습니다. 끝나지 않은 일(openRun)이 있으면 그 뒤에 질문만 주고받았어도 그 상태를 지킵니다.
 export function sessionStateKey(room) {
   if (!room) return 'idle';
   const run = room.run || room;
-  if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' });
+  if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' || Boolean(run.mcpPermissions?.length) });
   if (Object.hasOwn(RUN_STATES, room.state)) return room.state;
+  if (room.attention === 'reply' || run.awaitingReply) return 'reply';
+  if (room.pendingPlan || room.plan?.status === 'pending') return 'plan';
+  const own = runStateKey(run);
+  if (run.outcome && needsUser(own)) return own;
   if (room.openRun) return runStateKey(room.openRun);
-  if (room.attention === 'approval') return 'approval';
-  if (room.attention === 'reply') return 'reply';
-  if (room.pendingPlan) return 'plan';
-  if (room.attention === 'failed') return 'failed';
-  if (room.attention === 'blocked') return 'blocked';
-  if (room.attention === 'review') return room.held ? 'blocked' : run.status === 'partial' ? 'needs_fix' : 'unverified';
-  return runStateKey(run);
+  if (['approval', 'failed', 'blocked'].includes(room.attention)) return room.attention;
+  if (room.attention === 'review') return room.held ? 'blocked' : own === 'needs_fix' ? own : 'unverified';
+  return own;
 }
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;

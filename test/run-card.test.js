@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES } from '../public/run-state.js';
-import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard, withRo } from '../public/run-card.js';
+import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
+import { withGa, withRo } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
 import { button, installDom, node } from './fixtures/mini-dom.js';
 
@@ -178,6 +179,7 @@ test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에�
   assert.deepEqual(calls.at(-1), ['switch_agent', 'anti']);
   assert.equal(withRo('코덱'), '코덱으로');
   assert.equal(withRo('클로'), '클로로');
+  assert.deepEqual([withGa('코덱'), withGa('클로'), withGa('Codex')], ['코덱이', '클로가', 'Codex가']);
 });
 
 test('다른 실행이 도는 동안에는 보기만 하는 버튼을 남기고 나머지는 잠근다', t => {

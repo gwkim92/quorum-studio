@@ -5,11 +5,11 @@ import { createProjectMcpController } from './project-mcp-ui.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
-import { pageTitle } from './page-title.js';
+import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
   composeStage, draftPlaceholder, draftRows, isTaskRunning, resultBadge, runStrip, runTasks, shortPath, workflowGroups, workflowProgress,
 } from './layout-rules.js';
-import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
+import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
 import {
@@ -45,12 +45,12 @@ import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStateKey, taskStates, taskStateLabel, failureGuides,
+  taskStateKey, taskStates, taskStateLabel, failureGuides, permissionLabel, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo } from './run-state.js';
+import { RUN_ACTIONS, mostUrgent, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
 import {
-  attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress, ringBellButton,
+  attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -333,8 +333,7 @@ const running = () => ['running', 'stopping'].includes(room?.run?.status);
 function currentStateKey() {
   if (!room) return 'idle';
   const listed = room.run?.outcome ? null : byId(rooms, room.id);
-  const attention = room.run?.mcpPermissions?.length ? 'approval' : listed?.attention;
-  return sessionStateKey({ run: room.run, openRun: room.openRun, pendingPlan: room.plan?.status === 'pending', attention, held: listed?.held });
+  return sessionStateKey({ ...room, attention: listed?.attention, held: listed?.held });
 }
 const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !== room?.run?.id;
 const byId = (items, id) => items.find(item => item.id === id);
@@ -808,7 +807,10 @@ const openCreateSession = opts => sidebarUi?.openCreateSession(opts);
 const renderRooms = () => sidebarUi?.renderRooms();
 function updateRoomSummary(summary) {
   sidebarUi?.updateRoomSummary(summary);
-  if (summary?.id === room?.id) renderRoomState();
+  settleAttention();
+  if (summary?.id !== room?.id) return;
+  renderRoomState();
+  markSeen();
 }
 
 // 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
@@ -1003,15 +1005,14 @@ function dayKey(at) {
   return Number.isFinite(d.getTime()) ? `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` : '';
 }
 
-// 실행 중 권한 요청(quorum_request_permission)과 막힌 이유(task.blockedReason)를 사람이 읽는 말로 바꿉니다.
-const capabilityLabels = { testShell: '테스트·빌드 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용', userAction: '직접 할 일' };
+// 막힌 작업에 켜야 할 설정과, 막힌 이유(task.blockedReason)를 사람이 읽는 말로 바꾼 것입니다.
 const capabilitySettings = { testShell: { allowTestShell: true }, fullAccess: { fullAccess: true }, computerUse: { computerUse: true } };
 const blockedReasonText = { permission: '실행 권한 필요', external: '외부 조건 확인 필요', project: '프로젝트 점검 필요', tool: '도구 실행 실패', conflict: '다른 변경과 충돌', other: '추가 확인 필요' };
 // 보류 상태는 작업 카드·대화 메시지·상태 보드 모두 '보류'로 부릅니다. need는 작업에 남은 필요한 권한(blockedNeed)입니다.
 function blockedReasonLine(item, need = item.blockedNeed) {
   if (item.waitingFor) return item.waitingFor;
-  const capability = item.blockedReason === 'permission' && need !== 'userAction' && capabilityLabels[need];
-  return '보류 · ' + (capability ? capability + ' 권한 필요' : blockedReasonText[item.blockedReason] || '추가 확인 필요');
+  const permission = item.blockedReason === 'permission' && permissionLabel(need);
+  return '보류 · ' + (permission ? permission + ' 필요' : blockedReasonText[item.blockedReason] || '추가 확인 필요');
 }
 // 필요한 권한이 이미 켜져 있는데도 막혔으면 이 Mac에서 직접 실행하는 길(needsHost)만 남습니다.
 function canEnableRetry(task) {
@@ -2720,152 +2721,127 @@ function renderTasks() {
   if (focused) list.querySelector('.' + focused.role + '[data-task-id="' + CSS.escape(focused.id) + '"]')?.focus({ preventScroll: true });
 }
 
+// 요청한 에이전트가 이번 실행에서 마지막으로 한 일입니다. 무엇을 하다가 묻는지 보여 줍니다.
+// 단계 이름만 있으면 대화에 보이는 것과 같아 판단에 도움이 되지 않으므로 비워 둡니다.
 function approvalTraceHistory(request, task) {
-  const runId = room?.run?.id;
-  const entries = [...(room?.entries || []), ...(task?.messages || [])];
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const e = entries[i];
-    if (!e || !Array.isArray(e.trace) || !e.trace.length) continue;
-    if (runId && e.runId && e.runId !== runId) continue;
-    if (request.agent && e.author !== request.agent) continue;
-    if (request.taskId && e.taskId && e.taskId !== request.taskId) continue;
-    return e.trace.slice(-4);
-  }
-  return [];
+  const entry = [...room.messages, ...(task?.messages || [])].findLast(item => item.trace?.length && item.author === request.agent
+    && (!item.runId || item.runId === room.run.id) && (!request.taskId || !item.taskId || item.taskId === request.taskId));
+  return entry?.trace.some(step => step.detail) ? entry.trace.slice(-4) : [];
 }
 
+const commandKinds = { shell: '명령 실행', daemon: '백그라운드 서버 실행' };
+const onceHints = {
+  'local-command': '이 명령은 이번만 허용할 수 있습니다.',
+  'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
+  'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
+  outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
+};
+
+function requestTitle({ kind, capability }, agent) {
+  if (capability === 'userAction') return '직접 하실 일이 있습니다';
+  const asked = capability ? permissionLabel(capability) || '추가 권한' : kind === 'computer' ? '앱 사용' : commandKinds[kind] || '도구 실행';
+  return `${withGa(agent)} ${asked}을 요청했습니다`;
+}
+
+// 무엇을 어디까지 허용하는지 적습니다. 명령은 잘라 보이지 않습니다.
+function requestDetails(request) {
+  const line = (text, className = 'field-hint') => node('p', className, text);
+  if (request.capability) {
+    const why = line(request.why || '', 'mcp-permission-why');
+    return request.capability === 'userAction' ? [why, line('마친 뒤 ‘완료하고 계속’을 누르면 이어서 진행합니다.')] : [why];
+  }
+  if (request.kind === 'computer') return [node('code', 'mcp-tool-name', request.tool)];
+  if (!commandKinds[request.kind]) return [node('code', 'mcp-tool-name', request.server + ' / ' + request.tool)];
+  const parts = [node('code', 'mcp-tool-name mcp-command', request.tool)];
+  if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(작업 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
+  if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
+  return [...parts, line(request.rememberable === true ? '계속 허용하면 이 세션에서 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
+    : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
+      : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
+}
+
+// 마지막 선택이 기본 동작입니다. 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보이고, 앱 사용과 이름 없는 도구는 이번만 허용합니다.
+function requestChoices(request, agent) {
+  const { capability } = request;
+  if (capability === 'userAction') return [{ label: '건너뛰기' }, { label: '완료하고 계속', allow: true }];
+  const lasting = capability ? `세션 설정에서 ${permissionLabel(capability) || '이 권한'}을 켭니다. 같은 곳에서 다시 끌 수 있습니다.`
+    : `앱을 다시 시작할 때까지 이 세션에서 ${agent}의 ${commandKinds[request.kind] ? '똑같은 명령' : '같은 도구 실행'}을 묻지 않습니다.`;
+  const rememberable = capability || (request.rememberable === true && request.kind !== 'computer');
+  return [
+    { label: '거절' },
+    ...(rememberable ? [{ label: '이 세션에서 계속 허용', allow: true, remember: true, title: lasting }] : []),
+    { label: capability ? '이번 실행만 허용' : '이번만 허용', allow: true },
+  ];
+}
+
+function requestHistory(history) {
+  const box = node('details', 'mcp-permission-history');
+  const list = node('ul', 'trace-list');
+  list.append(...history.map(step => {
+    const item = node('li', 'trace-item');
+    item.append(node('span', 'trace-label', step.label || '단계'));
+    if (step.detail) item.append(node('span', 'trace-detail', step.detail));
+    return item;
+  }));
+  box.append(node('summary', 'disclosure', `직전에 한 일 ${history.length}개`), list);
+  return box;
+}
+
+// 어느 작업의 요청인지는 아래 표시줄이나 작업 패널이 말하므로, 요청이 여럿일 때만(named) 카드에 적습니다.
+function requestCard(request, named) {
+  const roomId = room.id;
+  const agent = people[request.agent]?.name || '에이전트';
+  const task = taskById(request.taskId);
+  const history = approvalTraceHistory(request, task);
+  const card = node('div', 'mcp-permission');
+  const info = node('div', 'mcp-permission-info');
+  const title = node('p', 'mcp-permission-title');
+  title.append(createStateMark('approval', { size: 16, quiet: true }), node('strong', '', requestTitle(request, agent)));
+  const error = node('p', 'form-error');
+  error.setAttribute('role', 'alert');
+  info.append(title, ...requestDetails(request));
+  if (task && named) info.append(node('p', 'field-hint', '작업: ' + task.title));
+  if (history.length) info.append(requestHistory(history));
+  info.append(error);
+
+  const actions = node('div', 'mcp-permission-actions');
+  async function decide({ allow = false, remember = false }) {
+    for (const control of actions.children) control.disabled = true;
+    error.textContent = '';
+    try {
+      await api(route(roomId) + '/mcp-permission', { id: request.id, allow, ...(remember && { remember }) });
+      if (room?.id === roomId && stream?.readyState !== EventSource.OPEN) {
+        const latest = await api(route(roomId));
+        if (room?.id === roomId) {
+          room = latest;
+          render();
+        }
+      }
+    } catch (failure) {
+      error.textContent = failure.message;
+      for (const control of actions.children) control.disabled = false;
+    }
+  }
+  const choices = requestChoices(request, agent);
+  actions.append(...choices.map(choice => {
+    const item = button(choice === choices.at(-1) ? 'primary' : 'secondary', choice.label, () => decide(choice));
+    if (choice.title) item.title = choice.title;
+    return item;
+  }));
+  card.append(info, actions);
+  return card;
+}
+
+// 실행이 멈춰 답을 기다리는 요청입니다. 입력창 바로 위에 답할 때까지 남습니다.
 function renderMcpPermissions(container, taskId) {
   const area = $(container);
   const requests = running() ? (room.run.mcpPermissions || []).filter(request => !taskId || request.taskId === taskId) : [];
   area.hidden = requests.length === 0;
-  const signature = requests.map(request => {
-    const task = taskById(request.taskId);
-    return `${request.id}:${approvalTraceHistory(request, task).length}`;
-  }).join();
+  const signature = requests.map(request => `${request.id}:${approvalTraceHistory(request, taskById(request.taskId)).length}`).join();
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
-  const roomId = room?.id;
-  area.replaceChildren(...requests.map(request => {
-    const card = node('div', 'mcp-permission');
-    const info = node('div', 'us-approval-body');
-    const agent = people[request.agent]?.name || '에이전트';
-    const task = taskById(request.taskId);
-    const titleRow = node('div', 'mcp-permission-title-row');
-    const capability = request.kind === 'capability' ? request.capability : '';
-    if (capability) card.classList.add('is-capability');
-    titleRow.append(createStatusIcon('approval', 14), node('span', 'mcp-badge', capability === 'userAction' ? '확인 필요' : '승인 필요'));
-    if (capability === 'userAction') {
-      titleRow.append(node('strong', '', agent + '의 확인 요청'));
-      info.append(titleRow, node('p', 'mcp-permission-why', request.why || ''));
-      info.append(node('p', 'field-hint', '직접 마친 뒤 ‘완료하고 계속’을 누르면 이어서 작업합니다.'));
-    } else if (capability) {
-      titleRow.append(node('strong', '', agent + '의 권한 요청'), node('span', 'mcp-capability-name', capabilityLabels[capability] || capability));
-      info.append(titleRow, node('p', 'mcp-permission-why', request.why || ''));
-      info.append(node('p', 'field-hint', '허용하면 같은 작업을 새 권한으로 이어서 실행합니다.'));
-    } else if (request.kind === 'computer') {
-      titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
-      info.append(titleRow, node('code', 'mcp-tool-name', request.tool));
-    } else if (commandKinds[request.kind]) {
-      // 명령은 잘라 보이지 않습니다. 계속 허용하면 이 문자열과 똑같은 명령만 다시 묻지 않습니다.
-      titleRow.append(node('strong', '', agent + '의 ' + commandKinds[request.kind] + ' 요청'));
-      info.append(titleRow, node('code', 'mcp-tool-name mcp-command', request.tool));
-      // 실행 폴더가 작업 폴더가 아니면(또는 확인하지 못했으면) 그 사실과 폴더를 함께 보여 줍니다.
-      if (request.onceReason === 'cwd-other' || request.onceReason === 'cwd-unknown') {
-        info.append(node('p', 'mcp-permission-why', request.onceReason === 'cwd-other'
-          ? '실행 폴더(작업 폴더 아님): ' + (request.runDir || '')
-          : '실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.')));
-      }
-      const onceHints = {
-        'local-command': '이 명령은 이번만 허용할 수 있습니다.',
-        'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
-        'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
-        outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
-      };
-      info.append(node('p', 'field-hint', request.rememberable === true
-        ? '계속 허용하면 이 방에서 위 명령과 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
-        : request.commandUnknown === true
-          ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
-          : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.'));
-    } else {
-      titleRow.append(node('strong', '', agent + '의 MCP 실행 요청'));
-      info.append(titleRow, node('code', 'mcp-tool-name', request.server + ' / ' + request.tool));
-    }
-    if (!taskId && task) {
-      const asked = node('p', 'field-hint mcp-permission-task');
-      asked.append(node('span', 'mcp-permission-task-label', '시킨 일: '), node('span', '', task.title));
-      info.append(asked);
-    }
-    const traceHistory = approvalTraceHistory(request, task);
-    if (traceHistory.length) {
-      const historyBox = document.createElement('details');
-      historyBox.className = 'us-approval-history';
-      const summary = node('summary', 'us-approval-history-summary', `이전 실행 단계 ${traceHistory.length}건`);
-      const timeline = node('ul', 'us-timeline-list trace-list');
-      timeline.replaceChildren(...traceHistory.map(ev => {
-        const li = node('li', 'trace-item us-timeline-item');
-        const dot = node('span', 'trace-dot');
-        dot.setAttribute('aria-hidden', 'true');
-        li.append(dot, node('span', 'trace-label', ev.label || '단계'));
-        if (ev.detail) {
-          const detail = node('span', 'trace-detail', ev.detail);
-          detail.title = ev.detail;
-          li.append(detail);
-        }
-        return li;
-      }));
-      historyBox.append(summary, timeline);
-      info.append(historyBox);
-    }
-    const error = node('p', 'form-error');
-    error.setAttribute('role', 'alert');
-    info.append(error);
-    const actions = node('div', 'mcp-permission-actions');
-    async function decide(allow, remember = false) {
-      for (const control of actions.children) control.disabled = true;
-      error.textContent = '';
-      try {
-        await api(route(roomId) + '/mcp-permission', remember ? { id: request.id, allow, remember } : { id: request.id, allow });
-        if (room?.id === roomId && stream?.readyState !== EventSource.OPEN) {
-          const latest = await api(route(roomId));
-          if (room?.id === roomId) {
-            room = latest;
-            render();
-          }
-        }
-      } catch (failure) {
-        error.textContent = failure.message;
-        for (const control of actions.children) control.disabled = false;
-      }
-    }
-    if (capability === 'userAction') {
-      actions.append(button('secondary', '건너뛰기', () => decide(false)), button('primary', '완료하고 계속', () => decide(true)));
-      card.append(info, actions);
-      return card;
-    }
-    if (capability) {
-      const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
-      remember.title = '이 방 설정에서 ' + (capabilityLabels[capability] || capability) + '을(를) 켭니다. 방 설정에서 다시 끌 수 있습니다.';
-      actions.append(button('secondary', '거절', () => decide(false)), remember, button('primary', '이번 실행만 허용', () => decide(true)));
-      card.append(info, actions);
-      return card;
-    }
-    actions.append(button('secondary', '거절', () => decide(false)));
-    // 서버가 도구를 확실히 구분한 요청에만 계속 허용을 보입니다. 컴퓨터 사용과 이름 없는 도구는 이번만 허용합니다.
-    if (request.rememberable === true && request.kind !== 'computer') {
-      const remember = button('secondary', '이 방에서 계속 허용', () => decide(true, true));
-      remember.title = commandKinds[request.kind]
-        ? '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 똑같은 명령을 묻지 않습니다.'
-        : '앱을 다시 시작할 때까지 이 방에서 ' + agent + '의 같은 도구 실행을 묻지 않습니다.';
-      actions.append(remember);
-    }
-    actions.append(button('primary', '이번만 허용', () => decide(true)));
-    card.append(info, actions);
-    return card;
-  }));
+  area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1)));
 }
-
-// 명령 실행·백그라운드 서버 요청의 카드 제목입니다.
-const commandKinds = { shell: '명령 실행', daemon: '백그라운드 서버 실행' };
 
 // 계속 허용 목록의 표시 이름입니다. 명령은 키 앞의 구분자(run:, bg:)를 떼고 명령 전체를 보입니다.
 function allowedToolLabel(item) {
@@ -3082,7 +3058,7 @@ function renderRunRail(host, tasks) {
   if (view.parentNode !== host) host.replaceChildren(view);
 }
 
-setInterval(renderProgressTimes, 1000);
+setInterval(() => { renderProgressTimes(); offerNotifications(); }, 1000);
 
 // 작업 대화 아래의 이어가기 줄입니다. 권한이 없어 멈춘 작업은 그대로 다시 실행해도 또 막히므로 권한을 허용하는 버튼으로 바꿉니다.
 function renderTaskRecovery(prefix, task) {
@@ -3381,7 +3357,6 @@ function renderComposer() {
   renderPermissionMenuExtras();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
-  const pendingApproval = Boolean(running() && room?.run?.mcpPermissions?.length);
   const plan = room?.plan?.status === 'pending';
   const status = uploadingAttachment && !busy ? { text: '파일 업로드 중…' }
     : composeStage({ run: room?.run, entries: room?.messages, busy, plan, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
@@ -3392,9 +3367,7 @@ function renderComposer() {
   line.classList.toggle('has-state', Boolean(state));
   renderStatusParts(line, composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }], state);
   renderRunStrip();
-  // 단계만 비교하면 단계가 같은 방으로 옮겼을 때 이전 방 이름이 남으므로, 지금 방 기준으로 매번 계산해 달라졌을 때만 바꿉니다.
-  const title = pageTitle({ name: room?.name, running: running(), approval: pendingApproval, stage: runStageText(room?.run) });
-  if (document.title !== title) document.title = title;
+  renderAttention();
 }
 
 function syncPlanBanner() {
@@ -4515,16 +4488,7 @@ function applyRoomDelta(delta) {
     scheduleLiveRender();
     return;
   }
-  if (delta.type === 'stall') {
-    showAppToast({
-      kind: 'partial',
-      title: '에이전트 응답 지연',
-      body: `${people[delta.agent]?.name || delta.agent} 응답이 오래 지연되고 있습니다. 필요하면 중단 후 다시 시도하세요.`,
-    });
-    scheduleLiveRender();
-    return;
-  }
-  if (delta.type === 'activity') scheduleLiveRender();
+  if (['activity', 'stall'].includes(delta.type)) scheduleLiveRender();
 }
 
 // 연속된 글·도구 기록은 200ms 단위로 묶습니다. 사용자 입력을 기다리거나 실행 상태가
@@ -4605,14 +4569,13 @@ async function recoverLiveConnection() {
       api('/api/rooms').catch(() => null),
       api(route(targetId)).catch(() => null),
     ]);
-    if (Array.isArray(nextRooms)) {
-      rooms = nextRooms;
-      renderRooms();
-    }
+    if (Array.isArray(nextRooms)) replaceRooms(nextRooms);
     if (latestRoom && room?.id === targetId) {
+      const previous = room;
       room = latestRoom;
       if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
       render();
+      tellOpenRoom(previous);
     }
     if (room?.id === targetId && (!stream || stream.readyState !== EventSource.OPEN || Date.now() - lastStreamBeat > 35000)) {
       stream?.close();
@@ -4621,8 +4584,23 @@ async function recoverLiveConnection() {
   } catch {}
 }
 
-let toastTimer = null;
-let toastView = null;
+// 연결이 끊긴 동안 바뀐 세션은 한꺼번에 옵니다. 가장 급한 소식 하나만 알리고 나머지는 사이드바와 제목의 수로 남깁니다.
+function replaceRooms(next) {
+  const news = next.filter(item => item.id !== room?.id).map(item => sessionNotice(byId(rooms, item.id), item)).filter(Boolean);
+  rooms = next;
+  renderRooms();
+  settleAttention();
+  const urgent = mostUrgent(news.map(notice => notice.key));
+  if (news.length) tellOtherRoom(news.find(notice => notice.key === urgent) || news[0]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 알림: 화면 알림 한 줄, 소리 한 번, 데스크톱 알림, 탭 제목과 앱 아이콘의 수
+
+let toastTimer = 0;
+let toastAction = null;
+// 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
+let toastWaiting = '';
 // 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 아래로 밀어냅니다(대화 내용을 덮지 않습니다).
 // 줄이 생기고 없어질 때 대화의 아래쪽(마지막 메시지와 그 버튼)이 제자리에 남도록 스크롤 위치를 같은 만큼 옮깁니다.
 // 높이 차이를 더하지 않고 '맨 아래에서 떨어진 거리'를 지킵니다. 맨 아래에 있을 때는 브라우저가 이미 scrollTop을 줄여 주므로
@@ -4634,63 +4612,150 @@ function keepChatBottom(change) {
   if (scroll) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - fromBottom;
 }
 function hideAppToast() {
-  if (toastTimer) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
-  toastView = null;
+  clearTimeout(toastTimer);
+  toastAction = null;
+  toastWaiting = '';
   const el = $('app-toast');
-  if (el && !el.hidden) keepChatBottom(() => { el.hidden = true; });
+  if (!el.hidden) keepChatBottom(() => { el.hidden = true; });
 }
-function showAppToast({ kind = 'done', title = '', body = '', persistent = false, onView = null } = {}) {
+// state는 세션의 상태(run-state.js)이고, 그 밖의 안내는 kind로 그림을 고릅니다. 기다리는 세션의 알림과 답이 필요한 안내(stay)는 스스로 닫히지 않습니다.
+function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, waiting = '', stay = Boolean(waiting) } = {}) {
   const el = $('app-toast');
-  if (!el || !title) return;
-  if (toastTimer) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
-  el.classList.remove('is-approval', 'is-error', 'is-partial');
-  // 상태 아이콘(경고·오류·완료)을 맨 앞에 둡니다. 색은 알림 왼쪽 띠와 같습니다.
-  let icon = el.querySelector('.app-toast-icon');
-  if (!icon) {
-    icon = node('span', 'app-toast-icon');
-    icon.setAttribute('aria-hidden', 'true');
-    el.prepend(icon);
-  }
-  icon.replaceChildren(createStatusIcon(kind === 'error' ? 'failed' : kind === 'done' ? 'done' : 'approval', 16));
-  if (kind === 'approval' || kind === 'question') el.classList.add('is-approval');
-  else if (kind === 'error') el.classList.add('is-error');
-  else if (kind === 'partial') el.classList.add('is-partial');
+  clearTimeout(toastTimer);
+  const icon = createStatusIcon(state, 16);
+  icon.classList.add('app-toast-icon');
+  el.querySelector('.app-toast-icon')?.remove();
+  if (state !== 'idle') el.prepend(icon);
   statusText($('app-toast-title'), title);
   statusText($('app-toast-text'), body);
-  toastView = onView;
-  $('app-toast-view').hidden = !onView;
+  toastAction = action;
+  toastWaiting = waiting;
+  const act = $('app-toast-view');
+  act.hidden = !action;
+  if (action) statusText(act, action.label);
   if (el.hidden) keepChatBottom(() => { el.hidden = false; });
-  if (!persistent) {
-    toastTimer = setTimeout(() => hideAppToast(), 7500);
-  }
+  if (!stay) toastTimer = setTimeout(hideAppToast, 7500);
 }
-$('app-toast-close')?.addEventListener('click', hideAppToast);
-$('app-toast-view')?.addEventListener('click', () => {
-  const view = toastView;
+$('app-toast-close').addEventListener('click', hideAppToast);
+$('app-toast-view').addEventListener('click', () => {
+  const action = toastAction;
   hideAppToast();
-  view?.();
+  action?.run();
 });
-// 보류로 끝난 실행의 가장 최근 보류 메시지입니다(알림의 '보기'가 이 메시지로 갑니다).
-const latestHeldMessage = () => (room?.messages || []).findLast(entry => agentIds.includes(entry.author) && heldReply(entry) && (!room?.run?.id || entry.runId === room.run.id));
-// 메시지가 대화 스크롤 안에서 절반 이상 보이는지입니다.
-function messageOnScreen(id) {
-  const scroll = $('scroll');
-  const item = id && scroll?.querySelector('#messages [data-id="' + CSS.escape(id) + '"]');
-  if (!item) return false;
-  const view = scroll.getBoundingClientRect();
-  const box = item.getBoundingClientRect();
+
+// 화면 읽기 프로그램에 한 번 읽어 줄 말입니다. 같은 말이 이어져도 다시 읽도록 새 요소로 바꿉니다.
+const speak = text => { if (text) $('announcer').replaceChildren(node('span', '', text)); };
+
+// 소식 하나에 소리는 한 번입니다. Mac이 직접 알림을 보내도록 켜 두었으면 소리와 데스크톱 알림을 그쪽에 맡깁니다.
+function ring(notice) {
+  if (nativeNotificationsOn) return;
+  if (needsUser(notice.key)) soundUi.playAttention();
+  else soundUi.playCompletion();
+  if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
+  try {
+    const alert = new Notification(notice.title, { body: notice.body, tag: 'quorum-' + notice.id, silent: true });
+    alert.onclick = () => { window.focus(); alert.close(); openNotice(notice.id); };
+  } catch {}
+}
+
+function showNotice(notice, action) {
+  const waits = needsUser(notice.key);
+  // 기다리는 세션의 알림을 덜 급한 소식이 덮지 않게 합니다.
+  if (toastWaiting && !waits) return;
+  showAppToast({ state: notice.key, title: notice.title, body: notice.body, action, waiting: waits && notice.id !== room?.id ? notice.id : '' });
+}
+
+function tellOtherRoom(notice) {
+  ring(notice);
+  showNotice(notice, { label: '열기', run: () => openNotice(notice.id) });
+}
+
+// 열린 세션은 결과가 이미 보이면 화면 알림을 겹쳐 띄우지 않고, 화면 읽기 프로그램에만 말합니다. previous는 바뀌기 전 모습입니다.
+function tellOpenRoom(previous) {
+  const notice = sessionNotice(previous, room);
+  const replied = replyNews(previous, room);
+  if (notice) ring(notice);
+  // 승인 요청은 입력창 바로 위의 카드가 늘 보여 주고 읽어 줍니다.
+  const ending = notice?.key === 'approval' ? null : notice;
+  if (!ending && !replied) return;
+  const { id } = room;
+  afterLiveRender(() => {
+    if (room?.id !== id) return;
+    const away = Boolean(ending) && !latestOnScreen();
+    if (away) showNotice(ending, { label: '결과 보기', run: showLatest });
+    const silent = away || !ending || (replied && ending.key === 'answered');
+    speak([replied, silent ? '' : ending.body].filter(Boolean).join(' '));
+  });
+}
+
+async function openNotice(id) {
+  if (id === room?.id || await selectRoom(id, { ackFailure: true })) showLatest();
+}
+
+// 대화의 마지막 항목(결과 카드나 답)이 절반 이상 보이는지입니다.
+function latestOnScreen() {
+  const box = $('messages').lastElementChild?.getBoundingClientRect();
+  if (!box) return false;
+  const view = $('scroll').getBoundingClientRect();
   const visible = Math.min(view.bottom, box.bottom) - Math.max(view.top, box.top);
   return visible > 0 && visible >= Math.min(box.height, view.height) / 2;
 }
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && $('app-toast')?.classList.contains('is-approval') && room?.run?.mcpPermissions?.length) hideAppToast();
-});
+function showLatest() {
+  const item = $('messages').lastElementChild;
+  if (!item) return;
+  item.tabIndex = -1;
+  item.focus({ preventScroll: true });
+  $('scroll').scrollTop = $('scroll').scrollHeight;
+}
+
+let badgeCount = 0;
+// 탭 제목과 설치한 앱의 아이콘에 볼 일이 있는 세션의 수를 적습니다.
+function renderAttention() {
+  const waiting = waitingCount(rooms);
+  const title = pageTitle({ name: room?.name, state: currentStateKey(), stage: running() ? runStageText(room.run) : '', waiting });
+  if (document.title !== title) document.title = title;
+  if (waiting === badgeCount) return;
+  badgeCount = waiting;
+  const shown = waiting ? navigator.setAppBadge?.(waiting) : navigator.clearAppBadge?.();
+  shown?.catch(() => {});
+}
+// 목록이 바뀌면 수를 고치고, 이미 열었거나 해결된 세션의 알림을 거둡니다.
+function settleAttention() {
+  renderAttention();
+  if (toastWaiting && (toastWaiting === room?.id || !needsUser(sessionStateKey(byId(rooms, toastWaiting))))) hideAppToast();
+}
+
+const unseenEndings = new Set(['failed', 'review', 'blocked']);
+let seenRunId = '';
+// 사용자가 보고 있는 세션의 결과를 본 것으로 적습니다. 볼 일이 있는 세션의 수에서만 빠지고 상태는 그대로 남습니다.
+function markSeen() {
+  if (!room || room.demo || staticPreview || running() || !document.hasFocus()) return;
+  if (seenRunId === (room.run?.id || room.id) || !unseenEndings.has(byId(rooms, room.id)?.attention)) return;
+  seenRunId = room.run?.id || room.id;
+  api(route() + '/ack-failure', {}).then(({ summary }) => summary && updateRoomSummary(summary)).catch(() => { seenRunId = ''; });
+}
+window.addEventListener('focus', markSeen);
+
+const notifyOfferKey = 'quorum:notify-offered';
+const longRunMs = 120_000;
+let notifyOffered = (() => { try { return localStorage.getItem(notifyOfferKey) === '1'; } catch { return true; } })();
+const desktopPermission = () => (typeof Notification === 'function' ? Notification.permission : window.quorumNativeClassic ? 'default' : 'denied');
+// 실행이 2분을 넘기면 데스크톱 알림을 한 번만 권합니다. 켜는 일은 알림 스위치를 누른 것과 같은 확인을 거칩니다.
+function offerNotifications() {
+  if (notifyOffered || !running() || document.hidden || !$('app-toast').hidden || staticPreview || studioPage) return;
+  if (!(Date.now() - Date.parse(room.run.startedAt) >= longRunMs) || nativeNotificationsOn || notifyEnabled || desktopPermission() === 'denied') return;
+  notifyOffered = true;
+  try { localStorage.setItem(notifyOfferKey, '1'); } catch {}
+  showAppToast({
+    state: 'idle', stay: true, title: '실행이 2분을 넘었습니다', body: '알림을 켜면 끝나거나 확인이 필요할 때 데스크톱으로 알려 드립니다.',
+    action: { label: '알림 켜기', async run() {
+      await $('toggle-notify').onclick();
+      showAppToast(notifyEnabled
+        ? { title: '데스크톱 알림을 켰습니다', body: '언제든 다시 끌 수 있습니다.' }
+        : { kind: 'error', title: '알림을 켜지 못했습니다', body: '브라우저 설정에서 이 화면의 알림을 허용한 뒤 다시 켜세요.' });
+    } },
+  });
+}
 
 function connectRoom(id) {
   const connection = new EventSource(authUrl(route(id) + '/events'));
@@ -4711,45 +4776,18 @@ function connectRoom(id) {
     if (stream !== connection) return;
     lastStreamBeat = Date.now();
     if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
-    const nextRoom = JSON.parse(event.data);
-    const prevStatus = room?.run?.status;
-    const prevAwait = Boolean(room?.run?.awaitingReply);
-    const prevPerms = room?.run?.mcpPermissions?.length || 0;
-    const active = ['running', 'stopping'];
-    const ended = active.includes(prevStatus) && !active.includes(nextRoom.run?.status);
-    maybeNotify(room, nextRoom, notifyEnabled, {
-      onToast: toast => {
-        ringBellButton($('toggle-notify'));
-        // 보고 있는 방의 승인 카드는 입력창 바로 위에 뜨므로 같은 내용의 화면 알림은 띄우지 않습니다(입력창 버튼을 가리지 않게).
-        // 창이 가려져 있으면 데스크톱 알림이 대신 알리고, 돌아왔을 때 카드가 남아 있으면 화면 알림을 거둡니다.
-        if (toast.kind === 'approval' && document.visibilityState === 'visible') return;
-        // 보류로 끝난 실행: 그 보류 메시지가 지금 화면에 보이면 같은 내용의 화면 알림은 띄우지 않습니다(승인 알림과 같은 원칙).
-        // 띄울 때는 그 메시지로 가는 '보기' 하나를 둡니다.
-        // 이 알림은 새 방 상태를 그리기 전에 오므로, 보류 메시지가 화면에 보이는지는 대화를 다시 그린 뒤에 봅니다.
-        if (!toast.held) return showAppToast(toast);
-        afterLiveRender(() => {
-          const held = latestHeldMessage();
-          if (held && document.visibilityState === 'visible' && messageOnScreen(held.id)) return;
-          showAppToast(held ? { ...toast, onView: () => revealMessage($('messages'), held.id) } : toast);
-        });
-      },
-    });
-    if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial'].includes(nextRoom.run?.status)) {
-      soundUi?.playCompletion?.();
-    } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
-      soundUi?.playAttention?.();
-    }
-    const immediate = promptRoomRender(room, nextRoom);
-    room = nextRoom;
+    const previous = room;
+    const wasRunning = running();
+    room = JSON.parse(event.data);
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
-    scheduleLiveRender(true, immediate);
-    if (['running', 'stopping'].includes(prevStatus) && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
-      previewUi?.reloadIfInteractive();
-    }
-    if (ended) {
-      fetchReputation();
-      if (!room.demo && room.workspace) fetchGitInfo(room.id);
-    }
+    scheduleLiveRender(true, promptRoomRender(previous, room));
+    tellOpenRoom(previous);
+    markSeen();
+    if (!wasRunning || running()) return;
+    fetchReputation();
+    if (room.demo || !room.workspace) return;
+    if (room.run?.status === 'done') previewUi?.reloadIfInteractive();
+    fetchGitInfo(room.id);
   });
   connection.addEventListener('room-delta', event => {
     if (stream === connection) {
@@ -4770,16 +4808,17 @@ function connectRoom(id) {
     }
   });
   connection.addEventListener('room-summary', event => {
-    if (stream === connection) {
-      updateRoomSummary(JSON.parse(event.data));
-      sessionMail.sync();
-    }
+    if (stream !== connection) return;
+    const summary = JSON.parse(event.data);
+    const notice = summary.id === room?.id ? null : sessionNotice(byId(rooms, summary.id), summary);
+    updateRoomSummary(summary);
+    sessionMail.sync();
+    if (notice) tellOtherRoom(notice);
   });
   connection.addEventListener('room-deleted', event => {
     if (stream !== connection) return;
     const { id: deletedId } = JSON.parse(event.data);
-    rooms = rooms.filter(item => item.id !== deletedId);
-    renderRooms();
+    replaceRooms(rooms.filter(item => item.id !== deletedId));
     if (room?.id === deletedId && rooms[0]) selectRoom(rooms[0].id);
   });
   connection.addEventListener('storage', event => {
@@ -4793,8 +4832,7 @@ function connectRoom(id) {
         if (ok && room?.id === id) {
           const current = await api('/api/rooms');
           if (stream !== connection || room?.id !== id) return;
-          rooms = current;
-          renderRooms();
+          replaceRooms(current);
           if (byId(rooms, id)) connectRoom(id);
           else if (rooms[0]) await selectRoom(rooms[0].id);
           else {
@@ -4884,19 +4922,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
-    if (ackFailure && !selected.demo && !staticPreview && !['running', 'stopping'].includes(selected.run?.status)) {
-      const listed = byId(rooms, id);
-      const failureKey = selected.run?.id || 'legacy';
-      const hasUnackedFailure = listed?.attention === 'failed'
-        || listed?.attention === 'review'
-        || (['error', 'partial'].includes(selected.run?.status) && selected.acknowledgedFailureRunId !== failureKey);
-      if (hasUnackedFailure) {
-        api(route(id) + '/ack-failure', {}).then(res => {
-          if (res?.summary) updateRoomSummary(res.summary);
-          if (res?.room && room?.id === id) room = res.room;
-        }).catch(() => {});
-      }
-    }
+    if (ackFailure) markSeen();
     if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
       connectRoom(id);
@@ -5779,7 +5805,7 @@ const roomTitleEdit = attachInlineTitleEdit({
         status: res.room.run?.status,
         pendingPlan: res.room.plan?.status === 'pending',
       });
-      showAppToast({ kind: 'done', title: '방 이름 변경됨', body: res.room.name });
+      showAppToast({ title: '세션 이름을 바꿨습니다', body: res.room.name });
     }
   },
 });

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { RUN_STATES, stageText } from '../public/run-state.js';
+import { RUN_STATES, runStageText, stageText } from '../public/run-state.js';
 import { composeStage, runStrip } from '../public/layout-rules.js';
 import { runLabel, taskStates } from '../public/ui-format.js';
 import { pageTitle } from '../public/page-title.js';
@@ -38,7 +38,7 @@ test('실패로 끝난 실행을 상태 줄이 완료로 적지 않는다', () =
 test('단계 id는 어느 화면에도 영어로 나오지 않는다', () => {
   assert.equal(runStrip({ run: { status: 'running', stage: 'decide' } }).title, stageText('decide'));
   assert.equal(runStrip({ run: { status: 'running', stage: 'something-new' } }).title, '진행 중');
-  assert.equal(pageTitle({ name: '결제', running: true, stage: 'work' }), 'Quorum · 작업 중');
+  assert.equal(pageTitle({ name: '결제', state: 'running', stage: runStageText({ status: 'running', stage: 'work' }) }), '작업 중 · 결제 · Quorum');
   assert.equal(composeStage({ run: { status: 'done', stage: 'done', requestedMode: 'auto', mode: 'discuss' } }).text, '자동 · 논의 · 완료');
   assert.doesNotMatch(composeStage({ run: { status: 'done', stage: 'done', requestedMode: 'auto', mode: 'plan' } }).text, /done/u);
 });

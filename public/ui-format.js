@@ -9,6 +9,17 @@ export const taskStates = Object.fromEntries(['queued', 'running', 'done', 'erro
 
 export const agentNames = { anti: '안티', claude: '클로', codex: '코덱' };
 export const agentName = id => agentNames[id] || id || '';
+export const permissionNames = { testShell: '테스트·빌드 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
+export const permissionLabel = id => (permissionNames[id] ? permissionNames[id].replace(/ 권한$/u, '') + ' 권한' : '');
+
+// 이름 뒤의 조사는 끝소리를 보고 고릅니다. 한글로 끝나지 않는 이름은 받침이 없는 것으로 봅니다.
+function finalSound(name) {
+  const code = (name.at(-1)?.codePointAt(0) ?? 0) - 0xac00;
+  return code >= 0 && code <= 11171 ? code % 28 : 0;
+}
+const rieul = 8;
+export const withGa = name => name + (finalSound(name) ? '이' : '가');
+export const withRo = name => name + ([0, rieul].includes(finalSound(name)) ? '로' : '으로');
 
 export const shortDate = new Intl.DateTimeFormat('ko-KR', {
   month: 'numeric',

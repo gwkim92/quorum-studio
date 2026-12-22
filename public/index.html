@@ -183,6 +183,7 @@
         </div>
       </section>
 
+      <p id="announcer" class="sr-only" role="status"></p>
       <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden>
         <div class="app-toast-body">
           <strong id="app-toast-title"></strong>
@@ -198,7 +199,7 @@
         <div class="conversation-scroll" id="scroll">
           <div class="conversation-inner">
             <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
-            <div id="messages" class="messages" aria-label="채팅 메시지"></div>
+            <div id="messages" class="messages" role="log" aria-live="off" aria-label="채팅 메시지"></div>
             <section id="inline-plan" class="inline-plan" aria-labelledby="inline-plan-title" hidden>
               <div class="inline-plan-head">
                 <div class="inline-plan-heading">
@@ -231,7 +232,7 @@
       </div>
 
       <div class="composer-area">
-        <button type="button" id="chat-jump-latest" class="chat-jump-latest" aria-label="최신 메시지로 이동" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
+        <button type="button" id="chat-jump-latest" class="chat-jump-latest" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
         <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
         <div id="room-project-mcp" class="mcp-permissions room-mcp-permissions project-mcp-approval" aria-live="polite" hidden></div>
         <section id="room-progress" class="run-strip" aria-label="요청 진행 상황" hidden>

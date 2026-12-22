@@ -1,7 +1,7 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
 import { RUN_ACTIONS, RUN_CAUSES, causeInfo, needsUser, runStateKey, stateInfo } from './run-state.js';
-import { agentName, isBlockedFailure, runDate } from './ui-format.js';
+import { agentName, isBlockedFailure, permissionNames, runDate, withRo } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
 import { createStateMark } from './uistacks-ui.js';
@@ -81,7 +81,7 @@ export function legacyActions(run, { enable = '', retry = false, hostRetry = fal
   return list;
 }
 export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allow_tests_retry.label
-  : (name === 'computerUse' ? '컴퓨터 사용' : '전체 권한') + ' 허용하고 이어서');
+  : (permissionNames[name] || permissionNames.fullAccess) + ' 허용하고 이어서');
 
 // ---------------------------------------------------------------------------------------------
 // 카드에 적을 내용
@@ -161,13 +161,6 @@ export function runCard(run, { current = false, actions, committable = true, age
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
   };
-}
-
-// 이름 뒤의 '(으)로'입니다. 받침이 없거나 ㄹ이면 '로'입니다.
-export function withRo(name) {
-  const code = String(name || '').codePointAt(String(name || '').length - 1) - 0xac00;
-  const tail = code >= 0 && code <= 11171 ? code % 28 : 0;
-  return name + (tail && tail !== 8 ? '으로' : '로');
 }
 
 // ---------------------------------------------------------------------------------------------

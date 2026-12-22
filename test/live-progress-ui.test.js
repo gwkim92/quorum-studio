@@ -48,6 +48,10 @@ test('요청을 보낸 직후와 승인을 기다릴 때, 멈출 때를 구분�
   assert.equal(asking.state, 'approval');
   assert.match(asking.note, /위 요청/u);
   assert.deepEqual(asking.doings, [], '답을 기다리는 동안에는 할 일만 적는다');
+  // 둘이 함께 일하면 표시줄은 먼저 시작한 작업이 아니라 묻고 있는 작업을 말한다.
+  const both = [{ id: 'a', status: 'running', title: '환불 API' }, { id: 'b', status: 'running', title: '환불 화면' }];
+  const second = runStrip({ run: live({ mcpPermissions: [{ agent: 'claude', taskId: 'b' }] }), tasks: both });
+  assert.deepEqual([second.count, second.title], ['작업 2/2', '환불 화면']);
   assert.equal(runStrip({ run: live({ status: 'stopping' }) }).state, 'stopping');
   const queued = runStrip({ run: live({ stage: 'queued' }) });
   assert.deepEqual([queued.state, queued.title], ['queued', '차례 기다리는 중']);

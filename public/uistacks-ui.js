@@ -512,17 +512,6 @@ export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave
   return { sync: syncEditableAttr };
 }
 
-export function ringBellButton(btn) {
-  if (!btn) return;
-  btn.classList.remove('is-ringing');
-  requestAnimationFrame(() => {
-    btn.classList.add('is-ringing');
-  });
-  const clear = () => btn.classList.remove('is-ringing');
-  btn.addEventListener('animationend', clear, { once: true });
-  setTimeout(clear, 950);
-}
-
 export function createTreeIcon(type, expanded = false) {
   const svg = svgEl('svg', {
     class: `us-tree-icon is-${type}` + (expanded ? ' is-expanded' : ''),

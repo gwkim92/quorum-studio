@@ -1,6 +1,5 @@
-// 토큰·컨텍스트 요약, 에이전트 할당량 패널, 데스크톱 알림 도우미입니다.
+// 토큰·컨텍스트 요약과 에이전트 할당량 패널입니다.
 import { createQuotaRing } from './uistacks-ui.js';
-import { blockedLabel } from './ui-format.js';
 
 export function formatTokens(value) {
   if (!Number.isFinite(value) || value < 0) return '';
@@ -71,89 +70,4 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
     panels.append(section);
   }
   return panels;
-}
-
-export function playNotifyChime(kind = 'done') {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return false;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const tones = kind === 'error'
-      ? [[330, 0, 0.11], [261.63, 0.12, 0.16]]
-      : kind === 'approval' || kind === 'question'
-        ? [[440, 0, 0.1], [587.33, 0.11, 0.14]]
-        : [[523.25, 0, 0.1], [659.25, 0.11, 0.16]];
-    for (const [freq, offset, dur] of tones) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + offset);
-      gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.linearRampToValueAtTime(0.055, now + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + offset);
-      osc.stop(now + offset + dur + 0.01);
-    }
-    setTimeout(() => ctx.close().catch(() => {}), 420);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function sendDesktopNotification(title, body, notifyEnabled) {
-  if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
-  try {
-    const notice = new Notification(title, { body, tag: 'quorum-status' });
-    notice.onclick = () => { window.focus(); notice.close(); };
-  } catch {}
-}
-
-export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
-  if (!previous || previous.id !== next.id) return;
-  const oldPerms = new Set((previous.run?.mcpPermissions || []).map(item => item.id));
-  const freshPerm = (next.run?.mcpPermissions || []).find(item => !oldPerms.has(item.id));
-  if (freshPerm) {
-    // 실행 중 권한 요청(kind: capability)에는 server·tool이 없으므로 요청한 권한 이름을 씁니다.
-    const capabilityNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
-    const userAction = freshPerm.kind === 'capability' && freshPerm.capability === 'userAction';
-    const title = userAction ? 'Quorum · 확인 요청' : 'Quorum · 승인 요청';
-    const target = freshPerm.kind === 'capability' ? capabilityNames[freshPerm.capability] : freshPerm.tool || freshPerm.server;
-    const body = userAction ? `${next.name}: 직접 해 주실 일이 있습니다.` : `${next.name}: ${target || '도구'} 승인을 기다리고 있습니다.`;
-    sendDesktopNotification(title, body, notifyEnabled);
-    onToast?.({ kind: 'approval', title, body, roomId: next.id, persistent: true });
-    if (notifyEnabled) playNotifyChime('approval');
-    return;
-  }
-  const wasRunning = ['running', 'stopping'].includes(previous.run?.status);
-  const nowRunning = ['running', 'stopping'].includes(next.run?.status);
-  if (previous.run?.id === next.run?.id && wasRunning && !nowRunning) {
-    if (next.run?.status === 'stopped') return;
-    const kind = next.run?.status === 'error' ? 'error' : ['blocked', 'partial'].includes(next.run?.status) ? 'partial' : 'done';
-    const title = `Quorum · ${next.name}`;
-    // 이번 실행에서 보류된 작업이 있으면 '완료'가 아니라 작업 카드·상태 줄과 같은 '보류'로 알립니다.
-    const runTasks = (next.run.taskIds || []).map(id => (next.tasks || []).find(task => task.id === id)).filter(Boolean);
-    const held = runTasks.filter(task => task.status === 'blocked' && task.blockedReason !== 'dependency');
-    const needNames = { testShell: '테스트 명령 실행', fullAccess: '전체 권한', computerUse: '컴퓨터 사용' };
-    const needs = [...new Set(held.map(task => task.blockedReason === 'permission' && needNames[task.blockedNeed]).filter(Boolean))];
-    // 이 알림은 이번 실행의 작업만 셉니다(상태 줄과 같은 범위). 방 전체 수는 작업 패널이 보여 줍니다.
-    const heldText = held.length ? `이번 실행: 작업 ${held.length}개 보류 · ${needs.length === 1 && needs.length === held.length ? needs[0] + ' 권한이 꺼져 있음' : '작업 탭에서 이유 확인'}` : '';
-    const body = next.run.status === 'blocked' ? blockedLabel(next.run) + ' · 작업 탭에서 이유 확인'
-      : heldText || next.run.stage || '요청이 끝났습니다.';
-    sendDesktopNotification(title, body, notifyEnabled);
-    // 앱 안 알림은 이미 Quorum 화면 안이므로 제목에 앱 이름을 붙이지 않고 세션 이름만 씁니다(데스크톱 알림은 그대로).
-    onToast?.({ kind, title: next.name || title, body, roomId: next.id, held: held.length });
-    if (notifyEnabled) playNotifyChime(kind);
-    return;
-  }
-  if (next.run?.awaitingReply && !previous.run?.awaitingReply) {
-    const title = `Quorum · ${next.name}`;
-    const body = '진행자가 사용자 답변을 기다리고 있습니다.';
-    sendDesktopNotification(title, body, notifyEnabled);
-    onToast?.({ kind: 'question', title, body, roomId: next.id });
-    if (notifyEnabled) playNotifyChime('question');
-  }
 }

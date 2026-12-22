@@ -2692,42 +2692,6 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .task-form .field-hint { margin-top: 4px; }
 .checkbox-field { display: flex; align-items: center; gap: 7px; min-height: var(--control-h); font-size: 12.5px; color: var(--body); margin-right: auto; cursor: pointer; }
 
-/* MCP Permission Cards */
-.mcp-permissions { display: grid; gap: 6px; max-height: min(170px, 24dvh); overflow: auto; }
-/* 실행 중 권한 요청 카드는 이유·안내 줄이 더 있어 좁은 화면에서도 결정 버튼이 보이도록 높이를 더 줍니다(Phase 6 규칙 3). */
-.mcp-permissions:has(.is-capability) { max-height: min(340px, 44dvh); }
-.room-mcp-permissions { flex: none; margin: 0 0 8px; }
-.task-form .mcp-permissions { margin-bottom: 6px; }
-.mcp-permission {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 13px;
-  border: 1px solid var(--amber-border);
-  border-left: 3px solid var(--amber);
-  border-radius: 11px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  word-break: keep-all;
-}
-.mcp-permission-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.mcp-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--amber-wash);
-  border: 1px solid var(--amber-border);
-  color: color-mix(in srgb, var(--amber) 78%, var(--ink));
-  font-size: var(--text-min);
-  font-weight: 700;
-}
-.mcp-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
 .mcp-tool-name {
   display: inline-block;
   margin-top: 3px;
@@ -2742,13 +2706,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 /* 명령 승인 카드는 명령 전체를 자르지 않고 줄을 바꿔 보입니다. 아주 긴 명령은 카드 안에서 스크롤합니다. */
 .mcp-tool-name.mcp-command { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
 .mcp-allowed-info .mcp-tool-name { overflow-wrap: anywhere; }
-.mcp-permission-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.mcp-permission p { margin-top: 3px; }
-.mcp-permission .mcp-permission-why { color: var(--ink); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-/* 실행 중 권한 요청 카드의 권한 이름은 입력칸처럼 보이지 않게 일반 글꼴의 작은 표지로, 글자 폭만큼만 둡니다. */
-.mcp-capability-name { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: var(--text-min); font-weight: 600; line-height: 1.5; white-space: nowrap; }
-.mcp-permission-task { overflow-wrap: break-word; }
-.mcp-permission-task-label { color: var(--body); font-weight: 600; }
+.project-mcp-card p { margin-top: 3px; }
+.mcp-permission-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.mcp-badge { flex: none; padding: 0 6px; border-radius: var(--radius-full); background: var(--amber-wash); color: var(--ink); font-size: var(--font-xs); line-height: 18px; font-weight: 500; }
 /* 프로젝트 .mcp.json 승인 카드: 제목·설명과 결정 버튼은 고정하고 서버 목록만 카드 안에서 스크롤합니다.
    낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다. */
 .project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
@@ -2761,7 +2721,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission p.project-mcp-changed { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding: 6px 9px; font-size: 13px; line-height: 1.5; color: var(--ink); background: var(--red-wash, rgba(201, 59, 59, .08)); border: 1px solid var(--red-border); border-radius: 7px; }
 /* 설정이 바뀐 카드는 처음 카드(호박색)와 다른 빨강 계열 표시를 씁니다. */
 .project-mcp-card.is-changed { border-color: var(--red-border); border-left-color: var(--red); }
-.project-mcp-card.is-changed .mcp-badge { color: var(--red); background: var(--red-wash, rgba(201, 59, 59, .08)); border-color: var(--red-border); }
+.project-mcp-card.is-changed .mcp-badge { background: var(--red-wash); }
 .project-mcp-card.is-changed .project-mcp-warn-icon { color: var(--red); }
 .project-mcp-seg, .local-auth-seg { white-space: nowrap; }
 .project-mcp-warn-icon { flex: none; margin-top: 3px; color: var(--amber); }
@@ -3717,12 +3677,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .remote-dialog[open], .mcp-dialog[open], .storage-dialog[open] { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
   .mcp-form-row { grid-template-columns: 1fr; }
   .remote-qr-img { width: 144px; height: 144px; }
-  .mcp-permission { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
-  .mcp-permission-actions { margin-left: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 6px; }
-  .mcp-permission-actions button { min-height: var(--touch-h); white-space: nowrap; }
-  /* 세 선택지 권한 카드: 거절·계속 허용을 한 줄에, 기본 동작(이번 실행만 허용)은 아래 한 줄 전체로 둡니다(글자 순서 = 초점 순서). */
-  .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) { grid-template-columns: 1fr 1fr; }
-  .mcp-permission.is-capability .mcp-permission-actions:has(> :nth-child(3)) > .primary { grid-column: 1 / -1; }
   .project-mcp-card .mcp-permission-actions { flex: 1 1 100%; grid-template-columns: 1fr 1fr; }
 }
 
@@ -3758,54 +3712,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   color: var(--ink);
   font-weight: 700;
 }
-.app-toast {
-  /* 알림은 상태 줄(#room-brief)과 대화(.conversation-stage) 사이에 끼어드는 한 줄입니다. 대화를 아래로 밀 뿐 덮지 않고,
-     가로는 입력창과 같은 폭·같은 가장자리입니다(.composer-area: 최대 790px, 양옆 24px). 상태 줄 아래의 흐림 띠보다 위에 그립니다. */
-  position: relative;
-  z-index: 2;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: calc(100% - 48px);
-  max-width: calc(var(--conversation-max, 780px) + 10px - 48px);
-  margin: 8px auto 0;
-  padding: 9px 12px;
-  border: 1px solid var(--line-strong);
-  border-left: 3px solid var(--accent);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-}
-.app-toast[hidden] { display: none; }
-/* 알림 바로 아래에서 대화가 잘려 보이면 덮인 것처럼 읽히므로, 상태 줄 아래와 같은 16px 흐림 띠를 둡니다(누르는 동작은 막지 않습니다). */
-.app-toast::after {
-  content: "";
-  position: absolute;
-  left: -1px;
-  right: -1px;
-  top: calc(100% + 1px);
-  height: 16px;
-  background: linear-gradient(to bottom, var(--paper), transparent);
-  pointer-events: none;
-}
-/* 입력창 둘레 여백이 1180px 이하에서 16px, 620px 이하에서 12px로 줄어드는 것(.composer-area)에 맞춥니다. */
-@media (max-width: 1180px) {
-  .app-toast { width: calc(100% - 32px); max-width: calc(var(--conversation-max, 780px) + 10px - 32px); }
-}
-@media (max-width: 620px) {
-  .app-toast { width: calc(100% - 24px); }
-}
-.app-toast-icon { flex: none; display: inline-flex; color: var(--accent-ink); }
-.app-toast.is-approval .app-toast-icon, .app-toast.is-partial .app-toast-icon { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
-.app-toast.is-error .app-toast-icon { color: var(--red); }
-.app-toast.is-approval, .app-toast.is-partial { border-left-color: var(--amber); }
-.app-toast.is-error { border-left-color: var(--red); }
-.app-toast-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.app-toast-body strong { font-size: 13px; color: var(--ink); }
-.app-toast-body span { font-size: 12.5px; color: var(--body); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
-.app-toast-actions { display: flex; align-items: center; gap: 4px; flex: none; }
-
 /* Voice Input and Screenshot Compare / Pin */
 .voice-live-bar {
   display: flex; align-items: center; gap: 8px;
@@ -4841,31 +4747,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   50% { transform: scale(1.28); opacity: .72; }
 }
 
-/* Approval Request with Run History + Timeline Rail */
-.us-approval-body { display: grid; gap: 5px; min-width: 0; }
-.us-approval-history {
-  margin-top: 2px;
-}
-/* 접힌 '이전 실행 단계'는 입력칸처럼 보이지 않게 테두리 없는 글자 단추로, 글자 폭만큼만 둡니다. 펼치면 아래 목록만 테두리 상자에 담습니다. */
-.us-approval-history-summary {
-  display: list-item;
-  list-style-position: inside;
-  width: fit-content;
-  padding: 2px 0;
-  cursor: pointer;
-  font-size: var(--text-min);
-  font-weight: 620;
-  color: var(--body);
-  user-select: none;
-}
-.us-approval-history-summary:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
-.us-approval-history[open] { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 5px 9px; }
-.us-approval-history[open] .us-approval-history-summary {
-  color: var(--ink);
-  margin-bottom: 4px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-}
 .trace-list {
   position: relative;
   padding: 8px 10px 8px 14px;
@@ -5034,19 +4915,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
-/* One-Shot Notification Bell Ring + Kbd + Theme Toggle Polish */
-#toggle-notify.is-ringing .quiet-icon {
-  transform-origin: top center;
-  animation: us-bell-ring .8s ease-in-out 1;
-}
-@keyframes us-bell-ring {
-  0%, 100% { transform: rotate(0deg); }
-  18% { transform: rotate(15deg); }
-  36% { transform: rotate(-13deg); }
-  54% { transform: rotate(9deg); }
-  72% { transform: rotate(-6deg); }
-  88% { transform: rotate(3deg); }
-}
 .shortcut-kbd {
   box-shadow: 0 1px 0 var(--line-strong);
   transition: transform .1s ease, box-shadow .1s ease;
@@ -5072,8 +4940,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 @media (prefers-reduced-motion: reduce) {
   .us-status-icon.is-running svg,
   .us-gen-step.is-active .us-gen-dot,
-  .us-skeleton-bar,
-  #toggle-notify.is-ringing .quiet-icon {
+  .us-skeleton-bar {
     animation: none;
   }
   .us-ring-fill,
@@ -5591,6 +5458,41 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .workflow-link { flex: none; }
 /* 진행 중에는 표시줄이 말하므로 입력창 아래 줄을 접습니다. 오류는 남깁니다. */
 body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .composer-meta:not(:has(.status-line.error)) { display: none; }
+/* 승인 요청: 실행이 멈춰 답을 기다리는 카드입니다. 결과 카드처럼 테두리 하나로 알리고 입력창 바로 위에 둡니다. */
+.mcp-permissions { display: grid; gap: var(--space-2); max-height: min(340px, 44dvh); overflow: auto; }
+.room-mcp-permissions { flex: none; margin-bottom: var(--space-2); }
+.task-form .mcp-permissions { margin-bottom: var(--space-2); }
+.mcp-permission { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.mcp-permission-info { display: grid; flex: 1 1 300px; justify-items: start; gap: var(--space-1); min-width: 0; }
+.mcp-permission-info > code { max-width: 100%; margin-top: 0; }
+.mcp-permission-title { display: flex; align-items: flex-start; gap: var(--space-2); }
+.mcp-permission-title .state-mark { min-height: 20px; }
+.mcp-permission-title strong { color: var(--ink); font-weight: 600; }
+.mcp-permission-why { color: var(--ink); }
+.mcp-permission-history { font-size: var(--font-xs); }
+.mcp-permission-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
+@media (max-width: 620px) {
+  .mcp-permission { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+  /* 거절과 계속 허용을 한 줄에, 기본 동작은 그 아래 한 줄 전체로 둡니다(글자 순서 = 초점 순서). */
+  .mcp-permission-info { flex: none; }
+  .mcp-permission-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-inline-start: 0; }
+  .mcp-permission-actions > :last-child:nth-child(3) { grid-column: 1 / -1; }
+  .mcp-permission-actions button { min-height: var(--touch-h); }
+}
+/* 화면 알림: 상태 줄과 대화 사이에 끼어드는 한 줄입니다. 대화를 아래로 밀 뿐 덮지 않고, 폭과 가장자리는 입력창(.composer-area)과 같습니다. */
+.app-toast { position: relative; z-index: 2; display: flex; flex: none; align-items: flex-start; gap: var(--space-2); width: calc(100% - 48px); max-width: calc(var(--conversation-max, 780px) + 10px - 48px); margin: var(--space-2) auto 0; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+/* 바로 아래의 대화가 잘린 글처럼 보이지 않게 흐립니다. */
+.app-toast::after { content: ""; position: absolute; inset: calc(100% + 1px) -1px auto; height: 16px; background: linear-gradient(to bottom, var(--paper), transparent); pointer-events: none; }
+.app-toast-icon { margin-block: 6px; }
+.app-toast-body { display: flex; flex: 1; flex-wrap: wrap; gap: 0 var(--space-2); min-width: 0; margin-block: var(--space-1); }
+.app-toast-body strong { color: var(--ink); font-weight: 600; }
+.app-toast-actions { display: flex; flex: none; gap: var(--space-1); }
+@media (max-width: 1180px) {
+  .app-toast { width: calc(100% - 32px); max-width: calc(var(--conversation-max, 780px) + 10px - 32px); }
+}
+@media (max-width: 620px) {
+  .app-toast { width: calc(100% - 24px); }
+}
 /* 결과 카드: 실행이 끝난 자리에 하나만 둡니다. 테두리는 사용자가 할 일이 남은 카드에만 있습니다. 왼쪽 끝은 답변 본문과 맞춥니다. */
 .run-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline-start: 43px; color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 .run-card.is-boxed { gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); }
@@ -5606,8 +5508,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-evidence, .run-card-facts, .run-card-meta, .run-card-ask { color: var(--muted); }
 .run-card-command { max-width: 100%; padding: 0 6px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); font: 13px/20px var(--mono); overflow-wrap: anywhere; }
 .run-card-rest[open] > .run-card-open { margin-top: var(--space-2); }
-.run-card .disclosure { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: var(--control-h); color: var(--body); font-weight: 500; }
-.run-card .disclosure:hover { color: var(--ink); }
+:is(.run-card, .mcp-permission) .disclosure { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: var(--control-h); color: var(--body); font-weight: 500; }
+:is(.run-card, .mcp-permission) .disclosure:hover { color: var(--ink); }
 .run-card .diff-stat { font: 12px/20px var(--mono); }
 .run-card-file { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); text-align: start; }
 .run-card-file:hover { background: var(--surface-hover); }

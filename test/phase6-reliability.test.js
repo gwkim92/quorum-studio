@@ -586,28 +586,19 @@ test('규칙 3: 세 공급자 설정에 권한 요청 도구가 붙고 MCP 다�
   assert.equal(res.result.content[0].text, 'testShell 허용');
 });
 
-test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와 필요한 권한을 알린다', async t => {
-  // 화면 모듈은 데스크톱 알림 여부를 document.hidden으로 정하므로 보이는 창으로 흉내 냅니다.
-  const hadDocument = 'document' in globalThis;
-  if (!hadDocument) {
-    globalThis.document = { hidden: false };
-    t.after(() => { delete globalThis.document; });
-  }
-  const { maybeNotify } = await import('../public/quota-ui.js');
-  const toasts = [];
+test('화면 알림: 실행이 보류로 끝나면 완료가 아니라 보류와 필요한 권한을 알린다', async () => {
+  const { sessionNotice } = await import('../public/page-title.js');
   const tasks = [
     { id: 't1', status: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' },
     { id: 't2', status: 'done' },
   ];
   const previous = { id: 'r1', name: '방', run: { id: 'run1', status: 'running' }, tasks };
   const next = { id: 'r1', name: '방', run: { id: 'run1', status: 'partial', stage: '완료 · 일부 확인 필요', taskIds: ['t1', 't2'] }, tasks };
-  maybeNotify(previous, next, false, { onToast: toast => toasts.push(toast) });
-  assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].body, '이번 실행: 작업 1개 보류 · 테스트 명령 실행 권한이 꺼져 있음');
-  assert.equal(toasts[0].title, '방', '앱 안 알림 제목에는 앱 이름을 붙이지 않는다');
-  assert.equal(toasts[0].held, 1);
-  maybeNotify(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }, false, { onToast: toast => toasts.push(toast) });
-  assert.equal(toasts[1].body, '완료', '보류가 없으면 단계 문구 그대로');
+  const held = sessionNotice(previous, next);
+  assert.equal(held.body, '테스트 실행이 허용되지 않아 확인하지 못했습니다.');
+  assert.equal(held.title, '방', '앱 안 알림 제목에는 앱 이름을 붙이지 않는다');
+  assert.notEqual(held.key, 'done');
+  assert.equal(sessionNotice(previous, { ...next, run: { ...next.run, status: 'done', stage: '완료', taskIds: ['t2'] } }).body, '요청을 마쳤습니다.');
 });
 
 test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 덮지 않고, 입력창의 공용 앵커 이름(--composer)을 덮어쓰지 않는다', async () => {

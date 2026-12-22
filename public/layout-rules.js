@@ -156,14 +156,15 @@ export function runStrip({ run, tasks = [], agents = [], workspace = '', accepte
   if (!run) return { state: 'running', count: '', title: accepted ? '실행을 시작하는 중' : '요청을 보내는 중', note: '', doings: [] };
   const requests = run.mcpPermissions || [];
   const state = runStateKey(run, { approval: requests.length > 0 });
-  const task = tasks.find(item => item.status === 'running');
+  // 여럿이 함께 일하면 묻고 있는 작업을 먼저 말합니다.
+  const task = tasks.find(item => item.id === requests[0]?.taskId) || tasks.find(item => item.status === 'running');
   const notes = {
     stopping: '하던 작업을 정리하고 있습니다.',
     approval: requests.every(item => item.capability === 'userAction') ? '위 요청을 마치면 이어서 진행합니다.' : '위 요청을 허용하거나 거절하면 이어서 진행합니다.',
   };
   const working = state === 'running' ? agents.filter(id => run.progress?.[id] && !restingKinds.has(run.progress[id].kind)) : [];
   return {
-    state, count: taskCount(tasks), title: task?.title || runStageText(run), note: notes[state] || '',
+    state, count: taskCount(tasks, task), title: task?.title || runStageText(run), note: notes[state] || '',
     doings: working.map(id => agentDoing(id, run.progress[id], { workspace, writing: writing(id) })),
   };
 }
@@ -216,12 +217,11 @@ export function isTaskRunning(run, task) {
 }
 
 // 전체 진행입니다. 작업이 둘 이상일 때만 '작업 2/3'을 돌려줍니다.
-// 도는 작업이 있으면 그 차례, 없으면 시작한 작업 수(처음에는 1)입니다.
-export function taskCount(list = []) {
+// 가리키는 작업이 있으면 그 차례, 없으면 시작한 작업 수(처음에는 1)입니다.
+export function taskCount(list = [], shown = list.find(task => task.status === 'running')) {
   if (list.length < 2) return '';
-  const running = list.findIndex(task => task.status === 'running');
   const started = list.filter(task => task.status !== 'queued').length;
-  const current = running >= 0 ? running + 1 : Math.min(list.length, Math.max(1, started));
+  const current = shown ? list.indexOf(shown) + 1 : Math.min(list.length, Math.max(1, started));
   return '작업 ' + current + '/' + list.length;
 }
 
