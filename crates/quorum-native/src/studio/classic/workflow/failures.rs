@@ -64,6 +64,27 @@ fn review_hint(reason: &str) -> Option<&'static str> {
     })
 }
 
+/// The work exists and only its review did not pass. Say so before anything
+/// about checks and reports.
+pub(super) fn review_result(code: &str, cause: &str) -> Option<&'static str> {
+    if code != "REVIEW_BLOCKED" {
+        return None;
+    }
+    Some(match cause {
+        "permission_tests" => {
+            "작업은 마쳤지만 테스트 실행이 허용되지 않아 결과를 확인하지 못했습니다. 테스트를 허용하면 검토만 이어서 합니다."
+        }
+        "tests_unavailable" => {
+            "작업은 마쳤지만 테스트를 실행할 수 없어 결과를 확인하지 못했습니다. 바뀐 내용을 직접 확인하세요."
+        }
+        "defect" => {
+            "검토에서 고칠 점을 찾았고 자동 수정으로 해결하지 못했습니다. 지적된 부분을 고친 뒤 다시 검토하세요."
+        }
+        "check_failed" => "통과하지 못한 검사가 있습니다. 실패한 검사를 고친 뒤 다시 확인하세요.",
+        _ => return None,
+    })
+}
+
 pub(super) fn details(error: &str, item: &Value) -> (&'static str, &'static str) {
     if error == "REVIEW_BLOCKED" {
         if let Some(hint) = item["reviewStop"].as_str().and_then(review_hint) {

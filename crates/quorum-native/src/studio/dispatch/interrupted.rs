@@ -48,7 +48,8 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
     let mut msg = message(agent, &format!("{text}\n\n{hint}"));
     msg["error"] = json!(!stopped);
     msg["interrupted"] = json!(stopped);
-    msg["failure"] = json!({"kind":kind,"retryable":true});
+    msg["failure"] = json!({"kind":kind,"retryable":true,"code":reason,
+        "cause":workflow::failure_cause(reason)});
     msg["runId"] = n["id"].clone();
     msg["stepId"] = st["stepId"].clone();
     if n["remote"] != true {

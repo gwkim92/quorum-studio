@@ -261,6 +261,12 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
         return Err("INVALID_INPUT");
     }
     let capability = p.request["kind"] == "capability";
+    let checks = allow
+        && capability
+        && matches!(
+            p.request["capability"].as_str(),
+            Some("testShell" | "fullAccess")
+        );
     if remember && capability {
         let mut next = s.data.clone();
         let room = find(&mut next, c.room)?;
@@ -275,8 +281,15 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
             grant[field] = json!(field == key || rooms::access(room, &s.project, field));
         }
         room["nativeClassicAccess"] = grant;
+        if checks {
+            workflow::approve_checks(room, key == "allowTestShell", &s.project)?;
+        }
         // Persist only the explicit room choice. A one-shot grant lives
         // exclusively in the awaiting invocation and cannot survive restart.
+        s.commit(next)?;
+    } else if checks {
+        let mut next = s.data.clone();
+        workflow::approve_checks(find(&mut next, c.room)?, false, &s.project)?;
         s.commit(next)?;
     }
     if remember && !capability && s.tool_access.grants.len() >= 512 {

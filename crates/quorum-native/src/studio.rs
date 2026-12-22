@@ -717,6 +717,8 @@ impl Studio {
             }
             let live = s.active.get(id).ok_or("NOT_RUNNING")?;
             let _ = live.stop.send(true);
+            r["nativeRun"]["stopping"] = json!(true);
+            s.commit(next)?;
             return Ok(json!({"ok":true}));
         }
         if s.active.contains_key(id) {

@@ -435,11 +435,11 @@ fn quota_checkpoint_is_bound_to_the_original_step_and_first_automatic_retry() {
 
 #[test]
 fn terminal_notices_without_partial_output_distinguish_stops_from_failures() {
-    for (status, reason, kind, stopped) in [
-        ("stopped", "STOPPED", "stopped", true),
-        ("stopped", "INTERRUPTED", "stopped", true),
-        ("stopped", "SAVE_FAILED", "unknown", false),
-        ("failed", "TIMEOUT", "timeout", false),
+    for (status, reason, kind, cause, stopped) in [
+        ("stopped", "STOPPED", "stopped", "stopped_user", true),
+        ("stopped", "INTERRUPTED", "stopped", "interrupted", true),
+        ("stopped", "SAVE_FAILED", "unknown", "unknown", false),
+        ("failed", "TIMEOUT", "timeout", "timeout", false),
     ] {
         let mut r = room();
         r["nativeRun"] = json!({"classic":true,"id":"attempt","status":status,"error":reason,
@@ -452,7 +452,12 @@ fn terminal_notices_without_partial_output_distinguish_stops_from_failures() {
         let row = &r["messages"][0];
         assert_eq!(row["interrupted"], stopped, "{reason}");
         assert_eq!(row["error"], !stopped, "{reason}");
-        assert_eq!(row["failure"], json!({"kind":kind,"retryable":true}));
+        assert_eq!(
+            row["failure"],
+            json!({"kind":kind,"code":reason,"cause":cause,"retryable":true})
+        );
+        // The code belongs in the details, never in the sentence.
+        assert!(!row["text"].as_str().unwrap().contains(reason));
         assert_eq!(row["runId"], "attempt");
         assert_eq!(row["taskId"], "task");
         assert!(!completed_exchange(row));

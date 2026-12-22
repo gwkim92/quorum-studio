@@ -436,7 +436,7 @@ impl Request<'_> {
                         "POST",
                         _,
                         "messages" | "message" | "approve-plan" | "retry-task" | "retry-message"
-                        | "steer" | "continue",
+                        | "run-action" | "steer" | "continue",
                     ) => 202,
                     _ => 200,
                 };

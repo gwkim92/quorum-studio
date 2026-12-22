@@ -553,7 +553,7 @@ test('project verification preserves completed work on incomplete reports and ne
       body:{mode:'work',text:'@클로 result.txt에 한 줄을 추가하세요.'},status:202,
     });
     const ok = status === 'passed';
-    const room = await finished(classic, path, runId, ok ? 'done' : 'error');
+    const room = await finished(classic, path, runId, status === 'failed' ? 'blocked' : 'done');
     const gate = room.run.verification;
     assert.equal(gate.exitCode, 0);
     assert.equal(gate.ok, ok);
@@ -561,7 +561,10 @@ test('project verification preserves completed work on incomplete reports and ne
     const board = await classic('projects/board?roomId=' + room.id);
     assert.equal(board.rooms.find(row => row.id === room.id).check, status);
     assert.deepEqual(gate.tests, {passed:0, skipped:0, failed:0, complete:ok, ...counts});
-    if (!ok) assert.equal(room.run.error, status === 'failed' ? 'VERIFY_FAILED' : 'VERIFY_INCOMPLETE');
+    const [state, code] = {
+      passed:['done', null], not_run:['unverified', 'VERIFY_INCOMPLETE'], failed:['needs_fix', 'VERIFY_FAILED'],
+    }[status];
+    assert.deepEqual([room.run.outcome.state, room.run.outcome.code], [state, code]);
     const calls = providerCalls(home);
     assert.doesNotMatch(JSON.stringify([room, board, calls]), /PRIVATE_(CASE|REASON|LOG)/u);
     if (ok) assert.deepEqual(calls.map(c => c.stage), ['write', 'review']);
@@ -997,12 +1000,13 @@ test('Claude and Codex review schemas bind the actual writer and reject conflict
     writeFileSync(join(workspace,'.fixture'), JSON.stringify(changes));
     const {runId} = await classic(path+'/message',{body:{mode:'work',text:'@'+agent+' 문서 수정'},status:202});
     const held = Object.keys(changes).length > 0;
-    const room = await finished(classic,path,runId,held ? 'error' : 'done');
+    const room = await finished(classic,path,runId,changes.missingStatus ? 'error' : 'done');
     if (changes.missingStatus) {
       assert.equal(room.run.error,'TASK_UNVERIFIED');
       assert.equal(room.tasks.at(-1).status,'unverified');
-    } else if (held) assert.equal(room.run.error,'REVIEW_BLOCKED');
-    else {
+    } else if (held) {
+      assert.deepEqual([room.run.outcome.state,room.run.outcome.code],['unverified','REVIEW_BLOCKED']);
+    } else {
       assert.equal(room.messages.at(-1).reviewPassed,true);
       assert.equal(room.messages.at(-1).text,'문서 변경 확인');
     }

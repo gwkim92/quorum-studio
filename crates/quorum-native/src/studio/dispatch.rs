@@ -5,6 +5,7 @@ mod access;
 mod baseline;
 mod completion;
 mod conflict;
+mod facts;
 mod interrupted;
 mod output;
 mod prompt;
@@ -17,6 +18,7 @@ use super::classic::workflow;
 use super::*;
 use crate::{accounts, isolation};
 pub(super) use interrupted::recover_partials;
+pub(super) use repair_progress::repair_again;
 use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
@@ -114,6 +116,12 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
     let result = run_batch(&shared, &id, rx).await;
+    // A host that is about to exit has no time left for this.
+    let ending = matches!(result, Err("STOPPED"))
+        && run_record(&shared, &id).is_ok_and(|run| run["stopping"] != true);
+    if result.is_err() && !ending {
+        facts::record(&shared, &id).await;
+    }
     if let Ok(mut s) = shared.lock() {
         s.review_caches.remove(&id);
         if s.active.remove(&id).is_some() {
@@ -130,6 +138,14 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
                 if !merged {
                     let run = &mut room["nativeRun"];
                     let status = if e == "STOPPED" { "stopped" } else { "failed" };
+                    // The host also stops runs when it ends or cannot save.
+                    // Only a click is the user's own stop.
+                    let e = match e {
+                        "STOPPED" if run["stopping"] == true => "STOPPED",
+                        "STOPPED" if s.fault => "SAVE_FAILED",
+                        "STOPPED" => "INTERRUPTED",
+                        other => other,
+                    };
                     run["status"] = json!(status);
                     run["error"] = json!(e);
                     if let Some(steps) = run["steps"].as_array_mut() {
@@ -300,7 +316,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             return Err("DEMO_ROOM");
         }
         run_steps(shared, id, &main, &data, &rx, Until::Finished).await?;
-        return finish(shared, id, None);
+        return finish(shared, id, None).await;
     }
     if initial["discover"] == true {
         tokio::select! {
@@ -352,7 +368,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         // their working directory or Git metadata for read-only providers.
         let empty = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
         run_steps(shared, id, empty.path(), &data, &rx, Until::Finished).await?;
-        return finish(shared, id, None);
+        return finish(shared, id, None).await;
     }
     if let Some(path) = initial["selectedWorktree"].as_str() {
         if initial["classic"] != true
@@ -372,8 +388,9 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         };
         let target = isolation::registered(&main, &data, path).await?;
         preflight(shared, id, &target, &initial, &mut rx).await?;
+        facts::begin(shared, id, &target, &initial).await?;
         run_steps(shared, id, &target, &data, &rx, Until::Finished).await?;
-        return finish(shared, id, None);
+        return finish(shared, id, None).await;
     }
     if initial["isolated"] != true {
         // Admission excludes direct writers. A shared guard also keeps the
@@ -383,24 +400,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             permit=gate.read()=>permit
         };
         preflight(shared, id, &main, &initial, &mut rx).await?;
-        if initial["classic"] == true
-            && initial["write"] == true
-            && !initial["preexisting"].is_number()
-        {
-            if let Ok((status, false)) = crate::tools::git_bytes(
-                &main,
-                &["status", "--porcelain=v1", "--no-renames", "-z", "--", "."],
-                1024 * 1024,
-            )
-            .await
-            {
-                let count = status.iter().filter(|b| **b == 0).count();
-                update(shared, id, |room| {
-                    room["nativeRun"]["preexisting"] = json!(count);
-                    Ok(())
-                })?;
-            }
-        }
+        facts::begin(shared, id, &main, &initial).await?;
         if initial["mode"] == "heal-ci" {
             let ci = tokio::select! {
                _=rx.changed()=>return Err("STOPPED"),
@@ -454,7 +454,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
                 Ok(())
             })?;
             if notice.is_some() {
-                return finish(shared, id, None);
+                return finish(shared, id, None).await;
             }
         }
         if initial["mode"] == "consensus" {
@@ -465,7 +465,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             })?;
         }
         run_steps(shared, id, &main, &data, &rx, Until::Finished).await?;
-        return finish(shared, id, None);
+        return finish(shared, id, None).await;
     }
     // A team may need an answer before it has a plan. Keep that exchange
     // read-only and postpone the checkout until there is work to isolate.
@@ -483,7 +483,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         };
         run_steps(shared, id, &main, &data, &rx, Until::Plan).await?;
         if run_record(shared, id)?["awaitingReply"] == true {
-            return finish(shared, id, None);
+            return finish(shared, id, None).await;
         }
     }
     stage(shared, id, "preparing")?;
@@ -518,9 +518,20 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     let project = isolation::resume(&main, &data, &tree).await?;
     preflight(shared, id, &project, &initial, &mut rx).await?;
-    if initial["steps"]
-        .as_array()
-        .is_some_and(|steps| steps.iter().all(|s| s["status"] == "done"))
+    // The user took this copy without a passed review. Merge exactly what
+    // the card showed: the merge itself refuses a copy that changed later.
+    let accepted = initial["accepted"].is_object();
+    if accepted && !tree["reviewTree"].is_string() {
+        let seal = isolation::seal(&main, &data, &tree).await?;
+        update(shared, id, |room| {
+            room["nativeRun"]["worktree"]["reviewTree"] = json!(seal);
+            Ok(())
+        })?;
+    }
+    if !accepted
+        && initial["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(|s| s["status"] == "done"))
         && isolation::seal(&main, &data, &tree).await?
             != tree["reviewTree"].as_str().unwrap_or_default()
     {
@@ -536,7 +547,9 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             Ok(())
         })?;
     }
-    run_steps(shared, id, &project, &data, &rx, Until::Finished).await?;
+    if !accepted {
+        run_steps(shared, id, &project, &data, &rx, Until::Finished).await?;
+    }
     if *rx.borrow() {
         return Err("STOPPED");
     }
@@ -549,11 +562,11 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         return Err("STOPPED");
     }
     let run = run_record(shared, id)?;
-    if !run["steps"]
+    let reviewed = run["steps"]
         .as_array()
         .and_then(|s| s.last())
-        .is_some_and(|s| s["role"] == "review" && s["status"] == "done")
-    {
+        .is_some_and(|s| s["role"] == "review" && s["status"] == "done");
+    if !reviewed && !accepted {
         return Err("REVIEW_BLOCKED");
     }
     // Do not cancel halfway through a Git ref and working tree update.
@@ -573,9 +586,10 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     })?;
     trees::cleanup(shared, id, &main, &data, &run).await?;
     let retained = isolation::cleanup(&main, &data, record).await.is_err();
-    finish(shared, id, Some(retained))
+    finish(shared, id, Some(retained)).await
 }
-fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
+async fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
+    facts::record(shared, id).await;
     let main = shared.lock().map_err(|_| "STATE")?.project();
     update(shared, id, |room| finish_room(room, &main, retained))
 }
@@ -1659,6 +1673,11 @@ fn repair_count(run: &Value) -> Option<u64> {
         .filter(|s| s["role"] == "work" && repair_number(s).is_some())
         .count() as u64;
     (existing > 0).then_some(existing)
+}
+
+#[cfg(test)]
+pub(super) fn may_repair(run: &Value, report: &Value) -> bool {
+    repair_blocker(run, report).is_none()
 }
 
 fn repair_blocker(run: &Value, report: &Value) -> Option<&'static str> {

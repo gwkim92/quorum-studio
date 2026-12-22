@@ -1,0 +1,546 @@
+//! What the user can still do with an ended run. The list that the screen
+//! shows and the route that carries it out share the same conditions, so a
+//! button never leads to a refusal the host could have foreseen.
+use super::*;
+use crate::studio::dispatch;
+
+/// Work that ended without a result the user can rely on.
+pub(in crate::studio::classic) fn needs_user(state: &str) -> bool {
+    matches!(
+        state,
+        "needs_fix" | "merge_pending" | "blocked" | "unverified" | "failed" | "interrupted"
+    )
+}
+
+fn unfinished(n: &Value) -> impl Iterator<Item = &Value> {
+    rows(&n["steps"]).iter().filter(|s| s["status"] != "done")
+}
+
+/// Later turns that only answer a question must not hide work that is still
+/// open. New work in the same room replaces it. A copy of its own already
+/// stays with the run that owns it.
+pub(super) fn keep_open(room: &mut Value, next: &Value) {
+    if next["write"] == true && next["deciding"] != true {
+        return replace_open(room);
+    }
+    let n = &room["nativeRun"];
+    if n["batch"] == next["batch"] || n["write"] != true || n["isolated"] == true {
+        return;
+    }
+    let open = outcome::verdict(room, n).is_some_and(|v| {
+        needs_user(v.state) || v.state == "stopped" && unfinished(n).next().is_some()
+    });
+    if open {
+        room["nativeOpenRun"] = n.clone();
+    }
+}
+
+pub(super) fn replace_open(room: &mut Value) {
+    if let Some(fields) = room.as_object_mut() {
+        fields.shift_remove("nativeOpenRun");
+    }
+}
+
+/// The newest run that still needs the user, unless it is the latest one.
+pub(in crate::studio::classic) fn open_run(s: &Studio, room: &Value) -> Value {
+    let n = &room["nativeOpenRun"];
+    if !n.is_object() || n["id"] == room["nativeRun"]["id"] {
+        return Value::Null;
+    }
+    let mut out = project_run(room, n);
+    if !out["outcome"]["state"].as_str().is_some_and(needs_user) {
+        return Value::Null;
+    }
+    out["outcome"]["actions"] = offered(s, room, n, &out["outcome"]);
+    json!({"id":out["id"],"status":out["status"],"outcome":out["outcome"]})
+}
+
+/// Fill in the actions of the latest run.
+pub(in crate::studio::classic) fn offer(s: &Studio, room: &Value, out: &mut Value) {
+    if out["outcome"].is_object() {
+        out["outcome"]["actions"] = offered(s, room, &room["nativeRun"], &out["outcome"]);
+    }
+}
+
+/// An archived run keeps its result, except that its edits may have been
+/// taken back since. Only looking and undoing remain possible.
+pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, entry: &mut Value) {
+    if !entry["outcome"].is_object() {
+        return;
+    }
+    if entry["id"] == open["id"] {
+        entry["outcome"] = open["outcome"].clone();
+        return;
+    }
+    let mut mine = rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| c["batch"] == entry["lineageId"] && c["runId"] == entry["id"])
+        .flat_map(|c| rows(&c["changes"]))
+        .peekable();
+    if mine.peek().is_some() && mine.all(|f| f["undone"] == true) {
+        for (key, value) in [("state", json!("reverted")), ("cause", Value::Null)] {
+            entry["outcome"][key] = value;
+        }
+    }
+    let mut actions = Vec::new();
+    if entry["outcome"]["files"]["count"]
+        .as_u64()
+        .unwrap_or_default()
+        > 0
+    {
+        actions.push(json!({"id":"view_changes","primary":false}));
+    }
+    if entry["checkpoint"].is_object() {
+        actions.push(json!({"id":"undo","primary":false}));
+    }
+    entry["outcome"]["actions"] = Value::Array(actions);
+}
+
+// The order on the screen. The first action that is possible leads, except
+// for those that end the work or take it back.
+fn menu(state: &str, cause: &str) -> &'static [&'static str] {
+    match (state, cause) {
+        ("unverified", "permission_tests") => {
+            &["allow_tests_retry", "accept", "view_changes", "undo"]
+        }
+        ("unverified", "tests_unavailable") => &["view_changes", "accept", "retry_review", "undo"],
+        ("unverified", "quota") => &[
+            "switch_agent",
+            "retry_review",
+            "accept",
+            "view_changes",
+            "undo",
+        ],
+        ("unverified", "login") => &[
+            "login",
+            "retry_review",
+            "switch_agent",
+            "accept",
+            "view_changes",
+            "undo",
+        ],
+        (
+            "unverified",
+            "overloaded" | "offline" | "context_full" | "model_missing" | "cli" | "timeout",
+        ) => &[
+            "retry_review",
+            "switch_agent",
+            "accept",
+            "view_changes",
+            "undo",
+        ],
+        ("unverified", _) => &["retry_review", "accept", "view_changes", "undo"],
+        ("needs_fix", _) => &[
+            "fix_findings",
+            "retry_review",
+            "accept",
+            "view_changes",
+            "undo",
+        ],
+        ("blocked", "permission_tests") => &["allow_tests_retry", "resume", "view_changes", "undo"],
+        ("blocked" | "failed", "project") => &["environment", "resume", "view_changes", "undo"],
+        ("blocked", _) => &["resume", "view_changes", "undo"],
+        ("failed", "quota") => &["switch_agent", "resume", "view_changes", "undo"],
+        ("failed", "login") => &["login", "resume", "switch_agent", "view_changes", "undo"],
+        ("failed", _) => &["resume", "switch_agent", "view_changes", "undo"],
+        ("interrupted" | "stopped", _) => &["resume", "view_changes", "undo"],
+        ("merge_pending", _) => &["merge_retry", "view_changes"],
+        ("done" | "accepted", _) => &["view_changes", "commit", "undo"],
+        _ => &[],
+    }
+}
+
+fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
+    let state = result["state"].as_str().unwrap_or_default();
+    let cause = result["cause"].as_str().unwrap_or_default();
+    let mut ids = menu(state, cause).to_vec();
+    // Its own copy keeps this room busy until the user decides about it.
+    if n["isolated"] == true && n["worktree"].is_object() && n["status"] != "done" {
+        ids.extend(["keep_copy", "discard_copy"]);
+    }
+    let settled = matches!(state, "done" | "accepted" | "stopped");
+    let list = ids
+        .into_iter()
+        .filter(|id| possible(s, room, n, result, id))
+        .enumerate()
+        .map(|(i, id)| {
+            let ends = matches!(id, "accept" | "undo" | "keep_copy" | "discard_copy");
+            json!({"id":id,"primary":i == 0 && !settled && !ends})
+        })
+        .collect();
+    Value::Array(list)
+}
+
+fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bool {
+    let files = result["files"]["count"].as_u64().unwrap_or_default() > 0;
+    match id {
+        "view_changes" => return files,
+        "login" | "environment" => return true,
+        _ => {}
+    }
+    let busy = room["id"]
+        .as_str()
+        .is_some_and(|id| s.active.contains_key(id));
+    if busy || s.fault {
+        return false;
+    }
+    match id {
+        "undo" => undoable(room, n),
+        "commit" => {
+            files && n["isolated"] != true && s.edits && rows(&result["commits"]).is_empty()
+        }
+        "accept" => n["classic"] == true,
+        "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
+        _ => restartable(s, room, n) && restarts(s, room, n, id),
+    }
+}
+
+fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    match id {
+        "resume" | "retry_review" => agents_ready(room, n),
+        "allow_tests_retry" => {
+            agents_ready(room, n)
+                && !s.remote_room(room)
+                && room["workspace"].as_str() == s.project.to_str()
+                && (n["write"] != true || local_write(room, n, &s.project))
+        }
+        "fix_findings" => repair_source(room, n).is_some(),
+        "switch_agent" => stopped_step(n).is_some_and(|step| {
+            n["mode"] != "consensus" && !substitutes(room, n, &step["agent"]).is_empty()
+        }),
+        _ => false,
+    }
+}
+
+fn undoable(room: &Value, n: &Value) -> bool {
+    n["batch"].is_string()
+        && n["isolated"] != true
+        && rows(&room["nativeCheckpoints"]).iter().any(|c| {
+            c["batch"] == n["batch"] && rows(&c["changes"]).iter().any(|f| f["undone"] == false)
+        })
+}
+
+// The same conditions as an ordinary retry of this record.
+fn restartable(s: &Studio, room: &Value, n: &Value) -> bool {
+    let current = room["nativeRun"]["id"] == n["id"];
+    n["classic"] == true
+        && n["computerUse"] != true
+        && (n["parallelWorktrees"] != true || rooms::parallel(room))
+        && matches!(n["status"].as_str(), Some("failed" | "stopped"))
+        && (!n["rollback"].is_object() || n["error"] == "RESTORED")
+        && unfinished(n).next().is_some()
+        && (n["write"] != true || s.edits)
+        && (!browser_review(n) || browser_grant(s, room, n).is_some())
+        && if n["automationId"].is_string() {
+            current && s.validate_scheduled_retry(room).is_ok()
+        } else {
+            current || !changed_since(s, room, n)
+        }
+}
+
+fn agents_ready(room: &Value, n: &Value) -> bool {
+    let pool = enabled(room);
+    unfinished(n).all(|st| pool.iter().any(|p| st["agent"] == p.as_str()))
+}
+
+// Another run may have edited the same files after this one ended. Its
+// findings and checks then describe text that no longer exists.
+fn changed_since(s: &Studio, room: &Value, n: &Value) -> bool {
+    let mine: Vec<_> = rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| c["batch"] == n["batch"])
+        .collect();
+    let Some(last) = mine.iter().filter_map(|c| c["at"].as_str()).max() else {
+        return false;
+    };
+    let paths: std::collections::HashSet<_> = mine
+        .iter()
+        .flat_map(|c| rows(&c["changes"]))
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    rows(&s.data["rooms"])
+        .iter()
+        .flat_map(|r| rows(&r["nativeCheckpoints"]))
+        .filter(|c| c["batch"] != n["batch"] && c["at"].as_str().is_some_and(|at| at > last))
+        .flat_map(|c| rows(&c["changes"]))
+        .any(|f| f["undone"] != true && f["path"].as_str().is_some_and(|path| paths.contains(path)))
+}
+
+/// The step that ended the run, or the first one that never started.
+fn stopped_step(n: &Value) -> Option<&Value> {
+    unfinished(n)
+        .find(|s| matches!(s["status"].as_str(), Some("failed" | "stopped")))
+        .or_else(|| unfinished(n).next())
+}
+
+fn exhausted(room: &Value, agent: &str) -> bool {
+    room["limitedAgents"][agent].is_object()
+}
+
+// Prefer somebody who has no part in the work yet. Then the review of the
+// result stays independent.
+fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
+    let mut list: Vec<_> = enabled(room)
+        .into_iter()
+        .filter(|a| *from != a.as_str() && !exhausted(room, a))
+        .collect();
+    list.sort_by_key(|a| rows(&n["steps"]).iter().any(|s| s["agent"] == a.as_str()));
+    list
+}
+
+/// Carry out one of the offered actions on the latest or the open run.
+pub(super) fn perform(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
+    let action = input(c.body, "action", 32)?;
+    let id = c.body["runId"].as_str().ok_or(INVALID)?;
+    let r = find(&mut next, c.room)?;
+    let target = ["nativeRun", "nativeOpenRun"]
+        .into_iter()
+        .map(|key| &r[key])
+        .find(|n| n["id"] == id)
+        .ok_or("STALE_RUN")?;
+    let result = project_run(r, target)["outcome"].take();
+    let offers = offered(s, r, target, &result);
+    if !rows(&offers).iter().any(|a| a["id"] == action) {
+        return Err("STALE_RUN");
+    }
+    bring_back(r, id)?;
+    let mut n = r["nativeRun"].clone();
+    if n["discover"] == true && n["error"] == "QUOTA_LIMIT" {
+        let models = n["preferredModels"].clone();
+        super::super::accounts::bind_allowances(&mut n, c.accounts, &models);
+    }
+    let old = n["id"].clone();
+    retire_retries(r, &old, None)?;
+    let mut shell = None;
+    match action {
+        "accept" => return accept(s, c, next),
+        "allow_tests_retry" => {
+            allow_tests(r, &mut n, &s.project)?;
+            shell = blocked_shell(&n);
+        }
+        "fix_findings" => fix(r, &mut n)?,
+        "switch_agent" => switch(r, &mut n, &c.body["agent"])?,
+        "resume" | "retry_review" => refresh(r, &mut n),
+        _ => return Err(INVALID),
+    }
+    let started = relaunch(s, &c.entry.app, next, c.room, n, c.body, shell)?;
+    Ok(json!({"ok":true,"runId":started["runId"]}))
+}
+
+// Antigravity asks for each command. Its cancelled conversation cannot take
+// the answer any more, so this step starts afresh and may ask again.
+fn blocked_shell(n: &Value) -> Option<String> {
+    unfinished(n)
+        .find(|st| {
+            st["agent"] == "anti"
+                && st["role"] == "work"
+                && st["write"] == true
+                && st["status"] == "failed"
+                && st["blockedNeed"] == "testShell"
+        })
+        .and_then(|st| st["taskId"].as_str().map(str::to_owned))
+}
+
+// The open run is not the latest one. Put it back first, so that every
+// action works on the record exactly as it ended.
+fn bring_back(room: &mut Value, id: &str) -> Result<()> {
+    if room["nativeRun"]["id"] != id {
+        archive(room)?;
+        room["nativeRun"] = room["nativeOpenRun"].take();
+        replace_open(room);
+    }
+    Ok(())
+}
+
+// Settings the user has to change before a second attempt can work.
+fn refresh(r: &Value, n: &mut Value) {
+    let models = r["preferredModels"].clone();
+    let mut changed = Vec::new();
+    for st in n["steps"].as_array_mut().into_iter().flatten() {
+        match st["error"].as_str() {
+            Some("CONTEXT_FULL") => st["freshSession"] = json!(true),
+            Some("MODEL_UNAVAILABLE") => changed.extend(st["agent"].as_str().map(str::to_owned)),
+            _ => {}
+        }
+    }
+    for agent in changed {
+        n["preferredModels"][&agent] = models[&agent].clone();
+    }
+}
+
+// The click permits tests in this room from now on, and in the steps of this
+// run that are still open.
+fn allow_tests(r: &mut Value, n: &mut Value, project: &Path) -> Result<()> {
+    rooms::allow_tests(r, project)?;
+    if n["write"] == true {
+        admit_tests(r, n, project)?;
+    }
+    Ok(())
+}
+
+// Findings of the last review, or the check that the project itself failed.
+enum Repair {
+    Findings(usize, Value),
+    ProjectCheck(usize),
+}
+
+fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
+    let steps = rows(&n["steps"]);
+    let review = outcome::review_step(n);
+    let index = steps.iter().position(|s| std::ptr::eq(s, review))?;
+    let writer = steps
+        .iter()
+        .any(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done");
+    if !writer
+        || n["write"] != true
+        || n["verifyOnly"] == true
+        || steps.len() >= coordinator::MAX_STEPS
+    {
+        return None;
+    }
+    if verification_status(&n["verification"]) == Some("failed") || n["quality"]["ok"] == false {
+        return Some(Repair::ProjectCheck(index));
+    }
+    let report = outcome::report(room, n, review);
+    let defects = !rows(&report["nativeFindings"]).is_empty()
+        || rows(&report["nativeChecks"])
+            .iter()
+            .any(|c| c["status"] == "failed");
+    defects.then(|| {
+        let mut feedback = json!({"verdict":"FIX","checks":rows(&report["nativeChecks"]),
+            "findings":rows(&report["nativeFindings"])});
+        if review["pendingVerification"].is_array() {
+            feedback["pendingVerification"] = review["pendingVerification"].clone();
+        }
+        Repair::Findings(index, feedback)
+    })
+}
+
+fn fix(r: &Value, n: &mut Value) -> Result<()> {
+    let stalled = n["repairStalled"] == true;
+    let everyone = AGENTS.map(str::to_owned);
+    // Both kinds put the new step right before the review.
+    let index = match repair_source(r, n).ok_or("STALE_RUN")? {
+        Repair::Findings(index, report) => {
+            dispatch::repair_again(n, index, report, &everyone)?;
+            index
+        }
+        Repair::ProjectCheck(index) => {
+            // Leave room for exactly one more round of the automatic limit.
+            n["qualityRepairs"] = json!(if n["mode"] == "ship" { 0 } else { 1 });
+            if !quality_repair(n, index, &everyone)? {
+                return Err("STALE_RUN");
+            }
+            index
+        }
+    };
+    let writer = &n["steps"][index]["agent"];
+    if stalled || !enabled(r).iter().any(|a| writer == a.as_str()) {
+        hand_over(r, n, index)?;
+    }
+    Ok(())
+}
+
+// The last writer could not solve it. Give the round to somebody else, and
+// keep the review with an agent that did not write the fix.
+fn hand_over(r: &Value, n: &mut Value, index: usize) -> Result<()> {
+    let from = rows(&n["steps"])[..index]
+        .iter()
+        .rev()
+        .find(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
+        .map_or(Value::Null, |s| s["agent"].clone());
+    let Some(to) = substitutes(r, n, &from).into_iter().next() else {
+        return Ok(());
+    };
+    assign(n, index, &to)?;
+    for st in array(&mut n["steps"])? {
+        if st["role"] == "review" && st["status"] != "done" && st["agent"] == to.as_str() {
+            st["agent"] = from.clone();
+        }
+    }
+    Ok(())
+}
+
+fn assign(n: &mut Value, index: usize, to: &str) -> Result<()> {
+    let from = n["steps"][index]["agent"].clone();
+    let st = &mut n["steps"][index];
+    st["agent"] = json!(to);
+    st["handoffFrom"] = from;
+    st["freshSession"] = json!(true);
+    if matches!(st["role"].as_str(), Some("plan" | "decide")) {
+        n["coordinator"] = json!(to);
+    }
+    if !rows(&n["pool"]).iter().any(|p| p == to) {
+        array(&mut n["pool"])?.push(json!(to));
+    }
+    if n["profiles"][to].is_null() {
+        // An agent without an entry uses its default profile.
+        if let Some(profile) = crate::profiles::active()?.get(to) {
+            n["profiles"][to] = profile.clone();
+        }
+    }
+    Ok(())
+}
+
+// Everything the stopped agent still had to do moves to the other one.
+fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
+    let from = stopped_step(n).ok_or("STALE_RUN")?["agent"].clone();
+    let choices = substitutes(r, n, &from);
+    let to = match wanted {
+        Value::Null => choices.first(),
+        Value::String(name) => choices.iter().find(|a| *a == name),
+        _ => None,
+    }
+    .ok_or("INVALID_AGENTS")?
+    .clone();
+    let moved: Vec<_> = rows(&n["steps"])
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s["status"] != "done" && s["agent"] == from)
+        .map(|(i, _)| i)
+        .collect();
+    for index in moved {
+        assign(n, index, &to)?;
+        let id = n["steps"][index]["taskId"].clone();
+        if id.is_string() {
+            let t = task(r, &id)?;
+            t["agent"] = json!(to);
+            t["handoffFromAgent"] = from.clone();
+            if let Some(fields) = t.as_object_mut() {
+                fields.shift_remove("nativeSession");
+            }
+        }
+    }
+    let steps = array(&mut n["steps"])?;
+    if steps.last().is_some_and(|s| s["status"] != "done") {
+        ensure_independent_reviewer(steps, &choices, &[]);
+    }
+    Ok(())
+}
+
+// Only this click can make an unconfirmed result count as finished. The
+// steps keep what the review really said.
+fn accept(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
+    let r = find(&mut next, c.room)?;
+    let accepted = json!({"at":now(),"code":r["nativeRun"]["error"]});
+    if r["nativeRun"]["isolated"] == true {
+        let mut n = r["nativeRun"].clone();
+        n["accepted"] = accepted;
+        n["retry"] = json!(true);
+        let started = submit(s, &c.entry.app, next, c.room, n, &json!({}), None)?;
+        return Ok(json!({"ok":true,"runId":started["runId"]}));
+    }
+    let n = &mut r["nativeRun"];
+    n["accepted"] = accepted;
+    n["status"] = json!("done");
+    n["stage"] = json!("done");
+    n["error"] = Value::Null;
+    let id = n["id"].clone();
+    projects::finish(&s.project, r);
+    sync(r)?;
+    s.commit(next)?;
+    Ok(json!({"ok":true,"runId":id}))
+}
+
+#[cfg(test)]
+mod tests;

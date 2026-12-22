@@ -534,7 +534,7 @@ fn archived_run(record: &Value) -> Value {
     }
     let mut out = fields(
         record,
-        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
+        "id lineageId mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write outcome",
     );
     if let Some(progress) = workflow::metrics::safe(&record["reviewProgress"]) {
         out["reviewProgress"] = progress;
@@ -663,10 +663,15 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     if current["awaitingReply"] == true {
         return (Some("reply"), 0);
     }
-    if status == Some("stopped")
+    let state = current["outcome"]["state"].as_str();
+    if matches!(status, Some("stopped"))
+        || state == Some("accepted")
         || r["acknowledgedFailureRunId"] == current["id"].as_str().unwrap_or("legacy")
     {
         return (None, 0);
+    }
+    if matches!(state, Some("unverified" | "needs_fix" | "merge_pending")) {
+        return (Some("review"), 0);
     }
     if status == Some("blocked") {
         let held = rows(&current["taskResults"])
@@ -727,11 +732,42 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     (review.then_some("review"), held)
 }
 
+fn ended_state(run: &Value) -> Option<&str> {
+    run["outcome"]["state"]
+        .as_str()
+        .or(match run["status"].as_str()? {
+            "error" => Some("failed"),
+            "partial" => Some("needs_fix"),
+            known @ ("done" | "stopped" | "blocked") => Some(known),
+            _ => None,
+        })
+}
+
+// One word for the room list. A later answer does not hide work that still
+// needs the user, and opening the room does not change what happened in it.
+fn state<'a>(r: &Value, current: &'a Value, open: &'a Value) -> &'a str {
+    match current["status"].as_str() {
+        Some("stopping") => return "stopping",
+        Some("running") if !rows(&current["mcpPermissions"]).is_empty() => return "approval",
+        Some("running") if current["stage"] == "queued" => return "queued",
+        Some("running") => return "running",
+        _ if current["awaitingReply"] == true => return "reply",
+        _ if pending_plan(r) => return "plan",
+        _ => {}
+    }
+    let own = ended_state(current);
+    own.filter(|state| workflow::needs_user(state))
+        .or_else(|| ended_state(open))
+        .or(own)
+        .unwrap_or("idle")
+}
+
 pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let path = workspace(s, r);
     let mut current = run(r);
     s.tool_access.project(r, &mut current);
     let (attention, held) = attention(r, &current);
+    let open = workflow::open_run(s, r);
     let last = rows(&r["messages"]).iter().rev().find(|m| visible(m));
     let at = current["endedAt"]
         .as_str()
@@ -750,8 +786,11 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
-        "pendingPlan":pending_plan(r),"attention":attention,"updatedAt":at,
+        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"updatedAt":at,
         "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
+    if open.is_object() {
+        out["openRun"] = open;
+    }
     if held > 0 {
         out["held"] = json!(held);
     }
@@ -1038,6 +1077,18 @@ fn parse_related_workspaces_input(v: &Value, primary: &Path) -> Result<Vec<Strin
         }
     }
     Ok(out)
+}
+
+/// The record that the permission settings write, with the test permission
+/// added and everything else as it is. Only a click on "allow tests" calls it.
+pub(crate) fn allow_tests(r: &mut Value, project: &Path) -> Result<()> {
+    require_project(project)?;
+    let mut grant = json!({"workspace":project,"roomId":r["id"]});
+    for key in LOCAL_PERMISSIONS {
+        grant[key] = json!(key == "allowTestShell" || access(r, project, key));
+    }
+    r["nativeClassicAccess"] = grant;
+    Ok(())
 }
 
 fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
@@ -1510,6 +1561,8 @@ pub(crate) fn finish_memory(r: &mut Value) {
                     title,
                     if verified {
                         "검증 통과"
+                    } else if current["outcome"]["state"] == "unverified" {
+                        "구현 완료 · 미확인"
                     } else {
                         "구현 완료"
                     },

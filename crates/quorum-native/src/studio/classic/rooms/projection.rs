@@ -13,7 +13,12 @@ pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInf
     out["coordinator"] = json!(coordinator(r));
     capabilities(s, id, r, &mut out);
     agents_and_run(s, id, r, history, &mut out);
-    run_history(r, &mut out);
+    let open = workflow::open_run(s, r);
+    out["state"] = json!(state(r, &out["run"], &open));
+    run_history(r, &open, &mut out);
+    if open.is_object() {
+        out["openRun"] = open;
+    }
     out["tasks"] = tasks(s, id, r);
     out["automations"] = projects::automations(r);
     out["artifacts"] = devtools::artifacts(r);
@@ -83,6 +88,7 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
         }
     }
     out["run"] = run(r);
+    workflow::offer(s, r, &mut out["run"]);
     s.tool_access.project(r, &mut out["run"]);
     out["mcpAllowed"] = s.tool_access.allowed(r);
     out["messages"] = json!([]);
@@ -111,7 +117,7 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
     }
 }
 
-fn run_history(r: &Value, out: &mut Value) {
+fn run_history(r: &Value, open: &Value, out: &mut Value) {
     if out["plan"]["status"] == "pending" && !pending_plan(r) {
         out["plan"] = Value::Null;
     }
@@ -138,16 +144,21 @@ fn run_history(r: &Value, out: &mut Value) {
     // The native store archives the latest run on the next submission. Make
     // the same terminal record searchable and selectable immediately.
     let current = &out["run"];
-    if current["id"].is_string()
+    let recorded = history.iter_mut().find(|h| h["id"] == current["id"]);
+    if let Some(entry) = recorded {
+        *entry = current.clone();
+    } else if current["id"].is_string()
         && matches!(
             current["status"].as_str(),
             Some("done" | "partial" | "error" | "blocked" | "stopped")
         )
-        && !history.iter().any(|h| h["id"] == current["id"])
     {
         history.push(current.clone());
     }
     devtools::filter_checkpoints(r, &mut history);
+    for entry in history.iter_mut().filter(|h| h["id"] != current["id"]) {
+        workflow::settle_archived(r, open, entry);
+    }
     out["history"] = Value::Array(history);
 }
 

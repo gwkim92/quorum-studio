@@ -62,9 +62,15 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
     let mut done = list("done");
     let mut blocked = list("blocked");
     blocked.retain(|line| {
-        !["응답 실패 · ", "요청 실패 · ", "중단됨 · ", "보류 · "]
-            .iter()
-            .any(|prefix| line.starts_with(*prefix))
+        ![
+            "응답 실패 · ",
+            "요청 실패 · ",
+            "중단됨 · ",
+            "보류 · ",
+            "미확인 · ",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(*prefix))
     });
     let mut next = Vec::new();
     let mut previous_questions = Vec::new();
@@ -110,6 +116,13 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
         Some("stopped") => {
             blocked.insert(0, "중단됨 · 필요하면 같은 요청을 다시 보내세요.".to_owned())
         }
+        Some("done") if run["outcome"]["state"] == "unverified" => blocked.insert(
+            0,
+            format!(
+                "미확인 · {}",
+                failure.as_deref().unwrap_or("결과를 확인하지 못했습니다.")
+            ),
+        ),
         Some("blocked") => blocked.insert(
             0,
             format!(

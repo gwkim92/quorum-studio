@@ -61,6 +61,7 @@ fn finished(room: &Value) -> Option<Kind> {
     }
     let kind = match run["status"].as_str()? {
         "done" => Kind::Done,
+        _ if super::super::workflow::needs_review(room) => Kind::Partial,
         _ if super::super::workflow::blocked(run) => Kind::Blocked,
         "failed" | "error" => Kind::Error,
         "partial" => Kind::Partial,
@@ -273,6 +274,15 @@ mod tests {
         assert_eq!(subtitle("  예시\n room\0 "), "예시 room");
         assert_eq!(subtitle(&"가".repeat(100)).chars().count(), 80);
         assert!(!SCRIPT.contains("예시"));
+    }
+
+    #[test]
+    fn finished_work_without_a_passed_review_asks_for_a_look_instead_of_reporting_a_failure() {
+        let room = json!({"id":"r","nativeRun":{"id":"run","classic":true,"write":true,"status":"failed",
+            "error":"REVIEW_BLOCKED","steps":[
+                {"stepId":"edit","role":"work","write":true,"status":"done"},
+                {"stepId":"review","role":"review","status":"failed","error":"REVIEW_BLOCKED"}]}});
+        assert_eq!(finished(&room), Some(Kind::Partial));
     }
 
     #[test]

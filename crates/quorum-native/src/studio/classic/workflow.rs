@@ -31,6 +31,8 @@ pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_acti
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
 mod inspection;
+mod outcome;
+pub(crate) use outcome::cause as failure_cause;
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
@@ -38,6 +40,8 @@ mod parity_tests;
 mod reply;
 pub(crate) mod requirements;
 mod retained;
+mod run_action;
+pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -175,7 +179,16 @@ pub(crate) fn ci_target(ci: &Value) -> Result<String> {
 }
 
 pub(super) fn run(room: &Value) -> Value {
-    let n = &room["nativeRun"];
+    project_run(room, &room["nativeRun"])
+}
+
+/// The work exists, but it is not proven, not right or not merged yet.
+pub(super) fn needs_review(room: &Value) -> bool {
+    outcome::verdict(room, &room["nativeRun"])
+        .is_some_and(|v| matches!(v.state, "unverified" | "needs_fix" | "merge_pending"))
+}
+
+fn project_run(room: &Value, n: &Value) -> Value {
     let mut out = json!({"id":n["id"],"lineageId":n["batch"],"status":status(n),"stage":n["stage"],"mode":n["mode"],
         "request":bounded(&n["text"],1000),"agents":{},"progress":{},"taskIds":[],"taskResults":[]});
     if let Some(progress) = metrics::project(n) {
@@ -318,6 +331,7 @@ pub(super) fn run(room: &Value) -> Value {
     if n["mergedChanges"].is_object() {
         out["changes"] = n["mergedChanges"].clone();
     }
+    outcome::attach(room, n, &mut out);
     out
 }
 
@@ -342,6 +356,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
                 | "steer"
                 | "consensus-decide"
                 | "continue"
+                | "run-action"
         )
     {
         return None;
@@ -550,6 +565,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             }
             return retry(&mut s, shared, next, id, c.action, body);
         }
+        "run-action" => return run_action::perform(&mut s, c, next),
         _ => {
             if let Some(tid) = continuation_task(&s, r, c)? {
                 return retry(
@@ -1357,7 +1373,10 @@ pub(crate) fn archive(r: &mut Value) -> Result<()> {
     };
     if old["id"].is_string() {
         let history = array(&mut r["history"])?;
-        if !history.iter().any(|h| h["id"] == old["id"]) {
+        // An open run can end a second time, for example when it is accepted.
+        if let Some(entry) = history.iter_mut().find(|h| h["id"] == old["id"]) {
+            *entry = old;
+        } else {
             history.push(old);
             history.drain(..history.len().saturating_sub(80));
         }
@@ -1524,6 +1543,10 @@ fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
         retire_retries(r, &n["quotaRetryOf"], None)?;
     }
     n["steerClosed"] = json!(false);
+    if n["accepted"].is_object() {
+        // Only the merge is left. The steps keep what the review said.
+        return Ok(());
+    }
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {
             retained::reset_step(st)?;
@@ -1576,6 +1599,7 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
 
 fn record_attempt(s: &Studio, r: &mut Value, n: &mut Value, retry: bool) -> Result<()> {
     if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
+        run_action::keep_open(r, n);
         archive(r)?;
     }
     if retry {
@@ -2092,33 +2116,35 @@ pub(super) fn retry(
         }
         retire_retries(r, &n["id"], None)?;
     }
+    relaunch(s, shared, next, id, n, body, retry_shell)
+}
+
+/// Start the unfinished steps of a stored run again. The caller has checked
+/// that the user asked for exactly this run.
+fn relaunch(
+    s: &mut Studio,
+    shared: &Shared,
+    mut next: Value,
+    id: &str,
+    mut n: Value,
+    body: &Value,
+    retry_shell: Option<String>,
+) -> Result<Value> {
+    let r = find(&mut next, id)?;
     inspection::narrow_access(&mut n);
-    n.as_object_mut()
-        .ok_or("INVALID_STORE")?
-        .shift_remove("browserRetry");
-    if let Some((step, earlier)) = rows(&n["steps"]).split_last() {
-        if step["browserRequired"] == true
-            && step["role"] == "review"
-            && matches!(step["status"].as_str(), Some("failed" | "stopped"))
-            && earlier.iter().all(|s| s["status"] == "done")
-        {
-            if s.remote_room(r)
-                || n["nativeAccess"]["computerUse"] != true
-                || n["nativeAccess"] != current_access(r, &n, &s.project)
-                || n["nativeAccess"] != r["nativeRun"]["nativeAccess"]
-                || !n["retryScope"].is_null()
-                || !n["quotaRetryOf"].is_null()
-                || browser_target(&n).as_deref() != n["browserVerification"]["url"].as_str()
-            {
-                return Err("RETRY_GRANT");
-            }
-            let index = earlier.len();
-            n["browserRetry"] = json!({"prior":n["id"],"stepId":step["stepId"],"url":n["browserVerification"]["url"],"grant":n["nativeAccess"]});
-            n["steps"][index]
-                .as_object_mut()
-                .ok_or("INVALID_STORE")?
-                .shift_remove("browserProof");
-        }
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    for key in ["browserRetry", "accepted", "proof"] {
+        fields.shift_remove(key);
+    }
+    if browser_review(&n) {
+        let grant = browser_grant(s, r, &n).ok_or("RETRY_GRANT")?;
+        let index = rows(&n["steps"]).len() - 1;
+        n["nativeAccess"] = grant.clone();
+        n["browserRetry"] = json!({"prior":n["id"],"stepId":n["steps"][index]["stepId"],"url":n["browserVerification"]["url"],"grant":grant});
+        n["steps"][index]
+            .as_object_mut()
+            .ok_or("INVALID_STORE")?
+            .shift_remove("browserProof");
     }
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
@@ -2151,6 +2177,30 @@ pub(super) fn retry(
         s.tool_access.retry_shell(id, run, &task);
     }
     Ok(result)
+}
+
+/// Only the final check in the browser is left.
+fn browser_review(n: &Value) -> bool {
+    rows(&n["steps"])
+        .split_last()
+        .is_some_and(|(step, earlier)| {
+            step["browserRequired"] == true
+                && step["role"] == "review"
+                && matches!(step["status"].as_str(), Some("failed" | "stopped"))
+                && earlier.iter().all(|s| s["status"] == "done")
+        })
+}
+
+/// What that check may use when the user starts it again. The browser itself
+/// must have been part of the original admission and must still be allowed.
+fn browser_grant(s: &Studio, r: &Value, n: &Value) -> Option<Value> {
+    let grant = held_access(r, n, &s.project);
+    (!s.remote_room(r)
+        && grant["computerUse"] == true
+        && n["retryScope"].is_null()
+        && n["quotaRetryOf"].is_null()
+        && browser_target(n).as_deref() == n["browserVerification"]["url"].as_str())
+    .then_some(grant)
 }
 
 fn materialize_assignment(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -2257,7 +2307,15 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
 
 pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
     match error {
-        "STOPPED" | "INTERRUPTED" => ("stopped", "요청을 중단했습니다."),
+        "STOPPED" => ("stopped", "요청을 중단했습니다."),
+        "INTERRUPTED" => (
+            "stopped",
+            "앱이 다시 시작되면서 작업이 끊겼습니다. 멈춘 단계부터 이어서 진행할 수 있습니다.",
+        ),
+        "SAVE_FAILED" => (
+            "unknown",
+            "저장하지 못해 작업을 멈췄습니다. 저장 공간과 폴더 권한을 확인한 뒤 이어서 진행하세요.",
+        ),
         "LOGIN_REQUIRED" | "CLI_MISSING" | "CLI_START" | "DISCONNECTED" => (
             "connection",
             "참여자의 CLI 설치와 로그인 상태를 확인하세요.",
@@ -2488,14 +2546,18 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .filter(|_| st["status"] == "failed")
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
+            let cause = outcome::step_cause(r, &n, error);
             let (kind, hint) = failures::details(error, st);
-            let mut row = message(author, &format!("{hint} ({error})"));
+            let mut row = message(
+                author,
+                failures::review_result(error, cause).unwrap_or(hint),
+            );
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");
             row["runId"] = n["id"].clone();
             row["stepId"] = st["stepId"].clone();
-            row["failure"] =
-                json!({"kind":kind,"retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
+            row["failure"] = json!({"kind":kind,"code":error,"cause":cause,
+                "retryable":error!="NO_FAILED_CI" && n["computerUse"]!=true});
             if error == "PROJECT_PREREQUISITES" {
                 row["blockedReason"] = json!("project");
                 row["blockedNeed"] = json!("userAction");
@@ -2601,6 +2663,90 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     }
 }
 
+/// What the run was admitted with and the room still allows. A permission
+/// that the room gained later belongs to new runs, and one that was taken
+/// away is gone at once. Neither is a reason to refuse the rest of the run.
+fn held_access(room: &Value, n: &Value, project: &Path) -> Value {
+    let live = current_access(room, n, project);
+    let saved = &n["nativeAccess"];
+    if !live.is_object()
+        || saved["workspace"] != live["workspace"]
+        || saved["isolated"] != live["isolated"]
+    {
+        return Value::Null;
+    }
+    let mut held = saved.clone();
+    let mut any = false;
+    for key in ["fullAccess", "allowTestShell", "computerUse"] {
+        if saved.get(key).is_none() {
+            continue;
+        }
+        let allowed = saved[key] == true && live[key] == true;
+        any |= allowed;
+        if allowed || key != "computerUse" {
+            held[key] = json!(allowed);
+        } else if let Some(fields) = held.as_object_mut() {
+            fields.shift_remove(key);
+        }
+    }
+    if any { held } else { Value::Null }
+}
+
+// A permission given to one task is not a property of the whole run. The
+// next retry starts from what every step had.
+fn shared_access(n: &Value) -> &Value {
+    if n["retryScope"].is_object() {
+        &n["retryScope"]["prior"]
+    } else {
+        &n["nativeAccess"]
+    }
+}
+
+fn renewed(n: &Value, st: &Value, key: &str) -> bool {
+    let scope = &n["retryScope"];
+    scope["key"] == key && scope["taskId"].is_string() && scope["taskId"] == st["taskId"]
+}
+
+/// The user permitted tests with a click while the run was stopped or while
+/// a card was waiting. The rest of the run may use them, and nothing else
+/// that the room gained in the meantime.
+fn admit_tests(room: &Value, n: &mut Value, project: &Path) -> Result<()> {
+    let mut grant = current_access(room, n, project);
+    if grant["allowTestShell"] != true {
+        return Err("PERMISSION_REQUIRED");
+    }
+    let before = shared_access(n);
+    grant["fullAccess"] = json!(before["fullAccess"] == true && grant["fullAccess"] == true);
+    let browser = before["computerUse"] == true;
+    if let (Some(fields), false) = (grant.as_object_mut(), browser) {
+        fields.shift_remove("computerUse");
+    }
+    n["nativeAccess"] = grant;
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("retryScope");
+    }
+    Ok(())
+}
+
+/// Tests that the user approved on a card were for the result of this run,
+/// so its reviewer may run them as well. A later attempt has another ID and
+/// needs a permission that the room really keeps.
+pub(crate) fn approve_checks(room: &mut Value, keep: bool, project: &Path) -> Result<()> {
+    let mut n = room["nativeRun"].take();
+    n["approvedChecks"] = n["id"].clone();
+    let result = if keep && n["write"] == true {
+        admit_tests(room, &mut n, project)
+    } else {
+        Ok(())
+    };
+    room["nativeRun"] = n;
+    result
+}
+
+fn approved_checks(n: &Value) -> bool {
+    n["approvedChecks"].is_string() && n["approvedChecks"] == n["id"]
+}
+
 // The user clicked "enable and retry" after a specific capability request.
 // Bind the newly confirmed permission to that step alone. A different task,
 // a transferred run or a stale permission cannot acquire the new capability.
@@ -2656,7 +2802,7 @@ fn renew_task_access(
     if grant[key] != true {
         return Err("RETRY_GRANT");
     }
-    let old = n["nativeAccess"].clone();
+    let old = shared_access(n).clone();
     if old[key] == true {
         return Ok(());
     }
@@ -2710,21 +2856,12 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
     if host_retry_active(run, st) {
         return (write && host_retry::current(room, run, project), false);
     }
-    let grant = &run["nativeAccess"];
-    if !write
-        || st["role"] != "work"
-        || st["write"] != true
-        || !grant.is_object()
-        || *grant != current_access(room, run, project)
-    {
+    if !write || st["role"] != "work" || st["write"] != true {
         return (false, false);
     }
-    let retry = &run["retryScope"];
+    let grant = held_access(room, run, project);
     let allowed = |key: &str| {
-        grant[key] == true
-            && (!retry.is_object()
-                || retry["prior"][key] == true
-                || retry["taskId"] == st["taskId"] && retry["key"] == key)
+        grant[key] == true && (shared_access(run)[key] == true || renewed(run, st, key))
     };
     (
         !workspace_only(run, st) && allowed("fullAccess"),
@@ -2736,47 +2873,44 @@ pub(super) fn step_access(room: &Value, st: &Value, project: &Path, write: bool)
 /// in Auto mode (enforced within the agent sandbox and workspace command boundary).
 pub(crate) fn sandboxed_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
-    let grant = &run["nativeAccess"];
-    if st["role"] != "work"
-        || st["write"] != true
-        || !grant.is_object()
-        || *grant != current_access(room, run, project)
-    {
-        return false;
-    }
-    let retry = &run["retryScope"];
-    grant["fullAccess"] == true
-        && (!retry.is_object()
-            || retry["prior"]["fullAccess"] == true
-            || retry["taskId"] == st["taskId"] && retry["key"] == "fullAccess")
+    st["role"] == "work"
+        && st["write"] == true
+        && held_access(room, run, project)["fullAccess"] == true
+        && (shared_access(run)["fullAccess"] == true || renewed(run, st, "fullAccess"))
+}
+
+// A run that nobody watches never executes project code to check itself.
+fn checks_possible(room: &Value, run: &Value) -> bool {
+    run["classic"] == true
+        && run["demo"] != true
+        && room["demo"] != true
+        && run["remote"] != true
+        && run["computerUse"] != true
+        && run["transfer"] != true
+        && !run["automationId"].is_string()
+        && !run["followupId"].is_string()
+        && !run["mailId"].is_string()
+        && !run["mailCall"].is_object()
+        && !run["selectedWorktree"].is_string()
+        && room["followup"]["status"] != "started"
 }
 
 pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
     if st["role"] != "review"
         || st["write"] != false
-        || run["classic"] != true
-        || run["demo"] == true
-        || room["demo"] == true
-        || run["remote"] == true
-        || run["computerUse"] == true
-        || run["transfer"] == true
-        || run["automationId"].is_string()
-        || run["followupId"].is_string()
-        || run["mailId"].is_string()
-        || run["mailCall"].is_object()
-        || run["selectedWorktree"].is_string()
-        || room["followup"]["status"] == "started"
+        || !checks_possible(room, run)
         || !project.is_absolute()
         || room["workspace"].as_str() != project.to_str()
     {
         return false;
     }
+    if approved_checks(run) {
+        return true;
+    }
     if run["write"] == true {
-        let grant = current_access(room, run, project);
-        grant.is_object()
-            && grant == run["nativeAccess"]
-            && (grant["allowTestShell"] == true || grant["fullAccess"] == true)
+        let grant = held_access(room, run, project);
+        grant["allowTestShell"] == true || grant["fullAccess"] == true
     } else {
         rooms::access(room, project, "allowTestShell") || rooms::access(room, project, "fullAccess")
     }
@@ -3691,13 +3825,18 @@ fn bind_settings(
     // Retrying the decision is still a first admission for its writer.
     // commit_decision compares the original permission snapshot first.
     if n["retry"] == true && n["decisionScope"].is_null() {
-        if !n["nativeAccess"].is_null()
-            && (!local || n["nativeAccess"] != current_access(room, n, project))
-        {
+        // Settings changed since then are no reason to refuse the click. The
+        // run keeps what both sides still allow, and the project check is
+        // the one the user configured last.
+        let privileged = n["nativeAccess"].is_object() || n["verifyCommand"].is_string();
+        if privileged && !local {
             return Err("RETRY_GRANT");
         }
-        if n["verifyCommand"].is_string() && n["verifyCommand"].as_str() != command {
-            return Err("RETRY_GRANT");
+        if n["nativeAccess"].is_object() {
+            n["nativeAccess"] = held_access(room, n, project);
+        }
+        if n["verifyCommand"].is_string() {
+            n["verifyCommand"] = json!(command);
         }
         if n["parallelWorktrees"] == true && (!local || !rooms::parallel(room)) {
             return Err("WORKTREE_GRANT");
@@ -4313,13 +4452,20 @@ mod tests {
         let mut shared = initial.clone();
         bind_settings(&r, &mut shared, root, true, false).unwrap();
         assert!(shared["nativeAccess"].is_null());
+        // Full access that the room gained later is for new runs. It neither
+        // reaches this one nor takes away what this one already had.
         r["nativeClassicAccess"]["fullAccess"] = json!(true);
-        assert_eq!(step_access(&r, &st, root, true), (false, false));
+        assert_eq!(step_access(&r, &st, root, true), (false, true));
         n["retry"] = json!(true);
-        assert_eq!(
-            bind_settings(&r, &mut n, root, false, false),
-            Err("RETRY_GRANT")
-        );
+        bind_settings(&r, &mut n, root, false, false).unwrap();
+        assert_eq!(n["nativeAccess"]["fullAccess"], false);
+        assert_eq!(n["nativeAccess"]["allowTestShell"], true);
+        // A permission that was taken away is gone for the retry as well.
+        let mut revoked = r.clone();
+        revoked["nativeClassicAccess"] = Value::Null;
+        let mut later = n.clone();
+        bind_settings(&revoked, &mut later, root, false, false).unwrap();
+        assert!(later["nativeAccess"].is_null());
         let mut authorized = initial;
         bind_settings(&r, &mut authorized, root, false, false).unwrap();
         r["nativeRun"] = authorized;
@@ -4432,11 +4578,16 @@ mod tests {
             bind_settings(&r, &mut n, project, true, false),
             Err("RETRY_GRANT")
         );
+        // The retry runs the check that the project uses now, or none.
+        r["nativeClassicVerify"] = json!("cargo test");
         r["verifyCommand"] = json!("cargo test");
-        assert_eq!(
-            bind_settings(&r, &mut n, project, false, false),
-            Err("RETRY_GRANT")
-        );
+        bind_settings(&r, &mut n, project, false, false).unwrap();
+        assert_eq!(n["verifyCommand"], "cargo test");
+        r["nativeClassicVerify"] = Value::Null;
+        let mut unchecked = n.clone();
+        bind_settings(&r, &mut unchecked, project, false, false).unwrap();
+        assert!(unchecked["verifyCommand"].is_null());
+        r["nativeClassicVerify"] = json!("npm test");
         r["verifyCommand"] = json!("npm test");
         let mut f = initial;
         f["followupId"] = json!("job");

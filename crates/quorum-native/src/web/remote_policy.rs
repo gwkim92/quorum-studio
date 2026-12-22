@@ -156,6 +156,11 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             "기존 메시지를 다시 실행합니다. 프로젝트가 변경될 수 있습니다.",
             &["messageId"],
         ),
+        // Permitting tests is a privilege grant and stays on the Mac.
+        "run-action" if body["action"] != "allow_tests_retry" => (
+            "끝나지 않은 작업을 이어서 실행하거나 완료로 처리합니다. 프로젝트가 변경될 수 있습니다.",
+            &["runId", "action", "agent"],
+        ),
         "terminal" => {
             if body["confirmed"] != true
                 || crate::terminal::denied_command(body["command"].as_str()?)
@@ -412,6 +417,17 @@ mod tests {
                     && prompt.contains(action)
             );
         }
+    }
+
+    #[test]
+    fn a_device_can_continue_a_run_but_never_permit_tests() {
+        let act = |action: &str| post("run-action", json!({"runId":"run","action":action}));
+        for action in ["resume", "retry_review", "fix_findings", "accept"] {
+            assert!(matches!(act(action), Some(Access::Once(_))), "{action}");
+        }
+        assert_eq!(act("allow_tests_retry"), None);
+        let smuggled = json!({"runId":"run","action":"resume","fullAccess":true});
+        assert_eq!(post("run-action", smuggled), None);
     }
 
     #[test]

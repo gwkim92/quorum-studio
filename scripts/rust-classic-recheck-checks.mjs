@@ -416,8 +416,10 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
     assert.equal(cached.stdout,undefined);
   }
   const passed = Boolean(coverage || discovery || testDatabase || ['declared','linked','recheck','mixed','broad','duplicate'].includes(scenario));
-  assert.equal(room.run.status,passed ? 'done' : 'error',room.run.error);
-  if (!passed) assert.equal(room.run.error,'REVIEW_BLOCKED');
+  // The edit is finished either way. Only its proof is missing.
+  assert.equal(room.run.status,'done',room.run.error);
+  assert.equal(room.run.outcome.state,passed ? 'done' : 'unverified');
+  assert.equal(room.run.outcome.code,passed ? null : 'REVIEW_BLOCKED');
   assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),passed);
   if (coverage) {
     assert.equal(results.length,2);

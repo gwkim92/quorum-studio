@@ -124,6 +124,9 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     if run["status"] != "done" {
         return "선행 작업 미완료";
     }
+    if run["outcome"]["state"] == "unverified" {
+        return "선행 작업 검토 필요";
+    }
     if run["mode"] == "heal-ci" && run["write"] != true {
         return "CI 필수 검사 확인 필요";
     }
@@ -389,6 +392,16 @@ mod tests {
         assert_eq!(invalid(&r, last_write(&r), 0), "");
         r["history"] = json!([]);
         assert!(!invalid(&r, last_write(&r), 0).is_empty());
+    }
+
+    #[test]
+    fn an_unproven_result_is_no_finished_dependency_until_the_user_accepts_it() {
+        let run = json!({"id":"work","status":"done","mode":"work","write":true,
+            "outcome":{"state":"unverified"}});
+        let mut room = json!({"history":[run],"nativeRun":{"id":"later","status":"done","mode":"discuss","write":false}});
+        assert_eq!(invalid(&room, last_write(&room), 0), "선행 작업 검토 필요");
+        room["history"][0]["outcome"]["state"] = json!("accepted");
+        assert_eq!(invalid(&room, last_write(&room), 0), "");
     }
 
     #[test]
