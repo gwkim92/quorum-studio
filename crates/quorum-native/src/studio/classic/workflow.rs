@@ -2252,9 +2252,29 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
 pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
     match error {
         "STOPPED" | "INTERRUPTED" => ("stopped", "요청을 중단했습니다."),
-        "LOGIN_REQUIRED" | "CLI_MISSING" | "CLI_START" | "DISCONNECTED" => (
+        "CLI_MISSING" | "CLI_START" | "DISCONNECTED" => (
             "connection",
             "참여자의 CLI 설치와 로그인 상태를 확인하세요.",
+        ),
+        "LOGIN_REQUIRED" => (
+            "connection",
+            "참여자의 로그인이 만료됐거나 로그인하지 않았습니다. 다시 로그인한 뒤 이어서 진행하세요.",
+        ),
+        "OVERLOADED" => (
+            "unknown",
+            "제공사 서버가 혼잡해 응답을 받지 못했습니다. 잠시 뒤 이어서 진행하세요.",
+        ),
+        "OFFLINE" => (
+            "connection",
+            "제공사 서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 이어서 진행하세요.",
+        ),
+        "CONTEXT_FULL" => (
+            "session",
+            "대화가 너무 길어 이어갈 수 없습니다. 세션을 초기화한 뒤 다시 시도하세요.",
+        ),
+        "MODEL_UNAVAILABLE" => (
+            "unknown",
+            "선택한 모델을 쓸 수 없습니다. 설정에서 다른 모델을 고른 뒤 다시 시도하세요.",
         ),
         "SESSION_UNAVAILABLE" => (
             "session",

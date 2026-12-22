@@ -3,8 +3,10 @@
 mod activity;
 mod anti_edit;
 mod codex;
+mod failure;
 mod usage;
 use crate::{Result, studio::classic::integrations::Refusal};
+pub(crate) use failure::{Failure, legacy_anti_notice};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -220,6 +222,7 @@ struct Link {
     images: Vec<Value>,
     // The host refused a Codex request. Later stages may depend on it.
     refused: bool,
+    notices: failure::Notices,
     options: Options,
 }
 enum CommandReply {
@@ -606,6 +609,10 @@ impl Link {
         Ok(())
     }
 
+    fn fail(&self, failure: Failure) -> &'static str {
+        self.options.failure.keep(self.notices.complete(failure))
+    }
+
     async fn rpc(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         // No prompt has been delivered during initialization. A silent CLI
         // can be stopped here without replaying a tool or a partial result.
@@ -623,7 +630,8 @@ impl Link {
         loop {
             let row = self.read(None, false).await?;
             if !row["error"].is_null() || row["is_error"] == true {
-                let reason = row_failure(&row);
+                let failure = failure::of_row(&row);
+                let reason = failure.code;
                 // Tolerate only explicit refusals of the optional ACP effort.
                 // Model and quota errors, including stale request IDs, stay fatal.
                 if effort_request.is_some_and(|expected| row["id"] == expected)
@@ -640,20 +648,22 @@ impl Link {
                     if method == "thread/resume" {
                         // "Method not found: thread/resume" is not an expired thread.
                         if matches!(row["error"]["code"].as_i64(), Some(-32601 | -32602)) {
-                            return Err(reason);
+                            return Err(self.fail(failure));
                         }
                         let message = text.to_ascii_lowercase();
                         if message.contains("is archived") || message.contains("thread archived") {
                             return Err("THREAD_ARCHIVED");
                         }
                     }
-                    if expired_session(text)
-                        || expired_session(row["error"]["data"].as_str().unwrap_or_default())
+                    if failure::expired_session(text)
+                        || failure::expired_session(
+                            row["error"]["data"].as_str().unwrap_or_default(),
+                        )
                     {
                         return Err("SESSION_UNAVAILABLE");
                     }
                 }
-                return Err(reason);
+                return Err(self.fail(failure));
             }
             if row["id"] == id {
                 return Ok(row["result"].clone());
@@ -893,20 +903,19 @@ impl Link {
                 Err("PERMISSION_REQUIRED") if self.options.classify_only => return Ok(declined()),
                 row => row?,
             };
-            if !row["error"].is_null() || row["is_error"] == true {
-                let reason = row_failure(&row);
+            if let Some(cause) = self.notices.observe(&row) {
+                self.options.trace_wait(cause, "다시 시도하고 있습니다.");
+            }
+            // A `system` row only reports: Claude goes on after an error in it.
+            if row["type"] != "system" && (!row["error"].is_null() || row["is_error"] == true) {
+                let failure = failure::of_row(&row);
                 if self.claude_start
-                    && reason == "PROVIDER_ERROR"
-                    && (row["api_error_status"] == 404 || structured_quota(&row).is_none())
-                    && [&row["result"], &row["error"]["message"], &row["error"]]
-                        .into_iter()
-                        .chain(row["errors"].as_array().into_iter().flatten())
-                        .filter_map(Value::as_str)
-                        .any(expired_session)
+                    && failure.code == "PROVIDER_ERROR"
+                    && failure::lost_session(&row)
                 {
                     return Err("SESSION_UNAVAILABLE");
                 }
-                return Err(reason);
+                return Err(self.fail(failure));
             }
             // Claude can initialize MCP before reporting a missing conversation.
             // A later init must never reopen the retry window after actual output.
@@ -993,7 +1002,7 @@ impl Link {
                     }
                     Some("turn/completed") => {
                         if p["turn"]["status"] == "failed" {
-                            return Err(row_failure(&p["turn"]));
+                            return Err(self.fail(failure::of_row(&p["turn"])));
                         }
                         if p["turn"]["status"] != "completed" {
                             return Err("INCOMPLETE");
@@ -1014,9 +1023,10 @@ impl Link {
                     append_answer(&mut answer, &mut remaining, text);
                     // Hold a possible Anti error notice so it is never shown
                     // or checkpointed as a partial answer.
-                    if agent == "anti" && maybe_notice(&answer) {
+                    if agent == "anti" && failure::maybe_notice(&answer) {
                         if let Some((prefix, _)) = answer.trim_end().rsplit_once('\n') {
-                            if !prefix.trim().is_empty() && notice_line(&answer).is_none() {
+                            if !prefix.trim().is_empty() && failure::notice_line(&answer).is_none()
+                            {
                                 stream(prefix);
                             }
                         }
@@ -1040,8 +1050,8 @@ impl Link {
                     && self.anti.read_activity
                     && answer.trim() == ACP_NOT_FOUND;
                 if !summarize_read {
-                    if let Some(reason) = anti_failure(&answer) {
-                        return Err(reason);
+                    if let Some(failure) = failure::of_anti(&answer) {
+                        return Err(self.fail(failure));
                     }
                 }
                 if answer.trim().is_empty() && !outline.is_empty() {
@@ -1134,7 +1144,7 @@ impl Link {
                     self.acp_prompt(prompt_id, &id, prompt).await?;
                     continue;
                 }
-                if maybe_notice(&answer) {
+                if failure::maybe_notice(&answer) {
                     stream(&answer);
                 }
             }
@@ -1164,195 +1174,6 @@ const ANTI_FRESH: u32 = 10;
 const ANTI_SUMMARY: &str = "도구 사용이나 추가 편집 없이 이미 수행한 작업과 확인 결과만 알려 주세요. 마지막 줄에 HABLYU_RESULT done 또는 HABLYU_RESULT blocked <reason>을 쓰세요.";
 const ANTI_EMPTY_FOLLOW_UP: &str =
     "도구를 전혀 사용하지 말고 방금 확인한 내용과 결론을 한국어로 간결하게 답하세요.";
-// Antigravity reports upstream failures as a short `⚠` notice inside an
-// otherwise normal `end_turn`. Longer text is a real answer.
-const NOTICE_LIMIT: usize = 1000;
-
-/// Only used for untyped failures. Match complete phrases, never a port,
-/// a generic mention of quota, or an error fetching the limit itself.
-fn quota_text(text: &str) -> bool {
-    let mut words = String::from(" ");
-    for word in text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-    {
-        words.push_str(word);
-        words.push(' ');
-    }
-    words.make_ascii_lowercase();
-    [
-        " api error 429 ",
-        " http 429 ",
-        " status 429 ",
-        " status code 429 ",
-        " 429 too many requests ",
-        " credit balance is too low ",
-        " insufficient credits ",
-        " rate limit error ",
-        " rate limited ",
-        " hit your limit ",
-        " hit your 5 hour limit ",
-        " limit resets ",
-        " individual quota reached ",
-        " usage quota exceeded ",
-        " account quota exceeded ",
-        " exceeded your current quota ",
-    ]
-    .into_iter()
-    .any(|phrase| words.contains(phrase))
-        || words.starts_with(" quota exceeded ")
-        || words.starts_with(" quota reached ")
-        || words.match_indices(" limit ").any(|(at, marker)| {
-            let kind = &words[..at];
-            let state = &words[at + marker.len()..];
-            [
-                " rate", " usage", " 5 hour", " hourly", " daily", " weekly", " session",
-            ]
-            .iter()
-            .any(|period| kind.ends_with(period))
-                && ["reached ", "exceeded ", "hit "]
-                    .iter()
-                    .any(|word| state.starts_with(word))
-        })
-}
-
-/// Decide from the transport before consulting diagnostic prose. Generic
-/// JSON-RPC server failures and old CLIs may supply only a message.
-fn structured_quota(row: &Value) -> Option<bool> {
-    let error = &row["error"];
-    for status in [
-        &row["api_error_status"],
-        &error["code"],
-        &error["data"]["httpStatusCode"],
-    ] {
-        if let Some(code) = status.as_u64().filter(|code| (400..=599).contains(code)) {
-            return Some(code == 429);
-        }
-    }
-    let info = &error["codexErrorInfo"];
-    if !info.is_null() && *info != "other" {
-        return Some(
-            *info == "usageLimitExceeded" || info["httpConnectionFailed"]["httpStatusCode"] == 429,
-        );
-    }
-    for kind in [&error["code"], &error["type"], error]
-        .into_iter()
-        .filter_map(Value::as_str)
-    {
-        match kind {
-            "429"
-            | "rate_limit"
-            | "rate_limit_error"
-            | "usage_limit_reached"
-            | "insufficient_quota" => return Some(true),
-            "" | "unknown" | "error" => continue,
-            _ if kind.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') => {
-                return Some(false);
-            }
-            _ => {}
-        }
-    }
-    match error["code"].as_i64() {
-        Some(-32603..=-32600 | -32700) => Some(false),
-        _ => None,
-    }
-}
-
-fn row_failure(row: &Value) -> &'static str {
-    if let Some(limited) = structured_quota(row) {
-        return if limited {
-            "QUOTA_LIMIT"
-        } else {
-            "PROVIDER_ERROR"
-        };
-    }
-    let error = &row["error"];
-    let content = row["message"]["content"].as_array();
-    let texts = [&row["result"], error, &error["message"], &error["data"]]
-        .into_iter()
-        .chain(row["errors"].as_array().into_iter().flatten())
-        .chain(content.into_iter().flatten().map(|c| &c["text"]));
-    if texts.filter_map(Value::as_str).any(quota_text) {
-        "QUOTA_LIMIT"
-    } else {
-        "PROVIDER_ERROR"
-    }
-}
-
-fn notice_line(text: &str) -> Option<&str> {
-    let line = text.trim();
-    (line.len() <= NOTICE_LIMIT).then_some(())?;
-    let rest = line.strip_prefix('⚠')?;
-    Some(rest.trim_start_matches(|c: char| c == '\u{fe0f}' || c.is_whitespace()))
-}
-
-/// Text that may still become an Anti error notice. Held back from streaming.
-fn maybe_notice(text: &str) -> bool {
-    notice_line(text).is_some()
-        || text
-            .trim_end()
-            .rsplit_once('\n')
-            .is_some_and(|(_, line)| notice_line(line).is_some())
-}
-
-/// `⚠ NOT_FOUND (code 404): …` or `⚠ Individual quota reached. …`, as the
-/// whole answer or as the last line after partial output.
-fn anti_failure(text: &str) -> Option<&'static str> {
-    let classify = |body: &str| -> Option<&'static str> {
-        let rest = notice_line(body)?;
-        if rest.to_lowercase().starts_with("individual quota reached") {
-            return Some("QUOTA_LIMIT");
-        }
-        if rest.contains(['\r', '\n']) {
-            return None;
-        }
-        let (status, tail) = rest.split_once(" (code ")?;
-        let (code, _) = tail.split_once("):")?;
-        if status.is_empty()
-            || !status.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
-            || code.is_empty()
-            || !code.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        Some(
-            if code == "429" || (status == "RESOURCE_EXHAUSTED" && code == "8") {
-                "QUOTA_LIMIT"
-            } else {
-                "PROVIDER_ERROR"
-            },
-        )
-    };
-    classify(text).or_else(|| classify(text.trim_end().rsplit('\n').next()?))
-}
-
-/// Older hosts saved ACP transport notices as Antigravity answers.
-/// Use only for legacy Antigravity rows without a receipt.
-pub(crate) fn legacy_anti_notice(text: &str) -> bool {
-    anti_failure(text).is_some()
-}
-
-// Only used for a failed resume RPC or a Claude startup failure before
-// the first event. Never infer a restart from an in-progress turn's text.
-fn expired_session(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    [
-        "no conversation found",
-        "no rollout found",
-        "could not resume",
-        "cannot resume",
-        "resume is unavailable",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-        || ["session", "thread", "conversation"].iter().any(|noun| {
-            text.split_once(noun).is_some_and(|(_, rest)| {
-                ["not found", "expired", "invalid", "unknown", "missing"]
-                    .iter()
-                    .any(|p| rest.contains(p))
-            })
-        })
-}
 
 fn identifier(v: &Value) -> Result<String> {
     v.as_str()
@@ -1374,6 +1195,7 @@ pub struct Options {
     // A later stage of the plan may depend on what was refused. The turn
     // still finishes its report before the plan stops.
     pub(crate) stop_after_refusal: bool,
+    pub(crate) failure: failure::Slot,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
     pub gate: Option<crate::studio::classic::integrations::Gate>,
@@ -1421,6 +1243,21 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 impl Options {
+    fn trace_wait(&self, cause: &str, next: &str) {
+        if let Some(gate) = &self.gate {
+            let detail = format!("{} {next}", failure::waiting(cause));
+            gate.trace("waiting", "다시 시도", &detail);
+        }
+    }
+    /// The silence clock measures the agent, not this pause.
+    async fn pause(&self, wait: Duration, mut stop: watch::Receiver<bool>) -> Result<()> {
+        let _silence = self.watchdog.as_ref().map(|watch| watch.wait());
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stop| *stop) => Err("STOPPED"),
+            _ = tokio::time::sleep(wait) => Ok(()),
+        }
+    }
     fn validate(&self, agent: &str) -> Result<()> {
         if self.workspace_only && self.full_access
             || self
@@ -1460,6 +1297,13 @@ impl Options {
     }
 }
 
+// An overloaded or unreachable provider usually answers again soon.
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
+
 #[derive(Clone)]
 pub struct Resources<'a> {
     pub registered: &'a Path,
@@ -1467,6 +1311,25 @@ pub struct Resources<'a> {
     pub inputs: &'a crate::media::Inputs,
     pub mcp: Option<&'a crate::tools::Bundle>,
     pub profile: Option<&'a str>,
+}
+
+impl Resources<'_> {
+    /// Nothing has happened outside the provider yet. A CLI that already
+    /// waited this long by itself has shown that waiting does not help.
+    fn may_send_again(&self, code: &str) -> bool {
+        matches!(code, "OVERLOADED" | "OFFLINE")
+            && self.mcp.is_none()
+            && self
+                .options
+                .watchdog
+                .as_ref()
+                .is_some_and(|w| w.can_repeat())
+            && self
+                .options
+                .failure
+                .get()
+                .is_some_and(|failure| failure.waited < RETRY_WAITS[2])
+    }
 }
 
 pub async fn execute(
@@ -1503,8 +1366,9 @@ pub async fn execute(
             resources.options.effort = None;
         }
     }
-    if agent == "claude" && resources.options.resume.is_some() {
-        match execute_once(
+    let mut waits = RETRY_WAITS.iter().enumerate();
+    loop {
+        let result = execute_once(
             agent,
             cwd,
             write,
@@ -1513,21 +1377,37 @@ pub async fn execute(
             stop.clone(),
             &mut stream,
         )
-        .await
+        .await;
+        let Err(code) = result else {
+            return result;
+        };
+        let options = &mut resources.options;
+        if code == "SESSION_UNAVAILABLE"
+            && agent == "claude"
+            && options.resume.is_some()
+            && options
+                .watchdog
+                .as_ref()
+                .is_none_or(|w| w.can_continue_quota())
         {
-            Err("SESSION_UNAVAILABLE")
-                if resources
-                    .options
-                    .watchdog
-                    .as_ref()
-                    .is_none_or(|w| w.can_continue_quota()) =>
-            {
-                resources.options.resume = None
-            }
-            other => return other,
+            options.resume = None;
+            continue;
         }
+        if !resources.may_send_again(code) {
+            return result;
+        }
+        let Some((tried, wait)) = waits.next() else {
+            return result;
+        };
+        let next = format!(
+            "{}초 뒤 다시 시도합니다. ({}/{})",
+            wait.as_secs(),
+            tried + 1,
+            RETRY_WAITS.len()
+        );
+        resources.options.trace_wait(code, &next);
+        resources.options.pause(*wait, stop.clone()).await?;
     }
-    execute_once(agent, cwd, write, prompt, resources, stop, &mut stream).await
 }
 
 async fn execute_once(
@@ -1549,6 +1429,8 @@ async fn execute_once(
         mcp,
         profile,
     } = resources;
+    let failure = options.failure.clone();
+    failure.clear();
     if options.classify_only
         && (write
             || mcp.is_some()
@@ -1694,6 +1576,7 @@ async fn execute_once(
             .map(|(path, _)| json!({"type":"localImage","path":path}))
             .collect(),
         refused: false,
+        notices: Default::default(),
     };
     let watchdog = link.options.watchdog.clone();
     let gate = link.options.gate.clone();
@@ -1736,10 +1619,10 @@ async fn execute_once(
     if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED")) {
         if let Ok(Ok(tail)) = timeout(Duration::from_millis(500), errors).await {
             let diagnostic = String::from_utf8_lossy(&tail);
-            if quota_text(&diagnostic) {
-                return Err("QUOTA_LIMIT");
+            if let Some(cause) = failure::of_log(&diagnostic) {
+                return Err(cause);
             }
-            if claude_start && expired_session(&diagnostic) {
+            if claude_start && failure::expired_session(&diagnostic) {
                 return Err("SESSION_UNAVAILABLE");
             }
         }
@@ -1860,105 +1743,6 @@ mod transport_tests {
         );
     }
 
-    #[test]
-    fn only_rate_or_usage_failures_are_quota_text() {
-        for text in [
-            "You've hit your limit · resets 3pm (Asia/Seoul)",
-            "You've hit your 5-hour limit",
-            "Claude AI usage limit reached|1736000000",
-            "5-hour limit reached ∙ resets 2pm",
-            "Weekly limit reached",
-            "Session limit reached • resets 11pm",
-            "Credit balance is too low",
-            "API Error: 429 Too Many Requests",
-            "rate_limit_error",
-            "Individual quota reached.",
-        ] {
-            assert!(quota_text(text), "{text}");
-        }
-        for text in [
-            "API Error: 500 Internal server error",
-            "Invalid API key · Please run /login",
-            "port 4290 refused",
-            "connect ECONNREFUSED 127.0.0.1:1429",
-            "connect ECONNREFUSED 127.0.0.1:429",
-            "Request failed: disk quota exceeded",
-            "Invalid API key, unable to check quota",
-            "Failed to query rate limits or credit balance",
-            "Maximum token limit exceeded",
-            "the limit is 10",
-            "",
-        ] {
-            assert!(!quota_text(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn provider_error_rows_separate_quota_from_failure() {
-        let quota = [
-            json!({"type":"result","is_error":true,"result":"You've hit your limit · resets 3pm"}),
-            json!({"type":"result","is_error":true,"errors":["Claude AI usage limit reached|1736000000"]}),
-            json!({"type":"result","is_error":true,"api_error_status":429,"result":"x"}),
-            json!({"error":{"codexErrorInfo":"usageLimitExceeded"}}),
-            json!({"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}}}),
-            json!({"type":"assistant","error":"rate_limit","message":{"content":[]}}),
-            json!({"type":"assistant","error":"unknown","message":{"content":[{"type":"text","text":"Weekly limit reached"}]}}),
-            json!({"id":2,"error":{"code":-32000,"message":"Quota exceeded for this account"}}),
-        ];
-        for row in quota {
-            assert_eq!(row_failure(&row), "QUOTA_LIMIT", "{row}");
-        }
-        let failed = [
-            json!({"type":"result","is_error":true,"result":"API Error: 500 Internal server error"}),
-            json!({"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Invalid API key"}]}}),
-            json!({"id":2,"error":{"code":-32603,"message":"Internal error"}}),
-            json!({"api_error_status":401,"error":"authentication_failed","result":"Invalid API key, unable to check quota"}),
-            json!({"api_error_status":401,"result":"HTTP 429 Too Many Requests"}),
-            json!({"error":"authentication_failed","result":"Usage limit reached"}),
-            json!({"error":{"code":403,"message":"rate_limit_error"}}),
-            json!({"error":{"codexErrorInfo":"unauthorized","message":"Usage limit reached"}}),
-            json!({"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}},"message":"HTTP 429"}}),
-        ];
-        for row in failed {
-            assert_eq!(row_failure(&row), "PROVIDER_ERROR", "{row}");
-        }
-    }
-
-    #[test]
-    fn anti_notices_are_failures_but_answers_are_not() {
-        assert_eq!(
-            anti_failure("\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"),
-            Some("PROVIDER_ERROR")
-        );
-        assert_eq!(
-            anti_failure(
-                "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 46h20m15s."
-            ),
-            Some("QUOTA_LIMIT")
-        );
-        assert_eq!(
-            anti_failure("⚠️ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted."),
-            Some("QUOTA_LIMIT")
-        );
-        assert_eq!(
-            anti_failure(
-                "파일을 확인했습니다.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable."
-            ),
-            Some("PROVIDER_ERROR")
-        );
-        for answer in [
-            "⚠ 주의: 이 함수는 404를 반환할 수 있습니다.",
-            "결론: `NOT_FOUND (code 404)`는 정상 경로입니다.",
-            "⚠ NOT_FOUND 처리 누락",
-            "⚠ NOT_FOUND (code 404): Requested entity was not found.\n예시입니다.",
-            &format!("⚠ NOT_FOUND (code 404): {}", "가".repeat(400)),
-        ] {
-            assert_eq!(anti_failure(answer), None, "{answer}");
-        }
-        assert!(maybe_notice("\n⚠ NOT_"));
-        assert!(!maybe_notice("결론"));
-    }
-
     // A scripted ACP or stream-json peer. Each `read` consumes one request
     // and the request lines are echoed to stderr for inspection.
     async fn scripted(
@@ -2009,6 +1793,7 @@ mod transport_tests {
             has_attachments: false,
             images: vec![],
             refused: false,
+            notices: Default::default(),
             options,
         };
         configure(&mut link);
@@ -2543,7 +2328,7 @@ echo '{"type":"system","subtype":"init"}'"#,
                 404,
                 "PROVIDER_ERROR",
             ),
-            ("", 401, "PROVIDER_ERROR"),
+            ("", 401, "LOGIN_REQUIRED"),
             ("", 429, "QUOTA_LIMIT"),
         ] {
             let script = format!(
@@ -2925,7 +2710,40 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
             &format!("cat >/dev/null; printf '%s\\n' {}", sq(row)),
         )
         .await;
-        assert_eq!(result.err(), Some("PROVIDER_ERROR"));
+        assert_eq!(result.err(), Some("OVERLOADED"));
+    }
+
+    #[tokio::test]
+    async fn claude_goes_on_after_a_request_that_it_repeats_by_itself() {
+        let retry = json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,
+            "retry_delay_ms":600,"error_status":529,"error":"overloaded"});
+        let answer = json!({"type":"result","result":"답변"});
+        let script = format!(
+            "cat >/dev/null; printf '%s\\n' {} {}",
+            sq(retry),
+            sq(answer)
+        );
+        let (result, _, _) = scripted("claude", false, &script).await;
+        assert_eq!(result.as_deref(), Ok("답변"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_leaves_the_words_of_the_provider_and_the_reset_time() {
+        let limit = json!({"type":"rate_limit_event",
+            "rate_limit_info":{"status":"rejected","resetsAt":1798000000}});
+        let error = json!({"type":"assistant","error":"rate_limit","message":{"content":[
+            {"type":"text","text":"You've hit your session limit · resets 3pm (Asia/Seoul)"}]}});
+        let script = format!("cat >/dev/null; printf '%s\\n' {} {}", sq(limit), sq(error));
+        let options = Options::default();
+        let slot = options.failure.clone();
+        let (result, _, _) = scripted_with_options("claude", false, &script, options).await;
+        assert_eq!(result, Err("QUOTA_LIMIT"));
+        let failure = slot.get().unwrap();
+        assert_eq!(failure.resets_at.as_deref(), Some("2026-12-23T04:26:40Z"));
+        assert_eq!(
+            failure.detail.as_deref(),
+            Some("You've hit your session limit · resets 3pm (Asia/Seoul)")
+        );
     }
 
     #[test]

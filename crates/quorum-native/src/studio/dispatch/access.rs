@@ -73,6 +73,29 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    /// Keep the words of the provider with the step. A held request has left
+    /// its own, and those of an earlier attempt no longer count.
+    pub(super) fn note_failure(
+        &self,
+        result: &Result<agent::Answer>,
+        failure: Option<agent::Failure>,
+    ) -> Result<()> {
+        if matches!(result, Err("TASK_BLOCKED"))
+            || failure.is_none() && self.step["errorDetail"].is_null()
+        {
+            return Ok(());
+        }
+        let failure = failure.unwrap_or_default();
+        update(self.shared, self.id, |room| {
+            let run = &mut room["nativeRun"];
+            if run["id"] == self.run["id"] {
+                run["steps"][self.index]["errorDetail"] = json!(failure.detail);
+                run["quotaResetAt"] = json!(failure.resets_at);
+            }
+            Ok(())
+        })
+    }
+
     // A reviewer reports missing work by itself.
     fn has_later_work(&self) -> bool {
         self.run["steps"].as_array().is_some_and(|steps| {
@@ -345,6 +368,51 @@ mod tests {
             assert_eq!(result, Err("PERMISSION_REQUIRED"));
             assert_eq!(app.lock().unwrap().data["rooms"], rooms);
         }
+    }
+
+    #[test]
+    fn the_words_of_the_provider_stay_with_the_step_until_its_next_attempt() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let app = Studio::open(data.path(), project.path(), true, None).unwrap();
+        app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"test","messages":[],
+            "tasks":[],"nativeRun":{"id":"run","steps":[{"agent":"claude","role":"work","status":"running"}]}}]);
+        let (_stop, rx) = watch::channel(false);
+        let note = |result: Result<agent::Answer>, failure| {
+            let run = run_record(&app, "r").unwrap();
+            let attempt = Attempt {
+                shared: &app,
+                id: "r",
+                project: project.path(),
+                index: 0,
+                rx: &rx,
+                run: &run,
+                step: &run["steps"][0],
+                agent: "claude",
+                phase: "work",
+                text: "",
+                resumed: None,
+                write: false,
+                browser: false,
+                remote: false,
+                planning: false,
+                review: false,
+            };
+            attempt.note_failure(&result, failure).unwrap();
+            let run = run_record(&app, "r").unwrap();
+            [&run["steps"][0]["errorDetail"], &run["quotaResetAt"]].map(Value::clone)
+        };
+        let limit = agent::Failure {
+            code: "QUOTA_LIMIT",
+            detail: Some("Weekly limit reached".into()),
+            resets_at: Some("2026-12-23T04:26:40Z".into()),
+            ..Default::default()
+        };
+        let kept = [json!("Weekly limit reached"), json!("2026-12-23T04:26:40Z")];
+        assert_eq!(note(Err("QUOTA_LIMIT"), Some(limit)), kept);
+        // The detail of a held request must survive the end of its turn.
+        assert_eq!(note(Err("TASK_BLOCKED"), None), kept);
+        assert_eq!(note(Err("STOPPED"), None), [Value::Null, Value::Null]);
     }
 
     #[test]

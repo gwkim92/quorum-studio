@@ -110,7 +110,8 @@ impl Attempt<'_> {
         }
         let failure = match reason {
             "QUOTA_LIMIT" => "QUOTA_INTERRUPTED",
-            "PROVIDER_ERROR" => "PROVIDER_REJECTED",
+            "PROVIDER_ERROR" | "LOGIN_REQUIRED" | "OVERLOADED" | "OFFLINE" | "CONTEXT_FULL"
+            | "MODEL_UNAVAILABLE" => "PROVIDER_REJECTED",
             _ => return Ok(()),
         };
         if unchanged
@@ -205,6 +206,7 @@ impl Attempt<'_> {
         if matches!(
             result,
             Err("PROVIDER_ERROR"
+                | "OVERLOADED"
                 | "INCOMPLETE"
                 | "TIMEOUT"
                 | "EMPTY_RESPONSE"

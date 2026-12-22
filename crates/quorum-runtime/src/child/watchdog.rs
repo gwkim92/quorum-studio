@@ -154,8 +154,14 @@ impl TurnWatch {
         self.tool_started.store(true, Ordering::Release);
     }
 
+    /// Without a tool nothing has happened outside the provider, so the
+    /// same turn may be sent once more.
+    pub fn can_repeat(&self) -> bool {
+        !self.tool_started.load(Ordering::Acquire)
+    }
+
     pub fn can_continue_quota(&self) -> bool {
-        self.delivery_started.load(Ordering::Acquire) && !self.tool_started.load(Ordering::Acquire)
+        self.delivery_started.load(Ordering::Acquire) && self.can_repeat()
     }
 
     pub fn can_reconnect(&self, reason: &str) -> bool {
@@ -215,6 +221,7 @@ impl TurnWatch {
             "codex" if session.is_some() && p["threadId"].as_str() == session => {
                 match row["method"].as_str() {
                     Some("turn/started" | "item/started" | "item/completed") => "item",
+                    Some("error") if p["willRetry"] == true => "item",
                     Some(
                         "item/agentMessage/delta"
                         | "item/reasoning/summaryTextDelta"
@@ -257,7 +264,7 @@ impl TurnWatch {
                     Some("system")
                         if matches!(
                             row["subtype"].as_str(),
-                            Some("init" | "task_started" | "task_progress")
+                            Some("init" | "api_retry" | "task_started" | "task_progress")
                         ) =>
                     {
                         "item"
@@ -284,9 +291,15 @@ impl TurnWatch {
         self.beat.send_modify(|b| {
             b.at = Instant::now();
             b.note = note;
-            // CLI initialization announces the session, not an answer.
-            b.awaiting_first &= (agent == "codex" && row["method"] == "turn/started")
-                || (agent == "claude" && row["type"] == "system" && row["subtype"] == "init");
+            // A new session or another attempt of the CLI is not an answer.
+            b.awaiting_first &= match agent {
+                "codex" => row["method"] == "turn/started" || row["method"] == "error",
+                "claude" => {
+                    row["type"] == "system"
+                        && matches!(row["subtype"].as_str(), Some("init" | "api_retry"))
+                }
+                _ => false,
+            };
         });
     }
 
@@ -499,6 +512,29 @@ mod tests {
             assert_eq!(watch.beat.borrow().note, "");
             watch.observe(agent, Some("s"), &valid);
             assert!(!watch.beat.borrow().note.is_empty());
+        }
+    }
+
+    #[test]
+    fn another_attempt_of_the_cli_is_activity_but_not_an_answer() {
+        for (agent, row) in [
+            (
+                "claude",
+                json!({"type":"system","subtype":"api_retry","session_id":"s","error":"overloaded"}),
+            ),
+            (
+                "codex",
+                json!({"method":"error","params":{"threadId":"s","willRetry":true}}),
+            ),
+        ] {
+            let watch = TurnWatch::new("r", agent, "work", "t");
+            watch.close_retry_window();
+            watch.prompt_sent();
+            watch.beat.send_modify(|b| b.at = Instant::now() - STALL);
+            watch.observe(agent, Some("s"), &row);
+            let beat = *watch.beat.borrow();
+            assert_eq!(beat.status(Instant::now()), "");
+            assert!(beat.awaiting_first && watch.can_repeat());
         }
     }
 
