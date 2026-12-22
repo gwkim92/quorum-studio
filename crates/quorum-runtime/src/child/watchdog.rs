@@ -2,7 +2,12 @@
 //! separate from transport failures and never interrupts sibling turns.
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{collections::VecDeque, future::Future, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     sync::watch,
     time::{Instant, Interval, MissedTickBehavior, interval_at},
@@ -16,13 +21,13 @@ const STALL: Duration = Duration::from_secs(240);
 struct Beat {
     at: Instant,
     note: &'static str,
-    paused: bool,
+    waits: usize,
     awaiting_first: bool,
 }
 
 impl Beat {
     fn status(self, now: Instant) -> &'static str {
-        if self.paused {
+        if self.waits > 0 {
             ""
         } else if now >= self.at + STALL {
             "stalled"
@@ -74,6 +79,15 @@ impl Drop for Active {
     }
 }
 
+/// A person decides about something. Ends when it is dropped.
+pub struct Wait(Arc<TurnWatch>);
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        self.0.pause(false);
+    }
+}
+
 pub struct TurnWatch {
     delivery_started: AtomicBool,
     tool_started: AtomicBool,
@@ -87,7 +101,7 @@ impl TurnWatch {
         let (beat, _) = watch::channel(Beat {
             at: Instant::now(),
             note: "",
-            paused: false,
+            waits: 0,
             awaiting_first: false,
         });
         Self {
@@ -110,7 +124,7 @@ impl TurnWatch {
     pub fn prompt_sent(&self) {
         self.beat.send_modify(|b| {
             b.at = Instant::now();
-            b.awaiting_first = b.note.is_empty() && !b.paused;
+            b.awaiting_first = b.note.is_empty() && b.waits == 0;
         });
     }
 
@@ -147,7 +161,7 @@ impl TurnWatch {
     pub fn can_reconnect(&self, reason: &str) -> bool {
         let beat = *self.beat.borrow();
         !self.delivery_started.load(Ordering::Acquire)
-            && !beat.paused
+            && beat.waits == 0
             && beat.note.is_empty()
             && match reason {
                 "DISCONNECTED" | "CLI_START" | "CLI_MISSING" | "QUOTA_LIMIT" => true,
@@ -156,17 +170,29 @@ impl TurnWatch {
             }
     }
 
-    /// Approval wait is human time. Resume with a fresh silence budget.
+    /// Approval wait is human time. Several requests can be open at once, so
+    /// a fresh silence budget starts only after the last of them.
     pub fn pause(&self, paused: bool) {
         self.beat.send_if_modified(|beat| {
-            if paused == beat.paused {
+            let before = beat.waits;
+            beat.waits = if paused {
+                before + 1
+            } else {
+                before.saturating_sub(1)
+            };
+            if (before == 0) == (beat.waits == 0) {
                 return false;
             }
-            beat.paused = paused;
             beat.awaiting_first = false;
             beat.at = Instant::now();
             true
         });
+    }
+
+    /// Pause for as long as the returned value lives.
+    pub fn wait(self: &Arc<Self>) -> Wait {
+        self.pause(true);
+        Wait(self.clone())
     }
 
     /// Ignore usage notifications, keepalives and traffic from another thread.
@@ -434,6 +460,18 @@ mod tests {
         watch.pause(false);
         let reset = *watch.beat.borrow();
         assert_eq!(reset.status(reset.at), "");
+    }
+
+    #[test]
+    fn the_clock_starts_again_only_after_the_last_open_request() {
+        let watch = Arc::new(TurnWatch::new("r", "codex", "work", "t"));
+        let first = watch.wait();
+        let second = watch.wait();
+        drop(first);
+        let late = Instant::now() + STALL;
+        assert_eq!(watch.beat.borrow().status(late), "");
+        drop(second);
+        assert_eq!(watch.beat.borrow().status(late + STALL), "stalled");
     }
 
     #[test]
