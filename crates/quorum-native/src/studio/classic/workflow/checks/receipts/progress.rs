@@ -244,7 +244,7 @@ impl Progress {
         current
             .filter_map(|s| {
                 let mut row = s.row();
-                let last = view.executions.get(&s.suite.key())?;
+                let last = view.executions.get(&view.slot(&s.suite))?;
                 row["revision"] = json!(last.after.as_ref()?.all);
                 Some(row)
             })

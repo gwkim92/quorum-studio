@@ -27,7 +27,16 @@ pub(crate) struct Checks<'a> {
 impl Checks<'_> {
     /// Run a command of the reviewer. A test also becomes evidence.
     pub(crate) async fn run(&self, args: &Value) -> Result<Value> {
-        let Some(target) = self.proofs.target(args, self.project)? else {
+        let target = match self.proofs.target(args, self.project) {
+            Err("INVALID_INPUT") => {
+                return Ok(
+                    json!({"ok":false,"error":"INVALID_INPUT","checkIds":self.proofs.ids,
+                    "message":"checkId가 필수 검사 목록에 없습니다. checkIds 중 하나를 지정하세요."}),
+                );
+            }
+            target => target?,
+        };
+        let Some(target) = target else {
             if args.get("testDatabase").is_some() || args.get("caseCoverage").is_some() {
                 return Err("PERMISSION_REQUIRED");
             }
@@ -36,8 +45,8 @@ impl Checks<'_> {
         let outcome = self.evidence(&target).await;
         // A refusal, a failed launch and a timeout have no process report.
         // Keep the obligation even if the reviewer later omits the ID.
-        if outcome.is_err() {
-            self.proofs.unexecuted(target)?;
+        if let Err(code) = outcome {
+            self.proofs.unexecuted(target, code)?;
         }
         outcome
     }

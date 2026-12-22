@@ -1,9 +1,11 @@
-//! Receipt IDs belong to one review invocation. Obligations and fingerprints
-//! may cross into a correction, never capabilities or raw test output.
+//! Receipt IDs belong to one review invocation and to the answer to a question
+//! about its report. Obligations and fingerprints may cross into a correction,
+//! never capabilities or raw test output.
 mod cache;
 pub(crate) use cache::ReviewCache;
 mod coverage;
 mod progress;
+use super::tally::Tally;
 use super::*;
 use crate::{
     terminal::{checksum_digest, review_checksum},
@@ -117,11 +119,11 @@ impl Suite {
     }
 
     fn same_command(&self, other: &Self) -> bool {
-        self.check == other.check && self.cwd == other.cwd && self.command == other.command
+        self.check == other.check && self.same_run(other)
     }
 
-    fn key(&self) -> [String; 3] {
-        [&self.check, &self.cwd, &self.command].map(String::clone)
+    fn same_run(&self, other: &Self) -> bool {
+        self.cwd == other.cwd && self.command == other.command
     }
 }
 
@@ -199,12 +201,14 @@ struct Receipt {
     completed: Option<([u8; 32], Value)>,
 }
 
-// The last execution of a command: the checkout it left and how to repeat it.
+// The last execution of a command: the checkout it left, how to repeat it and
+// what it reported.
 #[derive(Clone)]
 struct Execution {
     after: Option<Stamp>,
     args: Value,
     failed: bool,
+    tally: Tally,
 }
 
 impl Execution {
@@ -235,6 +239,9 @@ pub(crate) struct ProofView {
     repeated: BTreeSet<String>,
     restless: BTreeSet<String>,
     unsettled: bool,
+    // A correction asks for one result per check. Otherwise one result proves
+    // every check that needs the same command.
+    targeted: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -270,6 +277,12 @@ impl Workspace {
 }
 
 impl ProofView {
+    // Where the last execution of a command is kept.
+    fn slot(&self, suite: &Suite) -> [String; 3] {
+        let check = if self.targeted { &suite.check } else { "" };
+        [check, &suite.cwd, &suite.command].map(str::to_owned)
+    }
+
     // A correction can uncover additional skipped suites. Even when its
     // retry budget is exhausted, keep the observed obligations for resume.
     // Never persist live receipt IDs or use these rows to grant access.
@@ -281,7 +294,7 @@ impl ProofView {
 
     // Count the required checks, not individual commands. A full corrected
     // report includes earlier passes and any now-discharged obligations.
-    pub(crate) fn statistics(&self, run: &Value, step: &Value, verdict: &ReviewOutcome) -> Value {
+    pub(crate) fn statistics(&self, run: &Value, step: &Value, judgement: &Judgement) -> Value {
         let ids = review_ids(run, step);
         let mut passed = 0;
         let mut failed = 0;
@@ -295,13 +308,11 @@ impl ProofView {
                     }
                 })
             };
-            let outcome = match verdict {
+            let outcome = match &judgement.outcome {
                 ReviewOutcome::Pass => Some(true),
                 ReviewOutcome::Fix(d) | ReviewOutcome::Partial(d) => find(&d["checks"]),
-                ReviewOutcome::Correct(d) if !rows(&d["checkIds"]).iter().any(|v| v == id) => {
-                    find(&d["report"]["checks"])
-                }
-                _ => None,
+                ReviewOutcome::Correct(d) if rows(&d["checkIds"]).iter().any(|v| v == id) => None,
+                _ => find(&judgement.report["checks"]),
             };
             if self.failed(id) || outcome == Some(false) {
                 failed += 1;
@@ -524,6 +535,12 @@ impl ProofView {
                 .any(|s| s.check == check && self.current(s))
     }
 
+    /// The host saw a command fail that can speak for this check.
+    pub(super) fn saw_failure(&self, check: &str) -> bool {
+        self.failed(check)
+            || !self.targeted && !self.invalid && self.failures.iter().any(|s| self.current(s))
+    }
+
     // Older repairs did not retain per-case progress. A newly completed,
     // named suite on a different revision can establish a recovery for
     // that same check. A count, a cached pass or a missing row cannot.
@@ -585,10 +602,33 @@ impl ProofView {
             && self.receipts.iter().any(|r| {
                 (!bound || r.discharged)
                     && r.id == id
-                    && r.suite.check == check
+                    && (r.suite.check == check || !bound && !self.targeted)
                     && self.current(&r.suite)
                     && (!recovered || r.recovered)
             })
+    }
+
+    /// A complete result on the current files exists for this check.
+    pub(super) fn proven(&self, check: &str) -> bool {
+        self.receipts
+            .iter()
+            .any(|r| self.confirms(check, &r.id, false))
+    }
+
+    /// The last result of every command that ran.
+    pub(super) fn results(&self) -> impl Iterator<Item = (&str, &Tally)> {
+        self.executions
+            .iter()
+            .map(|([_, _, command], last)| (command.as_str(), &last.tally))
+    }
+
+    /// The results that keep this check open.
+    pub(super) fn open_results(&self, check: &str) -> impl Iterator<Item = &Tally> {
+        self.pending
+            .iter()
+            .filter(move |suite| suite.check == check)
+            .filter_map(|suite| self.executions.get(&self.slot(suite)))
+            .map(|last| &last.tally)
     }
 
     pub(super) fn recheck_key(
@@ -628,6 +668,16 @@ impl ProofView {
             } else {
                 "fresh-file-checks"
             }))
+    }
+}
+
+#[cfg(test)]
+impl ReviewProofs {
+    /// The results so far, as if the project now had this revision.
+    pub(super) fn view_at(&self, revision: &str) -> ProofView {
+        let mut view = self.state.lock().unwrap().clone();
+        view.primary.revision = Some(revision.into());
+        view
     }
 }
 
@@ -723,6 +773,7 @@ impl ReviewProofs {
             }
             view.pending.clone()
         });
+        view.targeted = correction.is_some();
         Self {
             cache: Default::default(),
             ids,
@@ -731,6 +782,24 @@ impl ReviewProofs {
             state: Arc::new(Mutex::new(view)),
             linked_roots: Vec::new(),
             own: OwnFiles::of(run),
+        }
+    }
+
+    /// Keep the results of this review while its reviewer answers a question
+    /// about the report. They live in memory only.
+    pub(crate) fn hold(&self, run: &Value, step: &Value) {
+        if let (Some(owner), Ok(view)) = (cache::owner(run, step), self.state.lock()) {
+            self.cache.hold(owner, view.clone());
+        }
+    }
+
+    /// Continue with the results of the review that the question is about.
+    pub(crate) fn resume(&mut self, run: &Value, step: &Value) {
+        if question::open(run, step).is_none() {
+            return;
+        }
+        if let Some(view) = cache::owner(run, step).and_then(|owner| self.cache.take(owner)) {
+            self.state = Arc::new(Mutex::new(view));
         }
     }
 
@@ -771,7 +840,7 @@ impl ReviewProofs {
         let mut commands = BTreeSet::new();
         let mut list = Vec::new();
         for receipt in view.receipts.iter().filter(|r| r.suite.cwd.is_empty()) {
-            let Some(last) = view.executions.get(&receipt.suite.key()) else {
+            let Some(last) = view.executions.get(&view.slot(&receipt.suite)) else {
                 continue;
             };
             let Some(state) = last.after.as_ref().and_then(|after| after.state.as_ref()) else {
@@ -877,7 +946,8 @@ impl ReviewProofs {
             return Ok(None);
         }
         let check = match args.get("checkId") {
-            None if self.ids.len() == 1 => self.ids[0].clone(),
+            // One result proves every check that needs this command.
+            None if self.ids.len() == 1 || !self.targeted() => self.ids[0].clone(),
             Some(Value::String(id)) if self.ids.contains(id) => id.clone(),
             _ => return Err("INVALID_INPUT"),
         };
@@ -910,7 +980,13 @@ impl ReviewProofs {
         let request = (test
             && args.get("testDatabase").is_none()
             && !crate::terminal::requests_inventory(command))
-        .then(|| Sha256::digest(json!([args, self.track_cases]).to_string()).into());
+        .then(|| {
+            let mut asked = args.clone();
+            if let Some(fields) = asked.as_object_mut() {
+                fields.shift_remove("checkId");
+            }
+            Sha256::digest(json!([asked, self.track_cases]).to_string()).into()
+        });
         Ok(Some(Target {
             check,
             cwd,
@@ -935,12 +1011,12 @@ impl ReviewProofs {
         let result = view.receipts.iter().rev().find_map(|r| {
             let (key, verification) = r.completed.as_ref()?;
             (*key == request
-                && r.suite.check == target.check
+                && (!view.targeted || r.suite.check == target.check)
                 && r.suite.cwd == target.cwd
                 && r.suite.revision == stamp.own
                 && view
                     .executions
-                    .get(&r.suite.key())
+                    .get(&view.slot(&r.suite))
                     .is_some_and(|last| last.left(&stamp.all)))
             .then(|| {
                 json!({
@@ -974,10 +1050,11 @@ impl ReviewProofs {
         Ok(())
     }
 
-    pub(crate) fn unexecuted(&self, target: Target) -> Result<()> {
+    pub(crate) fn unexecuted(&self, target: Target, code: &str) -> Result<()> {
         // target() only admits known verification commands at approved roots.
         // Never serialize a tool error, arguments or database credentials.
-        let mut result = json!({"command":target.command(),"ok":false});
+        let mut result =
+            json!({"command":target.command(),"ok":false,"timedOut":code == "TIMEOUT"});
         self.record(
             target,
             None,
@@ -1139,8 +1216,10 @@ impl ReviewProofs {
                 .pending
                 .iter()
                 .any(|s| s.same_command(&suite) && s.names.is_empty() && s.revision.is_empty());
+        let shared = !view.targeted;
+        let same = |prior: &Suite| prior.same_run(&suite) && (shared || prior.check == suite.check);
         let matches = |prior: &Suite| {
-            prior.same_command(&suite)
+            same(prior)
                 && (prior.revision.is_empty() || prior.revision == suite.revision)
                 && (prior.names.is_empty()
                     || prior.names == suite.names
@@ -1170,21 +1249,27 @@ impl ReviewProofs {
                     .any(|s| matches(s) && !s.names.is_empty()));
         // A failure that is gone after somebody saved a file says nothing about
         // this run. Whoever changed that file may have changed the test.
-        let flipped = view.executions.get(&suite.key()).is_some_and(|last| {
+        let slot = view.slot(&suite);
+        let flipped = view.executions.get(&slot).is_some_and(|last| {
             last.failed && !before.as_ref().is_some_and(|now| last.left(&now.all))
         });
         view.unsettled |= complete && flipped;
         let all = after.as_ref().map(|after| after.all.clone());
         view.executions.insert(
-            suite.key(),
+            slot,
             Execution {
                 after,
                 args: target.args,
                 failed: failed_execution,
+                tally: Tally::of(&report, executed, result["timedOut"] == true),
             },
         );
-        view.receipts.retain(|r| !r.suite.same_command(&suite));
-        view.failures.retain(|s| !s.same_command(&suite));
+        // Another check may already cite an earlier pass of this command. Keep
+        // it as long as the command still passes.
+        view.receipts
+            .retain(|r| !r.suite.same_command(&suite) && (complete || !same(&r.suite)));
+        view.failures
+            .retain(|s| !s.same_command(&suite) && (!complete || !same(s)));
         if failed_execution
             && view.failures.len() < 64
             && self.can_record_failure(&suite, &report, result, failed)
@@ -1289,7 +1374,7 @@ impl ReviewProofs {
                 .chain(view.receipts.iter().map(|r| &r.suite))
                 .chain(&view.failures)
                 .map(|s| s.cwd.clone())
-                .chain(super::verdict::declared_roots(text));
+                .chain(super::report::declared(text));
             for cwd in roots.filter(|s| !s.is_empty()) {
                 view.linked.entry(cwd).or_default();
             }

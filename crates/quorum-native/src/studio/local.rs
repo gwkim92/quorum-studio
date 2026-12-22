@@ -193,6 +193,7 @@ impl Local {
             reports.proofs = workflow::ReviewProofs::new(run, &run["steps"][index]);
             if let Some(cache) = s.review_caches.get(room) {
                 reports.proofs.cache = cache.clone();
+                reports.proofs.resume(run, &run["steps"][index]);
             }
         }
         if review_shell {

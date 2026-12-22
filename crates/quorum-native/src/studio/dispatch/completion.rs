@@ -171,6 +171,9 @@ impl Attempt<'_> {
         } else {
             None
         };
+        if let Some(report) = evidence.as_ref().and_then(review::Evidence::report) {
+            output["text"] = json!(report);
+        }
         let outcome = evidence.as_ref().and_then(review::Evidence::verdict);
         if let Some(decision) = outcome {
             output["nativeReview"] = json!(decision == "PASS");

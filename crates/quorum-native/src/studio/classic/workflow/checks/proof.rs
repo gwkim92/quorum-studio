@@ -1,0 +1,475 @@
+//! What an ended review or project check proved, in the words of the result the
+//! user reads. It explains the stored verdict. It never grants anything, and
+//! texts of agents in it are data.
+use super::tally::Tally;
+use super::*;
+use std::path::Path;
+
+#[cfg(test)]
+mod tests;
+
+const OPEN: usize = 8;
+const NOTES: usize = 5;
+const LABEL: usize = 160;
+const EVIDENCE: usize = 240;
+const DETAIL: usize = 200;
+const HIDDEN: &str = "표시할 수 없는 내용";
+
+/// One bounded line, or nothing when it could hold a credential.
+fn line(text: &str, max: usize) -> Option<String> {
+    let plain = text.replace(char::is_control, " ");
+    let flat = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() || rooms::contains_credential(&flat) {
+        return None;
+    }
+    if flat.chars().count() <= max {
+        return Some(flat);
+    }
+    let cut: String = flat.chars().take(max - 1).collect();
+    Some(cut + "…")
+}
+
+/// A few names, and how many more there are.
+fn list<'a>(names: impl IntoIterator<Item = &'a String>, shown: usize) -> String {
+    let all: Vec<_> = names.into_iter().collect();
+    let mut text = all
+        .iter()
+        .take(shown)
+        .map(|name| match name.strip_prefix('#') {
+            Some(_) => HIDDEN,
+            None => name.as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if all.len() > shown {
+        text.push_str(&format!(" 외 {}개", all.len() - shown));
+    }
+    text
+}
+
+fn item(id: &str, kind: &str, label: &str, evidence: &str, command: &str) -> Value {
+    json!({
+        "id":id, "kind":kind,
+        "label":line(label, LABEL).unwrap_or_else(|| HIDDEN.into()),
+        "evidence":line(evidence, EVIDENCE).unwrap_or_default(),
+        "command":line(command, LABEL).unwrap_or_default(),
+    })
+}
+
+// The first sentence names the defect, the whole text explains it.
+fn defect(text: &str, index: usize) -> Value {
+    let end = text
+        .char_indices()
+        .find(|(i, c)| {
+            let rest = &text[i + c.len_utf8()..];
+            *c == '\n' || ".!?".contains(*c) && rest.starts_with([' ', '\n'])
+        })
+        .map_or(text.len(), |(i, c)| i + c.len_utf8());
+    let rest = if end < text.len() { text } else { "" };
+    let id = format!("finding{}", index + 1);
+    item(&id, "defect", &text[..end], rest, "")
+}
+
+/// Name a check by what the user asked for, or else by the step that did it.
+fn named(run: &Value, id: &str, evidence: &str, command: &str) -> Value {
+    let criterion = rows(&run["requirements"])
+        .iter()
+        .find(|r| r["id"] == id && r["legacy"] != true)
+        .and_then(|r| r["criterion"].as_str());
+    if let Some(label) = criterion {
+        return item(id, "requirement", label, evidence, command);
+    }
+    let label = rows(&run["steps"])
+        .iter()
+        .find(|s| s["stepId"] == id && s["role"] == "work")
+        .and_then(|s| s["title"].as_str())
+        .filter(|title| !title.trim().is_empty());
+    item(
+        id,
+        "check",
+        label.unwrap_or("요청한 결과"),
+        evidence,
+        command,
+    )
+}
+
+/// Defects first, then what the user asked for. One defect often fails several
+/// checks with the same words, and steps that the host named itself only say
+/// something on their own.
+fn distinct(mut open: Vec<Value>) -> Vec<Value> {
+    let rank = |v: &Value| match v["kind"].as_str() {
+        Some("defect") => 0,
+        Some("requirement") => 1,
+        _ => 2,
+    };
+    open.sort_by_key(rank);
+    let mut kept: Vec<Value> = Vec::new();
+    for item in open {
+        let said = &item["evidence"];
+        let repeated = kept.iter().any(|v| {
+            v["command"] == item["command"]
+                && *said != ""
+                && (v["evidence"] == *said || v["label"] == *said)
+        });
+        let internal = item["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("repair"));
+        let redundant = internal && !kept.is_empty();
+        if !repeated && !redundant {
+            kept.push(item);
+        }
+    }
+    kept.truncate(OPEN);
+    kept
+}
+
+fn tests(command: &str, tally: &Tally) -> Value {
+    json!({"command":line(command, LABEL).unwrap_or_default(),"passed":tally.passed.unwrap_or(0),
+        "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":"host"})
+}
+
+// The result that says most: a failure before a pass, and then the largest one.
+fn main_result<'a>(
+    results: impl Iterator<Item = (&'a str, &'a Tally)>,
+) -> Option<(&'a str, &'a Tally)> {
+    results
+        .filter(|(_, tally)| tally.total() > 0)
+        .max_by_key(|(_, tally)| (tally.failed.unwrap_or(0) > 0, tally.total()))
+}
+
+struct Review<'a> {
+    room: &'a Value,
+    run: &'a Value,
+    step: &'a Value,
+    judgement: &'a Judgement,
+    proofs: &'a ProofView,
+}
+
+impl Review<'_> {
+    // Failures, and checks that nobody has confirmed.
+    fn checks(&self) -> (Vec<Value>, Vec<Value>) {
+        let unproven = match &self.judgement.outcome {
+            ReviewOutcome::Correct(detail) => rows(&detail["checkIds"]),
+            _ => &[],
+        };
+        let mut failed = Vec::new();
+        let mut missing = Vec::new();
+        for check in rows(&self.judgement.report["checks"]) {
+            let id = check["id"].as_str().unwrap_or_default();
+            let mut check = check.clone();
+            if check["status"] == "passed" {
+                if !unproven.contains(&check["id"]) && !self.proofs.missing(id) {
+                    continue;
+                }
+                check["evidence"] = json!(self.unproven(id));
+            }
+            if check["status"] == "failed" {
+                failed.push(check);
+            } else {
+                missing.push(check);
+            }
+        }
+        (failed, missing)
+    }
+
+    // The words of the reviewer do not explain why a passed check is open.
+    fn unproven(&self, id: &str) -> String {
+        let skipped = |tally: &&Tally| tally.skipped.unwrap_or(0) > 0;
+        match self.proofs.open_results(id).find(skipped) {
+            Some(tally) if !tally.skipping.is_empty() => {
+                format!("건너뛴 테스트: {}", list(&tally.skipping, 3))
+            }
+            Some(tally) => format!("건너뛴 테스트가 {}개 있습니다.", tally.skipped.unwrap_or(0)),
+            None => "통과했다는 보고는 있지만 실행 기록이 없습니다.".into(),
+        }
+    }
+
+    // Why nobody could confirm a check that takes a command.
+    fn no_command(&self) -> &'static str {
+        if !self.proofs.active {
+            return if test_permission(self.room, self.run) == Some(false) {
+                "permission_tests"
+            } else {
+                "tests_unavailable"
+            };
+        }
+        let mut cause = "report_incomplete";
+        for (_, tally) in self.proofs.results() {
+            if tally.timed_out {
+                return "timeout";
+            }
+            if tally.skipped.unwrap_or(0) > 0 {
+                cause = "check_failed";
+            } else if !tally.executed && cause == "report_incomplete" {
+                cause = "tests_unavailable";
+            }
+        }
+        cause
+    }
+
+    fn cause(
+        &self,
+        defects: bool,
+        failed: bool,
+        missing: &[Value],
+    ) -> (&'static str, &'static str) {
+        let command = |c: &Value| {
+            c["basis"] == "command" || c["recheckCommand"].is_string() || c["status"] == "passed"
+        };
+        let stats = &self.step["reviewStats"];
+        if stats["changedFiles"].is_array() {
+            ("unverified", "source_changed")
+        } else if defects {
+            ("failed", "defect")
+        } else if failed {
+            ("failed", "check_failed")
+        } else if stats["unreadable"].is_string() {
+            ("unverified", "user_action")
+        } else if self.judgement.report.is_null() {
+            ("unverified", "report_incomplete")
+        } else if missing.iter().any(command) {
+            ("unverified", self.no_command())
+        } else if self.step["browserRequired"] == true
+            && self.step["browserProof"]["status"] != "observed"
+        {
+            ("unverified", "browser_check")
+        } else {
+            ("unverified", "report_incomplete")
+        }
+    }
+
+    fn detail(&self, cause: &str, open: &[Value]) -> Option<String> {
+        let stats = &self.step["reviewStats"];
+        let text = match cause {
+            "source_changed" => {
+                let files: Vec<_> = rows(&stats["changedFiles"])
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                format!("검토하는 동안 바뀐 파일: {}", list(&files, 3))
+            }
+            "user_action" => format!(
+                "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
+                stats["unreadable"].as_str()?
+            ),
+            // A block without an open check only has the reviewer's own words.
+            "report_incomplete" if open.is_empty() => {
+                self.judgement.report["message"].as_str()?.to_owned()
+            }
+            _ => return None,
+        };
+        line(&text, DETAIL)
+    }
+
+    fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let repeated = self.proofs.repeated_for();
+        if !repeated.is_empty() {
+            notes.push(format!(
+                "검사 중 다른 파일이 바뀌어 한 번 더 실행했습니다: {}",
+                list(repeated, 3)
+            ));
+        }
+        let folders = rows(&self.step["reviewStats"]["leftOut"]);
+        if !folders.is_empty() {
+            let names: Vec<_> = folders
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            notes.push(format!(
+                "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다: {}",
+                list(&names, 3)
+            ));
+        }
+        let mut withdrawn = std::collections::BTreeSet::new();
+        for text in &self.judgement.withdrawn {
+            if withdrawn.insert(text) {
+                notes.push(format!("검토자가 다시 확인하고 철회한 지적: {text}"));
+            }
+        }
+        notes
+    }
+
+    fn prove(&self) -> Value {
+        let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
+        let notes = self.notes();
+        if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
+            return json!({"status":"verified","cause":null,"detail":null,"open":[],
+                "notes":notes,"checks":checks});
+        }
+        let (failed, missing) = self.checks();
+        let findings = rows(&self.judgement.report["findings"]);
+        let wrong = |c: &Value| c["basis"] != "command";
+        let defects = !findings.is_empty() || failed.iter().any(wrong);
+        let (status, cause) = self.cause(defects, !failed.is_empty(), &missing);
+        let mut open: Vec<_> = findings
+            .iter()
+            .enumerate()
+            .map(|(i, f)| defect(f["evidence"].as_str().unwrap_or_default(), i))
+            .collect();
+        open.extend(failed.iter().chain(&missing).map(|check| {
+            let text = |key: &str| check[key].as_str().unwrap_or_default();
+            named(
+                self.run,
+                text("id"),
+                text("evidence"),
+                text("recheckCommand"),
+            )
+        }));
+        if self.judgement.report.is_null() {
+            let ids = review_ids(self.run, self.step);
+            open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
+        } else if cause == "browser_check" {
+            let ids = requirements::browser_ids(self.run, self.step);
+            open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
+        }
+        let open = distinct(open);
+        json!({"status":status,"cause":cause,"detail":self.detail(cause, &open),"open":open,
+            "notes":notes,"checks":checks})
+    }
+}
+
+/// Store the result of the review at this step. The statistics and the browser
+/// proof of the same review are already there.
+pub(crate) fn prove_review(
+    room: &mut Value,
+    index: usize,
+    judgement: &Judgement,
+    proofs: &ProofView,
+) {
+    let run = &room["nativeRun"];
+    let proof = Review {
+        room,
+        run,
+        step: &run["steps"][index],
+        judgement,
+        proofs,
+    }
+    .prove();
+    let run = &mut room["nativeRun"];
+    run["steps"][index]["proof"] = proof;
+    combine(run);
+}
+
+/// Store the result of the project's own check, which ends a run when it fails.
+pub(crate) fn prove_project_check(run: &mut Value) {
+    combine(run);
+}
+
+/// Starting steps take the ground from earlier results: an edit from all of
+/// them, a repeated review from its own.
+pub(crate) fn outdate_proof(run: &mut Value, starting: &[usize]) {
+    let edits = starting.iter().any(|&i| run["steps"][i]["write"] == true);
+    let forget = |value: &mut Value| {
+        value
+            .as_object_mut()
+            .map(|fields| fields.shift_remove("proof"));
+    };
+    for (i, step) in run["steps"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if edits || starting.contains(&i) {
+            forget(step);
+        }
+    }
+    forget(run);
+    if !edits {
+        combine(run);
+    }
+}
+
+// The host ran this check itself, so its result needs no second opinion.
+fn project_check(run: &Value) -> Option<Value> {
+    let check = &run["verification"];
+    let status = verification_status(check).filter(|_| check["runId"] == run["id"])?;
+    let command = check["command"].as_str().unwrap_or_default();
+    let tally = Tally::stored(&check["tests"]);
+    let (state, cause) = match status {
+        "passed" => ("verified", None),
+        "failed" => ("failed", Some("check_failed")),
+        _ if check["timedOut"] == true => ("unverified", Some("timeout")),
+        _ if tally.skipped.unwrap_or(0) > 0 => ("unverified", Some("check_failed")),
+        _ => ("unverified", Some("tests_unavailable")),
+    };
+    let open = cause.map(|_| {
+        item(
+            "project-check",
+            "check",
+            "프로젝트 검사",
+            &tally.summary(),
+            command,
+        )
+    });
+    Some(
+        json!({"status":state,"cause":cause,"detail":null,"open":open.into_iter().collect::<Vec<_>>(),
+        "notes":[],"checks":(tally.total() > 0).then(|| tests(command, &tally))}),
+    )
+}
+
+// Several reviews can judge one run. The worst result counts, everything that
+// is still open stays listed.
+fn combine(run: &mut Value) {
+    let rank = |v: &Value| match v["status"].as_str() {
+        Some("failed") => 2,
+        Some("unverified") => 1,
+        _ => 0,
+    };
+    let mut parts: Vec<_> = rows(&run["steps"])
+        .iter()
+        .filter(|s| s["role"] == "review" && s["proof"].is_object())
+        .map(|s| s["proof"].clone())
+        .collect();
+    parts.extend(project_check(run));
+    let Some(worst) = parts.iter().max_by_key(|part| rank(part)) else {
+        return;
+    };
+    let mut proof = worst.clone();
+    let open = parts.iter().flat_map(|p| rows(&p["open"]).to_vec());
+    proof["open"] = json!(distinct(open.collect()));
+    let mut notes: Vec<Value> = Vec::new();
+    for note in parts.iter().flat_map(|p| rows(&p["notes"])) {
+        if let Some(text) = note.as_str().and_then(|s| line(s, LABEL)) {
+            if !notes.contains(&json!(text)) {
+                notes.push(json!(text));
+            }
+        }
+    }
+    notes.truncate(NOTES);
+    proof["notes"] = json!(notes);
+    if proof["checks"].is_null() {
+        let known = parts.iter().map(|p| &p["checks"]).find(|v| v.is_object());
+        proof["checks"] = known.cloned().unwrap_or_default();
+    }
+    run["proof"] = proof;
+}
+
+/// Whether the reviewer of this run may run tests. None means that no
+/// permission could change that, for example in a scheduled run.
+fn test_permission(room: &Value, run: &Value) -> Option<bool> {
+    let possible = run["classic"] == true
+        && run["demo"] != true
+        && room["demo"] != true
+        && run["remote"] != true
+        && run["computerUse"] != true
+        && run["transfer"] != true
+        && !run["automationId"].is_string()
+        && !run["followupId"].is_string()
+        && !run["mailId"].is_string()
+        && !run["mailCall"].is_object()
+        && !run["selectedWorktree"].is_string()
+        && room["followup"]["status"] != "started";
+    if !possible {
+        return None;
+    }
+    let project = Path::new(room["workspace"].as_str().unwrap_or_default());
+    Some(["allowTestShell", "fullAccess"].iter().any(|key| {
+        if run["write"] == true {
+            run["nativeAccess"][*key] == true
+        } else {
+            rooms::access(room, project, key)
+        }
+    }))
+}

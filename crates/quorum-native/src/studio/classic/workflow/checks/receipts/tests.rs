@@ -1,5 +1,7 @@
 use super::*;
 
+mod shared;
+
 impl From<&str> for Stamp {
     fn from(revision: &str) -> Self {
         Self::exact(revision.to_owned())
@@ -60,9 +62,7 @@ fn record(
 }
 
 fn evaluate(run: &Value, proofs: &ReviewProofs, revision: &str, report: &Value) -> ReviewOutcome {
-    let mut view = proofs.state.lock().unwrap().clone();
-    view.primary.revision = Some(revision.into());
-    verified_outcome(&report.to_string(), run, 2, &view)
+    verified_outcome(&report.to_string(), run, 2, &proofs.view_at(revision))
 }
 
 fn schedule(run: &mut Value, proofs: &ReviewProofs, report: &Value) -> ReviewProofs {
@@ -112,15 +112,17 @@ fn a_missing_requirement_receipt_rechecks_only_that_id_and_keeps_the_full_report
         evaluate(&run, &retry, "rev1", &report),
         ReviewOutcome::Pass
     ));
+    // Other words for a settled check change nothing.
     report["checks"][0]["evidence"] = json!("different");
     assert!(matches!(
         evaluate(&run, &retry, "rev1", &report),
-        ReviewOutcome::Blocked
+        ReviewOutcome::Pass
     ));
+    // Without the row that was asked for, the reviewer is asked for it.
     report["checks"].as_array_mut().unwrap().remove(1);
     assert!(matches!(
         evaluate(&run, &retry, "rev1", &report),
-        ReviewOutcome::Blocked
+        ReviewOutcome::Ask(_)
     ));
 }
 
@@ -162,21 +164,17 @@ fn recheck_preserves_only_unchanged_recovered_evidence_and_requires_a_fresh_rece
         evaluate(&run, &retry, "rev2", &report),
         ReviewOutcome::Blocked
     ));
-    for (index, field, value) in [
-        (0usize, "evidence", json!("app.rs:18")),
-        (0, "verificationId", recovered["id"].clone()),
-        (1, "verificationId", recovered["id"].clone()),
-        (1, "verificationId", json!("")),
+    for (index, field, value, settled) in [
+        (0usize, "evidence", json!("app.rs:18"), true),
+        (0, "verificationId", recovered["id"].clone(), true),
+        (1, "verificationId", recovered["id"].clone(), false),
+        (1, "verificationId", json!(""), false),
     ] {
         let mut altered = report.clone();
         altered["checks"][index][field] = value;
-        assert!(
-            matches!(
-                evaluate(&run, &retry, "rev1", &altered),
-                ReviewOutcome::Blocked
-            ),
-            "{altered}"
-        );
+        let outcome = evaluate(&run, &retry, "rev1", &altered);
+        assert_eq!(matches!(outcome, ReviewOutcome::Pass), settled, "{altered}");
+        assert!(settled || matches!(outcome, ReviewOutcome::Blocked));
     }
 }
 
@@ -475,7 +473,7 @@ fn host_results_take_precedence_over_the_same_report_in_any_language() {
 fn an_unexecuted_check_cannot_authorize_a_repair_or_be_hidden_by_an_observation() {
     let run = run();
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-    proofs.unexecuted(asked("B", TYPECHECK)).unwrap();
+    proofs.unexecuted(asked("B", TYPECHECK), "DENIED").unwrap();
     let mut report = report();
     report["checks"][1] =
         json!({"id":"B","basis":"command","status":"failed","evidence":"test refused"});
@@ -1540,7 +1538,7 @@ fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_onl
     };
     blocked(&proofs, "rev1");
     let denied = retry();
-    denied.unexecuted(target.clone()).unwrap();
+    denied.unexecuted(target.clone(), "DENIED").unwrap();
     blocked(&denied, "rev1");
     let mut invented = reply.clone();
     invented["findings"] = json!([{"scope":"review","evidence":"new unverified defect"}]);
@@ -1735,7 +1733,7 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
         let other = retry.target(&changed, root).unwrap().unwrap();
         assert!(retry.reused(&other, Some(&"rev1".into()), root).is_none());
     }
-    retry.unexecuted(target.clone()).unwrap();
+    retry.unexecuted(target.clone(), "DENIED").unwrap();
     assert!(retry.reused(&target, Some(&"rev1".into()), root).is_none());
 }
 
@@ -1784,11 +1782,11 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
         assert!(view.confirms("B", id, false));
         assert!(!view.confirms("B", id, true));
         assert_eq!(
-            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["reused"],
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass.into())["reused"],
             1
         );
         assert_eq!(
-            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass)["executed"],
+            view.statistics(&run, &run["steps"][2], &ReviewOutcome::Pass.into())["executed"],
             0
         );
     }
@@ -1802,7 +1800,7 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
     );
     let mut third = one();
     third.cache = first.cache.clone();
-    third.unexecuted(target.clone()).unwrap();
+    third.unexecuted(target.clone(), "DENIED").unwrap();
     let mut last = one();
     last.cache = first.cache.clone();
     assert!(
@@ -1854,10 +1852,10 @@ fn review_counts_include_unchanged_passes_and_missing_check_without_a_command() 
     let step = &n["steps"][2];
     let view = ProofView::default();
     let correction = ReviewOutcome::Correct(json!({"report":report(),"checkIds":["B"]}));
-    let current = view.statistics(&n, step, &correction);
+    let current = view.statistics(&n, step, &correction.into());
     assert_eq!(current["passed"], 1);
     assert_eq!(current["pending"], 1);
-    let result = view.statistics(&n, step, &ReviewOutcome::Pass);
+    let result = view.statistics(&n, step, &ReviewOutcome::Pass.into());
     assert_eq!(result["passed"], 2);
     assert_eq!(result["pending"], 0);
 }
@@ -1930,7 +1928,7 @@ fn read_recovery_preserves_real_obligations_and_never_creates_a_pass() {
     assert_eq!(failure["verification"]["complete"], false);
     assert_eq!(failure["verification"]["reason"], "SOURCE_UNREADABLE");
     let view = proofs.state.lock().unwrap().clone();
-    let stats = view.statistics(&run, &run["steps"][2], &ReviewOutcome::Blocked);
+    let stats = view.statistics(&run, &run["steps"][2], &ReviewOutcome::Blocked.into());
     assert_eq!(stats["sourceReadError"], true);
     assert_eq!(stats["failed"], 0);
     run["steps"][2]["reviewStats"] = stats;

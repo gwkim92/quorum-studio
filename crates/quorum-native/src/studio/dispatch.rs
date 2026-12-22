@@ -919,6 +919,7 @@ async fn run_waves(
                 room["nativeRun"]["baselineTests"] = json!(prior);
             }
             let run = &mut room["nativeRun"];
+            workflow::outdate_proof(run, &indices);
             run["stage"] = json!(role);
             let notes = if run["classic"] == true && run["steeringQueue"].is_array() {
                 run["handledSteering"] = run["steeringCount"].clone();
@@ -1049,6 +1050,7 @@ async fn run_waves(
                             .ok_or("INVALID_STORE")?
                             .push(row);
                         room["nativeRun"]["verification"] = result;
+                        workflow::prove_project_check(&mut room["nativeRun"]);
                         room["nativeRun"]["stage"] = json!("review");
                         Ok(())
                     })?;
@@ -2073,8 +2075,10 @@ mod tests {
             {"id":"edit","status":"failed","evidence":"app.rs:12"}
         ],"observedProgress":[{"scope":"a".repeat(64),"revision":"b".repeat(64),
             "inventory":"c".repeat(64),"failed":["d".repeat(64)],"skipped":[]}]});
-        assert!(!submit_review(&mut run, 1, &report));
-        assert_eq!(run, editing_run());
+        assert!(submit_review(&mut run, 1, &report));
+        let feedback = &run["steps"][1]["reviewFeedback"];
+        assert_eq!(feedback["checks"], report["checks"]);
+        assert!(feedback["observedProgress"].is_null());
     }
 
     #[tokio::test]

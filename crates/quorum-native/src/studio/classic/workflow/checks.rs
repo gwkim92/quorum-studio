@@ -133,17 +133,23 @@ pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
 
 mod changes;
 pub(crate) use changes::{Moved, OwnFiles, SourceWatch};
+mod proof;
+pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
+mod question;
+pub(crate) use question::{answered as question_answered, ask as ask_reviewer};
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
 pub(crate) use receipts::{ReviewCache, ReviewProofs, Stamp, Target};
+mod report;
+mod tally;
 mod verdict;
 pub(super) use verdict::has_marker;
 #[cfg(test)]
 pub(crate) use verdict::review_decision;
 pub(super) use verdict::review_ids;
+pub(crate) use verdict::{Judgement, ReviewOutcome, ReviewSpec, judge, review_prompt};
 #[cfg(test)]
-pub(crate) use verdict::review_outcome;
-pub(crate) use verdict::{ReviewOutcome, ReviewSpec, review_prompt, verified_outcome};
+pub(crate) use verdict::{review_outcome, verified_outcome};
 mod review;
 pub(crate) use review::review_diff;
 
@@ -181,7 +187,7 @@ pub(crate) fn link_repair(
     review
         .as_object_mut()
         .ok_or("INVALID_PLAN")?
-        .shift_remove("reviewCorrection");
+        .retain(|key, _| !matches!(key.as_str(), "reviewCorrection" | "reportQuestion"));
     review["status"] = json!("waiting");
     review["dependsOn"] = Value::Array(dependencies);
     Ok(())

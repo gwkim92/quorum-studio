@@ -354,7 +354,9 @@ mod tests {
         assert_eq!(steps[0]["error"], "REVIEW_BLOCKED");
         assert_eq!(steps[1]["status"], "done");
         assert_eq!(steps[2]["status"], "waiting");
-        assert_eq!(room["messages"].as_array().unwrap().len(), 2);
+        // The reviewer was asked once more for a report that can be read.
+        assert_eq!(steps[0]["reportQuestion"]["answered"], true);
+        assert_eq!(room["messages"].as_array().unwrap().len(), 3);
     }
 
     #[test]

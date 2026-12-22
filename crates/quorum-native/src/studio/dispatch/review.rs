@@ -11,6 +11,10 @@ pub(super) fn advance_live(
     outcome: workflow::ReviewOutcome,
     enabled: &[String],
 ) -> Result<bool> {
+    if let workflow::ReviewOutcome::Ask(question) = outcome {
+        workflow::ask_reviewer(run, index, question);
+        return Ok(true);
+    }
     let Some(reason) = advance_review(run, index, outcome, enabled)? else {
         return Ok(true);
     };
@@ -29,7 +33,7 @@ pub(super) fn advance_live(
 }
 
 pub(super) struct Evidence {
-    verdict: workflow::ReviewOutcome,
+    judgement: workflow::Judgement,
     proofs: workflow::ProofView,
     browser_proof: Value,
     review_stats: Value,
@@ -202,27 +206,32 @@ impl Attempt<'_> {
         } else {
             crate::browser::unavailable(run, step)
         };
-        let mut verdict = workflow::verified_outcome(result, run, index, &proofs);
-        repair_progress::bind_recovery(run, index, &mut verdict, &proofs);
+        let mut judgement = workflow::judge(result, run, index, &proofs);
+        let verdict = &mut judgement.outcome;
+        repair_progress::bind_recovery(run, index, verdict, &proofs);
         if step["browserRequired"] == true
             && browser_proof["status"] != "observed"
             && matches!(verdict, workflow::ReviewOutcome::Pass)
         {
-            verdict = workflow::ReviewOutcome::Blocked;
+            *verdict = workflow::ReviewOutcome::Blocked;
         }
         let moved = source.moved(&own, self.project).await.unwrap_or_default();
         let changed = self.changed_files(moved, &proofs)?;
         if changed.is_some() {
-            verdict = workflow::ReviewOutcome::Blocked;
+            *verdict = workflow::ReviewOutcome::Blocked;
         }
-        let mut review_stats = proofs.statistics(run, step, &verdict);
+        if matches!(verdict, workflow::ReviewOutcome::Ask(_)) {
+            reports.proofs.hold(run, step);
+        }
+        let mut review_stats = proofs.statistics(run, step, &judgement);
         if let Some(files) = changed {
             review_stats["changedFiles"] = files.into_iter().take(8).collect();
         }
         let observed = proofs.observed_progress();
 
         let samples = self.sample_baseline(reports, &proofs, &observed).await?;
-        let current = match &verdict {
+        let verdict = &mut judgement.outcome;
+        let current = match verdict {
             workflow::ReviewOutcome::Fix(detail) | workflow::ReviewOutcome::Partial(detail)
                 if detail["observedProgress"].is_array() =>
             {
@@ -245,7 +254,7 @@ impl Attempt<'_> {
         let counts = repair_progress::classify_failures(comparisons, current);
         if !counts.is_null() {
             if let workflow::ReviewOutcome::Fix(detail) | workflow::ReviewOutcome::Partial(detail) =
-                &mut verdict
+                verdict
             {
                 detail["baselineComparison"] = counts.clone();
             }
@@ -253,7 +262,7 @@ impl Attempt<'_> {
         }
 
         Ok(Evidence {
-            verdict,
+            judgement,
             proofs,
             browser_proof,
             review_stats,
@@ -264,7 +273,13 @@ impl Attempt<'_> {
 
 impl Evidence {
     pub(super) fn verdict(&self) -> Option<&'static str> {
-        self.verdict.verdict()
+        self.judgement.outcome.verdict()
+    }
+
+    /// The report as the host read it, or nothing when nobody could.
+    pub(super) fn report(&self) -> Option<String> {
+        let report = &self.judgement.report;
+        (!report.is_null()).then(|| report.to_string())
     }
 
     pub(super) fn record(
@@ -276,7 +291,7 @@ impl Evidence {
         usage: Option<&Value>,
     ) -> Result<(workflow::ReviewOutcome, workflow::ProofView)> {
         let Self {
-            verdict,
+            judgement,
             proofs,
             browser_proof,
             review_stats,
@@ -308,7 +323,8 @@ impl Evidence {
                 .ok_or("INVALID_PLAN")?
                 .extend(samples);
         }
-        live["steps"][index]["reviewAccepted"] = json!(verdict.verdict() == Some("PASS"));
+        let verdict = judgement.outcome.verdict();
+        live["steps"][index]["reviewAccepted"] = json!(verdict == Some("PASS"));
         if !impact.is_null() {
             live["steps"][index]["impact"] = impact;
         }
@@ -316,8 +332,16 @@ impl Evidence {
             live["steps"][index]["browserProof"] = browser_proof;
         }
         workflow::metrics::record(live, index, started.elapsed(), usage, &review_stats);
+        if matches!(judgement.outcome, workflow::ReviewOutcome::Ask(_)) {
+            // The results stay in memory. If the host ends before the answer,
+            // the open checks are still known.
+            proofs.preserve_unfinished(&mut live["steps"][index]);
+        } else {
+            workflow::question_answered(live, index);
+        }
+        workflow::prove_review(room, index, &judgement, &proofs);
 
-        Ok((verdict, proofs))
+        Ok((judgement.outcome, proofs))
     }
 }
 
@@ -369,7 +393,7 @@ mod tests {
         let verdict = evidence.verdict();
         let mut live = run.clone();
         live["steps"][1]["reviewStats"] = evidence.review_stats;
-        advance_live(&mut live, 1, evidence.verdict, &[]).unwrap();
+        advance_live(&mut live, 1, evidence.judgement.outcome, &[]).unwrap();
         (live["steps"][1].clone(), verdict)
     }
 

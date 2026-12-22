@@ -702,6 +702,8 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 
+    type Arrange = fn(&Path);
+
     fn run(root: &Path, args: &[&str]) {
         let result = std::process::Command::new(crate::tools::locate("git").unwrap())
             .current_dir(root)
@@ -767,7 +769,7 @@ mod tests {
 
     #[tokio::test]
     async fn describes_every_ordinary_project_layout() {
-        let layouts: [(&str, fn(&Path)); 9] = [
+        let layouts: [(&str, Arrange); 9] = [
             ("plain repository", |_| {}),
             ("untracked repository inside", |root| {
                 run(root, &["clone", "-q", "../lib", "vendor-clone"]);
@@ -972,7 +974,7 @@ mod tests {
         // A closed folder is unusual, but nothing in the project can use it.
         let closed = root.join("data");
         fs::create_dir(&closed).unwrap();
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
         let before = state(&root).await;
         assert_eq!(before.revision(), state(&root).await.revision());
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1063,7 +1065,7 @@ mod tests {
     // Git may not list these. Their files count all the same.
     #[tokio::test]
     async fn edits_show_in_a_nested_repository_that_git_may_not_list() {
-        let arrangements: [(&str, fn(&Path)); 5] = [
+        let arrangements: [(&str, Arrange); 5] = [
             ("empty .git folder", |inner| {
                 fs::remove_dir_all(inner.join(".git")).unwrap();
                 fs::create_dir(inner.join(".git")).unwrap();

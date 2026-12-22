@@ -49,12 +49,13 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Moved, OwnFiles, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp,
-    Target, hooks, link_repair, project_hooks, quality_repair, review_diff, review_prompt,
-    targeted_review, verified_outcome,
+    Judgement, Moved, OwnFiles, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch,
+    Stamp, Target, ask_reviewer, hooks, judge, link_repair, outdate_proof, project_hooks,
+    prove_project_check, prove_review, quality_repair, question_answered, review_diff,
+    review_prompt, targeted_review,
 };
 #[cfg(test)]
-pub(crate) use checks::{review_decision, review_outcome};
+pub(crate) use checks::{review_decision, review_outcome, verified_outcome};
 pub(crate) use reply::{
     RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
     task_result, valid_outcome,
