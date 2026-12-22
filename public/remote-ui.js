@@ -11,9 +11,7 @@ const providerNames = {
 // A temporary whole-app session can be ended without revoking the paired
 // device. Do not initialize tunnel, device or permission handlers in this tab.
 function createStudioController({ $, node, button, openModal, togglePanel, statusText, api }) {
-  const dialog = $('remote-dialog');
   const client = $('remote-client-section');
-  const trigger = $('open-remote');
   const error = node('p', 'form-error');
   error.setAttribute('role', 'alert');
   $('remote-local-section').hidden = true;
@@ -23,8 +21,6 @@ function createStudioController({ $, node, button, openModal, togglePanel, statu
   statusText($('remote-title'), '원격 세션');
   statusText($('remote-title').nextElementSibling, '전체 화면은 승인 후 30분 동안 사용할 수 있습니다.');
   statusText($('remote-client-device-exp'), '세션을 종료하면 기기 화면으로 돌아갑니다. 기기 연결은 유지됩니다.');
-  trigger.title = '원격 세션 확인 및 종료';
-  trigger.setAttribute('aria-label', trigger.title);
   const close = button('secondary', '원격 세션 종료', async () => {
     if (close.disabled) return;
     close.disabled = true;
@@ -61,13 +57,12 @@ function createStudioController({ $, node, button, openModal, togglePanel, statu
     }
   }
   function showRemote() {
-    openModal(dialog);
+    openModal($('remote-dialog'));
     togglePanel(null);
     return refreshRemote();
   }
-  trigger.addEventListener('click', showRemote);
+  $('open-remote').addEventListener('click', showRemote);
   refresh.addEventListener('click', refreshRemote);
-  dialog.addEventListener('close', () => (trigger.getClientRects().length ? trigger : $('toggle-rooms')).focus());
   return { refreshRemote, showRemote, isRemoteClient: () => true };
 }
 
@@ -75,9 +70,9 @@ export function createRemoteController(options) {
   if (options.studioPage) return createStudioController(options);
   const { $, node, button, openModal, togglePanel, statusText, api, runDate, copyText, getRoom } = options;
   const native = window.quorumNativeClassic === true;
+  const dialog = $('remote-dialog').closest('dialog');
   let state = null;
   let busy = false;
-  let opener = null;
   let currentPair = null;
   let pendingClearToken = false;
   let qrBlob = '';
@@ -245,18 +240,11 @@ export function createRemoteController(options) {
       clientPill.hidden = !isRemote;
       statusText(clientPill, isRemote ? `원격 · ${state?.device?.name || '연결됨'}` : '');
     }
-    if (badge) {
-      const active = Boolean(state?.enabled);
-      badge.hidden = !active;
-      badge.className = 'sidebar-badge ' + (isRemote ? 'is-remote-client' : 'is-remote-on');
-      statusText(badge, isRemote ? '원격' : active ? 'ON' : '');
-    }
-    const trigger = $('open-remote');
-    if (trigger) {
-      const label = isRemote ? '리모트 접속 · 원격 연결됨' : state?.enabled ? '리모트 접속 · 켜짐' : '리모트 접속';
-      trigger.title = label;
-      trigger.setAttribute('aria-label', label);
-    }
+    const active = Boolean(state?.enabled);
+    badge.hidden = !active;
+    statusText(badge, active ? '켜짐' : '');
+    // 켜 둔 원격 접속은 설정을 열지 않아도 보여야 합니다. 원격으로 보고 있는 화면은 제목 옆 표시가 알려 줍니다.
+    $('sidebar-remote').hidden = !active || isRemote;
 
     const localSection = $('remote-local-section');
     const clientSection = $('remote-client-section');
@@ -456,7 +444,6 @@ export function createRemoteController(options) {
         try {
           state = await api('/api/remote/enable', start);
         } catch (error) {
-          const dialog = $('remote-dialog');
           if (!native || provider !== 'cloudflared' || error.status !== 429 || !dialog.open) throw error;
           statusText($('remote-status'), 'Cloudflare에서 연결 요청을 제한했습니다(429). 30초 후 한 번 더 시도합니다. 창을 닫으면 취소됩니다.');
           const retry = await new Promise(resolve => {
@@ -621,13 +608,8 @@ export function createRemoteController(options) {
     }
   }
 
-  function showRemote(event) {
-    opener = event?.currentTarget || $('open-remote');
-    statusText($('remote-status'), '');
-    statusText($('remote-error'), '');
+  function showRemote() {
     if (native) {
-      allowQuestions.checked = false;
-      $('remote-cf-token').value = $('remote-cf-url').value = $('remote-custom-url').value = $('remote-device-label').value = '';
       clearInterval(pairTimer);
       pairTimer = setInterval(() => {
         if (currentPair && !document.hidden && $('remote-dialog').open) void refreshRemote();
@@ -638,7 +620,8 @@ export function createRemoteController(options) {
     refreshRemote(true);
   }
 
-  $('open-remote')?.addEventListener('click', showRemote);
+  $('open-remote').addEventListener('click', showRemote);
+  $('sidebar-remote').addEventListener('click', showRemote);
   $('refresh-remote')?.addEventListener('click', () => refreshRemote(true));
   $('remote-toggle-btn')?.addEventListener('click', toggleRemote);
   $('remote-create-qr')?.addEventListener('click', createQrCode);
@@ -654,15 +637,16 @@ export function createRemoteController(options) {
     if (!currentPair?.pairUrl) return;
     if (await copyText(currentPair.pairUrl)) statusText($('remote-status'), '페어링 링크를 복사했습니다.');
   });
-  $('remote-dialog')?.addEventListener('close', () => {
-    if (native) {
-      clearInterval(pairTimer);
-      $('remote-cf-token').value = '';
-      forgetPair();
-      renderQrBox();
-    }
-    const target = opener?.getClientRects().length ? opener : $('toggle-rooms');
-    target?.focus();
+  // 설정의 다른 항목을 보고 돌아와도 QR 코드와 쓰던 값이 남도록, 창을 닫을 때만 비웁니다.
+  dialog.addEventListener('close', () => {
+    statusText($('remote-status'), '');
+    statusText($('remote-error'), '');
+    if (!native) return;
+    clearInterval(pairTimer);
+    allowQuestions.checked = false;
+    for (const id of ['remote-cf-token', 'remote-cf-url', 'remote-custom-url', 'remote-device-label']) $(id).value = '';
+    forgetPair();
+    renderQrBox();
   });
 
   return {

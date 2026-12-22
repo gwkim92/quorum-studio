@@ -48,10 +48,7 @@ test('5D2: 아이콘이 붙은 조용한 버튼은 쉬는 상태 배경도 투�
   assert.ok(css.indexOf('.quiet-button.has-icon {') > css.indexOf('.quiet-button {'), '아이콘 규칙이 기본 규칙 뒤에 와서 배경을 덮는다');
 });
 
-test('5D2: 켜진 상태(알림 켜짐, 복사됨)만 강조 테두리를 보이고 기본 규칙보다 뒤에 있다', () => {
-  const notify = css.match(/\n\.notify-button\.is-active, \.notify-button\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] || '';
-  assert.match(notify, /border-color: var\(--accent-border\);/);
-  assert.ok(css.indexOf(notify) > css.indexOf('.quiet-button.has-icon {'), '알림 켜짐이 아이콘 규칙 뒤');
+test('5D2: 켜진 상태(복사됨)만 강조 테두리를 보인다', () => {
   assert.match(rule(css, '.diff-header-actions .quiet-button.copied'), /border-color: var\(--accent-border\);/);
 });
 

@@ -39,10 +39,9 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   let discovered = [];
   let editingName = '';
   let busy = false;
-  let opener = null;
   const checks = new Map();
   if (native) {
-    statusText($('mcp-dialog-title').nextElementSibling, '이 세션의 편집 작업에 사용할 공용 MCP를 여러 개 선택할 수 있습니다. 승인한 프로젝트 MCP도 함께 사용할 수 있습니다.');
+    statusText($('mcp-dialog-title').nextElementSibling, '이 세션에서 쓸 MCP를 고릅니다. /work, /team으로 요청하거나 계획을 승인한 실행에서 사용하며, 명령 없이 보낸 요청에는 연결하지 않습니다.');
     $('mcp-command').placeholder = '/Users/me/.local/bin/my-mcp';
     $('mcp-args').placeholder = '--stdio';
     for (const id of ['mcp-env', 'mcp-headers']) {
@@ -159,17 +158,8 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
 
   function updateBadge(enabledCount = servers.filter(item => item.enabled !== false).length) {
     const badge = $('mcp-sidebar-badge');
-    if (badge) {
-      badge.hidden = enabledCount <= 0;
-      badge.classList.toggle('is-mcp-on', enabledCount > 0);
-      statusText(badge, enabledCount > 0 ? String(enabledCount) : '');
-    }
-    const trigger = $('open-mcp');
-    if (trigger) {
-      const label = enabledCount > 0 ? `공용 MCP 설정 · ${enabledCount}개 활성` : '공용 MCP 설정';
-      trigger.title = label;
-      trigger.setAttribute('aria-label', label);
-    }
+    badge.hidden = enabledCount <= 0;
+    statusText(badge, enabledCount > 0 ? enabledCount + '개' : '');
   }
 
   function updateTransportFields() {
@@ -599,19 +589,14 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     if (!panel || !connectionLabel) return;
     panel.replaceChildren(...[['codex', 'Codex'], ['claude', 'Claude'], ['anti', 'Antigravity']].map(([id, name]) => {
       const label = connectionLabel(id);
-      const chip = node('span', 'tag', name + ' CLI · ' + label);
-      chip.classList.toggle('is-valid', label === '연결됨');
-      return chip;
+      return node('span', label === '연결됨' ? '' : 'is-warn', name + ' ' + label);
     }));
   }
 
-  function showMcp(event) {
+  function showMcp() {
     renderAgentState();
-    opener = event?.currentTarget instanceof HTMLElement ? event.currentTarget : document.activeElement;
     statusText($('mcp-error'), '');
     statusText($('mcp-status'), '');
-    if ($('mcp-discover-section')) $('mcp-discover-section').hidden = true;
-    resetForm();
     openModal($('mcp-dialog'));
     togglePanel(null);
     refreshMcp();
@@ -623,9 +608,10 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   $('mcp-transport')?.addEventListener('change', updateTransportFields);
   $('mcp-cancel-edit')?.addEventListener('click', resetForm);
   $('mcp-server-form')?.addEventListener('submit', submitForm);
-  $('mcp-dialog')?.addEventListener('close', () => {
-    const target = opener?.getClientRects().length ? opener : $('toggle-rooms');
-    target?.focus();
+  // 설정의 다른 항목을 보고 돌아와도 쓰던 값이 남도록, 창을 닫을 때만 양식을 비웁니다.
+  $('mcp-dialog')?.closest('dialog')?.addEventListener('close', () => {
+    $('mcp-discover-section').hidden = true;
+    resetForm();
   });
 
   updateTransportFields();

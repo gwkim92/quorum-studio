@@ -114,10 +114,10 @@ test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) �
   assert.match(narrowCss, /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '도구 이름·모델 칩은 보일 때만 이름 다음 줄에 둔다(4차 A)');
 });
 
-test('좁은 화면의 상단 바는 사용량·알림·검색·설정을 더 보기 목록으로 모으고, 스튜디오 패널 버튼은 밖에 둔다', () => {
+test('좁은 화면의 상단 바는 사용량·검색·세션 설정을 더 보기 목록으로 모으고, 스튜디오 패널 버튼은 밖에 둔다', () => {
   const more = html.slice(html.indexOf('<div id="header-more"'), html.indexOf('</div>', html.indexOf('<div id="header-more"')));
   assert.match(more, /popover/);
-  for (const id of ['open-usage', 'toggle-notify', 'open-run-search-mobile', 'open-settings']) assert.match(more, new RegExp('id="' + id + '"'));
+  for (const id of ['open-usage', 'open-run-search-mobile', 'open-settings']) assert.match(more, new RegExp('id="' + id + '"'));
   assert.doesNotMatch(more, /toggle-inspector/);
   assert.match(html, /id="header-more-trigger" popovertarget="header-more" aria-label="[^"]+"/);
   assert.match(narrowCss, /\.header-more:not\(:popover-open\) \{ display: none; \}/);
@@ -125,7 +125,7 @@ test('좁은 화면의 상단 바는 사용량·알림·검색·설정을 더 �
 });
 
 test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40px 이상이다', () => {
-  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.room-link[^)]*\.theme-opt\) \{ min-height: var\(--touch-h-sub\); \}/);
+  assert.match(narrowCss, /\.workspace :is\([^)]*\.quiet-button[^)]*\.secondary[^)]*\.question-option[^)]*\.code-copy[^)]*\), \.sidebar :is\([^)]*\.room-link[^)]*\.sidebar-foot-button\) \{ min-height: var\(--touch-h-sub\); \}/);
   assert.match(narrowCss, /\.workspace \.primary, \.new-room \{ min-height: var\(--touch-h\); \}/);
   assert.match(narrowCss, /\.workspace \.icon-button \{ width: var\(--touch-h-sub\); height: var\(--touch-h-sub\); \}/);
   assert.match(narrowCss, /\.primary\.send \{ width: var\(--touch-h\); height: var\(--touch-h\);/);
@@ -181,10 +181,9 @@ test('작업 계획은 대화 흐름 안(#inline-plan)에 바로 펼치고, 화�
   assert.match(app, /scrollIntoView\(\{ behavior: 'smooth', block: 'end' \}\)/, '상단 배너 버튼은 인라인 계획으로 이동한다');
 });
 
-test('사이드바 하단 도구 배지는 절대 위치로 아이콘을 덮지 않고 인라인 배지로 배치하며 CSP를 지킨다', () => {
-  const dockBadgeRule = rule(css, '.sidebar-utility-dock .sidebar-badge');
-  assert.doesNotMatch(dockBadgeRule, /position:\s*absolute;/);
-  assert.match(css, /\.sidebar-utility-dock \.sidebar-settings:has\(\.sidebar-badge:not\(\[hidden\]\)\) \.settings-icon \{[\s\S]*display:\s*none;/);
+test('설정 목록의 상태 글(켜짐, n개, 확인 필요)은 항목 이름을 덮지 않고 오른쪽 끝에 놓이며 CSP를 지킨다', () => {
+  assert.match(rule(css, '.settings-nav-item'), /display: flex;[^}]*justify-content: space-between;/);
+  assert.doesNotMatch(rule(css, '.settings-nav-note'), /position:\s*absolute;/);
   for (const file of ['../public/mcp-ui.js', '../public/remote-ui.js', '../public/storage-ui.js', '../public/app.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /innerHTML|\.style\./, `${file} must satisfy strict CSP (no innerHTML or .style.)`);

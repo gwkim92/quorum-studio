@@ -39,7 +39,7 @@ import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
-import { createSidebarController } from './sidebar-ui.js';
+import { createSettingsHub, createSidebarController } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
@@ -49,7 +49,7 @@ import {
   taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
-  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, renderReviewProgress, ringBellButton,
+  attachInlineTitleEdit, createStatusIcon, renderGenerationRail, renderReviewProgress,
 } from './uistacks-ui.js';
 
 const $ = id => document.getElementById(id);
@@ -57,6 +57,8 @@ const $ = id => document.getElementById(id);
 if (!studioPage) createLocalAuthGate();
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
 const narrowScreen = matchMedia('(max-width: 620px)');
+// 손가락으로 쓰는 화면에서는 입력창에 초점을 옮기면 자판이 올라와 화면을 가립니다.
+const touchScreen = matchMedia('(pointer: coarse)');
 const fieldSizing = CSS.supports('field-sizing', 'content');
 
 // 입력란 높이: CSS field-sizing으로 1~8줄 사이에서 내용에 맞춥니다. 지원하지 않는 브라우저에서는 rows 속성으로 맞춥니다.
@@ -287,9 +289,26 @@ function svgIcon(kind) {
 
 function openModal(dialog) {
   if (!dialog || dialog.open) return;
+  if (dialog.getAttribute('role') === 'tabpanel') {
+    settingsHub.show(dialog);
+    return;
+  }
+  const opener = document.activeElement;
   dialog.showModal();
   if (!dialog.querySelector('[autofocus]')) dialog.focus({ preventScroll: true });
+  dialog.addEventListener('close', () => returnFocus(opener), { once: true });
 }
+
+// 창을 닫으면 브라우저가 연 단추로 초점을 돌려줍니다. 그 단추가 이미 닫힌 목록 안에 있었으면 목록을 여는 단추로,
+// 그것도 화면에 없으면 입력창으로 보냅니다. 초점이 문서 맨 앞으로 떨어지면 처음부터 다시 옮겨 와야 합니다.
+function returnFocus(opener) {
+  if (document.activeElement !== document.body) return;
+  const list = opener?.closest('[popover]');
+  const trigger = list && document.querySelector(`[popovertarget="${list.id}"]`);
+  if (trigger?.getClientRects().length) trigger.focus();
+  else if (!touchScreen.matches) focusDraft();
+}
+const settingsHub = createSettingsHub($('app-settings'), openModal);
 
 function button(klass, text, action) {
   const item = node('button', klass, text);
@@ -726,22 +745,31 @@ function placeTelemetry() {
 placeTelemetry();
 narrowScreen.addEventListener('change', placeTelemetry);
 
+// 설치하지 않은 에이전트는 문제가 아닙니다. 쓰려고 설치했는데 로그인이 풀렸거나 실행되지 않을 때만 알립니다.
+const engineBroken = link => Boolean(link?.installed && (link.loggedIn === false || link.connectionIssue));
+const engineReady = link => Boolean(link?.installed && link.loggedIn === true && !link.connectionIssue);
+
+function engineNotice() {
+  const broken = agentIds.filter(id => engineBroken(byId(links, id)));
+  if (broken.length > 1) return `에이전트 ${broken.length}개 확인 필요`;
+  if (broken.length) return people[broken[0]].name + ' ' + connectionLabel(broken[0]);
+  if (links.length && !checking && !agentIds.some(id => engineReady(byId(links, id)))) return '에이전트 연결 필요';
+  const soon = earliestBillingAlert();
+  return soon ? `${soon.agentName} ${t('billing.ddayBanner', { days: soon.daysLeft })}` : '';
+}
+
 function renderEngineStrip() {
   for (const pill of document.querySelectorAll('#engine-dots .engine-pill')) {
-    const id = pill.dataset.engine;
-    const link = byId(links, id);
-    pill.classList.toggle('is-ok', Boolean(link?.installed && link.loggedIn === true && !link.connectionIssue));
-    pill.classList.toggle('is-warn', Boolean(link && (!link.installed || link.loggedIn === false || link.connectionIssue)));
-    pill.title = `${people[id].product} · ${connectionLabel(id)}`;
+    const link = byId(links, pill.dataset.engine);
+    pill.classList.toggle('is-ok', engineReady(link));
+    pill.classList.toggle('is-warn', engineBroken(link));
   }
-  const enginesBtn = $('sidebar-engines');
-  if (enginesBtn) {
-    const soon = earliestBillingAlert();
-    enginesBtn.classList.toggle('is-billing-soon', Boolean(soon));
-    enginesBtn.title = soon
-      ? `${t('sidebar.enginesAria')} · ${soon.agentName} ${t('billing.ddayBanner', { days: soon.daysLeft })}`
-      : t('sidebar.enginesAria');
-  }
+  const notice = engineNotice();
+  const label = [notice || t('sidebar.engines'), ...agentIds.map(id => people[id].name + ' ' + connectionLabel(id))].join(' · ');
+  $('sidebar-engines').classList.toggle('is-warn', Boolean(notice));
+  $('sidebar-engines').setAttribute('aria-label', label);
+  $('sidebar-engines').title = label;
+  statusText($('sidebar-engines-text'), notice || t('sidebar.engines'));
   renderCreateCoordinatorHealth();
 }
 
@@ -4720,7 +4748,6 @@ function connectRoom(id) {
     const wasRunning = Boolean(room?.run);
     maybeNotify(room, nextRoom, notifyEnabled, {
       onToast: toast => {
-        ringBellButton($('toggle-notify'));
         // 보고 있는 방의 승인 카드는 입력창 바로 위에 뜨므로 같은 내용의 화면 알림은 띄우지 않습니다(입력창 버튼을 가리지 않게).
         // 창이 가려져 있으면 데스크톱 알림이 대신 알리고, 돌아왔을 때 카드가 남아 있으면 화면 알림을 거둡니다.
         if (toast.kind === 'approval' && document.visibilityState === 'visible') return;
@@ -4735,7 +4762,7 @@ function connectRoom(id) {
         });
       },
     });
-    if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial'].includes(nextRoom.run?.status)) {
+    if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial', 'blocked', 'error'].includes(nextRoom.run?.status)) {
       soundUi?.playCompletion?.();
     } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
       soundUi?.playAttention?.();
@@ -5732,7 +5759,7 @@ const searchUi = createSearchController({
         label: '완료 · 승인 대기 알림음 켜기/끄기',
         hint: soundUi.isEnabled() ? '현재: 켬' : '현재: 끔',
         keywords: 'sound chime audio mute 알림음 소리',
-        run: () => { soundUi.toggle(); renderComposer(); },
+        run: () => { soundUi.toggle(); renderNotifySwitches(); },
       },
       {
         label: '화면 테마 전환 (시스템 · 라이트 · 다크)',
@@ -6177,24 +6204,6 @@ document.addEventListener('keydown', event => {
   }
 });
 
-document.querySelectorAll('[data-hub-target]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const target = btn.dataset.hubTarget;
-    const currentDialog = btn.closest('dialog');
-    const dialogMap = {
-      connection: ['connection-dialog', () => showUsage()],
-      mcp: ['mcp-dialog', () => $('open-mcp')?.click()],
-      remote: ['remote-dialog', () => $('open-remote')?.click()],
-      storage: ['storage-dialog', () => $('open-storage')?.click()],
-    };
-    const entry = dialogMap[target];
-    if (!entry) return;
-    if (currentDialog?.id === entry[0]) return;
-    currentDialog?.close();
-    entry[1]();
-  });
-});
-
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
 $('open-create').onclick = () => {
   const activeProject = room && !room.demo ? collectProjects().find(p => p.workspace === room.workspace) : null;
@@ -6212,9 +6221,8 @@ function showUsage() {
   renderConnections();
   resumeLoginPolling();
 }
-if ($('open-connections')) $('open-connections').onclick = showUsage;
-$('sidebar-engines').onclick = showUsage;
-$('open-usage').onclick = showUsage;
+for (const id of ['settings-tab-connections', 'sidebar-engines', 'open-usage']) $(id).onclick = showUsage;
+$('open-app-settings').onclick = () => $('app-settings').querySelector('[role="tab"][aria-selected="true"]').click();
 if ($('open-decisions')) $('open-decisions').onclick = () => quorumUi.openDecisionLedger(room);
 if ($('open-reputation')) $('open-reputation').onclick = () => quorumUi.openReputationDialog();
 $('refresh-connections').onclick = () => refreshConnections(true, true);
@@ -6378,18 +6386,7 @@ $('delete-room').onclick = async () => {
   }
 };
 
-if (window.quorumNativeClassic) {
-  for (const [id, label] of [
-    ['team-full-access', '전체 권한 모드 (Claude Code·Codex)'],
-    ['settings-full-access', '전체 권한 모드 (Claude Code·Codex)'],
-    ['settings-allow-shell', '에이전트의 빌드·테스트와 미리보기 서버 실행 허용'],
-    ['settings-auto-resume-limit', '한도가 회복되면 대기 중이거나 중단된 작업 자동으로 이어가기'],
-  ]) {
-    const control = $(id);
-    if (control) control.closest('label').replaceChildren(control, ' ' + label);
-  }
-  statusText(document.querySelector('.settings-full-access-hint'), nativeFullHint);
-}
+if (window.quorumNativeClassic) statusText($('settings-full-access-hint'), nativeFullHint);
 
 let settingsPayload;
 
@@ -6775,19 +6772,14 @@ async function resetSession({ agent, taskId }) {
   }
 }
 
-function renderNotifyButton() {
-  const buttonEl = $('toggle-notify');
-  if (!buttonEl) return;
-  const hasDesktop = typeof Notification === 'function';
-  buttonEl.hidden = false;
-  const active = nativeNotificationsOn || (hasDesktop ? (notifyEnabled && Notification.permission === 'granted') : notifyEnabled);
-  buttonEl.setAttribute('aria-pressed', String(active));
-  buttonEl.classList.toggle('is-active', active);
-  // 아이콘(svg)은 그대로 두고 글자 칸만 바꿉니다. 621px 이상 상단 바에서는 글자가 숨으므로 이름은 aria-label과 title로 보입니다(5차 보정 B).
-  const label = active ? '알림 켬' : '알림';
-  statusText(buttonEl.querySelector('.quiet-label') || buttonEl, label);
-  buttonEl.setAttribute('aria-label', label);
-  buttonEl.title = label;
+function renderNotifySwitches() {
+  const desktop = typeof Notification === 'function' ? Notification.permission : 'unsupported';
+  const active = nativeNotificationsOn || (notifyEnabled && desktop !== 'default' && desktop !== 'denied');
+  $('toggle-notify').setAttribute('aria-checked', String(active));
+  $('toggle-sound').setAttribute('aria-checked', String(soundUi.isEnabled()));
+  statusText($('notify-hint'), desktop === 'denied' && !active
+    ? '브라우저가 이 화면의 알림을 막고 있습니다. 브라우저 설정에서 알림을 허용한 뒤 다시 켜세요.'
+    : '실행이 끝나거나 승인·답변이 필요할 때 데스크톱 알림을 보냅니다.');
 }
 
 function selectLocaleChoice(choice, { syncServer = true } = {}) {
@@ -6824,7 +6816,7 @@ for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
 function showNotificationChoice(result, revision) {
   if (!window.quorumNativeClassic || notifyRevision !== revision) return;
   nativeNotificationsOn = Boolean(result.supported && result.osNotify && result.nativeNotifyConsent);
-  renderNotifyButton();
+  renderNotifySwitches();
 }
 
 // Only an explicit click can opt a native installation into macOS alerts.
@@ -6844,28 +6836,32 @@ $('toggle-notify').onclick = async () => {
   if (nativeNotificationsOn || !hasDesktop) {
     notifyEnabled = !nativeNotificationsOn && !notifyEnabled;
     try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
-    renderNotifyButton();
+    renderNotifySwitches();
     saveNotificationChoice();
     return;
   }
   if (Notification.permission === 'denied') {
-    composerError = '브라우저 설정에서 알림 권한이 차단되어 있습니다.';
-    renderComposer();
+    renderNotifySwitches();
     return;
   }
   const active = notifyEnabled && Notification.permission === 'granted';
   if (active) {
     notifyEnabled = false;
     try { localStorage.setItem(notifyKey, 'off'); } catch {}
-    renderNotifyButton();
+    renderNotifySwitches();
     saveNotificationChoice();
     return;
   }
   const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
   notifyEnabled = permission === 'granted';
   try { localStorage.setItem(notifyKey, notifyEnabled ? 'on' : 'off'); } catch {}
-  renderNotifyButton();
+  renderNotifySwitches();
   saveNotificationChoice();
+};
+
+$('toggle-sound').onclick = () => {
+  soundUi.toggle();
+  renderNotifySwitches();
 };
 
 $('reset-task-session').onclick = () => resetSession({ taskId: sessionTaskId });
@@ -6992,7 +6988,7 @@ $('header-more').addEventListener('click', event => {
   if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();
 });
 
-renderNotifyButton();
+renderNotifySwitches();
 refreshConnections();
 refreshBilling();
 fetchReputation();

@@ -1,6 +1,6 @@
 // Each tab displays one project at a time. Project the visible room data into
 // the same sidebar, inbox and command palette used by the regular client.
-import { createSidebarController, projectIcons } from './sidebar-ui.js';
+import { createSettingsHub, createSidebarController, projectIcons } from './sidebar-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createSearchController } from './search-ui.js';
 import { foldQuery, highlightParts, snippetAround } from './markdown-text.js';
@@ -117,13 +117,22 @@ export function mountNavigation({
   });
   $('open-create').onclick = openCreate;
   $('sidebar-engines').onclick = connect;
-  $('open-mcp').onclick = inspect;
-  $('open-remote').onclick = sharing;
-  $('open-storage').onclick = backup;
   $('sidebar-engines').title = '에이전트 계정 연결';
   $('sidebar-engines').setAttribute('aria-label', '에이전트 계정 연결');
-  $('open-mcp').title = 'MCP 및 Git';
-  $('open-mcp').setAttribute('aria-label', 'MCP 및 Git');
+  // Accounts, tools, sharing and backups have their own dialogs in this client,
+  // so those entries of the settings list hand over instead of changing the pane.
+  const settings = $('app-settings');
+  for (const [id, open] of [['settings-tab-connections', connect], ['open-mcp', inspect], ['open-remote', sharing], ['open-storage', backup]]) {
+    $(id).addEventListener('click', event => {
+      event.stopImmediatePropagation();
+      settings.close();
+      open();
+    });
+  }
+  $('settings-tab-notify').hidden = $('open-run-metrics').hidden = true;
+  $('locale-switcher').parentElement.hidden = true;
+  const hub = createSettingsHub(settings, dialog => dialog.showModal());
+  $('open-app-settings').onclick = () => hub.show($('display-settings'));
 
   function save(change) {
     savePreferences(change).catch(error => {

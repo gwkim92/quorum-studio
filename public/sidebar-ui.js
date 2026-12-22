@@ -43,6 +43,53 @@ export function projectIcons(hasWorkspace) {
   return [chevron, folderIcon];
 }
 
+// 방향키와 Home·End로 목록 안의 초점을 옮깁니다. 숨긴 항목은 건너뛰고 끝에서 처음으로 돕니다.
+export function moveFocus(event, items) {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+  if (!step && event.key !== 'Home' && event.key !== 'End') return;
+  const list = items.filter(item => !item.hidden);
+  const at = list.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1 : (at + step + list.length) % list.length;
+  event.preventDefault();
+  list[next]?.focus();
+}
+
+// 설정 창 하나에 왼쪽 목록(탭)과 오른쪽 묶음을 둡니다. 묶음은 예전에 따로 열던 창처럼 open과 close()를 갖고,
+// 다른 항목으로 바꾸거나 창을 닫아 보이지 않게 될 때 close 이벤트를 보냅니다.
+export function createSettingsHub(dialog, openModal) {
+  const tabs = [...dialog.querySelectorAll('[role="tab"]')];
+  const panes = tabs.map(tab => dialog.querySelector('#' + tab.getAttribute('aria-controls')));
+  const current = () => panes.find(pane => !pane.hidden);
+  const announceClose = pane => pane.dispatchEvent(new Event('close'));
+
+  function show(pane = current()) {
+    const before = current();
+    panes.forEach((item, index) => {
+      item.hidden = item !== pane;
+      tabs[index].setAttribute('aria-selected', String(item === pane));
+      tabs[index].tabIndex = item === pane ? 0 : -1;
+    });
+    const tab = tabs[panes.indexOf(pane)];
+    if (dialog.open) {
+      if (before !== pane) announceClose(before);
+    } else {
+      openModal(dialog);
+      tab.focus();
+    }
+    // 좁은 화면의 목록은 옆으로 굴러가므로, 고른 항목을 가운데로 데려옵니다.
+    tab.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }
+
+  panes.forEach((pane, index) => {
+    Object.defineProperty(pane, 'open', { get: () => dialog.open && !pane.hidden });
+    pane.close = () => dialog.close();
+    tabs[index].addEventListener('click', () => show(pane));
+  });
+  dialog.querySelector('[role="tablist"]').addEventListener('keydown', event => moveFocus(event, tabs));
+  dialog.addEventListener('close', () => announceClose(current()));
+  return { show };
+}
+
 export function createSidebarController({
   $,
   node,

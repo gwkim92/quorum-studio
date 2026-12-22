@@ -125,7 +125,6 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
     const body = userAction ? `${next.name}: 직접 해 주실 일이 있습니다.` : `${next.name}: ${target || '도구'} 승인을 기다리고 있습니다.`;
     sendDesktopNotification(title, body, notifyEnabled);
     onToast?.({ kind: 'approval', title, body, roomId: next.id, persistent: true });
-    if (notifyEnabled) playNotifyChime('approval');
     return;
   }
   const wasRunning = ['running', 'stopping'].includes(previous.run?.status);
@@ -146,7 +145,6 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
     sendDesktopNotification(title, body, notifyEnabled);
     // 앱 안 알림은 이미 Quorum 화면 안이므로 제목에 앱 이름을 붙이지 않고 세션 이름만 씁니다(데스크톱 알림은 그대로).
     onToast?.({ kind, title: next.name || title, body, roomId: next.id, held: held.length });
-    if (notifyEnabled) playNotifyChime(kind);
     return;
   }
   if (next.run?.awaitingReply && !previous.run?.awaitingReply) {
@@ -154,6 +152,5 @@ export function maybeNotify(previous, next, notifyEnabled, { onToast } = {}) {
     const body = '진행자가 사용자 답변을 기다리고 있습니다.';
     sendDesktopNotification(title, body, notifyEnabled);
     onToast?.({ kind: 'question', title, body, roomId: next.id });
-    if (notifyEnabled) playNotifyChime('question');
   }
 }

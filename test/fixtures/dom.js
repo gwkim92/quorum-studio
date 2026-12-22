@@ -47,6 +47,7 @@ class FakeElement {
     this.title = '';
     this.hidden = false;
     this.disabled = false;
+    if (tag === 'dialog' || tag === 'details') this.open = false;
     this.dataset = new Proxy({}, {
       set: (target, key, value) => { target[key] = String(value); this.attributes.set('data-' + key.replace(/[A-Z]/gu, c => '-' + c.toLowerCase()), String(value)); return true; },
       deleteProperty: (target, key) => { delete target[key]; this.attributes.delete('data-' + key.replace(/[A-Z]/gu, c => '-' + c.toLowerCase())); return true; },
@@ -84,14 +85,18 @@ class FakeElement {
   addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
   dispatch(type, event = {}) {
     const full = { type, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...event };
-    for (let item = this; item && !full.stopped; item = item.parentElement) {
+    // 브라우저의 close는 부모로 올라가지 않습니다.
+    for (let item = this; item && !full.stopped; item = type === 'close' ? null : item.parentElement) {
       full.currentTarget = item;
       for (const listener of item.listeners[type] || []) listener(full);
       item['on' + type]?.(full);
     }
     return full;
   }
+  dispatchEvent(event) { return this.dispatch(event.type); }
   click() { if (!this.disabled) this.dispatch('click'); }
+  showModal() { this.open = true; }
+  close() { if (!this.open) return; this.open = false; this.dispatch('close'); }
   focus() { if (!this.disabled && !this.hidden) this.ownerDocument.activeElement = this; }
   getClientRects() { return this.isConnected && !this.closest('[hidden]') ? [{}] : []; }
   scrollIntoView() {}

@@ -448,10 +448,10 @@ test('좁은 화면(620px 이하)에서 폴더 붙이기 확인 단계를 포함
   const start = css.indexOf('@media (max-width: 620px)');
   assert.notEqual(start, -1);
   const narrow = css.slice(start, css.indexOf('\n}\n', start));
-  assert.match(narrow, /#settings-dialog \.dialog-actions button \{ min-height: 44px; \}/);
+  assert.match(narrow, /dialog \.primary, \.dialog-actions > button \{ min-height: var\(--touch-h\); \}/, '모든 창의 단추 줄이 같은 규칙을 쓴다');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /<dialog id="settings-dialog"[\s\S]*id="settings-attach-confirm"[\s\S]*<div class="dialog-actions">[\s\S]*id="settings-attach-save"[\s\S]*<\/dialog>/,
     '확인 단계의 버튼은 설정 창의 dialog-actions 안에 있다');
   const wide = css.slice(0, css.indexOf('/* Responsive Breakpoints */'));
-  assert.doesNotMatch(wide, /#settings-dialog \.dialog-actions button/, '넓은 화면에는 따로 키우지 않는다');
+  assert.doesNotMatch(wide, /\.dialog-actions > button \{/, '넓은 화면에는 따로 키우지 않는다');
 });

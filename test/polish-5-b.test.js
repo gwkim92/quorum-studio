@@ -35,8 +35,8 @@ const lightToken = name => {
   return match[1].trim();
 };
 
-test('5B: 사용량·알림·설정은 아이콘이 붙은 조용한 버튼이고 이름은 aria-label로 남는다', () => {
-  for (const [id, label] of [['open-usage', '사용량'], ['toggle-notify', '알림'], ['open-settings', '설정']]) {
+test('5B: 사용량·세션 설정은 아이콘이 붙은 조용한 버튼이고 이름은 aria-label로 남는다', () => {
+  for (const [id, label] of [['open-usage', '사용량'], ['open-settings', '세션 설정']]) {
     const tag = buttonTag(id);
     assert.match(tag, /class="quiet-button has-icon[ "]/, id + ': .quiet-button.has-icon');
     assert.match(tag, new RegExp('aria-label="' + label + '" title="' + label + '"'), id + ': aria-label과 title(5차 보정: 621px 이상은 아이콘만)');
@@ -48,17 +48,15 @@ test('5B: 사용량·알림·설정은 아이콘이 붙은 조용한 버튼이�
   }
 });
 
-test('5B: 알림 버튼은 켜고 끌 때 아이콘을 지우지 않고 글자 칸과 aria-label만 바꾼다', () => {
-  const at = app.indexOf('function renderNotifyButton()');
+test('5B: 알림 스위치는 켜고 끌 때 이름을 바꾸지 않고 aria-checked만 바꾸며, 막혀 있으면 까닭을 바로 아래에 쓴다', () => {
+  const at = app.indexOf('function renderNotifySwitches()');
   const body = app.slice(at, app.indexOf('\n}\n', at));
-  assert.doesNotMatch(body, /statusText\(buttonEl, /, '버튼 전체 글자를 덮어쓰면 아이콘이 사라진다');
-  assert.match(body, /querySelector\('\.quiet-label'\)/);
-  assert.match(body, /setAttribute\('aria-label', label\)/);
-  assert.match(body, /buttonEl\.title = label;/, '마우스를 올리면 보이는 이름도 같은 글자');
-  assert.match(body, /setAttribute\('aria-pressed', String\(active\)\)/, '켜진 상태는 aria-pressed');
-  assert.match(body, /classList\.toggle\('is-active', active\)/, '켜진 상태는 .is-active(강조색)');
-  const active = css.match(/\n\.notify-button\.is-active, \.notify-button\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] || '';
-  assert.match(active, /color: var\(--accent-ink\)/, '켜진 상태는 마우스를 올려도 강조색');
+  for (const id of ['toggle-notify', 'toggle-sound']) {
+    assert.match(buttonTag(id), /role="switch" aria-checked="false" aria-describedby="[\w-]+-hint"/);
+    assert.match(body, new RegExp(`\\$\\('${id}'\\)\\.setAttribute\\('aria-checked'`));
+  }
+  assert.doesNotMatch(body, /textContent|innerText|aria-label/, '이름은 그대로 두고 상태만 바꾼다');
+  assert.match(body, /statusText\(\$\('notify-hint'\), desktop === 'denied'/, '브라우저가 막은 까닭은 스위치 바로 아래에 보인다');
 });
 
 test('5B: 상단 바 안에서만 아이콘·글자를 한 줄에 맞추고, 621px 이상에서는 아이콘만 보인다', () => {
@@ -84,15 +82,14 @@ test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마
   assert.match(app, /새로고침하세요\.';\n  \$\('workspace-detail'\)\.classList\.remove\('is-path'\)/, '오류 문장으로 바꿀 때 폴더 표시를 끈다');
 });
 
-test('5B: 연결 · 사용량 창은 창 → 에이전트 묶음 두 겹만 테두리 상자다', () => {
-  assert.match(rule(css, '.connection-row'), /border: 1px solid var\(--line\)/, '묶음은 테두리 상자');
+test('5B: 에이전트와 사용량에는 테두리 상자가 없고 에이전트 사이에만 구분선을 둔다', () => {
+  assert.match(rule(css, '.connection-row'), /border-top: 1px solid var\(--line\)/, '에이전트 사이의 구분선');
   const fourSides = /(^|[;{\s])border: (?!0)[^;]*solid/;
-  for (const selector of ['.account-box', '.quota', '.account-item', '.account-form', '.account-confirm']) {
+  for (const selector of ['.connection-row', '.account-box', '.quota', '.account-item', '.account-form', '.account-confirm', '.billing-box']) {
     assert.doesNotMatch(rule(css, selector), fourSides, selector + ': 네 변 테두리 없음');
   }
   assert.match(rule(css, '.connection-row code'), /border: 0;/, '명령 칸은 배경만');
 
-  assert.match(rule(css, '.quota + .quota'), /border-left: 1px solid var\(--line\)/, '사용량 두 칸은 세로 구분선');
   assert.match(rule(css, '.quota-reset'), /font-size: var\(--text-min\)/, '갱신 시각도 12px 이상');
 });
 
@@ -107,7 +104,7 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
   assert.doesNotMatch(css, /\.account-actions \.secondary, \.account-form-actions button, \.account-add \{ min-height: 30px/, '공용 값에 없는 30px 덮어쓰기 없음');
   assert.match(rule(css, '.account-box .quiet-button'), /min-height: var\(--control-h\)/);
   assert.match(block(css, '@media (max-width: 620px) {\n  .account-box'), /\.account-box :is\(\.quiet-button, \.secondary, \.primary\) \{ min-height: var\(--touch-h-sub\)/);
-  assert.match(css, /#connection-dialog \.dialog-header \.secondary \{ min-height: var\(--touch-h-sub\); \}/, '620px 이하 창 머리의 새로고침은 닫기와 같은 40px');
+  assert.match(css, /\n  dialog :is\(\.icon-button, \.quiet-button, \.secondary, summary, \.checkbox-field\) \{ min-height: var\(--touch-h-sub\); \}/, '620px 이하에서는 새로고침도 닫기와 같은 40px');
   assert.doesNotMatch(rule(css, '.account-confirm'), /line-height/, '확인 상자의 줄 간격이 버튼 높이를 바꾸지 않는다');
 });
 
@@ -157,16 +154,15 @@ test('5B2: 사용량 막대는 기본 모양을 지우고 6px 바탕 위에 채�
   assert.ok(contrast(hex(lightToken('accent-ink')), track) >= 3, contrast(hex(lightToken('accent-ink')), track).toFixed(2));
 });
 
-test('5B2: 에이전트 묶음 안 가로 구분선은 계정과 사용량 사이 한 줄뿐이다', () => {
-  const lines = ['.account-box', '.account-item', '.account-manage > .account-form', '.account-form'].filter(sel => /border-(top|bottom): 1px solid/.test(rule(css, sel)));
-  assert.deepEqual(lines, [], '계정·계정 목록·추가 양식은 여백으로 나눈다');
-  assert.match(rule(css, '.quota-panels'), /margin-top: 16px; padding-top: 14px; border-top: 1px solid var\(--line\)/, '남는 한 줄');
-  assert.match(rule(css, '.account-box'), /margin-top: 16px;/);
+test('5B2: 에이전트 한 명의 계정·사용량·결제일은 구분선 없이 여백으로 나눈다', () => {
+  const lines = ['.account-box', '.quota-panels', '.billing-box', '.account-item', '.account-manage > .account-form', '.account-form'].filter(sel => /border-(top|bottom): 1px solid/.test(rule(css, sel)));
+  assert.deepEqual(lines, []);
 });
 
 test('5B2: 창 링크는 한 가지 모양이고, 계정 안내 문장은 상자가 아니며 마우스 초점 테두리가 남지 않는다', () => {
   assert.match(app, /node\('a', 'connection-link', person\.product \+ ' 설치 안내'\)/);
-  assert.match(rule(css, '.connection-link'), /color: var\(--accent-ink\);[^}]*text-decoration: underline/);
+  assert.match(css, /\na:where\([^)]*\)\) \{ color: inherit; text-decoration: underline;/, '링크는 글자색에 밑줄이다. 초록은 진행과 완료에만 쓴다');
+  assert.doesNotMatch(rule(css, '.connection-link'), /color/);
   const message = rule(css, '.account-message');
   assert.match(message, /border-left: 2px solid var\(--accent\)/, '왼쪽 2px 강조 막대');
   assert.doesNotMatch(message, /(^|[;{\s])border: /, '네 변 테두리 없음');
@@ -177,17 +173,14 @@ test('5B2: 창 링크는 한 가지 모양이고, 계정 안내 문장은 상자
 });
 
 test('5B2: 창 본문만 내려가고 머리(제목·닫기)는 남으며, 안내 문장은 단어 가운데서 끊기지 않는다', () => {
-  assert.match(css, /#connection-dialog\[open\] \{ display: flex; flex-direction: column; \}/);
-  assert.match(css, /#connection-dialog \.dialog-header \{ flex: none; \}/);
-  assert.match(rule(css, '#connection-dialog .dialog-content'), /min-height: 0; overflow: auto;[^}]*word-break: keep-all/);
+  assert.match(css, /\ndialog\[open\]:has\(> \.dialog-header\) \{ display: flex; flex-direction: column; \}/, '창마다 따로 적지 않고 틀 하나가 맡는다');
+  assert.match(rule(css, '.dialog-header'), /flex: none;/);
+  for (const selector of ['.dialog-content', '.settings-pane']) assert.match(rule(css, selector), /min-height: 0;[^}]*overflow: auto;[^}]*word-break: keep-all/);
 });
 
 test('5B2: 사이드바 아래 창을 여는 줄 끝은 바깥 링크 표시(↗)가 아니다', () => {
-  const footer = html.slice(html.indexOf('id="sidebar-engines"'), html.indexOf('id="theme-switcher"'));
+  const footer = html.slice(html.indexOf('class="sidebar-footer"'), html.indexOf('</aside>'));
   assert.doesNotMatch(footer, /↗/);
-  // #sidebar-engines만 꺾쇠(<svg class="sidebar-arrow">)를 두고, 공용 도구(MCP·리모트·백업)는 3열 도크(.sidebar-utility-dock)로 줄였다.
-  assert.equal(footer.match(/<svg class="sidebar-arrow"[^>]*>/g)?.length, 1);
-  assert.match(footer, /class="sidebar-utility-dock"/);
   assert.match(css, /body\.inspector-collapsed \.layout \{[^}]*0;\s*\}/);
   assert.doesNotMatch(rule(css, '.mobile-only, .scrim'), /inspector-toggle/);
 });
