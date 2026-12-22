@@ -107,15 +107,12 @@ test('A: 작업 라벨은 모든 폭에서 머리 줄 아래 왼쪽 한 자리�
   assert.doesNotMatch(narrowCss(), /\.message-task-label \{[^}]*order/, '좁은 화면에서도 자리를 옮기지 않는다');
 });
 
-test('A: 상태 한 줄(중단됨·도구 실행 타임라인)은 테두리 없이 배경만 두고 폭을 내용에 맞춘다', () => {
-  const failure = rule(css, '.message-failure');
-  assert.match(failure, /width: fit-content;/);
-  assert.match(failure, /border: 0;/);
+test('A: 상태 한 줄(답변 하나의 문제·도구 실행 타임라인)은 테두리를 두지 않는다', () => {
+  assert.doesNotMatch(rule(css, '.reply-note'), /border|background/);
   const trace = rule(css, '.message-trace');
   assert.match(trace, /width: fit-content;/);
   assert.match(trace, /border: 0;/);
   assert.match(rule(css, '.message-trace[open]'), /width: auto;/, '펼친 타임라인은 예외');
-  assert.doesNotMatch(css, /\.message-retries-list \.message-failure \{[^}]*border-color/, '이전 시도 안의 상자도 테두리를 다시 두지 않는다');
 });
 
 test('A: 사용자 말풍선은 본문만 감싸고 시각은 말풍선 밖에 둔다', () => {

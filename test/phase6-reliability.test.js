@@ -625,11 +625,9 @@ test('화면 다듬기: 알림은 상태 줄과 대화 사이의 한 줄로 끼�
   assert.match(html, /id="app-toast-view" class="quiet-button" hidden>보기</);
 });
 
-test('화면 다듬기: 보류가 여러 개면 채움 복구 버튼은 가장 최근 보류 하나에만, 작업 패널은 보류를 따로 센다', async () => {
+test('화면 다듬기: 보류가 여러 개면 작업 패널의 채움 복구 버튼은 가장 최근 보류 하나에만 두고, 보류를 따로 센다', async () => {
   const { readFile } = await import('node:fs/promises');
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(app, /const latestHeldId = entries\.findLast\(/);
-  assert.match(app, /feedTaskId, entry\.id === latestHeldId\);/);
   assert.match(app, /enableRetryButton\(task, 'task-enable-retry', task\.id === latestHeldTaskId\)/);
   assert.match(app, /const isHeldTask = task => plan \? steps\.get\(task\.id\)\?\.attention : task\.status === 'blocked';/);
   assert.match(app, /const isActiveTask = task => task\.status !== 'done' && !isHeldTask\(task\);/);

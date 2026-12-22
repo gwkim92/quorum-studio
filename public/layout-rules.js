@@ -20,42 +20,6 @@ export function draftPlaceholder({ agentName = '', narrow = false } = {}) {
   return narrow ? '메시지를 입력하거나 @이름으로 부르세요' : '메시지를 입력하거나 @이름으로 부르세요 · Shift+Enter 줄바꿈';
 }
 
-// 접힌 상태 보드에 시킨 일과 함께 보일 급한 항목입니다. 우선순위는 막힌 것 > 다음 할 일이고,
-// 시킨 일이 없을 때만 마지막으로 끝난 것을 보입니다. 없으면 null입니다.
-// 620px 이하에서는 급한 항목(kind가 is-blocked·is-next)이 있으면 그것만, 없으면 시킨 일만 한 줄 전체 폭으로 보입니다.
-export function briefUrgent(brief) {
-  if (!brief) return null;
-  if (brief.blocked?.length) return { label: '막힌 것', text: brief.blocked[0], kind: 'is-blocked' };
-  if (brief.next?.length) return { label: '다음 할 일', text: brief.next[0], kind: 'is-next' };
-  if (!brief.goal && brief.done?.length) return { label: '끝난 것', text: brief.done.at(-1), kind: 'is-done' };
-  return null;
-}
-
-// 접힌 보드의 '막힌 것' 문구(4차 B)입니다. 같은 화면의 메시지 실패 안내와 같은 문장이면 '코덱 응답 실패'처럼 짧은 요약만 남깁니다.
-// failures: [{ name, notice }] — 실패 안내가 보이는 메시지의 참여자 이름과 안내 문장입니다.
-// 서버가 남기는 '응답 실패 · 이름: 원인'·'요청 실패 · 원인'과 모델이 쓴 '이름: 원인'을 봅니다. 서버는 오류의 첫 줄만
-// 빈칸을 줄여 200자까지 남기므로(lib/room-brief.js failureLine) 안내도 첫 줄을 같은 방식으로 견주고, 잘린 문장(…)은 앞부분으로 견줍니다.
-// 돌려주는 short가 false면 text는 원문 그대로입니다. 펼친 보드에는 원문을 둡니다.
-const squash = value => String(value || '').replace(/\s+/gu, ' ').trim();
-export function briefBlockedText(line, failures = []) {
-  const text = squash(line);
-  const keep = { text, short: false };
-  const rest = text.replace(/^(?:응답 실패|요청 실패) · /u, '');
-  const match = rest.match(/^(?:([^\s:·][^:·]{0,19}): )?(.+)$/u);
-  if (!match) return keep;
-  const [, name = '', cause] = match;
-  const same = (notice, value) => notice === value || Boolean(value.endsWith('…') && notice.startsWith(value.slice(0, -1).trimEnd()));
-  let who = '';
-  const failure = failures.find(item => {
-    const notice = squash(String(item?.notice || '').split('\n').find(part => part.trim()) || '');
-    if (!notice) return false;
-    // 안내 문장 자체에 ':'가 있으면 '이름: 원인'으로 나누지 않은 전체와도 견줍니다.
-    if (same(notice, rest)) return Boolean((who = item.name));
-    return Boolean(name && item.name === name && same(notice, cause) && (who = name));
-  });
-  return failure && who ? { text: who + ' 응답 실패', short: true } : keep;
-}
-
 // 상단 바의 폴더 표시(H1)입니다. 마지막 두 단계만 남기고, 줄였으면 앞에 '…/'를 붙입니다. 전체 경로는 title로 봅니다.
 export function shortPath(path) {
   const value = String(path || '');
@@ -287,14 +251,14 @@ export const taskStateLabels = Object.freeze({
   queued: '대기', running: '진행 중', done: '완료', failed: '실패', blocked: '보류 · 확인 필요', unverified: '확인 필요', stopped: '중단됨', skipped: '시작 전 중단',
 });
 
-// 머리줄의 전체 진행입니다. 과제가 둘 이상일 때만 '과제 2/3'을 돌려줍니다.
+// 전체 진행입니다. 작업이 둘 이상일 때만 '작업 2/3'을 돌려줍니다.
 // 도는 과제가 있으면 그 차례, 없으면 시작한 과제 수(처음에는 1)입니다.
 export function taskCount(list = []) {
   if (list.length < 2) return '';
   const running = list.findIndex(task => task.status === 'running');
   const started = list.filter(task => task.status !== 'queued').length;
   const current = running >= 0 ? running + 1 : Math.min(list.length, Math.max(1, started));
-  return '과제 ' + current + '/' + list.length;
+  return '작업 ' + current + '/' + list.length;
 }
 
 // 대기 과제의 차례입니다. 바로 다음 과제는 '다음 차례', 그 뒤는 머리줄 '과제 3/3'과 같은 번호로 '3번째 차례'입니다.
@@ -379,7 +343,7 @@ export function fitTail(text, fits) {
   return '…' + last.slice(cut);
 }
 
-// 진행 중인 과제의 결과 메시지 머리줄 표시입니다: { order: '과제 1/3' | '', badge: '완료 · 15초', state }.
+// 작업 결과 메시지의 머리줄 표시입니다: { order: '작업 1/3' | '', badge: '완료 · 15초', state }.
 // entry: 공용 대화의 결과 메시지, task: 그 과제(없을 수 있음), order·total: 그 실행에서의 과제 차례(모르면 0), duration: 걸린 시간 글자.
 export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, duration = '' }) {
   const effectiveStatus = isBlockedFailure(entry) ? 'blocked' : entry?.taskStatus || taskStatus || task?.status;
@@ -388,9 +352,9 @@ export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, dur
       ? (effectiveStatus === 'unverified' ? 'unverified' : effectiveStatus === 'blocked' ? 'blocked' : 'failed')
       : effectiveStatus === 'unverified' ? 'unverified'
       : effectiveStatus === 'blocked' ? 'blocked' : 'done';
-  const status = { stopped: '중단', unverified: '확인 필요', blocked: '보류 · 확인 필요', failed: '실패', done: '완료' }[state];
+  const status = stateInfo(state).word;
   // state는 배지 모양(완료 체크·실패 ×·중단 네모)을 고르는 데 씁니다.
-  return { order: order && total > 1 ? '과제 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
+  return { order: order && total > 1 ? '작업 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }
 
 // 대화의 진행 중 과제 카드입니다. 결과 메시지가 이미 올라왔으면 카드는 없고(null) 그 자리를 결과 메시지가 대신합니다.

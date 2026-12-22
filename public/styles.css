@@ -1049,14 +1049,9 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .room-brief.is-open .room-brief-action { transform: translateY(-2px) rotate(45deg); }
 .room-brief-toggle:hover .room-brief-action { border-color: var(--ink); }
 .room-brief-summary { flex: 1; display: flex; align-items: baseline; gap: 16px; min-width: 0; }
-.room-brief-goal, .room-brief-urgent { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.room-brief-goal { flex: 1 1 55%; }
-.room-brief-urgent { flex: 1 1 45%; }
+.room-brief-goal { display: flex; flex: 1 1 auto; align-items: baseline; gap: 6px; min-width: 0; }
 .room-brief-label { flex: none; font-size: 12px; font-weight: 700; color: var(--muted); }
 .room-brief-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--body); }
-.room-brief-urgent.is-blocked .room-brief-label { color: var(--red); }
-.room-brief-urgent.is-next .room-brief-label { color: var(--accent-ink); }
-.room-brief-urgent:is(.is-waiting, .is-held) .room-brief-label { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 .room-brief-body {
   position: absolute;
   top: calc(100% + 1px);
@@ -1468,43 +1463,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   .message-opinions-summary::before { transition: none; }
 }
 
-/* 실패 원인과 다시 시도 */
-.message-failure {
-  /* 안내 글과 다시 시도 버튼은 한 줄, 다시 시도 오류는 다음 줄입니다. 칸 폭은 글 길이에 맞춥니다(4차 A). */
-  display: grid;
-  grid-auto-flow: column;
-  justify-content: start;
-  align-items: center;
-  gap: 6px 10px;
-  width: fit-content;
-  max-width: 100%;
-  margin: 8px 0 2px;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--red-wash);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.message-failure-line { flex: 0 1 auto; min-width: 0; color: var(--body); word-break: keep-all; overflow-wrap: anywhere; }
-.message-failure-kind { margin-inline-end: 8px; color: var(--ink); font-weight: 700; }
-/* 실패 종류 글자는 --ink(대비 4.5:1 이상)이고, 빨간색은 앞의 아이콘이 맡습니다(5차 A). 아이콘은 꾸밈(aria-hidden)이고
-   화면 읽기 프로그램은 '실패:'(.message-failure-sr)를 읽습니다. 사용자가 멈춘 응답(.is-stopped)은 실패가 아니라서 둘 다 뺍니다. */
-.message-failure-icon { width: 14px; height: 14px; margin-inline-end: 5px; vertical-align: -2px; color: var(--red); }
-.message-failure.is-stopped :is(.message-failure-icon, .message-failure-sr) { display: none; }
-.message-retry, .message-environment { flex: none; min-height: 28px; padding: 3px 11px; font-size: 12.5px; white-space: nowrap; }
-.message-failure-error { grid-column: 1 / span 2; grid-row: 2; margin-top: 0; }
-/* 실패 안내는 메시지당 하나(G4): 오류 문구를 상자 첫 줄에 두고, 다음 행동 안내는 그 아래 보조 글자로 둡니다. */
-.message-failure-notice { color: var(--ink); }
-.message-failure-notice:not([hidden]) + .message-failure-text { display: block; margin-top: 2px; color: var(--muted); }
-/* 사용자가 멈춘 응답은 실패가 아니므로 빨간색 대신 중립 색으로 보입니다. */
-.message-failure.is-stopped { background: var(--surface-2); }
-.message-failure.is-stopped .message-failure-kind { color: var(--muted); }
-.message-failure.is-held { background: var(--amber-wash); }
-.message-failure.is-held .message-failure-icon { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
-.message-failure-controls { display: flex; gap: 6px; flex-wrap: wrap; }
-.message-failure:has(.message-environment:not([hidden])) { display: flex; flex-wrap: wrap; }
-
 /* 이미 다시 시도한 실패는 '이전 시도 N건 실패' 한 줄로 접고, 펼치면 원래 메시지를 그대로 보입니다(G4). */
 .message-retries { display: grid; }
 .message-retries-summary {
@@ -1533,9 +1491,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   padding: 4px 0 4px 14px;
   border-inline-start: 2px solid var(--line);
 }
-/* 이미 지나간 시도의 실패 상자는 경보 색을 빼고 중립 상자로 둡니다. 실패 아이콘만 빨간색으로 남깁니다. */
 .message-retries-list > .system-message.is-repeat { display: none; }
-.message-retries-list .message-failure { background: var(--surface-2); }
 
 .message-body :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, pre, hr) { margin: 0; }
 .message-body > * + *, .message-body blockquote > * + *, .message-body li > p + p { margin-block-start: .6em; }
@@ -2901,12 +2857,6 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-capability-name { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: var(--text-min); font-weight: 600; line-height: 1.5; white-space: nowrap; }
 .mcp-permission-task { overflow-wrap: break-word; }
 .mcp-permission-task-label { color: var(--body); font-weight: 600; }
-/* 보류된 작업의 대화 메시지: 실패 안내 대신 보류 이유와 작업 카드와 같은 복구 버튼을 둡니다. */
-.message-held { display: grid; justify-items: start; gap: 6px; margin-top: 6px; }
-.message-held[hidden], .message-held-actions[hidden] { display: none; }
-.message-held-line { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); font-size: 13px; font-weight: 600; line-height: 1.45; word-break: keep-all; overflow-wrap: break-word; }
-.message-enable-retry { min-height: var(--control-h); white-space: nowrap; }
-
 /* 프로젝트 .mcp.json 승인 카드: 제목·설명과 결정 버튼은 고정하고 서버 목록만 카드 안에서 스크롤합니다.
    낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다. */
 .project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
@@ -3305,11 +3255,8 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .composer-meta { padding-inline: 12px; }
   .primary.send { width: var(--touch-h); height: var(--touch-h); }
   .plan-banner, .storage-banner { margin: 8px 12px 0; padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
-  /* 상태 보드(G2): 접힌 줄은 한 항목만 한 줄 전체 폭으로 보입니다(막힌 것 > 다음 할 일 > 시킨 일). 가린 시킨 일은 화면 읽기 프로그램이 읽습니다. */
   .room-brief-bar { padding-inline: 14px; }
   .room-brief-toggle { gap: 8px; }
-  .room-brief.has-urgent .room-brief-goal { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .room-brief-goal, .room-brief-urgent { flex: 1 1 auto; }
   /* 펼친 보드(접힌 줄 포함)는 넓은 화면과 같이 화면 높이의 40% 안에 듭니다(4차 B 목표 45% 이하, G2 40% 이하). */
   .room-brief-body { left: 6px; right: 6px; }
   /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
@@ -5400,11 +5347,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .workflow-segment:is(.is-blocked, .is-unverified, .is-stopped) { background: var(--amber); }
 .workflow-segment.is-error { background: var(--red); }
 .workflow-rail:hover .workflow-link { text-decoration: underline; }
-.workflow-recovery {
-  display: block; width: 100%; padding: 10px 12px; margin-block: 8px; border: 1px solid var(--amber-border);
-  border-radius: 9px; background: var(--amber-wash); color: var(--ink); overflow-wrap: anywhere;
-  text-align: left; font-size: 13px; font-weight: 600;
-}
 .tasks-list-view { grid-template-columns: minmax(0, 1fr); }
 .task-filters { flex-wrap: wrap; }
 .task-filters .filter-pill { padding-inline: 7px; gap: 3px; }
@@ -5759,5 +5701,47 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .state-pill[data-tone="attention"] { background: var(--amber-wash); }
 .state-pill[data-tone="danger"] { background: var(--red-wash); }
 .state-pill[data-tone="live"] { background: transparent; color: var(--accent-ink); padding-inline: 0; }
+.room-state { display: inline-flex; flex: none; align-self: center; }
+:is(#studio-run-meta, #run-dialog-meta) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
 .status-line.has-state { align-items: center; }
 .status-line.has-state::before { display: none; }
+/* 결과 카드: 실행이 끝난 자리에 하나만 둡니다. 테두리는 사용자가 할 일이 남은 카드에만 있습니다. 왼쪽 끝은 답변 본문과 맞춥니다. */
+.run-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline-start: 43px; color: var(--body); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.run-card.is-boxed { gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); }
+.run-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
+.run-card-head .state-mark { font-size: var(--font-sm); line-height: 22px; font-weight: 600; }
+.run-card-title { min-width: 0; color: var(--ink); font-size: var(--font-md); line-height: 22px; font-weight: 600; }
+.run-card-detail, .run-card-next { max-width: 66ch; }
+.run-card :is(ul, dl) { margin: 0; padding: 0; list-style: none; }
+.run-card-open { display: grid; gap: var(--space-2); }
+.run-card-item { display: grid; justify-items: start; gap: 2px; padding-inline-start: 14px; position: relative; }
+.run-card-item::before { content: ""; position: absolute; inset: 8px auto auto 2px; width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--muted); }
+.run-card-item-label { color: var(--ink); font-weight: 500; }
+.run-card-evidence, .run-card-facts, .run-card-meta, .run-card-ask { color: var(--muted); }
+.run-card-command { max-width: 100%; padding: 0 6px; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); font: 13px/20px var(--mono); overflow-wrap: anywhere; }
+.run-card-rest[open] > .run-card-open { margin-top: var(--space-2); }
+.run-card .disclosure { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: var(--control-h); color: var(--body); font-weight: 500; }
+.run-card .disclosure:hover { color: var(--ink); }
+.run-card .diff-stat { font: 12px/20px var(--mono); }
+.run-card-file { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); text-align: start; }
+.run-card-file:hover { background: var(--surface-hover); }
+.run-card-file .path-code { flex: 0 1 auto; }
+.run-card-file-kind { flex: none; color: var(--muted); font-size: var(--font-xs); }
+.run-card-facts { display: grid; gap: var(--space-1); }
+.run-card-facts > li { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+.run-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.run-card-actions:empty { display: none; }
+.run-card-ask { flex: 1 1 100%; color: var(--ink); }
+.run-card-error { margin: 0; }
+.run-card-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin-block: var(--space-1) var(--space-2); }
+.run-card-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* 카드가 말하지 않는 답변 하나의 문제: 답변 바로 아래 한 줄입니다. */
+.reply-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); color: var(--body); font-size: var(--font-sm); line-height: 20px; }
+.reply-note-text { min-width: 0; overflow-wrap: anywhere; }
+.reply-note > .form-error { flex: 1 1 100%; margin: 0; }
+@media (max-width: 620px) {
+  /* 좁은 상단 바에서는 제목 자리를 지키려고 그림만 보이고, 말은 화면 읽기 프로그램에 남깁니다. */
+  .room-state .state-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .run-card { margin-inline-start: 0; }
+  .run-card .disclosure, .run-card-file { min-height: var(--touch-h-sub); }
+}

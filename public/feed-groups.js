@@ -176,6 +176,22 @@ export function withRetryGroups(units, retry) {
   return out;
 }
 
+// 실행 카드를 둘 자리(단위 번호 → 실행 id)입니다. 실행의 마지막 메시지가 든 단위 바로 뒤에 둡니다.
+// 이미 다시 시도한 실패 묶음에 들어간 실행은 카드를 두지 않고, 메시지를 하나도 남기지 못한 마지막 실행은 대화 끝에 둡니다.
+export function cardPlaces(entries, units, runIds) {
+  const unitOf = new Map();
+  units.forEach((unit, number) => { for (const index of unit.indexes || [unit.index]) unitOf.set(index, number); });
+  const last = new Map();
+  entries.forEach((entry, index) => { if (entry?.runId) last.set(entry.runId, index); });
+  const places = new Map();
+  for (const runId of runIds) {
+    const number = last.has(runId) ? unitOf.get(last.get(runId)) : runId === runIds.at(-1) ? units.length - 1 : -1;
+    if (units[number]?.kind === 'retries' || number < 0) continue;
+    places.set(number, [...(places.get(number) || []), runId]);
+  }
+  return places;
+}
+
 // 접힌 다시 시도 묶음의 문구입니다.
 export function retrySummary(group) {
   if (group.blocked) return `이전 시도 ${group.attempts}건 · 보류 내역`;

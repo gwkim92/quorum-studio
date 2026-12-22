@@ -1,2 +1,331 @@
-// 실행 결과 카드(결과·원인·다음 행동·바뀐 파일)를 그리는 모듈입니다. 상태 이름과 문구는 run-state.js에서만 읽습니다.
-export {};
+// 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
+// 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
+import { RUN_ACTIONS, RUN_CAUSES, causeInfo, needsUser, runStateKey, stateInfo } from './run-state.js';
+import { agentName, isBlockedFailure, runDate } from './ui-format.js';
+import { splitFailureText } from './feed-groups.js';
+import { changeLabel, pathNode } from './diff.js';
+import { createStateMark } from './uistacks-ui.js';
+
+// ---------------------------------------------------------------------------------------------
+// 결과가 없는 기록(예전 호스트)을 같은 모양으로 읽습니다.
+
+const reviewCauses = {
+  stalled: 'defect', review_only: 'defect', plan_limit: 'defect', progress: 'defect', writer: 'defect',
+  invalid_report: 'report_incomplete', evidence: 'report_incomplete', pending: 'report_incomplete',
+  browser: 'browser_check', source_unreadable: 'source_changed', blocked: 'external',
+};
+const needCauses = { testShell: 'permission_tests', fullAccess: 'permission_full', computerUse: 'permission_full', userAction: 'user_action' };
+const codeCauses = {
+  STOPPED: 'stopped_user', INTERRUPTED: 'interrupted', RESTORED: 'stopped_user', TIMEOUT: 'timeout', QUOTA_LIMIT: 'quota',
+  LOGIN_REQUIRED: 'login', OVERLOADED: 'overloaded', OFFLINE: 'offline', CONTEXT_FULL: 'context_full', MODEL_UNAVAILABLE: 'model_missing',
+  CLI_MISSING: 'cli', CLI_START: 'cli', DISCONNECTED: 'cli', PERMISSION_REQUIRED: 'permission_full', PROJECT_ACCESS: 'permission_full',
+  PROJECT_PREREQUISITES: 'project', VERIFY_FAILED: 'check_failed', VERIFY_INCOMPLETE: 'report_incomplete', TASK_UNVERIFIED: 'report_incomplete',
+  WORKTREE_APPROVED_CHANGED: 'merge_changed',
+};
+const kindCauses = {
+  timeout: 'timeout', quota: 'quota', connection: 'cli', permission: 'permission_full', external: 'external',
+  project: 'project', conflict: 'merge_conflict', stopped: 'stopped_user',
+};
+
+export function legacyCause({ error, reviewStop, blockedNeed, blockedReason, failure } = {}) {
+  return (error === 'REVIEW_BLOCKED' && reviewCauses[reviewStop])
+    || needCauses[blockedNeed] || codeCauses[error] || codeCauses[failure?.code]
+    || kindCauses[blockedReason] || kindCauses[failure?.kind] || 'unknown';
+}
+
+function legacyFiles(changes) {
+  if (changes?.kind !== 'git' || !changes.files?.length) return null;
+  return { count: changes.files.length, list: changes.files.map(file => ({ path: file.path, label: changeLabel(file) })) };
+}
+
+// 아는 까닭이면 카드 첫 줄이 이미 말하므로 서버의 안내 문장은 모르는 까닭과 검토가 멈춘 까닭에만 덧붙입니다.
+function legacyOutcome(run, reported) {
+  const cause = runStateKey(run) === 'done' ? null : legacyCause(run);
+  const hint = cause === 'unknown' || run.reviewStop ? run.failure?.hint : '';
+  return { cause, code: run.error || null, detail: reported || hint || null, files: legacyFiles(run.changes) };
+}
+
+// 실패하거나 보류된 답변 하나의 상태와 까닭입니다. 본문(받은 내용)과 오류 문구도 나눠 돌려줍니다. 문제가 없으면 null입니다.
+export function replyTrouble(entry) {
+  if (entry.pending || !(entry.failure || heldReply(entry))) return null;
+  const { body, notice } = splitFailureText(entry);
+  const code = entry.failure?.code || /\(([A-Z_]+)\)\s*$/u.exec(notice)?.[1];
+  const cause = causeInfo(entry.failure) || RUN_CAUSES[legacyCause({ ...entry, error: code })];
+  const state = entry.interrupted && !entry.error ? 'stopped' : heldReply(entry) || isBlockedFailure(entry) ? 'blocked' : 'failed';
+  const text = notice.replace(/\s*\([A-Z_]+\)\s*$/u, '');
+  return { state, body, title: cause === RUN_CAUSES.unknown && text ? text : cause.title };
+}
+// 답은 왔지만 맡은 작업이 보류된 메시지입니다.
+export const heldReply = entry => Boolean(!entry.pending && !entry.failure && entry.taskStatus === 'blocked' && entry.blockedReason);
+
+// 결과가 없는 실행에서 지금 누를 수 있는 동작입니다. 무엇이 가능한지는 화면(app.js)이 권한과 기록을 보고 알려 줍니다.
+// enable은 켜야 할 권한의 이름이고, 나머지는 가능한지 여부입니다. 좁은 권한으로 이어갈 수 있으면 그쪽을 먼저 권합니다.
+export function legacyActions(run, { enable = '', retry = false, hostRetry = false, undo = false, commit = false } = {}) {
+  const list = [];
+  if (enable) list.push({ id: 'allow_tests_retry', label: permissionAction(enable), primary: true });
+  else if (hostRetry) list.push({ id: 'host_retry', label: 'Mac에서 직접 실행', primary: true });
+  else if (retry) {
+    const defect = legacyCause(run) === 'defect';
+    if (defect) list.push({ id: 'fix_findings', primary: true });
+    list.push({ id: run.error === 'REVIEW_BLOCKED' ? 'retry_review' : 'resume', primary: !defect && needsUser(runStateKey(run)) });
+  }
+  if (run.changes?.files?.length) list.push({ id: 'view_changes' }, ...(commit ? [{ id: 'commit' }] : []));
+  if (undo) list.push({ id: 'undo' });
+  return list;
+}
+export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allow_tests_retry.label
+  : (name === 'computerUse' ? '컴퓨터 사용' : '전체 권한') + ' 허용하고 이어서');
+
+// ---------------------------------------------------------------------------------------------
+// 카드에 적을 내용
+
+const fileLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈', M: '변경' };
+const titles = {
+  accepted: '확인하지 못한 항목을 남기고 완료했습니다',
+  reverted: '이 실행이 바꾼 파일을 되돌렸습니다',
+};
+// 상태 말만으로 충분하거나 질문·계획·승인처럼 따로 그리는 상태입니다.
+const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', 'reply', 'plan', 'answered']);
+
+function filesView(files) {
+  if (!files?.count) return null;
+  return {
+    count: files.count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
+    list: (files.list || []).map(file => ({ path: file.path, label: file.label || fileLabels[file.status] || fileLabels.M, added: file.added ?? null, removed: file.removed ?? null })),
+  };
+}
+
+export function checksText(checks) {
+  if (!checks) return '';
+  const counts = [[checks.passed, '통과'], [checks.failed, '실패'], [checks.skipped, '건너뜀']].filter(([n]) => n > 0).map(([n, word]) => n + '개 ' + word);
+  return (counts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
+}
+
+// 오늘 풀리는 한도는 시각만 적습니다.
+export function resetText(resetAt, autoResume, now = new Date()) {
+  const at = runDate(resetAt);
+  if (!at) return '';
+  const time = new Date(resetAt).toDateString() === now.toDateString() ? at.split(' ').at(-1) : at;
+  return `${time}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
+}
+
+// 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다.
+function actionList(actions, agents) {
+  return (actions || []).map(action => ({ ...RUN_ACTIONS[action.id], ...action }))
+    .filter(({ id, label }) => label && (id !== 'switch_agent' || agents.length))
+    .map(({ id, label, primary = false, confirm = false }) => ({ id, label, primary, confirm }));
+}
+
+// run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작,
+// agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, agents = [], busy = false, autoResume = false, reported = '' } = {}) {
+  const state = runStateKey(run);
+  if (cardless.has(state)) return null;
+  const outcome = run.outcome || legacyOutcome(run, reported);
+  const files = filesView(outcome.files);
+  const facts = Boolean(files || outcome.commits?.length);
+  if (state === 'done' && !facts) return null;
+  const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
+  const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
+  const list = actionList(current ? (run.outcome ? outcome.actions : actions) : files && [{ id: 'view_changes' }], agents);
+  const title = titles[state] || cause?.title || '';
+  const primary = list.some(action => action.primary);
+  return {
+    runId: run.id, state, boxed: current && needsUser(state), busy, title,
+    detail: open.length || outcome.detail === title ? '' : outcome.detail || '',
+    next: current && !primary ? cause?.next || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '',
+    open, files, checks: outcome.checks ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
+    commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
+    notes: [resetText(outcome.resetAt, autoResume), ...(outcome.notes || [])].filter(Boolean),
+    actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
+    code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
+  };
+}
+
+// 이름 뒤의 '(으)로'입니다. 받침이 없거나 ㄹ이면 '로'입니다.
+export function withRo(name) {
+  const code = String(name || '').codePointAt(String(name || '').length - 1) - 0xac00;
+  const tail = code >= 0 && code <= 11171 ? code % 28 : 0;
+  return name + (tail && tail !== 8 ? '으로' : '로');
+}
+
+// ---------------------------------------------------------------------------------------------
+// 그리기. act(action, runId, { agent })는 동작을 처리하는 Promise를 돌려주고, 실패하면 사람이 읽을 문구를 던집니다.
+
+const openLimit = 3;
+
+export function createRunCards({ node, button, act }) {
+  const opened = new Set();
+  const cards = new Map();
+
+  function disclosure(model, name, className, summary) {
+    const id = model.runId + ':' + name;
+    const details = node('details', className);
+    details.open = opened.has(id);
+    details.addEventListener('toggle', () => { if (details.open) opened.add(id); else opened.delete(id); });
+    details.append(summary);
+    return details;
+  }
+
+  function counts(item) {
+    const parts = [];
+    if (item.added !== null) parts.push(node('span', 'diff-stat is-add', '+' + item.added));
+    if (item.removed !== null) parts.push(node('span', 'diff-stat is-del', '−' + item.removed));
+    return parts;
+  }
+
+  function openItem(item) {
+    const li = node('li', 'run-card-item');
+    li.append(node('span', 'run-card-item-label', item.label));
+    if (item.evidence) li.append(node('span', 'run-card-evidence', item.evidence));
+    if (item.command) li.append(node('code', 'run-card-command', item.command));
+    return li;
+  }
+
+  function openItems(model) {
+    if (!model.open.length) return [];
+    const list = node('ul', 'run-card-open');
+    list.append(...model.open.slice(0, openLimit).map(openItem));
+    const rest = model.open.slice(openLimit);
+    if (!rest.length) return [list];
+    const more = disclosure(model, 'open', 'run-card-rest', node('summary', 'disclosure', `${rest.length}개 더 보기`));
+    const hidden = node('ul', 'run-card-open');
+    hidden.append(...rest.map(openItem));
+    more.append(hidden);
+    return [list, more];
+  }
+
+  function fileList(model) {
+    const { files } = model;
+    if (!files) return null;
+    const summary = node('summary', 'run-card-files-summary disclosure');
+    summary.append(node('span', '', `파일 ${files.count}개`), ...counts(files));
+    const details = disclosure(model, 'files', 'run-card-files', summary);
+    const list = node('ul', 'run-card-file-list');
+    for (const file of files.list) {
+      const row = button('run-card-file', undefined, () => press(model, { id: 'view_changes' }, { path: file.path }));
+      row.append(pathNode(file.path), node('span', 'run-card-file-kind', file.label), ...counts(file));
+      const li = node('li');
+      li.append(row);
+      list.append(li);
+    }
+    const rest = files.count - files.list.length - files.hidden;
+    if (rest > 0) list.append(node('li', 'field-hint', `그 밖의 파일 ${rest}개`));
+    if (files.hidden) list.append(node('li', 'field-hint', `이름을 보이지 않는 파일 ${files.hidden}개`));
+    details.append(list);
+    return details;
+  }
+
+  function factList(model) {
+    const rows = [];
+    if (model.checks) {
+      const row = node('li');
+      if (model.checks.command) row.append(node('code', 'run-card-command', model.checks.command));
+      row.append(node('span', '', model.checks.text));
+      rows.push(row);
+    }
+    for (const commit of model.commits) {
+      const row = node('li');
+      row.append(node('span', '', '커밋'), node('code', 'run-card-command', commit.sha), node('span', '', commit.subject));
+      rows.push(row);
+    }
+    rows.push(...model.notes.map(text => node('li', '', text)));
+    if (!rows.length) return null;
+    const list = node('ul', 'run-card-facts');
+    list.append(...rows);
+    return list;
+  }
+
+  function more(model) {
+    const details = disclosure(model, 'more', 'run-card-more', node('summary', 'disclosure', '자세히'));
+    const rows = [['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더']].filter(([, value]) => value);
+    const list = node('dl', 'run-card-meta');
+    for (const [name, value] of rows) list.append(node('dt', '', name), node('dd', '', value));
+    const links = node('div', 'run-card-links');
+    links.append(actionButton(model, { id: 'log', label: '실행 기록 보기' }));
+    if (!model.actions.some(action => action.id === 'environment')) links.append(actionButton(model, { id: 'environment', label: RUN_ACTIONS.environment.label }));
+    details.append(list, links);
+    return details;
+  }
+
+  // 다음에 할 일을 고르는 줄(누가 이어받을지, 정말 버릴지)은 버튼 줄 자리에서 묻습니다. 창을 새로 띄우지 않습니다.
+  function ask(model, text, choices) {
+    const card = cards.get(model.runId)?.element;
+    const row = card?.querySelector('.run-card-actions');
+    if (!row) return;
+    const cancel = button('quiet-button', '취소', () => row.replaceChildren(...actionButtons(model)));
+    row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
+    choices[0]?.focus();
+  }
+
+  function choose(model, action) {
+    if (action.id === 'switch_agent' && model.agents.length > 1) {
+      ask(model, '이어서 맡을 에이전트를 고르세요.', model.agents.map(({ id, name }) => button('secondary', name, () => press(model, action, { agent: id }))));
+    } else if (action.confirm) {
+      ask(model, '변경 내용을 파일로 저장한 뒤 작업 결과를 버립니다.', [button('secondary danger', action.label, () => press(model, action))]);
+    } else press(model, action, action.id === 'switch_agent' ? { agent: model.agents[0].id } : {});
+  }
+
+  async function press(model, action, options = {}) {
+    const card = cards.get(model.runId)?.element;
+    if (!card || card.getAttribute('aria-busy') === 'true') return;
+    const alert = card.querySelector('.run-card-error');
+    const buttons = card.querySelectorAll('.run-card-actions button');
+    alert.textContent = '';
+    card.setAttribute('aria-busy', 'true');
+    for (const item of buttons) item.disabled = true;
+    try {
+      await act(action, model.runId, options);
+    } catch (error) {
+      alert.textContent = error.message;
+    } finally {
+      card.removeAttribute('aria-busy');
+      card.querySelector('.run-card-actions')?.replaceChildren(...actionButtons(model));
+    }
+  }
+
+  // 화면 안에서 열기만 하는 동작은 다른 실행이 도는 동안에도 누를 수 있습니다.
+  const viewOnly = new Set(['view_changes', 'environment', 'login', 'log']);
+  function actionButton(model, action) {
+    const label = action.id === 'switch_agent' && model.agents.length === 1 ? withRo(model.agents[0].name) + ' 이어서' : action.label;
+    const item = button(action.primary ? 'primary' : 'quiet-button', label, () => choose(model, action));
+    item.dataset.action = action.id;
+    item.disabled = model.busy && !viewOnly.has(action.id);
+    if (item.disabled) item.title = '지금 하는 실행이 끝나면 누를 수 있습니다.';
+    return item;
+  }
+  const actionButtons = model => model.actions.map(action => actionButton(model, action));
+
+  function build(model) {
+    const card = node('section', 'run-card' + (model.boxed ? ' is-boxed' : ''));
+    card.dataset.runId = model.runId;
+    card.dataset.state = model.state;
+    card.setAttribute('aria-label', '실행 결과 · ' + stateInfo(model.state).word);
+    const head = node('p', 'run-card-head');
+    head.append(createStateMark(model.state, { size: 16 }));
+    if (model.title) head.append(node('strong', 'run-card-title', model.title));
+    const actions = node('div', 'run-card-actions');
+    actions.append(...actionButtons(model));
+    const error = node('p', 'form-error run-card-error');
+    error.setAttribute('role', 'alert');
+    const parts = [head, model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
+      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code ? more(model) : null];
+    card.append(...parts.filter(Boolean));
+    return card;
+  }
+
+  // 내용이 같으면 그대로 두어 펼침 상태·초점·선택한 글자를 지킵니다. 바뀌면 초점이 있던 동작으로 되돌립니다.
+  function render(model) {
+    const signature = JSON.stringify(model);
+    const before = cards.get(model.runId);
+    if (before?.signature === signature) return before.element;
+    const focused = before?.element.contains(document.activeElement) ? document.activeElement.dataset.action : '';
+    const element = build(model);
+    cards.set(model.runId, { signature, element });
+    if (before?.element.parentElement) before.element.replaceWith(element);
+    if (focused) element.querySelector(`[data-action="${focused}"]`)?.focus();
+    return element;
+  }
+
+  return { render, clear: () => cards.clear() };
+}

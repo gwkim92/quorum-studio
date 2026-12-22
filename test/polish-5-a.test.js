@@ -95,12 +95,8 @@ test('5A: 작업 라벨·시스템 한 줄 알림은 12px 이상, 보조 색(--m
   assert.match(system, /font-size: 12px;/);
 });
 
-test('5A 통합: 실패 종류 글자는 --ink이고, 빨간색은 꾸밈 아이콘이 맡으며 화면 읽기 프로그램은 "실패:"를 읽는다', () => {
-  assert.match(rule(css, '.message-failure-kind'), /color: var\(--ink\);/, '라이트 테마 붉은 바탕에서도 4.5:1 이상');
-  assert.match(rule(css, '.message-failure-icon'), /width: 14px; height: 14px;[^}]*color: var\(--red\);/);
-  assert.match(css, /\.message-failure\.is-stopped :is\(\.message-failure-icon, \.message-failure-sr\) \{ display: none; \}/, '멈춘 응답은 실패 표시가 없다');
-  assert.match(app, /line\.append\(failureIcon\(\), node\('span', 'sr-only message-failure-sr', '실패: '\), node\('span', 'message-failure-kind'\)/);
-  assert.match(app, /'aria-hidden': 'true', focusable: 'false'/, '아이콘은 화면 읽기 프로그램이 건너뛴다');
+test('5A 통합: 카드의 까닭 글자는 --ink이고, 아이콘은 DOM으로 만든다', () => {
+  assert.match(rule(css, '.run-card-title'), /color: var\(--ink\);/, '라이트 테마에서도 4.5:1 이상');
   assert.doesNotMatch(app, /innerHTML = '<svg/, '아이콘은 DOM으로 만든다(CSP)');
 });
 

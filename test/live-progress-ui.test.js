@@ -70,11 +70,11 @@ test('과제 상태: 실행 중이면 그대로, 실행이 끝났는데 시작�
 test('머리줄의 전체 진행은 과제가 둘 이상일 때 도는 과제의 차례를 보인다', () => {
   const list = statuses => statuses.map(status => ({ status }));
   assert.equal(taskCount(list(['running'])), '');
-  assert.equal(taskCount(list(['queued', 'queued', 'queued'])), '과제 1/3');
-  assert.equal(taskCount(list(['running', 'queued', 'queued'])), '과제 1/3');
-  assert.equal(taskCount(list(['done', 'running', 'queued'])), '과제 2/3');
-  assert.equal(taskCount(list(['done', 'queued', 'queued'])), '과제 1/3', '과제 사이 잠깐은 끝낸 수');
-  assert.equal(taskCount(list(['done', 'error', 'done'])), '과제 3/3', '결과 정리 중');
+  assert.equal(taskCount(list(['queued', 'queued', 'queued'])), '작업 1/3');
+  assert.equal(taskCount(list(['running', 'queued', 'queued'])), '작업 1/3');
+  assert.equal(taskCount(list(['done', 'running', 'queued'])), '작업 2/3');
+  assert.equal(taskCount(list(['done', 'queued', 'queued'])), '작업 1/3', '과제 사이 잠깐은 끝낸 수');
+  assert.equal(taskCount(list(['done', 'error', 'done'])), '작업 3/3', '결과 정리 중');
 });
 
 test('상태 상자의 과제 줄: 진행 중은 지금 하는 일, 대기는 차례, 끝난 과제는 상태와 걸린 시간', () => {
@@ -88,7 +88,7 @@ test('상태 상자의 과제 줄: 진행 중은 지금 하는 일, 대기는 �
   const other = taskRow({ task: running, order: 1, progress: { ...progress, taskId: 'another' } });
   assert.equal(activityText(other.activity), '진행 중');
   assert.equal(other.signal, false);
-  // 대기 과제: 바로 다음이면 '다음 차례', 그 뒤는 머리줄 '과제 3/3'과 같은 번호.
+  // 대기 과제: 바로 다음이면 '다음 차례', 그 뒤는 머리줄 '작업 3/3'과 같은 번호.
   assert.deepEqual(pick(taskRow({ task: task('queued'), order: 2, next: true })), { state: 'queued', status: '다음 차례', note: '' });
   assert.deepEqual(pick(taskRow({ task: task('queued'), order: 3 })), { state: 'queued', status: '3번째 차례', note: '' });
   assert.deepEqual(pick(taskRow({ task: task('done'), order: 1, duration: '2분 13초' })), { state: 'done', status: '2분 13초 만에 완료', note: '' });
@@ -128,11 +128,11 @@ test('쓰는 중인 글은 칸에 들어가는 끝부분만 보이고, 넘칠 �
 });
 
 test('결과 메시지 표시: 과제 차례와 상태 · 걸린 시간, 실행 기록이 없으면 상태만', () => {
-  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '과제 1/3', badge: '완료 · 15초', state: 'done' });
-  assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '과제 3/3', badge: '실패 · 40초', state: 'failed' });
+  assert.deepEqual(resultBadge({ entry: { taskId: 'a' }, order: 1, total: 3, duration: '15초' }), { order: '작업 1/3', badge: '완료 · 15초', state: 'done' });
+  assert.deepEqual(resultBadge({ entry: { error: true }, task: { status: 'error' }, order: 3, total: 3, duration: '40초' }), { order: '작업 3/3', badge: '실패 · 40초', state: 'failed' });
   assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } } }).state, 'stopped');
-  assert.equal(resultBadge({ entry: { error: true }, task: { status: 'unverified' }, order: 2, total: 3 }).badge, '확인 필요');
-  assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } }, order: 2, total: 3, duration: '5초' }).badge, '중단 · 5초');
+  assert.equal(resultBadge({ entry: { error: true }, task: { status: 'unverified' }, order: 2, total: 3 }).badge, '완료 · 미확인');
+  assert.equal(resultBadge({ entry: { failure: { kind: 'stopped' } }, order: 2, total: 3, duration: '5초' }).badge, '중단함 · 5초');
   // 예전 기록(실행을 찾지 못함)과 과제 하나뿐인 실행에는 차례를 쓰지 않는다.
   assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료', state: 'done' });
   assert.equal(resultBadge({ entry: {}, order: 1, total: 1, duration: '3초' }).order, '');

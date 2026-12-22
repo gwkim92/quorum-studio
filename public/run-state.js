@@ -100,7 +100,7 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   const outcome = outcomeOf(run);
   if (outcome && Object.hasOwn(RUN_STATES, outcome.state)) return outcome.state;
   if (status === 'done') return 'done';
-  if (status === 'stopped') return 'stopped';
+  if (status === 'stopped') return { RESTORED: 'reverted', INTERRUPTED: 'interrupted' }[run.error] || 'stopped';
   if (status === 'blocked') return 'blocked';
   if (status === 'partial') return 'needs_fix';
   if (status === 'error' || status === 'failed') return 'failed';

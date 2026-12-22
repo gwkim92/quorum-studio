@@ -125,6 +125,11 @@ export function nativeBrowserRequest(room, request) {
     && typeof request.text === 'string' && request.text.trim() !== '' && !request.text.trimStart().startsWith('/');
 }
 
+// 서버가 문구 없이 오류 코드만 보내면 사람이 읽을 문장으로 바꿉니다. 코드는 error.code에 그대로 남습니다.
+const codeTexts = { RETRY_GRANT: '허용된 권한으로는 이 단계를 이어갈 수 없습니다. 필요한 권한을 허용한 뒤 이어서 진행하세요.' };
+const errorText = ({ error, code }) => (error && error !== code ? error
+  : codeTexts[code] || '요청을 처리하지 못했습니다. 현재 상태를 확인한 뒤 다시 시도하세요.');
+
 export async function api(path, data, options = {}) {
   if (studioPage) {
     const url = new URL(path, location.origin);
@@ -187,6 +192,6 @@ export async function api(path, data, options = {}) {
     location.reload();
     throw Object.assign(Error(result.error || '원격 기기 인증이 필요합니다.'), { status: 401 });
   }
-  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, code: result.code, continuation: result.continuation });
+  if (!response.ok) throw Object.assign(Error(errorText(result)), { status: response.status, code: result.code, continuation: result.continuation });
   return result;
 }

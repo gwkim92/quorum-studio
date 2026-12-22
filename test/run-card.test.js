@@ -1,0 +1,219 @@
+// 실행 결과 카드: 상태 하나, 까닭 하나, 다음 행동 하나를 한자리에 모읍니다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES } from '../public/run-state.js';
+import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard, withRo } from '../public/run-card.js';
+import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
+import { button, installDom, node } from './fixtures/mini-dom.js';
+
+const outcome = extra => ({
+  version: 1, state: 'done', cause: null, code: null, detail: null, open: [], notes: [], checks: null, files: null, commits: [], resetAt: null, actions: [], ...extra,
+});
+const files = { count: 2, added: 6, removed: 1, hidden: 0, list: [{ path: 'src/cart.js', status: 'M', added: 5, removed: 1 }, { path: 'src/note.txt', status: 'A', added: 1, removed: 0 }] };
+const unverified = outcome({
+  state: 'unverified', cause: 'permission_tests', code: 'REVIEW_BLOCKED', detail: 'npm test 실행이 허용되지 않았습니다.', files,
+  open: [{ id: 'R1', kind: 'requirement', label: '할인이 상품 금액에만 적용된다', evidence: 'npm test 실행이 허용되지 않아 확인하지 못했습니다.', command: 'npm test' }],
+  notes: ['예전부터 실패하던 검사 2건'], checks: { command: 'npm test', passed: 12, failed: 0, skipped: 1, source: 'host' },
+  actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }],
+});
+const run = extra => ({ id: 'run-1', status: 'done', agents: ['claude', 'codex'], outcome: outcome(), ...extra });
+
+const mount = (model, act = async () => {}) => {
+  const cards = createRunCards({ node, button, act });
+  const parent = node('div');
+  document.body.append(parent);
+  parent.append(cards.render(model));
+  return { cards, parent, card: () => parent.querySelector('.run-card') };
+};
+const press = (card, id) => card.querySelector(`[data-action="${id}"]`).click();
+
+test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파일, 검사, 다음 행동이 한 카드에 있다', t => {
+  installDom(t);
+  const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
+  const text = card().textContent;
+  for (const part of ['완료 · 미확인', RUN_CAUSES.permission_tests.title, '할인이 상품 금액에만 적용된다', '확인하지 못했습니다', '파일 2개', '+6', '−1', '12개 통과 · 1개 건너뜀', '예전부터 실패하던 검사 2건']) {
+    assert.ok(text.includes(part), part);
+  }
+  assert.equal(card().querySelectorAll('.run-card-actions .primary').length, 1, '기본 버튼은 하나');
+  assert.equal(card().querySelector('.primary').textContent, RUN_ACTIONS.allow_tests_retry.label);
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트 허용하고 이어서', '이대로 완료', '변경 보기']);
+});
+
+test('오류 코드는 자세히 안에서만 보인다', t => {
+  installDom(t);
+  const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
+  const inside = card().querySelector('.run-card-more');
+  assert.ok(inside.textContent.includes('REVIEW_BLOCKED'));
+  assert.ok(inside.querySelector('[data-action="log"]') && inside.querySelector('[data-action="environment"]'));
+  inside.remove();
+  assert.doesNotMatch(card().textContent, /REVIEW_BLOCKED/u);
+});
+
+test('카드의 상태 말과 색은 공용 이름표와 같다', t => {
+  installDom(t);
+  for (const state of ['unverified', 'accepted', 'needs_fix', 'blocked', 'failed', 'stopped', 'interrupted', 'reverted', 'merge_pending']) {
+    const { card } = mount(runCard(run({ outcome: outcome({ state }) }), { current: true }));
+    const mark = card().querySelector('.state-mark');
+    assert.equal(mark.textContent, RUN_STATES[state].word, state);
+    assert.equal(mark.dataset.tone, RUN_STATES[state].tone, state);
+  }
+});
+
+test('카드가 필요 없는 실행: 진행 중, 질문, 답변만 한 실행, 바꾼 것이 없는 완료', () => {
+  for (const value of [{ status: 'running' }, { status: 'done', awaitingReply: true }, { outcome: outcome({ state: 'answered' }) }, { outcome: outcome() }]) assert.equal(runCard(run(value)), null);
+  assert.ok(runCard(run({ outcome: outcome({ files }) })), '파일을 바꾼 완료');
+  assert.ok(runCard(run({ outcome: outcome({ commits: [{ sha: 'abcdef1234', subject: '할인 수정' }] }) })), '커밋한 완료');
+});
+
+test('완료한 실행도 변경 보기, 커밋, 되돌리기를 같은 카드에서 고른다', t => {
+  installDom(t);
+  const model = runCard(run({ outcome: outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] }) }), { current: true });
+  assert.equal(model.boxed, false, '테두리는 사용자가 할 일이 있을 때만');
+  const { card } = mount(model);
+  assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['변경 보기', '커밋', '되돌리기']);
+});
+
+test('지난 실행의 카드는 테두리와 이어가기 버튼 없이 변경 보기만 남긴다', () => {
+  const model = runCard(run({ outcome: unverified }), { current: false });
+  assert.equal(model.boxed, false);
+  assert.deepEqual(model.actions.map(action => action.id), ['view_changes']);
+});
+
+test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
+  const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: '2026-12-23T05:30:00Z', actions }) }), { current: true, agents: ['codex'], autoResume: true });
+  assert.equal(quota([]).next, RUN_CAUSES.quota.next);
+  assert.equal(quota([{ id: 'switch_agent', primary: true }]).next, '');
+  assert.match(quota([]).notes[0], /한도가 풀립니다\. 풀리면 자동으로 이어서 진행합니다\./u);
+});
+
+test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는다', () => {
+  const now = new Date(2026, 11, 23, 9, 0);
+  assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), false, now), '21:05에 한도가 풀립니다.');
+  assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), false, now), /24.*01:05에/u);
+  assert.equal(resetText(null), '');
+});
+
+test('사용자가 중단한 실행은 실패로 적지 않고 바꾼 파일이 남아 있음을 알린다', () => {
+  const model = runCard(run({ status: 'stopped', error: 'STOPPED', outcome: undefined, changes: { kind: 'git', files: [{ path: 'src/half.txt', before: '', after: '??' }] } }), { current: true, actions: [] });
+  assert.equal(model.state, 'stopped');
+  assert.equal(model.title, '');
+  assert.equal(model.next, '중단하기 전까지 바꾼 파일은 그대로 있습니다.');
+});
+
+test('결과를 보내지 않는 호스트의 실행도 같은 까닭과 동작으로 그린다', () => {
+  assert.equal(legacyCause({ error: 'REVIEW_BLOCKED', reviewStop: 'stalled' }), 'defect');
+  assert.equal(legacyCause({ error: 'REVIEW_BLOCKED', reviewStop: 'invalid_report' }), 'report_incomplete');
+  assert.equal(legacyCause({ error: 'TASK_BLOCKED', blockedNeed: 'testShell', blockedReason: 'permission' }), 'permission_tests');
+  assert.equal(legacyCause({ error: 'QUOTA_LIMIT' }), 'quota');
+  assert.equal(legacyCause({ failure: { kind: 'timeout' } }), 'timeout');
+  assert.equal(legacyCause({ error: 'SOMETHING_NEW' }), 'unknown');
+  const ids = (value, can) => legacyActions(value, can).map(action => action.id + (action.primary ? '*' : ''));
+  assert.deepEqual(ids({ status: 'error', error: 'REVIEW_BLOCKED', reviewStop: 'stalled' }, { retry: true }), ['fix_findings*', 'retry_review'], '결함이 있으면 다시 검토만 하는 버튼이 기본이 아니다');
+  assert.deepEqual(ids({ status: 'error', error: 'REVIEW_BLOCKED', reviewStop: 'invalid_report' }, { retry: true }), ['retry_review*']);
+  assert.deepEqual(ids({ status: 'stopped', error: 'STOPPED', changes: { files: [{}] } }, { retry: true, undo: true, commit: true }), ['resume', 'view_changes', 'commit', 'undo']);
+  assert.deepEqual(ids({ status: 'error', error: 'QUOTA_LIMIT' }, { retry: true, commit: true }), ['resume*'], '바꾼 파일이 없는 실행에는 커밋을 두지 않는다');
+  assert.deepEqual(legacyActions({ status: 'blocked' }, { enable: 'testShell', retry: true }).map(action => action.label), [RUN_ACTIONS.allow_tests_retry.label]);
+  assert.equal(legacyActions({ status: 'blocked' }, { enable: 'fullAccess' })[0].label, '전체 권한 허용하고 이어서');
+});
+
+test('누른 동작은 한 번만 보내고, 실패하면 카드 안에 까닭을 적는다', async t => {
+  installDom(t);
+  const calls = [];
+  let finish;
+  const { card } = mount(runCard(run({ outcome: unverified }), { current: true }), (action, runId) => {
+    calls.push([action.id, runId]);
+    return new Promise((_, reject) => { finish = reject; });
+  });
+  const first = press(card(), 'allow_tests_retry');
+  await press(card(), 'accept');
+  assert.deepEqual(calls, [['allow_tests_retry', 'run-1']]);
+  assert.equal(card().querySelector('.primary').disabled, true);
+  finish(Error('그사이 상태가 바뀌었습니다.'));
+  await first;
+  assert.equal(card().querySelector('.run-card-error').textContent, '그사이 상태가 바뀌었습니다.');
+  assert.equal(card().querySelector('.primary').disabled, false);
+});
+
+test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에이전트는 이름으로 고른다', async t => {
+  installDom(t);
+  const calls = [];
+  const act = async (action, runId, options) => { calls.push([action.id, options.agent]); };
+  const { card } = mount(runCard(run({ outcome: outcome({ state: 'merge_pending', cause: 'merge_conflict', actions: [{ id: 'discard_copy' }, { id: 'switch_agent' }] }) }), { current: true, agents: ['codex', 'anti'] }), act);
+  await press(card(), 'discard_copy');
+  assert.equal(calls.length, 0);
+  assert.match(card().querySelector('.run-card-ask').textContent, /파일로 저장한 뒤/u);
+  await card().querySelector('.run-card-actions .danger').click();
+  assert.deepEqual(calls, [['discard_copy', undefined]]);
+  await press(card(), 'switch_agent');
+  await card().querySelectorAll('.run-card-actions button').find(item => item.textContent === '안티').click();
+  assert.deepEqual(calls.at(-1), ['switch_agent', 'anti']);
+  assert.equal(withRo('코덱'), '코덱으로');
+  assert.equal(withRo('클로'), '클로로');
+});
+
+test('다른 실행이 도는 동안에는 보기만 하는 버튼을 남기고 나머지는 잠근다', t => {
+  installDom(t);
+  const { card } = mount(runCard(run({ outcome: unverified }), { current: true, busy: true }));
+  assert.equal(card().querySelector('[data-action="allow_tests_retry"]').disabled, true);
+  assert.equal(card().querySelector('[data-action="view_changes"]').disabled, false);
+});
+
+test('같은 내용으로 다시 그리면 펼친 목록과 초점을 그대로 둔다', async t => {
+  installDom(t);
+  const value = run({ outcome: unverified });
+  const { cards, card } = mount(runCard(value, { current: true }));
+  const first = card();
+  const list = first.querySelector('.run-card-files');
+  list.open = true;
+  await list.dispatch('toggle');
+  first.querySelector('[data-action="accept"]').focus();
+  assert.equal(cards.render(runCard(structuredClone(value), { current: true })), first);
+  const changed = cards.render(runCard(value, { current: true, busy: true }));
+  assert.notEqual(changed, first);
+  assert.equal(changed.querySelector('.run-card-files').open, true);
+  assert.equal(document.activeElement.dataset.action, 'accept');
+});
+
+test('검사 결과에는 센 주체를 밝히고, 카드 코드는 화면 규칙을 지킨다', () => {
+  assert.equal(checksText({ passed: 3, failed: 1, skipped: 0, source: 'agent' }), '3개 통과 · 1개 실패 · 에이전트 보고');
+  assert.equal(checksText({ passed: 0, failed: 0, skipped: 0, source: 'host' }), '결과 없음');
+  const source = readFileSync(new URL('../public/run-card.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /innerHTML|\.style\./u);
+});
+
+const units = entries => withRetryGroups(entries.map((_, index) => ({ kind: 'entry', index })), retryGroups(entries));
+test('카드는 실행의 마지막 메시지 바로 뒤에 하나씩 놓인다', () => {
+  const entries = [
+    { id: 'u1', author: 'user', runId: 'a' }, { id: 'c1', author: 'claude', runId: 'a' }, { id: 'c2', author: 'codex', runId: 'a' },
+    { id: 'u2', author: 'user', runId: 'b' }, { id: 'c3', author: 'claude', runId: 'b' },
+  ];
+  assert.deepEqual([...cardPlaces(entries, units(entries), ['a', 'b'])], [[2, ['a']], [4, ['b']]]);
+  assert.deepEqual([...cardPlaces(entries, units(entries), ['b', 'c'])], [[4, ['b', 'c']]], '메시지를 남기지 못한 마지막 실행은 대화 끝에 둔다');
+  assert.deepEqual([...cardPlaces(entries, units(entries), ['old', 'b'])], [[4, ['b']]], '대화에서 지워진 예전 실행은 자리가 없다');
+  assert.deepEqual([...cardPlaces([], [], ['a'])], []);
+});
+
+test('이미 다시 시도한 실패 묶음 안에는 카드를 두지 않는다', () => {
+  const entries = [
+    { id: 'u1', author: 'user', runId: 'a' },
+    { id: 'c1', author: 'codex', runId: 'a', error: true, failure: { kind: 'timeout' }, text: '제한 시간을 넘겼습니다.' },
+    { id: 's1', author: 'system', retryOf: 'a', runId: 'b', text: '다시 시도합니다.' },
+    { id: 'c2', author: 'codex', runId: 'b', text: '마쳤습니다.' },
+  ];
+  const drawn = units(entries);
+  assert.ok(drawn.some(unit => unit.kind === 'retries'), '접힌 묶음이 있는 대화');
+  assert.deepEqual([...cardPlaces(entries, drawn, ['a', 'b'])], [[drawn.length - 1, ['b']]]);
+});
+
+test('답변 하나의 문제는 받은 내용과 까닭으로 나누고, 코드는 떼어 낸다', () => {
+  const failed = (text, failure, extra) => replyTrouble({ author: 'codex', text, error: true, failure, ...extra });
+  assert.deepEqual(failed('여기까지 고쳤습니다.\n\n한도에 도달했습니다. (QUOTA_LIMIT)', { kind: 'quota' }), { state: 'failed', body: '여기까지 고쳤습니다.', title: RUN_CAUSES.quota.title });
+  assert.equal(failed('', { kind: 'other', cause: 'login' }).title, RUN_CAUSES.login.title, '서버가 보낸 까닭이 먼저다');
+  assert.equal(failed('새 오류가 났습니다. (NEW_CODE)', { kind: 'other' }).title, '새 오류가 났습니다.', '모르는 까닭은 서버 문장을 코드 없이 보인다');
+  assert.equal(failed('요청을 중단했습니다.', { kind: 'stopped' }, { error: undefined, interrupted: true }).state, 'stopped');
+  const held = replyTrouble({ author: 'claude', text: '빌드를 실행해야 합니다.', taskStatus: 'blocked', blockedReason: 'permission', blockedNeed: 'testShell' });
+  assert.deepEqual(held, { state: 'blocked', body: '빌드를 실행해야 합니다.', title: RUN_CAUSES.permission_tests.title });
+  assert.equal(replyTrouble({ author: 'claude', text: '마쳤습니다.' }), null);
+  assert.equal(replyTrouble({ author: 'claude', text: '', pending: true, failure: { kind: 'timeout' } }), null);
+});

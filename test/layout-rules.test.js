@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { briefUrgent, composeStage, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+import { composeStage, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -69,15 +69,6 @@ test('화면 스크립트는 인라인 style을 쓰지 않는다(CSP style-src s
   assert.doesNotMatch(html, /\sstyle="/);
 });
 
-test('접힌 상태 보드의 급한 항목은 막힌 것 > 다음 할 일 순서이고, 시킨 일이 없을 때만 끝난 것을 보인다', () => {
-  const brief = { goal: '결제 화면 점검', done: ['테스트 통과'], next: ['문구 정리'], blocked: ['기준 미정'] };
-  assert.deepEqual(briefUrgent(brief), { label: '막힌 것', text: '기준 미정', kind: 'is-blocked' });
-  assert.equal(briefUrgent({ ...brief, blocked: [] }).label, '다음 할 일');
-  assert.equal(briefUrgent({ ...brief, blocked: [], next: [] }), null, '시킨 일이 있으면 끝난 것은 접힌 줄에 올리지 않는다');
-  assert.deepEqual(briefUrgent({ goal: '', done: ['하나', '둘'], next: [], blocked: [] }), { label: '끝난 것', text: '둘', kind: 'is-done' });
-  assert.equal(briefUrgent(null), null);
-});
-
 test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 위에 불투명하게 겹쳐 열려 40% 안에서 스크롤한다', () => {
   const board = html.indexOf('<section id="room-brief"');
   assert.ok(board > 0 && board < html.indexOf('id="scroll"'), '보드는 대화 스크롤 영역 앞(밖)에 있다');
@@ -89,8 +80,6 @@ test('상태 보드는 대화 스크롤 밖에 있고, 펼친 내용은 대화 �
   assert.match(body, /background: var\(--surface\);/);
   assert.match(rule(css, '.room-brief-toggle'), /min-height: var\(--touch-h-sub\);/, '접힌 보드 높이는 40px + 선 1px');
   assert.match(rule(css, '.room-brief-action'), /border-right: 1.5px solid[\s\S]*rotate\(-45deg\)/, '펼침 표시는 의견 묶음과 같은 꺾쇠');
-  assert.match(narrowCss, /\.room-brief\.has-urgent \.room-brief-goal \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\);/,
-    '좁은 화면에서 가린 시킨 일은 화면 읽기 프로그램에는 남는다');
   assert.match(app, /\$\('room-brief'\)\.addEventListener\('keydown'[\s\S]{0,80}Escape/, 'Esc로 펼친 보드를 닫는다');
 });
 
@@ -156,11 +145,11 @@ test('입력 영역 아래 상태 줄은 대화에 이미 보이는 실패·중�
   assert.deepEqual(composeStage({}), { text: '', error: false });
 });
 
-test('blocked 과제 상태는 실패 대신 보류 · 확인 필요 배지와 요약을 사용한다', async () => {
+test('보류된 작업은 실패 대신 보류 배지와 요약을 사용한다', async () => {
   const { resultBadge } = await import('../public/layout-rules.js');
   const badge = resultBadge({ entry: { error: true }, task: { status: 'blocked' }, order: 2, total: 3, duration: '12초' });
   assert.equal(badge.state, 'blocked');
-  assert.equal(badge.badge, '보류 · 확인 필요 · 12초');
+  assert.equal(badge.badge, '보류 · 12초');
   assert.deepEqual(
     composeStage({ run: { id: 'r1', status: 'partial', stage: '완료 · 일부 확인 필요' }, tasks: [{ status: 'done' }, { status: 'blocked' }], entries: [] }),
     // Phase 6 다듬기 3차: 이 줄은 이번 실행만 세므로 범위·단위를 글자로 밝히고(held는 보류 아이콘용), 방 전체 수는 작업 패널이 셉니다.
@@ -220,4 +209,39 @@ test('상단 헤더·브랜치 배지·진행자 선택·사이드바 열기 버
   assert.match(rule(css, '.git-branch-name'), /text-overflow: ellipsis;/);
   assert.match(rule(css, '.git-dirty-badge'), /flex: none;[\s\S]*font-size: var\(--text-min\);/);
   assert.match(css, /\.gh-account-toggle\s*\{[^}]*overflow:\s*hidden;/);
+});
+
+// 실패와 보류는 대화의 실행 카드가 한 번만 말합니다. 접힌 요약 줄은 시킨 일을 알리는 자리입니다.
+test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중에는 자리를 비운다', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const { installDom, node } = await import('./fixtures/mini-dom.js');
+  const states = await import('../public/run-state.js');
+  const document = installDom(t);
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  for (const id of ['room-brief', 'room-brief-toggle', 'room-brief-goal', 'room-brief-status', 'room-brief-body']) {
+    const item = node('div');
+    item.id = id;
+    document.body.append(item);
+  }
+  let live = false;
+  let open = false;
+  const context = {
+    ...states, node, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
+    statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' },
+    room: { id: 'r', run: { id: 'a', status: 'error' }, brief: { goal: '할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
+  };
+  runInNewContext([part('const briefGroups =', 'const briefOpenKey ='), part('function briefOf(', 'function briefOpen('), part('function briefLead(', 'function setBriefOpen(')].join('\n'), context);
+  context.renderBrief();
+  const strip = document.getElementById('room-brief');
+  assert.equal(strip.hidden, false);
+  assert.equal(document.getElementById('room-brief-goal').textContent, '시킨 일할인 고치기');
+  open = true;
+  context.renderBrief();
+  assert.match(document.getElementById('room-brief-body').textContent, /남은 문제/u, '볼 일이 있는 세션은 펼치면 남은 문제를 보인다');
+  context.room.run.status = 'done';
+  context.renderBrief();
+  assert.doesNotMatch(document.getElementById('room-brief-body').textContent, /남은 문제/u, '잘 끝난 뒤에는 예전 문제를 남기지 않는다');
+  live = true;
+  context.renderBrief();
+  assert.equal(strip.hidden, true);
 });
