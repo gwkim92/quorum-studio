@@ -31,6 +31,95 @@ pub(crate) fn allowed(name: &str) -> bool {
         )
 }
 
+/// Files that hold real keys or passwords, judged by name alone. Templates
+/// such as .env.example document the variables and stay readable.
+pub(crate) fn secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if name == ".envrc"
+        || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || name.contains(".tfvars")
+    {
+        return !name.split(['.', '-', '_']).any(|part| {
+            matches!(
+                part,
+                "example" | "sample" | "template" | "dist" | "defaults"
+            )
+        });
+    }
+    matches!(
+        name.as_str(),
+        ".netrc"
+            | "netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".pgpass"
+            | ".git-credentials"
+            | "credentials"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.yml"
+            | "secrets.yaml"
+            | "auth.json"
+            | "token.json"
+            | "service-account.json"
+            | "serviceaccount.json"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_xmss"
+            | "id_ecdsa"
+            | "id_ecdsa_sk"
+            | "id_ed25519"
+            | "id_ed25519_sk"
+    ) || [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+        ".mobileprovision",
+        ".tfstate",
+        ".tfstate.backup",
+        ".tfplan",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+}
+
+#[test]
+fn templates_of_secret_files_stay_readable() {
+    for path in [
+        ".env",
+        "app/.env.local",
+        ".env.production",
+        ".env.development.local",
+        ".envrc",
+        "prod.env",
+        "certs/server.pem",
+        "infra/dev.tfvars",
+        "terraform.tfstate",
+        "home/.aws/credentials",
+        "id_ed25519",
+    ] {
+        assert!(secret(path), "{path}");
+    }
+    for path in [
+        ".env.example",
+        ".env.local.example",
+        ".env.sample",
+        "example.env",
+        "infra/example.tfvars",
+        "src/password.rs",
+        "tests/token.test.mjs",
+        "docs/secrets.md",
+        "keys.md",
+    ] {
+        assert!(!secret(path), "{path}");
+    }
+}
+
 pub(crate) fn regular(record: &[u8]) -> Option<&str> {
     let (info, name) = std::str::from_utf8(record).ok()?.split_once('\t')?;
     if !(info.starts_with("100644 ") || info.starts_with("100755 "))
