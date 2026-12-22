@@ -2144,13 +2144,7 @@ pub(super) fn retry(
     }
     n["retry"] = json!(true);
     let mcp = n["mcp"].as_str().map(String::from);
-    let result = submit(s, shared, next, id, n, body, mcp)?;
-    // The launch and this binding share the Studio lock. No approval is
-    // carried over or written to disk, even for a retry of the same batch.
-    if let (Some(task), Some(run)) = (retry_shell, result["runId"].as_str()) {
-        s.tool_access.retry_shell(id, run, &task);
-    }
-    Ok(result)
+    submit(s, shared, next, id, n, body, mcp)
 }
 
 fn materialize_assignment(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -2564,7 +2558,7 @@ fn single_target(authored: &str) -> Option<String> {
     targets.all(|other| other == url).then(|| url.to_owned())
 }
 
-fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
+pub(super) fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     if !local_write(room, n, project)
         || n["selectedWorktree"].is_string()
         || n["computerUse"] == true

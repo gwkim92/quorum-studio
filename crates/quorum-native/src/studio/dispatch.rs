@@ -1176,7 +1176,7 @@ async fn execute_step(
     rx: watch::Receiver<bool>,
     peer_review: bool,
 ) -> Result<Option<workflow::ReviewOutcome>> {
-    let mut continuation = None;
+    let mut continuation = access::answer_held(shared, id, project, index, rx.clone()).await?;
     let mut pending = None;
     loop {
         match execute_attempt(

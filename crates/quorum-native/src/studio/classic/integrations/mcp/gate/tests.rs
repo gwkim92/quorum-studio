@@ -1,0 +1,427 @@
+use super::*;
+use crate::{projects::Projects, studio::Live};
+
+const INSTALL: &str = "npm install lodash";
+
+impl Gate {
+    pub(crate) fn permits_command(&self, raw: &Value) -> bool {
+        let command = raw["CommandLine"].as_str().or(raw["command"].as_str());
+        self.run_dir(raw, command.unwrap_or_default()).is_ok()
+    }
+    pub(crate) fn test_related_workspace(root: &Path, extra: &Path, write: bool) -> Self {
+        let primary = root.join("primary");
+        std::fs::create_dir_all(&primary).unwrap();
+        let projects =
+            Projects::from_args(&root.join("state"), vec![primary.clone()], true, None).unwrap();
+        let entry = projects.resolve(None).unwrap();
+        let shared = &entry.app;
+        {
+            let mut s = shared.lock().unwrap();
+            s.data["rooms"] = json!([{
+                "id": "room",
+                "name": "Room",
+                "workspace": primary,
+                "nativeClassicAccess": {"roomId": "room", "workspace": primary, "fullAccess": true, "allowTestShell": true},
+                "nativeClassicRelated": {"roomId":"room", "workspace":primary, "paths":[extra], "allowSiblingRepos":false},
+                "messages": [],
+                "tasks": [],
+                "nativeRun": {
+                    "id": "run",
+                    "batch": "batch",
+                    "classic": true,
+                    "nativeAccess": {"workspace":primary,"fullAccess":true,"allowTestShell":true},
+                    "write": write,
+                    "mode": "work",
+                    "status": "running",
+                    "steps": [{"role": if write {"work"} else {"review"}, "write": write, "agent": "anti", "status": "running"}]
+                }
+            }]);
+            let (stop, _) = watch::channel(false);
+            s.active.insert("room".into(), Live::new(stop));
+        }
+
+        Self::open(shared, "room", 0, &primary, write)
+            .unwrap()
+            .unwrap()
+    }
+}
+
+// A writing turn whose room has granted nothing, and the person who answers.
+impl Gate {
+    pub(crate) fn test_asking(root: &Path) -> Self {
+        let gate = Self::test_related_workspace(root, &root.join("related"), true);
+        {
+            let mut s = gate.shared.lock().unwrap();
+            let room = &mut s.data["rooms"][0];
+            room["nativeClassicAccess"] = Value::Null;
+            room["nativeClassicRelated"] = Value::Null;
+            room["nativeRun"]["nativeAccess"] = Value::Null;
+        }
+        gate.test_reopen()
+    }
+    fn test_reopen(&self) -> Self {
+        Self::open(&self.shared, "room", 0, &self.cwd, true)
+            .unwrap()
+            .unwrap()
+    }
+    fn test_change(&self, change: impl FnOnce(&mut Value)) {
+        change(&mut self.shared.lock().unwrap().data["rooms"][0]);
+    }
+    fn test_retry(&self) -> Self {
+        self.test_change(|room| {
+            room["nativeRun"]["id"] = json!("next");
+            room["nativeRun"]["retry"] = json!(true);
+        });
+        self.test_reopen()
+    }
+    pub(crate) fn test_step(&self) -> Value {
+        self.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0].clone()
+    }
+    /// The next card. Fails when none appears.
+    pub(crate) async fn test_card(&self) -> Value {
+        for _ in 0..1000 {
+            if let Some(card) = self.shared.lock().unwrap().tool_access.pending.first() {
+                return card.request.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no card");
+    }
+    pub(crate) fn test_answer(&self, card: &Value, allow: bool, remember: bool) -> Result<Value> {
+        let answer = json!({"id":card["id"],"allow":allow,"remember":remember});
+        access::resolve(&mut self.shared.lock().unwrap(), "room", &answer)
+    }
+    async fn test_ask(&self, command: &str, allow: bool, remember: bool) -> (Result<bool>, Value) {
+        tokio::join!(self.ask(SHELL, command, true), async {
+            let card = self.test_card().await;
+            self.test_answer(&card, allow, remember).unwrap();
+            card
+        })
+    }
+    async fn test_silent(&self, command: &str) -> Result<bool> {
+        timeout(Duration::from_secs(2), self.ask(SHELL, command, true))
+            .await
+            .expect("a card was opened")
+    }
+}
+
+fn asking() -> (tempfile::TempDir, Gate) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Gate::test_asking(&dir.path().canonicalize().unwrap());
+    (dir, gate)
+}
+
+#[tokio::test]
+async fn only_an_exact_single_command_is_remembered() {
+    let (_dir, gate) = asking();
+    let (allowed, card) = gate.test_ask(INSTALL, true, true).await;
+    assert_eq!(allowed, Ok(true));
+    assert_eq!(card["rememberable"], true);
+    assert_eq!(gate.test_silent(INSTALL).await, Ok(true));
+    let (allowed, _) = gate.test_ask("npm install lodash-es", true, false).await;
+    assert_eq!(allowed, Ok(true));
+    for joined in ["npm install lodash && id", "npm install lodash > log"] {
+        let ask = gate.ask(SHELL, joined, true);
+        let answer = async {
+            let card = gate.test_card().await;
+            assert_eq!(card["rememberable"], false);
+            assert_eq!(
+                gate.test_answer(&card, true, true),
+                Err("INVALID_INPUT"),
+                "{joined}"
+            );
+            gate.test_answer(&card, false, false).unwrap();
+        };
+        assert_eq!(tokio::join!(ask, answer).0, Ok(false));
+    }
+    // A command that was carried out is never written to the room.
+    let data = gate.shared.lock().unwrap().data.to_string();
+    assert!(!data.contains("lodash-es"));
+}
+
+#[tokio::test]
+async fn a_command_in_another_folder_is_asked_every_time() {
+    let (_dir, gate) = asking();
+    std::fs::create_dir(gate.cwd.join("web")).unwrap();
+    for (cwd, reason) in [
+        (json!("web"), "cwd-other"),
+        (Value::Null, "cwd-unknown"),
+        (json!("."), ""),
+    ] {
+        let raw = json!({"command":INSTALL,"cwd":cwd});
+        let (refused, card) = tokio::join!(gate.command(&raw, INSTALL), async {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, true, false).unwrap();
+            card
+        });
+        assert_eq!(refused, Ok(None));
+        assert_eq!(card["onceReason"].as_str().unwrap_or_default(), reason);
+        assert_eq!(card["rememberable"], reason.is_empty());
+    }
+    for cwd in ["..", "/tmp"] {
+        let raw = json!({"command":INSTALL,"cwd":cwd});
+        assert_eq!(
+            gate.command(&raw, INSTALL).await,
+            Ok(Some(Refusal::Outside))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_command_that_only_names_a_secret_is_shown_even_with_full_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("related"), true);
+    assert_eq!(gate.test_silent(INSTALL).await, Ok(true));
+    let (allowed, card) = gate.test_ask("grep -rn password src", true, false).await;
+    assert_eq!(allowed, Ok(true));
+    assert_eq!(card["onceReason"], "local-command");
+    for command in ["cat .env", "git push origin main", "sudo grep password x"] {
+        let raw = json!({"command":command});
+        assert_eq!(
+            gate.command(&raw, command).await,
+            Ok(Some(Refusal::Forbidden)),
+            "{command}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
+    let (_dir, mut gate) = asking();
+    let silence = Arc::new(TurnWatch::new("room", "codex", "work", "t"));
+    gate.attend(silence).unwrap();
+    // The managed terminal asks through a gate of its own.
+    let mut relay = gate.test_reopen();
+    relay.limit = Duration::from_millis(30);
+    let raw = json!({"command":"/bin/zsh -lc 'npm install lodash'","cwd":gate.cwd});
+    let command = raw["command"].as_str().unwrap();
+    assert_eq!(relay.command(&raw, command).await, Err("TASK_BLOCKED"));
+    timeout(Duration::from_secs(2), gate.held())
+        .await
+        .expect("the turn keeps its run slot");
+    let step = gate.test_step();
+    assert_eq!(step["resultStatus"], "blocked");
+    assert_eq!(step["blockedReason"], "permission");
+    assert!(step["errorDetail"].as_str().unwrap().contains("답이 없어"));
+    assert_eq!(step["refusals"][0]["reason"], "unanswered");
+    assert!(gate.shared.lock().unwrap().tool_access.pending.is_empty());
+
+    let gate = gate.test_retry();
+    let (key, card) = tokio::join!(
+        offer_held(&gate.shared, "room", 0, &gate.cwd, true),
+        async {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, true, false).unwrap();
+            card
+        }
+    );
+    assert_eq!(key, Ok(None));
+    assert_eq!(card["tool"], INSTALL);
+    assert_eq!(card["again"], true);
+    assert!(gate.test_step()["heldRequest"].is_null());
+    let notes = {
+        let s = gate.shared.lock().unwrap();
+        s.tool_access.notes(&s.data["rooms"][0], 0)
+    };
+    assert!(notes.contains(INSTALL) && notes.contains("한 번 허용"));
+    // The answer covers one repetition of the same request.
+    assert_eq!(gate.command(&raw, command).await, Ok(None));
+    let (refused, _) = tokio::join!(gate.command(&raw, command), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, false, false).unwrap();
+    });
+    assert_eq!(refused, Ok(Some(Refusal::User)));
+}
+
+#[tokio::test]
+async fn an_unanswered_permission_opens_the_next_turn_with_it() {
+    let (_dir, mut gate) = asking();
+    gate.limit = Duration::from_millis(30);
+    assert_eq!(
+        gate.capability("testShell", "빌드 확인").await,
+        Err("APPROVAL_EXPIRED")
+    );
+    let mut gate = gate.test_retry();
+    let offer = || offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+    let (key, card) = tokio::join!(offer(), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, true, false).unwrap();
+        card
+    });
+    assert_eq!(card["capability"], "testShell");
+    assert_eq!(card["why"], "빌드 확인");
+    assert_eq!(key, Ok(Some("testShell".into())));
+    assert_eq!(offer().await, Ok(None));
+    // A permission is never part of the saved room unless it is kept.
+    assert!(gate.shared.lock().unwrap().data["rooms"][0]["nativeClassicAccess"].is_null());
+
+    // Declined or no longer possible: the agent starts without it.
+    gate.limit = Duration::from_millis(30);
+    let _ = gate.capability("testShell", "빌드 확인").await;
+    let gate = gate.test_reopen();
+    let (key, ()) = tokio::join!(
+        offer_held(&gate.shared, "room", 0, &gate.cwd, true),
+        async {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, false, false).unwrap();
+        }
+    );
+    assert_eq!(key, Ok(None));
+}
+
+#[tokio::test]
+async fn refused_requests_stay_with_the_run_and_reach_the_next_attempt() {
+    let (_dir, gate) = asking();
+    let (allowed, _) = gate.test_ask(INSTALL, false, false).await;
+    assert_eq!(allowed, Ok(false));
+    gate.refused("fetch", "https://example.test/", Refusal::Network);
+    gate.test_change(|room| {
+        room["nativeRun"]["status"] = json!("failed");
+        room["nativeRun"]["steps"][0]["status"] = json!("failed");
+    });
+    let shown = {
+        let s = gate.shared.lock().unwrap();
+        let room = &s.data["rooms"][0];
+        let mut run = room["nativeRun"].clone();
+        s.tool_access.project(room, &mut run);
+        run["refusedRequests"].clone()
+    };
+    assert_eq!(shown[0]["request"], INSTALL);
+    assert_eq!(shown[0]["reason"], "user");
+    assert_eq!(shown[1]["text"], Refusal::Network.cause());
+    gate.test_change(|room| {
+        room["nativeRun"]["status"] = json!("running");
+        room["nativeRun"]["steps"][0]["status"] = json!("running");
+    });
+    let gate = gate.test_retry();
+    let s = gate.shared.lock().unwrap();
+    let notes = s.tool_access.notes(&s.data["rooms"][0], 0);
+    assert!(notes.contains(INSTALL) && notes.contains(Refusal::Network.cause()));
+}
+
+#[tokio::test]
+async fn a_retry_asks_like_a_first_attempt() {
+    let (_dir, gate) = asking();
+    let gate = gate.test_retry();
+    let (allowed, _) = gate.test_ask(INSTALL, true, false).await;
+    assert_eq!(allowed, Ok(true));
+}
+
+#[tokio::test]
+async fn a_permission_kept_for_the_room_reaches_the_other_steps_of_this_run() {
+    async fn keep(gate: &Gate) -> Value {
+        let (allowed, ()) = tokio::join!(gate.capability("testShell", "빌드 확인"), async {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, true, true).unwrap();
+        });
+        assert_eq!(allowed, Ok(true));
+        gate.shared.lock().unwrap().data["rooms"][0].clone()
+    }
+    let (_dir, gate) = asking();
+    let room = keep(&gate).await;
+    assert_eq!(room["nativeClassicAccess"]["allowTestShell"], true);
+    let access = &room["nativeRun"]["nativeAccess"];
+    assert_eq!(access["allowTestShell"], true);
+    assert_eq!(access["fullAccess"], false);
+
+    // A permission that was switched on after the start does not slip in.
+    let (_dir, gate) = asking();
+    gate.test_change(|room| {
+        room["nativeClassicAccess"] = json!({"roomId":"room","workspace":room["workspace"],"fullAccess":true,
+            "allowTestShell":false,"computerUse":false});
+    });
+    let room = keep(&gate).await;
+    assert_eq!(room["nativeClassicAccess"]["fullAccess"], true);
+    assert!(room["nativeRun"]["nativeAccess"].is_null());
+}
+
+#[test]
+fn permits_command_allows_approved_extra_cwds_and_rejects_outside() {
+    let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let primary = root.join("primary");
+    let extra = root.join("sibling-infra");
+    let outside = root.join("outside");
+    for d in [&extra, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let gate = Gate::test_related_workspace(&root, &extra, true);
+    assert!(gate.permits_command(&json!({"cwd": primary})));
+    assert!(gate.permits_command(&json!({"cwd": extra})));
+    assert!(gate.permits_command(&json!({"Cwd": extra, "CommandLine":"npm test"})));
+    assert!(!gate.permits_command(&json!({"cwd": outside})));
+    assert!(!gate.permits_command(&json!({"cwd": "../sibling-infra"})));
+    assert!(gate.permits_related_read(&extra.join("main.tf")));
+    assert!(!gate.permits_related_read(&outside));
+    gate.shared.lock().unwrap().data["rooms"][0]["nativeClassicRelated"]["paths"] =
+        json!([outside]);
+    assert!(!gate.permits_command(&json!({"cwd": extra})));
+    assert!(!gate.permits_command(&json!({"cwd": outside})));
+    assert!(!gate.permits_related_read(&extra));
+    assert!(!gate.permits_related_read(&outside));
+}
+
+#[tokio::test]
+async fn targeted_review_requires_managed_checks_but_keeps_git_inspection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let gate = Gate::test_related_workspace(&root, &root.join("extra"), false);
+    {
+        let mut s = gate.shared.lock().unwrap();
+        let run = &mut s.data["rooms"][0]["nativeRun"];
+        run["requiresEdit"] = json!(true);
+        run["steps"][0]["stepId"] = json!("review");
+    }
+    let ask = |cmd| gate.ask("명령 실행", cmd, true);
+    assert_eq!(ask("npm test").await, Ok(true));
+    for issue in ["recheck", "insufficient_evidence"] {
+        gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"] =
+            json!({"runId":"run","issue":issue,"checkIds":["review"]});
+        assert_eq!(ask("git status --short").await, Ok(true));
+        for cmd in [
+            "npm test",
+            "cargo build",
+            "npm run typecheck",
+            "node --test tests/example.js",
+            "git status && npm test",
+        ] {
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(cmd)).await.unwrap(),
+                Err("WORKSPACE_COMMAND_BLOCKED"),
+                "{issue}: {cmd}"
+            );
+        }
+        assert!(gate.shared.lock().unwrap().tool_access.pending.is_empty());
+    }
+    gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0]["reviewCorrection"]["runId"] =
+        json!("previous");
+    assert_eq!(ask("cargo build").await, Ok(true));
+}
+
+#[test]
+fn restricted_provider_shell_never_runs_in_a_related_checkout() {
+    for auto_work in [false, true] {
+        let tmp = tempfile::tempdir_in(crate::tools::home().unwrap()).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let extra = root.join("sibling-infra");
+        let nested = extra.join("terraform/dev");
+        std::fs::create_dir_all(&nested).unwrap();
+        let gate = Gate::test_related_workspace(&root, &extra, auto_work);
+        if auto_work {
+            gate.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["requestedMode"] =
+                json!("auto");
+        }
+        assert!(gate.permits_command(&json!({"cwd":gate.cwd,"command":"git status"})));
+        for raw in [
+            json!({"Cwd":nested, "CommandLine":"npm test"}),
+            json!({"cwd":extra, "command":"git diff --stat"}),
+            json!({"workingDirectory":extra, "command":"git status --short"}),
+            json!({"cwd":gate.cwd, "Cwd":extra, "command":"git status"}),
+            json!({"CommandLine":format!("git -C '{}' status --short", extra.display())}),
+            json!({"command":format!("cd '{}' && npm test", nested.display())}),
+        ] {
+            assert!(!gate.permits_command(&raw), "{raw}");
+        }
+    }
+}

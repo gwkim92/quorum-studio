@@ -1,0 +1,254 @@
+//! The user's side of a gate: open cards, answers for the room and the turns
+//! that wait. Nothing here is stored except a permission the user keeps.
+use super::*;
+
+#[derive(PartialEq, Clone)]
+pub(super) struct Grant {
+    pub(super) room: String,
+    pub(super) workspace: String,
+    pub(super) profile: String,
+    pub(super) selection: String,
+    pub(super) agent: String,
+    pub(super) server: String,
+    pub(super) tool: String,
+}
+impl Grant {
+    fn matches(&self, room: &Value) -> bool {
+        room["id"] == self.room && room["workspace"] == self.workspace && room["demo"] != true
+    }
+    fn public(&self) -> Value {
+        json!({"agent":self.agent,"server":self.server,"tool":self.tool})
+    }
+}
+
+pub(super) struct Pending {
+    pub(super) id: String,
+    pub(super) batch: Value,
+    pub(super) run_id: Value,
+    pub(super) index: usize,
+    pub(super) key: Grant,
+    pub(super) request: Value,
+    pub(super) sender: oneshot::Sender<bool>,
+}
+
+/// One running agent turn. The managed terminal and the permission tool open
+/// a gate of their own for each call and share this with the turn's gate.
+pub(super) struct Turn {
+    pub(super) room: String,
+    pub(super) run_id: Value,
+    pub(super) index: usize,
+    pub(super) silence: Arc<TurnWatch>,
+    pub(super) held: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct ToolAccess {
+    pub(super) pending: Vec<Pending>,
+    pub(super) grants: Vec<Grant>,
+    pub(super) turns: Vec<Weak<Turn>>,
+    pub(super) replies: Vec<held::Reply>,
+}
+impl ToolAccess {
+    pub(crate) fn project(&self, room: &Value, run: &mut Value) {
+        let refused = refusal::of_run(&room["nativeRun"]);
+        if !refused.is_empty() {
+            run["refusedRequests"] = json!(refused);
+        }
+        if run["status"] != "running" {
+            return;
+        }
+        run["mcpPermissions"] = Value::Array(
+            self.pending
+                .iter()
+                .filter(|p| {
+                    p.key.matches(room)
+                        && p.batch == room["nativeRun"]["batch"]
+                        && p.run_id == room["nativeRun"]["id"]
+                        && !p.sender.is_closed()
+                })
+                .map(|p| p.request.clone())
+                .collect(),
+        );
+        for step in room["nativeRun"]["steps"].as_array().into_iter().flatten() {
+            if step["status"] != "running" {
+                continue;
+            }
+            let Some(agent) = step["agent"].as_str() else {
+                continue;
+            };
+            let Some(last) = step["trace"].as_array().and_then(|a| a.last()) else {
+                continue;
+            };
+            if run["progress"][agent].is_object() && last["kind"].is_string() {
+                run["progress"][agent]["kind"] = last["kind"].clone();
+                run["progress"][agent]["label"] = last["label"].clone();
+                run["progress"][agent]["updatedAt"] = last["at"].clone();
+            }
+        }
+    }
+    pub(crate) fn allowed(&self, room: &Value) -> Value {
+        Value::Array(
+            self.grants
+                .iter()
+                .filter(|g| g.matches(room))
+                .map(Grant::public)
+                .collect(),
+        )
+    }
+    pub(super) fn turn(&self, room: &str, run: &Value, index: usize) -> Option<Arc<Turn>> {
+        self.turns
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|t| t.room == room && t.run_id == *run && t.index == index)
+    }
+}
+
+pub(super) fn room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
+    s.data["rooms"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == id))
+        .ok_or("ROOM_NOT_FOUND")
+}
+
+// A retry may ask as well. Every card needs a new answer, and nothing that
+// was allowed before is restored by it.
+pub(super) fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool {
+    let run = &r["nativeRun"];
+    let step = &run["steps"][index];
+    if shell
+        && step["role"] == "review"
+        && step["write"] == false
+        && workflow::review_shell_access(r, step, &s.project)
+    {
+        return s.edits
+            && !s.fault
+            && !s.remote_room(r)
+            && run["status"] == "running"
+            && run["stopping"] != true
+            && step["status"] == "running";
+    }
+    s.edits
+        && !s.fault
+        && !s.remote_room(r)
+        && r["demo"] != true
+        && run["classic"] == true
+        && run["write"] == true
+        && run["status"] == "running"
+        && run["stopping"] != true
+        && step["role"] == "work"
+        && step["status"] == "running"
+        && step["write"] != false
+        && r["workspace"].as_str() == s.project.to_str()
+        && r["followup"]["status"] != "started"
+        && ["automationId", "followupId", "mailId", "mailCall"]
+            .iter()
+            .all(|k| run[*k].is_null())
+        && ["remote", "demo", "transfer", "computerUse"]
+            .iter()
+            .all(|k| run[*k] != true)
+        && (run["isolated"] != true
+            || (shell && run["selectedWorktree"].is_null() && run["mcp"].is_null() && {
+                let access = workflow::step_access(r, step, &s.project, true);
+                access.0 || access.1
+            }))
+        && s.active
+            .get(r["id"].as_str().unwrap_or(""))
+            .is_some_and(|live| !*live.stop.borrow())
+}
+
+fn forget(c: &Call<'_>) -> Result<Value> {
+    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+    let b = c.body;
+    let n = s.tool_access.grants.len();
+    s.tool_access.grants.retain(|g| {
+        !(g.room == c.room
+            && b["agent"] == g.agent
+            && b["server"] == g.server
+            && b["tool"] == g.tool)
+    });
+    if s.tool_access.grants.len() == n {
+        return Err("APPROVAL_EXPIRED");
+    }
+    s.changed();
+    rooms::view(&s, c.room)
+}
+
+/// Turn an answer for the room into its lasting permission. Only this explicit
+/// choice is stored. It also holds for the steps of this run that have not
+/// started, unless the run is narrower than the room for another reason.
+fn keep_capability(s: &mut Studio, room: &str, capability: &str) -> Result<()> {
+    let key = match capability {
+        "testShell" => "allowTestShell",
+        "fullAccess" => "fullAccess",
+        "computerUse" if cfg!(target_os = "macos") => "computerUse",
+        _ => return Err("INVALID_INPUT"),
+    };
+    let mut next = s.data.clone();
+    let room = find(&mut next, room)?;
+    let before = workflow::current_access(room, &room["nativeRun"], &s.project);
+    let mut grant = json!({"workspace":s.project,"roomId":room["id"]});
+    for field in ["allowTestShell", "fullAccess", "computerUse"] {
+        grant[field] = json!(field == key || rooms::access(room, &s.project, field));
+    }
+    room["nativeClassicAccess"] = grant;
+    if room["nativeRun"]["nativeAccess"] == before {
+        let access = workflow::current_access(room, &room["nativeRun"], &s.project);
+        let run = &mut room["nativeRun"];
+        run["nativeAccess"] = access;
+        if run["retryScope"].is_object() {
+            run["retryScope"]["prior"][key] = json!(true);
+        }
+    }
+    s.commit(next)
+}
+
+pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
+    if c.action == "mcp-allowed" {
+        return forget(c);
+    }
+    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+    resolve(&mut s, c.room, c.body)
+}
+
+/// Answer an open card. The room, the run and the step must be the ones that
+/// asked, and must still be allowed to ask.
+pub(super) fn resolve(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
+    let allow = body["allow"].as_bool().ok_or("INVALID_INPUT")?;
+    let remember = match body.get("remember") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("INVALID_INPUT")?,
+    };
+    let pos = s
+        .tool_access
+        .pending
+        .iter()
+        .position(|p| body["id"] == p.id && p.key.room == id && !p.sender.is_closed())
+        .ok_or("APPROVAL_EXPIRED")?;
+    let p = &s.tool_access.pending[pos];
+    let r = room(s, id)?;
+    if !eligible(s, r, p.index, p.request["kind"] == "shell")
+        || !p.key.matches(r)
+        || r["nativeRun"]["batch"] != p.batch
+        || r["nativeRun"]["id"] != p.run_id
+    {
+        return Err("APPROVAL_EXPIRED");
+    }
+    if remember && (!allow || p.request["rememberable"] != true) {
+        return Err("INVALID_INPUT");
+    }
+    let capability = p.request["capability"].as_str().map(str::to_owned);
+    match capability {
+        Some(capability) if remember => keep_capability(s, id, &capability)?,
+        None if remember && s.tool_access.grants.len() >= 512 => return Err("CUSTOM_LIMIT"),
+        _ => {}
+    }
+    let p = s.tool_access.pending.remove(pos);
+    s.changed();
+    p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
+    if remember && p.request["capability"].is_null() {
+        let grants = &mut s.tool_access.grants;
+        grants.retain(|g| g.room != p.key.room || g.public() != p.key.public());
+        grants.push(p.key);
+    }
+    Ok(json!({"decided":true}))
+}

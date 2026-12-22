@@ -2,6 +2,7 @@
 //! agent process registry are separate. A reload never starts a job.
 mod agent;
 mod gh_guard;
+mod words;
 use crate::{
     Result,
     studio::{
@@ -28,6 +29,7 @@ use tokio::{
     sync::{oneshot, watch},
 };
 use uuid::Uuid;
+pub(crate) use words::{leaves_folder, only_names_secrets, single_command, unwrap_shell};
 
 const OUTPUT_BYTES: usize = 64 * 1024;
 const HISTORY: usize = 20;

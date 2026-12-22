@@ -578,18 +578,27 @@ test('HTTP and legacy SSE probes keep credentials in the transport and prevent m
   assert.equal((await api(path)).status,'pending');
 });
 
-test('Codex command pauses once and resumes the same turn without persisting the command', async t => {
-  const f=fixture(t);
-  writeFileSync(join(f.home,'codex'),'#!'+process.execPath+'\n'+String.raw`
+// A Codex stand-in. `work` is the writing turn. It asks for commands in the
+// form the CLI sends them and returns the report. Every start is counted.
+function fakeCodex(home, work) {
+  writeFileSync(join(home,'codex'),'#!'+process.execPath+'\n'+String.raw`
     const assert=require('node:assert/strict');
+    const fs=require('node:fs');
     const send=row=>console.log(JSON.stringify(row));
-    const threadId='test-thread';
+    const threadId='test-thread', answers=new Map();
     const finish=text=>{
       send({method:'item/completed',params:{threadId,item:{type:'agentMessage',text}}});
       send({method:'turn/completed',params:{threadId,turn:{status:'completed'}}});
     };
+    const ask=(command,extra={})=>new Promise(done=>{
+      const id='ask-'+answers.size;
+      answers.set(id,done);
+      send({id,method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),
+        command:"/bin/zsh -lc '"+command+"'",proposedExecpolicyAmendment:command.split(' '),...extra}});
+    });
+    const work=${work};
     let write=false;
-    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    require('node:readline').createInterface({input:process.stdin}).on('line',async line=>{
       const {id,method,params,result}=JSON.parse(line);
       if(method==='initialize')send({id,result:{}});
       if(method==='thread/start'){
@@ -599,40 +608,115 @@ test('Codex command pauses once and resumes the same turn without persisting the
       }
       if(method==='turn/start'){
         if(!write)return finish('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
-        send({id:'once',method:'item/commandExecution/requestApproval',params:{threadId,cwd:process.cwd(),command:'echo fixture-local-command'}});
+        fs.appendFileSync(process.env.HOME+'/turns',params.input[0].text.replaceAll('\n',' ')+'\n');
+        finish(JSON.stringify({status:'done',reason:'none',need:'',...await work({ask,send,threadId})}));
       }
-      if(id==='once'){
-        assert.equal(result.decision,'accept');
-        send({method:'item/started',params:{threadId,item:{type:'commandExecution',command:'echo fixture-local-command'}}});
-        finish('{"message":"승인 후 완료","status":"done","reason":"none","need":""}');
-      }
+      if(answers.has(id))answers.get(id)(result);
     });
   `,{mode:0o700});
+}
+
+async function follow(api, path, runId, card) {
+  const answered=new Set();
+  for(let i=0;i<300;i++){
+    const state=await api(path);
+    assert.equal(state.run.id,runId);
+    for(const row of state.run.mcpPermissions||[])if(!answered.has(row.id)){
+      answered.add(row.id);
+      await card(row);
+    }
+    if(state.run.status!=='running')return state;
+    await new Promise(r=>setTimeout(r,35));
+  }
+  assert.fail('The run did not end');
+}
+
+test('Codex command pauses once and resumes the same turn without persisting the command', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask,send,threadId})=>{
+    const command='echo fixture-local-command';
+    for(let i=0;i<2;i++){
+      assert.deepEqual(await ask(command),{decision:'accept'});
+      send({method:'item/started',params:{threadId,item:{type:'commandExecution',command}}});
+    }
+    return {message:'승인 후 완료'};
+  });
   const {classic:api}=await f.start();
   const room=await newRoom(api,f.projects[0].root);
   const path='rooms/'+room.id;
-  const run=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
-  let decided=false;
-  for(let i=0;i<190;i++){
-    const state=await api(path);
-    assert.equal(state.run.id,run.runId);
-    const card=state.run.mcpPermissions?.[0];
-    if(card&&!decided){
-      assert.equal(card.kind,'shell');
-      assert.equal(card.rememberable,false);
-      assert.equal(card.tool,'echo fixture-local-command');
-      await post(api,path+'/mcp-permission',{id:card.id,allow:true,remember:true},400);
-      await post(api,path+'/mcp-permission',{id:card.id,allow:true});
-      decided=true;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,async card=>{
+    cards.push(card);
+    const decision=path+'/mcp-permission';
+    await post(api,decision,{id:card.id,allow:false,remember:true},400);
+    await post(api,decision,{id:card.id,allow:true,remember:true});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  // The exact command stays allowed in this room, so the second one is silent.
+  assert.deepEqual(cards.map(c=>[c.kind,c.tool,c.rememberable]),[['shell','echo fixture-local-command',true]]);
+  assert.equal(state.mcpAllowed.length,1);
+  assert.doesNotMatch(JSON.stringify({...state,mcpAllowed:null}),/fixture-local-command/);
+  assert.ok(state.messages.some(m=>m.trace?.some(e=>e.kind==='executing')));
+});
+
+test('refused Codex requests end neither the turn nor the report and stay with their reason', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask})=>{
+    const network={networkApprovalContext:{host:'example.test',protocol:'https'}};
+    for(const [command,extra] of [['npm install lodash'],['npm view lodash',network],['git push origin main']]){
+      assert.deepEqual(await ask(command,extra),{decision:'decline'});
     }
-    if(state.run.status!=='running'){
-      assert.equal(state.run.status,'done',state.run.error);
-      assert.ok(decided);
-      assert.doesNotMatch(JSON.stringify(state),/fixture-local-command/);
-      assert.ok(state.messages.some(m=>m.trace?.some(e=>e.kind==='executing')));
-      return;
-    }
-    await new Promise(r=>setTimeout(r,35));
-  }
-  assert.fail('Command approval timed out');
+    return {message:'설치하지 못한 항목을 보고합니다'};
+  });
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,f.projects[0].root);
+  const path='rooms/'+room.id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,card=>{
+    cards.push(card.tool);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:false});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,['npm install lodash']);
+  assert.ok(state.messages.some(m=>m.text?.includes('설치하지 못한 항목을 보고합니다')));
+  assert.deepEqual(state.run.refusedRequests.map(r=>[r.request,r.reason]),
+    [['npm install lodash','user'],['npm view lodash','network'],['git push origin main','forbidden']]);
+  assert.ok(state.run.refusedRequests.every(r=>/[가-힣]/u.test(r.text)));
+});
+
+test('a card without an answer pauses the task, frees the run and comes back on resume', async t => {
+  const f=fixture(t,{env:{QUORUM_APPROVAL_TIMEOUT:'700'}});
+  fakeCodex(f.home,async({ask})=>{
+    assert.deepEqual(await ask('npm install lodash'),{decision:'accept'});
+    return {message:'설치했습니다'};
+  });
+  const {classic:api}=await f.start();
+  const root=f.projects[0].root;
+  const path='rooms/'+(await newRoom(api,root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+  const first=[];
+  const paused=await follow(api,path,runId,card=>{first.push(card);});
+  assert.ok(Date.parse(first[0].expiresAt)>0);
+  assert.equal(paused.run.status,'blocked');
+  assert.equal(paused.run.error,'TASK_BLOCKED');
+  const task=paused.tasks.find(row=>row.status==='blocked');
+  assert.equal(task.blockedReason,'permission');
+  assert.equal(paused.run.refusedRequests[0].reason,'unanswered');
+  const other='rooms/'+(await newRoom(api,root)).id;
+  const next=await post(api,other+'/message',{mode:'discuss',text:'@코덱 확인'},202);
+  assert.equal((await follow(api,other,next.runId,()=>{})).run.status,'done');
+
+  const retry=await post(api,path+'/retry-task',{taskId:task.id},202);
+  const again=[];
+  const done=await follow(api,path,retry.runId,card=>{
+    again.push(card);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:true});
+  });
+  assert.equal(done.run.status,'done',done.run.error);
+  assert.deepEqual(again.map(card=>[card.tool,card.again]),[['npm install lodash',true]]);
+  const turns=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
+  assert.equal(turns.length,2);
+  assert.match(turns[1],/기다리던 요청.*npm install lodash.*한 번 허용/u);
 });

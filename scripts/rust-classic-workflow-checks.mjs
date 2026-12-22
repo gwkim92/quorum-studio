@@ -1358,7 +1358,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
       if (pending) {
         assert.equal(pending.kind,'shell');
         assert.equal(pending.tool,'git status -sb');
-        assert.equal(pending.rememberable,false);
+        assert.equal(pending.rememberable,true);
         return pending;
       }
       await delay(40);
@@ -1371,6 +1371,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   await decide(denied.id,false);
   const blocked=await finished(classic,path,first.runId,'blocked');
   assert.equal(blocked.run.error,'TASK_BLOCKED');
+  assert.deepEqual(blocked.run.refusedRequests.map(r=>[r.request,r.reason]),[['git status -sb','user']]);
   const taskId=denied.taskId;
   assert.equal(blocked.tasks.find(t=>t.id===taskId).blockedNeed,'testShell');
   const next=await classic(path+'/retry-task',{body:{taskId},status:202});
@@ -1378,7 +1379,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.notEqual(again.id,denied.id);
   assert.equal(again.taskId,taskId);
   await decide(denied.id,true,false,409);
-  await decide(again.id,true,true,400);
+  await decide(again.id,false,true,400);
   await decide(again.id,true);
   const done=await finished(classic,path,next.runId);
   assert.equal(done.tasks.find(t=>t.id===taskId).status,'done');

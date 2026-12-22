@@ -4,7 +4,7 @@ mod activity;
 mod anti_edit;
 mod codex;
 mod usage;
-use crate::Result;
+use crate::{Result, studio::classic::integrations::Refusal};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -145,6 +145,41 @@ fn acp_denial(row: &Value) -> Value {
     json!({"id":row["id"],"result":{"outcome":outcome}})
 }
 
+fn unsupported(row: &Value) -> Value {
+    json!({"id":row["id"],"error":{"code":-32601,"message":"Unsupported request"}})
+}
+
+/// What a refused request was about. A command is shown as on its card.
+fn requested(raw: &Value, other: &Value) -> String {
+    match activity::command(raw) {
+        Some(command) => crate::terminal::unwrap_shell(command).into_owned(),
+        None => other.as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// The shape of a refused ACP call for the host log, never its content.
+fn log_refusal(call: &Value, why: Refusal) {
+    let mut keys = call["rawInput"]
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    let program: String = activity::command(&call["rawInput"])
+        .and_then(|c| c.split_whitespace().next())
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_graphic)
+        .take(24)
+        .collect();
+    eprintln!(
+        "quorum-native agent: acp permission denied reason={} name={} kind={} cmd={program} keys={}",
+        why.code(),
+        call["name"].as_str().unwrap_or_default(),
+        call["kind"].as_str().unwrap_or_default(),
+        keys.join(",")
+    );
+}
+
 // Some ACP versions deliver transport failures as a single warning line
 // followed by end_turn. Do not classify a quoted diagnostic in a report.
 pub(crate) const ACP_NOT_FOUND: &str = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
@@ -183,12 +218,27 @@ struct Link {
     local_scope: Option<crate::browser::Scope>,
     has_attachments: bool,
     images: Vec<Value>,
+    // The host refused a Codex request. Later stages may depend on it.
+    refused: bool,
     options: Options,
 }
 enum CommandReply {
     Reply(Value),
     NotCommand,
-    Denied(&'static str),
+    Refused(Refusal),
+}
+
+// Codex can attach more to a command than the command itself. Network access
+// and other folders would widen this very command. A proposed lasting rule is
+// only a suggestion: a plain accept never applies it.
+fn wider_access(request: &Value) -> Option<Refusal> {
+    if ["networkApprovalContext", "proposedNetworkPolicyAmendments"]
+        .iter()
+        .any(|key| !request[*key].is_null())
+    {
+        return Some(Refusal::Network);
+    }
+    (!request["additionalPermissions"].is_null()).then_some(Refusal::ExtraAccess)
 }
 
 fn valid_mcp_tool_name(name: &str) -> bool {
@@ -280,12 +330,11 @@ impl Link {
             _ => None,
         }
     }
-    async fn command_permission(&mut self, row: &Value) -> CommandReply {
+    async fn command_permission(&mut self, row: &Value) -> Result<CommandReply> {
         let Some(session) = self.session.as_deref() else {
-            return CommandReply::NotCommand;
+            return Ok(CommandReply::NotCommand);
         };
         let p = &row["params"];
-        let id = &row["id"];
         let raw = if self.acp
             && row["method"] == "session/request_permission"
             && p["sessionId"] == session
@@ -295,59 +344,29 @@ impl Link {
         } else if !self.acp
             && row["method"] == "item/commandExecution/requestApproval"
             && p["threadId"] == session
-            && [
-                "additionalPermissions",
-                "networkApprovalContext",
-                "proposedNetworkPolicyAmendments",
-                "proposedExecpolicyAmendment",
-            ]
-            .iter()
-            .all(|key| p[*key].is_null())
         {
+            if let Some(why) = wider_access(p) {
+                return Ok(CommandReply::Refused(why));
+            }
             p
         } else {
-            return CommandReply::NotCommand;
+            return Ok(CommandReply::NotCommand);
         };
-        let Some(gate) = self.options.gate.as_ref() else {
-            return CommandReply::Denied("no-gate");
-        };
-        let once = if self.acp {
-            let Some(option) = anti_edit::once(p, "allow_once") else {
-                return CommandReply::Denied("no-option");
-            };
-            Some(option)
+        let accept = if self.acp {
+            anti_edit::once(p, "allow_once")
+                .map(|option| json!({"outcome":{"outcome":"selected","optionId":option}}))
         } else {
-            None
+            Some(json!({"decision":"accept"}))
         };
-        let Some(cmd) = activity::command(raw) else {
-            return CommandReply::Denied("no-command");
+        let (Some(gate), Some(accept)) = (self.options.gate.as_ref(), accept) else {
+            return Ok(CommandReply::Refused(Refusal::Unavailable));
         };
-        if !gate.permits_command(raw) {
-            return CommandReply::Denied("cwd-outside");
-        }
-        if crate::terminal::denied_agent_command(cmd) {
-            return CommandReply::Denied("denied-command");
-        }
-        let allowed = match gate.ask("명령 실행", cmd, true).await {
-            Ok(allowed) => allowed,
-            Err("WORKSPACE_COMMAND_BLOCKED") => {
-                return CommandReply::Denied("workspace-command-blocked");
-            }
-            Err(_) => return CommandReply::Denied("gate-error"),
+        let Some(command) = activity::command(raw) else {
+            return Ok(CommandReply::Refused(Refusal::Unreadable));
         };
-        CommandReply::Reply(match (once, allowed) {
-            (Some(option), true) => {
-                json!({"id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}})
-            }
-            (Some(_), false) => {
-                // Keep a subsequent report, but don't prompt again if the
-                // provider ends the turn silently after a user denial.
-                self.anti.denied = true;
-                acp_denial(row)
-            }
-            (None, _) => {
-                json!({"id":id,"result":{"decision":if allowed {"accept"} else {"decline"}}})
-            }
+        Ok(match gate.command(raw, command).await? {
+            None => CommandReply::Reply(json!({"id":row["id"],"result":accept})),
+            Some(why) => CommandReply::Refused(why),
         })
     }
 
@@ -422,6 +441,9 @@ impl Link {
                             return Err("PERMISSION_REQUIRED");
                         }
                         self.anti.record(&row["params"], allowed);
+                        if !allowed && !self.anti.summary_only {
+                            self.note_refused_edit(&row["params"]["toolCall"], read_only);
+                        }
                         continue;
                     }
                     if self.anti.summary_only {
@@ -449,146 +471,141 @@ impl Link {
                     self.send(reply).await?;
                     continue;
                 }
-                let command_reason = match self.command_permission(&row).await {
+                let refusal = match self.command_permission(&row).await? {
                     CommandReply::Reply(reply) => {
                         self.send(reply).await?;
                         continue;
                     }
-                    CommandReply::Denied(reason) => Some(reason),
+                    CommandReply::Refused(why) => Some(why),
                     CommandReply::NotCommand => None,
                 };
-                if self.acp
-                    && row["method"] == "session/request_permission"
-                    && self
-                        .session
-                        .as_ref()
-                        .is_some_and(|id| row["params"]["sessionId"] == *id)
-                {
-                    self.send(acp_denial(&row)).await?;
-                    // A denied read must not discard unrelated work. No path
-                    // is granted here, including in a writable session.
-                    let call = &row["params"]["toolCall"];
-                    let lookup = matches!(call["kind"].as_str(), Some("read" | "search"));
-                    if let Some(gate) = &self.options.gate {
-                        let label = if lookup {
-                            "파일 조회 거절"
-                        } else {
-                            "도구 권한 거절"
-                        };
-                        let detail = command_reason.unwrap_or_else(|| {
-                            call["kind"]
-                                .as_str()
-                                .filter(|k| {
-                                    matches!(
-                                        *k,
-                                        "execute"
-                                            | "read"
-                                            | "search"
-                                            | "write"
-                                            | "edit"
-                                            | "delete"
-                                            | "move"
-                                            | "fetch"
-                                            | "other"
-                                    )
-                                })
-                                .unwrap_or_default()
-                        });
-                        if let Some(reason) = command_reason {
-                            let mut keys = call["rawInput"]
-                                .as_object()
-                                .map(|o| o.keys().map(String::as_str).collect::<Vec<_>>())
-                                .unwrap_or_default();
-                            keys.sort_unstable();
-                            let cmd_word: String = activity::command(&call["rawInput"])
-                                .and_then(|c| c.split_whitespace().next())
-                                .unwrap_or("")
-                                .chars()
-                                .filter(|ch| ch.is_ascii_graphic() && !ch.is_ascii_control())
-                                .take(24)
-                                .collect();
-                            eprintln!(
-                                "quorum-native agent: acp permission denied reason={reason} name={} kind={} cmd={cmd_word} keys={}",
-                                call["name"].as_str().unwrap_or(""),
-                                call["kind"].as_str().unwrap_or(""),
-                                keys.join(",")
-                            );
-                        }
-                        gate.trace("failed", label, detail);
-                    }
-                    // The rejection has already been sent. A recognized shell
-                    // request may be too long or outside the command policy.
-                    // Let the same turn report its work, without replaying it.
-                    let command =
-                        call["kind"] == "execute" && activity::command(&call["rawInput"]).is_some();
-                    if !read_only && !lookup && !command {
-                        return Err("PERMISSION_REQUIRED");
-                    }
-                    self.anti.denied |= !read_only && command;
-                    continue;
-                }
-                let id = &row["id"];
                 // A rejected tool call is not a failed turn. Let the current
-                // thread report it without replaying any completed effects.
-                let (reply, reason) = match row["method"].as_str() {
-                    Some("session/request_permission") => (
-                        json!({"id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
-                        None,
-                    ),
-                    Some("item/commandExecution/requestApproval") => (
-                        json!({"id":id,"result":{"decision":"decline"}}),
-                        Some(command_reason.unwrap_or("command-scope")),
-                    ),
-                    Some("item/fileChange/requestApproval") => (
-                        json!({"id":id,"result":{"decision":"decline"}}),
-                        Some("file-change"),
-                    ),
-                    Some("item/permissions/requestApproval") => (
-                        json!({"id":id,"result":{"permissions":{},"scope":"turn"}}),
-                        Some("extra-permissions"),
-                    ),
-                    Some("item/tool/requestUserInput") => (
-                        json!({"id":id,"result":{"answers":{}}}),
-                        Some("input-unavailable"),
-                    ),
-                    Some("mcpServer/elicitation/request") => (
-                        json!({"id":id,"result":{"action":"decline","content":null,"_meta":null}}),
-                        Some("mcp-request"),
-                    ),
-                    _ => (
-                        json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
-                        None,
-                    ),
-                };
-                self.send(reply).await?;
-                let same_thread = !self.acp
-                    && self
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| row["params"]["threadId"] == *session);
-                if let Some(gate) = &self.options.gate {
-                    gate.trace(
-                        "failed",
-                        "도구 요청 거절",
-                        if same_thread {
-                            reason.unwrap_or("unsupported-request")
-                        } else {
-                            "invalid-session"
-                        },
-                    );
+                // session report it without replaying any completed effects.
+                if self.acp {
+                    self.refuse_acp(&row, refusal, read_only).await?;
+                } else {
+                    self.refuse_codex(&row, refusal).await?;
                 }
-                if same_thread
-                    && reason.is_some()
-                    && self.options.recover_direct_denial
-                    && self.options.full_access
-                {
-                    continue;
-                }
-                return Err("PERMISSION_REQUIRED");
+                continue;
             }
             return Ok(row);
         }
     }
+    /// A read-only turn never edits, so that refusal is only traced.
+    fn note_refused_edit(&self, call: &Value, read_only: bool) {
+        let Some(gate) = &self.options.gate else {
+            return;
+        };
+        let why = if read_only {
+            Refusal::ReadOnly
+        } else {
+            Refusal::FileOutside
+        };
+        gate.trace("failed", "파일 수정 거절", why.cause());
+        if !read_only {
+            let path = call["locations"][0]["path"].as_str();
+            let path = path.or(call["title"].as_str()).unwrap_or_default();
+            gate.refused("file", path, why);
+        }
+    }
+
+    async fn refuse_acp(
+        &mut self,
+        row: &Value,
+        refusal: Option<Refusal>,
+        read_only: bool,
+    ) -> Result<()> {
+        if row["method"] != "session/request_permission" {
+            self.send(unsupported(row)).await?;
+            return Err("PERMISSION_REQUIRED");
+        }
+        self.send(acp_denial(row)).await?;
+        let params = &row["params"];
+        if self
+            .session
+            .as_deref()
+            .is_none_or(|session| params["sessionId"] != session)
+        {
+            return Err("PERMISSION_REQUIRED");
+        }
+        let call = &params["toolCall"];
+        // A denied read must not discard unrelated work. No path is granted
+        // here, including in a writable session.
+        if matches!(call["kind"].as_str(), Some("read" | "search")) {
+            if let Some(gate) = &self.options.gate {
+                gate.trace("failed", "파일 조회 거절", Refusal::Lookup.cause());
+            }
+            return Ok(());
+        }
+        self.anti.denied |= !read_only;
+        let (kind, why) = match call["kind"].as_str() {
+            _ if call["name"] == "call_mcp_tool" => ("mcp", Refusal::Connector),
+            Some("execute") => ("shell", refusal.unwrap_or(Refusal::Unreadable)),
+            Some("fetch") => ("fetch", Refusal::Network),
+            _ => ("tool", Refusal::Connector),
+        };
+        if why == Refusal::User {
+            return Ok(());
+        }
+        log_refusal(call, why);
+        if let Some(gate) = &self.options.gate {
+            gate.trace("failed", "도구 요청 거절", why.cause());
+            gate.refused(kind, &requested(&call["rawInput"], &call["title"]), why);
+        }
+        Ok(())
+    }
+
+    async fn refuse_codex(&mut self, row: &Value, refusal: Option<Refusal>) -> Result<()> {
+        let (result, why, kind) = match row["method"].as_str() {
+            Some("item/commandExecution/requestApproval") => (
+                json!({"decision":"decline"}),
+                refusal.unwrap_or(Refusal::Unavailable),
+                "shell",
+            ),
+            Some("item/fileChange/requestApproval") => {
+                (json!({"decision":"decline"}), Refusal::FileOutside, "file")
+            }
+            Some("item/permissions/requestApproval") => (
+                json!({"permissions":{},"scope":"turn"}),
+                Refusal::ExtraAccess,
+                "permissions",
+            ),
+            Some("item/tool/requestUserInput") => {
+                (json!({"answers":{}}), Refusal::Question, "question")
+            }
+            Some("mcpServer/elicitation/request") => (
+                json!({"action":"decline","content":null,"_meta":null}),
+                Refusal::Connector,
+                "mcp",
+            ),
+            _ => {
+                self.send(unsupported(row)).await?;
+                return Err("PERMISSION_REQUIRED");
+            }
+        };
+        self.send(json!({"id":row["id"],"result":result})).await?;
+        let params = &row["params"];
+        if self
+            .session
+            .as_deref()
+            .is_none_or(|session| params["threadId"] != session)
+        {
+            return Err("PERMISSION_REQUIRED");
+        }
+        // The user answered a card. The agent works on with that answer.
+        if why == Refusal::User {
+            return Ok(());
+        }
+        // A question without an answer leaves no work undone by the host.
+        self.refused |= why != Refusal::Question;
+        if let Some(gate) = &self.options.gate {
+            gate.trace("failed", "도구 요청 거절", why.cause());
+            let other = params.get("serverName").unwrap_or(&params["reason"]);
+            gate.refused(kind, &requested(params, other), why);
+        }
+        Ok(())
+    }
+
     async fn rpc(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         // No prompt has been delivered during initialization. A silent CLI
         // can be stopped here without replaying a tool or a partial result.
@@ -868,7 +885,12 @@ impl Link {
             } else {
                 edits.as_ref()
             };
-            let row = self.read(scope, !write).await?;
+            let row = match self.read(scope, !write).await {
+                // The second reading of a request has no tools. Reaching for
+                // one does not confirm it, so it takes the normal route.
+                Err("PERMISSION_REQUIRED") if self.options.classify_only => return Ok(declined()),
+                row => row?,
+            };
             if !row["error"].is_null() || row["is_error"] == true {
                 let reason = row_failure(&row);
                 if self.claude_start
@@ -1111,15 +1133,19 @@ impl Link {
                 }
             }
             if done {
-                return if answer.trim().is_empty() && !reported {
-                    Err("EMPTY_RESPONSE")
-                } else {
-                    Ok(Answer {
-                        text: answer,
-                        usage: usage.finish(),
-                        session: session.filter(|id| self.options.persist && valid_id(id)),
-                    })
-                };
+                let empty = answer.trim().is_empty() && !reported;
+                // The report is complete, but what was refused is still open.
+                if self.refused && (empty || self.options.stop_after_refusal) {
+                    return Err("PERMISSION_REQUIRED");
+                }
+                if empty {
+                    return Err("EMPTY_RESPONSE");
+                }
+                return Ok(Answer {
+                    text: answer,
+                    usage: usage.finish(),
+                    session: session.filter(|id| self.options.persist && valid_id(id)),
+                });
             }
         }
     }
@@ -1339,7 +1365,9 @@ pub struct Options {
     pub full_access: bool,
     // A local tool grant carries no GitHub or SSH credentials.
     pub(crate) host_access: bool,
-    pub(crate) recover_direct_denial: bool,
+    // A later stage of the plan may depend on what was refused. The turn
+    // still finishes its report before the plan stops.
+    pub(crate) stop_after_refusal: bool,
     pub test_shell: bool,
     pub output_schema: Option<Value>,
     pub gate: Option<crate::studio::classic::integrations::Gate>,
@@ -1659,8 +1687,10 @@ async fn execute_once(
             .filter(|(_, mime)| mime.starts_with("image/"))
             .map(|(path, _)| json!({"type":"localImage","path":path}))
             .collect(),
+        refused: false,
     };
     let watchdog = link.options.watchdog.clone();
+    let gate = link.options.gate.clone();
     let run = async {
         let answer = link.turn(agent, cwd, write, prompt, stream).await?;
         if agent == "claude" && !guard.leader().await.map_err(|_| "CLI_EXIT")?.success() {
@@ -1683,6 +1713,13 @@ async fn execute_once(
                 std::future::pending::<()>().await
             }
         }=>Err("SILENT_STALL"),
+        // The managed terminal and the relays ask through gates of their own.
+        _=async {
+            match &gate {
+                Some(gate) => gate.held().await,
+                None => std::future::pending().await,
+            }
+        }=>Err("TASK_BLOCKED"),
     };
     let claude_start = link.claude_start;
     link.archive_codex_thread(7).await;
@@ -1706,6 +1743,14 @@ async fn execute_once(
     result
 }
 const STDERR_TAIL: usize = 8192;
+
+fn declined() -> Answer {
+    Answer {
+        text: json!({"action":"decline","github":"none"}).to_string(),
+        usage: None,
+        session: None,
+    }
+}
 
 pub fn command(agent: &str) -> Result<Command> {
     let mut cmd = Command::new(crate::tools::locate(program(agent)?)?);
@@ -1957,6 +2002,7 @@ mod transport_tests {
             local_scope: None,
             has_attachments: false,
             images: vec![],
+            refused: false,
             options,
         };
         configure(&mut link);
@@ -2347,11 +2393,12 @@ read -r l; printf '%s\n' "$l" >&2; echo '{"id":2,"error":{"message":"Session exp
     }
 
     #[tokio::test]
-    async fn anti_unsupported_tools_only_continue_in_the_active_read_only_session() {
+    async fn anti_unsupported_tools_only_continue_in_the_active_session() {
         for (session, write, expected) in [
             ("s1", false, Ok("ok")),
-            ("s1", true, Err("PERMISSION_REQUIRED")),
+            ("s1", true, Ok("ok")),
             ("other", false, Err("PERMISSION_REQUIRED")),
+            ("other", true, Err("PERMISSION_REQUIRED")),
         ] {
             let ask = json!({"method":"session/request_permission","id":99,"params":{
                 "sessionId":session,"toolCall":{"kind":"execute"},
@@ -2945,12 +2992,144 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
                 sq(req),
                 reply(3, "s1", Some("ok"))
             );
-            let (result, _, _) = scripted_link("anti", true, &script, Options::default(), |link| {
-                link.selected = vec!["quorum_local".into()];
-            })
-            .await;
-            assert_eq!(result, Err("PERMISSION_REQUIRED"));
+            let (result, requests, _) =
+                scripted_link("anti", true, &script, Options::default(), |link| {
+                    link.selected = vec!["quorum_local".into()];
+                })
+                .await;
+            // The tool never runs. The answer that the agent still gives counts.
+            assert_eq!(
+                requests.last().unwrap()["result"]["outcome"]["optionId"],
+                "no"
+            );
+            assert_eq!(result.as_deref(), Ok("ok"));
         }
+    }
+
+    fn codex_turn(request: &Value, report: &str) -> String {
+        format!(
+            r#"read -r l; echo '{{"id":1,"result":{{}}}}'
+read -r l
+read -r l; echo '{{"id":2,"result":{{"thread":{{"id":"t1"}}}}}}'
+read -r l; echo "$l" >&2; printf '%s\n' {}
+read -r l; echo "$l" >&2
+echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"t1","delta":"{report}"}}}}'
+echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"completed"}}}}}}'
+"#,
+            sq(request.clone())
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_command_card_shows_the_inner_command_and_never_accepts_a_rule() {
+        for (allow, decision) in [(true, "accept"), (false, "decline")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
+            let ask = json!({"method":"item/commandExecution/requestApproval","id":90,"params":{
+                "threadId":"t1","command":"/bin/zsh -lc 'npm install lodash'","cwd":root.join("primary"),
+                "proposedExecpolicyAmendment":["npm","install"]}});
+            let options = Options {
+                gate: Some(gate.clone()),
+                ..Options::default()
+            };
+            let script = codex_turn(&ask, "reported");
+            let turn = scripted_with_options("codex", true, &script, options);
+            let ((answer, requests, _), card) = tokio::join!(turn, async {
+                let card = gate.test_card().await;
+                gate.test_answer(&card, allow, false).unwrap();
+                card
+            });
+            assert_eq!(card["tool"], "npm install lodash");
+            assert_eq!(answer.as_deref(), Ok("reported"));
+            let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
+            assert_eq!(reply["result"], json!({"decision":decision}));
+            let kept = gate.test_step()["refusals"][0]["request"].clone();
+            assert_eq!(kept == "npm install lodash", !allow);
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_reports_after_a_refusal_before_a_plan_with_later_stages_stops() {
+        for (method, extra) in [
+            (
+                "item/commandExecution/requestApproval",
+                "networkApprovalContext",
+            ),
+            (
+                "item/commandExecution/requestApproval",
+                "additionalPermissions",
+            ),
+            ("item/fileChange/requestApproval", "grantRoot"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
+            let ask = json!({"method":method,"id":90,"params":{"threadId":"t1",
+                "command":"npm test","cwd":root.join("primary"),extra:{"host":"example.test"}}});
+            for (later, report, expected) in [
+                (false, "reported", Ok("reported")),
+                (true, "reported", Err("PERMISSION_REQUIRED")),
+                (false, "", Err("PERMISSION_REQUIRED")),
+            ] {
+                let options = Options {
+                    gate: Some(gate.clone()),
+                    stop_after_refusal: later,
+                    ..Options::default()
+                };
+                let script = codex_turn(&ask, report);
+                let (answer, requests, shown) =
+                    scripted_with_options("codex", true, &script, options).await;
+                assert_eq!(answer.as_deref().map_err(|e| *e), expected);
+                assert_eq!(shown.last().map_or("", String::as_str), report);
+                let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
+                assert_eq!(reply["result"], json!({"decision":"decline"}));
+            }
+            assert!(gate.test_step()["refusals"][0]["text"].is_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn anti_reports_after_a_refused_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
+        let ask = json!({"method":"session/request_permission","id":99,"params":{
+            "sessionId":"s1","toolCall":{"kind":"fetch","title":"Fetch https://example.test"},
+            "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}});
+        let script = format!(
+            "{OPEN}read -r l; printf '%s\n' \"$l\" >&2; printf '%s\n' {}\n{}",
+            sq(ask),
+            reply(3, "s1", Some("report"))
+        );
+        let options = Options {
+            gate: Some(gate.clone()),
+            ..Options::default()
+        };
+        let (answer, requests, _) = scripted_with_options("anti", true, &script, options).await;
+        assert_eq!(answer.as_deref(), Ok("report"));
+        assert_eq!(
+            requests.last().unwrap()["result"]["outcome"]["optionId"],
+            "no"
+        );
+        let refused = &gate.test_step()["refusals"][0];
+        assert_eq!(refused["reason"], "network");
+        assert_eq!(refused["request"], "Fetch https://example.test");
+    }
+
+    #[tokio::test]
+    async fn a_classification_that_reaches_for_a_tool_declines() {
+        let ask = json!({"method":"item/started","params":{"threadId":"t1",
+            "item":{"type":"commandExecution","command":"git push"}}});
+        let options = Options {
+            classify_only: true,
+            ..Options::default()
+        };
+        let script = codex_turn(&ask, "ignored");
+        let (answer, _, shown) = scripted_with_options("codex", false, &script, options).await;
+        let decision: Value = serde_json::from_str(&answer.unwrap()).unwrap();
+        assert_eq!(decision, json!({"action":"decline","github":"none"}));
+        assert!(shown.is_empty());
     }
 
     #[tokio::test]
@@ -2997,18 +3176,8 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
 "#,
                 sq(ask)
             );
-            let (answer, requests, _) = scripted_link(
-                "codex",
-                true,
-                &script,
-                Options {
-                    full_access: true,
-                    recover_direct_denial: true,
-                    ..Options::default()
-                },
-                |_| {},
-            )
-            .await;
+            let (answer, requests, _) =
+                scripted_link("codex", true, &script, Options::default(), |_| {}).await;
             if expected.is_null() {
                 assert_eq!(answer, Err("PERMISSION_REQUIRED"));
             } else {
