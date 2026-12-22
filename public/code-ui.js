@@ -1,4 +1,5 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
+import { pushBlocker } from './git-quickbar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
@@ -362,16 +363,22 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     if (draftBtn) draftBtn.disabled = busy;
     if (msgInput && !msgInput.value.trim() && lastGitDraft.message) msgInput.value = lastGitDraft.message;
 
-    const canPr = Boolean(data.ghAvailable && data.hasRemote && data.branch && !['main', 'master', 'HEAD'].includes(data.branch));
-    if (prBox) prBox.hidden = !canPr;
-    if (canPr) {
+    const blocker = pushBlocker(data);
+    $('code-git-pr-note').textContent = blocker;
+    $('code-git-pr-note').hidden = !blocker;
+    if (prBox) prBox.hidden = Boolean(blocker);
+    if (!blocker) {
       if (prTitle && !prTitle.value.trim() && lastGitDraft.title) prTitle.value = lastGitDraft.title;
       if (prBody && !prBody.value.trim() && lastGitDraft.body) prBody.value = lastGitDraft.body;
       if (prBtn) prBtn.disabled = busy;
     }
   }
 
-  async function refreshGitWorkflow() {
+  // 같은 저장소를 동시에 읽으면 서버가 브랜치를 놓칠 수 있어, 앞의 읽기가 끝난 뒤 다음을 읽습니다.
+  let gitReads = Promise.resolve();
+  const refreshGitWorkflow = () => (gitReads = gitReads.then(readGitWorkflow));
+
+  async function readGitWorkflow() {
     const room = getRoom();
     const section = $('code-git-section');
     if (!room || room.demo || !room.workspace) {
@@ -387,6 +394,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (getRoom()?.id !== roomId) return;
       if (section) section.hidden = true;
     }
+  }
+
+  // Git 메뉴에서 '커밋하기'나 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
+  async function openGit(fieldId) {
+    await refreshGitWorkflow();
+    $('code-git-details').open = true;
+    $(fieldId).focus();
   }
 
   function bind() {
@@ -501,5 +515,5 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
-  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons, refreshGitWorkflow };
+  return { bind, sync, loadTree, loadFile, refreshDaemons, applyDaemons, refreshGitWorkflow, openGit };
 }

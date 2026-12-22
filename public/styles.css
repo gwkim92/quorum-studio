@@ -541,88 +541,108 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 
 /* Center Main Workspace */
 .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--paper); }
-/* 상단 고정 영역(H1): 상단 바 하나에 두 줄을 둡니다. 첫 줄은 제목·브랜치·폴더(마지막 두 단계)와 진행자·도구,
-   둘째 줄은 에이전트별 모델과 컨텍스트입니다. 접힌 상태 보드(41px)와 합쳐 넓은 화면에서 100px 안에 둡니다.
-   상단 바가 좁으면(699px 이하) 폴더는 제목 아래 줄로, 진행자는 에이전트 줄 끝으로 내려갑니다.
-   넓은 화면에서 높이는 위 여백 4 + 첫 줄 28 + 줄 사이 1 + 에이전트 줄 18 + 아래 여백 4 + 아래 변 1 = 56px(--head-h)로,
-   오른쪽 패널 탭 줄의 아래 변과 한 줄로 이어집니다(5차 보정 B). 글자 크기는 줄이지 않고 아래 여백만 1px 줄였습니다. */
+/* 상단 바: 한 줄(--head-h, 오른쪽 패널 탭 줄과 같은 높이)에 세션 이름, 브랜치, 상태, 팀, 패널, 더 보기만 둡니다.
+   자리가 모자라면 브랜치 이름이 먼저 줄고 세션 이름은 마지막에 줄어듭니다. 역할·모델·진행자는 팀 창에, 나머지는 더 보기에 있습니다. */
 .workspace-header {
   flex: none;
   container: workspace-head / inline-size;
-  padding: 4px 22px 4px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
   background: var(--header-bg);
   backdrop-filter: blur(12px);
 }
-/* 패널이 옆에 붙는 폭(881px 이상)에서는 머리 줄 높이를 공용 값으로 고정해 둡니다(내용이 두 줄로 늘면 그만큼 커집니다). */
-@media (min-width: 881px) { .workspace-header { min-height: var(--head-h); } }
-.workspace-head {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-template-areas: "menu title coord actions" "team team team team";
-  align-items: center;
-  row-gap: 1px;
-  min-height: 28px;
-}
-.workspace-head > .sidebar-open-btn { grid-area: menu; margin-right: 6px; }
-.workspace-head > .workspace-title { grid-area: title; margin-right: 10px; }
-.workspace-head > .workspace-actions { grid-area: actions; }
+.workspace-head { display: flex; align-items: center; gap: 8px; height: calc(var(--head-h) - 1px); }
 .icon-button.sidebar-open-btn { display: none; }
-.workspace-title { min-width: 0; }
-.title-line { display: flex; align-items: baseline; gap: 0 8px; flex-wrap: nowrap; min-width: 0; }
-.title-line h1 {
+.workspace-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workspace-title h1 {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: var(--font-md);
-  letter-spacing: -.025em;
-  line-height: 1.25;
+  line-height: 22px;
   font-weight: 600;
 }
+.workspace-title .tag { flex: none; }
+.room-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
+.room-state[data-tone="live"] .us-status-icon { color: var(--accent-ink); }
+.room-state[data-tone="attention"], .room-state[data-tone="attention"] .us-status-icon { color: var(--amber); }
+.room-state[data-tone="danger"], .room-state[data-tone="danger"] .us-status-icon { color: var(--red); }
 .tag { font-size: var(--text-min); font-weight: 600; padding: 2px 7px; border-radius: var(--radius-sm); white-space: nowrap; }
 .tag-demo { color: var(--accent-ink); background: var(--accent-wash); border: 1px solid var(--accent-border); }
-.git-branch-pill {
-  flex: 0 1 auto;
-  min-width: 0;
+/* 브랜치: 자리가 모자라면 이름이 줄고 아이콘과 바뀐 파일 수는 남습니다. */
+button.git-branch-pill {
+  flex: 0 100 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--text-min);
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--body);
-  max-width: 220px;
+  min-width: 26px;
+  max-width: 160px;
+  height: 24px;
+  padding: 0 6px;
   overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--quiet-fill);
+  color: var(--body);
+  font-size: var(--font-xs);
+  font-weight: 500;
   white-space: nowrap;
 }
+button.git-branch-pill:hover { background: var(--surface-hover); color: var(--ink); }
 .git-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-branch-pill svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
-/* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다.
-   그래도 자리가 모자라면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남습니다(5차 B). 폴더일 때만(.is-path, 체험 안내·오류 문장은 그대로) 줄이는 방향을 오른쪽→왼쪽(rtl)으로 두고,
-   앞뒤에 보이지 않는 왼쪽→오른쪽 표시(LRM)를 붙여 '…/'·마침표 같은 기호가 반대쪽 끝으로 옮겨 가지 않게 합니다. */
+.git-dirty-badge { flex: none; font-size: var(--text-min); font-variant-numeric: tabular-nums; }
+.workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.workspace-actions .icon-button, .workspace-head > .sidebar-open-btn { position: relative; width: var(--control-h); height: var(--control-h); }
+/* 터미널에서 명령이 도는 동안에는 더 보기 단추와 그 안의 터미널 줄에 점을 둡니다. */
+.terminal-toggle.is-running::after, .workspace-head:has(.terminal-toggle.is-running) .header-more-trigger::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.workspace-head:has(.terminal-toggle.is-running) .header-more-trigger::after { position: absolute; top: 4px; right: 4px; }
+@container workspace-head (max-width: 559px) {
+  #open-team-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* 단추에 붙는 창: 연 단추 바로 아래에 열리고 자리가 모자라면 좌우로 뒤집힙니다. 위치는 브라우저가 정하고 스크립트는 좌표를 다루지 않습니다. */
+.anchored {
+  position: fixed;
+  inset: auto;
+  margin: 6px 0;
+  max-height: calc(100dvh - var(--head-h) - 16px);
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-inline;
+}
+.git-quickbar-popover { position-area: bottom span-right; }
+/* 팀 창 안에서 연 역할 창은 옆에 나란히 둡니다. */
+.agent-role-popover { width: 340px; position-area: bottom; position-try-fallbacks: flip-block; }
+.agent-role-popover.is-beside { margin: 0 6px; position-area: left span-bottom; position-try-fallbacks: flip-inline, flip-block; }
+@supports not (position-area: bottom) {
+  .anchored { inset: calc(var(--head-h) + 4px) 16px auto auto; margin: 0; }
+}
+.git-quickbar-popover, .team-popover { width: 320px; }
+.header-more { width: 280px; }
+.header-more:popover-open > .mobile-only { display: none; }
+.header-more > button > :is(kbd, small) { margin-left: auto; color: var(--muted); font-size: var(--text-min); }
+.header-more > .terminal-toggle.is-running::after { margin-left: 4px; }
 .workspace-detail {
-  flex: 0 1 auto;
-  min-width: 0;
+  padding: 4px 10px 6px;
+  overflow: hidden;
   color: var(--muted);
   font-size: var(--text-min);
-  line-height: 1.35;
-  overflow: hidden;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 폴더는 마지막 두 단계만 보이고(app.js shortPath) 전체 경로는 title로 봅니다. 그래도 넘치면 말줄임은 앞쪽 단계에 생깁니다.
+   줄이는 방향만 오른쪽→왼쪽(rtl)으로 두고, 앞뒤에 보이지 않는 왼쪽→오른쪽 표시(LRM)를 붙여 기호가 반대쪽 끝으로 옮겨 가지 않게 합니다. */
 .workspace-detail.is-path { direction: rtl; text-align: left; }
 .workspace-detail.is-path::before, .workspace-detail.is-path::after { content: "\200E"; }
-.title-line .tag, .title-line .git-branch-pill { align-self: center; }
-.workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
-/* 사용량·알림·검색·설정 묶음: 넓은 화면에서는 popover 기본 모양을 지우고 그대로 늘어놓습니다. */
-.header-more { position: static; inset: auto; display: flex; align-items: center; gap: 4px; width: auto; height: auto; margin: 0; padding: 0; overflow: visible; border: 0; background: transparent; color: inherit; }
-.icon-button.header-more-trigger { display: none; }
-.search-mobile { align-items: center; gap: 8px; }
 
 /* 조용한 버튼(5차 보정 공용 값, D): 테두리는 투명하고 쉬는 상태에도 옅은 배경(--quiet-fill)이 있어 글자 라벨과 구분됩니다.
    높이 28px(620px 이하는 아래 터치 영역 규칙이 40px로 올림), 좌우 여백 9px, 모서리 6px. 마우스를 올리면 배경만 한 단계 진해지고 테두리는 계속 투명합니다.
@@ -645,143 +665,62 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .quiet-button.has-icon svg { flex: none; width: 16px; height: 16px; stroke: currentColor; }
 .quiet-button:disabled, .secondary:disabled, .primary:disabled, .question-option:disabled { border-color: var(--line); background: var(--quiet-fill); color: var(--muted); box-shadow: none; }
 
-/* Telemetry & Coordinator Strip
-   넓은 상단 바에서는 이 띠(.telemetry-bar)가 자리를 차지하지 않고(display: contents) 에이전트 목록은 둘째 줄,
-   진행자 선택은 첫 줄 도구 앞에 놓입니다. 좁은 상단 바에서는 둘째 줄에 [에이전트 … 진행자] 한 줄로 둡니다. */
-.telemetry-bar { display: contents; }
-.room-models { grid-area: team; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 14px; min-width: 0; overflow: hidden; }
-.room-model {
-  display: inline-flex;
+/* 팀 창: 에이전트마다 한 줄(이름·상태, 역할과 모델, 컨텍스트 사용률)이고 누르면 역할 창이 열립니다. */
+.telemetry-bar { display: grid; gap: 8px; }
+.room-models { display: grid; margin: 0 -8px; }
+.room-model-btn, .room-model:not(:has(> button)) {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
   align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  padding: 0;
-  color: var(--muted);
-  font-size: var(--text-min);
-  line-height: 18px;
-  white-space: nowrap;
+  gap: 0 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--font-sm);
+  text-align: left;
 }
-.room-model-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 2px 7px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.room-model-btn:hover { background: var(--surface-2); border-color: var(--line); color: var(--ink); }
-.room-model-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.room-model.is-disabled .room-model-btn { color: var(--muted); }
+.room-model-btn:hover { background: var(--surface-hover); }
 .room-model-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--muted); }
 .room-model.anti .room-model-dot { background: var(--anti); }
 .room-model.claude .room-model-dot { background: var(--claude); }
 .room-model.codex .room-model-dot { background: var(--codex); }
-/* 모델 이름은 자리가 모자라면 말줄임표로 줄고, 상단 바가 아주 좁으면 화면에서 빼고 화면 읽기 프로그램에만 남깁니다. */
-.room-model-id { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.room-model-role {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--body);
-  font-size: var(--text-min);
-  font-weight: 500;
-}
-.room-model-state {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: var(--text-min);
-  font-weight: 600;
-}
-.room-model-state.is-limit { background: var(--amber-wash); color: var(--amber); }
-.room-model-state.is-rejoined { background: var(--accent-wash); color: var(--accent-ink); }
-.room-model-state.is-disabled { background: var(--surface-2); color: var(--muted); }
-.room-model strong, .room-model small { flex: none; }
-.room-model strong { color: var(--body); font-weight: 600; }
-.room-model small { font-size: var(--text-min); color: var(--muted); }
-.room-model small.room-model-effort { font-size: var(--text-min); color: var(--accent-ink); background: var(--accent-wash); border-radius: var(--radius-sm); padding: 0 5px; line-height: 1.4; font-weight: 600; }
-.team-open-btn {
-  min-height: var(--control-h);
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--body);
-  font-size: var(--text-min);
-  white-space: nowrap;
-}
-.team-open-btn[hidden] { display: none; }
-.agent-role-popover {
-  margin: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-  width: min(360px, calc(100vw - 24px));
-}
-.agent-role-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.agent-role-popover-title { display: flex; align-items: center; gap: 7px; }
-.agent-role-status { padding: 1px 7px; border-radius: 999px; font-size: var(--text-min); font-weight: 600; background: var(--surface-2); color: var(--muted); }
-.agent-role-status.is-active { background: var(--accent-wash); color: var(--accent-ink); }
-.agent-role-status.is-limit { background: var(--amber-wash); color: var(--amber); }
-.agent-role-status.is-rejoined { background: var(--accent-wash); color: var(--accent-ink); }
-.agent-role-hint { margin: 0 0 8px; font-size: var(--text-min); }
-.agent-role-form { display: flex; flex-direction: column; gap: 8px; }
-.agent-role-input, .member-role-input {
-  width: 100%;
-  min-width: 0;
-  min-height: var(--control-h);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-size: var(--text-min);
-  padding: 3px 8px;
-}
-.role-presets { display: flex; flex-wrap: wrap; gap: 5px; }
+.room-model strong { font-weight: 600; }
+.room-model-name { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.room-model-name > small { color: var(--muted); font-size: var(--text-min); }
+.room-model.is-disabled :is(strong, .room-model-id) { color: var(--muted); }
+.room-model-id { grid-column: 2; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-min); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.room-model-ctx { grid-column: 3; grid-row: 1; color: var(--muted); font-size: var(--text-min); font-variant-numeric: tabular-nums; }
+.room-model-ctx:is(.is-warn, .is-high, .is-danger) { font-weight: 600; }
+.room-model-ctx.is-warn { color: var(--amber); }
+.room-model-ctx:is(.is-high, .is-danger) { color: var(--red); }
+.room-model-state { font-size: var(--text-min); font-weight: 500; }
+.room-model-state.is-limit { color: var(--amber); }
+.room-model-state:is(.is-rejoined, .is-disabled) { color: var(--muted); }
+.coordinator-chip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: var(--font-sm); }
+.coordinator-chip select { width: 140px; }
+.team-popover > .quiet-button { width: 100%; margin-top: 8px; }
+.agent-role-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.agent-role-popover-title { display: flex; align-items: baseline; gap: 8px; font-size: var(--font-md); }
+.agent-role-status { color: var(--muted); font-size: var(--text-min); }
+.agent-role-status.is-limit { color: var(--amber); }
+.agent-role-hint { margin: 4px 0 12px; }
+.agent-role-form { display: grid; gap: 8px; }
+.role-presets { display: flex; flex-wrap: wrap; gap: 4px; }
 .role-preset-chip {
-  padding: 2px 8px;
+  min-height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-2);
+  border-radius: var(--radius-sm);
   color: var(--body);
   font-size: var(--text-min);
-  cursor: pointer;
 }
 .role-preset-chip:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
-.role-preset-chip.is-selected { border-color: var(--accent-border); background: var(--accent-wash); color: var(--accent-ink); font-weight: 600; }
-.agent-role-feedback { margin: 0; font-size: var(--text-min); color: var(--red); }
-.agent-role-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
-.compact-btn { min-height: var(--control-h); padding: 3px 10px; font-size: var(--text-min); }
-.room-model-role.is-empty {
-  background: transparent;
-  border-style: dashed;
-  color: var(--muted);
-}
-.agent-role-participation {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: var(--text-min);
-  font-weight: 500;
-  color: var(--ink);
-  cursor: pointer;
-}
+.role-preset-chip.is-selected { border-color: var(--line-strong); background: var(--surface-hover); color: var(--ink); }
+.agent-role-feedback { color: var(--red); font-size: var(--text-min); }
+.agent-role-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.agent-role-participation { display: flex; align-items: center; gap: 8px; min-height: var(--row-h); margin-bottom: 8px; font-size: var(--font-sm); }
 .empty-roster {
   max-width: 460px;
   margin: 18px auto 0;
@@ -820,68 +759,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .create-participant-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-min); color: var(--ink); font-weight: 500; cursor: pointer; }
 .create-participant-row input[type="text"] { min-height: var(--control-h); padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--ink); font-size: var(--text-min); }
 .create-agent-state { font-size: var(--text-min); color: var(--amber); font-weight: 500; }
-.room-model-ctx {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: var(--text-min);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  background: var(--surface-2);
-  color: var(--muted);
-}
-.room-model-ctx.is-warn { background: var(--amber-wash); color: var(--amber); }
-.room-model-ctx.is-high { background: var(--red-wash); color: var(--red); }
-
-.coordinator-chip {
-  grid-area: coord;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: 8px;
-  padding: 2px 6px 2px 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  font-size: var(--text-min);
-  color: var(--muted);
-  /* 첫 줄에 놓이면 사용량·알림·설정과 같은 28px(5차 B). 둘째 줄(상단 바 699px 이하)에서는 아래 컨테이너 쿼리가 풉니다. */
-  min-height: var(--control-h);
-}
-/* 화살표는 입력 영역(4차 D)의 공통 꺾쇠(.select-chevron)가 그립니다. 그 오른쪽 여백을 덮어쓰지 않도록 padding은 위·아래·왼쪽만 줍니다. */
-.coordinator-chip select {
-  min-height: 0;
-  border: 0;
-  background-color: transparent;
-  color: var(--ink);
-  font-weight: 600;
-  font-size: var(--text-min);
-  padding-block: 1px;
-  padding-left: 2px;
-}
-/* 상단 바 도구 버튼은 보조 버튼 높이(28px)로 맞춰 첫 줄을 낮게 둡니다. */
-.workspace-actions .quiet-button { min-height: var(--control-h); padding-block: 3px; }
-/* 사용량·알림·설정(5차 B): 아이콘이 붙은 조용한 버튼입니다. 모양·정렬은 공통 규칙(.quiet-button.has-icon)이 정하고, ⋯ 목록이 열린 때(620px 이하)는 목록 공통 규칙을 따릅니다.
-   공통 규칙의 display가 hidden 속성을 이기므로, 알림·설정이 숨겨진 때(알림 미지원, 데모 방)는 여기서 다시 숨깁니다. 아이콘만 보이는 정사각 모양은 아래(5차 보정 B)에 있습니다. */
-.workspace-actions .quiet-button.has-icon[hidden] { display: none; }
-/* 같은 줄의 ▤(패널)·☰(사이드바를 접은 때) 버튼도 28px로 맞춥니다. 620px 이하는 터치 규칙(40px)이 이깁니다. */
-.workspace-actions .inspector-toggle, .workspace-head > .sidebar-open-btn { width: var(--control-h); height: var(--control-h); }
-@container workspace-head (max-width: 699px) {
-  .title-line { flex-wrap: wrap; }
-  .workspace-detail { flex-basis: 100%; }
-  .telemetry-bar { grid-area: team; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
-  .telemetry-bar .coordinator-chip { margin-right: 0; min-height: 0; }
-}
-@container workspace-head (max-width: 519px) {
-  .room-models { gap: 0 10px; }
-  .room-model-id { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-}
-/* 상단 바의 사용량·알림·설정은 621px 이상 모든 폭에서 아이콘만 보이는 28px 정사각 버튼입니다(5차 보정 B).
-   글자는 화면 읽기 프로그램에만 남고 이름은 aria-label과 title로 보입니다. 620px 이하 열린 ⋯ 목록 안에서는 목록 공통 규칙대로 글자를 보입니다. */
-.header-more:not(:popover-open) > .quiet-button.has-icon { width: var(--control-h); padding: 0; justify-content: center; }
-.header-more:not(:popover-open) .quiet-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
 /* Banners */
 .storage-banner, .plan-banner {
   flex: none;
@@ -1876,8 +1753,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
 }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])):is(:hover, :focus-visible),
 .header-more:popover-open > button:where(:not([hidden])):is(:hover, :focus-visible) { background: var(--surface-hover); color: var(--ink); }
-/* 상단 ⋯ 목록은 항목에 아이콘 칸이 없으므로, 통합 검색의 돋보기를 빼서 모든 글자를 같은 세로줄(왼쪽 12px)에서 시작합니다. */
-.header-more:popover-open > button > svg { display: none; }
 :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .msg-action-btn):disabled,
 .composer-tools:popover-open .computer-option:has(input:disabled) { color: var(--muted); background: transparent; }
 .composer-tools:popover-open .mention-chip .tiny-mark { display: inline-grid; place-items: center; width: 16px; margin: 0; }
@@ -2532,10 +2407,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .icon-button { display: inline-grid; place-items: center; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); width: 32px; height: 32px; padding: 0; font-size: var(--font-lg); line-height: 1; flex: none; }
 .icon-button svg { width: 16px; height: 16px; display: block; }
 .icon-button:hover { background: var(--surface-hover); color: var(--ink); }
-.inspector-toggle.is-active,
-.terminal-toggle.is-active { background: var(--surface-2); color: var(--ink); border-color: var(--line-strong); }
-.workspace-actions .terminal-toggle { width: var(--control-h); height: var(--control-h); }
-.workspace-actions .terminal-toggle[hidden] { display: none; }
+.icon-button:is(.is-active, [aria-expanded="true"]) { background: var(--surface-hover); color: var(--ink); }
 
 /* 창의 폭은 세 가지(480 · 640 · 880)이고 위 끝은 늘 같은 자리입니다. 다른 창으로 바꾸거나 내용이 늘어도 제목과 닫기 단추가 움직이지 않습니다. */
 dialog {
@@ -3041,7 +2913,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   body.sidebar-collapsed .layout { grid-template-columns: 0 minmax(0, 1fr) var(--inspector-width); }
   body.inspector-collapsed .layout { grid-template-columns: 232px minmax(0, 1fr) 0; }
   body.sidebar-collapsed.inspector-collapsed .layout { grid-template-columns: 0 minmax(0, 1fr) 0; }
-  .workspace-header { padding-inline: 16px; }
   .conversation-inner, .composer-area { padding-inline: 16px; }
   .plan-banner, .storage-banner { margin-inline: 16px; }
   .room-brief-bar { padding-inline: 16px; }
@@ -3066,14 +2937,13 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .rooms-header { min-height: var(--touch-h-sub); }
   .filter-chip { position: relative; min-height: var(--control-h); }
   .filter-chip::after { content: ""; position: absolute; inset: -6px 0; }
-  .icon-button.sidebar-open-btn, .mobile-only { display: inline-flex; align-items: center; justify-content: center; }
+  .icon-button.sidebar-open-btn { display: inline-flex; align-items: center; justify-content: center; }
   .sidebar-collapse-btn { display: none; }
-  .workspace-header { padding: 6px 12px; }
-  .workspace-head > .workspace-title { margin-right: 6px; }
-  .title-line h1 { font-size: 15.5px; }
-  .git-branch-pill { display: none; }
-  /* 에이전트 줄(4차 B): 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다(app.js placeTelemetry). 상단 바는 ☰·제목·⋯·▤ 한 줄입니다. */
-  .workspace-head { row-gap: 0; }
+  /* 상단 바에는 ☰, 세션 이름, 상태, ⋯만 둡니다. 팀·Git·작업 패널은 ⋯ 목록에서 엽니다. */
+  .workspace-header { padding: 0 8px; }
+  .workspace-head { height: 52px; gap: 4px; }
+  button.git-branch-pill, #open-team-panel, #toggle-inspector { display: none; }
+  .room-state { font-size: var(--font-xs); }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
   .live-tasks { margin-top: 18px; }
@@ -3119,12 +2989,13 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .message.user:is(.is-revealed, :focus-within) .message-menu-trigger { opacity: 1; pointer-events: auto; }
   .message-actions:not(:popover-open) { display: none; }
   /* 세 팝오버 목록(4차 D)은 좁은 화면에서 아래쪽 목록으로 열립니다. 목록과 항목의 모양은 위 "팝오버 목록 공통 모양"을 쓰고, 글자만 키웁니다. */
-  .message-actions:popover-open, .header-more:popover-open, .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px; }
-  .message-actions::backdrop, .header-more::backdrop, .composer-tools::backdrop { background: rgba(7, 10, 15, 0.42); }
+  .message-actions:popover-open, .anchored:popover-open, .composer-tools:popover-open { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); position-area: none; width: auto; max-width: none; max-height: 80dvh; margin: 0; padding: 8px; }
+  .anchored:popover-open:not(.header-more) { padding: 16px; }
+  .message-actions::backdrop, .anchored::backdrop, .composer-tools::backdrop { background: rgba(7, 10, 15, 0.42); }
   /* 다크 테마의 목록 가림막(5차 D)은 창 가림막과 같은 값으로 올려 목록과 뒤 화면을 나눕니다. 라이트 테마는 위 값 그대로입니다. */
-  :root[data-theme="dark"] :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
+  :root[data-theme="dark"] :is(.message-actions, .anchored, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
   @media (prefers-color-scheme: dark) {
-    :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .header-more, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
+    :root:is([data-theme="system"], :not([data-theme])) :is(.message-actions, .anchored, .composer-tools)::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { min-height: var(--touch-h); font-size: var(--font-md); }
@@ -3170,22 +3041,10 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
   .room-brief-goal, .room-brief-urgent { flex: 1 1 auto; }
   /* 펼친 보드(접힌 줄 포함)는 넓은 화면과 같이 화면 높이의 40% 안에 듭니다(4차 B 목표 45% 이하, G2 40% 이하). */
   .room-brief-body { left: 6px; right: 6px; }
-  /* 상단 바(G5): 방 제목 자리를 220px 이상 두려고 ☰, 제목, ⋯(더 보기), ▤만 한 줄에 둡니다. */
-  .workspace-actions { gap: 2px; }
-  .icon-button.header-more-trigger { display: inline-grid; place-items: center; font-size: 20px; }
-  .header-more:not(:popover-open) { display: none; }
-  .header-more .search-mobile { display: flex; }
-  /* ⋯ 목록 맨 앞의 에이전트 줄(4차 B): 에이전트마다 한 줄(모델·컨텍스트 사용률)과 진행자 선택을 두고, 아래 도구 버튼과 선으로 나눕니다.
-     상단 바 컨테이너 쿼리(699px·519px 이하)가 목록 안에도 걸리므로 여기서 다시 맞춥니다.
-     좌우 여백은 아래 항목(4차 D, padding 0 12px)과 같은 12px이라 색 점·진행자 글자가 항목 글자와 같은 세로줄에서 시작하고,
-     사용률·진행자 선택 상자의 오른쪽 끝도 항목의 오른쪽 안쪽 끝에 맞습니다. 구분선은 항목 폭 그대로입니다. */
-  .header-more .telemetry-bar { display: grid; grid-area: auto; justify-content: normal; gap: 2px; margin: 0 0 4px; padding: 0 12px 8px; border-bottom: 1px solid var(--line); }
-  .header-more .room-models { display: grid; grid-area: auto; gap: 0; overflow: visible; }
-  .header-more .room-model { gap: 7px; min-height: 30px; font-size: 13px; line-height: 20px; }
-  .header-more .room-model-id { position: static; width: auto; height: auto; clip-path: none; }
-  .header-more .room-model-ctx { margin-left: auto; font-size: 13px; }
-  .header-more .coordinator-chip { grid-area: auto; justify-content: space-between; gap: 12px; margin: 0; min-height: var(--touch-h); padding: 0; border: 0; background: transparent; color: var(--body); font-size: 13px; font-weight: 650; }
-  .header-more .coordinator-chip select { min-height: var(--touch-h-sub); padding-left: 12px; border: 1px solid var(--line-strong); border-radius: 10px; background-color: var(--surface-2); font-size: 14px; }
+  .header-more:popover-open > .mobile-only { display: flex; }
+  .header-more kbd { display: none; }
+  .workspace-head:has(#git-branch-pill[hidden]) #open-git-mobile, .workspace-head:has(#open-team-panel[hidden]) [popovertarget="team-popover"].mobile-only { display: none; }
+  .room-model-btn, .coordinator-chip select { min-height: var(--touch-h); }
   /* 터치 영역(G5): 주 동작은 44px, 그 밖에 누를 수 있는 것은 40px 이상입니다. */
   .workspace :is(.quiet-button, .secondary, .message-task, .question-option, .code-copy, .mention-option, .attachment-remove), .sidebar :is(.sidebar-search, .sidebar-row, .project-toggle, .room-link, .sidebar-foot-button) { min-height: var(--touch-h-sub); }
   .workspace .icon-button { width: var(--touch-h-sub); height: var(--touch-h-sub); }
@@ -4002,63 +3861,15 @@ body[data-inspector-w="848"] .layout, body.inspector-preview-wide[data-inspector
 body[data-inspector-w="860"] .layout, body.inspector-preview-wide[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 
 /* Phase 6 (T3 Code UI Waves 1-3): Interactive Branch Quickbar, Policy Chips, Citations, Diff Review, Terminal Drawer */
-button.git-branch-pill {
-  cursor: pointer;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--font-xs);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-button.git-branch-pill:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-.git-dirty-badge {
-  flex: none;
-  font-size: var(--text-min);
-  font-weight: 600;
-  color: var(--amber);
-}
-.git-quickbar-popover {
-  margin: 8px;
-  padding: 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-  min-width: 270px;
-  max-width: 340px;
-}
-.git-quickbar-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.git-quickbar-counts {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-}
-.git-quickbar-stat {
-  font-size: var(--font-xs);
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--muted);
-}
-.git-quickbar-actions {
-  display: grid;
-  gap: 6px;
-}
-.git-quickbar-btn { justify-content: flex-start; text-align: left; }
+.git-quickbar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.git-quickbar-branch { min-width: 0; overflow-wrap: anywhere; font: 600 var(--font-sm)/20px var(--mono); }
+.git-quickbar-counts { color: var(--muted); font-size: var(--font-xs); line-height: 16px; }
+.git-quickbar-actions { display: grid; gap: 2px; margin: 12px -9px 0; }
+.git-quickbar-actions:empty { display: none; }
+.git-quickbar-actions > .primary { margin: 0 9px 6px; }
+.git-quickbar-actions > .quiet-button { min-height: var(--row-h); padding-inline: 8px; background: transparent; text-align: left; }
+.git-quickbar-actions > .quiet-button:hover { background: var(--surface-hover); }
+.git-quickbar-note { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--font-xs); line-height: 1.45; }
 
 .selection-quote-bar,
 .diff-review-bar,

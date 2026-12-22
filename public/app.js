@@ -6,6 +6,7 @@ import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.j
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
 import { pageTitle } from './page-title.js';
+import { needsUser, sessionStateKey, stateInfo } from './run-state.js';
 import {
   executionHealth, activityParts, activityText, briefBlockedText, briefUrgent, composeStage, draftPlaceholder, draftRows, fitTail, liveStageText,
   resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows, isTaskRunning, workflowGroups, workflowProgress,
@@ -38,9 +39,9 @@ import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
-import { createSettingsHub, createSidebarController } from './sidebar-ui.js';
+import { createSettingsHub, createSidebarController, moveFocus } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
-import { createGitQuickbarController } from './git-quickbar-ui.js';
+import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
@@ -157,6 +158,7 @@ const staticPreview = pageParams.get('preview') === '1';
 let rooms = [];
 let room;
 let gitInfo = null;
+let gitRevision = 0;
 let roomMemory = null;
 let modelReputation = [];
 let memoryRoomId = '';
@@ -300,7 +302,9 @@ function openModal(dialog) {
 // 창을 닫으면 브라우저가 연 단추로 초점을 돌려줍니다. 그 단추가 이미 닫힌 목록 안에 있었으면 목록을 여는 단추로,
 // 그것도 화면에 없으면 입력창으로 보냅니다. 초점이 문서 맨 앞으로 떨어지면 처음부터 다시 옮겨 와야 합니다.
 function returnFocus(opener) {
-  if (document.activeElement !== document.body) return;
+  const held = document.activeElement;
+  if (held !== document.body && held.getClientRects().length) return;
+  if (opener?.getClientRects().length) return opener.focus();
   const list = opener?.closest('[popover]');
   const trigger = list && document.querySelector(`[popovertarget="${list.id}"]`);
   if (trigger?.getClientRects().length) trigger.focus();
@@ -477,6 +481,12 @@ async function saveAgentRole(id, roleValue) {
   return result;
 }
 
+// 역할을 저장하면 목록이 다시 그려지므로, 닫힌 뒤 초점은 같은 에이전트의 새 단추로 돌립니다.
+let roleOpener = () => null;
+$('agent-role-popover').addEventListener('toggle', event => {
+  if (event.newState === 'closed') returnFocus(roleOpener());
+});
+
 function openAgentRolePopover(id, anchor) {
   const pop = $('agent-role-popover');
   if (!pop || !room || room.demo) return;
@@ -562,10 +572,10 @@ function openAgentRolePopover(id, anchor) {
   feedback.hidden = true;
 
   const actions = node('div', 'agent-role-actions');
-  const saveBtn = node('button', 'primary compact-btn', '저장');
+  const saveBtn = node('button', 'primary', '저장');
   saveBtn.type = 'submit';
   saveBtn.disabled = isRunning || sending;
-  const clearBtn = button('quiet-button compact-btn', '초기화', async () => {
+  const clearBtn = button('quiet-button', '초기화', async () => {
     clearBtn.disabled = saveBtn.disabled = true;
     const res = await saveAgentRole(id, '');
     if (res?.ok) {
@@ -577,7 +587,7 @@ function openAgentRolePopover(id, anchor) {
     }
   });
   clearBtn.disabled = isRunning || sending || !currentRole;
-  const coordBtn = button('quiet-button compact-btn', isCoord ? '현재 진행자' : '진행자로 지정', async () => {
+  const coordBtn = button('quiet-button', isCoord ? '현재 진행자' : '진행자로 지정', async () => {
     if (!activeMember || isCoord) return;
     coordBtn.disabled = true;
     const res = await saveRoomSettings({ coordinator: id });
@@ -590,11 +600,10 @@ function openAgentRolePopover(id, anchor) {
     }
   });
   coordBtn.disabled = isRunning || sending || !activeMember || isCoord;
-  const openTeamBtn = button('quiet-button compact-btn', '세부 모델 설정', () => {
+  const openTeamBtn = button('quiet-button', '모델 설정', () => {
     pop.hidePopover?.();
     memberOpen.add(id);
-    setInspectorOpen(true);
-    setStudioTab('team');
+    openTeamTab();
     renderMembers();
   });
   actions.append(saveBtn, clearBtn, coordBtn, openTeamBtn);
@@ -615,6 +624,9 @@ function openAgentRolePopover(id, anchor) {
   form.append(input, presets, feedback, actions);
   pop.replaceChildren(head, hint, participationRow, form);
   if (typeof pop.showPopover === 'function') {
+    const list = anchor.closest('ul, #empty-roster');
+    roleOpener = () => (anchor.isConnected ? anchor : list.querySelector(`.${id} button, button.${id}`));
+    pop.classList.toggle('is-beside', Boolean(anchor.closest('.team-popover')));
     pop.showPopover({ source: anchor });
     input.focus();
   } else {
@@ -654,16 +666,15 @@ function renderEmptyRoster() {
   host.replaceChildren(...rows);
 }
 
+const stateWords = { limit: '한도 도달', rejoined: '복귀', disabled: '제외', unavailable: '미연결' };
 function renderRoomModels() {
   const bar = $('telemetry-bar');
   const list = $('room-models');
-  const teamBtn = $('open-team-panel');
-  const teamLabel = $('open-team-label');
   const teamCount = $('team-count');
   const show = Boolean(room && !room.demo);
   bar.hidden = !show;
   $('room-coordinator-wrap').hidden = !show;
-  if (teamBtn) teamBtn.hidden = !show;
+  $('open-team-panel').hidden = !show;
   if (!show) {
     if (teamCount) teamCount.hidden = true;
     renderEmptyRoster();
@@ -681,7 +692,8 @@ function renderRoomModels() {
 
   const roles = agentIds.map(id => agentRoleOf(id));
   const roleCount = roles.filter(Boolean).length;
-  if (teamLabel) statusText(teamLabel, roleCount ? `팀 ${enabled.length}/${agentIds.length} · 역할 ${roleCount}` : `팀 ${enabled.length}/${agentIds.length}`);
+  // 셋이 모두 참여하면 '팀'만 두고, 빠진 에이전트가 있을 때만 수를 붙입니다.
+  statusText($('open-team-label'), enabled.length === agentIds.length ? '팀' : `팀 ${enabled.length}/${agentIds.length}`);
   if (teamCount) {
     teamCount.hidden = !roleCount && enabled.length === agentIds.length;
     statusText(teamCount, roleCount ? String(roleCount) : `${enabled.length}/${agentIds.length}`);
@@ -706,16 +718,12 @@ function renderRoomModels() {
     const ctx = contextSummary(contexts[index]);
     const dot = node('span', 'room-model-dot');
     dot.setAttribute('aria-hidden', 'true');
-    btn.append(dot, node('strong', '', people[id].name));
-    if (roleText) btn.append(node('span', 'room-model-role', roleText));
-    else if (state !== 'disabled' && state !== 'unavailable') btn.append(node('span', 'room-model-role is-empty', '+ 역할'));
-    if (state === 'limit') btn.append(node('small', 'room-model-state is-limit', '한도'));
-    else if (state === 'rejoined') btn.append(node('small', 'room-model-state is-rejoined', '복귀'));
-    else if (state === 'disabled') btn.append(node('small', 'room-model-state is-disabled', '제외'));
-    else if (state === 'unavailable') btn.append(node('small', 'room-model-state is-disabled', '미연결'));
-    if (value?.id) btn.append(node('span', 'room-model-id', value.id));
-    if (effort) btn.append(node('small', 'room-model-effort', effort));
-    else if (value?.id && value.basis === 'default') btn.append(node('small', '', '기본'));
+    const name = node('span', 'room-model-name');
+    name.append(node('strong', '', people[id].name));
+    if (coord === id) name.append(node('small', '', '진행자'));
+    if (stateWords[state]) name.append(node('small', 'room-model-state is-' + (state === 'limit' ? 'limit' : 'disabled'), stateWords[state]));
+    const detail = [roleText, value?.id, effort].filter(Boolean).join(' · ') || '기본 설정';
+    btn.append(dot, name, node('span', 'room-model-id', detail));
     if (ctx) {
       // 퍼센트 칩은 컨텍스트 사용률입니다. 화면 읽기 프로그램은 '컨텍스트 사용'을 함께 읽고, 마우스를 올리면 토큰 수가 보입니다.
       const badge = node('span', 'room-model-ctx is-' + ctx.level);
@@ -723,25 +731,12 @@ function renderRoomModels() {
       badge.title = '컨텍스트 사용률 · ' + ctx.title;
       btn.append(badge);
     }
-    btn.title = [people[id].name, roleText && '역할: ' + roleText, state === 'disabled' && '이 세션에서 제외됨', state === 'unavailable' && '미연결', modelText(value), effort && 'Effort ' + effort, ctx && '컨텍스트 ' + ctx.title, '클릭하여 참여 · 역할 설정'].filter(Boolean).join(' · ');
+    btn.title = detail;
     btn.addEventListener('click', () => openAgentRolePopover(id, btn));
     item.append(btn);
     return item;
   }));
 }
-
-// 620px 이하(4차 B): 에이전트 줄(에이전트별 모델·사용률, 진행자 선택)을 상단 바에서 빼서 ⋯ 목록 맨 앞에 둡니다.
-// 넓은 화면에서는 상단 바 둘째 줄(원래 자리)로 되돌립니다. 같은 요소를 옮기므로 id·이벤트·선택 값이 그대로 유지됩니다.
-function placeTelemetry() {
-  const bar = $('telemetry-bar');
-  if (narrowScreen.matches) {
-    if (bar.parentElement !== $('header-more')) $('header-more').prepend(bar);
-  } else if (bar.parentElement === $('header-more')) {
-    document.querySelector('.workspace-head').append(bar);
-  }
-}
-placeTelemetry();
-narrowScreen.addEventListener('change', placeTelemetry);
 
 // 설치하지 않은 에이전트는 문제가 아닙니다. 쓰려고 설치했는데 로그인이 풀렸거나 실행되지 않을 때만 알립니다.
 const engineBroken = link => Boolean(link?.installed && (link.loggedIn === false || link.connectionIssue));
@@ -779,7 +774,7 @@ function syncInspectorToggle() {
     : document.body.classList.contains('show-inspector');
   btn.setAttribute('aria-expanded', String(open));
   btn.classList.toggle('is-active', open);
-  btn.title = open ? '작업대 패널 닫기' : '작업대 패널 열기';
+  btn.title = open ? '작업 패널 닫기' : '작업 패널 열기';
 }
 
 function setInspectorOpen(open) {
@@ -791,6 +786,11 @@ function setInspectorOpen(open) {
   }
   const showing = document.body.classList.contains('show-inspector');
   if (Boolean(open) !== showing) togglePanel(open ? 'inspector' : null);
+}
+
+function openTeamTab() {
+  setInspectorOpen(true);
+  setStudioTab('team');
 }
 
 function togglePanel(panel) {
@@ -829,7 +829,10 @@ const collectProjects = () => sidebarUi?.collectProjects() || [];
 const renderCreateProjectPicks = selectedWorkspace => sidebarUi?.renderCreateProjectPicks(selectedWorkspace);
 const openCreateSession = opts => sidebarUi?.openCreateSession(opts);
 const renderRooms = () => sidebarUi?.renderRooms();
-const updateRoomSummary = summary => sidebarUi?.updateRoomSummary(summary);
+const updateRoomSummary = summary => {
+  sidebarUi?.updateRoomSummary(summary);
+  if (room && summary.id === room.id) renderRoomState();
+};
 
 // 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
 // 누른 말풍선에 is-revealed를 붙이고, 그 메시지 밖을 누르면 뗍니다. 버튼은 늘 탭 순서·화면 읽기 프로그램에 남습니다.
@@ -4435,12 +4438,23 @@ function renderFullAccessToggle() {
 
 function syncTerminalToggle() {
   const btn = $('toggle-terminal');
-  if (!btn) return;
   const usable = Boolean(room && !room.demo && room.workspace);
-  const open = usable && Boolean(terminalUi?.isOpen?.());
   btn.hidden = !usable;
-  btn.classList.toggle('is-active', open);
-  btn.setAttribute('aria-expanded', String(open));
+  btn.setAttribute('aria-expanded', String(usable && Boolean(terminalUi?.isOpen?.())));
+}
+
+// 상단 바의 상태는 사이드바에 있는 같은 세션 줄과 같은 그림, 같은 말입니다. 끝난 세션에는 두지 않습니다.
+function renderRoomState() {
+  const slot = $('room-state');
+  const key = room.demo ? 'idle' : sessionStateKey({ ...byId(rooms, room.id), ...room });
+  const info = stateInfo(key);
+  const count = info.tone === 'live' ? taskCount(runTasks(room.run, room.tasks)) : '';
+  slot.hidden = info.tone !== 'live' && key !== 'queued' && !needsUser(key);
+  const signature = key + count;
+  if (slot.dataset.state === signature) return;
+  slot.dataset.state = signature;
+  slot.dataset.tone = info.tone;
+  slot.replaceChildren(createStatusIcon(info.icon), node('span', 'state-word', [info.word, count].filter(Boolean).join(' · ')));
 }
 
 function render(force = false) {
@@ -4448,14 +4462,16 @@ function render(force = false) {
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
+  renderRoomState();
   sessionMail.sync();
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
   preflight.sync();
   renderGhAccountControls();
   $('open-settings').hidden = room.demo;
-  if ($('open-decisions')) $('open-decisions').hidden = room.demo;
-  if ($('open-reputation')) $('open-reputation').hidden = room.demo;
+  // 기록은 생긴 뒤에만 메뉴에 둡니다.
+  $('open-decisions').hidden = !room.messages.some(entry => entry.quorum);
+  $('open-reputation').hidden = !modelReputation.length;
   gitQuickbarUi?.sync?.();
   diffReviewUi?.renderReviewBar?.(room.id);
   terminalUi?.sync?.();
@@ -4743,7 +4759,8 @@ function connectRoom(id) {
     const prevStatus = room?.run?.status;
     const prevAwait = Boolean(room?.run?.awaitingReply);
     const prevPerms = room?.run?.mcpPermissions?.length || 0;
-    const wasRunning = Boolean(room?.run);
+    const live = status => ['running', 'stopping'].includes(status);
+    const ended = live(prevStatus) && !live(nextRoom.run?.status);
     maybeNotify(room, nextRoom, notifyEnabled, {
       onToast: toast => {
         // 보고 있는 방의 승인 카드는 입력창 바로 위에 뜨므로 같은 내용의 화면 알림은 띄우지 않습니다(입력창 버튼을 가리지 않게).
@@ -4760,7 +4777,7 @@ function connectRoom(id) {
         });
       },
     });
-    if (['running', 'stopping'].includes(prevStatus) && ['done', 'partial', 'blocked', 'error'].includes(nextRoom.run?.status)) {
+    if (ended && ['done', 'partial', 'blocked', 'error'].includes(nextRoom.run?.status)) {
       soundUi?.playCompletion?.();
     } else if ((!prevAwait && nextRoom.run?.awaitingReply) || ((nextRoom.run?.mcpPermissions?.length || 0) > prevPerms)) {
       soundUi?.playAttention?.();
@@ -4769,12 +4786,12 @@ function connectRoom(id) {
     room = nextRoom;
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true, immediate);
-    if (['running', 'stopping'].includes(prevStatus) && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
+    if (ended && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
       previewUi?.reloadIfInteractive();
     }
-    if (wasRunning && !room.run) {
+    if (ended) {
       fetchReputation();
-      if (!room.demo && room.workspace) fetchGitInfo(room.id);
+      fetchGitInfo(room.id);
     }
   });
   connection.addEventListener('room-delta', event => {
@@ -4855,15 +4872,11 @@ async function fetchGitInfo(id) {
     render();
     return;
   }
-  try {
-    const info = await api(route(id) + '/git-info');
-    if (room?.id === id) {
-      gitInfo = info;
-      render();
-    }
-  } catch {
-    if (room?.id === id) gitInfo = null;
-  }
+  const revision = ++gitRevision;
+  const info = await readGitInfo(() => api(route(id) + '/git-info'), gitInfo);
+  if (room?.id !== id || revision !== gitRevision) return;
+  gitInfo = info;
+  render();
 }
 
 async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = false } = {}) {
@@ -5879,14 +5892,20 @@ const diffReviewUi = createDiffReviewController({
     draft.focus();
   },
 });
+function openGitForm(fieldId) {
+  setInspectorOpen(true);
+  setStudioTab('code');
+  codeUi.openGit(fieldId);
+}
 const gitQuickbarUi = createGitQuickbarController({
   $, node, button, svgIcon, api, route,
   getRoom: () => room,
   getGitInfo: () => gitInfo,
+  onCommit: () => openGitForm('code-git-msg'),
   onOpenChanges: () => { setInspectorOpen(true); setStudioTab('history'); },
-  onOpenGitPanel: () => { setInspectorOpen(true); setStudioTab('code'); },
-  onOpenTerminal: () => terminalUi?.open?.(),
+  onPullRequest: () => openGitForm('code-git-pr-title'),
   onStartReview: () => prefillCommand('review'),
+  onRefresh: () => fetchGitInfo(room.id),
 });
 const terminalUi = createTerminalDrawerController({
   $, node, button, api, route,
@@ -5958,12 +5977,7 @@ const codeUi = createCodeController({
     draft.focus();
     if (running()) renderComposer();
   },
-  onGitChanged() {
-    if (room) {
-      fetchGitInfo(room.id);
-      render();
-    }
-  },
+  onGitChanged: () => { if (room) fetchGitInfo(room.id); },
 });
 codeUi.bind();
 const previewUi = createPreviewController({
@@ -6154,10 +6168,11 @@ $('chat-jump-latest')?.addEventListener('click', () => {
   if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
 });
 
-$('open-team-panel')?.addEventListener('click', () => {
-  setInspectorOpen(true);
-  setStudioTab('team');
-});
+$('open-team-tab').onclick = () => {
+  $('team-popover').hidePopover();
+  openTeamTab();
+};
+$('open-panel-mobile').onclick = () => togglePanel('inspector');
 
 $('room-coordinator-select').onchange = async event => {
   if (!room || room.demo) return;
@@ -6195,7 +6210,8 @@ document.addEventListener('keydown', event => {
       : document.body.classList.contains('show-rooms') ? 'rooms' : null;
     if (panel) {
       togglePanel(null);
-      $('toggle-' + panel).focus();
+      const toggle = $('toggle-' + panel);
+      (toggle.getClientRects().length ? toggle : $('header-more-trigger')).focus();
     }
   }
 });
@@ -6979,10 +6995,11 @@ narrowScreen.addEventListener('change', () => {
   for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
   renderComposer();
 });
-// 좁은 화면의 '더 보기' 목록에서 항목을 누르면 목록을 닫고 원래 동작(창 열기 등)을 이어갑니다.
+// '더 보기' 목록에서 항목을 누르면 목록을 닫고 그 동작(창 열기 등)을 이어갑니다.
 $('header-more').addEventListener('click', event => {
   if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();
 });
+$('header-more').addEventListener('keydown', event => moveFocus(event, [...$('header-more').querySelectorAll('button')].filter(item => item.getClientRects().length)));
 
 renderNotifySwitches();
 refreshConnections();
@@ -7027,8 +7044,6 @@ try {
   }
 } catch (error) {
   checking = false;
-  $('workspace-detail').textContent = '채팅방을 불러오지 못했습니다. 페이지를 새로고침하세요.';
-  $('workspace-detail').classList.remove('is-path');
-  composerError = error.message;
+  composerError = '세션을 불러오지 못했습니다. 페이지를 새로고침하세요. (' + error.message + ')';
   renderComposer();
 }

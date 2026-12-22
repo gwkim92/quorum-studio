@@ -4,8 +4,6 @@
 .native-ready .terminal-entry { flex:none; overflow-wrap:anywhere; min-width:0 }
 .native-ready .terminal-entry-body { max-height:145px }
 .native-ready .terminal-drawer :is(kbd,.terminal-entry-body,.terminal-entry-exit,.terminal-entry-dur,.terminal-attach-btn) { font-size:12px }
-.native-ready .terminal-toggle.is-running { color:var(--accent-ink); background:var(--accent-wash); border-color:var(--accent-border) }
-.native-ready .terminal-toggle.is-running::after { content:""; width:6px; height:6px; background:currentColor; border-radius:50%; position:absolute; transform:translate(10px,-10px) }
 .native-ready .native-terminal-notice { font-size:var(--text-min); padding:4px 14px 0; margin:0; flex:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .native-ready .native-terminal-notice.is-error { white-space:normal }
 .native-ready :is(.native-terminal-notice.is-error,#native-terminal-stop) { color:var(--red) }

@@ -114,14 +114,12 @@ test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) �
   assert.match(narrowCss, /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '도구 이름·모델 칩은 보일 때만 이름 다음 줄에 둔다(4차 A)');
 });
 
-test('좁은 화면의 상단 바는 사용량·검색·세션 설정을 더 보기 목록으로 모으고, 스튜디오 패널 버튼은 밖에 둔다', () => {
+test('더 보기 목록은 사용량·검색·세션 설정을 모으고, 패널 여닫는 단추는 상단 바에 둔다', () => {
   const more = html.slice(html.indexOf('<div id="header-more"'), html.indexOf('</div>', html.indexOf('<div id="header-more"')));
   assert.match(more, /popover/);
   for (const id of ['open-usage', 'open-run-search-mobile', 'open-settings']) assert.match(more, new RegExp('id="' + id + '"'));
   assert.doesNotMatch(more, /toggle-inspector/);
   assert.match(html, /id="header-more-trigger" popovertarget="header-more" aria-label="[^"]+"/);
-  assert.match(narrowCss, /\.header-more:not\(:popover-open\) \{ display: none; \}/);
-  assert.match(rule(css, '.header-more-trigger'), /display: none;/);
 });
 
 test('좁은 화면에서 누를 수 있는 것은 주 동작 44px, 나머지 40px 이상이다', () => {

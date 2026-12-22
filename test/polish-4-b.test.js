@@ -60,24 +60,17 @@ test('B: 펼친 보드의 묶음 순서는 시킨 일 → 막힌 것 → 다음 
   assert.ok(render.indexOf('goalGroup.concat(briefGroups') > 0, '시킨 일이 첫 묶음');
 });
 
-test('B: 620px 이하에서 에이전트 줄은 ⋯ 목록 맨 앞으로 옮기고, 넓은 화면에서는 상단 바로 되돌린다', () => {
-  assert.match(app, /function placeTelemetry\(\) \{[\s\S]*?narrowScreen\.matches[\s\S]*?\$\('header-more'\)\.prepend\(bar\)[\s\S]*?document\.querySelector\('\.workspace-head'\)\.append\(bar\)/);
-  assert.match(app, /narrowScreen\.addEventListener\('change', placeTelemetry\);/);
+test('B: 620px 이하에서 팀 창은 아래쪽 목록으로 열리고 에이전트 줄과 진행자 선택은 44px이다', () => {
   const narrow = narrowCss();
-  assert.match(narrow, /\.header-more \.telemetry-bar \{ display: grid;/, '목록 안에서는 세로로 둔다');
-  assert.match(rule(narrow, '.header-more .telemetry-bar'), /padding: 0 12px 8px;/, '좌우 여백은 아래 항목(padding 0 12px)과 같아 글자 시작·오른쪽 끝이 한 세로줄');
-  assert.match(narrow, /\.header-more \.room-models \{ display: grid;/);
-  assert.match(narrow, /\.header-more \.room-model-id \{ position: static; width: auto; height: auto; clip-path: none; \}/, '목록 안에서는 모델 이름을 다시 보인다');
-  assert.match(narrow, /\.header-more \.coordinator-chip select \{[^}]*min-height: var\(--touch-h-sub\);/, '진행자 선택은 40px 이상');
-  assert.doesNotMatch(narrow, /margin-block: -8px/, '상단 바에서 쓰던 음수 여백은 없앤다');
-  assert.match(narrow, /\.workspace-head \{ row-gap: 0; \}/, '빈 에이전트 줄이 높이를 차지하지 않는다');
-  assert.match(html, /aria-label="더 보기: 에이전트 · 진행자 · 사용량 · 통합 검색 · 세션 설정"/);
+  assert.match(narrow, /\.anchored:popover-open[^{]*\{ position: fixed; inset: auto 10px/);
+  assert.match(narrow, /\.room-model-btn, \.coordinator-chip select \{ min-height: var\(--touch-h\); \}/);
+  assert.match(html, /class="mobile-only"[^>]*popovertarget="team-popover"|popovertarget="team-popover"[^>]*class="mobile-only"/, '팀 단추가 없는 폭에서는 ⋯ 목록에서 연다');
 });
 
 test('B: 진행자 선택은 공통 꺾쇠 클래스(.select-chevron)를 select를 마지막 자식으로 둔 감싸는 요소에 붙인다', () => {
   const chip = html.slice(html.indexOf('<label class="coordinator-chip'), html.indexOf('</label>', html.indexOf('<label class="coordinator-chip')));
-  assert.match(chip, /^<label class="coordinator-chip select-chevron" id="room-coordinator-wrap" hidden>/);
-  assert.match(chip, /<select id="room-coordinator-select" aria-label="방 기본 진행자 선택">[\s\S]*<\/select>\s*$/, 'select가 마지막 자식');
+  assert.match(chip, /^<label class="coordinator-chip" id="room-coordinator-wrap" hidden>\s*<span[^>]*>진행자<\/span>/, '보이는 글자가 곧 이름이다');
+  assert.match(chip, /<span class="select-chevron"><select id="room-coordinator-select">[\s\S]*<\/select><\/span>\s*$/, 'select가 마지막 자식');
   assert.doesNotMatch(rule(css, '.coordinator-chip select'), /background:|padding:/, '공통 꺾쇠의 오른쪽 여백·배경을 덮어쓰지 않는다');
 });
 

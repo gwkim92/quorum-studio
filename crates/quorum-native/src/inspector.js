@@ -73,10 +73,10 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     pane.inert=!show;
     toggle.setAttribute('aria-expanded',String(show));
     toggle.classList.toggle('is-active',show);
-    toggle.title=show?'작업대 패널 닫기':'작업대 패널 열기';
+    toggle.title=show?'작업 패널 닫기':'작업 패널 열기';
     if (mobile.matches) {
       scrim.hidden=!show && !classes.contains('show-rooms');
-      scrim.setAttribute('aria-label',show?'작업대 패널 닫기':'사이드바 닫기');
+      scrim.setAttribute('aria-label',show?'작업 패널 닫기':'사이드바 닫기');
     }
   }
   function setOpen(show) {

@@ -35,19 +35,6 @@ const lightToken = name => {
   return match[1].trim();
 };
 
-test('5B: 사용량·세션 설정은 아이콘이 붙은 조용한 버튼이고 이름은 aria-label로 남는다', () => {
-  for (const [id, label] of [['open-usage', '사용량'], ['open-settings', '세션 설정']]) {
-    const tag = buttonTag(id);
-    assert.match(tag, /class="quiet-button has-icon[ "]/, id + ': .quiet-button.has-icon');
-    assert.match(tag, new RegExp('aria-label="' + label + '" title="' + label + '"'), id + ': aria-label과 title(5차 보정: 621px 이상은 아이콘만)');
-    const svg = tag.match(/<svg[^>]*>/)?.[0] || '';
-    assert.ok(svg, id + ': 인라인 SVG 아이콘');
-    for (const attr of ['width="16"', 'height="16"', 'aria-hidden="true"', 'stroke="currentColor"', 'stroke-width="1.5"']) assert.ok(svg.includes(attr), id + ': ' + attr);
-    assert.match(tag, new RegExp('<span class="quiet-label">' + label + '</span>'), id + ': 글자는 따로 숨길 수 있는 칸');
-    assert.doesNotMatch(tag, /style="/, id + ': 인라인 style 없음(CSP)');
-  }
-});
-
 test('5B: 알림 스위치는 켜고 끌 때 이름을 바꾸지 않고 aria-checked만 바꾸며, 막혀 있으면 까닭을 바로 아래에 쓴다', () => {
   const at = app.indexOf('function renderNotifySwitches()');
   const body = app.slice(at, app.indexOf('\n}\n', at));
@@ -59,19 +46,11 @@ test('5B: 알림 스위치는 켜고 끌 때 이름을 바꾸지 않고 aria-che
   assert.match(body, /statusText\(\$\('notify-hint'\), desktop === 'denied'/, '브라우저가 막은 까닭은 스위치 바로 아래에 보인다');
 });
 
-test('5B: 상단 바 안에서만 아이콘·글자를 한 줄에 맞추고, 621px 이상에서는 아이콘만 보인다', () => {
+test('5B: 상단 바의 아이콘과 글자는 한 줄에 맞고 단추 높이는 모두 28px이다', () => {
   assert.match(rule(css, '.quiet-button.has-icon'), /display: inline-flex;[^}]*align-items: center;[^}]*gap: 5px/, '아이콘·글자 정렬은 공통 규칙(D)');
-  assert.match(rule(css, '.workspace-actions .quiet-button.has-icon[hidden]'), /display: none/, 'hidden 속성을 이긴다(⋯ 목록 안팎 모두)');
-  // 5차 보정 B: 닫힌 ⋯ 묶음(621px 이상 상단 바)의 세 버튼은 28px 정사각, 글자는 화면에서만 숨김. 폭 구간별 컨테이너 쿼리는 없앴다.
-  assert.match(rule(css, '.header-more:not(:popover-open) > .quiet-button.has-icon'), /width: var\(--control-h\); padding: 0; justify-content: center;/, '28px 정사각');
-  assert.doesNotMatch(rule(css, '.header-more:not(:popover-open) > .quiet-button.has-icon'), /display|gap|align-items/, '정렬은 공통 규칙(D)을 되풀이하지 않는다');
-  assert.match(rule(css, '.header-more:not(:popover-open) .quiet-label'), /clip-path: inset\(50%\)/, '폭과 상관없이 글자는 화면에서만 숨김');
-  assert.doesNotMatch(css, /\(min-width: 700px\) and \(max-width: 959px\)/, '700~959px 구간 규칙은 정리됨');
-  assert.match(rule(css, '.workspace-actions .quiet-button'), /min-height: var\(--control-h\)/, '28px');
-  assert.match(rule(css, '.workspace-actions .inspector-toggle, .workspace-head > .sidebar-open-btn'), /height: var\(--control-h\)/, '같은 줄의 ▤·☰도 28px');
-  assert.match(css, /\.header-more:popover-open > button > svg \{ display: none; \}/, '⋯ 목록 안에서는 아이콘을 빼서 글자 시작을 맞춘다(4차)');
-  // 조용한 버튼의 기본 규칙(D)은 한 번만 있다(B가 따로 만들지 않는다).
   assert.equal(css.match(/\n\.quiet-button\.has-icon \{/g)?.length, 1, '기본 has-icon 규칙은 한 곳');
+  assert.match(rule(css, '.quiet-button'), /min-height: var\(--control-h\)/, '글자가 있는 단추');
+  assert.match(rule(css, '.workspace-actions .icon-button, .workspace-head > .sidebar-open-btn'), /height: var\(--control-h\)/, '같은 줄의 아이콘 단추');
 });
 
 test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마지막 폴더 이름은 남는다', () => {
@@ -79,7 +58,7 @@ test('5B: 폴더 경로가 넘치면 말줄임은 앞쪽 단계에 생기고 마
   assert.match(css, /\n\.workspace-detail\.is-path::before, \.workspace-detail\.is-path::after \{ content: "\\200E"; \}/, "'…/' 기호가 반대쪽으로 옮겨 가지 않게 LRM");
   assert.doesNotMatch(rule(css, '.workspace-detail'), /direction/, '체험 안내·오류 문장은 뒤쪽에서 줄인다');
   assert.match(app, /\$\('workspace-detail'\)\.classList\.toggle\('is-path', Boolean\(room\.workspace && !room\.demo\)\)/);
-  assert.match(app, /새로고침하세요\.';\n  \$\('workspace-detail'\)\.classList\.remove\('is-path'\)/, '오류 문장으로 바꿀 때 폴더 표시를 끈다');
+  assert.match(app, /composerError = '세션을 불러오지 못했습니다\. 페이지를 새로고침하세요\./, '시작 오류는 접힌 목록이 아니라 입력창 옆에 보인다');
 });
 
 test('5B: 에이전트와 사용량에는 테두리 상자가 없고 에이전트 사이에만 구분선을 둔다', () => {
@@ -111,11 +90,9 @@ test('5B: 계정 관리 버튼은 조용한 버튼과 보조·기본 버튼 두 
 // ---------- 5차 보정 B ----------
 test('5B2: 넓은 화면의 상단 바 높이는 공용 값 --head-h(56px)이고 글자 크기는 그대로다', () => {
   assert.match(css, /--head-h: 56px;/);
-  const head = rule(css, '.workspace-header');
-  assert.match(head, /padding: 4px 22px 4px;/, '위 4 + 28 + 1 + 18 + 아래 4 + 변 1 = 56');
-  assert.match(css, /@media \(min-width: 881px\) \{ \.workspace-header \{ min-height: var\(--head-h\); \} \}/);
-  assert.match(rule(css, '.workspace-head'), /row-gap: 1px;/);
-  assert.match(rule(css, '.title-line h1'), /font-size: var\(--font-md\);/, '세션 제목은 공용 눈금 15px(개편)');
+  assert.match(rule(css, '.workspace-header'), /padding: 0 16px;[^}]*border-bottom: 1px solid/);
+  assert.match(rule(css, '.workspace-head'), /height: calc\(var\(--head-h\) - 1px\);/, '한 줄 55 + 아래 선 1 = 56');
+  assert.match(rule(css, '.workspace-title h1'), /font-size: var\(--font-md\);/, '세션 제목은 공용 눈금 15px(개편)');
 });
 
 test('5B2: 연결 상태는 팀 탭과 같은 표기(.member-state + 6px 점)이고 주황 글자는 대비 4.5:1 이상이다', () => {

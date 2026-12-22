@@ -67,9 +67,9 @@ test('5D: 작업을 대상으로 고른 입력 영역은 음수 여백 없이 �
 });
 
 test('5D: 좁은 화면 세 목록의 가림막은 다크 테마에서 창 가림막과 같은 값이고 라이트는 그대로다', () => {
-  assert.match(narrowCss, /\.message-actions::backdrop, \.header-more::backdrop, \.composer-tools::backdrop \{ background: rgba\(7, 10, 15, 0\.42\); \}/);
-  assert.match(narrowCss, /:root\[data-theme="dark"\] :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
-  assert.match(narrowCss, /@media \(prefers-color-scheme: dark\) \{\n\s+:root:is\(\[data-theme="system"\], :not\(\[data-theme\]\)\) :is\(\.message-actions, \.header-more, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(narrowCss, /\.message-actions::backdrop, \.anchored::backdrop, \.composer-tools::backdrop \{ background: rgba\(7, 10, 15, 0\.42\); \}/);
+  assert.match(narrowCss, /:root\[data-theme="dark"\] :is\(\.message-actions, \.anchored, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
+  assert.match(narrowCss, /@media \(prefers-color-scheme: dark\) \{\n\s+:root:is\(\[data-theme="system"\], :not\(\[data-theme\]\)\) :is\(\.message-actions, \.anchored, \.composer-tools\)::backdrop \{ background: rgba\(7, 10, 15, 0\.56\); \}/);
   assert.match(css, /dialog::backdrop \{ background: rgba\(7, 10, 15, 0\.56\);/, '창 가림막과 같은 값');
 });
 

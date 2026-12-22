@@ -176,6 +176,7 @@ const staticFiles = new Map([
   ['/preview-ui.js', [join(publicDir, 'preview-ui.js'), 'text/javascript; charset=utf-8']],
   ['/billing-ui.js', [join(publicDir, 'billing-ui.js'), 'text/javascript; charset=utf-8']],
   ['/ui-format.js', [join(publicDir, 'ui-format.js'), 'text/javascript; charset=utf-8']],
+  ['/run-state.js', [join(publicDir, 'run-state.js'), 'text/javascript; charset=utf-8']],
   ['/diagnostics-ui.js', [join(publicDir, 'diagnostics-ui.js'), 'text/javascript; charset=utf-8']],
   ['/metrics-ui.js', [join(publicDir, 'metrics-ui.js'), 'text/javascript; charset=utf-8']],
   ['/account-ui.js', [join(publicDir, 'account-ui.js'), 'text/javascript; charset=utf-8']],

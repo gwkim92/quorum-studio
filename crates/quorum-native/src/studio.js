@@ -520,7 +520,7 @@ function showPlan(room){
     list.append(row);
   }
   progressBody.append(list);
-  const tasks=node('button','작업대에서 보기','quiet-button');
+  const tasks=node('button','패널에서 보기','quiet-button');
   tasks.onclick=()=>{expandProgress(false);inspector.open('tasks');};
   progressBody.append(tasks);
   if(run?.repairCount>1)progressBody.append(node('p',`검토에서 확인된 문제를 수정하고 다시 검토합니다 (${run.repairCount}차).`));

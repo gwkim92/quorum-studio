@@ -16,12 +16,13 @@ const dictionaries = {
     'theme.light': '라이트',
     'theme.dark': '다크',
     'header.coordinator': '진행자',
-    'header.decisions': '의사결정 원장',
-    'header.reputation': '모델 평판',
-    'header.usage': '사용량',
-    'header.search': '통합 검색',
+    'header.decisions': '결정 기록',
+    'header.reputation': '모델별 결과',
+    'header.usage': '에이전트와 사용량',
+    'header.search': '검색',
     'header.settings': '세션 설정',
-    'header.inspectorToggle': '작업대 패널 열기/닫기',
+    'header.terminal': '터미널',
+    'header.inspectorToggle': '작업 패널 열기/닫기',
     'tab.tasks': '작업',
     'tab.diff': 'Diff',
     'tab.code': '코드',
@@ -143,12 +144,13 @@ const dictionaries = {
     'theme.light': 'Light',
     'theme.dark': 'Dark',
     'header.coordinator': 'Coordinator',
-    'header.decisions': 'Decision Ledger',
-    'header.reputation': 'Reputation',
-    'header.usage': 'Usage',
+    'header.decisions': 'Decision log',
+    'header.reputation': 'Results by model',
+    'header.usage': 'Agents and usage',
     'header.search': 'Search',
     'header.settings': 'Session settings',
-    'header.inspectorToggle': 'Toggle workbench panel',
+    'header.terminal': 'Terminal',
+    'header.inspectorToggle': 'Toggle work panel',
     'tab.tasks': 'Tasks',
     'tab.diff': 'Diff',
     'tab.code': 'Code',
@@ -309,13 +311,6 @@ export function formatShortDate(iso, choice) {
   }).format(new Date(iso));
 }
 
-const headerButtonKeys = [
-  ['open-decisions', 'header.decisions'],
-  ['open-reputation', 'header.reputation'],
-  ['open-usage', 'header.usage'],
-  ['open-settings', 'header.settings'],
-];
-
 export function applyI18n(root = globalThis.document) {
   if (!root) return getActiveLocale();
   const choice = savedLocale();
@@ -323,15 +318,6 @@ export function applyI18n(root = globalThis.document) {
   if (root.documentElement) root.documentElement.lang = lang;
   for (const el of root.querySelectorAll('[data-i18n]')) {
     el.textContent = t(el.dataset.i18n, {}, choice);
-  }
-  for (const [id, key] of headerButtonKeys) {
-    const btn = root.getElementById?.(id);
-    if (!btn) continue;
-    const text = t(key, {}, choice);
-    const label = btn.querySelector('.quiet-label');
-    if (label) label.textContent = text;
-    btn.setAttribute('aria-label', text);
-    btn.title = text;
   }
   for (const el of root.querySelectorAll('[data-i18n-placeholder]')) {
     el.placeholder = t(el.dataset.i18nPlaceholder, {}, choice);

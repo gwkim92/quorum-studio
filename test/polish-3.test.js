@@ -45,20 +45,16 @@ test('H1: 퍼센트 칩은 컨텍스트 사용률임을 화면 읽기 프로그�
   assert.match(app, /badge\.title = '컨텍스트 사용률 · ' \+ ctx\.title;/);
 });
 
-test('H1: 에이전트 줄과 진행자 선택은 상단 바 안에 있고, 좁은 상단 바에서는 한 줄로 내려간다', () => {
+test('H1: 상단 바는 한 줄이고 폴더, 에이전트, 진행자는 단추로 여는 창 안에 있다', () => {
   const header = html.slice(html.indexOf('<header class="workspace-header">'), html.indexOf('</header>'));
-  for (const id of ['room-title', 'workspace-detail', 'telemetry-bar', 'room-models', 'room-coordinator-select']) assert.match(header, new RegExp('id="' + id + '"'));
-  const title = header.slice(header.indexOf('<div class="title-line">'), header.indexOf('</div>', header.indexOf('<div class="title-line">')));
-  assert.match(title, /id="workspace-detail"/, '넓은 상단 바에서는 폴더가 제목 줄에 붙는다');
+  const row = header.slice(0, header.search(/ popover(=|\s|>)/));
+  assert.match(row, /id="room-title"/);
+  for (const id of ['workspace-detail', 'telemetry-bar', 'room-models', 'room-coordinator-select']) {
+    assert.match(header, new RegExp('id="' + id + '"'));
+    assert.doesNotMatch(row, new RegExp('id="' + id + '"'), id + ': 제목이 줄어들지 않도록 상단 바 줄에는 두지 않는다');
+  }
   assert.match(rule(css, '.workspace-header'), /container: workspace-head \/ inline-size;/);
-  assert.match(rule(css, '.workspace-head'), /grid-template-areas: "menu title coord actions" "team team team team";/);
-  assert.match(css, /\.telemetry-bar \{ display: contents; \}/);
-  const narrowHead = block(css, '@container workspace-head (max-width: 699px)');
-  assert.match(narrowHead, /\.workspace-detail \{ flex-basis: 100%; \}/);
-  assert.match(narrowHead, /\.telemetry-bar \{ grid-area: team; display: flex;/);
-  assert.match(rule(css, '.room-models'), /flex-wrap: nowrap;/, '에이전트 줄은 줄바꿈하지 않는다');
-  const tiny = block(css, '@container workspace-head (max-width: 519px)');
-  assert.match(tiny, /\.room-model-id \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); \}/, '아주 좁으면 모델 이름은 화면 읽기 프로그램에만 남긴다');
+  assert.match(rule(css, '.workspace-head'), /display: flex;[^}]*height: calc\(var\(--head-h\) - 1px\);/, '줄바꿈 없는 한 줄');
 });
 
 test('C1: 보낼 대상은 도구 줄 맨 앞의 작은 선택이고, 입력 상자는 입력란과 도구 줄 2단이다', () => {

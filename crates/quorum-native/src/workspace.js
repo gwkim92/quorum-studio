@@ -18,16 +18,10 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
   const telemetry=$('telemetry-bar');
   const host=$('room-coordinator-select');
   const title=$('room-title');
-  const mobile=matchMedia('(max-width:620px)');
-  function placeTelemetry(){
-    hide(more);
-    if(mobile.matches)more.prepend(telemetry);
-    else document.querySelector('.workspace-head').append(telemetry);
-  }
-  placeTelemetry();
-  mobile.addEventListener('change',placeTelemetry);
   more.addEventListener('click',e=>{if(e.target.closest('button'))hide(more);});
-  $('header-more-trigger').setAttribute('aria-label','더 보기 · 진행자, 사용량, 통합 검색 및 설정');
+  $('open-team-panel').hidden=false;
+  $('open-team-tab').onclick=()=>{hide($('team-popover'));openInspector('team');};
+  $('open-panel-mobile').onclick=()=>$('toggle-inspector').click();
   document.addEventListener('click',e=>{
     const id=e.target.closest('[data-close]')?.dataset.close;
     if(id && $(id)?.open)$(id).close();
