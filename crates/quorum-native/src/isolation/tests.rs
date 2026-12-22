@@ -870,3 +870,88 @@ async fn seal_detects_edits_even_when_assume_unchanged_is_set_in_worktree() {
         "sneaky edit\n"
     );
 }
+
+// The registration that Git keeps next to the source checkout.
+fn admin(repo: &Repo, record: &Value) -> PathBuf {
+    repo.root
+        .join(".git/worktrees")
+        .join(record["id"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn an_interrupted_creation_never_blocks_the_next_attempt() {
+    let repo = Repo::new().await;
+    for state in ["complete", "unfinished", "unregistered", "folder missing"] {
+        let (record, path) = repo.start().await;
+        let id = record["id"].as_str().unwrap();
+        // Every state is one in which no record of the copy was saved.
+        match state {
+            "unfinished" => {
+                fs::write(admin(&repo, &record).join("locked"), "initializing").unwrap();
+                fs::write(path.join("shared"), "orig").unwrap();
+                fs::remove_file(path.join(".gitignore")).unwrap();
+            }
+            "unregistered" => fs::remove_dir_all(admin(&repo, &record)).unwrap(),
+            "folder missing" => fs::remove_dir_all(&path).unwrap(),
+            _ => {}
+        }
+        let again = prepare_shared(&repo.root, &repo.data, id, "room").await;
+        let again = again.unwrap_or_else(|e| panic!("{state}: {e}"));
+        assert_eq!(again["path"], record["path"]);
+        let path = resume(&repo.root, &repo.data, &again).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("shared")).unwrap(),
+            "original\n",
+            "{state}"
+        );
+        assert!(path.join(".gitignore").exists());
+    }
+}
+
+#[tokio::test]
+async fn an_unrecorded_copy_with_other_content_is_never_removed() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    fs::write(path.join("notes"), "somebody wrote this").unwrap();
+    let id = record["id"].as_str().unwrap();
+    assert_eq!(prepare(&repo.root, &repo.data, id).await, Err(UNSAFE));
+    assert_eq!(
+        fs::read_to_string(path.join("notes")).unwrap(),
+        "somebody wrote this"
+    );
+}
+
+#[tokio::test]
+async fn a_creation_that_is_cut_off_leaves_no_folder_and_no_registration() {
+    let repo = Repo::new().await;
+    let base = Git::new(&repo.root).oid("HEAD").await.unwrap();
+    let id = Uuid::new_v4().to_string();
+    for limit in [0, 5, 10, 20, 40] {
+        let limit = Duration::from_millis(limit);
+        let made = create_with_timeout(&repo.root, &repo.data, &id, "main", &base, limit).await;
+        if made.is_err() {
+            assert!(absent(&repo.data.join("worktrees").join(&id)), "{limit:?}");
+            assert!(absent(&repo.root.join(".git/worktrees").join(&id)));
+        }
+    }
+    prepare(&repo.root, &repo.data, &id).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_a_quick_general_failure_is_repeated_once() {
+    let attempts = std::cell::Cell::new(0);
+    let step = |outcomes: &'static [Result<u8>]| {
+        attempts.set(0);
+        once_more(|| {
+            let outcome = outcomes[attempts.get()];
+            attempts.set(attempts.get() + 1);
+            std::future::ready(outcome)
+        })
+    };
+    assert_eq!(step(&[Err(FAILED), Ok(1)]).await, Ok(1));
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(step(&[Err(FAILED), Err(FAILED), Ok(1)]).await, Err(FAILED));
+    assert_eq!(attempts.get(), 2);
+    assert_eq!(step(&[Err(CONFLICT), Ok(1)]).await, Err(CONFLICT));
+    assert_eq!(attempts.get(), 1);
+}

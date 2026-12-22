@@ -9,6 +9,10 @@ pub(crate) async fn prepare_shared(
     id: &str,
     room: &str,
 ) -> Result<Value> {
+    once_more(|| shared_copy(project, data, id, room)).await
+}
+
+async fn shared_copy(project: &Path, data: &Path, id: &str, room: &str) -> Result<Value> {
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let git = Git::new(&root);
     let (branch, head) = git.checkout(false).await.inspect_err(|err| {
@@ -19,7 +23,7 @@ pub(crate) async fn prepare_shared(
     })?;
     let (approved, omitted) = approved::baseline(git, data, &branch, &head, room, &state).await?;
     if state.is_empty() && omitted.is_empty() {
-        return prepare(project, data, id).await;
+        return clean_copy(project, data, id).await;
     }
     // Only the room's reviewed additions can accompany tracked changes.
     // Never stage the user's index or commit this snapshot to their branch.
@@ -59,6 +63,10 @@ pub(crate) async fn prepare_shared(
 }
 
 pub(crate) async fn fork(project: &Path, data: &Path, parent: &Value) -> Result<Value> {
+    once_more(|| forked_copy(project, data, parent)).await
+}
+
+async fn forked_copy(project: &Path, data: &Path, parent: &Value) -> Result<Value> {
     let path = resume(project, data, parent).await?;
     let current = tree(&path, string(parent, "base")?).await?;
     let base = candidate(Git::new(&path), parent, &current).await?;

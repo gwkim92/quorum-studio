@@ -16,7 +16,7 @@ use std::{
     io::ErrorKind,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use uuid::Uuid;
@@ -31,6 +31,25 @@ const CONFLICT: &str = "WORKTREE_CONFLICT";
 const REVIEW: &str = "WORKTREE_REVIEW_CHANGED";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(180);
+const RETRY_PAUSE: Duration = Duration::from_millis(250);
+const TRANSIENT: Duration = Duration::from_secs(30);
+
+// On a busy machine a single Git call can fail for a reason that is gone a
+// moment later. A slow failure is not one of those. Only for steps that can
+// be repeated from the start without leaving a trace of the first attempt.
+async fn once_more<T, F>(step: impl Fn() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let started = Instant::now();
+    match step().await {
+        Err(FAILED) if started.elapsed() < TRANSIENT => {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            step().await
+        }
+        result => result,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Git<'a> {
@@ -354,6 +373,9 @@ fn string<'a>(record: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 pub async fn prepare(project: &Path, data: &Path, batch: &str) -> Result<Value> {
+    once_more(|| clean_copy(project, data, batch)).await
+}
+async fn clean_copy(project: &Path, data: &Path, batch: &str) -> Result<Value> {
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let git = Git::new(&root);
     let (branch, base) = git.source().await?;
@@ -372,30 +394,75 @@ async fn create_with_timeout(
 ) -> Result<Value> {
     let git = Git::new(root);
     let path = directory(data, batch, true)?;
-    if path.starts_with(root)
-        || !matches!(path.symlink_metadata(),Err(e) if e.kind()==ErrorKind::NotFound)
-    {
+    if path.starts_with(root) {
         return Err(UNSAFE);
+    }
+    if !absent(&path) {
+        discard_unrecorded(git, &path).await?;
     }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| FAILED)?
         .as_secs();
-    git.run_timeout(
-        &[
-            "-c",
-            "checkout.workers=4",
-            "worktree",
-            "add",
-            "--detach",
-            "--",
-            path.to_str().ok_or(UNSAFE)?,
-            base,
-        ],
-        limit,
-    )
-    .await?;
+    let added = git
+        .run_timeout(
+            &[
+                "-c",
+                "checkout.workers=4",
+                "worktree",
+                "add",
+                "--detach",
+                "--",
+                path.to_str().ok_or(UNSAFE)?,
+                base,
+            ],
+            limit,
+        )
+        .await;
+    if let Err(reason) = added {
+        let _ = discard_unrecorded(git, &path).await;
+        return Err(reason);
+    }
     Ok(json!({"id":batch,"path":path,"branch":branch,"base":base,"stamp":stamp}))
+}
+
+fn absent(path: &Path) -> bool {
+    matches!(path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+// Nobody can have worked in a copy before its record is saved: its creation
+// was interrupted, or the save failed. Even so Git refuses here to remove a
+// finished checkout that holds anything besides the files it wrote itself.
+async fn discard_unrecorded(git: Git<'_>, path: &Path) -> Result<()> {
+    let target = path.to_str().ok_or(UNSAFE)?;
+    let listed = git.run(&["worktree", "list", "--porcelain", "-z"]).await?;
+    let known = listed.split("\0\0").find(|entry| {
+        entry
+            .split('\0')
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+            == Some(target)
+    });
+    if let Some(entry) = known {
+        let mut args = vec!["worktree", "remove"];
+        // Git holds this lock until it has written the complete checkout.
+        if entry
+            .split('\0')
+            .any(|field| field == "locked initializing")
+        {
+            args.extend(["--force", "--force"]);
+        }
+        args.extend(["--", target]);
+        git.run_timeout(&args, WORKTREE_TIMEOUT)
+            .await
+            .map_err(|_| UNSAFE)?;
+    }
+    if !absent(path) {
+        // Git cannot vouch for a folder that it no longer knows. Free the
+        // name and keep the files as an unowned copy.
+        fs::rename(path, path.with_file_name(Uuid::new_v4().to_string())).map_err(|_| FAILED)?;
+    }
+    Ok(())
 }
 
 // The parent may itself have started on a private snapshot of the working
@@ -459,6 +526,9 @@ pub(crate) async fn clean_baseline(project: &Path, data: &Path, record: &Value) 
 }
 
 pub async fn resume(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
+    once_more(|| verified_copy(project, data, record)).await
+}
+async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
     let id = string(record, "id")?;
     let path = directory(data, id, false)?;
     let base = object(string(record, "base")?)?;
@@ -653,7 +723,8 @@ async fn tree_mode(path: &Path, base: &str, approved: Option<&approved::Files>) 
 
 pub async fn seal(project: &Path, data: &Path, record: &Value) -> Result<String> {
     let path = resume(project, data, record).await?;
-    tree(&path, string(record, "base")?).await
+    let base = string(record, "base")?;
+    once_more(|| tree(&path, base)).await
 }
 
 // A run's fixed identity, timestamp, tree and base produce the same detached
