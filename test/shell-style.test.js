@@ -1,0 +1,40 @@
+// 화면 껍데기(사이드바·상단 바·입력창·대화상자)의 공용 모양 규칙을 CSS만 읽어 확인한다.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1].trim(), body: match[2] }));
+const bodyOf = selector => rules.filter(rule => rule.selector === selector).map(rule => rule.body).join('');
+
+test('정의하지 않은 CSS 변수를 쓰지 않는다', () => {
+  const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]));
+  const missing = [...css.matchAll(/var\(\s*(--[\w-]+)/g)].map(match => match[1]).filter(name => !defined.has(name));
+  assert.deepEqual([...new Set(missing)], []);
+});
+
+test('화면에 보이는 글자는 12px보다 작지 않다', () => {
+  const small = rules.flatMap(({ selector, body }) => [...body.matchAll(/font(?:-size)?:[^;]*?(\d*\.?\d+)px/g)]
+    .filter(match => Number(match[1]) < 12).map(match => selector + ' ' + match[1] + 'px'));
+  assert.deepEqual(small, []);
+});
+
+test('버튼과 입력란은 브라우저 기본 테두리와 회색 바탕을 쓰지 않는다', () => {
+  assert.match(bodyOf('button, input, textarea, select'), /border: 0 solid transparent;/);
+  assert.match(bodyOf('button'), /background-color: transparent;/);
+});
+
+test('입력란과 선택 상자는 한 모양을 나눠 쓰고, 클래스로 정한 모양이 그보다 우선한다', () => {
+  const field = rules.find(rule => rule.selector.startsWith('input:where(:not(') && rule.selector.endsWith('select, textarea'));
+  assert.ok(field, '공용 입력란 규칙이 있어야 한다');
+  for (const declaration of [/min-height: var\(--field-h\)/, /border: 1px solid var\(--line-strong\)/, /border-radius: var\(--radius-sm\)/, /background-color: var\(--surface-2\)/, /font-size: var\(--font-sm\)/]) {
+    assert.match(field.body, declaration);
+  }
+});
+
+test('글자를 흐리게 할 때 투명도 대신 보조 글자 색을 쓴다', () => {
+  // 투명도는 글자 대비를 배경에 따라 바꿉니다. 꾸밈 모양(점·막대·아이콘)과 나타남·사라짐에만 씁니다.
+  const allowed = /::before|::after|@|pulse|shimmer|checkbox|input:disabled|chevron|spinner|gh-account-icon|diff-rail|chat-diff|us-|run-metrics-empty-day|^(0%|50%|100%|0%, 100%|from|to)/;
+  const faded = rules.filter(({ body }) => /(^|[;\s])opacity: *0?\.\d+/.test(body)).map(rule => rule.selector).filter(selector => !allowed.test(selector));
+  assert.deepEqual(faded, []);
+});

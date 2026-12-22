@@ -130,7 +130,7 @@ test('5B2: 넓은 화면의 상단 바 높이는 공용 값 --head-h(56px)이고
   assert.match(head, /padding: 4px 22px 4px;/, '위 4 + 28 + 1 + 18 + 아래 4 + 변 1 = 56');
   assert.match(css, /@media \(min-width: 881px\) \{ \.workspace-header \{ min-height: var\(--head-h\); \} \}/);
   assert.match(rule(css, '.workspace-head'), /row-gap: 1px;/);
-  assert.match(rule(css, '.title-line h1'), /font-size: 16\.5px;/, '제목 글자 크기 그대로');
+  assert.match(rule(css, '.title-line h1'), /font-size: var\(--font-md\);/, '세션 제목은 공용 눈금 15px(개편)');
 });
 
 test('5B2: 연결 상태는 팀 탭과 같은 표기(.member-state + 6px 점)이고 주황 글자는 대비 4.5:1 이상이다', () => {

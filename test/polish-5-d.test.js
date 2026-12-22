@@ -16,16 +16,16 @@ const block = (source, head) => {
 };
 const narrowCss = block(css, '@media (max-width: 620px)');
 
-test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·모서리 6px·12.5px·640 글자다', () => {
+test('5D2: 조용한 버튼은 테두리가 투명하고 쉬는 상태 배경이 --quiet-fill이며, 28px·좌우 9px·공용 모서리·13px·500 글자다', () => {
   const base = rule(css, '.quiet-button');
   assert.match(base, /min-height: var\(--control-h\);/);
   assert.match(base, /padding: 0 9px;/);
   assert.match(base, /border: 1px solid transparent;/, '테두리 두께는 남겨 높이를 지키고 색만 투명');
   assert.match(base, /background: var\(--quiet-fill\);/, '쉬는 상태 배경으로 라벨과 구분');
-  assert.match(base, /border-radius: 6px;/);
-  assert.match(base, /font-size: 12\.5px;/);
-  // 풀 리뉴얼: 12.5px 한글 뭉침을 없애기 위해 font-weight를 580으로 다듬었다.
-  assert.match(base, /font-weight: 580;/);
+  // 개편: 모서리·글자 크기·굵기는 공용 눈금(--radius-sm, --font-sm, 500)에서 읽는다.
+  assert.match(base, /border-radius: var\(--radius-sm\);/);
+  assert.match(base, /font-size: var\(--font-sm\);/);
+  assert.match(base, /font-weight: 500;/);
   const hover = rule(css, '.quiet-button:hover:not(:disabled)');
   assert.match(hover, /background: var\(--surface-hover\);/);
   assert.match(hover, /color: var\(--ink\);/);
