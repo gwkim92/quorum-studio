@@ -131,9 +131,11 @@ pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
         )
 }
 
+mod changes;
+pub(crate) use changes::{Moved, OwnFiles, SourceWatch};
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
-pub(crate) use receipts::{ReviewCache, ReviewProofs};
+pub(crate) use receipts::{ReviewCache, ReviewProofs, Stamp, Target};
 mod verdict;
 pub(super) use verdict::has_marker;
 #[cfg(test)]

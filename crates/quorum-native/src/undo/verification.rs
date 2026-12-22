@@ -91,9 +91,28 @@ impl Entry {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceState {
+    root: PathBuf,
     revision: String,
     entries: BTreeMap<String, Entry>,
     left_out: Vec<String>,
+}
+
+fn digest<'a>(
+    root: &Path,
+    entries: impl Iterator<Item = (&'a String, Option<&'a Entry>)>,
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    for (path, entry) in entries {
+        hash.update(path);
+        hash.update([0]);
+        match entry {
+            Some(entry) => entry.update(&mut hash),
+            None => hash.update([4, 0]),
+        }
+    }
+    format!("{:x}", hash.finalize())
 }
 
 impl SourceState {
@@ -122,16 +141,10 @@ impl SourceState {
             }
             folders.extend(scan.folder(&path).await?);
         }
-        let mut hash = Sha256::new();
-        hash.update(project.as_os_str().as_encoded_bytes());
-        hash.update([0]);
-        for (path, entry) in &scan.entries {
-            hash.update(path);
-            hash.update([0]);
-            entry.update(&mut hash);
-        }
+        let all = scan.entries.iter().map(|(path, entry)| (path, Some(entry)));
         Ok(Self {
-            revision: format!("{:x}", hash.finalize()),
+            revision: digest(project, all),
+            root: project.to_owned(),
             entries: scan.entries,
             left_out: scan.left_out,
         })
@@ -139,6 +152,17 @@ impl SourceState {
 
     pub(crate) fn revision(&self) -> &str {
         &self.revision
+    }
+
+    /// One name for the content of these files alone. A file that is not
+    /// there counts as well.
+    pub(crate) fn revision_of(&self, files: &BTreeSet<String>) -> String {
+        let selected = files.iter().map(|path| (path, self.entries.get(path)));
+        digest(&self.root, selected)
+    }
+
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.entries.contains_key(path)
     }
 
     /// Folders of a project without Git that hold generated files by their

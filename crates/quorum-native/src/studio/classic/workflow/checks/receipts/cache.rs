@@ -8,23 +8,31 @@ pub(crate) struct ReviewCache(Arc<Mutex<Vec<Pass>>>);
 struct Pass {
     request: [u8; 32],
     suite: Suite,
+    all: String,
     count: u64,
     recorded: std::time::Instant,
 }
 
 impl ReviewCache {
-    pub(super) fn observe(&self, suite: &Suite, request: Option<[u8; 32]>, count: Option<u64>) {
+    pub(super) fn observe(
+        &self,
+        suite: &Suite,
+        all: Option<String>,
+        request: Option<[u8; 32]>,
+        count: Option<u64>,
+    ) {
         let Ok(mut entries) = self.0.lock() else {
             return;
         };
         entries.retain(|p| p.suite.cwd != suite.cwd || p.suite.command != suite.command);
-        if let (Some(request), Some(count)) = (request, count) {
+        if let (Some(all), Some(request), Some(count)) = (all, request, count) {
             if entries.len() >= 64 {
                 entries.remove(0);
             }
             entries.push(Pass {
                 request,
                 suite: suite.clone(),
+                all,
                 count,
                 recorded: std::time::Instant::now(),
             });
@@ -35,7 +43,7 @@ impl ReviewCache {
         &self,
         view: &mut ProofView,
         target: &Target,
-        stamp: &str,
+        stamp: &Stamp,
         primary: &Path,
     ) -> Option<Value> {
         if !target.cwd.is_empty()
@@ -49,7 +57,8 @@ impl ReviewCache {
         let pass = entries.iter().find(|p| {
             p.request == request
                 && p.suite.check == target.check
-                && p.suite.revision == stamp
+                && p.suite.revision == stamp.own
+                && p.all == stamp.all
                 && p.recorded.elapsed().as_secs() < 900
         })?;
         let suite = pass.suite.clone();
@@ -61,6 +70,14 @@ impl ReviewCache {
         let verification = json!({"complete":true,"recovered":false,"id":id,"reason":"","passed":pass.count,"failed":0,"skipped":0});
         let result = json!({"command":suite.command,"cwd":primary,"reused":true,"ok":true,"exitCode":0,"verification":verification});
         view.receipts.retain(|r| !r.suite.same_command(&suite));
+        view.executions.insert(
+            suite.key(),
+            Execution {
+                after: Some(stamp.clone()),
+                args: target.args.clone(),
+                failed: false,
+            },
+        );
         view.receipts.push(Receipt {
             id,
             suite,

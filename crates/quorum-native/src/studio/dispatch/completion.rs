@@ -7,6 +7,7 @@ pub(super) struct Completion<'a> {
     pub answer: agent::Answer,
     pub reports: local::Reports,
     pub browser_review: Option<crate::browser::Review>,
+    pub source: workflow::SourceWatch,
     pub root: &'a Path,
     pub impact: Value,
     pub session_binding: Option<workflow::Binding>,
@@ -117,6 +118,7 @@ impl Attempt<'_> {
             answer,
             reports,
             browser_review,
+            source,
             root,
             impact,
             session_binding,
@@ -163,7 +165,7 @@ impl Attempt<'_> {
         let mut output = self.output_message(root, result);
         let evidence = if self.review {
             Some(
-                self.verify(&reports, browser_review.as_ref(), result)
+                self.verify(&reports, browser_review.as_ref(), &source, result)
                     .await?,
             )
         } else {

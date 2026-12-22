@@ -1,7 +1,10 @@
 //! Retry only a failing read-only test invocation, never a task, shell script
 //! from a message, or a previously accepted review. The normal grant, source
 //! stamp and proof checks still decide whether the new result can be used.
-use super::*;
+use super::{
+    checks::{Read, read},
+    *,
+};
 use std::time::{Duration, Instant};
 
 fn loader_error(args: &Value, result: &Value) -> bool {
@@ -103,40 +106,36 @@ fn loader_error(args: &Value, result: &Value) -> bool {
     }
 }
 
-impl Local {
+impl Checks<'_> {
     pub(super) async fn retry_load(
         &self,
-        room: &str,
         args: &Value,
         root: &Path,
-        before: &mut Option<String>,
+        before: &mut Read,
         result: &mut Value,
         started: Instant,
     ) -> Result<()> {
-        if !self.review_shell
-            || result["cwd"].as_str().map(Path::new) != Some(root)
-            || !loader_error(args, result)
-        {
+        if result["cwd"].as_str().map(Path::new) != Some(root) || !loader_error(args, result) {
             return Ok(());
         }
         result["sourceReadError"] = json!(true);
         let limit = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(300_000));
         if limit.saturating_sub(started.elapsed()) < Duration::from_secs(2)
-            || !self.reports.proofs.reserve_read_retry()?
+            || !self.proofs.reserve_read_retry()?
         {
             return Ok(());
         }
         let validate = || {
             let s = self.app.lock().map_err(|_| "STATE")?;
-            let (scope, live) = devtools::agent_grant(&s, room, self.index, &self.project)?;
+            let (scope, live) = devtools::agent_grant(&s, self.room, self.index, self.project)?;
             if scope != devtools::CommandScope::ReadOnlyVerify
                 || !s.data["rooms"].as_array().is_some_and(|rooms| {
                     rooms
                         .iter()
-                        .any(|r| r["id"] == room && r["nativeRun"]["id"] == self.run_id)
+                        .any(|r| r["id"] == self.room && r["nativeRun"]["id"] == self.run_id)
                 })
                 || (root != self.project
-                    && !devtools::linked_test_roots(&s, room, self.index, &self.project)?
+                    && !devtools::linked_test_roots(&s, self.room, self.index, self.project)?
                         .iter()
                         .any(|p| p == root))
             {
@@ -150,10 +149,13 @@ impl Local {
             _ = tokio::time::sleep(Duration::from_millis(450))=> {}
         }
         validate()?;
-        let Ok(fresh) = crate::undo::verification_stamp(root).await else {
+        let Ok(fresh) = read(root).await else {
             return Ok(());
         };
-        if before.as_ref().is_some_and(|old| old != &fresh) {
+        if before
+            .as_ref()
+            .is_ok_and(|old| old.revision() != fresh.revision())
+        {
             return Ok(());
         }
         let seconds = limit.saturating_sub(started.elapsed()).as_secs();
@@ -168,10 +170,10 @@ impl Local {
         }
         retry["timeoutMs"] = json!(seconds * 1000);
         if let Some(gate) = crate::studio::classic::integrations::Gate::open(
-            &self.app,
-            room,
+            self.app,
+            self.room,
             self.index,
-            &self.project,
+            self.project,
             false,
         )? {
             gate.trace(
@@ -182,10 +184,10 @@ impl Local {
         }
         *result = terminal
             .agent_call(
-                &self.app,
-                room,
+                self.app,
+                self.room,
                 self.index,
-                &self.project,
+                self.project,
                 "quorum_run_command",
                 &retry,
             )
@@ -193,7 +195,7 @@ impl Local {
         if !live.same_channel(&validate()?.1) {
             return Err("STALE_RUN");
         }
-        *before = Some(fresh);
+        *before = Ok(fresh);
         result["readRetry"] = json!(true);
         if loader_error(args, result) {
             result["sourceReadError"] = json!(true);
@@ -309,28 +311,24 @@ mod tests {
         assert!(local.review_shell);
         let (args, mut failure) = loader();
         failure["cwd"] = json!(project);
-        let mut before = None;
+        let mut before = read(&project).await;
+        std::fs::write(project.join("saved.txt"), "later").unwrap();
         // Never run the failed command on a new revision or after revocation.
         let mut stale = failure.clone();
         open()
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut Some("different".into()),
-                &mut stale,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut stale, Instant::now())
             .await
             .unwrap();
+        before = read(&project).await;
         assert_eq!(stale["sourceReadError"], true);
         assert!(stale["readRetry"].is_null());
         let revoked = open();
         app.lock().unwrap().data["rooms"][0]["nativeClassicAccess"] = Value::Null;
         assert_eq!(
             revoked
+                .checks("one")
                 .retry_load(
-                    "one",
                     &args,
                     &project,
                     &mut before,
@@ -351,31 +349,20 @@ mod tests {
             )
             .unwrap();
         }
+        before = read(&project).await;
         let mut restored = failure.clone();
         local
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut before,
-                &mut restored,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut restored, Instant::now())
             .await
             .unwrap();
         assert_eq!(restored["readRetry"], true, "{restored}");
         assert_eq!(restored["ok"], true, "{restored}");
-        assert!(before.is_some());
+        assert!(before.is_ok());
         assert!(restored["sourceReadError"].is_null());
         local
-            .retry_load(
-                "one",
-                &args,
-                &project,
-                &mut before,
-                &mut failure,
-                Instant::now(),
-            )
+            .checks("one")
+            .retry_load(&args, &project, &mut before, &mut failure, Instant::now())
             .await
             .unwrap();
         assert!(failure["readRetry"].is_null());

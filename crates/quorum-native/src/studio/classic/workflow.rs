@@ -49,8 +49,9 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, hooks, link_repair, project_hooks,
-    quality_repair, review_diff, review_prompt, targeted_review, verified_outcome,
+    Moved, OwnFiles, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp,
+    Target, hooks, link_repair, project_hooks, quality_repair, review_diff, review_prompt,
+    targeted_review, verified_outcome,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome};

@@ -12,7 +12,6 @@ use crate::{
         },
         local::browser_run,
     },
-    undo::verification_stamp,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -348,6 +347,7 @@ pub(crate) struct Review {
     project: PathBuf,
     index: usize,
     binding: Binding,
+    own: workflow::OwnFiles,
     reused: bool,
     session: Arc<Mutex<Session>>,
 }
@@ -385,6 +385,7 @@ impl Review {
             project: project.into(),
             index,
             binding,
+            own: workflow::OwnFiles::of(run),
             reused,
             session: Arc::new(Mutex::new(session)),
         }))
@@ -460,7 +461,7 @@ impl Review {
     ) -> Result<Value> {
         let observation = &mut session.observations[index];
         let revision = if name == NAMES[0] {
-            let revision = verification_stamp(&self.project).await.map_err(|_| STALE)?;
+            let revision = self.own.current(&self.project).await.ok_or(STALE)?;
             self.check()?;
             session.chrome = Some(cdp::Chrome::launch_for(&self.binding.url).await?);
             Some(revision)
@@ -524,7 +525,7 @@ impl Review {
         session.closed = true;
         session.close();
         let revision = if session.observations.iter().any(|o| o.revision.is_some()) {
-            verification_stamp(&self.project).await.ok()
+            self.own.current(&self.project).await
         } else {
             None
         };

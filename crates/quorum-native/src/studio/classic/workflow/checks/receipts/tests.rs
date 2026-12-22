@@ -1,10 +1,22 @@
 use super::*;
 
+impl From<&str> for Stamp {
+    fn from(revision: &str) -> Self {
+        Self::exact(revision.to_owned())
+    }
+}
+
 fn primary(check: &str) -> Target {
+    asked(check, "")
+}
+
+fn asked(check: &str, command: &str) -> Target {
     Target {
         request: None,
         check: check.to_owned(),
         cwd: String::new(),
+        args: json!({"command":command}),
+        receipt: None,
     }
 }
 
@@ -463,9 +475,7 @@ fn host_results_take_precedence_over_the_same_report_in_any_language() {
 fn an_unexecuted_check_cannot_authorize_a_repair_or_be_hidden_by_an_observation() {
     let run = run();
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-    proofs
-        .unexecuted(primary("B"), &json!({"command":TYPECHECK}))
-        .unwrap();
+    proofs.unexecuted(asked("B", TYPECHECK)).unwrap();
     let mut report = report();
     report["checks"][1] =
         json!({"id":"B","basis":"command","status":"failed","evidence":"test refused"});
@@ -681,7 +691,7 @@ async fn linked_recheck_preserves_each_checkout_and_revalidates_its_grant_and_st
         )
         .unwrap()
         .unwrap();
-    let linked = crate::undo::verification_stamp(&related).await.unwrap();
+    let linked = Stamp::exact(verification_stamp(&related).await.unwrap());
     retry
         .record(target, Some(linked.clone()), Some(linked), &mut result, tap)
         .unwrap();
@@ -984,16 +994,15 @@ async fn tap_coverage_stays_with_its_check_checkout_and_revision() {
         let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
         proofs.linked_roots.push(other.clone());
         let target = Target {
-            request: None,
-            check: check.into(),
             cwd: cwd.into(),
+            ..primary(check)
         };
         let mut result = json!({"command":"node --test","ok":true,"exitCode":0,"truncated":false});
         proofs
             .record(
                 target,
-                Some(stamp.clone()),
-                Some(stamp.clone()),
+                Some(stamp.as_str().into()),
+                Some(stamp.as_str().into()),
                 &mut result,
                 tap_cases(&["two"], &[], &[]),
             )
@@ -1125,10 +1134,10 @@ async fn repaired_inventory_must_prove_each_old_name_when_adding_regressions() {
         let mut run = repaired_run(&[&hash]);
         run["repaired"] = json!(repaired);
         let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-        assert_eq!(proofs.needs_cases(&primary("B"), "npm test"), repaired);
-        assert!(!proofs.needs_cases(&primary("A"), "npm test"));
-        assert!(!proofs.needs_cases(&primary("B"), "npm test -- --list"));
-        assert!(!proofs.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+        assert_eq!(proofs.needs_cases(&asked("B", "npm test")), repaired);
+        assert!(!proofs.needs_cases(&asked("A", "npm test")));
+        assert!(!proofs.needs_cases(&asked("B", "npm test -- --list")));
+        assert!(!proofs.needs_cases(&asked("B", "node --test --test-reporter=spec")));
         let last = record(&proofs, "B", "npm test", &rev, tap_cases(cases, &[], &[]));
         assert_eq!(accepts_tap(&run, &proofs, &root, &last).await, allowed);
     }
@@ -1531,7 +1540,7 @@ fn an_unpinned_evidence_correction_can_reveal_a_fresh_failure_for_that_check_onl
     };
     blocked(&proofs, "rev1");
     let denied = retry();
-    denied.unexecuted(target.clone(), &args).unwrap();
+    denied.unexecuted(target.clone()).unwrap();
     blocked(&denied, "rev1");
     let mut invented = reply.clone();
     invented["findings"] = json!([{"scope":"review","evidence":"new unverified defect"}]);
@@ -1693,8 +1702,8 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
     let mut report = report();
     report["checks"][1]["recheckCommand"] = json!(command);
     let initial = ReviewProofs::new(&run, &run["steps"][2]);
-    assert!(initial.needs_cases(&primary("B"), command));
-    assert!(!initial.needs_cases(&primary("B"), "node --test --test-reporter=spec"));
+    assert!(initial.needs_cases(&asked("B", command)));
+    assert!(!initial.needs_cases(&asked("B", "node --test --test-reporter=spec")));
     let ReviewOutcome::Correct(mut detail) = evaluate(&run, &initial, "rev1", &report) else {
         panic!()
     };
@@ -1713,10 +1722,10 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
             json!({"format":"tap","passed":["one"]}),
         )
         .unwrap();
-    let cached = retry.reused(&target, Some("rev1"), root).unwrap();
+    let cached = retry.reused(&target, Some(&"rev1".into()), root).unwrap();
     assert_eq!(cached["verification"]["id"], result["verification"]["id"]);
     assert!(!cached.to_string().contains("private"));
-    assert!(retry.reused(&target, Some("rev2"), root).is_none());
+    assert!(retry.reused(&target, Some(&"rev2".into()), root).is_none());
     for extra in [json!({"caseCoverage":true}), json!({"testDatabase":{}})] {
         let mut changed = args.clone();
         changed
@@ -1724,10 +1733,10 @@ fn scoped_reuse_requires_an_identical_request_live_stamp_and_unrevoked_pass() {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let other = retry.target(&changed, root).unwrap().unwrap();
-        assert!(retry.reused(&other, Some("rev1"), root).is_none());
+        assert!(retry.reused(&other, Some(&"rev1".into()), root).is_none());
     }
-    retry.unexecuted(target.clone(), &args).unwrap();
-    assert!(retry.reused(&target, Some("rev1"), root).is_none());
+    retry.unexecuted(target.clone()).unwrap();
+    assert!(retry.reused(&target, Some(&"rev1".into()), root).is_none());
 }
 
 #[test]
@@ -1744,21 +1753,27 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
     first
         .record(
             target.clone(),
-            Some(stamp.clone()),
-            Some(stamp.clone()),
+            Some(stamp.as_str().into()),
+            Some(stamp.as_str().into()),
             &mut result,
             json!({"format":"tap","passed":["private_name"],"skipped":[],"failed":[]}),
         )
         .unwrap();
     let mut second = one();
-    assert!(second.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        second
+            .reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
     second.cache = first.cache.clone();
     assert!(
         second
-            .reused(&target, Some(&"b".repeat(64)), root)
+            .reused(&target, Some(&"b".repeat(64).as_str().into()), root)
             .is_none()
     );
-    let reused = second.reused(&target, Some(&stamp), root).unwrap();
+    let reused = second
+        .reused(&target, Some(&stamp.as_str().into()), root)
+        .unwrap();
     assert_eq!(reused["reused"], true);
     assert_ne!(reused["verification"]["id"], result["verification"]["id"]);
     assert!(!reused.to_string().contains("SECRET") && !reused.to_string().contains("private_name"));
@@ -1780,13 +1795,20 @@ fn live_primary_pass_survives_reviewer_changes_but_not_a_new_launch_or_failure()
     let mut must_run = one();
     must_run.correction = Some(Vec::new());
     must_run.cache = first.cache.clone();
-    assert!(must_run.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        must_run
+            .reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
     let mut third = one();
     third.cache = first.cache.clone();
-    third.unexecuted(target.clone(), &args).unwrap();
+    third.unexecuted(target.clone()).unwrap();
     let mut last = one();
     last.cache = first.cache.clone();
-    assert!(last.reused(&target, Some(&stamp), root).is_none());
+    assert!(
+        last.reused(&target, Some(&stamp.as_str().into()), root)
+            .is_none()
+    );
 }
 
 #[test]
@@ -1799,8 +1821,8 @@ fn only_scoped_named_failures_can_schedule_a_single_base_comparison() {
     proofs
         .record(
             primary("A"),
-            Some(stamp.clone()),
-            Some(stamp.clone()),
+            Some(stamp.as_str().into()),
+            Some(stamp.as_str().into()),
             &mut result,
             report.clone(),
         )
@@ -1974,7 +1996,7 @@ fn legacy_entry_point_failures_need_passing_cases_in_every_input() {
         }
         run["steps"][2]["pendingVerification"] = json!(pending);
         let proofs = ReviewProofs::new(&run, &run["steps"][2]);
-        assert_eq!(proofs.needs_cases(&primary("B"), command), names == &files);
+        assert_eq!(proofs.needs_cases(&asked("B", command)), names == &files);
         let mut result = tap_cases(&["one", "two"], if skipped { &["skip"] } else { &[] }, &[]);
         result["passedFileIds"] = ids;
         record(&proofs, "B", command, "new", result);

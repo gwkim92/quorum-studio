@@ -1005,10 +1005,9 @@ async fn run_waves(
                 // The independent project gate belongs to this exact run,
                 // step and tree. A read-only recheck cannot replay its hooks.
                 let previous = &run["verification"];
+                let own = workflow::OwnFiles::of(&run);
                 if rechecking && reused_tree.is_none() {
-                    let current = crate::undo::verification_stamp(project)
-                        .await
-                        .map_err(|_| "REVIEW_BLOCKED")?;
+                    let current = own.current(project).await.ok_or("REVIEW_BLOCKED")?;
                     if previous["runId"] != run["id"]
                         || previous["stepId"] != run["steps"][first]["stepId"]
                         || previous["command"] != command
@@ -1026,8 +1025,7 @@ async fn run_waves(
                     result["stepId"] = run["steps"][first]["stepId"].clone();
                     let ok = result["ok"] == true;
                     if ok && run["isolated"] != true {
-                        result["revision"] =
-                            json!(crate::undo::verification_stamp(project).await.ok());
+                        result["revision"] = json!(own.current(project).await);
                     }
                     update(shared, id, |room| {
                         let mut row = message(
@@ -1282,6 +1280,7 @@ impl Attempt<'_> {
     async fn finish_snapshot(
         &self,
         before: Option<Result<undo::Snapshot>>,
+        source: &workflow::SourceWatch,
         store: &Path,
     ) -> Result<bool> {
         let Self {
@@ -1297,7 +1296,9 @@ impl Attempt<'_> {
             return Ok(!write);
         };
         let snapshot = undo::finish(before, project, store).await;
+        let changed = source.edits(self.step, project).await;
         let (unchanged, expired) = update(shared, id, |room| {
+            room["nativeRun"]["steps"][index]["changed"] = changed;
             let mut unchanged = false;
             let mut expired = Vec::new();
             match snapshot {
@@ -1427,6 +1428,7 @@ async fn execute_attempt(
         .map(|_| attempt.confirmation_dir())
         .transpose()?;
     let mut setup = attempt.setup(empty.is_some())?;
+    let source = workflow::SourceWatch::start(&run, step, project).await;
     let (mut prompt, impact) = if confirmation.is_some() {
         (String::new(), Value::Null)
     } else {
@@ -1552,7 +1554,7 @@ async fn execute_attempt(
     let resolution = attempt
         .resolve_conflict(fallback, &result, &reports, &history, before.as_ref())
         .await;
-    let unchanged = attempt.finish_snapshot(before, &store).await?;
+    let unchanged = attempt.finish_snapshot(before, &source, &store).await?;
     let answer = attempt
         .check_result(&retry, &watch, result, unchanged, latest, elapsed)
         .await?;
@@ -1578,6 +1580,7 @@ async fn execute_attempt(
                 answer,
                 reports,
                 browser_review,
+                source,
                 root: &root,
                 impact,
                 session_binding,
@@ -1813,6 +1816,7 @@ mod tests {
         let args = json!({"command":"npm test","checkId":"edit"});
         let target = proofs.target(&args, project).unwrap().unwrap();
         let revision = crate::undo::verification_stamp(project).await.unwrap();
+        let revision = workflow::Stamp::exact(revision);
         let mut result = json!({"command":"npm test","exitCode":1,"ok":false,"truncated":false});
         proofs
             .record(
