@@ -7,6 +7,7 @@ pub(crate) mod dependencies;
 mod parallel;
 mod registered;
 use crate::{Result, tools};
+pub(crate) use approved::move_approved;
 pub(crate) use parallel::{changes, clean_fork, combine, fork, prepare_shared};
 use quorum_process::child;
 pub(crate) use registered::{available, preview, registered, sibling_merge};
@@ -857,6 +858,22 @@ fn ensure_absent(root: &Path, added: &str) -> Result<()> {
         }
     }
     Err(DIRTY)
+}
+
+/// The project and its private copies have new paths. Git finds both again;
+/// without its help the copies stay on disk as ordinary folders.
+pub(crate) async fn reconnect(project: &Path, data: &Path) {
+    let copies: Vec<_> = fs::read_dir(data.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.path().to_str().map(str::to_owned))
+        .collect();
+    if !copies.is_empty() {
+        let mut args = vec!["worktree", "repair", "--"];
+        args.extend(copies.iter().map(String::as_str));
+        let _ = Git::new(project).run(&args).await;
+    }
 }
 
 // Run only after success has been saved. Do not use force or prune. A dirty

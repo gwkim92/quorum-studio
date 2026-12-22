@@ -122,7 +122,6 @@ fn refuse(code: &str, details: refusal::Details) -> Reply {
             503,
             "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
         ),
-        "PROJECT_MISSING" => (409, "이 호스트에 등록된 프로젝트를 선택하세요."),
         "EDIT_DISABLED" => (
             403,
             "이 프로젝트에는 편집 권한이 없습니다. 편집을 허용한 프로젝트에서 실행하세요.",
@@ -212,10 +211,6 @@ fn refuse(code: &str, details: refusal::Details) -> Reply {
             "완료되지 않은 작업 사본(worktree)이 남아 있습니다. 진행 중인 작업을 이어서 완료하거나 사본을 따로 보관한 뒤 새 요청을 보내세요.",
         ),
         "REVIEW_BLOCKED" => (409, "리뷰 결과를 확인하고 문제를 해결하세요."),
-        "PROJECT_OVERLAP" => (
-            409,
-            "기존 프로젝트 또는 데이터 폴더와 겹치지 않는 폴더를 선택하세요.",
-        ),
         "BUSY" | "STALE_RUN" | "STALE_PLAN" | "NOT_RUNNING" | "PENDING_DEPENDENCIES" => (
             409,
             "다른 작업이 진행 중이거나 실행 상태가 바뀌었습니다. 작업 상태를 확인하세요.",
@@ -364,9 +359,10 @@ impl Request<'_> {
         if !matches!(self.method, "GET" | "POST") {
             return fail("METHOD");
         }
-        #[cfg(target_os = "macos")]
-        if self.method == "POST" && self.path == "/api/projects/choose" {
-            return match self.projects.choose_installed(root, self.body).await {
+        if let Some(result) =
+            crate::projects::route(self.projects, root, self.method, self.path, self.body).await
+        {
+            return match result {
                 Ok(v) => reply(200, "application/json", v.to_string()),
                 Err("CANCELLED") => reply(200, "application/json", r#"{"cancelled":true}"#),
                 Err(code) => fail(code),

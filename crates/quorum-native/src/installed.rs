@@ -1,10 +1,12 @@
 //! Fixed-port PWA host. Keep browser verification and project
 //! grants outside imported session files. Never scan the old installation.
 mod bootstrap;
+pub(crate) mod grants;
 use crate::{
     Result,
     projects::{Projects, Selection, folder_key},
 };
+use grants::Grant;
 use serde::Deserialize;
 use std::{
     os::unix::fs::MetadataExt,
@@ -16,13 +18,7 @@ use std::{
 pub(super) struct Config {
     #[serde(default = "default_port")]
     port: u16,
-    projects: Vec<Grant>,
-}
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    root: PathBuf,
-    edits: bool,
+    pub projects: Vec<Grant>,
 }
 fn default_port() -> u16 {
     4387
@@ -63,36 +59,6 @@ pub(super) fn private_config(dir: &Path) -> Result<(PathBuf, Config)> {
     }
     Ok((dir, config))
 }
-#[cfg(target_os = "macos")]
-pub(crate) fn add_grant(dir: &Path, root: &Path, edits: bool) -> Result<()> {
-    use nix::fcntl::{Flock, FlockArg};
-    let _lock = Flock::lock(
-        std::fs::File::open(dir).map_err(|_| "HOST_DIR")?,
-        FlockArg::LockExclusiveNonblock,
-    )
-    .map_err(|_| "BUSY")?;
-    let (dir, mut config) = private_config(dir)?;
-    if root.canonicalize().map_err(|_| "PROJECT")? != root
-        || root.starts_with(&dir)
-        || dir.starts_with(root)
-        || config
-            .projects
-            .iter()
-            .any(|g| g.root.starts_with(root) || root.starts_with(&g.root))
-    {
-        return Err("PROJECT_OVERLAP");
-    }
-    config.projects.push(Grant {
-        root: root.to_owned(),
-        edits,
-    });
-    let text = serde_json::to_string(&config).map_err(|_| "HOST_CONFIG")?;
-    if text.len() > 65536 {
-        return Err("HOST_CONFIG");
-    }
-    quorum_files::write(&dir.join("host.json"), &text)
-}
-
 fn trusted_devices(browsers: &Path, enrollment: bool) -> Result<serde_json::Value> {
     let devices: serde_json::Value =
         serde_json::from_str(&quorum_files::read_bounded(browsers, 65536)?)
@@ -125,8 +91,53 @@ fn executable_version() -> String {
     }
     format!("{base}+{}", &format!("{:x}", sum.finalize())[..12])
 }
-pub async fn start(dir: &Path, import: Option<&Path>, implicit: bool) -> Result<()> {
+// An import starts empty stores. All of its folders have to be in place.
+fn import_into(dir: &Path, grants: Vec<Grant>, path: &Path) -> Result<Projects> {
+    let mut selections: Vec<Selection> = Vec::new();
+    for grant in grants {
+        let root = grant.root.canonicalize().map_err(|_| "PROJECT")?;
+        if root != grant.root
+            || !root.is_dir()
+            || root.starts_with(dir)
+            || dir.starts_with(&root)
+            || selections
+                .iter()
+                .any(|p| p.root.starts_with(&root) || root.starts_with(&p.root))
+        {
+            return Err("PROJECT_OVERLAP");
+        }
+        let store = dir.join("projects").join(folder_key(&root));
+        if !store.try_exists().map_err(|_| "DATA_DIR")? {
+            private_folder(&store)?;
+        }
+        if !store.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("MISSING_STORE");
+        }
+        selections.push(Selection {
+            root,
+            data: store,
+            edits: grant.edits,
+            import: None,
+        });
+    }
+    crate::storage::prepare_import(path, &mut selections)?;
+    let _group = crate::storage::register_host(dir, &selections)?;
+    let projects = Projects::installed();
+    for selection in selections {
+        projects.add(selection)?;
+    }
+    Ok(projects)
+}
+
+fn private_folder(path: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|_| "DATA_DIR")
+}
+
+pub async fn start(dir: &Path, import: Option<&Path>, implicit: bool) -> Result<()> {
     let enrollment = implicit && import.is_none();
     let port = bootstrap::port_override()?;
     if enrollment {
@@ -140,63 +151,15 @@ pub async fn start(dir: &Path, import: Option<&Path>, implicit: bool) -> Result<
     trusted_devices(&browsers, enrollment)?;
     let data = dir.join("projects");
     if import.is_some() && !data.try_exists().map_err(|_| "DATA_DIR")? {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&data)
-            .map_err(|_| "DATA_DIR")?;
+        private_folder(&data)?;
     }
     if !data.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err("DATA_DIR");
     }
-    let projects = Projects::installed();
-    let mut selections = Vec::new();
-    for grant in config.projects {
-        let root = grant.root.canonicalize().map_err(|_| "PROJECT")?;
-        if root != grant.root
-            || !root.is_dir()
-            || root.starts_with(&dir)
-            || dir.starts_with(&root)
-            || selections
-                .iter()
-                .any(|p: &Selection| p.root.starts_with(&root) || root.starts_with(&p.root))
-        {
-            return Err("PROJECT_OVERLAP");
-        }
-        let store = data.join(folder_key(&root));
-        // A missing disk or stale config must never silently start an empty store.
-        if import.is_some() && !store.try_exists().map_err(|_| "DATA_DIR")? {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&store)
-                .map_err(|_| "DATA_DIR")?;
-        }
-        if !store.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err("MISSING_STORE");
-        }
-        if import.is_none() {
-            match store.join("native-rooms.json").symlink_metadata() {
-                Ok(m) if m.is_file() => (),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && crate::storage::recoverable(&store, &root) => {}
-                _ => return Err("MISSING_STORE"),
-            }
-        }
-        selections.push(Selection {
-            root,
-            data: store,
-            edits: grant.edits,
-            import: None,
-        });
-    }
-    if let Some(path) = import {
-        crate::storage::prepare_import(path, &mut selections)?;
-    }
-    let _group = crate::storage::register_host(&dir, &selections)?;
-    for selection in selections {
-        projects.add(selection)?;
-    }
-    crate::studio::classic::rooms::recover_moves(&projects)?;
+    let projects = match import {
+        Some(path) => import_into(&dir, config.projects, path)?,
+        None => Projects::open_all(&dir, config.projects).await?,
+    };
     let started = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .map_err(|_| "TIME")?;

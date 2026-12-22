@@ -92,8 +92,7 @@ fn group_mirrors_only_registered_projects_and_recovers_the_matching_slice() {
     );
     let second = &selections[1];
     fs::remove_file(second.data.join("native-rooms.json")).unwrap();
-    assert!(recoverable(&second.data, &second.root));
-    assert!(!recoverable(&second.data, &selections[0].root));
+    assert!(recover(&root, &second.root, true).is_some());
     let restored = states[1].open(&second.root, false).unwrap().unwrap();
     assert_eq!(restored["rooms"], json!([row("room-1", &second.root)]));
 }

@@ -24,6 +24,11 @@ impl Member {
         self.latest.is_some()
     }
 
+    pub fn rooms(&self) -> usize {
+        let known = self.latest.as_ref();
+        known.map_or(0, |data| data["rooms"].as_array().map_or(0, Vec::len))
+    }
+
     pub fn reusable(&self, rooms: &[Value]) -> Vec<Option<encoding::Row>> {
         self.latest
             .as_ref()

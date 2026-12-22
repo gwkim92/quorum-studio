@@ -127,11 +127,15 @@ test('installed host keeps project grants and sessions separate across restarts'
   assert.deepEqual(readFileSync(auth),copy);
 });
 
-test('installed mode refuses a missing migrated store without creating a blank replacement',t=>{
-  const {dir,projects,expectRefusal}=fixture(t);
+test('installed mode starts beside a missing migrated store and never creates a blank replacement',async t=>{
+  const {dir,projects,start}=fixture(t);
   const file=join(dir,'projects',hash(projects[1].root),'native-rooms.json');
   unlinkSync(file);
-  expectRefusal('MISSING_STORE');
+  const {request,classic}=await start();
+  await request('rooms',{body:{name:'healthy'}});
+  assert.deepEqual((await request('projects')).projects.map(p=>p.project),[projects[0].root]);
+  const {projects:rows}=await classic('projects/list');
+  assert.deepEqual(rows.map(p=>p.status),['ready','missing']);
   assert.equal(existsSync(file),false);
 });
 

@@ -755,6 +755,9 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     if held > 0 {
         out["held"] = json!(held);
     }
+    if s.folder_missing() && !path.is_empty() {
+        out["projectStatus"] = json!("missing");
+    }
     out
 }
 
@@ -2545,7 +2548,8 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     }
     if c.path == "/api/rooms" {
         if c.method == "GET" {
-            return Some(list(c.projects));
+            let checked = c.projects.recheck().await;
+            return Some(checked.and_then(|()| list(c.projects)));
         }
         if c.method != "POST" {
             return Some(Err("METHOD"));
@@ -2689,8 +2693,10 @@ pub(crate) fn recover_moves(projects: &Projects) -> Result<()> {
                 publish = Some(room(&s, &id).is_err());
             }
         }
+        // Without the source nobody knows how far the move came.
+        let Some(publish) = publish else { continue };
         let mut target = entry.app.lock().map_err(|_| "STATE")?;
-        finish_move(&mut target, publish.ok_or("PROJECT_MISSING")?)?;
+        finish_move(&mut target, publish)?;
     }
     Ok(())
 }

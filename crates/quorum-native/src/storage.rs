@@ -144,29 +144,42 @@ impl Group {
         crate::encode(combined.data(), true)
     }
 
+    fn position(&self, file: &Path) -> Result<usize> {
+        self.members
+            .iter()
+            .position(|member| member.file == file)
+            .ok_or("WRONG_PROJECT")
+    }
+
     fn sync(&mut self, file: &Path, data: &Value, encoded: Encoded) -> Result<()> {
-        let grouped = !self.members.is_empty();
-        let mut edited = None;
+        if self.members.is_empty() {
+            return self.write_common(Some(data), None, Encoded::default());
+        }
+        let position = self.position(file)?;
+        let change = self.members[position].accept(data, encoded);
+        let bytes = Encoded::combined(&self.members);
+        if bytes.bytes() > encoding::MAX_CACHED_BYTES {
+            self.members[position].encoded = Encoded::default();
+        }
+        // The prior aggregate must have reached disk before its database
+        // is eligible for a delta. Failed publishes leave all rows dirty.
+        let edited = change.filter(|_| !self.combined_error);
+        self.write_common(None, edited, bytes)
+    }
+
+    // A standalone store brings its own data. A host writes the common file
+    // first, once every registered project has reported its records.
+    fn write_common(
+        &mut self,
+        alone: Option<&Value>,
+        edited: Option<String>,
+        bytes: Encoded,
+    ) -> Result<()> {
+        let grouped = alone.is_none();
+        if grouped && !self.members.iter().all(Member::ready) {
+            return Ok(());
+        }
         let combined = if grouped {
-            let position = self
-                .members
-                .iter()
-                .position(|member| member.file == file)
-                .ok_or("WRONG_PROJECT")?;
-            let change = self.members[position].accept(data, encoded);
-            let ready = self.members.iter().all(Member::ready);
-            let bytes = Encoded::combined(&self.members);
-            if bytes.bytes() > encoding::MAX_CACHED_BYTES {
-                self.members[position].encoded = Encoded::default();
-            }
-            if !ready {
-                return Ok(());
-            }
-            // The prior aggregate must have reached disk before its database
-            // is eligible for a delta. Failed publishes leave all rows dirty.
-            if !self.combined_error {
-                edited = change;
-            }
             let combined = Combined::new(&mut self.members, HashMap::new())?;
             let destination = self.root.join("rooms.json");
             let text = bytes.envelope(combined.data())?;
@@ -179,7 +192,11 @@ impl Group {
         } else {
             None
         };
-        let snapshot = combined.as_ref().map_or(data, Combined::data);
+        let snapshot = combined
+            .as_ref()
+            .map(Combined::data)
+            .or(alone)
+            .ok_or("INVALID_STORE")?;
         if self.mirror.is_none() {
             self.mirror = snapshots::open_mirror(&self.root).ok();
         }
@@ -216,16 +233,25 @@ impl Group {
         if self.catalog.due(OffsetDateTime::now_utc())
             && (self.seen_rooms || self.catalog.has_entries())
         {
-            let backup = if grouped {
-                self.aggregate_backup(HashMap::new())
-            } else {
-                crate::encode(data, true)
+            let backup = match alone {
+                Some(data) => crate::encode(data, true),
+                None => self.aggregate_backup(HashMap::new()),
             };
             if let Ok(text) = backup {
                 let _ = self.checkpoint(&text);
             }
         }
         Ok(())
+    }
+
+    // The list of projects changed without a new commit in any of them.
+    fn refresh(&mut self) {
+        if self.members.is_empty() {
+            return;
+        }
+        let bytes = Encoded::combined(&self.members);
+        self.combined_error = self.write_common(None, None, bytes).is_err();
+        self.publish_status();
     }
 
     fn checkpoint(&mut self, text: &str) -> Result<()> {
@@ -290,20 +316,6 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         Err("ENOENT") => (),
         Err(error) => return Err(error),
     }
-    // A matching, checksum-verified revision or an existing complete project
-    // roster must exist before replacing any corrupt aggregate. Keep the
-    // original inode for investigation once every project lock is held.
-    if group.preserve_combined
-        && !selections.iter().all(|s| {
-            s.data
-                .join("native-rooms.json")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-                || snapshots::recover(root, &s.root).is_some()
-        })
-    {
-        return Err("INVALID_STORE");
-    }
     if let Some(path) = selections.iter().find_map(|s| s.import.as_deref()) {
         group.imports = import::split(path, selections)?;
     }
@@ -322,6 +334,71 @@ pub(crate) fn register_host(root: &Path, selections: &[Selection]) -> Result<Sha
         },
     );
     Ok(shared)
+}
+
+fn record(root: &Path, project: &Path) -> PathBuf {
+    root.join("projects")
+        .join(folder_key(project))
+        .join("native-rooms.json")
+}
+
+fn change_members(root: &Path, change: impl FnOnce(&mut Group) -> Result<()>) -> Result<()> {
+    let shared = host(root).ok_or("STATE")?;
+    let mut group = shared.lock().map_err(|_| "STATE")?;
+    change(&mut group)
+}
+
+/// A project is about to open. Until it reported its records, or was set
+/// aside, the common file keeps its last complete state.
+pub(crate) fn enroll(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let file = record(root, project);
+        if group.position(&file).is_err() {
+            group.members.push(Member::new(project, file));
+        }
+        Ok(())
+    })
+}
+
+/// The records of this project cannot be opened. Its last known section stays
+/// in the common file, so a save of another project never drops it.
+pub(crate) fn set_aside(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let index = group.position(&record(root, project))?;
+        match recover(root, project, true) {
+            Some(known) => {
+                let rooms = known["rooms"].as_array().ok_or("INVALID_STORE")?;
+                let encoded = Encoded::prepare(rooms, vec![], encoding::MAX_CACHED_BYTES);
+                group.members[index].accept(&known, encoded);
+            }
+            None => {
+                group.members.remove(index);
+            }
+        }
+        group.refresh();
+        Ok(())
+    })
+}
+
+/// The project was removed from the list. Its own files stay where they are.
+pub(crate) fn forget(root: &Path, project: &Path) -> Result<()> {
+    change_members(root, |group| {
+        let file = record(root, project);
+        group.members.retain(|member| member.file != file);
+        group.refresh();
+        Ok(())
+    })
+}
+
+/// How many conversations of a set aside project the common file still has.
+pub(crate) fn known_rooms(root: &Path, project: &Path) -> usize {
+    let file = record(root, project);
+    host(root)
+        .and_then(|shared| {
+            let group = shared.lock().ok()?;
+            Some(group.members[group.position(&file).ok()?].rooms())
+        })
+        .unwrap_or_default()
 }
 
 fn extract(data: &mut Value, project: &Path) -> Result<Value> {
@@ -373,14 +450,6 @@ fn recover(root: &Path, project: &Path, grouped: bool) -> Option<Value> {
         }
     }
     snapshots::recover(root, project)
-}
-
-pub(crate) fn recoverable(store: &Path, project: &Path) -> bool {
-    let Some(root) = store.parent().and_then(Path::parent) else {
-        return false;
-    };
-    store == root.join("projects").join(folder_key(project))
-        && recover(root, project, true).is_some()
 }
 
 pub(crate) struct Store {
@@ -515,24 +584,25 @@ impl Store {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn attach_host(&mut self, root: &Path, project: &Path, data: &Value) -> Result<()> {
-        let file = root
-            .join("projects")
-            .join(folder_key(project))
-            .join("native-rooms.json");
-        if self.file != file {
+        if self.file != record(root, project) {
             return Err("WRONG_PROJECT");
         }
-        let shared = host(root).ok_or("STATE")?;
-        {
-            let mut group = shared.lock().map_err(|_| "STATE")?;
-            if !group.members.iter().any(|member| member.file == file) {
-                group.members.push(Member::new(project, file));
-            }
-        }
-        self.group = shared;
+        enroll(root, project)?;
+        self.group = host(root).ok_or("STATE")?;
         self.grouped = true;
+        self.saved(data);
+        Ok(())
+    }
+
+    /// These saved records moved to the place of the new project folder.
+    pub fn relocate(&mut self, project: &Path, file: &Path, data: &Value) -> Result<()> {
+        if self.grouped {
+            let mut group = self.group.lock().map_err(|_| "STATE")?;
+            let index = group.position(&self.file)?;
+            group.members[index] = Member::new(project, file.to_owned());
+        }
+        self.file = file.to_owned();
         self.saved(data);
         Ok(())
     }
@@ -583,7 +653,6 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn saved(&mut self, data: &Value) {
         self.publish(data, Encoded::default());
     }

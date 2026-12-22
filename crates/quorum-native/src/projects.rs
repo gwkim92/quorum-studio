@@ -1,12 +1,17 @@
 //! Project paths are granted by launch arguments or the native folder chooser.
 //! No browser API takes a path. Every request resolves its immutable project
 //! scope before handling the body, so a tab switch can never move a write.
+pub(crate) mod command;
+pub(crate) mod folder;
+mod registry;
 use crate::{
     Result,
     remote::Remote,
     studio::{Shared, Studio},
     terminal::Terminal,
 };
+use registry::Closed;
+pub(crate) use registry::route;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,6 +40,19 @@ pub struct Project {
     root: PathBuf,
     data: PathBuf,
 }
+impl Project {
+    fn entry(app: Shared, id: String, root: PathBuf, data: PathBuf) -> Result<Arc<Self>> {
+        let terminal = app.lock().map_err(|_| "STATE")?.terminal.clone();
+        Ok(Arc::new(Self {
+            app,
+            terminal,
+            remote: Default::default(),
+            id,
+            root,
+            data,
+        }))
+    }
+}
 /// One notification domain per host. Only revision hints cross project
 /// boundaries; an authenticated reader always resolves its own room again.
 #[derive(Default)]
@@ -56,8 +74,9 @@ impl Updates {
 pub struct Projects {
     pub(crate) updates: Arc<Updates>,
     list: Mutex<Vec<Arc<Project>>>,
-    #[cfg(target_os = "macos")]
-    chooser: tokio::sync::Mutex<()>,
+    closed: Mutex<Vec<Closed>>,
+    /// One change of the list at a time, including its dialogs.
+    changing: tokio::sync::Mutex<()>,
     desktop: bool,
     persistent: bool,
 }
@@ -186,16 +205,22 @@ impl Projects {
         } else {
             Uuid::new_v4().simple().to_string()
         };
-        let entry = Arc::new(Project {
-            terminal: app.lock().map_err(|_| "STATE")?.terminal.clone(),
-            app: app.clone(),
-            id: id.clone(),
-            root,
-            data,
-            remote: Default::default(),
-        });
-        self.publish(entry)?;
+        self.publish(Project::entry(app, id.clone(), root, data)?)?;
         Ok(id)
+    }
+    /// Never publish a project before both its store and grant are durable.
+    pub(crate) fn connect(&self, dir: &Path, root: &Path, edits: bool) -> Result<()> {
+        let new = Projects::installed();
+        new.add(Selection {
+            root: root.to_owned(),
+            data: dir.join("projects").join(folder_key(root)),
+            edits,
+            import: None,
+        })?;
+        let entry = new.resolve(None)?;
+        crate::installed::grants::add(dir, root, edits)?;
+        entry.app.lock().map_err(|_| "STATE")?.attach_host(dir)?;
+        self.publish(entry)
     }
     pub fn index(&self, selected: &Project) -> Result<Value> {
         let mut rows = Vec::new();
@@ -219,42 +244,16 @@ impl Projects {
         if !self.persistent {
             return Err("INVALID_INPUT");
         }
-        let _permit = self.chooser.try_lock().map_err(|_| "BUSY")?;
+        let _permit = self.changing.try_lock().map_err(|_| "BUSY")?;
         let typed = body["action"] == "register";
         let general = typed && body["workspace"] == "";
-        let root = if typed {
-            let input = body["workspace"]
-                .as_str()
-                .filter(|v| v.len() <= 2500 && !v.chars().any(char::is_control))
-                .ok_or("INVALID_INPUT")?;
-            let target = if general {
-                dir.parent().ok_or("HOST_DIR")?.join("general")
-            } else if let Some(path) = input.strip_prefix("~/") {
-                crate::tools::home()?.join(path)
-            } else {
-                PathBuf::from(input)
-            };
-            if !target.is_absolute() {
-                return Err("PROJECT_MISSING");
-            }
-            let canonical = tokio::task::spawn_blocking(move || {
-                if general && !target.try_exists().map_err(|_| "DATA_DIR")? {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new()
-                        .mode(0o700)
-                        .create(&target)
-                        .map_err(|_| "DATA_DIR")?;
-                }
-                let actual = target.canonicalize().map_err(|_| "PROJECT_MISSING")?;
-                if general && actual != target {
-                    return Err("PROJECT_OVERLAP");
-                }
-                Ok(actual)
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(4), canonical)
+        let root = if general {
+            let dir = dir.to_owned();
+            tokio::task::spawn_blocking(move || registry::general(&dir))
                 .await
-                .map_err(|_| "PROJECT_MISSING")?
                 .map_err(|_| "STATE")??
+        } else if typed {
+            registry::typed(&body["workspace"]).await?
         } else if body == &json!({"action":"choose"}) {
             crate::desktop::choose_root().await?
         } else {
@@ -287,29 +286,13 @@ impl Projects {
                 return Err("PROJECT_OVERLAP");
             }
             false
-        } else if typed {
-            if crate::installed::active_port() == Some(0) {
-                return Err("PROJECT_MISSING");
-            }
-            crate::desktop::typed_permission(&root).await?
         } else {
-            crate::desktop::edit_permission().await?
+            registry::consent(&root, typed).await?
         };
-        // Never publish a project before both its store and grant are durable.
         let store = self.clone();
         let dir = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let new = Projects::installed();
-            new.add(Selection {
-                root: root.clone(),
-                data,
-                edits,
-                import: None,
-            })?;
-            let entry = new.resolve(None)?;
-            crate::installed::add_grant(&dir, &root, edits)?;
-            entry.app.lock().map_err(|_| "STATE")?.attach_host(&dir)?;
-            store.publish(entry)?;
+            store.connect(&dir, &root, edits)?;
             Ok(if general {
                 json!({"workspace":""})
             } else {
@@ -324,7 +307,7 @@ impl Projects {
         if !self.desktop || body != json!({"action":"choose"}) {
             return Err("INVALID_INPUT");
         }
-        let _permit = self.chooser.try_lock().map_err(|_| "BUSY")?;
+        let _permit = self.changing.try_lock().map_err(|_| "BUSY")?;
         let root = crate::desktop::choose_root().await?;
         let open = self.entries()?;
         // Re-selecting an open folder must not prompt for a new grant that

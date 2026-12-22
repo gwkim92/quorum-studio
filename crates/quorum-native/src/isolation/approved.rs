@@ -56,13 +56,17 @@ fn validate(files: &Files) -> Result<()> {
 }
 
 impl Ledger {
+    fn place(directory: &Path, root: &Path, branch: &str, room: &str) -> Result<PathBuf> {
+        let key = format!("{}\0{branch}\0{room}", root.to_str().ok_or(UNSAFE)?);
+        Ok(directory.join(format!("{:x}.json", Sha256::digest(key.as_bytes()))))
+    }
+
     fn open(root: &Path, data: &Path, branch: &str, room: &str) -> Result<Self> {
         if room.is_empty() || room.contains('\0') {
             return Err(UNSAFE);
         }
-        let key = format!("{}\0{branch}\0{room}", root.to_str().ok_or(UNSAFE)?);
         let directory = data.canonicalize().map_err(|_| FAILED)?.join("approved");
-        let path = directory.join(format!("{:x}.json", Sha256::digest(key.as_bytes())));
+        let path = Self::place(&directory, root, branch, room)?;
         let mut result = Ledger {
             version: 1,
             project: root.to_owned(),
@@ -111,6 +115,24 @@ impl Ledger {
         let text = serde_json::to_string(self).map_err(|_| FAILED)?;
         quorum_files::write(&self.path, &text).map_err(|_| FAILED)
     }
+}
+
+/// The reviewed results of a project follow it to its new path. Every later
+/// use compares them with the files that are really there.
+pub(crate) fn move_approved(data: &Path, from: &Path, to: &Path) -> Result<()> {
+    let directory = data.join("approved");
+    for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+        let saved = quorum_files::read_bounded(&entry.path(), 512 * 1024)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Ledger>(&text).ok())
+            .filter(|ledger| ledger.project == from);
+        let Some(mut ledger) = saved else { continue };
+        ledger.project = to.to_owned();
+        ledger.path = Ledger::place(&directory, to, &ledger.branch, &ledger.room)?;
+        ledger.save()?;
+        fs::remove_file(entry.path()).map_err(|_| FAILED)?;
+    }
+    Ok(())
 }
 
 // check-ignore rejects literal pathspec magic; a relative prefix makes a

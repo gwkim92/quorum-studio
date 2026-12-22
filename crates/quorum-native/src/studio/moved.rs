@@ -1,0 +1,268 @@
+//! The place of a project's records follows from the path of its folder. When
+//! the folder moves, its conversations move along and stay the same.
+use super::*;
+use crate::projects::{folder, folder_key};
+
+const RECORDS: &str = "native-rooms.json";
+
+/// Room fields that name the project folder or a private copy next to the
+/// records. Messages and CLI sessions keep the path they were made with.
+const LOCATED: [&str; 3] = ["nativeRun", "nativeCheckpoints", "savedTrees"];
+/// Permissions given for exactly this folder.
+const GRANTS: [&str; 4] = [
+    "nativeClassicAccess",
+    "nativeClassicHostGrant",
+    "nativeClassicResume",
+    "nativeClassicRelated",
+];
+const PATHS: [&str; 4] = ["workspace", "path", "worktree", "selectedWorktree"];
+
+struct Move {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Move {
+    fn apply(&self, path: &str) -> Option<String> {
+        let rest = Path::new(path).strip_prefix(&self.from).ok()?;
+        let next = if rest.as_os_str().is_empty() {
+            self.to.clone()
+        } else {
+            self.to.join(rest)
+        };
+        next.to_str().map(str::to_owned)
+    }
+}
+
+fn repoint(value: &mut Value, moves: &[Move]) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match value {
+                    Value::String(path) if PATHS.contains(&key.as_str()) => {
+                        if let Some(next) = moves.iter().find_map(|m| m.apply(path)) {
+                            *path = next;
+                        }
+                    }
+                    _ => repoint(value, moves),
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| repoint(row, moves)),
+        _ => {}
+    }
+}
+
+/// Rewrites the records of a project for its new place. A permission given
+/// for the old folder only follows if the new one is that same folder.
+fn rewrite(data: &mut Value, project: Move, store: Move) -> Result<()> {
+    let same = data["nativeFolder"].is_string()
+        && data["nativeFolder"].as_str() == folder::identity(&project.to).as_deref();
+    let from = project.from.to_str().ok_or("PROJECT")?.to_owned();
+    let to = project.to.to_str().ok_or("PROJECT")?.to_owned();
+    data["nativeProject"] = json!(to);
+    if let Some(projects) = data.get_mut("projects").and_then(Value::as_object_mut) {
+        if let Some(saved) = projects.shift_remove(&from) {
+            projects.insert(to.clone(), saved);
+        }
+    }
+    // Private copies always move with the store.
+    let moves = [store, project];
+    let moves = if same { &moves[..] } else { &moves[..1] };
+    for room in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
+        for key in LOCATED.iter().chain(if same { &GRANTS[..] } else { &[] }) {
+            if let Some(value) = room.get_mut(*key) {
+                repoint(value, moves);
+            }
+        }
+        if room["workspace"] == from {
+            if let [store, project] = moves {
+                let old = [&*store.from, &*project.from];
+                automation::rebind(room, old, [&store.to, &project.to])?;
+            } else {
+                room["workspace"] = json!(to);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    path.try_exists().map_err(|_| "DATA_DIR")
+}
+
+/// Every step can be repeated, so an interrupted move ends at the next start.
+pub(crate) fn carry_over(dir: &Path, from: &Path, to: &Path) -> Result<()> {
+    let stores = dir.join("projects");
+    let place = |root: &Path| stores.join(folder_key(root));
+    let store = Move {
+        from: place(from),
+        to: place(to),
+    };
+    if exists(&store.from)? {
+        if exists(&store.to)? {
+            // Records of a project that was removed from the list. They keep
+            // their files under a name that no project claims.
+            let aside = format!(
+                "{}-{}",
+                folder_key(to),
+                OffsetDateTime::now_utc().unix_timestamp()
+            );
+            fs::rename(&store.to, stores.join(aside)).map_err(|_| "DATA_DIR")?;
+        }
+        fs::rename(&store.from, &store.to).map_err(|_| "DATA_DIR")?;
+    }
+    let records = store.to.clone();
+    let file = records.join(RECORDS);
+    let mut data = crate::load(&file)?;
+    if data["nativeProject"].as_str() == from.to_str() {
+        let project = Move {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        };
+        rewrite(&mut data, project, store)?;
+        quorum_files::write(&file, &crate::encode(&data, false)?)?;
+    }
+    // Without these notes, reviewed but uncommitted results only count as
+    // changes of the user from now on.
+    let _ = crate::isolation::move_approved(&records, from, to);
+    Ok(())
+}
+
+/// Without its folder a run would only report a missing CLI.
+pub(super) async fn folder_ready(shared: &Shared, project: &Path) -> Result<()> {
+    let root = project.to_owned();
+    let problem = classic::project_read(move || Ok(folder::check(&root).err())).await?;
+    shared.lock().map_err(|_| "STATE")?.note_folder(problem);
+    match problem {
+        None => Ok(()),
+        Some(folder::Problem::Permission) => Err("PROJECT_ACCESS"),
+        Some(_) => Err("PROJECT_FOLDER"),
+    }
+}
+
+impl Studio {
+    /// Writes everything that only this process knows, while nothing runs.
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        if !self.idle() {
+            return Err("BUSY");
+        }
+        self.retry_persistence()?;
+        self.commit(self.data.clone())
+    }
+
+    /// Continues with the records in their new place under the same lock.
+    pub(crate) fn adopt(&mut self, project: &Path, store: &Path, edits: bool) -> Result<()> {
+        let file = store.join(RECORDS);
+        let data = crate::load(&file)?;
+        self.storage.relocate(project, &file, &data)?;
+        self.data = data;
+        self.project = project.to_owned();
+        self.file = file;
+        self.edits = edits;
+        self.folder = None;
+        self.transcripts = Default::default();
+        self.review_caches.clear();
+        self.project_watches.clear();
+        self.changed();
+        Ok(())
+    }
+
+    pub(crate) fn note_folder(&mut self, problem: Option<folder::Problem>) {
+        if self.folder != problem {
+            self.folder = problem;
+            self.changed();
+        }
+    }
+
+    pub(crate) fn folder_missing(&self) -> bool {
+        self.folder.is_some()
+    }
+
+    /// A removed project keeps its files. Nothing may write them any more,
+    /// and the same folder can be added again right away.
+    pub(crate) fn close(&mut self) {
+        self.stop_all();
+        self.lock = None;
+    }
+
+    pub(crate) fn moving_room(&self) -> Option<&str> {
+        self.data["nativePendingRoomMove"]["from"].as_str()
+    }
+
+    /// Recognizes the project folder under another name.
+    pub(crate) fn folder_mark(&self) -> Option<String> {
+        self.data["nativeFolder"].as_str().map(str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records(root: &Path, dir: &Path) -> Value {
+        let store = dir.join("projects").join(folder_key(root));
+        json!({"version":1,"nativeProject":root,"nativeFolder":folder::identity(root),
+            "projects":{(root.to_str().unwrap()):{"name":"mine"}},
+            "rooms":[{"id":"r","name":"room","workspace":root,
+                "tasks":[],"messages":[{"id":"m","text":root}],"nativeSessions":{"codex":{"workspace":root}},
+                "nativeClassicAccess":{"workspace":root,"roomId":"r"},
+                "savedTrees":[{"path":store.join("worktrees/a"),"base":root}],
+                "nativeRun":{"worktree":{"path":store.join("worktrees/b")},"workspace":root}}]})
+    }
+
+    #[test]
+    fn records_follow_the_folder_but_permissions_only_follow_the_same_one() {
+        for same in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path().canonicalize().unwrap();
+            let (dir, old, new) = (base.join("host"), base.join("old"), base.join("new"));
+            let store = |root: &Path| dir.join("projects").join(folder_key(root));
+            fs::create_dir_all(store(&old)).unwrap();
+            fs::create_dir(&old).unwrap();
+            let text = crate::encode(records(&old, &dir), false).unwrap();
+            quorum_files::write(&store(&old).join(RECORDS), &text).unwrap();
+            // An earlier project left records under the new name.
+            fs::create_dir_all(store(&new)).unwrap();
+            quorum_files::write(&store(&new).join(RECORDS), "earlier").unwrap();
+            fs::rename(&old, &new).unwrap();
+            if !same {
+                fs::remove_dir(&new).unwrap();
+                fs::create_dir(base.join("other")).unwrap();
+                fs::rename(base.join("other"), &new).unwrap();
+            }
+            carry_over(&dir, &old, &new).unwrap();
+            let data = crate::load(&store(&new).join(RECORDS)).unwrap();
+            let room = &data["rooms"][0];
+            assert_eq!(data["nativeProject"], json!(new));
+            assert_eq!(
+                data["projects"],
+                json!({(new.to_str().unwrap()):{"name":"mine"}})
+            );
+            assert_eq!(room["workspace"], json!(new));
+            assert_eq!(room["messages"][0]["text"], json!(old));
+            assert_eq!(room["nativeSessions"]["codex"]["workspace"], json!(old));
+            let bound = if same { &new } else { &old };
+            assert_eq!(room["nativeClassicAccess"]["workspace"], json!(bound));
+            assert_eq!(room["nativeRun"]["workspace"], json!(bound));
+            assert_eq!(
+                room["savedTrees"][0]["path"],
+                json!(store(&new).join("worktrees/a"))
+            );
+            assert_eq!(room["savedTrees"][0]["base"], json!(old));
+            assert_eq!(
+                room["nativeRun"]["worktree"]["path"],
+                json!(store(&new).join("worktrees/b"))
+            );
+            assert!(!store(&old).exists());
+            let kept = fs::read_dir(dir.join("projects")).unwrap().flatten();
+            assert!(kept.into_iter().any(|entry| {
+                fs::read_to_string(entry.path().join(RECORDS)).is_ok_and(|text| text == "earlier")
+            }));
+            // Repeating a finished move changes nothing.
+            let before = fs::read(store(&new).join(RECORDS)).unwrap();
+            carry_over(&dir, &old, &new).unwrap();
+            assert_eq!(fs::read(store(&new).join(RECORDS)).unwrap(), before);
+        }
+    }
+}

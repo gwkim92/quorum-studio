@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, process::ExitCode};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "quorum-native run DATA_DIR PROJECT [--project DIRECTORY]... [--allow-edits] [--import FILE] | host [PRIVATE_DIR] [--import FILE] | trust-browser PRIVATE_DIR | local-token PRIVATE_DIR | check FILE | serve FILE | bundle NATIVE_FILE NEW_DIRECTORY | backup FILE NEW_FILE | restore FILE NEW_DIRECTORY | review [OPTIONS] | consensus [OPTIONS]";
+const USAGE: &str = "quorum-native run DATA_DIR PROJECT [--project DIRECTORY]... [--allow-edits] [--import FILE] | host [PRIVATE_DIR] [--import FILE] | projects PRIVATE_DIR [relocate DIRECTORY NEW_DIRECTORY | remove DIRECTORY] | trust-browser PRIVATE_DIR | local-token PRIVATE_DIR | check FILE | serve FILE | bundle NATIVE_FILE NEW_DIRECTORY | backup FILE NEW_FILE | restore FILE NEW_DIRECTORY | review [OPTIONS] | consensus [OPTIONS]";
 
 fn load(path: &Path) -> Result<Value> {
     let input = quorum_files::read(path)?;
@@ -159,6 +159,15 @@ async fn run() -> Result<()> {
     }
     if cmd == "trust-browser" && args.len() == 0 {
         return installed::trust_browser(Path::new(&source));
+    }
+    if cmd == "projects" {
+        let words = args.map(|word| word.into_string());
+        let words = words.collect::<std::result::Result<_, _>>();
+        return projects::command::run(
+            Path::new(&source),
+            words.map_err(|_| projects::command::USAGE)?,
+        )
+        .await;
     }
     if cmd == "run" {
         let mut roots = vec![std::path::PathBuf::from(args.next().ok_or(USAGE)?)];

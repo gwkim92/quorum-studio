@@ -7,9 +7,13 @@ mod cleanup_tests;
 mod dispatch;
 mod listing;
 pub(crate) mod local;
+mod moved;
 mod preferences;
 mod routing;
-use crate::{Result, agent, coordinator, media, undo, web::local_messages as messages};
+use crate::{
+    Result, agent, coordinator, media, projects::folder, undo, web::local_messages as messages,
+};
+pub(crate) use moved::carry_over;
 use nix::fcntl::{Flock, FlockArg};
 use preferences::{change_lead, preference, preferences};
 use serde_json::{Value, json};
@@ -56,9 +60,12 @@ pub struct Studio {
     pub(crate) terminal: crate::terminal::Terminal,
     storage: crate::storage::Store,
     tool_access: classic::integrations::ToolAccess,
-    _lock: Flock<File>,
+    /// Held while this project is registered. Nothing is saved without it.
+    lock: Option<Flock<File>>,
     file: PathBuf,
     project: PathBuf,
+    /// Set while the project folder cannot be used.
+    folder: Option<folder::Problem>,
     edits: bool,
     data: Value,
     transcripts: classic::rooms::TranscriptCache,
@@ -178,7 +185,6 @@ fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) 
 }
 
 impl Studio {
-    #[cfg(target_os = "macos")]
     pub(crate) fn attach_host(&mut self, root: &Path) -> Result<()> {
         self.storage.attach_host(root, &self.project, &self.data)
     }
@@ -200,6 +206,22 @@ impl Studio {
             .mode(0o700)
             .create(dir)
             .map_err(|_| "DATA_DIR")?;
+        Self::load(dir, project, edits, import, false)
+    }
+
+    /// A registered project opens from its records alone. Its folder may have
+    /// another name or be on a disk that is not connected right now.
+    pub(crate) fn open_registered(dir: &Path, project: &Path, edits: bool) -> Result<Shared> {
+        Self::load(dir, project.to_owned(), edits, None, true)
+    }
+
+    fn load(
+        dir: &Path,
+        project: PathBuf,
+        edits: bool,
+        import: Option<&Path>,
+        registered: bool,
+    ) -> Result<Shared> {
         if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err("DATA_DIR");
         }
@@ -216,6 +238,8 @@ impl Studio {
         let mut storage = crate::storage::Store::new(&file);
         let mut data = if let Some(data) = storage.open(&project, import.is_some())? {
             data
+        } else if registered {
+            return Err("MISSING_STORE");
         } else {
             if fs::read_dir(&dir).map_err(|_| "DATA_DIR")?.next().is_some() {
                 return Err("NOT_EMPTY");
@@ -272,6 +296,10 @@ impl Studio {
             data["nativeProject"] = json!(project.to_str().ok_or("PROJECT")?);
             data
         };
+        let folder = folder::check(&project).err();
+        if folder.is_none() {
+            data["nativeFolder"] = json!(folder::identity(&project));
+        }
         for r in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
             // Settle a committed merge before reopen disarms unfinished follow-ups.
             settle_interrupted(r, "INTERRUPTED", &project, &file)?;
@@ -279,15 +307,24 @@ impl Studio {
         }
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
-        storage.persist(&data)?;
+        let mut fault = false;
+        if let Err(code) = storage.persist(&data) {
+            if !registered {
+                return Err(code);
+            }
+            // A full disk is no reason to hide the conversations.
+            storage.failed(code);
+            fault = true;
+        }
         let last_saved = fs::symlink_metadata(&file).and_then(|f| f.modified()).ok();
         Ok(Arc::new(Mutex::new(Self {
             storage,
             tool_access: Default::default(),
             terminal: Default::default(),
-            _lock: lock,
+            lock: Some(lock),
             file,
             project,
+            folder,
             edits,
             data,
             transcripts: Default::default(),
@@ -297,7 +334,7 @@ impl Studio {
             shared_rooms: Vec::new(),
             revision: 1,
             updates: Default::default(),
-            fault: false,
+            fault,
             last_saved,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
             checkout: Default::default(),
@@ -399,6 +436,9 @@ impl Studio {
     fn save_current(&mut self) -> Result<()> {
         // Keep the project lock and the original durability order. Let the
         // installed host schedule unrelated requests during fsync and SQLite.
+        if self.lock.is_none() {
+            return Err("PROJECT_MISSING");
+        }
         let result = blocking(|| {
             self.storage.persist(&self.data)?;
             Ok(fs::symlink_metadata(&self.file)

@@ -302,6 +302,9 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         run_steps(shared, id, &main, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
+    if initial["withoutWorkspace"] != true {
+        moved::folder_ready(shared, &main).await?;
+    }
     if initial["discover"] == true {
         tokio::select! {
             biased;
