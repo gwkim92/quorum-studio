@@ -14,9 +14,9 @@ const rule = (source, selector) => {
 };
 
 test('C: 하위 작업 한 줄 요약은 개수와 상태별 수를 처음 나온 순서로 센다', () => {
-  assert.equal(runTasksSummaryText(['완료', '완료', '확인 필요', '완료']), '하위 작업 4개 · 완료 3 · 확인 필요 1');
-  assert.equal(runTasksSummaryText(['실패']), '하위 작업 1개 · 실패 1');
-  assert.equal(runTasksSummaryText([]), '하위 작업 0개');
+  assert.equal(runTasksSummaryText(['완료', '완료', '확인 필요', '완료']), '작업 4개 · 완료 3 · 확인 필요 1');
+  assert.equal(runTasksSummaryText(['실패']), '작업 1개 · 실패 1');
+  assert.equal(runTasksSummaryText([]), '작업 0개');
 });
 
 test('C: 실행 상세의 하위 작업은 details 한 줄로 접고, 다시 그려도 펼친 상태를 기억한다', () => {

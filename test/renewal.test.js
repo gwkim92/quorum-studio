@@ -60,7 +60,7 @@ test('리뉴얼: 스플릿 보기 전송 버튼은 콤팩트 원형 아이콘 �
 test('리뉴얼: 기록 · Diff 탭은 목록-상세 드릴다운과 의미별 변경 상태 배지를 쓴다', () => {
   assert.match(html, /id="studio-run-back"/);
   assert.match(app, /\$\('studio-run-back'\)\.onclick =/);
-  assert.match(app, /if \(section\) section\.hidden = Boolean\(run\);/);
+  assert.match(app, /\$\('history-section'\)\.hidden = !detail\.hidden;/, '실행 하나든 커밋하지 않은 변경이든 상세를 열면 목록 자리에 보인다');
   for (const cls of ['is-add', 'is-del', 'is-mod', 'is-cleared']) {
     assert.match(app, new RegExp("change-badge " + cls));
     assert.match(css, new RegExp('\\.changes-list \\.change-badge\\.' + cls));

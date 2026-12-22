@@ -4293,19 +4293,21 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   font-size: 11px;
 }
 
+/* 줄 앞 번호 자리 위에 겹쳐 둡니다. 칸을 따로 차지하면 줄마다 높이가 두 배가 됩니다. */
+.diff-line { position: relative; }
 .diff-comment-trigger {
+  position: absolute;
+  inset: 0 auto auto 2px;
   opacity: 0;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--accent-ink);
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   width: 18px;
   height: 18px;
   cursor: pointer;
-  margin-left: 6px;
-  flex: none;
 }
 .diff-line:hover .diff-comment-trigger,
 .diff-comment-trigger:focus-visible { opacity: 1; }
@@ -4334,11 +4336,10 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
-  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
   font-size: 12px;
 }
-.diff-inline-comment-loc { font-weight: 600; color: var(--accent-ink); white-space: nowrap; }
+.diff-inline-comment-loc { font-weight: 600; color: var(--muted); white-space: nowrap; }
 .diff-inline-comment-note { flex: 1 1 auto; color: var(--ink); }
 
 .terminal-drawer {
@@ -5739,7 +5740,43 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .reply-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); color: var(--body); font-size: var(--font-sm); line-height: 20px; }
 .reply-note-text { min-width: 0; overflow-wrap: anywhere; }
 .reply-note > .form-error { flex: 1 1 100%; margin: 0; }
+/* 변경 범위 두 가지(이 실행의 변경, 커밋하지 않은 변경): 고른 쪽만 바탕을 채웁니다. */
+.changes-switch { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block: var(--space-1) var(--space-2); }
+.changes-scope { min-height: var(--control-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
+.changes-scope:hover { background: var(--surface-hover); color: var(--ink); }
+.changes-scope[aria-pressed="true"] { background: var(--quiet-fill); color: var(--ink); }
+.studio-run-detail.is-uncommitted > :is(#studio-run-meta, .request-text, #studio-run-review, #studio-run-tasks), .studio-run-detail.is-uncommitted :is(#studio-run-popout, .changes-section > h4) { display: none; }
+.studio-run-detail.is-uncommitted > .changes-section { border-top: 0; padding-top: 0; }
+.diff-redo-btn { margin-inline-start: auto; }
+:is(.diff-error, .diff-note) { margin: 0; padding: var(--space-2); }
+/* 파일 고르기 창: 목록만 스크롤하고 버튼 줄은 늘 보입니다. */
+.file-picker[open] { display: flex; flex-direction: column; width: min(560px, calc(100vw - 28px)); }
+.pick-form { display: flex; flex-direction: column; min-height: 0; }
+.pick-form > .dialog-content { display: grid; gap: var(--space-4); min-height: 0; overflow: auto; overscroll-behavior: contain; font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.pick-lead { max-width: 66ch; color: var(--body); }
+.pick-message { display: grid; gap: var(--space-1); color: var(--ink); font-weight: 500; }
+.pick-message input { width: 100%; min-height: var(--field-h); padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font-size: var(--font-sm); font-weight: 400; }
+.pick-group { display: grid; justify-items: start; min-width: 0; margin: 0; padding: 0; border: 0; }
+.pick-all { margin-top: var(--space-1); }
+.pick-title { padding: 0; color: var(--ink); font-weight: 600; }
+.pick-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 var(--space-2); width: 100%; padding-block: 6px; }
+div.pick-row { grid-template-columns: minmax(0, 1fr); }
+label.pick-row { cursor: pointer; }
+label.pick-row:has(.pick-box:disabled) { cursor: default; }
+.pick-box { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.pick-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; }
+.pick-line .path-code { flex: 0 1 auto; color: var(--ink); }
+.pick-label, .pick-note { color: var(--muted); font-size: var(--font-xs); }
+.pick-note { grid-column: 2; }
+.pick-counts { display: inline-flex; gap: var(--space-1); font: 12px/20px var(--mono); }
+.pick-counts .diff-stat { font: inherit; }
+.pick-form > .form-error { margin: 0; padding: 0 20px; }
+.pick-form > .dialog-actions { margin: 0; padding: var(--space-3) 20px var(--space-4); }
 @media (max-width: 620px) {
+  .pick-row { padding-block: 10px; }
+  .pick-message input, .pick-form > .dialog-actions button { min-height: var(--touch-h); }
+  .pick-all { min-height: var(--touch-h-sub); }
+  .changes-scope { min-height: var(--touch-h-sub); }
   /* 좁은 상단 바에서는 제목 자리를 지키려고 그림만 보이고, 말은 화면 읽기 프로그램에 남깁니다. */
   .room-state .state-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .run-card { margin-inline-start: 0; }

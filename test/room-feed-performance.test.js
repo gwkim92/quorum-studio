@@ -71,7 +71,7 @@ function fixture(room) {
   const noop = () => {};
   const context = {
     ...groups, ...format, ...cards, ...states, room, node, button: noop, messageNode: () => node('article', 'message'),
-    createRunCards: () => ({ render: () => node('section', 'run-card') }),
+    createRunCards: () => ({ render: () => node('section', 'run-card') }), createFilePicker: () => noop, openModal: noop,
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
     composerExtras: {}, modelText: model => model.id,
     setTimeout: fn => timers.push(fn), sessionMail: { feed: () => [] },

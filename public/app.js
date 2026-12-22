@@ -31,7 +31,7 @@ import {
 import { createAccountController } from './account-ui.js';
 import { formatCapabilitiesSummary } from './diagnostics-ui.js';
 import { createCitationsController } from './citations-ui.js';
-import { createDiffReviewController, isTestFilePath } from './diff-review-ui.js';
+import { commitChoices, createDiffReviewController, createFilePicker, isTestFilePath, undoChoices, wholeRunChoice } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
 import { renderNeedsYouInbox } from './needs-you-ui.js';
 import { createOrcaToolsController } from './orca-tools-ui.js';
@@ -161,7 +161,8 @@ let compacting = false;
 let taskFilter = 'all';
 let splitTaskId = '';
 let selectedRunId = '';
-let selectedDiffPath = '';
+// 실행 기록 탭에서 실행 하나가 아니라 커밋하지 않은 변경 전체를 보고 있는지입니다.
+let uncommittedShown = false;
 let sessionTaskId;
 let sessionRunStatus;
 let taskReturnFocus;
@@ -1086,16 +1087,25 @@ function legacyAbilities(run) {
   const local = !room.demo && Boolean(room.workspace);
   return {
     enable: held.find(canEnableRetry)?.blockedNeed, hostRetry: preflight.available() && held.some(needsHost),
-    retry: Boolean(retryableEntry(run)), undo: local && Boolean(run.checkpoint), commit: local && Boolean(gitInfo?.hasChanges),
+    retry: Boolean(retryableEntry(run)), undo: local && Boolean(run.checkpoint), commit: local && Boolean(gitInfo?.isGit),
   };
+}
+
+// 이 실행이 바꾼 파일 가운데 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸으면 있는 것으로 봅니다.
+const runPaths = run => (run.outcome?.files?.list || run.changes?.files || []).map(file => file.path);
+function hasUncommitted(run) {
+  if (!gitInfo?.isGit) return !gitInfo;
+  const dirty = new Set((gitInfo.files || []).map(file => file.path));
+  return dirty.size < gitInfo.changedCount || runPaths(run).some(path => dirty.has(path));
 }
 
 function runCardOptions(run) {
   const current = run.id === latestRunId() || run.id === room.openRun?.id;
-  if (!current) return {};
+  const shared = { busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run) };
+  if (!current) return shared;
   const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
   return {
-    current, busy: running() || sending || awaitingRun() || Boolean(enablingTaskId),
+    ...shared, current,
     agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
     autoResume: room.autoResumeOnLimit === true && room.nativeResumeAvailable !== false,
     ...(!run.outcome && {
@@ -1121,8 +1131,9 @@ const cardViews = {
   log: run => openRunRecord(run),
   environment: run => preflight.open(tasksOf(run).find(task => retryable.has(task.status))?.id),
   login: () => showUsage(),
-  undo: run => rollbackRun(run),
-  commit: () => { setInspectorOpen(true); setStudioTab('code'); $('code-git-msg')?.focus(); },
+  undo: run => openUndo(run),
+  redo: run => redoRun(run),
+  commit: run => openCommit(run),
 };
 // 결과를 보내지 않는 호스트에서는 예전 요청으로 같은 일을 합니다.
 const legacyCardActions = {
@@ -1176,6 +1187,7 @@ function draftRequest(text) {
 
 function openRunRecord(run) {
   selectedRunId = run.id;
+  uncommittedShown = false;
   setInspectorOpen(true);
   setStudioTab('history');
   renderHistory();
@@ -1186,6 +1198,58 @@ function showRunChanges(run, path) {
   openRunRecord(run);
   const first = path || run.outcome?.files?.list?.[0]?.path || run.changes?.files?.find(file => file.after)?.path;
   if (first && !room.demo) return loadFileDiff(run, first, $('studio-diff-viewer'), $('studio-changes-list'));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 되돌리기와 커밋
+
+const pickFiles = createFilePicker({ node, button, openModal });
+const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ runId: run.id }));
+
+// 되돌릴 파일을 고르게 합니다. 파일별 기록(run.undo)이 없는 호스트에서는 바뀔 파일을 보이고 실행 전체를 되돌립니다.
+async function openUndo(run) {
+  if (!run.undo) return pickFiles({ ...wholeRunChoice(run.changes?.files || []), act: () => rollbackRun(run) });
+  const choice = undoChoices(await undoRecord(run));
+  if (!choice.groups.some(group => group.files.length)) throw Error('되돌릴 파일이 남아 있지 않습니다.');
+  pickFiles({ ...choice, act: ({ files }) => restoreRunFiles(run, files) });
+}
+
+async function redoRun(run) {
+  const files = (await undoRecord(run)).files.filter(file => file.undone && !file.changedSince).map(file => file.path);
+  if (!files.length) throw Error('되돌린 뒤 다시 바뀐 파일이라 되돌리기를 취소할 수 없습니다.');
+  return restoreRunFiles(run, files, { redo: true });
+}
+
+// 고른 파일을 실행 전으로 되돌립니다. redo면 되돌렸던 파일을 실행 결과로 다시 바꿉니다.
+async function restoreRunFiles(run, files, { redo = false } = {}) {
+  const roomId = room.id;
+  const reply = await api(route(roomId) + '/rollback', { runId: run.id, files, ...(redo && { redo }) });
+  if (reply.room && room?.id === roomId) room = reply.room;
+  render();
+  await fetchGitInfo(roomId);
+}
+
+// 이 실행이 바꾼 파일 가운데 직접 고쳤을 수 있는 파일은 빼고 돌려줍니다.
+async function agentPaths(run) {
+  if (!run.undo?.maybeMine) return runPaths(run);
+  const mine = new Set((await undoRecord(run)).files.filter(file => file.maybeMine).map(file => file.path));
+  return runPaths(run).filter(path => !mine.has(path));
+}
+
+// 실행이 바꾼 파일을 미리 골라 커밋합니다. 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
+async function openCommit(run) {
+  const roomId = room.id;
+  const found = await api(route(roomId) + '/git-workflow');
+  if (!found.files?.length && !found.leftOut?.length) {
+    await fetchGitInfo(roomId);
+    throw Error('커밋할 변경이 없습니다.');
+  }
+  const about = run ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
+  pickFiles({ ...commitChoices(found, about), async act({ files, message }) {
+    const reply = await api(route(roomId) + '/git-commit', { message, files });
+    if (reply.room && room?.id === roomId) room = reply.room;
+    await fetchGitInfo(roomId);
+  } });
 }
 
 // 답변에 붙는 한 줄입니다. 실행 카드가 같은 까닭을 말하면 두지 않고, 그러고 남는 글도 없으면 답변 자리를 비웁니다.
@@ -3932,49 +3996,92 @@ function showPlan() {
   renderPlan();
 }
 
+// 이 실행이 바꾸기 전 내용이 남아 있지 않으면 그렇다고 말합니다. 그 밖의 실패는 불러오지 못한 것입니다.
+async function fileDiff(run, path) {
+  const params = new URLSearchParams({ path });
+  if (run) params.set('runId', run.id);
+  if (run?.worktree) params.set('worktree', run.worktree);
+  try {
+    return await api(route() + '/diff?' + params);
+  } catch (error) {
+    if (error.code !== 'UNDO_NO_RECORD') throw error;
+    return { path, kind: 'missing' };
+  }
+}
+
+// 파일 하나를 되돌리는 버튼입니다. 무엇으로 돌아가는지 이름에 적고, 보이는 내용과 같은 기록이 있을 때만 냅니다.
+function fileRestore(run, result) {
+  if (!result.runId || result.changedSince || running() || sending) return undefined;
+  return result.undone ? { label: '되돌리기 취소', title: '이 파일을 이 실행의 결과로 다시 바꿉니다.' }
+    : { label: '이 실행 전으로 되돌리기', title: '이 파일만 이 실행이 바꾸기 전 내용으로 되돌립니다.', undo: true };
+}
+
+function diffNote(run, result) {
+  if (result.runId && result.changedSince) return `${result.undone ? '되돌린' : '실행이 끝난'} 뒤 다시 바뀐 파일이라 여기서 되돌릴 수 없습니다.`;
+  if (run && !result.runId && result.kind !== 'missing') return '마지막 커밋과 비교한 내용입니다. 이 실행 전에 바꾼 내용도 함께 보일 수 있습니다.';
+  return '';
+}
+
+// 칸마다 지금 보이는 내용입니다. 새로 읽은 내용이 같으면 다시 그리지 않습니다.
+const shownDiffs = new WeakMap();
+const diffComments = path => diffReviewUi?.getComments?.(room.id, path) || [];
+const diffKey = (run, result) => JSON.stringify([result, fileRestore(run, result), diffComments(result.path)]);
+
+function drawDiff(run, result, viewer, listEl) {
+  const roomId = room.id;
+  const redraw = change => value => {
+    change(value);
+    drawDiff(run, result, viewer, listEl);
+  };
+  shownDiffs.set(viewer, diffKey(run, result));
+  renderDiff(viewer, result, {
+    note: diffNote(run, result),
+    restore: fileRestore(run, result),
+    onRestore: async path => {
+      await restoreRunFiles(run, [path], { redo: result.undone });
+      drawDiff(run, await fileDiff(run, path), viewer, listEl);
+      viewer.querySelector('.diff-header-actions > :last-child')?.focus();
+    },
+    onExpand: run && viewer.id === 'studio-diff-viewer' ? path => {
+      showRun(run);
+      loadFileDiff(run, path, $('run-diff-viewer'), $('changes-list'));
+    } : undefined,
+    comments: diffComments(result.path),
+    ...(!room.demo && room.workspace && {
+      onAddComment: redraw(comment => diffReviewUi?.addComment(roomId, comment)),
+      onRemoveComment: redraw(commentId => diffReviewUi?.removeComment(roomId, commentId)),
+    }),
+  });
+}
+
+// 파일 하나의 변경 내용을 보여 줍니다. run이 있으면 그 실행의 앞뒤를, 없으면 마지막 커밋과 지금 파일을 비교합니다.
 async function loadFileDiff(run, filePath, targetViewer, listEl) {
-  selectedDiffPath = filePath;
+  const roomId = room.id;
+  targetViewer.dataset.path = filePath;
   for (const btn of listEl.querySelectorAll('.change-file-btn')) {
     btn.classList.toggle('is-active', btn.dataset.path === filePath);
   }
   targetViewer.hidden = false;
-  targetViewer.replaceChildren(node('p', 'diff-empty field-hint', 'Diff를 불러오는 중…'));
-  const params = new URLSearchParams({ path: filePath });
-  if (run.worktree) params.set('worktree', run.worktree);
-  const canRestore = Boolean(room && !room.demo && room.workspace && !running() && !sending);
-  const onRestore = canRestore ? async () => {
-    if (!window.confirm(`'${filePath}' 파일을 Git HEAD 상태로 되돌릴까요? 수정한 내용이 사라집니다.`)) return;
-    await api(route() + '/restore-file', { path: filePath, worktree: run.worktree || undefined });
-    await loadFileDiff(run, filePath, targetViewer, listEl);
-    fetchGitInfo(room.id);
-  } : undefined;
-  const onExpand = targetViewer.id === 'studio-diff-viewer' ? () => {
-    showRun(run);
-    loadFileDiff(run, filePath, $('run-diff-viewer'), $('changes-list'));
-  } : undefined;
+  targetViewer.replaceChildren(node('p', 'diff-empty field-hint', '변경 내용을 불러오는 중입니다.'));
+  const left = () => room?.id !== roomId || targetViewer.dataset.path !== filePath;
   try {
-    const result = await api(route() + '/diff?' + params);
-    const comments = diffReviewUi?.getComments?.(room?.id, filePath) || [];
-    const canComment = Boolean(room && !room.demo && room.workspace);
-    renderDiff(targetViewer, result, {
-      onRestore,
-      onExpand,
-      comments,
-      ...(canComment && {
-        onAddComment: comment => {
-          diffReviewUi?.addComment(room.id, comment);
-          loadFileDiff(run, filePath, targetViewer, listEl);
-        },
-        onRemoveComment: commentId => {
-          diffReviewUi?.removeComment(room.id, commentId);
-          loadFileDiff(run, filePath, targetViewer, listEl);
-        },
-      }),
-    });
+    const result = await fileDiff(run, filePath);
+    if (left()) return;
+    drawDiff(run, result, targetViewer, listEl);
   } catch {
+    if (left()) return;
     renderDiff(targetViewer, { path: filePath, kind: 'unavailable', content: '', truncated: false });
   }
   revealDiff(targetViewer, listEl);
+}
+
+// 펼쳐 둔 변경 내용을 조용히 새로 읽습니다. 달라지지 않았거나 의견을 쓰는 중이면 화면을 그대로 둡니다.
+async function refreshDiff(run, viewer, listEl) {
+  const { source, path } = viewer.dataset;
+  const result = await fileDiff(run, path).catch(() => null);
+  if (!result || viewer.dataset.source !== source || viewer.dataset.path !== path) return;
+  if (shownDiffs.get(viewer) === diffKey(run, result) || viewer.querySelector('.diff-comment-input')?.value) return;
+  drawDiff(run, result, viewer, listEl);
 }
 
 // 파일을 고르면 Diff가 보이도록 감싼 스크롤 영역(패널 탭 칸, 실행 기록 창 본문)을 내립니다(C).
@@ -4028,9 +4135,8 @@ function runTasksSummary(run) {
   }));
 }
 
-// 실행이 바꾼 파일을 실행 전 상태로 되돌립니다. 그 뒤 커밋이 하나 생겼으면 사용자가 확인한 경우에만 그 커밋까지 물립니다.
+// 실행 전체를 되돌립니다(파일별 기록이 없는 호스트). 그 뒤 커밋이 하나 생겼으면 사용자가 확인한 경우에만 그 커밋까지 물립니다.
 async function rollbackRun(run) {
-  if (!window.confirm('이 실행이 바꾼 파일을 실행 전 상태로 되돌릴까요?')) return;
   const endpoint = route(room.id);
   let reply;
   try {
@@ -4048,11 +4154,10 @@ async function rollbackRun(run) {
   render();
 }
 
-function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal }) {
-  renderReviewProgress($(isModal ? 'run-review' : 'studio-run-review'), run);
+function renderRunTasks(run, tasksEl, isModal) {
   const rows = (run.taskIds || []).map(id => {
     const task = byId(room.tasks || [], id);
-    if (!task) return node('p', 'field-hint', '작업 세션 기록을 찾을 수 없습니다.');
+    if (!task) return node('p', 'field-hint', '작업 기록을 찾을 수 없습니다.');
     const pastStatus = byId(run.taskResults || [], id)?.status;
     const row = button('run-task-link', undefined, event => {
       if (isModal) showTask(id, event.currentTarget, pastStatus);
@@ -4063,124 +4168,143 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
     row.append(node('span', '', task.title), node('small', '', assignedName(task) + ' · ' + taskStateLabel(task.status, pastStatus)));
     return row;
   });
-  if (rows.length) {
-    const key = tasksEl.id + ':' + run.id;
-    const more = node('details', 'run-tasks-more');
-    more.open = runTasksOpen.has(key);
-    more.addEventListener('toggle', () => {
-      if (more.open) runTasksOpen.add(key);
-      else runTasksOpen.delete(key);
-    });
-    const list = node('div', 'run-tasks-list');
-    list.append(...rows);
-    const summary = node('summary', 'run-tasks-summary disclosure');
-    summary.append(node('span', 'run-tasks-summary-text', runTasksSummary(run)));
-    more.append(summary, list);
-    tasksEl.replaceChildren(more);
-  } else {
-    tasksEl.replaceChildren();
-  }
+  if (!rows.length) return tasksEl.replaceChildren();
+  const key = tasksEl.id + ':' + run.id;
+  const more = node('details', 'run-tasks-more');
+  more.open = runTasksOpen.has(key);
+  more.addEventListener('toggle', () => {
+    if (more.open) runTasksOpen.add(key);
+    else runTasksOpen.delete(key);
+  });
+  const list = node('div', 'run-tasks-list');
+  list.append(...rows);
+  const summary = node('summary', 'run-tasks-summary disclosure');
+  summary.append(node('span', 'run-tasks-summary-text', runTasksSummary(run)));
+  more.append(summary, list);
+  tasksEl.replaceChildren(more);
+}
 
-  const changes = run.changes;
-  changesSection.hidden = !['work', 'team'].includes(run.mode);
-  const details = {
-    'not-git': '이 폴더에는 Git 저장소가 없어 파일 변화를 비교하지 못했습니다.',
-    'head-changed': '실행 중 기준 커밋이 바뀌어 작업 트리를 비교하지 못했습니다.',
-    'too-many': '변경된 파일이 많아 이번 비교 한도를 넘었습니다. 프로젝트에서 Git 상태를 확인하세요.',
-    'unavailable': 'Git 상태를 읽지 못했습니다. 프로젝트에서 Git 상태를 확인하세요.',
-  };
-  let detail = room.demo ? '데모는 실제 프로젝트를 수정하지 않습니다.' : changes?.kind === 'git'
-    ? `실행 전후 Git 상태를 비교했습니다. 기존 변경 파일 ${changes.preexisting}개.`
-    : details[changes?.kind] || '실행 전후 파일 상태 기록이 없습니다.';
-  if (changes?.kind === 'git' && changes.metadataOnly) detail += ' 일부 파일은 크기·시각 비교.';
-  if (changes?.kind === 'git' && !changes.files.length) detail += ' 이번에 달라진 파일이 없습니다.';
-  if (run.worktree) detail += ' 작업 사본 · ' + run.worktree;
-  detailEl.textContent = detail;
-  viewerEl.hidden = true;
-  viewerEl.replaceChildren();
+// 실행이 바꾼 파일 목록을 어떻게 얻었는지, 왜 비었는지 적습니다.
+function runChangesText(run) {
+  if (room.demo) return '데모는 실제 프로젝트를 수정하지 않습니다.';
+  const { changes } = run;
+  const copy = run.worktree ? ' 작업 사본 · ' + run.worktree : '';
+  if (changes?.kind !== 'git') {
+    return ({
+      'not-git': '이 폴더에는 Git 저장소가 없어 바뀐 파일을 비교하지 못했습니다.',
+      'head-changed': '실행하는 동안 새 커밋이 생겨 바뀐 파일을 비교하지 못했습니다.',
+      'too-many': '바뀐 파일이 너무 많아 비교하지 못했습니다. 프로젝트의 Git에서 확인하세요.',
+      unavailable: 'Git 상태를 읽지 못했습니다. 프로젝트의 Git에서 확인하세요.',
+    }[changes?.kind] || '이 실행이 바꾼 파일의 기록이 없습니다.') + copy;
+  }
+  const count = changes.files.length ? `이 실행이 바꾼 파일은 ${changes.files.length}개입니다.` : '이 실행이 바꾼 파일이 없습니다.';
+  const earlier = Number(changes.preexisting) > 0 ? ` 실행 전부터 커밋하지 않은 파일이 ${changes.preexisting}개 있었습니다.` : '';
+  return count + earlier + (changes.metadataOnly ? ' 일부 파일은 크기와 시각만 비교했습니다.' : '') + copy;
+}
+
+// 누르면 비동기로 일하고, 실패하면 status에 까닭을 적는 버튼입니다. 실행하는 동안에는 누를 수 없습니다.
+function changeButton(label, act, status) {
+  const item = button('secondary', label, async () => {
+    item.disabled = true;
+    try {
+      await act();
+      statusText(status, '');
+    } catch (error) {
+      statusText(status, error.message);
+    } finally {
+      item.disabled = running() || sending;
+    }
+  });
+  item.disabled = running() || sending;
+  return item;
+}
+
+async function mergeRunCopy(run) {
+  const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(run.worktree)}`);
+  if (!status.canMerge) {
+    throw Error(status.dirtyMain ? '프로젝트에 커밋하지 않은 변경이 있습니다. 커밋한 뒤 다시 시도하세요.'
+      : status.dirtyWorktree ? '작업 사본에 커밋하지 않은 변경이 있습니다. 커밋한 뒤 다시 시도하세요.'
+        : status.conflicts?.length ? `같은 곳을 다르게 고친 파일이 있습니다: ${status.conflicts.join(', ')}`
+          : '작업 사본에 합칠 새 커밋이 없습니다.');
+  }
+  if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합할까요?`)) return;
+  const reply = await api(route() + '/worktree-merge', { worktree: run.worktree });
+  if (reply.room) room = reply.room;
+  await fetchGitInfo(room.id);
+  render();
+}
+
+function runChangeActions(run, status) {
+  if (room.demo || !room.workspace) return [];
+  return [
+    run.checkpoint && changeButton(RUN_ACTIONS.undo.label, () => openUndo(run), status),
+    run.undo?.undone && changeButton(RUN_ACTIONS.redo.label, () => redoRun(run), status),
+    run.worktree && run.worktree !== room.workspace && changeButton('작업 사본 병합', () => mergeRunCopy(run), status),
+  ].filter(Boolean);
+}
+
+function changeRow(run, file, viewerEl, listEl) {
+  const li = node('li');
+  const label = changeLabel(file);
+  const badgeClass = label === '새 파일' ? 'change-badge is-add'
+    : label === '삭제' ? 'change-badge is-del'
+    : label === '변경 해소' ? 'change-badge is-cleared'
+    : 'change-badge is-mod';
+  // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
+  li.className = 'is-label-' + label.length;
+  const parts = [pathCode(file.path), node('span', badgeClass, label)];
+  if (room.demo || !room.workspace || !file.after) {
+    li.append(...parts);
+    return li;
+  }
+  const btn = button('change-file-btn' + (viewerEl.dataset.path === file.path ? ' is-active' : ''), undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
+  btn.dataset.path = file.path;
+  btn.title = file.path + ' · ' + label;
+  btn.append(...parts);
+  li.append(btn);
+  return li;
+}
+
+// 바뀐 파일 목록과 그 아래 변경 내용 칸입니다. run이 없으면 커밋하지 않은 변경 전체입니다.
+// 달라진 것이 없으면 건드리지 않아, 펼쳐 둔 내용과 초점이 세션 상태가 올 때마다 사라지지 않습니다.
+function renderChangeList(els, { run, files, detail, actions }) {
+  const { changesSection, detailEl, listEl, viewerEl } = els;
+  const source = room.id + ':' + (run?.id || '');
+  const hasTests = files.some(file => isTestFilePath(file.path));
+  const hideTests = Boolean(hasTests && diffReviewUi?.isHidingTests?.());
+  const signature = JSON.stringify([source, files, detail, hideTests, running() || sending, run?.checkpoint?.id, run?.undo, run?.worktree]);
+  if (changesSection.dataset.signature === signature) return;
+  changesSection.dataset.signature = signature;
+  if (viewerEl.dataset.source !== source) {
+    Object.assign(viewerEl.dataset, { source, path: '' });
+    viewerEl.hidden = true;
+    viewerEl.replaceChildren();
+  }
+  statusText(detailEl, detail);
   let actionsBar = changesSection.querySelector('.checkpoint-actions');
   if (!actionsBar) {
     actionsBar = node('div', 'checkpoint-actions');
     listEl.before(actionsBar);
   }
-  const showCheckpoint = Boolean(run.checkpoint && !room.demo && room.workspace);
-  const showMerge = Boolean(run.worktree && !room.demo && room.workspace && run.worktree !== room.workspace);
-  actionsBar.hidden = !showCheckpoint && !showMerge;
-  const actionButtons = [];
-  if (showCheckpoint) {
-    const rbBtn = button('secondary', RUN_ACTIONS.undo.label, async () => {
-      rbBtn.disabled = true;
-      await rollbackRun(run).catch(error => statusText(detailEl, error.message));
-      rbBtn.disabled = false;
-    });
-    rbBtn.disabled = running() || sending;
-    actionButtons.push(rbBtn);
-  }
-  if (showMerge) {
-    const mergeStatus = node('span', 'merge-status-note', '');
-    const mergeBtn = button('secondary', '작업 사본 병합', async () => {
-      mergeBtn.disabled = true;
-      try {
-        const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(run.worktree)}`);
-        if (!status.canMerge) {
-          const reason = status.dirtyMain ? '메인 폴더에 미커밋 변경이 있습니다.'
-            : status.dirtyWorktree ? '작업 사본에 미커밋 변경이 있습니다.'
-            : status.conflicts?.length ? `충돌 발생: ${status.conflicts.join(', ')}`
-            : '병합할 새 커밋이 없습니다.';
-          statusText(mergeStatus, reason);
-          mergeBtn.disabled = false;
-          return;
-        }
-        if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합할까요?`)) {
-          mergeBtn.disabled = false;
-          return;
-        }
-        const out = await api(route() + '/worktree-merge', { worktree: run.worktree });
-        if (out.room) room = out.room;
-        await fetchGitInfo(room.id);
-        render();
-      } catch (error) {
-        statusText(mergeStatus, error.message);
-      } finally {
-        mergeBtn.disabled = false;
-      }
-    });
-    mergeBtn.disabled = running() || sending;
-    actionButtons.push(mergeBtn, mergeStatus);
-  }
-  const rawFiles = changes?.files || [];
-  const hasTests = rawFiles.some(f => isTestFilePath(f.path));
-  const hideTests = Boolean(hasTests && diffReviewUi?.isHidingTests?.());
+  const status = node('span', 'merge-status-note');
+  status.setAttribute('role', 'status');
+  const buttons = actions(status);
   if (hasTests) {
-    actionsBar.hidden = false;
-    const toggleTestBtn = button('quiet-button' + (hideTests ? ' is-active' : ''), hideTests ? '테스트 파일 보이기' : '테스트 파일 숨기기', () => {
+    buttons.push(button('quiet-button tests-toggle' + (hideTests ? ' is-active' : ''), hideTests ? '테스트 파일 보이기' : '테스트 파일 숨기기', () => {
       diffReviewUi?.toggleHideTests?.();
-      renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, viewerEl, isModal });
-    });
-    actionButtons.push(toggleTestBtn);
+      renderChangeList(els, { run, files, detail, actions });
+      actionsBar.querySelector('.tests-toggle')?.focus();
+    }));
   }
-  actionsBar.replaceChildren(...actionButtons);
-  const files = hideTests ? rawFiles.filter(f => !isTestFilePath(f.path)) : rawFiles;
-  listEl.replaceChildren(...files.map(file => {
-    const li = node('li');
-    const label = changeLabel(file);
-    const badgeClass = label === '새 파일' ? 'change-badge is-add'
-      : label === '삭제' ? 'change-badge is-del'
-      : label === '변경 해소' ? 'change-badge is-cleared'
-      : 'change-badge is-mod';
-    // 표시 이름 길이에 맞춰 경로 첫 줄 오른쪽에 자리를 비웁니다(styles.css의 is-label-* 규칙).
-    li.className = 'is-label-' + label.length;
-    if (!room.demo && room.workspace && file.after) {
-      const btn = button('change-file-btn', undefined, () => loadFileDiff(run, file.path, viewerEl, listEl));
-      btn.dataset.path = file.path;
-      btn.title = file.path + ' · ' + label;
-      btn.append(pathCode(file.path), node('span', badgeClass, label));
-      li.append(btn);
-    } else {
-      li.append(pathCode(file.path), node('span', badgeClass, label));
-    }
-    return li;
-  }));
+  actionsBar.hidden = !buttons.length;
+  actionsBar.replaceChildren(...buttons, status);
+  listEl.replaceChildren(...files.filter(file => !(hideTests && isTestFilePath(file.path))).map(file => changeRow(run, file, viewerEl, listEl)));
+  if (viewerEl.dataset.path) refreshDiff(run, viewerEl, listEl);
+}
+
+function renderRunChanges(run, els) {
+  els.changesSection.hidden = !['work', 'team'].includes(run.mode);
+  renderChangeList(els, { run, files: run.changes?.files || [], detail: runChangesText(run), actions: status => runChangeActions(run, status) });
 }
 
 function syncRequestToggle(textEl, toggleEl) {
@@ -4220,23 +4344,71 @@ function renderRunMeta(element, run) {
   element.replaceChildren(createStateMark(runStateKey(run), { size: 14 }), node('span', '', facts.filter(Boolean).join(' · ')));
 }
 
+// 변경 목록은 두 가지입니다: 고른 실행이 바꾼 것과, 누가 바꿨든 마지막 커밋 뒤로 바뀐 것 전부.
+const changeScopes = [[false, '이 실행의 변경'], [true, '커밋하지 않은 변경']].map(([uncommitted, label]) => {
+  const item = button('changes-scope', label, () => { uncommittedShown = uncommitted; renderHistory(); });
+  return { item, uncommitted, label };
+});
+const changesSwitch = node('div', 'changes-switch');
+changesSwitch.setAttribute('role', 'group');
+changesSwitch.setAttribute('aria-label', '변경 범위');
+changesSwitch.append(...changeScopes.map(scope => scope.item));
+$('studio-changes-detail').before(changesSwitch);
+
+function renderChangesSwitch(run) {
+  changesSwitch.hidden = !run || !gitInfo?.isGit;
+  for (const { item, uncommitted, label } of changeScopes) {
+    item.setAttribute('aria-pressed', String(uncommittedShown === uncommitted));
+    statusText(item, uncommitted ? `${label} ${gitInfo?.changedCount || 0}` : label);
+  }
+}
+
+function renderUncommitted(els) {
+  const files = gitInfo.files || [];
+  const rest = (gitInfo.changedCount || 0) - files.length;
+  els.changesSection.hidden = false;
+  renderChangeList(els, {
+    run: null, files,
+    detail: files.length ? '마지막 커밋과 지금 파일을 비교합니다. 다른 실행이나 직접 고친 변경도 들어 있습니다.' + (rest > 0 ? ` 그 밖의 파일 ${rest}개는 목록에 없습니다.` : '')
+      : '커밋하지 않은 변경이 없습니다.',
+    actions: status => (files.length ? [changeButton(RUN_ACTIONS.commit.label, () => openCommit(null), status)] : []),
+  });
+}
+
+function showUncommitted(path) {
+  selectedRunId = '';
+  uncommittedShown = true;
+  setInspectorOpen(true);
+  setStudioTab('history');
+  renderHistory();
+  if (path) loadFileDiff(null, path, $('studio-diff-viewer'), $('studio-changes-list'));
+}
+
 function renderStudioRunDetail() {
   const detail = $('studio-run-detail');
-  const section = $('history-section');
   const run = selectedRunId ? byId(room?.history || [], selectedRunId) : null;
-  detail.hidden = !run;
-  if (section) section.hidden = Boolean(run);
-  if (!run) return;
-  renderRunMeta($('studio-run-meta'), run);
-  setRequestText($('studio-run-request'), $('studio-run-request-toggle'), run.request || '');
-  renderRunDetailBlock(run, {
-    tasksEl: $('studio-run-tasks'),
+  const uncommitted = uncommittedShown && Boolean(gitInfo?.isGit);
+  detail.hidden = !run && !uncommitted;
+  $('history-section').hidden = !detail.hidden;
+  if (detail.hidden) return;
+  // 고른 실행이 없으면 실행 정보 자리를 비우고 변경 목록만 보입니다.
+  detail.classList.toggle('is-uncommitted', !run);
+  statusText($('studio-run-title'), run ? '실행 상세' : '커밋하지 않은 변경');
+  const els = {
     changesSection: $('studio-run-changes'),
     detailEl: $('studio-changes-detail'),
     listEl: $('studio-changes-list'),
     viewerEl: $('studio-diff-viewer'),
-    isModal: false,
-  });
+  };
+  renderChangesSwitch(run);
+  if (run) {
+    renderRunMeta($('studio-run-meta'), run);
+    setRequestText($('studio-run-request'), $('studio-run-request-toggle'), run.request || '');
+    renderReviewProgress($('studio-run-review'), run);
+    renderRunTasks(run, $('studio-run-tasks'), false);
+  }
+  if (uncommitted) renderUncommitted(els);
+  else renderRunChanges(run, els);
 }
 
 function renderHistory() {
@@ -4247,16 +4419,13 @@ function renderHistory() {
   $('history-empty').hidden = history.length > 0;
   if (selectedRunId && !byId(history, selectedRunId)) selectedRunId = '';
   const list = $('history');
-  const signature = JSON.stringify([selectedRunId, history.map(run => [run.id, runStateKey(run)])]);
+  const uncommitted = gitInfo?.changedCount || 0;
+  const signature = JSON.stringify([selectedRunId, uncommitted, history.map(run => [run.id, runStateKey(run)])]);
   if (signature !== list.dataset.signature) {
     list.dataset.signature = signature;
-    list.replaceChildren(...history.toReversed().map(run => {
+    const rows = history.toReversed().map(run => {
       const item = node('li');
-      const row = button('history-card' + (selectedRunId === run.id ? ' is-selected' : ''), undefined, () => {
-        selectedRunId = run.id;
-        renderHistory();
-        $('studio-pane-history').scrollTop = 0;
-      });
+      const row = button('history-card' + (selectedRunId === run.id ? ' is-selected' : ''), undefined, () => openRunRecord(run));
       const line = node('span', 'history-main');
       const status = node('span', 'history-status');
       status.append(createStateMark(runStateKey(run), { size: 13 }));
@@ -4265,7 +4434,15 @@ function renderHistory() {
       row.append(line, node('span', 'history-meta', [runDate(run.startedAt), changes].filter(Boolean).join(' · ')));
       item.append(row);
       return item;
-    }));
+    });
+    if (uncommitted) {
+      const row = button('history-card', undefined, () => showUncommitted());
+      row.append(node('strong', 'history-request', '커밋하지 않은 변경'), node('span', 'history-meta', `파일 ${uncommitted}개`));
+      const item = node('li');
+      item.append(row);
+      rows.unshift(item);
+    }
+    list.replaceChildren(...rows);
   }
   renderStudioRunDetail();
   renderRoomDiffRail();
@@ -4282,12 +4459,7 @@ function renderRoomDiffRail() {
     changeLabel,
     onSelectEntry: entry => {
       if (!entry) return;
-      if (entry.hasDiff && entry.run) {
-        selectedRunId = entry.run.id;
-        setInspectorOpen(true);
-        setStudioTab('history');
-        renderHistory();
-      }
+      if (entry.hasDiff && entry.run) openRunRecord(entry.run);
       const targetMsg = entry.msgId
         ? $('messages')?.querySelector(`[data-msg-id="${CSS.escape(entry.msgId)}"]`)
         : entry.runId
@@ -4297,27 +4469,14 @@ function renderRoomDiffRail() {
     },
     onSelectRun: targetRun => {
       if (!targetRun) return;
-      selectedRunId = targetRun.id;
-      setInspectorOpen(true);
-      setStudioTab('history');
-      renderHistory();
+      openRunRecord(targetRun);
       const targetMsg = $('messages')?.querySelector(`[data-run-id="${CSS.escape(targetRun.id)}"]`);
       targetMsg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     },
     onSelectFile: (targetRun, filePath) => {
-      if (!targetRun) return;
-      selectedRunId = targetRun.id;
-      setInspectorOpen(true);
-      setStudioTab('history');
-      renderHistory();
-      if (filePath) {
-        loadFileDiff(targetRun, filePath, $('studio-diff-viewer'), $('studio-changes-list'));
-      }
+      if (targetRun) showRunChanges(targetRun, filePath);
     },
-    onOpenWorkingTree: () => {
-      setInspectorOpen(true);
-      setStudioTab('code');
-    },
+    onOpenWorkingTree: path => showUncommitted(path),
   });
 }
 
@@ -4339,14 +4498,9 @@ function showRun(run) {
   selectedRunId = run.id;
   renderRunMeta($('run-dialog-meta'), run);
   setRequestText($('run-request'), $('run-request-toggle'), run.request || '');
-  renderRunDetailBlock(run, {
-    tasksEl: $('run-tasks'),
-    changesSection: $('run-changes'),
-    detailEl: $('changes-detail'),
-    listEl: $('changes-list'),
-    viewerEl: $('run-diff-viewer'),
-    isModal: true,
-  });
+  renderReviewProgress($('run-review'), run);
+  renderRunTasks(run, $('run-tasks'), true);
+  renderRunChanges(run, { changesSection: $('run-changes'), detailEl: $('changes-detail'), listEl: $('changes-list'), viewerEl: $('run-diff-viewer') });
   openModal($('run-dialog'));
 }
 
@@ -4786,7 +4940,8 @@ function connectRoom(id) {
     const prevStatus = room?.run?.status;
     const prevAwait = Boolean(room?.run?.awaitingReply);
     const prevPerms = room?.run?.mcpPermissions?.length || 0;
-    const wasRunning = Boolean(room?.run);
+    const active = ['running', 'stopping'];
+    const ended = active.includes(prevStatus) && !active.includes(nextRoom.run?.status);
     maybeNotify(room, nextRoom, notifyEnabled, {
       onToast: toast => {
         ringBellButton($('toggle-notify'));
@@ -4816,7 +4971,7 @@ function connectRoom(id) {
     if (['running', 'stopping'].includes(prevStatus) && nextRoom.run?.status === 'done' && !nextRoom.demo && nextRoom.workspace) {
       previewUi?.reloadIfInteractive();
     }
-    if (wasRunning && !room.run) {
+    if (ended) {
       fetchReputation();
       if (!room.demo && room.workspace) fetchGitInfo(room.id);
     }
@@ -4899,15 +5054,12 @@ async function fetchGitInfo(id) {
     render();
     return;
   }
-  try {
-    const info = await api(route(id) + '/git-info');
-    if (room?.id === id) {
-      gitInfo = info;
-      render();
-    }
-  } catch {
-    if (room?.id === id) gitInfo = null;
-  }
+  // 한 번 실패하면 다시 읽고, 그래도 안 되면 마지막으로 읽은 상태를 그대로 둡니다.
+  const read = () => api(route(id) + '/git-info');
+  const info = await read().catch(read).catch(() => null);
+  if (!info || room?.id !== id) return;
+  gitInfo = info;
+  render();
 }
 
 async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = false } = {}) {
@@ -4937,7 +5089,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       taskFilter = 'all';
       splitTaskId = '';
       selectedRunId = '';
-      selectedDiffPath = '';
+      uncommittedShown = false;
       composerExtras.resetRoom();
       gitInfo = null;
       $('worktree-select').dataset.signature = '';
@@ -5925,7 +6077,7 @@ const gitQuickbarUi = createGitQuickbarController({
   $, node, button, svgIcon, api, route,
   getRoom: () => room,
   getGitInfo: () => gitInfo,
-  onOpenChanges: () => { setInspectorOpen(true); setStudioTab('history'); },
+  onOpenChanges: () => showUncommitted(),
   onOpenGitPanel: () => { setInspectorOpen(true); setStudioTab('code'); },
   onOpenTerminal: () => terminalUi?.open?.(),
   onStartReview: () => prefillCommand('review'),
@@ -6163,6 +6315,7 @@ $('split-task-back').onclick = () => {
 };
 $('studio-run-back').onclick = () => {
   selectedRunId = '';
+  uncommittedShown = false;
   renderHistory();
 };
 $('split-task-popout').onclick = event => showTask(splitTaskId, event.currentTarget);

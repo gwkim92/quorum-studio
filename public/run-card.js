@@ -42,7 +42,7 @@ function legacyFiles(changes) {
 function legacyOutcome(run, reported) {
   const cause = runStateKey(run) === 'done' ? null : legacyCause(run);
   const hint = cause === 'unknown' || run.reviewStop ? run.failure?.hint : '';
-  return { cause, code: run.error || null, detail: reported || hint || null, files: legacyFiles(run.changes) };
+  return { cause, code: run.error || null, detail: reported || hint || null, files: run.error === 'RESTORED' ? null : legacyFiles(run.changes) };
 }
 
 // 실패하거나 보류된 답변 하나의 상태와 까닭입니다. 본문(받은 내용)과 오류 문구도 나눠 돌려줍니다. 문제가 없으면 null입니다.
@@ -80,17 +80,14 @@ export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allo
 // 카드에 적을 내용
 
 const fileLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈', M: '변경' };
-const titles = {
-  accepted: '확인하지 못한 항목을 남기고 완료했습니다',
-  reverted: '이 실행이 바꾼 파일을 되돌렸습니다',
-};
+const titles = { reverted: '이 실행이 바꾼 파일을 되돌렸습니다' };
 // 상태 말만으로 충분하거나 질문·계획·승인처럼 따로 그리는 상태입니다.
 const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', 'reply', 'plan', 'answered']);
 
-function filesView(files) {
+function filesView(files, state) {
   if (!files?.count) return null;
   return {
-    count: files.count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
+    title: (state === 'reverted' ? '되돌리지 않은 파일 ' : '파일 ') + files.count + '개', count: files.count, added: files.added ?? null, removed: files.removed ?? null, hidden: files.hidden || 0,
     list: (files.list || []).map(file => ({ path: file.path, label: file.label || fileLabels[file.status] || fileLabels.M, added: file.added ?? null, removed: file.removed ?? null })),
   };
 }
@@ -109,34 +106,51 @@ export function resetText(resetAt, autoResume, now = new Date()) {
   return `${time}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
 }
 
+// 일을 다시 시작하지 않는 동작입니다. 지난 실행의 카드에는 이것만 둡니다.
+const settled = new Set(['view_changes', 'commit', 'undo', 'redo']);
+
+// 지금 할 수 있는 동작을 고릅니다. 되돌린 파일이 있으면 언제든 다시 가져올 수 있습니다.
+function offered(run, { current, actions, committable }) {
+  const given = run.outcome ? run.outcome.actions || [] : actions || (run.changes?.files?.length ? [{ id: 'view_changes' }] : []);
+  const list = given.filter(({ id }) => (current || settled.has(id)) && (id !== 'commit' || committable));
+  return run.undo?.undone && !list.some(({ id }) => id === 'redo') ? [...list, { id: 'redo' }] : list;
+}
+
 // 모르는 동작(더 새로운 호스트)과 넘겨받을 에이전트가 없는 동작은 그리지 않습니다.
 function actionList(actions, agents) {
-  return (actions || []).map(action => ({ ...RUN_ACTIONS[action.id], ...action }))
+  return actions.map(action => ({ ...RUN_ACTIONS[action.id], ...action }))
     .filter(({ id, label }) => label && (id !== 'switch_agent' || agents.length))
     .map(({ id, label, primary = false, confirm = false }) => ({ id, label, primary, confirm }));
 }
 
-// run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작,
+// 되돌리기와 관련해 버튼만으로 알 수 없는 것을 적습니다.
+function undoNotes(run, state, files, current) {
+  if (state === 'reverted') return [];
+  if (run.undo?.undone) return [`파일 ${run.undo.undone}개를 되돌렸습니다.`];
+  return current && run.outcome && files && !run.undo && !run.checkpoint ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
+}
+
+// run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, agents = [], busy = false, autoResume = false, reported = '' } = {}) {
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, autoResume = false, reported = '' } = {}) {
   const state = runStateKey(run);
   if (cardless.has(state)) return null;
   const outcome = run.outcome || legacyOutcome(run, reported);
-  const files = filesView(outcome.files);
-  const facts = Boolean(files || outcome.commits?.length);
+  const files = filesView(outcome.files, state);
+  const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
   if (state === 'done' && !facts) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
   const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
-  const list = actionList(current ? (run.outcome ? outcome.actions : actions) : files && [{ id: 'view_changes' }], agents);
+  const list = actionList(offered(run, { current, actions, committable }), agents);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
     detail: open.length || outcome.detail === title ? '' : outcome.detail || '',
     next: current && !primary ? cause?.next || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '',
-    open, files, checks: outcome.checks ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
+    open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
-    notes: [resetText(outcome.resetAt, autoResume), ...(outcome.notes || [])].filter(Boolean),
+    notes: [resetText(outcome.resetAt, autoResume), ...(outcome.notes || []), ...undoNotes(run, state, files, current)].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
   };
@@ -199,7 +213,7 @@ export function createRunCards({ node, button, act }) {
     const { files } = model;
     if (!files) return null;
     const summary = node('summary', 'run-card-files-summary disclosure');
-    summary.append(node('span', '', `파일 ${files.count}개`), ...counts(files));
+    summary.append(node('span', '', files.title), ...counts(files));
     const details = disclosure(model, 'files', 'run-card-files', summary);
     const list = node('ul', 'run-card-file-list');
     for (const file of files.list) {

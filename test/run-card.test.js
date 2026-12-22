@@ -80,6 +80,34 @@ test('지난 실행의 카드는 테두리와 이어가기 버튼 없이 변경 
   assert.deepEqual(model.actions.map(action => action.id), ['view_changes']);
 });
 
+const labels = model => model.actions.map(action => action.label);
+
+// FLOW-12, FLOW-13: 되돌리기는 되돌릴 수 있어야 하고, 지난 실행에서도 남은 것만 권합니다.
+test('되돌린 파일이 있으면 되돌리기 취소를 두고, 지난 실행에는 일을 다시 시작하는 버튼을 두지 않는다', () => {
+  const done = outcome({ files, actions: [{ id: 'view_changes' }, { id: 'commit' }, { id: 'undo' }] });
+  const partly = runCard(run({ outcome: done, undo: { files: 1, maybeMine: 0, undone: 1, partial: false } }), { current: true });
+  assert.deepEqual(labels(partly), ['변경 보기', '커밋', '되돌리기', '되돌리기 취소']);
+  assert.ok(partly.notes.includes('파일 1개를 되돌렸습니다.'));
+  assert.deepEqual(labels(runCard(run({ outcome: done, undo: { files: 2, undone: 0 } }), { current: true, committable: false })), ['변경 보기', '되돌리기'], '이미 커밋했으면 커밋을 권하지 않는다');
+  const past = outcome({ state: 'needs_fix', cause: 'defect', files, actions: [{ id: 'fix_findings', primary: true }, { id: 'view_changes' }, { id: 'undo' }] });
+  assert.deepEqual(labels(runCard(run({ outcome: past }), { current: false })), ['변경 보기', '되돌리기']);
+});
+
+test('모두 되돌린 실행은 되돌리기 취소만 권하고, 사라진 결과의 검사와 파일을 내세우지 않는다', () => {
+  const reverted = outcome({ state: 'reverted', checks: unverified.checks, files: { ...files, count: 1 } });
+  const model = runCard(run({ status: 'stopped', outcome: reverted, undo: { files: 1, maybeMine: 1, undone: 2 } }), { current: true });
+  assert.deepEqual(labels(model), ['되돌리기 취소']);
+  assert.equal(model.checks, null);
+  assert.equal(model.files.title, '되돌리지 않은 파일 1개');
+  assert.equal(runCard({ id: 'old', status: 'stopped', error: 'RESTORED', changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true }).files, null, '예전 호스트의 목록은 모두 되돌린 것이다');
+});
+
+test('바꾸기 전 내용이 저장되지 않았으면 되돌릴 수 없다고 카드에 적는다', () => {
+  const made = outcome({ files, actions: [{ id: 'view_changes' }] });
+  assert.ok(runCard(run({ outcome: made }), { current: true }).notes.some(text => /되돌릴 수 없습니다/u.test(text)));
+  assert.deepEqual(runCard(run({ outcome: made, checkpoint: { id: 'c' } }), { current: true }).notes, []);
+});
+
 test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
   const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: '2026-12-23T05:30:00Z', actions }) }), { current: true, agents: ['codex'], autoResume: true });
   assert.equal(quota([]).next, RUN_CAUSES.quota.next);

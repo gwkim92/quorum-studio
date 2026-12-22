@@ -19,8 +19,8 @@ function popoutIcon() {
   return svg;
 }
 
-// 화면에 보일 Diff 줄입니다(D1). 파일마다 첫 @@ 앞의 머리 줄(diff --git, index, ---, +++, mode 등)은
-// 사람이 읽을 내용이 아니라서 빼고, 더한 줄·뺀 줄 수도 그 밖에서만 셉니다. Diff 복사·되돌리기는 원문(result.content)을 그대로 씁니다.
+// 화면에 보일 변경 내용 줄입니다(D1). 파일마다 첫 @@ 앞의 머리 줄(diff --git, index, ---, +++, mode 등)은
+// 사람이 읽을 내용이 아니라서 빼고, 더한 줄·뺀 줄 수도 그 밖에서만 셉니다. 복사와 되돌리기는 원문(result.content)을 그대로 씁니다.
 export function diffDisplayLines(content) {
   const lines = [];
   let added = 0;
@@ -95,12 +95,12 @@ export function changeLabel(file) {
   return '변경';
 }
 
-// 실행 상세의 하위 작업 한 줄 요약(C)입니다. 작업마다 상태 이름을 받아 '하위 작업 N개 · 완료 N · 확인 필요 N'으로 셉니다.
+// 실행 상세의 작업 한 줄 요약(C)입니다. 작업마다 상태 이름을 받아 '작업 N개 · 완료 N · 보류 N'으로 셉니다.
 // 상태는 처음 나온 순서대로 적습니다.
 export function runTasksSummaryText(labels) {
   const counts = new Map();
   for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
-  return ['하위 작업 ' + labels.length + '개', ...[...counts].map(([label, count]) => label + ' ' + count)].join(' · ');
+  return ['작업 ' + labels.length + '개', ...[...counts].map(([label, count]) => label + ' ' + count)].join(' · ');
 }
 
 // 파일 경로 표시(D1): [폴더/][이름][.확장자]를 한 줄에 두고, 모자라면 이름을 둘째 줄로 내립니다(두 줄 이내).
@@ -135,7 +135,71 @@ function watchOverflow(scroller, frame) {
   requestAnimationFrame(update);
 }
 
-export function renderDiff(container, result, { onRestore, onExpand, comments = [], onAddComment, onRemoveComment } = {}) {
+const noDiffTexts = {
+  denied: '비밀 정보가 들어 있을 수 있는 파일이라 내용을 보이지 않습니다.',
+  binary: '글자 파일이 아니라서 변경 내용을 보일 수 없습니다.',
+  empty: '마지막 커밋과 다른 점이 없습니다. 이미 커밋했거나 되돌린 파일일 수 있습니다.',
+  missing: '비교할 원본이 더는 없습니다. 커밋했다면 Git 기록에서 볼 수 있습니다.',
+  unavailable: '변경 내용을 불러오지 못했습니다.',
+};
+
+function copyButton(result) {
+  const item = el('button', 'quiet-button diff-copy', '복사');
+  item.type = 'button';
+  item.title = '변경 내용을 그대로 복사합니다';
+  let timer;
+  item.addEventListener('click', async () => {
+    if (!await copyDiff(result)) return;
+    item.textContent = '복사됨 ✓';
+    item.classList.add('copied');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      item.textContent = '복사';
+      item.classList.remove('copied');
+    }, 1500);
+  });
+  return item;
+}
+
+// 화면 줄이 아니라 원문을 그대로 복사합니다.
+async function copyDiff(result) {
+  try {
+    await navigator.clipboard.writeText(result.content || '');
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = result.content || '';
+    area.setAttribute('readonly', '');
+    area.className = 'sr-only';
+    document.body.append(area);
+    area.select();
+    try { return document.execCommand('copy'); } catch { return false; } finally { area.remove(); }
+  }
+}
+
+function expandButton(open) {
+  const item = el('button', 'quiet-button has-icon diff-expand');
+  item.type = 'button';
+  item.title = '실행 기록 창에서 넓게 봅니다';
+  item.append(el('span', '', '크게 보기'), popoutIcon());
+  item.addEventListener('click', open);
+  return item;
+}
+
+// restore: { label, title, undo }. undo가 참이면 파일을 되돌리는 동작이라 위험 색을 씁니다. 실패하면 까닭을 버튼 아래에 적습니다.
+function restoreButton({ label, title, undo }, press, alert) {
+  const item = el('button', undo ? 'diff-restore-btn' : 'quiet-button diff-redo-btn', label);
+  item.type = 'button';
+  if (title) item.title = title;
+  item.addEventListener('click', async () => {
+    item.disabled = true;
+    alert.textContent = '';
+    try { await press(); } catch (error) { alert.textContent = error.message; } finally { item.disabled = false; }
+  });
+  return item;
+}
+
+export function renderDiff(container, result, { onRestore, restore, note = '', onExpand, comments = [], onAddComment, onRemoveComment } = {}) {
   if (!container) return;
   if (!result) {
     container.replaceChildren();
@@ -145,76 +209,28 @@ export function renderDiff(container, result, { onRestore, onExpand, comments = 
   const head = el('div', 'diff-header');
   const titleWrap = el('div', 'diff-title-wrap');
   titleWrap.append(pathNode(result.path || '파일', 'diff-path'));
-
-  const kindMessages = {
-    denied: '보안 정책에 따라 .env 계열 파일의 Diff는 표시하지 않습니다.',
-    binary: '바이너리 파일은 텍스트 Diff를 표시할 수 없습니다.',
-    empty: '현재 HEAD 기준으로 표시할 텍스트 변경 사항이 없습니다.',
-    unavailable: 'Git 변경 내용을 불러올 수 없습니다.',
-  };
-
-  if (kindMessages[result.kind]) {
-    head.append(titleWrap);
-    container.replaceChildren(head, el('p', 'diff-empty field-hint', kindMessages[result.kind]));
+  const right = el('div', 'diff-header-actions');
+  const alert = el('p', 'form-error diff-error');
+  alert.setAttribute('role', 'alert');
+  const noDiff = noDiffTexts[result.kind];
+  const { lines, added, removed } = noDiff ? { lines: [] } : diffDisplayLines(result.content);
+  if (!noDiff) {
+    const stats = el('div', 'diff-stats');
+    if (result.kind === 'new') stats.append(el('span', 'diff-badge is-new', '새 파일'));
+    stats.append(el('span', 'diff-stat is-add', '+' + added), el('span', 'diff-stat is-del', '-' + removed));
+    right.append(stats, copyButton(result));
+    if (typeof onExpand === 'function') right.append(expandButton(() => onExpand(result.path)));
+  }
+  if (restore && typeof onRestore === 'function') right.append(restoreButton(restore, () => onRestore(result.path), alert));
+  head.append(titleWrap, right);
+  const top = [head, alert, ...(note ? [el('p', 'field-hint diff-note', note)] : [])];
+  if (noDiff) {
+    container.replaceChildren(...top, el('p', 'diff-empty field-hint', result.message || noDiff));
     return;
   }
 
-  const { lines, added, removed } = diffDisplayLines(result.content);
-
-  const stats = el('div', 'diff-stats');
-  if (result.kind === 'new') stats.append(el('span', 'diff-badge is-new', '새 파일'));
-  stats.append(el('span', 'diff-stat is-add', '+' + added), el('span', 'diff-stat is-del', '-' + removed));
-
-  // Diff 도구 줄의 버튼은 모두 조용한 버튼 한 단계입니다(5C). 되돌리기는 위험 동작이라 색만 다르고 높이는 같습니다.
-  const copyBtn = el('button', 'quiet-button diff-copy', 'Diff 복사');
-  copyBtn.type = 'button';
-  let timer;
-  copyBtn.addEventListener('click', async () => {
-    let ok = false;
-    try {
-      await navigator.clipboard.writeText(result.content || '');
-      ok = true;
-    } catch {
-      const area = document.createElement('textarea');
-      area.value = result.content || '';
-      area.setAttribute('readonly', '');
-      area.className = 'sr-only';
-      document.body.append(area);
-      area.select();
-      try { ok = document.execCommand('copy'); } catch {}
-      area.remove();
-    }
-    if (!ok) return;
-    copyBtn.textContent = '복사됨 ✓';
-    copyBtn.classList.add('copied');
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      copyBtn.textContent = 'Diff 복사';
-      copyBtn.classList.remove('copied');
-    }, 1500);
-  });
-
-  const right = el('div', 'diff-header-actions');
-  right.append(stats, copyBtn);
-  if (typeof onExpand === 'function') {
-    const expandBtn = el('button', 'quiet-button has-icon diff-expand');
-    expandBtn.type = 'button';
-    expandBtn.title = '실행 기록 창에서 이 Diff를 넓게 봅니다';
-    expandBtn.append(el('span', '', '크게 보기'), popoutIcon());
-    expandBtn.addEventListener('click', () => onExpand(result.path));
-    right.append(expandBtn);
-  }
-  if (result.kind === 'diff' && typeof onRestore === 'function') {
-    const restoreBtn = el('button', 'diff-restore-btn', '되돌리기');
-    restoreBtn.type = 'button';
-    restoreBtn.title = '이 파일의 변경 사항을 HEAD 상태로 되돌립니다';
-    restoreBtn.addEventListener('click', () => onRestore(result.path));
-    right.append(restoreBtn);
-  }
-  head.append(titleWrap, right);
-
   // 줄마다 [옛 번호][새 번호][+/- 기호][내용] 칸입니다(5C). 번호 칸 폭은 가장 큰 번호의 자릿수(2~6)에 맞춥니다.
-  // 번호·기호 칸은 선택·복사되지 않고(styles.css), Diff 복사는 위처럼 원문(result.content)을 그대로 넘깁니다.
+  // 번호·기호 칸은 선택·복사되지 않습니다(styles.css).
   const numbered = numberDiffLines(lines);
   const widest = Math.max(0, ...numbered.map(line => Math.max(line.oldNo || 0, line.newNo || 0)));
   const body = el('div', 'diff-lines digits-' + Math.min(6, Math.max(2, String(widest).length)));
@@ -231,7 +247,7 @@ export function renderDiff(container, result, { onRestore, onExpand, comments = 
     const input = el('input', 'diff-comment-input');
     input.type = 'text';
     input.maxLength = 400;
-    input.placeholder = `${lineNo || ''}행 리뷰 코멘트를 입력하세요…`;
+    input.placeholder = `${lineNo || ''}행에 남길 의견을 적으세요`;
     input.required = true;
     const submit = el('button', 'primary diff-comment-submit', '추가');
     submit.type = 'submit';
@@ -278,8 +294,8 @@ export function renderDiff(container, result, { onRestore, onExpand, comments = 
     if (typeof onAddComment === 'function' && lineNo && ['is-add', 'is-del', 'is-ctx'].includes(kind)) {
       const addBtn = el('button', 'diff-comment-trigger', '+');
       addBtn.type = 'button';
-      addBtn.title = `${lineNo}행에 리뷰 코멘트 달기`;
-      addBtn.setAttribute('aria-label', `${lineNo}행에 리뷰 코멘트 달기`);
+      addBtn.title = `${lineNo}행에 의견 남기기`;
+      addBtn.setAttribute('aria-label', `${lineNo}행에 의견 남기기`);
       addBtn.addEventListener('click', () => openInlineForm(row, { lineNo, kind, code: content }));
       row.append(addBtn);
     }
@@ -290,7 +306,7 @@ export function renderDiff(container, result, { onRestore, onExpand, comments = 
       for (const comment of matched) {
         const card = el('div', 'diff-inline-comment');
         card.append(
-          el('span', 'diff-inline-comment-loc', `${comment.lineNo}행 리뷰`),
+          el('span', 'diff-inline-comment-loc', `${comment.lineNo}행 의견`),
           el('span', 'diff-inline-comment-note', comment.note),
         );
         if (typeof onRemoveComment === 'function') {
@@ -308,9 +324,6 @@ export function renderDiff(container, result, { onRestore, onExpand, comments = 
   frame.append(body);
   watchOverflow(body, frame);
 
-  const children = [head, frame];
-  if (result.truncated) {
-    children.push(el('p', 'field-hint diff-truncated', '파일이 커서 일부 내용만 표시했습니다.'));
-  }
-  container.replaceChildren(...children);
+  container.replaceChildren(...top, frame,
+    ...(result.truncated ? [el('p', 'field-hint diff-truncated', '파일이 커서 앞부분만 보입니다.')] : []));
 }

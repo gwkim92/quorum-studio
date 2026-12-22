@@ -9,7 +9,8 @@ function matches(element, selector) {
     if (part[0] === '#') return element.id === part.slice(1);
     if (part[0] !== '[') return element.tagName === part.toUpperCase();
     const [, name, value] = /^\[([\w-]+)(?:="?([^"\]]*)"?)?\]$/u.exec(part);
-    return value === undefined ? element.hasAttribute(name) : element.getAttribute(name) === value;
+    const current = element.getAttribute(name) ?? (typeof element[name] === 'string' ? element[name] : null);
+    return value === undefined ? current !== null : current === value;
   });
 }
 
@@ -102,6 +103,7 @@ export class MiniElement {
     for (const listener of this.listeners[type] || []) await listener(full);
   }
   async click() { if (!this.disabled) await this.dispatch('click'); }
+  close() { this.open = false; return this.dispatch('close'); }
   focus() { globalThis.document && (globalThis.document.activeElement = this); }
 }
 
