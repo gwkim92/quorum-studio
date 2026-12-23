@@ -1,11 +1,13 @@
 //! How the output of a failed project check ends. Whoever repairs it has to
 //! know what failed, and may have no right to run the check. Only that agent
 //! gets it: no screen and no other device does.
-use super::{Value, outcome};
+use super::Value;
+use crate::source;
 
 // Runners print the failures and their totals at the end.
 const LAST: usize = 4000;
 const LOOK: usize = 64 * 1024;
+const ABOVE: usize = 16 * 1024;
 
 /// The ends of both streams. One that was cut has none.
 pub(super) fn ending(out: Option<&[u8]>, err: Option<&[u8]>) -> Option<String> {
@@ -18,15 +20,32 @@ pub(super) fn ending(out: Option<&[u8]>, err: Option<&[u8]>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Plain lines without colors, and without what could be a key or password.
+/// Plain lines, without the values of keys and passwords. The line with a
+/// password can also name what failed, so the rest of it stays.
 fn readable(bytes: &[u8]) -> String {
-    let from = bytes.len().saturating_sub(LOOK);
-    let text = String::from_utf8_lossy(&bytes[from..]).replace("\r\n", "\n");
-    let text = match from {
-        0 => &text,
-        // The first line has lost its start.
-        _ => text.split_once('\n').map_or("", |(_, whole)| whole),
-    };
+    let start = bytes.len().saturating_sub(LOOK);
+    let end = whole_lines(bytes, start);
+    // They only tell what the next lines belong to, such as a private key.
+    let above = &bytes[whole_lines(bytes, start.saturating_sub(ABOVE)).min(end)..end];
+    let [above, text] = [above, &bytes[end..]].map(plain);
+    let shown = source::hide_values(&format!("{above}{text}"));
+    let lines = shown.lines().skip(above.matches('\n').count());
+    let lines: Vec<_> = lines.map(str::trim_end).collect();
+    lines.join("\n").trim().to_owned()
+}
+
+/// Where the first whole line begins. The one before it has lost its start.
+fn whole_lines(bytes: &[u8], from: usize) -> usize {
+    let line = || bytes[from..].iter().position(|c| *c == b'\n');
+    match from {
+        0 => 0,
+        _ => line().map_or(bytes.len(), |at| from + at + 1),
+    }
+}
+
+/// The text without colors
+fn plain(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -40,17 +59,7 @@ fn readable(bytes: &[u8]) -> String {
             c => plain.push(c),
         }
     }
-    let mut inside_key = false;
-    let lines: Vec<_> = plain
-        .lines()
-        .map(|line| {
-            let hide = inside_key || outcome::sensitive(line);
-            let begins = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
-            inside_key = (inside_key || begins) && !line.contains("-----END");
-            if hide { "[redacted]" } else { line.trim_end() }
-        })
-        .collect();
-    lines.join("\n").trim().to_owned()
+    plain
 }
 
 /// Whole lines from the end of a text.
@@ -117,11 +126,61 @@ mod tests {
             "9z".repeat(8)
         );
         let end = ending(Some(text.as_bytes()), None).unwrap();
-        let hidden = "[redacted]\n".repeat(5);
-        assert_eq!(end, format!("시작\n{hidden}끝"));
+        let hidden = "[redacted]\n".repeat(3);
+        assert_eq!(
+            end,
+            format!("시작\n{hidden}token=[redacted]\nurl [redacted]\n끝")
+        );
         // Nor does the part of a line that was too long to look at.
         let long = format!("token={}", "9z".repeat(LOOK));
         assert_eq!(ending(Some(long.as_bytes()), None), None);
+    }
+
+    #[test]
+    fn a_failure_stays_readable_when_it_talks_about_a_secret() {
+        let out = "not ok 3 - password is required\n\
+            \x20 error: \"expected token ')'\"\n\
+            \x20 + { \"password\": \"x\", 'token': 'y1', \"n\": 1 }\n\
+            \x20 - \"{\\\"secret\\\":\\\"x\\\"}\"\n\
+            # DB_PASSWD=x PGPASSWORD x\n";
+        let shown = "not ok 3 - password is required\n\
+            \x20 error: \"expected token ')'\"\n\
+            \x20 + { \"password\": \"[redacted]\", 'token': '[redacted]', \"n\": 1 }\n\
+            \x20 - \"{\\\"secret\\\":\\\"[redacted]\\\"}\"\n\
+            # DB_PASSWD=[redacted] PGPASSWORD [redacted]";
+        assert_eq!(ending(Some(out.as_bytes()), None).unwrap(), shown);
+    }
+
+    #[test]
+    fn nothing_of_a_secret_is_left_where_the_output_was_cut() {
+        const SECRET: &str = "Kx7Pq2Lm9Rt4Vw8Zs3Nd6Fg1Hj5Bc0Ty";
+        let part = |at: usize| &SECRET[at..at + 6];
+        let base64 = format!("{SECRET}{SECRET}\n").repeat(24);
+        let forms = [
+            format!("not ok 1 - login password={SECRET} user=app\n"),
+            format!("{{\n  \"password\":\n    \"{SECRET}\"\n}}\n"),
+            format!("token: |\n  {SECRET}\n  {SECRET}\nuser: app\n"),
+            format!("-----BEGIN PRIVATE KEY-----\n{base64}-----END PRIVATE KEY-----\n"),
+        ];
+        // Colors take room in the output and none in what is shown of it.
+        let colors = "\u{1b}[0m".repeat(200) + "\n";
+        for (border, line) in [(LAST, "ok 1\n"), (LOOK, colors.as_str())] {
+            for form in &forms {
+                // It begins in each part of the text and behind it.
+                for from in (0..=form.len()).step_by(form.len() / 25 + 1) {
+                    let behind = border - (form.len() - from);
+                    let after = line.repeat(behind / line.len() + 1);
+                    let after = &after[after.len() - behind..];
+                    let before = "ok 1\n".repeat(300);
+                    let out = format!("{before}{form}{after}");
+                    let end = ending(Some(out.as_bytes()), None).unwrap_or_default();
+                    let left = (0..SECRET.len() - 5)
+                        .map(part)
+                        .find(|part| end.contains(part));
+                    assert_eq!(left, None, "{border} {from} {form}");
+                }
+            }
+        }
     }
 
     #[test]

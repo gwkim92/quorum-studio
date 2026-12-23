@@ -81,7 +81,8 @@ pub(super) fn values(text: &str, word: &Range<usize>) -> Vec<Range<usize>> {
         return Vec::new();
     };
     rest.skip(BLANKS);
-    let below = rest.next_line();
+    // `NAME=` has no value. The next line is another setting.
+    let below = sign != Sign::Joined && rest.next_line();
     if matches!(sign, Sign::Listed | Sign::Told) && rest.key_of_value() {
         sign = Sign::Assigned;
     } else if sign == Sign::Told {

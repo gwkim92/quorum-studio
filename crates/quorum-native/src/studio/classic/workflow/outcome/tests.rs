@@ -376,7 +376,7 @@ fn a_stored_proof_wins_over_the_derived_result() {
 #[test]
 fn text_of_an_agent_is_one_short_line_without_credentials() {
     let secret = format!("키는 sk-{} 입니다", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6");
-    assert_eq!(line(&secret, 160), None);
+    assert_eq!(line(&secret, 160).unwrap(), "키는 ••• 입니다");
     assert_eq!(
         line(" 첫 줄\n\u{7}둘째  줄 ", 160).unwrap(),
         "첫 줄 둘째 줄"
@@ -388,12 +388,42 @@ fn text_of_an_agent_is_one_short_line_without_credentials() {
         .map(|i| json!({"id":format!("x{i}"),"status":"not_run","evidence":format!("{i}{}", "가".repeat(999))}))
         .collect();
     let first = outcome(&room)["outcome"].take();
-    assert_eq!(first["open"][0]["evidence"], "");
+    assert_eq!(first["open"][0]["evidence"], "키는 ••• 입니다");
     room["messages"][0]["nativeChecks"] = json!(checks);
     let result = outcome(&room)["outcome"].take();
     assert_eq!(rows(&result["open"]).len(), 8);
     let evidence = result["open"][0]["evidence"].as_str().unwrap();
     assert_eq!(evidence.chars().count(), 240);
+}
+
+#[test]
+fn a_secret_is_masked_and_the_rest_of_its_line_stays() {
+    for (text, shown) in [
+        (
+            "로그인 실패: {\"password\": \"x\"}",
+            "로그인 실패: {\"password\": \"•••\"}",
+        ),
+        (
+            "DB_PASSWD=x 로 연결하지 못함",
+            "DB_PASSWD=••• 로 연결하지 못함",
+        ),
+        (
+            "password:\n  hunter2\n  user: app",
+            "password: ••• user: app",
+        ),
+        ("expected token ')'", "expected token ')'"),
+        (
+            "not ok 3 - password is required",
+            "not ok 3 - password is required",
+        ),
+    ] {
+        assert_eq!(line(text, 160).unwrap(), shown);
+    }
+    // Nothing else is left to say.
+    assert_eq!(line("ghp_123456789012345678", 160), None);
+    let check = |command: &str| item("a", "check", "로그인", "", command)["command"].take();
+    assert_eq!(check("npm test"), "npm test");
+    assert_eq!(check("API_KEY=x npm test"), "");
 }
 
 #[test]

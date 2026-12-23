@@ -6,6 +6,7 @@ use super::{
     Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
     reviewer, rooms, rows, steering, verification_status, vote,
 };
+use crate::source;
 
 const OPEN: usize = 8;
 const NOTES: usize = 5;
@@ -34,42 +35,20 @@ impl Verdict {
     }
 }
 
-// How the keys of more services begin, and how long they are at least.
-const KEYS: [(&str, usize); 12] = [
-    // The header of a signed token, which is JSON in Base64.
-    ("eyJ", 20),
-    ("xoxb-", 20),
-    ("xoxp-", 20),
-    ("xoxa-", 20),
-    ("xapp-", 20),
-    ("AIza", 35),
-    ("ASIA", 20),
-    ("glpat-", 20),
-    ("npm_", 36),
-    ("hf_", 30),
-    ("sk_live_", 20),
-    ("rk_live_", 20),
-];
-
-/// What could hold a key or a password is neither shown nor passed on.
-pub(super) fn sensitive(text: &str) -> bool {
-    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let key = |word: &str| {
-        let mut kinds = KEYS.iter();
-        kinds.any(|(start, length)| word.starts_with(start) && word.len() >= *length)
-    };
-    rooms::contains_credential(text) || text.split(|c| !part(c)).any(key)
-}
+// Stands for a key or a password in every language.
+const MASK: &str = "•••";
 
 /// Text written by an agent or a tool is data. Show one bounded line of it,
-/// and none at all if it could hold a credential.
+/// without the values of keys and passwords.
 pub(super) fn line(text: &str, max: usize) -> Option<String> {
-    let clean: String = text
+    let clean: String = source::hide_values(text)
+        .replace(source::HIDDEN, MASK)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let flat = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.is_empty() || sensitive(&flat) {
+    let masked = flat.contains(MASK) && !flat.contains(char::is_alphanumeric);
+    if flat.is_empty() || masked {
         return None;
     }
     if flat.chars().count() <= max {
@@ -78,6 +57,11 @@ pub(super) fn line(text: &str, max: usize) -> Option<String> {
     let mut cut: String = flat.chars().take(max - 1).collect();
     cut.push('…');
     Some(cut)
+}
+
+/// A command with a mask is not the one that runs.
+fn whole_command(command: &str) -> Option<String> {
+    line(command, LABEL).filter(|shown| !shown.contains(MASK))
 }
 
 /// Why a step or a run stopped, in the shared vocabulary of the screen.
@@ -364,7 +348,7 @@ fn item(id: &str, kind: &str, label: &str, evidence: &str, command: &str) -> Val
         "id":id, "kind":kind,
         "label":line(label, LABEL).unwrap_or_else(|| "내용을 표시할 수 없는 항목".into()),
         "evidence":line(evidence, EVIDENCE).unwrap_or_default(),
-        "command":line(command, LABEL).unwrap_or_default(),
+        "command":whole_command(command).unwrap_or_default(),
     })
 }
 
@@ -669,7 +653,7 @@ fn passed_check(n: &Value) -> Option<String> {
     if !check["tests"].is_null() || verification_status(check) != Some("passed") {
         return None;
     }
-    line(check["command"].as_str()?, LABEL).map(|command| format!("{command} 통과"))
+    whole_command(check["command"].as_str()?).map(|command| format!("{command} 통과"))
 }
 
 const CAUSES: [&str; 24] = [
