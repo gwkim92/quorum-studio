@@ -65,7 +65,7 @@ test('너비 막대는 지금 보이는 너비와 이 창에서 정할 수 있�
     doc.getElementById('inspector').box = { width };
     doc.body.classList.toggle('sidebar-collapsed', !sidebar);
     const scope = { $: doc.getElementById, document: doc, window: { innerWidth }, snapInspectorWidth, panelRoom };
-    scope.dragWidth = runPart(app.match(/\nconst dragWidth = (.*);\n/)[1], scope);
+    for (const name of ['panelSpace', 'dragWidth']) scope[name] = runPart(RegExp('\\nconst ' + name + ' = (.*);\\n').exec(app)[1], scope);
     runPart(cut('function tellInspectorWidth('), scope)();
     return values.map(name => Number(resizer.getAttribute(name)));
   };
