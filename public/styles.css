@@ -5317,7 +5317,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-doing[data-tone="danger"] > .run-doing-age, .status-line.error, .status-line .status-failure, .secondary.stop:not(:disabled), .diff-restore-btn { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .run-strip-rail { flex: 0 1 240px; min-width: 0; margin-inline-start: auto; }
 .run-strip-doings:empty + .run-strip-rail { flex: 1 1 auto; }
-.workflow-rail { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: 0; border: 0; background: transparent; color: var(--body); font-size: var(--font-xs); line-height: 20px; font-weight: 500; }
+.workflow-rail { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 24px; margin-block: -2px; padding: 0; border: 0; background: transparent; color: var(--body); font-size: var(--font-xs); line-height: 20px; font-weight: 500; }
 .workflow-rail::after { content: ""; position: absolute; inset: calc(-1 * var(--space-2)); }
 .workflow-rail:hover { color: var(--ink); text-decoration: underline; }
 .workflow-track { display: flex; flex: 1; gap: 3px; min-width: 0; }
@@ -5464,6 +5464,8 @@ label.pick-row:has(.pick-box:disabled) { cursor: default; }
   .changes-scope { min-height: var(--touch-h-sub); }
   /* 좁은 상단 바에서는 제목 자리를 지키려고 그림만 보이고, 말은 화면 읽기 프로그램에 남깁니다. */
   .room-state .state-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* 낮은 화면에서는 표시줄의 여백을 줄여 대화에 자리를 더 남깁니다. */
+  .run-strip { min-height: 56px; margin-bottom: var(--space-1); padding-block: 6px; }
   /* 좁은 화면의 막대는 누를 수 있는 글만 남깁니다. 몇 번째인지는 첫 줄이 말합니다. */
   .run-strip-doings:not(:empty) + .run-strip-rail { flex: none; }
   .run-strip-doings:not(:empty) + .run-strip-rail .workflow-track { display: none; }

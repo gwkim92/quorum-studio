@@ -14,6 +14,9 @@ function style(source, selector) {
   }
   return found;
 }
+// 휴대폰 폭의 규칙만 모읍니다.
+const phone = [...css.matchAll(/@media \(max-width: 620px\) \{\n([\s\S]*?)\n\}\n/gu)].map(([, body]) => body).join('\n');
+
 const tokens = start => { const from = css.indexOf(start), block = css.slice(from, css.indexOf('\n}', from)); return name => new RegExp(`--${name}:\\s*([^;]+);`, 'u').exec(block)[1].trim(); };
 const rgb = value => (value.startsWith('#') ? [1, 3, 5].map(at => parseInt(value.slice(at, at + 2), 16)) : value.match(/[\d.]+/gu).map(Number));
 const over = (top, below, share = top[3] ?? 1) => below.map((value, at) => top[at] * share + value * (1 - share));
@@ -43,4 +46,17 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {
   const { flex, 'white-space': wrap } = style(story, '.run-card .diff-stat');
   assert.deepEqual([flex, wrap], ['none', 'nowrap']);
+});
+
+test('휴대폰에서는 실행 중 표시줄이 대화에 자리를 더 남긴다', () => {
+  const strip = style(phone, '.run-strip');
+  assert.equal(strip['min-height'], '56px');
+  assert.equal(strip['padding-block'], '6px');
+  assert.equal(strip['margin-bottom'], 'var(--space-1)');
+});
+
+test('표시줄의 계획 보기는 글자만 한 줄이어도 누르는 자리가 24px 이상이다', () => {
+  const rail = style(story, '.workflow-rail');
+  assert.ok(parseFloat(rail['min-height']) >= 24, rail['min-height']);
+  assert.equal(rail['margin-block'], '-2px', '표시줄의 높이는 그대로 둔다');
 });
