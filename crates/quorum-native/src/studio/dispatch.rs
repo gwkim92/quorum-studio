@@ -215,13 +215,13 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
             Err(_) => unknown.push((order, provider)),
         }
     }
-    // Some older CLIs have no machine-readable status. Only try one of
-    // these if no provider has confirmed a connection.
-    if ready.is_empty() {
-        unknown.sort();
-        ready.extend(unknown.into_iter().take(1));
-    }
-    if ready.is_empty() {
+    // Some older CLIs have no machine-readable status. Only try as many of
+    // these as the request still needs.
+    let needed: usize = if run["mode"] == "consensus" { 2 } else { 1 };
+    unknown.sort();
+    let open = needed.saturating_sub(ready.len());
+    ready.extend(unknown.into_iter().take(open));
+    if ready.len() < needed {
         return Err(if limited {
             "QUOTA_LIMIT"
         } else if signed_out {
@@ -230,11 +230,10 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
             "CLI_MISSING"
         });
     }
-    if ready.len() < 2 && limited && run["mode"] == "consensus" {
-        return Err("QUOTA_LIMIT");
-    }
     ready.sort();
     let mut providers: Vec<_> = ready.into_iter().map(|(_, name)| name).collect();
+    let mut absent = pool(run)?;
+    absent.retain(|agent| !providers.contains(agent));
     update(shared, id, |room| {
         routing::lead(room, &mut providers);
         if room["nativeRun"]["classic"] == true {
@@ -249,6 +248,11 @@ async fn discover(shared: &Shared, id: &str, run: &Value) -> Result<()> {
         }
         run["pool"] = json!(providers);
         run["discover"] = json!(false);
+        if let Some(known) = run["unavailableAgents"].as_array() {
+            let known = known.iter().filter_map(Value::as_str).map(str::to_owned);
+            absent.extend(known);
+        }
+        run["unavailableAgents"] = json!(absent);
         Ok(())
     })
 }
@@ -788,6 +792,15 @@ fn finish_peer_reviews(
     workflow::sync(room)
 }
 
+// A vote does not wait for an agent that cannot answer.
+fn leave_out(room: &mut Value, run: &Value, index: usize, reason: &str) -> Result<bool> {
+    let goes_on = workflow::vote::go_on_without(room, run, index, reason)?;
+    if goes_on {
+        interrupted::discard(room, index);
+    }
+    Ok(goes_on)
+}
+
 // Writers and project gates can change ignored build outputs without
 // changing the Git source stamp. End the previous cache generation first.
 fn clear_review_cache(shared: &Shared, id: &str) -> Result<()> {
@@ -1160,6 +1173,15 @@ async fn run_waves(
                 Ok((job, Err(reason))) => (job, reason),
                 Err(error) => (error.id(), "STEP_FAILED"),
             };
+            if run["mode"] == "consensus" && reason != "STOPPED" && saved.is_ok() {
+                match update(shared, id, |room| {
+                    leave_out(room, &run, owners[&job], reason)
+                }) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => saved = Err(error),
+                }
+            }
             // A blocked sibling must not hide a concurrent execution failure.
             // Each task still owns its own error and retry notice. The next
             // wave decides whether anything can go on without a held step.

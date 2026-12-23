@@ -4,7 +4,7 @@
 //! apart from a failure.
 use super::{
     Value, checks_possible, commit, enabled, failures, json, request_message, reviewer, rooms,
-    rows, verification_status,
+    rows, verification_status, vote,
 };
 
 const OPEN: usize = 8;
@@ -778,6 +778,9 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     }
     if let Some(note) = commit::note(n, verdict.state) {
         verdict.notes.insert(0, note.into());
+    }
+    if let Some(note) = vote::note(n).filter(|_| verdict.state == "answered") {
+        verdict.notes.insert(0, note);
     }
     let unread = rows(&n["steeringQueue"]).len();
     if unread > 0 {

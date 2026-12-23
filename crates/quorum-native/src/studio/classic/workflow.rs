@@ -24,7 +24,7 @@ pub(super) use continuity::has_work_session;
 pub(crate) mod commit;
 mod delivery;
 mod earlier_files;
-mod edit_result;
+pub(crate) mod edit_result;
 mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{
@@ -32,7 +32,6 @@ pub(crate) use delivery::{
     proposal as direct_proposal,
 };
 pub(crate) use earlier_files::with_file_names;
-pub(crate) use edit_result::{question as result_question, unclear as unclear_result, with_result};
 pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
@@ -60,6 +59,7 @@ mod session;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
+pub(crate) mod vote;
 pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
@@ -75,6 +75,7 @@ pub(crate) use reply::{
     schema as result_schema, task_result, valid_outcome,
 };
 use reviewer::{ensure_independent_reviewer, select_reviewer};
+pub(crate) use vote::result as consensus;
 
 const INVALID: &str = "INVALID_INPUT";
 const AGENTS: [&str; 3] = ["codex", "claude", "anti"];
@@ -267,6 +268,7 @@ fn project_run(room: &Value, n: &Value) -> Value {
             {
                 ("blocked", "보류")
             }
+            Some("done") if step["leftOut"].is_string() => ("failed", "오류"),
             Some("done") => ("done", "완료"),
             Some("running") => ("working", "진행 중"),
             Some("failed") => ("failed", "오류"),
@@ -3195,19 +3197,7 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
         ));
     }
     reply::prompt(n, st, base);
-    if n["mode"] == "consensus" {
-        let id = st["stepId"].as_str().unwrap_or_default();
-        let focus = match n["preset"].as_str() {
-            Some("review") => "현재 Git 변경의 버그, 회귀와 검증 누락을 평가하세요.",
-            Some("architecture") => "확장성, 장애와 일관성의 장단점을 검토하세요.",
-            Some("redteam") => "가정, 모호한 요구 사항과 실패 가능성을 검토하세요.",
-            _ => "근거와 위험을 평가하세요.",
-        };
-        base.push_str(focus);
-        base.push_str(if id.starts_with("draft-"){"\n독립적으로 의견과 근거를 적으세요. 파일은 수정하지 마세요."}
-        else if id.starts_with("vote-"){"\n각 초안을 교차 검토한 뒤 JSON 하나만 반환하세요. 형식은 {\"vote\":\"approve|concern|block\",\"summary\":\"근거\",\"confidence\":\"high|medium|low\",\"conditions\":[],\"critiques\":[]} 입니다."}
-        else{"\n투표 결과의 근거와 이견, 후속 작업을 정리하세요. 정족수는 호스트가 계산합니다."});
-    }
+    vote::prompt(n, st, base);
     if !matches!(st["role"].as_str(), Some("decide")) {
         let agent = st["agent"].as_str().unwrap_or_default();
         let active_role = |id: &str| -> Option<(&str, bool)> {
@@ -3264,11 +3254,7 @@ pub(crate) fn agent_roles(room: &Value) -> Value {
 }
 
 pub(crate) fn protocol_step(n: &Value, st: &Value) -> bool {
-    matches!(st["role"].as_str(), Some("decide" | "steer"))
-        || n["mode"] == "consensus"
-            && st["stepId"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("vote-"))
+    matches!(st["role"].as_str(), Some("decide" | "steer")) || vote::voting(n, st)
 }
 
 pub(crate) fn demo(n: &Value, st: &Value) -> Result<agent::Answer> {
@@ -3333,39 +3319,10 @@ pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> R
                 return Ok(());
             }
         } else if n["mode"] == "consensus" {
-            if protocol_step(n, st) {
-                let mut vote: Value = serde_json::from_str(
-                    row["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .trim()
-                        .trim_start_matches("```json")
-                        .trim_end_matches("```")
-                        .trim(),
-                )
-                .map_err(|_| "INVALID_RESPONSE")?;
-                if !matches!(vote["vote"].as_str(), Some("approve" | "concern" | "block")) {
-                    return Err("INVALID_RESPONSE");
-                }
-                let summary = input(&vote, "summary", 2000)?.to_owned();
-                let agent = input(st, "agent", 12)?;
-                let weight = n["weights"][agent].as_f64().unwrap_or(1.0);
-                let confidence = vote["confidence"]
-                    .as_str()
-                    .filter(|v| matches!(*v, "low" | "medium" | "high"))
-                    .unwrap_or("medium");
-                let name = match agent {
-                    "codex" => "코덱",
-                    "claude" => "클로",
-                    _ => "안티",
-                };
-                vote = json!({"agent":agent,"name":name,"vote":vote["vote"],"summary":summary,"confidence":confidence,
-                    "modelId":row["nativeUsage"]["model"].as_str().or(n["preferredModels"][agent].as_str()).unwrap_or(agent),"weight":weight,
-                    "conditions":list(&vote["conditions"]),"critiques":list(&vote["critiques"])});
-                row["text"] = json!(summary);
-                row["vote"] = vote;
+            if vote::voting(n, st) {
+                vote::count(n, st, &mut row)?;
             } else if st["stepId"] == "conclusion" {
-                let verdict = consensus(room, &row)?;
+                let verdict = vote::result(room, &row)?;
                 let record = append_record(room, &verdict, "verdict")?;
                 row["quorum"] = verdict;
                 row["quorum"]["contentHash"] = record["contentHash"].clone();
@@ -3391,69 +3348,6 @@ fn list(value: &Value) -> Vec<String> {
         .map(|v| bounded(v, 800))
         .filter(|s| !s.is_empty())
         .collect()
-}
-
-pub(crate) fn consensus(room: &Value, row: &Value) -> Result<Value> {
-    let n = &room["nativeRun"];
-    let mut votes = Vec::new();
-    for agent in rows(&n["pool"]) {
-        let v = rows(&room["messages"])
-            .iter()
-            .rev()
-            .find(|r| r["nativeBatch"] == n["batch"] && r["vote"]["agent"] == *agent)
-            .ok_or("INVALID_RESPONSE")?;
-        votes.push(v["vote"].clone());
-    }
-    let total = votes.len();
-    if total < 2 {
-        return Err("INVALID_AGENTS");
-    }
-    let approve = votes.iter().filter(|v| v["vote"] == "approve").count();
-    let block = votes.iter().filter(|v| v["vote"] == "block").count();
-    let concern = total - approve - block;
-    let threshold = (total * 2).div_ceil(3);
-    let sum = |key: &str| {
-        votes
-            .iter()
-            .filter(|v| v["vote"] == key)
-            .map(|v| (v["weight"].as_f64().unwrap_or(1.0).clamp(0.5, 2.0) * 100.0).round() as u64)
-            .sum::<u64>()
-    };
-    let approve_weight = sum("approve");
-    let block_weight = sum("block");
-    let concern_weight = sum("concern");
-    let weight = approve_weight + block_weight + concern_weight;
-    if weight == 0 {
-        return Err("INVALID_RESPONSE");
-    }
-    let required = (weight * 2 + 1) / 3;
-    let (status, label) = match (block > 0, approve_weight >= required) {
-        (true, false) => ("deadlock", "합의 불성립 · 차단"),
-        (true, true) => ("conditional", "조건부 합의 · 반대 의견 존재"),
-        (false, false) => ("conditional", "조건부 합의 · 보완 필요"),
-        (false, true) if approve == total => ("reached", "만장일치 합의"),
-        _ => ("reached", "정족수 합의"),
-    };
-    let conditions: Vec<_> = votes
-        .iter()
-        .flat_map(|v| list(&v["conditions"]))
-        .take(10)
-        .collect();
-    let critiques: Vec<_> = votes
-        .iter()
-        .flat_map(|v| list(&v["critiques"]))
-        .take(10)
-        .collect();
-    let dissenters:Vec<_>=votes.iter().filter(|v|v["vote"]!="approve").map(|v|json!({"agent":v["agent"],"modelId":v["modelId"],"vote":v["vote"],"weight":v["weight"],"reason":v["summary"]})).collect();
-    Ok(
-        json!({"runId":n["id"],"messageId":row["id"],"preset":n["preset"],"status":status,"statusLabel":label,
-        "threshold":threshold,"quorumCount":approve,"fastPath":false,"skeptic":"","counts":{"approve":approve,"block":block,"concern":concern,"total":total},
-        "weights":{"totalWeight":weight as f64/100.0,"approveWeight":approve_weight as f64/100.0,"blockWeight":block_weight as f64/100.0,"concernWeight":concern_weight as f64/100.0,
-        "weightThreshold":required as f64/100.0,"approvePercent":((approve_weight*100+weight/2)/weight)},
-        "votes":votes,"dissenters":dissenters,"conditions":conditions,"critiques":critiques,"requestText":bounded(&n["text"],1000),
-        "gitHead":n["fingerprint"]["head"].as_str().unwrap_or_default(),"diffHash":n["fingerprint"]["diffHash"].as_str().unwrap_or_default(),
-        "conclusion":bounded(&row["text"],6000),"actionItems":[],"openConflicts":[]}),
-    )
 }
 
 fn canonical(value: &Value) -> String {

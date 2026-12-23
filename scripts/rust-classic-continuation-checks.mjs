@@ -323,3 +323,58 @@ test('a commit is left to the user and no agent can claim it',async t => {
   assert.equal(claimed.run.outcome.state,'blocked');
   assert.match(claimed.run.outcome.detail,/새 커밋이 없습니다/u);
 });
+
+// Both installed agents of a vote. The third one is enabled but missing.
+async function voter() {
+  const fs = require('node:fs');
+  const {basename} = require('node:path');
+  const args = process.argv.slice(2);
+  const agent = basename(process.argv[1]);
+  const emit = row => console.log(JSON.stringify(row));
+  if (args.join(' ') === 'auth status --json') return emit({loggedIn:true});
+  if (args.join(' ') === 'login status') return console.log('Logged in using ChatGPT');
+  const reply = prompt => {
+    const form = prompt.includes('"answer":');
+    const kind = form ? 'form' : prompt.includes('교차 검토한 뒤') ? 'vote' :
+      prompt.includes('독립적으로 의견') ? 'opinion' : 'conclusion';
+    fs.appendFileSync(__dirname+'/turns',agent+':'+kind+'\n');
+    if (kind === 'vote' && agent === 'codex') return '저는 찬성합니다. 7일이 좋겠습니다.';
+    if (!form && kind !== 'vote') return kind === 'conclusion' ? '7일로 정합니다.' : '7일이 낫습니다.';
+    return JSON.stringify({vote:'approve',summary:agent+'의 근거',confidence:'high',conditions:[],critiques:[]});
+  };
+  if (agent === 'claude') {
+    const text = reply(fs.readFileSync(0,'utf8'));
+    const structured_output = args.includes('--json-schema') ? JSON.parse(text) : {message:text};
+    return emit({type:'result',result:text,structured_output});
+  }
+  for await (const line of require('node:readline').createInterface({input:process.stdin})) {
+    const {id,method,params} = JSON.parse(line);
+    if (id == null) continue;
+    if (method === 'thread/start') emit({id,result:{thread:{id:'thread'},model:'fixture'}});
+    else emit({id,result:{}});
+    if (method !== 'turn/start') continue;
+    emit({method:'item/agentMessage/delta',params:{threadId:'thread',delta:reply(params.input[0].text)}});
+    emit({method:'turn/completed',params:{threadId:'thread',turn:{status:'completed'}}});
+  }
+}
+
+test('a vote of two gets its result, asks once for the form and names who is missing',async t => {
+  const {home,projects,start} = fixture(t);
+  for (const name of ['claude','codex'])
+    writeFileSync(join(home,name),'#!'+process.execPath+'\n('+voter.toString()+')();\n',{mode:0o700});
+  const {classic} = await start();
+  const created = await classic('rooms',{status:201,
+    body:{name:'투표',workspace:projects[0].root,coordinator:'claude',enabledAgents:['claude','codex','anti']}});
+  const path = 'rooms/'+created.id;
+  await classic(path+'/message',{body:{mode:'consensus',text:'환불 기한을 7일로 할까?'},status:202});
+  let room;
+  do { await delay(50); room = await classic(path); } while (room.run.status === 'running');
+  assert.equal(room.run.status,'done',room.run.error);
+  assert.equal(room.run.outcome.state,'answered');
+  const {quorum} = room.messages.at(-1);
+  assert.deepEqual(quorum.votes.map(v => [v.agent,v.vote]),[['claude','approve'],['codex','approve']]);
+  assert.deepEqual([quorum.statusLabel,quorum.missing],['정족수 합의 · 2명 기준',['anti']]);
+  assert.deepEqual(room.run.outcome.notes,['안티의 투표를 받지 못해 2명 기준으로 정했습니다.']);
+  const turns = readFileSync(join(home,'turns'),'utf8').trim().split('\n');
+  assert.deepEqual(turns.filter(turn => turn.startsWith('codex')),['codex:opinion','codex:vote','codex:form']);
+});
