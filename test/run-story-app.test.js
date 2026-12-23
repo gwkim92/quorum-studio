@@ -224,6 +224,40 @@ test('서버가 코드만 보낸 오류도 사람이 읽을 문장으로 보인�
   assert.equal((await client.api('/api/rooms/r/x', {}).catch(value => value)).message, '입력 내용을 확인하세요.');
 });
 
+// 브라우저마다 'Failed to fetch', 'Load failed', 'NetworkError…'처럼 다른 영어 문장을 냅니다.
+test('서버에 닿지 못한 요청은 영어 문장 대신 할 일을 알리고, 연결이 돌아오면 카드에서 지운다', async t => {
+  const client = await import('../public/api-client.js?offline-test');
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === '/api/local-auth/status') return Response.json({ authenticated: true });
+    throw TypeError('Failed to fetch');
+  });
+  const error = await client.api('/api/rooms/r/run-action', {}).catch(value => value);
+  assert.equal(error.message, '연결이 끊겨 요청을 마치지 못했습니다. 다시 시도하세요.');
+  assert.deepEqual([error.code, error instanceof TypeError, error.status], ['OFFLINE', true, undefined]);
+  installDom(t);
+  let next = error;
+  const shown = cards.createRunCards({ node, button, act: async () => { throw next; } });
+  const outcome = { version: 1, state: 'failed', cause: 'timeout', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  document.body.append(shown.render(cards.runCard({ id: 'a', status: 'error', outcome }, { current: true })));
+  const text = () => document.querySelector('.run-card-error').textContent;
+  const press = async () => { document.querySelector('[data-action="resume"]').click(); await new Promise(setImmediate); };
+  await press();
+  assert.match(text(), /연결이 끊겨/u);
+  shown.online();
+  assert.equal(text(), '');
+  next = Error('그사이 상태가 바뀌었습니다.');
+  await press();
+  shown.online();
+  assert.equal(text(), '그사이 상태가 바뀌었습니다.', '서버가 거절한 까닭은 남긴다');
+  // 실제 연결에서도 다시 열리는 순간에만 지웁니다.
+  const cleared = [];
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')], context: { runCards: { online: () => cleared.push('online') } } });
+  app.stream.send('room', openSession());
+  assert.deepEqual(cleared, []);
+  app.stream.onopen();
+  assert.deepEqual(cleared, ['online']);
+});
+
 test('답변 아래의 까닭은 카드가 말하지 않을 때만 한 줄로 남고, 남길 글이 없으면 자리를 비운다', t => {
   const { context } = appWith(t, roomOf());
   const item = node('article');
@@ -685,7 +719,8 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
     sidebarUi: { updateRoomSummary(item) { context.rooms = context.rooms.map(old => (old.id === item.id ? item : old)); } },
     notifyEnabled: false, nativeNotificationsOn: false, composerError: '', stream: undefined, acceptedRun: undefined, lastStreamBeat: 0,
     sessionMail: { sync() {} }, previewUi: null, codeUi: {}, storageUi: {}, fetchReputation() {}, fetchGitInfo() {}, handleServerVersion() {}, applyRoomDelta() {}, renderComposer() {},
-    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; },
+    selectRoom: async (id, options) => { log.opened.push([id, options]); context.room = { id, messages: [] }; return true; }, runCards: { online() {} },
+    ...extra.context,
   };
   runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('function updateRoomSummary(', '// 620px 이하의 사용자 말풍선은')
     + part('// 연결이 끊긴 동안 바뀐 세션은', 'async function fetchReputation()') + '\nObject.assign(globalThis, { connectRoom, renderAttention, offerNotifications, replaceRooms });', context);

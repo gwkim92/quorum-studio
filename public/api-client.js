@@ -130,6 +130,12 @@ const codeTexts = { RETRY_GRANT: '허용된 권한으로는 이 단계를 이어
 const errorText = ({ error, code }) => (error && error !== code ? error
   : codeTexts[code] || '요청을 처리하지 못했습니다. 현재 상태를 확인한 뒤 다시 시도하세요.');
 
+// 서버에 닿지 못하면 브라우저마다 다른 영어 문장이 옵니다. 오류의 종류(TypeError)는 그대로 두고 사람이 읽을 문장으로 바꿉니다.
+// 보낸 뒤에 끊겼을 수도 있으므로 보내지 못했다고 하지 않습니다.
+function offline(cause) {
+  throw Object.assign(TypeError('연결이 끊겨 요청을 마치지 못했습니다. 다시 시도하세요.', { cause }), { code: 'OFFLINE' });
+}
+
 export async function api(path, data, options = {}) {
   if (studioPage) {
     const url = new URL(path, location.origin);
@@ -168,7 +174,7 @@ export async function api(path, data, options = {}) {
     ...(studioPage ? { credentials: 'same-origin', redirect: 'error', cache: 'no-store' } : {}),
     ...(nativeSession || pairing ? { redirect: 'error', credentials: 'omit' } : {}),
     ...(hasBody ? { body: JSON.stringify(data) } : {}),
-  });
+  }).catch(offline);
   // 첨부 문서도 같은 헤더로 요청합니다. 인증 실패 등 오류 응답은 아래의 공통 JSON 처리를 거칩니다.
   if (response.ok && options.responseType === 'blob') return response.blob();
   const result = await response.json().catch(() => ({}));

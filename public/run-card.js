@@ -336,6 +336,7 @@ export function createRunCards({ node, button, act }) {
     const alert = card.querySelector('.run-card-error');
     const row = card.querySelector('.run-card-actions');
     alert.textContent = '';
+    offline.delete(alert);
     card.setAttribute('aria-busy', 'true');
     // 버튼을 끄거나(disabled) 새로 만들면 키보드 초점이 사라지고, 버튼이 연 창을 닫아도 돌아올 곳이 없습니다. 잠갔다는 표시만 하고 두 번 누르는 것은 aria-busy로 막습니다.
     const held = [...row.querySelectorAll('button')].filter(item => !item.hasAttribute('aria-disabled'));
@@ -344,7 +345,9 @@ export function createRunCards({ node, button, act }) {
       await act(action, model.runId, options);
     } catch (error) {
       // 처리하는 동안 카드가 새로 그려졌으면 까닭도 새 카드에 적습니다.
-      (cards.get(model.runId)?.element.querySelector('.run-card-error') || alert).textContent = error.message;
+      const place = cards.get(model.runId)?.element.querySelector('.run-card-error') || alert;
+      place.textContent = error.message;
+      if (error.code === 'OFFLINE') offline.add(place);
     } finally {
       card.removeAttribute('aria-busy');
       for (const item of held) item.removeAttribute('aria-disabled');

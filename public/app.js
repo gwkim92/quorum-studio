@@ -4603,7 +4603,7 @@ function reportFault(part, error, { quiet = false } = {}) {
 window.addEventListener('error', event => { if (event.error) reportFault('', event.error); });
 window.addEventListener('unhandledrejection', ({ reason }) => {
   // 요청이 실패한 것은 화면 오류가 아니므로 기록만 합니다.
-  const broken = [TypeError, ReferenceError, RangeError].some(kind => reason instanceof kind) && !/fetch|network|load failed/iu.test(reason.message);
+  const broken = [TypeError, ReferenceError, RangeError].some(kind => reason instanceof kind) && reason.code !== 'OFFLINE' && !/fetch|network|load failed/iu.test(reason.message);
   reportFault('', reason, { quiet: !broken });
 });
 // 화면 오류 끝
@@ -4989,6 +4989,7 @@ function connectRoom(id) {
   const connection = new EventSource(authUrl(route(id) + '/events'));
   stream = connection;
   lastStreamBeat = Date.now();
+  connection.onopen = () => { if (stream === connection) runCards.online(); };
   connection.addEventListener('server-info', event => {
     if (stream !== connection) return;
     lastStreamBeat = Date.now();
