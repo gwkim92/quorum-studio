@@ -321,6 +321,13 @@ async fn an_unanswered_permission_opens_the_next_turn_with_it() {
     assert_eq!(card["capability"], "testShell");
     assert_eq!(card["why"], "빌드 확인");
     assert_eq!(key, Ok(Some("testShell".into())));
+    let notes = {
+        let s = gate.shared.lock().unwrap();
+        s.tool_access.notes(&s.data["rooms"][0], 0)
+    };
+    assert!(notes.contains("\"테스트·빌드 실행: 빌드 확인\""), "{notes}");
+    // Such a turn has no tool to ask with.
+    assert!(notes.contains("다시 요청하지 말고"), "{notes}");
     assert_eq!(offer().await, Ok(None));
     // A permission is never part of the saved room unless it is kept.
     assert!(gate.shared.lock().unwrap().data["rooms"][0]["nativeClassicAccess"].is_null());

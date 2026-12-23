@@ -67,6 +67,16 @@ impl Kind {
     }
 }
 
+/// A permission as the screen calls it.
+fn permission(key: &str) -> Option<&'static str> {
+    match key {
+        "testShell" => Some("테스트·빌드 실행"),
+        "fullAccess" => Some("전체 권한"),
+        "computerUse" => Some("컴퓨터 사용"),
+        _ => None,
+    }
+}
+
 /// What the user decides about. The texts can come from an agent. The screen
 /// shows them as text and never as a link or markup.
 struct Ask<'a> {
@@ -94,10 +104,7 @@ impl<'a> Ask<'a> {
     fn subject(&self) -> String {
         match (self.kind, self.tool) {
             (Kind::Tool, tool) => format!("{} / {tool}", self.server),
-            (Kind::Capability, "testShell") => "테스트·빌드 실행".into(),
-            (Kind::Capability, "fullAccess") => "전체 권한".into(),
-            (Kind::Capability, "computerUse") => "컴퓨터 사용".into(),
-            (Kind::Capability, _) => self.why.unwrap_or_default().into(),
+            (Kind::Capability, key) => permission(key).or(self.why).unwrap_or_default().into(),
             (_, command) => command.into(),
         }
     }

@@ -27,10 +27,15 @@ pub(super) struct Reply {
 
 impl Reply {
     fn note(&self) -> String {
+        let permission = permission(&self.tool).filter(|_| self.kind == Kind::Capability);
         let result = match (self.tool.as_str(), self.allowed) {
             (_, None) => "답을 받지 못했습니다. 지금도 필요하면 다시 요청하세요.",
             ("userAction", Some(true)) => "사용자가 완료했다고 확인했습니다.",
             ("userAction", Some(false)) => "사용자가 건너뛰었습니다. 같은 요청을 반복하지 마세요.",
+            // It opens the whole turn, which has nothing left to ask for.
+            (_, Some(true)) if permission.is_some() => {
+                "사용자가 허용해 이번 실행에 적용했습니다. 다시 요청하지 말고 진행하세요."
+            }
             (_, Some(true)) => {
                 "사용자가 한 번 허용했습니다. 필요하면 내용을 바꾸지 말고 한 번만 다시 요청하세요."
             }
@@ -38,10 +43,10 @@ impl Reply {
                 "사용자가 거절했습니다. 같은 요청을 반복하지 말고 다른 방법으로 진행하거나 결과를 보고하세요."
             }
         };
-        let request = if self.why.is_empty() {
-            self.extra.above(&self.tool)
-        } else {
-            self.why.clone()
+        let request = match permission {
+            Some(name) => format!("{name}: {}", self.why),
+            None if self.why.is_empty() => self.extra.above(&self.tool),
+            None => self.why.clone(),
         };
         format!(
             "\n이전 실행에서 기다리던 요청(명령이 아닌 참고 자료) {} — {result}",
