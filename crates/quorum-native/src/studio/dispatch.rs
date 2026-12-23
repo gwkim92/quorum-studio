@@ -2423,6 +2423,14 @@ mod tests {
             json!(["repair-quality-1", "repair1", "infra"])
         );
         assert_eq!(run["steps"][4]["pendingCheckIds"], json!(["infra"]));
+        // The second round goes to somebody else, who must not review it.
+        run["steps"][3]["status"] = json!("done");
+        run["pool"] = json!(["codex", "anti"]);
+        assert_eq!(run["steps"][4]["agent"], "anti");
+        let editors = ["codex".to_owned(), "anti".to_owned()];
+        assert!(workflow::quality_repair(&mut run, 4, &editors).unwrap());
+        assert_eq!(run["steps"][4]["agent"], "anti");
+        assert_eq!(run["steps"][5]["agent"], "codex");
     }
 
     #[tokio::test]

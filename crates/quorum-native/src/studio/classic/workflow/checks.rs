@@ -231,6 +231,7 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
         .unwrap_or(count);
     let key = format!("repair-quality-{}", number.max(count) + 1);
     let report = json!({"verification":n["verification"],"outputs":n["quality"]});
+    let peer = json!(owner);
     let mut fix = step(
         &key,
         next,
@@ -247,6 +248,10 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
         return Ok(false);
     }
     fix["dependsOn"] = steps[index]["dependsOn"].clone();
+    // Nobody reviews their own fix.
+    if steps[index]["agent"] == fix["agent"] {
+        steps[index]["agent"] = peer;
+    }
     link_repair(&mut steps[index], &key, None)?;
     steps.insert(index, fix);
     n["qualityRepairs"] = json!(count + 1);

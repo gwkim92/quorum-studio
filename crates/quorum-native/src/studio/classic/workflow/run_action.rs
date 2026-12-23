@@ -299,8 +299,14 @@ pub(super) fn stopped_step(n: &Value) -> Option<&Value> {
         .or_else(|| unfinished(n).next())
 }
 
+fn edits(n: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+    rows(&n["steps"])
+        .iter()
+        .filter(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
+}
+
 // Prefer somebody who can answer and has no part in the work yet. Then the
-// review of the result stays independent.
+// review of the result stays independent. Whoever tried in vain comes last.
 fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
     let mut list: Vec<_> = enabled(room)
         .into_iter()
@@ -308,8 +314,10 @@ fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
         .collect();
     list.sort_by_key(|a| {
         let absent = rows(&n["absentAgents"]).iter().any(|v| v == a.as_str());
+        let last = edits(n).rfind(|s| s["agent"] == a.as_str());
+        let in_vain = last.is_some_and(|s| s["changed"] == false);
         let involved = rows(&n["steps"]).iter().any(|s| s["agent"] == a.as_str());
-        (absent, involved)
+        (absent, in_vain, last.is_some(), involved)
     });
     list
 }
@@ -519,7 +527,8 @@ fn fix(s: &Studio, r: &Value, n: &mut Value) -> Result<()> {
     if !editing::permitted(s, r, n) {
         return Err("EDIT_DISABLED");
     }
-    let stalled = n["repairStalled"] == true;
+    let in_vain = edits(n).next_back().is_some_and(|s| s["changed"] == false);
+    let stalled = n["repairStalled"] == true || in_vain;
     let everyone = AGENTS.map(str::to_owned);
     // The last attempt may have been asked to look only. This is the one way
     // back to editing the same work.
@@ -543,27 +552,37 @@ fn fix(s: &Studio, r: &Value, n: &mut Value) -> Result<()> {
     if stalled || !enabled(r).iter().any(|a| writer == a.as_str()) {
         hand_over(r, n, index)?;
     }
-    Ok(())
+    review_apart(r, n, index)
 }
 
-// The last writer could not solve it. Give the round to somebody else, and
-// keep the review with an agent that did not write the fix.
+// The last writer could not solve it. Give the round to somebody else.
 fn hand_over(r: &Value, n: &mut Value, index: usize) -> Result<()> {
-    let from = rows(&n["steps"])[..index]
-        .iter()
-        .rev()
-        .find(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
-        .map_or(Value::Null, |s| s["agent"].clone());
+    let last = edits(n).next_back();
+    let from = last.map_or(Value::Null, |s| s["agent"].clone());
     let Some(to) = substitutes(r, n, &from).into_iter().next() else {
         return Ok(());
     };
-    assign(n, index, &to)?;
-    for st in array(&mut n["steps"])? {
-        if st["role"] == "review" && st["status"] != "done" && st["agent"] == to.as_str() {
-            st["agent"] = from.clone();
-        }
+    assign(n, index, &to)
+}
+
+// Nobody reviews their own fix while somebody else can do it.
+fn review_apart(r: &Value, n: &mut Value, index: usize) -> Result<()> {
+    let writer = n["steps"][index]["agent"].clone();
+    let Some(other) = substitutes(r, n, &writer).into_iter().next() else {
+        return Ok(());
+    };
+    let usable = enabled(r);
+    let fits = |st: &Value| {
+        st["role"] != "review"
+            || st["status"] == "done"
+            || st["agent"] != writer && usable.iter().any(|a| st["agent"] == a.as_str())
+    };
+    let mut joins = false;
+    for st in array(&mut n["steps"])?.iter_mut().filter(|st| !fits(st)) {
+        st["agent"] = json!(other);
+        joins = true;
     }
-    Ok(())
+    if joins { join(n, &other) } else { Ok(()) }
 }
 
 fn assign(n: &mut Value, index: usize, to: &str) -> Result<()> {
@@ -575,6 +594,11 @@ fn assign(n: &mut Value, index: usize, to: &str) -> Result<()> {
     if matches!(st["role"].as_str(), Some("plan" | "decide")) {
         n["coordinator"] = json!(to);
     }
+    join(n, to)
+}
+
+// The agent takes part in the run from now on.
+fn join(n: &mut Value, to: &str) -> Result<()> {
     if !rows(&n["pool"]).iter().any(|p| p == to) {
         array(&mut n["pool"])?.push(json!(to));
     }

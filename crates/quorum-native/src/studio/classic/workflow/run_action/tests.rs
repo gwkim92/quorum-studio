@@ -114,6 +114,61 @@ async fn fixing_opens_one_round_with_the_findings_for_another_agent() {
     assert!(!dispatch::may_repair(run, &report));
 }
 
+/// The step that a click on the repair added, and who reviews it.
+fn repairing(lab: &Lab) -> (usize, String, String) {
+    let id = lab.run()["id"].clone();
+    lab.act(json!({"runId":id,"action":"fix_findings"}))
+        .unwrap();
+    let run = lab.run();
+    let agent = |s: &Value| s["agent"].as_str().unwrap().to_owned();
+    let steps = rows(&run["steps"]);
+    let at = steps.iter().position(|s| s["status"] != "done").unwrap();
+    assert_eq!(steps[at]["write"], true);
+    (at, agent(&steps[at]), agent(steps.last().unwrap()))
+}
+
+#[tokio::test]
+async fn no_click_goes_to_the_agent_that_just_changed_nothing() {
+    for check in [false, true] {
+        let lab = Lab::with_finding();
+        lab.edit(|room, _| {
+            if check {
+                room["messages"][1]["nativeFindings"] = json!([]);
+                room["nativeRun"]["verification"] =
+                    json!({"command":"npm test","status":"failed","ok":false});
+            }
+            let run = &mut room["nativeRun"];
+            run["repairStalled"] = Value::Null;
+            run["steps"][0]["changed"] = json!(true);
+        });
+        let mut writers = Vec::new();
+        for _ in 0..4 {
+            let (at, writer, reviewer) = repairing(&lab);
+            assert_ne!(writer, reviewer);
+            writers.push(writer);
+            // It reports a repair, but there is none.
+            lab.edit(|room, _| {
+                let run = &mut room["nativeRun"];
+                run["status"] = json!("failed");
+                run["error"] = json!("REVIEW_BLOCKED");
+                run["steps"][at]["status"] = json!("done");
+                run["steps"][at]["changed"] = json!(false);
+                let review = &mut run["steps"][at + 1];
+                review["status"] = json!("failed");
+                review["error"] = json!("REVIEW_BLOCKED");
+            });
+        }
+        // Somebody who has not tried in vain yet comes first. After a failed
+        // project check, the first round goes to another agent already.
+        let order = if check {
+            ["claude", "anti", "codex", "claude"]
+        } else {
+            ["codex", "anti", "claude", "codex"]
+        };
+        assert_eq!(writers, order);
+    }
+}
+
 #[tokio::test]
 async fn fixing_needs_the_permission_to_edit_at_the_time_of_the_click() {
     let lab = Lab::with_finding();
