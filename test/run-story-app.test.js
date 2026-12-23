@@ -584,6 +584,29 @@ test('실행이 바꾼 파일을 모두 되돌렸으면 기록이 없다고 하�
   assert.match(says(work({ undo: { files: 1, undone: 1 } })), /이 실행이 바꾼 파일은 1개입니다/u, '일부만 되돌렸으면 남은 파일을 센다');
 });
 
+// 카드에서 '변경 보기'를 누르면 두 보기의 이름이 화면 위로 지나가, 어느 쪽을 보는지 알 수 없었습니다.
+test('변경 내용을 열면 어느 변경인지 알리는 버튼을 남기고, 그러면 내용이 거의 안 보일 때만 파일 줄까지 내린다', () => {
+  const at = (top, height, extra) => ({ hidden: false, getBoundingClientRect: () => ({ top, bottom: top + height, height }), ...extra });
+  // 파일이 rows개인 세로 844px 패널: 제목 193, 버튼 225, 첫 파일 327, 변경 내용은 목록 아래에서 시작합니다.
+  const opened = (rows, { active = 0, hidden = false, lines = 600, area = 844 } = {}) => {
+    const scroller = { ...at(0, area), scrollTop: 0 };
+    const top = 512 + 38 * (rows - 1);
+    const viewer = at(top - 92, lines + 92, { closest: () => scroller, querySelector: () => at(top, lines) });
+    const section = at(193, 0, { querySelector: () => ({ ...at(hidden ? 0 : 225, 28), hidden }) });
+    const context = { syncScrollFade() {} };
+    runInNewContext(part('function revealDiff(', '// 스크롤 영역 아래에 내용이 더 있으면'), context);
+    context.revealDiff(viewer, { closest: () => section, querySelector: () => at(327 + 38 * active, 38) });
+    return scroller.scrollTop;
+  };
+  assert.equal(opened(2, { lines: 100 }), 0, '이미 다 보이면 내리지 않는다');
+  assert.equal(opened(2), 193 - 8, '제목부터 남긴다');
+  assert.equal(opened(6), 225 - 4, '버튼이 보인다');
+  assert.equal(opened(11), 327 - 8, '내용이 3분의 1도 안 보이면 파일 줄부터');
+  assert.equal(opened(30), 225 - 4, '어떻게 해도 내용이 안 보이면 버튼과 목록을 남긴다');
+  assert.equal(opened(30, { active: 25 }), 327 + 38 * 25 - 8, '긴 목록의 아래쪽 파일을 고르면 그 줄부터');
+  assert.equal(opened(6, { hidden: true }), 327 - 8, '버튼이 없는 곳(Git이 없는 폴더, 실행 기록 창)');
+});
+
 // code-3: 다른 창의 변화나 서버의 주기적 전송이 올 때마다 펼친 내용이 닫혔습니다.
 test('펼쳐 둔 변경 내용은 상태가 다시 와도 그대로이고, 되돌린 뒤에만 새로 읽는다', async t => {
   let content = '+1';

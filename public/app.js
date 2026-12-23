@@ -4040,20 +4040,24 @@ async function refreshDiff(run, viewer, listEl) {
 
 // 파일을 고르면 Diff가 보이도록 감싼 스크롤 영역(패널 탭 칸, 실행 기록 창 본문)을 내립니다(C).
 // Diff 아래 끝이 보일 만큼만 내리되 '달라진 파일' 제목은 위쪽에 남깁니다. 그러면 Diff 본문이 스크롤 영역의
-// 절반도 안 보일 때는 방금 고른 파일 줄까지만 남기고 더 내립니다.
+// 절반도 안 보일 때는 어느 변경인지 알리는 버튼까지, 3분의 1도 안 보일 때는 방금 고른 파일 줄까지만 남기고 더 내립니다.
 function revealDiff(viewer, listEl) {
   const scroller = viewer.closest('.studio-pane, .run-content');
   if (!scroller || viewer.hidden) return;
   const area = scroller.getBoundingClientRect();
   const needed = viewer.getBoundingClientRect().bottom - area.bottom + 8;
   const body = (viewer.querySelector('.diff-lines') || viewer).getBoundingClientRect();
-  const anchors = [listEl.closest('.changes-section'), listEl.querySelector('.change-file-btn.is-active')].filter(Boolean);
-  let delta = 0;
-  for (const anchor of anchors) {
-    delta = Math.min(anchor.getBoundingClientRect().top - area.top - 8, needed);
-    const shown = Math.min(body.bottom - delta, area.bottom) - Math.max(body.top - delta, area.top);
-    if (shown >= area.height / 2) break;
-  }
+  const section = listEl.closest('.changes-section');
+  // 남길 것, 그때 보여야 하는 Diff의 몫, 위쪽 여백입니다. 버튼은 바로 위 제목이 잘려 보이지 않게 바짝 붙입니다.
+  const stops = [[section, 1 / 2, 8], [section?.querySelector('.changes-switch'), 1 / 3, 4], [listEl.querySelector('.change-file-btn.is-active'), 0, 8]]
+    .filter(([anchor]) => anchor && !anchor.hidden)
+    .map(([anchor, share, gap]) => {
+      const delta = Math.min(anchor.getBoundingClientRect().top - area.top - gap, needed);
+      const shown = Math.min(body.bottom - delta, area.bottom) - Math.max(body.top - delta, area.top);
+      return { delta, enough: shown >= area.height * share };
+    });
+  // 목록이 길어 무엇을 남겨도 Diff가 안 보이면 파일 줄 바로 앞의 것(버튼이나 제목)을 남깁니다.
+  const { delta = 0 } = stops.find(stop => stop.enough) || stops.at(-2) || stops[0] || {};
   if (delta > 0) scroller.scrollTop += delta;
   syncScrollFade(scroller);
 }
