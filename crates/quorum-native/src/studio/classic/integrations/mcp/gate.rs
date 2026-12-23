@@ -196,12 +196,12 @@ fn automatic(s: &Studio, r: &Value, step: &Value, ask: &Ask<'_>) -> Result<Optio
     } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(tool) {
         Some("작업 폴더 전체 권한으로 명령 실행")
     } else if review && inspects {
-        Some("검증 셸 권한으로 명령 실행")
+        Some("검토에 필요한 명령 실행")
     } else if access.1
         && (workflow::workspace_only(n, step) && inspects
             || crate::terminal::is_automatic_check(tool))
     {
-        Some("테스트 셸 권한으로 명령 실행")
+        Some("테스트·빌드 실행 권한으로 명령 실행")
     } else {
         None
     })

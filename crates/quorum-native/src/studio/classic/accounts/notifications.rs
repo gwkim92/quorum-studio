@@ -109,7 +109,7 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
         ),
         (Kind::Blocked, _) => (
             "작업 보류",
-            "세션에서 작업을 재개하는 데 필요한 조건을 확인하세요.",
+            "이어서 진행하려면 무엇이 필요한지 세션에서 확인하세요.",
             "Ping",
         ),
         (Kind::Error, "en") => (
