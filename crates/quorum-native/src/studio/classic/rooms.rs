@@ -737,12 +737,19 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     (review.then_some("review"), held)
 }
 
+// An older record has no outcome. It gets the word that the screen reads from
+// it when the room is open.
 fn ended_state(run: &Value) -> Option<&str> {
+    let proof = &run["verification"];
     run["outcome"]["state"]
         .as_str()
         .or(match run["status"].as_str()? {
             "error" => Some("failed"),
             "partial" => Some("needs_fix"),
+            "done" if proof["status"] == "not_run" => Some("unverified"),
+            "done" if proof["ok"] == false || run["quality"]["ok"] == false => Some("needs_fix"),
+            "stopped" if run["error"] == "INTERRUPTED" => Some("interrupted"),
+            "stopped" if run["error"] == "RESTORED" => Some("reverted"),
             known @ ("done" | "stopped" | "blocked") => Some(known),
             _ => None,
         })
@@ -3136,6 +3143,44 @@ mod tests {
         assert_eq!(attention(&r, &current), (Some("approval"), 0));
         current["status"] = json!("stopped");
         assert_eq!(attention(&r, &current), (None, 0));
+    }
+
+    #[test]
+    fn an_older_record_is_not_done_when_its_own_check_failed() {
+        for (record, expected) in [
+            (json!({"status":"done"}), "done"),
+            (json!({"status":"done","verification":{"ok":true}}), "done"),
+            (
+                json!({"status":"done","verification":{"ok":false}}),
+                "needs_fix",
+            ),
+            (
+                json!({"status":"done","quality":{"ok":false,"files":[]}}),
+                "needs_fix",
+            ),
+            (
+                json!({"status":"done","verification":{"ok":false,"status":"not_run"}}),
+                "unverified",
+            ),
+            (json!({"status":"stopped"}), "stopped"),
+            (
+                json!({"status":"stopped","error":"INTERRUPTED"}),
+                "interrupted",
+            ),
+            (json!({"status":"stopped","error":"RESTORED"}), "reverted"),
+            (json!({"status":"error","error":"RESTORED"}), "failed"),
+            (
+                json!({"status":"done","verification":{"ok":false},"outcome":{"state":"accepted"}}),
+                "accepted",
+            ),
+        ] {
+            let room = json!({"run":record});
+            assert_eq!(
+                state(&room, &run(&room), &Value::Null),
+                expected,
+                "{record}"
+            );
+        }
     }
 
     #[test]
