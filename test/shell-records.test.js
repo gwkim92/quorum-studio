@@ -177,3 +177,15 @@ test('모델별 결과는 0인 항목을 빼고 말로 보인다', async t => {
   assert.match(row, /테스트 통과 4 · 되돌림 1 · 분야별 점수: 작업 2, 설계 검토 1/);
   assert.doesNotMatch(row, /테스트 실패|Fast|domain/iu);
 });
+
+test('모든 모델의 점수는 물은 뒤에만 처음 값으로 되돌린다', async t => {
+  const page = records(t, { data: { models: [{ modelId: 'gpt-5.6-codex', weight: 1.1, score: 3 }] } }), asked = [];
+  await page.ui.openReputationDialog();
+  page.calls.length = 0;
+  window.confirm = text => { asked.push(text); return asked.length > 1; };
+  page.$('reputation-reset-all').click();
+  assert.deepEqual(page.calls, [], '취소하면 보내지 않는다');
+  page.$('reputation-reset-all').click();
+  assert.deepEqual(page.calls, [['/api/reputation/reset', {}]]);
+  assert.match(asked[0], /모든 모델의 점수를/u);
+});

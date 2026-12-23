@@ -565,10 +565,13 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   }
 
   async function removeServer(name) {
+    const server = servers.find(s => s.name === name);
+    const secret = Object.values({ ...server?.env, ...server?.headers }).includes(hiddenValue);
+    if (!window.confirm(`‘${name}’ MCP를 삭제할까요? ${secret ? '저장한 비밀 값도 함께 삭제되며' : '삭제하면'} 되돌릴 수 없습니다.`)) return;
     setBusy(true);
     statusText($('mcp-error'), '');
     try {
-      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/delete', native ? { key: servers.find(s => s.name === name)?.key } : {});
+      const res = await api('/api/mcp/servers/' + encodeURIComponent(name) + '/delete', native ? { key: server?.key } : {});
       applyState(res);
       if (editingName === name) resetForm();
       statusText($('mcp-status'), `‘${name}’ MCP를 삭제했습니다.`);
