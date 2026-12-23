@@ -72,14 +72,13 @@ impl Mark {
     }
 
     /// Everything in a folder except for Git's own data. None when `budget`
-    /// entries are not enough. Then nobody can tell whether it changed.
+    /// entries are not enough or a part of it cannot be opened. Then nobody
+    /// can tell whether it changed.
     pub(super) fn folder(project: &Path, path: &str, budget: &mut usize) -> Option<Self> {
         let mut hash = Sha256::new();
         let mut folders = vec![path.to_owned()];
         while let Some(folder) = folders.pop() {
-            let Some((dir, names)) = entries(project, &folder) else {
-                continue;
-            };
+            let (dir, names) = entries(project, &folder)?;
             for name in names {
                 *budget = budget.checked_sub(1)?;
                 let path = format!("{folder}/{name}");
@@ -109,12 +108,11 @@ impl Mark {
 fn entries(project: &Path, folder: &str) -> Option<(Dir, Vec<String>)> {
     let (parent, name) = parent_no_links(project, folder).ok()?;
     let mut dir = Dir::openat(&parent, name, directory_flags(), Mode::empty()).ok()?;
-    let mut names: Vec<_> = dir
+    let mut names = dir
         .iter()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| !matches!(name.as_str(), "." | ".." | ".git"))
-        .collect();
+        .map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+        .collect::<Option<Vec<_>>>()?;
+    names.retain(|name| !matches!(name.as_str(), "." | ".." | ".git"));
     names.sort();
     Some((dir, names))
 }

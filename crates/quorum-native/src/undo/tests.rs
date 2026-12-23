@@ -486,6 +486,21 @@ async fn a_repository_that_git_cannot_list_is_named_when_something_in_it_changed
 }
 
 #[tokio::test]
+async fn a_folder_that_cannot_be_opened_never_counts_as_unchanged() {
+    let repo = Repo::committed(&[("a.js", "a\n")]);
+    repo.nest("vendor");
+    repo.commit("add vendor");
+    fs::remove_file(repo.root.join("vendor/.git/HEAD")).unwrap();
+    repo.write("vendor/dist/kept.js", "built\n");
+    let dist = repo.root.join("vendor/dist");
+    let allow = |mode| fs::set_permissions(&dist, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let record = repo.step(&[], |repo| repo.write("a.js", "b\n")).await;
+    allow(0o755);
+    assert_eq!(names(&record["unrecorded"]), ["vendor"]);
+}
+
+#[tokio::test]
 async fn a_repository_inside_the_project_starts_no_program_of_its_own() {
     let repo = Repo::committed(&[("a.js", "a\n")]);
     repo.nest("vendor");

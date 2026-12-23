@@ -8,8 +8,8 @@ use super::{
 use std::path::Path;
 
 const MAX_REPOSITORIES: usize = 128;
-// About 700,000 files. A longer index is not searched to its end.
-const MAX_INDEX: u64 = 64 * 1024 * 1024;
+// About 700,000 files. Nobody can tell what a longer index refers to.
+const MAX_INDEX: u64 = if cfg!(test) { 6_000 } else { 64 * 1024 * 1024 };
 
 struct Link {
     path: String,
@@ -40,7 +40,10 @@ pub(super) async fn changed(root: &Path) -> Result<Vec<String>> {
 
 async fn links(root: &Path, folder: &str) -> Result<Vec<Link>> {
     let args = ["ls-files", "--stage", "-z", "--", "."];
-    let (index, _) = bytes(&root.join(folder), &args, MAX_INDEX).await?;
+    let (index, truncated) = bytes(&root.join(folder), &args, MAX_INDEX).await?;
+    if truncated {
+        return Err("TOO_LARGE");
+    }
     let link = |row: &[u8]| {
         let row = String::from_utf8_lossy(row.strip_prefix(b"160000 ")?);
         let (commit, path) = row.split_once('\t')?;
@@ -161,6 +164,116 @@ mod tests {
         let program = format!("touch '{}'; cat", mark.display());
         run(&common, &["config", "filter.x.clean", &program]);
         fs::write(common.join(".gitattributes"), "* filter=x\n").unwrap();
+        assert_eq!(changed(&root).await.unwrap(), ["libs/common"]);
+        assert!(!mark.exists());
+    }
+
+    fn link(place: &Path, target: &Path) {
+        let _ = fs::remove_dir_all(place.join(".git"));
+        fs::write(
+            place.join(".git"),
+            format!("gitdir: {}\n", target.display()),
+        )
+        .unwrap();
+    }
+
+    // Such a repository may track what looks like a build result.
+    #[tokio::test]
+    async fn an_edit_is_named_in_every_repository_that_git_cannot_list() {
+        let layouts: [(&str, fn(&Path, &Path)); 5] = [
+            ("damaged", |_, place| {
+                fs::remove_file(place.join(".git/HEAD")).unwrap();
+            }),
+            ("without its data", |_, place| {
+                fs::remove_dir_all(place.join(".git")).unwrap();
+            }),
+            ("a link to nowhere", |_, place| {
+                link(place, Path::new("/nowhere"));
+            }),
+            ("a link to the project itself", |root, place| {
+                link(place, &root.join(".git"));
+            }),
+            ("the registration of another worktree", |root, place| {
+                run(root, &["worktree", "add", "-q", "../other", "-b", "other"]);
+                link(place, &root.join(".git/worktrees/other"));
+            }),
+        ];
+        for (layout, arrange) in layouts {
+            for known in [true, false] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().canonicalize().unwrap().join("shop");
+                let place = root.join("vendor");
+                repository(&root);
+                repository(&place);
+                fs::create_dir(place.join("dist")).unwrap();
+                fs::write(place.join("dist/file.js"), "built\n").unwrap();
+                save(&place);
+                if known {
+                    save(&root);
+                    assert_eq!(super::super::git::raw_status(&root).await.unwrap(), "");
+                }
+                arrange(&root, &place);
+                fs::write(place.join("dist/file.js"), "changed\n").unwrap();
+                let named = super::super::git::raw_status(&root).await.unwrap();
+                assert!(named.contains(" vendor/"), "{layout} {known}: {named}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_that_is_too_long_never_counts_as_searched() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (root, common) = (base.join("shop"), base.join("common"));
+        repository(&root);
+        repository(&common);
+        run(
+            &root,
+            &["submodule", "add", "-q", "../common", "libs/common"],
+        );
+        save(&root);
+        for n in 0..MAX_INDEX / 50 {
+            fs::write(root.join(format!("libs/common/{n}.js")), "").unwrap();
+        }
+        save(&root.join("libs/common"));
+        save(&root);
+        // Whatever its own list does not show could be another repository.
+        assert_eq!(changed(&root).await.unwrap(), ["libs/common"]);
+        for n in 0..MAX_INDEX / 50 {
+            fs::write(root.join(format!("{n}.js")), "").unwrap();
+        }
+        save(&root);
+        assert_eq!(changed(&root).await, Err("TOO_LARGE"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_object_starts_no_download_and_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (root, common) = (base.join("shop"), base.join("common"));
+        repository(&root);
+        repository(&common);
+        run(
+            &root,
+            &["submodule", "add", "-q", "../common", "libs/common"],
+        );
+        save(&root);
+        let folder = root.join("libs/common");
+        assert!(changed(&root).await.unwrap().is_empty());
+        let mark = base.join("started");
+        let program = format!("touch '{}'; false", mark.display());
+        for (key, value) in [
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", "ssh://example.invalid/x"),
+            ("core.sshCommand", &program),
+            ("remote.origin.uploadpack", &program),
+        ] {
+            run(&folder, &["config", key, value]);
+        }
+        let objects = root.join(".git/modules/libs/common/objects");
+        fs::rename(&objects, base.join("objects")).unwrap();
+        fs::create_dir(&objects).unwrap();
         assert_eq!(changed(&root).await.unwrap(), ["libs/common"]);
         assert!(!mark.exists());
     }
