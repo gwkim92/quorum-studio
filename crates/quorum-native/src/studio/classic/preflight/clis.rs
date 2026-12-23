@@ -138,7 +138,7 @@ fn secret_files(
         (_, _, Some(false)) => ("visible", SHOWS_SECRETS),
         _ => (
             "unknown",
-            "설치된 Codex가 지원하면 .env 같은 비밀 파일을 열지 못하게 막습니다.",
+            "설치된 Codex가 .env 같은 비밀 파일을 숨길 수 있는지 아직 확인하지 못했습니다.",
         ),
     }
 }
@@ -227,6 +227,13 @@ mod tests {
             assert_eq!(shown["secretFiles"], state, "{agent} {access}");
             let searches = agent == "codex" && !state.is_null();
             assert_eq!(shown["webSearch"].is_boolean(), searches);
+            let detail = shown["detail"].as_str().unwrap();
+            assert_eq!(
+                detail.contains("열지 못합니다"),
+                state == "hidden",
+                "{detail}"
+            );
+            assert!(!detail.contains("막습니다"), "{detail}");
         }
         // Neither rule reaches a program that a test or a build starts.
         let tests = json!({"allowTestShell":true});
