@@ -41,6 +41,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
   const automation=mountAutomation({node,label,getState,current,api,refresh,report,shortcuts});
   // This client asks for a name and a coordinator only; it does not read the other fields.
   for(const id of ['create-project-picks','create-request-wrap','create-participants','create-gh-account-wrap','create-allow-tests','create-options-summary'])$(id).hidden=true;
+  valueOf(newForm,'name').placeholder='예: 결제 오류 조사';
   const path=valueOf(newForm,'workspace');
   path.closest('.field').querySelector('.optional').textContent='선택한 프로젝트';
   for(const field of [host,valueOf(newForm,'coordinator'),valueOf(settings,'coordinator')]){

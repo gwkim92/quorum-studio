@@ -69,6 +69,15 @@ test('새 세션 창은 폴더와 첫 요청만 묻고 나머지는 설정 안�
   assert.match(form, /type="submit" class="primary">시작</);
 });
 
+test('첫 요청을 묻지 않는 화면은 이름을 요청에서 따온다고 말하지 않는다', () => {
+  // 실행 파일이 직접 여는 화면은 같은 창에서 이름과 진행자만 묻는다.
+  const own = readFileSync(new URL('../crates/quorum-native/src/workspace.js', import.meta.url), 'utf8');
+  assert.match(form, /name="name"[^>]*placeholder="비워 두면 첫 요청에서 따옵니다"/);
+  assert.match(own, /for\(const id of \[[^\]]*'create-request-wrap'[^\]]*\]\)\$\(id\)\.hidden=true;/);
+  assert.match(own, /if\(!name\)\{error\.textContent='세션 이름을 입력하세요\.';return;\}/);
+  assert.match(own, /valueOf\(newForm,'name'\)\.placeholder='예: [^']+';/);
+});
+
 function createForm(options) {
   const doc = fakeDocument();
   globalThis.document = doc;
