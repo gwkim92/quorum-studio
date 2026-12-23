@@ -3122,10 +3122,12 @@ function renderProgressTimes() {
       continue;
     }
     const elapsed = elapsedLabel(now - timestamp);
+    const { until } = element.dataset;
+    const ending = until ? ` ${until}까지 없으면 이 작업을 멈춥니다.` : '';
     // run: 작업이 여럿인 요청 전체, since: 요청 하나, queued: 기다린 시간, signal·ago: 마지막 활동 뒤, delayed·stalled: 응답이 끊긴 뒤
     const labels = {
       run: '전체 ' + elapsed, since: elapsed, queued: elapsed + '째', signal: '마지막 활동 ' + elapsed + ' 전', ago: elapsed + ' 전',
-      delayed: elapsed + '째 응답이 없습니다.', stalled: elapsed + '째 응답이 없습니다. 중단해도 끝난 작업은 남습니다.',
+      delayed: elapsed + '째 응답이 없습니다.' + ending, stalled: elapsed + '째 응답이 없습니다.' + (ending || ' 중단해도 끝난 작업은 남습니다.'),
     };
     statusText(element, labels[element.dataset.age]);
   }
@@ -3216,15 +3218,15 @@ function doingRow({ agent, text, file, tone }, aged) {
 }
 
 function renderDoings(list, { waitsFor, note, doings }) {
-  const signature = JSON.stringify([waitsFor, note, doings.map(({ at, ...doing }) => doing)]);
+  const signature = JSON.stringify([waitsFor, note, doings.map(({ at, until, ...doing }) => doing)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
     list.replaceChildren(...(note ? [noteRow(waitsFor, note)] : doings.map(doing => doingRow(doing, doing.tone || doings.length === 1))));
   }
   // 시각은 글이 늘 때마다 바뀌므로 줄을 다시 만들지 않고 고칩니다.
-  for (const [index, { at }] of doings.entries()) {
+  for (const [index, { at, until }] of doings.entries()) {
     const age = list.children[index].querySelector('.run-doing-age');
-    if (age) age.dataset.timestamp = at || '';
+    if (age) Object.assign(age.dataset, { timestamp: at || '', until: until ? dayTime(until) : '' });
   }
 }
 

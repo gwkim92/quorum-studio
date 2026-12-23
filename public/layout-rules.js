@@ -95,10 +95,11 @@ export function currentActivity(activity, reply) {
 
 const silentTones = { delayed: 'attention', stalled: 'danger' };
 // 표시줄에 적을 에이전트 한 줄입니다. 쉬고 있으면 null이고, 응답이 없으면 활동 대신 그 사실(tone)을 알립니다. 얼마나 됐는지는 화면이 at으로 셉니다.
+// 계속 응답이 없을 때 호스트가 이 작업을 멈추기로 한 시각이 있으면 until입니다.
 function agentDoing(agent, activity, workspace) {
   if (!activity || restingKinds.has(activity.kind)) return null;
   const tone = silentTones[activity.health] || '';
-  if (tone) return { agent, text: '', file: '', at: activity.updatedAt, tone };
+  if (tone) return { agent, text: '', file: '', at: activity.updatedAt, tone, until: activity.endsAt || '' };
   // 아직 아무것도 오지 않았으면 언제부터 기다렸는지 알 수 없습니다.
   if (saysNothing(activity)) return { agent, text: '응답을 기다리는 중', file: '', at: '', tone };
   return { agent, text: activity.label, file: activityFile(activity, workspace), at: activity.updatedAt, tone };

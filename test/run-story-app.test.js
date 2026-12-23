@@ -800,6 +800,22 @@ test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계
   assert.equal($('room-progress').hidden, true);
 });
 
+// 응답이 없으면 멈추게 정해 둔 세션에서는 호스트가 언제 멈출지(endsAt) 알려 줍니다. 모르고 있으면 일하던 에이전트가 갑자기 멈춘 것처럼 보입니다.
+test('응답이 없는 에이전트를 곧 멈출 세션에서는 그 시각을 미리 알린다', t => {
+  const context = stripOf(t, liveRoom());
+  const line = () => context.$('run-live-agents').children[0].textContent;
+  const silent = extra => { Object.assign(context.room.run.progress.claude, { endsAt: undefined, ...extra }); context.renderRunStrip(); return line(); };
+  assert.equal(silent({ health: 'delayed' }), '클로1분 5초째 응답이 없습니다.');
+  assert.equal(silent({ health: 'stalled', endsAt: null }), '클로1분 5초째 응답이 없습니다. 중단해도 끝난 작업은 남습니다.');
+  const endsAt = new Date(new Date().setHours(23, 45, 0, 0)).toISOString();
+  assert.equal(silent({ health: 'delayed', endsAt }), '클로1분 5초째 응답이 없습니다. 23:45까지 없으면 이 작업을 멈춥니다.');
+  assert.equal(silent({ health: 'stalled', endsAt }), '클로1분 5초째 응답이 없습니다. 23:45까지 없으면 이 작업을 멈춥니다.');
+  const row = context.$('run-live-agents').children[0];
+  silent({ health: 'stalled', endsAt: new Date(Date.parse(endsAt) + 400).toISOString() });
+  assert.equal(context.$('run-live-agents').children[0], row, '알릴 때마다 조금씩 다른 시각에 줄을 새로 그리지 않는다');
+  assert.equal(silent({ health: undefined, endsAt }), '클로파일 수정src/cart.js1분 5초 전', '다시 응답하면 사라진다');
+});
+
 test('답이 늘어나는 동안 표시줄은 답을 쓰는 중이라고 하고, 줄을 다시 만들지 않는다', t => {
   const context = stripOf(t, liveRoom());
   const { $ } = context;
