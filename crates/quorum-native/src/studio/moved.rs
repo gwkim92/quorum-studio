@@ -21,6 +21,9 @@ const GRANTS: [&str; 4] = [
     "nativeClassicRelated",
 ];
 const PATHS: [&str; 4] = ["workspace", "path", "worktree", "selectedWorktree"];
+/// The folders where this project was before. A backup of that time names it
+/// by one of them.
+const FORMER: &str = "nativeFormerFolders";
 
 struct Move {
     from: PathBuf,
@@ -66,6 +69,10 @@ fn rewrite(data: &mut Value, project: Move, store: Move) -> Result<()> {
     let from = project.from.to_str().ok_or("PROJECT")?.to_owned();
     let to = project.to.to_str().ok_or("PROJECT")?.to_owned();
     data["nativeProject"] = json!(to);
+    let mut former = data[FORMER].as_array().cloned().unwrap_or_default();
+    former.retain(|path| *path != from && *path != to);
+    former.push(json!(from));
+    data[FORMER] = Value::Array(former);
     if let Some(projects) = data.get_mut("projects").and_then(Value::as_object_mut) {
         if let Some(saved) = projects.shift_remove(&from) {
             projects.insert(to.clone(), saved);
@@ -194,6 +201,15 @@ impl Studio {
         self.data["nativePendingRoomMove"]["from"].as_str()
     }
 
+    /// Every folder that this project had, the present one first.
+    pub(super) fn folders_so_far(&self) -> Vec<PathBuf> {
+        let former = self.data[FORMER].as_array().into_iter().flatten().rev();
+        let former = former.filter_map(|path| path.as_str().map(PathBuf::from));
+        std::iter::once(self.project.clone())
+            .chain(former)
+            .collect()
+    }
+
     /// Recognizes the project folder under another name.
     pub(crate) fn folder_mark(&self) -> Option<String> {
         self.data["nativeFolder"].as_str().map(str::to_owned)
@@ -240,6 +256,7 @@ mod tests {
             let data = crate::load(&store(&new).join(RECORDS)).unwrap();
             let room = &data["rooms"][0];
             assert_eq!(data["nativeProject"], json!(new));
+            assert_eq!(data[FORMER], json!([old]));
             assert_eq!(
                 data["projects"],
                 json!({(new.to_str().unwrap()):{"name":"mine"}})

@@ -5,6 +5,7 @@ mod cloud;
 mod combined;
 mod encoding;
 mod import;
+mod ladder;
 mod snapshots;
 // These Rust-only modules have no dependency on the development N-API bridge.
 #[path = "../../quorum-storage/src/records.rs"]
@@ -21,8 +22,9 @@ use encoding::Encoded;
 pub(crate) use import::{import_room, prepare_import};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use snapshots::Kind;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
@@ -222,7 +224,7 @@ impl Group {
         if !self.interrupted.is_empty() {
             let originals = std::mem::take(&mut self.interrupted);
             if let Ok(text) = self.aggregate_backup(originals) {
-                let _ = self.checkpoint(&text);
+                let _ = self.checkpoint(&text, Kind::Automatic);
             }
         }
         // An empty installed host starts its hourly timer without storing
@@ -239,7 +241,7 @@ impl Group {
                 None => self.aggregate_backup(HashMap::new()),
             };
             if let Ok(text) = backup {
-                let _ = self.checkpoint(&text);
+                let _ = self.checkpoint(&text, Kind::Automatic);
             }
         }
         Ok(())
@@ -255,13 +257,13 @@ impl Group {
         self.publish_status();
     }
 
-    fn checkpoint(&mut self, text: &str) -> Result<()> {
+    fn checkpoint(&mut self, text: &str, kind: Kind) -> Result<()> {
         if self.mirror.is_none() {
             self.catalog.error = "복구 기록을 저장할 수 없습니다. SQLite 저장소를 확인하세요.";
             self.publish_status();
             return Err("SAVE_FAILED");
         }
-        match self.catalog.create(&self.root, text) {
+        match self.catalog.create(&self.root, text, kind) {
             Ok(created) => {
                 if created || self.cloud.status() == "failed" {
                     self.cloud.submit(text);
@@ -400,6 +402,36 @@ pub(crate) fn known_rooms(root: &Path, project: &Path) -> usize {
             Some(group.members[group.position(&file).ok()?].rooms())
         })
         .unwrap_or_default()
+}
+
+/// The sessions of a backup by the folder of their project. Those of a
+/// backup from the Node host name it themselves, or belong to `general`.
+pub(crate) fn sessions<'a>(data: &'a Value, general: &Path) -> Vec<(PathBuf, Vec<&'a Value>)> {
+    let rooms = data["rooms"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut found: Vec<(PathBuf, Vec<&Value>)> = Vec::new();
+    if let Some(sources) = data["nativeSources"].as_object() {
+        for path in data["projects"].as_object().into_iter().flatten() {
+            let path = PathBuf::from(path.0);
+            let at = &sources.get(&folder_key(&path)).unwrap_or(&Value::Null);
+            let bound = |key: &str| at[key].as_u64().and_then(|at| usize::try_from(at).ok());
+            let range = bound("first").zip(bound("end"));
+            if let Some(rooms) = range.and_then(|(first, end)| rooms.get(first..end)) {
+                found.push((path, rooms.iter().collect()));
+            }
+        }
+        return found;
+    }
+    for room in rooms {
+        let path = match room["workspace"].as_str() {
+            Some(path) if !path.is_empty() => Path::new(path),
+            _ => general,
+        };
+        match found.iter_mut().find(|(known, _)| known == path) {
+            Some((_, rooms)) => rooms.push(room),
+            None => found.push((path.to_owned(), vec![room])),
+        }
+    }
+    found
 }
 
 fn extract(data: &mut Value, project: &Path) -> Result<Value> {
@@ -684,6 +716,25 @@ impl Store {
         self.publish(data, Encoded::default());
     }
 
+    /// This session is about to go. Only a backup can bring it back.
+    pub fn preserve(&self, data: &Value, room: &Value) {
+        let empty = |key: &str| room[key].as_array().is_none_or(Vec::is_empty);
+        let Ok(mut group) = self.group.lock() else {
+            return;
+        };
+        if empty("messages") && empty("tasks") || group.catalog.holds(&group.root, room) {
+            return;
+        }
+        let text = if self.grouped {
+            group.aggregate_backup(HashMap::new())
+        } else {
+            crate::encode(data, true)
+        };
+        if let Ok(text) = text {
+            let _ = group.checkpoint(&text, Kind::Automatic);
+        }
+    }
+
     fn publish(&mut self, data: &Value, encoded: Encoded) {
         self.save_error = "";
         if let Ok(mut group) = self.group.lock() {
@@ -704,10 +755,11 @@ pub(crate) fn status(root: &Path) -> Result<Value> {
     let snap = snapshot.lock().map_err(|_| "STATE")?;
     Ok(snap.render())
 }
+/// A backup that the user asked for.
 pub(crate) fn backup(root: &Path, text: &str) -> Result<()> {
     let shared = host(root).ok_or("STATE")?;
     let mut group = shared.lock().map_err(|_| "STATE")?;
-    group.checkpoint(text)
+    group.checkpoint(text, Kind::Manual)
 }
 pub(crate) fn export(root: &Path) -> Result<String> {
     let shared = host(root).ok_or("STATE")?;

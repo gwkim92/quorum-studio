@@ -72,6 +72,8 @@ export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBina
       if(status===200)return res.json();
     }
     async function classic(path,{key=token,body,status=200}={}){
+      // Without a folder the host would ask for one in a window on this Mac.
+      if(/^projects\/(?:choose|relocate)$/u.test(path))assert.equal(typeof body?.workspace,'string');
       const headers={'content-type':'application/json','x-quorum-classic':'1'};
       if(key)headers['x-quorum-auth']=key;
       const res=await fetch(new URL('/api/'+path,address),{

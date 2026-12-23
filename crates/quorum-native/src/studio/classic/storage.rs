@@ -1,6 +1,7 @@
 //! The shared client sees a combined backup, never the host directory,
 //! browser grants, account files or credentials.
 mod copies;
+mod restore;
 use super::{Call, events};
 use crate::{
     Result,
@@ -195,6 +196,8 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
         ("GET","/api/storage")=>overview(c).await,
         ("POST","/api/storage/backup")=>backup(c).await,
         ("POST","/api/storage/copies/remove")=>remove_copy(c).await,
+        ("GET","/api/storage/sessions")=>crate::studio::blocking(||restore::list(c)),
+        ("POST","/api/storage/sessions/restore")=>crate::studio::blocking(||restore::restore(c)),
         ("GET","/api/diagnostics")=>status(c.projects,c.root).map(|s|json!({"ok":s["health"]!="error","storage":s,"sse":events::stats(),"hangWatchdog":quorum_process::child::watchdog::stats(),"limitRecovery":super::recovery::status(),"keepAwake":crate::awake::status(c.projects.activity().map(|(rooms,terminals)|rooms.saturating_add(terminals)).unwrap_or_default())})),
         ("GET","/api/doctor")=>doctor(c).await,
         (_,"/api/preferences/notify")=>preferences(c,"osNotify"),

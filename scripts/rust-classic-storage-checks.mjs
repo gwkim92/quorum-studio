@@ -6,6 +6,7 @@ import {dirname, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {fixture} from './rust-classic-fixture.mjs';
+import {studio} from './rust-classic-sessions-fixture.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const storePath = (f,i) => join(f.dir,'projects',hash(f.projects[i].root),'native-rooms.json');
@@ -134,3 +135,91 @@ test('a run that ended while nothing could be saved settles by itself', async t 
   assert.notEqual(parseStore(storePath(f,0)).rooms[0].nativeRun.status,'running');
   await classic('rooms/'+id+'/message',{body:{text:'다시',agent:'codex'},status:202});
 });
+
+const latest = async (s, kind) =>
+  (await s.api('storage')).backups.find(backup => backup.kind === kind);
+const sessions = async (s, backup) =>
+  (await s.api('storage/sessions?backup=' + encodeURIComponent(backup.name))).sessions;
+const bringBack = (s, backup, id, status = 200) =>
+  s.api('storage/sessions/restore',{body:{backup:backup.name,id,confirmed:true},status});
+
+test('a session that was deleted by mistake comes back with its conversation and no permission', async t => {
+  const s = await studio(t);
+  const [id, other, empty] = [await s.room('문서 정리'), await s.room('다른 작업'), await s.room('빈 세션')];
+  s.job('alpha',{'alpha.txt':'alpha\n'});
+  s.job('beta',{'beta.txt':'beta\n'});
+  const run = (await s.settled(id,await s.ask(id,'alpha'))).run;
+  await s.settled(other,await s.ask(other,'beta'));
+  await s.api('rooms/' + id + '/settings',{
+    body:{name:'문서 정리',workspace:s.root,allowTestShell:true,nativeConfirmAccess:id},
+  });
+  assert.equal((await s.api('rooms/' + id)).allowTestShell,true);
+  const before = (await s.api('storage')).backups.length;
+  for (const gone of [empty, id, other]) await s.api('rooms/' + gone + '/delete',{body:{}});
+  // One backup has all of them. An empty session needs none.
+  assert.equal((await s.api('storage')).backups.length,before + 1);
+
+  const backup = await latest(s,'automatic');
+  const rows = await sessions(s,backup);
+  const row = rows.find(row => row.id === id);
+  assert.deepEqual([row.name,row.state,row.actions,row.project],['문서 정리','deleted',['restore'],s.root]);
+  assert.ok(row.messages > 1 && row.at && row.text);
+  const unsure = await s.api('storage/sessions/restore',{body:{backup:backup.name,id},status:409});
+  assert.equal(unsure.code,'CONFIRM_REQUIRED');
+
+  const {room} = await bringBack(s,backup,id);
+  assert.deepEqual([room.id,room.name,room.run,room.allowTestShell],[id,'문서 정리',null,false]);
+  assert.ok(room.messages.some(message => message.text.includes('job-alpha')));
+  assert.match(room.messages.at(-1).text,/백업에서 복원한 세션/u);
+  assert.equal(room.history.at(-1).id,run.id);
+  assert.equal((await sessions(s,backup)).find(row => row.id === id).state,'changed');
+  await s.restart();
+  s.job('gamma',{'gamma.txt':'gamma\n'});
+  assert.equal((await s.settled(id,await s.ask(id,'gamma'))).run.status,'done');
+});
+
+test('a session of today stays when an older state of it is restored', async t => {
+  const s = await studio(t);
+  const id = await s.room('문서 정리');
+  s.hold('alpha');
+  s.job('alpha',{'alpha.txt':'alpha\n'});
+  const run = await s.ask(id,'alpha');
+  await s.ready('alpha');
+  await s.api('storage/backup',{body:{}});
+  const backup = await latest(s,'manual');
+  assert.equal((await sessions(s,backup)).find(row => row.id === id).state,'same');
+  s.release('alpha');
+  const today = await s.settled(id,run);
+
+  // The backup caught the run in the middle. It must not go on or hang.
+  const {room} = await bringBack(s,backup,id);
+  assert.notEqual(room.id,id);
+  assert.match(room.name,/^문서 정리 \(\d+월 \d+일 백업\)$/u);
+  assert.equal(room.messages.some(message => message.pending),false);
+  assert.equal(room.tasks.some(task => task.status === 'running'),false);
+  assert.equal(room.history.at(-1).status,'stopped');
+  const kept = await s.api('rooms/' + id);
+  assert.deepEqual([kept.name,kept.run.id,kept.messages.length],[today.name,today.run.id,today.messages.length]);
+  assert.equal(s.text('alpha.txt'),'alpha\n');
+  assert.equal((await bringBack(s,backup,'unknown',404)).code,'ROOM_NOT_FOUND');
+  const missing = {name:backup.name.replace(/.{8}\.json$/u,'00000000.json')};
+  assert.equal((await bringBack(s,missing,id,409)).code,'INVALID_BACKUP');
+});
+
+test('a backup from before a project folder moved still restores into that project', async t => {
+  const f = fixture(t);
+  const {classic} = await f.start();
+  const [project] = f.projects;
+  const {id} = await classic('rooms',{body:{workspace:project.root,name:'이전 세션'},status:201});
+  const {backups:[backup]} = await classic('storage/backup',{body:{}});
+  const list = async () => (await classic('storage/sessions?backup=' + backup.name)).sessions;
+  const moved = project.root + ' neu';
+  renameSync(project.root,moved);
+  await classic('projects/relocate',{body:{id:hash(project.root),workspace:moved}});
+  await classic('rooms/' + id + '/delete',{body:{}});
+  const [row] = await list();
+  assert.deepEqual([row.id,row.state,row.actions],[id,'deleted',['restore']]);
+  const {room} = await classic('storage/sessions/restore',{body:{backup:backup.name,id,confirmed:true}});
+  assert.deepEqual([room.id,room.workspace],[id,moved]);
+});
+

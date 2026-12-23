@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::DirBuilderExt;
 use tempfile::tempdir;
 
 fn selection(root: &Path, name: &str) -> Selection {
@@ -114,10 +115,10 @@ fn journal_rotates_hourly_and_ignores_corrupt_or_unrelated_data() {
     assert!(catalog.due(now + time::Duration::hours(1)));
     for i in 0..5 {
         let raw = crate::encode(store(&root, &format!("r{i}")), true).unwrap();
-        assert!(catalog.create(&root, &raw).unwrap());
-        assert!(!catalog.create(&root, &raw).unwrap());
+        assert!(catalog.create(&root, &raw, Kind::Automatic).unwrap());
+        assert!(!catalog.create(&root, &raw, Kind::Automatic).unwrap());
     }
-    assert_eq!(catalog.status().len(), 3);
+    assert_eq!(catalog.status().len(), 5);
     let db = rusqlite::Connection::open(root.join("quorum.sqlite")).unwrap();
     db.execute(
         "UPDATE native_revisions SET body='bad' WHERE seq=(SELECT MAX(seq) FROM native_revisions)",
@@ -140,9 +141,9 @@ fn journal_rotates_hourly_and_ignores_corrupt_or_unrelated_data() {
         "r3"
     );
     assert!(snapshots::recover(&root, Path::new("/other")).is_none());
-    for i in 5..8 {
+    for i in 5..12 {
         let raw = crate::encode(store(&root, &format!("r{i}")), true).unwrap();
-        assert!(catalog.create(&root, &raw).unwrap());
+        assert!(catalog.create(&root, &raw, Kind::Automatic).unwrap());
     }
     let bad: i64 = db
         .query_row(
@@ -152,22 +153,135 @@ fn journal_rotates_hourly_and_ignores_corrupt_or_unrelated_data() {
         )
         .unwrap();
     assert_eq!(bad, 3);
-    assert_eq!(catalog.status().len(), 3);
+    assert_eq!(catalog.status().len(), 6);
+    // A wrong clock must not stop the backups until its time has come.
+    let mut catalog = snapshots::Catalog::open(&root);
+    assert!(!catalog.due(now + time::Duration::minutes(30)));
+    assert!(catalog.due(now - time::Duration::days(1)));
+}
+
+fn journal(root: &Path) -> (sqlite::Mirror, snapshots::Catalog) {
+    let mirror = sqlite::Mirror::open(&root.join("quorum.sqlite")).unwrap();
+    (mirror, snapshots::Catalog::open(root))
+}
+
+fn names(catalog: &snapshots::Catalog, kind: &str) -> Vec<String> {
+    let rows = catalog.status().into_iter();
+    rows.filter(|row| row["kind"] == kind)
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[test]
-fn size_preflight_includes_legacy_bytes_and_precedes_rotation() {
-    let legacy = [("damaged".to_owned(), 5)];
-    let used = snapshots::BUDGET - 15;
-    assert_eq!(snapshots::preflight(used, &legacy, 10), Ok(()));
+fn a_full_backup_folder_of_an_earlier_version_never_stops_new_backups() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let old = root.join("backups");
+    fs::DirBuilder::new().mode(0o700).create(&old).unwrap();
+    let name = |minute: u32| {
+        let id = uuid::Uuid::new_v4();
+        format!("rooms-2026-12-14T00-{minute}-00-000Z-{id}.json")
+    };
+    let large = old.join(name(10));
+    let file = fs::File::create(&large).unwrap();
+    file.set_len(snapshots::BUDGET - 1000).unwrap();
+    let valid = name(11);
+    let raw = crate::encode(store(&root, "old"), true).unwrap();
+    quorum_files::create(&old.join(&valid), &raw).unwrap();
+
+    let (_mirror, mut catalog) = journal(&root);
+    let raw = crate::encode(store(&root, "new"), true).unwrap();
+    assert!(catalog.create(&root, &raw, Kind::Automatic).unwrap());
+    assert_eq!(catalog.error, "");
+    let listed = names(&catalog, "automatic");
+    assert_eq!((listed.len(), &listed[1]), (2, &valid));
+    assert!(large.exists() && old.join(&valid).exists());
+}
+
+#[test]
+fn backups_of_the_user_are_kept_apart_from_the_automatic_ones() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (_mirror, mut catalog) = journal(&root);
+    let mut create = |id: &str, kind| {
+        let raw = crate::encode(store(&root, id), true).unwrap();
+        catalog.create(&root, &raw, kind).unwrap()
+    };
+    assert!(create("mine", Kind::Manual));
+    for n in 0..9 {
+        assert!(create(&format!("auto-{n}"), Kind::Automatic));
+    }
+    // Nothing changed since the last automatic one. It becomes the user's.
+    let raw = crate::encode(store(&root, "auto-8"), true).unwrap();
+    assert!(!catalog.create(&root, &raw, Kind::Manual).unwrap());
+    let mut catalog = snapshots::Catalog::open(&root);
+    assert_eq!(names(&catalog, "automatic").len(), 5);
+    let mine = names(&catalog, "manual");
+    assert_eq!(mine.len(), 2);
+    let sent = snapshots::download(&root, &mine[0]).unwrap();
     assert_eq!(
-        snapshots::preflight(used, &legacy, 11),
-        Err("BACKUP_BUDGET")
+        crate::encode(store(&root, "auto-8"), false).unwrap(),
+        crate::encode(
+            &quorum_store::validate_backup(&sent).unwrap()["data"],
+            false
+        )
+        .unwrap()
     );
-    assert_eq!(
-        snapshots::preflight(u64::MAX, &legacy, 11),
-        Err("BACKUP_BUDGET")
+    for n in 0..9 {
+        let raw = crate::encode(store(&root, &format!("mine-{n}")), true).unwrap();
+        assert!(catalog.create(&root, &raw, Kind::Manual).unwrap());
+    }
+    assert_eq!(names(&catalog, "automatic").len(), 5);
+    let last = names(&catalog, "manual");
+    assert_eq!(last.len(), 10);
+    assert!(last.contains(&mine[0]) && !last.contains(&mine[1]));
+}
+
+#[test]
+fn the_journal_of_an_earlier_version_is_read_and_continued() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (_mirror, _) = journal(&root);
+    let db = rusqlite::Connection::open(root.join("quorum.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE native_revisions(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+        );",
+    )
+    .unwrap();
+    let old = crate::encode(store(&root, "old"), true).unwrap();
+    let name = format!(
+        "rooms-2026-12-14T12-33-44-123Z-{}.json",
+        uuid::Uuid::new_v4()
     );
+    db.execute(
+        "INSERT INTO native_revisions(name,body) VALUES (?1,?2)",
+        [&name, &old],
+    )
+    .unwrap();
+    let mut catalog = snapshots::Catalog::open(&root);
+    assert_eq!(names(&catalog, "automatic"), [&*name]);
+    assert!(!catalog.create(&root, &old, Kind::Manual).unwrap());
+    assert_eq!(names(&catalog, "manual"), [&*name]);
+    let mut long = store(&root, "new");
+    long["rooms"][0]["messages"] = json!([{"text":"기록 ".repeat(20_000)}]);
+    let raw = crate::encode(&long, true).unwrap();
+    assert!(catalog.create(&root, &raw, Kind::Automatic).unwrap());
+    let stored: i64 = db
+        .query_row(
+            "SELECT max(length(body)) FROM native_revisions WHERE typeof(body)='blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(stored * 10 < i64::try_from(raw.len()).unwrap());
+    // Both forms are read again after a restart, and give the same text back.
+    let catalog = snapshots::Catalog::open(&root);
+    let latest = names(&catalog, "automatic");
+    assert_eq!(snapshots::download(&root, &latest[0]).unwrap(), raw);
+    assert_eq!(snapshots::download(&root, &name).unwrap(), old);
+    assert!(catalog.holds(&root, &long["rooms"][0]));
+    assert!(!catalog.holds(&root, &store(&root, "new")["rooms"][0]));
 }
 
 #[test]

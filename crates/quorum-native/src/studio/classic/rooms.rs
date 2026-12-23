@@ -2376,6 +2376,7 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
                 .as_array_mut()
                 .ok_or("INVALID_STORE")?
                 .retain(|r| r["id"] != id);
+            s.storage.preserve(&s.data, room(s, id)?);
             s.commit(next)?;
             s.shared_rooms.retain(|v| v != id);
             return Ok(json!({"deleted":id}));

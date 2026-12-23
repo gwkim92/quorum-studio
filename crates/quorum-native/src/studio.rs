@@ -171,18 +171,48 @@ fn steps(body: &Value, write: bool) -> Result<Vec<Value>> {
 }
 fn settle_interrupted(r: &mut Value, reason: &str, project: &Path, file: &Path) -> Result<()> {
     if r["nativeRun"]["status"] == "running" && !dispatch::recover_cleanup(r, project, file)? {
-        let run = &mut r["nativeRun"];
-        run["status"] = json!("stopped");
-        run["error"] = json!(reason);
-        for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
-            if step["status"] == "running" {
-                step["status"] = json!("stopped");
-            }
+        cut_off(r, reason)?;
+    }
+    Ok(())
+}
+
+/// The run ends here. What its agents had said so far stays.
+fn cut_off(r: &mut Value, reason: &str) -> Result<()> {
+    let run = &mut r["nativeRun"];
+    run["status"] = json!("stopped");
+    run["error"] = json!(reason);
+    for step in run["steps"].as_array_mut().ok_or("INVALID_STORE")? {
+        if step["status"] == "running" {
+            step["status"] = json!("stopped");
         }
-        dispatch::recover_partials(r)?;
-        automation::sync_status(r);
-        classic::workflow::sync(r)?;
-        classic::workflow::restore_pending_worktree(r)?;
+    }
+    dispatch::recover_partials(r)?;
+    automation::sync_status(r);
+    classic::workflow::sync(r)?;
+    classic::workflow::restore_pending_worktree(r)
+}
+
+/// Nothing that another store or an earlier time allowed, started or planned
+/// is valid here.
+fn disarm(r: &mut Value) -> Result<()> {
+    const LOCAL: [&str; 9] = [
+        "nativeSessions",
+        "nativeRun",
+        "nativeCheckpoints",
+        "savedTrees",
+        "nativeKeptRuns",
+        "nativeAutomations",
+        "nativeScheduleScope",
+        "nativeSamples",
+        "nativeSmartRouting",
+    ];
+    let room = r.as_object_mut().ok_or("INVALID_STORE")?;
+    room.retain(|key, _| !key.starts_with("nativeClassic") && !LOCAL.contains(&key.as_str()));
+    let tasks = room.get_mut("tasks").and_then(Value::as_array_mut);
+    for task in tasks.into_iter().flatten() {
+        if let Some(task) = task.as_object_mut() {
+            task.shift_remove("nativeSession");
+        }
     }
     Ok(())
 }
@@ -268,28 +298,7 @@ impl Studio {
                     automation::detach_classic(r)?;
                     media::migrate(r, path, &media::root(&file));
                 }
-                let obj = r.as_object_mut().ok_or("INVALID_STORE")?;
-                obj.retain(|key, _| !key.starts_with("nativeClassic"));
-                if let Some(tasks) = obj.get_mut("tasks").and_then(Value::as_array_mut) {
-                    for task in tasks {
-                        if let Some(task) = task.as_object_mut() {
-                            task.shift_remove("nativeSession");
-                        }
-                    }
-                }
-                for key in [
-                    "nativeSessions",
-                    "nativeRun",
-                    "nativeCheckpoints",
-                    "savedTrees",
-                    "nativeKeptRuns",
-                    "nativeAutomations",
-                    "nativeScheduleScope",
-                    "nativeSamples",
-                    "nativeSmartRouting",
-                ] {
-                    obj.shift_remove(key);
-                }
+                disarm(r)?;
             }
             if let Some(path) = import {
                 data.as_object_mut()
