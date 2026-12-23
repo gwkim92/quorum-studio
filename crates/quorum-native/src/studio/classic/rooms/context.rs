@@ -1,8 +1,9 @@
 //! A bounded index of places to check, separate from the text of the project's
 //! existing instruction files and the skills selected by the current request.
 use super::{
-    INSTRUCTIONS, catalog, contains_credential, header, read_entry, require_project, rows,
+    INSTRUCTIONS, catalog, contains_credential, header, read_document, require_project, rows,
 };
+use crate::source::HIDDEN;
 use nix::{
     dir::Dir,
     fcntl::{AtFlags, OFlag, openat},
@@ -140,6 +141,23 @@ fn manual_memory(mut text: &str) -> String {
     manual
 }
 
+// Lines that look like a real key never reach an agent. Say so, or it takes
+// the gap for a part of the document.
+fn say_what_is_hidden(text: &mut String) {
+    let hidden = text.lines().filter(|line| *line == HIDDEN).count();
+    if text
+        .lines()
+        .all(|line| line == HIDDEN || line.trim().is_empty())
+    {
+        text.clear();
+    } else if hidden > 0 {
+        text.insert_str(
+            0,
+            &format!("(비밀 값으로 보이는 {hidden}줄은 {HIDDEN}로 바꿨습니다.)\n"),
+        );
+    }
+}
+
 pub(crate) fn project_context(root: &Path, skills: &Value, auto_memory: bool) -> String {
     if require_project(root).is_err() {
         return String::new();
@@ -157,22 +175,23 @@ pub(crate) fn project_context(root: &Path, skills: &Value, auto_memory: bool) ->
             .take(2)
         {
             let name = skill["name"].as_str().unwrap_or_default();
-            if let Some(raw) = read_entry(root, skill["source"].as_str().unwrap_or_default()) {
+            if let Some(raw) = read_document(root, skill["source"].as_str().unwrap_or_default()) {
                 docs.push((name.to_owned(), header(&raw).1.to_owned(), 2200));
             }
         }
     }
     for name in INSTRUCTIONS {
-        if let Some(mut text) = read_entry(root, name) {
+        if let Some(mut text) = read_document(root, name) {
             if !auto_memory && name == ".quorum/memory.md" {
                 text = manual_memory(&text);
             }
             docs.push((name.to_owned(), text.trim().to_owned(), 2500));
         }
     }
-    docs.retain(|(name, text, _)| {
-        !text.is_empty() && !contains_credential(name) && !contains_credential(text)
-    });
+    for (_, text, _) in &mut docs {
+        say_what_is_hidden(text);
+    }
+    docs.retain(|(name, text, _)| !text.is_empty() && !contains_credential(name));
     let paths = index(root);
     if docs.is_empty() && paths.is_empty() {
         return String::new();
@@ -242,6 +261,25 @@ mod tests {
             assert!(out.contains(&format!("start-{name}")), "{name}");
             assert!(out.contains(&format!("end-{name}")), "{name}");
         }
+    }
+
+    #[test]
+    fn a_document_loses_only_the_line_with_a_real_secret_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let rules =
+            "# 규칙\ntype Login = { password: string };\nmax_token: 8000\n비밀번호: 8자 이상";
+        fs::write(root.join("AGENTS.md"), rules).unwrap();
+        fs::write(
+            root.join("CLAUDE.md"),
+            "앞 규칙\nAPI_TOKEN=9f86d081884c7d65\n뒤 규칙",
+        )
+        .unwrap();
+        let out = project_context(&root, &Value::Null, true);
+        assert!(out.contains(&format!("[AGENTS.md]\n{rules}")), "{out}");
+        assert!(out.contains("앞 규칙") && out.contains("뒤 규칙"));
+        assert!(!out.contains("9f86d081884c7d65"));
+        assert!(out.contains("비밀 값으로 보이는 1줄은 [redacted]로 바꿨습니다."));
     }
 
     #[test]

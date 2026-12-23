@@ -645,17 +645,7 @@ pub(crate) async fn read_bounded(
 }
 
 fn scrub_output(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(|line| {
-            if crate::studio::classic::rooms::contains_credential(line) {
-                "[redacted]"
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    crate::source::hide_credentials(&String::from_utf8_lossy(bytes)).0
 }
 
 struct TestRun {
