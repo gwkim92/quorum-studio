@@ -402,7 +402,8 @@ impl Review<'_> {
         open.extend(failed.iter().chain(&missing).map(|check| {
             let text = |key: &str| check[key].as_str().unwrap_or_default();
             let command = match text("recheckCommand") {
-                "" if check["status"] != "failed" && takes_command(check) => unrun,
+                "" if check["status"] == "failed" => self.proofs.failed_command(text("id")),
+                "" if takes_command(check) => unrun,
                 command => Some(command),
             };
             let command = command.unwrap_or_default();

@@ -609,11 +609,14 @@ impl ProofView {
     }
 
     pub(super) fn failed(&self, check: &str) -> bool {
-        !self.invalid
-            && self
-                .failures
-                .iter()
-                .any(|s| s.check == check && self.current(s))
+        self.failed_command(check).is_some()
+    }
+
+    /// The last command of this check that the host saw fail.
+    pub(super) fn failed_command(&self, check: &str) -> Option<&str> {
+        let mut failures = self.failures.iter().rev().filter(|_| !self.invalid);
+        let failure = failures.find(|suite| suite.check == check && self.current(suite))?;
+        Some(&failure.command)
     }
 
     /// The host saw a command fail that can speak for this check.

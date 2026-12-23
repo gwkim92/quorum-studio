@@ -32,7 +32,11 @@ fn with_tool(room: &Value) -> ReviewProofs {
 
 /// Record one run of the project's tests, as the host does.
 fn ran(proofs: &ReviewProofs, tests: Value) -> Value {
-    let target = proofs.target(&json!({"command":TEST}), Path::new("/project"));
+    ran_for(proofs, json!({"command":TEST}), tests)
+}
+
+fn ran_for(proofs: &ReviewProofs, args: Value, tests: Value) -> Value {
+    let target = proofs.target(&args, Path::new("/project"));
     let failed = !rows(&tests["failed"]).is_empty();
     let mut result = json!({"command":TEST,"ok":!failed,"exitCode":i32::from(failed),
         "truncated":false,"timedOut":tests["timedOut"]});
@@ -109,6 +113,25 @@ fn defects_and_failed_checks_are_failures() {
     assert_eq!(proof["open"][0]["label"], "장바구니 합계 수정");
     assert_eq!(proof["open"][0]["command"], TEST);
     assert_eq!(proof["checks"]["failed"], 1);
+}
+
+#[test]
+fn a_failure_that_the_reviewer_calls_a_pass_names_its_command() {
+    let mut room = room();
+    let proofs = with_tool(&room);
+    let args = json!({"command":TEST,"checkId":"b"});
+    ran_for(&proofs, args, tap(&["합계"], &[], &["할인"]));
+    let mut claimed = command("b", "passed", "npm test 통과");
+    claimed["recheckCommand"] = json!("");
+    let report = report("PASS", [passed("a"), claimed]);
+    let proof = prove(&mut room, &report, &proofs.view_at("rev"));
+    assert_eq!(result(&proof), ("failed", "check_failed"));
+    let open = &proof["open"][0];
+    assert_eq!([&open["id"], &open["command"]], ["b", TEST]);
+    assert_eq!(
+        open["evidence"],
+        "실패한 테스트: 할인 · 통과했다는 보고와 달리 호스트가 실행한 검사는 실패했습니다."
+    );
 }
 
 #[test]
