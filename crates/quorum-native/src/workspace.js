@@ -188,7 +188,7 @@ export function mountWorkspace({node,label,projects,getState,current,report,api,
       branch.hidden=!name || !line.startsWith('## ');
       branch.textContent='⑂ '+name;
       branch.title='Git · '+name;
-      changes.textContent=rest.length?'변경 경로 '+rest.length+(truncated?'개 이상':'개'):'작업 폴더가 깨끗합니다.';
+      changes.textContent=rest.length?'변경 경로 '+rest.length+(truncated?'개 이상':'개'):'커밋할 변경이 없습니다.';
     }catch{branch.hidden=true;}
     finally{checking=checkGit.disabled=false;}
   }

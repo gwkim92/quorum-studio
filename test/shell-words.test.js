@@ -56,6 +56,15 @@ test('설정·원격·MCP·기록·예약·세션 메시지 화면도 같은 이
   }
 });
 
+test('호스트가 직접 내보내는 화면도 같은 이름을 쓴다', () => {
+  const folder = new URL('../crates/quorum-native/src/', import.meta.url);
+  for (const name of readdirSync(folder).filter(file => /\.(?:js|html)$/.test(file))) {
+    // composer.js의 prompts는 에이전트에게 보내는 지시이고 화면에 보이지 않습니다.
+    const source = readFileSync(new URL(name, folder), 'utf8').replace(/\nconst prompts = \{[\s\S]*?\n\};/u, '');
+    assertWords(name, name.endsWith('.html') ? visibleTexts(source) : spokenTexts(source));
+  }
+});
+
 test('세션 정보는 지침 파일과 앞 대화 요약을 저마다 다른 줄에 쉬운 말로 보인다', () => {
   const app = read('app.js'), start = app.indexOf('function contextRows(');
   assert.ok(start > 0);

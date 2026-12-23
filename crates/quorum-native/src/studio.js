@@ -69,7 +69,7 @@ const labels = new Map(Object.entries({
   MEDIA_ID:'첨부 파일을 다시 선택해 주세요.', MEDIA_COUNT:'첨부는 최대 4개입니다.',
   plan: '계획', work: '실행', review: '검토',
   RETRY_GRANT: '원래 요청과 같은 편집 권한으로 다시 시도하세요.',
-  REVIEW_BLOCKED: '검증이 끝나지 않았습니다. 검토 결과를 확인하세요.',
+  REVIEW_BLOCKED: '검토가 끝나지 않았습니다. 검토 결과를 확인하세요.',
   LOGIN_EXPIRED:'로그인 요청이 만료됐습니다.', LOGIN_CODE:'인증 페이지의 코드를 확인해 주세요.',
   LOGIN_BUSY:'설치나 로그인이 진행 중입니다. 완료하거나 취소한 뒤 다시 시도하세요.',
   INSTALL_EXISTS:'기존 실행 파일이나 링크가 있습니다. 덮어쓰지 않았습니다. 경로를 확인하고 재확인하세요.',

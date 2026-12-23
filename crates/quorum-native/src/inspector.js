@@ -14,7 +14,7 @@ const states = {running:'진행 중', done:'완료', failed:'실패', stopped:'�
 const moment = new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const time = at => Number.isFinite(Date.parse(at)) ? moment.format(new Date(at)) : '';
 const join = (...items) => items.filter(Boolean).join(' · ');
-const author = id => Object.hasOwn(people,id) ? people[id].name : (id || '담당자 미지정');
+const author = id => Object.hasOwn(people,id) ? people[id].name : (id || '에이전트 미정');
 function contextText(stats) {
   if (!stats) return '';
   const used=Number.isFinite(stats.contextUsed), cap=Number.isFinite(stats.contextWindow);
@@ -220,7 +220,7 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
       if(active===row.key)card.focus({preventScroll:true});
     }
     $('tasks-empty').hidden=!!list.childElementCount;
-    $('tasks-empty').textContent=rows.length?'선택한 필터에 맞는 작업이 없습니다.':'작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.';
+    $('tasks-empty').textContent=rows.length?'선택한 필터에 맞는 작업이 없습니다.':'작업을 시작하면 맡은 에이전트와 진행 상태를 여기에 표시합니다.';
     detail(rows.find(row=>row.key===selected),room);
   }
 
@@ -560,7 +560,7 @@ function sessionGallery({node,button,renderMedia,clearPreview,getProjects}){
     }
     const frame=node('iframe','','preview-iframe');
     frame.id='preview-iframe';
-    frame.title='로컬 개발 서버 라이브 프리뷰';
+    frame.title='개발 서버 미리보기';
     frame.setAttribute('sandbox','allow-scripts');
     frame.setAttribute('credentialless','');
     frame.referrerPolicy='no-referrer';
