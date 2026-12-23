@@ -58,8 +58,7 @@ impl Attempt<'_> {
         if let (Some(gate), Some(watch)) = (&mut options.gate, &options.watchdog) {
             gate.attend(watch.clone())?;
         }
-        options.stop_after_refusal =
-            (self.write || self.run["classic"] != true) && self.has_later_work();
+        options.stop_after_refusal = self.stops_after_refusal();
         if let Some(binding) = binding.filter(|b| b.from_work_head && self.resumed.is_none()) {
             update(self.shared, self.id, |room| {
                 if room["nativeRun"]["id"] != self.run["id"]
@@ -96,13 +95,16 @@ impl Attempt<'_> {
         })
     }
 
-    // A reviewer reports missing work by itself.
-    fn has_later_work(&self) -> bool {
-        self.run["steps"].as_array().is_some_and(|steps| {
-            steps
-                .iter()
-                .any(|step| step["status"] == "waiting" && step["role"] != "review")
-        })
+    /// Later work may build on what was refused. A reviewer reports missing
+    /// work by itself, but only a classic run has a place for that report.
+    fn stops_after_refusal(&self) -> bool {
+        let classic = self.run["classic"] == true;
+        let builds_on =
+            |step: &Value| step["status"] == "waiting" && !(classic && step["role"] == "review");
+        (self.write || !classic)
+            && self.run["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(builds_on))
     }
 
     pub(super) fn confirmation_dir(&self) -> Result<tempfile::TempDir> {
