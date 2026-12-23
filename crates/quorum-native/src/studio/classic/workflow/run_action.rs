@@ -93,7 +93,7 @@ pub(in crate::studio::classic) fn settle_archived(room: &Value, open: &Value, en
     {
         actions.push(json!({"id":"view_changes","primary":false}));
     }
-    if entry["checkpoint"].is_object() {
+    if entry["checkpoint"].is_object() && recorded(room, &entry["lineageId"]) {
         actions.push(json!({"id":"undo","primary":false}));
     }
     entry["outcome"]["actions"] = Value::Array(actions);
@@ -197,7 +197,7 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
     }
     match id {
         "undo" => undoable(room, n),
-        "commit" => s.edits && commit::offered(n, result),
+        "commit" => s.edits && commit::offered(room, n, result),
         "accept" => n["classic"] == true,
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
         _ => continues(s, room, n, id),
@@ -231,11 +231,19 @@ fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
 }
 
 fn undoable(room: &Value, n: &Value) -> bool {
-    n["batch"].is_string()
-        && n["isolated"] != true
-        && rows(&room["nativeCheckpoints"]).iter().any(|c| {
-            c["batch"] == n["batch"] && rows(&c["changes"]).iter().any(|f| f["undone"] == false)
-        })
+    // An edit during which Git moved on ends the undo of the others too.
+    let moved = |s: &Value| s["undo"] == "UNDO_GIT_CHANGED" && s["changed"] != false;
+    n["isolated"] != true && !rows(&n["steps"]).iter().any(moved) && recorded(room, &n["batch"])
+}
+
+/// There is something to take back, and no later commit in the way.
+fn recorded(room: &Value, batch: &Value) -> bool {
+    let mut mine = rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| batch.is_string() && c["batch"] == *batch)
+        .peekable();
+    let pending = |c: &&Value| rows(&c["changes"]).iter().any(|f| f["undone"] == false);
+    mine.clone().any(|c| pending(&c)) && mine.all(|c| c["fixed"].is_null())
 }
 
 // The same conditions as an ordinary retry of this record.

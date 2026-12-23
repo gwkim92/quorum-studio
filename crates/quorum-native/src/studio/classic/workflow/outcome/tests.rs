@@ -393,6 +393,65 @@ fn files_and_commits_come_from_the_host() {
 }
 
 #[test]
+fn numbers_cover_all_files_or_are_missing() {
+    let mut room = json!({"id":"r","messages":[],"nativeRun":{"id":"run","batch":"batch","status":"done",
+        "write":true,"steps":[{"role":"work","write":true,"status":"done"}],
+        "facts":{"hidden":0,"count":400,"added":900,"removed":3,
+            "files":[{"path":"a.js","status":"M","added":6,"removed":1},{"path":"b.js","status":"A","added":3,"removed":0}]}}});
+    let files = |room: &Value, changes: &[&str]| {
+        let listed: Vec<_> = changes
+            .iter()
+            .map(|path| json!({"path":path,"after":" M"}))
+            .collect();
+        let mut out = json!({"changes":{"files":listed}});
+        attach(room, &room["nativeRun"], &mut out);
+        let files = &out["outcome"]["files"];
+        json!([files["count"], files["added"], files["removed"]])
+    };
+    // The list of a copy names files that the facts only counted.
+    assert_eq!(
+        files(&room, &["a.js", "c.js", "d.js"]),
+        json!([400, 900, 3])
+    );
+    room["nativeCheckpoints"] = json!([{"batch":"batch","runId":"run","changes":[
+        {"path":"a.js","undone":true},{"path":"b.js","undone":false}]}]);
+    assert_eq!(files(&room, &[]), json!([399, 894, 2]));
+    // An interrupted run has names only.
+    room["nativeRun"]["facts"] = Value::Null;
+    assert_eq!(files(&room, &["b.js"]), json!([1, null, null]));
+    room["nativeRun"]["facts"] =
+        json!({"files":[{"path":"logo.png","status":"M"}],"count":1,"added":null,"removed":null});
+    assert_eq!(files(&room, &[]), json!([1, null, null]));
+}
+
+#[test]
+fn a_result_says_why_its_files_are_not_exactly_known() {
+    let mut room = json!({"id":"r","messages":[],"nativeRun":{"id":"run","batch":"batch","status":"done",
+        "write":true,"steps":[{"role":"work","write":true,"status":"done"}],
+        "facts":{"hidden":0,"files":[{"path":"a.js","status":"M"}]}}});
+    assert_eq!(outcome(&room)["outcome"]["notes"], json!([]));
+    for (code, reason) in [
+        ("UNDO_GIT_CHANGED", "작업 중에 Git 상태가 바뀌어"),
+        ("UNDO_LIMIT", "바뀐 파일이 많아"),
+        ("UNDO_IO", "바꾸기 전 내용을 저장하지 못해"),
+    ] {
+        room["nativeRun"]["facts"]["unlisted"] = json!(code);
+        let notes = outcome(&room)["outcome"]["notes"].clone();
+        let note = notes[0].as_str().unwrap();
+        assert!(
+            note.starts_with(reason) && note.contains("되돌릴 수 없"),
+            "{note}"
+        );
+        assert_eq!(rows(&notes).len(), 1);
+    }
+    room["nativeRun"]["facts"]["files"] = json!([]);
+    let result = outcome(&room)["outcome"].take();
+    assert!(result["files"].is_null());
+    let note = result["notes"][0].as_str().unwrap();
+    assert!(note.ends_with("바꾼 파일을 확인하지 못했습니다."), "{note}");
+}
+
+#[test]
 fn causes_are_the_ones_the_screen_can_name() {
     let source = include_str!("../../../../../../../public/run-state.js");
     let table = source

@@ -5,11 +5,14 @@ use super::*;
 use crate::tools::git_bytes;
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::time::timeout;
+use workflow::commit;
 
 const WAIT: Duration = Duration::from_secs(4);
 const COMMITS: usize = 20;
 const FILES: usize = 250;
 const LISTED: usize = 12;
+const START: usize = 500;
+const LEFT: usize = 1000;
 const OUTPUT: u64 = 1024 * 1024;
 // Past this many changed lines the text counts as rewritten.
 const EDITS: usize = 1000;
@@ -17,6 +20,8 @@ const EDITS: usize = 1000;
 #[derive(Default)]
 struct Status {
     paths: Vec<String>,
+    // What happened to each of them.
+    kinds: Vec<&'static str>,
     // Names that no agent and no screen gets.
     protected: Vec<String>,
     // The project is only a folder of its repository. The screen cannot
@@ -45,17 +50,36 @@ async fn status_within(root: &Path, limit: u64) -> Option<Status> {
     };
     let (paths, protected): (Vec<_>, Vec<_>) = raw
         .split(|b| *b == 0)
-        .filter_map(|row| row.get(3..))
-        // Git names them from the top of the repository.
-        .map(|path| path.strip_prefix(above).unwrap_or(path))
-        .map(|path| String::from_utf8_lossy(path))
-        .map(|path| path.trim_end_matches('/').to_owned())
-        .partition(|path| crate::source::allowed(path));
+        .filter_map(|row| Some((kind(row), row.get(3..)?)))
+        .map(|(kind, path)| {
+            // Git names them from the top of the repository.
+            let path = String::from_utf8_lossy(path.strip_prefix(above).unwrap_or(path));
+            (kind, path.trim_end_matches('/').to_owned())
+        })
+        .partition(|(_, path)| crate::source::allowed(path));
+    let (kinds, paths) = paths.into_iter().unzip();
     Some(Status {
         paths,
-        protected,
+        kinds,
+        protected: protected.into_iter().map(|(_, path)| path).collect(),
         nested: !above.is_empty(),
     })
+}
+
+fn kind(row: &[u8]) -> &'static str {
+    match row {
+        [b'?' | b'A', ..] => "A",
+        [_, b'D', ..] | [b'D', b' ', ..] => "D",
+        _ => "M",
+    }
+}
+
+impl Status {
+    /// The ones of these files that are in no commit yet.
+    fn of(&self, files: &BTreeMap<String, File>) -> Vec<String> {
+        let own = self.paths.iter().filter(|path| files.contains_key(*path));
+        own.take(LEFT).cloned().collect()
+    }
 }
 
 /// Tell the coordinator what a commit would contain. It has no Git tool, and
@@ -101,6 +125,8 @@ pub(super) async fn begin(shared: &Shared, id: &str, root: &Path, run: &Value) -
         if !run["preexisting"].is_number() {
             run["preexisting"] = json!(status.paths.len() + status.protected.len());
             run["startProtected"] = json!(status.protected.len());
+            let known = Some(status.paths).filter(|paths| paths.len() <= START);
+            run["startFiles"] = json!(known);
         }
         run["startHead"] = json!(head);
         Ok(())
@@ -137,6 +163,8 @@ pub(crate) struct Ended {
     store: PathBuf,
     run: Value,
     changes: Vec<Value>,
+    // An agent of this run could make a commit, or says that it did.
+    commits: bool,
 }
 
 /// What a result card shows, and the state of the files it is about.
@@ -174,13 +202,22 @@ struct Found {
     protected: Vec<String>,
     commits: Vec<Value>,
     uncommitted: Option<usize>,
+    // The files of the run that are in no commit yet.
+    left: Vec<String>,
     nested: bool,
 }
 
 impl Found {
     fn shown(&self) -> Value {
-        let mut facts = json!({"files":rows(&self.files),"hidden":self.hidden,
-            "commits":self.commits,"uncommitted":self.uncommitted});
+        // Only a part of a long list is kept, but its numbers are complete.
+        let total = |count: fn((usize, usize)) -> usize| {
+            let lines = self.files.values().filter_map(|file| file.lines);
+            lines.map(count).reduce(|a, b| a + b)
+        };
+        let mut facts = json!({"files":rows(&self.files),"count":self.files.len(),
+            "added":total(|(added, _)| added),"removed":total(|(_, removed)| removed),
+            "hidden":self.hidden,"commits":self.commits,"uncommitted":self.uncommitted,
+            "left":self.left});
         if self.nested {
             facts["nested"] = json!(true);
         }
@@ -203,6 +240,7 @@ impl Ended {
                 .filter(|c| run["batch"].is_string() && c["batch"] == run["batch"])
                 .cloned()
                 .collect(),
+            commits: commit::permitted(run) || commit::reported(room, run),
         }
     }
 
@@ -250,6 +288,9 @@ impl Ended {
         }
         let found = timeout(wait, self.find(None)).await.ok()?;
         let mut facts = found.shown();
+        if let Some(reason) = self.unlisted() {
+            facts["unlisted"] = json!(reason);
+        }
         let state = within(wait, self.state(found)).await;
         facts["state"] = json!(state.as_ref().ok());
         Some(Look {
@@ -323,6 +364,18 @@ impl Ended {
             || steps.all(|step| step["write"] != true || step["changed"] == false || listed(step))
     }
 
+    /// Why an edit in the project left no list of its files. A folder without
+    /// Git never has one.
+    fn unlisted(&self) -> Option<&str> {
+        self.run["startHead"].as_str()?;
+        let mut steps = self.run["steps"].as_array().into_iter().flatten();
+        steps.find_map(|step| {
+            let edited = step["write"] == true && step["changed"] != false;
+            let undo = step["undo"].as_str().filter(|_| edited)?;
+            (!matches!(undo, "ready" | "partial")).then_some(undo)
+        })
+    }
+
     fn undone(&self, path: &str) -> bool {
         let changes = self.changes.iter().filter_map(|c| c["changes"].as_array());
         changes
@@ -343,20 +396,30 @@ impl Ended {
 
     async fn in_place(&self) -> Found {
         let (run, root) = (&self.run, self.root());
-        let new = commits(root, run).await;
-        let mut files = if new.is_empty() {
-            BTreeMap::new()
-        } else {
-            // A commit moves HEAD, and the step has no checkpoint for it.
-            let start = run["startHead"].as_str().unwrap_or_default();
-            numstat(root, base(start), "HEAD").await
-        };
         let (store, changes) = (self.store.clone(), self.changes.clone());
-        if let Ok(own) = tokio::task::spawn_blocking(move || own_files(&store, &changes)).await {
-            files.extend(own);
-        }
+        let own = tokio::task::spawn_blocking(move || own_files(&store, &changes)).await;
+        let mut files = own.unwrap_or_default();
         let now = status(root).await;
+        if let (Some(now), Some(_)) = (&now, self.unlisted()) {
+            files.extend(self.appeared(now, &files));
+        }
+        let new = if self.commits {
+            let new = commits(root, run, None).await;
+            if !new.is_empty() {
+                // A commit moves HEAD, and the step has no checkpoint for it.
+                let start = run["startHead"].as_str().unwrap_or_default();
+                let own = std::mem::take(&mut files);
+                files = numstat(root, base(start), "HEAD").await;
+                files.extend(own);
+            }
+            new
+        } else {
+            // The user made it. It belongs to this run if it holds the work
+            // of the run.
+            commits(root, run, Some(&files)).await
+        };
         let uncommitted = now.as_ref().map(|s| s.paths.len());
+        let left = now.as_ref().map_or_else(Vec::new, |s| s.of(&files));
         let Status {
             mut protected,
             nested,
@@ -374,8 +437,31 @@ impl Ended {
             protected,
             commits: merged(&run["facts"]["commits"], new),
             uncommitted,
+            left,
             nested,
         }
+    }
+
+    /// The files that changed since the run began, whoever did it. This is
+    /// all there is to see if an edit could not be recorded.
+    fn appeared(&self, now: &Status, known: &BTreeMap<String, File>) -> Vec<(String, File)> {
+        let Some(before) = self.run["startFiles"].as_array() else {
+            return Vec::new();
+        };
+        now.paths
+            .iter()
+            .zip(&now.kinds)
+            .filter(|(path, _)| !known.contains_key(*path) && !before.iter().any(|f| f == *path))
+            .map(|(path, status)| {
+                (
+                    path.clone(),
+                    File {
+                        status,
+                        lines: None,
+                    },
+                )
+            })
+            .collect()
     }
 
     async fn in_copy(&self, tree: Option<&str>) -> Found {
@@ -388,21 +474,22 @@ impl Ended {
             .into_iter()
             .partition(|(path, _)| crate::source::allowed(path));
         let mut new = Vec::new();
-        let mut left = None;
+        let mut now = None;
         if run["merge"]["changed"] == true {
             // A patch leaves the branch where it was.
             if run["merge"]["patched"] == true {
-                left = uncommitted(&self.main).await;
+                now = status(&self.main).await;
             } else if let Some(head) = run["merge"]["head"].as_str() {
-                new = log(&self.main, &["--max-count=1", head]).await;
+                new = log(&self.main, &["--max-count=1", head], &[]).await;
             }
         }
         Found {
-            files,
             hidden: protected.len(),
             protected: protected.into_keys().collect(),
             commits: merged(&run["facts"]["commits"], new),
-            uncommitted: left,
+            uncommitted: now.as_ref().map(|s| s.paths.len()),
+            left: now.map_or_else(Vec::new, |s| s.of(&files)),
+            files,
             nested: false,
         }
     }
@@ -421,10 +508,14 @@ fn base(head: &str) -> &str {
     }
 }
 
-async fn commits(root: &Path, run: &Value) -> Vec<Value> {
+/// The commits since the run began, or those of them that hold these files.
+async fn commits(root: &Path, run: &Value, of: Option<&BTreeMap<String, File>>) -> Vec<Value> {
     let Some(start) = run["startHead"].as_str() else {
         return Vec::new();
     };
+    if of.is_some_and(BTreeMap::is_empty) {
+        return Vec::new();
+    }
     let now = head(root).await;
     if now.is_empty() || now == start {
         return Vec::new();
@@ -437,13 +528,17 @@ async fn commits(root: &Path, run: &Value) -> Vec<Value> {
     // A pull or another branch can bring in older work of other people.
     let since = format!("--since={}", run["startedAt"].as_str().unwrap_or_default());
     let max = format!("--max-count={COMMITS}");
-    log(root, &[&max, &since, &range]).await
+    let of = of.into_iter().flat_map(BTreeMap::keys).take(FILES);
+    let of: Vec<_> = of.map(String::as_str).collect();
+    log(root, &[&max, &since, &range], &of).await
 }
 
-async fn log(root: &Path, select: &[&str]) -> Vec<Value> {
-    let mut args = vec!["log", "--no-show-signature", "--format=%h%x00%s%x00"];
+async fn log(root: &Path, select: &[&str], of: &[&str]) -> Vec<Value> {
+    let mut args = vec!["--literal-pathspecs", "log", "--no-show-signature"];
+    args.push("--format=%h%x00%s%x00");
     args.extend_from_slice(select);
     args.push("--");
+    args.extend_from_slice(of);
     let Ok((raw, _)) = git_bytes(root, &args, 64 * 1024).await else {
         return Vec::new();
     };
@@ -660,6 +755,7 @@ mod tests {
         Ended {
             main: root.to_owned(),
             store: root.join("store.json"),
+            commits: commit::permitted(&run),
             run,
             changes: Vec::new(),
         }
@@ -678,7 +774,8 @@ mod tests {
         std::fs::write(root.join("a.txt"), "one\nthree\nfour\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
         let mut run = json!({"write":true,"startHead":head(root).await,"startProtected":0,
-            "startedAt":"2020-01-01T00:00:00Z"});
+            "startedAt":"2020-01-01T00:00:00Z","nativeAccess":{"fullAccess":true},
+            "steps":[{"role":"work","write":true}]});
         let first = facts(root, &run).await;
         assert_eq!(first["commits"], json!([]));
         assert_eq!(
@@ -727,7 +824,8 @@ mod tests {
         std::fs::write(root.join("b.txt"), "one\n").unwrap();
         std::fs::write(dir.path().join("a.txt"), "other\n").unwrap();
         let run = json!({"write":true,"startHead":head(&root).await,
-            "startedAt":"2020-01-01T00:00:00Z"});
+            "startedAt":"2020-01-01T00:00:00Z","nativeAccess":{"fullAccess":true},
+            "steps":[{"role":"work","write":true}]});
         git(&["add", "."]);
         git(&["commit", "-qm", "both"]);
         let own = json!([{"path":"b.txt","status":"A","added":1,"removed":0}]);
@@ -745,6 +843,75 @@ mod tests {
             (&facts["uncommitted"], &facts["nested"]),
             (&json!(1), &json!(true))
         );
+    }
+
+    fn names(facts: &Value) -> Vec<&str> {
+        let files = facts["files"].as_array().unwrap().iter();
+        files.map(|f| f["path"].as_str().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn totals_cover_the_files_that_the_list_leaves_out() {
+        let (dir, git) = repository();
+        let root = dir.path();
+        let run = json!({"write":true,"startHead":head(root).await,"startedAt":"2020-01-01T00:00:00Z",
+            "nativeAccess":{"fullAccess":true},"steps":[{"role":"work","write":true}]});
+        for i in 0..FILES + 10 {
+            std::fs::write(root.join(format!("f{i}.txt")), "new\n").unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "many"]);
+        let facts = facts(root, &run).await;
+        assert_eq!(names(&facts).len(), FILES);
+        let totals = json!([facts["count"], facts["added"], facts["removed"]]);
+        assert_eq!(totals, json!([FILES + 10, FILES + 10, 0]));
+    }
+
+    #[tokio::test]
+    async fn what_the_user_does_in_git_meanwhile_is_not_the_work_of_the_run() {
+        let (dir, git) = repository();
+        let root = dir.path();
+        std::fs::write(root.join("old.txt"), "before the run\n").unwrap();
+        let mut run = json!({"write":true,"startHead":head(root).await,"startFiles":["old.txt"],
+            "startedAt":"2020-01-01T00:00:00Z","nativeAccess":{"fullAccess":false},
+            "steps":[{"role":"work","write":true,"status":"done","undo":"UNDO_GIT_CHANGED"}]});
+        // A commit during the edit, so that no step has a record of it.
+        std::fs::write(root.join("a.txt"), "of the run\n").unwrap();
+        std::fs::write(root.join("README.md"), "mine\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-qm", "mine"]);
+        let now = facts(root, &run).await;
+        assert_eq!(now["commits"], json!([]));
+        assert_eq!(names(&now), ["a.txt"]);
+        assert_eq!(
+            (&now["added"], &now["unlisted"]),
+            (&Value::Null, &json!("UNDO_GIT_CHANGED"))
+        );
+        assert_eq!(now["left"], json!(["a.txt"]));
+        // One that holds the work of the run belongs to it, whoever made it.
+        git(&["commit", "-qam", "both"]);
+        run["steps"][0]["undo"] = json!("ready");
+        let mut recorded = ended(root, run.clone());
+        recorded.changes =
+            vec![json!({"changes":[{"path":"a.txt","kind":"modify","undone":false}]})];
+        let now = recorded.look(WAIT).await.unwrap().facts;
+        let subjects = |facts: &Value| {
+            let commits = facts["commits"].as_array().unwrap().clone();
+            commits
+                .iter()
+                .map(|c| c["subject"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(subjects(&now), ["both"]);
+        assert_eq!((names(&now), &now["left"]), (vec!["a.txt"], &json!([])));
+        // Neither the right to commit nor a report of one is a coincidence.
+        recorded.commits = true;
+        let all = recorded.look(WAIT).await.unwrap().facts;
+        assert_eq!(subjects(&all), ["both", "mine"]);
+        run["nativeAccess"] = json!({"fullAccess":true});
+        let now = facts(root, &run).await;
+        assert_eq!(subjects(&now), ["both", "mine"]);
+        assert_eq!(names(&now), ["README.md", "a.txt"]);
     }
 
     #[test]

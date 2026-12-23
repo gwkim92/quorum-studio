@@ -191,14 +191,24 @@ fn finished(room: &Value, n: &Value) -> Verdict {
         return Verdict::new("answered", None);
     }
     let verdict = proven(n);
-    match commit::left(room, n) {
-        Some(detail) if verdict.state == "done" => Verdict {
-            state: "blocked",
-            cause: Some("user_action"),
-            detail: Some(detail.into()),
-            ..verdict
-        },
-        _ => verdict,
+    let (state, cause, detail) = if verdict.state != "done" {
+        return verdict;
+    } else if let Some(detail) = commit::left(room, n) {
+        ("blocked", "user_action", detail)
+    } else if commit::unfounded(room, n) {
+        (
+            "unverified",
+            "unknown",
+            "이 실행은 파일을 바꾸지 않았습니다.",
+        )
+    } else {
+        return verdict;
+    };
+    Verdict {
+        state,
+        cause: Some(cause),
+        detail: Some(detail.into()),
+        ..verdict
     }
 }
 
@@ -714,21 +724,22 @@ fn proof(n: &Value) -> Option<Verdict> {
 
 // The facts count lines and know committed files. The projected changes know
 // what was taken back since, and are all there is for older records.
+/// The user took back what this run did to the file.
+pub(super) fn undone(room: &Value, n: &Value, path: &Value) -> bool {
+    rows(&room["nativeCheckpoints"])
+        .iter()
+        .filter(|c| n["batch"].is_string() && c["batch"] == n["batch"])
+        .flat_map(|c| rows(&c["changes"]))
+        .any(|f| f["path"] == *path && f["undone"] == true)
+}
+
 fn files(room: &Value, n: &Value, out: &Value) -> Value {
     let facts = &n["facts"];
     let hidden = facts["hidden"].as_u64().unwrap_or_default();
-    let undone = |path: &Value| {
-        rows(&room["nativeCheckpoints"])
-            .iter()
-            .filter(|c| n["batch"].is_string() && c["batch"] == n["batch"])
-            .flat_map(|c| rows(&c["changes"]))
-            .any(|f| f["path"] == *path && f["undone"] == true)
-    };
-    let mut list: Vec<Value> = rows(&facts["files"])
+    let (gone, mut list): (Vec<Value>, Vec<Value>) = rows(&facts["files"])
         .iter()
-        .filter(|f| !undone(&f["path"]))
         .cloned()
-        .collect();
+        .partition(|f| undone(room, n, &f["path"]));
     for file in rows(&out["changes"]["files"]) {
         if !list.iter().any(|f| f["path"] == file["path"]) {
             let status = match file["after"].as_str().unwrap_or_default() {
@@ -742,10 +753,36 @@ fn files(room: &Value, n: &Value, out: &Value) -> Value {
     if list.is_empty() && hidden == 0 {
         return Value::Null;
     }
-    let total = |key: &str| list.iter().filter_map(|f| f[key].as_u64()).sum::<u64>();
-    let (count, added, removed) = (list.len(), total("added"), total("removed"));
+    // The facts counted every file and list only a part of a long list. No
+    // number is known about a file that only the changes name.
+    let sum = |files: &[Value], key: &str| {
+        let known = files.iter().filter_map(|f| f[key].as_u64());
+        known.reduce(|a, b| a + b)
+    };
+    let total = |key: &str| match facts[key].as_u64() {
+        Some(all) => Some(all.saturating_sub(sum(&gone, key).unwrap_or_default())),
+        None => sum(&list, key),
+    };
+    let known = facts["count"].as_u64().unwrap_or_default() as usize;
+    let count = list.len().max(known.saturating_sub(gone.len()));
+    let (added, removed) = (total("added"), total("removed"));
     list.truncate(FILES);
     json!({"count":count,"added":added,"removed":removed,"hidden":hidden,"list":list})
+}
+
+/// An edit that could not be recorded has no undo, and its list also shows
+/// what the user changed in the meantime.
+fn unlisted(n: &Value) -> Option<String> {
+    let why = match n["facts"]["unlisted"].as_str()? {
+        "UNDO_GIT_CHANGED" => "작업 중에 Git 상태가 바뀌어",
+        "UNDO_LIMIT" => "바뀐 파일이 많아",
+        _ => "바꾸기 전 내용을 저장하지 못해",
+    };
+    Some(if rows(&n["facts"]["files"]).is_empty() {
+        format!("{why} 이 실행이 바꾼 파일을 확인하지 못했습니다.")
+    } else {
+        format!("{why} 되돌릴 수 없습니다. 직접 바꾼 파일이 목록에 섞여 있을 수 있습니다.")
+    })
 }
 
 fn commits(n: &Value) -> Vec<Value> {
@@ -787,7 +824,10 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
                 .insert(0, "테스트는 실행하지 못했습니다.".into());
         }
     }
-    if let Some(note) = commit::note(n, verdict.state) {
+    if let Some(note) = unlisted(n) {
+        verdict.notes.insert(0, note);
+    }
+    if let Some(note) = commit::note(room, n, verdict.state) {
         verdict.notes.insert(0, note.into());
     }
     if n["facts"]["changed"] == true {

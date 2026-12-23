@@ -449,9 +449,11 @@ test('a commit is left to the user and no agent can claim it',async t => {
   assert.deepEqual([settled.state,settled.commits],['done',[{sha,subject:'합계 수정'}]]);
   assert.deepEqual(actions(room.run),[]);
 
+  // Nobody asked for the one that this agent reports.
   const claimed = await send('환불도 고쳐줘');
-  assert.equal(claimed.run.outcome.state,'blocked');
-  assert.match(claimed.run.outcome.detail,/새 커밋이 없습니다/u);
+  assert.equal(claimed.run.outcome.state,'done');
+  assert.match(claimed.run.outcome.notes[0],/새 커밋이 없습니다/u);
+  assert.deepEqual(actions(claimed.run),['view_changes','commit','undo']);
 });
 
 // Both installed agents of a vote. The third one is enabled but missing.

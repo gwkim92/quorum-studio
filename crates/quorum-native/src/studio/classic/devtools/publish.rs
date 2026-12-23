@@ -181,6 +181,7 @@ pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
         Some(&text),
         |room| {
             super::super::workflow::commit::made(room, &sha, message, &paths);
+            super::super::workflow::commit::stays(room, &sha, &branch, &paths);
             Ok(())
         },
     )

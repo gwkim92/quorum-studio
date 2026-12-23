@@ -320,6 +320,7 @@ pub(super) async fn rollback(
     };
     let app = c.entry.app.clone();
     let room_id = c.room.to_owned();
+    let confirmed = c.body["confirmedHead"].as_str().map(str::to_owned);
     let movement = match c.body.get("confirmedHead") {
         None => None,
         Some(value) if !step => Some(
@@ -340,7 +341,8 @@ pub(super) async fn rollback(
         if let Some(m) = &movement {
             m.transition(&root, true).await?;
         }
-        let result = restore_records(&app, &room_id, &root, &store, step, records).await;
+        let head = confirmed.as_deref();
+        let result = restore_records(&app, &room_id, &root, &store, step, records, head).await;
         if result.is_err() {
             if let Some(m) = movement {
                 m.transition(&root, false)
@@ -361,6 +363,7 @@ async fn restore_records(
     store: &Path,
     step: bool,
     mut records: Vec<Value>,
+    head: Option<&str>,
 ) -> Result<Value> {
     let mut applied = Vec::new();
     let result = async {
@@ -380,7 +383,13 @@ async fn restore_records(
         let text = format!("체크포인트에 기록된 파일 변경 {}건을 되돌렸습니다. 기록에서 제외된 항목은 {skipped}건입니다.",applied.len());
         let removed:usize=applied.iter().filter(|(i,j)|records[*i]["changes"][*j]["kind"]=="add").count();
         let result = json!({"restored":true,"rolledBack":true,"checkpointId":records[0]["batch"],"removedUntracked":removed,"restoredCount":applied.len(),"skipped":skipped});
-        let mut output = super::save_room(app,room_id,result,Some(&text),|r|mark(r,&records,&applied))?;
+        let mut output = super::save_room(app,room_id,result,Some(&text),|r| {
+            mark(r,&records,&applied)?;
+            if let Some(head) = head {
+                workflow::commit::taken_back(r, head);
+            }
+            Ok(())
+        })?;
         if step {
             Ok(output["room"].take())
         } else {

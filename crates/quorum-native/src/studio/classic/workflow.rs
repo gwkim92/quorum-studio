@@ -3348,6 +3348,7 @@ pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> R
     reply::interpret(room, index, &mut row)?;
     edit_result::keep_edit(&mut room["nativeRun"], index, &mut row);
     let n = &room["nativeRun"];
+    commit::correct(n, &mut row);
     row["nativeBatch"] = n["batch"].clone();
     if n["classic"] == true {
         let st = &n["steps"][index];

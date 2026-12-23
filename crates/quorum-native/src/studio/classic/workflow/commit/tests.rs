@@ -1,4 +1,4 @@
-use super::super::lab::Lab;
+use super::super::lab::{Lab, ids};
 use super::*;
 
 fn answer(commit: bool) -> Value {
@@ -39,8 +39,20 @@ fn only_a_statement_that_a_commit_was_made_counts_as_one() {
         "커밋도 했습니다!",
         "I committed the change.",
         "All files have been committed as abc1234",
+        "커밋했고 테스트도 통과했습니다.",
+        "커밋했지만 푸시는 하지 않았습니다.",
+        "변경을 커밋하고 푸시했습니다.",
+        "커밋과 푸시를 모두 마쳤습니다.",
+        "커밋 `abc1234`를 만들었습니다.",
+        "새 커밋을 만들었습니다 (abc1234).",
+        "**커밋**해 두었습니다.",
+        "- 커밋: `abc1234` 할인 수정",
+        "- 커밋 완료",
+        "I've already committed the fix.",
+        "Committed as abc1234.",
+        "Created commit abc1234.",
     ] {
-        assert!(reports_commit(text), "{text}");
+        assert!(claim::made(text), "{text}");
     }
     for text in [
         "커밋하지 않았습니다.",
@@ -57,8 +69,33 @@ fn only_a_statement_that_a_commit_was_made_counts_as_one() {
         "It can be committed now.",
         "2 uncommitted files",
         "",
+        // They only mention a commit.
+        "이미 커밋됐던 설정은 그대로 두었습니다.",
+        "커밋 완료 여부는 직접 확인해 주세요.",
+        "마지막으로 커밋했던 버전과 결과가 같은지 확인했습니다.",
+        "지난번에 커밋했다고 하신 부분을 확인하고 고쳤습니다.",
+        "사용자가 커밋했을 때만 배포됩니다.",
+        "I compared it with the last committed version.",
+        "The already committed migration stays untouched.",
+        // Somebody else, another time, a question, a quotation or a label.
+        "사용자가 커밋했습니다.",
+        "지난번에 커밋했습니다.",
+        "커밋했어요?",
+        "‘커밋했습니다’라는 문구를 바꿨습니다.",
+        "\"커밋했습니다.\"라고 표시합니다.",
+        "마지막으로 커밋한 뒤 바뀐 파일을 확인했습니다.",
+        "커밋하고 푸시하지는 않았습니다.",
+        "커밋하고 싶으면 버튼을 누르세요.",
+        "커밋 메시지를 작성했습니다.",
+        "기준 커밋: abc1234",
+        "커밋: 하지 않음",
+        "The user committed it.",
+        "The file that was committed yesterday is unchanged.",
+        "It uses read committed isolation.",
+        "Committed files stay untouched.",
+        "I made no commit.",
     ] {
-        assert!(!reports_commit(text), "{text}");
+        assert!(!claim::made(text), "{text}");
     }
 }
 
@@ -189,35 +226,122 @@ fn the_button_is_there_only_where_the_screen_can_commit() {
     );
 }
 
-#[test]
-fn a_report_of_a_commit_counts_only_if_the_host_found_one() {
+/// The writer says that it committed its change. This is what the host found.
+fn claimed(request: &str, facts: Value) -> Value {
     let lab = Lab::new();
     lab.finish();
     lab.edit(|room, _| {
         let row = json!({"id":"w","author":"codex","text":"고치고 커밋했습니다.","runId":"first",
             "nativeBatch":"batch","nativeStep":"edit"});
         room["messages"].as_array_mut().unwrap().push(row);
-        room["nativeRun"]["error"] = Value::Null;
-        room["nativeRun"]["facts"] = changed();
+        let run = &mut room["nativeRun"];
+        run["text"] = json!(request);
+        run["error"] = Value::Null;
+        run["steps"][0]["changed"] = json!(!rows(&facts["files"]).is_empty());
+        run["facts"] = facts;
     });
-    let result = lab.view()["run"]["outcome"].clone();
-    assert_eq!(
-        (&result["state"], &result["cause"]),
-        (&json!("blocked"), &json!("user_action"))
-    );
-    assert!(
-        result["detail"]
-            .as_str()
-            .unwrap()
-            .contains("새 커밋이 없습니다")
-    );
-    for facts in [
-        json!({"commits":[{"sha":"a","subject":"s"}],"uncommitted":1}),
-        json!({"commits":[],"uncommitted":0}),
-        Value::Null,
+    lab.view()["run"]["outcome"].clone()
+}
+
+const NONE: &str = "커밋했다는 보고가 있지만 새 커밋이 없습니다.";
+
+#[test]
+fn a_report_of_a_commit_that_does_not_exist_is_always_corrected() {
+    // Nobody asked for one, so the work itself is complete.
+    for request in [
+        "할인을 고쳐줘",
+        "커밋하지 말고 할인만 고쳐줘",
+        "고쳐줘. 커밋은 내가 할게",
+        "Fix the discount but don't commit",
     ] {
-        lab.edit(|room, _| room["nativeRun"]["facts"] = facts.clone());
-        assert_eq!(lab.view()["run"]["outcome"]["state"], "done", "{facts}");
+        let result = claimed(request, changed());
+        assert_eq!(result["state"], "done", "{request}");
+        assert_eq!(result["notes"], json!([NONE]), "{request}");
+        assert_eq!(ids(&result["actions"]), ["view_changes", "commit"]);
+    }
+    for request in ["고치고 커밋까지 해줘", "Fix it and commit it"] {
+        let result = claimed(request, changed());
+        let state = (&result["state"], &result["cause"]);
+        assert_eq!(state, (&json!("blocked"), &json!("user_action")));
+        assert_eq!(result["notes"], json!([NONE]), "{request}");
+        assert_eq!(result["actions"][0]["id"], "commit");
+    }
+    // The only thing it reports did not happen.
+    for left in [0, 1] {
+        let facts = json!({"files":[],"hidden":0,"commits":[],"uncommitted":left});
+        let result = claimed("할인을 고쳐줘", facts);
+        assert_eq!(result["state"], "unverified", "{left}");
+        assert_eq!(result["notes"], json!([NONE]));
+        assert_eq!(result["detail"], "이 실행은 파일을 바꾸지 않았습니다.");
+        assert_eq!(ids(&result["actions"]), ["accept"]);
+    }
+    // It exists, or the host cannot tell.
+    let mut real = changed();
+    real["commits"] = json!([{"sha":"abc1234","subject":"할인 수정"}]);
+    for facts in [real, Value::Null] {
+        let result = claimed("할인을 고쳐줘", facts.clone());
+        assert_eq!(
+            (&result["state"], &result["notes"]),
+            (&json!("done"), &json!([])),
+            "{facts}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_cannot_claim_a_commit_either() {
+    let claim = || json!({"action":"answer","message":"지금까지의 변경을 커밋했습니다.","write":false,"commit":false});
+    let last = |lab: &Lab| rows(&lab.room()["messages"]).last().unwrap()["text"].clone();
+    // The coordinator did not say that this was the wish.
+    let lab = Lab::new();
+    let run = done(
+        &lab,
+        "지금까지 한 거 커밋해줘",
+        claim(),
+        json!({"uncommitted":1}),
+    );
+    assert_eq!(
+        run["outcome"]["actions"],
+        json!([{"id":"commit","primary":true}])
+    );
+    let said = last(&lab);
+    assert!(
+        said.as_str()
+            .unwrap()
+            .ends_with("‘커밋’을 눌러 파일과 메시지를 확인하세요."),
+        "{said}"
+    );
+
+    let lab = Lab::new();
+    let run = done(&lab, "커밋했어?", claim(), json!({"uncommitted":1}));
+    assert_eq!(run["outcome"]["actions"], json!([]));
+    let said = last(&lab);
+    assert_eq!(said.as_str().unwrap().matches("새로 만든 커밋").count(), 1);
+    assert!(
+        said.as_str()
+            .unwrap()
+            .ends_with("이 답변으로 새로 만든 커밋은 없습니다."),
+        "{said}"
+    );
+    // An agent that was asked directly has no coordinator above it.
+    let mut room = json!({"messages":[],"nativeRun":{"id":"run","batch":"batch","classic":true,"mode":"work",
+        "write":false,"text":"@claude 커밋해줘","steps":[{"stepId":"answer","role":"work","agent":"claude","write":false}]}});
+    for (text, corrected) in [("커밋했습니다.", true), ("커밋은 하지 않았습니다.", false)]
+    {
+        record_output(
+            &mut room,
+            0,
+            json!({"id":"m","author":"claude","text":text}),
+        )
+        .unwrap();
+        let said = rows(&room["messages"]).last().unwrap()["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            said.ends_with("새로 만든 커밋은 없습니다."),
+            corrected,
+            "{said}"
+        );
     }
 }
 
@@ -228,6 +352,94 @@ fn a_commit_belongs_to_the_run_that_changed_its_files() {
     assert_eq!(room["nativeRun"]["facts"]["commits"], json!([]));
     made(&mut room, "2", "mine", &["README.md", "src/cart.js"]);
     assert_eq!(room["nativeRun"]["facts"]["commits"][0]["sha"], "2");
+}
+
+/// A complete run in a repository that changed these files.
+fn complete(files: &[&str]) -> Lab {
+    let lab = Lab::new();
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    lab.commit();
+    lab.edited(files);
+    lab
+}
+
+fn commit(lab: &Lab, sha: &str, branch: &str, paths: &[&str]) {
+    lab.edit(|room, _| {
+        made(room, sha, "할인 수정", paths);
+        stays(room, sha, branch, paths);
+    });
+}
+
+#[test]
+fn the_button_stays_until_every_file_of_the_run_is_committed() {
+    let lab = complete(&["cart.js", "pay.js"]);
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+    commit(&lab, "abc1234", "side", &["cart.js"]);
+    assert_eq!(lab.actions(), ["view_changes", "commit"]);
+    assert_eq!(rows(&lab.view()["run"]["outcome"]["commits"]).len(), 1);
+    let undone = |state: bool| {
+        lab.edit(|room, _| {
+            let changes = room["nativeCheckpoints"][0]["changes"].as_array_mut();
+            let mut changes = changes.unwrap().iter_mut();
+            changes.find(|f| f["path"] == "pay.js").unwrap()["undone"] = json!(state);
+        });
+    };
+    undone(true);
+    assert_eq!(lab.actions(), ["view_changes"]);
+    undone(false);
+    commit(&lab, "def5678", "side", &["pay.js"]);
+    assert_eq!(lab.actions(), ["view_changes"]);
+    // The same after a repair of a file that is in a commit already.
+    lab.write("cart.js", "repaired\n");
+    lab.show();
+    assert_eq!(rows(&lab.view()["run"]["outcome"]["commits"]).len(), 2);
+    assert!(lab.actions().contains(&"commit".to_owned()));
+}
+
+#[test]
+fn undo_is_offered_only_where_it_can_follow_the_commit() {
+    for (branch, paths, follows) in [
+        ("side", &["cart.js"][..], true),
+        ("main", &["cart.js"], false),
+        ("side", &["cart.js", "mine.md"], false),
+        ("side", &["mine.md"], false),
+    ] {
+        let lab = complete(&["cart.js"]);
+        commit(&lab, "abc1234", branch, paths);
+        let offered = lab.actions().contains(&"undo".to_owned());
+        assert_eq!(offered, follows, "{branch} {paths:?}");
+        // An earlier result has the same limits.
+        lab.answer();
+        let view = lab.view();
+        let entry = rows(&view["history"])
+            .iter()
+            .find(|h| h["id"] == "first")
+            .unwrap();
+        let offered = ids(&entry["outcome"]["actions"]).contains(&"undo".to_owned());
+        assert_eq!(offered, follows, "{branch} {paths:?} archived");
+        // Undo took the commit back with the files.
+        lab.edit(|room, _| taken_back(room, "abc1234def"));
+        let view = lab.view();
+        let entry = rows(&view["history"])
+            .iter()
+            .find(|h| h["id"] == "first")
+            .unwrap();
+        assert_eq!(entry["outcome"]["commits"], json!([]));
+        assert!(ids(&entry["outcome"]["actions"]).contains(&"undo".to_owned()));
+    }
+}
+
+#[test]
+fn a_commit_of_other_files_is_not_the_one_that_was_asked_for() {
+    let lab = complete(&["cart.js"]);
+    lab.edit(|room, _| room["nativeRun"]["commitAsked"] = json!(true));
+    let state = || lab.view()["run"]["outcome"]["state"].clone();
+    assert_eq!(state(), "blocked");
+    commit(&lab, "abc1234", "side", &["mine.md"]);
+    assert_eq!(state(), "blocked");
+    commit(&lab, "def5678", "side", &["cart.js"]);
+    assert_eq!(state(), "done");
 }
 
 #[test]
