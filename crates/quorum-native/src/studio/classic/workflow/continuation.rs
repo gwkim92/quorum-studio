@@ -425,9 +425,7 @@ pub(super) fn follow(run: &mut Value, text: &str, meant: impl Fn(&Value) -> bool
     if agreement(text).is_some() {
         return Ok(());
     }
-    let mut steps = run["steps"].take();
-    let list = array(&mut steps)?;
-    let left = list
+    let left = array(&mut run["steps"])?
         .iter_mut()
         .filter(|st| st["status"] != "done" && meant(st));
     let (editing, rest): (Vec<_>, Vec<_>) = left.partition(|st| requirements::writer(st));
@@ -435,13 +433,7 @@ pub(super) fn follow(run: &mut Value, text: &str, meant: impl Fn(&Value) -> bool
     for st in if owners.is_empty() { rest } else { editing } {
         append_step_followup(st, text);
     }
-    let checked = !owners.is_empty() && list.last().is_some_and(|st| st["role"] == "review");
-    if checked {
-        requirements::add(run, "추가 지시", text, owners)?;
-        requirements::assign(run, list)?;
-    }
-    run["steps"] = steps;
-    Ok(())
+    requirements::ask(run, requirements::WISH, text, owners)
 }
 
 #[cfg(test)]

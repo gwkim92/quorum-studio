@@ -44,7 +44,10 @@ mod reply;
 pub(crate) mod requirements;
 mod retained;
 mod run_action;
+mod steering;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
+pub(super) use steering::steering_state;
+pub(crate) use steering::{deliver, follow_steering, steer_decision, steering_due};
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -552,7 +555,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             return Ok(json!({"stopped":stopped}));
         }
         "steer" => {
-            let count = steer_run(&s, r, c)?;
+            let count = steering::receive(&s, r, c)?;
             s.commit(next)?;
             return Ok(json!({"steered":true,"count":count}));
         }
@@ -632,47 +635,6 @@ fn stop_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<bool> {
     let _ = live.stop.send(true);
     r["nativeRun"]["stopping"] = json!(true);
     Ok(true)
-}
-
-fn steer_run(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<usize> {
-    let body = c.body;
-    if r["demo"] == true {
-        return Err(INVALID);
-    }
-    let text = body["text"].as_str().unwrap_or("").trim();
-    if text.is_empty() || text.contains('\0') || text.encode_utf16().count() > 2000 {
-        return Err(INVALID);
-    }
-    let n = &mut r["nativeRun"];
-    if body.get("runId").is_some() && body["runId"] != n["id"] {
-        return Err("STALE_RUN");
-    }
-    if !s.active.contains_key(c.room)
-        || n["classic"] != true
-        || n["status"] != "running"
-        || n["stopping"] == true
-        || matches!(
-            n["stage"].as_str(),
-            Some("merging" | "mergeWait" | "cleanup" | "finishing")
-        )
-        || n["steerClosed"] == true
-    {
-        return Err("NOT_RUNNING");
-    }
-    let seq = n["steeringCount"]
-        .as_u64()
-        .unwrap_or_default()
-        .saturating_add(1);
-    n["steeringCount"] = json!(seq);
-    let queue = array(&mut n["steeringQueue"])?;
-    queue.push(json!(text));
-    let count = queue.len();
-    let mut row = message("user", text);
-    row["runId"] = n["id"].clone();
-    row["nativeBatch"] = n["batch"].clone();
-    row["steering"] = json!(true);
-    array(&mut r["messages"])?.push(row);
-    Ok(count)
 }
 
 fn dismiss_plan(r: &mut Value, body: &Value) -> Result<()> {
@@ -1540,7 +1502,7 @@ fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
     if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
         retire_retries(r, &n["quotaRetryOf"], None)?;
     }
-    n["steerClosed"] = json!(false);
+    steering::reopen(n);
     if n["accepted"].is_object() {
         // Only the merge is left. The steps keep what the review said.
         return Ok(());
@@ -3466,103 +3428,6 @@ pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> R
     }
     array(&mut room["messages"])?.push(row);
     Ok(())
-}
-
-pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
-    let turn = n["steerTurns"].as_u64().unwrap_or_default();
-    if turn >= 2 || rows(&n["steeringQueue"]).is_empty() || rows(&n["steps"]).len() > 21 {
-        n["steerClosed"] = json!(true);
-        return Ok(false);
-    }
-    let lead = input(n, "coordinator", 12)?.to_owned();
-    let can_write = n["write"] == true && n["computerUse"] != true && n["mode"] != "consensus";
-    let steps = array(&mut n["steps"])?;
-    let key = format!("steer-{}", turn + 1);
-    let last = steps.last().ok_or("INVALID_PLAN")?;
-    let writer = steps
-        .iter()
-        .rev()
-        .find(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
-        .filter(|_| can_write);
-    let owner = writer.and_then(|s| s["agent"].as_str()).unwrap_or(&lead);
-    let mut st = step(
-        &key,
-        owner,
-        if writer.is_some() { "steer" } else { "work" },
-        "추가 요청의 범위 안에서 답변하세요.",
-        &[input(last, "stepId", 40)?.to_owned()],
-        false,
-    );
-    if let Some(w) = writer {
-        st["priorTask"] = w["taskId"].clone();
-        st["reviewer"] = steps
-            .iter()
-            .rev()
-            .find(|s| s["role"] == "review")
-            .unwrap_or(last)["agent"]
-            .clone();
-    }
-    steps.push(st);
-    n["steerTurns"] = json!(turn + 1);
-    Ok(true)
-}
-
-// Only the same previously admitted writer may continue, and only after a
-// read-only decision on the new user input. Reuse the original review gate.
-pub(crate) fn steer_decision(
-    room: &mut Value,
-    index: usize,
-    raw: &str,
-    usage: Option<Value>,
-) -> Result<()> {
-    let d = reply::decode(raw);
-    let write = d["write"].as_bool().ok_or("INVALID_RESPONSE")?;
-    let text = input(&d, "message", 48000).map_err(|_| "INVALID_RESPONSE")?;
-    let n = &mut room["nativeRun"];
-    if n["write"] != true
-        || n["steps"][index]["role"] != "steer"
-        || n["steps"][index]["status"] != "running"
-    {
-        return Err("STALE_RUN");
-    }
-    let mut row = message(input(&n["steps"][index], "agent", 12)?, text);
-    row["runId"] = n["id"].clone();
-    row["nativeBatch"] = n["batch"].clone();
-    row["nativeStep"] = n["steps"][index]["stepId"].clone();
-    if let Some(usage) = usage {
-        row["nativeUsage"] = usage;
-    }
-    let isolated = n["isolated"] == true;
-    let st = &mut n["steps"][index];
-    if write || isolated {
-        let key = input(st, "stepId", 40)?.to_owned();
-        let mut review = step(
-            &format!("{key}-check"),
-            input(st, "reviewer", 12)?,
-            "review",
-            "추가 지시가 제대로 반영되었는지 검증하세요.",
-            std::slice::from_ref(&key),
-            false,
-        );
-        if write {
-            requirements::assign(n, std::slice::from_mut(&mut review))?;
-        }
-        array(&mut n["steps"])?.push(review);
-    }
-    let st = &mut n["steps"][index];
-    if write {
-        st["role"] = json!("work");
-        st["status"] = json!("waiting");
-        st["instruction"] = json!("추가로 요청한 변경만 기존 범위 안에서 반영하고 검증하세요.");
-        st["taskId"] = st["priorTask"].clone();
-        st["write"] = json!(true);
-        n["verification"] = Value::Null;
-        n["quality"] = Value::Null;
-    } else {
-        st["status"] = json!("done");
-    }
-    array(&mut room["messages"])?.push(row);
-    sync(room)
 }
 
 fn list(value: &Value) -> Vec<String> {

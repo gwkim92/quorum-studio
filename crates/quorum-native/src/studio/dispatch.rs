@@ -884,6 +884,13 @@ async fn run_waves(
             continue;
         }
         let indices = wave(&run)?;
+        if workflow::steering_due(&run, &indices)
+            && update(shared, id, |room| {
+                workflow::follow_steering(&mut room["nativeRun"])
+            })?
+        {
+            continue;
+        }
         let Some(&first) = indices.first() else {
             if run["classic"] == true {
                 if update(shared, id, |room| {
@@ -932,23 +939,15 @@ async fn run_waves(
                     .collect::<Vec<_>>();
                 room["nativeRun"]["baselineTests"] = json!(prior);
             }
+            workflow::deliver(room, &indices)?;
             let run = &mut room["nativeRun"];
             run["stage"] = json!(role);
-            let notes = if run["classic"] == true && run["steeringQueue"].is_array() {
-                run["handledSteering"] = run["steeringCount"].clone();
-                run["steeringQueue"].take()
-            } else {
-                Value::Null
-            };
             for &idx in &indices {
                 let step = &mut run["steps"][idx];
                 if step["stepId"].is_null() {
                     step["stepId"] = json!(format!("manual-{idx}"));
                 }
                 step["status"] = json!("running");
-                if notes.is_array() {
-                    step["steering"] = notes.clone();
-                }
                 // A retry has its own CLI invocation. The earlier attempt's
                 // usage remains attached to its original message.
                 if let Some(fields) = step.as_object_mut() {

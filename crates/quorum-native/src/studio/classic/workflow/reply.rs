@@ -498,7 +498,8 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
                 || m["stepId"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("consult-"));
-            let steering = review && m["steering"] == true;
+            // A note that no editor got yet is no part of what was done.
+            let steering = review && m["steering"] == true && !steering::undelivered(m);
             // Most historical messages cannot be relayed. Only check lineage
             // and visibility for candidates, including legacy consultations.
             if !opinion && !steering && !carried {

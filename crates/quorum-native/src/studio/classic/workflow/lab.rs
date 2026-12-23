@@ -87,6 +87,19 @@ impl Lab {
         result
     }
 
+    /// A note from the composer while the run is going on.
+    pub(super) fn steer(&self, text: &str) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
+        let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+        entries[0]
+            .app
+            .lock()
+            .unwrap()
+            .active
+            .insert("r".into(), live);
+        self.send("steer", json!({"text":text}))
+    }
+
     pub(super) fn act(&self, body: Value) -> Result<Value> {
         self.send("run-action", body)
     }

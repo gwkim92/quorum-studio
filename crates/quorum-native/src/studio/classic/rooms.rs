@@ -831,6 +831,10 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["failure"]["kind"] = json!(kind);
         }
         if m["computerUse"] == true { out["computerUse"] = json!(true); }
+        if let Some(state) = workflow::steering_state(r, m) {
+            out["steeringState"] = json!(state);
+            out["steeredTo"] = m["steeredTo"].clone();
+        }
         if (out["opinion"] == true || out["coordinator"] == true) && m["nativeBatch"].is_string() {
             out["lineageId"] = m["nativeBatch"].clone();
         }

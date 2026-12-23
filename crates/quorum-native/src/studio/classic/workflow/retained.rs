@@ -181,7 +181,8 @@ pub(super) fn publish(
     resumed["stopping"] = json!(false);
     resumed["retry"] = json!(true);
     resumed["deciding"] = json!(false);
-    resumed["steerClosed"] = json!(false);
+    steering::reopen(&mut resumed);
+    steering::take_over(&mut resumed, n)?;
     bind_settings(room, &mut resumed, &s.project, false, false)?;
     let admission = projects::admission(&s.data, id, &s.project, true)?;
     if admission["brief"]["revision"] != n["projectRevision"] {

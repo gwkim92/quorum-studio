@@ -224,7 +224,14 @@ impl Attempt<'_> {
                     workflow::sync(room)?;
                     return Ok(Ok(()));
                 }
-                proofs.preserve_unfinished(&mut room["nativeRun"]["steps"][index]);
+                let run = &mut room["nativeRun"];
+                proofs.preserve_unfinished(&mut run["steps"][index]);
+                // What the user added meanwhile changes the work once more.
+                // This review then has to start again in any case.
+                if workflow::steering_due(run, &[index]) && workflow::follow_steering(run)? {
+                    workflow::sync(room)?;
+                    return Ok(Ok(()));
+                }
                 return Ok(Err("REVIEW_BLOCKED"));
             }
             let run = &mut room["nativeRun"];

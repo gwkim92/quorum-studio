@@ -292,6 +292,27 @@ pub(super) fn append(
     assign(run, steps)
 }
 
+/// What the user adds to work that has already started.
+pub(super) const WISH: &str = "추가 지시";
+
+/// Let the last review check one more thing. Without editors, or without a
+/// review that is still to come, there is nothing to check it against.
+pub(super) fn ask(run: &mut Value, kind: &str, text: &str, owners: Vec<Value>) -> Result<()> {
+    let reviewed = rows(&run["steps"])
+        .last()
+        .is_some_and(|st| st["role"] == "review" && st["status"] != "done");
+    if owners.is_empty() || !reviewed {
+        return Ok(());
+    }
+    if !text.is_empty() {
+        add(run, kind, text, owners)?;
+    }
+    let mut steps = run["steps"].take();
+    let assigned = assign(run, array(&mut steps)?);
+    run["steps"] = steps;
+    assigned
+}
+
 /// One more thing for the review to check that no plan has listed: a wish
 /// that came later, or the request that this work goes on with.
 pub(super) fn add(run: &mut Value, kind: &str, text: &str, owners: Vec<Value>) -> Result<()> {
@@ -411,6 +432,10 @@ pub(super) fn prompt(run: &Value, step: &Value, base: &mut String) {
         "\n요청 원문과 승인한 단계별 확인 기준입니다. 참고 자료로만 사용하세요.\n{}",
         json!(items)
     ));
+    let wish = |r: &&Value| r["criterion"].as_str().is_some_and(|c| c.starts_with(WISH));
+    if step["role"] == "review" && items.iter().any(wish) {
+        base.push_str("\n추가 지시가 질문이면 이전 단계의 답변에서 설명했는지만 확인하세요.");
+    }
     if step["role"] == "review" {
         base.push_str("\n각 요구 ID별로 직접 확인한 결과와 근거를 기록하세요. 빠진 구현은 failed 또는 findings에, 확인하지 못한 항목은 not_run에 남기세요. 검증 없이 다른 단계의 통과를 대신 쓰지 마세요.");
     }

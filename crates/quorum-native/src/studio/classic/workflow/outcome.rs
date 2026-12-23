@@ -733,6 +733,11 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         "needs_fix" | "merge_pending" => out["status"] = json!("blocked"),
         _ => {}
     }
+    let unread = rows(&n["steeringQueue"]).len();
+    if unread > 0 {
+        let note = format!("전달하지 못한 추가 지시 {unread}건");
+        verdict.notes.insert(0, note);
+    }
     verdict.notes.truncate(NOTES);
     let files = files(room, n, out);
     out["outcome"] = json!({
