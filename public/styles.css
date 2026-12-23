@@ -471,6 +471,8 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   text-align: left;
 }
 .sidebar-row:hover, .room-link:hover, .project-header:hover { background: var(--sidebar-hover); }
+/* 줄이 목록의 폭을 다 쓰므로 초점 테두리를 안쪽에 그립니다. 밖에 그리면 목록이 양옆을 자릅니다. */
+#rooms button:focus-visible { outline-offset: -2px; }
 .room-link > *, .project-toggle > * { pointer-events: none; }
 .sidebar-row { flex: none; }
 .sidebar-row svg { flex: none; width: 14px; height: 14px; color: var(--sidebar-muted); }
@@ -2041,7 +2043,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
   line-height: 1.5;
 }
 
-.studio-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; scrollbar-color: var(--line-strong) transparent; }
+.studio-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; scroll-padding-block: 8px; scrollbar-color: var(--line-strong) transparent; }
 .members-section, .mcp-allowed-section, .studio-room-meta, .studio-workspace-summary { padding: 16px; }
 .members-section ~ section { border-top: 1px solid var(--line); }
 .studio-room-meta > .setting { margin-bottom: 12px; }
@@ -2064,10 +2066,10 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .section-header h2 { color: var(--ink); font-size: var(--font-md); font-weight: 600; line-height: 1.47; }
 .count { min-width: 20px; text-align: center; color: var(--body); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: var(--text-min); font-weight: 600; line-height: 1.5; padding: 0 5px; }
 
-.member-list, .task-list { display: grid; gap: 0; }
+.member-list, .task-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 /* 패널 안 묶음(C)은 테두리 상자 대신 여백과 구분선으로 나눕니다. */
 .inspector .section-header .count { border-color: transparent; }
-.member-card { --member-row-h: 46px; position: relative; border-radius: 0; background: transparent; overflow: hidden; }
+.member-card { --member-row-h: 46px; position: relative; border-radius: 0; background: transparent; }
 .member-card + .member-card { border-top: 1px solid var(--line); }
 .member-card.is-disabled :is(.member, .member-more-body, .member-name) { color: var(--muted); }
 /* 로스터 카드(G3): 접힌 상태는 [아바타 이름 모델 … 연결 상태][참여 체크][꺾쇠] 한 줄입니다.
@@ -2108,7 +2110,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
   font-size: var(--text-min);
   font-weight: 500;
 }
-.member-model-select, .member-effort-select, .member-model-input {
+.member-model-select, .member-effort-select, .member-model-input, .member-role-input {
   min-width: 0;
   min-height: var(--control-h);
   flex: 1;
@@ -2381,7 +2383,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .dialog-header > :first-child { flex: 1 1 auto; min-width: 0; }
 .dialog-header h2 { font-size: var(--font-lg); font-weight: 600; line-height: 1.44; overflow-wrap: anywhere; }
 .dialog-header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-.dialog-content { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px; word-break: keep-all; scrollbar-color: var(--line-strong) transparent; }
+.dialog-content { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; padding: 16px 20px; word-break: keep-all; scrollbar-color: var(--line-strong) transparent; }
+/* Tab으로 내려간 칸이 아래에 붙어 있는 단추 줄 밑에 가리지 않을 만큼 띄웁니다. */
+.dialog-content:has(> .dialog-actions:last-child) { scroll-padding-bottom: 72px; }
 .dialog-content:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 
 .field { display: block; color: var(--ink); font-size: var(--font-sm); font-weight: 600; margin-bottom: 13px; }
@@ -3104,7 +3108,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .code-git-summary { font-size: var(--font-sm); font-weight: 600; }
 .code-git-summary > .field-hint { margin-left: auto; }
 .code-git-body { display: grid; gap: 8px; margin-top: 8px; }
-.code-git-files { display: grid; max-height: 264px; overflow: auto; }
+.code-git-files { display: grid; max-height: 264px; margin: 0 -4px; padding: 0 4px; overflow: auto; }
 .code-git-group, .code-git-file { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: var(--font-xs); cursor: pointer; }
 .code-git-group { font-weight: 600; }
 .code-git-file + .code-git-group { margin-top: 6px; }
@@ -3412,7 +3416,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .settings-nav-note { color: var(--muted); font-size: var(--font-xs); font-weight: 400; }
 .settings-nav-note.is-recovered { color: var(--amber); }
 .settings-nav-note.is-error { color: var(--red); }
-.settings-pane { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 16px; padding: 16px 20px 24px; overflow: auto; overscroll-behavior: contain; word-break: keep-all; scrollbar-color: var(--line-strong) transparent; }
+.settings-pane { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 16px; padding: 16px 20px 24px; overflow: auto; scroll-padding-block: 8px; overscroll-behavior: contain; word-break: keep-all; scrollbar-color: var(--line-strong) transparent; }
 .settings-pane > * { min-width: 0; }
 .settings-pane-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
 .settings-pane-head > div { flex: 1 1 220px; min-width: 0; }
