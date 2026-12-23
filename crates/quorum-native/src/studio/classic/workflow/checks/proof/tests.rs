@@ -217,6 +217,29 @@ fn moved_and_unreadable_files_are_named() {
     }
 }
 
+#[test]
+fn a_block_without_an_open_check_still_has_a_reason() {
+    // Only a reviewer that blocks itself explains it. The words of a pass that
+    // the host did not accept say that all is well.
+    for (verdict, detail) in [
+        ("BLOCKED", "검토했습니다."),
+        ("PASS", "통과했다는 보고가 실행 기록과 맞지 않습니다."),
+    ] {
+        let mut room = room();
+        let run = &room["nativeRun"];
+        let said = report(verdict, [passed("a"), passed("b")]).to_string();
+        let blocked = Judgement {
+            outcome: ReviewOutcome::Blocked,
+            ..judge(&said, run, 2, &ProofView::default())
+        };
+        prove_review(&mut room, 2, &blocked, &ProofView::default());
+        let proof = &room["nativeRun"]["proof"];
+        assert_eq!(result(proof), ("unverified", "report_incomplete"));
+        assert_eq!(proof["open"], json!([]));
+        assert_eq!(proof["detail"], detail);
+    }
+}
+
 /// The step `a` changed what the user sees, and nobody could open a page.
 fn unseen_room() -> Value {
     let mut room = room();

@@ -316,9 +316,13 @@ impl Review<'_> {
                 let look = self.unseen().next()?;
                 screen::unseen(self.room, self.run, self.index, look).to_owned()
             }
-            // A block without an open check only has the reviewer's own words.
+            // A reviewer that blocks without an open check explains it itself.
             "report_incomplete" if open.is_empty() => {
-                self.judgement.report["message"].as_str()?.to_owned()
+                let report = &self.judgement.report;
+                match report["verdict"] == "PASS" {
+                    true => "통과했다는 보고가 실행 기록과 맞지 않습니다.".to_owned(),
+                    false => report["message"].as_str()?.to_owned(),
+                }
             }
             _ => return None,
         };
