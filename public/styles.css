@@ -5270,7 +5270,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 /* === 실행 이야기(run story) === */
 /* 상태 표시: 그림 + 말 + 색 한 벌입니다. 사이드바, 상단 바, 결과 카드, 작업, 기록, 상태 줄이 함께 씁니다. */
 .state-mark { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; color: var(--body); font-size: var(--font-xs); line-height: 16px; font-weight: 500; white-space: nowrap; }
-.state-mark[data-tone="danger"] { color: var(--red); }
 .state-mark[data-tone="attention"] { color: var(--amber); }
 .state-mark[data-tone="live"] { color: var(--accent-ink); }
 .state-mark[data-tone="quiet"] { color: var(--muted); }
@@ -5314,7 +5313,7 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-doing-age { color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .run-doing[data-tone] > .run-doing-age { flex: 0 1 auto; color: var(--amber); font-size: inherit; white-space: normal; }
 /* 라이트 테마의 회색이나 옅은 빨강 바탕에서 빨강 그대로는 글자 대비가 3.7~4.5:1이라 조금 어둡게 합니다. */
-.run-doing[data-tone="danger"] > .run-doing-age, .status-line.error, .status-line .status-failure, .secondary.stop:not(:disabled), .diff-restore-btn { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
+.run-doing[data-tone="danger"] > .run-doing-age, .state-mark[data-tone="danger"], .system-message.error, .status-line.error, .status-line .status-failure, .secondary.stop:not(:disabled), .diff-restore-btn { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .run-strip-rail { flex: 0 1 240px; min-width: 0; margin-inline-start: auto; }
 .run-strip-doings:empty + .run-strip-rail { flex: 1 1 auto; }
 .workflow-rail { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 24px; margin-block: -2px; padding: 0; border: 0; background: transparent; color: var(--body); font-size: var(--font-xs); line-height: 20px; font-weight: 500; }

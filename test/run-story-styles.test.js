@@ -31,7 +31,7 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
     for (const [selector, grounds, wash] of [
       ['.diff-restore-btn', ['surface-code-head'], true], ['.secondary.stop:not(:disabled)', ['paper', 'surface', 'surface-2'], true],
       ['.status-line.error', ['paper', 'surface', 'surface-2']], ['.status-line .status-failure', ['paper', 'surface', 'surface-2']],
-      ['.run-doing[data-tone="danger"] > .run-doing-age', ['surface-2']],
+      ['.run-doing[data-tone="danger"] > .run-doing-age', ['surface-2']], ['.state-mark[data-tone="danger"]', ['paper', 'surface', 'surface-2', 'sidebar-bg']], ['.system-message.error', ['paper'], true],
     ]) {
       const { color } = style(css, selector);
       assert.ok(color, selector + '에 글자색이 있어야 한다');
