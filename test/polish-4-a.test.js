@@ -95,7 +95,7 @@ test('A: 머리 줄은 이름·진행자 표시·시각만 늘 보이고, 숨긴
   assert.match(feed, /product\.classList\.toggle\('sr-only', !showMeta\);/, '숨길 때도 화면 읽기 프로그램은 읽는다');
   assert.match(feed, /model\.classList\.toggle\('sr-only', !showMeta\);/);
   assert.match(feed, /author\.title = \[people\[entry\.author\]\?\.product, entry\.model\?\.id \? modelText\(entry\.model\) : ''\]\.filter\(Boolean\)\.join\(' · '\);/);
-  assert.match(narrowCss(), /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '좁은 화면에서 칩이 보일 때만 둘째 줄로 내린다');
+  assert.match(narrowCss(), /\.message-head > :is\(\.message-product, \.message-model\) \{ position: absolute; width: 1px;/, '좁은 화면에서는 읽기 글로만 남긴다');
 });
 
 test('A: 작업 라벨은 모든 폭에서 머리 줄 아래 왼쪽 한 자리다', () => {

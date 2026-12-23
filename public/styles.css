@@ -514,6 +514,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   .project-actions { opacity: 1; }
 }
 .project-action-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: var(--radius-sm); background: transparent; color: var(--sidebar-muted); }
+.project-access-btn { flex: none; }
 .project-action-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-ink); }
 .project-action-btn svg { width: 14px; height: 14px; }
 
@@ -624,7 +625,13 @@ button.git-branch-pill:hover { background: var(--surface-hover); color: var(--in
 @supports not (position-area: bottom) {
   .anchored { inset: calc(var(--head-h) + 4px) 16px auto auto; margin: 0; }
 }
-.git-quickbar-popover, .team-popover { width: 320px; }
+.git-quickbar-popover, .team-popover, .project-access { width: 320px; }
+/* 권한 메뉴처럼 화면 아래쪽에서 열 때는 위로 뒤집습니다. */
+.project-access { position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; font-size: var(--font-sm); line-height: 1.55; }
+.project-access :is(h2, h3) { font-size: var(--font-sm); font-weight: 600; }
+.project-access h2 { font-size: var(--font-md); }
+.project-access p { margin: 4px 0 12px; color: var(--body); }
+.project-access p:last-child { margin-bottom: 0; }
 .header-more { width: 280px; }
 .header-more:popover-open > .mobile-only { display: none; }
 .header-more > button > :is(kbd, small) { margin-left: auto; color: var(--muted); font-size: var(--text-min); }
@@ -2816,7 +2823,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .palette-footer { flex: none; padding: 8px 18px; border-top: 1px solid var(--line); }
 .search-kbd-hint { font-size: var(--text-min); }
 @media (pointer: coarse), (max-width: 620px) {
-  .palette-footer { display: none; }
+  .palette-footer, .palette-keys, .terminal-title kbd { display: none; }
   .palette-row { min-height: var(--touch-h-sub); }
 }
 
@@ -2861,12 +2868,14 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   /* 휴대폰에서는 화면을 다 씁니다. */
   body.panel-over .inspector { width: 100%; border: 0; }
   .project-action-btn { width: var(--touch-h-sub); height: var(--touch-h-sub); }
+  .project-access-btn { width: 32px; }
   .rooms-header { min-height: var(--touch-h-sub); }
   .filter-chip { position: relative; min-height: var(--control-h); }
   .filter-chip::after { content: ""; position: absolute; inset: -6px 0; }
   .icon-button.sidebar-open-btn { display: inline-flex; align-items: center; justify-content: center; }
   .sidebar-collapse-btn { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   /* 상단 바에는 ☰, 세션 이름, 상태, ⋯만 둡니다. 팀·Git·작업 패널은 ⋯ 목록에서 엽니다. */
+  #room-title { min-height: var(--touch-h-sub); }
   .workspace-header { padding: 0 8px; }
   .workspace-head { height: 52px; gap: 4px; }
   button.git-branch-pill, #open-team-panel, #toggle-inspector { display: none; }
@@ -2927,10 +2936,10 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { min-height: var(--touch-h); font-size: var(--font-md); }
   .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
-  /* 머리 줄(G5·4차 A): 이름·진행자·시간·⋯ 버튼이 첫 줄입니다. 도구 이름·모델 칩이 보일 때(바뀌었을 때)만 둘째 줄에 둡니다. */
-  .message-head:has(> .message-product:not(.sr-only))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
-  /* 상태 배지는 넓은 화면과 같이 이름 바로 뒤 첫 줄에 둡니다(이름 · 과제 n/3 · 배지 · 시각). */
-  .message-head > :is(.message-product, .message-model, .message-route, .message-latest) { order: 2; }
+  /* 머리 줄: 이름·진행자·시간·⋯ 버튼만 한 줄에 둡니다. 도구 이름과 모델은 화면 읽기 프로그램에만 남기고, 팀 창과 넓은 화면에서 보입니다. */
+  .message-head > :is(.message-product, .message-model) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .message-head:has(> :is(.message-route, .message-latest))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+  .message-head > :is(.message-route, .message-latest) { order: 2; }
   .composer-area { padding: 6px 12px max(9px, env(safe-area-inset-bottom, 0px)); }
   /* 입력 영역(C1): 입력란, [보낼 대상][+][모드][전송] 한 줄의 2단으로 100px 안에 둡니다. 작업을 고르면 대상이 한 줄을 차지합니다. 16px 글자는 iOS의 입력 확대를 막습니다. */
   .composer { padding: 6px; border-radius: 14px; }
@@ -3186,16 +3195,14 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 @supports not (position-anchor: --gh-account-trigger) {
   .gh-account-menu:popover-open { inset: auto auto 120px 10px; margin: 0; }
 }
-/* 좁은 화면(620px 이하)에서는 권한·gh 계정 메뉴를 화면 아래 시트로 띄웁니다(+ 도구 메뉴와 같은 모양).
-   위의 기본 규칙(버튼 왼쪽 기준, 너비 300px·268px)보다 뒤에 두어야 덮어쓰입니다. 앞쪽 620px 묶음에 두었을 때는 기본 규칙에 져서
-   390px 화면에서 메뉴가 오른쪽 밖으로 나갔습니다(Phase 6 다듬기 3차에서 발견). */
+/* 좁은 화면(620px 이하)에서는 권한·gh 계정 메뉴도 다른 목록과 같은 자리와 모양의 아래쪽 목록입니다.
+   위의 기본 규칙(버튼 왼쪽 기준, 너비 300px·268px)보다 뒤에 두어야 덮어쓰입니다. */
 @media (max-width: 620px) {
   .permission-menu:popover-open,
   .gh-account-menu:popover-open {
-    inset: auto 0 0 0; width: auto; max-width: none; margin: 0;
-    border-radius: 16px 16px 0 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+    inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: none; margin: 0; padding: 8px;
   }
-  .permission-extra-item { min-height: var(--touch-h-sub); }
+  .permission-extra-item { min-height: var(--touch-h); }
   .permission-menu::backdrop,
   .gh-account-menu::backdrop { background: rgba(7, 10, 15, 0.42); }
 }
@@ -3886,94 +3893,64 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 .diff-inline-comment-loc { font-weight: 600; color: var(--accent-ink); white-space: nowrap; }
 .diff-inline-comment-note { flex: 1 1 auto; color: var(--ink); }
 
+/* 터미널: 채팅 아래에 여는 띠입니다. 출력이 늘어도 높이가 바뀌지 않아 채팅이 밀리지 않습니다. */
 .terminal-drawer {
-  border-top: 1px solid var(--line-strong);
-  background: var(--surface);
   display: flex;
   flex-direction: column;
-  max-height: 280px;
-  min-height: 170px;
+  flex: none;
+  height: clamp(120px, 40dvh, 280px);
+  border-top: 1px solid var(--line-strong);
+  background: var(--surface);
 }
 .terminal-header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
+  min-height: 40px;
+  padding: 0 8px 0 16px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
 }
-.terminal-title {
-  font-size: var(--font-sm);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.terminal-title kbd {
-  font-size: var(--font-xs);
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-}
-.terminal-presets { display: flex; gap: 4px; flex-wrap: wrap; }
-.terminal-header-actions { margin-left: auto; display: flex; gap: 4px; }
+.terminal-title { display: inline-flex; flex: none; align-items: center; gap: 8px; font-size: var(--font-sm); font-weight: 600; white-space: nowrap; }
+.terminal-title kbd { color: var(--muted); font-size: var(--font-xs); font-weight: 400; }
+/* 자리가 모자라면 단추 줄만 옆으로 넘깁니다. */
+.terminal-presets { display: flex; flex: 1 1 auto; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.terminal-preset-btn { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-header-actions { display: flex; flex: none; align-items: center; gap: 4px; margin-left: auto; }
 .terminal-output {
-  flex: 1 1 auto;
-  overflow: auto;
-  padding: 8px 14px;
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 8px;
-}
-.terminal-entry {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  padding: 6px 10px;
-}
-.terminal-entry.is-error { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
-.terminal-entry-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.terminal-entry-cmd { font-size: var(--font-xs); font-weight: 600; color: var(--ink); }
-.terminal-entry-exit { font-size: var(--font-xs); font-weight: 600; }
-.terminal-entry-exit.is-ok { color: var(--green); }
-.terminal-entry-exit.is-err { color: var(--red); }
-.terminal-entry-dur { font-size: var(--font-xs); color: var(--muted); }
-.terminal-attach-btn { margin-left: auto; font-size: var(--font-xs); }
-.terminal-entry-body {
-  margin: 6px 0 0;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  font-size: var(--font-xs);
-  line-height: 1.4;
-  max-height: 120px;
+  gap: 16px;
+  min-height: 0;
+  padding: 12px 16px;
   overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
-.terminal-form {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px 8px;
-  border-top: 1px solid var(--line);
-}
-.terminal-prompt { font-family: monospace; font-weight: 600; color: var(--accent-ink); }
-#terminal-input {
-  flex: 1 1 auto;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--font-sm);
+.terminal-empty { max-width: 560px; margin: 0; color: var(--muted); font-size: var(--font-sm); line-height: 1.55; }
+.terminal-empty > p { margin: 0 0 8px; }
+.terminal-entry { min-width: 0; }
+/* 출력이 길어도 무엇을 실행했는지와 중단 단추는 위에 남습니다. */
+.terminal-entry-head { position: sticky; top: -12px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: var(--control-h); background: var(--surface); }
+.terminal-entry-cmd { min-width: 0; color: var(--ink); font-size: var(--font-sm); font-weight: 500; overflow-wrap: anywhere; }
+.terminal-entry-state { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
+.terminal-entry-state[data-tone="live"] .us-status-icon { color: var(--accent-ink); }
+.terminal-entry-state[data-tone="danger"] { color: var(--red); }
+.terminal-entry-exit, .terminal-entry-dur { color: var(--muted); font-size: var(--font-xs); }
+.terminal-entry-exit.is-err { color: var(--red); }
+/* 중단과 자리를 달리해, 끝나는 순간 누른 중단이 첨부로 바뀌지 않게 합니다. */
+.terminal-attach-btn { margin-left: auto; }
+.terminal-entry-body { margin: 4px 0 0; color: var(--body); font: 400 var(--font-sm)/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.terminal-entry-body:empty { display: none; }
+.terminal-note { flex: none; margin: 0; padding: 4px 16px 0; color: var(--body); font-size: var(--font-xs); }
+.terminal-note.is-error { color: var(--red); }
+.terminal-form { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 16px; }
+.terminal-form[hidden] { display: none; }
+.terminal-prompt { color: var(--muted); font-family: var(--mono); }
+#terminal-input { flex: 1 1 auto; min-width: 0; font-family: var(--mono); }
+@media (max-width: 620px) {
+  .terminal-header { min-height: var(--touch-h); padding-left: 12px; }
+  :is(.terminal-output, .terminal-note) { padding-inline: 12px; }
+  .terminal-form { padding: 6px 12px; }
 }
 
 /* Codex / Antigravity / Cursor style left vertical turn & diff minimap */
@@ -4896,6 +4873,7 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 #session-mail [hidden] { display: none; }
 .mail-state { padding: 0 6px; border-radius: var(--radius-full); background: var(--quiet-fill); color: var(--ink); font-size: var(--font-xs); line-height: 18px; font-weight: 500; white-space: nowrap; }
 #session-mail { background: var(--paper); }
+#mail-title { flex: none; }
 #mail-room { margin-right: auto; max-width: 47%; }
 #session-mail select, #session-mail textarea {
   min-width: 0; max-width: 100%; background-color: var(--paper);
@@ -5017,4 +4995,12 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 @media (max-width: 620px) {
   #open-preflight { min-height: var(--touch-h-sub); max-width: 100%; }
   .composer-meta:has(#open-preflight:not([hidden])) { padding-inline: 12px; }
+}
+
+/* 휴대폰의 입력칸과 누르는 줄: 높이 40px 이상, 글자 16px입니다. 더 작은 글자에 초점이 가면 iOS가 화면을 확대합니다. */
+@media (max-width: 620px) {
+  input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])), select, textarea { min-height: var(--touch-h-sub); font-size: 16px; }
+  dialog :is(summary, .project-pick-chip, .verify-preset-chip, .remote-sleep-toggle) { min-height: var(--touch-h-sub); }
+  dialog li a, .connection-link { display: inline-flex; align-items: center; min-height: var(--touch-h-sub); }
+  .studio-tab, .inspector .icon-button { min-width: var(--touch-h-sub); }
 }

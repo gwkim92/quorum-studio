@@ -300,6 +300,7 @@ export function createSidebarController({
   renderOtherProjects,
   chooseProject,
   newRequest,
+  isReadOnlyProject = () => false,
 }) {
   // 세션 줄과 프로젝트 묶음은 화면에 있는 동안 같은 요소를 씁니다.
   const sessionLinks = new Map(), projectSections = new Map();
@@ -488,6 +489,11 @@ export function createSidebarController({
       saveCollapsedProjects();
       renderRooms();
     });
+    entry.access = button('project-action-btn project-access-btn');
+    entry.access.append(sidebarSvg(['M5.25 7.25V5a2.75 2.75 0 0 1 5.5 0v2.25', 'M3.75 7.25h8.5v5.5h-8.5z']));
+    entry.access.setAttribute('popovertarget', 'project-access');
+    entry.access.title = '읽기 전용 · 편집 허용 방법 보기';
+    entry.access.setAttribute('aria-label', entry.access.title);
     entry.rename = button('project-action-btn', undefined, () => openProjectRename(entry.group));
     entry.rename.append(sidebarSvg(['M10.75 2.75 13.25 5.25 6 12.5H3.5V10z']));
     entry.rename.title = '프로젝트 이름 변경';
@@ -501,7 +507,7 @@ export function createSidebarController({
     entry.add.title = '새 세션 추가';
     const head = node('div', 'project-header'), actions = node('div', 'project-actions');
     actions.append(entry.rename, entry.add);
-    head.append(entry.toggle, actions);
+    head.append(entry.toggle, entry.access, actions);
     entry.section.append(head, entry.sessions);
     projectSections.set(key, entry);
     return entry;
@@ -522,6 +528,7 @@ export function createSidebarController({
       node('span', 'project-name', group.name),
       ...(state ? [createStatusIcon(state, 13)] : []),
     ]);
+    entry.access.hidden = !isReadOnlyProject(group.workspace);
     entry.rename.hidden = !group.workspace;
     entry.rename.setAttribute('aria-label', `${group.name} 프로젝트 이름 변경`);
     entry.add.setAttribute('aria-label', `${group.name}에 새 세션 추가`);

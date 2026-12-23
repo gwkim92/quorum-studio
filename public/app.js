@@ -120,8 +120,18 @@ const nativePermissionHints = {
   safe: '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.',
   full: '프로젝트 밖의 파일, 네트워크와 셸까지 쓸 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다.',
 };
-// 쉬고 있는 세션을 이어갈 수는 있는데(nativeResumeAvailable) 편집은 안 되면, 폴더를 읽기 전용으로 연결한 것입니다.
-const readOnlyProject = () => Boolean(room?.workspace && room.nativeResumeAvailable === true && room.nativeEditable === false);
+// 읽기 전용으로 연결한 프로젝트의 폴더입니다. 쉬고 있는 세션(nativeResumeAvailable)만 편집할 수 있는지 알려 주므로,
+// 실행 중에는 마지막으로 들은 값을 씁니다.
+const readOnlyProjects = new Set();
+const isReadOnlyProject = workspace => readOnlyProjects.has(workspace);
+const readOnlyProject = () => Boolean(room) && isReadOnlyProject(room.workspace);
+function noteProjectAccess() {
+  if (!room.workspace || room.nativeResumeAvailable !== true) return;
+  const readOnly = room.nativeEditable === false;
+  if (readOnly === readOnlyProject()) return;
+  readOnlyProjects[readOnly ? 'add' : 'delete'](room.workspace);
+  renderRooms();
+}
 const nativeAccessLocked = () => Boolean(studioPage || (window.quorumNativeClassic && !room?.nativeEditable));
 const nativeBrowserHint = '이 Mac에서 /work로 직접 요청할 때마다 새 임시 프로필로 전용 Chrome 창을 엽니다. 에이전트가 이 창의 화면을 읽고 조작할 수 있습니다. 기존 Chrome 프로필은 사용하지 않습니다. Mac 창을 읽거나 입력하려면 작업마다 Mac에서 별도로 승인해야 합니다. 요청이 끝나면 창을 닫고 임시 프로필을 삭제합니다.';
 let savingComputerUse = false;
@@ -324,8 +334,8 @@ function returnFocus(opener) {
   else if (!touchScreen.matches) focusDraft();
 }
 keepFocus(around => {
-  const place = around.find(item => item.matches('dialog, [popover], [role="tabpanel"]'));
-  if (!place) return touchScreen.matches ? null : $('draft');
+  const place = around.find(item => item.matches('dialog, [popover], [role="tabpanel"], #terminal-drawer:not([hidden])'));
+  if (!place || place.id === 'terminal-drawer') return touchScreen.matches ? null : $(place ? 'terminal-input' : 'draft');
   // 닫힌 창과 목록의 초점은 브라우저와 returnFocus가 연 단추로 돌려줍니다.
   if (place.matches('dialog:not([open]), [popover]:not(:popover-open)')) return null;
   const pane = place.closest('.inspector') ? $('inspector').querySelector('[role="tabpanel"]:not([hidden])') : place;
@@ -4481,8 +4491,12 @@ function renderFullAccessToggle() {
 function syncTerminalToggle() {
   const btn = $('toggle-terminal');
   const usable = Boolean(room && !room.demo && room.workspace);
+  const busy = usable && terminalUi.isRunning();
   btn.hidden = !usable;
-  btn.setAttribute('aria-expanded', String(usable && Boolean(terminalUi?.isOpen?.())));
+  btn.setAttribute('aria-expanded', String(usable && terminalUi.isOpen()));
+  btn.classList.toggle('is-running', busy);
+  // 점으로 보이는 실행 표시를 화면 읽기 프로그램에도 알립니다.
+  for (const item of [btn, $('header-more-trigger')]) item.setAttribute('aria-description', busy ? '터미널에서 명령을 실행하는 중입니다' : '');
 }
 
 // 상단 바의 상태는 사이드바에 있는 같은 세션 줄과 같은 그림, 같은 말입니다. 끝난 세션에는 두지 않습니다.
@@ -4527,6 +4541,7 @@ function render(force = false) {
   if (!room) return renderWelcome();
   document.body.classList.remove('no-session');
   $('welcome').hidden = true;
+  noteProjectAccess();
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
@@ -4542,8 +4557,9 @@ function render(force = false) {
   $('open-reputation').hidden = !modelReputation.length;
   gitQuickbarUi?.sync?.();
   diffReviewUi?.renderReviewBar?.(room.id);
-  terminalUi?.sync?.();
+  terminalUi.sync();
   syncTerminalToggle();
+  $('open-project-access').hidden = !readOnlyProject();
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
   $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
@@ -4872,6 +4888,7 @@ function connectRoom(id) {
     if (stream === connection) {
       const daemons = JSON.parse(event.data).daemons || [];
       codeUi.applyDaemons(daemons);
+      terminalUi.applyJobs(daemons);
       previewUi?.handleDaemonsUpdate(daemons, { autoOpenOnNewPort: running() });
     }
   });
@@ -5844,7 +5861,7 @@ const mcpUi = createMcpController({
   getRoom: () => room,
   connectionLabel, $, node, button, openModal, togglePanel, statusText, api,
 });
-const sessionMail = connectSessionMail({ $, node, button, onFeed: () => render(), openImage: (...args) => composerExtras.openImageModal(...args), openModal, api, authUrl, selectRoom, getRooms: () => rooms, getRoom: () => room });
+const sessionMail = connectSessionMail({ $, node, button, onFeed: () => render(), openImage: (...args) => composerExtras.openImageModal(...args), openModal, api, authUrl, selectRoom, getRooms: () => rooms, getRoom: () => room, sendHint: touchScreen.matches ? '' : commandKey + 'Enter로 보내기' });
 const projectBoard = connectProjectBoard({ $, node, button, openModal, api, selectRoom, getRooms: () => rooms, getRoom: () => room });
 const settingKeywords = {
   'settings-tab-connections': 'usage accounts connections 계정 할당량 로그인',
@@ -5940,6 +5957,7 @@ sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
   chooseProject,
   newRequest: () => savedDraft('new'),
+  isReadOnlyProject,
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
@@ -6009,6 +6027,9 @@ const gitQuickbarUi = createGitQuickbarController({
 const terminalUi = createTerminalDrawerController({
   $, node, button, api, route,
   getRoom: () => room,
+  isReadOnly: readOnlyProject,
+  getTestCommand: async target => target.verifyCommand || findTestCommand(target.id),
+  canType: () => !touchScreen.matches,
   onAttachOutput({ command, exitCode, output }) {
     citationsUi.addCitation({ kind: 'terminal', command, exitCode, text: output });
     renderComposer();
@@ -6018,6 +6039,8 @@ const terminalUi = createTerminalDrawerController({
     syncTerminalToggle();
     renderComposer();
   },
+  // 터미널에서 커밋하거나 파일을 고쳤을 수 있습니다.
+  onFinished: id => { if (room?.id === id) fetchGitInfo(id); },
 });
 const composerExtras = createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
@@ -6199,10 +6222,7 @@ function setSidebarOpen(open) {
 
 $('collapse-sidebar').onclick = () => (drawers.current() ? drawers.close() : setSidebarOpen(false));
 $('toggle-rooms').onclick = () => (narrowScreen.matches ? togglePanel('rooms') : setSidebarOpen(true));
-$('toggle-terminal')?.addEventListener('click', () => {
-  terminalUi?.toggle?.();
-  syncTerminalToggle();
-});
+$('toggle-terminal').onclick = () => terminalUi.toggle();
 $('toggle-inspector').onclick = () => setInspectorOpen(!inspectorOpen());
 $('close-inspector').onclick = () => {
   setInspectorOpen(false);
@@ -6321,7 +6341,7 @@ document.addEventListener('keydown', event => {
       event.key.toLowerCase() === 'j' && !event.isComposing && event.keyCode !== 229 &&
       !document.querySelector('dialog[open]')) {
     event.preventDefault();
-    terminalUi?.toggle?.();
+    terminalUi.toggle();
     return;
   }
   if (event.key === 'Escape' && !document.querySelector('dialog[open], :popover-open')) drawers.close();
@@ -6796,15 +6816,18 @@ function listNewSession(created) {
   if (created.workspace && collapsedProjects.delete(created.workspace)) saveCollapsedProjects();
 }
 
+// 이 세션의 프로젝트에서 찾은 테스트 명령입니다. 없으면 빈 글자입니다.
+const findTestCommand = id => detectTestCommand({
+  list: async () => (await api(route(id) + '/tree?dir=')).entries.map(entry => entry.name),
+  read: async name => (await api(route(id) + '/file?path=' + encodeURIComponent(name) + '&start=1&end=400')).lines.map(line => line.text).join('\n'),
+});
+
 // 테스트를 실행할 수 없으면 결과를 확인하지 못한 채 끝납니다. 찾은 명령을 보여 주고 프로젝트마다 한 번 묻습니다.
 // 돌려주는 값: true 허용, false 허용하지 않음, undefined 답하지 않고 닫음
 async function askTests(created) {
   if (studioPage || !created.workspace || created.nativeEditable === false) return false;
   if (testAnswers.has(created.workspace)) return testAnswers.get(created.workspace);
-  const command = await detectTestCommand({
-    list: async () => (await api(route(created.id) + '/tree?dir=')).entries.map(entry => entry.name),
-    read: async name => (await api(route(created.id) + '/file?path=' + encodeURIComponent(name) + '&start=1&end=400')).lines.map(line => line.text).join('\n'),
-  });
+  const command = await findTestCommand(created.id);
   if (!command) return false;
   $('create-test-command').textContent = command;
   $('create-form').hidden = true;
@@ -7185,6 +7208,8 @@ narrowScreen.addEventListener('change', () => {
   drawers.close();
   renderComposer();
 });
+// 목록은 고르면 닫히므로, 설명은 목록을 연 ⋯ 단추에 붙여 엽니다.
+$('open-project-access').onclick = () => $('project-access').showPopover({ source: $('header-more-trigger') });
 // '더 보기' 목록에서 항목을 누르면 목록을 닫고 그 동작(창 열기 등)을 이어갑니다.
 $('header-more').addEventListener('click', event => {
   if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();

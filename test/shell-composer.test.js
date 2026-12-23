@@ -58,7 +58,7 @@ function menuFixture(state) {
     item.append(doc.element('span', { className: 'permission-menu-hint' }));
     return item;
   };
-  menu.append(radio('safe'), radio('full'), doc.element('p', { id: 'permission-menu-note' }), doc.element('div', { id: 'permission-menu-extras' }));
+  menu.append(doc.element('p', { id: 'permission-menu-note' }), doc.element('button', { role: 'menuitem', popovertarget: 'project-access' }), radio('safe'), radio('full'), doc.element('div', { id: 'permission-menu-extras' }));
   const trigger = doc.element('button', { id: 'composer-full-access' });
   const label = doc.element('span', { id: 'composer-full-access-label' });
   doc.body.append(menu, trigger, label);
@@ -67,7 +67,7 @@ function menuFixture(state) {
     $: id => doc.getElementById(id), node: doc.node, menu, trigger, getState: () => state, save: patch => saved.push(patch),
   });
   controller.sync();
-  return { doc, menu, trigger, label, controller, saved, items: () => menu.querySelectorAll('[role^="menuitem"]') };
+  return { doc, menu, trigger, label, controller, saved, items: () => menu.querySelectorAll('[role^="menuitem"]:not([hidden])') };
 }
 
 test('권한 메뉴는 화면이 다시 그려져도 초점을 잃지 않고, 위아래 화살표로 모든 항목에 닿는다', () => {
@@ -89,13 +89,43 @@ test('권한 메뉴는 화면이 다시 그려져도 초점을 잃지 않고, �
 });
 
 test('권한을 바꿀 수 없으면 까닭을 글로 보이고, 항목을 눌러도 저장하지 않는다', () => {
-  const { doc, items, saved } = menuFixture({ room: { workspace: '/p' }, locked: true, readOnly: true });
+  const { doc, items, saved } = menuFixture({ room: { workspace: '/p' }, locked: true });
   assert.equal(doc.getElementById('permission-menu-note').hidden, false);
-  assert.match(doc.getElementById('permission-menu-note').textContent, /읽기 전용/);
+  assert.match(doc.getElementById('permission-menu-note').textContent, /실행이 끝나면/);
   items()[1].click();
   items()[2].click();
   assert.deepEqual(saved, []);
   assert.equal(items()[1].getAttribute('aria-disabled'), 'true');
+});
+
+test('읽기 전용 프로젝트는 권한 단추에 그렇게 적고, 메뉴에서 편집을 허용하는 방법을 바로 연다', () => {
+  assert.equal(permissionLabel({ readOnly: true, tests: true }), '읽기 전용');
+  const { doc, items, label } = menuFixture({ room: { workspace: '/p' }, locked: true, readOnly: true });
+  assert.equal(label.textContent, '읽기 전용');
+  assert.match(doc.getElementById('permission-menu-note').textContent, /고치거나 명령을 실행할 수 없습니다/);
+  assert.equal(items()[0].getAttribute('popovertarget'), 'project-access');
+  items().at(-1).focus();
+  doc.activeElement.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(doc.activeElement, items()[0], '화살표로도 닿는다');
+  const help = html.slice(html.indexOf('<div id="project-access"'), html.indexOf('</div>', html.indexOf('<div id="project-access"')));
+  assert.match(help, /편집 허용/);
+  assert.match(help, /Mac에서만/, '웹 화면에서 허용할 수 있는 것처럼 적지 않는다');
+  assert.ok(html.indexOf('<div id="project-access"') > html.indexOf('</aside>', html.indexOf('id="inspector"')), '서랍이 본문을 멈춰도 읽을 수 있게 본문 밖에 둔다');
+});
+
+test('실행 중에는 편집할 수 있는지 알 수 없으므로 마지막으로 들은 값을 쓴다', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('const readOnlyProjects ='), app.indexOf('const nativeAccessLocked ='));
+  const run = new Function('room', 'renderRooms', source + 'return { note: next => { room = next; noteProjectAccess(); return readOnlyProject(); } };');
+  let drawn = 0;
+  const { note } = run(null, () => { drawn += 1; });
+  assert.equal(note({ workspace: '/p', nativeResumeAvailable: true, nativeEditable: false }), true);
+  assert.equal(note({ workspace: '/p', nativeResumeAvailable: false, nativeEditable: false }), true, '실행 중');
+  assert.equal(note({ workspace: '/q', nativeResumeAvailable: false, nativeEditable: false }), false, '아직 모르는 프로젝트를 읽기 전용이라 하지 않는다');
+  assert.equal(note({ workspace: '/old-host' }), false, '이 값을 주지 않는 서버');
+  assert.equal(drawn, 1);
+  assert.equal(note({ workspace: '/p', nativeResumeAvailable: true, nativeEditable: true }), false, '허용한 뒤에는 표시를 지운다');
+  assert.equal(drawn, 2);
 });
 
 test('권한 항목을 누르면 그 권한만 저장한다', () => {

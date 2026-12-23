@@ -2,7 +2,7 @@
 .native-ready .terminal-header { flex-wrap:wrap; gap:4px 8px }
 .native-ready .terminal-output { min-height:68px }
 .native-ready .terminal-entry { flex:none; overflow-wrap:anywhere; min-width:0 }
-.native-ready .terminal-entry-body { max-height:145px }
+.native-ready .terminal-entry-body { max-height:145px; overflow:auto }
 .native-ready .terminal-drawer :is(kbd,.terminal-entry-body,.terminal-entry-exit,.terminal-entry-dur,.terminal-attach-btn) { font-size:12px }
 .native-ready .native-terminal-notice { font-size:var(--text-min); padding:4px 14px 0; margin:0; flex:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .native-ready .native-terminal-notice.is-error { white-space:normal }

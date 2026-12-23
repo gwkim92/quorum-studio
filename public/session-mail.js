@@ -7,7 +7,7 @@ const states = { open:'대화 중', waiting:'답변 대기', running:'실행 중
 const path = id => '/api/rooms/' + encodeURIComponent(id) + '/mail';
 const time = at => new Date(at).toLocaleString('ko-KR', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-export function connectSessionMail({ $, node, button, openModal, api, authUrl, openImage, selectRoom, getRooms, getRoom, onFeed }) {
+export function connectSessionMail({ $, node, button, openModal, api, authUrl, openImage, selectRoom, getRooms, getRoom, onFeed, sendHint = '' }) {
   const dialog = $('session-mail'), picker = $('mail-room'), log = $('mail-log'), form = $('mail-compose');
   const target = $('mail-to'), kind = $('mail-kind'), body = $('mail-text'), files = $('mail-paths'), tree = $('mail-root');
   const drafts = new Map();
@@ -143,7 +143,7 @@ export function connectSessionMail({ $, node, button, openModal, api, authUrl, o
       question:box.canArm ? '상대가 논의 모드로 한 번 답합니다. 모델 사용량이 발생합니다.' : '자동화가 꺼져 있습니다. 전송 후 직접 답변을 요청하세요.',
       task:'전송 후 수락해야 상대 세션의 작업이 시작됩니다.',
       result:'받는 쪽에서 파일을 내려받고 검토할 수 있습니다.',
-    })[kind.value] || '⌘/Ctrl + Enter로 보내기';
+    })[kind.value] || sendHint;
   }
   function renderForm(t, to) {
     form.hidden = box.sessions.length < 2 || ['closed','running'].includes(t?.state) ||

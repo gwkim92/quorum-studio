@@ -133,7 +133,8 @@ export function runNote(draft, citations = []) {
     : { text };
 }
 
-export function permissionLabel({ host, full, tests }) {
+export function permissionLabel({ readOnly, host, full, tests }) {
+  if (readOnly) return '읽기 전용';
   if (host) return 'Mac에서 직접 실행';
   if (full) return '전체 권한';
   return tests ? '테스트·빌드 실행' : '기본 권한';
@@ -147,16 +148,16 @@ const permissionRows = [
 
 function permissionNote({ room, host, remote, readOnly, locked, running }) {
   if (!room?.workspace) return '프로젝트 폴더를 지정하면 권한을 바꿀 수 있습니다.';
+  if (readOnly) return '읽기 전용 프로젝트입니다. 에이전트가 파일을 고치거나 명령을 실행할 수 없습니다.';
   if (host) return 'Mac에서 직접 실행을 항상 허용하고 있습니다. 입력창 아래 실행 환경에서 해제하세요.';
   if (remote) return '권한은 Quorum을 실행 중인 Mac에서만 바꿀 수 있습니다.';
-  if (readOnly) return '읽기 전용으로 연결한 프로젝트라 편집과 실행을 허용할 수 없습니다.';
   return locked || running ? '실행이 끝나면 바꿀 수 있습니다.' : '';
 }
 
 // 권한 메뉴입니다. 실행 중 화면이 새로 그려질 때마다 불리므로, 항목을 다시 만들지 않고 값만 바꿔 키보드 위치를 지킵니다.
 // getState(): { room, sending, running, locked, readOnly, remote, host, hints }
 export function createPermissionMenu({ $, node, menu, trigger, getState, save }) {
-  const note = $('permission-menu-note');
+  const note = $('permission-menu-note'), howTo = menu.querySelector('[popovertarget="project-access"]');
   const modes = menu.querySelectorAll('.permission-menu-item');
   const rows = permissionRows.map(row => {
     const item = node('button', 'permission-extra-item');
@@ -178,10 +179,10 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
 
   function sync() {
     const state = getState();
-    const { room, sending, running, locked, host, hints } = state;
+    const { room, sending, running, readOnly, locked, host, hints } = state;
     const usable = Boolean(room?.workspace) && !sending;
     const full = Boolean(room?.workspace && room.fullAccess);
-    const label = permissionLabel({ host, full, tests: room?.allowTestShell });
+    const label = permissionLabel({ readOnly, host, full, tests: room?.allowTestShell });
     trigger.hidden = !room || Boolean(room.demo);
     trigger.classList.toggle('is-on', full || Boolean(host));
     trigger.setAttribute('aria-label', '에이전트 권한: ' + label);
@@ -197,9 +198,10 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
     }
     note.textContent = permissionNote(state);
     note.hidden = !note.textContent;
+    howTo.hidden = !readOnly;
   }
 
-  const items = () => [...modes, ...rows.map(row => row.item)];
+  const items = () => [howTo, ...modes, ...rows.map(row => row.item)].filter(item => !item.hidden);
   for (const item of modes) {
     item.addEventListener('click', () => {
       if (item.getAttribute('aria-disabled') === 'true') return;

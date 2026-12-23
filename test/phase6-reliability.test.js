@@ -660,7 +660,7 @@ test('화면 다듬기: 좁은 화면의 권한·gh 계정 메뉴 시트 규칙�
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
   const base = css.indexOf('.gh-account-menu:popover-open {\n  position: fixed;');
-  const sheet = css.indexOf('.permission-menu:popover-open,\n  .gh-account-menu:popover-open {\n    inset: auto 0 0 0;');
+  const sheet = css.indexOf('.permission-menu:popover-open,\n  .gh-account-menu:popover-open {\n    inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px));');
   assert.ok(base > 0 && sheet > base, '시트 규칙이 기본 규칙 뒤에 있어야 390px에서 덮어쓴다');
   assert.equal(css.indexOf(css.slice(sheet, sheet + 60)), sheet, '시트 규칙은 한 곳에만 둔다');
 });

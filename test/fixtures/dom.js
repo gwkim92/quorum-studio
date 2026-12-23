@@ -23,7 +23,7 @@ function matchesAttribute(element, source) {
 
 function matches(element, selector) {
   return selector.split(',').some(one => {
-    const parts = one.trim().replace(/\s*>\s*/gu, ' ').split(/\s+/u);
+    const parts = one.trim().replace(/\s*>\s*/gu, ' ').split(/\s+(?![^[]*\])/u);
     if (!matchesSimple(element, parts.at(-1))) return false;
     let index = parts.length - 2;
     for (let parent = element.parentElement; parent && index >= 0; parent = parent.parentElement) {
@@ -76,6 +76,7 @@ class FakeElement {
   append(...nodes) { this.childNodes.push(...this.detach(nodes)); }
   prepend(...nodes) { this.childNodes.unshift(...this.detach(nodes)); }
   insertBefore(item, next) { this.detach([item]); this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, item); return item; }
+  before(...nodes) { for (const item of nodes) this.parentElement.insertBefore(item, this); }
   after(item) { this.parentElement.insertBefore(item, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
   replaceChildren(...nodes) { for (const child of this.children) child.parentElement = null; this.childNodes = []; this.append(...nodes); }
   remove() { const parent = this.parentElement; if (!parent) return; parent.childNodes = parent.childNodes.filter(child => child !== this); this.parentElement = null; }

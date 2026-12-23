@@ -149,7 +149,7 @@ export async function api(path, data, options = {}) {
     }
     if (method === 'POST' && path.endsWith('/terminal') && data?.command) {
       if (!confirm('현재 프로젝트에서 다음 명령을 실행할까요?\n\n' + data.command)) {
-        throw Error('명령 실행을 취소했습니다.');
+        throw Object.assign(Error('명령 실행을 취소했습니다.'), { code: 'CANCELLED' });
       }
       data = { ...data, confirmed: true };
     }

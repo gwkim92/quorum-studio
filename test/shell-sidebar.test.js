@@ -10,7 +10,7 @@ const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8
 const rule = selector => css.match(new RegExp('(?:^|\\n)' + selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'))?.[1] || '';
 const sidebarHtml = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('</aside>'));
 
-function sidebar(rooms, { open = '' } = {}) {
+function sidebar(rooms, { open = '', readOnly = [] } = {}) {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS = { escape: value => value };
@@ -22,6 +22,7 @@ function sidebar(rooms, { open = '' } = {}) {
     pathBase: path => path.split('/').at(-1), relativeAge: at => (at ? '3시간 전' : ''), agentIds: ['codex', 'claude', 'anti'],
     attentionLabels: {}, renderNeedsYouInbox() {}, collapsedProjects: collapsed, saveCollapsedProjects() {}, projectKeyForRoom: room => room.workspace || '__general__',
     getRooms: () => state.rooms, getRoom: () => state.rooms.find(room => room.id === state.open), selectRoom: id => state.opened.push(id),
+    isReadOnlyProject: workspace => readOnly.includes(workspace),
   });
   controller.renderRooms();
   const row = id => doc.querySelector('[data-room-id="' + id + '"]');
@@ -65,6 +66,15 @@ test('다른 세션 때문에 목록을 다시 그려도 누르던 줄과 프로
   before.row.click();
   assert.deepEqual(state.opened, ['a']);
   assert.match(rule('.room-link > *, .project-toggle > *'), /pointer-events: none;/, '누른 자리가 바뀌는 글자가 아니라 버튼이다');
+});
+
+test('읽기 전용으로 연결한 프로젝트는 이름 옆에 표시하고, 누르면 편집을 허용하는 방법을 연다', () => {
+  const { doc } = sidebar([room('a'), room('b', { workspace: '/work/api' })], { readOnly: ['/work/api'] });
+  const marked = doc.querySelectorAll('.project-header').filter(head => !head.querySelector('.project-access-btn').hidden);
+  assert.deepEqual(marked.map(head => head.querySelector('.project-name').textContent), ['api']);
+  const mark = marked[0].querySelector('.project-access-btn');
+  assert.match(mark.getAttribute('aria-label'), /읽기 전용.*편집 허용 방법/);
+  assert.equal(mark.getAttribute('popovertarget'), 'project-access');
 });
 
 test('여러 세션이 함께 실행 중이면 소식이 올 때마다 줄이 자리를 바꾸지 않는다', () => {

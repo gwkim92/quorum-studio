@@ -111,7 +111,7 @@ test('좁은 화면에서 메시지 동작은 메시지당 버튼 하나(44px) �
   assert.match(narrowCss, /\.message-actions:not\(:popover-open\) \{ display: none; \}/);
   assert.match(narrowCss, /\.message-menu-trigger \{ display: inline-grid;[^}]*width: var\(--touch-h\); height: var\(--touch-h\);/);
   assert.match(rule(css, '.message-actions-title, .message-menu-trigger'), /display: none;/, '넓은 화면에서는 ⋯ 버튼 없이 마우스를 올리면 버튼이 보인다');
-  assert.match(narrowCss, /\.message-head:has\(> \.message-product:not\(\.sr-only\)\)::after \{ content: ""; order: 1; flex-basis: 100%;/, '도구 이름·모델 칩은 보일 때만 이름 다음 줄에 둔다(4차 A)');
+  assert.match(narrowCss, /\.message-head > :is\(\.message-product, \.message-model\) \{ position: absolute; width: 1px;/, '도구 이름과 모델이 머리 줄을 두 줄로 만들지 않는다');
 });
 
 test('더 보기 목록은 사용량·검색·세션 설정을 모으고, 패널 여닫는 단추는 상단 바에 둔다', () => {
