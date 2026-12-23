@@ -118,6 +118,12 @@ test('도구를 쓴 뒤에 글이 늘면 답을 쓰는 중이고, 다시 도구�
   assert.equal(seen.at, clock(3).toISOString());
   seen = followReply(seen, { text: '먼저 파일을 봅니다', trace }, read, clock(9));
   assert.equal(seen.at, clock(3).toISOString(), '글이 멈추면 멈춘 때를 그대로 둔다');
+  // 세션을 열거나 새로고침한 직후에는 글이 언제 늘었는지 모른다. 3분째 조용한 에이전트를 0초부터 세지 않고 호스트가 아는 시각을 쓴다.
+  const quiet = { ...silent, health: 'delayed', updatedAt: '2026-12-23T00:57:08Z' };
+  const opened = followReply(undefined, { text: '할인은', trace: [] }, quiet, clock(0));
+  assert.equal(opened.at, quiet.updatedAt);
+  assert.equal(followReply(opened, { text: '할인은', trace: [] }, quiet, clock(5)).at, quiet.updatedAt);
+  assert.equal(followReply(opened, { text: '할인은 상품', trace: [] }, quiet, clock(5)).at, clock(5).toISOString(), '글이 다시 늘면 그때부터 센다');
   // 기록은 80개까지만 오므로 개수가 아니라 마지막 것의 시각으로도 새 일을 알아본다.
   seen = followReply(seen, { text: '먼저 파일을 봅니다', trace: [{ ...read, at: '2026-12-23T01:00:10Z' }] }, read, clock(10));
   assert.equal(seen.at, '');

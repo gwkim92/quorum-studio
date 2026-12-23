@@ -73,11 +73,12 @@ const saysNothing = ({ label }) => !label || label === stateInfo('running').word
 
 // 글이 호스트가 알린 활동보다 나중에 늘었는지 봅니다. 글에는 시각이 없어, 볼 때마다 지난번(last)과 견줍니다.
 // at은 글이 마지막으로 바뀐 때이고, 그 뒤에 다른 일을 시작했으면 비어 있습니다.
+// 처음 보는 답은 언제 늘었는지 모르므로 호스트가 아는 시각(updatedAt)을 씁니다.
 export function followReply(last, entry, activity = {}, now = new Date()) {
   const text = entry.text || '';
   const host = JSON.stringify([activity.kind, activity.label, entry.trace?.length, entry.trace?.at(-1)?.at]);
   const same = host === last?.host;
-  if (text !== (last?.text || '') && (same || saysNothing(activity))) return { host, text, at: now.toISOString() };
+  if (text !== (last?.text || '') && (same || saysNothing(activity))) return { host, text, at: (!last && activity.updatedAt) || now.toISOString() };
   return { host, text, at: same ? last.at : '' };
 }
 
