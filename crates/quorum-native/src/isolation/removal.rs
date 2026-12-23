@@ -109,7 +109,12 @@ fn move_out(root: &Path, folder: &Path, rows: Vec<Value>) -> Result<()> {
         let name = string(&row, "path")?;
         let target = folder.join(name);
         fs::create_dir_all(target.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
-        fs::rename(root.join(name), target).map_err(|_| refusal::file(FAILED, name))?;
+        let place = root.join(name);
+        fs::rename(&place, target).map_err(|_| refusal::file(FAILED, name))?;
+        if row["reason"] == Reason::Repository.key() {
+            // Without its folder, the repository would count as deleted.
+            fs::create_dir(&place).map_err(|_| refusal::file(FAILED, name))?;
+        }
     }
     Ok(())
 }

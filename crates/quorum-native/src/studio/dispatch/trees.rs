@@ -162,7 +162,9 @@ pub(super) async fn flush(shared: &Shared, id: &str, data: &Path, run: &Value) -
     let project = shared.lock().map_err(|_| "STATE")?.project();
     isolation::combine(&project, data, &run["worktree"], &mut records).await?;
     update(shared, id, |room| {
-        for (index, record) in indices.into_iter().zip(records) {
+        for (index, mut record) in indices.into_iter().zip(records) {
+            let stayed = record["stayed"].as_array().cloned().unwrap_or_default();
+            record["stayed"] = copies::shortened(stayed);
             room["nativeRun"]["steps"][index]["parallelTree"] = record;
         }
         workflow::sync(room)

@@ -31,11 +31,12 @@ pub(crate) async fn combine(
         if record["parent"] != parent["id"] {
             return Err(MISSING);
         }
-        let result = seal(project, data, record).await?;
+        let result = sealed(project, data, record).await?;
         let base = object(string(record, "base")?)?;
-        let merged = landing::combined(git, base, &next, &result).await?;
+        let merged = landing::combined(git, base, &next, &result.tree).await?;
         next = merged.settled()?.to_owned();
-        record["reviewTree"] = json!(result);
+        record["reviewTree"] = json!(result.tree);
+        record["stayed"] = json!(result.left_out);
         record["integrated"] = json!(true);
     }
     if current.install(&path, &next).await? {

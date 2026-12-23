@@ -1,6 +1,6 @@
 //! Giving a result up must not lose a byte that exists nowhere else.
 use super::{
-    landing::{commit_all, put},
+    landing::{commit_all, put, refer},
     *,
 };
 
@@ -78,6 +78,21 @@ async fn files_that_a_patch_cannot_hold_are_moved_as_they_are() {
     let patch = fs::read_to_string(kept.join("result.patch")).unwrap();
     assert!(patch.contains("+agent") && patch.contains("deleted file mode 100644"));
     assert!(!patch.contains("TOKEN"));
+}
+
+#[tokio::test]
+async fn work_in_the_place_of_another_repository_is_moved_and_not_shown_as_its_removal() {
+    let repo = Repo::new().await;
+    refer(&repo.root, "vendor").await;
+    let (record, path) = repo.start().await;
+    put(&path, "shared", "agent\n");
+    put(&path, "vendor/dist/file.js", "agent\n");
+    let kept = give_up(&repo, &record).await.unwrap();
+    assert!(!path.exists());
+    let moved = kept.join("result/vendor/dist/file.js");
+    assert_eq!(fs::read_to_string(moved).unwrap(), "agent\n");
+    let patch = fs::read_to_string(kept.join("result.patch")).unwrap();
+    assert!(patch.contains("+agent") && !patch.contains("vendor"));
 }
 
 #[tokio::test]

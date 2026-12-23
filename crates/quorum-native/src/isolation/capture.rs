@@ -53,9 +53,7 @@ impl Capture {
         let entries = differing(git).await?;
         taken.changed = entries.len();
         let entries = taken.select(path, entries, owner)?;
-        if owner == Owner::User {
-            taken.name_nested(nested);
-        }
+        taken.name_nested(path, nested, owner);
         taken.stage(git, &entries).await?;
         taken.tree = git.run(&["write-tree"]).await?;
         object(&taken.tree)?;
@@ -90,10 +88,13 @@ impl Capture {
         Ok(taken)
     }
 
-    /// A copy never contains the files of a repository inside the project.
-    fn name_nested(&mut self, nested: Vec<String>) {
+    /// A copy never contains the files of a repository inside the project. It
+    /// has an empty folder there, and Git says nothing about files that an
+    /// agent puts into it.
+    fn name_nested(&mut self, root: &Path, nested: Vec<String>, owner: Owner) {
         for name in nested {
-            if !self.left_out.iter().any(|(known, _)| *known == name) {
+            let known = self.left_out.iter().any(|(other, _)| *other == name);
+            if !known && (owner == Owner::User || filled(&root.join(&name))) {
                 self.left_out.push((name, Reason::Repository));
             }
         }
@@ -232,6 +233,14 @@ fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
         Ok(meta) => Ok(meta.len()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
         Err(_) => Err(Reason::Special),
+    }
+}
+
+/// Also true for a folder that cannot be opened.
+fn filled(folder: &Path) -> bool {
+    match fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
     }
 }
 

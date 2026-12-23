@@ -296,6 +296,22 @@ async fn wave_combines_two_tasks_before_review_then_cleans_each_copy() {
     cleanup(&repo.root, &repo.data, &parent).await.unwrap();
 }
 #[tokio::test]
+async fn what_a_parallel_copy_may_not_pass_on_stays_there_by_name() {
+    let repo = Repo::new().await;
+    let (parent, path) = repo.start().await;
+    let mut children = [fork(&repo.root, &repo.data, &parent).await.unwrap()];
+    let copy = resume(&repo.root, &repo.data, &children[0]).await.unwrap();
+    fs::write(copy.join("shared"), "agent\n").unwrap();
+    fs::write(copy.join(".env"), "TOKEN=1").unwrap();
+    combine(&repo.root, &repo.data, &parent, &mut children)
+        .await
+        .unwrap();
+    assert!(path.join("shared").is_file() && !path.join(".env").exists());
+    assert_eq!(children[0]["stayed"][0]["path"], ".env");
+    let kept = repo.refusal(clean_fork(&repo.root, &repo.data, &children[0]));
+    assert_eq!(kept.await, (UNIQUE, json!([".env"])));
+}
+#[tokio::test]
 async fn conflict_preserves_both_forks_and_never_partially_updates_review() {
     let repo = Repo::new().await;
     let (parent, path) = repo.start().await;

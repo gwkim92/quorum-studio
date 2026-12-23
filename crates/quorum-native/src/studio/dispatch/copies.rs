@@ -95,7 +95,7 @@ fn named(mut start: Value) -> Value {
     start
 }
 
-fn shortened(mut rows: Vec<Value>) -> Value {
+pub(super) fn shortened(mut rows: Vec<Value>) -> Value {
     // Secrets and single files first: a package folder explains itself.
     rows.sort_by_key(|row| matches!(row["reason"].as_str(), Some("packages" | "output")));
     rows.truncate(MAX_NAMED);
@@ -150,7 +150,11 @@ pub(in crate::studio) async fn publish(
     let changes = isolation::changes(main, record).await?;
     let paths = changes["files"].as_array().into_iter().flatten();
     let touched = undo::Touched::of(paths.filter_map(|row| row["path"].as_str()));
-    let left_out = isolation::sealed(main, data, record).await?.left_out;
+    let mut left_out = isolation::sealed(main, data, record).await?.left_out;
+    // The same for the separate copies of steps that ran side by side.
+    let steps = run["steps"].as_array().into_iter().flatten();
+    let stayed = steps.filter_map(|step| step["parallelTree"]["stayed"].as_array());
+    left_out.extend(stayed.flatten().cloned());
     let before = undo::snapshot(main).await;
     let merged = isolation::merge(main, data, record).await;
     // A disk that filled up half-way leaves something to take back as well.
@@ -255,4 +259,58 @@ pub(super) fn guidance(tree: &Value) -> Option<String> {
         ));
     }
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn files_that_parallel_steps_could_not_pass_on_are_named_with_the_result() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("a.txt"), "a\n").unwrap();
+        for args in [
+            "init -q --initial-branch=main",
+            "add .",
+            "-c user.name=t -c user.email=t@localhost commit -qm start",
+        ] {
+            let args: Vec<_> = args.split(' ').collect();
+            crate::tools::git_bytes(&project, &args, 4096)
+                .await
+                .unwrap();
+        }
+        let app = Studio::open(&root.path().join("data"), &project, true, None).unwrap();
+        let data = app.lock().unwrap().file.parent().unwrap().to_owned();
+        let batch = uuid();
+        let mut tree = isolation::prepare(&project, &data, &batch).await.unwrap();
+        let fork = isolation::fork(&project, &data, &tree).await.unwrap();
+        let copy = isolation::resume(&project, &data, &fork).await.unwrap();
+        fs::write(copy.join("a.txt"), "agent\n").unwrap();
+        fs::write(copy.join(".env"), "TOKEN=1").unwrap();
+        app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R","workspace":project,
+            "messages":[],"tasks":[],"history":[],"nativeRun":{"id":"run","batch":batch,"classic":true,
+                "write":true,"isolated":true,"parallelWorktrees":true,"status":"running","worktree":tree,
+                "steps":[{"stepId":"edit","role":"work","write":true,"agent":"claude","status":"done",
+                    "parallelTree":fork},{"stepId":"check","role":"review","agent":"codex","status":"done"}]}}]);
+
+        let run = run_record(&app, "r").unwrap();
+        assert!(trees::flush(&app, "r", &data, &run).await.unwrap());
+        tree["reviewTree"] = json!(isolation::seal(&project, &data, &tree).await.unwrap());
+        let mut run = run_record(&app, "r").unwrap();
+        run["worktree"] = tree;
+        publish(&app, "r", &project, &data, &run, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(project.join("a.txt")).unwrap(),
+            "agent\n"
+        );
+        assert!(!project.join(".env").exists() && copy.join(".env").exists());
+        let room = app.lock().unwrap().draft_room("r").unwrap();
+        assert_eq!(room["nativeRun"]["merge"]["leftOut"][0]["path"], ".env");
+        let said = room["messages"].as_array().unwrap().last().unwrap();
+        assert!(said["text"].as_str().unwrap().ends_with("해당 파일: .env"));
+    }
 }

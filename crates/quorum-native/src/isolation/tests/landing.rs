@@ -15,6 +15,19 @@ pub(super) async fn commit_all(root: &Path) -> String {
     git.oid("HEAD").await.unwrap()
 }
 
+/// A repository inside the project that the project knows by its commit.
+pub(super) async fn refer(root: &Path, name: &str) {
+    let inner = root.join(name);
+    put(&inner, "file", "inner\n");
+    Git::new(&inner).run(&["init", "-q"]).await.unwrap();
+    let entry = format!("160000,{},{name}", commit_all(&inner).await);
+    let git = Git::new(root);
+    git.run(&["update-index", "--add", "--cacheinfo", &entry])
+        .await
+        .unwrap();
+    git.run(&["commit", "-qm", "refer"]).await.unwrap();
+}
+
 fn names(rows: &Value) -> Vec<&str> {
     rows.as_array()
         .into_iter()
@@ -481,6 +494,50 @@ async fn a_repository_inside_is_named_and_its_settings_start_nothing() {
     repo.deliver(&mut record).await;
     assert_eq!(repo.read("loose/file"), "changed\n");
     assert!(!repo.data.join("ran").exists());
+}
+
+// A copy has an empty folder in the place of such a repository, and Git says
+// nothing about files that somebody puts there.
+#[tokio::test]
+async fn work_in_the_place_of_another_repository_arrives_or_is_named() {
+    let repo = Repo::new().await;
+    refer(&repo.root, "vendor").await;
+    let layouts: [(&str, fn(&Repo, &Path)); 4] = [
+        ("empty", |_, _| {}),
+        ("damaged", |_, place| put(place, ".git/config", "")),
+        ("a link to nowhere", |_, place| {
+            put(place, ".git", "gitdir: /nowhere\n")
+        }),
+        ("a link to the project itself", |repo, place| {
+            let project = repo.root.canonicalize().unwrap().join(".git");
+            put(place, ".git", format!("gitdir: {}\n", project.display()));
+        }),
+    ];
+    for (layout, arrange) in layouts {
+        for name in ["vendor", "loose"] {
+            let (mut record, path) = repo.start().await;
+            arrange(&repo, &path.join(name));
+            let file = format!("{name}/dist/file.js");
+            put(&path, &file, "agent\n");
+            put(&path, "shared", format!("{layout} {name}\n"));
+            repo.deliver(&mut record).await;
+            if repo.root.join(&file).exists() {
+                fs::remove_dir_all(repo.root.join(name)).unwrap();
+                continue;
+            }
+            let kept = cleanup(&repo.root, &repo.data, &record);
+            let (code, named) = repo.refusal(kept).await;
+            assert_eq!(code, UNIQUE, "{layout} {name}");
+            assert_eq!(named[0].as_str().unwrap().trim_end_matches('/'), name);
+            assert_eq!(fs::read_to_string(path.join(&file)).unwrap(), "agent\n");
+        }
+    }
+    // An untouched folder is no reason to keep a copy.
+    let (mut record, path) = repo.start().await;
+    put(&path, "shared", "agent\n");
+    repo.deliver(&mut record).await;
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(repo.read("vendor/file"), "inner\n");
 }
 
 #[tokio::test]
