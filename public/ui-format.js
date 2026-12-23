@@ -2,9 +2,9 @@
 import { runStateKey, stateInfo } from './run-state.js';
 
 // 작업 기록의 status를 화면 상태 이름으로 바꿉니다. 말은 run-state.js에서만 정합니다.
-const taskStateKeys = { error: 'failed' };
+const taskStateKeys = { error: 'failed', waiting: 'queued' };
 export const taskStateKey = status => taskStateKeys[status] || status;
-export const taskStates = Object.fromEntries(['queued', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
+export const taskStates = Object.fromEntries(['queued', 'waiting', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
   .map(status => [status, stateInfo(taskStateKey(status)).word]));
 
 export const agentNames = { anti: '안티', claude: '클로', codex: '코덱' };
@@ -61,12 +61,12 @@ export function runLabel(run) {
   return stateInfo(runStateKey(run)).word;
 }
 
-export function blockedLabel(item) {
+function blockedLabel(item) {
   const reason = item?.blockedReason || item?.failure?.kind;
   if (reason === 'permission') return '보류 · 실행 권한 필요';
   if (reason === 'external') return '보류 · 외부 조건 확인';
   if (reason === 'project') return '보류 · 프로젝트 점검 필요';
-  if (reason === 'dependency') return '선행 단계 대기';
+  if (reason === 'dependency') return '앞 작업을 기다림';
   if (reason === 'conflict') return '보류 · 변경 충돌';
   if (reason === 'tool') return '보류 · 도구 오류';
   return '보류 · 확인 필요';
@@ -96,13 +96,12 @@ export function isBlockedFailure(entry) {
     || (entry?.blockedReason === 'conflict' && failureKind(entry) === 'conflict');
 }
 
-// A prior reply is display evidence only. Never change permissions, retry
-// eligibility, execution status or auto-resume based on an agent's prose.
-const verificationIssues = {
-  SOURCE_NOT_STABLE: ['소스 상태 확인 실패', '검사 전후에 같은 소스를 사용했는지 확인하지 못했습니다.', '작업 폴더의 파일과 Git 상태가 안정된 뒤 검사를 다시 실행하세요.'],
-  SKIPPED_TESTS: ['검사 누락', '건너뛴 테스트가 있습니다.', '실행 기록에서 제외된 항목과 실행 조건을 확인하세요.'],
-  INCOMPLETE_REPORT: ['검사 결과 누락', '검사 결과가 불완전합니다.', '실행 기록에서 검사 종료 여부와 보고서 형식을 확인하세요.'],
-  CHECK_FAILED: ['검사 실패', '통과하지 못한 검사가 있습니다.', '실행 기록에서 실패한 검사와 출력을 확인한 뒤 다시 검증하세요.'],
+// 에이전트의 앞선 보고는 보여 줄 근거일 뿐입니다. 그 글로 권한, 다시 시도, 실행 상태, 자동 재개를 바꾸지 않습니다.
+const checkCauses = {
+  SOURCE_NOT_STABLE: '검사 전후에 같은 소스를 사용했는지 확인하지 못했습니다.',
+  SKIPPED_TESTS: '건너뛴 테스트가 있습니다.',
+  INCOMPLETE_REPORT: '검사 결과가 불완전합니다.',
+  CHECK_FAILED: '통과하지 못한 검사가 있습니다.',
 };
 
 function blockerExcerpt(text) {
@@ -114,68 +113,45 @@ function blockerExcerpt(text) {
   return line.length > 140 ? line.slice(0, 139) + '…' : line;
 }
 
-function failureGuide(code, report, run) {
-  const review = code === 'REVIEW_BLOCKED';
-  if (!review && !['TASK_BLOCKED', 'TASK_UNVERIFIED', 'VERIFY_FAILED', 'VERIFY_INCOMPLETE'].includes(code)) return;
-  if (review && run?.reviewStop && !['source_unreadable', 'pending', 'evidence', 'blocked'].includes(run.reviewStop)) {
-    // A specific host decision (for example a missing browser check) takes
-    // precedence over an unrelated issue mentioned in the review report.
-    return { label: '검토 미완료', action: '' };
-  }
+const reportedStops = ['source_unreadable', 'pending', 'evidence', 'blocked'];
+function causeOf(code, report, run) {
+  if (!['REVIEW_BLOCKED', 'TASK_BLOCKED', 'TASK_UNVERIFIED', 'VERIFY_FAILED', 'VERIFY_INCOMPLETE'].includes(code)) return '';
+  // 호스트가 정한 까닭(예: 화면 확인 없음)이 검토 보고에 적힌 다른 문제보다 먼저입니다.
+  if (code === 'REVIEW_BLOCKED' && run.reviewStop && !reportedStops.includes(run.reviewStop)) return '';
   const text = typeof report?.text === 'string' ? report.text.slice(0, 16000) : '';
   const excerpt = blockerExcerpt(text);
-  if (code === 'TASK_BLOCKED' && excerpt) {
-    return { label: '에이전트 보고', cause: excerpt, action: '보고된 조건을 해결한 뒤 보류된 단계부터 다시 실행하세요.' };
-  }
-  const reason = run?.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
+  if (code === 'TASK_BLOCKED' && excerpt) return excerpt;
   const readError = /resource deadlock avoided|mmap failed|unknown system error -11\b/iu.exec(text);
-  if (run?.reviewStop === 'source_unreadable' || readError) {
+  if (run.reviewStop === 'source_unreadable' || readError) {
     const context = readError ? text.slice(Math.max(0, readError.index - 180), readError.index + 80) : '';
-    const cloud = /\bdataless\b/iu.test(context);
     const file = context.match(/`(?:[^\n`]*\/)?([\p{L}\d_.-]{1,85}\.[a-z\d]{1,10})`/iu)?.[1];
-    const detail = cloud ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '작업 폴더의 파일을 읽지 못했습니다.';
-    return {
-      label: cloud ? '로컬 파일 필요' : '파일 읽기 실패',
-      cause: (file ? file + ' · ' : '') + detail,
-      action: cloud ? '프로젝트 파일을 로컬에 내려받고 Git 상태를 확인한 뒤 다시 검증하세요.'
-        : '파일 접근 권한과 동기화 상태를 확인한 뒤 로컬에서 다시 검증하세요.',
-    };
+    return (file ? file + ' · ' : '') + (/\bdataless\b/iu.test(context) ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '작업 폴더의 파일을 읽지 못했습니다.');
   }
-  if (Object.hasOwn(verificationIssues, reason)) {
-    const [label, cause, action] = verificationIssues[reason];
-    return { label, cause, action };
-  }
-  if (excerpt) return { label: '에이전트 보고', cause: excerpt, action: '보고된 문제를 해결한 뒤 다시 검증하세요.' };
-  if (review) return { label: '검토 미완료', action: run?.reviewStop ? '' : '실행 기록에서 통과하지 못한 검사와 누락된 근거를 확인하세요.' };
-  if (code !== 'TASK_BLOCKED') return { label: code === 'VERIFY_FAILED' ? '검사 실패' : '검증 미완료', action: '' };
+  const reason = run.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
+  return Object.hasOwn(checkCauses, reason) ? checkCauses[reason] : excerpt;
 }
 
-// Pair each failure with the last reply on its exact attempt, never with
-// another task, agent, retry (same lineage), or an ordinary chat message.
-export function failureGuides(entries, run) {
+// 실패한 실행의 까닭으로, 같은 시도(에이전트·작업·단계)가 실패하기 바로 앞에 남긴 보고를 찾습니다. 보고 하나는 한 번만 씁니다.
+export function reportedCause(entries, run) {
+  if (!['error', 'failed', 'blocked', 'partial'].includes(run?.status)) return '';
   const reports = new Map();
-  const byEntry = new Map();
-  let current;
+  let cause = '';
   for (const entry of entries) {
-    if (!entry?.runId || !entry.author || entry.author === 'system' || entry.author === 'user') continue;
-    const report = !entry.error && !entry.failure && (['blocked', 'unverified', 'error'].includes(entry.taskStatus) || entry.reviewPassed === false);
-    if (!report && !entry.failure && !reports.size) continue;
-    const key = JSON.stringify([entry.runId, entry.author, entry.taskId, entry.stepId]);
+    if (entry?.runId !== run.id || !entry.author || entry.author === 'system' || entry.author === 'user') continue;
+    const key = JSON.stringify([entry.author, entry.taskId, entry.stepId]);
     const prior = reports.get(key);
     reports.delete(key);
     if (entry.interrupted || entry.pending) continue;
-    if (report && (entry.taskId || entry.stepId)) {
-      reports.set(key, entry);
+    if (!entry.error && !entry.failure) {
+      const reported = ['blocked', 'unverified', 'error'].includes(entry.taskStatus) || entry.reviewPassed === false;
+      if (reported && (entry.taskId || entry.stepId)) reports.set(key, entry);
       continue;
     }
     if (entry.error !== true || !entry.failure) continue;
     const code = entry.failure.code || /\(([A-Z_]+)\)\s*$/u.exec(entry.text || '')?.[1];
-    const active = run?.id === entry.runId && ['error', 'failed', 'blocked', 'partial'].includes(run.status) && run.error === code;
-    const guide = failureGuide(code, prior, active ? run : undefined);
-    if (guide) byEntry.set(entry, { ...guide, code });
-    if (active) current = guide;
+    if (code === run.error) cause = causeOf(code, prior, run);
   }
-  return { byEntry, current };
+  return cause;
 }
 
 export function runDate(startedAt) {

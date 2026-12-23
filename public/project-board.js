@@ -2,8 +2,9 @@ import { connectFollowups } from './project-followups.js';
 import { connectCoordination } from './project-coordination.js';
 import { connectTransfer } from './project-transfer.js';
 import { connectRecovery } from './project-recovery.js';
+import { doneText } from './layout-rules.js';
 import { sessionStateKey, stageText, stateInfo } from './run-state.js';
-import { agentName, taskStateKey } from './ui-format.js';
+import { agentName, taskStateKey, taskStates } from './ui-format.js';
 import { createStateMark } from './uistacks-ui.js';
 
 // 실행·작업 상태는 공용 이름표(run-state.js)를 쓰고, 에이전트가 지금 하는 일만 여기서 이름 붙입니다.
@@ -12,6 +13,9 @@ const activities = {
   replying: '답하는 중', tool: '도구 사용 중', preparing: '준비 중', permission: '권한 대기',
 };
 export const boardLabel = key => activities[key] || stateInfo(taskStateKey(key)).word || key;
+// 현황 자료에는 실행의 결과(outcome)가 없습니다. 사이드바와 같은 말이 되게 세션 목록의 같은 세션을 함께 봅니다.
+export const boardState = (row, listed) => sessionStateKey({ ...row, ...listed.find(item => item.id === row.id) });
+export const stepLabel = status => taskStates[status] || boardLabel(status);
 const busy = r => r.status === 'running' || r.status === 'stopping';
 const needsReview = r => r.unfinished.length || r.attention || r.stale || r.isolated || r.historicalOutput?.separateCopy || r.check === 'failed' || r.check === 'not_run' || r.outputs.some(o => o.error);
 
@@ -52,16 +56,16 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     set('pb-error', '기준 수정이나 파일 비교를 마친 뒤 예약하세요.');
     return false;
   } });
-  const review = connectRecovery({ ...shared, label: boardLabel, canOpen: () => {
+  const review = connectRecovery({ ...shared, label: stepLabel, canOpen: () => {
     if (!editing && !checking) return true;
-    set('pb-error', '기준 수정이나 비교를 마친 뒤 재배정하세요.');
+    set('pb-error', '기준 수정이나 비교를 마친 뒤 다시 맡기세요.');
     return false;
   } });
 
   function card(r) {
     const box = node('article', 'pb-card');
     const line = node('div', 'pb-tools');
-    const key = sessionStateKey(r);
+    const key = boardState(r, getRooms());
     const state = key === 'idle' ? node('span', 'field-hint', boardLabel(key)) : createStateMark(key);
     const go = button('quiet-button', '세션 열기 ↗', () => { dialog.close(); selectRoom(r.id); });
     line.append(node('strong', '', r.name), state, go);
@@ -73,12 +77,12 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       const progress = node('progress', 'pb-progress');
       progress.max = r.steps.length;
       progress.value = r.done;
-      progress.setAttribute('aria-label', '완료된 단계');
+      progress.setAttribute('aria-label', '끝낸 작업');
       const detail = node('details', 'pb-steps');
       detail.dataset.key = r.id + '/steps';
-      detail.append(node('summary', '', r.done + ' / ' + r.steps.length + '단계 완료'));
+      detail.append(node('summary', '', doneText(r.done, r.steps.length)));
       const list = node('ol');
-      for (const step of r.steps) list.append(node('li', '', [step.title, agentName(step.agent), boardLabel(step.status), step.status === 'done' && 'v' + step.revision].filter(Boolean).join(' · ')));
+      for (const step of r.steps) list.append(node('li', '', [step.title, agentName(step.agent), stepLabel(step.status), step.status === 'done' && 'v' + step.revision].filter(Boolean).join(' · ')));
       detail.append(list);
       box.append(progress, detail);
     }
@@ -96,7 +100,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
         const row = node('div', 'pb-tools');
         const when = plan.createdAt ? new Date(plan.createdAt).toLocaleDateString('ko-KR') + ' · ' : '';
         row.append(node('span', '', when + plan.title + ' · ' + plan.done + '/' + plan.total),
-          button('secondary', '남은 단계 재배정', () => review(r, plan)));
+          button('secondary', '남은 작업 다시 맡기기', () => review(r, plan)));
         plans.append(row);
       }
       box.append(plans);
@@ -109,7 +113,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     if (r.isolated) box.append(node('p', 'pb-alert', '별도 사본에서 작업 · 원본 반영 확인 필요'));
     if (r.stale) box.append(node('p', 'pb-alert', '이전 기준으로 진행한 작업 포함 · 재검토 필요'));
     if (!r.sharing) box.append(node('p', 'field-hint', '자동 기억 꺼짐 · 인수인계 내보내기 제외'));
-    if (r.check) box.append(node('p', r.check === 'passed' ? 'field-hint' : 'pb-alert', '검증 명령 ' + projectCheckLabel(r.check)));
+    if (r.check) box.append(node('p', r.check === 'passed' ? 'field-hint' : 'pb-alert', '테스트 ' + projectCheckLabel(r.check)));
     if (r.outputs.length || r.declared.length) {
       const files = node('details', 'pb-steps');
       files.dataset.key = r.id + '/files';
@@ -129,7 +133,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       for (const h of r.history) {
         detail.append(node('p', '', [new Date(h.at).toLocaleString('ko-KR'), boardLabel(h.status), 'v' + h.revision,
           h.separateCopy && '별도 사본'].filter(Boolean).join(' · ')));
-        for (const [key, list] of [['완료', h.completed], ['검증', h.verified], ['남은 일', h.remaining], ['이전 기준', h.priorCriteria]]) {
+        for (const [key, list] of [['완료', h.completed], ['검토', h.verified], ['남은 일', h.remaining], ['이전 기준', h.priorCriteria]]) {
           if (list.length) detail.append(node('p', 'field-hint', key + ' · ' + list.join(', ')));
         }
       }
@@ -148,7 +152,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
     if (changed || revised) {
       connections.overview();
       const totals = [['세션', rooms.length], ['진행 중', rooms.filter(busy).length],
-        ['확인 필요', rooms.filter(r => needsReview(r) || r.followup?.status === 'held' || connections.blocked(r)).length], ['완료 단계', rooms.reduce((n,r) => n + r.done, 0)]];
+        ['확인 필요', rooms.filter(r => needsReview(r) || r.followup?.status === 'held' || connections.blocked(r)).length], ['끝낸 작업', rooms.reduce((n,r) => n + r.done, 0)]];
       $('pb-totals').replaceChildren(...totals.map(([name, count]) => {
         const cell = node('div');
         cell.append(node('span', '', name), node('strong', '', count));
@@ -162,7 +166,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       set('pb-summary', '프로젝트 기준 · v' + next.brief.revision + '　' + (next.brief.goal || '목표와 완료 기준 설정'));
       for (const k of ['goal', 'decisions', 'criteria']) form.elements[k].value = next.brief[k];
     }
-    set('pb-path', next.workspace || '폴더 없는 세션 · 현재 방에만 적용');
+    set('pb-path', next.workspace || '폴더 없는 세션 · 이 세션에만 적용');
     set('pb-explain', (next.workspace ? '같은 폴더의 모든 세션에 공유됩니다. ' : '') + '저장 후 새로 시작하는 실행부터 적용됩니다. 인증 정보는 입력하지 마세요.');
     $('pb-inspect').hidden = $('pb-import').hidden = !next.workspace;
     $('pb-body').hidden = false;
@@ -232,7 +236,7 @@ export function connectProjectBoard({ $, node, button, openModal, api, selectRoo
       if (!result.outputs.length) lines.push(node('p', 'field-hint', '비교할 결과물 검사 기록이 없습니다.'));
       for (const f of result.outputs) {
         const name = board.rooms.find(r => r.id === f.roomId)?.name || '';
-        const text = { same: '해시 일치', changed: '파일 변경 · 재검증 필요', unavailable: f.error, unchecked: '기존 해시 없음' }[f.status];
+        const text = { same: '검사한 뒤 바뀌지 않음', changed: '검사한 뒤 바뀜 · 다시 확인 필요', unavailable: f.error, unchecked: '비교할 기록 없음' }[f.status];
         lines.push(node('p', f.status === 'same' ? '' : 'pb-alert', [name, f.path, text].join(' · ')));
       }
       output.replaceChildren(...lines);

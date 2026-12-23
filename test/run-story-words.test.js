@@ -7,7 +7,7 @@ import { runStrip, stateLine } from '../public/layout-rules.js';
 import { runLabel, taskStates } from '../public/ui-format.js';
 import { pageTitle } from '../public/page-title.js';
 import { runStatusLabels } from '../public/metrics-ui.js';
-import { boardLabel } from '../public/project-board.js';
+import { boardLabel, boardState, stepLabel } from '../public/project-board.js';
 import { collectNeedsYouItems } from '../public/needs-you-ui.js';
 import { createSidebarController } from '../public/sidebar-ui.js';
 import { createStateMark, createStatusIcon } from '../public/uistacks-ui.js';
@@ -31,8 +31,8 @@ test('실행 기록과 상태 줄은 서버가 보낸 결과를 같은 말로 �
 test('상태 줄은 작업이 둘 이상일 때만 끝낸 수를 붙인다', () => {
   const text = (key, statuses) => stateLine(key, statuses.map(status => ({ status }))).map(part => part.text).join(' · ');
   assert.equal(text('done', ['done']), '완료');
-  assert.equal(text('stopped', ['done', 'stopped', 'blocked']), '중단함 · 작업 1/3');
-  assert.equal(text('failed', ['done', 'done', 'error']), '실패 · 작업 2/3');
+  assert.equal(text('stopped', ['done', 'stopped', 'blocked']), '중단함 · 끝낸 작업 1/3');
+  assert.equal(text('failed', ['done', 'done', 'error']), '실패 · 끝낸 작업 2/3');
 });
 
 test('단계 id는 어느 화면에도 영어로 나오지 않는다', () => {
@@ -47,8 +47,34 @@ test('작업 상태도 같은 이름표에서 읽는다', () => {
   assert.equal(taskStates.blocked, RUN_STATES.blocked.word);
   assert.equal(taskStates.stopped, RUN_STATES.stopped.word);
   assert.equal(taskStates.running, RUN_STATES.running.word);
+  assert.equal(taskStates.waiting, RUN_STATES.queued.word, '다시 맡긴 작업은 서버가 waiting으로 적습니다');
   assert.equal(runStatusLabels.error, RUN_STATES.failed.word);
   assert.equal(runStatusLabels.stopped, RUN_STATES.stopped.word);
+});
+
+// 같은 것을 가리키는 옛말입니다. 앞은 화면에 쓰는 말, 뒤는 쓰지 않는 말입니다.
+const retired = {
+  에이전트: /참여자|담당자/u, 세션: /채팅방|워크스페이스|현재 방/u, 작업: /(선행|남은|완료한|보류된|이) 단계|단계 완료|하위 작업|과제/u,
+  검토: /리뷰|검증/u, '변경 내용': /\bDiff\b|작업 트리/u, '테스트·빌드 실행': /테스트 셸/u, '전체 권한': /'전체 접근'/u,
+  'Mac에서 직접 실행': /호스트|Mac 실행/u, Quorum: /쿠우룸/u,
+};
+const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const between = (from, to) => appSource.slice(appSource.indexOf(from), appSource.indexOf(to));
+const spoken = source => (source.replace(/^\s*(\/\/|\*|\/\*).*$/gmu, '').replace(/ \/\/ .*$/gmu, '')
+  .match(/'(?:[^'\\\n]|\\.)*'|`[^`]*`/gu) || []).filter(text => /[가-힣]/u.test(text));
+
+test('실행 화면은 한 가지를 한 이름으로 부른다', () => {
+  const files = ['run-card', 'run-state', 'layout-rules', 'ui-format', 'page-title', 'quota-ui', 'project-recovery', 'diff-rail-ui', 'diff-review-ui', 'diff', 'project-board'];
+  const sources = [...files.map(name => [name, readFileSync(new URL(`../public/${name}.js`, import.meta.url), 'utf8')]),
+    ['app.js 계획·작업', between('const planDetail =', '// 요청한 에이전트가 이번 실행에서')], ['app.js 계획 확인', between('function inlinePlanExecutionMeta(', 'function syncInlinePlanControls(')]];
+  // 서버가 보낸 근거를 견주는 값은 화면에 쓰지 않습니다.
+  const data = ["'선행 작업과 분리 검증'"];
+  for (const [name, source] of sources) {
+    for (const text of spoken(source)) {
+      if (data.includes(text)) continue;
+      for (const [use, old] of Object.entries(retired)) assert.doesNotMatch(text, old, `${name}: ${text} → ${use}`);
+    }
+  }
 });
 
 test('프로젝트 현황은 단계 id와 에이전트 id를 이름으로 적는다', () => {
@@ -56,6 +82,13 @@ test('프로젝트 현황은 단계 id와 에이전트 id를 이름으로 적는
   assert.equal(boardLabel('error'), RUN_STATES.failed.word);
   assert.equal(boardLabel('stopped'), RUN_STATES.stopped.word);
   assert.equal(boardLabel('approval'), RUN_STATES.approval.word);
+  assert.equal(boardLabel('waiting'), '응답 대기', '에이전트가 지금 하는 일');
+  assert.equal(stepLabel('waiting'), RUN_STATES.queued.word, '계획의 작업');
+  assert.equal(stepLabel('done'), RUN_STATES.done.word);
+  // 현황 자료에는 결과가 없어 같은 세션의 목록 줄을 함께 봅니다. 목록에 없으면 현황 자료만으로 정합니다.
+  const row = { id: 'r', status: 'blocked', attention: 'blocked' };
+  assert.equal(boardState(row, [{ id: 'other', state: 'done' }, { id: 'r', status: 'blocked', state: 'needs_fix' }]), 'needs_fix');
+  assert.equal(boardState(row, []), 'blocked');
   const source = readFileSync(new URL('../public/project-board.js', import.meta.url), 'utf8');
   assert.match(source, /stageText\(r\.stage/u);
   assert.doesNotMatch(source, /\[a\.id, model/u);

@@ -222,12 +222,12 @@ function reviewParts(p) {
     usage.push('보고된 비용 ' + (p.costUsd > 0 && p.costUsd < 1e-8 ? '0.00000001 USD 미만' : amount + ' USD'));
   }
   if (tokens.length) (hasCost ? more : usage).push('토큰 ' + tokens.join(' · '));
-  if (positive(p.executed)) more.push(`검증 명령 ${p.executed}회 실행`);
-  if (positive(p.reused)) more.push(`검증 결과 ${p.reused}건 재사용`);
+  if (positive(p.executed)) more.push(`테스트 ${p.executed}회 실행`);
+  if (positive(p.reused)) more.push(`테스트 결과 ${p.reused}건 재사용`);
   const scope = p.impact;
   if (positive(scope?.changedFiles) && positive(scope.candidates)) {
     more.push(`변경 파일 ${scope.changedFiles}개에서 관련 검사 ${scope.candidates}개 추천`);
-    if (scope.requiresFull === true) more.push('전체 검증 필요');
+    if (scope.requiresFull === true) more.push('전체 테스트 필요');
   }
   const baseline = p.baseline;
   if (positive(baseline?.existing)) more.push(`수정 전에도 실패한 검사 ${baseline.existing}건`);

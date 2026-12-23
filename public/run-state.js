@@ -64,15 +64,15 @@ export const RUN_CAUSES = {
   context_full: { title: '대화가 너무 길어 이어갈 수 없습니다', next: '새 대화로 이어서 진행하세요.' },
   model_missing: { title: '선택한 모델을 쓸 수 없습니다', next: '다른 모델을 고르세요.' },
   cli: { title: '에이전트를 실행하지 못했습니다', next: '설치와 로그인 상태를 확인하세요.' },
-  timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  timeout: { title: '제한 시간을 넘겼습니다', next: '멈춘 작업부터 이어서 진행하세요.' },
   merge_conflict: { title: '다른 변경과 겹쳐 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   merge_changed: { title: '그사이 프로젝트가 바뀌어 반영하지 못했습니다', next: '작업 결과는 따로 보관되어 있습니다.' },
   user_action: { title: '직접 하실 일이 있습니다', next: '아래 내용을 마친 뒤 이어서 진행하세요.' },
   external: { title: '외부 조건을 기다리고 있습니다', next: '조건이 갖춰지면 이어서 진행하세요.' },
   project: { title: '프로젝트에 필요한 항목이 없습니다', next: '빠진 항목을 갖춘 뒤 이어서 진행하세요.' },
-  interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  interrupted: { title: '앱이 다시 시작되면서 끊겼습니다', next: '멈춘 작업부터 이어서 진행하세요.' },
   stopped_user: { title: '요청을 중단했습니다', next: '' },
-  unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 단계부터 이어서 진행하세요.' },
+  unknown: { title: '작업을 마치지 못했습니다', next: '멈춘 작업부터 이어서 진행하세요.' },
 };
 
 // 카드 버튼입니다. 서버가 outcome.actions로 보낸 id만 그립니다. path가 없는 동작은 화면 안에서 처리합니다.

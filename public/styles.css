@@ -2292,11 +2292,6 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .filter-pill:hover { color: var(--ink); }
 .filter-pill.is-active { background: var(--accent-wash); border-color: var(--accent-border); color: var(--accent-ink); font-weight: 640; }
 
-.execution-progress { background: var(--accent-wash); border: 1px solid var(--accent-border); padding: 8px 10px; border-radius: 9px; }
-.execution-progress div { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; font-size: var(--text-min); color: var(--muted); font-weight: 680; }
-.execution-progress progress { display: block; width: 100%; height: 5px; margin-top: 6px; appearance: none; border: 0; border-radius: 999px; overflow: hidden; background: var(--surface-2); accent-color: var(--accent); }
-.execution-progress progress::-webkit-progress-bar { background: var(--surface-2); }
-.execution-progress progress::-webkit-progress-value { background: var(--accent); }
 
 /* 작업 카드(T1): [상태 아이콘 | 제목 · 메타 한 줄 · 마지막 메시지 한 줄] 오른쪽 위에 이어서 지시. 끝난 카드는 96px 안입니다.
    상태 아이콘(18px)은 제목 첫 줄(18px)과 같은 높이에 맞춥니다. */
@@ -5063,7 +5058,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
   min-height: 34px; color: var(--ink); background: var(--paper); padding-inline: 9px;
   border: 1px solid var(--line-strong); border-radius: 8px;
 }
-.execution-progress.has-issue { background: var(--amber-wash); border-color: var(--amber-border); }
 .workflow-item .task-actions { margin-block: 0 3px; }
 .workflow-deps {
   padding: 2px 0; background: transparent; border: 0; text-align: left; text-overflow: ellipsis;
@@ -5134,7 +5128,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 #project-board p, .pb-steps { margin: 7px 0 0; line-height: 1.5; }
 .pb-stage, .pb-steps { color: var(--muted); }
 .pb-steps ol { padding-left: 20px; }
-.pb-progress { display: block; width: 100%; height: 7px; margin-top: 12px; accent-color: var(--accent); }
 .pb-badge { font-size: 12px; background: var(--surface-2); padding: 4px 8px; border-radius: 12px; }
 .pb-badge[data-tone="live"] { color: var(--accent-ink); background: var(--accent-wash); }
 .pb-badge[data-tone="review"], .pb-alert { color: var(--red); }
@@ -5147,7 +5140,6 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 }
 
 .pb-recoveries { display: grid; gap: 8px; margin-top: 12px; }
-.pb-recoveries .pb-tools { padding: 10px; border-radius: 9px; background: var(--accent-wash); }
 .pb-recoveries span { flex: 1 1 120px; }
 #project-recovery { width: min(630px, calc(100vw - 28px)); overflow-wrap: anywhere; }
 #project-recovery[open] { display: flex; flex-direction: column; }
@@ -5382,6 +5374,14 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .state-pill[data-tone="attention"] { background: var(--amber-wash); }
 .state-pill[data-tone="danger"] { background: var(--red-wash); }
 .state-pill[data-tone="live"] { background: transparent; color: var(--accent-ink); padding-inline: 0; }
+/* 작업 탭의 계획 상자와 진행 막대입니다. 상태는 그림과 말이 알리므로 상자 바탕은 늘 같습니다. */
+.execution-progress { padding: 12px; border-radius: var(--radius-md); background: var(--surface-2); }
+.execution-progress div { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
+.execution-progress progress, .pb-progress { appearance: none; display: block; width: 100%; height: 4px; margin-top: var(--space-2); border: 0; border-radius: var(--radius-full); overflow: hidden; background: var(--line-strong); }
+:is(.execution-progress progress, .pb-progress)::-webkit-progress-bar { background: var(--line-strong); }
+:is(.execution-progress progress, .pb-progress)::-webkit-progress-value { background: var(--accent); }
+:is(.execution-progress progress, .pb-progress)::-moz-progress-bar { background: var(--accent); }
+.pb-recoveries .pb-tools { padding: 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
 .room-state { display: inline-flex; flex: none; align-self: center; }
 :is(#studio-run-meta, #run-dialog-meta) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
 .status-line.has-state { align-items: center; }

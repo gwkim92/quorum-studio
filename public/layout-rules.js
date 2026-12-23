@@ -38,11 +38,14 @@ export function splitPath(path) {
   return { dir: value.slice(0, slash), stem: ext ? name.slice(0, dot) : name, ext };
 }
 
+// 끝낸 수입니다. 지금 하는 차례를 적는 '작업 2/3'(taskCount)과 헷갈리지 않게 말을 붙입니다.
+export const doneText = (done, total) => '끝낸 작업 ' + done + '/' + total;
+
 // 입력창 아래 상태 줄의 조각입니다. 상단 바·사이드바·결과 카드와 같은 말에, 작업이 둘 이상이면 끝낸 수를 붙입니다.
 export function stateLine(key, tasks = []) {
   const { word, tone } = stateInfo(key);
   const parts = [{ text: word, error: tone === 'danger' }];
-  if (tasks.length > 1) parts.push({ text: '작업 ' + tasks.filter(task => task?.status === 'done').length + '/' + tasks.length });
+  if (tasks.length > 1) parts.push({ text: doneText(tasks.filter(task => task?.status === 'done').length, tasks.length) });
   return parts;
 }
 
@@ -107,6 +110,9 @@ export function runTasks(run, tasks = []) {
   return selected
     .filter(task => task && (!startedAt || String(task.createdAt || '') >= startedAt));
 }
+
+// 아직 시작하지 않은 작업의 상태 말입니다.
+export const stepWaits = { waiting: '앞 작업을 기다림', ready: '이어갈 수 있음' };
 
 // 같은 stepId를 다른 계획에서 재사용할 수 있습니다. 순서와 의존 관계는 계획 안에서만 계산합니다.
 export function workflowProgress(tasks) {

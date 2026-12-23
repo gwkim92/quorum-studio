@@ -70,8 +70,8 @@ test('점검은 로컬 프로젝트에만 요청하고 권한, 필수 항목과 
   assert.equal(calls.length, 1);
   assert.match($('open-preflight').textContent, /필수 1건/);
   await $('open-preflight').onclick();
-  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트 셸 허용/);
-  assert.match(text(), /Antigravity 호스트 실행 명령 도구만 허용/);
+  assert.match(text(), /Codex 프로젝트 안에서 실행 · 테스트·빌드 실행 허용/);
+  assert.match(text(), /Antigravity Mac에서 직접 실행 명령 도구만 허용/);
   assert.match(text(), /Claude Code 사용 불가 로그인 확인/);
   assert.match(text(), /Git 필수 · 누락 HEAD를 확인하세요/);
   await $('preflight-refresh').onclick();
@@ -83,15 +83,15 @@ test('항상 허용은 현재 세션과 프로젝트에 명시적인 별도 확�
   const { ui, room, calls, find, text, $ } = fixture();
   await ui.sync();
   await ui.open();
-  assert.equal(find('이 세션에서 Mac 실행 항상 허용').tag, 'summary');
+  assert.equal(find('이 세션에서 항상 허용').tag, 'summary');
   assert.match(text(), /네트워크, 셸에 전체 접근/);
   assert.equal(ui.alwaysHost(), false);
   const allow = find('항상 허용 확정');
   await allow.click();
   await allow.click();
   assert.equal(ui.alwaysHost(), true);
-  assert.match($('open-preflight').textContent, /Mac 항상 허용/);
-  assert.equal(find('이 작업에 한 번 허용하고 재시도'), undefined);
+  assert.match($('open-preflight').textContent, /Mac에서 직접 실행 항상 허용/);
+  assert.equal(find('한 번 허용하고 이어서 진행'), undefined);
   await find('항상 허용 해제').click();
   assert.equal(ui.alwaysHost(), false);
   assert.deepEqual(calls.filter(([, body]) => body), [true, false].map(alwaysHost => [
@@ -99,9 +99,9 @@ test('항상 허용은 현재 세션과 프로젝트에 명시적인 별도 확�
   ]));
 });
 
-test('호스트 재시도는 서버가 허용한 한 작업과 실행에만 승인을 전달한다', async () => {
+test('Mac에서 직접 실행하는 재시도는 서버가 허용한 한 작업과 실행에만 승인을 전달한다', async () => {
   const { ui, info, calls, accepted, find, state, $ } = fixture();
-  const label = '이 작업에 한 번 허용하고 재시도';
+  const label = '한 번 허용하고 이어서 진행';
   info.canSetHost = false;
   await ui.sync();
   await ui.open('step2');
@@ -129,7 +129,7 @@ test('자동 재개는 서버에서 점검 가능한 조건이 있을 때만 설
   await $('preflight-refresh').onclick();
   await find('조건 충족 시 한 번 재개').click();
   assert.match($('open-preflight').textContent, /자동 재개 대기/);
-  assert.equal(find('이 작업에 한 번 허용하고 재시도'), undefined);
+  assert.equal(find('한 번 허용하고 이어서 진행'), undefined);
   await find('자동 재개 취소').click();
   assert.doesNotMatch($('open-preflight').textContent, /자동 재개 대기/);
   assert.deepEqual(calls.map(([, body]) => body).filter(Boolean), [{ runId: 'run', watch: true }, { runId: 'run', watch: false }]);

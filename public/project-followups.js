@@ -1,7 +1,7 @@
 const labels = {
   waiting: '예약 대기', held: '재승인 필요', cancelled: '예약 취소', started: '후속 작업 진행 중',
   done: '후속 작업 완료', stopped: '후속 작업 중단', reply: '답변 필요', error: '후속 작업 오류',
-  partial: '일부 완료', blocked: '후속 작업 보류', unverified: '검증 필요',
+  partial: '일부 완료', blocked: '후속 작업 보류', unverified: '후속 작업 완료 · 미확인',
 };
 
 export function connectFollowups({ $, node, button, openModal, api, canOpen, refresh }) {
@@ -55,9 +55,9 @@ export function connectFollowups({ $, node, button, openModal, api, canOpen, ref
       $('pf-path').textContent = view.workspace;
       $('pf-sources').replaceChildren(...view.required.map(r =>
         node('p', r.reason ? 'pb-alert' : '', r.name + ' · ' + (r.reason || '완료 기록 확인'))));
-      const access = [view.fullAccess && '전체 권한', view.computerUse && '컴퓨터 사용', view.testShell && '테스트 명령 실행'].filter(Boolean);
+      const access = [view.fullAccess && '전체 권한', view.computerUse && '컴퓨터 사용', view.testShell && '테스트·빌드 실행'].filter(Boolean);
       $('pf-access').textContent = [view.agents?.join(', '), access.join(', ') || '기본 권한',
-        view.verifyCommand && '검증 명령 ' + view.verifyCommand].filter(Boolean).join(' · ');
+        view.verifyCommand && '테스트 ' + view.verifyCommand].filter(Boolean).join(' · ');
       const plan = $('pf-plan');
       plan.replaceChildren();
       if (view.plan) {

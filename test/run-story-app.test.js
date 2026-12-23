@@ -1,7 +1,7 @@
 // 실행 이야기 연결(app.js): 결과 카드에 무엇을 넘기고, 누른 동작을 어디로 보내는지 실제 함수를 떼어 확인한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as cards from '../public/run-card.js';
 import * as choices from '../public/diff-review-ui.js';
@@ -151,7 +151,35 @@ test('작업 대화의 이어가기 버튼은 막은 권한을 허용하는 버�
   assert.equal($('split-task-recovery').hidden, false);
   assert.equal($('split-retry-task').textContent, '테스트 허용하고 이어서');
   context.renderTaskRecovery('', { ...task, blockedNeed: '', workflowId: 'w' });
-  assert.equal($('retry-task').textContent, '남은 단계 이어서 실행');
+  assert.equal($('retry-task').textContent, '남은 작업 이어서 진행');
+});
+
+test('계획 상자는 실행과 작업의 상태를 공용 이름으로 적는다', t => {
+  installDom(t);
+  const make = name => node('p', name);
+  const context = {
+    ...rules, ...format, ...states, retryable: new Set(['stopped', 'error', 'blocked']), taskRetrying: false, sending: false, enablingTaskId: '', planScope: 'w',
+    planDetail: make('detail'), planFocus: button('focus', ''), planNote: make('note'), planResume: button('resume', ''), planError: make('error'),
+    statusText: (element, text) => { element.textContent = text; }, blockedReasonLine: () => '', running: () => false, awaitingRun: () => false,
+    canEnableRetry: () => false, room: { workspace: '/tmp/shop', run: { id: 'r', workflowId: 'w', status: 'done', outcome: { state: 'needs_fix' } } },
+  };
+  runInNewContext(part('// 계획 상자의 상태입니다.', 'const handoffPanel ='), context);
+  const planOf = statuses => rules.workflowProgress(statuses.map((status, index) => ({ id: 't' + index, stepId: 's' + index, workflowId: 'w', title: '순서 수정', status, dependsOn: index ? ['s' + (index - 1)] : [] })));
+  const focus = (statuses, state) => {
+    context.room.run.outcome = { state };
+    context.renderPlanDetail(planOf(statuses));
+    return [context.planFocus.textContent, context.planNote.textContent];
+  };
+  assert.deepEqual(focus(['done', 'stopped', 'queued'], 'stopped'), ['작업 2 · 순서 수정 ›', '앞 작업을 기다리는 작업 1개'], '바로 위에 적은 상태와 같으면 되풀이하지 않는다');
+  assert.deepEqual(focus(['done', 'error', 'queued'], 'blocked'), ['실패 · 작업 2 · 순서 수정 ›', '앞 작업을 기다리는 작업 1개']);
+  assert.deepEqual(focus(['done', 'done'], 'needs_fix'), ['실패 · 작업 2 · 순서 수정 ›', '앞 작업을 기다리는 작업 1개'], '볼 작업이 없으면 감추고 그대로 둔다');
+  assert.equal(context.planStateKey(planOf(['done', 'done'])), 'needs_fix', '작업이 모두 끝나도 검토에서 멈춘 실행');
+  assert.equal(context.planStateKey(null), 'needs_fix', '계획 없이 나눈 작업');
+  context.planScope = 'older';
+  assert.equal(context.planStateKey(planOf(['done', 'done'])), 'done');
+  assert.equal(context.planStateKey(planOf(['done', 'blocked', 'error'])), 'failed');
+  assert.equal(context.planStateKey(planOf(['done', 'stopped', 'queued'])), 'stopped');
+  assert.equal(context.planStateKey(planOf(['done', 'queued'])), 'queued');
 });
 
 test('서버가 코드만 보낸 오류도 사람이 읽을 문장으로 보인다', async t => {
@@ -711,7 +739,7 @@ test('입력창 아래 상태 줄의 그림과 말은 세션의 같은 상태를
   };
   runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('function currentStateKey()', 'const awaitingRun =') + part('// 입력창 아래 상태 줄입니다.', 'function syncPlanBanner('), context);
   const draw = (options = {}) => { context.renderStatusLine({ busy: false, uploading: false, ...options }); return line.textContent; };
-  assert.equal(draw(), '완료 · 미확인 · 작업 2/3');
+  assert.equal(draw(), '완료 · 미확인 · 끝낸 작업 2/3');
   assert.equal(line.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
   assert.equal(draw({ busy: true }), '', '진행 중에는 표시줄이 말한다');
   assert.equal(line.classList.contains('has-state'), false);
@@ -719,4 +747,13 @@ test('입력창 아래 상태 줄의 그림과 말은 세션의 같은 상태를
   context.composerError = '보내지 못했습니다.';
   assert.equal(draw({ busy: true }), '보내지 못했습니다.');
   assert.equal(line.classList.contains('error'), true);
+});
+
+test('가져온 이름을 같은 파일에서 다시 선언하지 않는다(가려진 함수는 그 화면을 그릴 때에야 오류가 난다)', () => {
+  const folder = new URL('../public/', import.meta.url);
+  for (const file of readdirSync(folder).filter(name => name.endsWith('.js'))) {
+    const code = readFileSync(new URL(file, folder), 'utf8').replace(/^\s*\/\/.*$/gmu, '');
+    const names = [...code.matchAll(/^import\s*\{([^}]+)\}/gmu)].flatMap(([, list]) => list.split(',').map(part => part.trim().split(/\s+as\s+/u).at(-1)).filter(Boolean));
+    for (const name of names) assert.doesNotMatch(code, new RegExp(`\\b(?:const|let|var|function)\\s+${name.replaceAll('$', '\\$')}(?![\\w$])`, 'u'), `${file}: ${name}`);
+  }
 });

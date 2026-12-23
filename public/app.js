@@ -7,7 +7,8 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  deliveryText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, workflowGroups, workflowProgress,
+  deliveryText, doneText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, stepWaits,
+  workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
@@ -45,7 +46,7 @@ import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStateKey, taskStates, taskStateLabel, failureGuides, permissionLabel, withGa,
+  taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, mostUrgent, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
@@ -1127,7 +1128,7 @@ function runCardOptions(run) {
     autoResume: room.autoResumeOnLimit === true && room.nativeResumeAvailable !== false,
     ...(!run.outcome && {
       actions: legacyActions(run, legacyAbilities(run)),
-      reported: failureGuides(room.messages.filter(entry => entry.runId === run.id), run).current?.cause,
+      reported: reportedCause(room.messages, run),
     }),
   };
 }
@@ -1195,7 +1196,7 @@ async function requestRunAction({ id }, run, { agent } = {}) {
 
 async function retryRun(run) {
   const entry = retryableEntry(run);
-  if (!entry) throw Error('이어서 진행할 단계를 찾지 못했습니다. 요청을 다시 보내세요.');
+  if (!entry) throw Error('이어서 진행할 작업을 찾지 못했습니다. 요청을 다시 보내세요.');
   return retryEntry(entry);
 }
 
@@ -1567,7 +1568,7 @@ function renderMessageContent(item, entry, body) {
       traceEl.hidden = !traceListData.length;
       const summary = traceEl.querySelector('.message-trace-summary');
       const listEl = traceEl.querySelector('.trace-list');
-      if (summary) statusText(summary, `도구 실행 타임라인 · ${traceListData.length}단계`);
+      if (summary) statusText(summary, `한 일 ${traceListData.length}개`);
       if (listEl) {
         listEl.replaceChildren(...traceListData.map(ev => {
           const li = node('li', 'trace-item');
@@ -2546,7 +2547,7 @@ function showRunTasks() {
 const planDetail = node('section', 'workflow-detail');
 const planFocus = button('workflow-focus', '', () => openTaskSplit(planFocus.dataset.taskId));
 const planNote = node('p', 'workflow-note');
-const planResume = button('primary workflow-resume', '남은 단계 이어서 실행', () => {
+const planResume = button('secondary workflow-resume', '남은 작업 이어서 진행', () => {
   if (planResume.dataset.workflowId !== planScope) return;
   retryActiveTask(planResume.dataset.taskId, planError);
 });
@@ -2555,13 +2556,21 @@ planError.setAttribute('role', 'alert');
 planDetail.append(planFocus, planNote, planResume, planError);
 $('execution-progress').append(planDetail);
 
+// 계획 상자의 상태입니다. 작업이 모두 끝나도 검토에서 멈출 수 있어, 지금 실행의 계획이면 작업이 아니라 실행의 상태를 적습니다.
+function planStateKey(plan) {
+  if (!plan || room.run?.workflowId === planScope) return runStateKey(room.run);
+  if (plan.done === plan.total) return 'done';
+  return mostUrgent(plan.issues.map(({ task }) => taskStateKey(task.status))) || (plan.issues.length ? 'stopped' : 'queued');
+}
+
 function renderPlanDetail(plan) {
   const step = plan?.focus;
   planDetail.hidden = !step;
   if (!step) return;
   const { task, number } = step;
-  const label = plan.current ? '현재' : step.attention ? '확인' : step.state === 'ready' ? '재개 가능' : '대기';
-  const text = label + ' · ' + number + '단계 ' + task.title;
+  const word = stepWaits[step.state] || taskStates[task.status];
+  // 바로 위 상자 머리에 적은 상태와 같으면 되풀이하지 않습니다.
+  const text = [word !== stateInfo(planStateKey(plan)).word && word, '작업 ' + number, task.title].filter(Boolean).join(' · ');
   statusText(planFocus, text + ' ›');
   planFocus.title = text + ' 대화 보기';
   if (planFocus.dataset.taskId !== task.id) planError.textContent = '';
@@ -2569,7 +2578,7 @@ function renderPlanDetail(plan) {
   const notes = [];
   if (plan.executing.length > 1) notes.push('병렬 실행 ' + plan.executing.length + '개');
   if (plan.issues.length && (plan.current || plan.issues.length > 1)) notes.push('확인 필요 ' + plan.issues.length + '개');
-  if (plan.waiting) notes.push('선행 단계 대기 ' + plan.waiting + '개');
+  if (plan.waiting) notes.push('앞 작업을 기다리는 작업 ' + plan.waiting + '개');
   if (step.attention && task.status === 'blocked') notes.push(blockedReasonLine(task));
   planNote.hidden = !notes.length;
   statusText(planNote, notes.join(' · '));
@@ -2595,8 +2604,8 @@ function renderHandoff(scope) {
     runDateSeconds(item.at),
     item.completed.length && '완료 · ' + item.completed.join(', '),
     item.blocked.length && '확인 필요 · ' + item.blocked.join(', '),
-    item.remaining.length && '남은 단계 · ' + item.remaining.join(', '),
-    item.check && '검증 명령 · ' + projectCheckLabel(item.check),
+    item.remaining.length && '남은 작업 · ' + item.remaining.join(', '),
+    item.check && '테스트 · ' + projectCheckLabel(item.check),
   ].filter(Boolean);
   handoffPanel.querySelector('ul').replaceChildren(...lines.map(text => node('li', '', text)));
 }
@@ -2624,16 +2633,16 @@ function renderWorkflowInfo(scope) {
   }
   if (recovery) {
     const files = recovery.files || [];
-    const panel = section(recovery.restoredAt ? '단계 복구 완료' : '중단된 작업 이어가기', [
-      '완료한 단계 ' + recovery.completed.length + '개 유지 · ' + recovery.title,
-      ...(recovery.interrupted ? ['앱이 종료되어 작업이 멈췄습니다. 현재 파일을 확인한 뒤 남은 단계부터 이어가세요.'] : []),
+    const panel = section(recovery.restoredAt ? '작업의 변경을 되돌렸습니다' : '중단된 작업 이어가기', [
+      '끝낸 작업 ' + recovery.completed.length + '개는 그대로 둡니다 · ' + recovery.title,
+      ...(recovery.interrupted ? ['앱이 종료되어 작업이 멈췄습니다. 지금 파일을 확인한 뒤 남은 작업부터 이어서 진행하세요.'] : []),
       ...files,
     ], true);
     if (files.length && !recovery.restoredAt) {
       const roomId = room.id;
       const error = node('p', 'form-error');
-      const restore = button('secondary', '이 단계의 변경만 되돌리기', async () => {
-        if (!window.confirm('다음 파일을 단계 시작 시점으로 되돌릴까요? 새로 만든 파일은 삭제됩니다.\n\n' + files.join('\n'))) return;
+      const restore = button('secondary', '이 작업의 변경만 되돌리기', async () => {
+        if (!window.confirm('다음 파일을 이 작업을 시작하기 전 내용으로 되돌릴까요? 새로 만든 파일은 삭제됩니다.\n\n' + files.join('\n'))) return;
         restore.disabled = true;
         try {
           const data = await api(route(roomId) + '/restore-step', {runId:run.id, taskId:recovery.taskId, confirm:true});
@@ -2647,7 +2656,7 @@ function renderWorkflowInfo(scope) {
   if (run?.quality) section(run.quality.ok ? '결과물 확인 완료' : '결과물 확인 필요',
     run.quality.files.map(f => f.path + ' · ' + (f.error || quantity.format(f.bytes) + ' bytes · SHA-256 ' + f.sha256.slice(0,12))), !run.quality.ok);
   if (run?.routing) section('에이전트 배정 근거', Object.entries(run.routing).flatMap(([phase, rows]) =>
-    rows.map(r => [phase === 'verify' ? '검증' : '구현', people[r.agent]?.name, r.score + '점',
+    rows.map(r => [phase === 'verify' ? '검토' : '구현', people[r.agent]?.name, r.score + '점',
       r.count ? '성공 ' + r.successes + '/' + r.count : '이력 없음', r.ms != null && '중앙값 ' + elapsedLabel(r.ms),
       r.tokens != null && quantity.format(r.tokens) + ' 토큰', r.remaining != null && '잔여 ' + formatRemaining(r.remaining, quantity)].filter(Boolean).join(' · '))));
   const labels = {decision:'결정', failure:'문제', result:'결과'};
@@ -2688,23 +2697,20 @@ function renderTasks() {
   const workflowId = planScope || room?.run?.workflowId;
   const showRun = !room?.run?.workflowId && running() && (!['discuss', 'auto'].includes(room.run.mode) || room.run.taskIds?.length);
   $('execution-progress').hidden = !plan && !showRun;
-  $('execution-progress').classList.toggle('has-issue', Boolean(plan?.issues.length));
   renderPlanDetail(plan);
   // 검토 요구사항 수는 진행 중에만 여기에 두고, 끝난 뒤에는 실행 기록의 상세가 보입니다.
   renderReviewProgress(runReview, running() && (!plan || room.run.workflowId === planScope) ? room.run : null);
   if (plan || showRun) {
     const ids = plan ? tasks.map(task => task.id) : room.run.taskIds || [];
-    const processed = plan ? plan.done : tasks.filter(task => ids.includes(task.id) && !['queued', 'running'].includes(task.status)).length;
-    // 작업이 모두 끝나도 검토에서 멈출 수 있어, 지금 실행의 계획이면 작업 수가 아니라 실행의 상태를 적습니다.
-    const own = !plan || room.run?.workflowId === planScope;
-    $('execution-stage').textContent = running() && own ? runStageText(room.run) || stateInfo('running').word
-      : own ? stateInfo(runStateKey(room.run)).word : plan.done === plan.total ? stateInfo('done').word : plan.issues.length ? '확인 필요' : stateInfo('queued').word;
-    $('execution-count').textContent = ids.length ? processed + '/' + ids.length + (plan ? '단계 완료' : '개') : '';
+    const done = plan ? plan.done : tasks.filter(task => ids.includes(task.id) && task.status === 'done').length;
+    const state = planStateKey(plan);
+    showState($('execution-stage'), state, state === 'running' ? { text: runStageText(room.run) } : {});
+    $('execution-count').textContent = ids.length ? doneText(done, ids.length) : '';
     const bar = $('execution-bar');
     bar.hidden = !ids.length;
     if (ids.length) {
       bar.max = ids.length;
-      bar.value = processed;
+      bar.value = done;
     }
   }
 
@@ -2753,8 +2759,8 @@ function renderTasks() {
     const info = node('span', 'task-info');
     // 메타는 [담당 · 상태 · 모델] 줄과 시각 줄입니다. 좁은 작업대에서 가운데가 말줄임으로 잘리지 않게 시각을 다음 줄로 내립니다.
     const metaText = step
-      ? [assignedName(task), waiting ? '선행 단계 대기' : step.state === 'ready' ? '재개 가능' : taskStates[task.status],
-        task.phase === 'verify' && '검증', task.recoveries > 0 && '자동 재연결 ' + task.recoveries + '회', task.attempts > 1 && task.attempts + '회 실행', modelText(task.model)].filter(Boolean).join(' · ')
+      ? [assignedName(task), stepWaits[step.state] || taskStates[task.status],
+        task.phase === 'verify' && '검토', task.recoveries > 0 && '자동 재연결 ' + task.recoveries + '회', task.attempts > 1 && task.attempts + '회 실행', modelText(task.model)].filter(Boolean).join(' · ')
       : [assignedName(task), taskStates[task.status], modelText(task.model)].filter(Boolean).join(' · ');
     const at = last?.at || task.createdAt;
     const when = step && !last ? '' : titleCount.get(task.title) > 1 ? runDateSeconds(at) : runDate(at);
@@ -2792,11 +2798,11 @@ function renderTasks() {
       for (const id of step.pending) {
         const dep = byStep.get(id);
         if (!dep) {
-          actions.append(node('span', 'task-reason', '선행 단계를 찾을 수 없습니다.'));
+          actions.append(node('span', 'task-reason', '먼저 끝나야 할 작업을 찾지 못했습니다.'));
           continue;
         }
-        const link = button('workflow-deps', '↳ ' + dep.number + '단계 ' + dep.task.title, () => openTaskSplit(dep.task.id));
-        link.title = '선행 단계 보기 · ' + dep.task.title;
+        const link = button('workflow-deps', '↳ 작업 ' + dep.number + ' · ' + dep.task.title, () => openTaskSplit(dep.task.id));
+        link.title = '먼저 끝나야 할 작업 보기 · ' + dep.task.title;
         actions.append(link);
       }
     } else actions.append(followup);
@@ -3124,7 +3130,7 @@ function renderRunRail(host, tasks) {
   track.setAttribute('aria-hidden', 'true');
   for (const { task, number, state } of steps) {
     const segment = node('span', 'workflow-segment is-' + state);
-    segment.title = number + '번째 작업 · ' + task.title + ' · ' + ({ waiting: '앞 작업을 기다림', ready: '이어갈 수 있음' }[state] || taskStates[state]);
+    segment.title = number + '번째 작업 · ' + task.title + ' · ' + (stepWaits[state] || taskStates[state]);
     track.append(segment);
   }
   const label = tasks[0].workflowId ? '계획 보기' : '작업 보기';
@@ -3144,7 +3150,7 @@ function renderTaskRecovery(prefix, task) {
   $(prefix + 'task-recovery').hidden = !retryable.has(task.status);
   retry.hidden = !room.demo && !room.workspace;
   retry.disabled = busy || Boolean(task.pendingIntegration);
-  retry.textContent = canEnableRetry(task) ? enableLabel(task) : task.workflowId ? '남은 단계 이어서 실행' : '다시 시도';
+  retry.textContent = canEnableRetry(task) ? enableLabel(task) : task.workflowId ? '남은 작업 이어서 진행' : '다시 시도';
   resolve.hidden = Boolean(room.demo || task.commandGate || (task.workflowId && task.phase === 'verify') || task.pendingIntegration);
   resolve.disabled = busy;
 }
@@ -3513,11 +3519,11 @@ function inlinePlanExecutionMeta(plan) {
     for (const task of checked) {
       const deps = (task.dependsOn || []).map(id => titles.get(id) || id);
       const parallel = Boolean(room?.parallelWorktrees && !room.demo && room.workspace && task.phase !== 'verify' && !task.computerUse);
-      byId.set(task.id, { label: deps.length ? '선행 작업 · ' + deps.join(', ') : parallel ? '병렬 가능' : '순차' });
+      byId.set(task.id, { label: deps.length ? '앞 작업 · ' + deps.join(', ') : parallel ? '병렬 가능' : '순차' });
     }
     return {
       byId, missing,
-      hint: missing ? '선택한 작업의 선행 단계도 함께 선택하세요.' : '선행 단계가 완료되면 후속 단계를 실행합니다.',
+      hint: missing ? '선택한 작업이 기다리는 앞 작업도 함께 선택하세요.' : '앞 작업이 끝나면 다음 작업을 시작합니다.',
     };
   }
   const impl = checked.filter(t => t.phase !== 'verify');
@@ -3622,7 +3628,7 @@ function rebuildInlinePlanTasks(plan) {
     const agentCls = task.agent === 'anti' || task.agent === 'claude' || task.agent === 'codex' ? ' is-' + task.agent : '';
     meta.append(node('span', 'inline-plan-agent' + agentCls, people[task.agent]?.name || task.agent));
     if (task.phase === 'implement') meta.append(node('span', 'inline-plan-tag', '구현'));
-    else if (task.phase === 'verify') meta.append(node('span', 'inline-plan-tag', '검증'));
+    else if (task.phase === 'verify') meta.append(node('span', 'inline-plan-tag', '검토'));
     if (task.computerUse) meta.append(node('span', 'inline-plan-tag', '컴퓨터 사용'));
     const execBadge = node('span', 'inline-plan-exec', '');
     execBadge.hidden = true;

@@ -106,7 +106,7 @@ export function collectDiffRailEntries(room, gitInfo = null) {
       msgId: '',
       runId: '__working_tree__',
       run: null,
-      label: `현재 작업 트리 (${gitInfo.branch || 'HEAD'})`,
+      label: `커밋하지 않은 변경 (${gitInfo.branch || 'HEAD'})`,
       startedAt: '',
       status: 'dirty',
       hasDiff: true,
@@ -211,15 +211,13 @@ export function renderDiffRail({
 
     const head = node('div', 'diff-rail-tip-head');
     const title = node('strong', 'diff-rail-tip-title', entry.label);
-    const timeText = entry.kind === 'working-tree'
-      ? '작업 트리'
-      : (entry.startedAt && runDate ? runDate(entry.startedAt) : '');
+    const timeText = entry.startedAt && runDate ? runDate(entry.startedAt) : '';
     head.append(title);
     if (timeText) head.append(node('span', 'diff-rail-tip-time', timeText));
 
     const metaText = entry.hasDiff
-      ? `변경 파일 ${entry.changedCount}개 · 클릭해 Diff 보기`
-      : '클릭해 해당 위치로 이동';
+      ? `변경 파일 ${entry.changedCount}개 · 눌러서 변경 내용 보기`
+      : '눌러서 이 요청으로 이동';
     const meta = node('div', 'diff-rail-tip-meta', metaText);
     tip.append(head, meta);
 
