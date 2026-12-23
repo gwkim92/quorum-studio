@@ -1,10 +1,11 @@
 // MCP를 추가할 때 어디를 고쳐야 하는지 저장하기 전에 그 칸에서 알려 주는지 확인한다.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { renderBillingBox } from '../public/billing-ui.js';
 import { t as text } from '../public/i18n.js';
 import { createMcpController, serverProblem } from '../public/mcp-ui.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const server = { name: 'context7', transport: 'stdio', command: '/opt/homebrew/bin/npx', url: '' };
@@ -84,4 +85,17 @@ test('결제일 양식의 칸은 저마다 이름이 있고, 날짜 칸의 이�
   kind.dispatch('change');
   assert.deepEqual(names(), ['결제일 종류', '만료 날짜', '메모']);
   assert.equal(box.querySelector('.billing-pill').textContent, '구독 · 결제일: 설정 안 함');
+});
+
+// 원격 기기에서는 지침과 메모를 읽을 때마다 Mac에 허용을 묻는 창이 뜨고, 창이 떠 있는 동안 다른 요청은 거절된다.
+test('원격 기기에서는 누르지 않은 지침 · 메모를 스스로 읽지 않는다', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('async function fetchRoomMemory(');
+  const source = app.slice(start, app.indexOf('\n}\n', start) + 2);
+  for (const [studioPage, asked] of [[true, []], [false, ['/api/rooms/r1/memory']]]) {
+    const calls = [];
+    const scope = { studioPage, room: { id: 'r1' }, route: id => '/api/rooms/' + id, api: async path => { calls.push(path); return {}; } };
+    await runPart(source, scope)('r1');
+    assert.deepEqual(calls, asked);
+  }
 });

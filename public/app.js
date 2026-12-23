@@ -5290,7 +5290,9 @@ async function stopMessage() {
   }
 }
 
+// 원격 기기로 지침과 메모를 보낼 때마다 Mac에 허용을 묻는 창이 뜹니다. 아무도 누르지 않은 것을 묻지 않도록 거기서는 읽지 않습니다.
 async function fetchRoomMemory(id) {
+  if (studioPage) return;
   try {
     const data = await api(route(id) + '/memory');
     if (room?.id === id) {
