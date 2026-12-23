@@ -88,6 +88,34 @@ test('보내기를 겨냥한 두 번째 누름은 막 나타난 중단을 누르
   }
 });
 
+test('보내기나 중단을 누른 뒤 그 단추가 꺼지면 이어서 쓸 입력창으로 돌아가고, 터치 화면에서는 자판을 띄우지 않는다', t => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  doc.body.append(...['draft', 'send', 'stop'].map(id => doc.element('button', { id, value: '' })));
+  const [draft, send, stop] = ['draft', 'send', 'stop'].map(doc.getElementById);
+  draft.setSelectionRange = () => {};
+  const touchScreen = { matches: false };
+  const scope = {
+    $: doc.getElementById, document: doc, room: { id: 'a' }, performance, stopShownAt: 0, stopAccepts, sendControls, touchScreen,
+    sending: false, savingComputerUse: false, awaitingRun: () => false, running: () => Boolean(scope.room.run),
+  };
+  scope.focusDraft = runPart(part('function focusDraft(', '\n}\n'), scope);
+  scope.startWriting = runPart(part('function startWriting(', '\n}\n'), scope);
+  const draw = runPart(part('function renderSendControls(', '\n}\n'), scope);
+  const press = (button, change) => { button.focus(); change(); draw(); return doc.activeElement; };
+  const ask = () => { draft.value = '색은 회색으로'; scope.sending = false; scope.room.run = { status: 'running' }; draw(); };
+
+  ask();
+  assert.ok(press(send, () => { scope.sending = true; }) === draft, '보내는 동안');
+  ask();
+  assert.ok(press(send, () => {}) === send, '아직 보낼 수 있으면 그대로 둔다');
+  assert.ok(press(stop, () => { scope.room.run = undefined; }) === draft, '중단하면');
+  touchScreen.matches = true;
+  ask();
+  assert.ok(press(send, () => { scope.sending = true; }) === send, '터치 화면에서는 옮기지 않는다');
+});
+
 test('보내기를 잇달아 눌러도 요청은 하나만 나간다', async () => {
   const sent = [], fields = { draft: { value: '할인을 상품 금액에만 적용해 주세요' } };
   const answer = Promise.withResolvers();

@@ -3565,16 +3565,17 @@ function renderSendControls(uploading) {
     sending, waiting: awaitingRun(), uploading, saving: savingComputerUse, text: $('draft').value.trim(),
   });
   const send = $('send');
+  const stop = $('stop');
+  // 누른 단추가 꺼지거나 사라지면 초점도 사라져 이어서 친 글을 잃습니다. 그때는 입력란으로 옮깁니다.
+  const pressed = document.activeElement;
+  const leaving = pressed === send ? state.sendDisabled : pressed === stop && (state.stopHidden || state.stopDisabled);
   send.disabled = state.sendDisabled;
   send.title = state.sendLabel;
   send.setAttribute('aria-label', state.sendLabel);
-  const stop = $('stop');
   if (stop.hidden && !state.stopHidden) stopShownAt = performance.now();
-  // 중단을 누른 자리가 사라지면 이어서 쓸 입력란으로 초점을 옮깁니다.
-  const leaving = document.activeElement === stop && (state.stopHidden || state.stopDisabled);
   stop.hidden = state.stopHidden;
   stop.disabled = state.stopDisabled;
-  if (leaving) focusDraft();
+  if (leaving) startWriting();
 }
 
 function renderComposer() {
