@@ -4998,7 +4998,7 @@ function leaveRoom() {
   render();
 }
 
-async function selectRoom(id, { runId, atRequest = false, searchRevision, messageId, ackFailure = false } = {}) {
+async function selectRoom(id, { runId, atRequest = false, searchRevision, messageId } = {}) {
   const transition = ++switched;
   const starting = !room;
   const fromSearch = searchRevision !== undefined;
@@ -5046,19 +5046,6 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
-    if (ackFailure && !selected.demo && !staticPreview && !['running', 'stopping'].includes(selected.run?.status)) {
-      const listed = byId(rooms, id);
-      const failureKey = selected.run?.id || 'legacy';
-      const hasUnackedFailure = listed?.attention === 'failed'
-        || listed?.attention === 'review'
-        || (['error', 'partial'].includes(selected.run?.status) && selected.acknowledgedFailureRunId !== failureKey);
-      if (hasUnackedFailure) {
-        api(route(id) + '/ack-failure', {}).then(res => {
-          if (res?.summary) updateRoomSummary(res.summary);
-          if (res?.room && room?.id === id) room = res.room;
-        }).catch(() => {});
-      }
-    }
     if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
       connectRoom(id);

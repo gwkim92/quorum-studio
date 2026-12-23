@@ -316,7 +316,7 @@ export function createSidebarController({
   function sessionLink(id) {
     let link = sessionLinks.get(id);
     if (!link) {
-      link = button('room-link', undefined, () => selectRoom(id, { ackFailure: true }));
+      link = button('room-link', undefined, () => selectRoom(id));
       link.dataset.roomId = id;
       sessionLinks.set(id, link);
     }

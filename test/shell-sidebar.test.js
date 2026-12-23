@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createSidebarController } from '../public/sidebar-ui.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -21,7 +21,7 @@ function sidebar(rooms, { open = '', readOnly = [] } = {}) {
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
     pathBase: path => path.split('/').at(-1), relativeAge: at => (at ? '3시간 전' : ''), agentIds: ['codex', 'claude', 'anti'],
     collapsedProjects: collapsed, saveCollapsedProjects() {}, projectKeyForRoom: room => room.workspace || '__general__',
-    getRooms: () => state.rooms, getRoom: () => state.rooms.find(room => room.id === state.open), selectRoom: id => state.opened.push(id),
+    getRooms: () => state.rooms, getRoom: () => state.rooms.find(room => room.id === state.open), selectRoom: (...args) => state.opened.push(...args),
     isReadOnlyProject: workspace => readOnly.includes(workspace),
   });
   controller.renderRooms();
@@ -132,4 +132,21 @@ test('접은 사이드바와 패널은 Tab으로 들어갈 수 없다', () => {
   for (const [state, panel] of [['sidebar-collapsed', 'sidebar'], ['inspector-collapsed', 'inspector']]) {
     assert.match(rule(`body.${state} .${panel}`), /visibility: hidden;/, panel);
   }
+});
+
+// 정리했다고(ack-failure) 알리면 미뤄 둔 예약 실행이 시작되고, 한도가 풀린 뒤 이어가기가 취소된다.
+test('세션을 여는 것만으로는 그 결과를 정리했다고 알리지 않는다', async () => {
+  const { row, state } = sidebar([room('a', { status: 'error', attention: 'failed' })]);
+  row('a').click();
+  assert.deepEqual(state.opened, ['a']);
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('async function selectRoom('), calls = [];
+  const scope = {
+    switched: 0, room: null, rooms: state.rooms, route: id => '/api/rooms/' + id, byId: (list, id) => list.find(item => item.id === id),
+    api: async (...call) => { calls.push(call); return { id: 'a', messages: [], history: [], run: { id: 'r1', status: 'error' } }; },
+  };
+  const open = runPart(app.slice(start, app.indexOf('\n}\n', start) + 2), scope);
+  await open(...state.opened, { ackFailure: true });
+  assert.equal(scope.room.id, 'a');
+  assert.deepEqual(calls, [['/api/rooms/a']]);
 });
