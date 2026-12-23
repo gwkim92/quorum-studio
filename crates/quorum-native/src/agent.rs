@@ -1849,10 +1849,11 @@ mod transport_tests {
             options,
         };
         configure(&mut link);
+        let folder = link.registered.clone();
         let mut shown = Vec::new();
         let result = timeout(
             Duration::from_secs(10),
-            link.turn(agent, Path::new("/tmp"), write, "질문", |t| {
+            link.turn(agent, &folder, write, "질문", |t| {
                 shown.push(t.to_owned())
             }),
         )

@@ -292,6 +292,8 @@ mod tests {
         layers: Value,
         profiles: Value,
         start: &'static str,
+        // A turn looks through its whole folder.
+        project: tempfile::TempDir,
     }
 
     impl Default for Codex {
@@ -300,6 +302,7 @@ mod tests {
                 layers: json!([]),
                 profiles: json!({"result":{"data":[{"id":":workspace"}]}}),
                 start: r#"{"id":2,"result":{"thread":{"id":"t1"},"activePermissionProfile":{"id":"NAME"}}}"#,
+                project: tempfile::tempdir().unwrap(),
             }
         }
     }
@@ -332,8 +335,10 @@ esac; done"#,
                 sq(answer),
                 sq(done)
             );
-            let (result, requests, _) =
-                scripted_link("codex", write, &script, options, |_| {}).await;
+            let (result, requests, _) = scripted_link("codex", write, &script, options, |link| {
+                link.registered = self.project.path().into();
+            })
+            .await;
             assert_eq!(result.as_deref(), Ok("ok"));
             requests
         }
@@ -346,8 +351,9 @@ esac; done"#,
 
     #[tokio::test]
     async fn a_thread_names_a_profile_that_hides_files_and_no_sandbox() {
+        let codex = Codex::default();
         for write in [false, true] {
-            let requests = Codex::default().turn(write, Options::default()).await;
+            let requests = codex.turn(write, Options::default()).await;
             let start = sent(&requests, "thread/start")[0];
             let name = start["permissions"].as_str().unwrap();
             let files = &start["config"]["permissions"][name]["filesystem"];
@@ -355,7 +361,8 @@ esac; done"#,
                 files[":workspace_roots"]["."],
                 if write { "write" } else { "read" }
             );
-            assert_eq!(start["runtimeWorkspaceRoots"], json!(["/tmp"]));
+            let roots = json!([codex.project.path()]);
+            assert_eq!(start["runtimeWorkspaceRoots"], roots);
             assert!(start["sandbox"].is_null());
             assert!(start["config"]["permissions"][name]["network"].is_null());
             assert!(sent(&requests, "turn/start")[0]["sandboxPolicy"].is_null());
@@ -378,11 +385,12 @@ esac; done"#,
             ..Codex::default()
         };
         for (codex, starts) in [(unsupported, 1), (ignored, 1), (rejected, 2)] {
+            let roots = json!([codex.project.path()]);
             for (write, policy) in [
                 (false, json!({"type":"readOnly"})),
                 (
                     true,
-                    json!({"type":"workspaceWrite","writableRoots":["/tmp"],"networkAccess":false}),
+                    json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false}),
                 ),
             ] {
                 let dir = tempfile::tempdir().unwrap();
@@ -440,21 +448,25 @@ esac; done"#,
             ..Codex::default()
         };
         for user in [false, true] {
-            let requests = codex(user).turn(true, Options::default()).await;
+            let codex = codex(user);
+            let requests = codex.turn(true, Options::default()).await;
             let start = sent(&requests, "thread/start")[0];
             let profile = &start["config"]["permissions"][start["permissions"].as_str().unwrap()];
             assert_eq!(profile["network"]["enabled"] == true, user);
-            assert_eq!(start["runtimeWorkspaceRoots"], json!(["/tmp", "/mine"]));
+            let roots = json!([codex.project.path(), "/mine"]);
+            assert_eq!(start["runtimeWorkspaceRoots"], roots);
         }
-        let requests = codex(true).turn(false, Options::default()).await;
+        let codex = codex(true);
+        let requests = codex.turn(false, Options::default()).await;
         let start = sent(&requests, "thread/start")[0];
-        assert_eq!(start["runtimeWorkspaceRoots"], json!(["/tmp"]));
+        let roots = json!([codex.project.path()]);
+        assert_eq!(start["runtimeWorkspaceRoots"], roots);
         assert!(!start.to_string().contains("network"));
         let restricted = Options {
             workspace_only: true,
             ..Options::default()
         };
-        let requests = codex(true).turn(true, restricted).await;
+        let requests = codex.turn(true, restricted).await;
         assert!(
             !sent(&requests, "thread/start")[0]
                 .to_string()
