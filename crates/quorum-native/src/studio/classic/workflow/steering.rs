@@ -290,12 +290,17 @@ pub(crate) fn steer_decision(
     sync(room)
 }
 
-/// Take back a note that nobody got, to send it as a message of its own. The
-/// run it was for must not get it as well when it goes on.
-pub(super) fn withdraw(room: &mut Value, id: &str) -> Option<Value> {
-    let at = rows(&room["messages"]).iter().position(|m| {
+/// A note to the latest run that nobody got.
+pub(super) fn missed(room: &Value, id: &str) -> Option<usize> {
+    rows(&room["messages"]).iter().position(|m| {
         m["id"] == id && sent_to(&room["nativeRun"], m) && steering_state(room, m) == Some("missed")
-    })?;
+    })
+}
+
+/// Take such a note back, to send it as a message of its own. The run it was
+/// for must not get it as well when it goes on.
+pub(super) fn withdraw(room: &mut Value, id: &str) -> Option<Value> {
+    let at = missed(room, id)?;
     let note = &mut room["messages"][at];
     note.as_object_mut()?.shift_remove("steeredTo");
     let text = note["text"].clone();

@@ -189,8 +189,9 @@ where
         }
     };
     let method = if get { "GET" } else { "POST" };
+    let said = classic::workflow::said(projects, &path, &body);
     if !(get && ticketed(&path, &query)
-        || remote_policy::authorize(method, &path, &query, &body, &name).await)
+        || remote_policy::authorize(method, &path, &query, &body, &said, &name).await)
     {
         return reject();
     }

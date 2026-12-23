@@ -330,9 +330,10 @@ pub(super) fn notice(action: &str) -> &'static str {
     }
 }
 
-/// A button on the latest or the open run.
+/// A button on the latest or the open run. The name of the action counts
+/// exactly as it was sent, as it does where a request is let in.
 pub(super) fn perform(s: &mut Studio, c: &Call<'_>, next: Value) -> Result<Value> {
-    let action = input(c.body, "action", 32)?;
+    let action = c.body["action"].as_str().ok_or(INVALID)?;
     let id = c.body["runId"].as_str().ok_or(INVALID)?;
     let started = carry_out(s, c, next, id, action, None)?;
     Ok(json!({"ok":true,"runId":started["runId"]}))

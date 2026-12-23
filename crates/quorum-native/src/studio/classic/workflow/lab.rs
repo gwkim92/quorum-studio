@@ -124,6 +124,11 @@ impl Lab {
         self.send("steer", json!({"text":text}))
     }
 
+    /// What the question on this Mac shows for a click on a paired device.
+    pub(super) fn said(&self, body: &Value) -> Value {
+        answers::said(&self.projects, "/api/rooms/r/message", body)
+    }
+
     pub(super) fn act(&self, body: Value) -> Result<Value> {
         self.send("run-action", body)
     }

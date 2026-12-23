@@ -28,6 +28,7 @@ mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
 mod host_retry;
+pub(crate) use answers::said;
 pub(super) use answers::show as show_questions;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{

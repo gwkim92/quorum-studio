@@ -70,10 +70,18 @@ async fn only_an_offered_action_on_the_current_run_is_carried_out() {
         action("fix_findings"),
         action("merge_retry"),
         action("everything"),
+        action(" accept"),
+        action("accept\n"),
+        action("allow_tests_retry "),
     ] {
         assert_eq!(lab.act(body.clone()), Err("STALE_RUN"), "{body}");
     }
-    assert_eq!(lab.act(json!({"action":"accept"})), Err(INVALID));
+    for body in [
+        json!({"action":"accept"}),
+        json!({"runId":"first","action":["accept"]}),
+    ] {
+        assert_eq!(lab.act(body.clone()), Err(INVALID), "{body}");
+    }
     assert_eq!(lab.room(), before);
 }
 

@@ -4,6 +4,7 @@
 //! a command. So nothing in this text picks a mode, an agent, a command or a
 //! permission, neither now nor in a later attempt.
 use super::*;
+use crate::projects::Projects;
 use std::collections::BTreeMap;
 
 const STALE: &str = "STALE_MESSAGE";
@@ -125,11 +126,47 @@ pub(super) fn draft(room: &mut Value, body: &Value) -> Result<Value> {
     if body.get("answer").is_some() {
         return answer(room, &only(body, &["answer"])?["answer"]);
     }
-    let note = &only(body, &["resend"])?["resend"];
-    let id = only(note, &["messageId"])?["messageId"].as_str();
-    let id = id.ok_or(INVALID)?;
+    let id = resend(body)?;
     let text = steering::withdraw(room, id).ok_or(STALE)?;
     Ok(json!({"mode":"auto","text":text,"resent":id}))
+}
+
+fn resend(body: &Value) -> Result<&str> {
+    let note = &only(body, &["resend"])?["resend"];
+    let id = &only(note, &["messageId"])?["messageId"];
+    id.as_str().ok_or(INVALID)
+}
+
+/// What a click on a paired device stands for. The question on this Mac shows
+/// these words, because the request itself only has numbers.
+pub(crate) fn said(projects: &Projects, path: &str, body: &Value) -> Value {
+    let route = path.strip_prefix("/api/rooms/");
+    let Some((id, "message" | "messages")) = route.and_then(|rest| rest.split_once('/')) else {
+        return Value::Null;
+    };
+    for entry in projects.entries().unwrap_or_default() {
+        let Ok(s) = entry.app.lock() else { continue };
+        if let Some(room) = rows(&s.data["rooms"]).iter().find(|r| r["id"] == id) {
+            return words(room, body).unwrap_or_default();
+        }
+    }
+    Value::Null
+}
+
+fn words(room: &Value, body: &Value) -> Result<Value> {
+    if body.get("answer").is_none() {
+        let at = steering::missed(room, resend(body)?).ok_or(STALE)?;
+        return Ok(json!({"text":room["messages"][at]["text"]}));
+    }
+    let draft = answer(room, &only(body, &["answer"])?["answer"])?;
+    let choices = rows(&draft["answer"]["choices"]);
+    // The answers have to fit in full. The questions may be shorter.
+    let each = 120 / choices.len();
+    let shown: Value = choices
+        .iter()
+        .map(|c| json!({"질문":line(&c["asked"], each),"답":c["chosen"]}))
+        .collect();
+    Ok(json!({"answer":shown}))
 }
 
 /// The last question of this room, while its run still waits for an answer.

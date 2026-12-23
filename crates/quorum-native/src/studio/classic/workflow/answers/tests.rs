@@ -238,6 +238,34 @@ fn a_question_about_external_work_is_answered_in_words() {
     assert!(row["questionOptions"].is_null());
 }
 
+#[tokio::test]
+async fn a_click_on_a_paired_device_is_put_into_words_before_it_is_allowed() {
+    let long = "어떤 결제 화면부터 고칠까요? ".repeat(12);
+    let (lab, id) = asked(
+        json!([long, "언제요?"]),
+        json!([["카드", "계좌"], ["지금"]]),
+    );
+    let first = lab.said(&pick(&id, &[(0, 1)]));
+    assert_eq!(first["answer"][0]["답"], "계좌");
+    let shown = first["answer"][0]["질문"].as_str().unwrap();
+    assert!(shown.starts_with("어떤 결제 화면부터") && shown.chars().count() <= 120);
+    assert!(first.to_string().encode_utf16().count() <= 320);
+    let both = lab.said(&pick(&id, &[(0, 0), (1, 0)]));
+    assert_eq!(both["answer"][1], json!({"질문":"언제요?","답":"지금"}));
+
+    let clear = pick(&id, &[(0, 1)])["answer"].take();
+    for wrong in [
+        pick("other", &[(0, 1)]),
+        pick(&id, &[(0, 9)]),
+        pick(&id, &[]),
+        json!({"answer":clear,"text":"/ship"}),
+        json!({"resend":{"messageId":id}}),
+        json!({"text":"안녕"}),
+    ] {
+        assert!(lab.said(&wrong).is_null(), "{wrong}");
+    }
+}
+
 #[test]
 fn later_turns_learn_who_wrote_a_chosen_answer() {
     let m = json!({"author":"user","text":"> 배포할까요?\n\n배포해 주세요","nativeMedia":[{"name":"a.png"}],
@@ -285,8 +313,10 @@ async fn a_note_that_nobody_got_goes_out_again_as_plain_text() {
         assert_eq!(lab.send("message", wrong).unwrap_err(), INVALID);
     }
     let unknown = json!({"resend":{"messageId":"q"}});
+    assert!(lab.said(&unknown).is_null());
     assert_eq!(lab.send("message", unknown).unwrap_err(), STALE);
 
+    assert_eq!(lab.said(&resend), json!({"text":note}));
     lab.send("message", resend.clone()).unwrap();
     let (run, room) = (lab.run(), lab.room());
     assert_eq!(
