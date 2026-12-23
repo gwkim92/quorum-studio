@@ -352,6 +352,7 @@ export function createRemoteController(options) {
     }
 
     const devices = Array.isArray(state?.devices) ? state.devices : [];
+    $('remote-device-count').hidden = false;
     statusText($('remote-device-count'), String(devices.length));
     const revokeAllBtn = $('remote-revoke-all');
     if (revokeAllBtn) revokeAllBtn.hidden = devices.length === 0;
@@ -386,6 +387,7 @@ export function createRemoteController(options) {
       state = await api('/api/remote/status' + (params.size ? '?' + params : ''));
       render();
     } catch (error) {
+      if (!state) statusText($('remote-status-badge'), '확인하지 못함');
       statusText($('remote-error'), error.message || '원격 접속 상태를 불러오지 못했습니다.');
     } finally {
       setBusy(false);

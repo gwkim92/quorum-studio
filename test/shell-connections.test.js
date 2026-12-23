@@ -5,6 +5,7 @@ import test from 'node:test';
 import { renderBillingBox } from '../public/billing-ui.js';
 import { t as text } from '../public/i18n.js';
 import { createMcpController, serverProblem } from '../public/mcp-ui.js';
+import { createRemoteController } from '../public/remote-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -86,6 +87,36 @@ test('목록을 읽지 못했으면 등록한 MCP가 없다고 말하지 않는�
   await page.mcp.refreshMcp();
   assert.equal(page.$('mcp-server-empty').hidden, false);
   assert.equal(page.$('mcp-server-count').hidden, false);
+});
+
+test('원격 상태를 읽지 못했으면 연결된 기기가 없다고 말하지 않는다', async t => {
+  const doc = fakeDocument(), html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  globalThis.document = doc;
+  globalThis.window = {};
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const dialog = doc.element('dialog', { id: 'remote' });
+  doc.body.append(dialog);
+  // 처음 상태는 index.html이 정합니다.
+  const $ = id => {
+    if (!doc.getElementById(id)) {
+      const [tag = ''] = html.match(new RegExp('<\\w+ [^>]*id="' + id + '"[^>]*>')) || [];
+      dialog.append(doc.element('div', { id, hidden: / hidden[ >]/.test(tag) }));
+    }
+    return doc.getElementById(id);
+  };
+  let answer = () => { throw Error('Mac과 연결이 끊겼습니다.'); };
+  const { refreshRemote } = createRemoteController({
+    $, node: doc.node, button: doc.button, openModal() {}, togglePanel() {}, runDate: String, copyText() {}, getRoom: () => null,
+    statusText: (item, text) => { item.textContent = text; }, api: async () => answer(),
+  });
+  await refreshRemote();
+  assert.equal($('remote-error').textContent, 'Mac과 연결이 끊겼습니다.');
+  assert.deepEqual([$('remote-devices-empty').hidden, $('remote-device-count').hidden], [true, true]);
+  assert.equal($('remote-status-badge').textContent, '확인하지 못함');
+  answer = () => ({ enabled: false, devices: [] });
+  await refreshRemote();
+  assert.deepEqual([$('remote-devices-empty').hidden, $('remote-device-count').hidden], [false, false]);
+  assert.equal($('remote-status-badge').textContent, '꺼짐');
 });
 
 test('결제일 양식의 칸은 저마다 이름이 있고, 날짜 칸의 이름은 고른 방식을 따른다', t => {
