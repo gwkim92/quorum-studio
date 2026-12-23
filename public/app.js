@@ -177,6 +177,8 @@ function saveTestAnswer(workspace, allowed) {
   testAnswers.set(workspace, allowed);
   try { localStorage.setItem(testAnswersKey, JSON.stringify(Object.fromEntries(testAnswers))); } catch {}
 }
+// 새 세션 창에서 사용자가 그 칸을 직접 바꿨는지입니다. 폴더를 다르게 적어(/var와 /private/var) 답을 찾지 못한 칸은 답이 아닙니다.
+let testsChosen = false;
 const projectKeyForRoom = value => (value?.demo ? '__demo__' : (value?.workspace || '__general__'));
 const themeOrder = ['system', 'light', 'dark'];
 const draftKey = id => 'hablyu:draft:' + id;
@@ -1748,6 +1750,7 @@ function renderCreateCoordinatorHealth({ init = false } = {}) {
   if (init || form.dataset.workspace !== workspace) {
     form.dataset.workspace = workspace;
     form.elements.allowTests.checked = testAnswers.get(workspace) === true;
+    testsChosen = false;
   }
   if (init && links.length) {
     let checkedCount = 0;
@@ -6760,7 +6763,10 @@ $('create-form').elements.workspace.addEventListener('input', event => {
   renderCreateCoordinatorHealth();
 });
 $('create-form').elements.request.addEventListener('input', event => keepDraft('new', event.currentTarget.value));
-$('create-form').elements.allowTests.addEventListener('change', () => renderCreateCoordinatorHealth());
+$('create-form').elements.allowTests.addEventListener('change', () => {
+  testsChosen = true;
+  renderCreateCoordinatorHealth();
+});
 $('create-form').elements.coordinator.addEventListener('change', () => renderCreateCoordinatorHealth());
 $('create-participants')?.addEventListener('change', event => {
   const target = event.target;
@@ -6869,8 +6875,7 @@ $('create-form').onsubmit = async event => {
     await resolveSessionFolder(payload);
     const created = await api('/api/rooms', payload);
     listNewSession(created);
-    const chosen = form.elements.allowTests.checked;
-    if (created.workspace && chosen !== (testAnswers.get(created.workspace) === true)) saveTestAnswer(created.workspace, chosen);
+    if (created.workspace && testsChosen) saveTestAnswer(created.workspace, form.elements.allowTests.checked);
     const allowed = await askTests(created);
     let problem = '';
     if (allowed) await allowTests(created).catch(error => { problem = '테스트·빌드 실행을 허용하지 못했습니다. ' + error.message; });

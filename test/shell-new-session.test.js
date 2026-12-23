@@ -137,6 +137,59 @@ test('테스트 실행은 찾은 명령을 보여 주고 프로젝트마다 한 
   assert.match(body(app, 'async function allowTests('), /allowTestShell: true, nativeConfirmAccess: created\.id, workspace: created\.workspace/);
 });
 
+// 새 세션 창을 열어 폴더를 적고 시작한 뒤, 그 프로젝트에 남은 답과 새 세션에 허용한 것을 돌려준다.
+async function startWith({ stored = {}, typed, saved = typed, choose }) {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const formBox = doc.element('form', { id: 'create-form' });
+  formBox.append(...['workspace', 'request', 'allowTests'].map(name => doc.element('input', { name })), doc.element('select', { name: 'coordinator' }), doc.element('button', { type: 'submit' }));
+  doc.body.append(formBox, ...['create-tests', 'create-test-command', 'create-tests-allow', 'create-tests-skip', 'create-error', 'create-connection-action', 'create-connection-status', 'create-options-summary']
+    .map(id => doc.element('button', { id })), doc.element('dialog', { id: 'create-dialog' }));
+  const scope = {
+    $: doc.getElementById, document: doc, testAnswers: new Map(Object.entries(stored)), testsChosen: false, agentIds: [], links: [], byId: () => undefined, people: { '': { name: '클로' } }, studioPage: false,
+    statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed }), resolveSessionFolder: async () => {}, listNewSession() {},
+    api: async () => ({ id: 'n', workspace: saved, nativeEditable: true }), findTestCommand: async () => 'npm test', allowed: [], allowTests: async created => { scope.allowed.push(created.workspace); }, startSession: async () => {},
+  };
+  scope.saveTestAnswer = runPart(body(app, 'function saveTestAnswer(') + '\n}', { ...scope, localStorage: { setItem() {} } });
+  scope.renderCreateCoordinatorHealth = runPart(body(app, 'function renderCreateCoordinatorHealth(') + '\n}', scope);
+  scope.askTests = runPart(body(app, 'async function askTests(') + '\n}', scope);
+  const fields = formBox.elements;
+  runPart(body(app, "$('create-form').elements.allowTests.addEventListener('change'", '\n});') + '\n})', scope);
+  fields.workspace.value = typed;
+  scope.renderCreateCoordinatorHealth();
+  if (choose !== undefined) { fields.allowTests.checked = choose; fields.allowTests.dispatch('change'); }
+  const submit = runPart(body(app, "$('create-form').onsubmit = ", '\n};').replace("$('create-form').onsubmit = ", '(') + '\n})', scope);
+  const done = submit({ preventDefault() {}, currentTarget: formBox });
+  await new Promise(resolve => setImmediate(resolve));
+  const asked = doc.getElementById('create-tests').hidden === false && Boolean(doc.getElementById('create-tests-allow').onclick);
+  return { scope, doc, done, asked, answers: Object.fromEntries(scope.testAnswers) };
+}
+
+test('테스트 허용은 사용자가 답을 바꿀 때만 바뀐다: 폴더를 다르게 적어도 이미 받은 답이 남는다', async t => {
+  t.after(() => { delete globalThis.document; });
+  const other = await startWith({ stored: { '/private/work/shop': true }, typed: '/work/shop', saved: '/private/work/shop' });
+  await other.done;
+  assert.deepEqual([other.asked, other.answers, other.scope.allowed], [false, { '/private/work/shop': true }, ['/private/work/shop']]);
+  const off = await startWith({ stored: { '/work/shop': true }, typed: '/work/shop', choose: false });
+  await off.done;
+  assert.deepEqual([off.asked, off.answers, off.scope.allowed], [false, { '/work/shop': false }, []], '창에서 끄면 그 답이 남는다');
+  const on = await startWith({ stored: { '/private/work/shop': false }, typed: '/work/shop', saved: '/private/work/shop', choose: true });
+  await on.done;
+  assert.deepEqual([on.asked, on.answers, on.scope.allowed], [false, { '/private/work/shop': true }, ['/private/work/shop']]);
+});
+
+test('테스트를 허용할지 묻는 창을 닫으면 아무것도 허용하지 않고 답으로도 남기지 않는다', async t => {
+  t.after(() => { delete globalThis.document; });
+  for (const [act, answers, allowed] of [['close', {}, []], ['create-tests-skip', { '/work/shop': false }, []], ['create-tests-allow', { '/work/shop': true }, ['/work/shop']]]) {
+    const { scope, doc, done, asked } = await startWith({ typed: '/work/shop' });
+    assert.equal(asked, true, act);
+    if (act === 'close') doc.getElementById('create-dialog').dispatch('close');
+    else doc.getElementById(act).onclick();
+    await done;
+    assert.deepEqual([Object.fromEntries(scope.testAnswers), scope.allowed], [answers, allowed], act);
+  }
+});
+
 test('세션이 하나도 없으면 첫 화면에 폴더 열기와 에이전트 상태를 보이고 입력창이 동작한다', () => {
   assert.match(html, /id="welcome"[\s\S]*?id="welcome-open"[^>]*class="primary"|id="welcome"[\s\S]*?class="primary"[^>]*id="welcome-open"/);
   const render = body(app, 'function render(force = false)');
