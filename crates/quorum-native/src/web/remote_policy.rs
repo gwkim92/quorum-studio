@@ -100,7 +100,7 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             ),
             "diff" => (
                 "파일의 변경 전후 내용을 원격 기기로 보냅니다.",
-                &["path", "worktree"],
+                &["path", "worktree", "runId"],
             ),
             "symbols" => (
                 "소스 코드를 검색해 일치하는 줄을 원격 기기로 보냅니다.",
@@ -177,7 +177,7 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
         ),
         "restore-file" if crate::source::allowed(body["path"].as_str()?) => (
             "파일 하나를 에이전트가 바꾸기 전 내용으로 되돌립니다. 지금 내용은 이 Mac에 따로 보관합니다.",
-            &["path", "worktree"],
+            &["path", "worktree", "runId"],
         ),
         "worktree-merge" => (
             "작업 사본의 변경 사항을 현재 프로젝트에 병합합니다.",
@@ -314,6 +314,11 @@ mod tests {
             "/api/remote/enable",
             "/api/storage/export",
             "/api/storage/backups/private",
+            "/api/storage/sessions",
+            "/api/storage/sessions/restore",
+            "/api/storage/copies/remove",
+            "/api/projects/list",
+            "/api/projects/relocate",
             "/api/accounts",
             "/api/local-auth/status",
             "/api/preferences/notify",
@@ -347,6 +352,10 @@ mod tests {
             "automations",
             "project-mcp",
             "worktree-remove",
+            "worktree-keep",
+            "worktree-discard",
+            "worktree-remerge",
+            "rollback",
         ] {
             assert_eq!(post(action, json!({"confirmed":true})), None);
         }
@@ -381,6 +390,8 @@ mod tests {
             panic!()
         };
         assert!(prompt.contains("src/main.rs") && prompt.contains("21") && prompt.contains(file));
+        let diff = get("/api/rooms/r/diff", "path=src%2Fmain.rs&runId=run-1");
+        assert!(matches!(diff, Some(Access::Once(prompt)) if prompt.contains("run-1")));
         for query in [
             "path=.env",
             "path=..%2Fhidden",
@@ -400,7 +411,10 @@ mod tests {
                 json!({"text":"hello \"quoted\"\nsecond line","mode":"work","computerUse":false}),
             ),
             ("git-commit", json!({"message":"test"})),
-            ("restore-file", json!({"path":"src/main.rs"})),
+            (
+                "restore-file",
+                json!({"path":"src/main.rs","runId":"run-1"}),
+            ),
             ("memory", json!({"content":"memo"})),
         ] {
             let Some(Access::Once(prompt)) = post(action, body.clone()) else {
