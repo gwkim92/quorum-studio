@@ -19,8 +19,8 @@ async function provider() {
   const prompt = fs.readFileSync(0,'utf8');
   const done = structured_output => emit({type:'result',structured_output});
   if (schema.action?.enum.includes('decline')) return done({action:'decline',github:'none'});
-  const kind = schema.action ? 'decide' : schema.verdict ? 'review' : schema.status ? 'write' :
-    schema.write ? 'steer' : 'answer';
+  const kind = schema.action ? 'decide' : schema.verdict ? 'review' : schema.write ? 'steer' :
+    !schema.status ? 'answer' : flag('--tools') ? 'write' : 'result';
   const file = name => __dirname+'/'+name;
   fs.appendFileSync(file('calls'),JSON.stringify({kind,prompt})+'\n');
   const nth = fs.readFileSync(file('calls'),'utf8').trim().split('\n')
@@ -34,7 +34,8 @@ async function provider() {
     tasks:[{agent:'claude',stepId:'edit',title:'수정',instruction:'요청한 부분을 수정하세요.',phase:'implement',
       scope:'workspace',dependsOn:[],computerUse:false}],
     requirements:[{id:'R1',source:'S1',criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false}],...reply});
-  if (kind === 'write') return done({message:'수정했습니다.',status:'done',reason:'none',need:'',...reply});
+  if (kind === 'write' || kind === 'result')
+    return done({message:'수정했습니다.',status:'done',reason:'none',need:'',...reply});
   if (kind === 'steer') return done({write:true,message:'추가로 반영하겠습니다.',...reply});
   if (kind === 'answer') return emit({type:'result',result:'답변입니다.',structured_output:{message:'답변입니다.'}});
   const {requiredCheckIds} = JSON.parse(prompt.split('\n').find(line => line.includes('"requiredCheckIds"')));
@@ -130,4 +131,73 @@ test('a note is refused instead of being dropped when nobody could carry it out'
   const room = await s.ended(runId);
   assert.deepEqual(room.messages.filter(m => m.steering).map(m => [m.text,m.steeringState]),
     [['첫째','delivered'],['둘째','delivered']]);
+});
+
+const actions = run => run.outcome.actions.map(action => action.id);
+const step = (stepId,rest = {}) => ({agent:'claude',stepId,title:stepId,instruction:stepId+' 부분을 수정하세요.',
+  phase:'implement',scope:'workspace',dependsOn:[],computerUse:false,...rest});
+
+test('an edit that could not be tested is reviewed and offers the missing permission',async t => {
+  const s = await studio(t,{
+    write:[{edit:'cart.js',status:'blocked',reason:'permission',need:'testShell'}],
+    review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}],
+  });
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const {run,tasks} = await s.ended(runId);
+  assert.deepEqual(s.kinds(),['decide','write','review']);
+  assert.deepEqual([run.outcome.state,run.outcome.cause],['unverified','permission_tests']);
+  assert.equal(actions(run)[0],'allow_tests_retry');
+  assert.equal(tasks[0].status,'done');
+});
+
+test('a step that waits for the user does not hold up independent work',async t => {
+  const s = await studio(t,{
+    decide:[{tasks:[step('key'),step('sum')],
+      requirements:[{id:'R1',source:'S1',criterion:'둘 다 반영되었다.',stepIds:['key','sum'],browser:false}]}],
+    write:[{message:'API 키가 필요합니다.',status:'blocked',reason:'external',need:'userAction'},
+      {edit:'cart.js'}],
+  });
+  const {runId} = await s.post('message',{mode:'auto',text:'결제 키와 합계를 고쳐줘'});
+  const held = await s.ended(runId);
+  assert.deepEqual(s.kinds(),['decide','write','write']);
+  assert.deepEqual(held.tasks.map(task => task.status),['blocked','done']);
+  assert.deepEqual([held.run.outcome.state,held.run.outcome.cause],['blocked','user_action']);
+  // Going on repeats only the step that waited, and then reviews both.
+  const next = await s.post('run-action',{runId,action:'resume'});
+  const {run} = await s.ended(next.runId);
+  assert.deepEqual(s.kinds().slice(3),['write','review']);
+  assert.match(s.prompts('write')[2],/key 부분을 수정하세요/u);
+  assert.equal(run.outcome.state,'done');
+});
+
+test('half done work in shared files holds up the other steps',async t => {
+  const s = await studio(t,{
+    decide:[{tasks:[step('key'),step('sum')],
+      requirements:[{id:'R1',source:'S1',criterion:'둘 다 반영되었다.',stepIds:['key','sum'],browser:false}]}],
+    write:[{edit:'cart.js',message:'API 키가 필요합니다.',status:'blocked',reason:'external',need:'userAction'}],
+  });
+  const {runId} = await s.post('message',{mode:'auto',text:'결제 키와 합계를 고쳐줘'});
+  await s.ended(runId);
+  assert.deepEqual(s.kinds(),['decide','write']);
+});
+
+test('an answer without a result is asked once and then decided by the files',async t => {
+  const silent = {status:null};
+  const s = await studio(t,{write:[{edit:'cart.js',...silent},{edit:'cart.js',...silent},silent],
+    result:[{},silent]});
+  const first = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const asked = await s.ended(first.runId);
+  assert.deepEqual(s.kinds(),['decide','write','result','review']);
+  assert.equal(asked.run.outcome.state,'done');
+  // The question sees the answer and nothing of the project or the request.
+  assert.match(s.prompts('result')[0],/"answer":"[^\n]*수정했습니다\./u);
+  assert.doesNotMatch(s.prompts('result')[0],/합계를 고쳐줘|cart/u);
+  const second = await s.post('message',{mode:'auto',text:'한 번 더 고쳐줘'});
+  const decided = await s.ended(second.runId);
+  assert.deepEqual(s.kinds().slice(4),['decide','write','result','review']);
+  assert.equal(decided.run.outcome.state,'done');
+  const third = await s.post('message',{mode:'auto',text:'또 고쳐줘'});
+  const nothing = await s.ended(third.runId);
+  assert.deepEqual(s.kinds().slice(8),['decide','write','result']);
+  assert.deepEqual([nothing.run.outcome.state,nothing.run.outcome.code],['failed','TASK_UNVERIFIED']);
 });

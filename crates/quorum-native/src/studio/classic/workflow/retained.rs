@@ -138,6 +138,7 @@ pub(super) fn reset_step(step: &mut Value) -> Result<()> {
         "error",
         "waitingFor",
         "resultStatus",
+        "untested",
         "incomplete",
         "trace",
         "health",

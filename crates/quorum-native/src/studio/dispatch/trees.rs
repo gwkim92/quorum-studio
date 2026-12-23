@@ -70,7 +70,7 @@ impl Checkouts {
     }
 }
 
-fn pending(step: &Value) -> bool {
+pub(super) fn pending(step: &Value) -> bool {
     step["parallelTree"].is_object() && step["parallelTree"]["integrated"] != true
 }
 

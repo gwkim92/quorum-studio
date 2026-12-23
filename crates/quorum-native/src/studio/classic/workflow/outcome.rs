@@ -371,6 +371,21 @@ fn unproven(room: &Value, n: &Value) -> Verdict {
     verdict
 }
 
+/// The host saw a command of this review run.
+fn executed(step: &Value) -> bool {
+    ["executed", "reused"]
+        .iter()
+        .any(|key| step["reviewStats"][*key].as_u64().unwrap_or_default() > 0)
+}
+
+// The writer could not run the tests, and nobody did it afterwards either.
+fn untested(n: &Value) -> bool {
+    let steps = rows(&n["steps"]);
+    steps.iter().any(|s| s["untested"] == true)
+        && !steps.iter().any(executed)
+        && verification_status(&n["verification"]) != Some("passed")
+}
+
 fn reviewed(room: &Value, n: &Value) -> Verdict {
     let step = review_step(n);
     let code = step["error"].as_str().unwrap_or_else(|| code(n));
@@ -385,9 +400,7 @@ fn reviewed(room: &Value, n: &Value) -> Verdict {
             ..failure("unverified", step, code)
         };
     }
-    let ran = ["executed", "reused"]
-        .iter()
-        .any(|key| step["reviewStats"][*key].as_u64().unwrap_or_default() > 0);
+    let ran = executed(step);
     // The host asked for evidence of this claim twice and did not get it.
     let unsupported = |c: &Value| {
         step["reviewStop"] == "evidence"
@@ -483,10 +496,14 @@ fn missing_proof(room: &Value, n: &Value, step: &Value, missing: &[&Value], ran:
         },
         _ => "report_incomplete",
     };
+    let closed = rows(&n["steps"]).iter().any(|s| s["closedByUser"] == true);
     Verdict {
-        detail: (cause == "user_action")
-            .then(|| line(failures::details("REVIEW_BLOCKED", step).1, DETAIL))
-            .flatten(),
+        detail: if cause == "user_action" {
+            line(failures::details("REVIEW_BLOCKED", step).1, DETAIL)
+        } else {
+            (closed && step["status"] == "waiting")
+                .then(|| "직접 완료로 닫은 단계가 있어 아직 검토하지 않았습니다.".into())
+        },
         ..Verdict::new("unverified", Some(cause))
     }
 }
@@ -734,9 +751,16 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         "needs_fix" | "merge_pending" => out["status"] = json!("blocked"),
         _ => {}
     }
-    if verdict.state == "done" && reviewer::alone(n) && enabled(room).len() > 1 {
-        let note = "작업한 에이전트가 직접 검토했습니다.";
-        verdict.notes.insert(0, note.into());
+    if verdict.state == "done" {
+        if reviewer::alone(n) && enabled(room).len() > 1 {
+            let note = "작업한 에이전트가 직접 검토했습니다.";
+            verdict.notes.insert(0, note.into());
+        }
+        if untested(n) {
+            verdict
+                .notes
+                .insert(0, "테스트는 실행하지 못했습니다.".into());
+        }
     }
     let unread = rows(&n["steeringQueue"]).len();
     if unread > 0 {

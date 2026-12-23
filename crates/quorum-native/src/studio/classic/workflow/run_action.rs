@@ -284,14 +284,18 @@ fn exhausted(room: &Value, agent: &str) -> bool {
     room["limitedAgents"][agent].is_object()
 }
 
-// Prefer somebody who has no part in the work yet. Then the review of the
-// result stays independent.
+// Prefer somebody who can answer and has no part in the work yet. Then the
+// review of the result stays independent.
 fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
     let mut list: Vec<_> = enabled(room)
         .into_iter()
         .filter(|a| *from != a.as_str() && !exhausted(room, a))
         .collect();
-    list.sort_by_key(|a| rows(&n["steps"]).iter().any(|s| s["agent"] == a.as_str()));
+    list.sort_by_key(|a| {
+        let absent = rows(&n["absentAgents"]).iter().any(|v| v == a.as_str());
+        let involved = rows(&n["steps"]).iter().any(|s| s["agent"] == a.as_str());
+        (absent, involved)
+    });
     list
 }
 

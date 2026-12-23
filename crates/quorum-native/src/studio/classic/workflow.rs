@@ -22,12 +22,14 @@ pub(in crate::studio) use checks::ProofView;
 pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
 mod delivery;
+mod edit_result;
 mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{
     confirmation as direct_confirmation, confirmation_schema, executor as direct_executor,
     proposal as direct_proposal,
 };
+pub(crate) use edit_result::{question as result_question, unclear as unclear_result, with_result};
 pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
@@ -67,7 +69,7 @@ pub(crate) use checks::{
 pub(crate) use checks::{review_decision, review_outcome};
 pub(crate) use reply::{
     RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
-    task_result, valid_outcome,
+    schema as result_schema, task_result, valid_outcome,
 };
 use reviewer::{ensure_independent_reviewer, select_reviewer};
 
@@ -666,6 +668,7 @@ fn resolve_task(r: &mut Value, body: &Value) -> Result<()> {
     for k in ["blockedReason", "blockedNeed", "waitingFor"] {
         t.as_object_mut().ok_or("INVALID_STORE")?.shift_remove(k);
     }
+    edit_result::close_step(&mut r["nativeRun"], &body["taskId"]);
     if r["nativeRun"]["classic"] == true
         && r["nativeRun"]["status"] == "failed"
         && rows(&r["nativeRun"]["steps"])
@@ -3294,6 +3297,7 @@ pub(crate) fn demo(n: &Value, st: &Value) -> Result<agent::Answer> {
 
 pub(crate) fn record_output(room: &mut Value, index: usize, mut row: Value) -> Result<()> {
     reply::interpret(room, index, &mut row)?;
+    edit_result::keep_edit(&mut room["nativeRun"], index, &mut row);
     let n = &room["nativeRun"];
     row["nativeBatch"] = n["batch"].clone();
     if n["classic"] == true {

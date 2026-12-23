@@ -2,6 +2,7 @@
 //! have finished. Each transition reloads the latest store so concurrent
 //! rooms and incoming mail cannot overwrite one another.
 mod access;
+mod ask_result;
 mod baseline;
 mod completion;
 mod conflict;
@@ -679,6 +680,29 @@ fn wave(run: &Value) -> Result<Vec<usize>> {
             return Err("REVIEW_BLOCKED");
         }
     }
+    // A writer that waits for the user holds back what builds on it, and
+    // everything else too if it left something half done in shared files.
+    let mut held = steps
+        .iter()
+        .filter(|s| s["status"] == "failed" && s["error"] == "TASK_BLOCKED")
+        .peekable();
+    if held.peek().is_some() {
+        ready.retain(|&i| {
+            let step = &steps[i];
+            step["status"] == "waiting"
+                && (step["role"] == "work" || approved_read(step) && !final_check(i))
+        });
+        if ready.is_empty()
+            || run["classic"] != true
+            || run["computerUse"] == true
+            || run["remote"] == true
+            || !run["mcp"].is_null()
+            || steps.iter().any(trees::pending)
+            || held.any(|s| s["changed"] != false)
+        {
+            return Err("TASK_BLOCKED");
+        }
+    }
     if let Some(writers) = trees::writers(run, &ready) {
         return Ok(writers);
     }
@@ -1136,11 +1160,14 @@ async fn run_waves(
                 Err(error) => (error.id(), "STEP_FAILED"),
             };
             // A blocked sibling must not hide a concurrent execution failure.
-            // Each task still owns its own error and retry notice.
-            let deferred = reason == "REVIEW_BLOCKED"
-                && run["classic"] == true
+            // Each task still owns its own error and retry notice. The next
+            // wave decides whether anything can go on without a held step.
+            let deferred = run["classic"] == true
                 && run["automatic"] == true
-                && role == "review";
+                && matches!(
+                    (reason, role),
+                    ("REVIEW_BLOCKED", "review") | ("TASK_BLOCKED", "work")
+                );
             if !deferred && (failure.is_none() || failure == Some("TASK_BLOCKED")) {
                 failure = Some(reason);
             }
@@ -1292,6 +1319,18 @@ struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
+    // Remember whether this step left an edit behind, also in an earlier
+    // attempt. Without an entry the host could not tell.
+    fn note_edit(&self, edited: Option<bool>) -> Result<()> {
+        update(self.shared, self.id, |room| {
+            let step = &mut room["nativeRun"]["steps"][self.index];
+            if step["changed"] != true {
+                step["changed"] = json!(edited);
+            }
+            Ok(())
+        })
+    }
+
     async fn finish_snapshot(
         &self,
         before: Option<Result<undo::Snapshot>>,
@@ -1310,6 +1349,10 @@ impl Attempt<'_> {
             return Ok(!write);
         };
         let snapshot = undo::finish(before, project, store).await;
+        if let Ok((record, unchanged)) = &snapshot {
+            let files = record["changes"].as_array().is_some_and(|a| !a.is_empty());
+            self.note_edit((files || *unchanged).then_some(files))?;
+        }
         let (unchanged, expired) = update(shared, id, |room| {
             let mut unchanged = false;
             let mut expired = Vec::new();
@@ -1482,6 +1525,13 @@ async fn execute_attempt(
     } else {
         None
     };
+    // The undo record also shows whether this step edited something. A copy
+    // or a folder without Git has none, so compare the files themselves.
+    let stamp = if write && !matches!(before, Some(Ok(_))) {
+        undo::verification_stamp(project).await.ok()
+    } else {
+        None
+    };
     if *rx.borrow() {
         return Err("STOPPED");
     }
@@ -1566,6 +1616,10 @@ async fn execute_attempt(
         .resolve_conflict(fallback, &result, &reports, &history, before.as_ref())
         .await;
     let unchanged = attempt.finish_snapshot(before, &store).await?;
+    if let Some(stamp) = stamp {
+        let now = undo::verification_stamp(project).await.ok();
+        attempt.note_edit(now.map(|now| now != stamp))?;
+    }
     let answer = attempt
         .check_result(&retry, &watch, result, unchanged, latest, elapsed)
         .await?;
@@ -1800,6 +1854,39 @@ fn repair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_writer_stops_only_what_builds_on_it_or_shares_its_half_done_files() {
+        let mut run = json!({"classic":true,"automatic":true,"write":true,"requiresEdit":true,"steps":[
+          {"stepId":"key","role":"work","write":true,"agent":"codex","status":"failed",
+            "error":"TASK_BLOCKED","changed":false,"dependsOn":[]},
+          {"stepId":"after","role":"work","write":true,"agent":"codex","status":"waiting","dependsOn":["key"]},
+          {"stepId":"other","role":"work","write":true,"agent":"claude","status":"waiting","dependsOn":[]},
+          {"stepId":"final","role":"review","write":false,"agent":"anti","status":"waiting","dependsOn":["other"]}]});
+        assert_eq!(wave(&run).unwrap(), [2]);
+        for (key, value) in [
+            ("remote", json!(true)),
+            ("computerUse", json!(true)),
+            ("mcp", json!("tool")),
+        ] {
+            let mut restricted = run.clone();
+            restricted[key] = value;
+            assert_eq!(wave(&restricted), Err("TASK_BLOCKED"), "{key}");
+        }
+        for changed in [json!(true), Value::Null] {
+            let mut shared = run.clone();
+            shared["steps"][0]["changed"] = changed;
+            assert_eq!(wave(&shared), Err("TASK_BLOCKED"));
+        }
+        // Results in separate copies are not joined yet.
+        let mut copies = run.clone();
+        copies["steps"][0]["parallelTree"] = json!({"id":"copy"});
+        assert_eq!(wave(&copies), Err("TASK_BLOCKED"));
+        run["steps"][2]["status"] = json!("done");
+        assert_eq!(wave(&run), Err("TASK_BLOCKED"), "the last check waits too");
+        run["steps"][0]["status"] = json!("waiting");
+        assert_eq!(wave(&run).unwrap(), [0], "a new attempt starts with it");
+    }
 
     fn editing_run() -> Value {
         json!({"id":"current","batch":"b","classic":true,"write":true,"automatic":true,"requiresEdit":true,

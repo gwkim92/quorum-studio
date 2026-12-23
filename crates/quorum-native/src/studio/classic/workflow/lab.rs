@@ -63,7 +63,7 @@ impl Lab {
 
     /// The driver of a started run never gets a turn on this thread. End it
     /// before a CLI starts and return what was admitted.
-    fn send(&self, action: &str, body: Value) -> Result<Value> {
+    pub(super) fn send(&self, action: &str, body: Value) -> Result<Value> {
         let entries = self.projects.entries().unwrap();
         let call = Call {
             owner: "local",

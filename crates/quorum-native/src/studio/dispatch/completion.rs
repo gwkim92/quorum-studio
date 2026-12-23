@@ -142,6 +142,7 @@ impl Attempt<'_> {
         if result.trim().is_empty() {
             return Err("INVALID_RESPONSE");
         }
+        let result = self.with_clear_result(result).await?;
         let direct = self
             .allow_answer()
             .then(|| coordinator::direct_answer(&result))

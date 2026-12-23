@@ -602,6 +602,8 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
     }
 }
 
+pub(super) const RESULT_FORMAT: &str = "\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.";
+
 pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if st["role"] == "steer" {
         base.push_str(r#"
@@ -631,8 +633,8 @@ pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {
     if st["write"] == true {
         requirements::prompt(n, st, base);
         base.push_str("\n막힌 방법과 요청 자체를 구분하세요. 기존 작업과 성공한 검사를 보존하고 실제로 남은 목표, 제한 조건, 현재 도구와 작업 지침을 대조하세요. 한 경로가 다른 변경과 충돌하면 같은 범위에서 목표를 달성할 다른 경로를 확인하세요. 안전하고 검증 가능한 방법이 있으면 직접 적용하고 결과를 확인하세요. 이미 실행했거나 결과가 불명확한 작업은 다시 실행하지 마세요. 거절된 작업을 다른 방법으로 우회하지 마세요. 해결할 수 없을 때만 충돌 근거, 살펴본 대안과 그 한계, 완료한 부분, 남은 최소 조치를 보고하세요. 사용자만 결정할 수 있는 사항이 있을 때만 need=userAction으로 두세요.");
-        base.push_str("\n구조화 출력 형식이 있으면 message, status, reason, need 필드로 보고하세요. 완료 시 status는 done, reason은 none, need는 빈 문자열입니다. 구조화 출력이 없는 경우에만 다음 꼬리표를 쓰세요.");
-        base.push_str("\n마지막 줄에 완료 시 HABLYU_RESULT done, 보류 시 HABLYU_RESULT blocked 뒤에 permission, external, tool, conflict, other 중 한 가지 이유를 쓰세요. 필요한 권한은 그 뒤에 testShell, fullAccess, computerUse, userAction 중 하나로 표시하세요.");
+        base.push_str(RESULT_FORMAT);
+        base.push_str("\n수정을 마쳤지만 테스트만 실행하지 못했다면 보류가 아니라 완료로 보고하고, 실행하지 못한 검사를 답에 적으세요. 이어지는 검토가 그 결과를 확인합니다.");
     }
 }
 
@@ -810,7 +812,7 @@ pub(crate) fn review_schema(n: &Value, st: &Value) -> Option<Value> {
     Some(ReviewSpec::new(n, st).schema())
 }
 
-pub(super) fn schema(n: &Value, st: &Value) -> Option<Value> {
+pub(crate) fn schema(n: &Value, st: &Value) -> Option<Value> {
     if n["demo"] == true || n["remote"] == true || n["computerUse"] == true || st["agent"] == "anti"
     {
         return None;
