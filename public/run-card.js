@@ -340,7 +340,8 @@ export function createRunCards({ node, button, act }) {
     // 묻는 동안 카드가 새로 그려지면 초점은 이 질문을 연 버튼으로 갑니다.
     for (const item of [...choices, cancel]) item.dataset.action = action.id;
     row.replaceChildren(node('span', 'run-card-ask', text), ...choices, cancel);
-    choices[0]?.focus();
+    // 버릴지 물을 때는 취소에서 시작합니다. Enter를 길게 눌러도 질문을 읽기 전에 버리지 않습니다.
+    (action.confirm ? cancel : choices[0]).focus();
   }
 
   function closeAsk(model, action, row) {

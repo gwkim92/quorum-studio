@@ -364,9 +364,15 @@ test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에�
   await press(card(), 'discard_copy');
   assert.equal(calls.length, 0);
   assert.match(card().querySelector('.run-card-ask').textContent, /파일로 저장한 뒤/u);
+  // Enter를 길게 누르면 누름이 이어진다. 질문을 읽기 전에 버리지 않게 초점은 취소에 둔다.
+  assert.equal(document.activeElement.textContent, '취소');
+  await document.activeElement.click();
+  assert.deepEqual([calls.length, card().querySelector('.run-card-ask')], [0, null]);
+  await press(card(), 'discard_copy');
   await card().querySelector('.run-card-actions .danger').click();
   assert.deepEqual(calls, [['discard_copy', undefined]]);
   await press(card(), 'switch_agent');
+  assert.equal(document.activeElement.textContent, '코덱', '고르기만 하는 질문은 첫 후보에서 시작한다');
   await card().querySelectorAll('.run-card-actions button').find(item => item.textContent === '안티').click();
   assert.deepEqual(calls.at(-1), ['switch_agent', 'anti']);
   assert.equal(withRo('코덱'), '코덱으로');
