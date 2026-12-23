@@ -44,12 +44,11 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
         return Ok(());
     };
     let stopped = matches!(reason, "STOPPED" | "INTERRUPTED");
-    let (kind, hint) = workflow::failure_details(reason);
+    let (kind, cause, hint) = workflow::explain(room, n, st, reason);
     let mut msg = message(agent, &format!("{text}\n\n{hint}"));
     msg["error"] = json!(!stopped);
     msg["interrupted"] = json!(stopped);
-    msg["failure"] = json!({"kind":kind,"retryable":true,"code":reason,
-        "cause":workflow::failure_cause(reason)});
+    msg["failure"] = json!({"kind":kind,"retryable":true,"code":reason,"cause":cause});
     msg["runId"] = n["id"].clone();
     msg["stepId"] = st["stepId"].clone();
     if n["remote"] != true {
@@ -83,6 +82,18 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
     Ok(())
 }
 
+// A step without an error of its own ended for the reason of its run.
+fn reason(n: &Value, step: &Value) -> String {
+    let own = step["error"]
+        .as_str()
+        .filter(|_| step["status"] == "failed");
+    let run = || {
+        let code = n["error"].as_str();
+        code.filter(|code| n["status"] == "failed" || *code == "STOPPED")
+    };
+    own.or_else(run).unwrap_or("INTERRUPTED").to_owned()
+}
+
 pub(in crate::studio) fn recover_partials(room: &mut Value) -> Result<()> {
     if !room["nativeTurnPartials"].is_object() {
         return Ok(());
@@ -90,12 +101,8 @@ pub(in crate::studio) fn recover_partials(room: &mut Value) -> Result<()> {
     let count = room["nativeRun"]["steps"].as_array().map_or(0, Vec::len);
     for index in 0..count {
         if room["nativeTurnPartials"][index.to_string()].is_object() {
-            let step = &room["nativeRun"]["steps"][index];
-            let reason = step["error"]
-                .as_str()
-                .filter(|_| step["status"] == "failed")
-                .unwrap_or("INTERRUPTED")
-                .to_owned();
+            let n = &room["nativeRun"];
+            let reason = reason(n, &n["steps"][index]);
             save(room, index, &reason)?;
         }
     }
@@ -161,6 +168,26 @@ mod tests {
         assert_eq!(r["messages"][0]["error"], true);
         assert_eq!(r["messages"][1]["failure"]["kind"], "stopped");
         assert_eq!(r["messages"][1]["interrupted"], true);
+    }
+
+    #[test]
+    fn a_step_that_failed_with_its_run_names_the_reason_of_the_run() {
+        for (error, status, code) in [
+            ("PERMISSION_REQUIRED", "failed", "PERMISSION_REQUIRED"),
+            ("STOPPED", "stopped", "STOPPED"),
+            ("RESTORED", "stopped", "INTERRUPTED"),
+        ] {
+            let mut r = room();
+            r["nativeRun"]["classic"] = json!(true);
+            r["nativeRun"]["status"] = json!(status);
+            r["nativeRun"]["error"] = json!(error);
+            r["nativeRun"]["steps"][0]["status"] = json!(status);
+            checkpoint(&mut r, 0, "일부 응답");
+            recover_partials(&mut r).unwrap();
+            let msg = &r["messages"][0];
+            assert_eq!(msg["failure"]["code"], code);
+            assert_eq!(msg["interrupted"], status == "stopped", "{error}");
+        }
     }
 
     #[test]

@@ -292,6 +292,23 @@ fn unfinished_work_is_a_failure_or_a_hold_and_never_done() {
 }
 
 #[test]
+fn a_review_that_lost_its_permission_is_told_as_finished_work() {
+    let mut room = reviewed_room(not_run());
+    room["nativeRun"]["error"] = json!("PERMISSION_REQUIRED");
+    room["nativeRun"]["steps"][1]["error"] = Value::Null;
+    super::super::sync(&mut room).unwrap();
+    let notice = rows(&room["messages"]).last().unwrap();
+    assert_eq!(notice["failure"]["code"], "PERMISSION_REQUIRED");
+    assert_eq!(notice["failure"]["cause"], "permission_tests");
+    assert!(
+        notice["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("작업은 마쳤지만")
+    );
+}
+
+#[test]
 fn a_permission_that_went_missing_is_named() {
     let mut room = reviewed_room(not_run());
     room["nativeRun"]["steps"][0]["status"] = json!("failed");

@@ -45,7 +45,6 @@ mod inspection;
 #[cfg(test)]
 mod lab;
 mod outcome;
-pub(crate) use outcome::cause as failure_cause;
 #[cfg(test)]
 mod parallel_failure_tests;
 #[cfg(test)]
@@ -2440,6 +2439,20 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// How a step ended, for its message: the kind of failure, its cause and what
+/// the user reads.
+pub(crate) fn explain(
+    room: &Value,
+    n: &Value,
+    st: &Value,
+    code: &str,
+) -> (&'static str, &'static str, &'static str) {
+    let cause = outcome::step_cause(room, n, code);
+    let (kind, hint) = failures::details(code, st);
+    let text = failures::review_result(code, cause).unwrap_or(hint);
+    (kind, cause, text)
+}
+
 // A partial reply already reports its own failure. A different step or the
 // previous assignee before a handoff cannot stand in for this attempt.
 fn duplicate_error(r: &Value, n: &Value, st: &Value, author: &str) -> bool {
@@ -2590,12 +2603,8 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .filter(|_| st["status"] == "failed")
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
-            let cause = outcome::step_cause(r, &n, error);
-            let (kind, hint) = failures::details(error, st);
-            let mut row = message(
-                author,
-                failures::review_result(error, cause).unwrap_or(hint),
-            );
+            let (kind, cause, text) = explain(r, &n, st, error);
+            let mut row = message(author, text);
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");
             row["runId"] = n["id"].clone();

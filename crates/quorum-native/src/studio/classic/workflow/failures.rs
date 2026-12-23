@@ -67,13 +67,12 @@ fn review_hint(reason: &str) -> Option<&'static str> {
 /// The work exists and only its review did not pass. Say so before anything
 /// about checks and reports.
 pub(super) fn review_result(code: &str, cause: &str) -> Option<&'static str> {
-    if code != "REVIEW_BLOCKED" {
-        return None;
-    }
     Some(match cause {
-        "permission_tests" => {
+        // Also when the user takes the permission back during the review.
+        "permission_tests" if matches!(code, "REVIEW_BLOCKED" | "PERMISSION_REQUIRED") => {
             "작업은 마쳤지만 테스트 실행이 허용되지 않아 결과를 확인하지 못했습니다. 테스트를 허용하면 검토만 이어서 합니다."
         }
+        _ if code != "REVIEW_BLOCKED" => return None,
         "tests_unavailable" => {
             "작업은 마쳤지만 테스트를 실행할 수 없어 결과를 확인하지 못했습니다. 바뀐 내용을 직접 확인하세요."
         }
