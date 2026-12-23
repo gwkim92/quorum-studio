@@ -1465,7 +1465,7 @@ pub(crate) fn commit_decision(
             &n,
             resumed,
             old_id,
-            "이전 결과를 유지하고 남은 단계부터 다시 시작합니다.",
+            run_action::notice("resume"),
         )?;
         return s.commit(next);
     } else if n["deciding"] != true && n["write"] == true && n["automationId"].is_null() {

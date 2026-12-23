@@ -130,7 +130,7 @@ pub(super) fn settle(room: &mut Value, run: &Value) {
                 "보류 · {}",
                 failure
                     .as_deref()
-                    .unwrap_or("필요한 조건을 확인한 뒤 재개하세요.")
+                    .unwrap_or("필요한 조건을 확인한 뒤 이어서 진행하세요.")
             ),
         ),
         Some("error" | "partial") => blocked.insert(

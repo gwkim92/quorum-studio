@@ -342,7 +342,7 @@ fn ways(s: &Studio, room: &Value, run: &Value, result: &Value, offers: &Value) -
             "fix_findings" => (true, "지적된 문제를 고치고 다시 검토"),
             "retry_review" => (false, "고치지 않고 검토만 다시"),
             "switch_agent" => (edits, "멈춘 단계를 다른 에이전트가 이어서 진행"),
-            _ => (edits, "남은 단계부터 이어서 진행"),
+            _ => (edits, "남은 작업부터 이어서 진행"),
         };
         if !ways.iter().any(|w| w["write"] == write) {
             ways.push(json!({"write":write,"action":action,"effect":effect}));

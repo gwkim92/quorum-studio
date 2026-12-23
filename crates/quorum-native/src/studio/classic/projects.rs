@@ -245,7 +245,7 @@ fn step_title(t: &Value) -> String {
     }
     match text(&t["role"]) {
         "plan" => "계획",
-        "review" => "검증",
+        "review" => "검토",
         "work" => "작업",
         _ => "제목 생략",
     }
