@@ -10,10 +10,10 @@ export async function readGitInfo(read, last, { pause = 1200 } = {}) {
 }
 
 // 여기서 푸시하고 PR을 만들 수 없는 까닭입니다. 만들 수 있으면 빈 글자입니다. main과 master는 서버도 거절합니다.
-export function pushBlocker({ branch = '', hasRemote, ghAvailable } = {}) {
+export function pushBlocker({ branch = '', defaultBranch, hasRemote, ghAvailable } = {}) {
   if (!branch || branch === 'HEAD') return '브랜치에 있지 않아 푸시할 수 없습니다. 브랜치를 만든 뒤 다시 여세요.';
   if (!hasRemote) return '원격 저장소(origin)가 없어 푸시할 수 없습니다.';
-  if (['main', 'master'].includes(branch)) return branch + '에는 바로 푸시하지 않습니다. 새 브랜치에서 작업하면 여기서 푸시하고 PR을 만들 수 있습니다.';
+  if (['main', 'master', defaultBranch].includes(branch)) return branch + '에는 바로 푸시하지 않습니다. 새 브랜치에서 작업하면 여기서 푸시하고 PR을 만들 수 있습니다.';
   if (!ghAvailable) return 'GitHub CLI(gh)를 찾지 못해 PR을 만들 수 없습니다. 설치한 뒤 다시 여세요.';
   return '';
 }

@@ -76,6 +76,7 @@ test('푸시할 수 없으면 까닭과 할 일을 말하고, 할 수 있으면 
   const ready = { branch: 'feature/cart', hasRemote: true, ghAvailable: true };
   assert.equal(pushBlocker(ready), '');
   assert.match(pushBlocker({ ...ready, branch: 'main' }), /^main에는 바로 푸시하지 않습니다\. 새 브랜치에서/u);
+  assert.match(pushBlocker({ ...ready, branch: 'trunk', defaultBranch: 'trunk' }), /^trunk에는 바로 푸시하지 않습니다\./u, '기본 브랜치의 이름이 무엇이든 같다');
   assert.match(pushBlocker({ ...ready, branch: 'HEAD' }), /브랜치/u);
   assert.match(pushBlocker({ ...ready, hasRemote: false }), /원격 저장소/u);
   assert.match(pushBlocker({ ...ready, ghAvailable: false }), /GitHub CLI/u);

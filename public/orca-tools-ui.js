@@ -239,7 +239,8 @@ export function createOrcaToolsController({
   }
   let review = null;
   let localScheduleRoom = '';
-  const editsFiles = mode => ['work', 'team', 'auto-edit'].includes(mode);
+  // 읽기만 한다고 아는 방식을 적습니다. 모르는 방식은 파일을 고치는 것으로 보고 묻습니다.
+  const editsFiles = mode => !['auto', 'discuss', 'consensus'].includes(mode);
   const modeNames = { auto: '자동', 'auto-edit': '자동 (파일 수정 허용)', discuss: '논의', consensus: '합의', work: '작업', team: '협업' };
   const skipped = {
     busy: '다른 작업 진행 중', held: '이전 작업 확인 필요', missed: '예약 시간 경과',

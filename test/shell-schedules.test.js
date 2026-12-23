@@ -15,14 +15,14 @@ function field(doc, tag, name, value = '') {
   return item;
 }
 
-async function schedules(t, { automations = [], answer = () => ({}), confirm = true } = {}) {
+async function schedules(t, { automations = [], answer = () => ({}), confirm = true, data = {}, modes = ['auto', 'discuss', 'work', 'team'] } = {}) {
   const doc = fakeDocument(), asked = [], calls = [];
   globalThis.document = doc;
   globalThis.window = { confirm: text => { asked.push(text); return confirm; } };
   t.after(() => { delete globalThis.document; delete globalThis.window; });
   const form = doc.element('form', { id: 'automation-form' }), clock = doc.element('label'), schedule = field(doc, 'select', 'schedule', 'weekdays');
   const mode = field(doc, 'select', 'mode', 'auto');
-  for (const [select, values] of [[schedule, ['weekdays', 'daily', 'hourly', 'interval:30m', 'manual']], [mode, ['auto', 'discuss', 'work', 'team']]]) {
+  for (const [select, values] of [[schedule, ['weekdays', 'daily', 'hourly', 'interval:30m', 'manual']], [mode, modes]]) {
     select.append(...values.map(value => Object.assign(doc.element('option'), { value })));
   }
   clock.append(field(doc, 'input', 'time', '09:00'));
@@ -35,7 +35,7 @@ async function schedules(t, { automations = [], answer = () => ({}), confirm = t
     getRoom: () => ({ id: 'r1', workspace: '/work/shop' }), openModal: item => item.showModal(),
     async api(path, body) {
       if (body) { calls.push([path, body]); return answer(path, body); }
-      return path.endsWith('/automations') ? { automations } : {};
+      return path.endsWith('/automations') ? { automations, ...data } : {};
     },
   });
   await ui.openWorkspaceHub('automations');
@@ -91,4 +91,15 @@ test('삭제, 일시정지, 지금 실행이 실패하면 왜 그대로인지 �
     assert.equal(page.error(), '다른 실행이 진행 중입니다.', label);
   }
   assert.ok(page.list.querySelectorAll('button').every(item => !item.disabled));
+});
+
+test('파일을 고치지 않는다고 아는 방식만 그냥 받고, 모르는 방식은 파일을 고치는 것으로 본다', async t => {
+  const modes = ['auto', 'discuss', 'work', 'team', 'swarm'];
+  const readOnly = await schedules(t, { data: { readOnly: true }, modes });
+  assert.deepEqual(readOnly.form.elements.mode.options.map(item => item.value), ['auto', 'discuss', 'consensus'], '읽기 전용 프로젝트에서 고를 수 있는 방식');
+  const open = await schedules(t, { data: { canReactivate: true }, modes, confirm: false });
+  await open.choose('mode', 'swarm');
+  await open.save();
+  assert.match(open.asked[0], /파일 수정을 허용할까요/);
+  assert.deepEqual(open.calls, []);
 });
