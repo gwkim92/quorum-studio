@@ -54,12 +54,12 @@ impl Handover {
     }
 }
 
-/// The project's own check gave no result. Without an obstacle nobody was
+/// The project's own check gave no result. Without a hindrance nobody was
 /// allowed to run it.
 #[derive(Clone)]
 pub(crate) struct Unrun {
     pub(crate) command: String,
-    pub(crate) obstacle: Option<Obstacle>,
+    pub(crate) hindrance: Option<Hindrance>,
 }
 
 /// What the host has to say about the project's own check.

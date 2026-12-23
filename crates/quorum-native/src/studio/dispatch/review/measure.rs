@@ -2,7 +2,7 @@
 use super::*;
 use crate::terminal::{Checked, Terminal};
 use std::time::Duration;
-use workflow::{Before, Ground, Handover, Moved, Obstacle, Offer, Recalled, Unrun};
+use workflow::{Before, Ground, Handover, Hindrance, Moved, Offer, Recalled, Unrun};
 
 pub(super) struct Measured {
     /// As it is stored with the run.
@@ -50,7 +50,7 @@ impl Measured {
             ))),
             None => Offer::Unrun(Unrun {
                 command,
-                obstacle: Some(Obstacle::unknown()),
+                hindrance: Some(Hindrance::unknown()),
             }),
         };
         cache.keep_offer(run, offer);
@@ -128,8 +128,8 @@ impl<'a> OwnCheck<'a> {
         })
     }
 
-    pub(super) fn obstacle(&self, code: &str) -> Option<Obstacle> {
-        Obstacle::of(&self.command, code, self.seconds)
+    pub(super) fn hindrance(&self, code: &str) -> Option<Hindrance> {
+        Hindrance::of(&self.command, code, self.seconds)
     }
 
     /// It did not end in time. Trying again would end the same way.

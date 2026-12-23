@@ -222,8 +222,8 @@ impl Review<'_> {
             "timeout"
         } else if self.proofs.failing() || any(doubtful) {
             "check_failed"
-        } else if let Some(obstacle) = self.obstacle() {
-            obstacle.cause
+        } else if let Some(hindrance) = self.hindrance() {
+            hindrance.cause
         } else if !active || any(|tally| !tally.executed) {
             "tests_unavailable"
         } else {
@@ -231,23 +231,23 @@ impl Review<'_> {
         }
     }
 
-    fn obstacle(&self) -> Option<&Obstacle> {
-        self.proofs.unrun()?.obstacle.as_ref()
+    fn hindrance(&self) -> Option<&Hindrance> {
+        self.proofs.unrun()?.hindrance.as_ref()
     }
 
     // The project's tests have no result, although the review has one. An agent
     // may still have run them on other files or together with other commands.
     fn untested(&self) -> Option<String> {
-        let Unrun { command, obstacle } = self.proofs.unrun()?;
+        let Unrun { command, hindrance } = self.proofs.unrun()?;
         let mut results = self.proofs.results();
         if results.any(|(ran, tally)| ran == command && tally.executed) {
             return None;
         }
         let mut note = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
-        if let Some(Obstacle { reason, .. }) = obstacle {
+        if let Some(Hindrance { reason, .. }) = hindrance {
             note.push_str(&format!(" {reason}"));
         }
-        let untried = obstacle.as_ref().is_none_or(|obstacle| obstacle.untried);
+        let untried = hindrance.as_ref().is_none_or(|hindrance| hindrance.untried);
         if untried && test_permission(self.room, self.run) == Some(false) {
             note.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
         }
@@ -309,7 +309,7 @@ impl Review<'_> {
             ),
             "tests_unavailable" | "timeout" => {
                 let command = &self.proofs.unrun()?.command;
-                let reason = &self.obstacle()?.reason;
+                let reason = &self.hindrance()?.reason;
                 format!("프로젝트 검사({command}) 결과가 없습니다. {reason}")
             }
             "browser_check" => {

@@ -2,7 +2,7 @@
 //! proof, and what the project's own check says about the result.
 use super::measure::OwnCheck;
 use super::*;
-use workflow::{Obstacle, Offer, Recalled, Unrun, Witness};
+use workflow::{Hindrance, Offer, Recalled, Unrun, Witness};
 
 const READS_ONLY: &str = "실행해야만 확인할 수 있는 검사는 status를 not_run, basis를 command로 하고 recheckCommand에 실행할 명령을 적으세요. 실행하지 못한 것은 결함이 아닙니다. 코드로 확인할 수 있는 항목은 직접 읽고 inspection으로 판정하세요.";
 const NO_PAGE: &str = "이번 검토에서는 화면을 열 수 없습니다. 화면에서만 확인할 수 있는 항목은 status를 not_run, basis를 inspection으로 하고, 코드에서 확인한 내용을 evidence에 적으세요. 화면을 보지 못한 것은 결함이 아닙니다.";
@@ -67,10 +67,10 @@ pub(in super::super) async fn offer(
             if code == "TIMEOUT" && !slow {
                 own.remember_slow()?;
             }
-            let obstacle = own.obstacle(code).unwrap_or_else(Obstacle::unknown);
+            let hindrance = own.hindrance(code).unwrap_or_else(Hindrance::unknown);
             let unrun = Unrun {
                 command: own.command,
-                obstacle: Some(obstacle),
+                hindrance: Some(hindrance),
             };
             cache.keep_offer(run, Offer::Unrun(unrun));
         }
@@ -145,13 +145,13 @@ impl Attempt<'_> {
                 };
                 Unrun {
                     command,
-                    obstacle: None,
+                    hindrance: None,
                 }
             }
             None => return Ok(()),
         };
         reports.proofs.note_unrun(unrun.clone());
-        let Unrun { command, obstacle } = &unrun;
+        let Unrun { command, hindrance } = &unrun;
         let now = source.began_with();
         if let Some(seen) = now.and_then(|now| workflow::witnessed(run, command, now)) {
             let result = reports.proofs.adopt(&seen)?;
@@ -160,9 +160,9 @@ impl Attempt<'_> {
                 return Ok(());
             }
         }
-        prompt.push_str(&match obstacle {
+        prompt.push_str(&match hindrance {
             None => format!("\n이 프로젝트의 테스트 명령은 {command}입니다."),
-            Some(Obstacle { reason, .. }) => {
+            Some(Hindrance { reason, .. }) => {
                 format!("\n호스트가 프로젝트 검사({command})를 실행하지 못했습니다. {reason}")
             }
         });
@@ -231,7 +231,7 @@ impl Attempt<'_> {
             if seen.result.checked.exit != Some(0) {
                 reports.proofs.note_unrun(Unrun {
                     command: command.clone(),
-                    obstacle: Some(Obstacle::read_only()),
+                    hindrance: Some(Hindrance::read_only()),
                 });
                 return Ok(());
             }

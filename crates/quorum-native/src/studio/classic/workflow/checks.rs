@@ -150,7 +150,7 @@ pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, rec
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
-pub(crate) use project::{Obstacle, check_result, known_check, project_test};
+pub(crate) use project::{Hindrance, check_result, known_check, project_test};
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;

@@ -49,14 +49,14 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
 
 /// What kept a check from running to its end.
 #[derive(Clone)]
-pub(crate) struct Obstacle {
+pub(crate) struct Hindrance {
     pub(crate) cause: &'static str,
     pub(crate) reason: String,
     /// The host has not tried it, so its permission still helps.
     pub(super) untried: bool,
 }
 
-impl Obstacle {
+impl Hindrance {
     /// None if the error has nothing to do with the check.
     pub(crate) fn of(command: &str, code: &str, limit_seconds: u64) -> Option<Self> {
         let program = command.split(' ').next().unwrap_or_default();

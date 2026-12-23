@@ -51,7 +51,7 @@ pub(in super::super) async fn check(
             if code == "TIMEOUT" {
                 own.remember_slow()?;
             }
-            own.obstacle(code).ok_or(code)?.stored(command)
+            own.hindrance(code).ok_or(code)?.stored(command)
         }
         Ok(measured) => {
             if passed_before && workflow::verification_status(&measured.result) != Some("passed") {

@@ -49,7 +49,7 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Before, Ground, Handover, Judgement, Moved, Obstacle, Offer, Recalled, ReviewCache,
+    Before, Ground, Handover, Hindrance, Judgement, Moved, Offer, Recalled, ReviewCache,
     ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target, Unrun, Witness,
     ask_reviewer, begin, check_minutes, check_result, check_seconds, choose_limit, claims_pass,
     continues, governs_checks, hooks, judge, known_check, link_repair, look_again, open_question,
