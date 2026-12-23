@@ -5381,7 +5381,7 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-rest[open] > .run-card-open { margin-top: var(--space-2); }
 :is(.run-card, .mcp-permission) .disclosure { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; min-height: var(--control-h); color: var(--body); font-weight: 500; }
 :is(.run-card, .mcp-permission) .disclosure:hover { color: var(--ink); }
-.run-card .diff-stat { font: 12px/20px var(--mono); }
+.run-card .diff-stat { flex: none; font: 12px/20px var(--mono); white-space: nowrap; }
 .run-card-file { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--body); font-size: var(--font-sm); text-align: start; }
 .run-card-file:hover { background: var(--surface-hover); }
 .run-card-file .path-code { flex: 0 1 auto; }
