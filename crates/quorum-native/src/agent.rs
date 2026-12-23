@@ -856,7 +856,9 @@ impl Link {
                 let hello = self.rpc(1,"initialize",json!({"clientInfo":{"name":"quorum","title":"Quorum","version":"0.4.0"},"capabilities":{"experimentalApi":true}})).await?;
                 self.send(json!({"method":"initialized"})).await?;
                 let mut scope = self.codex_scope(&hello, cwd, write).await?;
-                let mut params = json!({"cwd":cwd,"approvalPolicy":"never"});
+                // Without a reviewer Codex may let a model answer its requests.
+                let mut params =
+                    json!({"cwd":cwd,"approvalPolicy":"never","approvalsReviewer":"user"});
                 if write && self.asks_the_user() {
                     params["approvalPolicy"] = json!("on-request");
                 }
@@ -882,6 +884,9 @@ impl Link {
                 let mut turn = json!({"threadId":id,"cwd":cwd,"input":input});
                 if let Some(policy) = scope.turn_policy() {
                     turn["sandboxPolicy"] = policy.clone();
+                }
+                if scope.must_not_ask {
+                    turn["approvalPolicy"] = json!("never");
                 }
                 if let Some(schema) = &self.options.output_schema {
                     turn["outputSchema"] = schema.clone();
@@ -2702,10 +2707,9 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
                 assert!(requests[1]["params"]["threadId"].is_null());
                 assert_eq!(requests[1]["params"]["ephemeral"], false);
             }
-            assert_eq!(
-                requests[requests.len() - 3]["params"]["sandbox"],
-                "read-only"
-            );
+            let opened = &requests[requests.len() - 3]["params"];
+            assert_eq!(opened["sandbox"], "read-only");
+            assert_eq!(opened["approvalsReviewer"], "user");
             assert_eq!(requests[requests.len() - 2]["params"]["threadId"], id);
             assert_eq!(requests.last().unwrap()["params"], json!({"threadId":id}));
         }

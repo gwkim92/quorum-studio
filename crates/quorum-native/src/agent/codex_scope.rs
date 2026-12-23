@@ -11,6 +11,7 @@ use tokio::time::timeout;
 pub(crate) const SHOWS_SECRETS: &str =
     "이 Codex 버전은 .env 같은 비밀 파일을 숨기지 못합니다. Codex를 업데이트하세요.";
 const TOO_LARGE: &str = "파일이 너무 많아 깊은 폴더까지 확인하지 못했습니다. 그 안의 .env 같은 파일은 Codex가 열 수 있습니다. 더 작은 폴더를 프로젝트로 쓰면 모두 숨깁니다.";
+const NO_CARDS: &str = "이 컴퓨터의 Codex 관리 설정에 따라 승인 요청을 Codex가 대신 처리합니다. 사용자 확인 없이 권한이 넓어지지 않도록 이번 실행에서는 추가 권한을 요청하지 않습니다.";
 const FINER_REQUESTS: &str = "명령에 네트워크나 다른 폴더가 필요하면 sandbox_permissions를 with_additional_permissions로 정하고 additional_permissions에 필요한 항목만 적어 요청하세요. require_escalated로 허용받은 명령도 네트워크와 숨긴 파일은 사용할 수 없습니다.";
 
 /// The settings of one thread.
@@ -23,6 +24,8 @@ pub(super) struct Scope {
     /// A sandbox that the turn itself has to describe.
     policy: Option<Value>,
     own: Value,
+    /// Somebody else would answer what the turn asks for.
+    pub(super) must_not_ask: bool,
     pub(super) note: Option<&'static str>,
 }
 
@@ -47,6 +50,7 @@ impl Scope {
             },
             policy: None,
             own: Value::Null,
+            must_not_ask: false,
             note: None,
         };
         if write && (options.workspace_only || !full && shared) {
@@ -244,12 +248,27 @@ impl Link {
         }
     }
 
-    /// Start or resume the thread. The reply names the profile that applies.
+    /// Start or resume the thread. An administrator can have named another
+    /// reviewer than the user, and nobody else may allow more than a turn has.
     pub(super) async fn codex_start(
         &mut self,
         params: &Value,
         scope: &mut Scope,
     ) -> Result<(String, Value)> {
+        let (id, reply) = self.codex_hiding(params, scope).await?;
+        let reviewer = reply["approvalsReviewer"].as_str();
+        if reviewer.is_some_and(|who| who != "user") {
+            scope.must_not_ask = true;
+            scope.note = None;
+            if params["approvalPolicy"] != "never" {
+                self.tell("승인 카드를 표시할 수 없음", NO_CARDS);
+            }
+        }
+        Ok((id, reply))
+    }
+
+    /// The reply names the profile that applies.
+    async fn codex_hiding(&mut self, params: &Value, scope: &mut Scope) -> Result<(String, Value)> {
         let started = self.codex_thread(scope.apply(params)).await;
         if scope.profile.is_none() {
             return started;
@@ -464,6 +483,36 @@ esac; done"#,
             );
             assert_eq!(start["sandbox"] == "danger-full-access", full_access);
             assert_eq!(start["permissions"].is_null(), full_access);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_user_decides_about_a_request() {
+        for (reviewer, asks) in [("user", true), ("auto_review", false)] {
+            let start = format!(
+                r#"{{"id":2,"result":{{"thread":{{"id":"t1"}},"approvalsReviewer":"{reviewer}","activePermissionProfile":{{"id":"NAME"}}}}}}"#
+            );
+            let codex = Codex {
+                start: start.leak(),
+                ..Codex::default()
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let gate = Gate::test_asking(&dir.path().canonicalize().unwrap());
+            let options = Options {
+                gate: Some(gate.clone()),
+                ..Options::default()
+            };
+            let requests = codex.turn(true, options).await;
+            let start = sent(&requests, "thread/start")[0];
+            assert_eq!(start["approvalPolicy"], "on-request");
+            assert_eq!(start["approvalsReviewer"], "user");
+            let turn = sent(&requests, "turn/start")[0];
+            let text = turn["input"][0]["text"].as_str().unwrap();
+            assert_eq!(text.contains("with_additional_permissions"), asks);
+            let policy = if asks { Value::Null } else { json!("never") };
+            assert_eq!(turn["approvalPolicy"], policy);
+            let trace = gate.test_step()["trace"].to_string();
+            assert_eq!(trace.contains("승인 카드"), !asks, "{trace}");
         }
     }
 
