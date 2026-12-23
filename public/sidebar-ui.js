@@ -1,6 +1,6 @@
 // Sidebar: projects and their sessions, the "needs you" filter, the new-session form helpers and the settings list (strict CSP safe).
 import { collectNeedsYouItems } from './needs-you-ui.js';
-import { sessionStateKey, stateInfo } from './run-state.js';
+import { mostUrgent, sessionStateKey, stateInfo } from './run-state.js';
 import { createStatusIcon } from './uistacks-ui.js';
 
 function sidebarSvg(paths, className) {
@@ -385,7 +385,7 @@ export function createSidebarController({
         hasCustomName: Boolean(group.rawName),
         sessions,
         // 접은 프로젝트의 한 줄 상태: 사용자를 기다리는 것이 도는 것보다 먼저입니다.
-        state: collectNeedsYouItems(sessions)[0]?.kind || (hasRunning ? 'running' : ''),
+        state: mostUrgent(sessions.map(sessionStateKey)) || (hasRunning ? 'running' : ''),
         coordinator: sample?.coordinator || 'codex',
         ghAccount: sample?.ghAccount || '',
         score: latest,
@@ -529,7 +529,7 @@ export function createSidebarController({
     fill(entry.toggle, [group.name, state], () => [
       projectIcons(group.workspace)[0],
       node('span', 'project-name', group.name),
-      ...(state ? [createStatusIcon(state, 13)] : []),
+      ...(state ? [createStatusIcon(stateInfo(state).icon, 13)] : []),
     ]);
     entry.access.hidden = !isReadOnlyProject(group.workspace);
     entry.rename.hidden = !group.workspace;

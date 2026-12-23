@@ -643,9 +643,9 @@ test('사이드바: 확인 필요의 까닭이 보류 작업이면 보류 수를
   assert.equal(roomHeldCount({ tasks, run: { id: 'r', status: 'running', taskIds: ['t1', 't2'] } }), 0, '진행 중이면 세지 않는다');
   assert.equal(roomHeldCount({ tasks: [{ id: 't1', status: 'error' }], run: { id: 'r', status: 'partial', taskIds: ['t1'] } }), 0, '실패가 먼저');
   const { collectNeedsYouItems } = await import('../public/needs-you-ui.js');
-  const [item] = collectNeedsYouItems([{ id: 'a', name: '방', attention: 'review', held: 1 }]);
-  assert.equal(item.label, '보류');
-  assert.equal(collectNeedsYouItems([{ id: 'b', name: '방', attention: 'review' }])[0].label, '확인 필요');
+  const kinds = rooms => collectNeedsYouItems(rooms).map(item => item.kind);
+  assert.deepEqual(kinds([{ id: 'a', name: '방', attention: 'review', held: 1 }]), ['blocked'], '줄의 상태도 보류다');
+  assert.equal(kinds([{ id: 'b', name: '방', attention: 'review' }]).length, 1);
 });
 
 test('화면 다듬기: 작업 목록은 모든 항목의 버튼을 본문 아래 줄에 둔다', async () => {

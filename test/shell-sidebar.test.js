@@ -116,6 +116,26 @@ test("'확인 필요' 거르기는 목록을 그 자리에서 줄이고, 이유�
   assert.equal(doc.querySelectorAll('.room-link').length, 4, '볼 일이 없어지면 전체 목록으로 돌아온다');
 });
 
+test("본 결과는 '확인 필요' 수에서 빠지지만 상태는 남고, 답할 것은 본 뒤에도 센다", () => {
+  const results = [
+    room('fail', { status: 'error', attention: 'failed' }), room('held', { status: 'blocked', attention: 'blocked' }),
+    room('ask', { status: 'done', attention: 'reply' }), room('plan', { status: 'done', pendingPlan: true }),
+  ];
+  const { doc, row, filter, collapsed, controller, state } = sidebar(results);
+  assert.equal(filter.textContent, '확인 필요 4');
+  const mark = () => doc.querySelector('.project-toggle').querySelector('.us-status-icon');
+  state.rooms = results.map(item => ({ ...item, seen: true }));
+  controller.renderRooms();
+  assert.equal(filter.textContent, '확인 필요 2', '답변과 계획은 답할 때까지 남는다');
+  assert.equal(row('fail').dataset.tone, 'danger');
+  assert.match(row('fail').textContent, /실패/);
+  state.rooms = [{ ...results[0], seen: true }, room('ok', { status: 'done' })];
+  collapsed.add('/work/shop');
+  controller.renderRooms();
+  assert.equal(filter.hidden, true);
+  assert.match(mark().className, /is-failed/, '접은 프로젝트에도 상태 그림은 남는다');
+});
+
 test('사이드바에는 같은 세션을 두 번 적는 상자가 없고, 메뉴는 같은 줄 모양이다', () => {
   assert.doesNotMatch(sidebarHtml, /needs-you-inbox/);
   assert.doesNotMatch(sidebarHtml, /↗/, '앱 안에서 열리는 것에 바깥 링크 표시를 쓰지 않는다');
