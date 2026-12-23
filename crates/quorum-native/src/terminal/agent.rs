@@ -489,11 +489,20 @@ pub(crate) async fn read_bounded(
     (out, truncated)
 }
 
+/// What an agent and the user may read of an output, and whether a part of it
+/// is left out. A secret can begin in that part, so it has to be hidden first.
+fn readable(bytes: &[u8]) -> (String, bool) {
+    let (text, _) = crate::source::hide_credentials(&String::from_utf8_lossy(bytes));
+    let mut output = text.into_bytes();
+    let long = leave_out_middle(&mut output);
+    (String::from_utf8_lossy(&output).into_owned(), long)
+}
+
 /// Keeps the start of a long output and more of its end, where most tools tell
 /// what went wrong.
-fn leave_out_middle(output: &mut Vec<u8>) {
+fn leave_out_middle(output: &mut Vec<u8>) -> bool {
     if output.len() <= OUTPUT_BYTES {
-        return;
+        return false;
     }
     let head = &output[..OUTPUT_BYTES / 4];
     let head = head
@@ -507,10 +516,7 @@ fn leave_out_middle(output: &mut Vec<u8>) {
         .map_or(tail, |at| tail + at + 1);
     let note = format!("[... {} bytes left out ...]\n", tail - head);
     output.splice(head..tail, note.into_bytes());
-}
-
-fn scrub_output(bytes: &[u8]) -> String {
-    crate::source::hide_credentials(&String::from_utf8_lossy(bytes)).0
+    true
 }
 
 struct TestRun {
@@ -783,15 +789,17 @@ async fn run_read_only_verify(
     let missed = (inspect && !outcome.success())
         .then(|| missed::missed(home.path(), [&stdout_bytes, &stderr_bytes]))
         .flatten();
-    let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
-    let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
-    leave_out_middle(&mut stdout_bytes);
-    leave_out_middle(&mut stderr_bytes);
+    let mut truncated = out_cut || err_cut;
+    let mut shown = |bytes: &[u8]| {
+        let (text, long) = readable(bytes);
+        truncated |= long;
+        text
+    };
     let (stdout, stderr) = match check {
-        Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
+        Check::Command(_) => (shown(&stdout_bytes), shown(&stderr_bytes)),
         Check::ListFiles(_) => (
             verification::listed_files(&stdout_bytes),
-            scrub_output(&stderr_bytes),
+            shown(&stderr_bytes),
         ),
         Check::Syntax { .. } => syntax::output(&stdout_bytes, &stderr_bytes, outcome.code()),
     };
@@ -801,7 +809,7 @@ async fn run_read_only_verify(
         "cwd": project,
         "exitCode": outcome.code(),
         "durationMs": start.elapsed().as_millis(),
-        "truncated": out_cut || err_cut,
+        "truncated": truncated,
         "stdout": stdout,
         "stderr": stderr,
     });
@@ -1508,6 +1516,19 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.starts_with("line 0\nline 1\n"));
         assert!(output.lines().all(|line| line.starts_with(['l', '['])));
+    }
+
+    #[test]
+    fn a_secret_that_begins_in_the_part_left_out_stays_hidden() {
+        let line = "MIIEvQ+/ab9fK2\n";
+        let key = line.repeat(2 * OUTPUT_BYTES / line.len());
+        let start = "line\n".repeat(OUTPUT_BYTES / 16);
+        let output =
+            format!("{start}-----BEGIN PRIVATE KEY-----\n{key}-----END PRIVATE KEY-----\ndone\n");
+        let (text, long) = readable(output.as_bytes());
+        assert!(long && !text.contains("MIIEvQ"));
+        assert!(text.starts_with("line\n") && text.ends_with("\ndone"));
+        assert_eq!(readable(b"a\nb"), ("a\nb".into(), false));
     }
 
     /// A package whose tests and scripts leave a mark for every start.
