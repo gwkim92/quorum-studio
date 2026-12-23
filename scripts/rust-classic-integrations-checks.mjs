@@ -1,7 +1,7 @@
 // No real CLI, external MCP, tunnel, desktop action or permission request.
 // The fixture supplies a blank temporary HOME and isolated project stores.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -693,6 +693,55 @@ test('Codex commands cannot open secret files or host records, and a room can sw
     assert.equal(filesystem[join(root,'.env.example')],undefined);
   }
   assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
+});
+
+test('Claude works without the settings of a project until they are confirmed, and still gets its notes', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  const files={
+    '.claude/settings.json':JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'sh .claude/check.sh'}]}]}}),
+    '.claude/check.sh':'echo one', 'CLAUDE.local.md':'LOCAL-NOTE',
+  };
+  mkdirSync(join(root,'.claude'));
+  const save=(name,text)=>writeFileSync(join(root,name),text);
+  for(const [name,text] of Object.entries(files))save(name,text);
+  writeFileSync(join(f.home,'claude'),'#!'+process.execPath+'\n'+String.raw`
+    const fs=require('node:fs'), args=process.argv.slice(2), prompt=fs.readFileSync(0,'utf8');
+    const sources=args.includes('--setting-sources')?args[args.indexOf('--setting-sources')+1]:null;
+    const row={sources,added:args.includes(process.cwd()),notes:prompt.includes('LOCAL-NOTE'),
+      reads:process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD||null};
+    fs.appendFileSync(process.env.HOME+'/starts',JSON.stringify(row)+'\n');
+    console.log(JSON.stringify({type:'result',session_id:'s',structured_output:args.includes('Read,Glob,Grep,Edit,Write')
+      ?{message:'완료',status:'done',reason:'none',need:''}
+      :{message:'검사 결과 확인',verdict:'PASS',checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]}}));
+  `,{mode:0o700});
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,root);
+  const path='rooms/'+room.id, settings=path+'/project-cli';
+  const starts=async()=>{
+    rmSync(join(f.home,'starts'),{force:true});
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@클로드 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
+    const rows=readFileSync(join(f.home,'starts'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+    assert.equal(new Set(rows.map(row=>JSON.stringify(row))).size,1);
+    return rows[0];
+  };
+  const without={sources:'user',added:true,notes:true,reads:'1'};
+  const asUsual={sources:null,added:false,notes:false,reads:null};
+  const shown=async()=>(await api(path+'/preflight')).agents.find(agent=>agent.id==='claude').projectSettings;
+
+  assert.deepEqual(await starts(),without);
+  assert.equal(await shown(),'pending');
+  const card=await api(settings);
+  assert.deepEqual([card.status,card.files[0].commands,card.files[0].starts],['pending',['sh .claude/check.sh'],['.claude/check.sh']]);
+  await post(api,settings,{decision:'approve',hash:'other'},409);
+  assert.equal((await post(api,settings,{decision:'approve',hash:card.hash})).status,'approved');
+  assert.deepEqual(await starts(),asUsual);
+  assert.equal(await shown(),'approved');
+  save('.claude/check.sh','echo two');
+  assert.deepEqual(await starts(),without);
+  assert.equal(await shown(),'pending');
 });
 
 test('refused Codex requests end neither the turn nor the report and stay with their reason', async t => {

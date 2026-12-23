@@ -514,6 +514,9 @@ async fn exchange(
         if let Some(profiles) = results.get("6") {
             link["hidesSecrets"] = json!(profiles["data"].is_array());
         }
+        if let Some(servers) = results["2"]["config"]["mcp_servers"].as_object() {
+            link["ownServers"] = json!(servers.keys().take(32).collect::<Vec<_>>());
+        }
         models(
             link,
             provider,
@@ -679,7 +682,7 @@ fn profile_status(profile: &mut Value, link: &Value) {
 mod tests {
     use super::*;
     #[tokio::test(flavor = "current_thread")]
-    async fn a_connection_tells_whether_codex_can_hide_files() {
+    async fn a_connection_tells_what_codex_can_hide_and_brings_along() {
         let supported = json!({"id":6,"result":{"data":[]}});
         let older = json!({"id":6,"error":{"message":"unknown variant"}});
         for (hello, answer, expected) in [
@@ -690,7 +693,7 @@ mod tests {
             let rows = [
                 json!({"id":1,"result":hello}),
                 answer.clone(),
-                json!({"id":2,"result":{}}),
+                json!({"id":2,"result":{"config":{"mcp_servers":{"files":{"command":"x"}}}}}),
                 json!({"id":3,"result":{}}),
             ];
             let response = rows.map(|row| format!("{row}\n")).concat();
@@ -701,6 +704,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(link["hidesSecrets"], expected);
+            assert_eq!(link["ownServers"], json!(["files"]));
         }
     }
 

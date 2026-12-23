@@ -237,11 +237,14 @@ pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the installed Codex can hide files from its commands. None as long
-/// as nobody has looked at its connection.
-pub(super) fn codex_hides_secrets(accounts: &accounts::Accounts) -> Option<bool> {
-    let cache = accounts.snapshots.try_lock().ok()?;
-    last_link(&cache, "codex")?["hidesSecrets"].as_bool()
+/// What the installed Codex can do and brings along. Nothing as long as
+/// nobody has looked at its connection.
+pub(super) fn codex_traits(accounts: &accounts::Accounts) -> Value {
+    let Ok(cache) = accounts.snapshots.try_lock() else {
+        return Value::Null;
+    };
+    let link = last_link(&cache, "codex").unwrap_or(&Value::Null);
+    json!({"hidesSecrets":link["hidesSecrets"],"ownServers":link["ownServers"]})
 }
 
 // An in-flight quota error names no particular window. Observe the actual

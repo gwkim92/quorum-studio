@@ -1,6 +1,7 @@
 //! Local management APIs only. Remote clients have their own listener, pairing
 //! protocol and room projection in remote.rs. Never forward local auth there.
 mod blender;
+pub(crate) mod claude_settings;
 pub(crate) mod computer;
 mod mcp;
 mod project;
@@ -67,6 +68,9 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
             Some(project::lookup(c).await)
         }
         _ if !c.room.is_empty() && c.action == "project-mcp" => Some(project::request(c)),
+        _ if !c.room.is_empty() && c.action == "project-cli" => {
+            Some(claude_settings::request(c).await)
+        }
         _ => None,
     }
 }

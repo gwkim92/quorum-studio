@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn digest(bytes: impl AsRef<[u8]>) -> String {
+pub(super) fn digest(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -23,7 +23,7 @@ fn read(path: &Path) -> Result<Value> {
     }
 }
 
-fn room(s: &Studio, id: &str) -> Result<bool> {
+pub(super) fn room(s: &Studio, id: &str) -> Result<bool> {
     let r = s.data["rooms"]
         .as_array()
         .ok_or("INVALID_STORE")?
@@ -99,7 +99,7 @@ pub(super) fn chosen_blender(s: &Studio, id: &str) -> Result<bool> {
 // File identity and timestamps alone miss same-size rewrites within the
 // filesystem's clock granularity. Bind every reviewed local file to its
 // actual contents and location, including command-line script arguments.
-fn file_stamp(root: &Path, path: &Path) -> Result<(String, String)> {
+pub(super) fn file_stamp(root: &Path, path: &Path) -> Result<(String, String)> {
     use nix::fcntl::OFlag;
     let target = path.canonicalize().map_err(|_| "CUSTOM_CHANGED")?;
     let relative = target

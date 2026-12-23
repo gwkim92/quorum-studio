@@ -77,6 +77,8 @@ pub(crate) fn status(code: &str) -> u16 {
         | "PREREQUISITES_BLOCKED"
         | "PROFILE_ACTIVE"
         | "PROFILE_DUPLICATE"
+        | "PROJECT_SETTINGS_CHANGED"
+        | "PROJECT_SETTINGS_UNREADABLE"
         | "PROFILE_LIMIT"
         | "PROJECT_MISSING"
         | "PROJECT_OVERLAP"
@@ -283,6 +285,12 @@ fn project(code: &str) -> Option<&'static str> {
             "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요."
         }
         "PROJECT_MISSING" => "등록된 프로젝트가 아닙니다. 프로젝트 목록에서 다시 선택하세요.",
+        "PROJECT_SETTINGS_CHANGED" => {
+            "확인하는 동안 프로젝트의 Claude 설정이 바뀌었습니다. 새 내용을 확인한 뒤 다시 고르세요."
+        }
+        "PROJECT_SETTINGS_UNREADABLE" => {
+            "프로젝트의 Claude 설정을 읽지 못했습니다. .claude 폴더의 settings.json과 settings.local.json을 확인하세요."
+        }
         "PROJECT_OVERLAP" => {
             "이미 등록한 프로젝트나 Quorum 데이터 폴더와 겹칩니다. 다른 폴더를 선택하세요."
         }

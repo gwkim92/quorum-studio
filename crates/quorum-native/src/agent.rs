@@ -2,6 +2,7 @@
 //! authorize tools on the host, and no model can change the permission grant.
 mod activity;
 mod anti_edit;
+mod claude_scope;
 mod codex;
 mod codex_scope;
 mod failure;
@@ -17,6 +18,7 @@ use quorum_process::child;
 pub(crate) use sandbox::{is_hidden, is_secret_file};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -1481,6 +1483,13 @@ async fn execute_once(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     options.configure(agent, &mut flags)?;
+    let mut prompt = Cow::Borrowed(prompt);
+    if agent == "claude" {
+        if let Some(notes) = claude_scope::left_out(&options, cwd).await {
+            claude_scope::restrict(cwd, &mut cmd, &mut flags);
+            prompt.to_mut().push_str(&notes);
+        }
+    }
     if agent == "claude"
         && write
         && !options.workspace_only
@@ -1596,7 +1605,7 @@ async fn execute_once(
     let watchdog = link.options.watchdog.clone();
     let gate = link.options.gate.clone();
     let run = async {
-        let answer = link.turn(agent, cwd, write, prompt, stream).await?;
+        let answer = link.turn(agent, cwd, write, &prompt, stream).await?;
         if agent == "claude" && !guard.leader().await.map_err(|_| "CLI_EXIT")?.success() {
             return Err("CLI_EXIT");
         }

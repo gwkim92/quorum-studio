@@ -346,6 +346,7 @@ mod tests {
             "delete",
             "automations",
             "project-mcp",
+            "project-cli",
             "worktree-remove",
         ] {
             assert_eq!(post(action, json!({"confirmed":true})), None);

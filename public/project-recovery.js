@@ -142,7 +142,7 @@ function scope(room) {
     room.nativeEditable, room.enabledAgents, room.fullAccess, room.allowTestShell, room.computerUse, room.webSearch, steps]);
 }
 
-export function connectPreflight({ $, node, button, api, route, openModal, getRoom, busy, accepted, enabled, onGrant }) {
+export function connectPreflight({ $, node, button, api, route, openModal, getRoom, busy, accepted, enabled, onGrant, onSettings }) {
   const trigger = $('open-preflight');
   const dialog = $('preflight-dialog');
   const results = $('preflight-results');
@@ -216,6 +216,9 @@ export function connectPreflight({ $, node, button, api, route, openModal, getRo
       const access = accessLabels[agent.access] || '미확인';
       const shell = agent.testShell && agent.access === 'workspace' ? ' · 테스트 셸 허용' : '';
       line(agents, products[agent.id] || agent.id, access + shell, agent.detail, agent.access === 'unavailable');
+      if (['pending', 'approved', 'rejected'].includes(agent.projectSettings)) {
+        agents.append(action('프로젝트의 Claude 설정 보기', () => { dialog.close(); onSettings(); }));
+      }
     }
     if (!info.agents.length) agents.append(node('p', 'field-hint', '사용 가능한 참여자가 없습니다.'));
     if (info.canSetHost || info.alwaysHost) {
@@ -310,5 +313,5 @@ export function connectPreflight({ $, node, button, api, route, openModal, getRo
   }
   trigger.onclick = () => open();
   refresh.onclick = () => update();
-  return { sync, open, available, alwaysHost: () => alwaysHost && current === key() };
+  return { sync, open, available, refresh: () => update(), alwaysHost: () => alwaysHost && current === key() };
 }

@@ -2964,6 +2964,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 /* 프로젝트 .mcp.json 승인 카드: 제목·설명과 결정 버튼은 고정하고 서버 목록만 카드 안에서 스크롤합니다.
    낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다. */
 .project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
+/* 확인할 카드가 둘이면 한 장씩 보입니다. 사용자가 연 카드가 먼저입니다. */
+.project-mcp-approval:not([hidden]) + .project-mcp-approval:not(.is-opened),
+.project-mcp-approval:has(+ .project-mcp-approval.is-opened:not([hidden])) { display: none; }
 .project-mcp-card { flex: 0 1 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; min-height: 0; padding: 0; overflow: hidden; }
 .project-mcp-head { flex: none; padding: 10px 13px 0; }
 .project-mcp-title { font-size: 14px; color: var(--ink); }
@@ -3022,15 +3025,15 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
 .mcp-permission p.project-mcp-local-note { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--body); }
 .project-mcp-file code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 /* 결정 카드가 떠 있는 동안 "맨 아래로" 단추는 카드 위 좁은 대화 띠의 글자를 가리므로 숨깁니다. 대화는 그대로 스크롤할 수 있습니다. */
-.composer-area:has(#room-project-mcp:not([hidden])) .chat-jump-latest { display: none; }
+.composer-area:has(.project-mcp-approval:not([hidden])) .chat-jump-latest { display: none; }
 /* 카드 위로 잘린 대화 줄이 비치지 않도록 카드가 떠 있는 동안 위쪽 흐림 띠를 더 넓게 둡니다. */
-.composer-area:has(#room-project-mcp:not([hidden]))::before { height: 40px; background: linear-gradient(to bottom, transparent, var(--paper) 70%); }
+.composer-area:has(.project-mcp-approval:not([hidden]))::before { height: 40px; background: linear-gradient(to bottom, transparent, var(--paper) 70%); }
 /* 낮은 창에서 빈 방이면 잘린 빈 화면 안내를 숨기고 그 높이를 카드에 줍니다. 대화가 있는 방은 그대로 둡니다. */
 @media (max-height: 860px) {
-  .workspace:has(#room-project-mcp:not([hidden])) #empty-state { display: none; }
-  .workspace:has(#room-project-mcp:not([hidden])):has(#empty-state:not([hidden])) .project-mcp-approval { max-height: min(560px, 62dvh); }
+  .workspace:has(.project-mcp-approval:not([hidden])) #empty-state { display: none; }
+  .workspace:has(.project-mcp-approval:not([hidden])):has(#empty-state:not([hidden])) .project-mcp-approval { max-height: min(560px, 62dvh); }
   /* 숨긴 안내 대신 빈 공간만 남으므로 카드 위 흐림 띠도 빼서 상단 바를 가리지 않게 합니다. */
-  .workspace:has(#room-project-mcp:not([hidden])):has(#empty-state:not([hidden])) .composer-area::before { display: none; }
+  .workspace:has(.project-mcp-approval:not([hidden])):has(#empty-state:not([hidden])) .composer-area::before { display: none; }
 }
 
 /* 이 Mac의 화면을 처음 연결하는 창 */

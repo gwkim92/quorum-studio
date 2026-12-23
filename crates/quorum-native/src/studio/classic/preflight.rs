@@ -1,5 +1,6 @@
 //! Authenticated checks for the current local project. Passive inspection
 //! never grants capabilities or runs a command supplied by a repository.
+mod clis;
 mod inputs;
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,7 @@ use crate::{
     Result,
     studio::{Shared, Studio, find, uuid},
 };
+use clis::Clis;
 use inputs::{Report, inspect};
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -63,65 +65,7 @@ fn host_setting(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
     Ok(json!({"alwaysHost":enabled}))
 }
 
-/// Whether an agent can open files such as .env, as a state and a sentence.
-fn secret_files(
-    agent: &str,
-    access: &str,
-    codex_hides: Option<bool>,
-) -> (&'static str, &'static str) {
-    match (agent, access, codex_hides) {
-        ("anti", ..) => (
-            "unsupported",
-            "Antigravity에는 .env 같은 비밀 파일을 숨기는 설정을 적용하지 못합니다.",
-        ),
-        (_, "host", _) => ("visible", ".env 같은 비밀 파일도 읽을 수 있습니다."),
-        ("claude", ..) => (
-            "hidden",
-            "읽기와 검색 도구로는 .env 같은 비밀 파일을 열지 못합니다.",
-        ),
-        (_, _, Some(true)) => (
-            "hidden",
-            ".env, SSH 키, 클라우드 로그인 같은 비밀 파일을 열지 못합니다.",
-        ),
-        (_, _, Some(false)) => ("visible", crate::agent::SHOWS_SECRETS),
-        _ => (
-            "unknown",
-            "설치된 Codex가 지원하면 .env 같은 비밀 파일을 열지 못하게 막습니다.",
-        ),
-    }
-}
-
-fn describe_reach(row: &mut Value, room: &Value, codex_hides: Option<bool>, full_by_hand: bool) {
-    let (Some(agent), Some(access)) = (row["id"].as_str(), row["access"].as_str()) else {
-        return;
-    };
-    if access == "unavailable" {
-        return;
-    }
-    let (state, sentence) = secret_files(agent, access, codex_hides);
-    let mut detail = format!("{} {sentence}", row["detail"].as_str().unwrap_or_default());
-    if full_by_hand && access == "workspace" && state == "hidden" {
-        detail.push_str(" 전체 권한으로 실행하는 작업은 예외입니다.");
-    }
-    let searches = (agent == "codex").then(|| room["webSearch"] != false);
-    detail.push_str(match searches {
-        Some(true) => " 웹 검색을 할 수 있습니다.",
-        Some(false) => " 웹 검색은 꺼져 있습니다.",
-        None => "",
-    });
-    row["detail"] = json!(detail);
-    row["secretFiles"] = json!(state);
-    if let Some(searches) = searches {
-        row["webSearch"] = json!(searches);
-    }
-}
-
-fn capabilities(
-    s: &Studio,
-    r: &Value,
-    unavailable: &[&str],
-    codex_hides: Option<bool>,
-) -> Vec<Value> {
+fn capabilities(s: &Studio, r: &Value, unavailable: &[&str], clis: &Clis) -> Vec<Value> {
     let run = &r["nativeRun"];
     let grant = rooms::host_access(r, &s.project) && s.edits;
     let manual = s.edits && rooms::access(r, &s.project, "fullAccess");
@@ -176,7 +120,7 @@ fn capabilities(
             }
         }
         let mut row = json!({"id":agent,"access":access,"detail":detail,"testShell":!readonly && access!="unavailable" && (shell || full)});
-        describe_reach(&mut row, r, codex_hides, manual);
+        clis.describe(&mut row, r, manual);
         agents.push(row);
     }
     agents
@@ -184,7 +128,7 @@ fn capabilities(
 
 pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     let shared = &c.entry.app;
-    let root = {
+    let (root, records) = {
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let _ = room(&s, c.room)?;
         if c.method == "POST" && c.body.get("alwaysHost").is_some() {
@@ -193,10 +137,10 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
         if c.method == "POST" && c.body["watch"] == false {
             return watch::cancel(&mut s, c.room, &c.body["runId"]);
         }
-        s.project()
+        (s.project(), s.file.parent().map(Path::to_owned))
     };
     let report = inspect(&root).await?;
-    let codex_hides = accounts::codex_hides_secrets(c.accounts);
+    let clis = Clis::look(root.clone(), records, c.accounts).await;
     let mut down = accounts::unavailable(c.accounts);
     for id in ["codex", "anti", "claude"] {
         if crate::agent::program(id)
@@ -225,14 +169,9 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     out["runId"] = r["nativeRun"]["id"].clone();
     out["alwaysHost"] = json!(rooms::host_access(r, &root) && s.edits);
     out["canSetHost"] = json!(can_set(&s, r));
-    out["agents"] = json!(capabilities(&s, r, &down, codex_hides));
+    out["agents"] = json!(capabilities(&s, r, &down, &clis));
     let mut checks = report.checks;
-    if codex_hides == Some(false) && workflow::enabled(r).iter().any(|id| id == "codex") {
-        checks.push(
-            json!({"kind":"codex","label":"Codex 버전","detail":crate::agent::SHOWS_SECRETS,
-            "status":"warning","required":false}),
-        );
-    }
+    checks.extend(clis.checks(&workflow::enabled(r)));
     out["checks"] = Value::Array(checks);
     Ok(out)
 }

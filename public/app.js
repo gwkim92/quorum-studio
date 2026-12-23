@@ -2,6 +2,7 @@ import { copyText, renderMarkdown } from './markdown.js';
 import { api, authUrl, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage } from './api-client.js';
 import { createLocalAuthGate } from './local-auth-ui.js';
 import { createProjectMcpController } from './project-mcp-ui.js';
+import { createProjectCliController } from './project-cli-ui.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
 import { highlightParts } from './markdown-text.js';
 import { headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, splitFailureText, withRetryGroups } from './feed-groups.js';
@@ -324,6 +325,10 @@ function renderStatusParts(element, parts, held = false) {
 
 const route = (id = room?.id) => '/api/rooms/' + encodeURIComponent(id);
 const projectMcpUi = createProjectMcpController({ api, container: $('room-project-mcp'), route });
+const projectCliUi = createProjectCliController({
+  api, route, container: $('room-project-cli'),
+  settled() { preflight.refresh(); $('open-preflight').focus(); },
+});
 const running = () => ['running', 'stopping'].includes(room?.run?.status);
 const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !== room?.run?.id;
 const byId = (items, id) => items.find(item => item.id === id);
@@ -332,6 +337,7 @@ const taskById = id => byId(room?.tasks || [], id);
 const preflight = connectPreflight({
   $, node, button, api, route, openModal, getRoom: () => room,
   onGrant: renderFullAccessToggle,
+  onSettings: () => projectCliUi.open(room),
   enabled: window.quorumNativeClassic && !studioPage && !staticPreview,
   busy: () => running() || awaitingRun() || sending || taskRetrying || messageRetrying,
   accepted(roomId, runId) {
@@ -4896,6 +4902,7 @@ async function fetchReputation() {
 
 async function fetchGitInfo(id) {
   projectMcpUi.refresh(room?.id === id ? room : null);
+  if (window.quorumNativeClassic) projectCliUi.refresh(room?.id === id ? room : null);
   if (!room || room.id !== id || room.demo || !room.workspace) {
     gitInfo = null;
     render();
