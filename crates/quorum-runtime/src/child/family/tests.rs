@@ -137,6 +137,8 @@ fn helper_program() {
 }
 
 const HELPER: &str = r#""$PROGRAM" --ignored --exact child::family::tests::helper_program"#;
+/// The programs of most tests do not run in the folder of their turn.
+const ELSEWHERE: &str = "/nowhere";
 
 /// A program whose shell has ended before the first look.
 fn lost(command: &str) -> String {
@@ -206,7 +208,7 @@ async fn a_broken_off_turn_ends_programs_outside_the_group_of_its_cli() {
     family.note().await;
     child.guard.stop().await.unwrap();
     assert_eq!(programs.iter().filter(|pid| alive(**pid)).count(), 2);
-    assert!(family.end().await.is_empty());
+    assert!(family.end(ELSEWHERE.as_ref()).await.is_empty());
     assert_eq!(programs.iter().filter(|pid| alive(**pid)).count(), 0);
 }
 
@@ -217,7 +219,7 @@ async fn a_shell_is_recognised_by_the_program_that_it_runs() {
     let (mut child, mut family, shells) = cli("shell", &script).await;
     family.note().await;
     child.guard.stop().await.unwrap();
-    let programs = family.remaining().await;
+    let programs = family.remaining(ELSEWHERE.as_ref()).await;
     assert_eq!(programs.len(), 1);
     assert_eq!(
         (programs[0].pid, programs[0].name.as_str()),
@@ -250,7 +252,7 @@ async fn a_look_after_the_announcement_of_a_tool_catches_a_short_command() {
     family.note().await;
     child.guard.stop().await.unwrap();
     assert!(alive(program));
-    assert!(family.end().await.is_empty());
+    assert!(family.end(ELSEWHERE.as_ref()).await.is_empty());
     assert!(!alive(program));
 }
 
@@ -260,7 +262,7 @@ async fn a_finished_turn_hands_its_programs_over_one_by_one() {
     let (mut child, mut family, pids) = cli("finished", &script).await;
     family.note().await;
     child.guard.stop().await.unwrap();
-    let mut programs = family.remaining().await;
+    let mut programs = family.remaining(ELSEWHERE.as_ref()).await;
     let mut listed: Vec<_> = programs.iter().map(|program| program.pid).collect();
     listed.sort_unstable();
     let mut expected = pids;
@@ -285,12 +287,65 @@ async fn an_application_goes_on_until_the_user_ends_it() {
         *application = id.pid == started[0];
     }
     child.guard.stop().await.unwrap();
-    let mut kept = family.end().await;
+    let mut kept = family.end(ELSEWHERE.as_ref()).await;
     let application = kept.pop().unwrap();
     assert_eq!((application.pid, kept.len()), (started[0], 0));
     assert!(application.running());
     application.end().await;
     assert!(!alive(started[0]));
+}
+
+/// A folder of its own, with a name that needs care.
+#[cfg(target_os = "macos")]
+struct Folder(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("새 폴더 ({name}) {}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn lost(&self, command: &str) -> String {
+        lost(&format!(r#"(cd "{}"; exec {command})"#, self.0.display()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+// Nothing links the first program to its turn: no look has seen its shell, and
+// macOS hides its environment. It can also be the user's own.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_program_of_the_system_in_the_folder_is_handed_over_and_never_ended() {
+    let (here, there) = (Folder::new("here"), Folder::new("there"));
+    let other_turn = format!("/usr/bin/env {MARK}=other {HELPER}");
+    let script = [
+        here.lost("/bin/sleep 20"),
+        there.lost("/bin/sleep 20"),
+        here.lost(&other_turn),
+    ];
+    let (mut child, mut family, started) = cli("system", &script.join("\n")).await;
+    family.note().await;
+    child.guard.stop().await.unwrap();
+    let mut left = family.end(&here.0).await;
+    let program = left.pop().unwrap();
+    assert_eq!((program.pid, program.name.as_str()), (started[0], "sleep"));
+    assert_eq!(left.len(), 0);
+    assert_eq!(started.iter().filter(|pid| alive(**pid)).count(), 3);
+    program.end().await;
+    assert!(!alive(started[0]));
+    for pid in &started[1..] {
+        assert!(alive(*pid));
+        kill(Pid::from_raw(*pid), Signal::SIGKILL).unwrap();
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -66,8 +67,12 @@ pub struct Family {
     own_group: i32,
     // Only a whole turn has one. A single program owns what it starts itself.
     mark: Option<String>,
+    // The folder of the turn. It is set when the turn is over, because only
+    // then programs of unknown origin count as well.
+    folder: Option<PathBuf>,
     since: Instant,
-    // The value says whether the process is an application with windows.
+    // The value says whether only the user may end the process: it is an
+    // application with windows, or it may not come from this turn.
     members: HashMap<Identity, bool>,
     // Processes that did not name the turn, and applications that did.
     asked: HashSet<Identity>,
@@ -100,6 +105,7 @@ impl Family {
             cli: None,
             own_group: 0,
             mark: None,
+            folder: None,
             since: Instant::now(),
             members,
             asked: HashSet::new(),
@@ -128,14 +134,16 @@ impl Family {
     }
 
     /// End what a turn that was broken off left running. An application may
-    /// hold work of the user, so it goes on and is returned.
-    pub async fn end(mut self) -> Vec<Program> {
+    /// hold work of the user, and a program in `folder` may be the user's own.
+    /// Both go on and are returned.
+    pub async fn end(mut self, folder: &Path) -> Vec<Program> {
         self.terminate(false).await;
-        self.programs().await
+        self.remaining(folder).await
     }
 
-    /// What goes on after a finished turn.
-    pub async fn remaining(mut self) -> Vec<Program> {
+    /// What goes on after a finished turn that worked in `folder`.
+    pub async fn remaining(mut self, folder: &Path) -> Vec<Program> {
+        self.folder = folder.canonicalize().ok();
         let deadline = Instant::now() + LAST_MOMENT;
         while self.look().await.is_some() && !self.members.is_empty() && Instant::now() < deadline {
             sleep(POLL).await;
@@ -154,10 +162,15 @@ impl Family {
             if found.is_empty() {
                 found = self.marked(&table).await;
             }
+            let found = if found.is_empty() {
+                self.unnamed(&table).await
+            } else {
+                with_kind(found).await
+            };
             if found.is_empty() {
                 break;
             }
-            self.members.extend(with_kind(found).await);
+            self.members.extend(found);
         }
         self.track_groups(&table);
         Some(table)
@@ -237,6 +250,31 @@ impl Family {
         self.foreign
             .extend(applications.into_iter().map(|(id, _)| id));
         programs.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Programs without a parent that do not show their environment, such as
+    /// those of macOS itself. Only time and folder tell that this turn may
+    /// have started them, so like an application they are not ended without a
+    /// question.
+    async fn unnamed(&self, table: &Table) -> Vec<(Identity, bool)> {
+        let Some(folder) = self.folder.as_ref().filter(|_| cfg!(target_os = "macos")) else {
+            return Vec::new();
+        };
+        let turn = self.since.elapsed() + Duration::from_secs(1);
+        let lost = table
+            .0
+            .values()
+            .filter(|row| row.parent == 1 && row.age <= turn)
+            .filter(|row| !self.owns(row) && !self.foreign.contains(&row.id));
+        let mut ids: HashMap<_, _> = lost.map(|row| (row.id.pid, &row.id)).collect();
+        let places = folders(ids.keys().copied()).await;
+        ids.retain(|pid, _| places.get(pid).is_some_and(|at| at.starts_with(folder)));
+        let all = about(&["eww"], "command=", ids.keys().copied()).await;
+        let command = about(&["-ww"], "command=", ids.keys().copied()).await;
+        ids.into_iter()
+            .filter(|(pid, _)| all.contains_key(pid) && all.get(pid) == command.get(pid))
+            .map(|(_, id)| (id.clone(), true))
+            .collect()
     }
 
     fn in_application(&self, table: &Table, id: &Identity) -> bool {
@@ -344,6 +382,12 @@ impl Program {
             .any(|id| kill(Pid::from_raw(id.pid), None) != Err(Errno::ESRCH))
     }
 
+    /// Two turns that end in one folder can find the same program there.
+    pub fn same(&self, other: &Self) -> bool {
+        let other = &other.tree.members;
+        self.tree.members.keys().any(|id| other.contains_key(id))
+    }
+
     pub async fn end(mut self) {
         self.tree.terminate(true).await;
     }
@@ -432,11 +476,10 @@ async fn about(
     column: &str,
     pids: impl Iterator<Item = i32>,
 ) -> HashMap<i32, String> {
-    let list = pids.map(|pid| pid.to_string()).collect::<Vec<_>>();
-    if list.is_empty() {
+    let Some(list) = joined(pids) else {
         return HashMap::new();
-    }
-    let (columns, list) = (format!("pid=,{column}"), list.join(","));
+    };
+    let columns = format!("pid=,{column}");
     let args = [flags, &["-o", &columns, "-p", &list]].concat();
     let text = ps(&args).await.unwrap_or_default();
     text.lines()
@@ -445,8 +488,39 @@ async fn about(
         .collect()
 }
 
+/// The working folder of each of the given processes.
+async fn folders(pids: impl Iterator<Item = i32>) -> HashMap<i32, PathBuf> {
+    let Some(list) = joined(pids) else {
+        return HashMap::new();
+    };
+    // `-b` leaves out whatever could wait for a disk in the network.
+    let args = [
+        "-w", "-b", "-n", "-P", "-a", "-d", "cwd", "-F0pn", "-p", &list,
+    ];
+    let text = read("/usr/sbin/lsof", &args).await.unwrap_or_default();
+    let mut found = HashMap::new();
+    let mut process = None;
+    for field in text.split('\0').map(|field| field.trim_start_matches('\n')) {
+        if let Some(pid) = field.strip_prefix('p') {
+            process = pid.parse().ok();
+        } else if let (Some(pid), Some(path)) = (process, field.strip_prefix('n')) {
+            found.insert(pid, path.into());
+        }
+    }
+    found
+}
+
+fn joined(pids: impl Iterator<Item = i32>) -> Option<String> {
+    let list = pids.map(|pid| pid.to_string()).collect::<Vec<_>>();
+    (!list.is_empty()).then(|| list.join(","))
+}
+
 async fn ps(args: &[&str]) -> Option<String> {
-    let output = Command::new("/bin/ps")
+    read("/bin/ps", args).await
+}
+
+async fn read(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program)
         .args(args)
         .env_clear()
         // Paths stay readable, while the start time keeps one form.

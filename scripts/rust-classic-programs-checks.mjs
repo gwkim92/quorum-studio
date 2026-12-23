@@ -14,16 +14,23 @@ import {readFileSync, writeFileSync} from 'node:fs';
 if (process.argv.includes('--print')) {
   readFileSync(0);
   const plan = readFileSync('plan', 'utf8');
-  const own = spawn(process.execPath, ['-e', ${JSON.stringify(program)}, 'dev-server'], {detached: true, stdio: 'ignore'});
-  own.unref();
-  const pids = [own.pid];
+  const pids = [];
+  if (plan === 'system') {
+    const command = '/bin/sleep 20 >/dev/null 2>&1 & echo $!';
+    const lost = spawnSync('/bin/bash', ['-c', command], {detached: true});
+    pids.push(Number(lost.stdout));
+  } else {
+    const own = spawn(process.execPath, ['-e', ${JSON.stringify(program)}, 'dev-server'], {detached: true, stdio: 'ignore'});
+    own.unref();
+    pids.push(own.pid);
+  }
   if (plan === 'hang') {
     const command = 'set -m; "$0" -e "$1" watcher >/dev/null 2>&1 & echo $!';
     const lost = spawnSync('/bin/bash', ['-c', command, process.execPath, ${JSON.stringify(program)}]);
     pids.push(Number(lost.stdout));
   }
   writeFileSync('programs', JSON.stringify(pids));
-  if (plan === 'hang') setInterval(() => {}, 1000);
+  if (plan !== 'answer') setInterval(() => {}, 1000);
   // A real turn goes on for a moment after its last command.
   else setTimeout(() => console.log(JSON.stringify({type: 'result', result: '서버를 켰습니다.'})), 300);
 }`;
@@ -73,6 +80,19 @@ test('Stop also ends programs that an agent moved out of its process group', asy
   await settled('stopped');
   await until(() => !started.some(alive), 'a program of the stopped turn is still running');
   assert.deepEqual(await classic(path + '/daemons'), {daemons: []});
+});
+
+const hidden = process.platform !== 'darwin' && 'Only macOS hides where its own programs come from.';
+test('a program that might be somebody else\'s is not ended with the turn but listed', {skip: hidden}, async t => {
+  const {classic, path, pids, settled} = await setup(t, 'system');
+  const [pid] = await until(pids, 'the agent did not start its program');
+  await classic(path + '/stop', {body: {}});
+  await settled('stopped');
+  assert.equal(alive(pid), true);
+  const {daemons} = await classic(path + '/daemons');
+  assert.deepEqual(daemons.map(row => [row.pid, row.command, row.status]), [[pid, '/bin/sleep 20', 'running']]);
+  await classic(path + '/daemons/stop', {body: {id: daemons[0].id}});
+  await until(() => !alive(pid), 'the listed program is still running');
 });
 
 test('a program of a finished turn goes on, is listed in its room and can be ended there', async t => {

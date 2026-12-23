@@ -1666,7 +1666,8 @@ async fn execute_once(
     tokio::join!(family.note(), link.archive_codex_thread(7));
     drop(link);
     let stopped = guard.stop().await;
-    crate::terminal::settle(family, result.is_ok(), programs.as_ref(), gate.as_ref()).await;
+    let finished = result.is_ok();
+    crate::terminal::settle(family, cwd, finished, programs.as_ref(), gate.as_ref()).await;
     stopped.map_err(|_| "CLEANUP")?;
     // A provider error row is authoritative. Stderr may contain unrelated
     // warnings or a transcript from an earlier retry.

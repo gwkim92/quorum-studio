@@ -3,6 +3,7 @@
 use super::*;
 use crate::studio::classic::{integrations::Gate, rooms::contains_credential};
 use quorum_process::child::family::{Family, Program};
+use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const SHOWN: usize = 300;
@@ -27,36 +28,49 @@ pub(crate) struct RoomPrograms {
     agent: String,
 }
 
-/// A turn that was broken off leaves nothing behind. What a finished one has
-/// started goes on.
+/// What a finished turn in `folder` has started goes on. A turn that was
+/// broken off only leaves what might not be its own.
 pub(crate) async fn settle(
     family: Family,
+    folder: &Path,
     finished: bool,
     programs: Option<&RoomPrograms>,
     gate: Option<&Gate>,
 ) {
     let left = match programs {
-        Some(_) if finished => family.remaining().await,
-        _ => family.end().await,
+        Some(_) if finished => family.remaining(folder).await,
+        _ => family.end(folder).await,
     };
-    let Some(programs) = programs.filter(|_| !left.is_empty()) else {
-        return;
-    };
-    let left: Vec<_> = left.into_iter().map(|one| programs.entry(one)).collect();
-    if let Some(gate) = gate {
-        let names: Vec<_> = left.iter().map(|one| one.name.as_str()).collect();
+    let names = programs.map_or_else(Vec::new, |programs| programs.list(left));
+    if let Some(gate) = gate.filter(|_| !names.is_empty()) {
         let detail = format!(
             "{}. 작업 패널의 코드 탭에서 끌 수 있습니다.",
             names.join(", ")
         );
         gate.trace("daemon", "프로그램이 계속 실행 중", &detail);
     }
-    if let Ok(mut state) = programs.terminal.0.lock() {
-        state.left.extend(left);
-    }
 }
 
 impl RoomPrograms {
+    /// The names of those that the room did not list yet.
+    fn list(&self, left: Vec<Program>) -> Vec<String> {
+        let Ok(mut state) = self.terminal.0.lock() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for program in left {
+            let listed = state.left.iter().any(|old| {
+                old.room == self.room && old.program.as_ref().is_some_and(|old| old.same(&program))
+            });
+            if !listed {
+                let entry = self.entry(program);
+                names.push(entry.name.clone());
+                state.left.push(entry);
+            }
+        }
+        names
+    }
+
     fn entry(&self, program: Program) -> Left {
         let name = shown(&program.name).unwrap_or_else(|| "프로그램".into());
         Left {
@@ -134,6 +148,9 @@ mod tests {
     use super::*;
     use quorum_process::child::{self, family::MARK};
 
+    // The programs of these tests run elsewhere.
+    const FOLDER: &str = "/nowhere";
+
     async fn finished_turn(terminal: &Terminal, room: &str, script: &str) -> Family {
         let turn = Uuid::new_v4().to_string();
         let mut command = Command::new("/bin/bash");
@@ -168,7 +185,7 @@ mod tests {
         let terminal = Terminal::default();
         let programs = terminal.programs("room", "claude");
         let family = finished_turn(&terminal, "room", "/bin/sleep 20").await;
-        settle(family, true, Some(&programs), None).await;
+        settle(family, FOLDER.as_ref(), true, Some(&programs), None).await;
 
         let listed = terminal.room_jobs("room").unwrap()["daemons"].take();
         let program = &listed[0];
@@ -197,7 +214,7 @@ mod tests {
         let terminal = Terminal::default();
         let programs = terminal.programs("room", "codex");
         let family = finished_turn(&terminal, "room", "/bin/sleep 2.5").await;
-        settle(family, true, Some(&programs), None).await;
+        settle(family, FOLDER.as_ref(), true, Some(&programs), None).await;
         assert_ne!(terminal.room_jobs("room").unwrap(), json!({"daemons":[]}));
         gone(&terminal, "room").await;
     }
@@ -207,8 +224,35 @@ mod tests {
         let terminal = Terminal::default();
         let programs = terminal.programs("room", "claude");
         let family = finished_turn(&terminal, "room", "/bin/sleep 20").await;
-        settle(family, false, Some(&programs), None).await;
+        settle(family, FOLDER.as_ref(), false, Some(&programs), None).await;
         assert_eq!(terminal.room_jobs("room").unwrap(), json!({"daemons":[]}));
+    }
+
+    // macOS does not tell which turn has started a program of its own, and
+    // several turns can work in one folder at the same time.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_program_that_several_turns_find_is_listed_once_in_a_room() {
+        let terminal = Terminal::default();
+        let folder = tempfile::tempdir().unwrap();
+        let turns = [("room", false), ("room", true), ("other", true)]
+            .map(|(room, finished)| (room, finished, Family::of(None, "turn")));
+        let shell = Command::new("/bin/bash")
+            .args(["-c", "/bin/sleep 20 >/dev/null 2>&1 &"])
+            .current_dir(folder.path())
+            .status();
+        assert!(shell.await.unwrap().success());
+        for (room, finished, family) in turns {
+            let programs = terminal.programs(room, "claude");
+            settle(family, folder.path(), finished, Some(&programs), None).await;
+            let listed = terminal.room_jobs(room).unwrap()["daemons"].take();
+            assert_eq!(listed.as_array().map(Vec::len), Some(1));
+            assert_eq!(listed[0]["command"], "/bin/sleep 20");
+        }
+        let listed = terminal.room_jobs("room").unwrap()["daemons"].take();
+        end(&terminal, "room", &listed[0]["id"]).unwrap();
+        gone(&terminal, "room").await;
+        gone(&terminal, "other").await;
     }
 
     #[tokio::test]
@@ -217,7 +261,7 @@ mod tests {
         let programs = terminal.programs("room", "claude");
         let secret = "/bin/bash -c 'sleep 20; true' --password=abcdef123456";
         let family = finished_turn(&terminal, "room", secret).await;
-        settle(family, true, Some(&programs), None).await;
+        settle(family, FOLDER.as_ref(), true, Some(&programs), None).await;
         let listed = terminal.room_jobs("room").unwrap()["daemons"].take();
         assert_eq!(listed[0]["command"], "bash");
         end(&terminal, "room", &listed[0]["id"]).unwrap();
