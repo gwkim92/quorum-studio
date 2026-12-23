@@ -8,6 +8,12 @@ use rooms::contains_credential;
 const UNANSWERED: &str =
     "확인 요청에 답이 없어 멈췄습니다. 이어서 진행하면 같은 요청을 다시 표시합니다.";
 
+/// What the chat says about a step that such a request has stopped. Nothing
+/// has to be allowed first, so the usual advice about permissions is wrong.
+pub(crate) fn unanswered(step: &Value) -> Option<&'static str> {
+    (step["errorDetail"] == UNANSWERED).then_some(UNANSWERED)
+}
+
 pub(super) struct Reply {
     room: String,
     run_id: Value,

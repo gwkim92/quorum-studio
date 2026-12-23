@@ -86,7 +86,10 @@ pub(super) fn details(error: &str, item: &Value) -> (&'static str, &'static str)
             "permission",
             "화면 조작이 필요합니다. 사용할 앱과 허용 범위를 확인한 뒤 다시 요청하세요.",
         ),
-        (Some("permission"), _) => failure_details("PERMISSION_REQUIRED"),
+        (Some("permission"), _) => match super::super::integrations::unanswered(item) {
+            Some(hint) => ("permission", hint),
+            None => failure_details("PERMISSION_REQUIRED"),
+        },
         (Some("conflict"), _) => (
             "conflict",
             "현재 조건으로는 작업을 마칠 수 없습니다. 위 보고에서 충돌한 조건과 다음 조치를 확인하세요.",

@@ -20,7 +20,7 @@ use access::{Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
 pub(crate) use command::Extra;
 use command::{Once, RunDir};
-pub(crate) use held::offer_held;
+pub(crate) use held::{offer_held, unanswered};
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
 use serde_json::{Value, json};

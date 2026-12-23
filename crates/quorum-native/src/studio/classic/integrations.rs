@@ -12,7 +12,7 @@ use super::Call;
 use crate::Result;
 pub(crate) use mcp::{
     bridge::{mediate, relay},
-    gate::{Extra, Gate, Refusal, ToolAccess, offer_held},
+    gate::{Extra, Gate, Refusal, ToolAccess, offer_held, unanswered},
 };
 use serde_json::{Value, json};
 

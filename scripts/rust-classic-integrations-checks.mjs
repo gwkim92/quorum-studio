@@ -872,6 +872,7 @@ test('a card without an answer pauses the task, frees the run and comes back on 
   assert.equal(paused.run.error,'TASK_BLOCKED');
   const task=paused.tasks.find(row=>row.status==='blocked');
   assert.equal(task.blockedReason,'permission');
+  assert.match(paused.messages.at(-1).text,/답이 없어 멈췄습니다/u);
   assert.equal(paused.run.refusedRequests[0].reason,'unanswered');
   const other='rooms/'+(await newRoom(api,root)).id;
   const next=await post(api,other+'/message',{mode:'discuss',text:'@코덱 확인'},202);
