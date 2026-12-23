@@ -73,6 +73,29 @@ fn records_of(r: &Value, id: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The changes of the current run that a reviewer cannot judge by a diff:
+/// settings that run by themselves, secrets, and files without a record.
+pub(crate) fn notable(r: &Value) -> Vec<Value> {
+    let run = &r["nativeRun"];
+    let copied = rows(&run["mergedChanges"]["files"])
+        .iter()
+        .filter(|_| run["isolated"] == true);
+    let records = records_of(r, run["id"].as_str().unwrap_or_default());
+    let marked = changes(&records)
+        .filter(|change| pending(change))
+        .chain(copied)
+        .filter(|row| row["sensitive"] == true || row["hidden"] == true);
+    let unrecorded = records
+        .iter()
+        .flat_map(|record| rows(&record["unrecorded"]));
+    let mut seen = BTreeSet::new();
+    marked
+        .chain(unrecorded)
+        .filter(|row| seen.insert(row["path"].to_string()))
+        .cloned()
+        .collect()
+}
+
 fn summary(records: &[Value]) -> Value {
     let count = |wanted: &dyn Fn(&Value, &Value) -> bool| {
         let paths = records.iter().flat_map(|record| {

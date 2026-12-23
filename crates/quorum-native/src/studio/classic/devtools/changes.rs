@@ -101,7 +101,11 @@ pub(super) fn selection<'a>(
 ) -> Result<(Vec<Entry<'a>>, Vec<Value>)> {
     let Some(files) = body.get("files").filter(|files| !files.is_null()) else {
         let (taken, rest): (Vec<_>, Vec<_>) = entries.into_iter().partition(Entry::ordinary);
-        return Ok((bounded(taken)?, rest.iter().map(Entry::row).collect()));
+        let left_out: Vec<_> = rest.iter().map(Entry::row).collect();
+        if taken.is_empty() && !left_out.is_empty() {
+            return Err(only_left_out(left_out));
+        }
+        return Ok((bounded(taken)?, left_out));
     };
     let files = files.as_array().ok_or("INVALID_INPUT")?;
     let mut taken: Vec<Entry<'_>> = Vec::new();
@@ -114,6 +118,16 @@ pub(super) fn selection<'a>(
         if taken.iter().all(|other| other.path != path) {
             taken.push(*entry);
         }
+    }
+    if let Some(entry) = taken
+        .iter()
+        .find(|entry| entry.reason == Some(Reason::Repository))
+    {
+        let text = format!(
+            "안에 있는 다른 Git 저장소는 함께 커밋할 수 없습니다. 그 저장소에서 따로 커밋하세요. 해당 폴더: {}",
+            entry.path
+        );
+        refusal::explain("COMMIT_UNSAFE", text);
     }
     let refuse = |code, unwanted: &dyn Fn(&Entry<'_>) -> bool| {
         let rows: Vec<_> = taken
@@ -139,6 +153,15 @@ pub(super) fn selection<'a>(
         })?;
     }
     Ok((bounded(taken)?, Vec::new()))
+}
+
+fn only_left_out(rows: Vec<Value>) -> &'static str {
+    let text = format!(
+        "커밋할 파일이 없습니다. 제외한 파일도 필요하면 직접 골라 주세요. 해당 파일: {}",
+        refusal::names(&rows)
+    );
+    refusal::explain("NO_CHANGES", text);
+    refusal::files("NO_CHANGES", rows)
 }
 
 fn bounded(taken: Vec<Entry<'_>>) -> Result<Vec<Entry<'_>>> {
@@ -236,6 +259,14 @@ mod tests {
         for files in [json!([]), json!(["a"]), json!(["*"]), json!("c")] {
             assert!(selection(all.clone(), &json!({"files":files})).is_err());
         }
+        let hidden: Vec<_> = entries("?? .env\0 M libs/common/\0").collect();
+        assert_eq!(hidden[1].reason, Some(Reason::Repository));
+        assert_eq!(
+            selection(hidden.clone(), &json!({})).err(),
+            Some("NO_CHANGES")
+        );
+        let repository = json!({"files":["libs/common/"]});
+        assert_eq!(selection(hidden, &repository).err(), Some("COMMIT_UNSAFE"));
         let unmerged = entries("UU a\0 M b\0").collect();
         assert_eq!(selection(unmerged, &json!({})).err(), Some("GIT_UNMERGED"));
     }

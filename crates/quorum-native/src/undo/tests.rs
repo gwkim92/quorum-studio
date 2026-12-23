@@ -33,10 +33,15 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) {
+        self.git_in("", args);
+    }
+
+    fn git_in(&self, folder: &str, args: &[&str]) {
         let status = Command::new("git")
             .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(["-c", "protocol.file.allow=always"])
             .args(args)
-            .current_dir(&self.root)
+            .current_dir(self.root.join(folder))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .stdout(std::process::Stdio::null())
@@ -55,6 +60,15 @@ impl Repo {
         let path = self.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// A repository of its own inside the project, with one commit.
+    fn nest(&self, folder: &str) {
+        self.write(&format!("{folder}/lib.js"), "lib\n");
+        self.write(&format!("{folder}/.gitignore"), "*.log\n.env\n");
+        self.git_in(folder, &["init", "-q", "-b", "main"]);
+        self.git_in(folder, &["add", "-A"]);
+        self.git_in(folder, &["commit", "-qm", "lib"]);
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -345,6 +359,193 @@ async fn too_many_changes_keep_the_agent_s_files_and_name_the_rest() {
     assert_eq!(change(&record, "zz.bin")["touched"], true);
     assert_eq!(record["skipped"], 11);
     assert_eq!(record["unrecorded"][0]["reason"], "limit");
+}
+
+type Arrange = fn(&Repo);
+
+#[tokio::test]
+async fn edits_in_a_repository_inside_the_project_are_recorded_and_undone() {
+    let layouts: [(&str, &str, Arrange); 5] = [
+        ("untracked", "vendor", |repo| repo.nest("vendor")),
+        ("two levels deep", "vendor/deep", |repo| {
+            repo.nest("vendor");
+            repo.nest("vendor/deep");
+        }),
+        ("known by its commit", "vendor", |repo| {
+            repo.nest("vendor");
+            repo.commit("add vendor");
+        }),
+        ("submodule", "libs/common", |repo| {
+            repo.nest("../common");
+            repo.git(&["submodule", "add", "-q", "../common", "libs/common"]);
+            repo.commit("add libs/common");
+        }),
+        ("worktree of another repository", "vendor", |repo| {
+            repo.nest("../common");
+            let folder = repo.root.join("vendor");
+            repo.git_in(
+                "../common",
+                &["worktree", "add", "-q", folder.to_str().unwrap(), "-b", "x"],
+            );
+        }),
+    ];
+    for (layout, folder, arrange) in layouts {
+        let repo = Repo::committed(&[("a.js", "a\n")]);
+        arrange(&repo);
+        let [lib, new, env] = ["lib.js", "new.js", ".env"].map(|name| format!("{folder}/{name}"));
+        repo.write(&lib, "my unsaved work\n");
+        repo.write(&env, "KEY=1\n");
+        let record = repo.step(&[&lib], |repo| repo.write("a.js", "b\n")).await;
+        assert_eq!(names(&record["changes"]), ["a.js"], "{layout}");
+        assert!(record["unrecorded"].is_null(), "{layout}: {record}");
+
+        let record = repo
+            .step(&[&lib], |repo| {
+                repo.write(&lib, "agent\n");
+                repo.write(&new, "agent\n");
+                repo.write(&env, "KEY=2\n");
+                repo.git_in(folder, &["add", "lib.js"]);
+                repo.git_in(folder, &["commit", "-qm", "agent"]);
+            })
+            .await;
+        assert_eq!(names(&record["changes"]), [&lib, &new], "{layout}");
+        assert_eq!(change(&record, &lib)["touched"], true, "{layout}");
+        assert_eq!(names(&record["unrecorded"]), [&env], "{layout}");
+        repo.undo(&[record], false, &[]).await.unwrap();
+        assert_eq!(repo.read(&lib).unwrap(), "my unsaved work\n", "{layout}");
+        assert_eq!(repo.read(&new), None, "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn another_worktree_of_the_project_is_not_part_of_a_step() {
+    let repo = Repo::committed(&[("a.js", "a\n")]);
+    repo.git(&["worktree", "add", "-q", ".claude/worktrees/x", "-b", "x"]);
+    let record = repo
+        .step(&["a.js"], |repo| {
+            repo.write("a.js", "agent\n");
+            repo.write(".claude/worktrees/x/a.js", "somebody else\n");
+        })
+        .await;
+    assert_eq!(names(&record["changes"]), ["a.js"]);
+    assert!(record["unrecorded"].is_null());
+
+    // Unless the agent itself went there.
+    let record = repo
+        .step(&[".claude/worktrees/x/a.js"], |repo| {
+            repo.write(".claude/worktrees/x/a.js", "agent\n");
+        })
+        .await;
+    assert!(names(&record["changes"]).is_empty());
+    assert_eq!(names(&record["unrecorded"]), [".claude/worktrees/x/a.js"]);
+    assert_eq!(record["unrecorded"][0]["reason"], "repository");
+}
+
+#[tokio::test]
+async fn a_repository_that_git_cannot_list_is_named_when_something_in_it_changed() {
+    let layouts: [(&str, Arrange); 4] = [
+        ("damaged", |repo| {
+            repo.commit("add vendor");
+            fs::remove_file(repo.root.join("vendor/.git/HEAD")).unwrap();
+        }),
+        ("a link to the project itself", |repo| {
+            fs::remove_dir_all(repo.root.join("vendor/.git")).unwrap();
+            let link = format!("gitdir: {}\n", repo.root.join(".git").display());
+            repo.write("vendor/.git", &link);
+        }),
+        ("the registration of another worktree", |repo| {
+            fs::remove_dir_all(repo.root.join("vendor/.git")).unwrap();
+            repo.git(&["worktree", "add", "-q", "../other", "-b", "other"]);
+            let link = fs::read_to_string(repo.root.join("../other/.git")).unwrap();
+            repo.write("vendor/.git", &link);
+        }),
+        ("a repository elsewhere that ignores everything", |repo| {
+            fs::remove_dir_all(repo.root.join("vendor/.git")).unwrap();
+            repo.nest("../elsewhere");
+            repo.write("../elsewhere/.git/info/exclude", "*\n");
+            let place = repo.root.with_file_name("elsewhere").join(".git");
+            repo.write("vendor/.git", &format!("gitdir: {}\n", place.display()));
+        }),
+    ];
+    for (layout, arrange) in layouts {
+        let repo = Repo::committed(&[("a.js", "a\n")]);
+        repo.nest("vendor");
+        repo.write("vendor/dist/kept.js", "built\n");
+        arrange(&repo);
+        let record = repo.step(&[], |repo| repo.write("a.js", "b\n")).await;
+        assert_eq!(names(&record["changes"]), ["a.js"], "{layout}");
+        assert!(record["unrecorded"].is_null(), "{layout}: {record}");
+
+        // Such a repository may track what looks like a build result.
+        let record = repo
+            .step(&[], |repo| repo.write("vendor/dist/kept.js", "agent\n"))
+            .await;
+        assert_eq!(names(&record["unrecorded"]), ["vendor"], "{layout}");
+        assert_eq!(record["groups"][0]["label"], "안에 있는 다른 Git 저장소");
+    }
+}
+
+#[tokio::test]
+async fn a_repository_inside_the_project_starts_no_program_of_its_own() {
+    let repo = Repo::committed(&[("a.js", "a\n")]);
+    repo.nest("vendor");
+    let mark = repo.root.with_file_name("started");
+    let program = repo.root.with_file_name("program");
+    fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program.to_str().unwrap();
+    for key in [
+        "core.fsmonitor",
+        "core.sshCommand",
+        "core.gitProxy",
+        "core.alternateRefsCommand",
+        "core.pager",
+        "diff.external",
+        "filter.x.clean",
+        "filter.x.process",
+        "remote.origin.uploadpack",
+    ] {
+        repo.git_in("vendor", &["config", key, program]);
+    }
+    for (key, value) in [
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", "ssh://example.invalid/x"),
+    ] {
+        repo.git_in("vendor", &["config", key, value]);
+    }
+    repo.write("vendor/.gitattributes", "* filter=x\n");
+    let _ = fs::remove_file(&mark);
+    let record = repo
+        .step(&[], |repo| repo.write("vendor/lib.js", "agent\n"))
+        .await;
+    assert_eq!(names(&record["changes"]), ["vendor/lib.js"]);
+    assert!(!mark.exists());
+}
+
+#[tokio::test]
+async fn an_ignored_file_that_a_tool_changed_is_named() {
+    let repo = Repo::committed(&[("a.js", "a\n"), (".gitignore", "local.json\ncache/\n")]);
+    repo.write("local.json", "{}\n");
+    repo.write("cache/state.json", "{}\n");
+    repo.write("cache/other.json", "{}\n");
+    let named = [
+        "Local.json",
+        "cache/state.json",
+        "cache/other.json",
+        "cache/gone.json",
+    ];
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let record = repo
+        .step(&named, |repo| {
+            repo.write("local.json", "{\"a\":1}\n");
+            repo.write("cache/state.json", "{\"a\":1}\n");
+        })
+        .await;
+    assert!(names(&record["changes"]).is_empty());
+    let left_out = names(&record["unrecorded"]).join(" ").to_lowercase();
+    assert_eq!(left_out, "local.json cache/state.json");
+    assert_eq!(record["groups"][0]["label"], "Git이 무시하는 파일");
 }
 
 #[test]

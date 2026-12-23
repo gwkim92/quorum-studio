@@ -145,6 +145,15 @@ impl Attempt<'_> {
         })
     }
 
+    fn note_notable_files(&self, prompt: &mut String) {
+        let Ok(s) = self.shared.lock() else { return };
+        let mut rooms = s.data["rooms"].as_array().into_iter().flatten();
+        if let Some(room) = rooms.find(|room| room["id"] == self.id) {
+            let files = classic::devtools::notable(room);
+            prompt.push_str(&crate::file_rule::caution(&files));
+        }
+    }
+
     fn provider_guidance(&self, prompt: &mut String, has_project: bool) {
         let Self { run, step, .. } = *self;
         if self.agent == "anti" && self.write && has_project {
@@ -201,6 +210,7 @@ impl Attempt<'_> {
             let (diff, selection) =
                 workflow::review_diff(self.shared, self.id, run, step, self.project).await;
             prompt.push_str(&diff);
+            self.note_notable_files(&mut prompt);
             impact = selection;
             if *self.rx.borrow() {
                 return Err("STOPPED");

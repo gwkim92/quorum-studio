@@ -1,22 +1,22 @@
 //! What a writing step started from and what it left behind. Only bytes
 //! count: a commit, a staged file or another branch in between never hides
 //! which files the step changed.
-use super::*;
+use super::{
+    listing::{Listing, git, names},
+    marks::{Mark, Stat},
+    *,
+};
 use crate::file_rule::{self, Reason};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const MAX_FILES: usize = 20_000;
 const MAX_CHANGES: usize = 250;
 const MAX_NAMES: usize = 50;
-const LIMIT: &str = "UNDO_LIMIT";
-
-async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let (data, truncated) = git_bytes(project, args, 8 * 1024 * 1024).await?;
-    if truncated {
-        return Err(LIMIT);
-    }
-    Ok(data)
-}
+// Entries of folders that are only looked at from outside.
+const MAX_OUTSIDE: usize = 100_000;
 
 /// The commit, branch and index at one moment. `key` also proves later that
 /// nothing in Git moved since then.
@@ -71,37 +71,14 @@ pub(super) async fn position(project: &Path) -> Result<(String, String)> {
 }
 
 #[derive(PartialEq)]
-struct Stat {
-    regular: bool,
-    place: (i32, u64, u16),
-    size: i64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl Stat {
-    // Metadata only. Never follow a link or open a file that stays out.
-    fn read(project: &Path, path: &str) -> Option<Self> {
-        let (dir, name) = parent_no_links(project, path).ok()?;
-        let st = fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW).ok()?;
-        Some(Self {
-            regular: SFlag::from_bits_truncate(st.st_mode) == SFlag::S_IFREG && st.st_nlink == 1,
-            place: (st.st_dev, st.st_ino, st.st_mode),
-            size: st.st_size,
-            modified: (st.st_mtime, st.st_mtime_nsec),
-            changed: (st.st_ctime, st.st_ctime_nsec),
-        })
-    }
-}
-
-#[derive(PartialEq)]
 struct Skipped {
     reason: Reason,
-    stat: Option<Stat>,
+    mark: Option<Mark>,
 }
 
 pub struct Snapshot {
     position: Position,
+    begun: (i64, i64),
     files: BTreeMap<String, Option<Image>>,
     skipped: BTreeMap<String, Skipped>,
     /// Ignored entries. A secret among them keeps its metadata, because an
@@ -109,6 +86,7 @@ pub struct Snapshot {
     ignored: BTreeMap<String, Option<Stat>>,
     /// Files that differ from the commit, including new ones.
     edited: BTreeSet<String>,
+    copies: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -118,7 +96,7 @@ impl Snapshot {
             && self
                 .skipped
                 .values()
-                .all(|file| file.stat.as_ref().is_some_and(|stat| stat.regular))
+                .all(|file| file.mark.as_ref().is_some_and(Mark::comparable))
     }
 
     fn unchanged(&self, after: &Self) -> bool {
@@ -130,11 +108,38 @@ impl Snapshot {
     }
 
     fn covers(&self, name: &str) -> bool {
-        Path::new(name)
-            .ancestors()
-            .filter_map(Path::to_str)
-            .any(|path| self.ignored.contains_key(path))
+        above(name).any(|path| self.ignored.contains_key(path))
     }
+
+    /// Everything of which this snapshot can tell whether it changed.
+    fn known(&self) -> impl Iterator<Item = &String> {
+        let skipped = self.skipped.iter().filter(|(_, file)| file.mark.is_some());
+        let ignored = self.ignored.iter().filter(|(_, stat)| stat.is_some());
+        self.files
+            .keys()
+            .chain(skipped.map(|(name, _)| name))
+            .chain(ignored.map(|(name, _)| name))
+    }
+
+    /// Why a file is not part of the snapshot.
+    fn absence(&self, name: &str) -> Reason {
+        let repository = |path| {
+            self.copies.contains(path)
+                || self
+                    .skipped
+                    .get(path)
+                    .is_some_and(|folder| folder.reason == Reason::Repository)
+        };
+        if above(name).any(repository) {
+            return Reason::Repository;
+        }
+        file_rule::reason(name, false).unwrap_or(Reason::Ignored)
+    }
+}
+
+/// The path itself and the folders it is in.
+fn above(name: &str) -> impl Iterator<Item = &str> {
+    Path::new(name).ancestors().filter_map(Path::to_str)
 }
 
 fn priority(name: &str) -> u8 {
@@ -154,35 +159,9 @@ fn priority(name: &str) -> u8 {
 }
 
 pub async fn snapshot(project: &Path) -> Result<Snapshot> {
+    let begun = SystemTime::now();
     let position = Position::read(project).await?;
-    let listed = git(
-        project,
-        &[
-            "ls-files",
-            "-t",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            ".",
-        ],
-    )
-    .await?;
-    let ignored = git(
-        project,
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "-z",
-            "--",
-            ".",
-        ],
-    )
-    .await?;
+    let listing = Listing::read(project).await?;
     let edited = if position.head.is_empty() {
         Vec::new()
     } else {
@@ -203,44 +182,44 @@ pub async fn snapshot(project: &Path) -> Result<Snapshot> {
         .await?
     };
     let project = project.to_owned();
-    tokio::task::spawn_blocking(move || read_all(&project, position, &listed, &ignored, &edited))
-        .await
-        .map_err(|_| IO)?
+    tokio::task::spawn_blocking(move || {
+        let mut taken = read_all(&project, position, listing);
+        taken.begun = clock(begun);
+        taken.edited.extend(names(&edited).map(String::from));
+        taken
+    })
+    .await
+    .map_err(|_| IO)
 }
 
-fn names(list: &[u8]) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
-    list.split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(String::from_utf8_lossy)
+// Some file systems keep the time of a change a few milliseconds behind.
+fn clock(time: SystemTime) -> (i64, i64) {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since = since.saturating_sub(Duration::from_millis(10));
+    (since.as_secs() as i64, since.subsec_nanos().into())
 }
 
-fn read_all(
-    project: &Path,
-    position: Position,
-    listed: &[u8],
-    ignored: &[u8],
-    edited: &[u8],
-) -> Result<Snapshot> {
-    let mut edited: BTreeSet<_> = names(edited).map(String::from).collect();
-    let mut paths = Vec::new();
-    for row in names(listed) {
-        if paths.len() >= 100_000 {
-            return Err(LIMIT);
-        }
-        let (tag, name) = row.split_once(' ').ok_or(IO)?;
-        let reason = file_rule::reason(name, tag != "?");
-        if tag == "?" || position.head.is_empty() {
-            edited.insert(name.to_owned());
-        }
-        paths.push((name.to_owned(), reason));
-    }
-    paths.sort_by_cached_key(|(name, _)| priority(name));
-
+fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
+    let mut listed = listing.files;
+    // A limit must cost other repositories first, then generated files.
+    listed.sort_by_cached_key(|file| (file.nested, priority(&file.path)));
+    let mut taken = Snapshot {
+        begun: (0, 0),
+        files: BTreeMap::new(),
+        skipped: BTreeMap::new(),
+        ignored: BTreeMap::new(),
+        // A commit of the project says nothing about these.
+        edited: listed
+            .iter()
+            .filter(|file| file.nested || !file.tracked || position.head.is_empty())
+            .map(|file| file.path.clone())
+            .collect(),
+        copies: listing.copies,
+        position,
+    };
     let mut remaining = MAX_TOTAL;
-    let mut files = BTreeMap::new();
-    let mut skipped = BTreeMap::new();
-    for (name, reason) in paths {
-        let reason = match reason {
+    for file in listed {
+        let reason = match file_rule::reason(&file.path, file.tracked) {
             Some(
                 kind @ (Reason::Secret
                 | Reason::Packages
@@ -248,42 +227,41 @@ fn read_all(
                 | Reason::Repository
                 | Reason::Foreign),
             ) => kind,
-            _ if files.len() >= MAX_FILES || remaining == 0 => Reason::Limit,
-            _ => match image_at(project, &name, remaining as u64) {
+            _ if taken.files.len() >= MAX_FILES || remaining == 0 => Reason::Limit,
+            _ => match image_at(project, &file.path, remaining as u64) {
                 Ok(image) => {
                     remaining -= image.as_ref().map_or(0, |i| i.bytes.len());
-                    files.insert(name, image);
+                    taken.files.insert(file.path, image);
                     continue;
                 }
-                Err(_) => unreadable(project, &name),
+                Err(_) => unreadable(project, &file.path),
             },
         };
-        let stat = (skipped.len() < MAX_FILES)
+        let mark = (taken.skipped.len() < MAX_FILES)
+            .then(|| Mark::file(project, &file.path))
+            .flatten();
+        taken.skipped.insert(file.path, Skipped { reason, mark });
+    }
+    let mut outside = MAX_OUTSIDE;
+    for folder in listing.closed {
+        let mark = Mark::folder(project, &folder, &mut outside);
+        let reason = Reason::Repository;
+        taken.skipped.insert(folder, Skipped { reason, mark });
+    }
+    for name in listing.ignored {
+        let stat = (!name.ends_with('/') && !file_rule::readable(&name, false))
             .then(|| Stat::read(project, &name))
             .flatten();
-        skipped.insert(name, Skipped { reason, stat });
+        let name = name.trim_end_matches('/').to_owned();
+        taken.ignored.insert(name, stat);
     }
-    let ignored = names(ignored)
-        .map(|name| {
-            let stat = (!name.ends_with('/') && !file_rule::readable(&name, false))
-                .then(|| Stat::read(project, &name))
-                .flatten();
-            (name.trim_end_matches('/').to_owned(), stat)
-        })
-        .collect();
-    Ok(Snapshot {
-        position,
-        files,
-        skipped,
-        ignored,
-        edited,
-    })
+    taken
 }
 
 fn unreadable(project: &Path, name: &str) -> Reason {
     match Stat::read(project, name) {
-        Some(stat) if stat.regular && stat.size as u64 > MAX_FILE => Reason::Large,
-        Some(stat) if stat.regular => Reason::Limit,
+        Some(stat) if stat.regular() && stat.size > MAX_FILE => Reason::Large,
+        Some(stat) if stat.regular() => Reason::Limit,
         _ => Reason::Special,
     }
 }
@@ -439,11 +417,16 @@ impl Step<'_> {
         let (before, after) = (self.before, self.after);
         let mut found = Vec::new();
         for (name, old) in &before.skipped {
-            // Without metadata from the start there is nothing to compare.
-            if old.stat.is_some()
-                && old.stat != Stat::read(self.project, name)
-                && !self.delivered(name)
-            {
+            let changed = match &old.mark {
+                Some(Mark::File(_)) => old.mark != Mark::file(self.project, name),
+                Some(folder) => {
+                    let new = after.skipped.get(name).and_then(|new| new.mark.as_ref());
+                    new != Some(folder)
+                }
+                // Nobody can tell whether something in this folder changed.
+                None => old.reason == Reason::Repository,
+            };
+            if changed && !self.delivered(name) {
                 found.push((name.clone(), old.reason));
             }
         }
@@ -466,7 +449,31 @@ impl Step<'_> {
                 found.push((name.clone(), Reason::Secret));
             }
         }
+        found.extend(self.reported());
         found
+    }
+
+    /// Files that the agent's tools wrote where the project's Git does not
+    /// look, such as ignored ones. Build results can be made again.
+    fn reported(&self) -> Vec<(String, Reason)> {
+        let (before, after) = (self.before, self.after);
+        let known: BTreeSet<_> = before
+            .known()
+            .chain(after.known())
+            .map(|name| name.to_lowercase())
+            .collect();
+        self.touched
+            .named()
+            .filter(|(path, _)| !known.contains(*path))
+            .filter(|(_, name)| match Stat::read(self.project, name) {
+                Some(stat) => !stat.folder() && stat.changed >= before.begun,
+                None => before.ignored.contains_key(*name),
+            })
+            .map(|(_, name)| (name.clone(), after.absence(name)))
+            .filter(|(_, reason)| {
+                !matches!(reason, Reason::Output | Reason::Packages | Reason::System)
+            })
+            .collect()
     }
 
     fn record(&self, store: &Path) -> Result<Value> {

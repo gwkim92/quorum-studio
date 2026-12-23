@@ -25,13 +25,18 @@ struct Seen {
 #[derive(Default)]
 pub(super) struct Paths {
     known: bool,
-    paths: BTreeSet<String>,
+    paths: BTreeMap<String, String>,
     names: BTreeSet<&'static str>,
 }
 
 impl Paths {
     pub(super) fn known(&self) -> bool {
         self.known
+    }
+
+    /// Every path in lower case, and as the tool wrote it.
+    pub(super) fn named(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.paths.iter()
     }
 
     pub(super) fn contains(&self, path: &str) -> bool {
@@ -41,7 +46,7 @@ impl Paths {
             || Path::new(&path)
                 .ancestors()
                 .filter_map(Path::to_str)
-                .any(|part| self.paths.contains(part))
+                .any(|part| self.paths.contains_key(part))
     }
 }
 
@@ -107,6 +112,7 @@ impl Touched {
                 .paths
                 .iter()
                 .filter_map(|named| relative(project, named))
+                .map(|name| (name.to_lowercase(), name))
                 .collect(),
             names: seen.names.clone(),
         }
@@ -202,7 +208,7 @@ fn relative(project: &Path, named: &str) -> Option<String> {
             _ => return None,
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/").to_lowercase())
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[cfg(test)]

@@ -2,6 +2,8 @@
 //! Only the bytes of changed files are retained, outside the project.
 mod keep;
 mod lines;
+mod listing;
+mod marks;
 mod restore;
 mod shell;
 mod snapshot;

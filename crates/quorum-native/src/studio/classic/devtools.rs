@@ -9,6 +9,7 @@ mod diagnostics;
 mod git;
 mod github_merge;
 mod github_read;
+mod nested;
 pub(crate) use github_merge::{
     Topic, inspect_merge, inspect_status as inspect_merge_status, merge_topic,
 };
@@ -49,7 +50,7 @@ use crate::{
 };
 pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
-pub(crate) use rollback::{filter_checkpoints, settle, undo_state};
+pub(crate) use rollback::{filter_checkpoints, notable, settle, undo_state};
 use serde_json::{Value, json};
 
 fn rows(v: &Value) -> &[Value] {
@@ -223,6 +224,33 @@ pub(crate) async fn check_verification_repo(root: &std::path::Path) -> Result<()
         return Err("PERMISSION_REQUIRED");
     }
     git::check(root).await.map_err(|_| "PERMISSION_REQUIRED")
+}
+
+/// The repository of a linked worktree whose registration names this folder.
+pub(crate) fn worktree_repository(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    git::check_registration(root).ok()?;
+    let link = quorum_files::read_bounded(&root.join(".git"), 8192).ok()?;
+    let admin = std::path::Path::new(link.trim_end().strip_prefix("gitdir: ")?);
+    admin.ancestors().nth(2).map(Into::into)
+}
+
+/// Whether the files of a folder belong to the repository that Git finds for
+/// it. Git looks further up when a .git folder is damaged, and a .git file can
+/// name any repository. That one has to name this folder in return: for a
+/// worktree by its registration, for a submodule by its settings.
+pub(crate) async fn own_repository(dir: &std::path::Path) -> bool {
+    let linked = match dir.join(".git").symlink_metadata() {
+        Ok(meta) if meta.is_dir() => false,
+        Ok(meta) if meta.is_file() => true,
+        _ => return false,
+    };
+    let top = git::git(dir, &["rev-parse", "--show-toplevel"]).await;
+    top.is_ok_and(|top| std::path::Path::new(&top) == dir)
+        && (!linked
+            || worktree_repository(dir).is_some()
+            || git::git(dir, &["config", "--get", "core.worktree"])
+                .await
+                .is_ok())
 }
 
 fn visible_artifact(a: &Value) -> bool {

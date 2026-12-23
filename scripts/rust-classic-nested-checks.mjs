@@ -1,0 +1,72 @@
+// Files that are easy to overlook: those in a repository inside the project,
+// settings that run by themselves, and secrets.
+import assert from 'node:assert/strict';
+import {mkdirSync} from 'node:fs';
+import test from 'node:test';
+import {studio} from './rust-classic-sessions-fixture.mjs';
+
+test('edits inside another repository are listed, can be undone and never stay out of a commit silently', async t => {
+  const s = await studio(t);
+  s.git('config','user.name','Fixture');
+  s.git('config','user.email','local@example.invalid');
+  mkdirSync(s.root + '/libs/common',{recursive:true});
+  s.put('libs/common/lib.js','lib\n');
+  const inside = (...args) => s.git('-C','libs/common',...args);
+  inside('init','-q','--initial-branch=main');
+  for (const git of [inside, s.git]) {
+    git('add','.');
+    git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','save');
+  }
+  const id = await s.room('공용 코드');
+  const path = 'rooms/' + id + '/';
+  assert.equal((await s.api(path + 'git-workflow')).skippedSensitive,0);
+
+  s.job('alpha',{'libs/common/lib.js':'agent\n','shared.txt':'agent\n'});
+  const {run} = await s.settled(id,await s.ask(id,'alpha'));
+  const list = await s.api(path + 'rollback?runId=' + run.id);
+  assert.deepEqual(list.files.map(file => file.path),['libs/common/lib.js','shared.txt']);
+  assert.equal(list.partial,false);
+
+  const left = view => view.leftOut.map(file => [file.path,file.reason,file.label]);
+  const folder = ['libs/common/','repository','안에 있는 다른 Git 저장소'];
+  assert.deepEqual(left(await s.api(path + 'git-workflow')),[folder]);
+  assert.equal((await s.api(path + 'diff?path=' + encodeURIComponent(folder[0]))).kind,'unavailable');
+  const commit = (body, status) => s.api(path + 'git-commit',{body:{message:'작업 저장',...body},status});
+  const picked = await commit({files:[folder[0]]},409);
+  assert.equal(picked.code,'COMMIT_UNSAFE');
+  assert.match(picked.error,/그 저장소에서 따로 커밋하세요\. 해당 폴더: libs\/common\//u);
+  const saved = await commit({},200);
+  assert.deepEqual([saved.filesCommitted,left(saved)],[['shared.txt'],[folder]]);
+  assert.ok(saved.room.messages.at(-1).text.includes('libs/common/'));
+  const nothing = await commit({},409);
+  assert.equal(nothing.code,'NO_CHANGES');
+  assert.ok(nothing.error.includes('libs/common/'));
+
+  await s.api(path + 'rollback',{body:{runId:run.id,files:['libs/common/lib.js']}});
+  assert.equal(s.text('libs/common/lib.js'),'lib\n');
+  assert.equal(inside('status','--porcelain'),'');
+  assert.deepEqual(left(await s.api(path + 'git-workflow')),[]);
+});
+
+test('a reviewer hears which changed files run by themselves and which hold secrets', async t => {
+  const s = await studio(t);
+  s.put('.env','KEY=1\n');
+  const id = await s.room('자동 배포');
+  const files = {'.github/workflows/ci.yml':'on: push\n','.env':'KEY=2\n','shared.txt':'agent\n'};
+  const reviews = [];
+  for (const [job, extra] of [['alpha',{}],['beta',{isolate:true}]]) {
+    s.job(job,files);
+    await s.settled(id,await s.ask(id,job,extra));
+    const review = s.calls(job).find(call => call.role === 'review');
+    reviews.push(review.prompt);
+    s.put('shared.txt','again\n');
+    s.git('add','shared.txt');
+    s.git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','again');
+    s.git('clean','-fdq','.github');
+  }
+  for (const prompt of reviews) {
+    assert.match(prompt,/저절로 실행되는 설정이 바뀌었습니다\..*\["\.github\/workflows\/ci\.yml"\]/u);
+    assert.ok(!prompt.includes('KEY='));
+  }
+  assert.match(reviews[0],/내용을 열거나 옮겨 적지 말고.*\["\.env"\]/u);
+});

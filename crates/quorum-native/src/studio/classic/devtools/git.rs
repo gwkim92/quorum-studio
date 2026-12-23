@@ -3,7 +3,7 @@
 use super::{
     Result, Value,
     changes::{Entry, entries, summary},
-    code, json,
+    code, json, nested,
 };
 use crate::{file_rule, tools, undo};
 use sha2::{Digest, Sha256};
@@ -35,7 +35,7 @@ pub(super) const OPTIONS: &[&str] = &[
     "commit.gpgSign=false",
 ];
 
-async fn bytes(root: &Path, args: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
+pub(super) async fn bytes(root: &Path, args: &[&str], limit: u64) -> Result<(Vec<u8>, bool)> {
     tools::git_bytes(root, &[OPTIONS, args].concat(), limit).await
 }
 
@@ -117,7 +117,18 @@ pub(super) fn check_registration(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every changed path, including repositories inside the project with a slash
+/// at their end.
 pub(super) async fn raw_status(root: &Path) -> Result<String> {
+    let mut raw = listed(root).await?;
+    for folder in nested::changed(root).await? {
+        raw.push_str(&format!(" M {folder}/\0"));
+    }
+    Ok(raw)
+}
+
+/// What one repository says about its own files.
+pub(super) async fn listed(root: &Path) -> Result<String> {
     git(
         root,
         &[
@@ -379,6 +390,9 @@ pub(super) fn no_diff(path: &str, kind: &str) -> Value {
 pub(super) async fn diff(root: &Path, path: &str) -> Result<Value> {
     if !file_rule::readable(path, true) {
         return Ok(no_diff(path, "denied"));
+    }
+    if path.ends_with('/') {
+        return Ok(no_diff(path, "unavailable"));
     }
     check(root).await?;
     let status = git(

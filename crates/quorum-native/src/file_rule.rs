@@ -19,6 +19,7 @@ pub(crate) enum Reason {
     Large,
     Special,
     Repository,
+    Ignored,
     Limit,
     Foreign,
 }
@@ -35,6 +36,7 @@ impl Reason {
             Self::Large => "large",
             Self::Special => "special",
             Self::Repository => "repository",
+            Self::Ignored => "ignored",
             Self::Limit => "limit",
             Self::Foreign => "foreign",
         }
@@ -51,6 +53,7 @@ impl Reason {
             Self::Large => "큰 파일",
             Self::Special => "링크·특수 파일",
             Self::Repository => "안에 있는 다른 Git 저장소",
+            Self::Ignored => "Git이 무시하는 파일",
             Self::Limit => "한도를 넘은 파일",
             Self::Foreign => "다룰 수 없는 경로",
         }
@@ -85,6 +88,40 @@ pub(crate) fn groups(rows: &[Value]) -> Value {
         .into_iter()
         .map(|(key, (label, count))| json!({"reason":key,"label":label,"count":count}))
         .collect()
+}
+
+/// What a diff does not tell a reviewer. The names come from the project, so
+/// they are quoted as data.
+pub(crate) fn caution(rows: &[Value]) -> String {
+    const SHOWN: usize = 20;
+    let (settings, rest): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row["sensitive"] == true);
+    let (secrets, unseen): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|row| row["hidden"] == true);
+    let mut text = String::new();
+    for (rows, note) in [
+        (
+            settings,
+            "저절로 실행되는 설정이 바뀌었습니다. 요청에 필요한 변경인지 따로 확인하고, 아니면 결함으로 보고하세요.",
+        ),
+        (
+            secrets,
+            "비밀 정보가 들어 있을 수 있는 파일이 바뀌었습니다. 내용을 열거나 옮겨 적지 말고 파일 이름만 보고하세요.",
+        ),
+        (
+            unseen,
+            "호스트가 이전 내용을 기록하지 못한 변경입니다. 필요하면 파일을 직접 확인하세요.",
+        ),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        let names: Vec<_> = rows.iter().take(SHOWN).map(|row| &row["path"]).collect();
+        text.push_str(&format!("\n{note} {}", json!(names)));
+        if rows.len() > SHOWN {
+            text.push_str(&format!(" 외 {}개", rows.len() - SHOWN));
+        }
+    }
+    text
 }
 
 /// A path that names something inside the project and outside Git's own data.
@@ -470,6 +507,24 @@ mod tests {
             assert!(!inside(path), "{path:?}");
             assert_eq!(reason(path, true), Some(Reason::Foreign));
         }
+    }
+
+    #[test]
+    fn a_reviewer_hears_what_a_diff_does_not_show() {
+        assert_eq!(caution(&[]), "");
+        let text = caution(&[
+            Reason::Secret.row(".env"),
+            Reason::Automation.row(".github/workflows/ci.yml"),
+            Reason::Large.row("a \"quoted\" name.bin"),
+        ]);
+        let lines: Vec<_> = text.lines().skip(1).collect();
+        assert!(lines[0].ends_with(r#"[".github/workflows/ci.yml"]"#));
+        assert!(lines[1].contains("열거나") && lines[1].ends_with(r#"[".env"]"#));
+        assert!(lines[2].ends_with(r#"["a \"quoted\" name.bin"]"#));
+        let many: Vec<_> = (0..25)
+            .map(|n| Reason::Secret.row(&format!("{n}.key")))
+            .collect();
+        assert!(caution(&many).ends_with("외 5개"));
     }
 
     #[test]
