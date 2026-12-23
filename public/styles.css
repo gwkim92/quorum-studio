@@ -2584,9 +2584,10 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .message-enable-retry { min-height: var(--control-h); white-space: nowrap; }
 
 /* 프로젝트 .mcp.json 승인 카드: 제목·설명과 결정 버튼은 고정하고 서버 목록만 카드 안에서 스크롤합니다.
-   낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다. */
-.project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
-.project-mcp-card { flex: 0 1 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; min-height: 0; padding: 0; overflow: hidden; }
+   낮은 창에서도 대화가 조금은 보이도록 카드 높이를 화면의 절반으로 묶고, 목록에는 명령 몇 줄이 보일 높이를 남깁니다.
+   요청 카드(.mcp-permission) 규칙이 파일 어디에 있어도 이 모양이 이기도록 두 이름을 함께 씁니다. */
+.mcp-permissions.project-mcp-approval { display: flex; flex-direction: column; max-height: min(420px, 50dvh); overflow: hidden; }
+.mcp-permission.project-mcp-card { flex: 0 1 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; min-height: 0; padding: 0; overflow: hidden; }
 .project-mcp-head { flex: none; padding: 10px 13px 0; }
 .project-mcp-title { font-size: var(--font-sm); color: var(--ink); }
 .mcp-permission p.project-mcp-names { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }

@@ -8,6 +8,7 @@ import { createMcpController, serverProblem } from '../public/mcp-ui.js';
 import { createRemoteController } from '../public/remote-ui.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
+const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const server = { name: 'context7', transport: 'stdio', command: '/opt/homebrew/bin/npx', url: '' };
 const problem = (change, native = true) => serverProblem({ ...server, ...change }, native);
@@ -144,4 +145,11 @@ test('원격 기기에서는 누르지 않은 지침 · 메모를 스스로 읽�
     await runPart(source, scope)('r1');
     assert.deepEqual(calls, asked);
   }
+});
+
+test('MCP 승인 카드의 모양은 요청 카드 규칙이 뒤에 와도 바뀌지 않는다', () => {
+  // 순서로만 이기는 규칙이면, 요청 카드의 줄바꿈이 서버 목록과 단추를 카드 밖으로 밀어 승인도 거절도 할 수 없게 됩니다.
+  const own = selector => css.match(new RegExp('^' + selector.replaceAll('.', '\\.') + ' \\{([^}]*)\\}', 'mu'))?.[1] || '';
+  assert.match(own('.mcp-permissions.project-mcp-approval'), /display: flex; flex-direction: column;.*overflow: hidden/);
+  assert.match(own('.mcp-permission.project-mcp-card'), /flex-direction: column; flex-wrap: nowrap; align-items: stretch;.*min-height: 0; padding: 0;/);
 });
