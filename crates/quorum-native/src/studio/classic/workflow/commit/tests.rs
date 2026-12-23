@@ -431,6 +431,23 @@ fn undo_is_offered_only_where_it_can_follow_the_commit() {
 }
 
 #[test]
+fn a_room_without_earlier_runs_stays_a_valid_record() {
+    let run =
+        json!({"id":"run","classic":true,"status":"done","facts":{"files":[{"path":"a.js"}]}});
+    let mut room = json!({"id":"r","name":"R","messages":[],"tasks":[],"nativeRun":run});
+    let valid = |room: &Value| quorum_store::validate_data(&json!({"version":1,"rooms":[room]}));
+    made(&mut room, "abc1234", "할인 수정", &["a.js"]);
+    stays(&mut room, "abc1234", "side", &["a.js"]);
+    assert_eq!(room["nativeRun"]["facts"]["commits"][0]["sha"], "abc1234");
+    taken_back(&mut room, "abc1234def");
+    assert_eq!(room["nativeRun"]["facts"]["commits"], json!([]));
+    valid(&room).unwrap();
+    room["nativeOpenRun"] = room["nativeRun"].clone();
+    made(&mut room, "abc1234", "할인 수정", &["a.js"]);
+    valid(&room).unwrap();
+}
+
+#[test]
 fn a_commit_of_other_files_is_not_the_one_that_was_asked_for() {
     let lab = complete(&["cart.js"]);
     lab.edit(|room, _| room["nativeRun"]["commitAsked"] = json!(true));

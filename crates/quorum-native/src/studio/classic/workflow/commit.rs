@@ -154,10 +154,10 @@ pub(super) fn offered(room: &Value, n: &Value, result: &Value) -> bool {
 pub(crate) fn made(room: &mut Value, sha: &str, subject: &str, paths: &[&str]) {
     let own = |path: &Value| path.as_str().is_some_and(|path| paths.contains(&path));
     for key in ["nativeRun", "nativeOpenRun"] {
-        let n = &mut room[key];
-        if !n["facts"].is_object() || n["status"] == "running" {
+        if !room[key]["facts"].is_object() || room[key]["status"] == "running" {
             continue;
         }
+        let n = &mut room[key];
         let asked = n["commitAsked"] == true;
         let facts = &mut n["facts"];
         // The list of files can be cut, but this one is complete.
@@ -190,8 +190,7 @@ pub(crate) fn made(room: &mut Value, sha: &str, subject: &str, paths: &[&str]) {
 /// and never on the main branch.
 pub(crate) fn stays(room: &mut Value, sha: &str, branch: &str, paths: &[&str]) {
     let main = matches!(branch, "main" | "master");
-    let records = room["nativeCheckpoints"].as_array_mut();
-    let records = records.map_or(&mut [][..], Vec::as_mut_slice);
+    let records = records(room, "nativeCheckpoints");
     let batches: Vec<_> = records
         .iter()
         .map(|record| record["batch"].clone())
@@ -225,16 +224,12 @@ pub(crate) fn taken_back(room: &mut Value, head: &str) {
             forget(&mut room[key]["facts"]["commits"]);
         }
     }
-    for entry in room["history"].as_array_mut().into_iter().flatten() {
+    for entry in records(room, "history") {
         if entry["outcome"].is_object() {
             forget(&mut entry["outcome"]["commits"]);
         }
     }
-    for record in room["nativeCheckpoints"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-    {
+    for record in records(room, "nativeCheckpoints") {
         if gone(&record["fixed"]) {
             record["fixed"] = Value::Null;
         }
@@ -244,12 +239,17 @@ pub(crate) fn taken_back(room: &mut Value, head: &str) {
 // The list of earlier runs still shows what was open before.
 fn settle_open(room: &mut Value) {
     let result = project_run(room, &room["nativeOpenRun"]);
-    if let Some(entry) = room["history"]
-        .as_array_mut()
-        .and_then(|h| h.iter_mut().find(|h| h["id"] == result["id"]))
-    {
+    let mut earlier = records(room, "history").iter_mut();
+    if let Some(entry) = earlier.find(|h| h["id"] == result["id"]) {
         *entry = result;
     }
+}
+
+// A list that is not there stays missing. The store refuses an empty value.
+fn records<'a>(room: &'a mut Value, key: &str) -> &'a mut [Value] {
+    room.get_mut(key)
+        .and_then(Value::as_array_mut)
+        .map_or(&mut [], Vec::as_mut_slice)
 }
 
 /// A writer of this run says that it made one.
