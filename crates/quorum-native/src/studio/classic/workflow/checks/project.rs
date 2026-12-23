@@ -52,6 +52,8 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
 pub(crate) struct Obstacle {
     pub(crate) cause: &'static str,
     pub(crate) reason: String,
+    /// The host has not tried it, so its permission still helps.
+    pub(super) untried: bool,
 }
 
 impl Obstacle {
@@ -76,7 +78,21 @@ impl Obstacle {
             }
             _ => return None,
         };
-        Some(Self { cause, reason })
+        Some(Self {
+            cause,
+            reason,
+            untried: false,
+        })
+    }
+
+    /// A reviewer ran it in a shell that can only read, which alone makes many
+    /// tests fail.
+    pub(crate) fn read_only() -> Self {
+        Self {
+            cause: "tests_unavailable",
+            reason: "코덱이 읽기 전용 셸에서 실행했지만 통과하지 못했습니다.".into(),
+            untried: true,
+        }
     }
 
     /// The host cannot say how the check ended.
@@ -84,6 +100,7 @@ impl Obstacle {
         Self {
             cause: "tests_unavailable",
             reason: "실행한 결과를 확인하지 못했습니다.".into(),
+            untried: false,
         }
     }
 
@@ -99,6 +116,15 @@ fn duration(seconds: u64) -> String {
         (0, seconds) => format!("{seconds}초"),
         (minutes, 0) => format!("{minutes}분"),
         (minutes, seconds) => format!("{minutes}분 {seconds}초"),
+    }
+}
+
+/// The check that judges a run: the one that the user chose for the room, or
+/// else the one of the project.
+pub(crate) async fn known_check(chosen: Option<&str>, project: &Path) -> Option<String> {
+    match chosen {
+        Some(command) => Some(command.to_owned()),
+        None => project_test(project).await,
     }
 }
 

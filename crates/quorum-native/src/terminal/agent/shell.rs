@@ -33,6 +33,22 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     Some(commands)
 }
 
+/// The script of a line that only hands it to a shell, the way an agent reports
+/// what it ran. The shell has to be one of the system: every other program could
+/// call itself one.
+pub(crate) fn script_of(line: &str) -> Option<String> {
+    let [command] = <[_; 1]>::try_from(commands(line)?).ok()?;
+    let [shell, option, script] = <[String; 3]>::try_from(command).ok()?;
+    let runs = matches!(option.as_str(), "-c" | "-lc") && known_shell(&shell);
+    runs.then_some(script)
+}
+
+fn known_shell(program: &str) -> bool {
+    let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    ["/bin/sh", "/bin/bash", "/bin/zsh"].contains(&program)
+        || listed.lines().any(|line| line.trim() == program)
+}
+
 fn single_quoted(chars: &mut Chars<'_>, word: &mut String) -> Option<()> {
     loop {
         match chars.next()? {
@@ -91,6 +107,34 @@ mod tests {
             ("  ", vec![]),
         ] {
             assert_eq!(commands(line).unwrap(), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_command_of_an_agent_is_read_out_of_its_shell() {
+        for (line, script) in [
+            ("/bin/zsh -lc 'npm test'", "npm test"),
+            ("/bin/bash -c 'npm test'", "npm test"),
+            ("/bin/zsh -lc \"npm test\"", "npm test"),
+            (
+                "/bin/zsh -lc \"CI=1 npm test -- --test-name-pattern '합계'\"",
+                "CI=1 npm test -- --test-name-pattern '합계'",
+            ),
+            ("/bin/zsh -lc 'npm test | tail -5'", "npm test | tail -5"),
+            ("/bin/zsh -lc 'npm test\necho done'", "npm test\necho done"),
+        ] {
+            assert_eq!(script_of(line).as_deref(), Some(script), "{line}");
+        }
+        for line in [
+            "npm test",
+            "/bin/zsh -lc 'npm test' extra",
+            "/bin/zsh 'npm test'",
+            "/bin/zsh -lc 'npm test' && true",
+            "/tmp/zsh -lc 'npm test'",
+            "zsh -lc 'npm test'",
+            "/usr/bin/env -lc 'npm test'",
+        ] {
+            assert_eq!(script_of(line), None, "{line}");
         }
     }
 

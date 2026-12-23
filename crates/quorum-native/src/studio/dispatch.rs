@@ -1442,6 +1442,7 @@ async fn execute_attempt(
     attempt
         .brief_reviewer(&source, &mut reports, &mut prompt)
         .await?;
+    let witness = attempt.witness(&source, &mut prompt).await;
     let access::Setup {
         mut options,
         session_binding,
@@ -1481,6 +1482,7 @@ async fn execute_attempt(
     } else {
         let mut options = options;
         options.watchdog = Some(watch.clone());
+        options.witness = witness.clone();
         attempt.open_gate(&mut options, empty.is_some(), session_binding.as_ref())?;
         let invocation = agent::execute(
             agent,
@@ -1513,6 +1515,7 @@ async fn execute_attempt(
         .resolve_conflict(fallback, &result, &reports, &history, before.as_ref())
         .await;
     let unchanged = attempt.finish_snapshot(before, &source, &store).await?;
+    attempt.keep_witnessed(witness, &reports).await?;
     let answer = attempt
         .check_result(&retry, &watch, result, unchanged, latest, elapsed)
         .await?;

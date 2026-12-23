@@ -42,12 +42,12 @@ impl Measured {
         let command = self.result["command"].as_str().unwrap_or_default();
         let command = command.to_owned();
         let offer = match self.state {
-            Some(state) => Offer::Measured(Arc::new(Handover {
+            Some(state) => Offer::Measured(Arc::new(Handover::of_host(
                 command,
-                checked: self.checked,
+                self.checked,
                 state,
-                moved: self.moved,
-            })),
+                self.moved,
+            ))),
             None => Offer::Unrun(Unrun {
                 command,
                 obstacle: Some(Obstacle::unknown()),

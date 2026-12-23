@@ -53,7 +53,7 @@ pub(super) fn about_open_results(report: &Review, proofs: &ProofView) -> Vec<Str
     open.filter_map(|Check { id, .. }| {
         let reason = proofs.settled(id)?;
         Some(format!(
-            "검사 {id}: 호스트가 실행한 결과가 통과가 아닙니다({reason}). 이번 변경 때문이라면 원인과 위치를 findings에 적고 FIX로 보고하세요. 아니면 status를 not_run으로 두고 그렇게 판단한 이유를 evidence에 적으세요."
+            "검사 {id}: 실행한 결과가 통과가 아닙니다({reason}). 이번 변경 때문이라면 원인과 위치를 findings에 적고 FIX로 보고하세요. 아니면 status를 not_run으로 두고 그렇게 판단한 이유를 evidence에 적으세요."
         ))
     })
     .collect()

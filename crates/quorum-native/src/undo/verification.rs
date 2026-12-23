@@ -174,6 +174,10 @@ impl SourceState {
         self.entries.contains_key(path)
     }
 
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
     /// Folders of a project without Git that hold generated files by their
     /// name. Changes in them do not show.
     pub(crate) fn left_out(&self) -> &[String] {

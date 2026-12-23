@@ -1,6 +1,6 @@
-//! The host runs the project's own check before a review, so that a reviewer
-//! can cite its result. Nobody relied on it by then: if it proves nothing,
-//! another command can still prove a check.
+//! The project's own check ran before a review, so that a reviewer can cite its
+//! result. Nobody relied on it by then: if it proves nothing, another command
+//! can still prove a check.
 use super::*;
 use crate::terminal::Checked;
 
@@ -11,6 +11,47 @@ pub(crate) struct Handover {
     pub(crate) state: Arc<SourceState>,
     // Files that moved while the check ran.
     pub(crate) moved: BTreeSet<String>,
+    origin: Origin,
+}
+
+impl Handover {
+    pub(crate) fn of_host(
+        command: String,
+        checked: Checked,
+        state: Arc<SourceState>,
+        moved: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            command,
+            checked,
+            state,
+            moved,
+            origin: Origin::Host,
+        }
+    }
+
+    /// The host only saw how the command of an agent ended and what it printed.
+    pub(crate) fn of_agent(
+        command: String,
+        (exit, ms): (i64, u64),
+        report: Value,
+        state: Arc<SourceState>,
+    ) -> Self {
+        Self {
+            command,
+            checked: Checked {
+                exit: Some(exit),
+                ms,
+                report,
+                truncated: false,
+                output: String::new(),
+                missed: None,
+            },
+            state,
+            moved: BTreeSet::new(),
+            origin: Origin::Agent,
+        }
+    }
 }
 
 /// The project's own check gave no result. Without an obstacle nobody was
@@ -47,6 +88,7 @@ impl ReviewProofs {
             checked,
             state,
             moved,
+            origin,
         } = given;
         self.note_noise(moved);
         let Some(check) = self.ids.first().cloned() else {
@@ -56,10 +98,11 @@ impl ReviewProofs {
         let target = Target {
             check,
             cwd: String::new(),
-            request: self.request(&args),
+            // The same command of the reviewer runs somewhere else.
+            request: self.request(&args).filter(|_| *origin == Origin::Host),
             args,
             receipt: self.known_as(command),
-            offered: true,
+            origin: *origin,
         };
         let stamp = self.stamp(&target, state);
         let mut result = json!({"command":command,"ok":checked.exit == Some(0),
@@ -93,7 +136,28 @@ impl ReviewProofs {
         let view = self.state.lock().ok()?;
         let mut receipts = view.receipts.iter();
         let known = receipts.find(|r| r.suite.cwd.is_empty() && r.suite.command == command);
-        known.map(|receipt| receipt.id.clone())
+        known.map(|receipt| receipt.id.clone()).or_else(|| {
+            let [reserved, id] = view.reserved.as_ref()?;
+            (reserved == command).then(|| id.clone())
+        })
+    }
+
+    /// The ID that the result of this command will have if the reviewer runs it
+    /// in its own shell. It proves nothing before.
+    pub(crate) fn reserve(&self, command: &str) -> Result<String> {
+        let id = uuid();
+        let mut view = self.state.lock().map_err(|_| "STATE")?;
+        view.reserved = Some([command.to_owned(), id.clone()]);
+        Ok(id)
+    }
+
+    pub(crate) fn reserved(&self, command: &str) -> bool {
+        let view = self.state.lock();
+        view.is_ok_and(|view| {
+            view.reserved
+                .as_ref()
+                .is_some_and(|[own, _]| own == command)
+        })
     }
 
     pub(crate) fn note_unrun(&self, unrun: Unrun) {

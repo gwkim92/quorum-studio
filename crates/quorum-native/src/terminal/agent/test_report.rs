@@ -324,25 +324,22 @@ pub(crate) fn summarize_test_run(
     }
     // Direct test runners have a known report contract. Build-only modes,
     // empty output or custom reporters cannot stand in for a completed run.
-    report
-        .or_else(|| {
-            let mut words = command.split_ascii_whitespace();
-            matches!(
-                (words.next(), words.next(), words.next()),
-                (Some("node"), Some("--test"), _)
-                    | (Some("cargo" | "go"), Some("test"), _)
-                    | (Some("pytest" | "jest" | "vitest"), _, _)
-                    | (
-                        Some("python" | "python3"),
-                        Some("-m"),
-                        Some("pytest" | "unittest")
-                    )
-                    | (Some("npx"), Some("vitest" | "jest"), _)
-            )
-            .then(incomplete)
-        })
-        // Packages that passed say nothing about their tests.
-        .filter(|r| r["format"] != "packages" || r["counts"].is_object())
+    report.or_else(|| {
+        let mut words = command.split_ascii_whitespace();
+        matches!(
+            (words.next(), words.next(), words.next()),
+            (Some("node"), Some("--test"), _)
+                | (Some("cargo" | "go"), Some("test"), _)
+                | (Some("pytest" | "jest" | "vitest"), _, _)
+                | (
+                    Some("python" | "python3"),
+                    Some("-m"),
+                    Some("pytest" | "unittest")
+                )
+                | (Some("npx"), Some("vitest" | "jest"), _)
+        )
+        .then(incomplete)
+    })
 }
 
 // An inventory request is still subject to the normal test execution policy.
@@ -397,6 +394,8 @@ pub(super) fn review_report(
     truncated: bool,
 ) -> Option<Value> {
     summarize_test_run(command, stdout, stderr, truncated)
+        // Packages that passed say nothing about their tests.
+        .filter(|report| report["format"] != "packages" || report["counts"].is_object())
         .or_else(|| super::review_test(command).then(|| json!({"format":"opaque"})))
 }
 

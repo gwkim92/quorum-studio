@@ -1,6 +1,7 @@
 //! What the project's own check said before the first edit of a run. A test that
 //! failed or was left out by then is no fault of the run. Only measurements of
 //! the host are compared, never the words of an agent.
+use super::receipts::Origin;
 use super::tally::{count, groups, list, names};
 use super::*;
 use crate::undo::SourceState;
@@ -358,14 +359,19 @@ impl Compared {
         self
     }
 
-    /// A result without one from before the first edit. A failure may be old.
-    pub(super) fn alone(exit: Option<i64>, report: &Value) -> Self {
+    /// A result without one from before the first edit. A failure may be old, or
+    /// the shell of an agent did not let the test do its work.
+    pub(super) fn alone(origin: Origin, exit: Option<i64>, report: &Value) -> Self {
+        let doubt = match origin {
+            Origin::Reviewer => return Self::default(),
+            Origin::Host => "작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.",
+            Origin::Agent => "코덱이 실행한 검사가 통과하지 못했습니다.",
+        };
         let now = Results::read(exit, report, report["cases"].is_object());
         if now.green() {
             return Self::default();
         }
-        let mut reason =
-            "작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.".to_owned();
+        let mut reason = doubt.to_owned();
         if let Some(failing) = now.failing.filter(|names| !names.is_empty()) {
             reason.push_str(&format!(" 실패한 테스트: {}", list(&failing, 3)));
         }

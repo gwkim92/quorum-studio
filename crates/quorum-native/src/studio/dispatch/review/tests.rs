@@ -6,6 +6,7 @@ mod handed_over;
 mod old_failures;
 mod surroundings;
 mod time_limit;
+mod witnessed;
 
 const CHECK: &str = "node --test cart.test.mjs";
 const PASSES: &str = "import test from 'node:test'; test('합계', () => {});";
@@ -26,6 +27,8 @@ struct Reviewer<'a> {
     proofs: &'a ReviewProofs,
     // What the host tells it before it starts.
     prompt: String,
+    // Its own shell, if the host learns how a command ended there.
+    witness: Option<&'a workflow::Witness>,
 }
 
 struct Round {
@@ -139,28 +142,34 @@ impl Scene {
         .await
     }
 
+    /// One turn of the agent of this step.
+    fn attempt<'a>(&'a self, run: &'a Value, index: usize) -> Attempt<'a> {
+        let step = &run["steps"][index];
+        Attempt {
+            shared: &self.app,
+            id: "one",
+            project: &self.project,
+            index,
+            rx: &self.rx,
+            run,
+            step,
+            agent: step["agent"].as_str().unwrap(),
+            phase: step["role"].as_str().unwrap(),
+            text: "",
+            resumed: None,
+            write: step["write"] == true,
+            browser: false,
+            remote: false,
+            planning: false,
+            review: step["role"] == "review",
+        }
+    }
+
     /// One turn of the reviewer with this report.
     async fn reported(&self, during: impl AsyncFnOnce(&Reviewer<'_>) -> Value) -> Round {
         self.change(|room| room["nativeRun"]["steps"][1]["status"] = json!("running"));
         let run = self.run();
-        let attempt = Attempt {
-            shared: &self.app,
-            id: "one",
-            project: &self.project,
-            index: 1,
-            rx: &self.rx,
-            run: &run,
-            step: &run["steps"][1],
-            agent: "claude",
-            phase: "review",
-            text: "",
-            resumed: None,
-            write: false,
-            browser: false,
-            remote: false,
-            planning: false,
-            review: true,
-        };
+        let attempt = self.attempt(&run, 1);
         self.offer().await.unwrap();
         let tools = local::Local::open(&self.app, "one", 1, &self.project, &run, false).unwrap();
         let mut reports = tools.map(|tools| tools.reports()).unwrap_or_default();
@@ -170,13 +179,16 @@ impl Scene {
             .brief_reviewer(&source, &mut reports, &mut prompt)
             .await
             .unwrap();
+        let witness = attempt.witness(&source, &mut prompt).await;
         let report = during(&Reviewer {
             scene: self,
             attempt: &attempt,
             proofs: &reports.proofs,
             prompt,
+            witness: witness.as_deref(),
         })
         .await;
+        attempt.keep_witnessed(witness, &reports).await.unwrap();
         let evidence = attempt
             .verify(&reports, None, &source, &report.to_string())
             .await
@@ -213,7 +225,11 @@ impl Reviewer<'_> {
 
     /// The result of the project check that came with the prompt.
     fn given(&self) -> Option<Value> {
-        let (_, told) = self.prompt.split_once("호스트가 검토 전에")?;
+        self.told("호스트가 검토 전에")
+    }
+
+    fn told(&self, by: &str) -> Option<Value> {
+        let (_, told) = self.prompt.split_once(by)?;
         let json = &told[told.find('{')?..];
         let mut values = serde_json::Deserializer::from_str(json).into_iter::<Value>();
         values.next()?.ok()

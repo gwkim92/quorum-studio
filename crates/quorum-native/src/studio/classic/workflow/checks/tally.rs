@@ -21,6 +21,8 @@ pub(crate) struct Tally {
     pub(crate) compared: Compared,
     /// What the check looked for in vain in the environment of the host.
     pub(crate) missed: Option<String>,
+    /// An agent ran it in its own shell.
+    pub(crate) by_agent: bool,
 }
 
 /// A name that could hold a secret is only good for comparing.

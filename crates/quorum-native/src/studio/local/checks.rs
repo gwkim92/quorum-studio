@@ -62,6 +62,7 @@ impl Checks<'_> {
 
     /// Repeat passed tests that ran before a file moved.
     pub(crate) async fn refresh(&self, now: &SourceState) {
+        self.proofs.expire(now);
         for (target, files) in self.proofs.outdated(now) {
             self.proofs.note_repeat(&files);
             let again = self.execute(&target, read(self.project).await).await;

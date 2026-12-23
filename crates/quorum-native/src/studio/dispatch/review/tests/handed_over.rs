@@ -1,7 +1,7 @@
 //! The host runs the project's own check before a review and tells the reviewer.
 use super::*;
 
-const TEST: &str = "npm test";
+pub(super) const TEST: &str = "npm test";
 
 /// Names a test that passes and leaves a mark whenever it runs.
 const MARKS: &str = "import test from 'node:test'; import fs from 'node:fs';
@@ -15,17 +15,17 @@ fn allowed(body: &str) -> Option<Scene> {
     Some(scene)
 }
 
-fn declare_tests(scene: &Scene) {
+pub(super) fn declare_tests(scene: &Scene) {
     let scripts = json!({"scripts":{"test":CHECK}});
     scene.save("package.json", &scripts.to_string());
     scene.save("runs.log", "");
 }
 
-fn not_run() -> Value {
+pub(super) fn not_run() -> Value {
     report("BLOCKED", "not_run", "command", "")
 }
 
-fn result(proof: &Value) -> (&str, &str) {
+pub(super) fn result(proof: &Value) -> (&str, &str) {
     let word = |key: &str| proof[key].as_str().unwrap_or("none");
     (word("status"), word("cause"))
 }
@@ -252,7 +252,7 @@ async fn a_missing_permission_is_named_with_the_command_it_is_for() {
     assert!(round.passed(), "{}", round.step);
     let proof = scene.proof();
     assert_eq!(result(&proof), ("verified", "none"));
-    let note = "프로젝트 테스트(npm test)를 실행하지 않았습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.";
+    let note = "프로젝트 테스트(npm test) 결과를 확인하지 못했습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.";
     assert_eq!(proof["notes"], json!([note]));
     assert_eq!(scene.runs(), 0);
 }

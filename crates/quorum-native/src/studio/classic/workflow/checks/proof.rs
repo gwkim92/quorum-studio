@@ -111,8 +111,9 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 }
 
 fn tests(command: &str, tally: &Tally) -> Value {
+    let source = if tally.by_agent { "agent" } else { "host" };
     json!({"command":line(command, LABEL).unwrap_or_default(),"passed":tally.passed.unwrap_or(0),
-        "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":"host"})
+        "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source})
 }
 
 // The result that says most: a failure before a pass, and then the largest one.
@@ -188,12 +189,9 @@ impl Review<'_> {
 
     // Why nobody could confirm a check that takes a command.
     fn no_command(&self) -> &'static str {
-        if !self.proofs.active {
-            return if test_permission(self.room, self.run) == Some(false) {
-                "permission_tests"
-            } else {
-                "tests_unavailable"
-            };
+        let active = self.proofs.active;
+        if !active && test_permission(self.room, self.run) == Some(false) {
+            return "permission_tests";
         }
         let any = |says: fn(&Tally) -> bool| self.proofs.results().any(|(_, tally)| says(tally));
         let doubtful = |t: &Tally| t.left_out() || t.compared.standing == Standing::Open;
@@ -203,7 +201,7 @@ impl Review<'_> {
             "check_failed"
         } else if let Some(obstacle) = self.obstacle() {
             obstacle.cause
-        } else if any(|tally| !tally.executed) {
+        } else if !active || any(|tally| !tally.executed) {
             "tests_unavailable"
         } else {
             "report_incomplete"
@@ -214,21 +212,23 @@ impl Review<'_> {
         self.proofs.unrun()?.obstacle.as_ref()
     }
 
-    // The project's tests have no result, although the review has one.
+    // The project's tests have no result, although the review has one. An agent
+    // may still have run them on other files or together with other commands.
     fn untested(&self) -> Option<String> {
         let Unrun { command, obstacle } = self.proofs.unrun()?;
         let mut results = self.proofs.results();
         if results.any(|(ran, tally)| ran == command && tally.executed) {
             return None;
         }
-        let why = match obstacle {
-            Some(Obstacle { reason, .. }) => format!(" 결과가 없습니다. {reason}"),
-            None if test_permission(self.room, self.run) == Some(false) => {
-                "를 실행하지 않았습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.".into()
-            }
-            None => "를 실행하지 않았습니다.".into(),
-        };
-        Some(format!("프로젝트 테스트({command}){why}"))
+        let mut note = format!("프로젝트 테스트({command}) 결과를 확인하지 못했습니다.");
+        if let Some(Obstacle { reason, .. }) = obstacle {
+            note.push_str(&format!(" {reason}"));
+        }
+        let untried = obstacle.as_ref().is_none_or(|obstacle| obstacle.untried);
+        if untried && test_permission(self.room, self.run) == Some(false) {
+            note.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
+        }
+        Some(note)
     }
 
     fn cause(
@@ -300,6 +300,10 @@ impl Review<'_> {
         }
         let repeated = self.proofs.repeated_for();
         note("파일이 바뀌어 검사를 한 번 더 실행했습니다", repeated);
+        note(
+            "코덱이 검사를 실행한 뒤에 파일이 바뀌어 그 결과를 쓰지 않았습니다",
+            self.proofs.expired_for(),
+        );
         note(
             "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다",
             &words(rows(&self.step["reviewStats"]["leftOut"])),

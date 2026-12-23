@@ -18,9 +18,10 @@ use crate::studio::classic::{
 pub(crate) use database::workflow_document;
 pub(crate) use judge::asks_every_time;
 pub(crate) use refusal::explain;
+pub(crate) use shell::script_of;
 use std::path::Path;
 use test_report::TEST_REPORT_BYTES;
-pub(crate) use test_report::requests_inventory;
+pub(crate) use test_report::{requests_inventory, summarize_test_run};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,

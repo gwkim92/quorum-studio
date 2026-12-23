@@ -150,7 +150,7 @@ pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, rec
 mod limit;
 pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
-pub(crate) use project::{Obstacle, check_result, project_test};
+pub(crate) use project::{Obstacle, check_result, known_check, project_test};
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;
@@ -175,6 +175,8 @@ pub(crate) use verdict::{
 pub(crate) use verdict::{review_outcome, verified_outcome};
 mod review;
 pub(crate) use review::review_diff;
+mod witness;
+pub(crate) use witness::{Witness, witnessed};
 
 // A command failure occurs before independent review, so it cannot
 // supersede ANY review obligation. A validated review may replace checked

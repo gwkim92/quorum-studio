@@ -19,7 +19,7 @@ fn asked(check: &str, command: &str) -> Target {
         cwd: String::new(),
         args: json!({"command":command}),
         receipt: None,
-        offered: false,
+        origin: Origin::Reviewer,
     }
 }
 

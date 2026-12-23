@@ -70,6 +70,12 @@ impl Ground {
     pub(crate) fn revision(&self, state: &SourceState) -> String {
         state.revision_of(|path| self.counts(path))
     }
+
+    /// The same with every note and picture. Only what programs leave behind
+    /// is not part of it.
+    pub(crate) fn saved_revision(&self, state: &SourceState) -> String {
+        state.revision_of(|path| self.counts(path) || !kinds::output(path))
+    }
 }
 
 /// The files that a run changed, or nothing if one of its attempts is unknown.
@@ -199,8 +205,8 @@ impl SourceWatch {
         }
     }
 
-    pub(crate) fn began_with(&self) -> Option<&SourceState> {
-        self.before.as_ref()?.as_deref().ok()
+    pub(crate) fn began_with(&self) -> Option<&Arc<SourceState>> {
+        self.before.as_ref()?.as_ref().ok()
     }
 
     /// Nobody knows what an attempt changed until it has ended. What had

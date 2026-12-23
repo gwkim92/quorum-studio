@@ -173,6 +173,16 @@ pub(super) fn prompt_obligations(raw: &Value, selected: Option<&[Value]>) -> Val
     json!(commands)
 }
 
+/// Who ran a check. See `handover` for everybody but the reviewer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Origin {
+    #[default]
+    Reviewer,
+    Host,
+    /// An agent in its own shell, which the host cannot do again.
+    Agent,
+}
+
 #[derive(Clone)]
 pub(crate) struct Target {
     check: String,
@@ -181,8 +191,7 @@ pub(crate) struct Target {
     args: Value,
     // A repeated check keeps the ID that the reviewer already has.
     receipt: Option<String>,
-    // The host ran it on its own, see `handover`.
-    offered: bool,
+    origin: Origin,
 }
 
 impl Target {
@@ -264,10 +273,15 @@ pub(crate) struct ProofView {
     // The checkout around such a command could not be read.
     blind: bool,
     unsettled: bool,
+    // Files that somebody saved after an agent had run a check.
+    expired: BTreeSet<String>,
     // A correction asks for one result per check. Otherwise one result proves
     // every check that needs the same command.
     targeted: bool,
     unrun: Option<Unrun>,
+    // The command that the reviewer may run in its own shell, and the ID that
+    // its result will have.
+    reserved: Option<[String; 2]>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -398,7 +412,13 @@ impl ProofView {
         self.unsettled
     }
 
-    /// The tests of the project, if nobody ran them.
+    /// Files that somebody saved after an agent had run a check, so that its
+    /// result does not count.
+    pub(super) fn expired_for(&self) -> &BTreeSet<String> {
+        &self.expired
+    }
+
+    /// The tests of the project, if the host did not run them.
     pub(super) fn unrun(&self) -> Option<&Unrun> {
         self.unrun.as_ref()
     }
@@ -857,26 +877,29 @@ impl ReviewProofs {
         }
     }
 
-    /// The result beside the one from before the first edit. Another folder and
-    /// a database of its own make it a different check. A failure that nobody
-    /// asked about only counts if the host knows that it is new.
+    /// The result beside the one from before the first edit. Another folder, a
+    /// database of its own and the shell of an agent make it a different check.
+    /// A failure that nobody asked about only counts if the host knows that it
+    /// is new.
     fn compare(
         &self,
-        (suite, offered): (&Suite, bool),
+        (suite, origin): (&Suite, Origin),
         on: Option<&Stamp>,
         exit: &Value,
         report: &Value,
     ) -> Compared {
         let state = on.and_then(|stamp| stamp.state.as_ref());
-        let before = self.before.as_ref();
-        let before = before.filter(|before| !offered || before.measures(&suite.command));
+        let before = self.before.as_ref().filter(|before| match origin {
+            Origin::Reviewer => true,
+            Origin::Host => before.measures(&suite.command),
+            Origin::Agent => false,
+        });
         match (before, state) {
             (Some(before), Some(state)) if report.get("environment").is_none() => {
                 let rules = before::rules(state);
                 before.compare(&suite.command, &rules, exit.as_i64(), report)
             }
-            _ if offered => Compared::alone(exit.as_i64(), report),
-            _ => Compared::default(),
+            _ => Compared::alone(origin, exit.as_i64(), report),
         }
     }
 
@@ -939,7 +962,11 @@ impl ReviewProofs {
             let Some(state) = last.after.as_ref().and_then(|after| after.state.as_ref()) else {
                 continue;
             };
-            let files = self.changes(state, now).all();
+            let moved = self.changes(state, now);
+            let (origin, files) = match last.tally.by_agent {
+                true => (Origin::Agent, moved.saved()),
+                false => (Origin::Reviewer, moved.all()),
+            };
             if !files.is_empty() && commands.insert(&receipt.suite.command) {
                 let target = Target {
                     check: receipt.suite.check.clone(),
@@ -947,12 +974,32 @@ impl ReviewProofs {
                     request: None,
                     args: last.args.clone(),
                     receipt: Some(receipt.id.clone()),
-                    offered: false,
+                    origin,
                 };
                 list.push((target, files));
             }
         }
         list
+    }
+
+    /// Forget what an agent ran before somebody saved a file. The host cannot
+    /// repeat it.
+    pub(crate) fn expire(&self, now: &SourceState) {
+        let outdated = self.outdated(now);
+        let Ok(mut view) = self.state.lock() else {
+            return;
+        };
+        for (target, files) in outdated {
+            let known = |r: &Receipt| target.receipt.as_ref() == Some(&r.id);
+            let found = view.receipts.iter().position(known);
+            let Some(at) = found.filter(|_| target.origin == Origin::Agent) else {
+                continue;
+            };
+            let slot = view.slot(&view.receipts[at].suite);
+            view.receipts.remove(at);
+            view.executions.remove(&slot);
+            view.expired.extend(files);
+        }
     }
 
     /// A check runs once more because of these files.
@@ -1097,7 +1144,7 @@ impl ReviewProofs {
             request: self.request(args),
             args: args.clone(),
             receipt: None,
-            offered: false,
+            origin: Origin::Reviewer,
         }))
     }
 
@@ -1313,8 +1360,8 @@ impl ReviewProofs {
             return Ok(());
         }
         let compared = if executed {
-            let asked = (&suite, target.offered);
-            self.compare(asked, after.as_ref(), &result["exitCode"], &report)
+            let ran = (&suite, target.origin);
+            self.compare(ran, after.as_ref(), &result["exitCode"], &report)
         } else {
             Compared::default()
         };
@@ -1395,6 +1442,7 @@ impl ReviewProofs {
                 tally: Tally {
                     compared: compared.clone(),
                     missed: result["environment"].as_str().map(str::to_owned),
+                    by_agent: target.origin == Origin::Agent,
                     ..Tally::of(&report, executed, result["timedOut"] == true)
                 },
             },
@@ -1452,7 +1500,7 @@ impl ReviewProofs {
             // than queuing the exact same test again on every repair.
             existing.revision = suite.revision;
         } else if compared.standing == Standing::Idle
-            || target.offered && !red && compared.standing == Standing::Plain
+            || target.origin != Origin::Reviewer && !red && compared.standing == Standing::Plain
         {
             // Another command can still prove the check.
         } else if view.receipts.len() + view.pending.len() >= 64 {
