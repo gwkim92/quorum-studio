@@ -2752,7 +2752,7 @@ function renderTasks() {
     const step = steps.get(task.id);
     const waiting = step?.state === 'waiting';
     const needsReview = step ? step.attention : retryable.has(task.status);
-    const mark = node('span', 'task-mark' + (needsReview ? ' needs-review' : ''));
+    const mark = node('span', 'task-mark');
     mark.setAttribute('aria-hidden', 'true');
     mark.append(createStatusIcon(taskStateKey(step?.state || task.status), 14));
     // 작업 카드(T1): 제목, [담당 · 상태 · 모델 · 마지막 시각] 한 줄, 마지막 메시지 한 줄입니다. 카드 전체를 누르면 작업 대화가 열립니다.
