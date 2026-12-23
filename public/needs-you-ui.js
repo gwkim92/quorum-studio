@@ -1,13 +1,12 @@
 // Orca-inspired Needs-You inbox summarizing rooms awaiting approval, reply, plan review, or failure recovery (strict CSP safe).
 import { createStatusIcon } from './uistacks-ui.js';
-import { attentionRank, needsUser, sessionStateKey, stateInfo } from './run-state.js';
+import { attentionRank, needsLook, sessionStateKey, stateInfo } from './run-state.js';
 
 export function collectNeedsYouItems(rooms) {
   const items = [];
   for (const r of rooms || []) {
-    if (!r || r.demo) continue;
+    if (!r || !needsLook(r)) continue;
     const kind = sessionStateKey(r);
-    if (!needsUser(kind)) continue;
     items.push({ id: r.id, name: r.name || '이름 없는 세션', kind, priority: attentionRank(kind), label: stateInfo(kind).word });
   }
   items.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'ko'));

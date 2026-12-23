@@ -48,7 +48,7 @@ import {
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, mostUrgent, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo } from './run-state.js';
+import { RUN_ACTIONS, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
@@ -823,7 +823,7 @@ const renderCreateProjectPicks = selectedWorkspace => sidebarUi?.renderCreatePro
 const openCreateSession = opts => sidebarUi?.openCreateSession(opts);
 const renderRooms = () => sidebarUi?.renderRooms();
 function updateRoomSummary(summary) {
-  sidebarUi?.updateRoomSummary(summary);
+  sidebarUi?.updateRoomSummary(withSeen(summary));
   settleAttention();
   if (summary?.id !== room?.id) return;
   renderRoomState();
@@ -1124,13 +1124,22 @@ function runCardOptions(run) {
   if (!current) return shared;
   const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
   return {
-    ...shared, current,
+    ...shared, current, ...unsettled(run),
     agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
-    autoResume: room.autoResumeOnLimit === true && room.nativeResumeAvailable !== false,
     ...(!run.outcome && {
       actions: legacyActions(run, legacyAbilities(run)),
       reported: reportedCause(room.messages, run),
     }),
+  };
+}
+
+// 끝나지 않은 마지막 실행을 정리할 때까지 이어지는 것입니다. 앱의 호스트는 그때까지 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
+function unsettled(run) {
+  if (run.id !== room.run?.id || run.status === 'done' || room.acknowledgedFailureRunId === run.id) return {};
+  const canSettle = Boolean(window.quorumNativeClassic);
+  return {
+    canSettle, autoResume: room.autoResumeOnLimit === true && room.nativeResumeAvailable !== false,
+    heldJobs: canSettle && Boolean(room.automations?.some(job => job.enabled)),
   };
 }
 
@@ -1160,6 +1169,7 @@ const cardViews = {
   undo: run => openUndo(run),
   redo: run => redoRun(run),
   commit: run => openCommit(run),
+  settle: run => settleRun(run),
 };
 // 결과를 보내지 않는 호스트에서는 예전 요청으로 같은 일을 합니다.
 const legacyCardActions = {
@@ -1175,6 +1185,20 @@ async function runCardAct(action, runId, options) {
   if (!run) throw Error(staleRunText);
   const view = cardViews[action.id] || (!run.outcome && legacyCardActions[action.id]);
   return view ? view(run, options) : requestRunAction(action, run, options);
+}
+
+// 결과를 정리했다고 적습니다. 보는 것과 달리 다음 일이 달라지므로 결과 카드의 버튼을 누를 때만 보냅니다.
+async function settleRun(run) {
+  const { autoResume, heldJobs } = unsettled(run);
+  const resumes = autoResume && Boolean(run.outcome?.resetAt);
+  const reply = await api(route() + '/ack-failure', {});
+  takeRoom(reply.room);
+  if (reply.summary) updateRoomSummary(reply.summary);
+  render();
+  showAppToast({
+    title: resumes ? '자동으로 이어가지 않습니다' : '예약 실행을 계속합니다',
+    body: heldJobs ? '예약 실행은 다음 예정 시각에 시작합니다.' : '계속하려면 결과에서 이어서 진행을 누르세요.',
+  });
 }
 
 async function requestRunAction({ id }, run, { agent } = {}) {
@@ -4711,7 +4735,7 @@ async function recoverLiveConnection() {
 // 연결이 끊긴 동안 바뀐 세션은 한꺼번에 옵니다. 가장 급한 소식 하나만 알리고 나머지는 사이드바와 제목의 수로 남깁니다.
 function replaceRooms(next) {
   const news = next.filter(item => item.id !== room?.id).map(item => sessionNotice(byId(rooms, item.id), item)).filter(Boolean);
-  rooms = next;
+  rooms = next.map(withSeen);
   renderRooms();
   settleAttention();
   const urgent = mostUrgent(news.map(notice => notice.key));
@@ -4813,7 +4837,7 @@ function tellOpenRoom(previous) {
 }
 
 async function openNotice(id) {
-  if (id === room?.id || await selectRoom(id, { ackFailure: true })) showLatest();
+  if (id === room?.id || await selectRoom(id)) showLatest();
 }
 
 // 대화의 마지막 항목(결과 카드나 답)이 절반 이상 보이는지입니다.
@@ -4846,17 +4870,24 @@ function renderAttention() {
 // 목록이 바뀌면 수를 고치고, 이미 열었거나 해결된 세션의 알림을 거둡니다.
 function settleAttention() {
   renderAttention();
-  if (toastWaiting && (toastWaiting === room?.id || !needsUser(sessionStateKey(byId(rooms, toastWaiting))))) hideAppToast();
+  if (!toastWaiting) return;
+  const row = byId(rooms, toastWaiting);
+  if (toastWaiting === room?.id || row?.seen === true || !needsUser(sessionStateKey(row))) hideAppToast();
 }
 
-const unseenEndings = new Set(['failed', 'review', 'blocked']);
-let seenRunId = '';
-// 사용자가 보고 있는 세션의 결과를 본 것으로 적습니다. 볼 일이 있는 세션의 수에서만 빠지고 상태는 그대로 남습니다.
+// 이 화면에서 본 결과입니다(세션 id → 그 실행이 끝난 시각). 호스트의 소식이 늦거나 본 것을 적어 두지 않는 호스트여도 바로 수에서 뺍니다.
+const seenHere = new Map();
+const withSeen = row => (seenHere.has(row.id) && seenHere.get(row.id) === row.updatedAt ? { ...row, seen: true } : row);
+// 보고 있는 세션의 결과를 본 것으로 적습니다. 볼 일이 있는 세션의 수에서만 빠지고 상태는 그대로 남습니다. 결과를 정리하는 일(settleRun)과 다릅니다.
 function markSeen() {
-  if (!room || room.demo || staticPreview || running() || !document.hasFocus()) return;
-  if (seenRunId === (room.run?.id || room.id) || !unseenEndings.has(byId(rooms, room.id)?.attention)) return;
-  seenRunId = room.run?.id || room.id;
-  api(route() + '/ack-failure', {}).then(({ summary }) => summary && updateRoomSummary(summary)).catch(() => { seenRunId = ''; });
+  const row = byId(rooms, room?.id);
+  if (!row || staticPreview || running() || !document.hasFocus()) return;
+  if (!needsLook(row) || waitsForAnswer(sessionStateKey(row))) return;
+  seenHere.set(row.id, row.updatedAt);
+  rooms = rooms.map(withSeen);
+  renderRooms();
+  settleAttention();
+  if (typeof row.seen === 'boolean' && room.run?.id) api(route() + '/seen', { runId: room.run.id }).catch(() => {});
 }
 window.addEventListener('focus', markSeen);
 
@@ -5007,7 +5038,7 @@ async function fetchGitInfo(id) {
   render();
 }
 
-async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = false } = {}) {
+async function selectRoom(id, { runId, searchRevision, messageId } = {}) {
   const transition = ++switched;
   const fromSearch = searchRevision !== undefined;
   const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
@@ -5055,7 +5086,7 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
     composerError = runId && !run ? missingRun : '';
     renderRooms();
     render(switchingRoom);
-    if (ackFailure) markSeen();
+    markSeen();
     if (switchingRoom) previewUi?.onRoomChanged(selected);
     if (switchingRoom && !staticPreview) {
       connectRoom(id);
@@ -6832,8 +6863,7 @@ $('project-rename-form').onsubmit = async event => {
     const payload = Object.fromEntries(new FormData(form));
     await api('/api/projects/rename', payload);
     const nextRooms = await api('/api/rooms');
-    if (Array.isArray(nextRooms)) rooms = nextRooms;
-    renderRooms();
+    if (Array.isArray(nextRooms)) replaceRooms(nextRooms);
     $('project-rename-dialog').close();
   } catch (error) {
     $('project-rename-error').textContent = error.message;

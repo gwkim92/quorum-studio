@@ -83,6 +83,13 @@ export function legacyActions(run, { enable = '', retry = false, hostRetry = fal
 export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allow_tests_retry.label
   : (permissionNames[name] || permissionNames.fullAccess) + ' 허용하고 이어서');
 
+// 결과를 정리하면 달라지는 것이 있을 때만 두는 동작입니다. 정리하면 한도가 풀려도 스스로 이어가지 않고, 미뤄 둔 예약 실행이 다시 시작됩니다.
+// 따로 둔 작업 사본이 있으면 그 사본을 반영하거나 버려야 예약 실행이 시작됩니다.
+function settleActions(run, outcome, { autoResume, heldJobs }) {
+  if (autoResume && outcome.resetAt) return [{ id: 'settle', label: '자동으로 이어가지 않기' }];
+  return heldJobs && !run.worktree ? [{ id: 'settle', label: '예약 실행 계속하기' }] : [];
+}
+
 // ---------------------------------------------------------------------------------------------
 // 카드에 적을 내용
 
@@ -140,14 +147,16 @@ function undoNotes(run, state, files, current) {
 }
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
-// agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, autoResume = false, reported = '' } = {}) {
+// agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 스스로 이어가는지,
+// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false } = {}) {
   const state = runStateKey(run);
   if (cardless.has(state)) return null;
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
   const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
-  const list = actionList(offered(run, { current, actions, committable }), agents);
+  const settle = canSettle ? settleActions(run, outcome, { autoResume, heldJobs }) : [];
+  const list = actionList([...offered(run, { current, actions, committable }), ...settle], agents);
   if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
   const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
@@ -159,7 +168,10 @@ export function runCard(run, { current = false, actions, committable = true, age
     next: current && !primary ? cause?.next || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '',
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
-    notes: [resetText(outcome.resetAt, autoResume), ...(outcome.notes || []), ...undoNotes(run, state, files, current)].filter(Boolean),
+    notes: [
+      resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
+      ...(outcome.notes || []), ...undoNotes(run, state, files, current),
+    ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
   };

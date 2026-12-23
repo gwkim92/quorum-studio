@@ -131,11 +131,21 @@ export function sessionStateKey(room) {
 }
 
 export const stateInfo = key => RUN_STATES[key] || RUN_STATES.idle;
-// 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. '확인 필요' 거르기, 앱 배지, 알림이 같은 기준을 씁니다.
+// 사용자가 볼 일이 있는 상태를 급한 순서로 적습니다. 상태 그림, 결과 카드의 테두리, 알림이 같은 기준을 씁니다.
 const attentionOrder = ['approval', 'reply', 'plan', 'failed', 'needs_fix', 'merge_pending', 'blocked', 'interrupted', 'unverified'];
 export const attentionRank = key => attentionOrder.indexOf(key);
 export const needsUser = key => attentionRank(key) >= 0;
 export const mostUrgent = keys => attentionOrder.find(key => keys.includes(key)) || '';
+// 답해야 이어지는 상태입니다. 끝난 실행의 결과와 달리 보는 것만으로는 해결되지 않습니다.
+export const waitsForAnswer = key => ['approval', 'reply', 'plan'].includes(key);
+
+// 볼 일이 있는 세션의 수(탭 제목, 앱 아이콘, 확인할 세션)에 넣을지 정합니다. 답할 것은 답할 때까지, 결과는 볼 때까지(seen) 셉니다.
+// 정리한 결과에는 서버가 attention을 비워 보냅니다. 수에서 빠져도 상태 그림은 남습니다.
+export function needsLook(room) {
+  const key = sessionStateKey(room);
+  if (room.demo || !needsUser(key)) return false;
+  return waitsForAnswer(key) || Boolean(room.attention && room.seen !== true);
+}
 
 export function causeInfo(outcome) {
   return RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);

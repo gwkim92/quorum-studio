@@ -1,20 +1,17 @@
 // 화면을 보고 있지 않아도 알아야 할 것을 정합니다: 탭 제목, 볼 일이 있는 세션의 수, 알림 한 줄, 답이 끝났다는 안내.
 // DOM 없이 쓰며 화면(app.js)과 테스트가 함께 씁니다. 상태 말과 까닭은 run-state.js에서 읽습니다.
-import { RUN_CAUSES, causeInfo, needsUser, sessionStateKey, stateInfo } from './run-state.js';
+import { RUN_CAUSES, causeInfo, needsLook, needsUser, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { legacyCause, resetText } from './run-card.js';
 import { agentName, agentNames, permissionLabel, withGa } from './ui-format.js';
 
-// 답해야 이어지는 상태만 제목에 적습니다. 끝난 실행의 상태는 사이드바와 결과 카드가 말합니다.
-const paused = new Set(['approval', 'reply', 'plan']);
-
+// 상태는 답해야 이어지는 것만 제목에 적습니다. 끝난 실행의 상태는 사이드바와 결과 카드가 말합니다.
 // stage는 진행 중인 실행이 지금 하는 일이고, waiting은 waitingCount의 값입니다.
 export function pageTitle({ name = '', state = 'idle', stage = '', waiting = 0 } = {}) {
-  const parts = [paused.has(state) ? stateInfo(state).word : stage, name].filter(Boolean);
+  const parts = [waitsForAnswer(state) ? stateInfo(state).word : stage, name].filter(Boolean);
   return (waiting ? `(${waiting}) ` : '') + (parts.length ? [...parts, 'Quorum'].join(' · ') : 'Quorum · Multi-Agent Studio');
 }
 
-// 아직 열어 보지 않은 실패와, 답을 기다리는 세션의 수입니다. 열어 본 뒤에도 상태 그림은 남지만 수에서는 빠집니다.
-export const waitingCount = (rooms = []) => rooms.filter(room => !room.demo && (room.attention || room.pendingPlan)).length;
+export const waitingCount = (rooms = []) => rooms.filter(needsLook).length;
 
 // ---------------------------------------------------------------------------------------------
 // 세션 하나의 소식. before와 after는 같은 세션의 앞뒤 모습이고, 방 전체와 목록의 한 줄을 모두 받습니다.
@@ -26,7 +23,7 @@ const requests = room => room.run?.mcpPermissions || (room.attention === 'approv
 // 방금 끝난 실행의 상태입니다. 그 전부터 남아 있던 일(openRun)은 새 소식이 아니므로, 뒤에 질문만 한 실행은 답한 것으로 봅니다.
 function endingKey(room) {
   const key = sessionStateKey(room.run ? { ...room, openRun: null } : room);
-  return room.openRun && !room.run && room.status === 'done' && !paused.has(key) ? 'answered' : key;
+  return room.openRun && !room.run && room.status === 'done' && !waitsForAnswer(key) ? 'answered' : key;
 }
 
 // 끝난 실행이 작업에만 까닭을 남겼으면 보류된 작업에서 읽습니다.
@@ -45,7 +42,7 @@ const endings = {
 };
 function endingText(room, key) {
   const outcome = room.run?.outcome;
-  const cause = room.run && needsUser(key) && !paused.has(key) ? endingCause(room) : null;
+  const cause = room.run && needsUser(key) && !waitsForAnswer(key) ? endingCause(room) : null;
   if (cause) return [cause.title + '.', resetText(outcome?.resetAt) || (outcome?.open?.length ? `확인할 항목이 ${outcome.open.length}개 있습니다.` : '')].filter(Boolean).join(' ');
   return endings[key] + (key === 'done' && outcome?.files?.count ? ` 파일 ${outcome.files.count}개를 바꿨습니다.` : '');
 }
@@ -65,7 +62,7 @@ export function sessionNotice(before, after) {
     return fresh ? notice('approval', requestText(fresh)) : null;
   }
   const key = endingKey(after);
-  const news = isLive(before) ? Object.hasOwn(endings, key) : paused.has(key) && endingKey(before) !== key;
+  const news = isLive(before) ? Object.hasOwn(endings, key) : waitsForAnswer(key) && endingKey(before) !== key;
   return news ? notice(key, endingText(after, key)) : null;
 }
 

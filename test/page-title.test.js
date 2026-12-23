@@ -1,6 +1,7 @@
 // 화면을 보고 있지 않아도 알아야 할 것: 탭 제목, 기다리는 세션 수, 알림 문구, 답이 끝났다는 안내.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { collectNeedsYouItems } from '../public/needs-you-ui.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from '../public/page-title.js';
 
 test('탭 제목은 언제나 지금 세션의 이름을 담는다', () => {
@@ -18,13 +19,17 @@ test('탭 제목은 실행이 사용자를 기다리는 까닭과, 볼 일이 �
   assert.equal(pageTitle({ waiting: 1 }), '(1) Quorum · Multi-Agent Studio');
 });
 
-test('볼 일이 있는 세션의 수는 열어 본 실패를 빼고, 답을 기다리는 세션은 답할 때까지 센다', () => {
-  const rooms = [
-    { id: 'a', status: 'running', attention: 'approval' }, { id: 'b', status: 'done', attention: 'reply' }, { id: 'c', status: 'done', pendingPlan: true },
-    { id: 'd', status: 'done', state: 'unverified', attention: 'review' }, { id: 'e', status: 'error', state: 'failed', attention: null },
-    { id: 'f', status: 'done', state: 'done' }, { id: 'g', demo: true, attention: 'approval' },
+test('볼 일이 있는 세션의 수는 본 결과와 정리한 결과를 빼고, 답을 기다리는 세션은 답할 때까지 센다', () => {
+  const counted = [
+    { id: 'a', status: 'running', attention: 'approval', seen: true }, { id: 'b', status: 'done', attention: 'reply', seen: true }, { id: 'c', status: 'done', pendingPlan: true, seen: true },
+    { id: 'd', status: 'done', state: 'unverified', attention: 'review', seen: false }, { id: 'e', status: 'error', state: 'failed', attention: 'failed' },
   ];
-  assert.equal(waitingCount(rooms), 4);
+  const quiet = [
+    { id: 'f', status: 'done', state: 'unverified', attention: 'review', seen: true }, { id: 'g', status: 'error', state: 'failed', attention: null, seen: false },
+    { id: 'h', status: 'done', state: 'done', seen: false }, { id: 'i', demo: true, attention: 'approval' }, { id: 'j', status: 'stopped', state: 'stopped', seen: false },
+  ];
+  assert.equal(waitingCount([...counted, ...quiet]), 5);
+  assert.deepEqual(collectNeedsYouItems([...counted, ...quiet]).map(item => item.id).sort(), ['a', 'b', 'c', 'd', 'e'], '제목의 수와 확인할 세션 목록은 늘 같은 세션을 센다');
   assert.equal(waitingCount(), 0);
 });
 

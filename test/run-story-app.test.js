@@ -519,7 +519,7 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
   const saved = new Map();
   const context = {
     $, ...rules, ...format, ...icons, ...states, ...attention, node, button, room, rooms, nodes, log, place, saved,
-    document: { hidden: false, title: '', hasFocus: () => true, activeElement: null }, window: { quorumNativeClassic: true, addEventListener() {}, focus() {} },
+    document: { hidden: false, title: '', hasFocus: () => true, activeElement: null }, window: { quorumNativeClassic: true, addEventListener: (type, handler) => { context['on' + type] = handler; }, focus() {} },
     navigator: { setAppBadge: async n => { log.badges.push(n); }, clearAppBadge: async () => { log.badges.push(0); } },
     localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
     byId: (list, id) => list.find(item => item.id === id), route: (id = context.room.id) => '/api/rooms/' + id, authUrl: url => url,
@@ -576,7 +576,7 @@ test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 �
   app.stream.send('room-summary', sessionRow('other', { status: 'error', state: 'failed', attention: 'failed' }));
   assert.equal(app.log.sounds.length, 1, '같은 소식은 한 번만');
   await app.press('app-toast-view');
-  assert.deepEqual(plain(app.log.opened), [['other', { ackFailure: true }]]);
+  assert.deepEqual(app.log.opened.map(([id]) => id), ['other']);
   assert.equal(app.toast(), null);
 });
 
@@ -646,19 +646,85 @@ test('연결이 끊긴 동안 여러 세션이 끝났으면 가장 급한 것 �
   assert.deepEqual(app.log.sounds, ['attention']);
 });
 
-test('보고 있는 세션의 실패는 한 번만 본 것으로 적고, 창을 보고 있지 않으면 적지 않는다', async t => {
-  const failed = sessionRow('r', { status: 'error', state: 'failed', attention: 'failed' });
-  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')], reply: () => ({ summary: failed }) });
+// 정리했다고(ack-failure) 알리면 미뤄 둔 예약 실행이 시작되고, 한도가 풀린 뒤 이어가기가 취소됩니다. 보는 것만으로 그렇게 되면 안 됩니다.
+const failedRow = extra => sessionRow('r', { status: 'error', state: 'failed', attention: 'failed', updatedAt: '2026-12-23T01:00:00Z', ...extra });
+test('보고 있는 세션의 결과는 본 것으로만 한 번 적고, 창을 보고 있지 않으면 적지 않는다', async t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
   app.context.document.hasFocus = () => false;
   app.stream.send('room', openSession({ run: { status: 'error' } }));
-  app.stream.send('room-summary', failed);
+  app.stream.send('room-summary', failedRow({ seen: false }));
   assert.deepEqual(app.log.calls, []);
   assert.match(app.context.document.title, /^\(1\) /u);
   app.context.document.hasFocus = () => true;
-  app.stream.send('room-summary', failed);
+  app.context.onfocus();
+  assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/seen', { runId: 'a' }]]);
+  assert.doesNotMatch(app.context.document.title, /^\(/u, '수에서만 빠진다');
+  assert.equal(app.context.rooms[0].state, 'failed', '상태는 그대로 남는다');
   await new Promise(setImmediate);
-  app.stream.send('room-summary', failed);
-  assert.deepEqual(plain(app.log.calls), [['/api/rooms/r/ack-failure', {}]], '호스트가 표시를 거두지 않아도 되풀이하지 않는다');
+  app.stream.send('room-summary', failedRow({ seen: false }));
+  app.context.onfocus();
+  assert.equal(app.log.calls.length, 1, '호스트의 소식이 늦어도 되풀이하지 않는다');
+  assert.doesNotMatch(app.context.document.title, /^\(/u);
+});
+
+test('본 결과를 적어 두지 않는 호스트에서는 이 화면에서만 빼고, 새로 끝난 실행은 다시 센다', t => {
+  const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+  app.stream.send('room', openSession({ run: { status: 'error' } }));
+  app.stream.send('room-summary', failedRow());
+  app.stream.send('room-summary', failedRow());
+  app.context.replaceRooms([failedRow(), sessionRow('other', { status: 'error', state: 'failed', attention: 'failed' })]);
+  assert.match(app.context.document.title, /^\(1\) /u, '열지 않은 세션만 남는다');
+  app.context.document.hasFocus = () => false;
+  app.stream.send('room-summary', failedRow({ updatedAt: '2026-12-23T02:00:00Z' }));
+  assert.match(app.context.document.title, /^\(2\) /u);
+  assert.deepEqual(app.log.calls, [], '정리했다고 대신 알리지 않는다');
+});
+
+test('질문·계획·승인은 보는 것으로 끝나지 않고, 정리했다고 알리는 곳은 결과 카드의 버튼뿐이다', t => {
+  for (const row of [{ status: 'done', state: 'reply', attention: 'reply' }, { status: 'done', state: 'plan', pendingPlan: true }]) {
+    const app = attentionApp(t, { room: openSession({ run: { status: 'done' } }), rooms: [sessionRow('r')] });
+    app.stream.send('room-summary', sessionRow('r', { ...row, seen: false }));
+    assert.match(app.context.document.title, /^\(1\) /u, row.state);
+    assert.deepEqual(app.log.calls, []);
+  }
+  assert.equal(app.match(/ack-failure/gu).length, 1);
+  assert.match(part('async function settleRun(', '\n}'), /ack-failure/u);
+});
+
+// 끝나지 않은 실행이 있으면 호스트는 예약 실행을 미루고, 한도로 멈춘 실행은 한도가 풀리면 스스로 이어갑니다.
+test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 정리한 뒤에는 약속도 거둔다', async t => {
+  const jobs = [{ id: 'j', name: '아침 점검', enabled: true }];
+  const model = (context, id = 'a') => context.runCardModels().get(id);
+  const settle = view => view.actions.filter(action => action.id === 'settle').map(action => [action.label, action.primary]);
+  const held = roomOf({ automations: jobs, nativeResumeAvailable: true, autoResumeOnLimit: true });
+  const { context, calls } = appWith(t, held, { reply: () => ({ room: { ...held, acknowledgedFailureRunId: 'a' } }) });
+  context.updateRoomSummary = () => {};
+  assert.deepEqual(settle(model(context)), [['예약 실행 계속하기', false]]);
+  assert.ok(model(context).notes.some(text => /예약 실행을 미루고 있습니다/u.test(text)));
+  await context.runCardAct({ id: 'settle' }, 'a', {});
+  assert.deepEqual(plain(calls[0]), ['/api/rooms/r/ack-failure', {}]);
+  assert.match(calls.find(([path]) => path === 'toast')[1].title, /예약 실행/u);
+  assert.deepEqual([settle(model(context)), model(context).notes.length], [[], 0]);
+
+  const outcome = { version: 1, state: 'failed', cause: 'quota', resetAt: '2026-12-23T05:30:00Z', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
+  assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
+  assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);
+  context.room = { ...context.room, acknowledgedFailureRunId: 'a' };
+  assert.deepEqual(settle(model(context)), []);
+  assert.doesNotMatch(model(context).notes[0], /자동으로/u, '취소한 이어가기를 약속하지 않는다');
+
+  for (const [why, extra] of [
+    ['끝난 실행', { run: { id: 'a', status: 'done', outcome: { ...outcome, state: 'unverified', cause: null, resetAt: null } } }],
+    ['예약이 꺼져 있음', { automations: [{ id: 'j', enabled: false }] }], ['예약이 없음', { automations: [] }],
+    ['따로 둔 작업 사본', { run: ended({ worktree: { id: 'w' } }) }],
+  ]) {
+    context.room = { ...held, ...extra };
+    assert.deepEqual(settle(model(context)), [], why);
+  }
+  context.room = held;
+  context.window = {};
+  assert.deepEqual(settle(model(context)), [], '예약을 미루지 않는 호스트');
 });
 
 // G05: 알림은 아무도 켜지 않으면 없는 것과 같습니다. 켜는 것은 늘 사용자의 누름이어야 합니다.

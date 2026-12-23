@@ -104,12 +104,13 @@ test('사이드바는 실패를 연 뒤에도 실패로 보이고, 확인할 세
   const row = sidebarRow(opened);
   assert.equal(row.querySelector('.us-status-icon').getAttribute('data-icon'), RUN_STATES.failed.icon);
   for (const state of ['needs_fix', 'unverified', 'blocked', 'merge_pending', 'interrupted']) {
-    const value = { id: 'b', name: '환불', status: 'done', state };
+    const value = { id: 'b', name: '환불', status: 'done', state, attention: 'review' };
     const line = sidebarRow(value);
     assert.match(line.textContent, new RegExp(RUN_STATES[state].word, 'u'), state);
     const [item] = collectNeedsYouItems([value]);
     assert.equal(item.label, RUN_STATES[state].word, state);
   }
+  assert.equal(collectNeedsYouItems([opened]).length, 0, '본 결과는 상태만 남고 확인할 세션에서는 빠진다');
   assert.equal(collectNeedsYouItems([{ id: 'c', name: '끝', status: 'done', state: 'done' }]).length, 0);
   assert.equal(collectNeedsYouItems([{ id: 'd', name: '답', status: 'done', state: 'answered' }]).length, 0);
 });
