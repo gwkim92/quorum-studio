@@ -138,13 +138,9 @@ pub(super) fn declared(text: &str) -> impl Iterator<Item = String> {
         .and_then(|loose| loose.checks)
         .into_iter()
         .flatten()
-        .filter(|check| {
-            let command = plain(&check.recheck_command, COMMAND);
-            status(&check.status) == Some("not_run")
-                && crate::terminal::review_check(&command)
-                && !crate::terminal::requests_inventory(&command)
-        })
-        .map(|check| plain(&check.recheck_cwd, FOLDER))
+        .map(|check| check.read("", status(&check.status).unwrap_or("not_run")))
+        .filter(Check::left_out)
+        .map(|check| check.recheck_cwd)
 }
 
 pub(super) struct Reading {
@@ -255,6 +251,7 @@ impl ReviewSpec {
         }
         for row in &mut rows {
             settle(row, proofs, problems);
+            locate(row, proofs, problems);
         }
         let missing: Vec<_> = self
             .ids
@@ -278,6 +275,19 @@ impl ReviewSpec {
                 .map(|id| Check::not_run(id, NOT_REPORTED)),
         );
         rows
+    }
+}
+
+// The host runs a check again only in a folder that belongs to the review.
+fn locate(row: &mut Check, proofs: &ProofView, problems: &mut Vec<String>) {
+    if let Some(folder) = proofs.folder(&row.recheck_cwd) {
+        row.recheck_cwd = folder.to_owned();
+    } else if proofs.active && row.left_out() {
+        problems.push(format!(
+            "검사 {}: recheckCwd의 폴더({})에서는 검사를 실행할 수 없습니다. 주 프로젝트나 연결 저장소의 루트에서 실행할 명령을 적고, 주 프로젝트라면 recheckCwd를 비우세요.",
+            row.id,
+            bounded(&json!(row.recheck_cwd), 60)
+        ));
     }
 }
 

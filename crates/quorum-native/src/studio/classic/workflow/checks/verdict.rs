@@ -201,6 +201,13 @@ impl Check {
         }
     }
 
+    /// Whether the reviewer left it out although the host can run its command.
+    pub(super) fn left_out(&self) -> bool {
+        self.status == "not_run"
+            && crate::terminal::review_check(&self.recheck_command)
+            && !crate::terminal::requests_inventory(&self.recheck_command)
+    }
+
     /// Whether it takes a command to prove this check.
     fn needs_command(&self) -> bool {
         self.basis == Some(Basis::Command) || !self.recheck_command.is_empty()

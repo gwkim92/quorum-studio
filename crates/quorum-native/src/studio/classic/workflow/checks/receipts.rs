@@ -260,6 +260,8 @@ pub(crate) struct ProofView {
     read_retry_reserved: bool,
     unreadable: Option<Suite>,
     invalid: bool,
+    // How the report calls the folders of this review, and their own names.
+    folders: BTreeMap<String, String>,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
     executions: BTreeMap<[String; 3], Execution>,
@@ -499,6 +501,14 @@ impl ProofView {
             .all(|cwd| live.iter().any(|root| root.to_str() == Some(cwd)))
     }
 
+    /// The folder that a report means. Nothing if the host runs no check there.
+    pub(super) fn folder(&self, name: &str) -> Option<&str> {
+        match name {
+            "" => Some(""),
+            _ => self.folders.get(name).map(String::as_str),
+        }
+    }
+
     fn workspace(&self, cwd: &str) -> Option<&Workspace> {
         if cwd.is_empty() {
             Some(&self.primary)
@@ -539,10 +549,7 @@ impl ProofView {
     pub(super) fn obligations(&self, checks: &[super::verdict::Check]) -> Value {
         let mut pending = self.pending.clone();
         for check in checks {
-            if check.status == "not_run"
-                && crate::terminal::review_check(&check.recheck_command)
-                && !crate::terminal::requests_inventory(&check.recheck_command)
-            {
+            if check.left_out() {
                 // A declared path must have been resolved by the host. Never
                 // silently run an unknown workspace's check in the primary.
                 let Some(workspace) = self.workspace(&check.recheck_cwd) else {
@@ -1085,6 +1092,16 @@ impl ReviewProofs {
         Ok(true)
     }
 
+    /// Nothing for the project itself, else the path of a linked repository.
+    fn folder(&self, project: &Path, name: &str) -> Option<String> {
+        let path = project.join(name.trim());
+        if path == project {
+            return Some(String::new());
+        }
+        let root = self.linked_roots.iter().find(|root| **root == path)?;
+        root.to_str().map(str::to_owned)
+    }
+
     pub(crate) fn targeted(&self) -> bool {
         self.correction.is_some()
     }
@@ -1104,15 +1121,10 @@ impl ReviewProofs {
         {
             return Ok(None);
         }
-        let path = project.join(args["cwd"].as_str().unwrap_or(".").trim());
-        let cwd = if path == project {
-            String::new()
-        } else if let Some(root) = self.linked_roots.iter().find(|root| **root == path) {
-            root.to_str().ok_or("PERMISSION_REQUIRED")?.to_owned()
-        } else if test || self.targeted() {
-            return Err("PERMISSION_REQUIRED");
-        } else {
-            return Ok(None);
+        let cwd = match self.folder(project, args["cwd"].as_str().unwrap_or(".")) {
+            Some(cwd) => cwd,
+            None if test || self.targeted() => return Err("PERMISSION_REQUIRED"),
+            None => return Ok(None),
         };
         if self.ids.is_empty() {
             return Ok(None);
@@ -1568,18 +1580,22 @@ impl ReviewProofs {
         live: &[PathBuf],
     ) -> Result<ProofView> {
         let mut view = self.state.lock().map_err(|_| "STATE")?.clone();
+        view.folders = super::report::declared(text)
+            .filter_map(|name| Some((name.clone(), self.folder(project, &name)?)))
+            .collect();
         if view.active || !view.receipts.is_empty() {
             // Claims and saved obligations are never file capabilities. Intersect
             // with the grants at both ends of the review before any file I/O.
-            let declared = super::report::declared(text);
+            let declared = view.folders.values().filter(|_| view.active);
             let roots = view
                 .pending
                 .iter()
                 .chain(view.receipts.iter().map(|r| &r.suite))
                 .chain(&view.failures)
                 .map(|s| s.cwd.clone())
-                .chain(declared.filter(|_| view.active));
-            for cwd in roots.filter(|s| !s.is_empty()) {
+                .chain(declared.cloned())
+                .collect::<Vec<_>>();
+            for cwd in roots.into_iter().filter(|s| !s.is_empty()) {
                 view.linked.entry(cwd).or_default();
             }
             view.invalid |= view.linked.len() > 64

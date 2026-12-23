@@ -706,6 +706,29 @@ async fn linked_recheck_preserves_each_checkout_and_revalidates_its_grant_and_st
 }
 
 #[tokio::test]
+async fn a_linked_repository_keeps_its_name_when_a_report_adds_a_slash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let [root, linked] = ["project", "linked"].map(|name| home.join(name));
+    for path in [&root, &linked] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let run = run();
+    let mut proofs = ReviewProofs::new(&run, &run["steps"][2]);
+    proofs.linked_roots.push(linked.clone());
+    let mut report = report();
+    report["checks"][1]["recheckCommand"] = json!("node --test");
+    report["checks"][1]["recheckCwd"] = json!(format!("{}/", linked.display()));
+    let text = report.to_string();
+    let live = proofs.linked_roots.clone();
+    let view = proofs.finish_review(&root, &text, &live).await.unwrap();
+    let ReviewOutcome::Correct(detail) = verified_outcome(&text, &run, 2, &view) else {
+        panic!("expected recheck");
+    };
+    assert_eq!(detail["pending"][0]["cwd"], json!(linked));
+}
+
+#[tokio::test]
 async fn linked_only_recheck_preserves_no_other_pass_when_primary_is_unavailable() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();

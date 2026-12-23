@@ -313,3 +313,55 @@ async fn a_check_whose_program_is_missing_is_no_failure() {
     assert!(round.passed(), "{}", round.step);
     assert!(notes(&scene.proof()).contains(&reason));
 }
+
+/// The field for the folder is empty for the project itself. Agents also write
+/// a dot or the path, or they name a folder where the host runs nothing.
+#[tokio::test]
+async fn a_check_left_out_is_asked_for_whatever_its_folder_is_called() {
+    for (folder, known) in [
+        ("", true),
+        (".", true),
+        ("./", true),
+        ("the path", true),
+        ("packages/web", false),
+        ("/", false),
+    ] {
+        let Some(scene) = Scene::with_tests(PASSES) else {
+            return;
+        };
+        let cwd = match folder {
+            "the path" => scene.project.to_str().unwrap(),
+            _ => folder,
+        };
+        let left_out = async |_: &Reviewer<'_>| {
+            let mut report = report("BLOCKED", "not_run", "command", "");
+            report["checks"][0]["recheckCommand"] = json!(CHECK);
+            report["checks"][0]["recheckCwd"] = json!(cwd);
+            report
+        };
+        let round = scene.reported(left_out).await;
+        assert!(round.goes_on, "{folder}: {}", round.step);
+        let question = round.step["reportQuestion"]["problems"].to_string();
+        assert_eq!(!question.contains("recheckCwd"), known, "{question}");
+        let round = scene.review(async |r| r.tests().await).await;
+        assert!(round.passed(), "{folder}: {}", round.step);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_where_the_host_runs_nothing_is_no_missing_permission() {
+    let Some(scene) = Scene::with_tests(PASSES) else {
+        return;
+    };
+    for goes_on in [true, false] {
+        let insists = async |_: &Reviewer<'_>| {
+            let mut report = report("BLOCKED", "not_run", "command", "");
+            report["checks"][0]["recheckCommand"] = json!(CHECK);
+            report["checks"][0]["recheckCwd"] = json!("packages/web");
+            report
+        };
+        let round = scene.reported(insists).await;
+        assert_eq!(round.goes_on, goes_on, "{}", round.step);
+    }
+    assert_eq!(result(&scene.proof()), ("unverified", "report_incomplete"));
+}
