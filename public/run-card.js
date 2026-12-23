@@ -69,14 +69,15 @@ export const heldReply = entry => Boolean(!entry.pending && !entry.failure && en
 // enable은 켜야 할 권한의 이름이고, 나머지는 가능한지 여부입니다. 좁은 권한으로 이어갈 수 있으면 그쪽을 먼저 권합니다.
 export function legacyActions(run, { enable = '', retry = false, hostRetry = false, undo = false, commit = false } = {}) {
   const list = [];
+  const state = runStateKey(run);
   if (enable) list.push({ id: 'allow_tests_retry', label: permissionAction(enable), primary: true });
   else if (hostRetry) list.push({ id: 'host_retry', label: 'Mac에서 직접 실행', primary: true });
   else if (retry) {
     const defect = legacyCause(run) === 'defect';
     if (defect) list.push({ id: 'fix_findings', primary: true });
-    list.push({ id: run.error === 'REVIEW_BLOCKED' ? 'retry_review' : 'resume', primary: !defect && needsUser(runStateKey(run)) });
+    list.push({ id: run.error === 'REVIEW_BLOCKED' ? 'retry_review' : 'resume', primary: !defect && needsUser(state) });
   }
-  if (run.changes?.files?.length) list.push({ id: 'view_changes' }, ...(commit ? [{ id: 'commit' }] : []));
+  if (run.changes?.files?.length) list.push({ id: 'view_changes' }, ...(commit && state !== 'reverted' ? [{ id: 'commit' }] : []));
   if (undo) list.push({ id: 'undo' });
   return list;
 }

@@ -197,6 +197,7 @@ test('결과를 보내지 않는 호스트의 실행도 같은 까닭과 동작�
   assert.deepEqual(ids({ status: 'error', error: 'REVIEW_BLOCKED', reviewStop: 'invalid_report' }, { retry: true }), ['retry_review*']);
   assert.deepEqual(ids({ status: 'stopped', error: 'STOPPED', changes: { files: [{}] } }, { retry: true, undo: true, commit: true }), ['resume', 'view_changes', 'commit', 'undo']);
   assert.deepEqual(ids({ status: 'error', error: 'QUOTA_LIMIT' }, { retry: true, commit: true }), ['resume*'], '바꾼 파일이 없는 실행에는 커밋을 두지 않는다');
+  assert.deepEqual(ids({ status: 'stopped', error: 'RESTORED', changes: { files: [{}] } }, { undo: true, commit: true }), ['view_changes', 'undo'], '되돌린 실행에는 커밋할 결과가 없다');
   assert.deepEqual(legacyActions({ status: 'blocked' }, { enable: 'testShell', retry: true }).map(action => action.label), [RUN_ACTIONS.allow_tests_retry.label]);
   assert.equal(legacyActions({ status: 'blocked' }, { enable: 'fullAccess' })[0].label, '전체 권한 허용하고 이어서');
 });
