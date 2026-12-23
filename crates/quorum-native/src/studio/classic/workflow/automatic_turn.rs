@@ -406,6 +406,10 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     if n["pendingWorktree"].is_object() {
         facts["pendingWorktree"] = n["pendingWorktree"].clone();
     }
+    let files = earlier_files::offered(n);
+    if !files.is_empty() {
+        facts["earlierFiles"] = json!(files);
+    }
     for (name, record) in [("openRun", "openRecord"), ("lastFailure", "lastFailure")] {
         if n[record].is_object() {
             facts[name] = n[record].clone();
@@ -484,6 +488,9 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
         }
     }
     continuation::hints(n, &mut hints);
+    if !files.is_empty() {
+        hints.push_str(earlier_files::HINT);
+    }
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
         n["recentSolo"]["count"].as_u64(),
@@ -1010,6 +1017,7 @@ fn apply(
             }
             n["mode"] = json!(if write { "work" } else { "discuss" });
             schedule_resume(n, tid, agent)?;
+            earlier_files::join(n, &earlier_files::of_task(room, &d["taskId"]));
             if room["nativeRun"]["target"].is_string() {
                 // A task composer already recorded the user's message.
                 return Ok(());
@@ -1042,6 +1050,11 @@ pub(crate) fn decision(
     let pool: Vec<String> =
         serde_json::from_value(n["pool"].clone()).map_err(|_| "INVALID_AGENTS")?;
     let d = reply::decode(raw);
+    if earlier_files::requested(&mut n, &d) {
+        n["steps"][index]["status"] = json!("waiting");
+        room["nativeRun"] = n;
+        return sync(room);
+    }
     let mut row = message(input(&n, "coordinator", 12)?, "");
     row["coordinator"] = json!(true);
     row["runId"] = n["id"].clone();
@@ -1103,6 +1116,7 @@ pub(crate) fn commit_decision(
         return Err("STOPPED");
     }
     decision(room, index, raw, usage)?;
+    earlier_files::settle(room, &s.media_root());
     if room["nativeRun"]["action"] == "approve" && room["plan"]["attachmentRunId"].is_string() {
         let source = plan_source(room, id)?;
         let mut files = super::super::media::resolve(room, &source)?;

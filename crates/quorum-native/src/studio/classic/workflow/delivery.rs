@@ -36,6 +36,7 @@ pub(super) fn can_offer(n: &Value, body: &Value) -> bool {
         && body["isolate"] != true
         && body["fromRoom"] != true
         && rows(&body["attachments"]).is_empty()
+        && rows(&n["carriedFiles"]).is_empty()
         && standalone(n, body)
 }
 

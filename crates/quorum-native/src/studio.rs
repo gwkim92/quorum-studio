@@ -1075,7 +1075,7 @@ fn context(room: &Value, step: &Value) -> String {
         if selected.contains(&Some(i)) || !visible(m) {
             continue;
         }
-        let text = m["text"].as_str().unwrap_or_default();
+        let text = &*classic::workflow::with_file_names(m);
         let author = m["author"].as_str().unwrap_or("user");
         if author.len() + 2 + text.len() > remaining {
             if remaining > 256 {

@@ -861,6 +861,14 @@ pub(crate) fn schema(n: &Value, st: &Value) -> Option<Value> {
                 "type":"array",
                 "items":object(json!({"agent":agent,"role":string}))
             });
+            let files = earlier_files::offered(n)
+                .into_iter()
+                .map(|f| f["id"].clone());
+            let files: Vec<_> = files.collect();
+            if !files.is_empty() && !delivery::routing(n) {
+                properties["files"] =
+                    json!({"type":"array","items":{"type":"string","enum":files}});
+            }
         }
         return Some(object(properties));
     }

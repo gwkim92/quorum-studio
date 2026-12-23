@@ -232,6 +232,7 @@ pub(super) fn carry_run(n: &mut Value, earlier: &Value) {
         n["carriedBatch"] = earlier["batch"].clone();
     }
     carry(n, origin(earlier), &earlier["priorAnswers"]);
+    n["carriedFiles"] = earlier["attachments"].clone();
 }
 
 /// Tell the coordinator what is open: what was asked, where it stopped, what
@@ -246,6 +247,7 @@ pub(super) fn describe(s: &Studio, room: &Value, n: &mut Value) {
         .find(|run| run["write"] == true && run_action::open(room, run));
     if let Some(run) = open {
         n["openRecord"] = record(s, room, run);
+        keep_files(n, run);
         // Work in a copy of its own goes on through the list of that copy.
         if run["isolated"] == true {
             n["openRecord"]["id"] = Value::Null;
@@ -260,6 +262,14 @@ pub(super) fn describe(s: &Studio, room: &Value, n: &mut Value) {
     if latest["write"] != true && run_action::open(room, latest) {
         let result = project_run(room, latest)["outcome"].take();
         n["lastFailure"] = failure(room, latest, &result);
+        keep_files(n, latest);
+    }
+}
+
+// Only the names of these runs are in the record that the agents read.
+fn keep_files(n: &mut Value, run: &Value) {
+    if let Some(id) = run["id"].as_str() {
+        n["openFiles"][id] = run["attachments"].clone();
     }
 }
 
@@ -382,6 +392,8 @@ pub(super) fn extend(n: &mut Value, earlier: &Value, steps: &[Value]) -> Result<
     }
     carry(n, &earlier["request"], &earlier["answers"]);
     n["carriedFrom"] = earlier["id"].clone();
+    let files = n["openFiles"][earlier["id"].as_str().unwrap_or_default()].take();
+    earlier_files::join(n, rows(&files));
     let writers = steps.iter().filter(|st| requirements::writer(st));
     let owners: Vec<_> = writers.map(|st| st["stepId"].clone()).collect();
     if owners.is_empty() {

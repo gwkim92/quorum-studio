@@ -22,6 +22,7 @@ pub(in crate::studio) use checks::ProofView;
 pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
 mod delivery;
+mod earlier_files;
 mod edit_result;
 mod host_retry;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
@@ -29,6 +30,7 @@ pub(crate) use delivery::{
     confirmation as direct_confirmation, confirmation_schema, executor as direct_executor,
     proposal as direct_proposal,
 };
+pub(crate) use earlier_files::with_file_names;
 pub(crate) use edit_result::{question as result_question, unclear as unclear_result, with_result};
 pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
 mod failures;
@@ -1079,6 +1081,7 @@ fn prepare_turn(
         n["ghAccount"] = room["ghAccount"].clone();
         n["pushRequested"] = json!(push_requested);
     }
+    earlier_files::expect(room, &mut n);
     schedule(&mut n, &chosen)?;
     Ok(n)
 }
@@ -1546,6 +1549,7 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
     if !retry {
         let files = super::media::resolve(r, body)?;
         n["attachments"] = json!(crate::media::resolve_room(&s.media_root(), &files)?);
+        earlier_files::bind(r, n, &s.media_root());
         n["preferredModels"] = r["preferredModels"].clone();
         n["preferredEfforts"] = r["preferredEfforts"].clone();
     }

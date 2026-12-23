@@ -68,6 +68,15 @@ async function studio(t,replies = {}) {
   };
   return {
     classic, path, workspace, calls,
+    // The replies from now on, for turns of this kind that did not start yet.
+    reply: (kind,...next) => {
+      const all = JSON.parse(readFileSync(file('replies.json'),'utf8'));
+      const past = calls().filter(call => call.kind === kind).length;
+      all[kind] = [...Array.from({length:past},() => ({})),...next];
+      writeFileSync(file('replies.json'),JSON.stringify(all));
+    },
+    attach: (name,text) => classic(path+'/attachments',{status:201,
+      body:{name,mimeType:'text/markdown',dataBase64:Buffer.from(text).toString('base64')}}),
     kinds: () => calls().map(call => call.kind),
     prompts: kind => calls().filter(call => call.kind === kind).map(call => call.prompt),
     post: (action,body,status = 202) => classic(path+'/'+action,{body,status}),
@@ -200,4 +209,59 @@ test('an answer without a result is asked once and then decided by the files',as
   const nothing = await s.ended(third.runId);
   assert.deepEqual(s.kinds().slice(8),['decide','write','result']);
   assert.deepEqual([nothing.run.outcome.state,nothing.run.outcome.code],['failed','TASK_UNVERIFIED']);
+});
+
+const answer = (message,rest = {}) => ({action:'answer',message,write:false,tasks:[],requirements:[],...rest});
+const files = message => (message.attachments ?? []).map(({name,carried}) => [name,carried === true]);
+const said = (room,text) => room.messages.find(m => m.author === 'user' && m.text === text);
+
+test('a file stays with the request that was discussed and is offered to every other one',async t => {
+  const s = await studio(t,{decide:[answer('고칠 수 있습니다.'),{}]});
+  const rules = await s.attach('할인규칙.md','# 규칙 RULE-7\n할인은 세금보다 먼저 적용한다.');
+  const send = async (text,rest = {}) => s.ended((await s.post('message',{mode:'auto',text,...rest})).runId);
+  const last = kind => s.prompts(kind).at(-1);
+  await send('이 규칙대로 할인을 고칠 수 있어?',{attachments:[rules]});
+  assert.match(last('decide'),/RULE-7/u);
+
+  // Going on with that request takes the file along to everybody.
+  const done = await send('그래 진행해');
+  for (const kind of ['decide','write','review']) assert.match(last(kind),/RULE-7/u,kind);
+  assert.equal(done.run.outcome.state,'done');
+  assert.deepEqual(files(said(done,'이 규칙대로 할인을 고칠 수 있어?')),[['할인규칙.md',false]]);
+  assert.deepEqual(files(said(done,'그래 진행해')),[['할인규칙.md',true]]);
+
+  // Something else only learns that the file exists.
+  await send('버튼 색을 바꿔줘');
+  assert.doesNotMatch(last('write'),/RULE-7/u);
+  assert.match(last('decide'),/"earlierFiles":\[\{"id":"[a-f0-9-]{36}","name":"할인규칙.md"\}\]/u);
+  assert.doesNotMatch(last('decide'),/RULE-7/u);
+
+  // An answer waits for the content it asked for.
+  const id = last('decide').match(/"earlierFiles":\[\{"id":"([^"]+)"/u)[1];
+  s.reply('decide',answer('문서를 확인하겠습니다.',{files:[id]}),answer('할인을 먼저 적용합니다.'),{files:[id]});
+  const before = s.calls().length;
+  const asked = await send('규칙 문서에 순서가 뭐라고 되어 있어?');
+  assert.deepEqual(s.kinds().slice(before),['decide','decide']);
+  assert.match(last('decide'),/RULE-7/u);
+  assert.deepEqual(asked.messages.filter(m => m.runId === asked.run.id).map(m => m.text),
+    ['규칙 문서에 순서가 뭐라고 되어 있어?','할인을 먼저 적용합니다.']);
+  await send('환불도 그 규칙에 맞춰줘');
+  for (const kind of ['write','review']) assert.match(last(kind),/RULE-7/u,kind);
+
+  // The name of the file is enough without a coordinator.
+  await send('할인규칙.md대로 반올림도 고쳐줘',{mode:'work'});
+  for (const kind of ['write','review']) assert.match(last(kind),/RULE-7/u,kind);
+});
+
+test('the answer to a question keeps the file of the request',async t => {
+  const covers = (id,source) => ({id,source,criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false});
+  const s = await studio(t,{decide:[
+    answer('어느 화면인가요?',{action:'ask',questions:['어느 화면을 고칠까요?'],questionOptions:[[]]}),
+    {requirements:[covers('R1','S1'),covers('R2','S2')]}]});
+  const rules = await s.attach('할인규칙.md','# 규칙 RULE-7');
+  const first = await s.post('message',{mode:'auto',text:'이 문서대로 고쳐줘',attachments:[rules]});
+  assert.equal((await s.ended(first.runId)).run.awaitingReply,true);
+  const second = await s.post('message',{mode:'auto',text:'장바구니 화면'});
+  await s.ended(second.runId);
+  for (const kind of ['decide','write','review']) assert.match(s.prompts(kind).at(-1),/RULE-7/u,kind);
 });

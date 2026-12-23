@@ -100,11 +100,13 @@ fn filename(file: &Value) -> Option<String> {
 
 fn attachment(id: &str, file: &Value) -> Option<Value> {
     let name = filename(file)?;
-    Some(
-        json!({"file":name,"name":file["name"].as_str().unwrap_or(&name),
+    let mut meta = json!({"file":name,"name":file["name"].as_str().unwrap_or(&name),
         "mimeType":file["mime"],"bytes":file["bytes"],
-        "url":format!("/api/rooms/{}/attachments/{name}", encode(id))}),
-    )
+        "url":format!("/api/rooms/{}/attachments/{name}", encode(id))});
+    if file["carried"] == true {
+        meta["carried"] = json!(true);
+    }
+    Some(meta)
 }
 
 // The attachment strip accepts images and documents. Standalone native videos
