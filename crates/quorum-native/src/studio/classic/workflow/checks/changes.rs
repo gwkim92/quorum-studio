@@ -205,7 +205,7 @@ impl SourceWatch {
         if self.before.is_none() || run["steps"][index]["role"] != "work" {
             return;
         }
-        run["steps"][index]["changed"] = json!(UNKNOWN);
+        run["steps"][index]["editedFiles"] = json!(UNKNOWN);
         if run["priorChanges"].is_null() && run["recordsEdits"] == true {
             run["priorChanges"] = match &self.unsaved {
                 Some(Unsaved { head, files }) => json!({"head":head,"count":files.len(),
@@ -218,10 +218,10 @@ impl SourceWatch {
     /// The files that a step changed in all of its attempts so far, as it was
     /// stored before this one began.
     pub(crate) async fn edits(&self, run: &Value, step: &Value, project: &Path) -> Value {
-        let first = step["changed"].is_null() && run["recordsEdits"] == true;
+        let first = step["editedFiles"].is_null() && run["recordsEdits"] == true;
         let before = match &self.before {
-            None => return step["changed"].clone(),
-            Some(Ok(before)) if first || step["changed"].is_array() => before,
+            None => return step["editedFiles"].clone(),
+            Some(Ok(before)) if first || step["editedFiles"].is_array() => before,
             Some(_) => return json!(UNKNOWN),
         };
         let Ok(after) = SourceState::read(project).await else {
@@ -229,7 +229,7 @@ impl SourceWatch {
         };
         let known = Edits::of(run).files;
         let mut files = Edits::default();
-        files.read(rows(&step["changed"]));
+        files.read(rows(&step["editedFiles"]));
         for path in after.changed_since(before) {
             let status = match (before.contains(&path), after.contains(&path)) {
                 (false, _) => "A",
@@ -288,7 +288,7 @@ mod tests {
 
     fn run(changed: Value) -> Value {
         json!({"recordsEdits":true,"text":"장바구니 합계를 고쳐 주세요.","steps":[
-            {"role":"work","write":true,"status":"done","changed":changed},
+            {"role":"work","write":true,"status":"done","editedFiles":changed},
             {"role":"work","write":false,"status":"done"},
             {"role":"work","write":true,"status":"waiting"},
             {"role":"review","write":false,"status":"running"}
@@ -383,9 +383,9 @@ mod tests {
         fs::write(root.join("new.js"), "one").unwrap();
         fs::write(root.join("draft.js"), "one").unwrap();
         fs::remove_file(root.join("old.js")).unwrap();
-        run["steps"][0]["changed"] = first.edits(&run, &run["steps"][0], &root).await;
+        run["steps"][0]["editedFiles"] = first.edits(&run, &run["steps"][0], &root).await;
         assert_eq!(
-            run["steps"][0]["changed"],
+            run["steps"][0]["editedFiles"],
             json!([{"path":"cart.js","status":"M"},{"path":"draft.js","status":"A"},
                 {"path":"new.js","status":"A"},{"path":"old.js","status":"D"}])
         );
@@ -423,19 +423,19 @@ mod tests {
         let mut run = run(Value::Null);
         let first = SourceWatch::start(&run, &run["steps"][0], &root, None).await;
         first.begin(&mut run, 0);
-        assert_eq!(run["steps"][0]["changed"], UNKNOWN);
+        assert_eq!(run["steps"][0]["editedFiles"], UNKNOWN);
         assert_eq!(run["priorChanges"]["count"], 2);
         assert_eq!(
             run["priorChanges"]["files"],
             json!(["cart.js", "notes.txt"])
         );
         assert_eq!(run["priorChanges"]["head"].as_str().unwrap().len(), 40);
-        run["steps"][0]["changed"] = Value::Null;
+        run["steps"][0]["editedFiles"] = Value::Null;
         fs::write(root.join("cart.js"), "both").unwrap();
         fs::write(root.join("old.js"), "two").unwrap();
-        run["steps"][0]["changed"] = first.edits(&run, &run["steps"][0], &root).await;
+        run["steps"][0]["editedFiles"] = first.edits(&run, &run["steps"][0], &root).await;
         assert_eq!(
-            run["steps"][0]["changed"],
+            run["steps"][0]["editedFiles"],
             json!([{"path":"cart.js","status":"M","earlier":true},{"path":"old.js","status":"M"}])
         );
 
@@ -444,7 +444,7 @@ mod tests {
         let next = SourceWatch::start(&run, &run["steps"][2], &root, None).await;
         next.begin(&mut run, 2);
         assert_eq!(run["priorChanges"], start);
-        run["steps"][2]["changed"] = Value::Null;
+        run["steps"][2]["editedFiles"] = Value::Null;
         for name in ["cart.js", "notes.txt", "old.js"] {
             fs::write(root.join(name), "three").unwrap();
         }
@@ -467,7 +467,7 @@ mod tests {
         // The first attempt of a run that records its edits is known.
         let first = attempt(&run, "cart.js").await;
         assert_eq!(first, json!([{"path":"cart.js","status":"M"}]));
-        run["steps"][0]["changed"] = first;
+        run["steps"][0]["editedFiles"] = first;
         let second = attempt(&run, "old.js").await;
         assert_eq!(second.as_array().unwrap().len(), 2);
 
@@ -476,7 +476,7 @@ mod tests {
         watch.begin(&mut run, 0);
         assert_eq!(attempt(&run, "cart.js").await, UNKNOWN);
         assert!(Ground::of(&run).0.is_none());
-        run["steps"][0]["changed"] = Value::Null;
+        run["steps"][0]["editedFiles"] = Value::Null;
         run["recordsEdits"] = Value::Null;
         assert_eq!(attempt(&run, "cart.js").await, UNKNOWN);
 

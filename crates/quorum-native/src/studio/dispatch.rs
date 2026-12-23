@@ -1265,7 +1265,7 @@ impl Attempt<'_> {
         let snapshot = undo::finish(before, project, store).await;
         let changed = source.edits(self.run, self.step, project).await;
         let (unchanged, expired) = update(shared, id, |room| {
-            room["nativeRun"]["steps"][index]["changed"] = changed;
+            room["nativeRun"]["steps"][index]["editedFiles"] = changed;
             let mut unchanged = false;
             let mut expired = Vec::new();
             match snapshot {

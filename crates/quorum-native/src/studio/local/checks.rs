@@ -291,7 +291,7 @@ mod tests {
         run["requiresEdit"] = json!(true);
         run["steps"] = json!([
             {"role":"work","write":true,"agent":"codex","stepId":"work","status":"done",
-                "changed":[{"path":"cart.js","status":"M"}]},
+                "editedFiles":[{"path":"cart.js","status":"M"}]},
             {"role":"review","write":false,"agent":"claude","stepId":"review","status":"running",
                 "dependsOn":["work"]}
         ]);

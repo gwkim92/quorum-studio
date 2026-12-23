@@ -35,7 +35,7 @@ impl Scene {
         run["recordsEdits"] = json!(true);
         run["steps"] = json!([
             {"role":"work","write":true,"agent":"codex","stepId":"work","status":"done",
-                "changed":[{"path":"cart.js","status":"M"}]},
+                "editedFiles":[{"path":"cart.js","status":"M"}]},
             {"role":"review","write":false,"agent":"claude","stepId":"review","status":"running",
                 "dependsOn":["work"]}
         ]);
@@ -320,7 +320,7 @@ async fn an_entry_that_nobody_can_read_is_never_a_pass() {
 #[tokio::test]
 async fn nobody_knows_the_files_of_a_run_after_an_unrecorded_attempt() {
     let scene = Scene::new();
-    scene.change(|room| room["nativeRun"]["steps"][0]["changed"] = json!("unknown"));
+    scene.change(|room| room["nativeRun"]["steps"][0]["editedFiles"] = json!("unknown"));
     let save = async |r: &Reviewer<'_>| {
         r.scene.save("README.md", &uuid());
         None

@@ -32,7 +32,7 @@ async fn shop() -> (tempfile::TempDir, PathBuf, String) {
 
 fn run(head: &str, changed: Value) -> Value {
     json!({"recordsEdits":true,"write":true,"priorChanges":{"head":head,"count":0,"files":[]},
-        "steps":[{"role":"work","write":true,"changed":changed}]})
+        "steps":[{"role":"work","write":true,"editedFiles":changed}]})
 }
 
 /// The rows of the own files and the names of the earlier ones.
@@ -160,7 +160,7 @@ async fn an_attempt_without_a_record_is_named() {
     );
     assert!(text.contains("목록에 없는 변경이 더"), "{text}");
     // An edit that was taken back is no change.
-    run["steps"][0]["changed"] = json!([{"path":"cart.js","status":"M"}]);
+    run["steps"][0]["editedFiles"] = json!([{"path":"cart.js","status":"M"}]);
     let text = handout(&run, &root, &Versions::new()).await;
     assert!(text.contains("바뀐 파일이 없습니다"), "{text}");
 }

@@ -25,7 +25,7 @@ impl Edits {
             return all;
         }
         for step in rows(&run["steps"]).iter().filter(|step| writes(run, step)) {
-            match &step["changed"] {
+            match &step["editedFiles"] {
                 Value::Array(list) => all.read(list),
                 Value::Null if run["recordsEdits"] == true => {}
                 _ => all.partial = true,
