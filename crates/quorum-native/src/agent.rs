@@ -255,7 +255,7 @@ struct Link {
     registered: PathBuf,
     // Wakes the record of started programs.
     tool: std::sync::Arc<Notify>,
-    // The host refused a Codex request. Later stages may depend on it.
+    // The host refused a request. Later stages may depend on it.
     refused: bool,
     notices: failure::Notices,
     options: Options,
@@ -572,6 +572,9 @@ impl Link {
         if why == Refusal::User {
             return Ok(());
         }
+        // This CLI asks before every command, also for ones it can do without.
+        // Later stages wait only for a refused tool of another kind.
+        self.refused |= !read_only && kind != "shell";
         log_refusal(call, why);
         if let Some(gate) = &self.options.gate {
             gate.trace("failed", "도구 요청 거절", why.cause());
@@ -3057,31 +3060,54 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
     }
 
     #[tokio::test]
-    async fn anti_reports_after_a_refused_fetch() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
-        let ask = json!({"method":"session/request_permission","id":99,"params":{
-            "sessionId":"s1","toolCall":{"kind":"fetch","title":"Fetch https://example.test"},
-            "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}});
-        let script = format!(
-            "{OPEN}read -r l; printf '%s\n' \"$l\" >&2; printf '%s\n' {}\n{}",
-            sq(ask),
-            reply(3, "s1", Some("report"))
-        );
-        let options = Options {
-            gate: Some(gate.clone()),
-            ..Options::default()
-        };
-        let (answer, requests, _) = scripted_with_options("anti", true, &script, options).await;
-        assert_eq!(answer.as_deref(), Ok("report"));
-        assert_eq!(
-            requests.last().unwrap()["result"]["outcome"]["optionId"],
-            "no"
-        );
-        let refused = &gate.test_step()["refusals"][0];
-        assert_eq!(refused["reason"], "network");
-        assert_eq!(refused["request"], "Fetch https://example.test");
+    async fn anti_reports_after_a_refusal_before_a_plan_with_later_stages_stops() {
+        let fetch = json!({"kind":"fetch","title":"Fetch https://example.test"});
+        let push = json!({"kind":"execute","title":"Push","rawInput":{"CommandLine":"git push"}});
+        for (call, later, expected, reason, request) in [
+            (
+                &fetch,
+                false,
+                Ok("report"),
+                "network",
+                "Fetch https://example.test",
+            ),
+            (
+                &fetch,
+                true,
+                Err("PERMISSION_REQUIRED"),
+                "network",
+                "Fetch https://example.test",
+            ),
+            (&push, true, Ok("report"), "forbidden", "git push"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
+            let ask = json!({"method":"session/request_permission","id":99,"params":{
+                "sessionId":"s1","toolCall":call,
+                "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}});
+            let script = format!(
+                "{OPEN}read -r l; printf '%s\n' \"$l\" >&2; printf '%s\n' {}\n{}",
+                sq(ask),
+                reply(3, "s1", Some("report"))
+            );
+            let options = Options {
+                gate: Some(gate.clone()),
+                stop_after_refusal: later,
+                ..Options::default()
+            };
+            let (answer, requests, shown) =
+                scripted_with_options("anti", true, &script, options).await;
+            assert_eq!(answer.as_deref().map_err(|e| *e), expected, "{call}");
+            assert_eq!(shown.last().map(String::as_str), Some("report"));
+            assert_eq!(
+                requests.last().unwrap()["result"]["outcome"]["optionId"],
+                "no"
+            );
+            let refused = &gate.test_step()["refusals"][0];
+            assert_eq!(refused["reason"], reason);
+            assert_eq!(refused["request"], request);
+        }
     }
 
     #[tokio::test]
