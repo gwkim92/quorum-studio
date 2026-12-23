@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { activityFile, resultBadge, runStrip, runTasks, taskCount } from '../public/layout-rules.js';
+import { activityFile, followReply, resultBadge, runStrip, runTasks, taskCount } from '../public/layout-rules.js';
 import { runStageText, stageText } from '../public/run-state.js';
 import { isUnreadableYet } from '../public/run-card.js';
 
@@ -31,7 +31,7 @@ test('작업이 없으면 지금 단계를 사람 말로 적고, 서버의 단�
   assert.equal(title({ stage: 'brand-new-stage' }), '진행 중');
   // 서버는 논의와 계획도 work 단계로 보낸다.
   assert.equal(title({ mode: 'discuss', progress: { claude: {}, codex: {} } }), '의견 나누는 중');
-  assert.equal(title({ mode: 'discuss', progress: { claude: {} } }), '답변 쓰는 중');
+  assert.equal(title({ mode: 'discuss', progress: { claude: {} } }), '답변 준비 중', '혼자 답할 때도 파일을 읽는 동안은 아직 쓰는 중이 아니다');
   assert.equal(title({ mode: 'plan' }), '계획 세우는 중');
   assert.equal(runStageText(live()), '작업 중');
   // 예전 호스트가 문장으로 보내는 단계에 남은 '하위 세션'은 화면에서 쓰는 말로 바꾼다.
@@ -101,7 +101,42 @@ test('아직 읽을 수 있는 글이 아닌 답은 형식 문자열 대신 쓰�
   assert.equal(isUnreadableYet({ pending: true, composing: true, text: '할인은' }), false, '글이 표시보다 먼저 바뀌어도 읽을 수 있는 글은 보인다');
   assert.equal(isUnreadableYet({ text: '{"a":1}' }), false, '다 쓴 답이 JSON이면 그것이 답이다');
   const run = live({ progress: { codex: { kind: 'editing', label: '파일 수정', detail: 'a.js', updatedAt: at } } });
-  assert.deepEqual(runStrip({ run, agents: ['codex'], writing: agent => agent === 'codex' }).doings, [{ agent: 'codex', text: '답을 쓰는 중', file: '', at, tone: '' }]);
+  assert.deepEqual(runStrip({ run, agents: ['codex'], reply: () => ({ trace: [], writing: true, at: '' }) }).doings, [{ agent: 'codex', text: '답을 쓰는 중', file: '', at, tone: '' }]);
+});
+
+// 호스트는 마지막으로 시작한 도구만 알리므로, 답을 쓰는 동안에도 '파일 확인 · 40초 전'이나 '응답을 기다리는 중'으로 보였습니다.
+test('도구를 쓴 뒤에 글이 늘면 답을 쓰는 중이고, 다시 도구를 쓰면 그 일을 한다', () => {
+  const read = { kind: 'reading', label: '파일 확인' };
+  const trace = [{ ...read, at: '2026-12-23T01:00:00Z' }];
+  const clock = seconds => new Date(Date.UTC(2026, 11, 23, 1, 0, seconds));
+  const silent = { kind: 'working', label: '진행 중' };
+  assert.equal(followReply(undefined, { text: '' }, silent, clock(1)).at, '', '아직 아무것도 오지 않았다');
+  assert.equal(followReply(undefined, { text: '할인은', trace: null }, silent, clock(1)).at, clock(1).toISOString(), '도구 없이 바로 쓰는 답(호스트는 기록이 없으면 null을 보낸다)');
+  let seen = followReply(undefined, { text: '먼저 파일을', trace }, read, clock(2));
+  assert.equal(seen.at, '', '처음 볼 때는 무엇이 나중인지 모르므로 호스트가 알린 일을 믿는다');
+  seen = followReply(seen, { text: '먼저 파일을 봅니다', trace }, read, clock(3));
+  assert.equal(seen.at, clock(3).toISOString());
+  seen = followReply(seen, { text: '먼저 파일을 봅니다', trace }, read, clock(9));
+  assert.equal(seen.at, clock(3).toISOString(), '글이 멈추면 멈춘 때를 그대로 둔다');
+  // 기록은 80개까지만 오므로 개수가 아니라 마지막 것의 시각으로도 새 일을 알아본다.
+  seen = followReply(seen, { text: '먼저 파일을 봅니다', trace: [{ ...read, at: '2026-12-23T01:00:10Z' }] }, read, clock(10));
+  assert.equal(seen.at, '');
+});
+
+test('도구 하나가 실패하거나 승인을 받아도 일하는 에이전트는 표시줄에 남아 하던 일을 보인다', () => {
+  const command = { kind: 'executing', label: '명령 실행', at };
+  const strip = (activity, reply) => runStrip({ agents: ['codex'], workspace, reply: () => reply, run: live({ progress: { codex: { updatedAt: at, ...activity } } }) }).doings;
+  const failed = { kind: 'failed', label: '도구 실행 실패' };
+  const reply = { trace: [command, { ...failed, at }], writing: false, at: '' };
+  assert.deepEqual(strip(failed, reply), [{ agent: 'codex', text: '명령 실행', file: '', at, tone: '' }]);
+  assert.equal(strip({ kind: 'approval', label: '실행 허용' }, { ...reply, trace: [command, { kind: 'approval', label: '실행 허용' }] })[0].text, '명령 실행');
+  assert.equal(strip({ ...failed, health: 'stalled' }, reply)[0].tone, 'danger', '실패한 도구 뒤에 응답이 끊긴 것도 알린다');
+  assert.equal(strip({ kind: 'blocked', label: '보류' }, { trace: [], writing: false, at: '' })[0].text, '응답을 기다리는 중', '앞 작업이 보류됐어도 다음 작업을 하고 있다');
+  assert.equal(strip({ kind: 'failed', label: '도구 실행 실패' }, { ...reply, writing: true, at: '2026-12-23T01:00:05Z' })[0].text, '답을 쓰는 중');
+  assert.deepEqual(strip(failed), [], '쓰고 있는 답이 없으면 끝난 에이전트다');
+  assert.deepEqual(strip({ kind: 'done', label: '완료' }, reply), []);
+  // 예전 호스트가 알리는 '답변 작성 중'도 같은 말로 적는다.
+  assert.equal(strip({ kind: 'replying', label: '답변 작성 중' }, { trace: [], writing: false, at: '' })[0].text, '답을 쓰는 중');
 });
 
 test('이번 실행이 나눈 과제만 순서대로 고른다(이미 있던 하위 세션에 이어서 지시한 실행은 빼고)', () => {

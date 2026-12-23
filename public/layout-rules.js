@@ -68,24 +68,47 @@ export function activityFile({ kind, detail, detailKind = kind } = {}, workspace
   return shown + (path.length === detailLimit ? '…' : '');
 }
 
+// 호스트가 무엇을 하는지는 알리지 않고 진행 중이라고만 한 활동입니다.
+const saysNothing = ({ label }) => !label || label === stateInfo('running').word;
+
+// 글이 호스트가 알린 활동보다 나중에 늘었는지 봅니다. 글에는 시각이 없어, 볼 때마다 지난번(last)과 견줍니다.
+// at은 글이 마지막으로 바뀐 때이고, 그 뒤에 다른 일을 시작했으면 비어 있습니다.
+export function followReply(last, entry, activity = {}, now = new Date()) {
+  const text = entry.text || '';
+  const host = JSON.stringify([activity.kind, activity.label, entry.trace?.length, entry.trace?.at(-1)?.at]);
+  const same = host === last?.host;
+  if (text !== (last?.text || '') && (same || saysNothing(activity))) return { host, text, at: now.toISOString() };
+  return { host, text, at: same ? last.at : '' };
+}
+
+// 이런 소식은 지나간 일입니다. 도구 하나가 실패하거나 앞 작업이 보류돼도, 쓰고 있는 답이 있으면 에이전트는 이어서 일합니다.
+const passingKinds = new Set(['failed', 'blocked', 'approval']);
+// 에이전트가 지금 하는 일입니다. 호스트는 마지막 소식만 알리므로 쓰고 있는 답(reply: { trace, writing, at })을 함께 봅니다.
+export function currentActivity(activity, reply) {
+  if (!activity || !reply) return activity;
+  if (reply.writing || activity.kind === 'replying') return { ...activity, kind: 'replying', label: '답을 쓰는 중', updatedAt: reply.at || activity.updatedAt };
+  if (!passingKinds.has(activity.kind)) return activity;
+  const { kind = 'working', label, detail } = reply.trace.findLast(step => !passingKinds.has(step.kind)) || {};
+  return { ...activity, kind, label, detail, detailKind: kind };
+}
+
 const silentTones = { delayed: 'attention', stalled: 'danger' };
-// 에이전트 하나가 지금 하는 일입니다. 응답이 없으면 활동 대신 그 사실(tone)을 알리고, 얼마나 됐는지는 화면이 at으로 셉니다.
-function agentDoing(agent, activity, { workspace, writing }) {
+// 표시줄에 적을 에이전트 한 줄입니다. 쉬고 있으면 null이고, 응답이 없으면 활동 대신 그 사실(tone)을 알립니다. 얼마나 됐는지는 화면이 at으로 셉니다.
+function agentDoing(agent, activity, workspace) {
+  if (!activity || restingKinds.has(activity.kind)) return null;
   const tone = silentTones[activity.health] || '';
   if (tone) return { agent, text: '', file: '', at: activity.updatedAt, tone };
-  const started = activity.label && activity.label !== stateInfo('running').word;
-  return {
-    agent, text: writing ? '답을 쓰는 중' : started ? activity.label : '응답을 기다리는 중',
-    file: writing ? '' : activityFile(activity, workspace), at: activity.updatedAt, tone,
-  };
+  // 아직 아무것도 오지 않았으면 언제부터 기다렸는지 알 수 없습니다.
+  if (saysNothing(activity)) return { agent, text: '응답을 기다리는 중', file: '', at: '', tone };
+  return { agent, text: activity.label, file: activityFile(activity, workspace), at: activity.updatedAt, tone };
 }
 
 // 표시줄에 적을 내용입니다. count: 몇 번째 작업인지, title: 하는 일, note: 사용자가 할 일이나 곧 일어날 일, doings: 에이전트별 활동.
-// agents는 보일 순서, writing(agent)은 답을 쓰고 있지만 아직 읽을 글이 없는지, accepted는 요청은 갔고 실행이 시작되기 전인지입니다.
+// agents는 보일 순서, reply(agent)는 지금 쓰고 있는 답, accepted는 요청은 갔고 실행이 시작되기 전인지입니다.
 // 같은 폴더를 고치는 다른 세션(run.waitingFor)을 기다리는 동안 그 이름 뒤에 붙는 말입니다.
 const afterWaiting = { queued: '작업이 끝나면 시작합니다.', mergeWait: '작업이 끝나면 변경을 합칩니다.' };
 
-export function runStrip({ run, tasks = [], agents = [], workspace = '', accepted = false, writing = () => false } = {}) {
+export function runStrip({ run, tasks = [], agents = [], workspace = '', accepted = false, reply = () => undefined } = {}) {
   if (!run) return { state: 'running', count: '', title: accepted ? '실행을 시작하는 중' : '요청을 보내는 중', note: '', doings: [] };
   const requests = run.mcpPermissions || [];
   const state = runStateKey(run, { approval: requests.length > 0 });
@@ -96,10 +119,10 @@ export function runStrip({ run, tasks = [], agents = [], workspace = '', accepte
     approval: requests.every(item => item.capability === 'userAction') ? '위 요청을 마치면 이어서 진행합니다.' : '위 요청을 허용하거나 거절하면 이어서 진행합니다.',
   };
   const waitsFor = !notes[state] && afterWaiting[run.stage] && run.waitingFor?.name || '';
-  const working = state === 'running' && !waitsFor ? agents.filter(id => run.progress?.[id] && !restingKinds.has(run.progress[id].kind)) : [];
+  const doing = id => agentDoing(id, currentActivity(run.progress?.[id], reply(id)), workspace);
   return {
     state, count: taskCount(tasks, task), title: task?.title || runStageText(run), waitsFor, note: waitsFor ? afterWaiting[run.stage] : notes[state] || '',
-    doings: working.map(id => agentDoing(id, run.progress[id], { workspace, writing: writing(id) })),
+    doings: state === 'running' && !waitsFor ? agents.map(doing).filter(Boolean) : [],
   };
 }
 

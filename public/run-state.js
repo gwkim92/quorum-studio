@@ -44,7 +44,7 @@ const workStages = { plan: 'plan', discuss: 'discuss', consensus: 'consensus' };
 export function runStageText(run) {
   if (run?.stage !== 'work' || !Object.hasOwn(workStages, run.mode || '')) return stageText(run?.stage);
   const alone = run.mode === 'discuss' && Object.keys(run.progress || {}).length < 2;
-  return alone ? '답변 쓰는 중' : stageText(workStages[run.mode]);
+  return alone ? '답변 준비 중' : stageText(workStages[run.mode]);
 }
 
 // 멈춘 까닭입니다. title은 카드 첫 줄, next는 기본 동작이 없을 때의 안내입니다.

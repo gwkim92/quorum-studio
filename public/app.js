@@ -7,7 +7,7 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  deliveryText, doneText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, stepWaits,
+  currentActivity, deliveryText, doneText, draftPlaceholder, draftRows, followReply, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, stepWaits,
   workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
@@ -3050,7 +3050,7 @@ function activityFor(id, taskId) {
     return { label };
   }
   const activity = run.progress?.[id];
-  if (activity && (taskId === undefined || activity.taskId === taskId)) return activity;
+  if (activity && (taskId === undefined || activity.taskId === taskId)) return currentActivity(activity, liveReply(id));
   if (taskId === undefined && run.agents?.[id]) return { label: run.agents[id] };
 }
 
@@ -3066,7 +3066,9 @@ function renderProgressTimes() {
   const now = Date.now();
   for (const element of document.querySelectorAll('[data-age][data-timestamp]:not([hidden])')) {
     const timestamp = Date.parse(element.dataset.timestamp);
-    if (!Number.isFinite(timestamp)) {
+    // 방금 한 일에는 시각을 붙이지 않습니다. 글을 쓰는 동안 숫자가 0초와 1초 사이를 오갑니다.
+    const fresh = ['ago', 'signal'].includes(element.dataset.age) && now - timestamp < 5000;
+    if (!Number.isFinite(timestamp) || fresh) {
       statusText(element, '');
       continue;
     }
@@ -3109,9 +3111,12 @@ function renderRunStrip() {
   const run = running() ? room.run : undefined;
   const accepted = awaitingRun();
   strip.hidden = !room || (!run && !sending && !accepted);
-  if (strip.hidden) return;
+  if (strip.hidden) {
+    followedReplies.clear();
+    return;
+  }
   const tasks = run ? runTasks(run, room.tasks) : [];
-  const model = runStrip({ run, tasks, agents: agentIds, workspace: room.workspace, accepted, writing: isWriting });
+  const model = runStrip({ run, tasks, agents: agentIds, workspace: room.workspace, accepted, reply: liveReply });
   // 하는 일을 적은 글이 이미 말하는 상태는 그림만 보입니다.
   showState($('run-live-state'), model.state, { size: 16, quiet: ['running', 'queued'].includes(model.state) });
   const count = $('run-live-count');
@@ -3128,10 +3133,16 @@ function renderRunStrip() {
   renderProgressTimes();
 }
 
-function isWriting(agent) {
-  const { messageId, taskId } = room.run.progress?.[agent] || {};
-  if (!messageId) return false;
-  return isUnreadableYet((taskById(taskId)?.messages || room.messages).findLast(item => item.id === messageId));
+// 에이전트가 지금 쓰고 있는 답입니다. 글이 언제 늘었는지는 호스트가 알려 주지 않아 화면이 답마다 기억합니다.
+const followedReplies = new Map();
+function liveReply(agent) {
+  const activity = room.run.progress?.[agent];
+  const entry = activity?.messageId && (taskById(activity.taskId)?.messages || room.messages).findLast(item => item.id === activity.messageId);
+  if (!entry?.pending) return undefined;
+  const key = room.run.id + ' ' + entry.id;
+  const followed = followReply(followedReplies.get(key), entry, activity);
+  followedReplies.set(key, followed);
+  return { trace: entry.trace || [], writing: Boolean(followed.at) || isUnreadableYet(entry), at: followed.at };
 }
 
 function noteRow(name, text) {
@@ -3140,25 +3151,32 @@ function noteRow(name, text) {
   return row;
 }
 
+// 여럿이 일하면 자리가 모자라므로, 마지막 활동이 언제였는지(aged)는 하나가 일하거나 응답이 끊겼을 때만 적습니다.
+function doingRow({ agent, text, file, tone }, aged) {
+  const row = node('li', 'run-doing');
+  if (tone) row.dataset.tone = tone;
+  row.append(node('span', 'run-doing-agent', people[agent]?.name || agent));
+  if (text) row.append(node('span', '', text));
+  if (file) row.append(pathNode(file, 'run-doing-file'));
+  if (aged) {
+    const age = node('span', 'run-doing-age');
+    age.dataset.age = { attention: 'delayed', danger: 'stalled' }[tone] || 'ago';
+    row.append(age);
+  }
+  return row;
+}
+
 function renderDoings(list, { waitsFor, note, doings }) {
-  const signature = JSON.stringify([waitsFor, note, doings]);
-  if (list.dataset.signature === signature) return;
-  list.dataset.signature = signature;
-  list.replaceChildren(...(note ? [noteRow(waitsFor, note)] : doings.map(({ agent, text, file, at, tone }) => {
-    const row = node('li', 'run-doing');
-    if (tone) row.dataset.tone = tone;
-    row.append(node('span', 'run-doing-agent', people[agent]?.name || agent));
-    if (text) row.append(node('span', '', text));
-    if (file) row.append(pathNode(file, 'run-doing-file'));
-    // 여럿이 일하면 자리가 모자라므로, 마지막 활동이 언제였는지는 응답이 끊겼을 때만 적습니다.
-    if (tone || doings.length === 1) {
-      const age = node('span', 'run-doing-age');
-      age.dataset.age = { attention: 'delayed', danger: 'stalled' }[tone] || 'ago';
-      age.dataset.timestamp = at || '';
-      row.append(age);
-    }
-    return row;
-  })));
+  const signature = JSON.stringify([waitsFor, note, doings.map(({ at, ...doing }) => doing)]);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    list.replaceChildren(...(note ? [noteRow(waitsFor, note)] : doings.map(doing => doingRow(doing, doing.tone || doings.length === 1))));
+  }
+  // 시각은 글이 늘 때마다 바뀌므로 줄을 다시 만들지 않고 고칩니다.
+  for (const [index, { at }] of doings.entries()) {
+    const age = list.children[index].querySelector('.run-doing-age');
+    if (age) age.dataset.timestamp = at || '';
+  }
 }
 
 // 작업이 둘 이상이면 작업마다 한 칸인 막대를 두고, 누르면 작업 패널을 엽니다.

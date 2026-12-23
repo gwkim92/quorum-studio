@@ -476,20 +476,28 @@ test('작업에 걸린 시간은 작업의 시각으로 세고, 이 실행의 �
   assert.equal(badge({ at: '2026-12-23T01:02:28Z' }).badge, '완료 · 15초');
 });
 
-test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계 막대를 한 번만 그린다', t => {
+// 입력창 위 표시줄과, 에이전트가 지금 하는 일을 묻는 함수를 함께 실행합니다.
+function stripOf(t, room) {
   installDom(t);
   const nodes = new Map();
   const $ = id => nodes.get(id) || nodes.set(id, node('div')).get(id);
   const opened = [];
   const context = {
-    $, ...rules, ...format, ...icons, ...states, ...cards, ...diff, node, button, people: { claude: { name: '클로' }, codex: { name: '코덱' } }, agentIds: ['anti', 'claude', 'codex'],
-    room: liveRoom(), sending: false, acceptedRun: null, awaitingRun: () => false, showRunTasks: () => opened.push('tasks'),
+    $, opened, ...rules, ...format, ...icons, ...states, ...cards, ...diff, node, button, people: { claude: { name: '클로' }, codex: { name: '코덱' } }, agentIds: ['anti', 'claude', 'codex'],
+    room, sending: false, acceptedRun: null, awaitingRun: () => false, showRunTasks: () => opened.push('tasks'),
     taskById: id => context.room.tasks.find(task => task.id === id),
     running: () => ['running', 'stopping'].includes(context.room.run?.status), setInterval: () => {},
     document: { ...globalThis.document, querySelectorAll: () => [$('run-live-elapsed'), ...$('run-live-agents').querySelectorAll('[data-age]')] },
   };
   runInNewContext(part('function statusText(', 'function renderStatusParts(') + part('// 상태 그림과 말을 한자리에', 'const route =')
-    + part('function renderProgressTimes(', '// 이번 실행에서 작업을') + part('// 지금 실행이 하는 일을', '// 작업 대화 아래의 이어가기 줄입니다'), context);
+    + part('function activityFor(', 'function setActivityAge(') + part('function renderProgressTimes(', '// 이번 실행에서 작업을')
+    + part('// 지금 실행이 하는 일을', '// 작업 대화 아래의 이어가기 줄입니다'), context);
+  return context;
+}
+
+test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계 막대를 한 번만 그린다', t => {
+  const context = stripOf(t, liveRoom());
+  const { $, opened } = context;
   context.renderRunStrip();
   assert.equal($('room-progress').hidden, false);
   assert.equal($('run-live-state').querySelector('.state-word').textContent, '진행 중');
@@ -515,6 +523,33 @@ test('표시줄은 상태 그림, 차례, 하는 일, 만지는 파일과 단계
   context.room.run.status = 'done';
   context.renderRunStrip();
   assert.equal($('room-progress').hidden, true);
+});
+
+test('답이 늘어나는 동안 표시줄은 답을 쓰는 중이라고 하고, 줄을 다시 만들지 않는다', t => {
+  const context = stripOf(t, liveRoom());
+  const { $ } = context;
+  const reply = context.room.tasks[1].messages[0];
+  const line = () => $('run-live-agents').children[0];
+  context.renderRunStrip();
+  reply.text += ' 순서를';
+  context.renderRunStrip();
+  assert.equal(line().textContent, '클로답을 쓰는 중', '방금 쓴 글에는 시각을 붙이지 않는다');
+  const written = line();
+  reply.text += ' 바꿨습니다.';
+  context.renderRunStrip();
+  assert.equal(line(), written, '글이 늘 때마다 새로 그리지 않는다');
+  assert.equal(context.activityFor('claude', 't2').label, '답을 쓰는 중', '작업 대화와 에이전트 목록도 같은 말을 한다');
+  // 글이 멈춘 뒤에는 언제 멈췄는지 보인다.
+  written.querySelector('.run-doing-age').dataset.timestamp = new Date(Date.now() - 8000).toISOString();
+  context.renderProgressTimes();
+  assert.equal(line().textContent, '클로답을 쓰는 중8초 전');
+  // 도구가 실패해도 에이전트는 줄에서 사라지지 않는다.
+  const now = new Date(Date.now() - 20000).toISOString();
+  reply.trace = [{ kind: 'executing', label: '명령 실행', at: now }, { kind: 'failed', label: '도구 실행 실패', at: now }];
+  Object.assign(context.room.run.progress.claude, { kind: 'failed', label: '도구 실행 실패', detail: '', updatedAt: now });
+  context.renderRunStrip();
+  assert.equal(line().textContent, '클로명령 실행20초 전');
+  assert.equal(context.activityFor('claude', 't2').label, '명령 실행');
 });
 
 // ── 알림 ──
