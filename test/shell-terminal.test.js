@@ -181,6 +181,29 @@ test('답을 받기 전에 연결이 끊긴 명령은 실행됐을 수 있으므
   assert.equal(view.controller.isRunning(), false);
 });
 
+// 호스트는 명령이 띄운 프로그램이 모두 끝났는지 확인하지 못하면 결과 대신 CLEANUP으로 답한다.
+for (const [stopped, word] of [[true, /중단함/], [false, /끊김/]]) {
+  test((stopped ? '중단한' : '스스로 끝난') + ' 명령의 끝을 확인하지 못해도 거절된 것이 아니므로 줄과 출력을 남긴다', async t => {
+    const view = terminal(t);
+    view.controller.open();
+    view.type('npm run dev');
+    view.begin();
+    view.controller.applyJobs([{ id: 'j1', command: 'npm run dev', status: 'running', logsTail: ['http://localhost:3000'] }]);
+    if (stopped) view.rows()[0].querySelector('.terminal-stop-btn').dispatch('click');
+    await view.refuse(Object.assign(Error('CLEANUP'), { status: 400, code: 'CLEANUP' }));
+    const row = view.rows()[0];
+    assert.ok(row, '실행한 명령의 줄이 남는다');
+    assert.match(row.querySelector('.terminal-entry-state').textContent, word);
+    assert.equal(row.querySelector('.terminal-entry-body').textContent, 'http://localhost:3000', '지금까지의 출력을 지우지 않는다');
+    assert.match(row.querySelector('.terminal-entry-note').textContent, /확인하지 못했습니다/, '무엇을 모르는지 출력과 따로 말한다');
+    assert.match(view.status(), /npm run dev .*확인하지 못했습니다/, '화면 읽기 프로그램에도 알린다');
+    assert.doesNotMatch(view.drawer.textContent, /CLEANUP/);
+    assert.equal(view.input.value, '', '다시 실행하라는 뜻으로 명령을 돌려놓지 않는다');
+    assert.equal(row.querySelector('.terminal-stop-btn'), null);
+    assert.deepEqual(view.finished, ['r1'], '파일이 바뀌었을 수 있으므로 Git 수를 다시 읽는다');
+  });
+}
+
 test('cd만 적으면 실행하지 않고, 이어서 할 명령을 같은 줄에 적게 한다', t => {
   const view = terminal(t);
   view.controller.open();

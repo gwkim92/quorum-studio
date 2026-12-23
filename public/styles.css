@@ -3814,6 +3814,7 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 .terminal-attach-btn { margin-left: auto; }
 .terminal-entry-body { margin: 4px 0 0; color: var(--body); font: 400 var(--font-sm)/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .terminal-entry-body:empty { display: none; }
+.terminal-entry-note { margin: 4px 0 0; color: var(--body); font-size: var(--font-xs); }
 .terminal-note { flex: none; margin: 0; padding: 4px 16px 0; color: var(--body); font-size: var(--font-xs); }
 .terminal-note.is-error { color: var(--red); }
 .terminal-form { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 16px; }

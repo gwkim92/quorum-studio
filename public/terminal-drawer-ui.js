@@ -189,11 +189,14 @@ export function createTerminalDrawerController({
     announcer.textContent = run.command + ' ' + text;
   }
 
-  // 답을 받지 못한 채 연결이 끊긴 명령입니다. 실행됐을 수 있으므로 줄을 남깁니다.
-  function loseRun(run) {
-    mark(run, 'interrupted', stateInfo('interrupted').word);
-    showOutput(run, '연결이 끊겨 결과를 받지 못했습니다. 명령은 끝까지 실행됐을 수 있습니다.');
+  // 실행됐거나 실행됐을 수 있지만 결과를 모르는 명령입니다. 지금까지의 출력과 함께 줄을 남깁니다.
+  function loseRun(run, key, reason) {
+    const follow = atEnd(), { word } = stateInfo(key);
+    mark(run, key, word);
     run.stop.remove();
+    run.row.append(node('p', 'terminal-entry-note', reason));
+    if (follow) toEnd();
+    announcer.textContent = run.command + ' ' + word + '. ' + reason;
   }
 
   function remember(command) {
@@ -238,7 +241,11 @@ export function createTerminalDrawerController({
       onFinished(room.id);
     } catch (error) {
       if (error.code === 'CANCELLED') return;
-      if (!error.status) return loseRun(run);
+      if (!error.status) return loseRun(run, 'interrupted', '연결이 끊겨 결과를 받지 못했습니다. 명령은 끝까지 실행됐을 수 있습니다.');
+      if (error.code === 'CLEANUP') {
+        loseRun(run, run.stopping ? 'stopped' : 'interrupted', '이 명령이 띄운 프로그램이 모두 끝났는지 확인하지 못했습니다. 남은 프로그램이 있으면 직접 끝내세요.');
+        return onFinished(room.id);
+      }
       if (run.startedAt) list.splice(list.indexOf(run.row), 1);
       input.value ||= command;
       say(error.message, true);
