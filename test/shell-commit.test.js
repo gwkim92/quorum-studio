@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createCodeController } from '../public/code-ui.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const file = (path, after = ' M') => ({ path, after, before: '', status: after.trim() });
 const changed = (...paths) => ({ kind: 'git', files: paths.map(path => file(path)) });
@@ -28,7 +29,7 @@ function codeTab({ room = {}, git = {}, answer = {}, canType = true } = {}) {
   };
   const code = createCodeController({
     $: doc.getElementById, node: doc.node, button: doc.button, statusText: (item, text) => { item.textContent = text; },
-    route: id => '/' + id, getRoom: () => state.room, isRunning: () => state.running, isSending: () => false, canType: () => canType,
+    route: id => '/' + id, getRoom: () => state.room, isRunning: () => state.running, isSending: () => false, canType: () => canType, agentName: id => ({ codex: '코덱' })[id],
     api: async (path, body) => {
       const action = path.split('?')[0].split('/').slice(2).join('/');
       if (body) state.sent.push([action, body]);
@@ -195,6 +196,22 @@ test('서버를 끄지 못하거나 결과물을 지우지 못하면 그 줄에�
   assert.deepEqual(asked, Array(2).fill('‘할인 계획’ 결과물을 삭제할까요? 삭제하면 되돌릴 수 없습니다.'));
   assert.match(artifacts.textContent, /저장하지 못했습니다\./);
   assert.equal(artifacts.querySelector('button').disabled, false);
+});
+
+test('에이전트가 작업을 마치고도 켜 둔 프로그램은 누가 남겼는지 적고, 서버와 같은 단추로 끈다', async () => {
+  const tab = codeTab({ answer: { daemons: { daemons: [
+    { id: 'd1', name: 'dev', command: 'npm run dev', status: 'running' },
+    { id: 'd2', name: 'watch', command: 'node watch.js', status: 'running', agent: 'codex', logsTail: [] },
+  ] } } });
+  await tab.code.refreshDaemons();
+  const [server, left] = tab.doc.getElementById('code-daemons-list').children;
+  assert.doesNotMatch(server.textContent, /작업이 끝난 뒤/u);
+  assert.match(left.textContent, /watch.*node watch\.js.*코덱의 작업이 끝난 뒤에도 켜져 있는 프로그램입니다\./su);
+  left.querySelector('button').click();
+  await settle();
+  assert.deepEqual(tab.state.sent, [['daemons/stop', { id: 'd2' }]]);
+  const named = runPart(app.slice(app.indexOf('createCodeController({')).match(/agentName: (.+),\n/u)[1], { people: { codex: { name: '코덱' } } });
+  assert.deepEqual([named('codex'), named('new-agent')], ['코덱', 'new-agent'], '모르는 에이전트가 있어도 목록은 그린다');
 });
 
 test('펼쳐 둔 결과물과 서버 출력은 화면을 새로 그려도 접히지 않는다', async () => {

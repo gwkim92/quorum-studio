@@ -6108,6 +6108,7 @@ const voiceUi = createVoiceInput({
 const codeUi = createCodeController({
   $, node, button, statusText, api, route,
   canType: () => !touchScreen.matches,
+  agentName: agent => people[agent]?.name || agent,
   getRoom: () => room,
   isRunning: running,
   isSending: () => sending,

@@ -29,7 +29,7 @@ function fillDraft(field, text) {
   field.dataset.draft = text;
 }
 
-export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged, canType }) {
+export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged, canType, agentName = id => id }) {
   let loadedRoomId = '';
   let lastTab = '';
   let wasRunning = false;
@@ -307,6 +307,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         node('strong', '', d.name),
         node('code', 'field-hint', [serverStates[d.status], d.command].filter(Boolean).join(' · ')),
       );
+      if (d.agent) info.append(node('p', 'field-hint', agentName(d.agent) + '의 작업이 끝난 뒤에도 켜져 있는 프로그램입니다.'));
       head.append(info);
       if (d.status === 'running') {
         const stopBtn = button('quiet-button', '끄기', async () => {
