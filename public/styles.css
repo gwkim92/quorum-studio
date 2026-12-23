@@ -327,16 +327,17 @@ input[type="checkbox"]::before {
   transform: scale(0);
   transition: transform .1s ease;
 }
-input[type="checkbox"]:checked { border-color: var(--primary-bg); background: var(--primary-bg); }
-input[type="checkbox"]:checked::before { transform: scale(1); }
+input[type="checkbox"]:is(:checked, :indeterminate) { border-color: var(--primary-bg); background: var(--primary-bg); }
+input[type="checkbox"]:is(:checked, :indeterminate)::before { transform: scale(1); }
+input[type="checkbox"]:indeterminate::before { clip-path: inset(38% 0); }
 input[type="checkbox"]:hover:not(:disabled) { border-color: var(--ink); }
 input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 
-/* 펼침 표시(G3): 모든 details 요약과 '더 보기'는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠를 씁니다. */
-.disclosure { list-style: none; cursor: pointer; }
-:where(.disclosure) { display: flex; align-items: center; gap: 6px; }
-.disclosure::-webkit-details-marker { display: none; }
-.disclosure::before, .text-toggle::after {
+/* 펼침 표시(G3): 모든 details 요약과 '더 보기'는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠를 씁니다. 클래스가 없는 요약도 같습니다. */
+.disclosure, summary:not([class]) { list-style: none; cursor: pointer; }
+:where(.disclosure, summary:not([class])) { display: flex; align-items: center; gap: 6px; }
+.disclosure::-webkit-details-marker, summary:not([class])::-webkit-details-marker { display: none; }
+.disclosure::before, summary:not([class])::before, .text-toggle::after {
   content: "";
   flex: none;
   width: 5px;
@@ -346,7 +347,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
   transform: translateX(-1px) rotate(-45deg);
   transition: transform .15s ease;
 }
-details[open] > .disclosure::before { transform: translateY(-2px) rotate(45deg); }
+details[open] > :is(.disclosure, summary:not([class]))::before { transform: translateY(-2px) rotate(45deg); }
 .text-toggle::after { order: 1; }
 .text-toggle[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
 
@@ -2983,7 +2984,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .worktree-picker select, .message-opinions-summary { min-height: var(--touch-h-sub); }
   .message-trace summary { padding-block: 11px; }
   /* 오른쪽 패널·실행 기록 창(G3): 누를 수 있는 것은 모두 40px 이상입니다. */
-  .inspector :is(button, select, summary, .checkbox-field, .computer-option, input:not([type="checkbox"])), #run-dialog :is(button, summary) { min-height: var(--touch-h-sub); }
+  .inspector :is(button, select, summary, .checkbox-field, .computer-option, .code-git-group, .code-git-file, input:not([type="checkbox"])), #run-dialog :is(button, summary) { min-height: var(--touch-h-sub); }
   /* 작업 세션 창(5C): 세션 초기화·마지막 메시지로(조용한 버튼)와 작업 다시 실행·중단(보조 버튼)도 터치 높이 40px 이상입니다. */
   #task-dialog :is(.quiet-button, .secondary) { min-height: var(--touch-h-sub); }
   #task-dialog .dialog-header { align-items: flex-start; gap: 8px; }
@@ -3099,8 +3100,17 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 }
 .task-worktree-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .code-git-section { border-top: 1px solid var(--line); padding-top: 10px; }
-.code-git-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; font-size: var(--font-sm); font-weight: 600; }
+.code-git-summary { font-size: var(--font-sm); font-weight: 600; }
+.code-git-summary > .field-hint { margin-left: auto; }
 .code-git-body { display: grid; gap: 8px; margin-top: 8px; }
+.code-git-files { display: grid; max-height: 264px; overflow: auto; }
+.code-git-group, .code-git-file { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: var(--font-xs); cursor: pointer; }
+.code-git-group { font-weight: 600; }
+.code-git-file + .code-git-group { margin-top: 6px; }
+.code-git-file { padding-left: 24px; border-radius: var(--radius-sm); }
+.code-git-file:hover { background: var(--surface-hover); }
+.code-git-file > .path-code { flex: 1 1 auto; }
+.code-git-file > .field-hint { flex: none; padding-right: 8px; }
 .code-git-row { display: flex; align-items: center; gap: 6px; }
 .code-git-row input, .code-git-pr-box input, .code-git-pr-box textarea {
   width: 100%; min-width: 0; font-size: var(--font-xs); padding: 6px 8px;

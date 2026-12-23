@@ -1,17 +1,51 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
+import { changeLabel, pathNode } from './diff.js';
 import { pushBlocker } from './git-quickbar-ui.js';
+import { defaultSessionName, sessionName } from './sidebar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 import { quoteText } from './ui-format.js';
 
+// 커밋 목록에 그리는 파일 수입니다. 서버는 한 번에 512개까지 받습니다.
+const shownFiles = 200;
+const changedPaths = run => (run?.changes?.kind === 'git' ? run.changes.files.map(file => file.path) : []);
+const sessionRuns = room => [room?.run, ...[...(room?.history || [])].reverse()].filter(Boolean);
+
+// 커밋 메시지 초안입니다. 이 세션이 바꾼 파일만 골랐으면 그 일을 시킨 말의 첫 줄이고, 아니면 파일 이름입니다.
+function commitDraft(room, paths) {
+  if (!paths.length) return '';
+  const runs = sessionRuns(room);
+  const own = new Set(runs.flatMap(changedPaths));
+  const run = paths.every(path => own.has(path)) && runs.find(item => changedPaths(item).some(path => paths.includes(path)));
+  const asked = sessionName(String((run && run.request) || '').replace(/^(?:\s*@\S+)+\s*/u, ''));
+  if (asked !== defaultSessionName) return asked;
+  const names = paths.slice(0, 2).map(path => path.split('/').at(-1)).join(', ');
+  return names + (paths.length > 2 ? ` 외 ${paths.length - 2}개` : '') + ' 변경';
+}
+
+// 비었거나 지난 초안 그대로인 칸만 새 초안으로 바꿉니다. 사용자가 고친 글은 그대로 둡니다.
+function fillDraft(field, text) {
+  if (field.value.trim() && field.value !== field.dataset.draft) return;
+  field.value = text;
+  field.dataset.draft = text;
+}
+
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
+  let lastTab = '';
+  let wasRunning = false;
   let currentDir = '';
   let currentFile = '';
   let highlightLine = 0;
   let searchTimer = 0;
   let diagRunning = false;
   let gitBusy = false;
-  let lastGitDraft = { message: '', title: '', body: '' };
+  let gitState = null;
+  let gitRows = [];
+  let gitGroups = [];
+  const picked = new Map();
+  // 끄지 못한 서버와 지우지 못한 결과물의 까닭, 펼쳐 둔 서버 출력입니다. 목록을 다시 그려도 남습니다.
+  const failures = new Map();
+  const openLogs = new Set();
 
   function renderBreadcrumbs() {
     const nav = $('code-tree-nav');
@@ -47,12 +81,13 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       return;
     }
     const roomId = room.id;
+    // 보던 폴더를 다시 읽을 때는 목록을 그대로 두고, 다른 폴더를 열 때만 자리 표시를 먼저 그립니다.
+    if (dir !== currentDir || !list.children.length) list.replaceChildren(...createSkeletonLines(4));
     currentDir = dir;
     renderBreadcrumbs();
-    list.replaceChildren(...createSkeletonLines(4));
     try {
       const data = await api(route(roomId) + '/tree?dir=' + encodeURIComponent(dir));
-      if (getRoom()?.id !== roomId) return;
+      if (getRoom()?.id !== roomId || currentDir !== dir) return;
       const items = [];
       if (dir) {
         const up = dir.split('/').slice(0, -1).join('/');
@@ -242,6 +277,12 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
+  function alertLine(text) {
+    const line = node('p', 'field-hint', text);
+    line.setAttribute('role', 'alert');
+    return line;
+  }
+
   const serverStates = { stopping: '끄는 중', exited: '꺼짐' };
   function applyDaemons(items = []) {
     const room = getRoom();
@@ -270,15 +311,23 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (d.status === 'running') {
         const stopBtn = button('quiet-button', '끄기', async () => {
           stopBtn.disabled = true;
-          await api(route(room.id) + '/daemons/stop', { id: d.id }).catch(() => {});
+          failures.delete(d.id);
+          try {
+            await api(route(room.id) + '/daemons/stop', { id: d.id });
+          } catch (error) {
+            failures.set(d.id, error.message);
+          }
           refreshDaemons();
         });
         head.append(stopBtn);
       }
       li.append(head);
+      if (failures.has(d.id)) li.append(alertLine(failures.get(d.id)));
       if (Array.isArray(d.logsTail) && d.logsTail.length) {
         const logsBox = document.createElement('details');
         logsBox.className = 'code-daemon-logs';
+        logsBox.open = openLogs.has(d.id);
+        logsBox.addEventListener('toggle', () => openLogs[logsBox.open ? 'add' : 'delete'](d.id));
         logsBox.append(node('summary', 'disclosure', `최근 출력 ${d.logsTail.length}줄`), node('pre', 'code-daemon-pre', d.logsTail.join('\n')));
         li.append(logsBox);
       }
@@ -310,16 +359,16 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     if (!section || !list) return;
     const items = Array.isArray(room?.artifacts) ? room.artifacts : [];
     section.hidden = items.length === 0;
-    if (!items.length) {
-      list.replaceChildren();
-      return;
-    }
+    // 화면을 새로 그릴 때마다 오므로, 달라진 것이 없으면 펼쳐 둔 결과물을 그대로 둡니다.
+    const signature = JSON.stringify([room?.id, ...items.map(item => [item.id, item.title, item.content.length, failures.get(item.id)])]);
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
     const kindLabels = { plan: '계획', verify: '테스트', review: '검토', summary: '요약', consensus: '합의', ship: '커밋과 PR', 'ci-heal': 'CI 오류 수정' };
     list.replaceChildren(...items.map(item => {
       const li = node('li', 'code-artifact-item');
       const details = document.createElement('details');
       details.className = 'code-artifact-details';
-      const summary = node('summary', 'code-artifact-summary');
+      const summary = node('summary', 'code-artifact-summary disclosure');
       summary.append(
         node('span', 'code-entry-badge', kindLabels[item.kind] || item.kind),
         node('strong', 'code-artifact-title', item.title),
@@ -327,75 +376,180 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       const body = node('pre', 'code-artifact-pre', item.content);
       details.append(summary, body);
       const delBtn = button('quiet-button code-artifact-del', '삭제', async () => {
+        if (!window.confirm(`‘${item.title}’ 결과물을 삭제할까요? 삭제하면 되돌릴 수 없습니다.`)) return;
         delBtn.disabled = true;
+        failures.delete(item.id);
         try {
           await api(route(room.id) + '/artifacts/delete', { id: item.id });
-        } catch {
-          delBtn.disabled = false;
+        } catch (error) {
+          failures.set(item.id, error.message);
+          delete list.dataset.signature;
+          renderArtifacts();
         }
       });
       li.append(details, delBtn);
+      if (failures.has(item.id)) li.append(alertLine(failures.get(item.id)));
       return li;
     }));
   }
 
-  function applyGitWorkflow(data) {
-    const section = $('code-git-section');
-    const badge = $('code-git-badge');
-    const msgInput = $('code-git-msg');
-    const draftBtn = $('code-git-draft-btn');
-    const commitBtn = $('code-git-commit-btn');
-    const prBox = $('code-git-pr-box');
-    const prTitle = $('code-git-pr-title');
-    const prBody = $('code-git-pr-body');
-    const prBtn = $('code-git-pr-btn');
-    if (!section) return;
-    if (!data?.isGit) {
-      section.hidden = true;
-      return;
-    }
-    section.hidden = false;
-    lastGitDraft = data.draft || { message: '', title: '', body: '' };
-    const branchLabel = data.branch || 'HEAD';
-    const fileCount = data.files?.length || 0;
-    const skipNote = data.skippedSensitive ? ` · .env ${data.skippedSensitive}건 제외` : '';
-    if (badge) statusText(badge, `${branchLabel} · 변경 ${fileCount}개${skipNote}`);
-    const busy = gitBusy || isRunning() || isSending();
-    if (commitBtn) commitBtn.disabled = busy || !data.hasChanges;
-    if (draftBtn) draftBtn.disabled = busy;
-    if (msgInput && !msgInput.value.trim() && lastGitDraft.message) msgInput.value = lastGitDraft.message;
+  const chosenPaths = () => gitRows.filter(row => row.box.checked).map(row => row.path);
 
-    const blocker = pushBlocker(data);
+  function pickBox(label, onChange) {
+    const box = node('input');
+    box.type = 'checkbox';
+    box.addEventListener('change', () => {
+      onChange(box.checked);
+      renderGit();
+    });
+    label.prepend(box);
+    return box;
+  }
+
+  function gitFileRow(file) {
+    const row = node('label', 'code-git-file');
+    row.append(pathNode(file.path), node('span', 'field-hint', changeLabel(file)));
+    const box = pickBox(row, checked => picked.set(file.path, checked));
+    gitRows.push({ path: file.path, box });
+    return row;
+  }
+
+  // 이 세션이 바꾼 파일은 골라 두고, 다른 세션이나 사용자가 바꾼 파일은 사용자가 골라야 커밋에 들어갑니다.
+  function renderGitFiles(files) {
+    const own = new Set(sessionRuns(getRoom()).flatMap(changedPaths));
+    for (const path of own) if (!picked.has(path)) picked.set(path, true);
+    const list = $('code-git-files');
+    const signature = JSON.stringify([files, [...own]]);
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
+    gitRows = [];
+    gitGroups = [];
+    const mine = files.filter(file => own.has(file.path));
+    const others = files.filter(file => !own.has(file.path)).slice(0, Math.max(0, shownFiles - mine.length));
+    const parts = [['이 세션에서 바꾼 파일', mine.slice(0, shownFiles)], [mine.length ? '그 밖의 변경' : '바뀐 파일', others]]
+      .filter(([, group]) => group.length).flatMap(([name, group]) => {
+        const head = node('label', 'code-git-group', name + ' ' + group.length);
+        const box = pickBox(head, checked => { for (const file of group) picked.set(file.path, checked); });
+        gitGroups.push({ box, paths: group.map(file => file.path) });
+        return [head, ...group.map(gitFileRow)];
+      });
+    const rest = files.length - gitRows.length;
+    if (rest) parts.push(node('p', 'field-hint', `나머지 ${rest}개는 여기서 고를 수 없습니다. 터미널에서 커밋하세요.`));
+    list.replaceChildren(...parts);
+  }
+
+  function commitNote(files, paths) {
+    if (!files.length) return '커밋할 변경이 없습니다.';
+    if (isRunning()) return '실행이 끝나면 커밋할 수 있습니다.';
+    return paths.length ? '' : '커밋할 파일을 고르세요.';
+  }
+
+  function renderGit() {
+    const section = $('code-git-section');
+    section.hidden = !gitState?.isGit;
+    if (section.hidden) return;
+    const files = gitState.files || [];
+    const skipNote = gitState.skippedSensitive ? ` · .env ${gitState.skippedSensitive}건 제외` : '';
+    statusText($('code-git-badge'), `${gitState.branch || 'HEAD'} · 변경 ${files.length}개${skipNote}`);
+    renderGitFiles(files);
+    for (const { path, box } of gitRows) box.checked = picked.get(path) === true;
+    for (const { box, paths } of gitGroups) {
+      const count = paths.filter(path => picked.get(path)).length;
+      box.checked = count === paths.length;
+      box.indeterminate = count > 0 && count < paths.length;
+    }
+    const paths = chosenPaths();
+    const busy = gitBusy || isRunning() || isSending();
+    $('code-git-commit-btn').textContent = paths.length ? `파일 ${paths.length}개 커밋` : '커밋';
+    $('code-git-commit-btn').disabled = busy || !paths.length;
+    $('code-git-draft-btn').disabled = busy;
+    $('code-git-note').textContent = commitNote(files, paths);
+    $('code-git-note').hidden = !$('code-git-note').textContent;
+
+    const blocker = pushBlocker(gitState);
     $('code-git-pr-note').textContent = blocker;
     $('code-git-pr-note').hidden = !blocker;
-    if (prBox) prBox.hidden = Boolean(blocker);
-    if (!blocker) {
-      if (prTitle && !prTitle.value.trim() && lastGitDraft.title) prTitle.value = lastGitDraft.title;
-      if (prBody && !prBody.value.trim() && lastGitDraft.body) prBody.value = lastGitDraft.body;
-      if (prBtn) prBtn.disabled = busy;
-    }
+    $('code-git-pr-box').hidden = Boolean(blocker);
+    $('code-git-pr-btn').disabled = busy;
+    fillDrafts(fillDraft);
+  }
+
+  function fillDrafts(fill) {
+    fill($('code-git-msg'), commitDraft(getRoom(), chosenPaths()));
+    fill($('code-git-pr-title'), gitState.draft?.title || '');
+    fill($('code-git-pr-body'), gitState.draft?.body || '');
+  }
+
+  function resetGit() {
+    gitState = null;
+    picked.clear();
+    for (const id of ['code-git-msg', 'code-git-pr-title', 'code-git-pr-body']) $(id).value = '';
+    statusText($('code-git-status'), '');
+    renderGit();
   }
 
   // 같은 저장소를 동시에 읽으면 서버가 브랜치를 놓칠 수 있어, 앞의 읽기가 끝난 뒤 다음을 읽습니다.
+  // 실행 중에는 화면이 바뀔 때마다 부르므로, 아직 시작하지 않은 읽기가 있으면 그것을 함께 기다립니다.
   let gitReads = Promise.resolve();
-  const refreshGitWorkflow = () => (gitReads = gitReads.then(readGitWorkflow));
+  let nextRead = null;
+  function refreshGitWorkflow() {
+    nextRead ??= gitReads = gitReads.then(() => {
+      nextRead = null;
+      return readGitWorkflow();
+    });
+    return nextRead;
+  }
 
   async function readGitWorkflow() {
     const room = getRoom();
-    const section = $('code-git-section');
-    if (!room || room.demo || !room.workspace) {
-      if (section) section.hidden = true;
-      return;
-    }
-    const roomId = room.id;
+    if (!room || room.demo || !room.workspace) return resetGit();
     try {
-      const data = await api(route(roomId) + '/git-workflow');
-      if (getRoom()?.id !== roomId) return;
-      applyGitWorkflow(data);
-    } catch {
-      if (getRoom()?.id !== roomId) return;
-      if (section) section.hidden = true;
+      const data = await api(route(room.id) + '/git-workflow');
+      if (getRoom()?.id !== room.id) return;
+      gitState = data;
+    } catch (error) {
+      if (getRoom()?.id !== room.id) return;
+      // 한 번 읽지 못했다고 고른 파일과 쓰던 메시지를 치우지 않습니다.
+      statusText($('code-git-status'), 'Git 상태를 새로 읽지 못했습니다. ' + error.message);
     }
+    renderGit();
+  }
+
+  // 커밋과 PR은 끝난 뒤 결과를 말하고 상태를 다시 읽습니다. 그사이 다른 세션을 열었으면 그 세션의 글을 건드리지 않습니다.
+  async function runGit(busyText, action, body, done) {
+    const room = getRoom();
+    const say = text => { if (getRoom()?.id === room.id) statusText($('code-git-status'), text); };
+    gitBusy = true;
+    renderGit();
+    say(busyText);
+    try {
+      const result = await api(route(room.id) + action, body);
+      if (getRoom()?.id === room.id) say(done(result));
+      onGitChanged?.();
+    } catch (error) {
+      say(error.message);
+    }
+    gitBusy = false;
+    await refreshGitWorkflow();
+  }
+
+  function commit() {
+    const message = $('code-git-msg').value.trim();
+    if (gitBusy) return;
+    if (!message) return $('code-git-msg').focus();
+    runGit('커밋하는 중입니다…', '/git-commit', { message, files: chosenPaths() }, result => {
+      $('code-git-msg').value = '';
+      picked.clear();
+      return `파일 ${result.filesCommitted?.length || 0}개를 커밋했습니다: ${result.sha}`;
+    });
+  }
+
+  function openPullRequest() {
+    const title = $('code-git-pr-title').value.trim();
+    if (gitBusy) return;
+    if (!title) return $('code-git-pr-title').focus();
+    if (!window.confirm(`현재 브랜치를 원격 저장소(origin)에 푸시하고 PR ‘${title}’을 만들까요?`)) return;
+    runGit('푸시하고 PR을 만드는 중입니다…', '/git-pr', { title, body: $('code-git-pr-body').value.trim() }, result => `PR을 만들었습니다: ${result.url}`);
   }
 
   // Git 메뉴에서 '커밋하기'나 '푸시하고 PR 만들기'를 고르면 접힌 칸을 펴고 쓸 자리로 초점을 옮깁니다.
@@ -416,59 +570,10 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
     $('code-git-draft-btn')?.addEventListener('click', async () => {
       await refreshGitWorkflow();
-      if ($('code-git-msg') && lastGitDraft.message) $('code-git-msg').value = lastGitDraft.message;
-      if ($('code-git-pr-title') && lastGitDraft.title) $('code-git-pr-title').value = lastGitDraft.title;
-      if ($('code-git-pr-body') && lastGitDraft.body) $('code-git-pr-body').value = lastGitDraft.body;
+      fillDrafts((field, text) => { field.value = text; field.dataset.draft = text; });
     });
-    $('code-git-commit-btn')?.addEventListener('click', async () => {
-      const room = getRoom();
-      const statusEl = $('code-git-status');
-      const commitBtn = $('code-git-commit-btn');
-      const prBtn = $('code-git-pr-btn');
-      const msg = ($('code-git-msg')?.value || '').trim();
-      if (!room || gitBusy || !msg) return;
-      gitBusy = true;
-      if (commitBtn) commitBtn.disabled = true;
-      if (prBtn) prBtn.disabled = true;
-      if (statusEl) statusText(statusEl, '커밋하는 중입니다…');
-      try {
-        const res = await api(route(room.id) + '/git-commit', { message: msg });
-        if ($('code-git-msg')) $('code-git-msg').value = '';
-        if (statusEl) statusText(statusEl, `파일 ${res.filesCommitted?.length || 0}개를 커밋했습니다: ${res.sha}`);
-        await refreshGitWorkflow();
-        onGitChanged?.();
-      } catch (error) {
-        if (statusEl) statusText(statusEl, error.message);
-      } finally {
-        gitBusy = false;
-        refreshGitWorkflow();
-      }
-    });
-    $('code-git-pr-btn')?.addEventListener('click', async () => {
-      const room = getRoom();
-      const statusEl = $('code-git-status');
-      const commitBtn = $('code-git-commit-btn');
-      const prBtn = $('code-git-pr-btn');
-      const title = ($('code-git-pr-title')?.value || '').trim();
-      const body = ($('code-git-pr-body')?.value || '').trim();
-      if (!room || gitBusy || !title) return;
-      if (!window.confirm(`현재 브랜치를 원격 저장소(origin)에 푸시하고 PR ‘${title}’을 만들까요?`)) return;
-      gitBusy = true;
-      if (commitBtn) commitBtn.disabled = true;
-      if (prBtn) prBtn.disabled = true;
-      if (statusEl) statusText(statusEl, '푸시하고 PR을 만드는 중입니다…');
-      try {
-        const res = await api(route(room.id) + '/git-pr', { title, body });
-        if (statusEl) statusText(statusEl, `PR을 만들었습니다: ${res.url}`);
-        await refreshGitWorkflow();
-        onGitChanged?.();
-      } catch (error) {
-        if (statusEl) statusText(statusEl, error.message);
-      } finally {
-        gitBusy = false;
-        refreshGitWorkflow();
-      }
-    });
+    $('code-git-commit-btn')?.addEventListener('click', commit);
+    $('code-git-pr-btn')?.addEventListener('click', openPullRequest);
   }
 
   function sync(activeTab) {
@@ -479,17 +584,20 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     if (diagBtn) diagBtn.disabled = !enabled || diagRunning || isSending();
     if (input) input.disabled = !enabled;
     renderArtifacts();
-    if (room?.id !== loadedRoomId) {
-      loadedRoomId = room?.id || '';
+    const opened = activeTab !== lastTab;
+    const ended = wasRunning && !isRunning();
+    lastTab = activeTab;
+    wasRunning = isRunning();
+    const roomId = room?.id || '';
+    const changedRoom = roomId !== loadedRoomId;
+    if (changedRoom) {
+      loadedRoomId = roomId;
       currentDir = '';
       currentFile = '';
       highlightLine = 0;
+      $('code-tree-list')?.replaceChildren();
       applyDaemons([]);
-      if ($('code-git-section')) $('code-git-section').hidden = true;
-      if ($('code-git-msg')) $('code-git-msg').value = '';
-      if ($('code-git-pr-title')) $('code-git-pr-title').value = '';
-      if ($('code-git-pr-body')) $('code-git-pr-body').value = '';
-      if ($('code-git-status')) statusText($('code-git-status'), '');
+      resetGit();
       if ($('code-symbol-input')) $('code-symbol-input').value = '';
       if ($('code-symbol-results')) {
         $('code-symbol-results').hidden = true;
@@ -505,13 +613,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         $('code-file-viewer').hidden = true;
         $('code-file-viewer').replaceChildren();
       }
-      if (activeTab === 'code') {
-        loadTree('');
-        refreshDaemons();
-        refreshGitWorkflow();
-      }
-    } else if (activeTab === 'code' && (isRunning() || !$('code-tree-list')?.children.length)) {
-      if (!$('code-tree-list')?.children.length) loadTree(currentDir);
+    }
+    if (activeTab !== 'code') return;
+    const stale = changedRoom || opened || ended;
+    if (stale) loadTree(currentDir);
+    if (stale || isRunning()) {
       refreshDaemons();
       refreshGitWorkflow();
     }

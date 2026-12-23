@@ -50,6 +50,13 @@ test('점과 번호를 지운 목록은 브라우저가 주는 왼쪽 여백도 
   assert.deepEqual(lists.filter(({ body }) => !/padding/.test(body)).map(rule => rule.selector), []);
 });
 
+test('접었다 펴는 줄은 모두 같은 꺾쇠를 쓰고, 브라우저 기본 삼각형을 쓰지 않는다', () => {
+  assert.match(bodyOf('.disclosure, summary:not([class])'), /list-style: none;/);
+  assert.match(css, /\.disclosure::before, summary:not\(\[class\]\)::before,/);
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.deepEqual([...html.matchAll(/<summary[^>]*class="([^"]*)"/g)].map(match => match[1]).filter(name => !/\bdisclosure\b/.test(name)), []);
+});
+
 test('알림과 경고는 왼쪽 색 막대로 꾸미지 않는다', () => {
   const striped = rules.filter(({ body }) => /border-(?:left|inline-start)(?:-width)?: [23]px/.test(body)).map(rule => rule.selector)
     .filter(selector => /account|local-auth|project-mcp|quorum|record|remote|mail|settings|storage|terminal|palette|room-row|session/.test(selector));
