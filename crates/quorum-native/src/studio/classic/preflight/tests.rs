@@ -126,3 +126,19 @@ fn native_host_grant_is_not_a_legacy_switch_and_cannot_travel() {
     r["id"] = json!("other");
     assert!(!rooms::host_access(&r, root));
 }
+
+#[test]
+fn chosen_mcp_servers_are_connected_to_explicit_work_only() {
+    let work = json!({"status":"running","mcp":"room:key"});
+    assert_eq!(mcp_servers(false, &json!({})), Value::Null);
+    assert_eq!(mcp_servers(true, &work)["connected"], true);
+    for other in [
+        json!({}),
+        json!({"status":"running","mcp":null}),
+        json!({"status":"done","mcp":"room:key"}),
+    ] {
+        let shown = mcp_servers(true, &other);
+        assert_eq!(shown["connected"], false);
+        assert!(shown["detail"].as_str().unwrap().contains("/work"));
+    }
+}

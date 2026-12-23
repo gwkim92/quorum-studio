@@ -530,6 +530,7 @@ test('connect window and approval card helpers pick the right wording', () => {
   assert.match(approvalShape([http]).lead, /주소의 MCP 서버로 요청/u);
   assert.match(approvalShape([stdio, http]).lead, /명령이 이 Mac에서 내 권한으로 실행되고, 아래 주소의 MCP 서버로/u);
   assert.match(approvalShape([stdio]).lead, /연결하기 전에는 어떤 실행에도 붙지 않습니다/u);
+  assert.match(approvalShape([stdio]).lead, /명령 없이 보낸 요청에는 연결하지 않습니다/u, 'automatic requests are named');
   assert.equal(localFilesShape([]), null);
   const shape = localFilesShape([{ path: 'tools/server.js', kind: 'file' }, { path: 'data', kind: 'dir' }]);
   assert.equal(shape.title, '작업 폴더 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.');

@@ -42,7 +42,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   let opener = null;
   const checks = new Map();
   if (native) {
-    statusText($('mcp-dialog-title').nextElementSibling, '이 세션의 편집 작업에 사용할 공용 MCP를 여러 개 선택할 수 있습니다. 승인한 프로젝트 MCP도 함께 사용할 수 있습니다.');
+    statusText($('mcp-dialog-title').nextElementSibling, '이 세션에서 쓸 MCP를 고릅니다. /work, /team으로 요청하거나 계획을 승인한 실행에서 사용하며, 명령 없이 보낸 요청에는 연결하지 않습니다.');
     $('mcp-command').placeholder = '/Users/me/.local/bin/my-mcp';
     $('mcp-args').placeholder = '--stdio';
     for (const id of ['mcp-env', 'mcp-headers']) {

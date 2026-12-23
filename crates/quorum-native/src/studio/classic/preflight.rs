@@ -6,7 +6,7 @@ mod inputs;
 mod tests;
 mod watch;
 
-use super::{Call, accounts, rooms, workflow};
+use super::{Call, accounts, integrations, rooms, workflow};
 use crate::{
     Result,
     studio::{Shared, Studio, find, uuid},
@@ -126,6 +126,17 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str], clis: &Clis) -> Vec
     agents
 }
 
+/// Servers that the user has chosen for the room reach explicit work only.
+fn mcp_servers(chosen: bool, run: &Value) -> Value {
+    if run["status"] == "running" && run["mcp"].is_string() {
+        json!({"connected":true,"detail":"이번 실행에서 파일을 편집하는 에이전트에 연결합니다."})
+    } else if chosen {
+        json!({"connected":false,"detail":"명령 없이 보낸 요청에는 연결하지 않습니다. 필요하면 /work, /team으로 요청하거나 계획을 승인하세요."})
+    } else {
+        Value::Null
+    }
+}
+
 pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     let shared = &c.entry.app;
     let (root, records) = {
@@ -141,6 +152,8 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     };
     let report = inspect(&root).await?;
     let clis = Clis::look(root.clone(), records, c.accounts).await;
+    // A choice that has changed since is reported where it was made.
+    let chosen = integrations::approved_mcp(c).is_ok_and(|choice| choice.is_some());
     let mut down = accounts::unavailable(c.accounts);
     for id in ["codex", "anti", "claude"] {
         if crate::agent::program(id)
@@ -170,6 +183,7 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     out["alwaysHost"] = json!(rooms::host_access(r, &root) && s.edits);
     out["canSetHost"] = json!(can_set(&s, r));
     out["agents"] = json!(capabilities(&s, r, &down, &clis));
+    out["mcp"] = mcp_servers(chosen, &r["nativeRun"]);
     let mut checks = report.checks;
     checks.extend(clis.checks(&workflow::enabled(r)));
     out["checks"] = Value::Array(checks);

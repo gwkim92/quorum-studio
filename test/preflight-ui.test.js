@@ -79,6 +79,18 @@ test('점검은 로컬 프로젝트에만 요청하고 권한, 필수 항목과 
   assert.ok(calls.every(([path, body]) => path === '/rooms/local/preflight' && !body));
 });
 
+test('고른 MCP 서버를 자동 작업에 연결하지 않으면 이유와 함께 알린다', async () => {
+  const { ui, info, text, $ } = fixture();
+  info.mcp = { connected: false, detail: '명령 없이 보낸 요청에는 연결하지 않습니다.' };
+  await ui.sync();
+  await ui.open();
+  assert.match(text(), /MCP 서버 연결 안 함 명령 없이 보낸 요청에는 연결하지 않습니다/);
+  assert.match($('open-preflight').textContent, /필수 1건/, 'it is information, not something to fix');
+  info.mcp = null;
+  await $('preflight-refresh').onclick();
+  assert.doesNotMatch(text(), /MCP 서버/);
+});
+
 test('항상 허용은 현재 세션과 프로젝트에 명시적인 별도 확인을 요구하고 해제할 수 있다', async () => {
   const { ui, room, calls, find, text, $ } = fixture();
   await ui.sync();

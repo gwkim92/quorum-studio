@@ -41,6 +41,8 @@ export function isLocalUrl(url) {
 
 const addressLabel = server => (isLocalUrl(server.url) ? '이 Mac' : '원격');
 
+const leftOut = '명령 없이 보낸 요청에는 연결하지 않습니다.';
+
 // 서버 구성에 맞춰 설명과 승인 버튼 문구를 고릅니다. 명령 하나일 때만 "이 명령으로 연결"이라고 씁니다.
 export function approvalShape(servers = []) {
   const local = servers.filter(server => server?.transport === 'stdio').length;
@@ -51,7 +53,7 @@ export function approvalShape(servers = []) {
       ? '연결하면 에이전트가 실행될 때마다 아래 주소의 MCP 서버로 요청을 보냅니다.'
       : '연결하면 에이전트가 실행될 때마다 아래 명령이 이 Mac에서 내 권한으로 실행되고, 아래 주소의 MCP 서버로 요청을 보냅니다.';
   return {
-    lead: lead + ' 연결하기 전에는 어떤 실행에도 붙지 않습니다.',
+    lead: `${lead} ${leftOut} 연결하기 전에는 어떤 실행에도 붙지 않습니다.`,
     approve: servers.length === 1 && local === 1 ? '이 명령으로 연결' : '이 설정으로 연결',
   };
 }
@@ -183,7 +185,7 @@ export function createProjectMcpController({ api, container, route }) {
       head.append(el('p', 'project-mcp-names', `서버 ${info.servers.length}개: ${names}`));
     }
     const lead = window.quorumNativeClassic === true
-      ? '승인하면 이 프로젝트의 편집 작업에서 아래 서버를 함께 사용합니다. 세션별 선택은 공용 MCP 설정에서 바꿀 수 있습니다. '
+      ? `승인하면 이 프로젝트에서 /work, /team으로 요청하거나 계획을 승인한 실행에 아래 서버를 연결합니다. ${leftOut} 세션별 선택은 공용 MCP 설정에서 바꿀 수 있습니다. `
         + (info.servers.some(s => s.transport === 'stdio') ? '로컬 명령은 내 권한으로 실행됩니다. ' : '')
         + (info.servers.some(s => s.transport !== 'stdio') ? '등록된 주소로 요청을 보냅니다. ' : '')
         + '도구를 실행할 때 참여자별로 승인합니다. 계속 허용한 도구는 이 세션에서 앱을 종료할 때까지 다시 묻지 않습니다.'

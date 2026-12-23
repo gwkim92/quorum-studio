@@ -221,6 +221,7 @@ export function connectPreflight({ $, node, button, api, route, openModal, getRo
       }
     }
     if (!info.agents.length) agents.append(node('p', 'field-hint', '사용 가능한 참여자가 없습니다.'));
+    if (info.mcp) line(agents, 'MCP 서버', info.mcp.connected ? '연결' : '연결 안 함', info.mcp.detail);
     if (info.canSetHost || info.alwaysHost) {
       const grant = section(info.alwaysHost ? '이 세션에서 Mac 실행 항상 허용 중' : 'Mac 실행 권한');
       const risk = node('p', '', '현재 폴더와 이 세션에서 해제할 때까지 직접 지시, 자동 작업, 재시도에 적용합니다. Codex와 Claude Code는 샌드박스 밖에서 실행됩니다. 두 에이전트와 Antigravity의 명령 도구가 이 Mac의 파일, 네트워크, 셸에 전체 접근할 수 있습니다. 격리 사본·공유·원격·예약 실행과 다른 세션의 요청은 제외됩니다. GitHub 권한은 그대로입니다.');

@@ -180,10 +180,13 @@ test('classic work injects exactly the selected MCP, never into read-only review
   });
   const key = registered.servers.find(s => s.name === 'chosen').key;
   await post(api, grant, { decision: 'select', key, confirmed: true });
+  const shown = async id => (await api(path(id) + '/preflight')).mcp;
+  for (const room of [one, two]) assert.equal((await shown(room.id)).connected, false);
   await send(api, one.id);
   await send(api, two.id);
   writeFileSync(project, config + '\n');
   await send(api, two.id);
+  assert.equal(await shown(two.id), null);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(s => JSON.parse(s)), [
     [true, ['chosen']], [false, []], [true, ['scoped']], [false, []], [true, []], [false, []],
   ]);
