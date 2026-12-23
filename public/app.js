@@ -2977,15 +2977,17 @@ function requestCard(request, named) {
   info.append(error);
 
   const actions = node('div', 'mcp-permission-actions');
+  // 보내는 동안 꺼 버리면(disabled) 초점이 사라져, 실패했을 때 누르던 자리로 돌아올 수 없습니다.
   async function decide({ allow = false, remember = false }) {
-    for (const control of actions.children) control.disabled = true;
+    if (actions.firstElementChild.getAttribute('aria-disabled') === 'true') return;
+    for (const control of actions.children) control.setAttribute('aria-disabled', 'true');
     error.textContent = '';
     try {
       await api(route(roomId) + '/mcp-permission', { id: request.id, allow, ...(remember && { remember }) });
       if (room?.id === roomId && stream?.readyState !== EventSource.OPEN && takeRoom(await api(route(roomId)))) render();
     } catch (failure) {
       error.textContent = failure.message;
-      for (const control of actions.children) control.disabled = false;
+      for (const control of actions.children) control.removeAttribute('aria-disabled');
     }
   }
   const choices = requestChoices(request, agent);

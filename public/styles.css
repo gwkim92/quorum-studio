@@ -5342,6 +5342,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .mcp-permission-why { color: var(--ink); }
 .mcp-permission-history { font-size: var(--font-xs); }
 .mcp-permission-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
+/* 허용하는 내용이 길어 카드 안에서 스크롤해도 고르는 버튼은 늘 보입니다. 카드의 아래 여백을 버튼 줄이 맡아 그 아래로 글이 비치지 않습니다. */
+.mcp-permission > .mcp-permission-actions { position: sticky; bottom: 0; margin-block: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)); padding-block: var(--space-2) var(--space-3); background: var(--surface); }
 @media (max-width: 620px) {
   .mcp-permission { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
   /* 거절과 계속 허용을 한 줄에, 기본 동작은 그 아래 한 줄 전체로 둡니다(글자 순서 = 초점 순서). */
@@ -5392,8 +5394,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-actions:empty { display: none; }
 .run-card-ask { flex: 1 1 100%; color: var(--ink); }
 /* 일하는 동안 잠근 버튼입니다. 초점을 지키려고 끄지(disabled) 않으므로 모양만 같게 하고, 마우스를 올려도 바뀌지 않습니다. */
-:is(.run-card-actions, .checkpoint-actions, .file-picker) button[aria-disabled="true"]:is(*, :hover) { opacity: .5; cursor: default; }
-:is(.run-card-actions, .checkpoint-actions) button[aria-disabled="true"]:is(.quiet-button, .secondary):hover { background: var(--quiet-fill); color: var(--body); }
+:is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover) { opacity: .5; cursor: default; }
+:is(.run-card-actions, .checkpoint-actions, .mcp-permission-actions) button[aria-disabled="true"]:is(.quiet-button, .secondary):hover { background: var(--quiet-fill); color: var(--body); }
 .run-card-error { margin: 0; }
 .run-card-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin-block: var(--space-1) var(--space-2); }
 .run-card-refused { margin-bottom: var(--space-1); color: var(--muted); }

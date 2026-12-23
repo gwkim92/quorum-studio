@@ -1158,6 +1158,22 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   assert.match(held.text, /23:45까지 답이 없으면 실행을 멈춥니다/u, '언제까지 답해야 하는지');
   assert.doesNotMatch(chained.text, /까지 답이 없으면|다시 묻습니다/u, '기한을 알려 주지 않는 호스트');
 
+  // 보내지 못했으면 누른 버튼에 초점이 남아 바로 다시 누를 수 있어야 한다. 보내는 동안 꺼 버리면 초점이 사라진다.
+  const { api } = context;
+  let fail;
+  context.api = () => new Promise((done, refuse) => { fail = refuse; });
+  const kept = show({ kind: 'shell', tool: 'npm ci' });
+  document.body.append(area);
+  kept.buttons[1].focus();
+  const pressed = kept.buttons[1].click();
+  assert.deepEqual(kept.buttons.map(item => [item.getAttribute('aria-disabled'), Boolean(item.disabled)]), [['true', false], ['true', false]]);
+  fail(Error('요청이 이미 끝났습니다.'));
+  await pressed;
+  assert.equal(document.activeElement, kept.buttons[1]);
+  assert.equal(kept.buttons[1].getAttribute('aria-disabled'), null);
+  assert.match(kept.card.querySelector('.form-error').textContent, /이미 끝났습니다/u);
+  context.api = api;
+
   context.room.run.mcpPermissions = [{ id: 'x', agent: 'claude', kind: 'shell', tool: 'npm test', taskId: 't' }, { id: 'y', agent: 'codex', kind: 'shell', tool: 'npm run lint' }];
   context.renderMcpPermissions('room-mcp-permissions');
   assert.match(area.children[0].textContent, /작업: 순서 수정/u, '요청이 여럿이면 카드가 작업을 말한다');

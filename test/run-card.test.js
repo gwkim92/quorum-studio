@@ -312,7 +312,7 @@ test('초점이 있던 동작이 사라지면 같은 카드의 첫 동작으로,
 test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다', () => {
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   const locked = /:is\(([^)]*)\) button\[aria-disabled="true"\]:is\(\*, :hover\) \{([^}]*)\}/u.exec(css);
-  for (const place of ['.run-card-actions', '.checkpoint-actions', '.file-picker']) assert.ok(locked?.[1].includes(place), place);
+  for (const place of ['.run-card-actions', '.checkpoint-actions', '.file-picker', '.mcp-permission-actions']) assert.ok(locked?.[1].includes(place), place);
   assert.match(locked[2], /opacity: \.5/u);
 });
 
