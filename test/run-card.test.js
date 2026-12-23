@@ -18,6 +18,7 @@ const unverified = outcome({
   notes: ['예전부터 실패하던 검사 2건'], checks: { command: 'npm test', passed: 12, failed: 0, skipped: 1, source: 'host' },
   actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }, { id: 'view_changes' }],
 });
+const soon = new Date(Date.now() + 3 * 3600_000).toISOString();
 const run = extra => ({ id: 'run-1', status: 'done', agents: ['claude', 'codex'], outcome: outcome(), ...extra });
 
 const mount = (model, act = async () => {}) => {
@@ -50,6 +51,28 @@ test('고칠 점의 첫 문장을 근거에서 되풀이하지 않는다', () =>
   assert.deepEqual(open('쿠폰이 두 개…', '쿠폰이 두 개일 때 마지막 할인만 적용됩니다.'), [['쿠폰이 두 개일 때 마지막 할인만 적용됩니다.', '']], '잘린 제목은 전체 문장으로 바꾼다');
   assert.deepEqual(open('할인이 상품 금액에만 적용된다', '테스트를 실행하지 못했습니다.'), [['할인이 상품 금액에만 적용된다', '테스트를 실행하지 못했습니다.']]);
   for (const none of [undefined, null, '']) assert.deepEqual(open('할인이 상품 금액에만 적용된다', none), [['할인이 상품 금액에만 적용된다', '']]);
+  assert.deepEqual(open('할인', '할인이 두 번 적용됩니다.'), [['할인이 두 번 적용됩니다.', '']], '제목이 낱말 중간에서 끝나면 문장을 자르지 않는다');
+  assert.deepEqual(open('할인이 두 번 적용된다', '할인이 두 번 적용된다. 기대 18000, 실제 17100.'), [['할인이 두 번 적용된다', '기대 18000, 실제 17100.']], '남은 문장부호로 시작하지 않는다');
+});
+
+// F9: 호스트의 까닭은 문장이라 마침표가 있고, 카드의 제목에는 없습니다.
+test('제목과 같은 까닭은 마침표만 달라도 되풀이하지 않는다', () => {
+  const detail = text => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'unknown', detail: text }) }), { current: true }).detail;
+  assert.equal(detail('작업을 마치지 못했습니다.'), '');
+  assert.equal(detail('작업을 마치지 못했습니다'), '');
+  assert.equal(detail('작업 폴더를 찾지 못했습니다.'), '작업 폴더를 찾지 못했습니다.');
+});
+
+// F8: '완료 · 미확인' 옆에 '작업을 마치지 못했습니다'라고 적으면 서로 다른 말이 됩니다.
+test('일은 끝났고 확인만 남은 결과에는 마치지 못했다고 하지 않는다', () => {
+  const card = extra => runCard(run(extra), { current: true });
+  const host = card({ status: 'error', outcome: outcome({ state: 'unverified', cause: 'unknown', code: 'EMPTY_RESPONSE' }) });
+  assert.equal(host.title, '결과를 확인하지 못했습니다');
+  assert.doesNotMatch(host.next, /멈춘 작업/u);
+  const changes = { kind: 'git', files: [{ path: 'src/cart.js', after: ' M' }] };
+  assert.equal(card({ outcome: undefined, verification: { status: 'not_run' }, changes }).title, '결과를 확인하지 못했습니다', '예전 기록');
+  assert.equal(card({ outcome: undefined, verification: { ok: false }, changes }).title, RUN_CAUSES.check_failed.title, '끝났지만 검사가 실패한 예전 기록');
+  assert.equal(card({ status: 'error', outcome: outcome({ state: 'failed', cause: 'unknown' }) }).title, RUN_CAUSES.unknown.title);
 });
 
 test('오류 코드는 자세히 안에서만 보인다', t => {
@@ -165,7 +188,7 @@ test('답변만 한 실행도 커밋이 남았으면 커밋 버튼을 두고, �
 });
 
 test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
-  const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: '2026-12-23T05:30:00Z', actions }) }), { current: true, agents: ['codex'], autoResume: true });
+  const quota = actions => runCard(run({ status: 'error', outcome: outcome({ state: 'failed', cause: 'quota', resetAt: soon, actions }) }), { current: true, agents: ['codex'], autoResume: true });
   assert.equal(quota([]).next, RUN_CAUSES.quota.next);
   assert.equal(quota([{ id: 'switch_agent', primary: true }]).next, '');
   assert.match(quota([]).notes[0], /한도가 풀립니다\. 풀리면 자동으로 이어서 진행합니다\./u);
@@ -176,6 +199,7 @@ test('오늘 풀리는 한도는 시각만, 다른 날이면 날짜까지 적는
   assert.equal(resetText(new Date(2026, 11, 23, 21, 5).toISOString(), false, now), '21:05에 한도가 풀립니다.');
   assert.match(resetText(new Date(2026, 11, 24, 1, 5).toISOString(), false, now), /24.*01:05에/u);
   assert.equal(resetText(null), '');
+  assert.equal(resetText(new Date(2026, 11, 23, 8, 59).toISOString(), true, now), '한도가 풀렸습니다.', '지난 시각을 앞으로 풀린다고 하지 않는다');
 });
 
 test('사용자가 중단한 실행은 실패로 적지 않고 바꾼 파일이 남아 있음을 알린다', () => {
@@ -183,6 +207,36 @@ test('사용자가 중단한 실행은 실패로 적지 않고 바꾼 파일이 
   assert.equal(model.state, 'stopped');
   assert.equal(model.title, '');
   assert.equal(model.next, '중단하기 전까지 바꾼 파일은 그대로 있습니다.');
+  assert.equal(runCard(run({ status: 'stopped', outcome: undefined }), { current: true, actions: [] }).title, '', '코드를 남기지 않는 호스트의 중단');
+});
+
+// F4: 결과를 보내지 않는 호스트의 실패는 까닭도, 할 일도 없이 '작업을 마치지 못했습니다'로만 남았습니다.
+test('결과가 없는 실패는 답변에 적힌 까닭을 남기고, 이어갈 버튼이 없으면 이어서 진행하라고 하지 않는다', () => {
+  const failed = extra => runCard({ id: 'old', status: 'error', ...extra }, { current: true, actions: [], reported: '사용 한도에 도달했습니다.' });
+  assert.equal(failed().detail, '사용 한도에 도달했습니다.');
+  assert.equal(failed().next, '요청을 다시 보내세요.');
+  assert.equal(runCard({ id: 'old', status: 'error' }, { current: true, actions: [{ id: 'resume' }] }).next, RUN_CAUSES.unknown.next, '버튼이 있으면 그 버튼을 가리킨다');
+  assert.equal(runCard({ id: 'old', status: 'error' }, { reported: '사용 한도에 도달했습니다.' }).detail, '사용 한도에 도달했습니다.', '지난 실행에도 까닭은 남는다');
+  const done = runCard({ id: 'old', status: 'done', changes: { kind: 'git', files: [{ path: 'a.js', after: ' M' }] } }, { current: true, reported: '사용 한도에 도달했습니다.' });
+  assert.equal(done.detail, '', '끝낸 실행에는 지나간 실패를 적지 않는다');
+});
+
+// F3: 결과를 보내는 호스트에는 권한을 켜는 동작이 없어, 권한 때문에 멈춘 카드에는 누를 것이 없었습니다.
+test('권한이 꺼져 멈췄으면 그 권한을 허용하는 버튼이 기본이고, 지난 실행에는 두지 않는다', () => {
+  const held = run({ status: 'blocked', outcome: outcome({ state: 'blocked', cause: 'permission_full', actions: [{ id: 'resume', primary: true }, { id: 'view_changes' }] }) });
+  const model = runCard(held, { current: true, enable: '전체 권한 허용하고 이어서' });
+  assert.deepEqual(model.actions.map(action => [action.id, action.label, action.primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['resume', '이어서 진행', false], ['view_changes', '변경 보기', false]]);
+  assert.equal(model.next, '', '버튼이 할 일을 말한다');
+  assert.deepEqual(labels(runCard(held, { current: false, enable: '전체 권한 허용하고 이어서' })), ['변경 보기']);
+});
+
+// F19: 더 새로운 호스트가 보낸 이름이나 동작을 화면의 버튼으로 믿지 않습니다.
+test('모르는 동작은 호스트가 이름을 붙여 보내도 그리지 않고, 아는 동작의 이름은 화면이 정한다', () => {
+  const model = runCard(run({ status: 'blocked', outcome: outcome({ state: 'blocked', actions: [
+    { id: 'grant_everything', label: '모두 허용', primary: true }, { id: 'enable_retry', label: '전체 권한 허용' }, { id: 'settle', label: '정리' },
+    { id: 'resume', label: '승인하고 푸시', primary: 'yes', confirm: true },
+  ] }) }), { current: true });
+  assert.deepEqual(model.actions, [{ id: 'resume', label: RUN_ACTIONS.resume.label, primary: false, confirm: false }]);
 });
 
 test('결과를 보내지 않는 호스트의 실행도 같은 까닭과 동작으로 그린다', () => {

@@ -49,7 +49,7 @@ import {
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard, savedActions } from './run-card.js';
+import { createRunCards, heldReply, isUnreadableYet, legacyActions, legacyCause, permissionAction, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -1033,10 +1033,12 @@ function blockedReasonLine(item, need = item.blockedNeed) {
   return '보류 · ' + (permission ? permission + ' 필요' : blockedReasonText[item.blockedReason] || '추가 확인 필요');
 }
 // 필요한 권한이 이미 켜져 있는데도 막혔으면 이 Mac에서 직접 실행하는 길(needsHost)만 남습니다.
-function canEnableRetry(task) {
+function needsPermission(task) {
   if (window.quorumNativeClassic && (task?.blockedNeed === 'computerUse' || (task?.canRetryHost && settingOn(task)))) return false;
   return Boolean(task?.status === 'blocked' && (task.blockedReason === 'permission' || task.blockedReason === 'tool') && capabilitySettings[task.blockedNeed] && room && !room.demo && room.workspace);
 }
+// 원격 접속에서는 권한을 바꿀 수 없습니다.
+const canEnableRetry = task => !studioPage && needsPermission(task);
 const settingOn = task => Object.keys(capabilitySettings[task.blockedNeed] || {}).every(key => room?.[key] === true);
 // 필요한 설정이 이미 켜져 있으면(다른 작업에서 켠 경우) 버튼은 '이어서 진행'만 말합니다.
 const enableLabel = task => (settingOn(task) ? RUN_ACTIONS.resume.label : permissionAction(task.blockedNeed));
@@ -1125,18 +1127,33 @@ function hasUncommitted(run) {
 // 따로 보관한 결과의 기록입니다. 보관하거나 버린 실행은 마지막 실행이어도 지금 하는 일이 아닙니다.
 const savedCopy = run => room.savedTrees?.find(row => row.runId === run.id);
 
+// 까닭을 알 수 없는 실패에서는 마지막으로 실패한 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 넘깁니다.
+function toldReason(run) {
+  if ((run.outcome ? run.outcome.cause : legacyCause(run)) !== 'unknown') return '';
+  const reply = room.messages.findLast(entry => entry.runId === run.id && (entry.failure || heldReply(entry)));
+  const title = (reply && replyTrouble(reply)?.title) || '';
+  return !title || /[.!?…]$/u.test(title) ? title : title + '.';
+}
+
+// 꺼져 있어 실행을 멈춘 권한의 버튼 이름입니다. 결과를 보내는 호스트는 이어가기만 알려 주는데, 켜기 전에는 이어가도 같은 자리에서 멈춥니다.
+// 같은 까닭(permission_full)으로 멈춰도 켤 권한이 없는 작업이 있어 작업에 적힌 권한을 봅니다.
+function lockedPermission(run) {
+  const task = run.outcome?.cause === 'permission_full' && tasksOf(run).find(needsPermission);
+  return task && !settingOn(task) ? permissionAction(task.blockedNeed) : '';
+}
+
 function runCardOptions(run) {
   const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
-  const shared = { busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), saved: savedCopy(run) };
+  const shared = {
+    busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), saved: savedCopy(run), remote: studioPage,
+    reported: (!run.outcome && reportedCause(room.messages, run)) || toldReason(run),
+  };
   if (!current) return shared;
   const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
   return {
     ...shared, current, ...unsettled(run),
     agents: enabledAgentIds().filter(id => id !== author && !isAgentUnavailable(id) && !isAgentQuotaLimited(id)),
-    ...(!run.outcome && {
-      actions: legacyActions(run, legacyAbilities(run)),
-      reported: reportedCause(room.messages, run),
-    }),
+    ...(run.outcome ? { enable: lockedPermission(run) } : { actions: legacyActions(run, legacyAbilities(run)) }),
   };
 }
 
@@ -1177,10 +1194,11 @@ const cardViews = {
   redo: run => redoRun(run),
   commit: run => openCommit(run),
   settle: run => settleRun(run),
+  enable_retry: run => enableAndRetry(tasksOf(run).find(canEnableRetry)),
 };
 // 결과를 보내지 않는 호스트에서는 예전 요청으로 같은 일을 합니다.
 const legacyCardActions = {
-  allow_tests_retry: run => enableAndRetry(tasksOf(run).find(canEnableRetry)),
+  allow_tests_retry: cardViews.enable_retry,
   host_retry: run => preflight.open(tasksOf(run).find(needsHost)?.id),
   fix_findings: () => draftRequest('검토에서 찾은 문제를 고친 뒤 다시 검토해 주세요.'),
   retry_review: run => retryRun(run), resume: run => retryRun(run),

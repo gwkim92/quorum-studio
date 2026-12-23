@@ -92,6 +92,62 @@ test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어가며,
   assert.deepEqual(calls.at(-1), ['preflight', 't']);
 });
 
+// 결과를 보내는 호스트는 이어가기만 알려 주는데, 전체 권한이 꺼져 있으면 이어가도 같은 자리에서 다시 멈춥니다.
+const heldOutcome = extra => ({ version: 1, state: 'blocked', cause: 'permission_full', code: 'TASK_BLOCKED', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }], ...extra });
+const heldTask = extra => ({ id: 't', status: 'blocked', blockedReason: 'permission', blockedNeed: 'fullAccess', ...extra });
+const heldRoom = (task, extra) => roomOf({ tasks: [task], messages: [], run: { id: 'a', status: 'blocked', taskIds: ['t'], outcome: heldOutcome() }, ...extra });
+test('전체 권한이 없어 멈춘 실행은 카드에서 그 권한을 허용하고 이어간다', async t => {
+  const { context, calls } = appWith(t, heldRoom(heldTask()));
+  const model = context.runCardModels().get('a');
+  assert.deepEqual(model.actions.map(({ id, label, primary }) => [id, label, primary]), [['enable_retry', '전체 권한 허용하고 이어서', true], ['resume', '이어서 진행', false]]);
+  document.body.append(context.runCards.render(model));
+  const press = () => document.querySelector('[data-action="enable_retry"]').click();
+  press();
+  press();
+  await new Promise(setImmediate);
+  assert.deepEqual(plain(calls), [['settings', { fullAccess: true }], ['/api/rooms/r/retry-task', { taskId: 't' }]], '두 번 눌러도 한 번만 켜고 한 번만 이어간다');
+  assert.deepEqual(ids(context.runCardModels().get('a')), ['resume*'], '켠 뒤에는 이어가기가 기본이다');
+});
+
+test('켤 권한이 없거나 켤 수 없는 화면에서는 허용 버튼을 두지 않는다', t => {
+  const { context } = appWith(t, heldRoom(heldTask({ blockedNeed: undefined })));
+  const shown = room => { context.room = room; return ids(context.runCardModels().get('a')); };
+  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: undefined }))), ['resume*'], '권한이 아닌 까닭으로 멈춘 작업');
+  assert.deepEqual(shown(heldRoom(heldTask({ blockedNeed: 'computerUse' }))), ['resume*'], '화면 제어는 여기서 켜지 않는다');
+  const next = { id: 'b', lineageId: 'b', status: 'done', outcome: heldOutcome({ state: 'answered', cause: null, actions: [] }) };
+  const past = heldRoom(heldTask());
+  assert.deepEqual(shown({ ...past, run: next, history: [past.run] }), [], '지난 실행');
+  // 원격 접속에서는 권한을 바꿀 수 없으므로 눌러도 거절될 버튼 대신 어디에서 허용하는지 알린다.
+  context.studioPage = true;
+  assert.deepEqual(shown(heldRoom(heldTask())), ['resume']);
+  assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
+  const tests = heldRoom(heldTask(), {});
+  tests.run.outcome = heldOutcome({ state: 'unverified', cause: 'permission_tests', actions: [{ id: 'allow_tests_retry', primary: true }, { id: 'accept' }] });
+  assert.deepEqual(shown(tests), ['accept']);
+  assert.match(context.runCardModels().get('a').next, /Mac에서 허용/u);
+});
+
+// F4: 실패한 답변은 카드가 대신하므로 그 까닭을 카드가 말하지 않으면 어디에도 남지 않습니다.
+test('까닭을 알 수 없는 실패는 답변이 말한 까닭을 카드에 남기고, 지난 실행에서도 지우지 않는다', t => {
+  const lost = { id: 'c', author: 'codex', runId: 'a', error: true, text: '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요. (SESSION_LOST)', failure: { kind: 'provider', retryable: true } };
+  const messages = [{ id: 'u', author: 'user', runId: 'a', text: '고쳐줘' }, lost];
+  const { context } = appWith(t, roomOf({ messages, run: { id: 'a', status: 'error', error: 'SESSION_LOST' } }));
+  const card = () => context.runCardModels().get('a');
+  assert.deepEqual([card().title, card().detail, card().next], ['작업을 마치지 못했습니다', '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '']);
+  assert.deepEqual(ids(card()), ['resume*']);
+  lost.failure.retryable = false;
+  assert.equal(card().next, '요청을 다시 보내세요.', '이어갈 버튼이 없으면 이어서 진행하라고 하지 않는다');
+  const past = { id: 'a', lineageId: 'a', status: 'error', error: 'SESSION_LOST' };
+  context.room = roomOf({ messages, history: [past], run: { id: 'b', lineageId: 'b', status: 'done' } });
+  assert.equal(card().detail, '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.', '지난 실행');
+  // 결과를 보내는 호스트가 까닭을 '작업을 마치지 못했습니다.'로만 보내도 답변의 까닭은 남는다.
+  context.room = roomOf({ messages, run: { ...past, outcome: heldOutcome({ state: 'failed', cause: 'unknown', detail: '작업을 마치지 못했습니다.' }) } });
+  assert.equal(card().detail, '대화를 이어갈 수 없습니다. 새 대화로 다시 시도하세요.');
+  // 아는 까닭은 카드 첫 줄이 이미 말한다.
+  context.room = roomOf({ messages, run: { ...past, error: 'QUOTA_LIMIT' } });
+  assert.doesNotMatch(card().detail, /대화를 이어갈/u);
+});
+
 // 저장된 기록 하나가 깨졌을 때 카드를 만들다 난 오류로 대화 전체가 사라지면 안 됩니다.
 test('기록 하나가 깨졌어도 다른 실행의 카드는 그대로 둔다', t => {
   const { context, calls } = appWith(t, roomOf({ history: [ended({ id: 'old', lineageId: 'old', changes: { kind: 'git', files: 7 } })], run: ended({ id: 'b', lineageId: 'b' }) }));
@@ -125,6 +181,17 @@ test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행�
   refusal = { code: 'WORKTREE_REVIEW_CHANGED', text: '검토한 뒤 작업 결과가 바뀌었습니다.' };
   await assert.rejects(context.runCardAct({ id: 'accept' }, 'a', {}), /^Error: 검토한 뒤 작업 결과가 바뀌었습니다\.$/u);
   assert.equal(context.room, fresh);
+});
+
+test('결과를 보내는 호스트의 실행에는 예전 기록으로 짐작한 동작과 까닭을 더하지 않는다', t => {
+  const outcome = { version: 1, state: 'failed', cause: 'timeout', code: 'TASK_TIMEOUT', open: [], notes: [], commits: [], actions: [{ id: 'view_changes' }] };
+  const run = ended({ changes: { kind: 'git', files: [{ path: 'src/cart.js', after: ' M' }] }, checkpoint: { id: 'c' } });
+  const { context } = appWith(t, roomOf({ run }));
+  assert.ok(ids(context.runCardModels().get('a')).length > 2, '결과가 없으면 화면이 가진 기록으로 정한다');
+  context.room = roomOf({ run: { ...run, outcome } });
+  const card = context.runCardModels().get('a');
+  assert.deepEqual(ids(card), ['view_changes']);
+  assert.equal(card.detail, '', '답변의 문장을 까닭으로 덧붙이지 않는다');
 });
 
 test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거나 버린다', async t => {
@@ -895,7 +962,7 @@ test('정리해야 달라지는 것이 있을 때만 카드에서 정리하고, 
   assert.match(calls.find(([path]) => path === 'toast')[1].title, /예약 실행/u);
   assert.deepEqual([settle(model(context)), model(context).notes.length], [[], 0]);
 
-  const outcome = { version: 1, state: 'failed', cause: 'quota', resetAt: '2026-12-23T05:30:00Z', open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
+  const outcome = { version: 1, state: 'failed', cause: 'quota', resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(), open: [], notes: [], commits: [], actions: [{ id: 'resume', primary: true }] };
   context.room = { ...held, automations: [], run: { id: 'a', status: 'error', outcome } };
   assert.deepEqual(settle(model(context)), [['자동으로 이어가지 않기', false]]);
   assert.match(model(context).notes[0], /풀리면 자동으로 이어서 진행합니다/u);

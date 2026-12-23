@@ -154,6 +154,9 @@ export function needsLook(room) {
   return waitsForAnswer(key) || Boolean(room.attention && room.seen !== true);
 }
 
+// 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
+const unproven = { title: '결과를 확인하지 못했습니다', next: '바뀐 내용을 직접 확인하세요.' };
 export function causeInfo(outcome) {
-  return RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
+  const cause = RUN_CAUSES[outcome?.cause] || (outcome?.cause ? RUN_CAUSES.unknown : null);
+  return cause === RUN_CAUSES.unknown && outcome.state === 'unverified' ? unproven : cause;
 }

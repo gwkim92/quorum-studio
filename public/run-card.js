@@ -38,11 +38,16 @@ function legacyFiles(changes) {
   return { count: changes.files.length, list: changes.files.map(file => ({ path: file.path, label: changeLabel(file) })) };
 }
 
+// 코드를 남기지 않은 실행의 까닭입니다. 중단은 사용자가 한 일이고, 끝났는데 고칠 것이 있으면 검사가 실패한 것입니다.
+const stateCauses = { stopped: 'stopped_user', needs_fix: 'check_failed' };
 // 아는 까닭이면 카드 첫 줄이 이미 말하므로 서버의 안내 문장은 모르는 까닭과 검토가 멈춘 까닭에만 덧붙입니다.
 function legacyOutcome(run, reported) {
-  const cause = runStateKey(run) === 'done' ? null : legacyCause(run);
+  const state = runStateKey(run);
+  const known = legacyCause(run);
+  const silent = known === 'unknown' && ['done', 'stopped'].includes(run.status);
+  const cause = state === 'done' ? null : (silent && stateCauses[state]) || known;
   const hint = cause === 'unknown' || run.reviewStop ? run.failure?.hint : '';
-  return { cause, code: run.error || null, detail: reported || hint || null, files: run.error === 'RESTORED' ? null : legacyFiles(run.changes) };
+  return { cause, code: run.error || null, detail: (state !== 'done' && reported) || hint || null, files: run.error === 'RESTORED' ? null : legacyFiles(run.changes) };
 }
 
 // 실패하거나 보류된 답변 하나의 상태와 까닭입니다. 본문(받은 내용)과 오류 문구도 나눠 돌려줍니다. 문제가 없으면 null입니다.
@@ -115,6 +120,7 @@ export function checksText(checks) {
 
 export function resetText(resetAt, autoResume, now = new Date()) {
   const at = dayTime(resetAt, now);
+  if (at && Date.parse(resetAt) <= now.getTime()) return '한도가 풀렸습니다.';
   return at && `${at}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
 }
 
@@ -124,9 +130,17 @@ const settled = new Set(['view_changes', 'commit', 'undo', 'redo']);
 // 따로 보관한 결과(room.savedTrees의 한 줄)에서 할 수 있는 동작입니다. 남은 작업이 있으면 먼저 불러온 뒤 이어서 진행합니다.
 export const savedActions = saved => (saved?.actions || []).map(({ id }) => ({ id: id === 'resume' ? 'restore_copy' : id })).filter(({ id }) => RUN_ACTIONS[id]);
 
+// 서버가 고른 동작에서는 무엇인지(id)와 기본인지(primary)만 받습니다. 버튼의 이름과 되묻기는 화면이 정합니다.
+// enable은 이 실행이 멈춘 까닭인 권한을 켜고 이어가는 버튼의 이름입니다. 켜기 전에는 이어가도 다시 멈추므로 기본 동작이 됩니다.
+// 원격 접속(remote)에서는 권한을 켜는 버튼을 두지 않습니다. 눌러도 거절됩니다.
+function hostActions(outcome, { enable, remote }) {
+  const sent = (outcome.actions || []).filter(({ id }) => Object.hasOwn(RUN_ACTIONS, id) && !(remote && id === 'allow_tests_retry')).map(({ id, primary }) => ({ id, primary: primary === true && !enable }));
+  return enable && !remote ? [{ id: 'enable_retry', label: enable, primary: true }, ...sent] : sent;
+}
+
 // 지금 할 수 있는 동작을 고릅니다. 되돌린 파일이 있으면 언제든 다시 가져올 수 있습니다.
-function offered(run, { current, actions, committable, saved }) {
-  const given = run.outcome ? run.outcome.actions || [] : actions || (run.changes?.files?.length ? [{ id: 'view_changes' }] : []);
+function offered(run, { current, actions, committable, saved, enable, remote }) {
+  const given = run.outcome ? hostActions(run.outcome, { enable, remote }) : actions || (run.changes?.files?.length ? [{ id: 'view_changes' }] : []);
   const list = [...savedActions(saved), ...given.filter(({ id }) => (current || settled.has(id)) && (id !== 'commit' || committable))];
   return run.undo?.undone && !list.some(({ id }) => id === 'redo') ? [...list, { id: 'redo' }] : list;
 }
@@ -148,18 +162,29 @@ function undoNotes(run, state, files, { current, list }) {
   return current && run.outcome && files && !untouched && !saved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
 }
 
-// 고칠 점은 첫 문장이 제목으로, 전체가 근거로 옵니다. 같은 말을 두 번 적지 않게 근거에는 나머지만 남기고, 잘린 제목은 전체 문장으로 바꿉니다.
+// 고칠 점은 첫 문장이 제목으로, 전체가 근거로 옵니다. 같은 말을 두 번 적지 않게 근거에는 나머지만 남기고, 잘렸거나 낱말 중간에서 끝난 제목은 전체 문장으로 바꿉니다.
 function openText({ label, evidence, command }) {
   const text = evidence || '';
   const start = label.replace(/…$/u, '');
   if (!text.startsWith(start)) return { label, evidence: text, command };
-  return start === label ? { label, evidence: text.slice(label.length).trim(), command } : { label: text, evidence: '', command };
+  const rest = text.slice(start.length);
+  const whole = start === label && (!rest || /[.!?]$/u.test(label) || /^[\s.,:;!?]/u.test(rest));
+  return whole ? { label, evidence: rest.replace(/^[\s.,:;!?]+/u, '').trim(), command } : { label: text, evidence: '', command };
 }
+
+// 이어갈 버튼이 없는데 이어서 진행하라고 하면 할 수 없는 일을 시키게 됩니다.
+const goingOn = new Set(['resume', 'retry_review', 'fix_findings', 'switch_agent', 'allow_tests_retry', 'enable_retry', 'host_retry', 'merge_retry', 'restore_copy']);
+function nextText(cause, list, remote) {
+  if (remote && [RUN_CAUSES.permission_tests, RUN_CAUSES.permission_full].includes(cause)) return '권한은 Quorum을 실행 중인 Mac에서 허용하세요.';
+  return cause?.next === RUN_CAUSES.unknown.next && !list.some(({ id }) => goingOn.has(id)) ? '요청을 다시 보내세요.' : cause?.next || '';
+}
+const sameText = (a, b) => a.replace(/\.$/u, '') === b.replace(/\.$/u, '');
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 스스로 이어가는지,
-// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false, saved } = {}) {
+// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록,
+// enable: 결과를 보내는 호스트의 실행에서 켜야 이어갈 수 있는 권한의 버튼 이름, remote: 원격 접속인지. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false, saved, enable = '', remote = false } = {}) {
   const state = runStateKey(run);
   // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
   if (cardless.has(state) || run.copy === 'discarded') return null;
@@ -167,16 +192,18 @@ export function runCard(run, { current = false, actions, committable = true, age
   const files = filesView(outcome.files, state);
   const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
   const settle = canSettle ? settleActions(run, outcome, { autoResume, heldJobs }) : [];
-  const list = actionList([...offered(run, { current, actions, committable, saved }), ...settle], agents);
+  const list = actionList([...offered(run, { current, actions, committable, saved, enable, remote }), ...settle], agents);
   if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
-  const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
+  const cause = outcome.cause === 'stopped_user' ? null : causeInfo({ cause: outcome.cause, state });
+  // 까닭을 알 수 없는 실패에서는 답변이 말한 까닭이 유일한 단서입니다. 카드가 그 답변을 대신하므로 카드에 적습니다.
+  const reasons = [outcome.detail, outcome.cause === 'unknown' ? reported : ''];
   const open = (outcome.open || []).filter(item => item.label).map(openText);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
   return {
     runId: run.id, state, boxed: current && needsUser(state), busy, title,
-    detail: open.length || outcome.detail === title ? '' : outcome.detail || '',
-    next: current && !primary ? cause?.next || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '',
+    detail: open.length ? '' : reasons.find(text => text && !sameText(text, title)) || '',
+    next: current && !primary ? nextText(cause, list, remote) || (state === 'stopped' && files ? '중단하기 전까지 바꾼 파일은 그대로 있습니다.' : '') : '',
     open, files, checks: outcome.checks && state !== 'reverted' ? { command: outcome.checks.command || '', text: checksText(outcome.checks) } : null,
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
