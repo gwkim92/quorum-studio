@@ -126,6 +126,8 @@ export function sessionStateKey(room) {
   if (!room) return 'idle';
   const run = room.run || room;
   if (['running', 'stopping'].includes(run.status)) return runStateKey(run, { approval: room.attention === 'approval' || Boolean(run.mcpPermissions?.length) });
+  // 결과(outcome) 없이 저장된 예전 실행은 새 호스트도 '완료'로만 알려 줍니다. 실행이 함께 있으면 결과 카드와 같은 규칙으로 읽습니다.
+  if (room.state === 'done' && room.run && !outcomeOf(room.run)) return runStateKey(room.run);
   if (Object.hasOwn(RUN_STATES, room.state)) return room.state;
   if (room.attention === 'reply' || run.awaitingReply) return 'reply';
   if (room.pendingPlan || room.plan?.status === 'pending') return 'plan';

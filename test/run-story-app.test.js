@@ -232,6 +232,30 @@ test('상단 바와 상태 줄은 목록과 같은 기준으로 상태를 정하
   assert.equal(context.currentStateKey(), 'approval');
 });
 
+test('실행 기록은 확인을 기다리는 계획을 사이드바와 같은 말로 적고, 지난 실행은 더는 기다리지 않는다', t => {
+  installDom(t);
+  const nodes = new Map();
+  const $ = id => nodes.get(id) || nodes.set(id, node('div')).get(id);
+  const answered = { version: 1, state: 'answered' };
+  const run = { id: 'b', status: 'done', mode: 'plan', request: '정산을 나눠줘', outcome: answered };
+  const asked = { id: 'a', status: 'done', mode: 'discuss', request: '어디를 볼까', awaitingReply: true };
+  const context = {
+    $, ...format, ...icons, ...states, node, button, room: { id: 'r', run, history: [asked, run], plan: { status: 'pending' } }, rooms: [], selectedRunId: '', gitInfo: null,
+    byId: (list, id) => list.find(item => item.id === id), modeNames: {}, runModeName: () => '계획', elapsedLabel: () => '', renderStudioRunDetail() {}, renderRoomDiffRail() {}, openRunRecord() {}, showUncommitted() {},
+  };
+  runInNewContext(part('function currentStateKey()', 'const awaitingRun =') + part('// 실행 기록의 머리 줄입니다.', '// 변경 목록은 두 가지입니다') + part('function renderHistory()', 'function renderRoomDiffRail()'), context);
+  const words = () => $('history').querySelectorAll('.state-word').map(item => item.textContent);
+  context.renderHistory();
+  assert.deepEqual(words(), ['계획 확인', '완료']);
+  assert.equal(states.stateInfo(context.currentStateKey()).word, '계획 확인');
+  const meta = node('p');
+  context.renderRunMeta(meta, run);
+  assert.match(meta.textContent, /^계획 확인/u);
+  context.room = { ...context.room, plan: { status: 'approved' } };
+  context.renderHistory();
+  assert.deepEqual(words(), ['답변함', '완료'], '계획을 정하면 다시 그린다');
+});
+
 test('작업 대화의 이어가기 버튼은 막은 권한을 허용하는 버튼이 된다', t => {
   installDom(t);
   const nodes = new Map();

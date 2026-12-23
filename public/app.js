@@ -4303,7 +4303,13 @@ for (const [textId, toggleId] of [['studio-run-request', 'studio-run-request-tog
 function renderRunMeta(element, run) {
   const duration = Date.parse(run.endedAt) - Date.parse(run.startedAt);
   const facts = [runModeName(run), runDate(run.startedAt), duration >= 0 ? '소요 ' + elapsedLabel(duration) : ''];
-  element.replaceChildren(createStateMark(runStateKey(run), { size: 14 }), node('span', '', facts.filter(Boolean).join(' · ')));
+  element.replaceChildren(createStateMark(recordStateKey(run), { size: 14 }), node('span', '', facts.filter(Boolean).join(' · ')));
+}
+
+// 실행 기록 한 줄의 상태입니다. 답이나 계획 확인을 기다리는 것은 마지막 실행뿐입니다.
+function recordStateKey(run) {
+  const latest = run.id === room.run?.id;
+  return runStateKey(latest ? run : { ...run, awaitingReply: false }, { plan: latest && Boolean(room.pendingPlan || room.plan?.status === 'pending') });
 }
 
 // 변경 목록은 두 가지입니다: 고른 실행이 바꾼 것과, 누가 바꿨든 마지막 커밋 뒤로 바뀐 것 전부.
@@ -4382,7 +4388,7 @@ function renderHistory() {
   if (selectedRunId && !byId(history, selectedRunId)) selectedRunId = '';
   const list = $('history');
   const uncommitted = gitInfo?.changedCount || 0;
-  const signature = JSON.stringify([selectedRunId, uncommitted, history.map(run => [run.id, runStateKey(run)])]);
+  const signature = JSON.stringify([selectedRunId, uncommitted, history.map(run => [run.id, recordStateKey(run)])]);
   if (signature !== list.dataset.signature) {
     list.dataset.signature = signature;
     const rows = history.toReversed().map(run => {
@@ -4390,7 +4396,7 @@ function renderHistory() {
       const row = button('history-card' + (selectedRunId === run.id ? ' is-selected' : ''), undefined, () => openRunRecord(run));
       const line = node('span', 'history-main');
       const status = node('span', 'history-status');
-      status.append(createStateMark(runStateKey(run), { size: 13 }));
+      status.append(createStateMark(recordStateKey(run), { size: 13 }));
       line.append(node('strong', 'history-request', unquoted(run.request) || modeNames[run.mode]), status);
       const changes = run.changes?.kind === 'git' ? '변경 ' + run.changes.files.length + '개' : '';
       row.append(line, node('span', 'history-meta', [runDate(run.startedAt), changes].filter(Boolean).join(' · ')));
