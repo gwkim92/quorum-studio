@@ -59,9 +59,11 @@ export default async function* report(source) {
       stack.push({ site, name });
       return;
     }
-    const labels = stack.map(item => item.name);
+    const label = stack.map(item => item.name).join(' > ');
     const id = sha(JSON.stringify(stack.map(item => item.site)));
-    if (stack.pop()?.site !== site || nesting !== stack.length || data.todo !== undefined) {
+    // TAP escapes control characters, so the host reads another name.
+    if (stack.pop()?.site !== site || nesting !== stack.length || data.todo !== undefined ||
+        /[\x00-\x1f\x7f]/.test(label)) {
       valid = false;
       return;
     }
@@ -80,7 +82,7 @@ export default async function* report(source) {
       return;
     }
     entryIds.add(id);
-    cases[status].push([id, sha(labels.join(' > '))]);
+    cases[status].push([id, sha(label), path]);
     if (status === 'passed' && passedFiles.size < 64) passedFiles.add(sha(path));
     if (status === 'skipped' && files.size < 32) {
       if (path.length <= 256) files.add(path);

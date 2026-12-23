@@ -737,14 +737,33 @@ async fn run_read_only_verify(
     project: &Path,
     command: &str,
     check: Check,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
     seconds: u64,
     test: Option<&TestRun>,
 ) -> Result<Value> {
+    let run = |cases| start_verify(project, command, &check, stop.clone(), seconds, test, cases);
+    let cases = test.is_some_and(|t| t.cases) && review_test(command);
+    match run(cases).await? {
+        Some(result) => Ok(result),
+        // The reporter of the host must never be the reason for a failure.
+        None => run(false).await?.ok_or("INVALID_RESPONSE"),
+    }
+}
+
+// Returns nothing if the test runner refused the reporter for single cases.
+async fn start_verify(
+    project: &Path,
+    command: &str,
+    check: &Check,
+    mut stop: watch::Receiver<bool>,
+    seconds: u64,
+    test: Option<&TestRun>,
+    cases: bool,
+) -> Result<Option<Value>> {
     if *stop.borrow() {
         return Err("STOPPED");
     }
-    let argv = match &check {
+    let argv = match check {
         Check::Command(argv) | Check::ListFiles(argv) | Check::Syntax { argv, .. } => argv,
     };
     let (tool, args) = argv.split_first().ok_or(INVALID)?;
@@ -792,7 +811,7 @@ async fn run_read_only_verify(
             .env("GOTOOLCHAIN", "local")
             .env("PYTHONDONTWRITEBYTECODE", "1");
     }
-    let cwd = if let Check::Syntax { source, .. } = &check {
+    let cwd = if let Check::Syntax { source, .. } = check {
         let snapshot = home.path().join(args.last().ok_or(INVALID)?);
         quorum_files::create_bytes(&snapshot, source.as_bytes())?;
         cmd.env("PATH", "/usr/bin:/bin")
@@ -822,7 +841,7 @@ async fn run_read_only_verify(
             db.pin_migration(&mut cmd)?;
         }
     }
-    let coverage = if test.is_some_and(|t| t.cases) && review_test(command) {
+    let coverage = if cases {
         Some(test_report::NodeCoverage::prepare(
             &mut cmd,
             home.path(),
@@ -886,6 +905,11 @@ async fn run_read_only_verify(
         .and_then(std::result::Result::ok)
         .unwrap_or_else(|| (Vec::new(), true));
     let outcome = outcome?;
+    if let Some(coverage) = &coverage {
+        if !outcome.success() && coverage.refused(&stdout_bytes, &stderr_bytes) {
+            return Ok(None);
+        }
+    }
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
     let mut report = if let Some(coverage) = coverage {
@@ -937,7 +961,7 @@ async fn run_read_only_verify(
     if let Some(report) = report {
         result["_testExecution"] = report;
     }
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn reserved(port: u16) -> bool {
@@ -1544,6 +1568,36 @@ mod tests {
         assert_eq!(failed["ok"], false);
         assert_ne!(failed["exitCode"], 0);
         assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
+    }
+
+    // Two tests share a name, or the script names a reporter of its own.
+    #[tokio::test]
+    async fn the_reporter_of_the_host_never_turns_a_green_suite_red() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (_sender, stop) = watch::channel(false);
+        let save = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        save(
+            "loop.test.mjs",
+            "import test from 'node:test'; for (const n of [1, 2]) test('works', () => {});",
+        );
+        let run = TestRun {
+            cases: true,
+            database: None,
+            baseline: false,
+        };
+        for script in ["node --test", "node --test --test-reporter=spec"] {
+            let scripts = json!({"scripts":{"test":script}});
+            save("package.json", &scripts.to_string());
+            let check = Check::Command(vec!["npm".into(), "test".into()]);
+            let result =
+                run_read_only_verify(&root, "npm test", check, stop.clone(), 60, Some(&run))
+                    .await
+                    .unwrap();
+            assert_eq!(result["exitCode"], 0, "{script}");
+            let counts = &result["_testExecution"]["counts"];
+            assert_eq!(counts["passed"], 2, "{script}: {result}");
+        }
     }
 
     #[test]

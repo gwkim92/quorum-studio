@@ -9,21 +9,21 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::iter::Peekable;
 
-pub(crate) const TEST_REPORT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const TEST_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct Report {
     seen: HashSet<String>,
-    // Only a separately observed file/position stream can disambiguate
-    // repeated display labels. Plain TAP retains its strict uniqueness rule.
-    with_locations: bool,
-    ambiguous_labels: bool,
+    // Names that cannot tell one test from another, for example because two
+    // files have a test of the same name. Such tests still count.
+    unusable: HashSet<String>,
     suites: usize,
     passed: Vec<String>,
     skipped: Vec<String>,
     failed: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
 enum Outcome {
     Pass,
     Skip,
@@ -35,30 +35,37 @@ impl Report {
         self.passed.len() + self.skipped.len() + self.failed.len()
     }
 
-    fn duplicate_label(&mut self) -> Option<()> {
-        self.ambiguous_labels = true;
-        self.with_locations.then_some(())
-    }
-
-    fn record(&mut self, name: String, outcome: Outcome) -> Option<()> {
-        if self.len() >= 4096 || name.len() > 1024 || super::checked(&name, 1024).ok()? != name {
-            return None;
-        }
-        if !self.seen.insert(name.clone()) {
-            self.duplicate_label()?;
+    fn record(&mut self, name: String, outcome: Outcome) {
+        let plain = super::checked(&name, 1024).is_ok_and(|text| text == name);
+        if !plain || !self.seen.insert(name.clone()) {
+            self.unusable.insert(name.clone());
         }
         match outcome {
             Outcome::Pass => self.passed.push(name),
             Outcome::Skip => self.skipped.push(name),
             Outcome::Fail => self.failed.push(name),
         }
-        Some(())
+    }
+
+    /// The names of these tests, if each of them stands for one test only.
+    fn identities<'a>(&self, names: &'a [String]) -> Option<&'a [String]> {
+        let usable = names.iter().all(|name| !self.unusable.contains(name));
+        usable.then_some(names)
     }
 
     fn named(&self, format: &str) -> Value {
+        if self.unusable.is_empty() {
+            return json!({
+                "format": format, "passed": self.passed,
+                "skipped": self.skipped, "failed": self.failed,
+            });
+        }
         json!({
-            "format": format, "passed": self.passed,
-            "skipped": self.skipped, "failed": self.failed,
+            "format": "summary",
+            "counts": {"passed":self.passed.len(), "skipped":self.skipped.len(),
+                "failed":self.failed.len()},
+            "names": {"skipped":self.identities(&self.skipped),
+                "failed":self.identities(&self.failed)},
         })
     }
 }
@@ -248,7 +255,7 @@ fn parse(stdout: &str) -> Option<Value> {
         libtest(lines, &mut report)?;
         "libtest"
     };
-    (!report.seen.is_empty()).then(|| report.named(format))
+    (report.len() > 0).then(|| report.named(format))
 }
 
 fn duration(value: &str) -> Option<()> {
@@ -284,9 +291,6 @@ fn tap_point(line: &str, ordinal: usize) -> Option<(&str, Outcome)> {
 // Match Node's TestContext.fullName. A suite and its child must not both
 // count as passed tests. The same leaf label may occur under distinct suites.
 fn tap_name(parent: &str, name: &str) -> Option<String> {
-    if name.len() > 2048 || name.trim() != name || name.is_empty() {
-        return None;
-    }
     let mut decoded = if parent.is_empty() {
         String::new()
     } else {
@@ -300,7 +304,8 @@ fn tap_name(parent: &str, name: &str) -> Option<String> {
             _ => c,
         });
     }
-    (decoded.len() <= 1024 && super::checked(&decoded, 1024).is_ok()).then_some(decoded)
+    // Names add up over the levels of a tree.
+    Some(decoded.chars().take(4096).collect())
 }
 
 fn tap_group<'a>(
@@ -312,7 +317,6 @@ fn tap_group<'a>(
     if indent.len() > 64 {
         return None;
     }
-    let mut siblings = HashSet::new();
     let mut count = 0;
     let mut label = None;
     loop {
@@ -357,9 +361,6 @@ fn tap_group<'a>(
         if label.take().is_some_and(|s| s != name) {
             return None;
         }
-        if !siblings.insert(name) {
-            report.duplicate_label()?;
-        }
         let full_name = tap_name(parent, name)?;
         let failed = matches!(outcome, Outcome::Fail);
         let mut kind = None;
@@ -399,8 +400,8 @@ fn tap_group<'a>(
                 }
                 report.suites += 1;
             }
-            Some("'test'") => report.record(full_name, outcome)?,
-            None if !nested => report.record(full_name, outcome)?,
+            Some("'test'") => report.record(full_name, outcome),
+            None if !nested => report.record(full_name, outcome),
             _ => return None,
         }
     }
@@ -444,8 +445,7 @@ fn libtest_outcome(result: &str) -> Option<Outcome> {
     }
 }
 
-// Cargo may run more than one test binary. Check each binary independently,
-// then require unambiguous names over the entire invocation.
+// Cargo may run more than one test binary. Check each binary independently.
 fn libtest<'a>(mut lines: impl Iterator<Item = &'a str>, report: &mut Report) -> Option<()> {
     while let Some(header) = lines.next() {
         let before = (
@@ -465,7 +465,7 @@ fn libtest<'a>(mut lines: impl Iterator<Item = &'a str>, report: &mut Report) ->
             {
                 let outcome = libtest_outcome(result)?;
                 let name = name.strip_suffix(" - should panic").unwrap_or(name);
-                report.record(name.to_owned(), outcome)?;
+                report.record(name.to_owned(), outcome);
             } else if line == "failures:" {
                 failures = true;
             } else if looks_like_report(line) {
@@ -783,14 +783,50 @@ ok 2 - status
             NESTED.replace("# tests 4", "# tests 6"),
             NESTED.replace("# Subtest: GET", "# Subtest: POST"),
             NESTED.replace("'suite'", "'test'"),
-            NESTED.replace(
-                "\nok 2 - status",
-                r"
-ok 2 - API \#1 > status",
-            ),
         ] {
             assert!(parse(&sample).is_none(), "{sample}");
         }
+    }
+
+    #[test]
+    fn tests_without_a_name_of_their_own_still_count() {
+        let totals = |passed, skipped: Value, failed: Value| {
+            let count = |names: &Value| names.as_array().map_or(1, Vec::len);
+            json!({"format":"summary","names":{"skipped":skipped,"failed":failed},
+                "counts":{"passed":passed,"skipped":count(&skipped),"failed":count(&failed)}})
+        };
+        // The same name in two files, or in a loop.
+        let twice = TAP.replace("서버 연결", r"reads \#tag");
+        assert_eq!(parse(&twice), Some(totals(1, Value::Null, json!([]))));
+        // A name that only one test has still identifies it.
+        let old = NESTED
+            .replace(
+                "# Subtest: status\n        ok 1 - status",
+                "# Subtest: old\n        not ok 1 - old",
+            )
+            .replace("ok 1 - GET", "not ok 1 - GET")
+            .replace("ok 1 - API", "not ok 1 - API")
+            .replace("\n    ok 2 - status", "\n    ok 2 - GET > retry")
+            .replace("# pass 3", "# pass 2")
+            .replace("# fail 0", "# fail 1");
+        let failed = json!(["API #1 > GET > old"]);
+        assert_eq!(parse(&old), Some(totals(2, Value::Null, failed)));
+        // Two crates of a workspace.
+        let crates = RUST.replace("io::write", "io::late");
+        let report = parse(&format!("{RUST}{crates}")).unwrap();
+        assert_eq!(report["counts"], json!({"passed":2,"skipped":2,"failed":0}));
+        assert_eq!(report["names"]["skipped"], json!(["io::write", "io::late"]));
+        for name in [" reads", "reads\u{200d}", &"x".repeat(1025)] {
+            let report = parse(&TAP.replace(r"reads \#tag", name)).unwrap();
+            assert_eq!(report["counts"]["passed"], 1, "{name:?}");
+        }
+        let many = 5000;
+        let points: String = (1..=many).map(|n| format!("ok {n} - t{n}\n")).collect();
+        let large = format!(
+            "TAP version 13\n{points}1..{many}\n# tests {many}\n# pass {many}\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
+        );
+        let report = parse(&large).unwrap();
+        assert_eq!(report["passed"].as_array().unwrap().len(), many);
     }
 
     #[test]
@@ -809,7 +845,6 @@ ok 2 - API \#1 > status",
     #[test]
     fn tap_rejects_ambiguous_incomplete_or_contradictory_results() {
         for sample in [
-            TAP.replace("서버 연결", r"reads \#tag"),
             TAP.replace("ok 2 -", "ok 3 -"),
             TAP.replace("ok 2 -", "    ok 2 -"),
             TAP.replace("# SKIP", "# TODO"),
@@ -827,7 +862,6 @@ ok 2 - API \#1 > status",
             TAP.replace("# todo 0", "# todo 1"),
             TAP.replace("# todo 0", "# todo 0\n# todo 0"),
             TAP.replace("  ...", ""),
-            TAP.replace("reads", &"x".repeat(1025)),
             TAP.split_once("1..2").unwrap().0.to_owned(),
             TAP.split_once("# skipped").unwrap().0.to_owned(),
             format!("{TAP}{TAP}"),
@@ -854,13 +888,11 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
             RUST.replace("0 filtered", "-3 filtered"),
             RUST.replace("running 2", "running 3"),
             RUST.replace("logging", "  test missing ... FAILED\nlogging"),
-            RUST.replace("io::write", "io::read"),
             RUST.replace("test io::read ... ok", ""),
             RUST.replace("1 ignored", "0 ignored"),
             RUST.replace(" ... ok", " ... FAILED"),
             RUST.replace("ok. 1", "FAILED. 1"),
             RUST.split_once("test result:").unwrap().0.to_owned(),
-            format!("{RUST}{RUST}"),
             format!("{RUST}\nrunning 1 test\n"),
         ] {
             assert!(looks_like_report(&sample));

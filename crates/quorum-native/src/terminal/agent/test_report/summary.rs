@@ -187,16 +187,12 @@ fn go_json(text: &str) -> Option<Value> {
                     "fail" => Outcome::Fail,
                     _ => Outcome::Skip,
                 };
-                report.record(format!("{package}::{name}"), outcome)?;
+                report.record(format!("{package}::{name}"), outcome);
             }
             _ => return None,
         }
     }
-    (packages.is_empty() && pending.is_empty() && !report.seen.is_empty()).then(|| {
-        json!({
-            "format":"go", "passed":report.passed, "failed":report.failed, "skipped":report.skipped
-        })
-    })
+    (packages.is_empty() && pending.is_empty() && report.len() > 0).then(|| report.named("go"))
 }
 
 // Non-verbose Go reports describe packages, not individual tests. Never
