@@ -54,8 +54,9 @@ const CREDENTIALS: [&str; 23] = [
 const CODEX_LOGINS: [&str; 2] = ["auth.json", ".credentials.json"];
 /// Codex keeps its own settings and the Git data read-only.
 const PROTECTED: [&str; 3] = [".git", ".codex", ".agents"];
-/// More than a large project has without its installed packages.
-const SCANNED: usize = 200_000;
+/// More than a large project has without its installed packages. A test
+/// reaches the end with few files.
+const SCANNED: usize = if cfg!(test) { 1_000 } else { 200_000 };
 /// Each exact path makes the start of a command slower. From this number on,
 /// files of sibling folders share one pattern.
 const SIBLINGS: usize = 4;
@@ -112,13 +113,16 @@ pub(super) struct Turn {
 
 impl Turn {
     /// The `filesystem` table of a Codex permission profile. A more exact path
-    /// wins over a wider one, and a denied pattern over both.
-    pub(super) fn filesystem(&self) -> Value {
+    /// wins over a wider one, and a denied pattern over both. The second value
+    /// tells that a folder was too large to find every secret file in it.
+    pub(super) fn filesystem(&self) -> (Value, bool) {
         let mut rules = self.allowed();
         let mut uses_yarn = false;
+        let mut may_miss = false;
         for root in &self.roots {
             let found = look_through(root);
             uses_yarn |= found.yarn;
+            may_miss |= found.cut_short;
             deny(&mut rules, grouped(found.secrets));
         }
         deny(&mut rules, self.outside());
@@ -135,7 +139,8 @@ impl Turn {
         for path in logins.chain(own).filter(|path| path.exists()) {
             deny(&mut rules, both_ends(path).map(literal));
         }
-        Value::Object(rules)
+        // A read-only turn also hides the usual names in every folder.
+        (Value::Object(rules), may_miss && (self.write || !PATTERNS))
     }
 
     fn allowed(&self) -> Map<String, Value> {
@@ -262,6 +267,7 @@ fn both_ends(path: PathBuf) -> impl Iterator<Item = PathBuf> {
 struct Found {
     secrets: Vec<PathBuf>,
     yarn: bool,
+    cut_short: bool,
 }
 
 /// Look level by level, so that the usual places are found first. Installed
@@ -273,6 +279,7 @@ fn look_through(root: &Path) -> Found {
     while let Some(folder) = folders.pop_front() {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let Some(next) = left.checked_sub(1) else {
+                found.cut_short = true;
                 return found;
             };
             left = next;
@@ -386,7 +393,7 @@ mod tests {
             ".ssh/id",
             "data/host.json",
         ]);
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         for hidden in ["code/app/.env", "code/app/web/.env.stage", ".ssh", "data"] {
             assert_eq!(rules[home.at(hidden)], "deny", "{hidden}");
         }
@@ -413,7 +420,7 @@ mod tests {
     #[test]
     fn a_read_only_turn_gets_no_place_to_write() {
         let home = Home::new(&["code/app/.env.stage"]);
-        let rules = home.turn(false, "code/app").filesystem();
+        let (rules, _) = home.turn(false, "code/app").filesystem();
         assert!(!rules.to_string().contains("write"));
         assert_eq!(rules[home.at("code/app/.env.stage")], "deny");
         if cfg!(target_os = "macos") {
@@ -438,7 +445,7 @@ mod tests {
         ]);
         let mut turn = home.turn(true, copy);
         turn.codex_home = home.root.join("data/profiles/a");
-        let rules = turn.filesystem();
+        let (rules, _) = turn.filesystem();
         for hidden in [
             "data/profiles",
             "data/profiles/a/auth.json",
@@ -465,7 +472,7 @@ mod tests {
     #[test]
     fn names_with_pattern_characters_are_taken_literally() {
         let home = Home::new(&["code/app/[slug]/.env", "code/app/a*b/.env"]);
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         assert_eq!(rules[home.at("code/app/?slug?/.env")], "deny");
         assert_eq!(rules[home.at("code/app/a?b/.env")], "deny");
     }
@@ -474,10 +481,27 @@ mod tests {
     fn many_packages_share_one_pattern() {
         let names: Vec<_> = (0..40).map(|i| format!("code/app/pkg/p{i}/.env")).collect();
         let home = Home::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         let shared = rules[home.at("code/app/pkg/*/.env")] == "deny";
         assert_eq!(shared, cfg!(target_os = "macos"));
         assert_eq!(rules[home.at("code/app/pkg/p7/.env")] == "deny", !shared);
+    }
+
+    #[test]
+    fn a_folder_that_is_too_large_tells_that_a_secret_may_stay_open() {
+        let home = Home::new(&["code/app/.env", "code/app/a/deep/.env"]);
+        let (_, may_miss) = home.turn(true, "code/app").filesystem();
+        assert!(!may_miss);
+        for i in 0..SCANNED {
+            home.file(&format!("code/app/a/{i}"));
+        }
+        let (rules, may_miss) = home.turn(true, "code/app").filesystem();
+        assert!(may_miss);
+        assert_eq!(rules[home.at("code/app/.env")], "deny");
+        assert!(rules[home.at("code/app/a/deep/.env")].is_null());
+        // A read-only turn also has a pattern for every folder.
+        let (_, may_miss) = home.turn(false, "code/app").filesystem();
+        assert_eq!(may_miss, !PATTERNS);
     }
 
     #[test]
@@ -488,7 +512,7 @@ mod tests {
             home.root.join("code/app/.env"),
         )
         .unwrap();
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         assert_eq!(rules[home.at("code/app/.env")], "deny");
         assert_eq!(rules[home.at("shared/keys")], "deny");
     }
@@ -498,7 +522,7 @@ mod tests {
         let home = Home::new(&["code/app/a"]);
         let mut turn = home.turn(true, "code/app");
         turn.own = json!({"exclude_slash_tmp":true});
-        let rules = turn.filesystem();
+        let (rules, _) = turn.filesystem();
         assert_eq!(rules[":tmpdir"], "write");
         assert!(rules[":slash_tmp"].is_null());
     }
@@ -507,10 +531,10 @@ mod tests {
     fn a_yarn_project_keeps_the_npm_settings_that_yarn_needs() {
         let home = Home::new(&[".npmrc", "code/app/a"]);
         let settings = home.at(".npmrc");
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         assert_eq!(rules[&settings], "deny");
         home.file("code/app/web/yarn.lock");
-        let rules = home.turn(true, "code/app").filesystem();
+        let (rules, _) = home.turn(true, "code/app").filesystem();
         assert!(rules[&settings].is_null());
     }
 
@@ -529,7 +553,7 @@ mod tests {
     fn a_python_environment_named_like_a_secret_stays_readable() {
         let home = Home::new(&["code/app/.env/bin/python"]);
         for write in [true, false] {
-            let rules = home.turn(write, "code/app").filesystem();
+            let (rules, _) = home.turn(write, "code/app").filesystem();
             assert!(rules[home.at("code/app/.env")].is_null());
             assert!(rules[home.at("code/*/.env")].is_null());
             assert!(rules["/"]["**/.env"].is_null());

@@ -10,6 +10,7 @@ use tokio::time::timeout;
 
 pub(crate) const SHOWS_SECRETS: &str =
     "이 Codex 버전은 .env 같은 비밀 파일을 숨기지 못합니다. Codex를 업데이트하세요.";
+const TOO_LARGE: &str = "파일이 너무 많아 깊은 폴더까지 확인하지 못했습니다. 그 안의 .env 같은 파일은 Codex가 열 수 있습니다. 더 작은 폴더를 프로젝트로 쓰면 모두 숨깁니다.";
 const FINER_REQUESTS: &str = "명령에 네트워크나 다른 폴더가 필요하면 sandbox_permissions를 with_additional_permissions로 정하고 additional_permissions에 필요한 항목만 적어 요청하세요. require_escalated로 허용받은 명령도 네트워크와 숨긴 파일은 사용할 수 없습니다.";
 
 /// The settings of one thread.
@@ -197,15 +198,23 @@ impl Link {
             .codex_optional(11, "permissionProfile/list", ask)
             .await?;
         if profiles["data"].is_array() {
-            let files = self.hidden_files(&scope, hello, write).await?;
+            let (files, may_miss) = self.hidden_files(&scope, hello, write).await?;
             scope.hide(files, write && self.asks_the_user());
+            if may_miss {
+                self.tell("비밀 파일을 모두 숨기지 못함", TOO_LARGE);
+            }
         } else {
             self.show_files(&mut scope);
         }
         Ok(scope)
     }
 
-    async fn hidden_files(&self, scope: &Scope, hello: &Value, write: bool) -> Result<Value> {
+    async fn hidden_files(
+        &self,
+        scope: &Scope,
+        hello: &Value,
+        write: bool,
+    ) -> Result<(Value, bool)> {
         let home = crate::tools::home()?;
         let codex_home = hello["codexHome"].as_str();
         let mut private = vec![crate::installed::settings_root()?];
@@ -226,8 +235,12 @@ impl Link {
 
     fn show_files(&self, scope: &mut Scope) {
         scope.give_up_hiding();
+        self.tell("비밀 파일을 숨기지 못함", SHOWS_SECRETS);
+    }
+
+    fn tell(&self, label: &str, detail: &str) {
         if let Some(gate) = &self.options.gate {
-            gate.trace("failed", "비밀 파일을 숨기지 못함", SHOWS_SECRETS);
+            gate.trace("failed", label, detail);
         }
     }
 
@@ -407,6 +420,23 @@ esac; done"#,
                 assert!(trace.contains("Codex를 업데이트하세요."), "{trace}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_project_that_is_too_large_to_look_through_is_told() {
+        let codex = Codex::default();
+        for i in 0..=1_000 {
+            std::fs::write(codex.project.path().join(i.to_string()), "").unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let gate = Gate::test_asking(&dir.path().canonicalize().unwrap());
+        let options = Options {
+            gate: Some(gate.clone()),
+            ..Options::default()
+        };
+        codex.turn(true, options).await;
+        let trace = gate.test_step()["trace"].to_string();
+        assert!(trace.contains("비밀 파일을 모두 숨기지 못함"), "{trace}");
     }
 
     #[tokio::test]

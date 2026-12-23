@@ -54,8 +54,9 @@ impl Clis {
         let (state, sentence) = secret_files(&agent, access, self.codex_hides);
         let mut sentences = vec![row["detail"].as_str().unwrap_or_default().to_owned()];
         sentences.push(sentence.to_owned());
-        if full_by_hand && access == "workspace" && state == "hidden" {
-            sentences.push("전체 권한으로 실행하는 작업은 예외입니다.".to_owned());
+        if state == "hidden" {
+            let by_hand = full_by_hand && access == "workspace";
+            sentences.extend(exception(by_hand, row["testShell"] == true).map(str::to_owned));
         }
         row["secretFiles"] = json!(state);
         match agent.as_str() {
@@ -132,13 +133,23 @@ fn secret_files(
         ),
         (_, _, Some(true)) => (
             "hidden",
-            ".env, SSH 키, 클라우드 로그인 같은 비밀 파일을 열지 못합니다.",
+            "Codex의 명령으로는 .env, SSH 키, 클라우드 로그인 같은 비밀 파일을 열지 못합니다.",
         ),
         (_, _, Some(false)) => ("visible", SHOWS_SECRETS),
         _ => (
             "unknown",
             "설치된 Codex가 지원하면 .env 같은 비밀 파일을 열지 못하게 막습니다.",
         ),
+    }
+}
+
+/// The rules hold for the agent's own tools and commands. Code of the project
+/// that a test or a build starts can open what the user can open.
+fn exception(full_by_hand: bool, tests: bool) -> Option<&'static str> {
+    match (full_by_hand, tests) {
+        (true, _) => Some("전체 권한으로 맡긴 작업과 허용한 테스트·빌드는 예외입니다."),
+        (_, true) => Some("허용한 테스트·빌드는 예외입니다."),
+        _ => None,
     }
 }
 
@@ -189,7 +200,8 @@ mod tests {
     }
 
     fn row(clis: &Clis, agent: &str, access: &str, room: Value, full_by_hand: bool) -> Value {
-        let mut row = json!({"id":agent,"access":access,"detail":"처음."});
+        let mut row = json!({"id":agent,"access":access,"detail":"처음.",
+            "testShell":room["allowTestShell"] == true});
         clis.describe(&mut row, &room, full_by_hand);
         row
     }
@@ -216,8 +228,42 @@ mod tests {
             let searches = agent == "codex" && !state.is_null();
             assert_eq!(shown["webSearch"].is_boolean(), searches);
         }
-        let by_hand = row(&clis(), "codex", "workspace", json!({}), true);
-        assert!(by_hand["detail"].as_str().unwrap().contains("예외"));
+        // Neither rule reaches a program that a test or a build starts.
+        let tests = json!({"allowTestShell":true});
+        for (agent, access, room, by_hand, exception) in [
+            ("codex", "workspace", json!({}), false, None),
+            (
+                "codex",
+                "workspace",
+                tests.clone(),
+                false,
+                Some("허용한 테스트·빌드는"),
+            ),
+            (
+                "claude",
+                "workspace",
+                tests.clone(),
+                false,
+                Some("허용한 테스트·빌드는"),
+            ),
+            (
+                "claude",
+                "workspace",
+                tests.clone(),
+                true,
+                Some("전체 권한으로 맡긴 작업과"),
+            ),
+            ("codex", "host", tests.clone(), false, None),
+            ("anti", "workspace", tests, false, None),
+        ] {
+            let shown = row(&clis(), agent, access, room, by_hand);
+            let detail = shown["detail"].as_str().unwrap();
+            assert_eq!(detail.contains("예외"), exception.is_some(), "{detail}");
+            assert!(
+                exception.is_none_or(|text| detail.contains(text)),
+                "{detail}"
+            );
+        }
         let off = json!({"webSearch":false});
         assert_eq!(
             row(&clis(), "codex", "workspace", off, false)["webSearch"],
