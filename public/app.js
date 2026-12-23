@@ -6101,6 +6101,16 @@ const previewUi = createPreviewController({
 // 창이 좁으면 화면 규칙이 너비를 줄여 보일 뿐, 저장한 너비는 그대로 둡니다. 끌 때만 지금 창에 맞춥니다.
 const dragWidth = px => snapInspectorWidth(px, panelRoom(window.innerWidth, !document.body.classList.contains('sidebar-collapsed')));
 
+// 화면 읽기 프로그램에는 저장한 너비가 아니라 지금 보이는 너비와 이 창에서 정할 수 있는 범위를 말합니다.
+function tellInspectorWidth() {
+  const width = Math.round($('inspector').getBoundingClientRect().width);
+  if (!width) return;
+  const room = panelRoom(window.innerWidth, !document.body.classList.contains('sidebar-collapsed'));
+  for (const [name, value] of [['min', Math.min(dragWidth(0), width)], ['now', width], ['max', Math.max(Math.min(dragWidth(Infinity), room), width)]]) {
+    $('inspector-resizer').setAttribute('aria-value' + name, String(value));
+  }
+}
+
 function applyInspectorWidth(px, persist = true) {
   if (!px) {
     delete document.body.dataset.inspectorW;
@@ -6108,7 +6118,6 @@ function applyInspectorWidth(px, persist = true) {
     return;
   }
   const snapped = snapInspectorWidth(px);
-  $('inspector-resizer').setAttribute('aria-valuenow', String(snapped));
   document.body.dataset.inspectorW = String(snapped);
   if (persist) try { localStorage.setItem(inspectorWidthKey, String(snapped)); } catch {}
 }
@@ -6120,6 +6129,8 @@ try {
 
 const inspectorResizer = $('inspector-resizer');
 if (inspectorResizer) {
+  const inspectorSizes = new ResizeObserver(tellInspectorWidth);
+  for (const part of [$('inspector'), $('main')]) inspectorSizes.observe(part);
   let dragging = false;
   inspectorResizer.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;

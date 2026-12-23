@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createDrawers, panelRoom, watchPanelPlace } from '../public/sidebar-ui.js';
 import { snapInspectorWidth } from '../public/ui-format.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const read = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -53,6 +53,29 @@ test('패널 너비는 사용자가 정한 하나이고, 창이 좁아져도 저
     const width = snapInspectorWidth(px, 860);
     assert.match(css, new RegExp(`body\\[data-inspector-w="${width}"\\] \\.layout \\{ --inspector-width: ${width}px; \\}`), px + 'px을 놓을 자리');
   }
+});
+
+test('너비 막대는 지금 보이는 너비와 이 창에서 정할 수 있는 범위를 말한다', () => {
+  const app = read('app.js'), cut = from => app.slice(app.indexOf(from), app.indexOf('\n}\n', app.indexOf(from)) + 2);
+  const values = ['aria-valuemin', 'aria-valuenow', 'aria-valuemax'];
+  const told = (innerWidth, width, sidebar = true) => {
+    const doc = fakeDocument();
+    const resizer = doc.element('div', { id: 'inspector-resizer', 'aria-valuemin': '1', 'aria-valuenow': '2', 'aria-valuemax': '3' });
+    doc.body.append(resizer, doc.element('aside', { id: 'inspector' }));
+    doc.getElementById('inspector').box = { width };
+    doc.body.classList.toggle('sidebar-collapsed', !sidebar);
+    const scope = { $: doc.getElementById, document: doc, window: { innerWidth }, snapInspectorWidth, panelRoom };
+    scope.dragWidth = runPart(app.match(/\nconst dragWidth = (.*);\n/)[1], scope);
+    runPart(cut('function tellInspectorWidth('), scope)();
+    return values.map(name => Number(resizer.getAttribute(name)));
+  };
+  assert.deepEqual(told(1440, 400), [368, 400, 632]);
+  assert.deepEqual(told(1440, 632), [368, 632, 632]);
+  assert.deepEqual(told(1440, 400, false), [368, 400, 860], '사이드바를 접으면 더 넓힐 수 있다');
+  assert.deepEqual(told(1200, 392), [368, 392, 392], '저장한 너비가 400px이어도 보이는 것은 392px이다');
+  assert.deepEqual(told(1168, 360), [360, 360, 360]);
+  assert.deepEqual(told(1440, 0), [1, 2, 3], '접어 둔 패널의 너비는 재지 않는다');
+  assert.match(app, /const inspectorSizes = new ResizeObserver\(tellInspectorWidth\);\n\s*for \(const part of \[\$\('inspector'\), \$\('main'\)\]\) inspectorSizes\.observe\(part\);/, '패널이나 대화의 폭이 바뀔 때마다 다시 말한다');
 });
 
 function page() {
