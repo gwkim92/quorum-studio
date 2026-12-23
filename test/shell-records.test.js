@@ -32,7 +32,7 @@ function records(t, { data = {}, answer, onRerunConsensus = () => {} } = {}) {
   const ui = createQuorumController({
     $: doc.getElementById, node: doc.node, button: doc.button, route: id => '/api/rooms/' + id,
     statusText: (item, text) => { item.textContent = text; }, copyText: async text => { copied.push(text); return true; },
-    people: { claude: { name: '클로' }, codex: { name: '코덱' } }, getRoom: () => room, setRoom() {}, onRoomUpdated() {}, onPrefillWork() {}, onRerunConsensus,
+    people: { anti: { name: '안티' }, claude: { name: '클로' }, codex: { name: '코덱' } }, getRoom: () => room, setRoom() {}, onRoomUpdated() {}, onPrefillWork() {}, onRerunConsensus,
     onComposerError: text => problems.push(text),
     async api(path, body) { calls.push([path, body]); if (answer) return answer(path, body); return data; },
   });
@@ -50,6 +50,22 @@ test('판정은 투표 결과로 부르므로 예전 기록도 같은 말로 보
   assert.equal(verdictText({ status: 'conditional', counts: counts(1, 2, 0) }), '조건부 합의');
   assert.equal(verdictText({ status: 'conditional', counts: counts(2, 0, 1) }), '조건부 합의 · 반대 있음');
   assert.equal(verdictText({ status: 'deadlock' }), '합의 못 함');
+});
+
+test('투표하지 못한 에이전트가 있으면 받은 표가 모두 찬성이어도 만장일치라고 하지 않고, 누구인지 적는다', async t => {
+  const { card, draw, press, copied } = records(t);
+  const partial = { ...verdict, status: 'reached', counts: { approve: 2, concern: 0, block: 0, total: 2 }, missing: ['anti'],
+    votes: verdict.votes.map(vote => ({ ...vote, vote: 'approve' })) };
+  assert.equal(verdictText(partial), '합의함');
+  assert.equal(verdictText({ ...partial, missing: [] }), '만장일치');
+  const text = shown(draw(partial));
+  assert.match(text, /합의함.*찬성 2 · 조건부 0 · 반대 0 · 투표 못 함 1/u);
+  assert.match(shown(card.querySelectorAll('.quorum-vote').at(-1)), /안티.*투표하지 못함/u);
+  assert.deepEqual(card.querySelectorAll('.quorum-picks input').map(check => check.value), ['claude', 'codex'], '투표하지 않은 의견은 고를 수 없다');
+  press('결정 복사');
+  await tick();
+  assert.match(copied[0], /\n- 안티: 투표하지 못함\n/u);
+  assert.doesNotMatch(shown(draw(verdict)), /투표/u, '모두 투표했으면 적지 않는다');
 });
 
 test('합의 카드는 누가 무엇을 말했는지 먼저 보이고, 해시와 가중치는 자세히를 펼쳐야 나온다', t => {

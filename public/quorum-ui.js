@@ -13,8 +13,9 @@ const kindText = preset => kindNames[preset] || kindNames.general;
 // '합의함 합의'처럼 겹치지 않도록, 검토를 요청한 합의에만 종류를 붙입니다.
 const reviewKind = preset => (preset && preset !== 'general' ? kindText(preset) : '');
 
-export function verdictText({ status, counts = {} }) {
-  if (status === 'reached') return counts.approve === counts.total ? '만장일치' : '합의함';
+// 투표하지 못한 에이전트가 있으면 받은 표가 모두 찬성이어도 만장일치가 아닙니다.
+export function verdictText({ status, counts = {}, missing }) {
+  if (status === 'reached') return counts.approve === counts.total && !missing?.length ? '만장일치' : '합의함';
   if (status === 'conditional') return counts.block ? '조건부 합의 · 반대 있음' : '조건부 합의';
   return '합의 못 함';
 }
@@ -61,7 +62,7 @@ export function createQuorumController(deps) {
     return [
       `# ${kindText(q.preset)} · ${verdictText(q)}`,
       [at && '- 일시: ' + at, q.seq && `- 기록 ${q.seq}번 (sha256:${q.contentHash || ''})`, q.gitHead && '- 커밋: ' + q.gitHead].filter(Boolean).join('\n'),
-      section('투표', (q.votes || []).map(vote => '- ' + voteLine(vote))),
+      section('투표', [...(q.votes || []).map(voteLine), ...(q.missing || []).map(agent => nameOf({ agent }) + ': 투표하지 못함')].map(line => '- ' + line)),
       section('결론', [conclusion].filter(Boolean)),
       section('할 일', q.actionItems?.map((item, index) => `${index + 1}. ${item}`)),
       section('남은 쟁점', q.openConflicts?.map(item => '- ' + item)),
@@ -77,19 +78,22 @@ export function createQuorumController(deps) {
     return copy;
   }
 
-  function voteList(votes = []) {
+  function voteList({ votes = [], missing }) {
     const list = node('ul', 'quorum-votes');
-    for (const vote of votes) {
-      const row = node('li', 'quorum-vote is-' + (voteNames[vote.vote] ? vote.vote : 'concern'));
+    const add = (vote, kind, ...words) => {
+      const row = node('li', 'quorum-vote' + kind), head = node('div', 'quorum-vote-head');
       const mark = node('span', 'tiny-mark ' + vote.agent, people[vote.agent]?.mark || '·');
       mark.setAttribute('aria-hidden', 'true');
-      const head = node('div', 'quorum-vote-head');
-      head.append(mark, node('strong', '', nameOf(vote)), node('span', 'quorum-vote-word', voteNames[vote.vote] || vote.vote),
-        node('span', 'field-hint', [confidenceNames[vote.confidence], vote.isSkeptic && '반론 담당'].filter(Boolean).join(' · ')));
+      head.append(mark, node('strong', '', nameOf(vote)), ...words);
       row.append(head);
       if (vote.summary) row.append(node('p', '', vote.summary));
       list.append(row);
+    };
+    for (const vote of votes) {
+      add(vote, ' is-' + (voteNames[vote.vote] ? vote.vote : 'concern'), node('span', 'quorum-vote-word', voteNames[vote.vote] || vote.vote),
+        node('span', 'field-hint', [confidenceNames[vote.confidence], vote.isSkeptic && '반론 담당'].filter(Boolean).join(' · ')));
     }
+    for (const agent of missing || []) add({ agent }, '', node('span', 'field-hint', '투표하지 못함'));
     return list;
   }
 
@@ -217,7 +221,7 @@ export function createQuorumController(deps) {
   function verdictHead(q) {
     const head = node('div', 'quorum-head'), { approve = 0, concern = 0, block = 0 } = q.counts || {};
     head.append(node('strong', 'quorum-verdict', verdictText(q)), node('span', '', reviewKind(q.preset)),
-      node('span', 'quorum-tally', `찬성 ${approve} · 조건부 ${concern} · 반대 ${block}`));
+      node('span', 'quorum-tally', `찬성 ${approve} · 조건부 ${concern} · 반대 ${block}` + (q.missing?.length ? ' · 투표 못 함 ' + q.missing.length : '')));
     return head;
   }
 
@@ -229,7 +233,7 @@ export function createQuorumController(deps) {
       card.dataset.quorum = key;
       card.hidden = !q;
       card.replaceChildren(...(q ? [
-        verdictHead(q), stale && staleNote(q, room), voteList(q.votes),
+        verdictHead(q), stale && staleNote(q, room), voteList(q),
         listBox('남은 쟁점과 조건', 'ul', [...new Set([...(q.openConflicts || []), ...(q.conditions || [])])].slice(0, 10)),
         listBox('할 일', 'ol', q.actionItems),
         q.humanDecision ? node('p', 'quorum-decided', decisionText(q.humanDecision)) : !room.demo && decisionBar(q, entry, room),
