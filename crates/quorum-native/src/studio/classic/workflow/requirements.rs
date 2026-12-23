@@ -30,11 +30,24 @@ fn request(run: &Value) -> String {
 }
 
 // These are references into the request, not a natural-language classifier.
-// Never discard the tail of a long request or split on a dot in a path.
+// Never discard the tail of a long request or split on a dot in a path. A
+// quotation asks for nothing itself and stays with the words about it.
 fn sources(run: &Value) -> Vec<String> {
     let text = request(run);
     let mut parts = Vec::new();
+    let mut quoted = String::new();
+    let mut add = |quoted: &mut String, words: &str| {
+        let part = format!("{}{}", std::mem::take(quoted), words.trim());
+        if !part.is_empty() {
+            parts.push(part.trim_end().to_owned());
+        }
+    };
     for line in text.lines() {
+        if line.trim_start().starts_with('>') {
+            quoted.push_str(line.trim());
+            quoted.push('\n');
+            continue;
+        }
         let mut start = 0;
         for (i, c) in line.char_indices() {
             let end = i + c.len_utf8();
@@ -42,16 +55,17 @@ fn sources(run: &Value) -> Vec<String> {
                 || matches!(c, '.' | '!' | '?' | ';')
                     && line[end..].starts_with(char::is_whitespace)
             {
-                parts.push(line[start..end].trim());
+                add(&mut quoted, &line[start..end]);
                 start = end;
             }
         }
         if !line[start..].trim().is_empty() {
-            parts.push(line[start..].trim());
+            add(&mut quoted, &line[start..]);
         }
     }
+    add(&mut quoted, "");
     // "그래 진행해" asks for nothing that a review could check.
-    let asks = |part: &&str| continuation::agreement(part).is_none();
+    let asks = |part: &String| continuation::agreement(part).is_none();
     if parts.iter().any(asks) {
         parts.retain(asks);
     }

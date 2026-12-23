@@ -219,7 +219,7 @@ pub(super) fn questions(row: &mut Value, d: &Value) {
     let mut questions = Vec::new();
     let mut choices = Vec::new();
     for (i, q) in raw.iter().enumerate() {
-        let text = compact(if q.is_string() { q } else { &q["question"] }, 500);
+        let text = answers::question(if q.is_string() { q } else { &q["question"] });
         if text.is_empty() || questions.contains(&text) {
             continue;
         }
@@ -232,7 +232,7 @@ pub(super) fn questions(row: &mut Value, d: &Value) {
         };
         let mut list = Vec::new();
         for option in opts {
-            let text = compact(option, 40);
+            let text = answers::option(option);
             if !text.is_empty() && !list.contains(&text) {
                 list.push(text);
             }

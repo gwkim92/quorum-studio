@@ -107,12 +107,9 @@ fn a_task_has_the_files_of_its_request_and_its_own_thread() {
 #[test]
 fn the_history_names_the_files_of_the_user() {
     let m = json!({"author":"user","text":"고쳐줘","nativeMedia":[{"name":"규칙.md"},{"name":"화면.png"}]});
-    assert_eq!(
-        with_file_names(&m),
-        "고쳐줘\n(첨부 파일: 규칙.md, 화면.png)"
-    );
+    assert_eq!(for_agents(&m), "고쳐줘\n(첨부 파일: 규칙.md, 화면.png)");
     let agent = json!({"author":"claude","text":"그림","nativeMedia":[{"name":"out.png"}]});
-    assert_eq!(with_file_names(&agent), "그림");
+    assert_eq!(for_agents(&agent), "그림");
 }
 
 /// The first request of the lab came with a file. Returns a second one.

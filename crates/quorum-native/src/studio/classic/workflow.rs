@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
+mod answers;
 mod authored;
 mod authority;
 mod automatic_turn;
@@ -27,12 +28,13 @@ mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
 mod host_retry;
+pub(super) use answers::show as show_questions;
 pub(super) use delivery::{available as direct_work_available, draft as direct_work_draft};
 pub(crate) use delivery::{
     confirmation as direct_confirmation, confirmation_schema, executor as direct_executor,
     proposal as direct_proposal,
 };
-pub(crate) use earlier_files::with_file_names;
+pub(crate) use earlier_files::for_agents;
 pub(crate) use host_retry::{can_retry_host, can_retry_with_host, host_retry_active};
 mod failures;
 pub(super) use failures::{blocked, message_kind, project_failure};
@@ -460,6 +462,7 @@ async fn command_for_request(c: &Call<'_>) -> Result<Option<ProjectCommand>> {
     if !matches!(c.action, "message" | "messages")
         || c.body.get("taskId").is_some()
         || c.body["computerUse"] == true
+        || answers::clicked(c.body)
     {
         return Ok(None);
     }
@@ -522,6 +525,9 @@ fn request_mcp(c: &Call<'_>) -> Result<Option<String>> {
         return Err("PERMISSION_REQUIRED");
     }
     let direct = matches!(c.action, "message" | "messages");
+    if direct && answers::clicked(body) {
+        return Ok(None);
+    }
     if body["computerUse"] == true {
         // A private browser turn does not inherit MCP servers selected for
         // other work in this room. Browser transport is bound by dispatch.
@@ -552,16 +558,17 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
         return Err("BUSY");
     }
     if matches!(c.action, "message" | "messages") {
-        let room = s.draft_room(id)?;
+        let mut room = s.draft_room(id)?;
         if s.active.contains_key(id) {
             return Err("BUSY");
         }
-        if let Some(action) = continuation::direct(&s, &room, body) {
+        let body = answers::draft(&mut room, body)?;
+        if let Some(action) = continuation::direct(&s, &room, &body) {
             let (next, said) = (s.data.clone(), body["text"].as_str().map(str::trim));
             let run = room["nativeRun"]["id"].as_str().ok_or("STALE_RUN")?;
             return run_action::carry_out(&mut s, c, next, run, &action, said);
         }
-        return start_turn(&mut s, c, TurnDraft::Room(room), cmd, mcp);
+        return start_turn(&mut s, c, &body, TurnDraft::Room(room), cmd, mcp);
     }
 
     let mut next = s.data.clone();
@@ -609,7 +616,11 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
                     &json!({"taskId":tid}),
                 );
             }
-            return start_turn(&mut s, c, TurnDraft::Project(next), cmd, mcp);
+            let mut body = body.clone();
+            if body.get("text").is_none() {
+                body["text"] = json!("이어서 진행해 주세요.");
+            }
+            return start_turn(&mut s, c, &body, TurnDraft::Project(next), cmd, mcp);
         }
     }
     r["updatedAt"] = json!(now());
@@ -706,22 +717,19 @@ fn resolve_task(r: &mut Value, body: &Value) -> Result<()> {
 fn start_turn(
     s: &mut Studio,
     c: &Call<'_>,
+    body: &Value,
     mut next: TurnDraft,
     cmd: Option<&ProjectCommand>,
     mcp: Option<String>,
 ) -> Result<Value> {
     let id = c.room;
     let r = next.room(id)?;
-    let mut b = c.body.clone();
-    if c.action == "continue" && b.get("text").is_none() {
-        b["text"] = json!("이어서 진행해 주세요.");
-    }
     if cmd.is_some()
         && (s.remote_room(r) || r["demo"] == true || r["workspace"].as_str() != s.project.to_str())
     {
         return Err("WRONG_PROJECT");
     }
-    let mut n = prepare_turn(r, &b, s.edits, &s.project, cmd)?;
+    let mut n = prepare_turn(r, body, s.edits, &s.project, cmd)?;
     if n["selectedWorktree"].is_string() && (s.remote_room(r) || mcp.is_some()) {
         return Err("WORKTREE_GRANT");
     }
@@ -729,7 +737,7 @@ fn start_turn(
         super::recovery::prepare_runtime(r, &mut n, c.accounts);
     }
     if cmd.is_none() && !s.remote_room(r) && matches!(c.action, "message" | "messages") {
-        automatic_turn::arm(r, &mut n, &b, s.edits, &s.project)?;
+        automatic_turn::arm(r, &mut n, body, s.edits, &s.project)?;
         continuation::describe(s, r, &mut n);
         if n["directEligible"] == true
             && (!delivery::available(s, id)
@@ -740,11 +748,11 @@ fn start_turn(
             n["directEligible"] = json!(false);
         }
         if mcp.is_none() && s.active.is_empty() {
-            delivery::bind(r, &mut n, &b, &s.project)?;
+            delivery::bind(r, &mut n, body, &s.project)?;
         }
     }
     super::recovery::bind_quota(r, &mut n, c.accounts, &s.project);
-    submit_draft(s, &c.entry.app, next, id, n, &b, mcp)
+    submit_draft(s, &c.entry.app, next, id, n, body, mcp)
 }
 
 fn check_deps(room: &Value, t: &Value) -> Result<()> {
@@ -871,6 +879,7 @@ fn prepare_turn(
     // Discuss stays in the current conversation unless the user selected
     // a task. Only the automatic coordinator can propose a contextual resume.
     let target = body["taskId"].as_str();
+    let typed = answers::typed(body);
     let original = text;
     let demo = room["demo"] == true;
     let pool = enabled(room);
@@ -884,7 +893,7 @@ fn prepare_turn(
         if requested == "auto" && !command.mode.is_empty() {
             mode = &command.mode;
         }
-    } else if target.is_none() {
+    } else if target.is_none() && typed {
         let (cmd, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let command = cmd.to_ascii_lowercase();
         if let Some(p) = match command.as_str() {
@@ -937,8 +946,10 @@ fn prepare_turn(
         original
             .split_once(char::is_whitespace)
             .map_or("", |(_, args)| args.trim())
-    } else {
+    } else if typed {
         text
+    } else {
+        ""
     });
     // Keep command templates out of selection. Only their declared agent
     // is a default, and the caller's own mentions override it.
@@ -1037,6 +1048,7 @@ fn prepare_turn(
         "isolated":!demo && write && body["isolate"]==true,"named":!named.is_empty()});
     // Resolve from the actual arguments before any project template or agent text.
     n["authoredBrowserTarget"] = json!(single_target(&direct));
+    answers::mark(&mut n, body);
     if let Some(path) = selected_tree {
         if mode != "team" {
             return Err("WORKTREE_GRANT");
@@ -1607,6 +1619,7 @@ fn append_request(r: &mut Value, n: &Value) -> Result<()> {
     if n["planId"].is_null() {
         let mut row = message("user", input(n, "text", 9000)?);
         row["runId"] = n["id"].clone();
+        answers::mark(&mut row, n);
         if n["computerUse"] == true {
             row["computerUse"] = json!(true);
         }
@@ -1823,6 +1836,7 @@ pub(crate) fn approve(
         "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
     n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+    answers::mark(&mut n, plan);
     commit::inherit(&mut n, plan);
     requirements::approved(&mut n, plan, &steps)?;
     let roles = agent_roles(r);
@@ -2289,6 +2303,7 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
           "createdAt":now(),"tasks":tasks,"nativePool":n["pool"],"requestedMode":n["requestedMode"]});
         r["plan"]["nativeSkills"] = n["nativeSkills"].clone();
         r["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+        answers::mark(&mut r["plan"], &n);
         bind_plan_source(&mut r["plan"], &n);
         if n["requirements"].is_array() {
             r["plan"]["requirements"] = n["requirements"].clone();
@@ -2620,7 +2635,7 @@ pub(crate) fn browser_target(n: &Value) -> Option<String> {
             .filter(|s| crate::browser::valid_review_url(s))
             .map(str::to_owned);
     }
-    single_target(&direct_input(n["text"].as_str()?))
+    single_target(&answers::own_words(n))
 }
 
 fn single_target(authored: &str) -> Option<String> {
@@ -3204,6 +3219,7 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
             json!(v)
         ));
     }
+    answers::prompt(n, base);
     reply::prompt(n, st, base);
     vote::prompt(n, st, base);
     if !matches!(st["role"].as_str(), Some("decide")) {

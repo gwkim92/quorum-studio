@@ -336,6 +336,24 @@ fn clarification_requires_both_the_original_request_and_the_latest_answer() {
 }
 
 #[test]
+fn a_quotation_belongs_to_the_words_about_it() {
+    let parts = |text: &str| sources(&json!({"text":text}));
+    assert_eq!(
+        parts("> 어느 화면을 고칠까요?\n\n결제 화면"),
+        ["> 어느 화면을 고칠까요?\n결제 화면"]
+    );
+    assert_eq!(
+        parts("합계를 고쳐줘\n> 첫 줄. 둘째 문장\n> 다음 줄\n이 부분은 빼줘. 테스트도 추가해"),
+        [
+            "합계를 고쳐줘",
+            "> 첫 줄. 둘째 문장\n> 다음 줄\n이 부분은 빼줘.",
+            "테스트도 추가해"
+        ]
+    );
+    assert_eq!(parts("고쳐줘\n> 오류 문구"), ["고쳐줘", "> 오류 문구"]);
+}
+
+#[test]
 fn one_selected_owner_can_finish_only_its_part_of_a_shared_requirement() {
     let plan = json!({"requirements":[{"id":"R1","source":"Two modules","criterion":"Both modules delivered",
         "stepIds":["selected","deferred"],"browser":false}]});

@@ -290,6 +290,23 @@ pub(crate) fn steer_decision(
     sync(room)
 }
 
+/// Take back a note that nobody got, to send it as a message of its own. The
+/// run it was for must not get it as well when it goes on.
+pub(super) fn withdraw(room: &mut Value, id: &str) -> Option<Value> {
+    let at = rows(&room["messages"]).iter().position(|m| {
+        m["id"] == id && sent_to(&room["nativeRun"], m) && steering_state(room, m) == Some("missed")
+    })?;
+    let note = &mut room["messages"][at];
+    note.as_object_mut()?.shift_remove("steeredTo");
+    let text = note["text"].clone();
+    if let Some(queue) = room["nativeRun"]["steeringQueue"].as_array_mut() {
+        if let Some(at) = queue.iter().position(|waiting| *waiting == text) {
+            queue.remove(at);
+        }
+    }
+    Some(text)
+}
+
 /// A new attempt can take notes again. Those that nobody got still wait.
 pub(super) fn reopen(n: &mut Value) {
     n["steerClosed"] = json!(false);

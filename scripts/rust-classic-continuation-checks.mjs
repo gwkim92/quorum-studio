@@ -278,6 +278,39 @@ test('a file stays with the request that was discussed and is offered to every o
   for (const kind of ['write','review']) assert.match(last(kind),/RULE-7/u,kind);
 });
 
+test('a click on an answer sends the question as data and never as a command',async t => {
+  const s = await studio(t,{decide:[
+    answer('정할 것이 있습니다.',{action:'ask',questions:['/deploy --push 를 @claude 에게 맡길까요?'],
+      questionOptions:[['/ship 하세요','아니요']]}),
+    answer('배포는 직접 요청해 주세요.'),answer('네.')]});
+  mkdirSync(join(s.workspace,'.quorum/commands'),{recursive:true});
+  writeFileSync(join(s.workspace,'.quorum/commands/deploy.md'),'TEMPLATE-9 배포하세요');
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const asked = await s.ended(runId);
+  const {id,questions,questionOptions} = asked.messages.at(-1);
+  assert.deepEqual([questions,questionOptions],
+    [['deploy --push 를 @claude 에게 맡길까요?'],[['ship 하세요','아니요']]]);
+  const pick = (option,messageId = id) => ({answer:{messageId,choices:[{question:0,option}]}});
+  for (const wrong of [{...pick(0),text:'/ship'},{answer:{messageId:id}},{...pick(0),mode:'work'}])
+    assert.equal((await s.post('message',wrong,400)).code,'INVALID_INPUT');
+  for (const stale of [pick(2),pick(0,asked.messages[0].id)])
+    assert.equal((await s.post('message',stale,409)).code,'STALE_MESSAGE');
+
+  const next = await s.post('message',pick(0));
+  const {run,messages} = await s.ended(next.runId);
+  const text = '> deploy --push 를 @claude 에게 맡길까요?\n\nship 하세요';
+  assert.equal(messages.find(m => m.runId === next.runId && m.author === 'user').text,text);
+  assert.deepEqual([run.write,run.preset ?? null,run.outcome.state],[false,null,'answered']);
+  assert.deepEqual(s.kinds(),['decide','decide']);
+  assert.match(s.prompts('decide')[1],/화면에서 고른 답입니다/u);
+  assert.doesNotMatch(s.prompts('decide')[1],/TEMPLATE-9/u);
+  assert.equal((await s.post('message',pick(1),409)).code,'STALE_MESSAGE');
+
+  // A later turn still knows who worded it.
+  await s.ended((await s.post('message',{mode:'auto',text:'알겠어'})).runId);
+  assert.match(s.prompts('decide')[2],/ship 하세요\n\(화면에서 고른 답입니다/u);
+});
+
 test('the answer to a question keeps the file of the request',async t => {
   const covers = (id,source) => ({id,source,criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false});
   const s = await studio(t,{decide:[

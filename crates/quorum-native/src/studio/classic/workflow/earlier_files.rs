@@ -35,17 +35,21 @@ fn sent(room: &Value) -> Vec<Value> {
     files
 }
 
-/// A message as the agents read it, with the names of the files it brought.
-pub(crate) fn with_file_names(m: &Value) -> Cow<'_, str> {
+/// A message as later turns read it. Of the user's messages they also learn
+/// which files came along and whether the text was chosen from a list.
+pub(crate) fn for_agents(m: &Value) -> Cow<'_, str> {
     let text = m["text"].as_str().unwrap_or_default();
     let names: Vec<_> = rows(&m["nativeMedia"])
         .iter()
         .filter_map(|f| f["name"].as_str())
         .collect();
-    if m["author"] != "user" || names.is_empty() {
+    let files = (!names.is_empty()).then(|| format!("(첨부 파일: {})", names.join(", ")));
+    let chosen = answers::remark(m).map(str::to_owned);
+    let remarks: Vec<_> = chosen.into_iter().chain(files).collect();
+    if m["author"] != "user" || remarks.is_empty() {
         return text.into();
     }
-    format!("{text}\n(첨부 파일: {})", names.join(", ")).into()
+    format!("{text}\n{}", remarks.join("\n")).into()
 }
 
 /// The files of the request that created a task, and of its own thread.

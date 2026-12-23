@@ -29,6 +29,7 @@ fn goal(input: &Value, run: &Value) -> Option<String> {
     if matches!(run["action"].as_str(), Some("resume" | "approve"))
         || !run["carriedFrom"].is_null()
         || !run["planId"].is_null()
+        || !run["answer"].is_null()
     {
         return None;
     }

@@ -1,10 +1,15 @@
 //! A room with one ended run for tests of everything that can follow it.
 use super::*;
-use crate::{accounts::Accounts, projects::Projects};
+use crate::{
+    accounts::Accounts,
+    projects::{Project, Projects},
+};
+use std::sync::Arc;
 
 pub(super) struct Lab {
     root: tempfile::TempDir,
     projects: Projects,
+    accounts: Accounts,
 }
 
 impl Lab {
@@ -15,7 +20,11 @@ impl Lab {
         std::fs::create_dir(&project).unwrap();
         let data = root.path().join("data");
         let projects = Projects::from_args(&data, vec![project], true, None).unwrap();
-        let lab = Self { root, projects };
+        let lab = Self {
+            root,
+            projects,
+            accounts: Accounts::default(),
+        };
         lab.edit(|room, project| {
             *room = json!({"id":"r","name":"R","workspace":project,"coordinator":"codex","history":[],
                 "tasks":[{"id":"t","runId":"first","workflowId":"batch","agent":"codex","status":"done",
@@ -61,11 +70,8 @@ impl Lab {
         lab
     }
 
-    /// The driver of a started run never gets a turn on this thread. End it
-    /// before a CLI starts and return what was admitted.
-    pub(super) fn send(&self, action: &str, body: Value) -> Result<Value> {
-        let entries = self.projects.entries().unwrap();
-        let call = Call {
+    fn call<'a>(&'a self, entry: &'a Arc<Project>, action: &'a str, body: &'a Value) -> Call<'a> {
+        Call {
             owner: "local",
             method: "POST",
             path: "/api/rooms/r",
@@ -73,13 +79,31 @@ impl Lab {
             room: "r",
             action,
             range: "",
-            body: &body,
+            body,
             projects: &self.projects,
-            entry: &entries[0],
-            accounts: &Accounts::default(),
+            entry,
+            accounts: &self.accounts,
             root: self.root.path(),
+        }
+    }
+
+    /// Whether this message is a command of the project. Another thread waits
+    /// for the answer, so that no driver gets a turn on this one.
+    pub(super) fn commands(&self, body: Value) -> bool {
+        let entries = self.projects.entries().unwrap();
+        let call = self.call(&entries[0], "message", &body);
+        let ask = || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(command_for_request(&call)).unwrap()
         };
-        let result = change(&call, None);
+        std::thread::scope(|threads| threads.spawn(ask).join().unwrap().is_some())
+    }
+
+    /// The driver of a started run never gets a turn on this thread. End it
+    /// before a CLI starts and return what was admitted.
+    pub(super) fn send(&self, action: &str, body: Value) -> Result<Value> {
+        let entries = self.projects.entries().unwrap();
+        let result = change(&self.call(&entries[0], action, &body), None);
         let mut s = entries[0].app.lock().unwrap();
         if let Some(live) = s.active.remove("r") {
             live.stop.send_replace(true);

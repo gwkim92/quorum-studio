@@ -810,7 +810,7 @@ pub(super) fn list(p: &Projects) -> Result<Value> {
 fn messages(id: &str, r: &Value, owner: &Value) -> Value {
     let mut seen = HashSet::new();
     let items = rows(&owner["messages"]).iter().filter(|m| visible(m)).enumerate().map(|(index,m)| {
-        let mut out = fields(m, "id author deviceName text at runId retryOf taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
+        let mut out = fields(m, "id author deviceName text at runId retryOf taskId taskStatus taskTitle agent model context usage error failure pending relayed steering coordinator opinion role questions questionOptions answer citations attachments blockedReason blockedNeed reviewPassed mode stepId automationId commandGate interrupted reviewedBy agentPlan vote quorum links mentions thinkingDurationMs elapsedMs durationMs");
         if !out["id"].as_str().is_some_and(|v| !v.is_empty() && seen.insert(v.to_owned())) {
             let mut generated = format!("legacy-{}-{index}", owner["id"].as_str().unwrap_or(id));
             while !seen.insert(generated.clone()) { generated.push('-'); }
@@ -831,6 +831,7 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["failure"]["kind"] = json!(kind);
         }
         if m["computerUse"] == true { out["computerUse"] = json!(true); }
+        workflow::show_questions(&mut out);
         if let Some(state) = workflow::steering_state(r, m) {
             out["steeringState"] = json!(state);
             out["steeredTo"] = m["steeredTo"].clone();

@@ -22,9 +22,10 @@ fn standalone(n: &Value, source: &Value) -> bool {
         ]
         .iter()
         .all(|k| source[*k].is_null())
-        && n["text"].as_str().is_some_and(|text| {
-            !text.trim_start().starts_with('/') && !direct_input(text).is_empty()
-        })
+        && !answers::own_words(n).is_empty()
+        && n["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim_start().starts_with('/'))
 }
 
 pub(super) fn can_offer(n: &Value, body: &Value) -> bool {
@@ -205,7 +206,7 @@ pub(crate) fn confirmation(n: &Value) -> Option<String> {
     if !checking(n) || n["deciding"] != true {
         return None;
     }
-    let request = direct_input(n["text"].as_str()?);
+    let request = answers::own_words(n);
     let again = if n["directRetry"] == true {
         "\n직전 답은 읽을 수 없었습니다. 설명 없이 아래 형식의 JSON 객체 하나만 쓰세요."
     } else {
@@ -375,11 +376,7 @@ pub(super) fn prior_scope(room: &Value, st: &Value, history: &mut String) {
                 && m["text"].is_string()
         })
         .take(6)
-        .map(|m| {
-            let text = direct_input(m["text"].as_str().unwrap_or_default());
-            let excerpt: String = text.chars().take(2000).collect();
-            json!({"text":excerpt,"truncated":excerpt.len() < text.len()})
-        })
+        .map(answers::as_scope)
         .collect();
     if !previous.is_empty() {
         previous.reverse();
@@ -388,7 +385,7 @@ pub(super) fn prior_scope(room: &Value, st: &Value, history: &mut String) {
 }
 
 pub(super) fn prompt(n: &Value, base: &mut String) {
-    let authored = direct_input(n["text"].as_str().unwrap_or_default());
+    let authored = answers::own_words(n);
     base.push_str(&format!(
         "\n이번 직접 작업에서 사용자가 직접 쓴 요청 범위 안에서만 실행하세요. 직접 입력 부분은 다음과 같습니다.\n{}\n",
         json!(authored)

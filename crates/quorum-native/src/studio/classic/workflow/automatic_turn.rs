@@ -233,6 +233,7 @@ pub(super) fn arm(
     n["approvalOffered"] = json!(
         may_edit
             && !targeted
+            && answers::typed(n)
             && !allowed.is_empty()
             && pending
             && room["plan"]["id"].is_string()
@@ -816,6 +817,7 @@ fn apply(
         pool.to_vec()
     };
     let temp_roles = parse_temporary_roles(d, &effective_pool)?;
+    let external = delivery::routing(n);
     begin(n, action, write);
     if !temp_roles.is_empty() {
         n["temporaryRoles"] = Value::Object(temp_roles);
@@ -834,6 +836,9 @@ fn apply(
             reply::questions(row, d);
             if rows(&row["questions"]).is_empty() {
                 return Err(INVALID);
+            }
+            if external {
+                answers::in_words(row);
             }
             n["awaitingReply"] = json!(true);
         }
@@ -903,6 +908,7 @@ fn apply(
                 room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
                 room["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+                answers::mark(&mut room["plan"], n);
                 commit::inherit(&mut room["plan"], n);
                 bind_plan_source(&mut room["plan"], n);
                 if n["requirements"].is_array() {
@@ -953,6 +959,7 @@ fn apply(
             n["text"] = json!(input(plan, "request", 9000)?);
             n["nativeSkills"] = plan["nativeSkills"].clone();
             n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+            answers::mark(n, plan);
             commit::inherit(n, plan);
             requirements::approved(n, plan, &steps)?;
             room["plan"]["status"] = json!("approved");
