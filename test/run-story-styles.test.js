@@ -14,6 +14,31 @@ function style(source, selector) {
   }
   return found;
 }
+const tokens = start => { const from = css.indexOf(start), block = css.slice(from, css.indexOf('\n}', from)); return name => new RegExp(`--${name}:\\s*([^;]+);`, 'u').exec(block)[1].trim(); };
+const rgb = value => (value.startsWith('#') ? [1, 3, 5].map(at => parseInt(value.slice(at, at + 2), 16)) : value.match(/[\d.]+/gu).map(Number));
+const over = (top, below, share = top[3] ?? 1) => below.map((value, at) => top[at] * share + value * (1 - share));
+const light = color => { const [r, g, b] = color.map(value => { const v = value / 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+const contrast = (a, b) => { const [low, high] = [light(a), light(b)].sort((x, y) => x - y); return (high + .05) / (low + .05); };
+
+// 라이트 테마에서 되돌리기 3.75:1, 중단 4.1:1, 입력창 아래의 '실패' 4.46:1이었습니다.
+test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는다', () => {
+  for (const theme of [':root {', ':root[data-theme="dark"] {']) {
+    const token = tokens(theme);
+    const ink = value => { const mixed = /^color-mix\(in srgb, var\(--red\) (\d+)%, var\(--ink\)\)$/u.exec(value); return mixed ? over(rgb(token('red')), rgb(token('ink')), mixed[1] / 100) : rgb(token(/^var\(--([a-z-]+)\)$/u.exec(value)[1])); };
+    for (const [selector, grounds, wash] of [
+      ['.diff-restore-btn', ['surface-code-head'], true], ['.secondary.stop:not(:disabled)', ['paper', 'surface', 'surface-2'], true],
+      ['.status-line.error', ['paper', 'surface', 'surface-2']], ['.status-line .status-failure', ['paper', 'surface', 'surface-2']],
+      ['.run-doing[data-tone="danger"] > .run-doing-age', ['surface-2']],
+    ]) {
+      const { color } = style(css, selector);
+      assert.ok(color, selector + '에 글자색이 있어야 한다');
+      for (const ground of grounds) {
+        const below = wash ? over(rgb(token('red-wash')), rgb(token(ground))) : rgb(token(ground));
+        assert.ok(contrast(ink(color), below) >= 4.5, `${theme} ${selector} on ${ground}: ${contrast(ink(color), below).toFixed(2)}`);
+      }
+    }
+  }
+});
 
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {
   const { flex, 'white-space': wrap } = style(story, '.run-card .diff-stat');

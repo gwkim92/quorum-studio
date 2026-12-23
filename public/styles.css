@@ -5313,8 +5313,8 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-doing-agent { color: var(--ink); font-weight: 500; }
 .run-doing-age { color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .run-doing[data-tone] > .run-doing-age { flex: 0 1 auto; color: var(--amber); font-size: inherit; white-space: normal; }
-/* 라이트 테마의 회색 바탕에서 빨강 그대로는 대비가 4.46:1이라 조금 어둡게 합니다. */
-.run-doing[data-tone="danger"] > .run-doing-age { color: color-mix(in srgb, var(--red) 88%, var(--ink)); }
+/* 라이트 테마의 회색이나 옅은 빨강 바탕에서 빨강 그대로는 글자 대비가 3.7~4.5:1이라 조금 어둡게 합니다. */
+.run-doing[data-tone="danger"] > .run-doing-age, .status-line.error, .status-line .status-failure, .secondary.stop:not(:disabled), .diff-restore-btn { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .run-strip-rail { flex: 0 1 240px; min-width: 0; margin-inline-start: auto; }
 .run-strip-doings:empty + .run-strip-rail { flex: 1 1 auto; }
 .workflow-rail { position: relative; display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: 0; border: 0; background: transparent; color: var(--body); font-size: var(--font-xs); line-height: 20px; font-weight: 500; }
