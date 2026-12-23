@@ -55,7 +55,8 @@ async function providers(t) {
         /bin/cat >/dev/null
         printf '%s\n' "$*" >> "$HOME/turns"
         echo 'API Error: 429 Too Many Requests' >&2
-        if [ -f "$HOME/first" ]; then /bin/cat "$HOME/first"; /bin/rm "$HOME/first"
+        # The host stops this program at the first failure row, so take the file away before that.
+        if /bin/mv "$HOME/first" "$HOME/spent" 2>/dev/null; then /bin/cat "$HOME/spent"
         else /bin/cat "$HOME/answer"; fi;;
       *) exit 1;;
     esac`);
@@ -134,12 +135,13 @@ test('a briefly overloaded provider is asked again and a lasting failure keeps i
   const path = 'rooms/' + room.id;
   async function ask(status) {
     await classic(path + '/message', {body:{text:'@클로 문서 확인', mode:'discuss'}, status:202});
+    let view;
     for (const end = Date.now() + 40000; Date.now() < end; await delay(50)) {
-      const view = await classic(path);
+      view = await classic(path);
       if (view.run?.status === status) return view;
       assert.notEqual(view.run?.status, status === 'done' ? 'error' : 'done');
     }
-    assert.fail('No provider turn result');
+    assert.fail('No provider turn result: ' + JSON.stringify(view.run));
   }
 
   rows('first', {type:'result', is_error:true, api_error_status:529, result:'API Error: 529 Overloaded'});
