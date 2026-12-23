@@ -585,9 +585,9 @@ fn change(
             return Err("BUSY");
         }
         let body = answers::draft(&mut room, body)?;
-        if let Some(action) = continuation::direct(&s, &room, &body) {
+        if let Some((run, action)) = continuation::direct(&s, &room, &body) {
             let (next, said) = (s.data.clone(), body["text"].as_str().map(str::trim));
-            let run = room["nativeRun"]["id"].as_str().ok_or("STALE_RUN")?;
+            let run = run.as_str().ok_or("STALE_RUN")?;
             return run_action::carry_out(&mut s, c, next, run, &action, said);
         }
         return start_turn(&mut s, c, &body, TurnDraft::Room(room), cmd, mcp);

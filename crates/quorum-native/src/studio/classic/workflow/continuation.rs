@@ -171,10 +171,17 @@ fn steps_on(offers: &Value) -> impl Iterator<Item = &str> {
         .filter(|id| PLAIN.contains(id) || *id == WITH_TESTS)
 }
 
-/// What a plain "go on" does with the latest run. A permission is given with
-/// the button that names it, never with these words.
-pub(super) fn direct(s: &Studio, room: &Value, body: &Value) -> Option<String> {
-    let run = &room["nativeRun"];
+/// The run that a plain "go on" is about, and what it does with it. A
+/// permission is given with the button that names it, never with these words.
+pub(super) fn direct(s: &Studio, room: &Value, body: &Value) -> Option<(Value, String)> {
+    // An answer since then leaves the work open. If it asked something, the
+    // words are the reply to that.
+    let latest = &room["nativeRun"];
+    let run = if answered(room, latest) && latest["awaitingReply"] != true {
+        &room["nativeOpenRun"]
+    } else {
+        latest
+    };
     if agreement(body["text"].as_str()?) != Some(true)
         || !plain(body)
         || room["demo"] == true
@@ -188,7 +195,8 @@ pub(super) fn direct(s: &Studio, room: &Value, body: &Value) -> Option<String> {
     let result = project_run(room, run)["outcome"].take();
     let offers = run_action::offered(s, room, run, &result);
     let first = steps_on(&offers).next()?;
-    (result["cause"] != "permission_full" && permitted(s, room, first)).then(|| first.to_owned())
+    (result["cause"] != "permission_full" && permitted(s, room, first))
+        .then(|| (run["id"].clone(), first.to_owned()))
 }
 
 fn origin(run: &Value) -> &Value {
@@ -211,11 +219,14 @@ pub(super) fn recall<'a>(room: &'a Value, n: &Value) -> Option<&'a Value> {
     {
         return None;
     }
-    let answered = || outcome::verdict(room, latest).is_some_and(|v| v.state == "answered");
     [latest, &room["nativeOpenRun"]]
         .into_iter()
         .find(|run| run_action::open(room, run))
-        .or_else(|| answered().then_some(latest))
+        .or_else(|| answered(room, latest).then_some(latest))
+}
+
+fn answered(room: &Value, n: &Value) -> bool {
+    outcome::verdict(room, n).is_some_and(|v| v.state == "answered")
 }
 
 /// Keep what was asked for in an earlier run, and every answer since then.

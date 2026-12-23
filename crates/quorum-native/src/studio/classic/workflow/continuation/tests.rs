@@ -33,6 +33,8 @@ fn only_a_message_without_anything_else_is_a_plain_go_on() {
         "왜 실패했어?",
         "계속 실패하는 이유가 뭐야",
         "계속해도 돼?",
+        "계속?",
+        "다시 해봐？",
         "계속하지 마",
         "처음부터 다시 해봐",
         "다시 해봐. 로그인은 건드리지 말고",
@@ -84,6 +86,31 @@ async fn going_on_in_words_does_what_the_first_button_does() {
 }
 
 #[tokio::test]
+async fn going_on_in_words_means_the_open_run_also_after_an_answer() {
+    for text in ["계속", "다시 해봐"] {
+        let lab = Lab::with_finding();
+        lab.answer();
+        let run = lab.say(text);
+        assert_eq!(run["batch"], "batch");
+        assert_eq!(run["text"], "합계를 고쳐줘");
+        assert_eq!(run["deciding"], Value::Null);
+        assert_eq!(rows(&run["steps"]).len(), 3);
+        let room = lab.room();
+        assert!(room["nativeOpenRun"].is_null());
+        assert!(rows(&room["history"]).iter().any(|h| h["id"] == "question"));
+        assert_eq!(rows(&room["messages"]).last().unwrap()["retryOf"], "first");
+    }
+
+    // The answer has asked something, and the words are the reply to that.
+    let lab = Lab::with_finding();
+    lab.answer();
+    lab.edit(|room, _| room["nativeRun"]["awaitingReply"] = json!(true));
+    let run = lab.say("계속");
+    assert_eq!(run["deciding"], true);
+    assert_eq!(run["openRecord"]["id"], "first");
+}
+
+#[tokio::test]
 async fn words_never_give_a_permission_but_use_one_that_the_user_gave() {
     let lab = Lab::new();
     let run = lab.say("계속해줘");
@@ -131,7 +158,8 @@ async fn an_option_or_a_pending_plan_leaves_the_message_to_the_coordinator() {
     let body = json!({"text":"계속","mode":"auto","computerUse":false,"attachments":[]});
     let direct = |room: &Value, body: &Value| lab.look(|s| super::direct(s, room, body));
     let room = lab.room();
-    assert_eq!(direct(&room, &body).as_deref(), Some("fix_findings"));
+    let (run, action) = direct(&room, &body).unwrap();
+    assert_eq!((&run, &*action), (&json!("first"), "fix_findings"));
     for (key, value) in [
         ("mode", json!("discuss")),
         ("write", json!(false)),
