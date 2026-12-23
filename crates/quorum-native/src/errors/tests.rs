@@ -231,6 +231,8 @@ fn an_agent_is_told_to_go_another_way_and_not_to_allow_something() {
         assert!(!for_agent(code).contains("허용한 뒤"), "{code}");
     }
     assert_eq!(for_agent("BROWSER_URL"), text("BROWSER_URL"));
+    // The user reads about the open card, the agent about the end of its step.
+    assert!(for_agent("APPROVAL_EXPIRED").contains("답하지 않아"));
 }
 
 #[test]
@@ -245,4 +247,6 @@ fn a_run_that_may_not_edit_asks_for_a_permission() {
     for code in ["EDIT_DISABLED", "PERMISSION_REQUIRED", "RETRY_GRANT"] {
         assert_eq!(of_run(code).0, "permission", "{code}");
     }
+    // The same code answers a retry whose permission was never switched on.
+    assert!(text("RETRY_GRANT").contains("꺼져 있거나"));
 }

@@ -889,6 +889,15 @@ mod tests {
             assert_eq!(detail(text).as_deref(), line, "{text}");
         }
         assert_eq!(detail(&"가".repeat(900)).unwrap().chars().count(), DETAIL);
+        // The names of secrets alone hide nothing.
+        for line in [
+            "Invalid API key · Please run /login",
+            "Failed to authenticate. OAuth token has expired.",
+            "Your access token could not be refreshed. Please sign in again.",
+            "Input token count exceeds the maximum of 1048576.",
+        ] {
+            assert_eq!(detail(line).as_deref(), Some(line));
+        }
     }
 
     #[test]
