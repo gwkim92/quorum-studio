@@ -388,7 +388,7 @@ export function mountNavigation({
     sidebar.renderRooms();
     if (!rooms.length) {
       const first = button('project-toggle', '', openCreate);
-      first.append(...projectIcons(true),node('span',alias || pathBase(workspace),'project-name'));
+      first.append(projectIcons(true)[1], node('span', alias || pathBase(workspace), 'project-name'));
       first.title = workspace;
       first.append(node('span', '＋ 새 세션', 'session-time'));
       $('rooms').prepend(first);
