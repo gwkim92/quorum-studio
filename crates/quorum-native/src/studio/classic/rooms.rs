@@ -486,6 +486,10 @@ fn public_value(v: &Value) -> Value {
         Value::Object(o) => Value::Object(
             o.iter()
                 .filter(|(k, v)| {
+                    // A number only says how many files are not shown.
+                    if *k == "hidden" && v.is_number() {
+                        return true;
+                    }
                     !k.starts_with("native")
                         && !matches!(
                             k.as_str(),
@@ -3008,6 +3012,13 @@ mod tests {
         }
         let projects = Projects::from_args(&root.join("data"), paths.into(), false, None).unwrap();
         (tmp, projects)
+    }
+
+    #[test]
+    fn a_number_of_hidden_files_is_shown_but_nothing_that_is_hidden() {
+        let shown =
+            public_value(&json!({"files":{"count":1,"hidden":2},"row":{"text":"a","hidden":true}}));
+        assert_eq!(shown, json!({"files":{"count":1,"hidden":2}}));
     }
 
     #[test]
