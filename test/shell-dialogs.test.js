@@ -148,6 +148,9 @@ test('사이드바 바닥은 한 줄이다: 에이전트 상태, 켜져 있을 �
   assert.deepEqual(ids, ['sidebar-engines', 'sidebar-remote', 'open-app-settings']);
   assert.match(footer, /id="sidebar-remote"[^>]*hidden/);
   assert.match(css, /\.sidebar-footer \{[^}]*height: 40px;/);
+  // 원격 접속을 켜 두면 세 단추의 글자가 한 줄에 다 들어가지 않는다. 톱니바퀴만으로 알 수 있는 설정의 글자를 접는다.
+  assert.match(footer, /id="open-app-settings"[^>]*title="설정" data-i18n-title="settings\.title"[^>]*>[\s\S]*<span data-i18n="settings\.title">설정<\/span><\/button>/);
+  assert.match(css, /\n#sidebar-remote:not\(\[hidden\]\) \+ #open-app-settings > span \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); \}/, '글자는 화면에서만 숨긴다');
   assert.deepEqual([...footer.matchAll(/data-engine="(\w+)"/g)].map(match => match[1]), ['anti', 'claude', 'codex']);
 });
 

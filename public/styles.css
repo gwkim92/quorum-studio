@@ -536,6 +536,8 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
   white-space: nowrap;
 }
 .sidebar-foot-button:hover { background: var(--sidebar-hover); }
+/* 원격 접속을 켜 두면 세 글자가 한 줄에 다 들어가지 않으므로, 그림만으로 알 수 있는 설정의 글자를 화면에서 접습니다. */
+#sidebar-remote:not([hidden]) + #open-app-settings > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .sidebar-foot-button svg { flex: none; color: var(--sidebar-muted); }
 .sidebar-engines { flex: 1 1 auto; min-width: 0; }
 .sidebar-engines-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
