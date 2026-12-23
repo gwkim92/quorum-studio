@@ -1,3 +1,4 @@
+import {watchPanelPlace} from './sidebar-ui.js';
 import {createStatusIcon, normalizeStatusKind} from './uistacks-ui.js';
 import {renderDiff} from './diff.js';
 import {people,displayText} from './conversation.js';
@@ -51,8 +52,8 @@ function taskRows(room,label) {
 
 export function mountInspector({node,label,getState,current,savePreferences,api,report,connect,inspect,recover,getConnection=()=>'',getProjects=()=>[],renderMedia,clearPreview}) {
   const pane=$('inspector'), toggle=$('toggle-inspector'), scrim=$('close-panels');
-  const mobile=matchMedia('(max-width:880px)');
   const classes=document.body.classList;
+  const over=()=>classes.contains('panel-over');
   const tabs=[...pane.querySelectorAll('[data-studio-tab]')].filter(btn=>{
     btn.hidden=!tabNames.includes(btn.dataset.studioTab);
     return !btn.hidden;
@@ -64,23 +65,23 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     btn.onclick=onclick;
     return btn;
   }
-  const close=button('닫기',()=>setOpen(false),'quiet-button native-inspector-close');
-  pane.querySelector('.studio-tabs').after(close);
+  $('close-inspector').onclick=()=>setOpen(false);
   let tab='tasks', filter='all', selected='', batch, roomId, signature, pending;
-  const visible=()=>mobile.matches ? classes.contains('show-inspector') : !classes.contains('inspector-collapsed');
+  const visible=()=>over() ? classes.contains('show-inspector') : !classes.contains('inspector-collapsed');
   function sync() {
     const show=visible();
     pane.inert=!show;
+    $('main').inert=over() && show;
     toggle.setAttribute('aria-expanded',String(show));
     toggle.classList.toggle('is-active',show);
     toggle.title=show?'작업 패널 닫기':'작업 패널 열기';
-    if (mobile.matches) {
+    if (over()) {
       scrim.hidden=!show && !classes.contains('show-rooms');
-      scrim.setAttribute('aria-label',show?'작업 패널 닫기':'사이드바 닫기');
+      scrim.setAttribute('aria-label',show?'작업 패널 닫기':'세션 목록 닫기');
     }
   }
   function setOpen(show) {
-    if (mobile.matches) {
+    if (over()) {
       if (show && classes.contains('show-rooms')) scrim.click();
       classes.toggle('show-inspector',show);
     } else {
@@ -95,7 +96,6 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     if (!show) {
       code.hide();
       preview.hide();
-      classes.remove('inspector-preview-wide');
       if (tab==='history') clearHistory();
       toggle.focus();
     }
@@ -116,14 +116,9 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     else clearHistory();
   }
   toggle.onclick=()=>visible()?setOpen(false):open(tab);
-  scrim.addEventListener('click',()=>{if (mobile.matches && visible()) setOpen(false);});
-  mobile.addEventListener('change',()=>{
-    classes.remove('show-inspector');
-    if(!classes.contains('show-rooms'))scrim.hidden=true;
-    render();
-  });
+  scrim.addEventListener('click',()=>{if (over() && visible()) setOpen(false);});
   document.addEventListener('keydown',e=>{
-    if(e.key==='Escape' && mobile.matches && visible() && !document.querySelector('dialog[open],:popover-open'))setOpen(false);
+    if(e.key==='Escape' && over() && visible() && !document.querySelector('dialog[open],:popover-open'))setOpen(false);
   });
   for (const [i,btn] of tabs.entries()) {
     const name=btn.dataset.studioTab;
@@ -293,6 +288,7 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
   paths.setAttribute('aria-label','변경 파일 선택');
   paths.onchange=()=>showPatch(Number(paths.value));
   $('history-title').textContent='프로젝트 변경 사항';
+  $('history-title').classList.remove('sr-only');
   $('history-title').parentElement.append(reload);
   $('history').hidden=true;
   history.append(status,paths,viewer,restore);
@@ -365,7 +361,6 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     }
     sync();
     const show=visible();
-    classes.toggle('inspector-preview-wide',show && tab==='preview');
     if(show && tab==='preview')preview.show(room);
     else preview.hide();
     if(show && tab==='code')code.show();
@@ -382,6 +377,11 @@ export function mountInspector({node,label,getState,current,savePreferences,api,
     if(tab==='tasks')showTasks(room,taskRows(room,label));
     if(tab==='team')showTeam(room,connections);
   }
+  watchPanelPlace(()=>{
+    classes.remove('show-inspector');
+    if(!classes.contains('show-rooms'))scrim.hidden=true;
+    render();
+  });
   return {render,open};
 }
 

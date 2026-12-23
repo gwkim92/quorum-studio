@@ -1,9 +1,10 @@
-// 스튜디오 패널 '프리뷰' 탭 컨트롤러: 에이전트 백그라운드 브라우저 캡처 히스토리 + localhost 직접 조작 뷰.
+// 작업 패널의 '미리보기' 탭: 에이전트가 연 브라우저 화면과, 사용자가 직접 여는 개발 서버 화면입니다.
 import { authUrl } from './api-client.js';
 const defaultPorts = [3000, 4001, 5173, 8080];
 const storagePrefix = 'quorum:preview-url:';
 const autoOpenKey = 'quorum:preview-auto-open';
-const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+// 앱의 보안 정책(frame-src)이 허용하는 주소와 같습니다. 다른 주소는 넣어도 빈 화면만 나옵니다.
+const framedHosts = new Set(['localhost', '127.0.0.1']);
 
 const toolVerbs = {
   quorum_browser_open: '이동',
@@ -23,10 +24,10 @@ export function normalizeLocalPreviewUrl(raw) {
     const portNum = Number(candidate.replace(/^:/u, ''));
     if (portNum < 1 || portNum > 65535) return { ok: false, error: '유효한 포트 번호(1~65535)를 입력하세요.' };
     candidate = `http://localhost:${portNum}/`;
-  } else if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/.*)?$/iu.test(candidate)) {
+  } else if (/^(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/.*)?$/iu.test(candidate)) {
     candidate = `http://${candidate}`;
   } else if (!/^https?:\/\//iu.test(candidate)) {
-    return { ok: false, key: 'preview.onlyLocal', error: '보안상 localhost 또는 127.0.0.1 로컬 서버만 미리 볼 수 있습니다.' };
+    return { ok: false, key: 'preview.onlyLocal' };
   }
 
   let parsed;
@@ -35,8 +36,8 @@ export function normalizeLocalPreviewUrl(raw) {
   } catch {
     return { ok: false, error: '유효한 localhost 주소를 입력하세요.' };
   }
-  if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol) || !allowedHosts.has(parsed.hostname.toLowerCase())) {
-    return { ok: false, key: 'preview.onlyLocal', error: '보안상 localhost 또는 127.0.0.1 로컬 서버만 미리 볼 수 있습니다.' };
+  if (parsed.username || parsed.password || parsed.protocol !== 'http:' || !framedHosts.has(parsed.hostname)) {
+    return { ok: false, key: 'preview.onlyLocal' };
   }
   return { ok: true, url: parsed.toString() };
 }
@@ -44,10 +45,9 @@ export function normalizeLocalPreviewUrl(raw) {
 // The live feed can cross reconnects. Keep URLs free of credentials,
 // query parameters and fragments, and never display raw input arguments.
 function liveRoute(value) {
-  if (typeof value !== 'string' || !/^https?:\/\//iu.test(value)) return '';
-  const local = normalizeLocalPreviewUrl(value);
-  if (!local.ok) return '';
-  const url = new URL(local.url);
+  if (typeof value !== 'string' || !URL.canParse(value)) return '';
+  const url = new URL(value);
+  if (url.username || url.password || !/^https?:$/u.test(url.protocol) || !(framedHosts.has(url.hostname) || url.hostname === '[::1]')) return '';
   return url.origin + (url.pathname === '/' ? '' : url.pathname);
 }
 
@@ -196,7 +196,7 @@ export function createPreviewController({ $, node, button, statusText, api, rout
       ext.hidden = false;
     }
     if (reload) reload.disabled = false;
-    statusText($('preview-status'), t('preview.loaded', { url: activeUrl }));
+    statusText($('preview-status'), t('preview.loading', { url: activeUrl }));
     const r = getRoom();
     if (persist && r?.id) saveUrlFor(r.id, activeUrl);
     return true;
@@ -246,18 +246,17 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     const handoff = $('preview-live-handoff');
     const trailList = $('preview-live-trail');
 
-    if (banner) banner.classList.toggle('is-acting', liveState.phase === 'acting');
+    if (banner) {
+      banner.hidden = liveState.phase === 'idle';
+      banner.classList.toggle('is-acting', liveState.phase === 'acting');
+    }
     if (dot) {
       dot.className = 'preview-live-dot' + (liveState.agent ? ` is-${liveState.agent}` : '') + (liveState.phase === 'acting' ? ' is-pulsing' : '');
     }
     if (action) {
-      if (liveState.phase === 'idle') {
-        action.textContent = '에이전트 대기 중';
-      } else {
-        const verb = toolVerbs[liveState.tool] || (liveState.phase === 'closed' ? '완료' : '동작');
-        const target = liveState.detail || liveState.url || '';
-        action.textContent = `${liveState.agentName || liveState.agent || '에이전트'} · ${verb}${target ? ': ' + target : ''}`;
-      }
+      const verb = toolVerbs[liveState.tool] || (liveState.phase === 'closed' ? '완료' : '동작');
+      const target = liveState.detail || liveState.url || '';
+      action.textContent = `${liveState.agentName || liveState.agent || '에이전트'} · ${verb}${target ? ': ' + target : ''}`;
     }
     if (errorsEl) {
       const totalErr = (liveState.consoleErrorCount || 0) + (liveState.networkErrorCount || 0);
@@ -444,6 +443,11 @@ export function createPreviewController({ $, node, button, statusText, api, rout
     event.preventDefault();
     setMode('interactive');
     openUrl($('preview-url-input')?.value || '');
+  });
+
+  // 다른 주소의 화면이라 안에서 무엇이 보이는지 알 수 없습니다(꺼진 서버의 오류 화면도 load를 보냅니다). 그래서 '표시 중'이라고 하지 않습니다.
+  $('preview-iframe')?.addEventListener('load', () => {
+    if (activeUrl) statusText($('preview-status'), t('preview.loaded', { url: activeUrl }));
   });
 
   $('preview-reload-btn')?.addEventListener('click', () => {

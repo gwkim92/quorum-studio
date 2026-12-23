@@ -208,9 +208,8 @@ export function modelText(model, isDemo = false) {
   return source ? model.id + ' · ' + source : model.id;
 }
 
-export function snapInspectorWidth(px, viewportWidth = 1200) {
-  const maxAllowed = Math.max(320, Math.min(860, viewportWidth - 340));
-  const clamped = Math.max(320, Math.min(maxAllowed, px));
-  const step = 320 + Math.round((clamped - 320) / 12) * 12;
-  return Math.max(320, Math.min(860, step));
+// 끌어서 정한 패널 너비를 styles.css가 아는 값(368~860px, 12px 간격)으로 맞춥니다. room은 대화를 560px 남기고 패널이 쓸 수 있는 폭입니다.
+export function snapInspectorWidth(px, room = 860) {
+  const steps = Math.floor((Math.min(px, room) - 368 + 6) / 12);
+  return 368 + 12 * Math.max(0, Math.min(41, steps));
 }

@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" type="module"></script>
 </head>
-<body>
+<body class="inspector-collapsed">
   <div class="layout" id="app-layout">
     <aside class="sidebar" id="room-sidebar" aria-label="프로젝트와 세션">
       <div class="sidebar-top">
@@ -78,7 +78,7 @@
       </div>
     </aside>
 
-    <main class="workspace" aria-labelledby="room-title">
+    <main class="workspace" id="main" aria-labelledby="room-title">
       <!-- 상단 고정 영역(H1): 첫 줄은 방 제목·브랜치·폴더(마지막 두 단계)와 진행자·도구, 둘째 줄은 에이전트별 모델과 컨텍스트입니다.
            상단 바 폭이 좁으면(컨테이너 쿼리) 폴더는 제목 아래로, 진행자는 에이전트 줄 끝으로 내려갑니다.
            620px 이하에서는 에이전트 줄(#telemetry-bar)을 app.js placeTelemetry()가 '더 보기' 목록 맨 앞으로 옮깁니다(4차 B). -->
@@ -280,7 +280,7 @@
               <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용">
                 <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
                 <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 붙여넣거나 끌어다 놓아도 됩니다. 파일당 최대 6MB, 총 4개까지 첨부할 수 있습니다.">이미지·문서 첨부</button>
-                <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden>음성으로 입력</button>
+                <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="6" y="1.75" width="4" height="7.5" rx="2"/><path d="M3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.5"/></svg><span>음성으로 입력</span></button>
                 <button type="button" id="show-commands" class="mention-chip" aria-controls="mention-popover" data-i18n="composer.commands">명령 목록</button>
                 <label class="computer-option" id="target-readonly-label" hidden><span data-i18n="composer.readOnly">읽기 전용</span><input id="target-readonly" type="checkbox" role="switch"></label>
                 <label class="computer-option" id="computer-use-label" hidden><span id="computer-use-text">컴퓨터 사용</span><input id="computer-use" type="checkbox" role="switch" aria-describedby="composer-hint"></label>
@@ -346,43 +346,52 @@
     </main>
 
     <aside id="inspector" class="inspector" aria-label="작업 패널">
-      <div id="inspector-resizer" class="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="작업 패널 너비 조절" title="드래그하여 너비 조절 · 더블클릭으로 기본 크기 복원" data-i18n-title="preview.resizerTitle" tabindex="0"></div>
-      <div class="studio-tabs" role="tablist" aria-label="작업 패널 탭">
-        <button type="button" role="tab" class="studio-tab is-active" data-studio-tab="tasks" aria-selected="true"><span data-i18n="tab.tasks">작업</span> <span class="tab-count" id="task-count">0</span></button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="history" aria-selected="false"><span data-i18n="tab.diff">Diff</span> <span class="tab-count" id="history-count" hidden>0</span></button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="code" aria-selected="false"><span data-i18n="tab.code">코드</span> <span class="tab-count" id="code-daemon-count" hidden>0</span></button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="preview" aria-selected="false" data-i18n="tab.preview">프리뷰</button>
-        <button type="button" role="tab" class="studio-tab" data-studio-tab="team" aria-selected="false"><span data-i18n="tab.team">팀</span> <span class="tab-count" id="team-count" hidden></span></button>
+      <div id="inspector-resizer" class="inspector-resizer" role="separator" aria-orientation="vertical" aria-valuemin="360" aria-valuemax="860" aria-valuenow="400" aria-label="작업 패널 너비 조절" title="드래그하여 너비 조절 · 더블클릭으로 기본 크기 복원" data-i18n-title="preview.resizerTitle" tabindex="0"></div>
+      <div class="studio-head">
+        <div class="studio-tabs" role="tablist" aria-label="작업 패널 탭">
+          <button type="button" role="tab" id="studio-tab-tasks" class="studio-tab is-active" data-studio-tab="tasks" aria-controls="studio-pane-tasks" aria-selected="true"><span data-i18n="tab.tasks">작업</span> <span class="tab-count" id="task-count">0</span></button>
+          <button type="button" role="tab" id="studio-tab-history" class="studio-tab" data-studio-tab="history" aria-controls="studio-pane-history" aria-selected="false" tabindex="-1"><span data-i18n="tab.history">실행 기록</span> <span class="tab-count" id="history-count" hidden>0</span></button>
+          <button type="button" role="tab" id="studio-tab-code" class="studio-tab" data-studio-tab="code" aria-controls="studio-pane-code" aria-selected="false" tabindex="-1"><span data-i18n="tab.code">코드</span> <span class="tab-count" id="code-daemon-count" hidden>0</span></button>
+          <button type="button" role="tab" id="studio-tab-preview" class="studio-tab" data-studio-tab="preview" aria-controls="studio-pane-preview" aria-selected="false" tabindex="-1" data-i18n="tab.preview">미리보기</button>
+          <button type="button" role="tab" id="studio-tab-team" class="studio-tab" data-studio-tab="team" aria-controls="studio-pane-team" aria-selected="false" tabindex="-1"><span data-i18n="tab.team">팀</span> <span class="tab-count" id="team-count" hidden></span></button>
+        </div>
+        <button type="button" class="icon-button" id="close-inspector" aria-label="작업 패널 닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
 
-      <div class="studio-pane" id="studio-pane-team" hidden>
+      <div class="studio-pane" id="studio-pane-team" role="tabpanel" aria-labelledby="studio-tab-team" hidden>
         <section class="members-section" aria-labelledby="members-title">
-          <header class="section-header"><h2 id="members-title">에이전트 로스터</h2><span class="count">3</span></header>
+          <header class="section-header"><h2 id="members-title">참여 에이전트</h2><span class="count">3</span></header>
           <ul id="members" class="member-list"></ul>
         </section>
         <section class="mcp-allowed-section" id="mcp-allowed-section" aria-labelledby="mcp-allowed-title" hidden>
           <header class="section-header"><h2 id="mcp-allowed-title">계속 허용한 도구</h2><span class="count" id="mcp-allowed-count">0</span></header>
-          <p class="field-hint">이 방에서는 묻지 않고 실행합니다. 앱을 다시 시작하면 목록이 사라집니다.</p>
+          <p class="field-hint">이 세션에서는 묻지 않고 실행합니다. 앱을 다시 시작하면 목록이 사라집니다.</p>
           <ul id="mcp-allowed-list" class="mcp-allowed-list"></ul>
           <p class="form-error" id="mcp-allowed-error" role="alert"></p>
         </section>
         <section class="studio-room-meta" id="studio-room-meta">
-          <header class="section-header"><h2>워크스페이스 규칙 · 권한</h2><button type="button" class="quiet-button" id="open-settings-inline" hidden>편집</button></header>
-          <label class="checkbox-field team-shell-toggle" id="team-shell-wrap" hidden><input id="team-allow-shell" type="checkbox"> 작업 시 클로 테스트 명령 실행 허용</label>
-          <label class="checkbox-field team-full-access-toggle" id="team-full-access-wrap" hidden><input id="team-full-access" type="checkbox"> 전체 권한 모드 (Git·네트워크·쉘·도구 자동 승인, 외부 사이트 열기는 묻기)</label>
+          <header class="section-header"><h2>규칙과 권한</h2><button type="button" class="quiet-button" id="open-settings-inline" hidden>세션 설정</button></header>
+          <div class="setting" id="team-shell-wrap" hidden>
+            <label class="checkbox-field"><input id="team-allow-shell" type="checkbox" aria-describedby="team-allow-shell-hint"><span>테스트·빌드 실행</span></label>
+            <p class="field-hint" id="team-allow-shell-hint">이 프로젝트의 테스트와 빌드 명령을 묻지 않고 실행합니다.</p>
+          </div>
+          <div class="setting" id="team-full-access-wrap" hidden>
+            <label class="checkbox-field"><input id="team-full-access" type="checkbox" aria-describedby="team-full-access-hint"><span>전체 권한</span></label>
+            <p class="field-hint" id="team-full-access-hint">프로젝트 밖의 파일, 네트워크와 셸까지 묻지 않고 씁니다.</p>
+          </div>
           <label class="team-gh-account" id="team-gh-account-wrap" hidden>
-            <span>GitHub (gh)</span>
-            <select id="team-gh-account" aria-label="GitHub (gh) 계정">
+            <span>GitHub 계정</span>
+            <select id="team-gh-account">
               <option value="">기본 계정</option>
             </select>
           </label>
           <div class="request-text">
-            <p id="studio-notes-preview" class="field-hint studio-notes-preview is-clamped">프로젝트 규칙이 아직 없습니다.</p>
+            <p id="studio-notes-preview" class="field-hint studio-notes-preview is-clamped"></p>
             <button type="button" class="text-toggle" id="studio-notes-toggle" aria-controls="studio-notes-preview" aria-expanded="false" hidden>더 보기</button>
           </div>
         </section>
         <section class="studio-workspace-summary" id="studio-workspace-summary" aria-labelledby="studio-summary-title" hidden>
-          <header class="section-header"><h2 id="studio-summary-title">워크스페이스 정보</h2></header>
+          <header class="section-header"><h2 id="studio-summary-title">세션 정보</h2></header>
           <dl id="studio-workspace-fields" class="studio-workspace-fields"></dl>
         </section>
         <datalist id="model-presets">
@@ -395,7 +404,7 @@
         </datalist>
       </div>
 
-      <div class="studio-pane" id="studio-pane-tasks">
+      <div class="studio-pane" id="studio-pane-tasks" role="tabpanel" aria-labelledby="studio-tab-tasks">
         <div id="tasks-list-view" class="tasks-list-view">
           <div class="task-filters" id="task-filters" role="group" aria-label="작업 상태 필터">
             <button type="button" class="filter-pill is-active" data-task-filter="all">전체</button>
@@ -405,7 +414,7 @@
           </div>
           <div id="execution-progress" class="execution-progress" hidden>
             <div><span id="execution-stage"></span><span id="execution-count"></span></div>
-            <progress id="execution-bar" aria-label="하위 작업 진행률" hidden></progress>
+            <progress id="execution-bar" aria-label="작업 진행률" hidden></progress>
           </div>
           <ul id="tasks" class="task-list"></ul>
           <p id="tasks-empty" class="task-empty">작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.</p>
@@ -425,7 +434,7 @@
             <p id="split-task-model" class="field-hint session-model"></p>
             <p id="split-task-context" class="field-hint session-context" hidden></p>
           </div>
-          <div id="split-task-messages" class="split-task-messages" aria-label="스플릿 작업 대화"></div>
+          <div id="split-task-messages" class="split-task-messages" aria-label="작업 대화"></div>
           <div class="task-recovery split-task-recovery" id="split-task-recovery" hidden>
             <p>원래 지시로 남은 작업을 이어서 진행합니다.</p>
             <div class="task-recovery-actions">
@@ -435,7 +444,7 @@
           </div>
           <form id="split-task-form" class="split-task-form">
             <div id="split-task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
-            <label for="split-task-draft" class="sr-only">스플릿 후속 지시</label>
+            <label for="split-task-draft" class="sr-only">이 작업에 이어서 지시</label>
             <textarea id="split-task-draft" rows="1" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
             <p class="form-error" id="split-task-error" role="alert"></p>
             <div class="split-task-actions">
@@ -452,16 +461,16 @@
         </div>
       </div>
 
-      <div class="studio-pane" id="studio-pane-history" hidden>
+      <div class="studio-pane" id="studio-pane-history" role="tabpanel" aria-labelledby="studio-tab-history" hidden>
         <section class="history-section" aria-labelledby="history-title" id="history-section">
-          <header class="section-header"><h2 id="history-title">최근 실행</h2></header>
+          <header class="section-header"><h2 id="history-title" class="sr-only">실행 기록</h2></header>
           <ul id="history" class="history-list"></ul>
-          <p id="history-empty" class="task-empty">저장된 작업·계획 실행 기록이 아직 없습니다.</p>
+          <p id="history-empty" class="task-empty">아직 실행 기록이 없습니다. 요청을 보내면 결과와 변경 내용이 여기에 남습니다.</p>
         </section>
         <section class="studio-run-detail" id="studio-run-detail" hidden>
           <div class="studio-run-detail-head">
             <button type="button" class="quiet-button has-icon" id="studio-run-back"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 8H3.5M7.5 4 3.5 8l4 4"/></svg><span>목록</span></button>
-            <h3 id="studio-run-title">실행 상세</h3>
+            <h3 id="studio-run-title">실행</h3>
             <button type="button" class="quiet-button has-icon" id="studio-run-popout"><span>상세 창</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75V6.5M13.25 2.75 7.75 8.25M7 3.5H4.25A1.5 1.5 0 0 0 2.75 5v6.75a1.5 1.5 0 0 0 1.5 1.5H11a1.5 1.5 0 0 0 1.5-1.5V9"/></svg></button>
           </div>
           <p id="studio-run-meta" class="field-hint"></p>
@@ -480,7 +489,7 @@
         </section>
       </div>
 
-      <div class="studio-pane code-pane" id="studio-pane-code" hidden>
+      <div class="studio-pane code-pane" id="studio-pane-code" role="tabpanel" aria-labelledby="studio-tab-code" hidden>
         <section class="code-diag-section">
           <div class="code-toolbar">
             <button type="button" class="secondary" id="code-diag-btn">진단 실행</button>
@@ -529,33 +538,33 @@
           </details>
         </section>
         <section id="code-daemons-section" class="code-daemons-section" hidden>
-          <header class="section-header"><h2>실행 중 백그라운드 서버</h2></header>
+          <header class="section-header"><h2>켜져 있는 서버</h2></header>
           <ul id="code-daemons-list" class="code-daemons-list"></ul>
         </section>
         <section id="code-artifacts-section" class="code-artifacts-section" hidden>
-          <header class="section-header"><h2>아티팩트 · 리포트</h2></header>
+          <header class="section-header"><h2>결과물</h2></header>
           <ul id="code-artifacts-list" class="code-artifacts-list"></ul>
         </section>
       </div>
 
-      <div class="studio-pane preview-pane" id="studio-pane-preview" hidden>
+      <div class="studio-pane preview-pane" id="studio-pane-preview" role="tabpanel" aria-labelledby="studio-tab-preview" hidden>
         <div class="preview-mode-row">
-          <div id="preview-mode-group" class="preview-mode-seg" role="group" aria-label="프리뷰 보기 방식">
-            <button type="button" class="preview-mode-btn" data-preview-mode="live" aria-pressed="false" data-i18n="preview.modeLive">에이전트 라이브</button>
+          <div id="preview-mode-group" class="segmented" role="group" aria-label="미리보기 방식">
+            <button type="button" class="preview-mode-btn" data-preview-mode="live" aria-pressed="false" data-i18n="preview.modeLive">에이전트 화면</button>
             <button type="button" class="preview-mode-btn is-active" data-preview-mode="interactive" aria-pressed="true" data-i18n="preview.modeInteractive">직접 조작</button>
           </div>
-          <button type="button" id="preview-auto-open" class="quiet-button preview-auto-btn is-active" aria-pressed="true" data-i18n="preview.autoOpen">자동 열기</button>
+          <button type="button" id="preview-auto-open" class="quiet-button preview-auto-btn" aria-pressed="false" title="에이전트가 브라우저를 쓰거나 개발 서버를 켜면 이 탭을 엽니다" data-i18n="preview.autoOpen" data-i18n-title="preview.autoOpenTitle">자동 열기</button>
         </div>
 
         <div id="preview-live-view" class="preview-live-view" hidden>
-          <div id="preview-live-banner" class="preview-live-banner">
+          <div id="preview-live-banner" class="preview-live-banner" hidden>
             <span id="preview-live-dot" class="preview-live-dot" aria-hidden="true"></span>
-            <span id="preview-live-action" class="preview-live-action">에이전트 대기 중</span>
+            <span id="preview-live-action" class="preview-live-action"></span>
             <span id="preview-live-errors" class="preview-live-errors" hidden></span>
             <button type="button" id="preview-live-handoff" class="quiet-button" hidden data-i18n="preview.liveHandoff">직접 열기</button>
           </div>
           <div class="preview-canvas-shell">
-            <p id="preview-live-empty" class="task-empty" data-i18n="preview.liveEmpty">에이전트가 브라우저 도구로 웹 화면을 열거나 조작하면 실시간으로 이곳에 표시됩니다.</p>
+            <p id="preview-live-empty" class="task-empty" data-i18n="preview.liveEmpty">에이전트가 브라우저로 화면을 열면 여기에 바로 보입니다.</p>
             <canvas id="preview-live-canvas" class="preview-live-canvas" aria-label="에이전트 실시간 브라우저 화면" hidden></canvas>
           </div>
           <ul id="preview-live-trail" class="preview-live-trail" aria-label="최근 브라우저 동작" hidden></ul>
@@ -563,15 +572,15 @@
 
         <div id="preview-interactive-view" class="preview-interactive-view">
           <form id="preview-url-form" class="preview-bar">
-            <label for="preview-url-input" class="sr-only">로컬 프리뷰 URL</label>
-            <input id="preview-url-input" type="text" spellcheck="false" placeholder="localhost:4001 또는 포트 번호 (예: 3000)" data-i18n-placeholder="preview.urlPlaceholder">
+            <label for="preview-url-input" class="sr-only">미리 볼 주소</label>
+            <input id="preview-url-input" type="text" spellcheck="false" placeholder="예: localhost:3000 또는 3000" data-i18n-placeholder="preview.urlPlaceholder">
             <button type="submit" class="secondary" data-i18n="preview.go">열기</button>
             <button type="button" class="quiet-button" id="preview-reload-btn" disabled data-i18n="preview.reload">새로고침</button>
             <a id="preview-external-link" class="quiet-button preview-ext-link" href="http://localhost/" target="_blank" rel="noreferrer" hidden data-i18n="preview.external">새 창</a>
           </form>
           <div class="preview-controls">
-            <div id="preview-port-chips" class="preview-port-chips" role="group" aria-label="로컬 포트 빠른 선택"></div>
-            <div id="preview-viewport-group" class="preview-viewport-seg" role="group" aria-label="화면 크기 전환">
+            <div id="preview-port-chips" class="preview-port-chips" role="group" aria-label="자주 쓰는 포트"></div>
+            <div id="preview-viewport-group" class="segmented" role="group" aria-label="화면 크기">
               <button type="button" class="preview-vp-btn is-active" data-viewport="desktop" aria-pressed="true" data-i18n="preview.desktop">데스크톱</button>
               <button type="button" class="preview-vp-btn" data-viewport="mobile" aria-pressed="false" data-i18n="preview.mobile">모바일 390px</button>
             </div>
@@ -579,15 +588,15 @@
           <p id="preview-error" class="form-error preview-error" role="alert"></p>
           <p id="preview-status" class="field-hint preview-status" role="status"></p>
           <div id="preview-stage" class="preview-stage">
-            <p id="preview-empty" class="task-empty" data-i18n="preview.empty">localhost 개발 서버 주소나 포트를 입력하면 채팅과 나란히 실시간 화면을 볼 수 있습니다.</p>
+            <p id="preview-empty" class="task-empty" data-i18n="preview.empty">개발 서버의 주소나 포트 번호를 입력하면 대화 옆에서 화면을 볼 수 있습니다.</p>
             <div class="preview-frame-shell">
-              <iframe id="preview-iframe" class="preview-iframe" title="로컬 개발 서버 라이브 프리뷰" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" hidden></iframe>
+              <iframe id="preview-iframe" class="preview-iframe" title="개발 서버 미리보기" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" hidden></iframe>
             </div>
           </div>
         </div>
       </div>
     </aside>
-    <button type="button" class="scrim" id="close-panels" aria-label="사이드바 닫기" hidden></button>
+    <button type="button" class="scrim" id="close-panels" aria-label="닫기" hidden></button>
   </div>
 
   <dialog id="create-dialog" aria-labelledby="create-title">

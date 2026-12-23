@@ -174,8 +174,10 @@ export function mountNavigation({
     $('project-rename-dialog').close();
   };
   $('collapse-sidebar').onclick = () => {
-    classes.add('sidebar-collapsed');
-    save({sidebarCollapsed:true});
+    if (!narrow.matches) {
+      classes.add('sidebar-collapsed');
+      save({sidebarCollapsed:true});
+    }
     panel(false);
     $('toggle-rooms').focus();
   };

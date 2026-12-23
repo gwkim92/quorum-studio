@@ -96,6 +96,50 @@ export function createSettingsHub(dialog, openModal) {
   return { show };
 }
 
+// 대화를 560px 남기고 작업 패널이 쓸 수 있는 폭입니다. 숫자는 styles.css의 .layout과 같습니다.
+export const panelRoom = (windowWidth, sidebarOpen) => windowWidth - (sidebarOpen ? 248 : 0) - 560;
+
+// 패널을 대화 옆에 놓을 자리(360px)가 없으면 body에 panel-over를 적습니다. 화면 규칙과 스크립트는 모두 이 클래스만 봅니다.
+export function watchPanelPlace(onChange) {
+  const { classList } = document.body;
+  const place = () => {
+    const over = panelRoom(window.innerWidth, !classList.contains('sidebar-collapsed')) < 360;
+    if (over === classList.contains('panel-over')) return;
+    classList.toggle('panel-over', over);
+    onChange(over);
+  };
+  window.addEventListener('resize', place);
+  new MutationObserver(place).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  place();
+}
+
+// 좁은 창에서 대화 위로 나오는 서랍(세션 목록, 작업 패널)입니다. 열려 있는 동안 나머지를 inert로 두어 Tab이 가려진 단추로 가지 않습니다.
+// 가림막(#close-panels)은 누를 수 있어야 하므로 inert 밖에 있습니다. returnFocus(opener)는 닫은 뒤 초점을 돌려줍니다.
+export function createDrawers({ $, returnFocus, onChange }) {
+  const drawers = {
+    rooms: { part: $('room-sidebar'), close: '세션 목록 닫기', start: () => $('rooms').querySelector('[aria-current="page"]') || $('open-create') },
+    inspector: { part: $('inspector'), close: '작업 패널 닫기', start: () => $('inspector').querySelector('[role="tab"][aria-selected="true"]') },
+  };
+  const cover = $('close-panels');
+  let current = '', opener = null;
+  function show(name) {
+    if (name === current) return;
+    if (!current) opener = document.activeElement;
+    current = name;
+    for (const [key, { part }] of Object.entries(drawers)) {
+      document.body.classList.toggle('show-' + key, key === name);
+      part.inert = Boolean(name) && key !== name;
+    }
+    $('main').inert = Boolean(name);
+    cover.hidden = !name;
+    if (name) cover.setAttribute('aria-label', drawers[name].close);
+    onChange();
+    if (name) drawers[name].start()?.focus();
+    else returnFocus(opener);
+  }
+  return { open: show, close: () => show(''), current: () => current };
+}
+
 export const defaultSessionName = '새 세션';
 
 // 세션 이름은 첫 요청의 첫 줄에서 따옵니다. 서버는 48자(UTF-16)까지 받습니다.

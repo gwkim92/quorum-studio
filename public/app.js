@@ -39,13 +39,13 @@ import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
-import { createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand, moveFocus, sessionName } from './sidebar-ui.js';
+import { createDrawers, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand, moveFocus, panelRoom, sessionName, watchPanelPlace } from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
   elapsedLabel, relativeAge as formatRelativeAge,
-  runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
+  runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth,
   taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
 import {
@@ -225,13 +225,8 @@ try {
     document.body.classList.add('sidebar-collapsed');
   }
 } catch {}
-try {
-  if (localStorage.getItem(inspectorKey) !== '1') {
-    document.body.classList.add('inspector-collapsed');
-  }
-} catch {
-  document.body.classList.add('inspector-collapsed');
-}
+// 작업 패널은 닫힌 채로 시작해(index.html) 화면이 뜰 때 잠깐 보였다 사라지지 않습니다.
+try { document.body.classList.toggle('inspector-collapsed', localStorage.getItem(inspectorKey) !== '1'); } catch {}
 
 function keepDraft(id, text) {
   drafts.set(id, text);
@@ -312,7 +307,7 @@ function openModal(dialog) {
 // 그것도 화면에 없으면 입력창으로 보냅니다. 초점이 문서 맨 앞으로 떨어지면 처음부터 다시 옮겨 와야 합니다.
 function returnFocus(opener) {
   const held = document.activeElement;
-  if (held !== document.body && held.getClientRects().length) return;
+  if (held !== document.body && held.checkVisibility({ checkVisibilityCSS: true })) return;
   if (opener?.getClientRects().length) return opener.focus();
   const list = opener?.closest('[popover]');
   const trigger = list && document.querySelector(`[popovertarget="${list.id}"]`);
@@ -320,6 +315,13 @@ function returnFocus(opener) {
   else if (!touchScreen.matches) focusDraft();
 }
 const settingsHub = createSettingsHub($('app-settings'), openModal);
+const drawers = createDrawers({
+  $, returnFocus,
+  onChange() {
+    $('toggle-rooms').setAttribute('aria-expanded', String(drawers.current() === 'rooms'));
+    syncInspectorToggle();
+  },
+});
 
 function button(klass, text, action) {
   const item = node('button', klass, text);
@@ -776,26 +778,27 @@ function renderEngineStrip() {
   if (!room) renderWelcomeAgents();
 }
 
+// 창이 좁으면(panel-over) 패널은 대화 위의 서랍이고, 넓으면 대화 옆에 놓여 마지막 상태를 기억합니다.
+const panelOver = () => document.body.classList.contains('panel-over');
+const inspectorOpen = () => (panelOver() ? drawers.current() === 'inspector' : !document.body.classList.contains('inspector-collapsed'));
+
 function syncInspectorToggle() {
   const btn = $('toggle-inspector');
-  if (!btn) return;
-  const open = window.innerWidth > 880
-    ? !document.body.classList.contains('inspector-collapsed')
-    : document.body.classList.contains('show-inspector');
+  const open = inspectorOpen();
   btn.setAttribute('aria-expanded', String(open));
   btn.classList.toggle('is-active', open);
   btn.title = open ? '작업 패널 닫기' : '작업 패널 열기';
 }
 
 function setInspectorOpen(open) {
-  if (window.innerWidth > 880) {
-    document.body.classList.toggle('inspector-collapsed', !open);
-    try { localStorage.setItem(inspectorKey, open ? '1' : '0'); } catch {}
-    syncInspectorToggle();
+  if (panelOver()) {
+    if (open) drawers.open('inspector');
+    else drawers.close();
     return;
   }
-  const showing = document.body.classList.contains('show-inspector');
-  if (Boolean(open) !== showing) togglePanel(open ? 'inspector' : null);
+  document.body.classList.toggle('inspector-collapsed', !open);
+  try { localStorage.setItem(inspectorKey, open ? '1' : '0'); } catch {}
+  syncInspectorToggle();
 }
 
 function openTeamTab() {
@@ -804,27 +807,27 @@ function openTeamTab() {
 }
 
 function togglePanel(panel) {
-  const show = panel && !document.body.classList.contains('show-' + panel);
-  document.body.classList.toggle('show-rooms', show && panel === 'rooms');
-  document.body.classList.toggle('show-inspector', show && panel === 'inspector');
-  $('toggle-rooms').setAttribute('aria-expanded', String(Boolean(show && panel === 'rooms')));
-  $('close-panels').hidden = !show;
-  syncInspectorToggle();
+  if (panel && drawers.current() !== panel) drawers.open(panel);
+  else drawers.close();
 }
+
+const studioTabs = [...document.querySelectorAll('.studio-tab')];
 
 function setStudioTab(tab) {
   studioTab = tab;
-  for (const btn of document.querySelectorAll('.studio-tab')) {
+  const onTab = studioTabs.includes(document.activeElement);
+  for (const btn of studioTabs) {
     const active = btn.dataset.studioTab === tab;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
+    btn.tabIndex = active ? 0 : -1;
+    if (active && onTab) btn.focus();
   }
   $('studio-pane-team').hidden = tab !== 'team';
   $('studio-pane-tasks').hidden = tab !== 'tasks';
   $('studio-pane-history').hidden = tab !== 'history';
   $('studio-pane-code').hidden = tab !== 'code';
   if ($('studio-pane-preview')) $('studio-pane-preview').hidden = tab !== 'preview';
-  document.body.classList.toggle('inspector-preview-wide', tab === 'preview');
   if (tab === 'team') ensureClaudeModels();
   codeUi?.sync(tab);
   previewUi?.sync(tab);
@@ -2275,7 +2278,7 @@ function renderMembers() {
 
   // 규칙 본문은 4줄까지만 보이고 '더 보기'로 펼칩니다(실행 요청 글과 같은 방식).
   setRequestText($('studio-notes-preview'), $('studio-notes-toggle'),
-    room?.demo ? '데모 방에서는 규칙 편집을 지원하지 않습니다.' : room?.notes || '프로젝트 규칙이 아직 없습니다.');
+    room?.demo ? '체험 세션의 규칙은 고칠 수 없습니다.' : room?.notes || '정한 규칙이 없습니다. 세션 설정에 적으면 모든 요청에 함께 전달합니다.');
   const inlineSettingsBtn = $('open-settings-inline');
   if (inlineSettingsBtn) inlineSettingsBtn.hidden = !room || room.demo;
 
@@ -2286,10 +2289,9 @@ function renderMembers() {
     if (room) {
       const coordName = people[room.coordinator]?.name || '코덱';
       const rows = [
-        ['기본 진행자', coordName],
-        ['방 유형', room.demo ? '체험 데모' : room.workspace ? shortPath(room.workspace) : '폴더 미지정', room.workspace || ''],
+        ['진행자', coordName],
+        ['프로젝트 폴더', room.demo ? '체험 세션' : room.workspace ? shortPath(room.workspace) : '연결 안 됨', room.workspace || ''],
         ...(gitInfo?.isGit && gitInfo.branch ? [['Git 브랜치', gitInfo.branch]] : []),
-        ['활성 참여자', enabled.map(id => people[id].name).join(' · ')],
       ];
       if (!room.demo && roomMemory && memoryRoomId === room.id) {
         const memParts = [];
@@ -2303,17 +2305,14 @@ function renderMembers() {
           rows.push(['메모리 · 스킬', memParts.join(' · ') || '일반 대화 유지']);
         }
       }
-      if (!room.demo) {
-        const repShort = modelReputation.length
-          ? modelReputation.slice(0, 3).map(m => `${m.modelId} ×${Number(m.weight ?? 1).toFixed(2)}`).join(' · ')
-          : '기록 없음';
-        const repFull = modelReputation.length
-          ? modelReputation.map(m => `${m.modelId}: ×${Number(m.weight ?? 1).toFixed(2)} (점수 ${m.score ?? 0}, 검증 ${m.events?.verifyPass || 0}/${m.events?.verifyFail || 0})`).join('\n')
-          : '';
-        rows.push(['모델 평판', repShort, repFull]);
-        const chainLen = Array.isArray(room.decisionChain) ? room.decisionChain.length : 0;
-        rows.push(['의사결정 원장', `${chainLen}건`]);
-      }
+      // 기록이 생긴 뒤에만 보여 줍니다. 빈 기록 창을 여는 단추는 두지 않습니다.
+      const decisions = Array.isArray(room.decisionChain) ? room.decisionChain.length : 0;
+      if (!room.demo && modelReputation.length) rows.push([
+        '모델별 결과',
+        modelReputation.slice(0, 3).map(m => `${m.modelId} ×${Number(m.weight ?? 1).toFixed(2)}`).join(' · '),
+        modelReputation.map(m => `${m.modelId}: ×${Number(m.weight ?? 1).toFixed(2)} (점수 ${m.score ?? 0}, 테스트 통과 ${m.events?.verifyPass || 0} · 실패 ${m.events?.verifyFail || 0})`).join('\n'),
+      ]);
+      if (!room.demo && decisions) rows.push(['결정 기록', `${decisions}건`]);
       fieldsEl.replaceChildren(...rows.map(([term, value, full]) => {
         const row = node('div');
         const dd = node('dd', '', value);
@@ -2330,12 +2329,8 @@ function renderMembers() {
             dd.append(' ', sBtn);
           }
         }
-        if (term === '모델 평판' && !room.demo) {
-          dd.append(' ', button('quiet-button', '상세 · 초기화', () => quorumUi.openReputationDialog()));
-        }
-        if (term === '의사결정 원장' && !room.demo) {
-          dd.append(' ', button('quiet-button', '원장 보기', () => quorumUi.openDecisionLedger(room)));
-        }
+        const open = { '모델별 결과': () => quorumUi.openReputationDialog(), '결정 기록': () => quorumUi.openDecisionLedger(room) }[term];
+        if (open) dd.append(' ', Object.assign(button('quiet-button', '보기', open), { ariaLabel: term + ' 보기' }));
         row.append(node('dt', '', term), dd);
         return row;
       }));
@@ -2551,6 +2546,7 @@ function renderTasks() {
     }
   }
 
+  $('task-filters').hidden = !filterCounts.all;
   for (const pill of document.querySelectorAll('#task-filters .filter-pill')) {
     const key = pill.dataset.taskFilter;
     pill.classList.toggle('is-active', key === taskFilter);
@@ -6049,9 +6045,7 @@ const codeUi = createCodeController({
     if (composerTaskId) selectTarget('');
     draft.value = text;
     fitDraft(draft);
-    if (window.innerWidth <= 880 && document.body.classList.contains('show-inspector')) {
-      togglePanel(null);
-    }
+    drawers.close();
     draft.focus();
     if (running()) renderComposer();
   },
@@ -6065,11 +6059,13 @@ const previewUi = createPreviewController({
   onAutoOpen(mode) {
     if (mode === 'live' || mode === 'interactive') previewUi?.setMode(mode);
     setStudioTab('preview');
-    setInspectorOpen(true);
+    // 사용자가 누르지 않았는데 패널이 쓰던 글을 덮거나 초점을 가져가면 안 됩니다. 옆에 놓일 때만 엽니다.
+    if (!panelOver()) setInspectorOpen(true);
   },
 });
 
-const snapInspectorWidth = px => calcSnapInspectorWidth(px, window.innerWidth);
+// 창이 좁으면 화면 규칙이 너비를 줄여 보일 뿐, 저장한 너비는 그대로 둡니다. 끌 때만 지금 창에 맞춥니다.
+const dragWidth = px => snapInspectorWidth(px, panelRoom(window.innerWidth, !document.body.classList.contains('sidebar-collapsed')));
 
 function applyInspectorWidth(px, persist = true) {
   if (!px) {
@@ -6078,6 +6074,7 @@ function applyInspectorWidth(px, persist = true) {
     return;
   }
   const snapped = snapInspectorWidth(px);
+  $('inspector-resizer').setAttribute('aria-valuenow', String(snapped));
   document.body.dataset.inspectorW = String(snapped);
   if (persist) try { localStorage.setItem(inspectorWidthKey, String(snapped)); } catch {}
 }
@@ -6091,7 +6088,7 @@ const inspectorResizer = $('inspector-resizer');
 if (inspectorResizer) {
   let dragging = false;
   inspectorResizer.addEventListener('pointerdown', event => {
-    if (window.innerWidth <= 880 || event.button !== 0) return;
+    if (event.button !== 0) return;
     dragging = true;
     document.body.classList.add('is-resizing-inspector');
     inspectorResizer.setPointerCapture?.(event.pointerId);
@@ -6099,7 +6096,7 @@ if (inspectorResizer) {
   });
   inspectorResizer.addEventListener('pointermove', event => {
     if (!dragging) return;
-    applyInspectorWidth(window.innerWidth - event.clientX, false);
+    applyInspectorWidth(dragWidth(window.innerWidth - event.clientX), false);
   });
   const finishDrag = event => {
     if (!dragging) return;
@@ -6113,13 +6110,13 @@ if (inspectorResizer) {
   inspectorResizer.addEventListener('pointercancel', finishDrag);
   inspectorResizer.addEventListener('dblclick', () => applyInspectorWidth(0, true));
   inspectorResizer.addEventListener('keydown', event => {
-    const cur = Number(document.body.dataset.inspectorW || Math.round($('inspector')?.getBoundingClientRect().width || 368));
+    const cur = Math.round($('inspector').getBoundingClientRect().width);
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      applyInspectorWidth(cur + 24, true);
+      applyInspectorWidth(dragWidth(cur + 24), true);
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      applyInspectorWidth(cur - 24, true);
+      applyInspectorWidth(dragWidth(cur - 24), true);
     } else if (event.key === 'Home' || event.key === 'Enter') {
       event.preventDefault();
       applyInspectorWidth(0, true);
@@ -6169,36 +6166,36 @@ $('mentions').replaceChildren(...agentIds.map(id => {
   return item;
 }));
 
-$('collapse-sidebar').onclick = () => {
-  document.body.classList.add('sidebar-collapsed');
-  try { localStorage.setItem(sidebarKey, '1'); } catch {}
-};
+function setSidebarOpen(open) {
+  document.body.classList.toggle('sidebar-collapsed', !open);
+  try { localStorage.setItem(sidebarKey, open ? '0' : '1'); } catch {}
+  $(open ? 'collapse-sidebar' : 'toggle-rooms').focus();
+}
 
-$('toggle-rooms').onclick = () => {
-  if (window.innerWidth > 620 && document.body.classList.contains('sidebar-collapsed')) {
-    document.body.classList.remove('sidebar-collapsed');
-    try { localStorage.setItem(sidebarKey, '0'); } catch {}
-    return;
-  }
-  togglePanel('rooms');
-};
+$('collapse-sidebar').onclick = () => (drawers.current() ? drawers.close() : setSidebarOpen(false));
+$('toggle-rooms').onclick = () => (narrowScreen.matches ? togglePanel('rooms') : setSidebarOpen(true));
 $('toggle-terminal')?.addEventListener('click', () => {
   terminalUi?.toggle?.();
   syncTerminalToggle();
 });
-$('toggle-inspector').onclick = () => {
-  if (window.innerWidth > 880) {
-    setInspectorOpen(document.body.classList.contains('inspector-collapsed'));
-    return;
-  }
-  togglePanel('inspector');
+$('toggle-inspector').onclick = () => setInspectorOpen(!inspectorOpen());
+$('close-inspector').onclick = () => {
+  setInspectorOpen(false);
+  returnFocus($('toggle-inspector'));
 };
-$('close-panels').onclick = () => togglePanel(null);
-window.addEventListener('resize', syncInspectorToggle);
+$('close-panels').onclick = () => drawers.close();
+watchPanelPlace(over => {
+  // 열어 둔 패널은 창을 넓혀 옆에 놓일 때에도 열어 둡니다. 좁아져서 숨을 때는 안에 있던 초점을 여는 단추로 옮깁니다.
+  if (!over && drawers.current() === 'inspector') setInspectorOpen(true);
+  if (over && $('inspector').contains(document.activeElement)) $('toggle-inspector').focus();
+  drawers.close();
+  syncInspectorToggle();
+});
 syncInspectorToggle();
 
-for (const tabBtn of document.querySelectorAll('.studio-tab')) {
+for (const tabBtn of studioTabs) {
   tabBtn.addEventListener('click', () => setStudioTab(tabBtn.dataset.studioTab));
+  tabBtn.addEventListener('keydown', event => moveFocus(event, studioTabs));
 }
 for (const filterBtn of document.querySelectorAll('#task-filters .filter-pill')) {
   filterBtn.addEventListener('click', () => {
@@ -6283,15 +6280,7 @@ document.addEventListener('keydown', event => {
     terminalUi?.toggle?.();
     return;
   }
-  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
-    const panel = document.body.classList.contains('show-inspector') ? 'inspector'
-      : document.body.classList.contains('show-rooms') ? 'rooms' : null;
-    if (panel) {
-      togglePanel(null);
-      const toggle = $('toggle-' + panel);
-      (toggle.getClientRects().length ? toggle : $('header-more-trigger')).focus();
-    }
-  }
+  if (event.key === 'Escape' && !document.querySelector('dialog[open], :popover-open')) drawers.close();
 });
 
 document.querySelectorAll('[data-close]').forEach(control => control.addEventListener('click', () => $(control.dataset.close).close()));
@@ -7149,6 +7138,7 @@ $('split-task-draft').addEventListener('input', () => {
 // 화면 폭이 620px 경계를 넘으면 입력란 안내 문구를 다시 고르고, 좁은 화면용 목록(입력 도구·메시지 동작·더 보기)이 열려 있으면 닫습니다.
 narrowScreen.addEventListener('change', () => {
   for (const open of document.querySelectorAll(':popover-open')) open.hidePopover();
+  drawers.close();
   renderComposer();
 });
 // '더 보기' 목록에서 항목을 누르면 목록을 닫고 그 동작(창 열기 등)을 이어갑니다.
