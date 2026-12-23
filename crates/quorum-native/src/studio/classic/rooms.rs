@@ -4,6 +4,7 @@ use super::{Call, media, projects, workflow};
 use crate::{
     Result,
     projects::Projects,
+    source::{contains_key, hide_credentials},
     studio::{Studio, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ mod briefs;
 mod context;
 mod projection;
 mod transcript;
+pub(crate) use crate::source::contains_credential;
 pub(crate) use context::project_context;
 pub(super) use context::references;
 use projection::current_view;
@@ -1570,44 +1572,6 @@ fn short(text: &str, limit: usize) -> String {
         .collect()
 }
 
-pub(crate) fn contains_credential(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let compact: String = lower.split_whitespace().collect();
-    secret(text)
-        || lower.contains("github_pat_")
-        || lower.contains("bearer ")
-        || lower.split_whitespace().any(|s| {
-            s.split_once("://")
-                .is_some_and(|(_, v)| v.split('/').next().is_some_and(|host| host.contains('@')))
-        })
-        || [
-            "password",
-            "api_key",
-            "apikey",
-            "api-key",
-            "token",
-            "secret",
-            "authorization",
-            "비밀번호",
-            "인증코드",
-        ]
-        .iter()
-        .any(|key| compact.contains(&format!("{key}=")) || compact.contains(&format!("{key}:")))
-}
-
-fn secret(text: &str) -> bool {
-    text.contains("PRIVATE KEY-----")
-        || text
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-            .any(|word| {
-                (word.len() >= 14
-                    && ["ghp_", "ghs_", "gho_", "ghr_", "ghu_", "sk-"]
-                        .iter()
-                        .any(|p| word.starts_with(p)))
-                    || (word.starts_with("AKIA") && word.len() >= 20)
-            })
-}
-
 // All filenames below are constants. Reject a link at the project, .quorum,
 // or document component and retain the safe file writer's atomic publication.
 fn document(root: &Path, name: &str) -> Result<String> {
@@ -1626,7 +1590,7 @@ fn document(root: &Path, name: &str) -> Result<String> {
         _ => (),
     }
     let content = quorum_files::read_bounded(&path, 64 * 1024)?;
-    if secret(&content) {
+    if contains_key(&content) {
         return Err("UNSAFE");
     }
     Ok(content)
@@ -1637,7 +1601,7 @@ fn save_doc(root: &Path, name: &str, content: &str) -> Result<()> {
     if content.len() > 64 * 1024 {
         return Err("TOO_LARGE");
     }
-    if secret(content) || content.contains('\0') {
+    if contains_key(content) || content.contains('\0') {
         return Err(INVALID);
     }
     let dir = root.join(".quorum");
@@ -1782,6 +1746,15 @@ fn save_rule(root: Option<&Path>, r: &mut Value, input: &Value) -> Result<Value>
 
 // Metadata in /memory omits the body of a command or skill.
 pub(super) fn read_entry(root: &Path, relative: &str) -> Option<String> {
+    read_file(root, relative).filter(|body| !contains_key(body))
+}
+
+/// A document for people and agents, without the lines that hold a secret.
+fn read_document(root: &Path, relative: &str) -> Option<String> {
+    read_file(root, relative).map(|body| hide_credentials(&body).0)
+}
+
+fn read_file(root: &Path, relative: &str) -> Option<String> {
     if !Path::new(relative)
         .components()
         .all(|component| matches!(component, std::path::Component::Normal(_)))
@@ -1797,8 +1770,7 @@ pub(super) fn read_entry(root: &Path, relative: &str) -> Option<String> {
         return None;
     }
     let body = quorum_files::read_bounded(&path, 64 * 1024).ok()?;
-    (!body.trim().is_empty() && !body.contains('\0') && !secret(&body))
-        .then(|| body.replace("\r\n", "\n"))
+    (!body.trim().is_empty() && !body.contains('\0')).then(|| body.replace("\r\n", "\n"))
 }
 
 pub(super) fn header(body: &str) -> (Value, &str) {
@@ -1925,7 +1897,7 @@ fn instructions(root: &Path) -> Vec<Value> {
     INSTRUCTIONS
         .into_iter()
         .filter_map(|name| {
-            let body = read_entry(root, name)?;
+            let body = read_document(root, name)?;
             Some(json!({"path":name,"content":body.trim().chars().take(2500).collect::<String>()}))
         })
         .collect()
@@ -2530,7 +2502,7 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
     .ok()?
     .ok()?;
     let summary: String = reply.text.trim().chars().take(2400).collect();
-    if summary.is_empty() || secret(&summary) {
+    if summary.is_empty() || contains_key(&summary) {
         return None;
     }
     Some((
@@ -3168,7 +3140,11 @@ mod tests {
                 .contains("점검 날짜")
         );
         assert_eq!(
-            save_rule(None, &mut general, &json!({"rule":"token=test"})),
+            save_rule(
+                None,
+                &mut general,
+                &json!({"rule":"token=9f86d081884c7d65"})
+            ),
             Err(INVALID)
         );
     }

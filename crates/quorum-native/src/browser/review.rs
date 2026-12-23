@@ -34,6 +34,7 @@ const MISSING: &str = "BROWSER_NOT_OPEN";
 pub(crate) fn valid_review_url(url: &str) -> bool {
     url.len() <= 2000
         && cdp::origin(url).is_some_and(|origin| !origin.contains("[::1]"))
+        && !crate::source::hands_over_secret(url)
         && !rooms::contains_credential(url)
 }
 
