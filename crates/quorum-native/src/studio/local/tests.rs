@@ -1,3 +1,4 @@
+mod questions;
 use super::*;
 use crate::{
     projects::Projects,
@@ -1331,13 +1332,8 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
             "expected allowed: {allowed}"
         );
     }
-    assert_eq!(
-        work_gate
-            .ask("명령 실행", "git push origin main", true)
-            .await,
-        Err("PERMISSION_REQUIRED")
-    );
     for blocked in [
+        "git push origin main",
         "./fixture-tool verify",
         "curl https://example.test",
         "node -e 'process.exit(0)'",
@@ -1384,6 +1380,7 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
         "ssh prod",
         "docker ps",
         "launchctl list",
+        "git push origin main",
     ] {
         assert_eq!(
             work_gate.ask("명령 실행", blocked, true).await,
@@ -1391,7 +1388,7 @@ async fn auto_mode_isolated_gate_allows_verified_checks_and_blocks_arbitrary_com
             "expected external command blocked: {blocked}"
         );
     }
-    for denied in ["git push origin main", "sudo ls"] {
+    for denied in ["git push --force origin main", "sudo ls"] {
         assert_eq!(
             work_gate.ask("명령 실행", denied, true).await,
             Err("PERMISSION_REQUIRED"),

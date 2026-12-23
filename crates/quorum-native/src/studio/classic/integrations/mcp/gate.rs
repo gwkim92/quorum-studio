@@ -633,17 +633,19 @@ impl Gate {
             if shell
                 && review_shell
                 && workflow::targeted_review(n, step)
-                && !(tool.starts_with("git ") && crate::terminal::is_read_only_verify_command(tool))
+                && !(tool.starts_with("git ")
+                    && crate::terminal::is_read_only_verify_command(tool, &s.project))
             {
                 return Err("WORKSPACE_COMMAND_BLOCKED");
             }
             if shell
                 && !opens_browser(tool)
+                && !crate::terminal::asks_every_time(tool)
                 && (access.0
                     || (sandboxed_full && !is_external_workspace_command(tool))
                     || ((review_shell || (access.1 && workflow::workspace_only(n, step)))
-                        && crate::terminal::is_read_only_verify_command(tool))
-                    || (access.1 && crate::terminal::is_automatic_check(tool)))
+                        && crate::terminal::is_read_only_verify_command(tool, &s.project))
+                    || (access.1 && crate::terminal::is_automatic_check(tool, &s.project)))
             {
                 let label = if access.0 {
                     "전체 권한으로 명령 실행"

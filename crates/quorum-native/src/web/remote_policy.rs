@@ -157,8 +157,10 @@ fn classify(method: &str, path: &str, query: &str, body: &Value, name: &str) -> 
             &["messageId"],
         ),
         "terminal" => {
+            let command = body["command"].as_str()?;
             if body["confirmed"] != true
-                || crate::terminal::denied_command(body["command"].as_str()?)
+                || crate::terminal::denied_command(command)
+                || crate::terminal::asks_every_time(command)
             {
                 return None;
             }
@@ -427,10 +429,13 @@ mod tests {
             assert_eq!(post("message", body), None);
         }
         assert_eq!(post("terminal", json!({"command":"pwd"})), None);
-        assert_eq!(
-            post("terminal", json!({"command":"pwd\nls","confirmed":true})),
-            None
-        );
+        for command in ["pwd\nls", "cat .env", "git push", "git config user.name x"] {
+            assert_eq!(
+                post("terminal", json!({"command":command,"confirmed":true})),
+                None,
+                "{command}"
+            );
+        }
         let body = json!({"text":"ok"});
         assert_eq!(
             classify("POST", "/api/rooms/r/message", "", &body, "name\nforged"),

@@ -146,7 +146,7 @@ pub(super) fn linked_test_args(root: &Path, command: &str) -> Result<()> {
         } else {
             arg
         };
-        if !safe_test_token(path) {
+        if !options::plain(path) {
             return Err(DENIED);
         }
         let mut candidate = root.to_owned();
@@ -178,27 +178,19 @@ pub(super) fn split_git_c(command: &str) -> Option<(&str, String)> {
 // These commands need host-side path checks and output filtering. Do not add
 // them to is_read_only_verify_command, which also approves provider shells.
 pub(super) fn source_name(name: &str) -> bool {
+    // `secrets/a.tf` and `secrets.sh`, but not `secret-santa.ts`
+    let holds_secrets = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part).to_ascii_lowercase();
+        matches!(
+            stem.as_str(),
+            "credential" | "credentials" | "secret" | "secrets"
+        )
+    };
     crate::source::allowed(name)
+        && !crate::source::secret(name)
+        && !name.split('/').any(holds_secrets)
         && !name.starts_with('-')
         && !crate::studio::classic::rooms::contains_credential(name)
-        && !name.split('/').any(|part| {
-            let part = part.to_ascii_lowercase();
-            [
-                "secret",
-                "credential",
-                "password",
-                "private_key",
-                "private-key",
-                "tfvars",
-                "tfstate",
-                "tfplan",
-                "api_key",
-                "api-key",
-            ]
-            .iter()
-            .any(|pattern| part.contains(pattern))
-                || part.split(['.', '-', '_']).any(|word| word == "token")
-        })
 }
 
 pub(super) fn source_path(root: &Path, cwd: &Path, path: &str) -> Result<String> {
@@ -298,7 +290,7 @@ pub(super) fn listed_files(bytes: &[u8]) -> String {
     bytes
         .split_inclusive(|b| *b == 0)
         .filter_map(|row| row.strip_suffix(&[0]).and_then(crate::source::regular))
-        .filter(|name| source_name(name) && !denied_command(name))
+        .filter(|name| source_name(name))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -553,8 +545,7 @@ mod tests {
             "go test -exec=sh",
             "pytest file.mjs::case",
         ] {
-            assert!(review_test(command));
-            assert_eq!(linked_test_args(&root, command), Err(DENIED));
+            assert_eq!(linked_test_args(&root, command), Err(DENIED), "{command}");
         }
     }
 
@@ -800,9 +791,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn managed_listing_only_allows_literal_index_paths() {
-    assert!(!is_read_only_verify_command(
-        "git ls-files terraform/dev scripts/"
-    ));
+    assert!(!only_verifies("git ls-files terraform/dev scripts/"));
     assert!(list_paths(&["--cached", "--full-name", "--", "terraform/dev", "scripts/"]).is_ok());
     for path in [
         "..",
@@ -831,12 +820,13 @@ fn managed_listing_only_allows_literal_index_paths() {
     }
     assert_eq!(
         listed_files(
-            b"100644 abc 0\tgood.tf\0\
+            b"100644 abc 0\tpassword-reset.tf\0\
+                       100644 abc 0\tapp/.env\0\
                        100644 abc 0\tsecrets/a.tf\0\
                        100644 abc 0\tbad\nname.tf\0\
                        120000 abc 0\tlink.sh\0\
                        100644 abc 0\ttruncated"
         ),
-        "good.tf"
+        "password-reset.tf"
     );
 }

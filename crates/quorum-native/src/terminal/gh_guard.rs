@@ -3,19 +3,19 @@
 //! without relying on an allowlist of ordinary data-accepting commands.
 
 #[derive(Clone, Debug)]
-struct Word {
-    unquoted: String,
-    substitutions: Vec<String>,
-    assignment: bool,
+pub(super) struct Word {
+    pub(super) unquoted: String,
+    pub(super) substitutions: Vec<String>,
+    pub(super) assignment: bool,
 }
 
 #[derive(Debug, Default)]
-struct Segment {
-    words: Vec<Word>,
-    redirs: Vec<Word>,
+pub(super) struct Segment {
+    pub(super) words: Vec<Word>,
+    pub(super) redirs: Vec<Word>,
 }
 
-fn is_shell_ident(s: &str) -> bool {
+pub(super) fn is_shell_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -122,7 +122,7 @@ fn parse_backtick(bytes: &[u8], mut i: usize) -> Result<(String, usize), ()> {
     Err(())
 }
 
-fn tokenize(input: &str) -> Result<Vec<Segment>, ()> {
+pub(super) fn tokenize(input: &str) -> Result<Vec<Segment>, ()> {
     let bytes = input.as_bytes();
     let mut segments = Vec::new();
     let mut seg = Segment::default();

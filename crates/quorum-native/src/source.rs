@@ -35,21 +35,31 @@ pub(crate) fn allowed(name: &str) -> bool {
         )
 }
 
-/// Files that hold real keys or passwords, judged by name alone. Templates
-/// such as .env.example document the variables and stay readable.
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
+}
+
+/// Templates such as .env.example document the variables and hold no values.
+fn template(name: &str) -> bool {
+    name.split(['.', '-', '_']).any(|part| {
+        matches!(
+            part,
+            "example" | "sample" | "template" | "dist" | "defaults"
+        )
+    })
+}
+
+/// Files from which programs read their secret settings.
+pub(crate) fn environment_file(path: &str) -> bool {
+    let name = file_name(path);
+    (name == ".envrc" || name.starts_with(".env.") || name.ends_with(".env")) && !template(&name)
+}
+
+/// Files that hold real keys or passwords, judged by name alone.
 pub(crate) fn secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    if name == ".envrc"
-        || name.starts_with(".env.")
-        || name.ends_with(".env")
-        || name.contains(".tfvars")
-    {
-        return !name.split(['.', '-', '_']).any(|part| {
-            matches!(
-                part,
-                "example" | "sample" | "template" | "dist" | "defaults"
-            )
-        });
+    let name = file_name(path);
+    if environment_file(&name) || name.contains(".tfvars") && !template(&name) {
+        return true;
     }
     matches!(
         name.as_str(),
