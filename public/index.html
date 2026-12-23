@@ -137,6 +137,13 @@
         </div>
         <button class="secondary" type="button" id="open-storage-banner">백업 열기</button>
       </section>
+      <section id="project-banner" class="storage-banner" aria-labelledby="project-banner-title" aria-live="polite" hidden>
+        <div class="storage-banner-main">
+          <span class="storage-symbol" aria-hidden="true">!</span>
+          <div><h2 id="project-banner-title">프로젝트 폴더를 찾을 수 없습니다</h2><p>폴더 이름을 바꾸었거나 외장 디스크가 연결되지 않았는지 확인하세요. 지난 대화는 그대로 볼 수 있습니다.</p></div>
+        </div>
+        <button class="secondary" type="button" id="open-projects-banner">폴더 다시 연결</button>
+      </section>
       <section id="update-banner" class="update-banner" aria-labelledby="update-banner-title" aria-live="polite" hidden>
         <div class="storage-banner-main">
           <span class="update-symbol" aria-hidden="true">↻</span>
@@ -1025,6 +1032,8 @@
         <button type="button" class="settings-nav-item" role="tab" id="settings-tab-connections" aria-controls="connection-dialog" aria-selected="true"><span data-i18n="hub.connection">에이전트와 사용량</span></button>
         <button type="button" class="settings-nav-item" role="tab" id="open-mcp" aria-controls="mcp-dialog" aria-selected="false" tabindex="-1"><span data-i18n="hub.mcp">연결(MCP)</span><span id="mcp-sidebar-badge" class="settings-nav-note" hidden></span></button>
         <button type="button" class="settings-nav-item" role="tab" id="open-remote" aria-controls="remote-dialog" aria-selected="false" tabindex="-1"><span data-i18n="hub.remote">원격 접속</span><span id="remote-sidebar-badge" class="settings-nav-note" hidden></span></button>
+        <!-- 프로젝트 목록을 주는 호스트에서만 보입니다. -->
+        <button type="button" class="settings-nav-item" role="tab" id="open-projects" aria-controls="projects-settings" aria-selected="false" tabindex="-1" hidden><span data-i18n="hub.projects">프로젝트</span><span id="projects-sidebar-badge" class="settings-nav-note is-recovered" hidden></span></button>
         <button type="button" class="settings-nav-item" role="tab" id="open-storage" aria-controls="storage-dialog" aria-selected="false" tabindex="-1"><span data-i18n="hub.storage">백업</span><span id="storage-sidebar-badge" class="settings-nav-note" hidden></span></button>
         <button type="button" class="settings-nav-item" role="tab" id="settings-tab-display" aria-controls="display-settings" aria-selected="false" tabindex="-1"><span data-i18n="settings.display">화면</span></button>
         <button type="button" class="settings-nav-item" role="tab" id="settings-tab-notify" aria-controls="notify-settings" aria-selected="false" tabindex="-1"><span data-i18n="settings.notify">알림</span></button>
@@ -1239,6 +1248,16 @@
         </section>
 
       </section>
+      <section id="projects-settings" class="settings-pane" role="tabpanel" aria-labelledby="open-projects" hidden>
+        <header class="settings-pane-head">
+          <div><h3 data-i18n="hub.projects">프로젝트</h3><p class="field-hint">Quorum에 연결한 폴더입니다. 목록에서 빼도 폴더와 대화 기록은 지우지 않습니다.</p></div>
+          <button type="button" class="secondary" id="refresh-projects">새로고침</button>
+        </header>
+        <p id="projects-status" class="field-hint storage-status" role="status"></p>
+        <p id="projects-error" class="form-error" role="alert"></p>
+        <ul id="projects-list" class="storage-backups" aria-label="연결한 프로젝트"></ul>
+        <p id="projects-empty" class="field-hint storage-empty" hidden>연결한 프로젝트가 없습니다. 새 세션을 만들 때 폴더를 고르면 여기에 보입니다.</p>
+      </section>
       <section id="storage-dialog" class="settings-pane" role="tabpanel" aria-labelledby="open-storage" hidden>
         <header class="settings-pane-head">
           <div><h3 id="storage-title" data-i18n="hub.storage">백업</h3><p class="field-hint">대화 기록이 제대로 저장되는지 확인하고 백업을 내려받습니다.</p></div>
@@ -1265,6 +1284,16 @@
           </div>
           <ul id="storage-backups" class="storage-backups" aria-label="저장된 백업 목록"></ul>
           <p id="storage-backups-empty" class="field-hint storage-empty" hidden>아직 백업이 없습니다.</p>
+        </section>
+        <section id="storage-copies-section" class="storage-backups-section" aria-labelledby="storage-copies-title" hidden>
+          <div class="section-header storage-backups-header">
+            <h4 id="storage-copies-title">작업 사본</h4>
+            <span class="storage-backup-meta" id="storage-copies-size"></span>
+          </div>
+          <p class="field-hint">프로젝트와 따로 진행한 작업이 남긴 폴더입니다. 지우기 전에 프로젝트에 없는 변경 내용은 복구용 파일로 보관합니다.</p>
+          <ul id="storage-copies" class="storage-backups" aria-labelledby="storage-copies-title"></ul>
+          <p id="storage-copies-status" class="field-hint storage-status" role="status"></p>
+          <p id="storage-copies-error" class="form-error" role="alert"></p>
         </section>
         <details class="settings-block settings-details">
           <summary class="disclosure"><span id="runtime-diag-title">자세한 상태</span><span id="runtime-diagnostics-status" class="tag storage-health">확인 중</span></summary>

@@ -12,7 +12,7 @@ import {
   resultBadge, runTasks, shortPath, taskCard, taskCount, taskRow, visibleTaskRows, isTaskRunning, workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, maybeNotify, renderQuota } from './quota-ui.js';
-import { createStorageController } from './storage-ui.js';
+import { createProjectListController, createStorageController } from './storage-ui.js';
 import { createSearchController } from './search-ui.js';
 import {
   attachmentErrorMessage, commandBodyStart, composerCommands, composerRequest, createComposerExtras, createPermissionMenu,
@@ -3620,6 +3620,11 @@ function renderComposer() {
   if (document.title !== title) document.title = title;
 }
 
+// 프로젝트 폴더를 찾지 못하면 어떤 요청도 실행되지 않습니다. 쓰고 나서 거절하지 않도록 대화 위에서 먼저 알립니다.
+function syncProjectBanner() {
+  $('project-banner').hidden = !room?.workspace || byId(rooms, room.id)?.projectStatus !== 'missing';
+}
+
 function syncPlanBanner() {
   const plan = room?.plan;
   const pending = plan?.status === 'pending';
@@ -4965,6 +4970,17 @@ async function fetchGitInfo(id) {
   render();
 }
 
+// 프로젝트를 옮기거나 빼고 세션을 복원하면 여러 세션이 한꺼번에 바뀝니다.
+async function reloadSessions() {
+  const next = await api('/api/rooms').catch(() => null);
+  if (!Array.isArray(next)) return;
+  rooms = next;
+  renderRooms();
+  if (room && !byId(rooms, room.id)) await openNextRoom();
+  else if (room && byId(rooms, room.id).workspace !== room.workspace) await selectRoom(room.id);
+  else renderComposer();
+}
+
 // 열려 있던 세션이 없어지면 다음 세션을, 남은 세션이 없으면 첫 화면을 엽니다.
 function openNextRoom() {
   return rooms[0] ? selectRoom(rooms[0].id) : leaveRoom();
@@ -5844,8 +5860,26 @@ async function refreshConnections(refresh = false, details = false, { agent = ''
   }
 }
 
+// 설치한 Mac 앱에서만 폴더 선택 창을 열 수 있습니다. 다른 곳에서는 폴더 경로를 적습니다.
+const canChooseFolder = Boolean(window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac'));
 const storageUi = createStorageController({
-  $, node, openModal, togglePanel, statusText, api, runDate, quantity,
+  $, node, button, openModal, togglePanel, statusText, api, runDate, quantity, pathBase,
+  getRooms: () => rooms,
+  onSessions: reloadSessions,
+  openSession(id) {
+    $('app-settings').close();
+    selectRoom(id);
+  },
+});
+const projectsUi = createProjectListController({
+  $, node, button, openModal, togglePanel, statusText, api, pathBase,
+  canChoose: canChooseFolder,
+  getRooms: () => rooms,
+  // 폴더가 없어지거나 돌아오거나, 프로젝트를 옮기거나 빼면 그 세션들도 달라집니다.
+  onProjects(projects) {
+    const paths = new Map(projects.map(project => [project.path, project.status]));
+    if (rooms.some(item => item.workspace && !item.demo && (paths.get(item.workspace) || 'gone') !== (item.projectStatus || 'ready'))) return reloadSessions();
+  },
 });
 const remoteUi = createRemoteController({
   studioPage,
@@ -5862,7 +5896,8 @@ const settingKeywords = {
   'settings-tab-connections': 'usage accounts connections 계정 할당량 로그인',
   'open-mcp': 'mcp server 서버 도구',
   'open-remote': 'remote qr tailscale phone 폰 휴대폰',
-  'open-storage': 'storage backup 데이터 저장',
+  'open-projects': 'project folder 폴더 위치 연결 제거',
+  'open-storage': 'storage backup 데이터 저장 작업 사본 용량 세션 복원',
   'settings-tab-display': 'theme dark light language 테마 다크 라이트 언어',
   'settings-tab-notify': 'sound notification 알림음 소리',
   'open-run-metrics': 'metrics stats 토큰 시간',
@@ -5937,15 +5972,15 @@ ghAccountUi = createGhAccountController({
   saveRoomSettings,
   endpoint: '/api/gh/accounts',
 });
-// 설치한 Mac 앱에서만 폴더 선택 창을 열 수 있습니다. 다른 곳에서는 폴더 경로를 적습니다.
-const chooseProject = window.quorumNativeClassic && !studioPage && navigator.platform.startsWith('Mac')
-  ? () => api('/api/projects/choose', { action: 'choose' }) : null;
+const chooseProject = canChooseFolder ? () => api('/api/projects/choose', { action: 'choose' }) : null;
 sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
   chooseProject,
   remote: studioPage,
   newRequest: () => savedDraft('new'),
   isReadOnlyProject,
+  openProjects: studioPage ? null : () => projectsUi.show(),
+  onList: syncProjectBanner,
   getRooms: () => rooms,
   getRoom: () => room,
   selectRoom,
@@ -6523,7 +6558,8 @@ $('set-folder').onclick = () => {
 
 $('delete-room').onclick = async () => {
   if (!room || room.demo || running() || sending) return;
-  if (!window.confirm(`'${room.name}' 세션과 대화 기록을 삭제할까요? 프로젝트 폴더의 파일은 삭제되지 않습니다.`)) return;
+  const undo = storageUi.canRestore() ? ' 삭제한 세션은 설정의 백업에서 복원할 수 있습니다.' : '';
+  if (!window.confirm(`'${room.name}' 세션과 대화 기록을 삭제할까요? 프로젝트 폴더의 파일은 삭제되지 않습니다.${undo}`)) return;
   const id = room.id;
   $('delete-room').disabled = true;
   $('settings-error').textContent = '';
@@ -7223,7 +7259,10 @@ renderNotifySwitches();
 refreshConnections();
 refreshBilling();
 fetchReputation();
-if (!studioPage) storageUi.refreshStorage();
+// 프로젝트 목록과 작업 사본은 같은 버전의 호스트가 함께 줍니다. 모르는 호스트에 물으면 오류만 남습니다.
+if (!studioPage) storageUi.refreshStorage().then(() => storageUi.canRestore() && projectsUi.start());
+$('open-projects-banner').hidden = studioPage;
+$('open-projects-banner').onclick = () => projectsUi.show();
 if (!staticPreview) remoteUi.refreshRemote();
 if (!staticPreview && !studioPage) {
   mcpUi.refreshMcp();

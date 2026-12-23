@@ -50,7 +50,8 @@ test('설정은 한 창이고, 왼쪽 목록의 항목마다 자기 묶음이 �
   const tabs = [...settings.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map(([tag]) => ({
     id: tag.match(/id="([\w-]+)"/)?.[1], pane: tag.match(/aria-controls="([\w-]+)"/)?.[1], selected: tag.match(/aria-selected="(\w+)"/)?.[1],
   }));
-  assert.deepEqual(tabs.map(tab => tab.pane), ['connection-dialog', 'mcp-dialog', 'remote-dialog', 'storage-dialog', 'display-settings', 'notify-settings', 'run-metrics-view']);
+  assert.deepEqual(tabs.map(tab => tab.pane), ['connection-dialog', 'mcp-dialog', 'remote-dialog', 'projects-settings', 'storage-dialog', 'display-settings', 'notify-settings', 'run-metrics-view']);
+  assert.match(settings, /<button[^>]*id="open-projects"[^>]* hidden>/, '프로젝트 목록을 주지 않는 호스트에서는 보이지 않는다');
   assert.deepEqual(tabs.filter(tab => tab.selected === 'true').map(tab => tab.pane), ['connection-dialog'], '하나만 고른 상태로 시작한다');
   for (const { id, pane } of tabs) {
     assert.match(settings, new RegExp(`<section id="${pane}" class="settings-pane[^"]*" role="tabpanel" aria-labelledby="${id}"`), pane);

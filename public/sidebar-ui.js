@@ -41,7 +41,7 @@ function fill(element, key, make) {
   drawn.set(element, signature);
   element.replaceChildren(...make());
 }
-function placeChildren(parent, items) {
+export function placeChildren(parent, items) {
   const wanted = new Set(items);
   for (const child of [...parent.children]) if (!wanted.has(child)) child.remove();
   items.forEach((item, index) => {
@@ -300,7 +300,8 @@ export function createSidebarController({
   remote,
   selectRoom,
   renderCreateCoordinatorHealth,
-  renderOtherProjects,
+  openProjects,
+  onList,
   chooseProject,
   newRequest,
   isReadOnlyProject = () => false,
@@ -499,6 +500,10 @@ export function createSidebarController({
     entry.access.setAttribute('popovertarget', 'project-access');
     entry.access.title = '읽기 전용 · 편집 허용 방법 보기';
     entry.access.setAttribute('aria-label', entry.access.title);
+    entry.missing = button('project-action-btn project-missing-btn', undefined, () => openProjects());
+    entry.missing.append(createStatusIcon('approval', 14));
+    entry.missing.title = '폴더를 찾을 수 없음 · 다시 연결';
+    entry.missing.setAttribute('aria-label', entry.missing.title);
     entry.rename = button('project-action-btn', undefined, () => openProjectRename(entry.group));
     entry.rename.append(sidebarSvg(['M10.75 2.75 13.25 5.25 6 12.5H3.5V10z']));
     entry.rename.title = '프로젝트 이름 변경';
@@ -512,7 +517,7 @@ export function createSidebarController({
     entry.add.title = '새 세션 추가';
     const head = node('div', 'project-header'), actions = node('div', 'project-actions');
     actions.append(entry.rename, entry.add);
-    head.append(entry.toggle, entry.access, actions);
+    head.append(entry.toggle, entry.missing, entry.access, actions);
     entry.section.append(head, entry.sessions);
     projectSections.set(key, entry);
     return entry;
@@ -533,7 +538,10 @@ export function createSidebarController({
       node('span', 'project-name', group.name),
       ...(state ? [createStatusIcon(stateInfo(state).icon, 13)] : []),
     ]);
-    entry.access.hidden = !isReadOnlyProject(group.workspace);
+    // 폴더가 없으면 편집 허용은 그다음 일입니다.
+    const missing = group.sessions.some(item => item.projectStatus === 'missing');
+    entry.missing.hidden = !missing || !openProjects;
+    entry.access.hidden = missing || !isReadOnlyProject(group.workspace);
     entry.rename.hidden = !group.workspace;
     entry.rename.setAttribute('aria-label', `${group.name} 프로젝트 이름 변경`);
     entry.add.setAttribute('aria-label', `${group.name}에 새 세션 추가`);
@@ -563,7 +571,7 @@ export function createSidebarController({
     for (const kept of [sessionLinks, projectSections]) {
       for (const [key, item] of kept) if (!(item.section || item).isConnected) kept.delete(key);
     }
-    renderOtherProjects?.();
+    onList?.();
     const wsList = $('recent-workspaces');
     if (wsList) {
       const uniquePaths = [...new Set(rooms.filter(r => !r.demo && r.workspace).map(r => r.workspace))];
