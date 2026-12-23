@@ -337,7 +337,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .disclosure, summary:not([class]) { list-style: none; cursor: pointer; }
 :where(.disclosure, summary:not([class])) { display: flex; align-items: center; gap: 6px; }
 .disclosure::-webkit-details-marker, summary:not([class])::-webkit-details-marker { display: none; }
-.disclosure::before, summary:not([class])::before, .text-toggle::after {
+.disclosure::before, summary:not([class])::before, .text-toggle::after, .permission-extra-item[role="menuitem"]::after {
   content: "";
   flex: none;
   width: 5px;
@@ -1830,9 +1830,10 @@ input[type="checkbox"][role="switch"]:disabled,
 .stop-run:hover:not(:disabled) { background: var(--surface-hover); }
 .stop-run:disabled { color: var(--muted); cursor: default; }
 
-/* 입력 아래 안내 줄(5차 D): 글자가 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 10px + 입력란 5px)에서 시작합니다. */
-.composer-meta { min-height: 22px; padding: 6px 16px 0; display: flex; gap: 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
-/* 입력 아래 상태 글(5차 보정 D): 눌러지지 않으므로 글자는 본문 색이고, 앞의 6px 강조색 점으로 상태임을 알립니다. 오류는 글자와 점 모두 빨강입니다. */
+/* 입력창 위 상태 줄(5차 D): 글자가 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 10px + 입력란 5px)에서 시작합니다. 적을 것이 없으면 자리도 없습니다. */
+.composer-meta { padding: 0 16px 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; line-height: 1.4; font-size: var(--text-min); color: var(--muted); }
+.composer-meta:not(:has(#set-folder:not([hidden]), #composer-hint:not(:empty), #compose-status:not(:empty))) { padding: 0; }
+/* 입력창 위 상태 글(5차 보정 D): 눌러지지 않으므로 글자는 본문 색이고, 앞의 6px 강조색 점으로 상태임을 알립니다. 오류는 글자와 점 모두 빨강입니다. */
 .status-line { margin-left: auto; color: var(--body); text-align: right; }
 .status-line:not(:empty) { display: inline-flex; align-items: baseline; gap: 6px; }
 .status-line:not(:empty)::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
@@ -2961,7 +2962,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .stop-run { width: var(--touch-h-sub); height: var(--touch-h-sub); }
   /* 좁은 화면에서는 안내를 읽기 프로그램에 남기고 폴더 지정과 진행 결과를 우선합니다. */
   .composer-meta:not(:has(#set-folder:not([hidden]))) .composer-hint-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .composer-meta:not(:has(#open-preflight:not([hidden]), #set-folder:not([hidden]))):has(#compose-status:empty) { min-height: 0; padding: 0; }
+  .composer-meta:not(:has(#set-folder:not([hidden]), #compose-status:not(:empty))) { padding: 0; }
   /* 안내 줄 글자(5차 D)는 입력란 글자와 같은 세로줄(입력 상자 테두리 1px + 여백 6px + 입력란 5px)에서 시작하고 끝납니다. */
   .composer-meta { padding-inline: 12px; }
   .primary.send { width: var(--touch-h); height: var(--touch-h); }
@@ -3130,6 +3131,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .full-access-toggle[hidden] { display: none; }
 .full-access-toggle:hover { background: var(--surface-hover); color: var(--ink); }
 .full-access-toggle.is-on { background: var(--amber-wash); color: var(--amber); }
+.full-access-toggle.needs-check::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--amber); }
 #composer-full-access-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .full-access-chevron { flex: none; }
 .permission-menu:not(:popover-open) { display: none; }
@@ -4754,11 +4756,10 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .mail-post .reply-player { margin-top: 8px; border-radius: var(--radius-sm); max-height: 340px; }
 .markdown-table:has(.reply-player) table { table-layout: fixed; }
 
-/* 점검 결과는 입력창 아래에서 요약하고, 세부 항목과 실행 승인은 대화상자 안에서만 표시합니다. */
-#open-preflight { flex: none; max-width: 100%; font-size: var(--text-min); font-weight: 600; color: var(--muted); white-space: normal; word-break: keep-all; }
-#open-preflight:hover { color: var(--ink); text-decoration: underline; }
+/* 점검 결과는 권한 메뉴에서 요약하고, 세부 항목과 실행 승인은 대화상자 안에서만 표시합니다. */
+#open-preflight { position: relative; margin-top: 7px; word-break: keep-all; }
+#open-preflight::before { content: ""; position: absolute; inset: -5px 0 auto; border-top: 1px solid var(--line); }
 #open-preflight.needs-check, .preflight-alert { color: color-mix(in srgb, var(--amber) 76%, var(--ink)); }
-.composer-meta:has(#open-preflight:not([hidden])) { align-items: center; flex-wrap: wrap; row-gap: 4px; }
 #preflight-dialog .dialog-content { font-size: var(--font-sm); line-height: 1.5; overflow-wrap: anywhere; }
 #preflight-dialog .field-hint { font-size: var(--font-xs); margin: 0; }
 #preflight-dialog :is(#preflight-error, #preflight-state):empty { display: none; }
@@ -4771,10 +4772,6 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .preflight-line p { grid-column: 1 / -1; white-space: pre-wrap; }
 .preflight-grant summary { cursor: pointer; color: var(--accent-ink); }
 .preflight-grant[open] { background: var(--amber-wash); padding: 10px; border-radius: var(--radius-sm); }
-@media (max-width: 620px) {
-  #open-preflight { min-height: var(--touch-h-sub); max-width: 100%; }
-  .composer-meta:has(#open-preflight:not([hidden])) { padding-inline: 12px; }
-}
 
 /* 휴대폰의 입력칸과 누르는 줄: 높이 40px 이상, 글자 16px입니다. 더 작은 글자에 초점이 가면 iOS가 화면을 확대합니다. */
 @media (max-width: 620px) {

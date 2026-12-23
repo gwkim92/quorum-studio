@@ -73,8 +73,8 @@ test('5D: 좁은 화면 세 목록의 가림막은 다크 테마에서 창 가�
   assert.match(css, /dialog::backdrop \{ background: rgba\(7, 10, 15, 0\.56\);/, '창 가림막과 같은 값');
 });
 
-test('5D: 입력 아래 안내 줄 글자는 입력란 글자와 같은 세로줄 안에 있다', () => {
-  assert.match(rule(css, '.composer-meta'), /padding: 6px 16px 0;/, '넓은 화면: 테두리 1 + 여백 10 + 입력란 5');
+test('5D: 입력창 위 안내 줄 글자는 입력란 글자와 같은 세로줄 안에 있다', () => {
+  assert.match(rule(css, '.composer-meta'), /padding: 0 16px 6px;/, '넓은 화면: 테두리 1 + 여백 10 + 입력란 5');
   assert.match(narrowCss, /\n  \.composer-meta \{ padding-inline: 12px; \}/, '620px 이하: 테두리 1 + 여백 6 + 입력란 5');
   assert.match(rule(css, '.composer-meta'), /color: var\(--muted\);/);
 });

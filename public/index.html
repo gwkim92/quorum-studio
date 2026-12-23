@@ -242,6 +242,13 @@
         <div id="selection-quote-bar" class="selection-quote-bar" role="region" aria-label="선택 텍스트 인용" hidden></div>
         <div id="diff-review-bar" class="diff-review-bar" role="region" aria-label="변경 내용에 남긴 의견" hidden></div>
 
+        <!-- 상태 줄은 입력창 위에 둡니다. 아래에 두면 줄이 나타나고 사라질 때마다 보내기가 움직입니다. -->
+        <div class="composer-meta">
+          <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
+          <span class="composer-hint-line"><span id="composer-hint">@로 에이전트 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <span id="compose-status" class="status-line" role="status"></span>
+        </div>
+
         <form id="composer" class="composer">
           <section id="continuation-choice" class="continuation-choice" aria-labelledby="continuation-question" tabindex="-1" hidden>
             <p id="continuation-question" role="status"></p>
@@ -303,6 +310,7 @@
                 <span class="permission-menu-hint">프로젝트 밖의 파일, 네트워크와 셸까지 묻지 않고 씁니다. 일부 위험 명령만 막으며 차단을 보장하지 않습니다. 외부 사이트 열기는 계속 묻습니다.</span>
               </button>
               <div id="permission-menu-extras" class="permission-menu-extras" role="group" aria-label="작업 방식"></div>
+              <button type="button" id="open-preflight" class="permission-extra-item" role="menuitem" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경</button>
             </div>
             <button type="button" id="composer-gh-account" class="gh-account-toggle" popovertarget="gh-account-menu" aria-haspopup="menu" aria-expanded="false" title="이 세션에서 쓸 GitHub 계정" hidden>
               <svg class="gh-account-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.33.06.45-.14.45-.31v-1.1c-1.82.4-2.2-.88-2.2-.88-.3-.75-.73-.95-.73-.95-.6-.4.04-.4.04-.4.66.05 1 .68 1 .68.59 1 1.54.71 1.91.54.06-.42.23-.71.42-.88-1.45-.16-2.98-.72-2.98-3.23 0-.71.26-1.3.68-1.75-.07-.17-.3-.83.06-1.73 0 0 .55-.18 1.8.67a6.3 6.3 0 0 1 3.28 0c1.25-.85 1.8-.67 1.8-.67.36.9.13 1.56.06 1.73.42.45.68 1.04.68 1.75 0 2.52-1.53 3.07-2.99 3.23.24.2.45.6.45 1.22v1.8c0 .17.12.38.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>
@@ -316,12 +324,6 @@
             </div>
           </div>
         </form>
-        <div class="composer-meta">
-          <button type="button" id="open-preflight" class="text-toggle" aria-label="실행 환경 점검 및 권한 관리" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경</button>
-          <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
-          <span class="composer-hint-line"><span id="composer-hint">@로 에이전트 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
-          <span id="compose-status" class="status-line" role="status"></span>
-        </div>
       </div>
 
       <section id="terminal-drawer" class="terminal-drawer" aria-label="터미널" hidden>

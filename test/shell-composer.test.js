@@ -32,6 +32,14 @@ test('보내기는 실행 중에도 같은 자리에 남아 추가 지시를 전
   assert.deepEqual(note, { sendLabel: '실행 중인 작업에 전달', sendDisabled: false, stopHidden: false, stopDisabled: false });
 });
 
+// 실행이 시작되면 상태 줄이 사라지고 끝나면 다시 나온다. 그 줄이 입력창 아래에 있으면 누르려던 보내기가 움직인다.
+test('입력창 아래에는 아무것도 없어, 상태 줄이 나타나고 사라져도 보내기가 움직이지 않는다', () => {
+  const area = html.slice(html.indexOf('<div class="composer-area">'), html.indexOf('<section id="terminal-drawer"'));
+  assert.match(area, /<\/form>\s*<\/div>\s*$/u);
+  assert.ok(area.indexOf('class="composer-meta"') > area.indexOf('id="diff-review-bar"') && area.indexOf('class="composer-meta"') < area.indexOf('<form id="composer"'));
+  assert.match(css, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #composer-hint:not\(:empty\), #compose-status:not\(:empty\)\)\) \{ padding: 0; \}/u, '적을 것이 없으면 자리도 없다');
+});
+
 test('보내는 중이거나 멈추는 중에는 보내기를 받지 않는다', () => {
   for (const state of [{ sending: true }, { waiting: true }, { uploading: true }, { saving: true }, { running: true, stopping: true }, { running: true, demo: true }]) {
     assert.equal(sendControls({ hasRoom: true, text: '글', ...state }).sendDisabled, true, JSON.stringify(state));
@@ -67,7 +75,8 @@ function menuFixture(state) {
     item.append(doc.element('span', { className: 'permission-menu-hint' }));
     return item;
   };
-  menu.append(doc.element('p', { id: 'permission-menu-note' }), doc.element('button', { role: 'menuitem', popovertarget: 'project-access' }), radio('safe'), radio('full'), doc.element('div', { id: 'permission-menu-extras' }));
+  menu.append(doc.element('p', { id: 'permission-menu-note' }), doc.element('button', { role: 'menuitem', popovertarget: 'project-access' }), radio('safe'), radio('full'), doc.element('div', { id: 'permission-menu-extras' }),
+    doc.element('button', { id: 'open-preflight', role: 'menuitem', hidden: true }));
   const trigger = doc.element('button', { id: 'composer-full-access' });
   const label = doc.element('span', { id: 'composer-full-access-label' });
   doc.body.append(menu, trigger, label);
@@ -95,6 +104,31 @@ test('권한 메뉴는 화면이 다시 그려져도 초점을 잃지 않고, �
   }
   press('End');
   assert.equal(doc.activeElement, items()[4]);
+});
+
+test('실행 환경 점검은 권한 메뉴의 마지막 항목이고, 꼭 확인할 것이 있으면 메뉴를 열지 않아도 알 수 있다', () => {
+  const list = html.slice(html.indexOf('<div id="permission-menu"'), html.indexOf('<button type="button" id="composer-gh-account"'));
+  assert.match(list, /<button type="button" id="open-preflight" class="permission-extra-item" role="menuitem" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경<\/button>\s*<\/div>\s*$/u, '보이는 글이 곧 이름이다');
+  const { doc, trigger, controller, items } = menuFixture({ room: { workspace: '/p' } });
+  const check = doc.getElementById('open-preflight');
+  assert.ok(!items().includes(check));
+  check.hidden = false;
+  check.textContent = '실행 환경 · 확인 2건';
+  controller.sync();
+  assert.equal(trigger.getAttribute('aria-label'), '에이전트 권한: 기본 권한');
+  assert.equal(trigger.classList.contains('needs-check'), false);
+  items()[0].focus();
+  doc.activeElement.dispatch('keydown', { key: 'End' });
+  assert.equal(doc.activeElement, check, '화살표로도 닿는다');
+  check.textContent = '실행 환경 · 필수 1건 확인';
+  check.classList.add('needs-check');
+  controller.sync();
+  assert.equal(trigger.getAttribute('aria-label'), '에이전트 권한: 기본 권한, 실행 환경 · 필수 1건 확인');
+  assert.equal(trigger.title, '실행 환경 · 필수 1건 확인');
+  assert.equal(trigger.classList.contains('needs-check'), true);
+  check.hidden = true;
+  controller.sync();
+  assert.equal(trigger.classList.contains('needs-check'), false, '점검할 프로젝트가 없는 세션');
 });
 
 test('권한을 바꿀 수 없으면 까닭을 글로 보이고, 항목을 눌러도 저장하지 않는다', () => {

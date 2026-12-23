@@ -115,7 +115,7 @@ const quantity = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const localRoom = 'hablyu:last-room';
 const themeKey = 'hablyu:theme';
 const nativeAccessHint = '작업이 끝난 뒤 편집이 허용된 로컬 프로젝트에서 변경하세요. 공유 중인 세션에서는 사용할 수 없습니다.';
-const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창 아래 실행 환경에서 확인하세요.';
+const nativeFullHint = '허용된 로컬 편집 작업에서 Claude Code와 Codex가 프로젝트 밖의 파일, 네트워크와 셸을 사용할 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다. 실제 권한은 입력창의 권한 메뉴에 있는 실행 환경에서 확인하세요.';
 const nativePermissionHints = {
   safe: '승인한 프로젝트에서만 편집합니다. 검토와 예약 실행은 읽기 전용입니다.',
   full: '프로젝트 밖의 파일, 네트워크와 셸까지 쓸 수 있습니다. 자동 작업과 재시도에는 추가 제한이 있습니다.',
@@ -406,6 +406,7 @@ const preflight = connectPreflight({
     }
   },
 });
+$('preflight-dialog').addEventListener('close', renderFullAccessToggle);
 const lastTaskMessage = task => task.messages.findLast(item => !item.pending && item.author !== 'system' && item.text?.trim());
 const senderName = item => people[item.author]?.name || '시스템';
 const pathBase = p => String(p || '').split('/').filter(Boolean).at(-1) || p;
@@ -4552,7 +4553,7 @@ function render(force = false) {
   sessionMail.sync();
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
-  preflight.sync();
+  preflight.sync()?.then(renderFullAccessToggle);
   renderGhAccountControls();
   $('open-settings').hidden = room.demo;
   // 기록은 생긴 뒤에만 메뉴에 둡니다.

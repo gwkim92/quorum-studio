@@ -20,9 +20,10 @@ const narrowCss = block(css, '@media (max-width: 620px)');
 const form = html.slice(html.indexOf('<form id="composer"'), html.indexOf('</form>'));
 const toolbar = form.slice(form.indexOf('<div class="composer-toolbar">'));
 const tools = html.slice(html.indexOf('<div id="composer-tools"'), html.indexOf('<button type="button" id="composer-full-access"'));
+const permissions = html.slice(html.indexOf('<div id="permission-menu"'), html.indexOf('<button type="button" id="composer-gh-account"'));
 
 test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 중단(실행 중), 보내기만 있고 멘션·이미지·컴퓨터 사용은 + 뒤 목록에 있다', () => {
-  const outside = toolbar.replace(tools, '');
+  const outside = toolbar.replace(tools, '').replace(permissions, '');
   const controls = [...outside.matchAll(/<(button|select)\b[^>]*\bid="([^"]+)"/g)].map(m => m[2]);
   assert.deepEqual(controls, ['target-task', 'open-target-task', 'clear-target-task', 'composer-tools-trigger', 'composer-full-access', 'composer-gh-account', 'stop', 'send']);
   assert.doesNotMatch(outside, /data-mode=|mode-menu|mode-segment/);
@@ -91,10 +92,9 @@ test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 �
   assert.doesNotMatch(more, /<svg/, '상단 ⋯ 목록 글자는 모두 같은 자리에서 시작한다');
 });
 
-test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 아래 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
+test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 그 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
   assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
-  // '실행 환경' 단추가 있는 줄은 비어 있지 않습니다. 접으면 단추가 세션마다 다른 자리에 섭니다.
-  assert.match(narrowCss, /\.composer-meta:not\(:has\(#open-preflight:not\(\[hidden\]\), #set-folder:not\(\[hidden\]\)\)\):has\(#compose-status:empty\) \{ min-height: 0; padding: 0; \}/);
+  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\), #compose-status:not\(:empty\)\)\) \{ padding: 0; \}/);
   assert.match(html, /<select id="target-task"[^>]*aria-describedby="composer-hint"/, '화면 읽기 프로그램은 계속 입력 안내를 읽는다');
   assert.match(html, /<span id="composer-hint">/);
   assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
