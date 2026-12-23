@@ -147,6 +147,14 @@ function undoNotes(run, state, files, { current, list }) {
   return current && run.outcome && files && !untouched && !saved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
 }
 
+// 고칠 점은 첫 문장이 제목으로, 전체가 근거로 옵니다. 같은 말을 두 번 적지 않게 근거에는 나머지만 남기고, 잘린 제목은 전체 문장으로 바꿉니다.
+function openText({ label, evidence, command }) {
+  const text = evidence || '';
+  const start = label.replace(/…$/u, '');
+  if (!text.startsWith(start)) return { label, evidence: text, command };
+  return start === label ? { label, evidence: text.slice(label.length).trim(), command } : { label: text, evidence: '', command };
+}
+
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 스스로 이어가는지,
 // heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록. 그릴 것이 없으면 null입니다.
@@ -161,7 +169,7 @@ export function runCard(run, { current = false, actions, committable = true, age
   const list = actionList([...offered(run, { current, actions, committable, saved }), ...settle], agents);
   if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
-  const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
+  const open = (outcome.open || []).filter(item => item.label).map(openText);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
   return {

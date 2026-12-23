@@ -41,6 +41,17 @@ test('확인하지 못한 완료: 상태와 까닭, 남은 항목과 근거, 파
   assert.deepEqual(card().querySelectorAll('.run-card-actions button').map(item => item.textContent), ['테스트 허용하고 이어서', '이대로 완료', '변경 보기']);
 });
 
+// 호스트는 고칠 점의 첫 문장을 제목(label)으로, 전체를 근거(evidence)로 보냅니다.
+test('고칠 점의 첫 문장을 근거에서 되풀이하지 않는다', () => {
+  const open = (label, evidence) => runCard(run({ status: 'blocked', outcome: outcome({ state: 'needs_fix', cause: 'defect', open: [{ kind: 'defect', label, evidence, command: '' }] }) })).open
+    .map(item => [item.label, item.evidence]);
+  assert.deepEqual(open('배송비까지 할인됩니다.', '배송비까지 할인됩니다. 기대 18000, 실제 17100.'), [['배송비까지 할인됩니다.', '기대 18000, 실제 17100.']]);
+  assert.deepEqual(open('배송비까지 할인됩니다.', '배송비까지 할인됩니다.'), [['배송비까지 할인됩니다.', '']]);
+  assert.deepEqual(open('쿠폰이 두 개…', '쿠폰이 두 개일 때 마지막 할인만 적용됩니다.'), [['쿠폰이 두 개일 때 마지막 할인만 적용됩니다.', '']], '잘린 제목은 전체 문장으로 바꾼다');
+  assert.deepEqual(open('할인이 상품 금액에만 적용된다', '테스트를 실행하지 못했습니다.'), [['할인이 상품 금액에만 적용된다', '테스트를 실행하지 못했습니다.']]);
+  for (const none of [undefined, null, '']) assert.deepEqual(open('할인이 상품 금액에만 적용된다', none), [['할인이 상품 금액에만 적용된다', '']]);
+});
+
 test('오류 코드는 자세히 안에서만 보인다', t => {
   installDom(t);
   const { card } = mount(runCard(run({ outcome: unverified }), { current: true }));
