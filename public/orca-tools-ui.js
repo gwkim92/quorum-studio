@@ -3,6 +3,7 @@
 // - External CLI Session Adoption (#adopt-session-dialog)
 // - Editable SOUL.md / MEMORY.md + Room Schedule Automations (#workspace-hub-dialog)
 // Strict CSP safe: DOM helper APIs only.
+import { moveFocus } from './sidebar-ui.js';
 
 export function createOrcaToolsController({
   $,
@@ -15,6 +16,7 @@ export function createOrcaToolsController({
   onReloadRoom,
   showAppToast,
 }) {
+  const hubTabs = [...document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')];
   let activeHubTab = 'memory';
   let activeDocKind = 'soul';
   let docsCache = { soul: { path: '.quorum/soul.md', content: '' }, memory: { path: '.quorum/memory.md', content: '' } };
@@ -121,10 +123,12 @@ export function createOrcaToolsController({
   }
 
   function syncHubTabs() {
-    for (const tab of document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')) {
+    for (const tab of hubTabs) {
       const active = tab.dataset.hubPane === activeHubTab;
-      tab.setAttribute('aria-pressed', String(active));
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
       tab.classList.toggle('is-active', active);
+      if (active) $('workspace-hub-title').textContent = tab.textContent;
     }
     const memPane = $('hub-pane-memory');
     const autoPane = $('hub-pane-automations');
@@ -380,11 +384,12 @@ export function createOrcaToolsController({
 
   $('run-env-doctor')?.addEventListener('click', runDoctor);
 
-  for (const tab of document.querySelectorAll('#workspace-hub-tabs .workspace-hub-tab')) {
+  for (const tab of hubTabs) {
     tab.addEventListener('click', () => {
       activeHubTab = tab.dataset.hubPane;
       syncHubTabs();
     });
+    tab.addEventListener('keydown', event => moveFocus(event, hubTabs));
   }
 
   for (const btn of document.querySelectorAll('#md-doc-tabs .md-doc-tab')) {

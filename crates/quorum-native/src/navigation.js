@@ -181,6 +181,7 @@ export function mountNavigation({
     panel(false);
     $('toggle-rooms').focus();
   };
+  $('skip-to-draft').onclick = () => { panel(false); $('draft').focus(); };
   $('toggle-rooms').onclick = () => {
     if (narrow.matches) {
       panel(!classes.contains('show-rooms'));

@@ -39,7 +39,10 @@ import { createGhAccountController } from './gh-account-ui.js';
 import { connectSessionMail } from './session-mail.js';
 import { connectProjectBoard, projectCheckLabel } from './project-board.js';
 import { connectPreflight } from './project-recovery.js';
-import { createDrawers, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand, moveFocus, panelRoom, sessionName, watchPanelPlace } from './sidebar-ui.js';
+import {
+  createDrawers, createMessageKeys, createSettingsHub, createSidebarController, defaultSessionName, detectTestCommand,
+  keepFocus, moveFocus, panelRoom, sessionName, watchPanelPlace,
+} from './sidebar-ui.js';
 import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
@@ -55,6 +58,12 @@ import {
 const $ = id => document.getElementById(id);
 // 이 Mac의 화면이 아직 연결되지 않았으면 공용 요청 함수가 401을 받는 순간 연결 창을 엽니다.
 if (!studioPage) createLocalAuthGate();
+// ⌘는 Apple 자판에만 있습니다. 다른 컴퓨터에서는 같은 일을 하는 Ctrl로 적습니다.
+const commandKey = /^(?:Mac|iP)/u.test(navigator.platform) ? '⌘' : 'Ctrl+';
+if (commandKey !== '⌘') {
+  for (const item of document.querySelectorAll('kbd')) item.textContent = item.textContent.replace('⌘', commandKey);
+  for (const item of document.querySelectorAll('[title*="⌘"]')) item.title = item.title.replace('⌘', commandKey);
+}
 // 좁은 화면 기준은 styles.css의 @media (max-width: 620px)와 같습니다.
 const narrowScreen = matchMedia('(max-width: 620px)');
 // 손가락으로 쓰는 화면에서는 입력창에 초점을 옮기면 자판이 올라와 화면을 가립니다.
@@ -314,6 +323,14 @@ function returnFocus(opener) {
   if (trigger?.getClientRects().length) trigger.focus();
   else if (!touchScreen.matches) focusDraft();
 }
+keepFocus(around => {
+  const place = around.find(item => item.matches('dialog, [popover], [role="tabpanel"]'));
+  if (!place) return touchScreen.matches ? null : $('draft');
+  // 닫힌 창과 목록의 초점은 브라우저와 returnFocus가 연 단추로 돌려줍니다.
+  if (place.matches('dialog:not([open]), [popover]:not(:popover-open)')) return null;
+  const pane = place.closest('.inspector') ? $('inspector').querySelector('[role="tabpanel"]:not([hidden])') : place;
+  return [...pane.querySelectorAll('#task-draft, #split-task-draft')].find(field => !field.disabled && field.checkVisibility()) || pane;
+});
 const settingsHub = createSettingsHub($('app-settings'), openModal);
 const drawers = createDrawers({
   $, returnFocus,
@@ -906,6 +923,7 @@ function messageNode(item, enableActions = false) {
   const content = node('div', 'message-content');
   const head = node('header', 'message-head');
   const time = node('time', 'message-time', dayKey(item.at) ? clock.format(new Date(item.at)) : '');
+  article.setAttribute('aria-label', [person.name, time.textContent].filter(Boolean).join(' '));
   time.dateTime = item.at;
   head.append(node('span', 'message-author', person.name));
   // 머리 줄에 늘 보이는 것은 이름·진행자 표시·시각입니다(4차 A). 도구 이름과 모델 칩은 renderFeed가 headMeta로
@@ -1314,7 +1332,7 @@ function revealMessage(container, id) {
     retriesOpen.set(retries.dataset.key, true);
     retries.open = true;
   }
-  item.tabIndex = -1;
+  if (!item.hasAttribute('tabindex')) item.tabIndex = -1;
   item.focus({ preventScroll: true });
   item.scrollIntoView({ block: 'start', inline: 'nearest' });
   return true;
@@ -3521,6 +3539,14 @@ function renderRequestTools(task) {
   $('set-folder').hidden = !needsWorkspace;
 }
 
+// 스크립트가 굴리는 화면도 '동작 줄이기'를 따릅니다. styles.css의 규칙은 이 움직임까지 멈추지 못합니다.
+const glide = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
+// 사용자가 세션을 고르면 바로 이어 쓰게 합니다. 터치 화면에서는 자판이 대화를 가리므로 두지 않습니다.
+function startWriting() {
+  if (!touchScreen.matches && !document.querySelector('dialog[open]')) focusDraft();
+}
+
 function focusDraft() {
   const input = $('draft');
   input.focus();
@@ -4367,7 +4393,7 @@ function renderRoomDiffRail() {
         : entry.runId
           ? $('messages')?.querySelector(`[data-run-id="${CSS.escape(entry.runId)}"]`)
           : null;
-      targetMsg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetMsg?.scrollIntoView({ behavior: glide(), block: 'center' });
     },
     onSelectRun: targetRun => {
       if (!targetRun) return;
@@ -4376,7 +4402,7 @@ function renderRoomDiffRail() {
       setStudioTab('history');
       renderHistory();
       const targetMsg = $('messages')?.querySelector(`[data-run-id="${CSS.escape(targetRun.id)}"]`);
-      targetMsg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetMsg?.scrollIntoView({ behavior: glide(), block: 'center' });
     },
     onSelectFile: (targetRun, filePath) => {
       if (!targetRun) return;
@@ -4943,6 +4969,7 @@ function leaveRoom() {
 
 async function selectRoom(id, { runId, atRequest = false, searchRevision, messageId, ackFailure = false } = {}) {
   const transition = ++switched;
+  const starting = !room;
   const fromSearch = searchRevision !== undefined;
   const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
   try {
@@ -5006,13 +5033,11 @@ async function selectRoom(id, { runId, atRequest = false, searchRevision, messag
       connectRoom(id);
       fetchGitInfo(id);
     }
-    if (fromSearch) {
-      searchUi.closeIfOpen();
-      if (!touchScreen.matches) focusDraft();
-    }
+    if (fromSearch) searchUi.closeIfOpen();
     // 찾은 메시지가 접힌 의견 안이면 펼친 뒤 이동합니다.
     if (message) revealMessage($('messages'), message);
     else if (run) showRun(run);
+    else if (!starting) startWriting();
     return true;
   } catch (error) {
     if (!current()) return false;
@@ -5072,6 +5097,7 @@ function openTaskSplit(id) {
   setInspectorOpen(true);
   renderTasks();
   renderSplitTask(true);
+  if (!touchScreen.matches) $($('split-task-draft').disabled ? 'split-task-back' : 'split-task-draft').focus();
 }
 
 function showTask(id, trigger, pastStatus) {
@@ -5854,7 +5880,7 @@ function sessionCommands() {
   ];
   return [
     { label: '세션 설정', keywords: 'settings verify rules 규칙 권한 테스트 폴더', run: () => openSettingsModal() },
-    { label: '터미널', keys: '⌘J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
+    { label: '터미널', keys: commandKey + 'J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
     ...reviews,
     { label: '예약 실행', keywords: 'automation schedule cron 자동화 매일', run: () => orcaToolsUi.openWorkspaceHub('automations') },
     { label: '지침 · 기억 파일', keywords: 'soul memory markdown 메모리', run: () => orcaToolsUi.openWorkspaceHub('memory') },
@@ -5895,7 +5921,7 @@ const roomTitleEdit = attachInlineTitleEdit({
         status: res.room.run?.status,
         pendingPlan: res.room.plan?.status === 'pending',
       });
-      showAppToast({ kind: 'done', title: '방 이름 변경됨', body: res.room.name });
+      showAppToast({ kind: 'done', title: '세션 이름을 바꿨습니다', body: res.room.name });
     }
   },
 });
@@ -6203,13 +6229,24 @@ for (const filterBtn of document.querySelectorAll('#task-filters .filter-pill'))
   });
 }
 $('split-task-back').onclick = () => {
+  const row = `[data-task-id="${CSS.escape(splitTaskId)}"]`;
   splitTaskId = '';
   renderTasks();
   renderSplitTask();
+  returnFocus($('tasks').querySelector(row));
 };
+$('split-task-view').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing) return;
+  event.stopPropagation();
+  $('split-task-back').click();
+});
+// 기록을 열면 초점을 '목록' 단추로, 돌아오면 보던 줄로 옮깁니다. 가장 오래된 실행이 맨 아래이므로 끝에서부터 셉니다.
+$('history').addEventListener('click', () => { if (selectedRunId) $('studio-run-back').focus(); });
 $('studio-run-back').onclick = () => {
+  const fromEnd = (room.history || []).slice(-24).findIndex(run => run.id === selectedRunId) + 1;
   selectedRunId = '';
   renderHistory();
+  returnFocus([...$('history').querySelectorAll('.history-card')].at(-fromEnd));
 };
 $('split-task-popout').onclick = event => showTask(splitTaskId, event.currentTarget);
 $('split-reset-session').onclick = () => resetSession({ taskId: splitTaskId });
@@ -6237,9 +6274,17 @@ $('scroll')?.addEventListener('scroll', () => {
     syncActiveDiffRailDot($('chat-diff-rail'), $('scroll'), $('messages'));
   });
 }, { passive: true });
+$('skip-to-draft').onclick = () => {
+  drawers.close();
+  focusDraft();
+};
+createMessageKeys({
+  list: $('messages'), scroll: $('scroll'),
+  leave() { if (!document.querySelector(':popover-open')) focusDraft(); },
+});
 $('chat-jump-latest')?.addEventListener('click', () => {
   const scroll = $('scroll');
-  if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
+  if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: glide() });
 });
 
 $('open-team-tab').onclick = () => {
@@ -6320,7 +6365,7 @@ $('refresh-connections').onclick = () => refreshConnections(true, true);
 $('open-plan').onclick = () => {
   const inline = $('inline-plan');
   if (inline && !inline.hidden) {
-    inline.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    inline.scrollIntoView({ behavior: glide(), block: 'end' });
     $('inline-approve-plan')?.focus({ preventScroll: true });
     return;
   }

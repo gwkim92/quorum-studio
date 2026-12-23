@@ -17,6 +17,7 @@
   <script src="/app.js" type="module"></script>
 </head>
 <body class="inspector-collapsed">
+  <button type="button" class="skip-link" id="skip-to-draft">메시지 입력으로 이동</button>
   <div class="layout" id="app-layout">
     <aside class="sidebar" id="room-sidebar" aria-label="프로젝트와 세션">
       <div class="sidebar-top">
@@ -79,14 +80,12 @@
     </aside>
 
     <main class="workspace" id="main" aria-labelledby="room-title">
-      <!-- 상단 고정 영역(H1): 첫 줄은 방 제목·브랜치·폴더(마지막 두 단계)와 진행자·도구, 둘째 줄은 에이전트별 모델과 컨텍스트입니다.
-           상단 바 폭이 좁으면(컨테이너 쿼리) 폴더는 제목 아래로, 진행자는 에이전트 줄 끝으로 내려갑니다.
-           620px 이하에서는 에이전트 줄(#telemetry-bar)을 app.js placeTelemetry()가 '더 보기' 목록 맨 앞으로 옮깁니다(4차 B). -->
+      <!-- 상단 한 줄: 세션 이름, 브랜치, 실행 상태, 팀, 작업 패널, 더 보기. 폴더와 드물게 쓰는 것은 더 보기에 있습니다. -->
       <header class="workspace-header">
         <div class="workspace-head">
           <button type="button" class="icon-button sidebar-open-btn" id="toggle-rooms" aria-label="사이드바 열기" aria-expanded="false" aria-controls="room-sidebar"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg></button>
           <div class="workspace-title">
-            <h1 id="room-title">Quorum</h1>
+            <h1><button type="button" id="room-title" disabled>Quorum</button></h1>
             <button type="button" id="mail-direction" class="mail-state" hidden></button>
             <span id="demo-tag" class="tag tag-demo" hidden>데모</span>
             <span id="remote-client-pill" class="tag remote-client-pill" hidden></span>
@@ -184,7 +183,7 @@
         <div class="conversation-scroll" id="scroll">
           <div class="conversation-inner">
             <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
-            <div id="messages" class="messages" aria-label="채팅 메시지"></div>
+            <div id="messages" class="messages" role="log" aria-live="off" aria-label="채팅 메시지"></div>
             <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
             <section id="inline-plan" class="inline-plan" aria-labelledby="inline-plan-title" hidden>
               <div class="inline-plan-head">
@@ -223,7 +222,7 @@
       </div>
 
       <div class="composer-area">
-        <button type="button" id="chat-jump-latest" class="chat-jump-latest" aria-label="최신 메시지로 이동" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
+        <button type="button" id="chat-jump-latest" class="chat-jump-latest" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.25M4.25 8.75 8 12.5l3.75-3.75"/></svg><span>맨 아래로</span></button>
         <div id="room-mcp-permissions" class="mcp-permissions room-mcp-permissions" aria-live="polite" hidden></div>
         <div id="room-project-mcp" class="mcp-permissions room-mcp-permissions project-mcp-approval" aria-live="polite" hidden></div>
         <section id="room-progress" class="run-live" aria-label="요청 진행 상황" hidden>
@@ -339,7 +338,7 @@
         <div id="terminal-output" class="terminal-output" role="log" aria-live="polite"></div>
         <form id="terminal-form" class="terminal-form">
           <span class="terminal-prompt" aria-hidden="true">$</span>
-          <input id="terminal-input" type="text" maxlength="1000" autocomplete="off" spellcheck="false" placeholder="프로젝트 폴더에서 실행할 셸 명령 입력 후 Enter…">
+          <input id="terminal-input" type="text" aria-label="셸 명령" maxlength="1000" autocomplete="off" spellcheck="false" placeholder="프로젝트 폴더에서 실행할 셸 명령 입력 후 Enter…">
           <button type="submit" class="primary terminal-run-btn">실행</button>
         </form>
       </section>
@@ -1470,12 +1469,12 @@
       <button type="button" class="icon-button" data-close="workspace-hub-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
     <div class="dialog-content">
-      <div id="workspace-hub-tabs" class="workspace-hub-tabs" role="tablist" aria-label="문서 및 자동화 전환">
-        <button type="button" class="quiet-button workspace-hub-tab is-active" data-hub-pane="memory" aria-pressed="true">SOUL · MEMORY.md</button>
-        <button type="button" class="quiet-button workspace-hub-tab" data-hub-pane="automations" aria-pressed="false">스케줄 자동화</button>
+      <div id="workspace-hub-tabs" class="workspace-hub-tabs" role="tablist" aria-label="문서와 예약">
+        <button type="button" role="tab" id="hub-tab-memory" class="quiet-button workspace-hub-tab is-active" data-hub-pane="memory" aria-controls="hub-pane-memory" aria-selected="true">지침 · 기억 파일</button>
+        <button type="button" role="tab" id="hub-tab-automations" class="quiet-button workspace-hub-tab" data-hub-pane="automations" aria-controls="hub-pane-automations" aria-selected="false" tabindex="-1">예약 실행</button>
       </div>
 
-      <section id="hub-pane-memory" class="hub-pane">
+      <section id="hub-pane-memory" class="hub-pane" role="tabpanel" aria-labelledby="hub-tab-memory">
         <div id="md-doc-tabs" class="md-doc-tabs" role="group" aria-label="편집할 마크다운 파일">
           <button type="button" class="quiet-button md-doc-tab is-active" data-doc-kind="soul" aria-pressed="true">SOUL.md (역할·원칙)</button>
           <button type="button" class="quiet-button md-doc-tab" data-doc-kind="memory" aria-pressed="false">MEMORY.md (기억)</button>
@@ -1491,7 +1490,7 @@
         </form>
       </section>
 
-      <section id="hub-pane-automations" class="hub-pane" hidden>
+      <section id="hub-pane-automations" class="hub-pane" role="tabpanel" aria-labelledby="hub-tab-automations" hidden>
         <ul id="automation-list" class="automation-list" aria-label="등록된 자동화 목록"></ul>
         <p id="automation-empty" class="field-hint">등록된 스케줄 자동화가 없습니다.</p>
         <form id="automation-form" class="automation-form">

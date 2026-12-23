@@ -264,7 +264,7 @@ button, input, textarea, select { font: inherit; color: inherit; border: 0 solid
 button { background-color: transparent; cursor: pointer; }
 button:disabled { cursor: default; }
 button, select { -webkit-tap-highlight-color: transparent; }
-a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, dialog:focus-visible {
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, dialog:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -273,7 +273,8 @@ h1, h2, h3, h4, p, ul { margin: 0; }
 /* 링크는 본문 글자색에 밑줄입니다. 색으로만 구별하지 않고, 상태를 뜻하는 초록과 섞이지 않습니다. */
 a:where(:not(.secondary, .primary)) { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 ul { padding: 0; list-style: none; }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sr-only, .skip-link:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip-link { position: fixed; z-index: 40; top: 8px; left: 8px; padding: 8px 14px; border-radius: var(--radius-sm); background: var(--primary-bg); color: var(--primary-ink); font-size: var(--font-sm); font-weight: 600; }
 
 /* 공용 입력란: 클래스로 따로 정하지 않은 입력란과 선택 상자는 모두 이 모양입니다. 요소 이름만큼만 우선하므로 클래스 규칙이 늘 이깁니다. */
 input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])), select, textarea {
@@ -327,9 +328,6 @@ input[type="checkbox"]:checked::before { transform: scale(1); }
 input[type="checkbox"]:hover:not(:disabled) { border-color: var(--ink); }
 input[type="checkbox"]:checked:hover:not(:disabled) { border-color: var(--accent-strong); background: var(--accent-strong); }
 input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
-@media (prefers-reduced-motion: reduce) {
-  input[type="checkbox"], input[type="checkbox"]::before { transition: none; }
-}
 
 /* 펼침 표시(G3): 모든 details 요약과 '더 보기'는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠를 씁니다. */
 .disclosure { list-style: none; cursor: pointer; }
@@ -347,8 +345,14 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 details[open] > .disclosure::before { transform: translateY(-2px) rotate(45deg); }
 .text-toggle::after { order: 1; }
 .text-toggle[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
+
+/* 동작 줄이기: 한곳에서 모두 멈춥니다. 0이 아니라 아주 짧게 두어, 끝난 뒤의 모습과 끝남 이벤트는 그대로입니다. */
 @media (prefers-reduced-motion: reduce) {
-  .disclosure::before, .text-toggle::after { transition: none; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }
 
 @keyframes pulse {
@@ -366,7 +370,6 @@ details[open] > .disclosure::before { transform: translateY(-2px) rotate(45deg);
   --panel-column: clamp(360px, 100vw - var(--sidebar-column) - 560px, var(--inspector-width));
   display: grid;
   grid-template-columns: var(--sidebar-column) minmax(0, 1fr) var(--panel-column);
-  min-height: 520px;
   height: 100dvh;
   background: var(--paper);
 }
@@ -559,16 +562,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .workspace-head { display: flex; align-items: center; gap: 8px; height: calc(var(--head-h) - 1px); }
 .icon-button.sidebar-open-btn { display: none; }
 .workspace-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.workspace-title h1 {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--font-md);
-  line-height: 22px;
-  font-weight: 600;
-}
+.workspace-title h1 { flex: 0 1 auto; min-width: 0; font-size: var(--font-md); line-height: 22px; font-weight: 600; }
 .workspace-title .tag { flex: none; }
 .room-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
 .room-state[data-tone="live"] .us-status-icon { color: var(--accent-ink); }
@@ -851,9 +845,6 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .room-brief-list { display: grid; gap: 2px; margin: 0; padding-left: 17px; list-style: disc outside; font-size: 13px; line-height: 1.5; color: var(--body); overflow-wrap: anywhere; }
 .room-brief-list li::marker { color: var(--muted); }
 .room-brief-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) {
-  .room-brief-action, .room-brief-body::after { transition: none; }
-}
 
 /* Editorial Conversation Stream */
 .conversation-stage {
@@ -877,6 +868,7 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .day-divider::before, .day-divider::after { content: ""; height: 1px; background: var(--line); flex: 1; }
 /* 열은 칸 폭을 넘지 않습니다(minmax(0, 1fr)). 그렇지 않으면 긴 과제 제목(한 줄 말줄임) 하나가 대화 열 전체를 화면 밖으로 넓힙니다. */
 .messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.messages > :focus-visible, .messages [data-id]:focus-visible { outline: 2px solid var(--focus); outline-offset: 8px; border-radius: var(--radius-sm); }
 /* 검색·키보드 이동에 필요한 메시지는 DOM에 유지합니다. 최근 대화와 펼친 묶음은 바로 실측하고,
    과거 대화만 브라우저가 화면에 가까울 때 계산합니다. 읽던 위치를 지킬 수 없는 엔진은 기존 배치를 씁니다.
    마우스를 올릴 때 실측 높이를 잃지 않도록 동작 버튼과 초점 테두리만큼 그릴 여백을 둡니다. */
@@ -1214,9 +1206,6 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
   margin: 12px 0 0 14px;
   padding: 4px 0 4px 14px;
   border-inline-start: 2px solid var(--line);
-}
-@media (prefers-reduced-motion: reduce) {
-  .message-opinions-summary::before { transition: none; }
 }
 
 /* 실패 원인과 다시 시도 */
@@ -1780,11 +1769,6 @@ input[type="checkbox"][role="switch"]:disabled,
 /* 이름 글자를 아이콘 칸(16px)이 있는 다른 항목의 글자와 같은 세로줄에 맞춥니다. 실행 중 표시 점(::before)도 그 칸에 둡니다. */
 .composer-tools .computer-option:not(.active) > span { margin-left: 26px; }
 .composer-tools .computer-option.active::before { margin-inline: 5px; }
-@media (prefers-reduced-motion: reduce) {
-  .switch-mark::before,
-  input[type="checkbox"][role="switch"]::before,
-  .composer-tools .computer-option input::before { transition: none; }
-}
 
 .mention-chip {
   background: transparent;
@@ -2236,9 +2220,6 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 @media (min-width: 621px) and (hover: hover) {
   .task-followup { opacity: 0; transition: opacity .12s ease; }
   .task-item:is(:hover, :focus-within, .needs-review) .task-followup { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .task-followup { transition: none; }
 }
 
 /* Inline Split Thread View inside Right Studio Panel */
@@ -3998,11 +3979,8 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 /* Codex / Antigravity / Cursor style left vertical turn & diff minimap */
 .chat-diff-rail {
   position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
+  inset: 18px auto 18px 2px;
   z-index: 6;
-  max-height: calc(100% - 36px);
   display: flex;
   align-items: center;
   pointer-events: none;
@@ -4012,32 +3990,14 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   position: relative;
   list-style: none;
   margin: 0;
-  padding: 6px 2px;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 3px;
   pointer-events: auto;
 }
-.diff-rail-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.diff-rail-dot {
-  position: relative;
-  appearance: none;
-  width: 16px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-.diff-rail-dot.is-dot { height: 10px; }
-.diff-rail-dot.is-pill { height: 15px; }
+/* 누르는 자리는 24px이고, 점이 많아 높이가 모자라면 함께 줄어듭니다. */
+.diff-rail-item { position: relative; display: flex; flex: 0 1 24px; min-height: 8px; }
+.diff-rail-dot { display: grid; place-items: center; width: 24px; padding: 0; }
 .diff-rail-dot::after {
   content: "";
   background: var(--ink);
@@ -4580,13 +4540,17 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 }
 
 /* Inline Room Title Edit */
-.us-inline-title.is-editable {
-  cursor: text;
-  border-radius: var(--radius-sm);
-  padding: 1px 5px;
+.us-inline-title {
+  display: block;
+  max-width: calc(100% + 5px);
   margin-left: -5px;
-  transition: background-color .14s ease;
+  padding: 1px 5px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
+.us-inline-title.is-editable { cursor: text; transition: background-color .14s ease; }
 .us-inline-title.is-editable:hover,
 .us-inline-title.is-editable:focus-visible {
   background: var(--surface-2);
@@ -4610,19 +4574,6 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 /* MCP Recommended Free Presets */
 .mcp-presets-section { display: grid; gap: 8px; }
 
-@media (prefers-reduced-motion: reduce) {
-  .us-status-icon.is-running svg,
-  .us-gen-step.is-active .us-gen-dot,
-  .us-skeleton-bar {
-    animation: none;
-  }
-  .us-ring-fill,
-  .us-copy-icons svg,
-  .us-tree-icon,
-  .filter-pill {
-    transition: none;
-  }
-}
 
 
 

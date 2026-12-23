@@ -29,7 +29,7 @@ test('상단 바에 늘 보이는 단추는 여섯 개를 넘지 않고, 나머�
   for (const id of popovers) bar = bar.replace(element(header, id), '');
   const shown = [...bar.matchAll(/<(?:button|select|a)\b[^>]*\bid="([^"]+)"/gu)].map(match => match[1]);
   // mail-direction은 다른 세션을 부르는 동안에만 보인다.
-  assert.deepEqual(shown.filter(id => id !== 'mail-direction'), ['toggle-rooms', 'git-branch-pill', 'open-team-panel', 'toggle-inspector', 'header-more-trigger']);
+  assert.deepEqual(shown.filter(id => id !== 'mail-direction'), ['toggle-rooms', 'room-title', 'git-branch-pill', 'open-team-panel', 'toggle-inspector', 'header-more-trigger']);
 });
 
 test('팀 단추는 에이전트의 역할과 모델, 진행자를 모은 창을 연다', () => {

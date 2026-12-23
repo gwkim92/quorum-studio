@@ -60,6 +60,107 @@ export function moveFocus(event, items) {
   list[next]?.focus();
 }
 
+// 누른 단추가 다시 그려지며 사라지면 초점이 문서로 떨어져, 다음 Tab은 맨 위에서 시작하고 친 글은 사라집니다.
+// 사라졌으면 homeOf(그 단추와 그것을 감싸던 요소들, 가까운 것부터)가 고른 자리로 옮기고,
+// 요청하는 동안 꺼졌을 뿐이면 다시 켜질 때 그 단추로 돌아갑니다.
+export function keepFocus(homeOf) {
+  const shown = item => item.isConnected && item.checkVisibility({ checkVisibilityCSS: true });
+  const off = item => item.matches(':disabled');
+
+  // 더 지켜볼 것이 없으면 true입니다.
+  function settle(target, around) {
+    if (document.activeElement !== document.body) return true;
+    if (shown(target) && off(target)) return false;
+    const next = shown(target) ? target : homeOf(around);
+    if (next && next.tabIndex < 0) next.tabIndex = -1;
+    next?.focus({ preventScroll: true });
+    return true;
+  }
+
+  document.addEventListener('focusout', ({ target, relatedTarget }) => {
+    if (relatedTarget) return;
+    const around = [];
+    for (let item = target; item; item = item.parentElement) around.push(item);
+    setTimeout(() => {
+      // 요소가 그대로 있으면 사용자가 빈 곳을 눌렀거나 다른 창으로 간 것입니다.
+      if ((shown(target) && !off(target)) || settle(target, around)) return;
+      const watch = new MutationObserver(() => { if (settle(target, around)) watch.disconnect(); });
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden'] });
+    });
+  });
+}
+
+// 대화는 Tab 정거장 하나입니다. Tab으로 들어오면 가장 새 메시지에 서고, 위아래 화살표로 옮겨 다니며, Esc는 입력칸으로 나갑니다.
+// Tab은 서 있는 메시지의 단추와 링크만 지납니다. 다른 메시지의 것은 tabindex만 끄므로 마우스와 화면 읽기 프로그램으로는 그대로 씁니다.
+export function createMessageKeys({ list, scroll, leave }) {
+  const controls = 'a[href], button, input, select, textarea, summary, video, [tabindex]';
+  const before = new WeakMap();
+  let current = null;
+
+  const isItem = element => (element.parentElement === list ? !element.matches('.day-divider') : element.matches('[data-id]'));
+  function itemOf(element) {
+    while (element && element !== list && !isItem(element)) element = element.parentElement;
+    return element === list ? null : element;
+  }
+  // 접는 묶음은 펼치는 줄이 초점을 받고, 펼친 동안에는 그 안의 메시지에도 섭니다.
+  const stopOf = item => (item.matches('details') ? item.querySelector('summary') : item);
+  const items = () => [...list.children].filter(isItem)
+    .flatMap(item => [item, ...(item.matches('details') ? item.querySelectorAll('[data-id]') : [])]).filter(item => item.checkVisibility());
+  const newest = () => [...list.children].findLast(item => isItem(item) && item.checkVisibility()) || null;
+
+  function setReach(control, on) {
+    if (on === !before.has(control)) return;
+    const own = before.get(control);
+    if (!on) before.set(control, control.getAttribute('tabindex'));
+    else before.delete(control);
+    if (on && own === null) control.removeAttribute('tabindex');
+    else control.setAttribute('tabindex', on ? own : '-1');
+  }
+  function mark(root) {
+    for (const element of [root, ...root.querySelectorAll(controls + ', [data-id]')]) {
+      const on = itemOf(element) === current;
+      if (isItem(element) && !element.matches('details')) element.setAttribute('tabindex', on ? '0' : '-1');
+      else if (element.matches(controls)) setReach(element, on);
+    }
+  }
+  function stand(item) {
+    if (item === current) return;
+    const left = current;
+    current = item;
+    for (const changed of [left, item]) if (changed) mark(changed);
+  }
+  function go(item, down) {
+    stopOf(item).focus({ preventScroll: true });
+    const tall = item.getBoundingClientRect().height > scroll.getBoundingClientRect().height;
+    item.scrollIntoView({ block: tall ? (down ? 'start' : 'end') : 'nearest' });
+  }
+
+  list.setAttribute('aria-description', '위아래 화살표로 메시지를 옮겨 다니고, Esc로 입력칸에 갑니다.');
+  list.addEventListener('focusin', event => {
+    const item = itemOf(event.target);
+    if (item) stand(item);
+  });
+  list.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'Escape') return leave();
+    if (!current || event.target !== stopOf(current)) return;
+    const all = items(), at = all.indexOf(current);
+    const next = { ArrowUp: all[at - 1], ArrowDown: all[at + 1], Home: all[0], End: all.at(-1) }[event.key];
+    const view = scroll.getBoundingClientRect(), box = current.getBoundingClientRect();
+    // 화면보다 긴 메시지는 브라우저가 화면을 굴려 끝까지 보인 뒤에 넘어갑니다.
+    const more = event.key === 'ArrowDown' ? box.bottom > view.bottom + 1 : event.key === 'ArrowUp' && box.top < view.top - 1;
+    if (!next || more) return;
+    event.preventDefault();
+    go(next, event.key === 'ArrowDown');
+  });
+  new MutationObserver(records => {
+    for (const { addedNodes } of records) for (const added of addedNodes) if (added.querySelectorAll && list.contains(added)) mark(added);
+    if (!current?.isConnected || !list.contains(document.activeElement)) stand(newest());
+  }).observe(list, { childList: true, subtree: true });
+  mark(list);
+  stand(newest());
+}
+
 // 설정 창 하나에 왼쪽 목록(탭)과 오른쪽 묶음을 둡니다. 묶음은 예전에 따로 열던 창처럼 open과 close()를 갖고,
 // 다른 항목으로 바꾸거나 창을 닫아 보이지 않게 될 때 close 이벤트를 보냅니다.
 export function createSettingsHub(dialog, openModal) {

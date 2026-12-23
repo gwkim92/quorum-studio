@@ -176,7 +176,7 @@ test('작업 계획은 대화 흐름 안(#inline-plan)에 바로 펼치고, 화�
   assert.match(app, /function syncPlanBanner\(\)/);
   assert.match(app, /banner\.hidden = inlineVisible;/);
   assert.match(app, /\$\('scroll'\)\?\.addEventListener\('scroll',[\s\S]*syncPlanBanner\(\)/);
-  assert.match(app, /scrollIntoView\(\{ behavior: 'smooth', block: 'end' \}\)/, '상단 배너 버튼은 인라인 계획으로 이동한다');
+  assert.match(app, /inline\.scrollIntoView\(\{ behavior: glide\(\), block: 'end' \}\)/, '상단 배너 버튼은 인라인 계획으로 이동한다');
 });
 
 test('설정 목록의 상태 글(켜짐, n개, 확인 필요)은 항목 이름을 덮지 않고 오른쪽 끝에 놓이며 CSP를 지킨다', () => {

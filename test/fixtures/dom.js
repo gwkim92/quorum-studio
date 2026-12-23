@@ -76,6 +76,7 @@ class FakeElement {
   append(...nodes) { this.childNodes.push(...this.detach(nodes)); }
   prepend(...nodes) { this.childNodes.unshift(...this.detach(nodes)); }
   insertBefore(item, next) { this.detach([item]); this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, item); return item; }
+  after(item) { this.parentElement.insertBefore(item, this.parentElement.children[this.parentElement.children.indexOf(this) + 1]); }
   replaceChildren(...nodes) { for (const child of this.children) child.parentElement = null; this.childNodes = []; this.append(...nodes); }
   remove() { const parent = this.parentElement; if (!parent) return; parent.childNodes = parent.childNodes.filter(child => child !== this); this.parentElement = null; }
   contains(other) { for (let item = other; item; item = item.parentElement) if (item === this) return true; return false; }
@@ -99,8 +100,18 @@ class FakeElement {
   showModal() { this.open = true; }
   close() { if (!this.open) return; this.open = false; this.dispatch('close'); }
   focus() { if (!this.disabled && !this.hidden) this.ownerDocument.activeElement = this; }
+  get tabIndex() { return Number(this.getAttribute('tabindex') ?? (/^(?:BUTTON|A|INPUT|TEXTAREA|SELECT|SUMMARY)$/u.test(this.tagName) ? 0 : -1)); }
+  set tabIndex(value) { this.setAttribute('tabindex', value); }
   getClientRects() { return this.isConnected && !this.closest('[hidden]') ? [{}] : []; }
+  checkVisibility() {
+    for (let item = this; item?.parentElement; item = item.parentElement) {
+      if (item.hidden || (item.parentElement.tagName === 'DETAILS' && !item.parentElement.open && item.tagName !== 'SUMMARY')) return false;
+    }
+    return this.isConnected;
+  }
+  getBoundingClientRect() { return this.box || { top: 0, bottom: 0, height: 0 }; }
   scrollIntoView() {}
+  select() {}
 }
 
 export function fakeDocument() {

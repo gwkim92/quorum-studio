@@ -111,7 +111,7 @@ test('설정 목록은 방향키로 옮기고 Enter로 연다', t => {
   $('tab-b').hidden = true;
   press('ArrowDown');
   assert.equal(doc.activeElement.id, 'tab-c', '숨긴 항목은 건너뛴다');
-  assert.equal(list.querySelectorAll('[tabindex="0"]').length, 0, 'tabIndex 속성은 한 항목만 0이다');
+  assert.equal(list.querySelectorAll('[tabindex="0"]').length, 1, 'tabindex는 한 항목만 0이다');
   assert.deepEqual(['tab-a', 'tab-b', 'tab-c'].map(id => $(id).tabIndex), [0, -1, -1]);
 });
 

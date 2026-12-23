@@ -426,88 +426,69 @@ export function createCopyIconButton({
   return btn;
 }
 
-export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave } = {}) {
-  if (!titleEl || titleEl.dataset.inlineEditReady === '1') return;
+export function attachInlineTitleEdit({ titleEl, canEdit, getCurrentName, onSave }) {
+  if (titleEl.dataset.inlineEditReady === '1') return;
   titleEl.dataset.inlineEditReady = '1';
   titleEl.classList.add('us-inline-title');
 
   let editing = false;
   let saving = false;
 
-  const syncEditableAttr = () => {
-    const allowed = typeof canEdit === 'function' ? Boolean(canEdit()) : true;
+  // 제목(h1) 안의 단추입니다. 바꿀 수 없을 때에도 제목으로는 읽히도록 단추만 끕니다.
+  function sync() {
+    const allowed = Boolean(canEdit());
     titleEl.classList.toggle('is-editable', allowed);
-    if (allowed) {
-      titleEl.tabIndex = 0;
-      titleEl.setAttribute('role', 'button');
-      titleEl.title = '클릭하여 채팅방 이름 수정';
-    } else {
-      titleEl.removeAttribute('tabindex');
-      titleEl.removeAttribute('role');
-      titleEl.removeAttribute('title');
-    }
-  };
+    titleEl.disabled = !allowed;
+    titleEl.title = allowed ? '클릭하면 세션 이름을 바꿉니다' : '';
+  }
 
-  syncEditableAttr();
-
-  const startEdit = () => {
-    if (editing || saving) return;
-    if (typeof canEdit === 'function' && !canEdit()) return;
+  function startEdit() {
+    if (editing || saving || !canEdit()) return;
     editing = true;
-    const original = String((typeof getCurrentName === 'function' ? getCurrentName() : titleEl.textContent) || '').trim();
+    const original = String(getCurrentName() || '').trim();
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'us-inline-edit-input';
     input.value = original;
-    input.maxLength = 80;
-    input.setAttribute('aria-label', '채팅방 이름 수정');
+    input.maxLength = 48;
+    input.setAttribute('aria-label', '세션 이름');
 
     titleEl.hidden = true;
     titleEl.after(input);
     input.focus();
     input.select();
 
-    let closed = false;
-    const finish = async commit => {
-      if (closed) return;
-      closed = true;
-      const next = input.value.trim();
-      input.remove();
-      titleEl.hidden = false;
+    async function finish(commit, { byKey = false } = {}) {
+      if (!editing) return;
       editing = false;
-      syncEditableAttr();
+      const next = input.value.trim();
+      titleEl.hidden = false;
+      sync();
+      if (byKey) titleEl.focus();
+      input.remove();
       if (!commit || !next || next === original) return;
       saving = true;
       titleEl.classList.add('is-saving');
       try {
-        await onSave?.(next);
+        await onSave(next);
       } finally {
         saving = false;
         titleEl.classList.remove('is-saving');
       }
-    };
+    }
 
     input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        finish(true);
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        finish(false);
-      }
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault();
+      finish(event.key === 'Enter', { byKey: true });
     });
     input.addEventListener('blur', () => finish(true));
-  };
+  }
 
   titleEl.addEventListener('click', startEdit);
-  titleEl.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      startEdit();
-    }
-  });
-
-  return { sync: syncEditableAttr };
+  sync();
+  return { sync };
 }
 
 export function ringBellButton(btn) {

@@ -594,12 +594,11 @@ export function createComposerExtras({
 
   function hideMentionPopover() {
     mentionState = null;
-    $('draft').removeAttribute('aria-activedescendant');
+    for (const name of ['role', 'aria-expanded', 'aria-activedescendant']) $('draft').removeAttribute(name);
     const pop = $('mention-popover');
-    if (pop) {
-      pop.hidden = true;
-      pop.replaceChildren();
-    }
+    if (!pop) return;
+    pop.hidden = true;
+    pop.replaceChildren();
   }
 
   function applyMentionSelection(index) {
@@ -622,15 +621,12 @@ export function createComposerExtras({
   }
 
   function renderMentionPopover() {
+    if (!mentionState?.items.length) return hideMentionPopover();
     const pop = $('mention-popover');
-    if (!pop || !mentionState || !mentionState.items.length) {
-      if (pop) {
-        pop.hidden = true;
-        pop.replaceChildren();
-      }
-      return;
-    }
     pop.hidden = false;
+    // 입력칸은 목록이 열린 동안에만 콤보 상자입니다. 평소에는 여러 줄 입력칸으로 읽혀야 합니다.
+    $('draft').setAttribute('role', 'combobox');
+    $('draft').setAttribute('aria-expanded', 'true');
     pop.replaceChildren(...mentionState.items.map((item, idx) => {
       const active = idx === mentionState.activeIndex;
       const option = button('mention-option' + (active ? ' is-active' : ''), undefined, () => applyMentionSelection(idx));
