@@ -1,7 +1,7 @@
 //! The one sentence for every error code that can reach a person: what
-//! happened and what to do next. HTTP answers and run messages take it from
-//! here, so one cause never reads in two ways. The code itself travels beside
-//! the sentence in a field of its own. Agents get the code alone.
+//! happened and what to do next. HTTP answers, run messages and tool results
+//! all take it from here, so one cause never reads in two ways. The code
+//! itself travels beside the sentence in a field of its own.
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +17,17 @@ pub(crate) fn text(code: &str) -> &'static str {
 /// How a run that ended with this code is grouped, and its sentence.
 pub(crate) fn of_run(code: &str) -> (&'static str, &'static str) {
     (kind(code), known(code).unwrap_or(UNFINISHED))
+}
+
+/// The sentence for an agent whose tool call was refused. An agent cannot
+/// allow anything, and the user may have been asked and said no.
+pub(crate) fn for_agent(code: &str) -> &'static str {
+    match code {
+        "PERMISSION_REQUIRED" => {
+            "이 단계에서 허용하지 않거나 사용자가 거절한 요청입니다. 반복하지 말고 다른 방법으로 진행하세요. 꼭 필요하면 결과에 적으세요."
+        }
+        _ => text(code),
+    }
 }
 
 const AREAS: [fn(&str) -> Option<&'static str>; 13] = [
@@ -153,6 +164,9 @@ fn run(code: &str) -> Option<&'static str> {
         }
         "TERMINAL_BLOCKED" => {
             "안전 규칙이 막은 명령이라 권한을 켜도 실행되지 않습니다. 비밀 값이나 되돌리기 어려운 작업을 빼고 다시 실행하세요."
+        }
+        "WORKSPACE_COMMAND_BLOCKED" => {
+            "이 단계에서는 실행할 수 없는 명령입니다. 테스트·빌드·타입 검사나 읽기 전용 Git 조회로 확인하세요."
         }
         "APPROVAL_EXPIRED" => {
             "이미 처리했거나 만료된 승인 요청입니다. 세션에서 지금 기다리는 요청을 확인하세요."

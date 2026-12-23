@@ -5,8 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Signals between parts of the host, answers that only a terminal prints and
-/// one that only an agent hears.
+/// Signals between parts of the host, and answers that only a terminal prints.
 const INTERNAL: &[&str] = &[
     "ACCEPT",
     "APPROVED_CONTINUATION",
@@ -21,7 +20,6 @@ const INTERNAL: &[&str] = &[
     "RESUME_SILENT",
     "RETRY_UNSENT",
     "SIGNAL",
-    "WORKSPACE_COMMAND_BLOCKED",
 ];
 const TERMINAL_ONLY: &[&str] = &["main.rs", "installed", "review_cli.rs"];
 
@@ -220,6 +218,19 @@ fn causes_with_different_ways_out_do_not_share_a_sentence() {
     ] {
         assert_ne!(text(one), text(other));
     }
+}
+
+#[test]
+fn an_agent_is_told_to_go_another_way_and_not_to_allow_something() {
+    for code in [
+        "PERMISSION_REQUIRED",
+        "TERMINAL_BLOCKED",
+        "WORKSPACE_COMMAND_BLOCKED",
+    ] {
+        assert_ne!(for_agent(code), UNKNOWN, "{code}");
+        assert!(!for_agent(code).contains("허용한 뒤"), "{code}");
+    }
+    assert_eq!(for_agent("BROWSER_URL"), text("BROWSER_URL"));
 }
 
 #[test]

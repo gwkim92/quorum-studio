@@ -292,7 +292,9 @@ impl Session {
                                 "BROWSER_TIMEOUT"
                             }
                         };
-                        json!({"isError":true,"content":[{"type":"text","text":error}]})
+                        let reason = crate::errors::for_agent(error);
+                        json!({"isError":true,"content":[{"type":"text","text":error},
+                            {"type":"text","text":reason}]})
                     }
                 }
             }
@@ -368,7 +370,11 @@ mod tests {
         }});
         let denied = session.process(&request, &mut ready).await;
         assert_eq!(denied["result"]["isError"], true);
-        assert_eq!(denied["result"]["content"][0]["text"], "BROWSER_URL");
+        let reason = crate::errors::for_agent("BROWSER_URL");
+        assert_eq!(
+            denied["result"]["content"],
+            json!([{"type":"text","text":"BROWSER_URL"},{"type":"text","text":reason}])
+        );
         assert!(session.chrome.is_none());
     }
 }
