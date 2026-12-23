@@ -8,6 +8,16 @@ const providerNames = {
   custom: '직접 입력 (HTTPS 프록시)',
 };
 
+// 원격 기기에서 보고 있음을 세션 이름 옆에 적습니다. 좁은 화면에서는 세션 이름이 먼저라 기기 이름을 숨깁니다(styles.css).
+function markRemote(pill, node, device) {
+  if (pill.dataset.device !== device) {
+    pill.dataset.device = device;
+    pill.title = '원격 · ' + device;
+    pill.replaceChildren('원격', node('span', 'remote-client-name', ' · ' + device));
+  }
+  pill.hidden = false;
+}
+
 // A temporary whole-app session can be ended without revoking the paired
 // device. Do not initialize tunnel, device or permission handlers in this tab.
 function createStudioController({ $, node, button, openModal, togglePanel, statusText, api }) {
@@ -48,8 +58,7 @@ function createStudioController({ $, node, button, openModal, togglePanel, statu
       const name = state.device?.name || '이 기기';
       statusText($('remote-client-device-name'), name);
       statusText($('remote-status-badge'), '원격 접속 중');
-      statusText($('remote-client-pill'), '원격 · ' + name);
-      $('remote-client-pill').hidden = false;
+      markRemote($('remote-client-pill'), node, name);
     } catch (failure) {
       statusText(error, failure.message || '연결 상태를 확인하지 못했습니다.');
     } finally {
@@ -233,13 +242,10 @@ export function createRemoteController(options) {
 
   function render() {
     const badge = $('remote-sidebar-badge');
-    const clientPill = $('remote-client-pill');
     const isRemote = Boolean(state?.isRemoteClient);
 
-    if (clientPill) {
-      clientPill.hidden = !isRemote;
-      statusText(clientPill, isRemote ? `원격 · ${state?.device?.name || '연결됨'}` : '');
-    }
+    if (isRemote) markRemote($('remote-client-pill'), node, state.device?.name || '연결됨');
+    else $('remote-client-pill').hidden = true;
     const active = Boolean(state?.enabled);
     badge.hidden = !active;
     statusText(badge, active ? '켜짐' : '');

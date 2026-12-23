@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { createRemoteController } from '../public/remote-ui.js';
+import { fakeDocument } from './fixtures/dom.js';
 
 const read = path => readFileSync(new URL('../public/' + path, import.meta.url), 'utf8');
 const css = read('styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -70,4 +72,23 @@ test('터미널은 제목·자주 쓰는 명령·닫기를 한 줄에 두고 명
 test('자판이 없는 화면에는 단축키를 적지 않는다', () => {
   const touch = rules.filter(rule => /display: none/.test(rule.body)).map(rule => rule.selector).join(', ');
   for (const hint of ['.palette-keys', '.palette-footer', '.terminal-title kbd']) assert.ok(touch.includes(hint), hint);
+});
+
+test('원격 기기에서 볼 때 기기 이름이 세션 이름의 자리를 빼앗지 않는다', async () => {
+  const doc = fakeDocument();
+  const $ = id => {
+    if (!doc.getElementById(id)) doc.body.append(doc.element('section', { id }));
+    return doc.getElementById(id);
+  };
+  const remote = createRemoteController({
+    studioPage: true, $, node: doc.node, button: doc.button, openModal() {}, togglePanel() {}, statusText: (item, text) => { if (item) item.textContent = text; },
+    api: async () => ({ isRemoteClient: true, enabled: true, device: { name: '거실에 있는 iPhone 15 Pro Max' } }),
+  });
+  await remote.refreshRemote();
+  const pill = $('remote-client-pill');
+  assert.equal(pill.hidden, false);
+  assert.equal(pill.title, '원격 · 거실에 있는 iPhone 15 Pro Max');
+  assert.equal(pill.querySelector('.remote-client-name').textContent, ' · 거실에 있는 iPhone 15 Pro Max');
+  assert.match(bodyOf('.remote-client-name'), /display: none/, '휴대폰에서는 원격만 적는다');
+  assert.match(css, /\.workspace-title \.remote-client-pill \{ flex: 0 100 auto;[^}]*text-overflow: ellipsis/, '넓은 화면에서도 기기 이름이 먼저 줄어든다');
 });

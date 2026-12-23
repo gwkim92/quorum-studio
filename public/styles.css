@@ -559,6 +559,7 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .workspace-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .workspace-title h1 { flex: 0 1 auto; min-width: 0; font-size: var(--font-md); line-height: 22px; font-weight: 600; }
 .workspace-title .tag { flex: none; }
+.workspace-title .remote-client-pill { flex: 0 100 auto; min-width: 40px; max-width: 160px; overflow: hidden; background: var(--quiet-fill); color: var(--body); font-weight: 500; text-overflow: ellipsis; }
 .room-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--body); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
 .room-state[data-tone="live"] .us-status-icon { color: var(--accent-ink); }
 .room-state[data-tone="attention"], .room-state[data-tone="attention"] .us-status-icon { color: var(--amber); }
@@ -2871,7 +2872,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   #room-title { min-height: var(--touch-h-sub); }
   .workspace-header { padding: 0 8px; }
   .workspace-head { height: 52px; gap: 4px; }
-  button.git-branch-pill, #open-team-panel, #toggle-inspector { display: none; }
+  button.git-branch-pill, #open-team-panel, #toggle-inspector, .remote-client-name { display: none; }
   .room-state { font-size: var(--font-xs); }
   .conversation-inner { padding: 16px 14px 20px; }
   .messages { gap: 18px; }
@@ -3273,7 +3274,6 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .verify-preset-chip:hover { background: var(--surface-hover); color: var(--ink); }
 .verify-preset-chip[aria-pressed="true"] { border-color: var(--primary-bg); background: var(--primary-bg); color: var(--primary-ink); }
 
-.remote-client-pill { background: var(--surface-hover); color: var(--body); font-size: var(--font-xs); font-weight: 500; }
 .update-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   margin: 10px 20px 0; padding: 10px 14px; border-radius: var(--radius-md);
@@ -3318,7 +3318,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .remote-devices-heading { display: flex; align-items: center; gap: 8px; }
 .remote-device-item { gap: 10px; }
 .remote-device-meta { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.remote-client-section { display: grid; gap: 4px; }
+.remote-client-section { display: grid; justify-items: start; gap: 4px; }
 .remote-client-note { margin: 0; font-size: var(--font-sm); color: var(--ink); line-height: 1.5; }
 .remote-cf-named > summary { min-height: var(--row-h); font-size: var(--font-sm); font-weight: 600; }
 .remote-cf-named-body { display: grid; gap: var(--space-3); padding: var(--space-2) 0; }
