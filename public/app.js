@@ -1284,13 +1284,15 @@ const undoRecord = run => api(route() + '/rollback?' + new URLSearchParams({ run
 // 변경 내용에서 열었을 때(opener)는 그 칸의 첫 버튼이, 대화에서 열었을 때는 그 실행의 카드가 받습니다.
 function backTo(run, action, opener) {
   const section = opener?.closest('.changes-section');
-  if (!section) return () => run && runCards.focus(run.id, action);
-  return () => {
-    if (document.activeElement && document.activeElement !== document.body) return;
-    const next = section.querySelector('.checkpoint-actions button') || section;
-    if (next === section) section.tabIndex = -1;
-    next.focus({ preventScroll: true });
-  };
+  return () => (section ? stayIn(section) : run && runCards.focus(run.id, action));
+}
+
+// 누른 버튼이 사라져 초점을 잃었을 때 그 칸의 첫 버튼, 없으면 칸이 받습니다. 다른 곳으로 옮긴 초점은 그대로 둡니다.
+function stayIn(section) {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const next = section.querySelector('.checkpoint-actions button') || section;
+  if (next === section) section.tabIndex = -1;
+  next.focus({ preventScroll: true });
 }
 
 // 되돌릴 파일을 고르게 합니다. 파일별 기록(run.undo)이 없는 호스트에서는 바뀔 파일을 보이고 실행 전체를 되돌립니다.
@@ -4171,9 +4173,11 @@ function changeButton(label, act, status) {
   const item = button('secondary', label, async () => {
     if (item.getAttribute('aria-disabled') === 'true') return;
     item.setAttribute('aria-disabled', 'true');
+    const section = item.closest('.changes-section');
     try {
       await act(item);
       statusText(status, '');
+      if (section && !section.contains(item)) stayIn(section);
     } catch (error) {
       statusText(status, error.message);
     } finally {

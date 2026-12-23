@@ -438,7 +438,11 @@ test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버�
   const bar = node('div', 'checkpoint-actions');
   section.append(bar);
   document.body.append(section);
-  const draw = () => { const status = node('span'); bar.replaceChildren(...context.runChangeActions(run, status), status); };
+  const draw = () => {
+    const status = node('span');
+    bar.replaceChildren(...context.runChangeActions(run, status), status);
+    if (!document.body.contains(document.activeElement)) document.body.focus(); // 브라우저는 사라진 요소의 초점을 body로 옮긴다
+  };
   Object.assign(context, { render: draw, fetchGitInfo: async () => {} });
   draw();
   const undo = bar.querySelector('button');
@@ -456,6 +460,27 @@ test('변경 내용에서 연 창을 닫으면 초점이 그 칸에 남고, 버�
   await confirmPick();
   assert.notEqual(bar.querySelector('button'), undo, '되돌리면 버튼을 새로 그린다');
   assert.equal(document.activeElement, bar.querySelector('button'));
+
+  // '되돌리기 취소'는 창을 열지 않고 바로 일하지만, 끝나면 버튼이 사라지는 것은 같다.
+  run.undo.undone = 1;
+  Object.assign(context, { restoreRunFiles: async () => { run.undo.undone = 0; draw(); }, undoRecord: async () => ({ files: [{ path: 'src/cart.js', undone: true }] }) });
+  draw();
+  const redo = bar.querySelectorAll('button')[1];
+  assert.equal(redo.textContent, '되돌리기 취소');
+  redo.focus();
+  await redo.click();
+  assert.ok(!bar.contains(redo));
+  assert.equal(document.activeElement, bar.querySelector('button'), '누르던 칸에서 이어 간다');
+  run.undo.undone = 1;
+  draw();
+  const elsewhere = node('button');
+  document.body.append(elsewhere);
+  const again = bar.querySelectorAll('button')[1];
+  again.focus();
+  const working = again.click();
+  elsewhere.focus();
+  await working;
+  assert.equal(document.activeElement, elsewhere, '그사이 다른 곳으로 옮긴 초점은 뺏지 않는다');
 });
 
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 보인 뒤 실행 전체를 되돌린다', async t => {
