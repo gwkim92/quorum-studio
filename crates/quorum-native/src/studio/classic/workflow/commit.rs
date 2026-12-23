@@ -172,7 +172,8 @@ pub(crate) fn made(room: &mut Value, sha: &str, subject: &str, paths: &[&str]) {
             let left = rows(&facts["left"]).len() as u64;
             facts["uncommitted"] = json!(count.saturating_sub(paths.len() as u64).max(left));
         }
-        if !part && !(asked && rows(&facts["files"]).is_empty()) {
+        let only_asked = asked && rows(&facts["files"]).is_empty();
+        if !(part || only_asked) {
             continue;
         }
         let mut commits = vec![json!({"sha":sha,"subject":subject})];
