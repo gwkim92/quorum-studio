@@ -66,7 +66,7 @@ test('작업 상태도 같은 이름표에서 읽는다', () => {
 const retired = {
   에이전트: /참여자|담당자/u, 세션: /채팅방|워크스페이스|현재 방/u, 작업: /(선행|남은|완료한|보류된|이) 단계|단계 완료|하위 작업|과제/u,
   검토: /리뷰|검증/u, '변경 내용': /\bDiff\b|작업 트리/u, '테스트·빌드 실행': /테스트 셸/u, '전체 권한': /'전체 접근'/u,
-  'Mac에서 직접 실행': /호스트|Mac 실행/u, Quorum: /쿠우룸/u,
+  'Mac에서 직접 실행': /호스트|Mac 실행/u, Quorum: /쿠우룸/u, '프로젝트 폴더': /작업 폴더/u, '이어서 지시': /후속 지시/u,
 };
 const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const between = (from, to) => appSource.slice(appSource.indexOf(from), appSource.indexOf(to));
@@ -76,7 +76,8 @@ const spoken = source => (source.replace(/^\s*(\/\/|\*|\/\*).*$/gmu, '').replace
 test('실행 화면은 한 가지를 한 이름으로 부른다', () => {
   const files = ['run-card', 'run-state', 'layout-rules', 'ui-format', 'page-title', 'quota-ui', 'project-recovery', 'diff-rail-ui', 'diff-review-ui', 'diff', 'project-board'];
   const sources = [...files.map(name => [name, readFileSync(new URL(`../public/${name}.js`, import.meta.url), 'utf8')]),
-    ['app.js 계획·작업', between('const planDetail =', '// 요청한 에이전트가 이번 실행에서')], ['app.js 계획 확인', between('function inlinePlanExecutionMeta(', 'function syncInlinePlanControls(')]];
+    ['app.js 계획·작업', between('const planDetail =', '// 요청한 에이전트가 이번 실행에서')], ['app.js 계획 확인', between('function inlinePlanExecutionMeta(', 'function syncInlinePlanControls(')],
+    ['app.js 승인 카드', between('// 요청한 에이전트가 이번 실행에서', '// 계속 허용 목록의 표시 이름입니다')], ['app.js 작업 대화', between('function renderSplitTask(', 'function renderTaskReadOnly(')]];
   // 서버가 보낸 근거를 견주는 값은 화면에 쓰지 않습니다.
   const data = ["'선행 작업과 분리 검증'"];
   for (const [name, source] of sources) {

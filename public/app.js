@@ -2851,9 +2851,9 @@ function approvalTraceHistory(request, task) {
 const commandKinds = { shell: '명령 실행', daemon: '백그라운드 서버 실행' };
 const onceHints = {
   'local-command': '이 명령은 이번만 허용할 수 있습니다.',
-  'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
+  'cwd-other': '프로젝트 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
   'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
-  outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
+  outside: '프로젝트 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
 };
 
 function requestTitle({ kind, capability }, agent) {
@@ -2881,7 +2881,7 @@ function requestScope(request, line) {
   if (request.kind === 'computer') return [node('code', 'mcp-tool-name', request.tool)];
   if (!commandKinds[request.kind]) return [node('code', 'mcp-tool-name', request.server + ' / ' + request.tool)];
   const parts = [node('code', 'mcp-tool-name mcp-command', request.tool)];
-  if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(작업 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
+  if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(프로젝트 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
   return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
     : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
@@ -3275,7 +3275,7 @@ function renderTask(force = false, live = false) {
     $('task-worktree-merge').disabled = running() || sending || taskRetrying;
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
   }
-  statusText($('task-draft-label'), assignedName(task) + '에게 후속 지시');
+  statusText($('task-draft-label'), assignedName(task) + '에게 이어서 지시');
   renderTaskRecovery('', task);
   renderTaskReadOnly('task', task);
   const thisTaskRunning = isTaskRunning(room.run, task);

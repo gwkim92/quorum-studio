@@ -151,7 +151,7 @@ function causeOf(code, report, run) {
   if (run.reviewStop === 'source_unreadable' || readError) {
     const context = readError ? text.slice(Math.max(0, readError.index - 180), readError.index + 80) : '';
     const file = context.match(/`(?:[^\n`]*\/)?([\p{L}\d_.-]{1,85}\.[a-z\d]{1,10})`/iu)?.[1];
-    return (file ? file + ' · ' : '') + (/\bdataless\b/iu.test(context) ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '작업 폴더의 파일을 읽지 못했습니다.');
+    return (file ? file + ' · ' : '') + (/\bdataless\b/iu.test(context) ? '이 기기에 파일 내용이 없어 읽지 못했습니다.' : '프로젝트 폴더의 파일을 읽지 못했습니다.');
   }
   const reason = run.verification?.reason || text.match(/\b(SOURCE_NOT_STABLE|SKIPPED_TESTS|INCOMPLETE_REPORT|CHECK_FAILED)\b/u)?.[1];
   return Object.hasOwn(checkCauses, reason) ? checkCauses[reason] : excerpt;
