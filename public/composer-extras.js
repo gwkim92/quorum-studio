@@ -12,6 +12,8 @@ const shortcuts = [
 ];
 const consensusCommands = ['consensus', 'review', 'arch', 'redteam'];
 const pipelineCommands = ['ship', 'heal-ci'];
+// 브라우저를 함께 쓸 수 있는 방식입니다. 내장 명령은 이 방식을 고르는 것만 브라우저를 씁니다.
+const computerModes = ['auto', 'discuss', 'team', 'work'];
 
 // A chat approval may only narrow the current selection. Edited instructions
 // must be submitted through the plan editor, which sends the edited text.
@@ -67,12 +69,13 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   // 사용자가 고른 이어가기 대상과 합의 재실행은 원래 범위를 유지한다.
   if (override) return {
     mode: restricted ? 'discuss' : override, text: formatOutgoingWithCitations(citations, raw),
-    allowComputer: !['plan', 'consensus'].includes(override),
+    allowComputer: computerModes.includes(override),
   };
   const match = /^\/([a-z0-9_-]+)(?:\s+|$)/iu.exec(raw);
   const name = match?.[1].toLowerCase();
   const shortcut = shortcuts.find(c => c.name === name);
-  const noComputer = !taskId && (consensusCommands.includes(name) || pipelineCommands.includes(name));
+  const otherBuiltIn = !taskId && !shortcut
+    && ([...consensusCommands, ...pipelineCommands].includes(name) || commands.some(c => c.builtIn && c.name === name));
   const projectCommand = !taskId && room?.workspace && commands.some(c => !c.builtIn && c.name === name);
   const mode = shortcut?.name || 'auto';
   const body = match ? raw.slice(match[0].length) : raw;
@@ -103,7 +106,7 @@ export function composerRequest(value, { room, taskId, commands = [], citations 
   }
   return {
     mode: restricted ? 'discuss' : mode, text,
-    allowComputer: mode !== 'plan' && !noComputer,
+    allowComputer: computerModes.includes(mode) && !otherBuiltIn,
     hint: shortcut?.description || '',
   };
 }

@@ -3538,7 +3538,7 @@ function renderRequestTools(task) {
   const request = composerRequest($('draft').value, { room, taskId: task?.id, commands: roomCommands(), readOnly });
   renderWorktrees(request.mode, task);
   const computerActive = Boolean(running() && room.run.computerUse);
-  const browserWork = window.quorumNativeClassic && !task && nativeBrowserRequest(room, request);
+  const browserWork = window.quorumNativeClassic && !task && nativeBrowserRequest(room, { mode: request.mode, text: request.text });
   const allowComputer = request.allowComputer && (!window.quorumNativeClassic || (!task && ['auto', 'work'].includes(request.mode)));
   const computer = renderComputerOption('computer-use', Boolean(room && !room.demo && allowComputer), computerActive);
   const hint = needsWorkspace ? folderHint

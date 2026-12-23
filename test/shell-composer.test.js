@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { nativeBrowserRequest } from '../public/api-client.js';
 import { createCodeController } from '../public/code-ui.js';
 import { composerRequest, createPermissionMenu, permissionLabel, runNote, sendControls, stopAccepts } from '../public/composer-extras.js';
 import * as format from '../public/ui-format.js';
@@ -188,4 +189,18 @@ test('다른 화면이 넣는 글은 쓰던 글을 지우지 않고, 파일·도
   assert.equal(filled(() => press('수정 요청')), '쓰던 글\n\n> cart.js:3\n> 첫 줄\n> /ship --push\n\n이 오류를 고쳐 주세요.');
   assert.equal(filled(() => handler('onPrefillWork', scope)('구현해 주세요:\n1. 합계\n2. @코덱 할인')), '/work 구현해 주세요:\n\n> 1. 합계\n> 2. @코덱 할인\n\n쓰던 글');
   assert.equal(filled(() => handler('onPinLocation', scope)({ xPct: 12, yPct: 40, title: '첫 화면.png' })), '쓰던 글\n\n> 화면 위치 x=12%, y=40% · 첫 화면.png\n\n');
+});
+
+test('전용 브라우저는 아는 방식과 아는 값만 든 요청에 쓴다', () => {
+  const room = { id: 'r', workspace: '/work/shop', computerUse: true, nativeBrowserAvailable: true, nativeEditable: true };
+  const work = { mode: 'work', text: '결제 화면을 확인해 주세요' };
+  assert.equal(nativeBrowserRequest(room, { ...work, taskId: undefined, preset: undefined }), true, '값이 없는 칸은 없는 것과 같다');
+  for (const extra of [{ taskId: 't' }, { worktree: '/copy' }, { retry: 'now' }, { write: false }, { scopeOfTomorrow: true }]) {
+    assert.equal(nativeBrowserRequest(room, { ...work, ...extra }), false, JSON.stringify(extra));
+  }
+  const allowed = (text, options) => composerRequest(text, { room, ...options }).allowComputer;
+  assert.equal(allowed('화면을 확인해 주세요', { override: 'team' }), true);
+  assert.equal(allowed('화면을 확인해 주세요', { override: 'swarm' }), false);
+  assert.equal(allowed('/deploy 배포', { commands: [{ name: 'deploy' }] }), true, '프로젝트에 있는 명령');
+  assert.equal(allowed('/audit 점검', { commands: [{ name: 'audit', builtIn: true }] }), false, '이 화면이 모르는 내장 명령');
 });

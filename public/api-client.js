@@ -116,12 +116,10 @@ export function nativeBrowserAvailable(room) {
     && room.workspace && !room.demo);
 }
 
-const otherWorkScopes = ['taskId', 'fromRoom', 'worktree', 'automationId', 'followupId', 'planId', 'mailId', 'mailCall', 'retry', 'mcp', 'remote', 'preset'];
-
 export function nativeBrowserRequest(room, request) {
-  return nativeBrowserAvailable(room) && room.computerUse === true
-    && request.mode === 'work' && !request.isolate && request.write !== false
-    && otherWorkScopes.every(key => request[key] === undefined)
+  // A request that carries anything besides its text and mode belongs to another scope.
+  const direct = Object.keys(request).every(key => ['mode', 'text'].includes(key) || request[key] === undefined);
+  return nativeBrowserAvailable(room) && room.computerUse === true && direct && request.mode === 'work'
     && typeof request.text === 'string' && request.text.trim() !== '' && !request.text.trimStart().startsWith('/');
 }
 
