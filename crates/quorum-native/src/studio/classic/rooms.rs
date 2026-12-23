@@ -1263,6 +1263,9 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
             r["nativeClassicParallel"] = json!(enabled);
         }
     }
+    if let Some(v) = body.get("verifyLimit") {
+        workflow::choose_limit(r, v)?;
+    }
     if let Some(v) = body.get("verifyCommand") {
         let command = text(v, 300)?;
         if !command.is_empty() {
@@ -2797,6 +2800,7 @@ fn transfer(
     r["workspace"] = json!(path);
     for field in [
         "verifyCommand",
+        "verifyLimit",
         "ghAccount",
         "autoResumeOnLimit",
         "parallelWorktrees",

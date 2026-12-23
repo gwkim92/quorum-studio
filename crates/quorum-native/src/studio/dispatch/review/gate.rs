@@ -1,9 +1,9 @@
 //! The project's own check beside a review. Its result counts only for the files
 //! it ran on. If somebody else saves a file, it runs again, and a result that
 //! then differs says nothing about this run.
-use super::measure::{SECONDS, measure, remember_slow};
+use super::measure::OwnCheck;
 use super::*;
-use workflow::{Obstacle, Offer, ReviewCache, ReviewProofs};
+use workflow::{Offer, ReviewCache, ReviewProofs};
 
 /// The user can withdraw or replace the project check at any time.
 pub(in super::super) fn allow(shared: &Shared, id: &str, run: &Value, command: &str) -> Result<()> {
@@ -45,13 +45,13 @@ pub(in super::super) async fn check(
     clear_review_cache(shared, id)?;
     stage(shared, id, "verification")?;
     let cache = review_cache(shared, id)?;
-    let mut result = match measure(run, command, project, rx, &Files::new()).await {
+    let own = OwnCheck::new(shared, id, run, project, rx, command)?;
+    let mut result = match own.measure(&Files::new()).await {
         Err(code) => {
             if code == "TIMEOUT" {
-                remember_slow(shared, id, command, SECONDS)?;
+                own.remember_slow()?;
             }
-            let obstacle = Obstacle::of(command, code, SECONDS).ok_or(code)?;
-            obstacle.stored(command)
+            own.obstacle(code).ok_or(code)?.stored(command)
         }
         Ok(measured) => {
             if passed_before && workflow::verification_status(&measured.result) != Some("passed") {
@@ -153,7 +153,8 @@ impl Attempt<'_> {
         }
         proofs.note_repeat(files);
         stage(shared, id, "verification")?;
-        let measured = measure(run, command, self.project, self.rx, files).await;
+        let own = OwnCheck::new(shared, id, run, self.project, self.rx, command)?;
+        let measured = own.measure(files).await;
         stage(shared, id, "review")?;
         let measured = match measured {
             Err("STOPPED") => return Err("STOPPED"),

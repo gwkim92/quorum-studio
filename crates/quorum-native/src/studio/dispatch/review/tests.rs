@@ -4,6 +4,7 @@ use std::fs;
 
 mod handed_over;
 mod old_failures;
+mod time_limit;
 
 const CHECK: &str = "node --test cart.test.mjs";
 const PASSES: &str = "import test from 'node:test'; test('합계', () => {});";

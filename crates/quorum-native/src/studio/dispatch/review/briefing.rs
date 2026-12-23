@@ -1,6 +1,6 @@
 //! What a reviewer knows before it starts: with which tools it can look for
 //! proof, and what the project's own check says about the result.
-use super::measure::{SECONDS, measure, own_check, remember_slow};
+use super::measure::OwnCheck;
 use super::*;
 use workflow::{Obstacle, Offer, Recalled, Unrun};
 
@@ -38,27 +38,23 @@ pub(in super::super) async fn offer(
     if run["requiresEdit"] != true || run["demo"] == true || !starting.iter().any(due) {
         return Ok(());
     }
-    let Some(command) = own_check(shared, id, run, project).await else {
+    let Some(own) = OwnCheck::allowed(shared, id, run, project, rx).await else {
         return Ok(());
     };
     let Ok(now) = SourceState::read(project).await else {
         return Ok(());
     };
     if let Some(Offer::Measured(given)) = cache.offer(run) {
-        if given.command == command && given.state.revision() == now.revision() {
+        if given.command == own.command && given.state.revision() == now.revision() {
             return Ok(());
         }
     }
-    let limit = SECONDS * 1000;
-    let slow = update(shared, id, |room| {
-        let recalled = workflow::recall(room, &command, now.revision(), limit);
-        Ok(matches!(recalled, Recalled::Slow))
-    })?;
+    let slow = matches!(own.recall(&now)?, Recalled::Slow);
     let measured = if slow {
         Err("TIMEOUT")
     } else {
         stage(shared, id, "verification")?;
-        let measured = measure(run, &command, project, rx, &Files::new()).await;
+        let measured = own.measure(&Files::new()).await;
         stage(shared, id, "review")?;
         measured
     };
@@ -66,11 +62,14 @@ pub(in super::super) async fn offer(
         Err("STOPPED") => return Err("STOPPED"),
         Err(code) => {
             if code == "TIMEOUT" && !slow {
-                remember_slow(shared, id, &command, SECONDS)?;
+                own.remember_slow()?;
             }
-            let obstacle = Obstacle::of(&command, code, SECONDS);
-            let obstacle = Some(obstacle.unwrap_or_else(Obstacle::unknown));
-            cache.keep_offer(run, Offer::Unrun(Unrun { command, obstacle }));
+            let obstacle = own.obstacle(code).unwrap_or_else(Obstacle::unknown);
+            let unrun = Unrun {
+                command: own.command,
+                obstacle: Some(obstacle),
+            };
+            cache.keep_offer(run, Offer::Unrun(unrun));
         }
         Ok(measured) => {
             measured.remember(shared, id)?;

@@ -122,7 +122,8 @@ impl Checks<'_> {
             return Ok(());
         }
         result["sourceReadError"] = json!(true);
-        let limit = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(300_000));
+        let limit = crate::terminal::time_limit(self.app, self.room, args)?;
+        let limit = Duration::from_millis(limit);
         if limit.saturating_sub(started.elapsed()) < Duration::from_secs(2)
             || !self.proofs.reserve_read_retry()?
         {

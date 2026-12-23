@@ -6338,6 +6338,11 @@ function openSettingsModal() {
   if (fields.outputFiles) fields.outputFiles.value = (room.outputFiles || []).join('\n');
   if (fields.smartRouting) fields.smartRouting.checked = room.smartRouting !== false;
   if (fields.verifyCommand) fields.verifyCommand.value = room.verifyCommand || '';
+  if (fields.verifyLimit) {
+    // 예전 호스트에는 이 설정이 없습니다.
+    $('settings-verify-limit-field').hidden = fields.verifyLimit.disabled = !room.verifyLimit;
+    fields.verifyLimit.value = room.verifyLimit || '';
+  }
   if (fields.autoReview) fields.autoReview.checked = Boolean(room.autoReview);
   if (fields.parallelWorktrees) fields.parallelWorktrees.checked = Boolean(room.parallelWorktrees);
   const canLinkRelated = Boolean(room.workspace && !room.demo && !busy);
@@ -6505,6 +6510,7 @@ $('settings-form').onsubmit = event => {
   event.preventDefault();
   const form = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form));
+  if (payload.verifyLimit) payload.verifyLimit = Number(payload.verifyLimit);
   if (form.elements.allowTestShell) payload.allowTestShell = Boolean(form.elements.allowTestShell.checked);
   if (form.elements.fullAccess) payload.fullAccess = Boolean(form.elements.fullAccess.checked);
   if (form.elements.smartRouting) payload.smartRouting = form.elements.smartRouting.checked;

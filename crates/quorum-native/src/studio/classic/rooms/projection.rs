@@ -50,6 +50,7 @@ fn capabilities(s: &Studio, id: &str, r: &Value, out: &mut Value) {
     }
     out["parallelWorktrees"] = json!(local && parallel(r));
     out["verifyCommand"] = json!(if local { verification(r) } else { "" });
+    out["verifyLimit"] = json!(workflow::check_minutes(r));
     // A restored event stream holds the studio lock here. Directory enumeration
     // can wait for macOS consent, so only the settings request discovers siblings.
     let explicit = if local {

@@ -1,9 +1,8 @@
 //! One result of the project's own check, for the files that it ran on.
 use super::*;
 use crate::terminal::{Checked, Terminal};
-use workflow::{Before, Ground, Handover, Moved, Obstacle, Offer, Unrun};
-
-pub(super) const SECONDS: u64 = 300;
+use std::time::Duration;
+use workflow::{Before, Ground, Handover, Moved, Obstacle, Offer, Recalled, Unrun};
 
 pub(super) struct Measured {
     /// As it is stored with the run.
@@ -59,88 +58,191 @@ impl Measured {
     }
 }
 
-/// The check that will judge this run, as far as the user allows it.
-pub(super) async fn own_check(
-    shared: &Shared,
-    id: &str,
-    run: &Value,
-    project: &Path,
-) -> Option<String> {
-    if let Some(command) = run["verifyCommand"].as_str() {
-        let allowed = gate::allow(shared, id, run, command).is_ok();
-        return allowed.then(|| command.to_owned());
+/// The check that judges a run, and the time that the user gives it.
+pub(super) struct OwnCheck<'a> {
+    shared: &'a Shared,
+    id: &'a str,
+    run: &'a Value,
+    project: &'a Path,
+    rx: &'a watch::Receiver<bool>,
+    pub(super) command: String,
+    seconds: u64,
+}
+
+impl<'a> OwnCheck<'a> {
+    pub(super) fn new(
+        shared: &'a Shared,
+        id: &'a str,
+        run: &'a Value,
+        project: &'a Path,
+        rx: &'a watch::Receiver<bool>,
+        command: &str,
+    ) -> Result<Self> {
+        Ok(Self {
+            shared,
+            id,
+            run,
+            project,
+            rx,
+            command: command.to_owned(),
+            seconds: workflow::check_seconds(shared, id)?,
+        })
     }
-    let allowed = {
-        let s = shared.lock().ok()?;
-        let room = s.data["rooms"]
-            .as_array()?
-            .iter()
-            .find(|room| room["id"] == id)?;
+
+    /// The check of the user or else the one of the project. None if the user
+    /// does not allow it.
+    pub(super) async fn allowed(
+        shared: &'a Shared,
+        id: &'a str,
+        run: &'a Value,
+        project: &'a Path,
+        rx: &'a watch::Receiver<bool>,
+    ) -> Option<Self> {
+        if let Some(command) = run["verifyCommand"].as_str() {
+            gate::allow(shared, id, run, command).ok()?;
+            return Self::new(shared, id, run, project, rx, command).ok();
+        }
         let reviewer = json!({"role":"review","write":false});
-        workflow::review_shell_access(room, &reviewer, &s.project())
-    };
-    match allowed {
-        true => workflow::project_test(project).await,
-        false => None,
+        let allowed = in_room(shared, id, |s, room| {
+            workflow::review_shell_access(room, &reviewer, &s.project())
+        });
+        if allowed != Ok(true) {
+            return None;
+        }
+        let command = workflow::project_test(project).await?;
+        Self::new(shared, id, run, project, rx, &command).ok()
+    }
+
+    pub(super) fn within(self, seconds: u64) -> Self {
+        Self {
+            seconds: self.seconds.min(seconds),
+            ..self
+        }
+    }
+
+    /// What is known about these files, or about the time that it takes.
+    pub(super) fn recall(&self, now: &SourceState) -> Result<Recalled> {
+        let limit = self.seconds * 1000;
+        in_room(self.shared, self.id, |_, room| {
+            workflow::recall(room, &self.command, now.revision(), limit)
+        })
+    }
+
+    pub(super) fn obstacle(&self, code: &str) -> Option<Obstacle> {
+        Obstacle::of(&self.command, code, self.seconds)
+    }
+
+    /// It did not end in time. Trying again would end the same way.
+    pub(super) fn remember_slow(&self) -> Result<()> {
+        update(self.shared, self.id, |room| {
+            workflow::remember(room, &self.command, "", self.seconds * 1000, None);
+            Ok(())
+        })
+    }
+
+    /// One execution. The screen shows how long it has been running.
+    pub(super) async fn execute(&self) -> Result<Checked> {
+        let stop = self.rx.clone();
+        let check = Terminal::project_check(self.project, &self.command, true, self.seconds, stop);
+        with_clock(check, Duration::from_secs(60), |minutes| {
+            let limit = self.seconds.div_ceil(60);
+            if minutes >= limit {
+                return;
+            }
+            let text = format!(
+                "검사 중 · {} · {minutes}분 경과 (최대 {limit}분)",
+                self.command
+            );
+            let _ = stage(self.shared, self.id, &text);
+        })
+        .await
+    }
+
+    /// Nobody can say which version of a file the check has seen that was saved
+    /// while it ran. It runs once more, and if that goes on, its result only
+    /// speaks for the files as they were before. A note among the files that
+    /// moved earlier may move on: the check passes with each version of it.
+    pub(super) async fn measure(&self, earlier: &Files) -> Result<Measured> {
+        let first = self.once(earlier).await?;
+        if !first.passed() || first.settled {
+            return Ok(first);
+        }
+        self.once(&first.moved).await
+    }
+
+    async fn once(&self, earlier: &Files) -> Result<Measured> {
+        let Self {
+            run,
+            project,
+            command,
+            ..
+        } = self;
+        let read = async || SourceState::read(project).await.map(Arc::new).ok();
+        let before = read().await;
+        let checked = self.execute().await?;
+        let after = read().await;
+        let moved = before.as_ref().zip(after.as_ref());
+        let moved = moved.map(|(before, after)| Moved::between(&Ground::of(run), before, after));
+        let mut moved: Moved = moved.unwrap_or_default();
+        let all = moved.all();
+        moved.incidental.retain(|path| !earlier.contains(path));
+        let settled = moved.saved().is_empty();
+        let state = if settled { after } else { before };
+        let compared = Before::of(run).map(|record| {
+            let rules = state.as_deref().map(workflow::rules).unwrap_or_default();
+            record.compare(command, &rules, checked.exit, &checked.report)
+        });
+        let mut result = workflow::check_result(command, &checked, compared.as_ref());
+        result["revision"] = json!(state.as_ref().map(|state| state.revision()));
+        Ok(Measured {
+            result,
+            checked,
+            state,
+            settled,
+            moved: all,
+        })
     }
 }
 
-/// The check did not end within this limit. Trying again would end the same
-/// way.
-pub(super) fn remember_slow(shared: &Shared, id: &str, command: &str, seconds: u64) -> Result<()> {
-    update(shared, id, |room| {
-        workflow::remember(room, command, "", seconds * 1000, None);
-        Ok(())
-    })
+fn in_room<T>(shared: &Shared, id: &str, read: impl FnOnce(&Studio, &Value) -> T) -> Result<T> {
+    let s = shared.lock().map_err(|_| "STATE")?;
+    let rooms = s.data["rooms"].as_array().ok_or("INVALID_STORE")?;
+    let room = rooms
+        .iter()
+        .find(|room| room["id"] == id)
+        .ok_or("ROOM_NOT_FOUND")?;
+    Ok(read(&s, room))
 }
 
-/// Nobody can say which version of a file the check has seen that was saved
-/// while it ran. It runs once more, and if that goes on, its result only speaks
-/// for the files as they were before. A note among the files that moved earlier
-/// may move on: the check passes with each version of it.
-pub(super) async fn measure(
-    run: &Value,
-    command: &str,
-    project: &Path,
-    rx: &watch::Receiver<bool>,
-    earlier: &Files,
-) -> Result<Measured> {
-    let first = once(run, command, project, rx, earlier).await?;
-    if !first.passed() || first.settled {
-        return Ok(first);
+/// Wait for something and tell after each period how many have passed.
+async fn with_clock<T>(
+    work: impl Future<Output = T>,
+    period: Duration,
+    mut tell: impl FnMut(u64),
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut passed = 0;
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = tokio::time::sleep(period) => {
+                passed += 1;
+                tell(passed);
+            }
+        }
     }
-    once(run, command, project, rx, &first.moved).await
 }
 
-async fn once(
-    run: &Value,
-    command: &str,
-    project: &Path,
-    rx: &watch::Receiver<bool>,
-    earlier: &Files,
-) -> Result<Measured> {
-    let read = async || SourceState::read(project).await.map(Arc::new).ok();
-    let before = read().await;
-    let checked = Terminal::project_check(project, command, true, SECONDS, rx.clone()).await?;
-    let after = read().await;
-    let moved = before.as_ref().zip(after.as_ref());
-    let moved = moved.map(|(before, after)| Moved::between(&Ground::of(run), before, after));
-    let mut moved: Moved = moved.unwrap_or_default();
-    let all = moved.all();
-    moved.incidental.retain(|path| !earlier.contains(path));
-    let settled = moved.saved().is_empty();
-    let state = if settled { after } else { before };
-    let compared = Before::of(run).map(|record| {
-        let rules = state.as_deref().map(workflow::rules).unwrap_or_default();
-        record.compare(command, &rules, checked.exit, &checked.report)
-    });
-    let mut result = workflow::check_result(command, &checked, compared.as_ref());
-    result["revision"] = json!(state.as_ref().map(|state| state.revision()));
-    Ok(Measured {
-        result,
-        checked,
-        state,
-        settled,
-        moved: all,
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn every_minute_of_waiting_is_told() {
+        let (tell, mut told) = watch::channel(0);
+        let work = async { *told.wait_for(|minutes| *minutes == 2).await.unwrap() };
+        let period = Duration::from_millis(5);
+        let done = with_clock(work, period, |minutes| tell.send(minutes).unwrap());
+        assert_eq!(done.await, 2);
+    }
 }

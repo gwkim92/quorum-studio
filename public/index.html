@@ -895,6 +895,10 @@
         <button type="button" class="verify-preset-chip" data-verify-preset="go test ./...">go test ./...</button>
         <button type="button" class="verify-preset-chip" data-verify-preset="">비우기</button>
       </div>
+      <label class="field" id="settings-verify-limit-field" hidden>검사 제한 시간(분)
+        <input name="verifyLimit" id="settings-verify-limit" type="number" min="1" max="60" step="1" required aria-describedby="settings-verify-limit-hint">
+        <span class="field-hint" id="settings-verify-limit-hint">테스트가 이 시간 안에 끝나지 않으면 멈추고 확인하지 못한 것으로 표시합니다. 최대 60분입니다.</span>
+      </label>
       <label class="field">필수 결과물
         <textarea name="outputFiles" id="settings-output-files" rows="2" maxlength="5136" spellcheck="false" placeholder="dist/index.html&#10;reports/result.json"></textarea>
         <span class="field-hint">프로젝트 기준 파일 경로를 한 줄에 하나씩 적으세요. 누락·빈 파일·잘못된 JSON은 자동 수정 후 다시 검사합니다.</span>

@@ -23,6 +23,9 @@ use tokio::{
 pub(crate) use verification::checksum_digest;
 use verification::{Check, resolve_command_cwd, split_git_c};
 
+// Codex gives up on a tool of the host a few seconds later.
+const LONGEST_CALL: u64 = 1_500_000;
+
 pub(crate) fn agent_tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
@@ -43,7 +46,8 @@ pub(crate) fn agent_tools() -> Vec<Value> {
         tool(
             "quorum_run_command",
             "Run a workspace test, build or check. Use cwd for a linked repository. It supports Git inspection (including git ls-files), bash -n FILE.sh and tofu/terraform fmt -check [-diff] FILE.tf. Parser results show line ranges only. Return exitCode, stdout and stderr.",
-            json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":900000,"default":300000}}),
+            json!({"command":text(1000),"cwd":text(2500),"timeoutMs":{"type":"integer","minimum":1000,"maximum":LONGEST_CALL,
+            "description":"Leave it out to use the limit that the user has set for checks."}}),
             &["command"],
         ),
         tool(
@@ -133,6 +137,18 @@ fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u
             .filter(|n| (min..=max).contains(n))
             .ok_or(INVALID)
     })
+}
+
+/// How long a command of an agent may run, in milliseconds.
+pub(crate) fn time_limit(app: &Shared, room: &str, args: &Value) -> Result<u64> {
+    let usual = workflow::check_seconds(app, room)? * 1000;
+    number(
+        args,
+        "timeoutMs",
+        usual.min(LONGEST_CALL),
+        1000,
+        LONGEST_CALL,
+    )
 }
 
 fn checked_command(raw: &str, max: usize) -> Result<&str> {
@@ -1151,7 +1167,7 @@ impl Terminal {
                 return Err("PERMISSION_REQUIRED");
             }
             let command = checked(command, 300)?;
-            let seconds = number(args, "timeoutMs", 300000, 1000, 900000)?.div_ceil(1000);
+            let seconds = time_limit(app, room, args)?.div_ceil(1000);
             let git_c = split_git_c(command);
             if git_c.is_some() && requested_cwd.is_some() {
                 return Err("PERMISSION_REQUIRED");
@@ -1385,7 +1401,7 @@ impl Terminal {
         let limit = if daemon {
             Duration::from_secs(8 * 3600)
         } else {
-            Duration::from_millis(number(args, "timeoutMs", 300000, 1000, 900000)?)
+            Duration::from_millis(time_limit(app, room, args)?)
         };
         let account = gate.gh_account()?;
         if host && (gh_guard::is_direct_gh(command) || gh_guard::invokes_gh(command)) {

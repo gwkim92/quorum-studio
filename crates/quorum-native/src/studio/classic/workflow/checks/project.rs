@@ -62,10 +62,11 @@ impl Obstacle {
         let (cause, reason) = match code {
             "TIMEOUT" => {
                 let limit = duration(limit_seconds);
-                (
-                    "timeout",
-                    format!("제한 시간 {limit} 안에 끝나지 않았습니다."),
-                )
+                let mut reason = format!("제한 시간 {limit} 안에 끝나지 않았습니다.");
+                if limit_seconds < limit::LONGEST * 60 {
+                    reason.push_str(" 세션 설정에서 제한 시간을 늘릴 수 있습니다.");
+                }
+                ("timeout", reason)
             }
             "CLI_MISSING" => (
                 "tests_unavailable",

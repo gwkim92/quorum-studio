@@ -147,6 +147,8 @@ mod claims;
 pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, remember, rules};
 mod changes;
 pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, record_edits};
+mod limit;
+pub(crate) use limit::{check_minutes, check_seconds, choose_limit};
 mod project;
 pub(crate) use project::{Obstacle, check_result, project_test};
 mod proof;

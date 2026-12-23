@@ -1,8 +1,7 @@
 //! One run of the project's check before the first edit. It happens in the place
 //! and the environment of the later ones, so that their results compare.
-use super::measure::{own_check, remember_slow};
+use super::measure::OwnCheck;
 use super::*;
-use crate::terminal::Terminal;
 use workflow::{Before, Recalled};
 
 // The first edit waits for this long at most.
@@ -35,30 +34,27 @@ pub(in super::super) async fn measure(
     if !due(run, starting) {
         return Ok(());
     }
-    let Some(command) = own_check(shared, id, run, project).await else {
+    let Some(own) = OwnCheck::allowed(shared, id, run, project, rx).await else {
         return Ok(());
     };
+    let own = own.within(SECONDS);
     let Ok(state) = SourceState::read(project).await else {
         return Ok(());
     };
-    let recalled = update(shared, id, |room| {
-        let limit = SECONDS * 1000;
-        Ok(workflow::recall(room, &command, state.revision(), limit))
-    })?;
-    match recalled {
+    match own.recall(&state)? {
         Recalled::Known(before) => return begin(shared, id, *before),
         Recalled::Slow => return Ok(()),
         Recalled::Nothing => {}
     }
     stage(shared, id, "작업 전 검사 중")?;
-    let checked = Terminal::project_check(project, &command, true, SECONDS, rx.clone()).await;
+    let checked = own.execute().await;
     let after = SourceState::read(project).await;
     if let Some(role) = run["steps"][starting[0]]["role"].as_str() {
         stage(shared, id, role)?;
     }
     let (checked, after) = match (checked, after) {
         (Err("STOPPED"), _) => return Err("STOPPED"),
-        (Err("TIMEOUT"), _) => return remember_slow(shared, id, &command, SECONDS),
+        (Err("TIMEOUT"), _) => return own.remember_slow(),
         (Ok(checked), Ok(after)) => (checked, after),
         _ => return Ok(()),
     };
@@ -68,14 +64,14 @@ pub(in super::super) async fn measure(
         return Ok(());
     }
     let before = Before::measured(
-        &command,
+        &own.command,
         workflow::rules(&after),
         checked.exit,
         &checked.report,
     );
     update(shared, id, |room| {
         let known = Some(before.clone());
-        workflow::remember(room, &command, after.revision(), checked.ms, known);
+        workflow::remember(room, &own.command, after.revision(), checked.ms, known);
         Ok(())
     })?;
     begin(shared, id, before)
