@@ -611,7 +611,7 @@ mod tests {
         project.write(
             SHARED,
             json!({"model":"opus","statusLine":{"type":"command","command":"node line.js"},
-                "awsAuthRefresh":"aws sso login","env":{"API_TOKEN":"abc","A":"1"},
+                "awsAuthRefresh":"aws sso login","env":{"API_TOKEN":"9f86d081884c7d65","A":"1"},
                 "permissions":{"allow":["Bash(ls:*)"],"defaultMode":"plan","deny":["Read(a)"]}}),
         );
         let file = &project.card()["files"][0];
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(file["allows"], json!(["Bash(ls:*)"]));
         assert_eq!(file["others"], json!(["env", "defaultMode"]));
         let text = file["text"].as_str().unwrap();
-        assert!(!text.contains("abc") && text.contains("\"A\": \"1\""));
+        assert!(!text.contains("9f86d081884c7d65") && text.contains("\"A\": \"1\""));
     }
 
     #[test]

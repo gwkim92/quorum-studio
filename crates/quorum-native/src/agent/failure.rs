@@ -884,7 +884,7 @@ mod tests {
             ("{\"code\":7}", None),
             ("\n첫  줄입니다.\n둘째 줄입니다.", Some("첫 줄입니다.")),
             ("{broken", Some("{broken")),
-            ("Request failed: api_key=abcdef", None),
+            ("Request failed: api_key=9f86d081884c7d65", None),
         ] {
             assert_eq!(detail(text).as_deref(), line, "{text}");
         }

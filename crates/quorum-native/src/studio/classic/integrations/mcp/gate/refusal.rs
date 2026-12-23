@@ -159,12 +159,12 @@ mod tests {
     fn a_secret_in_a_request_is_never_stored() {
         let mut step = step();
         for command in [
-            "curl -H 'Authorization: Bearer abcdef'",
-            "deploy --token=abcdef",
+            "curl -H 'Authorization: Bearer 9f86d081884c7d65'",
+            "deploy --token=9f86d081884c7d65",
         ] {
             record(&mut step, &json!("run"), "shell", command, Refusal::Network);
         }
-        assert!(!step.to_string().contains("abcdef"));
+        assert!(!step.to_string().contains("9f86d081884c7d65"));
         assert_eq!(step["refusals"][0]["request"], Value::Null);
     }
 

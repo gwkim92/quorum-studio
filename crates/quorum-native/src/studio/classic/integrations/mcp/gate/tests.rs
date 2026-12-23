@@ -423,10 +423,10 @@ async fn a_request_that_a_continued_run_cannot_make_is_not_promised_again() {
 async fn a_request_with_a_secret_is_not_kept_and_not_promised_again() {
     let (_dir, mut gate) = asking();
     gate.limit = Duration::from_millis(30);
-    let expired = gate.capability("userAction", "설정 화면에 token: abcdef 입력");
+    let expired = gate.capability("userAction", "설정 화면에 token: 9f86d081884c7d65 입력");
     assert_eq!(expired.await, Err("APPROVAL_EXPIRED"));
     let step = gate.test_step();
-    assert!(!step.to_string().contains("abcdef"), "{step}");
+    assert!(!step.to_string().contains("9f86d081884c7d65"), "{step}");
     let told = unanswered(&step).unwrap();
     assert!(told.contains("에이전트가 필요할 때"), "{told}");
     let gate = gate.test_retry();
