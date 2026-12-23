@@ -83,6 +83,9 @@ test('프로젝트 현황은 단계 id와 에이전트 id를 이름으로 적는
   assert.equal(boardLabel('stopped'), RUN_STATES.stopped.word);
   assert.equal(boardLabel('approval'), RUN_STATES.approval.word);
   assert.equal(boardLabel('waiting'), '응답 대기', '에이전트가 지금 하는 일');
+  assert.equal(boardLabel('partial'), RUN_STATES.needs_fix.word, '실행 기록과 같은 말');
+  assert.equal(boardLabel('a_new_state'), '알 수 없음');
+  assert.equal(boardLabel(undefined), '');
   assert.equal(stepLabel('waiting'), RUN_STATES.queued.word, '계획의 작업');
   assert.equal(stepLabel('done'), RUN_STATES.done.word);
   // 현황 자료에는 결과가 없어 같은 세션의 목록 줄을 함께 봅니다. 목록에 없으면 현황 자료만으로 정합니다.

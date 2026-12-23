@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clampDays, computeRunMetrics, localDateKey, runAgents } from '../lib/run-metrics.js';
 import {
-  agentTasksParts, causeRows, causesNote, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
-  reasonLabel, runStatusLabels, statusCountsText,
+  actionLabel, agentTasksParts, causeRows, causesNote, chartScaleMax, completionSummary, dayBarSegments, failureKindLabel, loadFailureCause, minutesText,
+  reasonLabel, runStatusLabels, statusCountsText, withHeldRuns,
 } from '../public/metrics-ui.js';
 
 // 2026-12-11 15:00 서버 로컬 시간을 "지금"으로 둡니다.
@@ -158,7 +158,7 @@ test('metrics-ui helpers format summary, labels and stacked bar segments', () =>
   assert.equal(completionSummary({ totals: { runs: 0, done: 0 } }).rate, '—');
   assert.equal(reasonLabel('permission'), '권한 없음');
   assert.equal(reasonLabel('unclassified'), '이유 기록 없음');
-  assert.equal(runStatusLabels.partial, '일부 완료');
+  assert.equal(runStatusLabels.partial, '확인 필요');
   assert.equal(failureKindLabel('timeout'), '시간 초과');
   assert.equal(minutesText(0.4), '1분 미만');
   assert.equal(minutesText(4.25), '4.3분');
@@ -270,4 +270,28 @@ test('GET /api/metrics returns the documented shape without demo rooms or text',
   const asset = await fetch(base + '/metrics-ui.js');
   assert.equal(asset.status, 200);
   assert.match(asset.headers.get('content-type'), /text\/javascript/u);
+});
+
+test('실행 결과는 보류로 끝난 실행을 빼지 않고 그린다', () => {
+  const metrics = withHeldRuns({
+    totals: { runs: 5, done: 2, partial: 0, stopped: 0, blocked: 2, error: 1 },
+    byDay: [{ date: '2026-12-23', runs: 5, done: 2, partial: 0, stopped: 0, blocked: 2, error: 1 }],
+  });
+  assert.equal(metrics.totals.partial, 2);
+  assert.deepEqual(dayBarSegments(metrics.byDay[0], 5, 100).map(item => [item.status, item.count]), [['done', 2], ['partial', 2], ['error', 1]]);
+  assert.equal(statusCountsText(metrics.byDay[0]), '완료\u00a02 · 확인 필요\u00a02 · 실패\u00a01');
+  // 예전 앱 서버는 같은 결과를 partial로 셉니다.
+  assert.equal(withHeldRuns({ totals: { runs: 1, partial: 1 } }).totals.partial, 1);
+});
+
+test('실행 결과의 이유와 종류는 화면 말로만 적는다', () => {
+  for (const kind of ['permission', 'external', 'conflict', 'blocked', 'project', 'input', 'plan', 'a_new_kind']) {
+    assert.doesNotMatch(failureKindLabel(kind), /[a-z]/u, kind);
+  }
+  for (const reason of ['dependency', 'project', 'a_new_reason']) assert.doesNotMatch(reasonLabel(reason), /[a-z]/u, reason);
+  assert.equal(actionLabel('a_new_action'), '알 수 없음');
+  // 같은 말로 적히는 줄은 한 줄로 합칩니다.
+  const { unclassified } = causeRows([{ reason: 'unclassified', failureKind: 'quota', count: 2 }, { reason: 'unclassified', failureKind: 'usage_limit', count: 1 },
+    { reason: 'unclassified', failureKind: 'unknown', count: 1 }, { reason: 'unclassified', failureKind: 'a_new_kind', count: 1 }]);
+  assert.deepEqual(unclassified.map(item => [item.failureKind, item.count]), [['quota', 3], ['unknown', 2]]);
 });

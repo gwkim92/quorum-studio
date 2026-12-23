@@ -2,7 +2,7 @@
 import { runStateKey, stateInfo } from './run-state.js';
 
 // 작업 기록의 status를 화면 상태 이름으로 바꿉니다. 말은 run-state.js에서만 정합니다.
-const taskStateKeys = { error: 'failed', waiting: 'queued' };
+const taskStateKeys = { error: 'failed', waiting: 'queued', partial: 'needs_fix' };
 export const taskStateKey = status => taskStateKeys[status] || status;
 export const taskStates = Object.fromEntries(['queued', 'waiting', 'running', 'done', 'error', 'blocked', 'stopped', 'unverified']
   .map(status => [status, stateInfo(taskStateKey(status)).word]));

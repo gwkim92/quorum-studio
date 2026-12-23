@@ -7,16 +7,17 @@ export const metricsDayOptions = [7, 14, 30];
 export const smallSampleRuns = 10;
 
 export const runStatusOrder = ['done', 'partial', 'stopped', 'error'];
-export const runStatusLabels = { done: stateInfo('done').word, partial: '일부 완료', stopped: stateInfo('stopped').word, error: stateInfo('failed').word };
+export const runStatusLabels = { done: stateInfo('done').word, partial: '확인 필요', stopped: stateInfo('stopped').word, error: stateInfo('failed').word };
 // 무늬가 있는 상태입니다. 색을 구분하기 어려워도 막대와 범례에서 같은 무늬로 알아볼 수 있게 합니다.
 const patternedStatuses = { partial: 'run-metrics-pattern-partial', stopped: 'run-metrics-pattern-stopped', error: 'run-metrics-pattern-error' };
 
+const sharedLabels = { permission: '권한 없음', external: '사용자·바깥 조건', conflict: '변경 충돌', project: '프로젝트 준비 안 됨' };
 const reasonLabels = {
-  permission: '권한 없음', external: '사용자·바깥 조건', tool: '도구 실패', conflict: '변경 충돌', other: '기타', unclassified: '이유 기록 없음',
+  ...sharedLabels, tool: '도구 실패', dependency: '앞 작업이 끝나지 않음', other: '기타', unclassified: '이유 기록 없음',
 };
 const failureKindLabels = {
-  connection: '연결 끊김', timeout: '시간 초과', quota: '사용량 한도', empty: '빈 응답', stopped: '중단',
-  session: '세션 오류', approval: '승인 거절', unknown: '분류 안 됨', unclassified: '종류 기록 없음', none: '오류 메시지 없음',
+  ...sharedLabels, connection: '연결 끊김', timeout: '시간 초과', quota: '사용 한도', empty: '빈 응답', stopped: '중단', blocked: '보류', input: '요청 내용',
+  plan: '계획 오류', review: '검토 중단', session: '세션 오류', approval: '승인 거절', unknown: '분류 안 됨', unclassified: '종류 기록 없음', none: '오류 메시지 없음',
 };
 const actionLabels = {
   answer: '답변', ask: '질문', consult: '의견 묻기', discuss: '논의', consensus: '정족수 합의', team: '협업 작업',
@@ -25,9 +26,16 @@ const actionLabels = {
 export const taskStatusOrder = ['done', 'blocked', 'unverified', 'error', 'stopped'];
 export const taskStatusLabels = taskStates;
 
-export const reasonLabel = value => reasonLabels[value] || value || reasonLabels.unclassified;
-export const failureKindLabel = value => failureKindLabels[value] || value || failureKindLabels.unclassified;
-export const actionLabel = value => actionLabels[value] || value || '알 수 없음';
+// 앱 서버가 새로 보내는 값은 내부 이름을 그대로 보이지 않고 '기타' 쪽으로 모읍니다.
+const kindAliases = { usage_limit: 'quota' };
+const knownReason = value => (Object.hasOwn(reasonLabels, value || 'unclassified') ? value || 'unclassified' : 'other');
+function knownKind(value) {
+  const kind = kindAliases[value] || value || 'unclassified';
+  return Object.hasOwn(failureKindLabels, kind) ? kind : 'unknown';
+}
+export const reasonLabel = value => reasonLabels[knownReason(value)];
+export const failureKindLabel = value => failureKindLabels[knownKind(value)];
+export const actionLabel = value => actionLabels[value] || actionLabels.unknown;
 export const agentLabel = agentName;
 
 export function percentText(rate) {
@@ -64,10 +72,16 @@ export function completionSummary(metrics) {
   };
 }
 
+// 보류되거나 고칠 것이 남아 끝나지 않은 실행을 앱 서버에 따라 partial이나 blocked로 셉니다. 화면에서는 한 칸입니다.
+export function withHeldRuns(metrics) {
+  const merge = counts => ({ ...counts, partial: (counts.partial || 0) + (counts.blocked || 0) });
+  return { ...metrics, totals: merge(metrics?.totals || {}), byDay: (metrics?.byDay || []).map(merge) };
+}
+
 export function statusCountsText(counts, order = runStatusOrder, labels = runStatusLabels) {
-  const keys = [...order, ...Object.keys(counts || {}).filter(key => !order.includes(key))];
+  const keys = [...order, ...Object.keys(labels).filter(key => !order.includes(key))];
   // 이름과 숫자 사이는 줄이 바뀌지 않는 공백으로 이어, 좁은 화면에서 숫자만 다음 줄로 떨어지지 않게 합니다.
-  return keys.filter(key => counts?.[key]).map(key => `${labels[key] || key}\u00a0${counts[key]}`).join(' · ');
+  return keys.filter(key => counts?.[key]).map(key => `${labels[key]}\u00a0${counts[key]}`).join(' · ');
 }
 
 // 에이전트가 맡은 작업의 결과를 "8건 (완료 6 · 오류 2)"처럼 합과 함께 적습니다.
@@ -112,7 +126,14 @@ export function causesNote(rows) {
 
 // 원인 표의 행 순서입니다. 이유가 기록된 것을 먼저, 이유가 없는 옛 기록은 아래에 묶고, 이유도 종류도 없는 건은 맨 끝 한 줄로 둡니다.
 export function causeRows(causes) {
-  const list = (Array.isArray(causes) ? causes : []).filter(item => item?.count > 0);
+  const merged = new Map();
+  for (const item of Array.isArray(causes) ? causes : []) {
+    if (!(item?.count > 0)) continue;
+    const [reason, failureKind] = [knownReason(item.reason), knownKind(item.failureKind)];
+    const count = (merged.get(reason + ' ' + failureKind)?.count || 0) + item.count;
+    merged.set(reason + ' ' + failureKind, { reason, failureKind, count });
+  }
+  const list = [...merged.values()];
   const byCount = (a, b) => b.count - a.count;
   const classified = list.filter(item => item.reason !== 'unclassified').toSorted(byCount);
   const unclassified = list.filter(item => item.reason === 'unclassified' && item.failureKind !== 'unclassified').toSorted(byCount);
@@ -147,7 +168,7 @@ function patternDefs() {
   stopped.append(svg('rect', { class: 'run-metrics-pattern-bg is-stopped', width: 6, height: 6 }), svg('circle', { class: 'run-metrics-pattern-mark', cx: 3, cy: 3, r: 1.2 }));
   const error = svg('pattern', { id: patternedStatuses.error, width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
   error.append(svg('rect', { class: 'run-metrics-pattern-bg is-error', width: 6, height: 6 }), svg('rect', { class: 'run-metrics-pattern-mark', width: 2, height: 6 }));
-  // 일부 완료는 가로줄로 그려, 완료(민무늬)·중단(점)·오류(빗금)와 색 없이도 갈리게 합니다.
+  // 확인 필요는 가로줄로 그려, 완료(민무늬)·중단(점)·실패(빗금)와 색 없이도 갈리게 합니다.
   const partial = svg('pattern', { id: patternedStatuses.partial, width: 6, height: 4, patternUnits: 'userSpaceOnUse' });
   partial.append(svg('rect', { class: 'run-metrics-pattern-bg is-partial', width: 6, height: 4 }), svg('rect', { class: 'run-metrics-pattern-mark', y: 1.4, width: 6, height: 1.2 }));
   defs.append(partial, stopped, error);
@@ -462,7 +483,7 @@ export function createRunMetricsController({ container, api, node }) {
   function agentPart(metrics) {
     const list = metrics.byAgent || [];
     const section = tableSection('에이전트별', list.length
-      ? ['보류는 끝내지 못하고 멈춘 작업이며, 보류가 하나라도 있으면 그 실행은 일부 완료가 됩니다. 참여한 실행은 응답한 실행 수이고, 맡은 작업은 답변·논의만 한 실행을 뺀 수입니다.']
+      ? ['보류된 작업이 있어 끝내지 못한 실행은 확인 필요로 셉니다. 참여한 실행은 응답한 실행 수이고, 맡은 작업은 답변·논의만 한 실행을 뺀 수입니다.']
       : []);
     if (!list.length) {
       section.append(node('p', 'field-hint', '참여 기록이 없습니다.'));
@@ -478,7 +499,7 @@ export function createRunMetricsController({ container, api, node }) {
       showMessage(`최근 ${metrics?.days || days}일 동안 끝난 실행이 없습니다. 작업을 맡기면 여기에 결과가 모입니다.`);
       return;
     }
-    const note = node('p', 'field-hint run-metrics-note', `${shortDate(metrics.from)}~${shortDate(metrics.to)} · 논의만 한 실행과 데모 방은 세지 않습니다.`);
+    const note = node('p', 'field-hint run-metrics-note', `${shortDate(metrics.from)}~${shortDate(metrics.to)} · 논의만 한 실행과 데모 세션은 세지 않습니다.`);
     body.replaceChildren(summaryBlock(metrics), dayChart(metrics), causesPart(metrics), actionPart(metrics), agentPart(metrics), note);
   }
 
@@ -488,7 +509,7 @@ export function createRunMetricsController({ container, api, node }) {
     container.setAttribute('aria-busy', 'true');
     if (!body.childElementCount) showMessage('실행 결과를 불러오는 중입니다…');
     try {
-      const metrics = await api('/api/metrics?days=' + days);
+      const metrics = withHeldRuns(await api('/api/metrics?days=' + days));
       if (current !== requestId) return;
       render(metrics);
     } catch (error) {
