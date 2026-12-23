@@ -383,15 +383,6 @@ fn collect_commands<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
     }
 }
 
-fn spell_out(value: &mut Value) {
-    match value {
-        Value::String(text) => *text = spelled_out(text),
-        Value::Array(items) => items.iter_mut().for_each(spell_out),
-        Value::Object(entries) => entries.values_mut().for_each(spell_out),
-        _ => (),
-    }
-}
-
 pub(super) async fn request(c: &Call<'_>) -> Result<Value> {
     let (project, records) = {
         let s = c.entry.app.lock().map_err(|_| "STATE")?;

@@ -84,6 +84,11 @@ fn describe(mut info: Value, choice: &Value) -> Result<Value> {
             }
         }
     }
+    for shown in ["servers", "localFiles"] {
+        if let Some(value) = info.get_mut(shown) {
+            spell_out(value);
+        }
+    }
     info["fingerprints"] = choice["fingerprints"].clone();
     Ok(info)
 }
@@ -545,6 +550,33 @@ mod tests {
             append_project(&changed, &prior["hash"], &mut vec![]),
             Err("CUSTOM_CHANGED")
         );
+    }
+
+    #[test]
+    fn the_card_of_a_server_spells_out_characters_that_nobody_can_see() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let runner = root.join("runner");
+        fs::write(&runner, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("ser\u{200b}ver.js"), "").unwrap();
+        let spec = json!({"mcpServers":{
+            "local":{"command":"./runner","args":["ser\u{200b}ver.js","--as=\u{2060}x"]}}});
+        fs::write(root.join(".mcp.json"), spec.to_string()).unwrap();
+        let info = inspect(&root, &Value::Null).unwrap();
+        let card = describe(info.clone(), &Value::Null).unwrap();
+        let shown = root.join("ser\\u{200b}ver.js");
+        assert_eq!(
+            card["servers"][0]["args"],
+            json!([shown, "--as=\\u{2060}x"])
+        );
+        assert_eq!(card["localFiles"][1]["path"], "ser\\u{200b}ver.js");
+        // The decision and the start keep the exact text.
+        assert_eq!(
+            info["servers"][0]["args"],
+            json!([root.join("ser\u{200b}ver.js"), "--as=\u{2060}x"])
+        );
+        assert_eq!(card["hash"], info["hash"]);
     }
 
     #[test]

@@ -63,6 +63,16 @@ fn spelled_out(text: &str) -> String {
     shown
 }
 
+/// The same for every text of a card.
+fn spell_out(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = spelled_out(text),
+        Value::Array(items) => items.iter_mut().for_each(spell_out),
+        Value::Object(entries) => entries.values_mut().for_each(spell_out),
+        _ => (),
+    }
+}
+
 fn room_owner(c: &Call<'_>, room: &str) -> Result<std::sync::Arc<crate::projects::Project>> {
     let mut found = None;
     for entry in c.projects.entries()? {
