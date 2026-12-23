@@ -67,6 +67,14 @@ test('접었다 펴는 줄은 모두 같은 꺾쇠를 쓰고, 브라우저 기�
   assert.deepEqual([...html.matchAll(/<summary[^>]*class="([^"]*)"/g)].map(match => match[1]).filter(name => !/\bdisclosure\b/.test(name)), []);
 });
 
+test('펼치는 줄, 체크 상자의 이름, 줄 끝의 링크는 글자가 작아도 24px 높이로 누른다', () => {
+  for (const selector of [':where(.disclosure, summary:not([class]))', '.create-participant-toggle', '.remote-sleep-toggle', '.connection-link, .storage-backup-item a']) {
+    assert.match(bodyOf(selector), /min-height: 24px;/, selector);
+    assert.match(bodyOf(selector), /align-items: center;/, selector + ': 글자는 가운데에 둔다');
+  }
+  assert.match(css, /dialog :is\(summary, [^)]*\.create-participant-toggle\) \{ min-height: var\(--touch-h-sub\); \}/, '휴대폰에서는 40px');
+});
+
 test('알림과 경고는 왼쪽 색 막대로 꾸미지 않는다', () => {
   const striped = rules.filter(({ body }) => /border-(?:left|inline-start)(?:-width)?: [23]px/.test(body)).map(rule => rule.selector)
     .filter(selector => /account|local-auth|project-mcp|quorum|record|remote|mail|settings|storage|terminal|palette|room-row|session/.test(selector));

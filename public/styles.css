@@ -335,7 +335,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 
 /* 펼침 표시(G3): 모든 details 요약과 '더 보기'는 참여자 의견 묶음(.message-opinions)과 같은 꺾쇠를 씁니다. 클래스가 없는 요약도 같습니다. */
 .disclosure, summary:not([class]) { list-style: none; cursor: pointer; }
-:where(.disclosure, summary:not([class])) { display: flex; align-items: center; gap: 6px; }
+:where(.disclosure, summary:not([class])) { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .disclosure::-webkit-details-marker, summary:not([class])::-webkit-details-marker { display: none; }
 .disclosure::before, summary:not([class])::before, .text-toggle::after, .permission-extra-item[role="menuitem"]::after {
   content: "";
@@ -749,7 +749,7 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .create-participants { display: grid; gap: 4px; margin-bottom: 12px; font-size: var(--font-sm); }
 .create-participants > span { font-weight: 600; }
 .create-participant-row { display: grid; grid-template-columns: minmax(112px, auto) minmax(0, 1fr); align-items: center; gap: 8px; }
-.create-participant-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
+.create-participant-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; color: var(--ink); cursor: pointer; }
 .create-agent-state { font-size: var(--text-min); color: var(--amber); font-weight: 500; }
 .create-tests:focus { outline: none; }
 .create-tests h3 { margin-bottom: 8px; font-size: var(--font-md); font-weight: 600; }
@@ -2508,6 +2508,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 /* 계정 삭제는 되돌리기 어려운 동작이라 글자를 빨강으로 둡니다(배경·테두리는 조용한 버튼 그대로). */
 .account-box .account-delete, .account-box .account-delete:hover:not(:disabled) { color: var(--red); }
 .connection-link { font-size: var(--font-xs); }
+.connection-link, .storage-backup-item a { display: inline-flex; align-items: center; min-height: 24px; }
 
 /* Task Popout Dialog */
 .task-dialog { height: min(740px, calc(100dvh - var(--dialog-top) - 24px)); }
@@ -2999,6 +3000,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   .member-card { --member-row-h: var(--touch-h-sub); }
   .member-more-summary { width: var(--touch-h-sub); }
   .member-head-row { padding-right: var(--touch-h-sub); }
+  .member-toggle-label { padding: 0 12px; }
   .sidebar-footer { height: 48px; }
   dialog { width: calc(100vw - 16px); --dialog-top: 12px; max-height: calc(100dvh - 24px); }
   dialog :is(.icon-button, .quiet-button, .secondary, summary, .checkbox-field) { min-height: var(--touch-h-sub); }
@@ -3308,7 +3310,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 
 .remote-local-section { display: grid; gap: 10px; }
 .remote-controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.remote-sleep-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: var(--font-sm); color: var(--ink); cursor: pointer; }
+.remote-sleep-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; font-size: var(--font-sm); color: var(--ink); cursor: pointer; }
 .remote-url-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px;
   border-radius: var(--radius-md); background: var(--surface); border: 1px solid var(--line);
@@ -4774,14 +4776,14 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .preflight-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; margin-top: 10px; }
 .preflight-line strong { font-weight: 500; }
 .preflight-line p { grid-column: 1 / -1; white-space: pre-wrap; }
-.preflight-grant summary { cursor: pointer; color: var(--accent-ink); }
+.preflight-grant summary { font-weight: 500; }
 .preflight-grant[open] { background: var(--amber-wash); padding: 10px; border-radius: var(--radius-sm); }
 
 /* 휴대폰의 입력칸과 누르는 줄: 높이 40px 이상, 글자 16px입니다. 더 작은 글자에 초점이 가면 iOS가 화면을 확대합니다. */
 @media (max-width: 620px) {
   input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])), select, textarea { min-height: var(--touch-h-sub); }
   :root :is(input, select, textarea), .palette-input-row input[type="search"] { font-size: 16px; }
-  dialog :is(summary, .project-pick-chip, .verify-preset-chip, .remote-sleep-toggle) { min-height: var(--touch-h-sub); }
-  dialog li a, .connection-link { display: inline-flex; align-items: center; min-height: var(--touch-h-sub); }
+  dialog :is(summary, .project-pick-chip, .verify-preset-chip, .remote-sleep-toggle, .create-participant-toggle) { min-height: var(--touch-h-sub); }
+  dialog li a, .connection-link, .storage-backup-item a { display: inline-flex; align-items: center; min-height: var(--touch-h-sub); }
   .studio-tab, .inspector .icon-button { min-width: var(--touch-h-sub); }
 }
