@@ -311,13 +311,10 @@ async fn preflight(
 }
 
 async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> Result<()> {
-    let (gate, main, data) = {
+    let (main, data) = {
         let s = shared.lock().map_err(|_| "STATE")?;
-        (
-            s.checkout.clone(),
-            s.project.clone(),
-            s.file.parent().ok_or("DATA_DIR")?.to_owned(),
-        )
+        let data = s.file.parent().ok_or("DATA_DIR")?;
+        (s.project.clone(), data.to_owned())
     };
     let initial = run_record(shared, id)?;
     if *rx.borrow() {
@@ -344,14 +341,10 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             result=discover(shared,id,&initial)=>result?
         }
     }
-    // Choose the action under a read guard first. Only a validated write
+    // Choose the action first, which only reads. Only a validated write
     // enters checkout allocation, project hooks and pre-edit accounting.
     let first_decision = initial["deciding"] == true && initial["hasWorkspace"] == true;
     let initial = if first_decision {
-        let _guard = tokio::select! {
-            _=rx.changed()=>return Err("STOPPED"),
-            permit=gate.read()=>permit
-        };
         run_steps(shared, id, &main, &data, &rx, Until::Decision).await?;
         run_record(shared, id)?
     } else {
@@ -401,21 +394,21 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         {
             return Err("WORKTREE_GRANT");
         }
-        let _guard = tokio::select! {
-            _=rx.changed()=>return Err("STOPPED"),
-            permit=gate.read()=>permit
-        };
         let target = isolation::registered(&main, &data, path).await?;
+        let _turn = match initial["write"] == true {
+            true => Some(admission::edit(shared, id, &target, &mut rx).await?),
+            false => None,
+        };
         preflight(shared, id, &target, &initial, &mut rx).await?;
         run_steps(shared, id, &target, &data, &rx, Until::Finished).await?;
         return finish(shared, id, None);
     }
     if initial["isolated"] != true {
-        // Admission excludes direct writers. A shared guard also keeps the
-        // main project stable for reads while a separate checkout works.
-        let _guard = tokio::select! {
-            _=rx.changed()=>return Err("STOPPED"),
-            permit=gate.read()=>permit
+        let (_turn, initial) = if initial["write"] == true {
+            let turn = admission::edit(shared, id, &main, &mut rx).await?;
+            (Some(turn), run_record(shared, id)?)
+        } else {
+            (None, initial)
         };
         preflight(shared, id, &main, &initial, &mut rx).await?;
         if initial["write"] == true {
@@ -515,10 +508,6 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
                 .any(|st| st["role"] == "plan" && st["status"] != "done")
         })
     {
-        let _guard = tokio::select! {
-            _=rx.changed()=>return Err("STOPPED"),
-            permit=gate.read()=>permit
-        };
         run_steps(shared, id, &main, &data, &rx, Until::Plan).await?;
         if run_record(shared, id)?["awaitingReply"] == true {
             return finish(shared, id, None);
@@ -526,12 +515,11 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     stage(shared, id, "preparing")?;
     probe_git_access(&main, initial["worktree"]["path"].as_str()).await?;
-    let project = {
-        let _guard = tokio::select! {
-            _=rx.changed()=>return Err("STOPPED"),
-            permit=gate.read()=>permit
-        };
-        copies::ready(shared, id, &main, &data, &initial).await?
+    let project = match copies::ready(shared, id, &main, &data, &initial).await {
+        Err(reason) if copies::stay_in_project(shared, id, reason)? => {
+            return Box::pin(run_batch(shared, id, rx)).await;
+        }
+        result => result?,
     };
     if *rx.borrow() {
         return Err("STOPPED");
@@ -561,10 +549,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         return Err("STOPPED");
     }
     stage(shared, id, "mergeWait")?;
-    let _guard = tokio::select! {
-        _=rx.changed()=>return Err("STOPPED"),
-        permit=gate.write()=>permit
-    };
+    let _turn = admission::publishing(shared, id, &main, &mut rx).await?;
     if *rx.borrow() {
         return Err("STOPPED");
     }

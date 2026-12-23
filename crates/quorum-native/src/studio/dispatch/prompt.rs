@@ -129,6 +129,22 @@ impl Attempt<'_> {
         }
     }
 
+    /// Reading does not wait for the edits of another session. The answer has
+    /// to say so when it depends on them.
+    fn note_neighbour(&self, prompt: &mut String) -> Result<()> {
+        let Some(other) = admission::beside(self.shared, self.id, self.project)? else {
+            return Ok(());
+        };
+        prompt.push_str(&format!(
+            "\n다른 세션({})이 지금 이 프로젝트의 파일을 수정하고 있습니다. 읽은 파일이 수정 도중의 상태일 수 있습니다. 답변이 그 내용에 달려 있으면 수정 중인 상태를 기준으로 확인했다고 밝히세요.",
+            other["name"]
+        ));
+        update(self.shared, self.id, |room| {
+            room["nativeRun"]["beside"] = other;
+            Ok(())
+        })
+    }
+
     fn provider_guidance(&self, prompt: &mut String, has_project: bool) {
         let Self { run, step, .. } = *self;
         if self.agent == "anti" && self.write && has_project {
@@ -177,6 +193,9 @@ impl Attempt<'_> {
             .await?;
         let mut prompt = self.role_prompt(&setup.history)?;
         self.workspace_guidance(&mut prompt, has_project, options);
+        if has_project && !self.write {
+            self.note_neighbour(&mut prompt)?;
+        }
         let mut impact = Value::Null;
         if self.phase == "review" && !self.write && has_project {
             let (diff, selection) =

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 
 pub(crate) type Details = Vec<(&'static str, Value)>;
+pub(crate) const EXPLANATION: &str = "explanation";
 
 tokio::task_local! {
     static NOTED: RefCell<Vec<(&'static str, &'static str, Value)>>;
@@ -17,7 +18,7 @@ pub(crate) async fn scope<T>(
 ) -> std::result::Result<T, (&'static str, Details)> {
     NOTED
         .scope(RefCell::default(), async {
-            work.await.map_err(|code| (code, details(code)))
+            work.await.map_err(|code| (code, taken(code)))
         })
         .await
 }
@@ -36,7 +37,8 @@ pub(crate) async fn detached<T: Send + 'static>(
     })
 }
 
-fn details(code: &'static str) -> Details {
+/// What was noted for a code. It goes no further than this.
+pub(crate) fn taken(code: &'static str) -> Details {
     let noted = NOTED
         .try_with(|cell| std::mem::take(&mut *cell.borrow_mut()))
         .unwrap_or_default();
@@ -51,6 +53,11 @@ fn details(code: &'static str) -> Details {
 pub(crate) fn with(code: &'static str, key: &'static str, value: Value) -> &'static str {
     let _ = NOTED.try_with(|cell| cell.borrow_mut().push((code, key, value)));
     code
+}
+
+/// The whole sentence, for a reason that a name alone does not explain.
+pub(crate) fn explain(code: &'static str, text: String) -> &'static str {
+    with(code, EXPLANATION, json!(text))
 }
 
 pub(crate) fn file(code: &'static str, path: &str) -> &'static str {
@@ -184,6 +191,9 @@ pub(crate) fn text(code: &str) -> Option<(u16, &'static str)> {
 /// The sentence for the user, with the names it is about.
 pub(crate) fn sentence(text: &str, details: &Details) -> String {
     let find = |key: &str| details.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+    if let Some(whole) = find(EXPLANATION).and_then(Value::as_str) {
+        return whole.to_owned();
+    }
     let paths = find("paths").and_then(Value::as_array).map(|r| names(r));
     let setting = find("setting").and_then(Value::as_str);
     if let Some(names) = paths.filter(|names| !names.is_empty()) {

@@ -85,6 +85,9 @@ fn agents_and_run(s: &Studio, id: &str, r: &Value, history: &MessageInfo, out: &
     }
     out["run"] = run(r);
     s.tool_access.project(r, &mut out["run"]);
+    if let Some(other) = s.waiting_for(r) {
+        out["run"]["waitingFor"] = other;
+    }
     out["mcpAllowed"] = s.tool_access.allowed(r);
     out["messages"] = json!([]);
     if out["nativeEditable"] == true && out["fullAccess"] == true && out["computerUse"] != true {

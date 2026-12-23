@@ -4,7 +4,7 @@
 use super::{Call, Result, Value, field, find, json, room, rows, save, save_room};
 use crate::{
     isolation, refusal,
-    studio::{Shared, classic::workflow, dispatch::copies, kept},
+    studio::{Shared, admission::Obstacle, classic::workflow, kept},
     undo::Keeper,
 };
 use std::{
@@ -47,7 +47,7 @@ fn decided(c: &Call<'_>) -> Result<Value> {
     let run = kept::waiting(r, field(c.body, "runId", 64)?)?;
     // A result on the list can go while its session works on something else.
     if c.action != "worktree-discard" && s.active.contains_key(c.room) {
-        return Err("BUSY");
+        return Err(s.busy(Obstacle::Own, c.room));
     }
     Ok(run.clone())
 }
@@ -148,7 +148,11 @@ async fn bring_in(c: &Call<'_>, project: &Path, store: &Path, run: &Value) -> Re
     let id = field(run, "id", 64)?;
     // Half-finished edits of another session say nothing yet. The run waits
     // until they are done.
-    if !copies::beside_writer(&c.entry.app, c.room)? {
+    let edited = {
+        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        s.folders.editor(project).is_some()
+    };
+    if !edited {
         let data = store.parent().ok_or("INVALID_STORE")?;
         let mut info = isolation::preview(project, data, &run["worktree"]).await?;
         if !rows(&info["files"]).is_empty() {
@@ -159,7 +163,7 @@ async fn bring_in(c: &Call<'_>, project: &Path, store: &Path, run: &Value) -> Re
     let mut next = s.data.clone();
     let r = find(&mut next, c.room)?;
     if s.active.contains_key(c.room) {
-        return Err("BUSY");
+        return Err(s.busy(Obstacle::Own, c.room));
     }
     if kept::waiting(r, id)? != run {
         return Err("STALE_RUN");

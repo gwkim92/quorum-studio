@@ -244,7 +244,9 @@ fn refuse(code: &str, details: refusal::Details) -> Reply {
     };
     let mut body = json!({"error":refusal::sentence(msg, &details),"code":code});
     for (key, value) in details {
-        body[key] = value;
+        if key != refusal::EXPLANATION {
+            body[key] = value;
+        }
     }
     reply(status, "application/json", body.to_string())
 }

@@ -7,25 +7,6 @@ use std::time::{Duration, Instant};
 const MAX_NAMED: usize = 50;
 const START_WAIT: Duration = Duration::from_secs(20);
 
-/// The other session that edits the project folder itself right now.
-fn neighbour<'a>(s: &'a Studio, id: &str) -> Option<&'a Value> {
-    s.data["rooms"].as_array()?.iter().find(|room| {
-        let run = &room["nativeRun"];
-        room["id"] != id
-            && room["id"]
-                .as_str()
-                .is_some_and(|other| s.active.contains_key(other))
-            && run["write"] == true
-            && run["isolated"] != true
-            && run["selectedWorktree"].is_null()
-            && run["withoutWorkspace"] != true
-    })
-}
-
-pub(in crate::studio) fn beside_writer(shared: &Shared, id: &str) -> Result<bool> {
-    Ok(neighbour(&*shared.lock().map_err(|_| "STATE")?, id).is_some())
-}
-
 /// Keep the files as they are before this run edits the project itself. A copy
 /// that another session needs in the meantime starts from here.
 pub(super) async fn note_start(shared: &Shared, id: &str, main: &Path) -> Result<()> {
@@ -46,26 +27,62 @@ pub(super) async fn note_start(shared: &Shared, id: &str, main: &Path) -> Result
 /// The project without the half-finished edits of another session.
 async fn starting_point(shared: &Shared, id: &str, main: &Path) -> Result<Value> {
     let started = Instant::now();
-    loop {
-        let start = {
-            let s = shared.lock().map_err(|_| "STATE")?;
-            neighbour(&s, id).map(|room| {
-                let mut start = room["nativeRun"]["startState"].clone();
-                if start.is_object() {
-                    start["beside"] = json!({"id":room["id"],"name":room["name"]});
-                }
-                start
-            })
-        };
-        match start {
-            None => return isolation::snapshot(main).await.map(named),
-            Some(start) if start["base"].is_string() => return Ok(start),
-            Some(start) if start.is_null() && started.elapsed() < START_WAIT => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Some(_) => return Err("WORKTREE_UNAVAILABLE"),
+    let place = {
+        let s = shared.lock().map_err(|_| "STATE")?;
+        s.folders.line_up(main, id, true)
+    };
+    while !place.soon().await {
+        let start = start_beside(shared, main)?;
+        if start["base"].is_string() {
+            return Ok(start);
         }
+        if start["error"].is_string() || started.elapsed() > START_WAIT {
+            return Err("WORKTREE_UNAVAILABLE");
+        }
+        // The other session has only just begun.
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    isolation::snapshot(main).await.map(named)
+}
+
+/// What the session that edits the project noted before it began.
+fn start_beside(shared: &Shared, main: &Path) -> Result<Value> {
+    let s = shared.lock().map_err(|_| "STATE")?;
+    let Some(editor) = s.folders.editor(main) else {
+        return Ok(Value::Null);
+    };
+    let room = s.draft_room(&editor)?;
+    let mut start = room["nativeRun"]["startState"].clone();
+    if start.is_object() {
+        start["beside"] = json!({"id":room["id"],"name":room["name"]});
+    }
+    Ok(start)
+}
+
+/// Whether the app chose the copy because another session was editing. The
+/// user's own choice of a copy is an instruction.
+fn automatic(run: &Value) -> bool {
+    run["automaticCopy"] == true && run["parallelWorktrees"] != true
+}
+
+/// Not every project can have copies. An edit that got one only because the
+/// project was busy waits for its turn in the project itself instead.
+pub(super) fn stay_in_project(shared: &Shared, id: &str, reason: &'static str) -> Result<bool> {
+    let mut s = shared.lock().map_err(|_| "STATE")?;
+    let mut room = s.draft_room(id)?;
+    let run = &room["nativeRun"];
+    if !reason.starts_with("WORKTREE_") || !automatic(run) || !run["worktree"].is_null() {
+        return Ok(false);
+    }
+    workflow::leave_copy(&mut room, &s.project);
+    let why = refusal::text(reason).map_or("", |(_, text)| text);
+    let why = refusal::sentence(why, &refusal::taken(reason));
+    note(
+        &mut room,
+        &format!("작업 사본을 만들 수 없어 프로젝트에서 차례로 작업합니다. {why}"),
+    )?;
+    s.commit_room(id, room)?;
+    Ok(true)
 }
 
 // Thousands of installed packages can stay out of a copy. A run keeps a few
@@ -98,7 +115,7 @@ pub(super) async fn ready(
     let next = if tree.is_null() {
         let start = starting_point(shared, id, main).await?;
         let mut tree = isolation::copy(main, data, field(run, "batch", 64)?, &start).await?;
-        tree["commit"] = json!(run["automaticCopy"] != true);
+        tree["commit"] = json!(!automatic(run));
         Some(tree)
     } else if run["accepted"].is_object() {
         // The user took exactly what is in there.

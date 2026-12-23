@@ -40,9 +40,12 @@ pub(super) fn can_offer(n: &Value, body: &Value) -> bool {
 }
 
 // Check the same tool selection that an explicit work turn will use.
-// No file or model can override the built-in through a draft.
+// No file or model can override the built-in through a draft. While another
+// session edits, a private copy gets the work done without waiting.
 pub(in crate::studio::classic) fn available(s: &Studio, id: &str) -> bool {
-    s.active.is_empty() && super::super::integrations::no_selected_mcp(s, id)
+    !s.active.contains_key(id)
+        && s.editor(id).is_none()
+        && super::super::integrations::no_selected_mcp(s, id)
 }
 
 // The room view already checks live local edit/full access and writer
@@ -270,8 +273,7 @@ pub(super) fn confirm(room: &mut Value, n: &mut Value, d: &Value, row: &mut Valu
 }
 
 pub(super) fn available_during(s: &Studio, id: &str, room: &Value) -> bool {
-    s.active.len() == 1
-        && s.active.contains_key(id)
+    s.active.contains_key(id)
         && super::super::integrations::no_selected_mcp(s, id)
         && !rooms::access(room, &s.project, "computerUse")
 }

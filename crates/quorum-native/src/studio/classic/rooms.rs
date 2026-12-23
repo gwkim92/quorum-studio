@@ -4,7 +4,7 @@ use super::{Call, media, projects, workflow};
 use crate::{
     Result,
     projects::Projects,
-    studio::{Studio, kept, message, now, preference, uuid},
+    studio::{Studio, admission::Obstacle, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -739,6 +739,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     let path = workspace(s, r);
     let mut current = run(r);
     s.tool_access.project(r, &mut current);
+    let waiting = s.waiting_for(r);
     let (attention, held) = attention(r, &current);
     let last = rows(&r["messages"]).iter().rev().find(|m| visible(m));
     let at = current["endedAt"]
@@ -762,6 +763,9 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
         "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if held > 0 {
         out["held"] = json!(held);
+    }
+    if let Some(other) = waiting {
+        out["waitingFor"] = other;
     }
     if s.folder_missing() && !path.is_empty() {
         out["projectStatus"] = json!("missing");
@@ -2337,15 +2341,15 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     if c.method == "GET" {
         return Err("UNKNOWN_ROUTE");
     }
-    if s.recovery.available_permits() == 0 {
-        return Err("BUSY");
-    }
+    s.undisturbed()?;
     s.retry_persistence()?;
     if c.path == "/api/rooms" {
         return create(s, c.body);
     }
-    if s.active.contains_key(id) {
-        return Err("BUSY");
+    // Until its turn comes, a session can still get other permissions.
+    let in_line = c.action == "settings" && s.folders.waits(id);
+    if s.active.contains_key(id) && !in_line {
+        return Err(s.busy(Obstacle::Own, id));
     }
     let mut draft = s.draft_room(id)?;
     let r = &mut draft;
@@ -2424,8 +2428,8 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
                 if !s.edits {
                     return Err("EDIT_DISABLED");
                 }
-                if !s.active.is_empty() {
-                    return Err("BUSY");
+                if !s.folders.idle() {
+                    return Err(s.held(&s.project));
                 }
                 require_project(&s.project)?;
             }

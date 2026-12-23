@@ -41,7 +41,11 @@ mod typecheck;
 use super::{Call, rooms};
 use crate::{
     Result,
-    studio::{Studio, field, find, message, now},
+    studio::{
+        Studio,
+        admission::{Obstacle, Place},
+        field, find, message, now,
+    },
 };
 pub(crate) use ci::{GhRead, ci};
 pub(crate) use git::fingerprint;
@@ -125,7 +129,6 @@ pub(crate) fn agent_grant(
     let live = s.active.get(id).ok_or("STALE_RUN")?;
     if !s.edits
         || s.fault
-        || s.changing_checkout()
         || s.remote_room(r)
         || !step_cwd_matches(s, run, index, root)
         || run["status"] != "running"
@@ -288,18 +291,51 @@ fn save_room(
     Ok(output)
 }
 
-fn controlled(c: &Call<'_>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+/// The folder for something the user does with its files, while no session
+/// edits them. Sessions that only read or work in a private copy go on.
+async fn hold(c: &Call<'_>, folder: &std::path::Path) -> Result<Place> {
+    let place = {
+        let s = c.entry.app.lock().map_err(|_| "STATE")?;
+        if !s.edits {
+            return Err("EDIT_DISABLED");
+        }
+        if s.fault {
+            return Err("SAVE_FAILED");
+        }
+        if s.active.contains_key(c.room) {
+            return Err(s.busy(Obstacle::Own, c.room));
+        }
+        if c.entry.terminal.running() {
+            return Err(s.busy(Obstacle::Terminal, c.room));
+        }
+        s.folders.line_up(folder, c.room, true)
+    };
+    if place.soon().await {
+        return Ok(place);
+    }
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
-    if !s.edits {
-        return Err("EDIT_DISABLED");
+    Err(s.held(folder))
+}
+
+/// Keeps every session from changing while its records and files change
+/// together.
+struct Alone {
+    _place: Place,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+async fn alone(c: &Call<'_>, folder: &std::path::Path) -> Result<Alone> {
+    let place = hold(c, folder).await?;
+    let s = c.entry.app.lock().map_err(|_| "STATE")?;
+    if s.active.contains_key(c.room) {
+        return Err(s.busy(Obstacle::Own, c.room));
     }
-    if s.fault {
-        return Err("SAVE_FAILED");
-    }
-    if !s.active.is_empty() || c.entry.terminal.running() {
-        return Err("BUSY");
-    }
-    s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")
+    s.undisturbed()?;
+    let permit = s.recovery.clone().try_acquire_owned().map_err(|_| "BUSY")?;
+    Ok(Alone {
+        _place: place,
+        _permit: permit,
+    })
 }
 
 fn without_project(c: &Call<'_>) -> Result<Value> {
@@ -391,7 +427,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             Ok(json!({"compiler":choice}))
         }
         ("POST", "diagnostics") if c.body.get("projectCompiler").is_some() => {
-            let _guard = controlled(c)?;
+            let _place = hold(c, &project).await?;
             {
                 let s = c.entry.app.lock().map_err(|_| "STATE")?;
                 if s.remote_room(room(&s, c.room)?) {
@@ -413,19 +449,27 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
         ("POST", "worktree-keep" | "worktree-discard" | "worktree-remerge") => {
             copies::act(c, project, store).await
         }
-        ("POST", action) => {
-            let guard = controlled(c)?;
-            match action {
-                "git-commit" => publish::commit(c, &project).await,
-                "git-pr" => publish::pull_request(c, &project, &account).await,
-                "restore-file" => rollback::restore_file(c, project, store, guard).await,
-                "restore-step" | "rollback" => rollback::rollback(c, project, store, guard).await,
-                "worktree-merge" | "worktree-remove" => {
-                    recovery::worktree(c, &project, &store).await
-                }
-                _ => Err("UNKNOWN_ROUTE"),
-            }
+        ("POST", "git-commit") => {
+            let _place = hold(c, &project).await?;
+            publish::commit(c, &project).await
         }
+        ("POST", "git-pr") => {
+            let _place = hold(c, &project).await?;
+            publish::pull_request(c, &project, &account).await
+        }
+        ("POST", "restore-file") => {
+            let guard = alone(c, &project).await?;
+            rollback::restore_file(c, project, store, guard).await
+        }
+        ("POST", "restore-step" | "rollback") => {
+            let guard = alone(c, &project).await?;
+            rollback::rollback(c, project, store, guard).await
+        }
+        ("POST", "worktree-merge" | "worktree-remove") => {
+            let _guard = alone(c, &project).await?;
+            recovery::worktree(c, &project, &store).await
+        }
+        ("POST", _) => Err("UNKNOWN_ROUTE"),
         _ => Err("METHOD"),
     }
 }
@@ -511,9 +555,10 @@ mod tests {
         entry.app.lock().unwrap().edits = true;
         c.body = &Value::Null;
         assert_eq!(route(&c).await, Some(Err("CONFIRM_REQUIRED")));
-        let permit = controlled(&c).unwrap();
+        let project = entry.app.lock().unwrap().project();
+        let guard = alone(&c, &project).await.unwrap();
         assert_eq!(route(&c).await, Some(Err("BUSY")));
-        drop(permit);
+        drop(guard);
         assert!(!entry.terminal.running());
     }
 }

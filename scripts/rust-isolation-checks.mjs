@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { nativeServer, workspace } from './rust-native-fixture.mjs';
@@ -47,12 +47,15 @@ async function fixture(t){
 }
 
 test('parallel isolated edits use independent checkouts and publish nonconflicting verified changes',async t=>{
-  const {dir,run,put,clear,text,base,api,ids:[a,b,c],calls}=await fixture(t);
+  const {dir,project,run,put,clear,text,base,api,ids:[a,b,c],calls}=await fixture(t);
   put('hold-alpha');put('hold-beta');
   await Promise.all([ask(api,a,'alpha'),ask(api,b,'beta')]);
   await poll(()=>['alpha','beta'].every(job=>existsSync(join(dir,job+'.ready'))));
   assert.equal(run('rev-parse','HEAD'),base);
-  await api(name(c)+'message',{text:'direct',write:true,agents:['claude']},409);
+  // A third session edits the project itself in the meantime.
+  await api(name(c)+'message',{text:'job-edit',write:true,agents:['claude']});
+  assert.equal((await final(api,c)).run.status,'done');
+  assert.ok(calls('edit').every(call=>call.dir===realpathSync(project)));
   clear('hold-alpha');clear('hold-beta');
   const [first,second]=await Promise.all([final(api,a),final(api,b)]);
   assert.notEqual(first.run.worktree.path,second.run.worktree.path);
@@ -66,7 +69,7 @@ test('parallel isolated edits use independent checkouts and publish nonconflicti
     assert.ok(calls(job).every(c=>c.dir===room.run.worktree.path));
     assert.equal(text(job+'.txt'),job+' edited\n');
   }
-  assert.equal(run('status','--porcelain'),'');
+  assert.equal(run('status','--porcelain'),'?? edit.txt');
   assert.equal(run('rev-list','--count','HEAD'),'4');
 });
 

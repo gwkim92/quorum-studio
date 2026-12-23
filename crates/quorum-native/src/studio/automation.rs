@@ -706,11 +706,7 @@ impl Studio {
     }
 
     fn job_busy(&self, id: &str, job: &Value) -> bool {
-        if job["classicGrant"].is_string() {
-            self.admit(id, writes(job), false, None) == Err("BUSY")
-        } else {
-            !self.idle()
-        }
+        self.admit(id, writes(job), None) == Err("BUSY")
     }
 
     fn job_blocked(

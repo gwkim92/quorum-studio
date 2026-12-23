@@ -3,9 +3,9 @@
 //! just before the run, and only while nobody else wrote it since. Files the
 //! agent never touched may hold the user's own work and stay unless asked for.
 use super::{
-    Call, Result, Value, field,
+    Alone, Call, Place, Result, Value, field,
     git::{self, git},
-    json,
+    hold, json,
     recovery::{local_copies, private_copy},
     revision::Move,
     room, rows,
@@ -185,6 +185,14 @@ async fn checkout(
     }
 }
 
+/// The other folder of a run that did not work in the project itself.
+async fn hold_elsewhere(c: &Call<'_>, project: &Path, root: &Path) -> Result<Option<Place>> {
+    if root == project {
+        return Ok(None);
+    }
+    hold(c, root).await.map(Some)
+}
+
 fn read<T>(c: &Call<'_>, look: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
     look(room(&s, c.room)?)
@@ -303,7 +311,7 @@ pub(super) async fn rollback(
     c: &Call<'_>,
     project: PathBuf,
     store: PathBuf,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    guard: Alone,
 ) -> Result<Value> {
     let step = c.action == "restore-step";
     let redo = match c.body.get("redo") {
@@ -326,6 +334,7 @@ pub(super) async fn rollback(
     }
     let root = checkout(c, &project, &store, &records).await?;
     let work = Work {
+        _place: hold_elsewhere(c, &project, &root).await?,
         app: c.entry.app.clone(),
         room: c.room.to_owned(),
         root,
@@ -339,7 +348,7 @@ pub(super) async fn rollback(
     // The HTTP client may disappear after the first file is replaced.
     // Keep the host's checkout gate until commit or compensation finishes.
     let mut out = refusal::detached(async move {
-        let _permit = permit;
+        let _guard = guard;
         work.run().await
     })
     .await?;
@@ -354,7 +363,7 @@ pub(super) async fn restore_file(
     c: &Call<'_>,
     project: PathBuf,
     store: PathBuf,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    guard: Alone,
 ) -> Result<Value> {
     let path = c.body["path"]
         .as_str()
@@ -368,7 +377,7 @@ pub(super) async fn restore_file(
     let requested = requested.filter(|tree| Some(*tree) != project.to_str());
     if let Some(tree) = requested {
         if let Some((copy, base)) = private_copy(c, &project, &store, tree).await? {
-            return restore_in_copy(copy, base, store, path, permit).await;
+            return restore_in_copy(copy, base, store, path, guard).await;
         }
     }
     let records = read(c, |r| {
@@ -396,6 +405,7 @@ pub(super) async fn restore_file(
     }
     let root = checkout(c, &project, &store, &records).await?;
     let work = Work {
+        _place: hold_elsewhere(c, &project, &root).await?,
         app: c.entry.app.clone(),
         room: c.room.to_owned(),
         root,
@@ -407,7 +417,7 @@ pub(super) async fn restore_file(
         redo: false,
     };
     let mut out = refusal::detached(async move {
-        let _permit = permit;
+        let _guard = guard;
         work.run().await
     })
     .await?;
@@ -421,10 +431,10 @@ async fn restore_in_copy(
     base: String,
     store: PathBuf,
     path: String,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    guard: Alone,
 ) -> Result<Value> {
     refusal::detached(async move {
-        let _permit = permit;
+        let _guard = guard;
         let row = git(&copy, &["ls-tree", "-z", &base, "--", &path]).await?;
         let target = match row.split_once(" blob ") {
             None if row.is_empty() => None,
@@ -452,6 +462,7 @@ async fn restore_in_copy(
 
 /// One validated request, independent of the connection that asked for it.
 struct Work {
+    _place: Option<Place>,
     app: Shared,
     room: String,
     root: PathBuf,

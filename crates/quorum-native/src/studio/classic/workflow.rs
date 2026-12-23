@@ -3,7 +3,7 @@
 use super::{Call, projects, rooms};
 use crate::{
     Result, agent, coordinator,
-    studio::{Shared, Studio, find, kept, message, now, preference, uuid},
+    studio::{Shared, Studio, admission::Obstacle, find, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -211,10 +211,15 @@ pub(super) fn run(room: &Value) -> Value {
         "ciTarget",
         "action",
         "write",
+        "beside",
     ] {
         if let Some(v) = n.get(field).filter(|v| !v.is_null()) {
             out[field] = v.clone();
         }
+    }
+    if n["write"] == true {
+        // The decision read the project, the work itself had its own turn.
+        out.as_object_mut().and_then(|m| m.shift_remove("beside"));
     }
     let blocker = failures::blocked_step(n);
     if let Some(reason) = failures::review_stop(n) {
@@ -510,14 +515,12 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
     let shared = &c.entry.app;
     let mcp = request_mcp(c)?;
     let mut s = shared.lock().map_err(|_| "STATE")?;
-    if s.recovery.available_permits() == 0 {
-        return Err("BUSY");
-    }
+    s.undisturbed()?;
     s.retry_persistence()?;
     if matches!(c.action, "message" | "messages") {
         let room = s.draft_room(id)?;
         if s.active.contains_key(id) {
-            return Err("BUSY");
+            return Err(s.busy(Obstacle::Own, id));
         }
         return start_turn(&mut s, c, TurnDraft::Room(room), cmd, mcp);
     }
@@ -538,7 +541,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             s.commit(next)?;
             return Ok(json!({"steered":true,"count":count}));
         }
-        _ if s.active.contains_key(id) => return Err("BUSY"),
+        _ if s.active.contains_key(id) => return Err(s.busy(Obstacle::Own, id)),
         "dismiss-plan" => dismiss_plan(r, body)?,
         "resolve-task" => resolve_task(r, body)?,
         "consensus-decide" => verdict = Some(human(r, body)?),
@@ -735,7 +738,7 @@ fn start_turn(
         {
             n["directEligible"] = json!(false);
         }
-        if mcp.is_none() && s.active.is_empty() {
+        if mcp.is_none() && s.editor(id).is_none() {
             delivery::bind(r, &mut n, &b, &s.project)?;
         }
     }
@@ -1460,8 +1463,8 @@ fn admit_turn(
     }
     let mcp = mcp.filter(|_| write && !demo);
     let room = next.room(id)?;
-    if !s.active.is_empty()
-        && write
+    if write
+        && s.editor(id).is_some()
         && matches!(n["mode"].as_str(), Some("team" | "work"))
         && mcp.is_none()
         && n["retry"] != true
@@ -1476,7 +1479,7 @@ fn admit_turn(
     }
     bind_settings(room, n, &s.project, s.remote_room(room), mcp.is_some())?;
     bind_browser_verification(n, body)?;
-    s.admit(id, write, n["isolated"] == true, mcp.as_deref())?;
+    s.admit(id, write, mcp.as_deref())?;
     if !demo {
         // A direct turn stages only quota bookkeeping before admission.
         // Read the entire dependency graph under the same Studio lock.
@@ -2632,6 +2635,79 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
             grant["computerUse"] = json!(true);
         }
         grant
+    } else {
+        Value::Null
+    }
+}
+
+/// An edit that had to wait starts with what its session allows by now. What
+/// the user took back is gone, and nothing is added.
+pub(crate) fn recheck_access(s: &Studio, room: &mut Value) -> Result<()> {
+    if !s.edits {
+        return Err("EDIT_DISABLED");
+    }
+    if room["nativeRun"]["automationId"].is_string() {
+        return s.validate_scheduled_retry(room);
+    }
+    let mut n = room["nativeRun"].take();
+    let team = enabled(room);
+    if n["classic"] == true
+        && rows(&n["steps"])
+            .iter()
+            .filter(|step| step["status"] != "done")
+            .any(|step| !team.iter().any(|agent| step["agent"] == agent.as_str()))
+    {
+        return Err("INVALID_AGENTS");
+    }
+    let local = !s.remote_room(room) && local_write(room, &n, &s.project);
+    if n["computerUse"] == true && !(local && rooms::access(room, &s.project, "computerUse")) {
+        return Err("PERMISSION_REQUIRED");
+    }
+    if n["nativeAccess"].is_object() {
+        n["nativeAccess"] = if local {
+            narrowed(current_access(room, &n, &s.project), &n["nativeAccess"])
+        } else {
+            Value::Null
+        };
+    }
+    if n["verifyCommand"].is_string() {
+        let command = rooms::verification(room);
+        n["verifyCommand"] = if local && !command.is_empty() {
+            json!(command)
+        } else {
+            Value::Null
+        };
+    }
+    room["nativeRun"] = n;
+    Ok(())
+}
+
+/// The same request without the private copy that the app chose for it.
+pub(crate) fn leave_copy(room: &mut Value, project: &Path) {
+    let mut n = room["nativeRun"].take();
+    n["isolated"] = json!(false);
+    if let Some(fields) = n.as_object_mut() {
+        fields.shift_remove("automaticCopy");
+    }
+    if n["nativeAccess"].is_object() {
+        n["nativeAccess"] = narrowed(current_access(room, &n, project), &n["nativeAccess"]);
+    }
+    room["nativeRun"] = n;
+}
+
+/// What the session allows now and also allowed when the run was admitted.
+fn narrowed(mut live: Value, admitted: &Value) -> Value {
+    let Some(grant) = live.as_object_mut() else {
+        return Value::Null;
+    };
+    for key in ["fullAccess", "allowTestShell"] {
+        grant[key] = json!(grant[key] == true && admitted[key] == true);
+    }
+    if admitted["computerUse"] != true {
+        grant.shift_remove("computerUse");
+    }
+    if grant.values().any(|allowed| *allowed == true) {
+        live
     } else {
         Value::Null
     }

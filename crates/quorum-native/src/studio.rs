@@ -1,5 +1,6 @@
 //! One locked native store per project. The project path and maximum
 //! permissions come only from startup arguments, never from an imported room.
+pub(crate) mod admission;
 mod automation;
 pub(crate) mod classic;
 #[cfg(test)]
@@ -80,7 +81,7 @@ pub struct Studio {
     fault: bool,
     last_saved: Option<std::time::SystemTime>,
     recovery: Arc<tokio::sync::Semaphore>,
-    checkout: Arc<tokio::sync::RwLock<()>>,
+    folders: admission::Folders,
 }
 pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
     if tokio::runtime::Handle::try_current()
@@ -341,7 +342,7 @@ impl Studio {
             fault,
             last_saved,
             recovery: Arc::new(tokio::sync::Semaphore::new(1)),
-            checkout: Default::default(),
+            folders: Default::default(),
         })))
     }
 
@@ -381,6 +382,9 @@ impl Studio {
                     "title":t["title"].as_str(),"agent":t["agent"].as_str(),"status":t["status"].as_str(),"messages":messages(t)
                 })).collect();
                 let mut run=r["nativeRun"].clone();
+                if let Some(other)=self.waiting_for(r) {
+                    run["waitingFor"]=other;
+                }
                 if let Some(progress)=classic::workflow::metrics::project(&run) {
                     run["reviewProgress"]=progress;
                 }
@@ -402,12 +406,13 @@ impl Studio {
         }
     }
     pub fn idle(&self) -> bool {
-        self.active.is_empty() && self.recovery.available_permits() > 0
+        self.active.is_empty() && self.recovery.available_permits() > 0 && self.folders.idle()
     }
     // A CLI can be interrupted. Publishing Git refs or changing the checkout
     // must finish before the runtime drops its outstanding futures.
     pub fn changing_checkout(&self) -> bool {
         self.recovery.available_permits() == 0
+            || self.folders.settling()
             || self.data["rooms"]
                 .as_array()
                 .into_iter()
@@ -482,8 +487,8 @@ impl Studio {
             if !preview && !s.edits {
                 return Err("EDIT_DISABLED");
             }
-            if !s.active.is_empty() {
-                return Err("BUSY");
+            if let Some(other) = s.active.keys().next() {
+                return Err(s.busy(admission::Obstacle::Working, other));
             }
             if body["revision"] != s.revision {
                 return Err("STALE_RUN");
@@ -562,9 +567,7 @@ impl Studio {
     ) -> Result<Value> {
         let mut s = shared.lock().map_err(|_| "STATE")?;
         let mut next = s.data.clone();
-        if s.recovery.available_permits() == 0 {
-            return Err("BUSY");
-        }
+        s.undisturbed()?;
         if path == "/api/preferences" && device.is_none() {
             next["nativePreferences"] = preferences::patch(&preferences(&next), &body)?;
             s.commit(next)?;
@@ -640,7 +643,7 @@ impl Studio {
             return Ok(json!({"ok":true}));
         }
         if s.active.contains_key(id) {
-            return Err("BUSY");
+            return Err(s.busy(admission::Obstacle::Own, id));
         }
         if action == "keep" {
             let run = &r["nativeRun"];
@@ -721,7 +724,7 @@ impl Studio {
             return Err("WORKTREE_GRANT");
         }
         let mcp = body["mcp"].as_str().filter(|name| !name.is_empty());
-        s.admit(id, write, isolated, mcp)?;
+        s.admit(id, write, mcp)?;
         let run_id = uuid();
         match action {
             "message" => {
@@ -825,38 +828,6 @@ impl Studio {
         automation::sync_status(r);
         s.launch(shared, next, id)?;
         Ok(json!({"runId":run_id}))
-    }
-    fn admit(&self, id: &str, write: bool, isolated: bool, mcp: Option<&str>) -> Result<()> {
-        let s = self;
-        if s.active.contains_key(id) || s.recovery.available_permits() == 0 {
-            return Err("BUSY");
-        }
-        if s.active.len() >= 4 {
-            return Err("BUSY");
-        }
-        if write && !s.edits {
-            return Err("EDIT_DISABLED");
-        }
-        if (write && !isolated && !s.active.is_empty())
-            || !isolated
-                && s.data["rooms"].as_array().unwrap().iter().any(|row| {
-                    let run = &row["nativeRun"];
-                    row["id"]
-                        .as_str()
-                        .is_some_and(|id| s.active.contains_key(id))
-                        && run["write"] == true
-                        && run["isolated"] != true
-                })
-        {
-            return Err("BUSY");
-        }
-        if let Some(name) = mcp {
-            if !write {
-                return Err("EDIT_DISABLED");
-            }
-            self.resolve_mcp(id, name, &self.project)?;
-        }
-        Ok(())
     }
     fn launch(&mut self, shared: &Shared, next: Value, id: &str) -> Result<()> {
         self.commit(next)?;
