@@ -133,8 +133,8 @@ impl Tally {
         Self::stored(&json!({"passed":count,"failed":0,"skipped":0}))
     }
 
-    // Tests that were open before the run are no fault of it.
-    fn blames_the_run(&self) -> bool {
+    /// Tests that were open before the run are no fault of it.
+    pub(super) fn blames_the_run(&self) -> bool {
         matches!(self.compared.standing, Standing::Plain | Standing::Open)
     }
 

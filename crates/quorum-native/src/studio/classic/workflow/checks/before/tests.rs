@@ -85,9 +85,16 @@ fn a_new_failure_is_never_excused() {
     assert_eq!(seen.standing, Standing::Plain);
 }
 
+// The record in a run with this request and this check of the user.
+fn in_run(before: &Before, text: &str, check: Option<&str>) -> Before {
+    let run = json!({"text":text,"verifyCommand":check,"testsBefore":before});
+    Before::of(&run).unwrap()
+}
+
 #[test]
 fn without_names_the_same_red_check_leaves_a_doubt() {
-    let before = measured(&totals(9, 3, 0));
+    let chosen = |before: &Before, check| in_run(before, "할인 계산을 고쳐 줘", Some(check));
+    let before = chosen(&measured(&totals(9, 3, 0)), "npm test");
     for failed in [3, 2] {
         let seen = compare(&before, &totals(10, failed, 0));
         assert_eq!(seen.standing, Standing::Open);
@@ -103,12 +110,76 @@ fn without_names_the_same_red_check_leaves_a_doubt() {
     // A check without tests, such as a build that was broken before.
     let opaque = json!({"format":"opaque"});
     let broken = Before::measured("make check", "rules".into(), Some(2), &opaque);
+    let broken = chosen(&broken, "make check");
     let again = |exit| {
         broken
             .compare("make check", "rules", Some(exit), &opaque)
             .standing
     };
     assert_eq!([again(2), again(0)], [Standing::Open, Standing::Plain]);
+}
+
+#[test]
+fn a_check_that_was_broken_before_and_that_nobody_asked_for_says_nothing() {
+    let opaque = json!({"format":"opaque"});
+    let red = Before::measured("npm test", "rules".into(), Some(1), &opaque);
+    let seen = |text: &str, exit| {
+        in_run(&red, text, None).compare("npm test", "rules", Some(exit), &opaque)
+    };
+    let request = "할인 계산을 고쳐 줘";
+    let same = seen(request, 1);
+    assert_eq!(same.standing, Standing::Idle);
+    let reason = same.reason().unwrap();
+    assert!(reason.starts_with("작업 전에도 실패하던 검사"), "{reason}");
+    let told = same.explained().unwrap()["meaning"].to_string();
+    assert!(
+        told.contains(&reason) && told.contains("다른 명령"),
+        "{told}"
+    );
+    // Another exit code can be another failure, and a pass is one as always.
+    assert_eq!(seen(request, 2).standing, Standing::Open);
+    assert_eq!(seen(request, 0).standing, Standing::Plain);
+    // Whoever names the command wants to know its result.
+    let named = seen("할인 계산을 고치고 npm test를 돌려 줘", 1);
+    assert_eq!(named.standing, Standing::Open);
+    let asked = seen("npm test가 통과하게 해 줘", 1);
+    assert_eq!(asked.standing, Standing::Plain);
+
+    // No number may be worse than before.
+    let counted = in_run(&measured(&totals(9, 3, 1)), request, None);
+    for (report, standing) in [
+        (totals(9, 3, 1), Standing::Idle),
+        (totals(11, 2, 1), Standing::Idle),
+        (totals(8, 3, 2), Standing::Open),
+        (totals(9, 2, 1), Standing::Open),
+        (totals(9, 3, 2), Standing::Open),
+        (totals(9, 4, 1), Standing::Plain),
+    ] {
+        assert_eq!(compare(&counted, &report).standing, standing, "{report}");
+    }
+}
+
+#[test]
+fn a_record_that_saw_no_test_knows_nothing_about_one() {
+    let red = Before::measured(
+        "npm test",
+        "rules".into(),
+        Some(1),
+        &json!({"format":"opaque"}),
+    );
+    let part =
+        |report: &Value| red.compare("node --test cart.test.mjs", "rules", exit(report), report);
+    for report in [
+        tap(&["adds"], &[], &["later"]),
+        tap(&["adds"], &["works"], &[]),
+    ] {
+        assert_eq!(part(&report), Compared::default(), "{report}");
+    }
+    // The command itself shows its tests for the first time.
+    let now = compare(&red, &tap(&["adds"], &[], &["later"]));
+    assert_eq!(now.standing, Standing::Open);
+    let reason = now.reason().unwrap();
+    assert!(reason.contains("확인할 수 없습니다"), "{reason}");
 }
 
 #[test]

@@ -112,6 +112,18 @@ impl Wish {
         wish
     }
 
+    /// The request names this command, with or without its options.
+    pub(super) fn names(&self, command: &str) -> bool {
+        let words = command.split(' ');
+        let name: Vec<_> = words
+            .take_while(|word| !word.starts_with(['-', '.']))
+            .collect();
+        let name = name.join(" ").to_lowercase();
+        // "cargo test" is no "go test".
+        let begins = |at: usize| !self.text[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        !name.is_empty() && self.text.match_indices(&name).any(|(at, _)| begins(at))
+    }
+
     /// The request names this test or its file.
     pub(super) fn mentions(&self, name: &str) -> bool {
         let name = name.to_lowercase();
@@ -203,6 +215,21 @@ mod tests {
         }
         // The name of a test that could be a secret is only known as a digest.
         assert!(!wish.mentions(&format!("#{}", "0".repeat(64))));
+    }
+
+    #[test]
+    fn a_command_is_named_with_or_without_its_options() {
+        let wish = Wish::read("고친 다음 Cargo test랑 pytest를 돌려 줘");
+        for (command, named) in [
+            ("cargo test", true),
+            ("cargo test --workspace", true),
+            ("pytest", true),
+            ("go test ./...", false),
+            ("npm test", false),
+        ] {
+            assert_eq!(wish.names(command), named, "{command}");
+        }
+        assert!(Wish::read("go test도 확인해").names("go test ./..."));
     }
 
     #[test]

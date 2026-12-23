@@ -57,6 +57,17 @@ impl Results {
     fn green(&self) -> bool {
         self.exit == Some(0) && self.failed == 0
     }
+
+    // As red as before, as far as numbers can tell. A check that stops naming
+    // its failures has changed.
+    fn no_worse_than(&self, earlier: &Self) -> bool {
+        self.exit == earlier.exit
+            && self.failing.is_some() == earlier.failing.is_some()
+            && self.total >= earlier.total
+            && self.passed >= earlier.passed
+            && self.failed <= earlier.failed
+            && self.skipped <= earlier.skipped
+    }
 }
 
 /// What the run may not leave open, although it was open before.
@@ -115,6 +126,9 @@ pub(crate) struct Before {
     // What runs broke that nobody confirmed, and what the user asks for.
     broken: Due,
     asked: Due,
+    // The user set this check or names it in the request.
+    #[serde(skip)]
+    chosen: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,7 +140,8 @@ pub(crate) enum Standing {
     Excused,
     /// It proves nothing, and nobody can say that the run broke something.
     Open,
-    /// Only tests ran that could not pass before.
+    /// It could not have passed before either, so another command has to prove
+    /// what the run did.
     Idle,
 }
 
@@ -172,6 +187,7 @@ impl Before {
             results,
             broken: Due::default(),
             asked: Due::default(),
+            chosen: false,
         }
     }
 
@@ -188,7 +204,9 @@ impl Before {
     /// if it was only said after the measurement.
     pub(crate) fn of(run: &Value) -> Option<Self> {
         let mut before: Self = serde_json::from_value(run["testsBefore"].clone()).ok()?;
-        before.expect(&Wish::of(run));
+        let wish = Wish::of(run);
+        before.expect(&wish);
+        before.chosen = run["verifyCommand"].is_string() || wish.names(&before.command);
         Some(before)
     }
 
@@ -205,11 +223,19 @@ impl Before {
     ) -> Compared {
         let now = Results::read(exit, report, self.located);
         let same = self.command == command;
+        // It has seen no test, so it knows nothing about those of others.
+        if !same && self.results.total == 0 {
+            return Compared::default();
+        }
         let due = self.broken.clone().with(&self.asked);
         let mut seen = Compared::default();
         match self.failures(&now, same, &due, &mut seen) {
             Failures::Old => {}
             Failures::New => return seen,
+            // The host only found this check, and it was broken all along.
+            Failures::Unclear(reason) if !self.chosen && now.no_worse_than(&self.results) => {
+                return seen.idle(reason);
+            }
             Failures::Unclear(reason) => return seen.open(reason),
         }
         let mut reason = self.skips(&now, same && self.rules == rules, &due, &mut seen);
@@ -220,12 +246,13 @@ impl Before {
         if let Some(reason) = reason {
             return seen.open(reason);
         }
-        if !seen.old_failures.is_empty() || seen.skipped_before > 0 {
-            seen.standing = match now.passed {
-                0 => Standing::Idle,
-                _ => Standing::Excused,
-            };
+        if seen.old_failures.is_empty() && seen.skipped_before == 0 {
+            return seen;
         }
+        if now.passed == 0 {
+            return seen.idle("작업 전부터 통과하지 못하던 테스트만 실행됐습니다.".into());
+        }
+        seen.standing = Standing::Excused;
         seen
     }
 
@@ -281,7 +308,7 @@ impl Before {
         if now.skipped == 0 {
             return None;
         }
-        if let (Some(is), Some(was)) = (&now.skipping, &before.skipping) {
+        if let (1.., Some(is), Some(was)) = (before.total, &now.skipping, &before.skipping) {
             let (still, old) = (is & was)
                 .into_iter()
                 .partition(|name| due.running || due.tests.contains(name));
@@ -359,6 +386,13 @@ impl Compared {
         self
     }
 
+    fn idle(self, reason: String) -> Self {
+        Self {
+            standing: Standing::Idle,
+            ..self.open(reason)
+        }
+    }
+
     /// A result without one from before the first edit. A failure may be old, or
     /// the shell of an agent did not let the test do its work.
     pub(super) fn alone(origin: Origin, exit: Option<i64>, report: &Value) -> Self {
@@ -385,9 +419,6 @@ impl Compared {
 
     /// Why the result does not count, or which tests the run broke.
     pub(crate) fn reason(&self) -> Option<String> {
-        if self.standing == Standing::Idle {
-            return Some("작업 전부터 통과하지 못하던 테스트만 실행됐습니다.".into());
-        }
         self.reason.clone().or_else(|| {
             groups(&[
                 ("새로 실패한 테스트", &self.new_failures),
@@ -398,17 +429,19 @@ impl Compared {
 
     /// What an agent has to know about this result, or nothing.
     pub(crate) fn explained(&self) -> Option<Value> {
+        let reason = self.reason();
         let meaning = match self.standing {
             Standing::Excused => {
-                "작업 전에도 실패하거나 건너뛰던 테스트만 남았습니다. 이 결과는 통과로 인정합니다. 이번 요청이 고쳐야 할 문제라면 findings에 적으세요."
+                "작업 전에도 실패하거나 건너뛰던 테스트만 남았습니다. 이 결과는 통과로 인정합니다. 이번 요청이 고쳐야 할 문제라면 findings에 적으세요.".into()
             }
-            Standing::Idle => {
-                "작업 전부터 통과하지 못하던 테스트만 실행됐습니다. 통과하는 테스트도 함께 실행하는 명령으로 확인하세요."
-            }
-            Standing::Open => self.reason.as_deref()?,
-            Standing::Plain if self.reason().is_none() => return None,
+            Standing::Idle => format!(
+                "{} 이번 변경과 관련된 테스트 가운데 통과할 수 있는 것을 다른 명령으로 실행하세요.",
+                reason?
+            ),
+            Standing::Open => reason?,
+            Standing::Plain if reason.is_none() => return None,
             Standing::Plain => {
-                "newFailures는 작업 전에 실패하지 않던 테스트이고, stillFailing은 요청대로라면 통과해야 하는 테스트입니다. failedBefore는 작업 전에도 실패했으니 이번 요청과 관련이 있을 때만 고치세요."
+                "newFailures는 작업 전에 실패하지 않던 테스트이고, stillFailing은 요청대로라면 통과해야 하는 테스트입니다. failedBefore는 작업 전에도 실패했으니 이번 요청과 관련이 있을 때만 고치세요.".into()
             }
         };
         let mut told = json!({"meaning":meaning});

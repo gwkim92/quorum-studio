@@ -418,6 +418,16 @@ impl ProofView {
         &self.expired
     }
 
+    // A correction needs results of its own. But some files still move by
+    // themselves, and the project's own check still has nothing to say.
+    fn take_over(&mut self, earlier: Self) {
+        self.noise = earlier.noise;
+        self.unrun = earlier.unrun;
+        let idle = |last: &Execution| last.tally.compared.standing == Standing::Idle;
+        let known = earlier.executions.into_iter();
+        self.executions.extend(known.filter(|(_, last)| idle(last)));
+    }
+
     /// The tests of the project, if the host did not run them.
     pub(super) fn unrun(&self) -> Option<&Unrun> {
         self.unrun.as_ref()
@@ -912,8 +922,7 @@ impl ReviewProofs {
     }
 
     /// Continue the review of an earlier turn: with all of its results if it
-    /// only answers a question about its report, otherwise with what is known
-    /// about the files.
+    /// only answers a question about its report, otherwise without any proof.
     pub(crate) fn resume(&mut self, run: &Value, step: &Value) {
         let Some(earlier) = self.cache.continued(run, step) else {
             return;
@@ -921,7 +930,7 @@ impl ReviewProofs {
         if question::open(run, step).is_some() {
             self.state = Arc::new(Mutex::new(earlier.view));
         } else if let Ok(mut view) = self.state.lock() {
-            view.noise = earlier.view.noise;
+            view.take_over(earlier.view);
         }
     }
 
@@ -1428,6 +1437,12 @@ impl ReviewProofs {
         // A failure that is gone after somebody saved a file says nothing about
         // this run. Whoever changed that file may have changed the test.
         let slot = view.slot(&suite);
+        let tally = Tally {
+            compared: compared.clone(),
+            missed: result["environment"].as_str().map(str::to_owned),
+            by_agent: target.origin == Origin::Agent,
+            ..Tally::of(&report, executed, result["timedOut"] == true)
+        };
         let flipped = view.executions.get(&slot).is_some_and(|last| {
             last.failed && !before.as_ref().is_some_and(|now| last.left_same_files(now))
         });
@@ -1438,13 +1453,8 @@ impl ReviewProofs {
             Execution {
                 after,
                 args: target.args,
-                failed: red && !excused,
-                tally: Tally {
-                    compared: compared.clone(),
-                    missed: result["environment"].as_str().map(str::to_owned),
-                    by_agent: target.origin == Origin::Agent,
-                    ..Tally::of(&report, executed, result["timedOut"] == true)
-                },
+                failed: red && tally.blames_the_run(),
+                tally,
             },
         );
         // Another check may already cite an earlier pass of this command. Keep

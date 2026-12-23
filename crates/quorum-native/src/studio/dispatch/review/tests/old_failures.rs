@@ -213,6 +213,116 @@ async fn a_reviewer_is_asked_once_about_a_failure_from_before_the_run() {
     assert!(notes(&proof).contains("cart.js:1"), "{proof}");
 }
 
+// The tests of this project never ran with its own command.
+#[tokio::test]
+async fn a_check_that_was_broken_before_leaves_the_proof_to_another_one() {
+    let broken = || {
+        let scene = Scene::mixed(false)?;
+        crate::tools::locate("npm").ok()?;
+        let scripts = json!({"scripts":{"test":"node missing.mjs"}});
+        scene.save("package.json", &scripts.to_string());
+        scene.save("cart.test.mjs", PASSES);
+        Some(scene)
+    };
+    let Some(scene) = broken() else {
+        return;
+    };
+    scene.measure().await.unwrap();
+    scene.write("two");
+    let round = scene
+        .review(async |r| {
+            let given = r.given().unwrap();
+            assert_eq!(given["exitCode"], 1, "{given}");
+            let verification = &given["verification"];
+            assert_eq!(verification["complete"], false);
+            let told = verification["beforeTheRun"]["meaning"].to_string();
+            assert!(told.contains("다른 명령"), "{told}");
+            r.tests().await
+        })
+        .await;
+    assert!(round.passed(), "{}", round.step);
+    assert!(round.step["pendingVerification"].is_null());
+    let proof = scene.proof();
+    assert_eq!(proof["status"], "verified");
+    assert_eq!(proof["checks"]["command"], CHECK);
+    let told = notes(&proof);
+    assert!(
+        told.contains("npm test") && told.contains("작업 전부터"),
+        "{told}"
+    );
+
+    // It proves nothing by itself.
+    let round = scene
+        .reported(async |_| report("BLOCKED", "not_run", "command", ""))
+        .await;
+    assert!(!round.passed() && !round.goes_on, "{}", round.step);
+    let proof = scene.proof();
+    assert_eq!(proof["status"], "unverified");
+    assert_eq!(proof["cause"], "check_failed");
+    assert!(notes(&proof).contains("작업 전부터"), "{proof}");
+
+    // The check that the user set stays binding.
+    let scene = broken().unwrap();
+    scene.change(|room| {
+        for field in ["nativeClassicVerify", "verifyCommand"] {
+            room[field] = json!("npm test");
+        }
+        room["nativeRun"]["verifyCommand"] = json!("npm test");
+    });
+    scene.measure().await.unwrap();
+    scene.write("two");
+    let result = scene.check().await.unwrap().unwrap();
+    assert_eq!(result["status"], "not_run", "{result}");
+    let round = scene.review(async |r| r.tests().await).await;
+    assert!(!round.passed(), "{}", round.step);
+}
+
+// Its own test is only complete the second time. That turn looks at nothing
+// else, and the user still learns why the project's check does not count.
+#[tokio::test]
+async fn a_later_turn_still_tells_about_the_projects_own_check() {
+    const SECOND: &str = "import test from 'node:test'; import fs from 'node:fs';
+const mark = new URL('../ran', import.meta.url);
+const first = !fs.existsSync(mark);
+fs.writeFileSync(mark, '');
+test('합계', { skip: first }, () => {});
+test('할인', () => {});";
+    let slow = "setTimeout(() => {}, 60_000);";
+    for (script, seconds, reason) in [
+        ("process.exit(1);", 60.0, "작업 전부터"),
+        (slow, 1.0, "제한 시간"),
+    ] {
+        let Some(scene) = Scene::mixed(false) else {
+            return;
+        };
+        if crate::tools::locate("npm").is_err() {
+            return;
+        }
+        scene.save("own.mjs", script);
+        let scripts = json!({"scripts":{"test":"node own.mjs"}});
+        scene.save("package.json", &scripts.to_string());
+        scene.save("cart.test.mjs", SECOND);
+        scene.change(|room| room["verifyLimit"] = json!(seconds / 60.0));
+        scene.measure().await.unwrap();
+        scene.write("two");
+        let first = scene
+            .reported(async |r| {
+                let result = r.runs(CHECK).await;
+                assert_eq!(result["verification"]["skipped"], 1, "{result}");
+                let mut report = report("BLOCKED", "not_run", "command", "");
+                report["checks"][0]["recheckCommand"] = json!(CHECK);
+                report
+            })
+            .await;
+        assert!(first.goes_on, "{}", first.step);
+        assert!(first.step["reportQuestion"].is_null(), "{}", first.step);
+        let second = scene.review(async |r| r.tests().await).await;
+        assert!(second.passed(), "{}", second.step);
+        let told = notes(&scene.proof());
+        assert!(told.contains("npm test") && told.contains(reason), "{told}");
+    }
+}
+
 #[tokio::test]
 async fn a_finding_about_an_old_failure_stays_a_defect() {
     let Some(scene) = Scene::mixed(false) else {

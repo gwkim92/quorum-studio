@@ -215,7 +215,9 @@ impl Review<'_> {
             return "permission_tests";
         }
         let any = |says: fn(&Tally) -> bool| self.proofs.results().any(|(_, tally)| says(tally));
-        let doubtful = |t: &Tally| t.left_out() || t.compared.standing == Standing::Open;
+        let doubtful = |t: &Tally| {
+            t.left_out() || matches!(t.compared.standing, Standing::Open | Standing::Idle)
+        };
         if any(|tally| tally.timed_out) {
             "timeout"
         } else if self.proofs.failing() || any(doubtful) {
@@ -250,6 +252,17 @@ impl Review<'_> {
             note.push_str(" 테스트·빌드 실행을 허용하면 확인할 수 있습니다.");
         }
         Some(note)
+    }
+
+    // The tests of the project were broken before the first edit, too.
+    fn useless_check(&self) -> Option<String> {
+        let own = &self.run["testsBefore"]["command"];
+        let (command, _) = self.proofs.results().find(|(command, tally)| {
+            *own == **command && tally.compared.standing == Standing::Idle
+        })?;
+        Some(format!(
+            "프로젝트 검사({command})는 작업 전부터 통과하지 못해 판정에 쓰지 않았습니다"
+        ))
     }
 
     fn cause(
@@ -337,6 +350,7 @@ impl Review<'_> {
         notes.extend(before::notes(
             results.filter(|result| result.standing != Standing::Idle),
         ));
+        notes.extend(self.useless_check());
         let missed = self
             .proofs
             .results()
