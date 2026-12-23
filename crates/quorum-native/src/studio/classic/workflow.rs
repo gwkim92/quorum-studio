@@ -43,6 +43,7 @@ mod parity_tests;
 mod reply;
 pub(crate) mod requirements;
 mod retained;
+mod reviewer;
 mod run_action;
 mod steering;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
@@ -68,6 +69,7 @@ pub(crate) use reply::{
     RESULT_NEEDS, ask_plan, mark_discussion, plan_question, result_error, review_schema,
     task_result, valid_outcome,
 };
+use reviewer::{ensure_independent_reviewer, select_reviewer};
 
 const INVALID: &str = "INVALID_INPUT";
 const AGENTS: [&str; 3] = ["codex", "claude", "anti"];
@@ -3248,68 +3250,6 @@ pub(crate) fn agent_roles(room: &Value) -> Value {
     rooms::roles(&room["agentRoles"]).unwrap_or_else(|_| json!({}))
 }
 
-pub(super) fn select_reviewer(
-    candidates: &[String],
-    writers: &[&str],
-    limited: &[&str],
-) -> Option<String> {
-    let write_count = |agent: &str| writers.iter().filter(|w| **w == agent).count();
-    let last_writer = writers.last().copied();
-    let healthy: Vec<&String> = candidates
-        .iter()
-        .filter(|a| !limited.contains(&a.as_str()))
-        .collect();
-    // 1. Strict non-writer among healthy candidates.
-    if let Some(id) = healthy.iter().find(|a| write_count(a.as_str()) == 0) {
-        return Some((*id).clone());
-    }
-    // 2. When every healthy candidate authored edits, pick the one with fewest write steps
-    // (avoiding the most recent writer on ties) so self-review is minimized.
-    if let Some(id) = healthy.iter().min_by_key(|a| {
-        let count = write_count(a.as_str());
-        let is_last = usize::from(last_writer == Some(a.as_str()));
-        (count, is_last)
-    }) {
-        return Some((*id).clone());
-    }
-    // 3. Fallback when all candidates are limited.
-    candidates
-        .iter()
-        .min_by_key(|a| {
-            let count = write_count(a.as_str());
-            let is_last = usize::from(last_writer == Some(a.as_str()));
-            (count, is_last)
-        })
-        .cloned()
-}
-
-pub(super) fn ensure_independent_reviewer(steps: &mut [Value], pool: &[String], limited: &[&str]) {
-    let review_count = steps.iter().filter(|s| s["role"] == "review").count();
-    if review_count != 1 {
-        return;
-    }
-    let writers: Vec<String> = steps
-        .iter()
-        .filter(|s| s["role"] == "work" && s["write"] == true)
-        .filter_map(|s| s["agent"].as_str().map(str::to_owned))
-        .collect();
-    if writers.is_empty() {
-        return;
-    }
-    let writer_refs: Vec<&str> = writers.iter().map(String::as_str).collect();
-    let Some(last) = steps.last_mut().filter(|s| s["role"] == "review") else {
-        return;
-    };
-    let current = last["agent"].as_str().unwrap_or_default();
-    if !writer_refs.contains(&current) {
-        return;
-    }
-    if let Some(candidate) = select_reviewer(pool, &writer_refs, limited) {
-        if !writer_refs.contains(&candidate.as_str()) {
-            last["agent"] = json!(candidate);
-        }
-    }
-}
 pub(crate) fn protocol_step(n: &Value, st: &Value) -> bool {
     matches!(st["role"].as_str(), Some("decide" | "steer"))
         || n["mode"] == "consensus"
@@ -3770,34 +3710,8 @@ fn bind_settings(
     }
     if room["autoReview"] == true {
         n["autoReview"] = json!(true);
-        // A direct mention limits the writers. The configured cross-review
-        // is a separate, strictly read-only role.
-        let team = enabled(room);
-        if (n["named"] == true || n["target"].is_string()) && rows(&n["pool"]).len() < 2 {
-            let writers: Vec<_> = rows(&n["steps"])
-                .iter()
-                .filter(|s| s["write"] == true)
-                .filter_map(|s| s["agent"].as_str())
-                .collect();
-            let limited: Vec<_> = team
-                .iter()
-                .filter(|a| n["allowances"][a.as_str()].as_f64() == Some(0.0))
-                .map(String::as_str)
-                .collect();
-            if let Some(reviewer) = select_reviewer(&team, &writers, &limited) {
-                if let Some(review) = array(&mut n["steps"])?
-                    .last_mut()
-                    .filter(|st| st["role"] == "review")
-                {
-                    review["agent"] = json!(reviewer);
-                    if !rows(&n["pool"]).iter().any(|p| p == reviewer.as_str()) {
-                        array(&mut n["pool"])?.push(json!(reviewer));
-                    }
-                }
-            }
-        }
     }
-    Ok(())
+    reviewer::invite(room, n)
 }
 
 // Project gates, rechecks and history must agree, including on stored runs

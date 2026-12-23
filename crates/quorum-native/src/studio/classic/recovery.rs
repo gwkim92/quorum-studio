@@ -99,6 +99,21 @@ pub(in crate::studio) fn mark_step_succeeded(room: &mut Value, agent: &str, role
     }
 }
 
+// Agents of the room that cannot answer now. One the user named still gets
+// the turn and reports what it lacks, but nobody else is sent to it.
+fn absent(r: &Value, accounts: &crate::accounts::Accounts) -> Vec<String> {
+    let down = super::accounts::unavailable(accounts);
+    let installed = |id: &str| {
+        crate::agent::program(id)
+            .and_then(crate::tools::locate)
+            .is_ok()
+    };
+    workflow::enabled(r)
+        .into_iter()
+        .filter(|id| down.contains(&id.as_str()) || !installed(id))
+        .collect()
+}
+
 /// Bind cached quota allowances, reconcile room limit/rejoin maps, and drop confirmed
 /// unavailable providers before `automatic_turn::arm` chooses a coordinator or wave.
 pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::accounts::Accounts) {
@@ -124,6 +139,7 @@ pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::ac
             move_to_rejoined(r, id, "cooldown");
         }
     }
+    n["absentAgents"] = json!(absent(r, accounts));
     if n["named"] != true && n["target"].is_null() {
         let down = super::accounts::unavailable(accounts);
         if !down.is_empty() {

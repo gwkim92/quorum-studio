@@ -45,6 +45,23 @@ fn finished_work_without_proof_is_done_but_unverified() {
 }
 
 #[test]
+fn a_result_says_when_its_author_was_also_its_reviewer() {
+    let mut room = reviewed_room(json!({"checks":[],"findings":[]}));
+    room["nativeRun"]["status"] = json!("done");
+    room["nativeRun"]["error"] = Value::Null;
+    let notes = |room: &Value| outcome(room)["outcome"]["notes"].clone();
+    assert_eq!(notes(&room), json!([]));
+    room["nativeRun"]["steps"][1]["agent"] = json!("codex");
+    assert_eq!(
+        notes(&room),
+        json!(["작업한 에이전트가 직접 검토했습니다."])
+    );
+    // With one agent there is no choice to explain.
+    room["enabledAgents"] = json!(["codex"]);
+    assert_eq!(notes(&room), json!([]));
+}
+
+#[test]
 fn the_cause_of_missing_proof_follows_the_permission_and_the_report() {
     let cause = |room: &Value| {
         let run = outcome(room);

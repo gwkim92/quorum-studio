@@ -3,7 +3,8 @@
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
 use super::{
-    Value, checks_possible, failures, json, request_message, rooms, rows, verification_status,
+    Value, checks_possible, enabled, failures, json, request_message, reviewer, rooms, rows,
+    verification_status,
 };
 
 const OPEN: usize = 8;
@@ -732,6 +733,10 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         }
         "needs_fix" | "merge_pending" => out["status"] = json!("blocked"),
         _ => {}
+    }
+    if verdict.state == "done" && reviewer::alone(n) && enabled(room).len() > 1 {
+        let note = "작업한 에이전트가 직접 검토했습니다.";
+        verdict.notes.insert(0, note.into());
     }
     let unread = rows(&n["steeringQueue"]).len();
     if unread > 0 {
