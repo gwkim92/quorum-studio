@@ -135,12 +135,13 @@ function actionList(actions, agents) {
 }
 
 // 되돌리기와 관련해 버튼만으로 알 수 없는 것을 적습니다.
-function undoNotes(run, state, files, current) {
+function undoNotes(run, state, files, { current, list }) {
   if (state === 'reverted') return [];
   if (run.undo?.undone) return [`파일 ${run.undo.undone}개를 되돌렸습니다.`];
   // 따로 둔 작업 사본의 변경은 프로젝트를 아직 바꾸지 않았습니다.
-  const unsaved = current && run.outcome && files && !run.undo && !run.checkpoint && !run.worktree && state !== 'merge_pending';
-  return unsaved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
+  const untouched = run.worktree || state === 'merge_pending';
+  const saved = run.undo || run.checkpoint || list.some(({ id }) => id === 'undo');
+  return current && run.outcome && files && !untouched && !saved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
 }
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
@@ -167,7 +168,7 @@ export function runCard(run, { current = false, actions, committable = true, age
     commits: (outcome.commits || []).map(({ sha, subject }) => ({ sha: String(sha || '').slice(0, 7), subject: subject || '' })),
     notes: [
       resetText(outcome.resetAt, autoResume), heldJobs && '끝나지 않은 결과가 있어 예약 실행을 미루고 있습니다.',
-      ...(outcome.notes || []), ...undoNotes(run, state, files, current),
+      ...(outcome.notes || []), ...undoNotes(run, state, files, { current, list }),
     ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
     refused: (run.refusedRequests || []).map(({ request, text }) => ({ label: text, command: request })).filter(item => item.label),

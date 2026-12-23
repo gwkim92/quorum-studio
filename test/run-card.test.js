@@ -122,6 +122,7 @@ test('바꾸기 전 내용이 저장되지 않았으면 되돌릴 수 없다고 
   const made = outcome({ files, actions: [{ id: 'view_changes' }] });
   assert.ok(runCard(run({ outcome: made }), { current: true }).notes.some(text => /되돌릴 수 없습니다/u.test(text)));
   assert.deepEqual(runCard(run({ outcome: made, checkpoint: { id: 'c' } }), { current: true }).notes, []);
+  assert.deepEqual(runCard(run({ outcome: outcome({ files, actions: [{ id: 'undo' }] }) }), { current: true }).notes, [], '되돌리기 버튼과 어긋나는 말을 하지 않는다');
   // 아직 반영하지 않은 작업 사본의 변경은 프로젝트를 바꾸지 않았으므로 되돌릴 것이 없습니다.
   const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'view_changes' }] });
   assert.deepEqual(runCard(run({ status: 'error', outcome: waiting }), { current: true }).notes, []);
