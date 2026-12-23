@@ -210,6 +210,15 @@ pub(super) fn run(room: &Value) -> Value {
     project_run(room, &room["nativeRun"])
 }
 
+/// How a run ended. An archived run keeps what its card said, and for the
+/// current one nothing is stored.
+pub(super) fn end_state<'a>(room: &Value, n: &'a Value) -> Option<&'a str> {
+    let current = || outcome::verdict(room, n).filter(|_| n["classic"] == true);
+    n["outcome"]["state"]
+        .as_str()
+        .or_else(|| current().map(|v| v.state))
+}
+
 /// The work exists, but it is not proven, not right, or not merged or
 /// committed yet.
 pub(super) fn needs_review(room: &Value) -> bool {

@@ -124,7 +124,8 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     if run["status"] != "done" {
         return "선행 작업 미완료";
     }
-    if run["outcome"]["state"] == "unverified" {
+    let state = super::super::workflow::end_state(r, run);
+    if matches!(state, Some("unverified" | "needs_fix")) {
         return "선행 작업 검토 필요";
     }
     if run["mode"] == "heal-ci" && run["write"] != true {
@@ -136,11 +137,15 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     if num(&run["projectRevision"]) != rev {
         return "이전 프로젝트 기준";
     }
+    // The user took the result with everything that its review and its check
+    // left open. Where its files are and what they are based on still counts.
+    let accepted = state == Some("accepted");
     for t in selected_steps(r, run) {
         if t["pendingIntegration"] == true || t["worktree"].is_string() {
             return "작업 사본 반영 필요";
         }
-        if t["status"] != "done" && t["recoveredByHandoff"] != true {
+        let settled = t["recoveredByHandoff"] == true || accepted && t["role"] == "review";
+        if t["status"] != "done" && !settled {
             return "미완료 단계 있음";
         }
         if t["status"] == "done" && revision(t, run) != rev {
@@ -160,12 +165,13 @@ fn invalid(r: &Value, run: &Value, rev: u64) -> &'static str {
     {
         return "CI 수정 결과 검증 필요";
     }
-    if run["verification"]["ok"] == false
-        || (!command.is_empty()
-            && (super::super::workflow::verification_status(&run["verification"])
-                != Some("passed")
-                || run["verification"]["command"] != command
-                || run["verification"]["runId"] != run["id"]))
+    if !accepted
+        && (run["verification"]["ok"] == false
+            || (!command.is_empty()
+                && (super::super::workflow::verification_status(&run["verification"])
+                    != Some("passed")
+                    || run["verification"]["command"] != command
+                    || run["verification"]["runId"] != run["id"])))
     {
         return "검증 명령 확인 필요";
     }
@@ -397,10 +403,67 @@ mod tests {
     #[test]
     fn an_unproven_result_is_no_finished_dependency_until_the_user_accepts_it() {
         let run = json!({"id":"work","status":"done","mode":"work","write":true,
-            "outcome":{"state":"unverified"}});
-        let mut room = json!({"history":[run],"nativeRun":{"id":"later","status":"done","mode":"discuss","write":false}});
-        assert_eq!(invalid(&room, last_write(&room), 0), "선행 작업 검토 필요");
+            "outcome":{"state":"unverified"},"outputPolicy":"now",
+            "steps":[{"role":"work","status":"done"},{"role":"review","status":"failed"}],
+            "verification":{"command":"npm test","ok":false,"runId":"work","exitCode":1},
+            "quality":{"ok":true,"files":[{"path":"report.txt","sha256":"a".repeat(64)}]}});
+        let mut room = json!({"history":[run],"nativeRun":{"id":"later","status":"done","mode":"discuss","write":false},
+            "verifyCommand":"npm test","nativeClassicVerify":"npm test","outputFiles":["report.txt"]});
+        room["history"][0]["outputPolicy"] = json!(policy(&room));
+        let reason = |room: &Value| invalid(room, last_write(room), 0);
+        assert_eq!(reason(&room), "선행 작업 검토 필요");
         room["history"][0]["outcome"]["state"] = json!("accepted");
+        assert_eq!(reason(&room), "", "the user knew what was open");
+
+        // The click was about the review and the check, and about nothing else.
+        for (path, value, why) in [
+            ("/steps/0/status", json!("waiting"), "미완료 단계 있음"),
+            ("/steps/0/worktree", json!("/copy"), "작업 사본 반영 필요"),
+            (
+                "/steps/0/projectRevision",
+                json!(1),
+                "이전 기준의 완료 단계 포함",
+            ),
+            ("/projectRevision", json!(1), "이전 프로젝트 기준"),
+            ("/worktree", json!("/copy"), "별도 사본 확인 필요"),
+            ("/outputPolicy", json!("other"), "검증 설정 변경"),
+            (
+                "/quality/files/0/error",
+                json!("missing"),
+                "필수 결과물 검사 필요",
+            ),
+        ] {
+            let mut other = room.clone();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            let run = &mut other["history"][0];
+            let parent = if parent.is_empty() {
+                Some(run)
+            } else {
+                run.pointer_mut(parent)
+            };
+            parent.unwrap()[key] = value;
+            assert_eq!(reason(&other), why, "{path}");
+        }
+        // Without that click the same run is not finished.
+        room["history"][0]["outcome"]["state"] = json!("done");
+        assert_eq!(reason(&room), "미완료 단계 있음");
+    }
+
+    #[test]
+    fn the_latest_run_is_judged_like_an_archived_one() {
+        let mut room = json!({"nativeRun":{"id":"work","classic":true,"status":"done","mode":"work",
+            "write":true,"steps":[{"role":"work","write":true,"status":"done"},
+                {"role":"review","status":"done"}]}});
+        assert_eq!(invalid(&room, last_write(&room), 0), "");
+        for (proof, why) in [
+            ("verified", ""),
+            ("unverified", "선행 작업 검토 필요"),
+            ("failed", "선행 작업 검토 필요"),
+        ] {
+            room["nativeRun"]["proof"] = json!({"status":proof});
+            assert_eq!(invalid(&room, last_write(&room), 0), why, "{proof}");
+        }
+        room["nativeRun"]["accepted"] = json!({"code":null});
         assert_eq!(invalid(&room, last_write(&room), 0), "");
     }
 

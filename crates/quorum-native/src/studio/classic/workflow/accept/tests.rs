@@ -32,6 +32,25 @@ async fn accepting_is_recorded_as_a_decision_and_not_as_a_passed_review() {
 }
 
 #[tokio::test]
+async fn a_session_that_waits_for_the_result_goes_on_once_it_is_accepted() {
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        room["nativeRun"]["verification"] =
+            json!({"command":"npm test","ok":false,"exitCode":1,"runId":"first"});
+    });
+    lab.with(|s| {
+        let later = json!({"id":"later","name":"Later","workspace":s.project,"messages":[],
+            "tasks":[],"history":[],"prerequisites":["r"]});
+        array(&mut s.data["rooms"]).unwrap().push(later);
+    });
+    lab.edited(&["cart.js"]);
+    let admitted = || lab.look(|s| projects::admission(&s.data, "later", &s.project, true));
+    assert_eq!(admitted(), Err("PREREQUISITES_BLOCKED"));
+    lab.act(click()).unwrap();
+    assert_eq!(admitted().unwrap()["inputRuns"][0]["runId"], "first");
+}
+
+#[tokio::test]
 async fn a_click_counts_only_for_the_files_on_the_card() {
     let lab = Lab::new();
     lab.edited(&["cart.js"]);
