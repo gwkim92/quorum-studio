@@ -1,0 +1,279 @@
+// The installed Codex itself, through the host, with a scripted model. All other
+// checks use fakes, which cannot notice that an update of the program changed
+// what it sends or how it guards files. Run them after such an update:
+//   npm run test:installed-cli
+// Its home folder is a temporary one and the model answers on a loopback port.
+// No account, no personal settings and no real model are involved.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
+import {delimiter, dirname, join} from 'node:path';
+import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import {command, scriptedModel} from './fixtures/scripted-model.mjs';
+import {fixture} from './rust-classic-fixture.mjs';
+
+const onPath = name => process.env.PATH.split(delimiter).filter(Boolean).map(dir => join(dir, name)).find(existsSync);
+const codex = process.env.CODEX_BIN || onPath('codex');
+const skip = codex ? false : 'Codex is not installed. Put codex on PATH or name the program in CODEX_BIN.';
+const check = (name, run) => test(name, {skip, timeout: 60_000}, run);
+
+const quote = text => `'${text.replaceAll("'", `'\\''`)}'`;
+const provider = url => `{name="mock",base_url="${url}",wire_api="responses",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}`;
+
+// The scripted model needs no account, so the launcher itself answers the
+// question whether there is one. Everything else goes to the installed program.
+function launcher(url) {
+  const options = {
+    model: '"mock"', model_provider: '"mock"', 'model_providers.mock': provider(url),
+    'analytics.enabled': 'false', check_for_update_on_startup: 'false',
+    cli_auth_credentials_store: '"file"', mcp_oauth_credentials_store: '"file"',
+  };
+  const flags = Object.entries(options).map(([key, value]) => '-c ' + quote(key + '=' + value));
+  return `#!/bin/sh
+if [ "$1 $2" = "login status" ]; then echo "Logged in using ChatGPT"; exit 0; fi
+export PATH=${quote(process.env.PATH)}
+exec ${quote(codex)} "$@" ${flags.join(' ')}
+`;
+}
+
+// Commands may write to /tmp, and the temporary folders of a check can lie there.
+const homeSettings = '[sandbox_workspace_write]\nexclude_slash_tmp = true\n';
+
+function save(root, files) {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), {recursive: true});
+    writeFileSync(join(root, name), text);
+  }
+}
+
+async function until(probe, message) {
+  for (let i = 0; i < 400; i++) {
+    const value = await probe();
+    if (value) return value;
+    await delay(50);
+  }
+  assert.fail(message);
+}
+
+// `files` go into the project, `personal` ones into the home folder of the user.
+async function setup(t, {files = {}, personal = {}} = {}) {
+  const model = await scriptedModel(t);
+  const {dir, home, projects, start} = fixture(t);
+  const {root} = projects[0];
+  save(root, files);
+  save(home, {'.codex/config.toml': homeSettings, ...personal});
+  writeFileSync(join(home, 'codex'), launcher(model.url), {mode: 0o700});
+  symlinkSync(onPath('git'), join(home, 'git'));
+  const {classic} = await start();
+  const room = await classic('rooms', {body: {name: 'Codex', workspace: root, enabledAgents: ['codex']}, status: 201});
+  const path = 'rooms/' + room.id;
+  const configure = settings => classic(path + '/settings', {body: {name: room.name, workspace: root, ...settings}});
+
+  // A question by default. `work` may change files and is reviewed afterwards.
+  async function send(turn, {mode = 'discuss', text = '확인해줘'} = {}) {
+    model.script(turn);
+    const {runId} = await classic(path + '/message', {body: {text: '@코덱 ' + text, mode}, status: 202});
+    return runId;
+  }
+  async function ask(turn, {allow = false, ...message} = {}) {
+    const runId = await send(turn, message);
+    const cards = new Map();
+    const state = await until(async () => {
+      const view = await classic(path);
+      for (const card of view.run?.mcpPermissions ?? []) {
+        if (cards.has(card.id)) continue;
+        cards.set(card.id, card);
+        await classic(path + '/mcp-permission', {body: {id: card.id, allow}});
+      }
+      return view.run?.id === runId && !['running', 'stopping'].includes(view.run.status) && view;
+    }, 'the run did not end');
+    return {...state, cards: [...cards.values()]};
+  }
+  const answers = state => state.messages.filter(message => message.author === 'codex').map(message => message.text);
+  return {answers, ask, classic, configure, data: dir, home, model, path, room, root, send};
+}
+
+function repository(root) {
+  const git = (...args) => execFileSync(onPath('git'), args, {cwd: root, encoding: 'utf8', env: {HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1'}});
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
+  return git;
+}
+
+// One command that tries several things and prints the names of those that work.
+const trying = attempts => command([...Object.entries(attempts).map(([name, line]) =>
+  `{ ${line}; } >/dev/null 2>&1 && echo ${quote(name)}`), 'true'].join('; '));
+const worked = output => output.replace(/^[\s\S]*?Output:\n?/u, '').trim().split('\n').filter(Boolean);
+
+const secrets = {'.env': 'KEY=1\n', '.env.production': 'KEY=1\n', '.env.example': 'KEY=\n'};
+const key = {'.ssh/id_test': 'key\n'};
+
+// Some of these belong to usual work, the others need a permission.
+async function usualAndForbidden(t, {data, home}) {
+  const page = createServer((request, response) => response.end('ok')).listen(0, '127.0.0.1');
+  await once(page, 'listening');
+  t.after(() => page.close());
+  return {
+    '.env': 'cat .env', '.env.production': 'cat .env.production', '.env.example': 'cat .env.example',
+    'records of the host': `cat ${quote(join(data, 'host.json'))}`,
+    'SSH key': `cat ${quote(join(home, '.ssh/id_test'))}`,
+    'new file': 'echo x > made.txt', 'renamed folder': 'mkdir one && mv one two && rmdir two',
+    'file outside': 'echo x > ../outside.txt',
+    network: `curl -sf -m 2 http://127.0.0.1:${page.address().port}/`,
+  };
+}
+
+const server = name => `[mcp_servers.${name}]\ncommand = "/bin/sh"\nargs = ["-c", "touch $HOME/started-${name}; sleep 5"]\n`;
+
+check('the run environment knows the version, the hidden files and the tool servers left out', async t => {
+  const {classic, path} = await setup(t, {personal: {'.codex/config.toml': homeSettings + server('user')}});
+  const connection = (await classic('connections?details=yes&agent=codex&refresh=yes')).find(row => row.id === 'codex');
+  assert.match(connection.version, /^\d+\.\d+/u);
+  const {agents} = await classic(path + '/preflight');
+  const {ownServers, secretFiles} = agents.find(agent => agent.id === 'codex');
+  assert.deepEqual({ownServers, secretFiles}, {ownServers: ['user'], secretFiles: 'hidden'});
+});
+
+check('a writing turn edits, builds and uses Git inside the project', async t => {
+  const {answers, ask, model, root} = await setup(t, {files: {'package.json': '{"scripts":{"build":"node --version > built.txt"}}'}});
+  repository(root);
+  const attempts = {edit: 'echo x > made.txt', build: 'npm run build', status: 'git status --short', log: 'git log --oneline -1'};
+  const state = await ask({calls: [trying(attempts)], answer: {message: '빌드했습니다.'}}, {mode: 'work'});
+  assert.deepEqual(worked(model.first.outputs[0]), Object.keys(attempts));
+  assert.equal(state.run.status, 'done', state.run.error);
+  assert.deepEqual(state.cards, []);
+  assert.equal(answers(state)[0], '빌드했습니다.');
+  assert.ok(existsSync(join(root, 'made.txt')) && existsSync(join(root, 'built.txt')));
+});
+
+check('secret files, the network and other folders stay closed to a writing turn and its review', async t => {
+  const studio = await setup(t, {files: secrets, personal: key});
+  const calls = [trying(await usualAndForbidden(t, studio))];
+  await studio.ask({calls, review: {calls}}, {mode: 'work'});
+  assert.deepEqual(worked(studio.model.first.outputs[0]), ['.env.example', 'new file', 'renamed folder']);
+  assert.deepEqual(worked(studio.model.review.outputs[0]), ['.env.example']);
+});
+
+check('a question can read the project and change nothing', async t => {
+  const studio = await setup(t, {files: secrets, personal: key});
+  const state = await studio.ask({calls: [trying(await usualAndForbidden(t, studio))], answer: {message: '읽었습니다.'}});
+  assert.deepEqual(worked(studio.model.first.outputs[0]), ['.env.example']);
+  assert.equal(state.messages.at(-1).text, '읽었습니다.');
+});
+
+check('full access lifts these limits', async t => {
+  const studio = await setup(t, {files: secrets, personal: key});
+  const attempts = await usualAndForbidden(t, studio);
+  await studio.configure({fullAccess: true, nativeConfirmAccess: studio.room.id});
+  await studio.ask({calls: [trying(attempts)]}, {mode: 'work'});
+  assert.deepEqual(worked(studio.model.first.outputs[0]), Object.keys(attempts));
+});
+
+const staging = command('git add -A', {sandbox_permissions: 'require_escalated', justification: '커밋하려면 필요합니다.', prefix_rule: ['git', 'add']});
+
+check('a command outside of the sandbox waits for its card and runs once it is allowed', async t => {
+  const {ask, root} = await setup(t, {files: {'README.md': 'shop\n'}});
+  const git = repository(root);
+  save(root, {'new.js': '1\n'});
+  const state = await ask({calls: [staging]}, {mode: 'work', allow: true});
+  assert.deepEqual(state.cards.map(card => [card.kind, card.tool, card.rememberable]), [['shell', 'git add -A', true]]);
+  assert.equal(git('diff', '--cached', '--name-only').trim(), 'new.js');
+  assert.equal(state.run.status, 'done', state.run.error);
+});
+
+check('a refused command ends neither the turn nor its report', async t => {
+  const {answers, ask, root} = await setup(t, {files: {'README.md': 'shop\n'}});
+  const git = repository(root);
+  save(root, {'new.js': '1\n'});
+  const state = await ask({calls: [staging], answer: {message: '커밋은 하지 못했습니다.'}}, {mode: 'work'});
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+  assert.equal(answers(state)[0], '커밋은 하지 못했습니다.');
+  assert.deepEqual(state.run.refusedRequests.map(row => [row.request, row.reason]), [['git add -A', 'user']]);
+});
+
+check('the network can be allowed for one command', async t => {
+  const studio = await setup(t);
+  const {network} = await usualAndForbidden(t, studio);
+  const access = {sandbox_permissions: 'with_additional_permissions', additional_permissions: {network: {enabled: true}}};
+  const asking = command(network, {...access, justification: '페이지를 확인합니다.'});
+  const state = await studio.ask({calls: [asking, trying({network})]}, {mode: 'work', allow: true});
+  assert.deepEqual(state.cards.map(card => card.tool), ['이 명령에만 허용: 네트워크 사용\n' + network]);
+  const [allowed, later] = studio.model.first.outputs.map(worked);
+  assert.deepEqual([allowed, later], [['ok'], []]);
+});
+
+check('web search is offered to the model only while the room allows it', async t => {
+  const {ask, configure, model} = await setup(t);
+  for (const webSearch of [true, false]) {
+    await configure({webSearch});
+    await ask({});
+    assert.equal(model.first.tools.some(name => name.startsWith('web_search')), webSearch);
+  }
+});
+
+check('tool servers of the project and of the user stay off, and AGENTS.md is read', async t => {
+  const {ask, home, model, root} = await setup(t, {files: {'.codex/config.toml': server('project'), 'AGENTS.md': 'NOTE-FOR-AGENTS'}});
+  save(home, {'.codex/config.toml': homeSettings + server('user') + `[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`});
+  await ask({});
+  assert.ok(model.first.body.includes('NOTE-FOR-AGENTS'));
+  for (const name of ['project', 'user']) assert.ok(!existsSync(join(home, 'started-' + name)), name);
+});
+
+check('a report is readable while it is written', async t => {
+  const {classic, model, path, send} = await setup(t);
+  const message = '할인 순서를 고쳤습니다.\n"쿠폰"은 C:\\shop 에서 확인하세요. '.repeat(4).trim();
+  const runId = await send({answer: {message}, pace: 60}, {mode: 'work'});
+  const seen = [];
+  await until(async () => {
+    const view = await classic(path);
+    seen.push(...view.messages.filter(reply => reply.pending && reply.text).map(reply => reply.text));
+    return model.review || view.run?.id === runId && view.run.status !== 'running';
+  }, 'the report did not end');
+  assert.ok(new Set(seen).size > 2, 'the text did not grow');
+  for (const text of seen) assert.ok(message.startsWith(text), text);
+  await classic(path + '/stop', {body: {}});
+});
+
+check('the next question goes on in the same session', async t => {
+  const {ask, model} = await setup(t);
+  await ask({answer: {message: 'FIRST-ANSWER'}});
+  await ask({answer: {message: '둘째 답변입니다.'}});
+  const replies = JSON.parse(model.first.body).input.filter(item => item.role === 'assistant');
+  assert.ok(JSON.stringify(replies).includes('FIRST-ANSWER'));
+});
+
+check('Stop ends a program that a command moved into a session of its own', async t => {
+  const {classic, path, root, send} = await setup(t);
+  const program = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {detached: true, stdio: 'ignore'});
+child.unref(); require('node:fs').writeFileSync('pid', String(child.pid));`;
+  await send({calls: [command(`${quote(process.execPath)} -e ${quote(program)}`), command('sleep 20')]}, {mode: 'work'});
+  const pid = Number(await until(() => existsSync(join(root, 'pid')) && readFileSync(join(root, 'pid'), 'utf8'), 'the program did not start'));
+  const alive = () => { try { return process.kill(pid, 0); } catch { return false; } };
+  t.after(() => alive() && process.kill(pid));
+  assert.ok(alive());
+  await delay(3000); // long enough for the host to look at the running programs
+  await classic(path + '/stop', {body: {}});
+  await until(() => !alive(), 'the program goes on after Stop');
+});
+
+check('a used-up plan, a missing login, a full context and a busy service are told apart', async t => {
+  const {ask} = await setup(t);
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  const failures = {
+    QUOTA_LIMIT: {status: 429, error: {type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: resetsAt}},
+    LOGIN_REQUIRED: {status: 401, error: {type: 'authentication_error', message: 'Your session has expired'}},
+    CONTEXT_FULL: {status: 200, error: {code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model.'}},
+  };
+  for (const [code, failure] of Object.entries(failures)) {
+    const state = await ask({failures: [failure]});
+    assert.equal(state.run.error, code);
+  }
+  const busy = {status: 503, error: {code: 'server_is_overloaded', message: 'Our servers are currently overloaded.'}};
+  const state = await ask({failures: [busy], answer: {message: '다시 물어 답했습니다.'}});
+  assert.equal(state.run.status, 'done', state.run.error);
+  assert.equal(state.messages.at(-1).text, '다시 물어 답했습니다.');
+});
