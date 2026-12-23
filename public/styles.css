@@ -1308,20 +1308,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .message-body { color: var(--body); font-size: 14.5px; line-height: 1.7; padding: 0; overflow-wrap: anywhere; word-break: keep-all; text-wrap: pretty; }
 .message-body:empty { display: none; }
 .message-reviewers { padding: 8px 0 0; color: var(--muted); font-size: 12px; }
-.message-questions {
-  margin: 10px 0 2px;
-  padding: 9px 12px;
-  border: 1px solid var(--accent-border);
-  border-radius: 9px;
-  background: var(--accent-wash);
-  color: var(--body);
-  font-size: 13px;
-  line-height: 1.56;
-  overflow-wrap: anywhere;
-  word-break: keep-all;
-}
-/* 확인할 내용 카드는 제목만 강조색이고, 질문 문장은 본문 색입니다(5차 보정 A). 선택지 버튼 모양은 그대로입니다. */
-.message-questions > strong { color: var(--accent-ink); }
 /* 상태 한 줄(도구 실행 타임라인·중단됨·실패 안내)은 테두리 없이 배경만 두고 폭을 내용에 맞춥니다(4차 A). 펼친 타임라인은 본문 폭입니다. */
 .message-trace {
   width: fit-content;
@@ -1370,27 +1356,6 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 .image-dialog { width: min(860px, calc(100vw - 28px)); }
 .image-dialog-content { display: grid; place-items: center; padding: 14px; background: var(--paper); }
 .image-dialog-content img { max-width: 100%; max-height: 75dvh; border-radius: 8px; }
-.message-questions ol { margin-block: 4px 0; padding-inline-start: 1.3em; }
-.message-questions li + li { margin-top: 3px; }
-.message-questions .question-item:not(:first-child) { margin-top: 7px; }
-.question-text { display: block; }
-.question-options { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
-.question-option {
-  min-height: 28px;
-  padding: 3px 10px;
-  border: 1px solid var(--accent-border);
-  border-radius: 999px;
-  background: var(--paper);
-  color: var(--accent-ink);
-  font-size: 12.5px;
-  font-weight: 640;
-  line-height: 1.4;
-  text-align: start;
-}
-.question-option:hover:not(:disabled) { background: var(--accent-wash); border-color: var(--accent); }
-.question-option:disabled { opacity: .5; }
-.question-hint { margin-top: 7px; color: var(--muted); font-size: 12px; }
-
 /* 참여자 의견 묶음: 진행자 결론 앞에 모읍니다. 결론보다 덜 눈에 띄지만 눌러서 펼칠 수 있게 보입니다. */
 .message-opinions { display: grid; }
 .message-opinions-summary {
@@ -3224,10 +3189,6 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .code-artifact-summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
 .code-artifact-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); }
 .code-artifact-del { flex: none; }
-.steering-badge {
-  font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
-  background: var(--accent-wash); color: var(--accent-ink); border: 1px solid var(--accent-border);
-}
 .checkpoint-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .merge-status-note { font-size: 12px; color: var(--muted); }
 .task-worktree-bar {
@@ -5527,6 +5488,28 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .reply-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); color: var(--body); font-size: var(--font-sm); line-height: 20px; }
 .reply-note-text { min-width: 0; overflow-wrap: anywhere; }
 .reply-note > .form-error { flex: 1 1 100%; margin: 0; }
+/* 확인할 내용: 답을 기다리는 동안만 상자이고, 답한 뒤에는 글로 남습니다. */
+.message-questions { margin-top: var(--space-2); color: var(--ink); font-size: var(--font-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+.message-questions.is-open { padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); }
+.message-questions > strong { font-weight: 600; }
+.message-questions ol { display: grid; gap: var(--space-3); margin: var(--space-1) 0 0; padding-inline-start: 1.4em; }
+.message-questions li:only-child { margin-inline-start: -1.4em; list-style: none; }
+.question-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.question-choice { display: inline-flex; min-width: 0; max-width: 100%; }
+:is(.question-option, .question-edit) { min-height: var(--row-h); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--paper); color: var(--ink); }
+:is(.question-option, .question-edit):hover:not(:disabled) { background: var(--surface-hover); }
+:is(.question-option, .question-edit):disabled { color: var(--muted); }
+.question-option { min-width: 0; padding: 5px var(--space-3); font-size: var(--font-sm); font-weight: 500; line-height: 20px; text-align: start; }
+.question-choice > .question-option { border-start-end-radius: 0; border-end-end-radius: 0; }
+.question-edit { display: grid; place-items: center; flex: none; width: var(--row-h); padding: 0; border-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; color: var(--body); }
+.question-hint { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--font-xs); line-height: 16px; }
+/* 추가 지시: 어디까지 갔는지를 시각과 같은 줄에서 글자로 알립니다. 말풍선 폭을 줄이지 않게 그 아래에 둡니다. */
+.message.is-steering .message-head { grid-column: 2; grid-row: 2; padding: var(--space-1) 0 0; }
+.message-delivery { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1) var(--space-2); color: var(--muted); font-size: var(--font-xs); line-height: 16px; }
+.message-delivery.is-missed > span { color: var(--amber); }
+@media (max-width: 620px) {
+  .question-choice > .question-edit { width: var(--touch-h); }
+}
 /* 변경 범위 두 가지(이 실행의 변경, 커밋하지 않은 변경): 고른 쪽만 바탕을 채웁니다. */
 .changes-switch { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block: var(--space-1) var(--space-2); }
 .changes-scope { min-height: var(--control-h); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: var(--font-sm); font-weight: 500; font-variant-numeric: tabular-nums; }

@@ -237,3 +237,21 @@ export function resultBadge({ entry, task, taskStatus, order = 0, total = 0, dur
   const status = stateInfo(state).word;
   return { order: order && total > 1 ? '작업 ' + order + '/' + total : '', badge: duration ? status + ' · ' + duration : status, state };
 }
+
+// 실행 중에 보낸 추가 지시가 어디까지 갔는지 봅니다. 알려 주지 않는 호스트는 다음에 시작하는 작업에 지시를 넘기므로
+// 지시보다 늦게 시작한 첫 작업이 받은 것으로 봅니다. 그런 작업 없이 실행이 끝났으면 단정하지 않습니다.
+export function noteDelivery(note, room) {
+  if (note.steeringState) return { state: note.steeringState, agents: note.steeredTo || [] };
+  const started = task => Date.parse(task.startedAt);
+  const [next] = (room.tasks || []).filter(task => task.runId === note.runId && started(task) >= Date.parse(note.at))
+    .sort((a, b) => started(a) - started(b));
+  if (next) return { state: 'delivered', agents: [next.agent] };
+  const live = note.runId === room.run?.id && ['running', 'stopping'].includes(room.run.status);
+  return { state: live ? 'queued' : '', agents: [] };
+}
+
+export function deliveryText({ state, agents }, nameOf) {
+  const names = agents.map(nameOf).filter(Boolean);
+  if (state === 'delivered') return names.length ? names.join(', ') + '에게 전달됨' : '전달됨';
+  return { queued: '다음 단계에 전달 예정', missed: '전달하지 못함' }[state] || '';
+}

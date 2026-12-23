@@ -7,7 +7,8 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  composeStage, draftPlaceholder, draftRows, isTaskRunning, resultBadge, runStrip, runTasks, shortPath, workflowGroups, workflowProgress,
+  composeStage, deliveryText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, workflowGroups,
+  workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
@@ -266,6 +267,7 @@ function svgIcon(kind) {
   }
   const paths = {
     close: ['m4 4 8 8', 'M12 4l-8 8'],
+    pencil: ['M10.5 3.5l2 2L6 12l-2.7.7L4 10z', 'M9 5l2 2'],
   }[kind] || [];
   for (const d of paths) {
     const p = document.createElementNS(ns, 'path');
@@ -336,6 +338,10 @@ function currentStateKey() {
   return sessionStateKey({ ...room, attention: listed?.attention, held: listed?.held });
 }
 const awaitingRun = () => acceptedRun?.roomId === room?.id && acceptedRun?.id !== room?.run?.id;
+// 실행을 받았지만 아직 화면에 오지 않은 동안 ‘연결 중’으로 보입니다.
+function noteAccepted(roomId, runId) {
+  if (runId && room?.id === roomId && room.run?.id !== runId) acceptedRun = { id: runId, roomId, at: new Date().toISOString() };
+}
 const byId = (items, id) => items.find(item => item.id === id);
 const draftScope = (roomId, taskId) => taskId ? roomId + ':' + taskId : roomId;
 const taskById = id => byId(room?.tasks || [], id);
@@ -345,10 +351,8 @@ const preflight = connectPreflight({
   enabled: window.quorumNativeClassic && !studioPage && !staticPreview,
   busy: () => running() || awaitingRun() || sending || taskRetrying || entryRetrying,
   accepted(roomId, runId) {
-    if (runId && room?.id === roomId && room.run?.id !== runId) {
-      acceptedRun = { id: runId, roomId, at: new Date().toISOString() };
-      renderComposer();
-    }
+    noteAccepted(roomId, runId);
+    renderComposer();
   },
 });
 const lastTaskMessage = task => task.messages.findLast(item => !item.pending && item.author !== 'system' && item.text?.trim());
@@ -909,7 +913,7 @@ function messageNode(item, enableActions = false) {
   }
   // 사용자 메시지는 '컴퓨터 사용 요청', 코덱이 컴퓨터 사용으로 답하거나 작업한 메시지는 '컴퓨터 사용'입니다.
   if (item.computerUse) head.append(node('span', 'message-route', item.author === 'user' ? '컴퓨터 사용 요청' : '컴퓨터 사용'));
-  if (item.steering) head.append(node('span', 'steering-badge', '추가 지시'));
+  if (item.steering) time.before(node('span', 'message-delivery'));
 
   if (enableActions) {
     // 넓은 화면에서는 메시지에 마우스를 올리거나 초점이 가면 버튼이 그대로 보입니다.
@@ -1178,7 +1182,7 @@ async function requestRunAction({ id }, run, { agent } = {}) {
   try {
     const reply = await api(route(roomId) + '/' + path,
       path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }) } : { runId: run.id, confirmed: true });
-    if (path === 'run-action' && reply.runId && reply.runId !== run.id) acceptedRun = { id: reply.runId, roomId, at: new Date().toISOString() };
+    if (path === 'run-action' && reply.runId !== run.id) noteAccepted(roomId, reply.runId);
     takeRoom(reply.room);
     if (reply.patch) showAppToast({ title: '작업 결과를 버렸습니다', body: '변경 내용은 ' + reply.patch + ' 파일에 저장했습니다.' });
   } catch (error) {
@@ -1304,12 +1308,105 @@ function activeQuestionId(feedTaskId) {
   return room.messages.findLast(item => Array.isArray(item.questions) && item.questions.length)?.id;
 }
 
+// 확인할 내용입니다. 답을 기다리는 동안(open)에만 고를 답을 두고, 답한 뒤에는 질문만 글로 남깁니다.
+function renderQuestions(questions, entry, open) {
+  const list = Array.isArray(entry.questions) ? entry.questions : [];
+  const choices = list.map((_, index) => {
+    const offered = open && Array.isArray(entry.questionOptions) ? entry.questionOptions[index] : [];
+    return (Array.isArray(offered) ? offered : []).filter(option => typeof option === 'string' && option);
+  });
+  const key = JSON.stringify([list, choices, open]);
+  if (questions.dataset.list !== key) {
+    questions.dataset.list = key;
+    questions.hidden = !list.length;
+    questions.classList.toggle('is-open', open);
+    const focused = questions.contains(document.activeElement) ? document.activeElement.dataset.choice : '';
+    const options = node('ol');
+    options.append(...list.map((text, index) => {
+      const row = node('li');
+      row.append(node('span', 'question-text', text));
+      if (choices[index].length) row.append(answerChoices(text, choices[index], index, list.length === 1));
+      return row;
+    }));
+    questions.replaceChildren(node('strong', '', '확인할 내용'), options);
+    if (choices.some(item => item.length)) {
+      questions.append(node('p', 'question-hint', list.length === 1
+        ? '답을 누르면 바로 보냅니다. 고쳐서 보내려면 연필을 누르세요.' : '후보를 누르면 입력창에 답이 채워집니다. 확인한 뒤 보내세요.'));
+    }
+    if (focused) questions.querySelector('[data-choice="' + CSS.escape(focused) + '"]')?.focus();
+  }
+  const answering = sending || running() || awaitingRun();
+  for (const choice of questions.querySelectorAll('button')) choice.disabled = answering;
+}
+
+// 질문이 하나뿐이면 누르는 것으로 답을 보냅니다. 여럿이면 답을 입력창에 모아 한 번에 보냅니다.
+function answerChoices(question, options, index, single) {
+  const group = node('div', 'question-options');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', '빠른 답변 후보');
+  group.append(...options.map((option, at) => {
+    const pick = button('question-option', option, event => {
+      if (!single) return fillAnswer(question, option);
+      // 키보드로 골랐으면 단추가 사라진 뒤에도 이어서 쓸 수 있게 입력창으로 옮깁니다.
+      if (!event.detail) $('draft').focus();
+      return sendText(answerLine(question, option));
+    });
+    pick.dataset.choice = index + ':' + at;
+    if (!single) return pick;
+    const edit = button('question-edit', undefined, () => fillAnswer(question, option));
+    edit.title = '고쳐서 보내기';
+    edit.setAttribute('aria-label', `‘${option}’ 고쳐서 보내기`);
+    edit.append(svgIcon('pencil'));
+    const choice = node('span', 'question-choice');
+    choice.append(pick, edit);
+    return choice;
+  }));
+  return group;
+}
+
+const answerLine = (question, answer) => question + ' → ' + answer;
+
+// 단추가 가진 문장을 새 요청으로 바로 보냅니다. 입력창에 쓰던 글은 건드리지 않고, 문장을 명령이나 권한으로 풀이하지 않습니다.
+async function sendText(text) {
+  if (!room || sending || running() || awaitingRun()) return;
+  const roomId = room.id;
+  sending = true;
+  composerError = '';
+  render();
+  try {
+    const { runId } = await api(route(roomId) + '/message', { text, mode: 'auto', computerUse: false });
+    noteAccepted(roomId, runId);
+  } catch (error) {
+    if (room?.id === roomId) composerError = error.message;
+  } finally {
+    sending = false;
+    render();
+  }
+}
+
+// 실행 중에 보낸 추가 지시가 어디까지 갔는지와, 아무도 받지 못했으면 다시 보낼 수 있는지입니다.
+function deliveryOf(note) {
+  const delivery = noteDelivery(note, room);
+  const missed = delivery.state === 'missed';
+  return {
+    text: ['추가 지시', deliveryText(delivery, id => people[id]?.name)].filter(Boolean).join(' · '), missed,
+    again: missed && note.runId === room.run?.id && !sending && !running() && !awaitingRun(),
+  };
+}
+
+function renderDelivery(item, note, { text, missed, again }) {
+  const slot = item.querySelector('.message-delivery');
+  slot.classList.toggle('is-missed', missed);
+  slot.replaceChildren(node('span', '', text));
+  if (again) slot.append(button('quiet-button', '다시 보내기', () => sendText(note.text)));
+}
+
 function fillAnswer(question, answer) {
   if (!room || running() || sending) return;
   if (composerTaskId) selectTarget('');
   const input = $('draft');
-  const prefix = question + ' → ';
-  const line = prefix + answer;
+  const prefix = answerLine(question, '');
+  const line = answerLine(question, answer);
   const lines = input.value ? input.value.split('\n') : [];
   let index = lines.findIndex(value => value.startsWith(prefix));
   if (index < 0) index = lines.length && !lines.at(-1).trim() ? lines.length - 1 : lines.length;
@@ -1333,7 +1430,7 @@ async function retryEntry(entry) {
   try {
     const { runId } = entry.taskId ? await api(route(roomId) + '/retry-task', { taskId: entry.taskId })
       : await api(route(roomId) + '/retry-message', { messageId: entry.id });
-    if (runId && room?.id === roomId && room.run?.id !== runId) acceptedRun = { id: runId, roomId, at: new Date().toISOString() };
+    noteAccepted(roomId, runId);
   } finally {
     entryRetrying = false;
     if (room?.id === roomId) render();
@@ -1515,11 +1612,11 @@ function patchLiveFeed(element, scroll, taskId) {
 // 방 전체를 다시 받아도 끝난 일반 메시지는 본문과 표시 조건이 같으면 DOM을 건드리지 않습니다.
 // 본문은 긴 문자열을 복제하지 않고 비교합니다. 실행·권한·작업·Git 상태에 따라 달라지는 행은 매번 확인합니다.
 const renderedMessages = new WeakMap();
-function settledMessageKey(entry, latest, showMeta) {
+function settledMessageKey(entry, latest, showMeta, delivery) {
   if (entry.author === 'system' || entry.pending || entry.taskId || entry.failure || heldReply(entry)
       || entry.quorum || entry.questions?.length || entry.reviewedBy?.length || entry.attachments?.length || entry.agentPlan) return;
   const liveImages = entry.runId && room.run?.id === entry.runId && running();
-  return JSON.stringify([latest, showMeta, entry.model, entry.error, entry.trace, liveImages]);
+  return JSON.stringify([latest, showMeta, entry.model, entry.error, entry.trace, liveImages, delivery]);
 }
 
 function renderFeed(element, entries, scroll, force = false, latestId, showDates = false, feedTaskId, cards = new Map()) {
@@ -1575,11 +1672,13 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     items[entryIndex] = item;
     const latest = entry.id === latestId;
     const showMeta = metaShown[entryIndex];
-    const key = settledMessageKey(entry, latest, showMeta);
+    const delivery = entry.steering ? deliveryOf(entry) : null;
+    const key = settledMessageKey(entry, latest, showMeta, delivery);
     if (key && previous?.frame === frame && previous.key === key && previous.text === entry.text) return;
     renderedMessages.set(item, { frame, key, text: entry.text });
     const body = item.querySelector('.message-body');
     if (!body) return;
+    if (delivery) renderDelivery(item, entry, delivery);
     let label = item.querySelector('.message-latest');
     if (latest && !label) {
       label = node('span', 'message-latest', '마지막 메시지');
@@ -1630,39 +1729,8 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       reviewers.hidden = !showReviewers;
       statusText(reviewers, showReviewers ? '의견을 보탠 에이전트 · ' + names.join(', ') : '');
     }
-    const list = Array.isArray(entry.questions) ? entry.questions : [];
-    const questions = messagePart(item, 'div', 'message-questions', list.length);
-    if (!questions) return;
-    const choices = entry.id === questionTarget && Array.isArray(entry.questionOptions)
-      ? list.map((_, index) => (Array.isArray(entry.questionOptions[index]) ? entry.questionOptions[index] : []).filter(option => typeof option === 'string' && option))
-      : [];
-    const questionKey = JSON.stringify([list, choices]);
-    if (questions.dataset.list !== questionKey) {
-      questions.dataset.list = questionKey;
-      questions.hidden = !list.length;
-      const focused = questions.contains(document.activeElement) ? document.activeElement.dataset.choice : '';
-      const options = node('ol');
-      options.append(...list.map((text, index) => {
-        if (!choices[index]?.length) return node('li', '', text);
-        const li = node('li', 'question-item');
-        const group = node('div', 'question-options');
-        group.setAttribute('role', 'group');
-        group.setAttribute('aria-label', '빠른 답변 후보');
-        group.append(...choices[index].map((option, choiceIndex) => {
-          const pick = button('question-option', option, () => fillAnswer(text, option));
-          pick.dataset.choice = index + ':' + choiceIndex;
-          return pick;
-        }));
-        li.append(node('span', 'question-text', text), group);
-        return li;
-      }));
-      if (list.length) {
-        questions.replaceChildren(node('strong', '', '확인할 내용'), options);
-        if (choices.some(item => item.length)) questions.append(node('p', 'question-hint', '후보를 누르면 입력창에 답이 채워집니다. 확인한 뒤 보내세요.'));
-      } else questions.replaceChildren();
-      if (focused) questions.querySelector('[data-choice="' + CSS.escape(focused) + '"]')?.focus();
-    }
-    for (const pick of questions.querySelectorAll('.question-option')) pick.disabled = answering;
+    const questions = messagePart(item, 'div', 'message-questions', entry.questions?.length);
+    if (questions) renderQuestions(questions, entry, entry.id === questionTarget);
   };
   entries.forEach((entry, index) => draw('대화', () => fillMessage(entry, index)));
 
@@ -3638,6 +3706,18 @@ function briefOf(value) {
   return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
 }
 
+// 저장된 요약에서 지난 이야기를 뺍니다. 이전 실행의 문제는 세션에 볼 일이 있을 때만 보이고,
+// 질문은 대화의 ‘확인할 내용’이 묻습니다(답한 뒤에도 요약에는 할 일로 남아 있습니다).
+function currentBrief() {
+  const { brief } = room;
+  if (!brief) return null;
+  const asked = new Set(room.messages.flatMap(entry => entry.questions || []));
+  return {
+    ...brief, next: Array.isArray(brief.next) ? brief.next.filter(item => !asked.has(item)) : [],
+    blocked: needsUser(sessionStateKey(room)) ? brief.blocked : [],
+  };
+}
+
 function briefOpen(id) {
   try { return localStorage.getItem(briefOpenKey(id)) === '1'; } catch { return false; }
 }
@@ -3657,9 +3737,7 @@ function briefLead(brief) {
 }
 
 function renderBrief() {
-  const stored = briefOf(room?.brief);
-  // 이전 실행의 문제는 그 뒤 실행이 잘 끝나도 보드에 남아 있을 수 있습니다. 세션에 볼 일이 있을 때만 보입니다.
-  const brief = stored && (needsUser(sessionStateKey(room)) ? stored : { ...stored, blocked: [] });
+  const brief = room && briefOf(currentBrief());
   const [label, text] = brief ? briefLead(brief) : [];
   const section = $('room-brief');
   // 실행 중에는 진행 띠 하나만 둡니다.

@@ -40,7 +40,7 @@ function appWith(t, room, extra = {}) {
     draw(part, paint) { try { paint(); } catch { calls.push(['fault', part]); } },
     ...extra.context,
   };
-  runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
+  runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('// 실행을 받았지만 아직 화면에 오지 않은 동안', 'const byId =') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
     + '\nObject.assign(globalThis, { needsHost, runCards });', context);
   return { context, calls };
 }

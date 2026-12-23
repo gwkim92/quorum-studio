@@ -120,12 +120,6 @@ test('5A2: 스플릿 보기·이어서 지시·코드 복사에 구역 선택자
   assert.match(rule(css, '.code-block-header'), /padding: 3px 8px 3px 11px;/, '머리 높이는 35px 안팎 그대로');
 });
 
-test('5A2: 확인할 내용 카드는 제목만 강조색이고 질문 문장은 본문 색(--body)이다', () => {
-  assert.match(rule(css, '.message-questions'), /color: var\(--body\);/);
-  assert.doesNotMatch(rule(css, '.message-questions'), /color: var\(--accent-ink\);/);
-  assert.match(css, /\n\.message-questions > strong \{ color: var\(--accent-ink\); \}/);
-  assert.match(app, /questions\.replaceChildren\(node\('strong', '', '확인할 내용'\), options\);/, '제목은 카드 바로 아래 strong');
-  const option = rule(css, '.question-option');
-  assert.match(option, /border: 1px solid var\(--accent-border\);/, '선택지 버튼 모양은 그대로');
-  assert.match(option, /color: var\(--accent-ink\);/);
+test('5A2: 확인할 내용 카드의 제목은 카드 바로 아래 strong이다(색은 run-story-replies에서 본다)', () => {
+  assert.match(app, /questions\.replaceChildren\(node\('strong', '', '확인할 내용'\), options\);/);
 });

@@ -228,7 +228,7 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   const context = {
     ...states, node, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
     statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' },
-    room: { id: 'r', run: { id: 'a', status: 'error' }, brief: { goal: '할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
+    room: { id: 'r', messages: [], run: { id: 'a', status: 'error' }, brief: { goal: '할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
   };
   runInNewContext([part('const briefGroups =', 'const briefOpenKey ='), part('function briefOf(', 'function briefOpen('), part('function briefLead(', 'function setBriefOpen(')].join('\n'), context);
   context.renderBrief();
@@ -244,4 +244,12 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   live = true;
   context.renderBrief();
   assert.equal(strip.hidden, true);
+  // 질문은 대화의 ‘확인할 내용’이 묻는다. 요약이 되풀이하거나 답한 뒤에도 할 일로 남기지 않는다.
+  live = open = false;
+  context.room = { id: 'r', run: { id: 'b', status: 'done' }, messages: [{ id: 'q', questions: ['부분 환불을 허용할까요?'] }, { id: 'u' }], brief: { next: ['부분 환불을 허용할까요?'], done: ['정책 조사'] } };
+  context.renderBrief();
+  assert.equal(document.getElementById('room-brief-goal').textContent, '끝난 것정책 조사');
+  context.room.brief.done = [];
+  context.renderBrief();
+  assert.equal(strip.hidden, true, '남는 내용이 없으면 줄도 없다');
 });
