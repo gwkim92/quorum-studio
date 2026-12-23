@@ -2408,6 +2408,10 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "unknown",
             "그사이 작업 상태가 바뀌어 이어서 진행하지 못했습니다. 작업 상태를 확인한 뒤 다시 요청하세요.",
         ),
+        "EDIT_DISABLED" => (
+            "permission",
+            "편집 권한이 없어 파일을 수정하지 않았습니다. 이 프로젝트에 편집을 허용한 뒤 이어서 진행하세요.",
+        ),
         "RETRY_GRANT" => (
             "permission",
             "이 작업에 필요한 권한이 꺼져 있어 시작하지 못했습니다. 세션 설정에서 권한을 확인한 뒤 다시 시도하세요.",

@@ -292,6 +292,25 @@ fn unfinished_work_is_a_failure_or_a_hold_and_never_done() {
 }
 
 #[test]
+fn a_permission_that_went_missing_is_named() {
+    let mut room = reviewed_room(not_run());
+    room["nativeRun"]["steps"][0]["status"] = json!("failed");
+    room["nativeRun"]["steps"][1]["status"] = json!("waiting");
+    for (code, word) in [
+        ("EDIT_DISABLED", "편집"),
+        ("RETRY_GRANT", "세션 설정"),
+        ("PROJECT_ACCESS", "폴더 접근"),
+    ] {
+        room["nativeRun"]["error"] = json!(code);
+        let result = outcome(&room)["outcome"].take();
+        assert_eq!(result["cause"], "permission_full", "{code}");
+        let detail = result["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains(word), "{code}: {detail}");
+        assert!(super::super::failure_details(code).1.contains(word));
+    }
+}
+
+#[test]
 fn a_stored_proof_wins_over_the_derived_result() {
     let mut room = reviewed_room(not_run());
     room["nativeRun"]["proof"] = json!({"status":"failed","cause":"check_failed",

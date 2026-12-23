@@ -11,11 +11,12 @@ fn wanted(n: &Value) -> bool {
 }
 
 /// The room as it is now, under the conditions of a new request of this kind.
-/// Automatic work is never let in while the room is shared.
 pub(super) fn permitted(s: &Studio, room: &Value, n: &Value) -> bool {
-    s.edits
-        && (n["classic"] != true || room["workspace"].as_str() == s.project.to_str())
-        && (n["requestedMode"] != "auto" || !s.remote_room(room))
+    // Without a classic room a run always works in the project itself.
+    let here = n["classic"].is_null() || room["workspace"].as_str() == s.project.to_str();
+    // While the room is shared, only the user picks a mode that edits.
+    let chosen = n["requestedMode"].is_null() || !s.remote_room(room);
+    s.edits && here && chosen
 }
 
 /// An edit that the plan already has may start.
@@ -52,7 +53,7 @@ mod tests {
             lab.edit(|room, _| room["workspace"] = other.clone());
             assert!(!lab.may_edit(), "{other}");
         }
-        // A run of the coordinator alone always works in the project itself.
+        // The coordinator's own runs have no such room.
         lab.edit(|room, _| {
             room["nativeRun"]["classic"] = Value::Null;
             room["nativeRun"]["automatic"] = json!(true);
@@ -60,5 +61,16 @@ mod tests {
         assert!(lab.may_edit());
         lab.permit_edits(false);
         assert!(!lab.may_edit());
+    }
+
+    #[test]
+    fn only_a_mode_that_the_user_named_edits_in_a_shared_room() {
+        let lab = Lab::new();
+        lab.share();
+        assert!(lab.may_edit());
+        for chosen in ["auto", "something new"] {
+            lab.edit(|room, _| room["nativeRun"]["requestedMode"] = json!(chosen));
+            assert!(!lab.may_edit(), "{chosen}");
+        }
     }
 }

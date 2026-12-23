@@ -69,7 +69,9 @@ pub(crate) fn cause(code: &str) -> &'static str {
         | "PROFILE_MISSING"
         | "SESSION_UNAVAILABLE" => "cli",
         "TIMEOUT" | "SILENT_STALL" => "timeout",
-        "PERMISSION_REQUIRED" | "PROJECT_ACCESS" => "permission_full",
+        "PERMISSION_REQUIRED" | "PROJECT_ACCESS" | "RETRY_GRANT" | "EDIT_DISABLED" => {
+            "permission_full"
+        }
         "PROJECT_PREREQUISITES" => "project",
         "VERIFY_FAILED" => "check_failed",
         "WORKTREE_CONFLICT" => "merge_conflict",
@@ -229,10 +231,12 @@ fn unfinished(room: &Value, n: &Value) -> Verdict {
     failure("failed", step, code)
 }
 
-// A code without its own cause still owes the user an explanation.
+// A code without its own cause still owes the user an explanation, and one
+// that is about a permission has to say which.
 fn failure(state: &'static str, step: &Value, code: &str) -> Verdict {
     let cause = cause(code);
-    let hint = || (cause == "unknown").then(|| failures::details(code, step).1);
+    let vague = cause == "unknown" || cause == "permission_full" && code != "PERMISSION_REQUIRED";
+    let hint = || vague.then(|| failures::details(code, step).1);
     Verdict {
         detail: step["errorDetail"]
             .as_str()

@@ -152,8 +152,15 @@ fn plain(body: &Value) -> bool {
     })
 }
 
+// Buttons that go on with the run and give no permission.
+const PLAIN: [&str; 4] = ["fix_findings", "retry_review", "resume", "switch_agent"];
+const WITH_TESTS: &str = "allow_tests_retry";
+
+/// Words can stand for these buttons only. The one that permits tests is
+/// among them where the room has that permission already.
 fn permitted(s: &Studio, room: &Value, action: &str) -> bool {
-    action != "allow_tests_retry" || rooms::access(room, &s.project, "allowTestShell")
+    PLAIN.contains(&action)
+        || action == WITH_TESTS && rooms::access(room, &s.project, "allowTestShell")
 }
 
 // The offered actions that go on with a run, in the order of the screen.
@@ -161,12 +168,7 @@ fn steps_on(offers: &Value) -> impl Iterator<Item = &str> {
     rows(offers)
         .iter()
         .filter_map(|a| a["id"].as_str())
-        .filter(|id| {
-            matches!(
-                *id,
-                "allow_tests_retry" | "fix_findings" | "retry_review" | "resume" | "switch_agent"
-            )
-        })
+        .filter(|id| PLAIN.contains(id) || *id == WITH_TESTS)
 }
 
 /// What a plain "go on" does with the latest run. A permission is given with
@@ -317,7 +319,7 @@ fn record(s: &Studio, room: &Value, run: &Value) -> Value {
     record["buttons"] = rows(&offers)
         .iter()
         .filter_map(|a| a["id"].as_str())
-        .filter(|id| *id != "allow_tests_retry" || !permitted(s, room, id))
+        .filter(|id| *id != WITH_TESTS || !permitted(s, room, id))
         .filter_map(run_action::label)
         .collect();
     record
