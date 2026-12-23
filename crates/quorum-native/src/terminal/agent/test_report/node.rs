@@ -1,6 +1,6 @@
 //! Node's built-in TAP omits the file of a passing or skipped test. Observe
 //! source locations from the same invocation, without changing its selection.
-use super::{Outcome, Report, TEST_REPORT_BYTES, Value, incomplete, json};
+use super::{Outcome, Report, TEST_REPORT_BYTES, Value, json};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -20,7 +20,9 @@ pub(crate) struct NodeCoverage(PathBuf);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Events {
+    // The bytes of the report that these cases belong to.
     digest: String,
+    bytes: usize,
     // A source fingerprint, a digest of the displayed full name and the file.
     passed: Vec<(String, String, String)>,
     skipped: Vec<(String, String, String)>,
@@ -78,6 +80,9 @@ impl NodeCoverage {
         Ok(option)
     }
 
+    /// The report with a fingerprint of every single test. The reporter has
+    /// none if it cannot tell the tests apart, for example when a loop defines
+    /// one test several times. The report itself is then as good as any other.
     pub(crate) fn review_report(
         &self,
         command: &str,
@@ -85,52 +90,34 @@ impl NodeCoverage {
         stderr: &[u8],
         truncated: bool,
     ) -> Option<Value> {
-        let ordinary = || super::review_report(command, stdout, stderr, truncated);
-        match self.0.symlink_metadata() {
-            // A non-Node wrapper may never load the reporter. Its ordinary
-            // report can still stand on its own, never for individual cases.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ordinary(),
-            // The reporter leaves its file empty when it cannot tell the tests
-            // apart, for example if a loop defines one test several times.
-            Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.len() == 0 => {
-                return ordinary();
-            }
-            Ok(meta) if meta.is_file() && meta.nlink() == 1 && !truncated => {}
-            _ => return Some(incomplete()),
-        }
-        Some(
-            self.validated(command, stdout, stderr)
-                .unwrap_or_else(incomplete),
-        )
+        let located = (!truncated).then(|| self.located(stdout, stderr)).flatten();
+        located.or_else(|| super::review_report(command, stdout, stderr, truncated))
     }
 
-    fn validated(&self, command: &str, stdout: &[u8], stderr: &[u8]) -> Option<Value> {
-        if stdout.len().max(stderr.len()) > TEST_REPORT_BYTES {
+    fn located(&self, stdout: &[u8], stderr: &[u8]) -> Option<Value> {
+        let meta = self.0.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.nlink() != 1 {
             return None;
         }
         let stdout = std::str::from_utf8(stdout).ok()?;
         let stderr = std::str::from_utf8(stderr).ok()?;
-        if stdout.contains(['\0', '\u{fffd}'])
-            || stderr.contains(['\0', '\u{fffd}'])
-            || super::looks_like_report(stderr)
-            || super::summary::parse(command, stderr).is_some()
-        {
-            return None;
-        }
         let text = quorum_files::read_bounded(&self.0, TEST_REPORT_BYTES as u64).ok()?;
         let events: Events = serde_json::from_str(&text).ok()?;
-        // Exclude only package-manager launch banners from the byte binding.
-        let mut lines = stdout
-            .lines()
-            .filter(|s| !s.is_empty())
-            .skip_while(|s| s.starts_with("> "));
-        let raw = &stdout[stdout.find("TAP version 13")?..];
-        if lines.next()? != "TAP version 13" || events.digest != digest(raw) {
+        let start = stdout.find("TAP version 13\n")?;
+        let end = start.checked_add(events.bytes)?;
+        let own = stdout.get(start..end)?;
+        // The tests of another report have no fingerprint.
+        let alone = [&stdout[..start], &stdout[end..], stderr]
+            .iter()
+            .all(|text| {
+                let mut other = Report::default();
+                other.read(text);
+                !text.contains(['\0', '\u{fffd}']) && !other.found()
+            });
+        if !alone || own.contains(['\0', '\u{fffd}']) || digest(own) != events.digest {
             return None;
         }
-        let mut report = Report::default();
-        super::tap(lines, &mut report)?;
-        events.attach(report)
+        events.attach(super::tap::document(own)?)
     }
 }
 
@@ -212,7 +199,8 @@ impl Events {
             cases[key] = json!(ids);
         }
         let mut value = if report.unusable.is_empty() {
-            report.named("tap")
+            json!({"format":"tap","passed":report.passed,"skipped":report.skipped,
+                "failed":report.failed})
         } else {
             let mut value = cases.clone();
             value["format"] = json!("node-events");
@@ -221,8 +209,7 @@ impl Events {
         value["cases"] = cases;
         // The position of a test moves with every edit of its file. The file
         // and the name stay the same from one run to the next.
-        value["names"] = json!({"skipped":located.identities(&located.skipped),
-            "failed":located.identities(&located.failed)});
+        value["names"] = located.names();
         if !self.passed_files.is_empty() {
             if self.passed_files.len() > 64.min(passed_count)
                 || self
@@ -252,7 +239,7 @@ mod tests {
 
     fn sample() -> Value {
         json!({
-            "digest":digest(TAP),
+            "digest":digest(TAP), "bytes":TAP.len(),
             "passed":[[digest("a"),digest("first"),"suite/a.test.mjs"]],
             "skipped":[[digest("b"),digest("second"),"suite/b.test.mjs"]],
             "failed":[],
@@ -269,6 +256,10 @@ mod tests {
             .any(|(key, _)| key == "NODE_OPTIONS");
         assert_eq!(prepared.is_some(), option);
         Ok(option)
+    }
+
+    fn ordinary(text: &str) -> Value {
+        super::super::review_report("npm test", text.as_bytes(), b"", false).unwrap()
     }
 
     #[tokio::test]
@@ -364,7 +355,8 @@ mod tests {
             node.review_report(cmd, stdout.as_bytes(), b"", false)
                 .unwrap()
         };
-        assert_eq!(run(), super::super::parse(TAP).unwrap());
+        let plain = ordinary(TAP);
+        assert_eq!(run(), plain);
         fs::write(&node.0, sample().to_string()).unwrap();
         let mut report = run();
         assert_eq!(
@@ -377,9 +369,9 @@ mod tests {
         );
         assert_eq!(
             report.as_object_mut().unwrap().remove("names"),
-            Some(json!({"skipped":["suite/b.test.mjs: second"],"failed":[]}))
+            Some(json!({"skipped":["suite/b.test.mjs: second"]}))
         );
-        assert_eq!(report, super::super::parse(TAP).unwrap());
+        assert_eq!(report, plain);
         for path in [
             "/private/key",
             ".config/key",
@@ -411,6 +403,7 @@ mod tests {
         ] {
             let mut data = sample();
             data["digest"] = json!(digest(&text));
+            data["bytes"] = json!(text.len());
             let path = format!("suite/{file}.test.mjs");
             data["skipped"] = json!([[digest(file), digest("first"), path]]);
             fs::write(&node.0, data.to_string()).unwrap();
@@ -423,19 +416,29 @@ mod tests {
         }
     }
 
+    // The report then stands on its own, as if there were no reporter.
     #[test]
-    fn mismatches_truncation_and_untrusted_files_fail_closed() {
+    fn mismatches_and_untrusted_files_give_no_test_an_identity() {
         let home = tempfile::tempdir().unwrap();
         let node = NodeCoverage(home.path().join("node-events.json"));
-        let run = |stderr: &[u8], cut| {
-            node.review_report("npm test", TAP.as_bytes(), stderr, cut)
+        let run = |stdout: &str, stderr: &[u8], cut| {
+            node.review_report("npm test", stdout.as_bytes(), stderr, cut)
                 .unwrap()
         };
+        let trusted = || run(TAP, b"", false).get("cases").is_some();
         fs::write(&node.0, sample().to_string()).unwrap();
-        assert_eq!(run(TAP.as_bytes(), false), incomplete());
-        assert_eq!(run(b"", true), incomplete());
+        assert!(trusted());
+        for around in [format!("built\n{TAP}"), format!("{TAP}done\n")] {
+            assert!(run(&around, b"warning", false).get("cases").is_some());
+        }
+        let second = run(&format!("{TAP}{TAP}"), b"", false);
+        assert_eq!(second["counts"]["passed"], 2);
+        assert_eq!(run(TAP, TAP.as_bytes(), false), second);
+        assert_eq!(run(TAP, b"", true)["format"], "incomplete");
         for (field, value) in [
             ("digest", json!(digest("different TAP"))),
+            ("bytes", json!(TAP.len() - 1)),
+            ("bytes", json!(TAP.len() + 1)),
             ("passed", json!([[digest("a"), digest("second"), "a"]])),
             ("passed", json!([[digest("b"), digest("first"), "a"]])),
             ("passed", json!([["invalid", digest("first"), "a"]])),
@@ -445,18 +448,61 @@ mod tests {
             let mut data = sample();
             data[field] = value;
             fs::write(&node.0, data.to_string()).unwrap();
-            assert_eq!(run(b"", false), incomplete());
+            assert_eq!(run(TAP, b"", false), ordinary(TAP), "{field}");
         }
-        // The reporter gave up. The report itself is as good as any other.
+        // The reporter gave up.
         fs::write(&node.0, "").unwrap();
-        assert_eq!(run(b"", false), super::super::parse(TAP).unwrap());
+        assert!(!trusted());
         fs::remove_file(&node.0).unwrap();
         let other = home.path().join("other.json");
         fs::write(&other, sample().to_string()).unwrap();
         symlink(&other, &node.0).unwrap();
-        assert_eq!(run(b"", false), incomplete());
+        assert!(!trusted());
         fs::remove_file(&node.0).unwrap();
         fs::hard_link(&other, &node.0).unwrap();
-        assert_eq!(run(b"", false), incomplete());
+        assert!(!trusted());
+    }
+
+    // Tests to do and groups that are skipped have a place as well.
+    #[test]
+    fn a_test_that_is_left_out_keeps_its_place() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        fs::write(
+            root.join("left.mjs"),
+            "import test, { describe } from 'node:test';
+             test('works', () => {}); test.todo('later');
+             test('half done', { todo: true }, () => { throw Error('x'); });
+             describe.skip('hidden group', () => { test('inside', () => {}); });",
+        )
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(crate::tools::locate("node").unwrap())
+            .current_dir(&root)
+            .env(
+                "NODE_OPTIONS",
+                NodeCoverage::install(home.path(), &root).unwrap(),
+            )
+            .args(["--test", "left.mjs"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let node = NodeCoverage(home.path().join("node-events.json"));
+        let report = node
+            .review_report("node --test", &output.stdout, &output.stderr, false)
+            .unwrap();
+        assert_eq!(
+            report["skipped"],
+            json!(["later", "half done", "hidden group"])
+        );
+        assert_eq!(report["cases"]["skipped"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            report["names"]["skipped"],
+            json!([
+                "left.mjs: later",
+                "left.mjs: half done",
+                "left.mjs: hidden group"
+            ])
+        );
     }
 }
