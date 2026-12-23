@@ -44,7 +44,7 @@ import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
-  draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
+  dayTime, draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
@@ -1211,9 +1211,9 @@ async function requestRunAction({ id }, run, { agent } = {}) {
     takeRoom(reply.room);
     if (reply.patch) showAppToast({ title: '작업 결과를 버렸습니다', body: '변경 내용은 ' + reply.patch + ' 파일에 저장했습니다.' });
   } catch (error) {
-    if (error.code !== 'STALE_RUN') throw error;
-    takeRoom(await api(route(roomId)));
-    throw Error(staleRunText);
+    // 거절당했으면 카드가 아는 상태가 낡은 것입니다. 다시 읽은 결과로 카드를 바꿉니다.
+    if (error.status) takeRoom(await api(route(roomId)).catch(() => null));
+    throw error.code === 'STALE_RUN' ? Error(staleRunText) : error;
   } finally {
     render();
   }
@@ -2863,6 +2863,16 @@ function requestTitle({ kind, capability }, agent) {
 // 무엇을 어디까지 허용하는지 적습니다. 명령은 잘라 보이지 않습니다.
 function requestDetails(request) {
   const line = (text, className = 'field-hint') => node('p', className, text);
+  // 기한까지 답이 없으면 호스트가 실행을 멈추고, 이어서 진행할 때 같은 요청을 다시 보냅니다.
+  const until = dayTime(request.expiresAt);
+  return [
+    ...(request.again ? [line('지난번에 답을 받지 못한 요청을 다시 묻습니다.')] : []),
+    ...requestScope(request, line),
+    ...(until ? [line(until + '까지 답이 없으면 실행을 멈춥니다. 이어서 진행하면 다시 묻습니다.')] : []),
+  ];
+}
+
+function requestScope(request, line) {
   if (request.capability) {
     const why = line(request.why || '', 'mcp-permission-why');
     return request.capability === 'userAction' ? [why, line('마친 뒤 ‘완료하고 계속’을 누르면 이어서 진행합니다.')] : [why];

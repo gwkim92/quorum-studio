@@ -1,7 +1,7 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
 import { RUN_ACTIONS, RUN_CAUSES, causeInfo, needsUser, runStateKey, stateInfo } from './run-state.js';
-import { agentName, isBlockedFailure, permissionNames, runDate, withRo } from './ui-format.js';
+import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
 import { createStateMark } from './uistacks-ui.js';
@@ -112,12 +112,9 @@ export function checksText(checks) {
   return (counts.join(' · ') || '결과 없음') + (checks.source === 'agent' ? ' · 에이전트 보고' : '');
 }
 
-// 오늘 풀리는 한도는 시각만 적습니다.
 export function resetText(resetAt, autoResume, now = new Date()) {
-  const at = runDate(resetAt);
-  if (!at) return '';
-  const time = new Date(resetAt).toDateString() === now.toDateString() ? at.split(' ').at(-1) : at;
-  return `${time}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
+  const at = dayTime(resetAt, now);
+  return at && `${at}에 한도가 풀립니다.${autoResume ? ' 풀리면 자동으로 이어서 진행합니다.' : ''}`;
 }
 
 // 일을 다시 시작하지 않는 동작입니다. 지난 실행의 카드에는 이것만 둡니다.
@@ -173,6 +170,7 @@ export function runCard(run, { current = false, actions, committable = true, age
       ...(outcome.notes || []), ...undoNotes(run, state, files, current),
     ].filter(Boolean),
     actions: list, agents: agents.map(id => ({ id, name: agentName(id) })),
+    refused: (run.refusedRequests || []).map(({ request, text }) => ({ label: text, command: request })).filter(item => item.label),
     code: outcome.code || '', people: (Array.isArray(run.agents) ? run.agents : []).map(agentName).join(' · '), copy: Boolean(run.worktree),
   };
 }
@@ -269,10 +267,16 @@ export function createRunCards({ node, button, act }) {
     const rows = [['코드', model.code], ['에이전트', model.people], ['작업 위치', model.copy ? '작업 사본' : '프로젝트 폴더']].filter(([, value]) => value);
     const list = node('dl', 'run-card-meta');
     for (const [name, value] of rows) list.append(node('dt', '', name), node('dd', '', value));
+    details.append(list);
+    if (model.refused.length) {
+      const refused = node('ul', 'run-card-open');
+      refused.append(...model.refused.map(openItem));
+      details.append(node('p', 'run-card-refused', '허용하지 않은 요청'), refused);
+    }
     const links = node('div', 'run-card-links');
     links.append(actionButton(model, { id: 'log', label: '실행 기록 보기' }));
     if (!model.actions.some(action => action.id === 'environment')) links.append(actionButton(model, { id: 'environment', label: RUN_ACTIONS.environment.label }));
-    details.append(list, links);
+    details.append(links);
     return details;
   }
 
@@ -305,7 +309,8 @@ export function createRunCards({ node, button, act }) {
     try {
       await act(action, model.runId, options);
     } catch (error) {
-      alert.textContent = error.message;
+      // 처리하는 동안 카드가 새로 그려졌으면 까닭도 새 카드에 적습니다.
+      (cards.get(model.runId)?.element.querySelector('.run-card-error') || alert).textContent = error.message;
     } finally {
       card.removeAttribute('aria-busy');
       card.querySelector('.run-card-actions')?.replaceChildren(...actionButtons(model));
@@ -337,7 +342,7 @@ export function createRunCards({ node, button, act }) {
     const error = node('p', 'form-error run-card-error');
     error.setAttribute('role', 'alert');
     const parts = [head, model.detail && node('p', 'run-card-detail', model.detail), ...openItems(model), fileList(model), factList(model),
-      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code ? more(model) : null];
+      model.next && node('p', 'run-card-next', model.next), actions, error, model.boxed || model.code || model.refused.length ? more(model) : null];
     card.append(...parts.filter(Boolean));
     return card;
   }

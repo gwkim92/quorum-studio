@@ -102,9 +102,9 @@ test('기록 하나가 깨졌어도 다른 실행의 카드는 그대로 둔다'
 test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행이 바뀌었으면 다시 불러온다', async t => {
   const outcome = { version: 1, state: 'merge_pending', cause: 'merge_conflict', open: [], notes: [], commits: [], actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy' }, { id: 'switch_agent' }] };
   const fresh = roomOf({ name: '다시 읽은 세션' });
-  let stale = false;
+  let refusal;
   const { context, calls } = appWith(t, roomOf({ run: { id: 'a', status: 'error', outcome } }), { reply(path, body) {
-    if (stale && body) throw Object.assign(Error('상태가 바뀌었습니다.'), { code: 'STALE_RUN' });
+    if (refusal && body) throw Object.assign(Error(refusal.text), { status: 409, code: refusal.code });
     if (path.endsWith('worktree-discard')) return { ok: true, patch: 'cart.patch' };
     return body ? undefined : fresh;
   } });
@@ -117,8 +117,13 @@ test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행�
   ]);
   assert.match(calls.find(([path]) => path === 'toast')[1].body, /cart\.patch/u, '버린 내용을 저장한 파일을 알린다');
   assert.equal(context.acceptedRun.id, 'next');
-  stale = true;
+  refusal = { code: 'STALE_RUN', text: '상태가 바뀌었습니다.' };
   await assert.rejects(context.runCardAct({ id: 'accept' }, 'a', {}), /상태가 바뀌었습니다\. 지금 상태를 다시 불러왔습니다/u);
+  assert.equal(context.room, fresh);
+  // 검토한 뒤 파일이 바뀌었다는 거절처럼, 까닭이 있으면 그대로 알리고 카드는 새 결과로 바꿉니다.
+  context.room = roomOf({ run: { id: 'a', status: 'done', outcome } });
+  refusal = { code: 'WORKTREE_REVIEW_CHANGED', text: '검토한 뒤 작업 결과가 바뀌었습니다.' };
+  await assert.rejects(context.runCardAct({ id: 'accept' }, 'a', {}), /^Error: 검토한 뒤 작업 결과가 바뀌었습니다\.$/u);
   assert.equal(context.room, fresh);
 });
 
@@ -798,6 +803,12 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   assert.deepEqual(labels(show({ kind: 'shell', tool: 'npm test', rememberable: true })), ['거절', '이 세션에서 계속 허용', '이번만 허용']);
   assert.deepEqual(labels(show({ kind: 'computer', tool: 'Finder', rememberable: true })), ['거절', '이번만 허용']);
   for (const view of [tests, own, chained]) assert.doesNotMatch(view.text, /방|전체 권한 권한/u);
+
+  const expiresAt = new Date(new Date().setHours(23, 45, 0, 0)).toISOString();
+  const held = show({ kind: 'shell', tool: 'npm install lodash', expiresAt, again: true });
+  assert.match(held.text, /답을 받지 못한 요청을 다시 묻습니다/u);
+  assert.match(held.text, /23:45까지 답이 없으면 실행을 멈춥니다/u, '언제까지 답해야 하는지');
+  assert.doesNotMatch(chained.text, /까지 답이 없으면|다시 묻습니다/u, '기한을 알려 주지 않는 호스트');
 
   context.room.run.mcpPermissions = [{ id: 'x', agent: 'claude', kind: 'shell', tool: 'npm test', taskId: 't' }, { id: 'y', agent: 'codex', kind: 'shell', tool: 'npm run lint' }];
   context.renderMcpPermissions('room-mcp-permissions');

@@ -5474,6 +5474,8 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-ask { flex: 1 1 100%; color: var(--ink); }
 .run-card-error { margin: 0; }
 .run-card-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin-block: var(--space-1) var(--space-2); }
+.run-card-refused { margin-bottom: var(--space-1); color: var(--muted); }
+.run-card-refused + .run-card-open { margin-bottom: var(--space-2); }
 .run-card-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 /* 카드가 말하지 않는 답변 하나의 문제: 답변 바로 아래 한 줄입니다. */
 .reply-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); color: var(--body); font-size: var(--font-sm); line-height: 20px; }

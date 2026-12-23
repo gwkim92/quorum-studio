@@ -185,6 +185,12 @@ export function runDate(startedAt) {
   return Number.isFinite(time) ? shortDate.format(time) : '';
 }
 
+// 오늘 일은 시각만, 다른 날 일은 날짜까지 적습니다.
+export function dayTime(at, now = new Date()) {
+  const text = runDate(at);
+  return text && new Date(at).toDateString() === now.toDateString() ? text.split(' ').at(-1) : text;
+}
+
 // 같은 분에 끝난 작업끼리 구분할 때 쓰는 초 단위 시각입니다(예: 12. 11. 17:40:12).
 const secondsDate = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 export function runDateSeconds(at) {

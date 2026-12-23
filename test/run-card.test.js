@@ -51,6 +51,21 @@ test('오류 코드는 자세히 안에서만 보인다', t => {
   assert.doesNotMatch(card().textContent, /REVIEW_BLOCKED/u);
 });
 
+test('허용하지 않은 요청은 까닭과 함께 자세히 안에 남는다', t => {
+  installDom(t);
+  const refusedRequests = [
+    { agent: 'codex', kind: 'shell', request: 'npm install lodash', reason: 'user', text: '사용자가 거절했습니다.' },
+    { agent: 'codex', kind: 'shell', request: null, reason: 'network', text: '인터넷에 접속하는 요청은 허용하지 않습니다.' },
+  ];
+  const { card } = mount(runCard(run({ refusedRequests, outcome: outcome({ files }) }), { current: true }));
+  const inside = card().querySelector('.run-card-more');
+  for (const part of ['허용하지 않은 요청', 'npm install lodash', '사용자가 거절했습니다.', '인터넷에 접속하는 요청은 허용하지 않습니다.']) assert.ok(inside.textContent.includes(part), part);
+  assert.equal(inside.querySelectorAll('.run-card-item code').length, 1, '적지 않은 명령은 빈 칸으로도 보이지 않는다');
+  inside.remove();
+  assert.doesNotMatch(card().textContent, /거절|lodash/u);
+  assert.equal(mount(runCard(run({ outcome: outcome({ files }) }), { current: true })).card().querySelector('.run-card-more'), null, '덧붙일 것이 없으면 자세히도 없다');
+});
+
 test('카드의 상태 말과 색은 공용 이름표와 같다', t => {
   installDom(t);
   for (const state of ['unverified', 'accepted', 'needs_fix', 'blocked', 'failed', 'stopped', 'interrupted', 'reverted', 'merge_pending']) {
@@ -173,6 +188,17 @@ test('누른 동작은 한 번만 보내고, 실패하면 카드 안에 까닭�
   await first;
   assert.equal(card().querySelector('.run-card-error').textContent, '그사이 상태가 바뀌었습니다.');
   assert.equal(card().querySelector('.primary').disabled, false);
+});
+
+test('거절당하는 동안 카드가 새로 그려져도 까닭은 보이는 카드에 남는다', async t => {
+  installDom(t);
+  const view = mount(runCard(run({ outcome: unverified }), { current: true }), async () => {
+    view.cards.render(runCard(run({ outcome: outcome({ state: 'unverified', cause: 'source_changed', actions: [{ id: 'retry_review', primary: true }] }) }), { current: true }));
+    throw Error('검토한 뒤 작업 결과가 바뀌었습니다.');
+  });
+  await press(view.card(), 'accept');
+  assert.match(view.card().textContent, /검토하는 동안 파일이 바뀌었습니다/u);
+  assert.equal(view.card().querySelector('.run-card-error').textContent, '검토한 뒤 작업 결과가 바뀌었습니다.');
 });
 
 test('버리는 동작은 카드 안에서 한 번 더 묻고, 이어받을 에이전트는 이름으로 고른다', async t => {
