@@ -179,6 +179,11 @@ test('계획 카드는 실행 결과·승인 카드와 같은 테두리 하나�
   assert.match(css, /\n\.inline-plan-item\.is-unchecked :is\(strong, p, span\) \{ color: var\(--muted\); \}/u, '뺀 작업도 읽을 수 있게 흐리지 않는다');
 });
 
+test('계획의 작업을 고르는 줄은 글자 줄보다 넓게 눌린다: 넓은 화면 28px, 휴대폰 40px', () => {
+  const [wide, phone] = [...css.matchAll(/\.inline-plan-pick \{[^}]*padding-block: (\d+)px; margin-block: -(\d+)px;[^}]*\}/gu)].map(([, room, back]) => [20 + 2 * room, Number(room) - back]);
+  assert.deepEqual([wide, phone], [[28, 0], [40, 0]], '넓힌 만큼 되돌려 배치는 그대로 둔다');
+});
+
 test('선행 작업 여러 개가 있어도 채팅 폭 안에서 제목과 실행 버튼을 유지한다', () => {
   for (const selector of ['.inline-plan', '.inline-plan-list', '.inline-plan-item', '.plan-list']) {
     assert.match(rule(css, selector), /grid-template-columns:\s*minmax\(0, 1fr\)/);
