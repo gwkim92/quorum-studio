@@ -168,6 +168,17 @@ test('인라인 계획 카드는 독립 병렬/후속 순차 배지(.inline-plan
   assert.match(css, /\.inline-plan-exec\.is-parallel/);
 });
 
+test('계획 카드는 실행 결과·승인 카드와 같은 테두리 하나이고, 안에서는 가는 선과 글자로만 나눈다', () => {
+  const frame = selector => rule(css, selector).match(/border: [^;]+;|border-radius: [^;]+;|background: [^;]+;/gu).sort();
+  assert.deepEqual(frame('\n.inline-plan'), frame('\n.run-card.is-boxed'));
+  assert.deepEqual(frame('\n.inline-plan'), frame('\n.mcp-permission'));
+  for (const selector of ['.inline-plan-item', '.inline-plan-count', '.inline-plan-num', '.inline-plan-agent', '.inline-plan-tag', '.inline-plan-exec']) {
+    assert.doesNotMatch(rule(css, '\n' + selector), /border: |border-radius:|background:/u, selector);
+  }
+  assert.doesNotMatch(html.match(/<section id="inline-plan"[\s\S]*?<\/section>/u)[0], /plan-symbol/u, '장식 그림을 두지 않는다');
+  assert.match(css, /\n\.inline-plan-item\.is-unchecked :is\(strong, p, span\) \{ color: var\(--muted\); \}/u, '뺀 작업도 읽을 수 있게 흐리지 않는다');
+});
+
 test('선행 작업 여러 개가 있어도 채팅 폭 안에서 제목과 실행 버튼을 유지한다', () => {
   for (const selector of ['.inline-plan', '.inline-plan-list', '.inline-plan-item', '.plan-list']) {
     assert.match(rule(css, selector), /grid-template-columns:\s*minmax\(0, 1fr\)/);
