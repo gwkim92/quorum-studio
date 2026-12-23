@@ -13,7 +13,6 @@
 .native-ready #room-brief-goal { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--body) }
 .native-ready #run-live-stage { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
 .native-ready #room-brief-body { max-height:55dvh; overflow:auto; overflow-wrap:anywhere }
-.native-ready .native-progress li[data-state=failed] span::before { color:var(--red) }
 .native-ready #git-quickbar-popover { padding:12px }
 .native-ready #git-quickbar-popover .field-hint { margin-bottom:6px }
 .native-ready #git-branch-pill { max-width:14em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }

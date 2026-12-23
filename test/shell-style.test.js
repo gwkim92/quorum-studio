@@ -1,20 +1,30 @@
 // 화면 껍데기(사이드바·상단 바·입력창·대화상자)의 공용 모양 규칙을 CSS만 읽어 확인한다.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1].trim(), body: match[2] }));
+const styles = url => readFileSync(url, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const rulesOf = text => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1].trim(), body: match[2] }));
+const css = styles(new URL('../public/styles.css', import.meta.url));
+const rules = rulesOf(css);
+// 호스트의 다른 화면들이 쓰는 모양 파일. 두 파일은 혼자 쓰이고, 나머지는 styles.css 뒤에 이어 붙는다.
+const standalone = ['reader.css', 'remote.css'];
+const hostFolder = new URL('../crates/quorum-native/src/', import.meta.url);
+const hostStyles = readdirSync(hostFolder).filter(name => name.endsWith('.css')).map(name => ({ name, text: styles(new URL(name, hostFolder)) }));
 const bodyOf = selector => rules.filter(rule => rule.selector === selector).map(rule => rule.body).join('');
 
+const definedIn = text => [...text.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]);
+
 test('정의하지 않은 CSS 변수를 쓰지 않는다', () => {
-  const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]));
-  const missing = [...css.matchAll(/var\(\s*(--[\w-]+)/g)].map(match => match[1]).filter(name => !defined.has(name));
+  const missing = [{ name: 'styles.css', text: css }, ...hostStyles].flatMap(({ name, text }) => {
+    const defined = new Set([...definedIn(text), ...(standalone.includes(name) ? [] : definedIn(css))]);
+    return [...text.matchAll(/var\(\s*(--[\w-]+)/g)].map(match => match[1]).filter(used => !defined.has(used)).map(used => name + ' ' + used);
+  });
   assert.deepEqual([...new Set(missing)], []);
 });
 
 test('화면에 보이는 글자는 12px보다 작지 않다', () => {
-  const small = rules.flatMap(({ selector, body }) => [...body.matchAll(/font(?:-size)?:[^;]*?(\d*\.?\d+)px/g)]
+  const small = [css, ...hostStyles.map(style => style.text)].flatMap(rulesOf).flatMap(({ selector, body }) => [...body.matchAll(/font(?:-size)?:[^;]*?(\d*\.?\d+)px/g)]
     .filter(match => Number(match[1]) < 12).map(match => selector + ' ' + match[1] + 'px'));
   assert.deepEqual(small, []);
 });
