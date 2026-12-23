@@ -1301,15 +1301,10 @@ fn missing_implementation(run: &Value, index: usize, steps: &[Value]) -> bool {
             .all(|s| s["write"] == false && s["scope"] != "external")
 }
 
-fn reconcile_plan(room: &mut Value, index: usize, usage: Option<Value>) -> Result<()> {
-    let run = &mut room["nativeRun"];
-    if run["steps"][index]["coverageRetry"] == run["id"] {
-        return Err("INVALID_PLAN");
-    }
-    if run["steps"][index]["scopeRetry"] != run["id"] {
-        run["steps"][index]["scopeRetry"] = run["id"].clone();
-        run["steps"][index]["status"] = json!("waiting");
-        return Ok(());
+fn reconcile_plan(room: &mut Value, index: usize, plan: &str, usage: Option<Value>) -> Result<()> {
+    if !workflow::slips::sent_back(&room["nativeRun"]) {
+        let fault = "tasks: 요청한 수정을 맡을 implement 과제가 없습니다. 빠진 구현을 넣고, 조회만 필요하면 message에 그 범위를 쓰세요.";
+        return workflow::slips::refuse_plan(room, index, &[fault.into()], plan);
     }
     // Reuse the normal question state, preserving the team's consultations
     // without allocating a checkout or reporting an unimplemented request as done.
@@ -2586,10 +2581,10 @@ mod continuity_tests {
         assert!(missing_implementation(&run, 0, audit));
         let mut room = json!({"nativeRun":run,"tasks":[],"messages":[]});
         room["nativeRun"]["steps"][0]["agent"] = json!("claude");
-        reconcile_plan(&mut room, 0, None).unwrap();
+        reconcile_plan(&mut room, 0, "", None).unwrap();
         assert_eq!(room["nativeRun"]["steps"][0]["status"], "waiting");
         assert_eq!(room["nativeRun"]["steps"][0]["write"], false);
-        reconcile_plan(&mut room, 0, None).unwrap();
+        reconcile_plan(&mut room, 0, "", None).unwrap();
         assert_eq!(room["nativeRun"]["awaitingReply"], true);
         assert_eq!(room["nativeRun"]["write"], false);
         assert_eq!(room["messages"].as_array().unwrap().len(), 1);

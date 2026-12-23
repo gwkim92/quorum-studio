@@ -188,7 +188,7 @@ pub(crate) fn task_result(raw: &str) -> Value {
     json!(report)
 }
 
-fn compact(v: &Value, limit: usize) -> String {
+pub(super) fn compact(v: &Value, limit: usize) -> String {
     let source = v
         .as_str()
         .unwrap_or("")

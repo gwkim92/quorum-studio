@@ -117,13 +117,14 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// Control characters and direction marks that a reader would not see.
+pub(crate) fn hidden(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
 pub(crate) fn valid_text(text: &str, max: usize) -> bool {
-    !text.trim().is_empty()
-        && text.chars().count() <= max
-        && !text.chars().any(|c| {
-            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        })
+    !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(hidden)
 }
 
 // Preserve dependency-first encounter order (including forward references),

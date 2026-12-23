@@ -378,3 +378,45 @@ test('a vote of two gets its result, asks once for the form and names who is mis
   const turns = readFileSync(join(home,'turns'),'utf8').trim().split('\n');
   assert.deepEqual(turns.filter(turn => turn.startsWith('codex')),['codex:opinion','codex:vote','codex:form']);
 });
+
+test('a slip in the form of a plan never ends a run before any work',async t => {
+  const s = await studio(t);
+  const task = {agent:'claude',stepId:'edit',title:'수정',instruction:'합계를 고치세요.',phase:'implement',
+    scope:'workspace',dependsOn:[],computerUse:false};
+  const send = async (text,...decisions) => {
+    const before = s.calls().length;
+    s.reply('decide',...decisions);
+    const room = await s.ended((await s.post('message',{mode:'auto',text})).runId);
+    assert.equal(room.run.status,'done',room.run.error);
+    const calls = s.calls().slice(before);
+    return {room,kinds:calls.map(call => call.kind),
+      prompt:kind => calls.filter(call => call.kind === kind).at(-1).prompt};
+  };
+  const titled = await send('합계를 고쳐줘',{tasks:[{...task,title:'합계 '.repeat(60)}],
+    requirements:[{id:'edit',source:'S1',criterion:'합계가 맞다.',stepIds:['edit'],browser:false}]});
+  assert.deepEqual(titled.kinds,['decide','write','review']);
+  assert.ok(titled.room.tasks.at(-1).title.length <= 100);
+
+  const short = await send('합계를 고쳐줘. 결제 문구도 바꿔줘.',{});
+  assert.deepEqual(short.kinds,['decide','decide','write','review']);
+  assert.match(short.prompt('decide'),/원문 구간 S2\(결제 문구도 바꿔줘\.\)을 확인할 기준이 없습니다/u);
+  assert.match(short.prompt('write'),/요청의 다음 내용을 이 단계에서 반영하세요[^]*결제 문구도 바꿔줘/u);
+  assert.match(short.prompt('review'),/요청 내용: 결제 문구도 바꿔줘/u);
+
+  const lost = {tasks:[{...task,dependsOn:['없음']}]};
+  const plain = await send('합계를 고쳐줘. 푸시는 하지 마.',lost,lost);
+  assert.deepEqual(plain.kinds,['decide','decide','write','review']);
+  assert.match(plain.prompt('decide'),/tasks\[0\]\.dependsOn: /u);
+  const {title,instruction} = plain.room.tasks.at(-1);
+  assert.equal(title,'요청한 작업');
+  assert.match(instruction,/푸시는 하지 마/u);
+  assert.match(plain.prompt('review'),/요청 내용: 푸시는 하지 마/u);
+  assert.match(plain.room.run.outcome.notes.join(),/한 단계로 진행했습니다/u);
+
+  const torn = {write:false};
+  const asked = await send('합계가 이상해.',torn,torn);
+  assert.deepEqual(asked.kinds,['decide','decide']);
+  assert.equal(asked.room.run.awaitingReply,true);
+  assert.equal(asked.room.run.outcome.state,'answered');
+  assert.equal(asked.room.messages.at(-1).questions.length,1);
+});

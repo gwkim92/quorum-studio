@@ -868,8 +868,10 @@ test('classic auto sends edits and varied follow-ups through a read-only coordin
 test('classic auto retries an invalid task once and only executes a validated replacement', async t => {
   const send = await autoRoom(t);
   const invalid = {...autoWork, message:'잘못된 작업', tasks:[{...autoWork.tasks[0], dependsOn:['missing']}]};
-  const failed = await send('파일을 수정해줘', [declineDirect, invalid, invalid], {expected:'error'});
+  const empty = {...autoAnswer, message:''};
+  const failed = await send('파일을 수정해줘', [declineDirect, invalid, empty], {expected:'error'});
   assert.deepEqual(failed.calls.map(c => c.stage), ['confirm','decide','decide']);
+  assert.match(failed.calls[2].prompt, /tasks\[0\]\.dependsOn: /u);
   assert.equal(failed.room.run.error, 'INVALID_RESPONSE');
   assert.equal(failed.room.run.write, false);
   assert.equal(failed.room.tasks.length, 0);

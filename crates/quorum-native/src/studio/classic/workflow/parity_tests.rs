@@ -209,10 +209,10 @@ fn a_task_decision_cannot_switch_sessions_or_publish_a_private_reply() {
 #[test]
 fn action_and_write_intent_must_agree_and_invalid_responses_never_create_tasks() {
     for bad in [
-        json!({"action":"work","write":false,"tasks":[{"agent":"codex","phase":"implement","title":"x","instruction":"x"}]}),
         json!({"action":"team","write":false}),
         json!({"action":"answer","write":true,"message":"x"}),
-        json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x"}]}),
+        json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x","phase":"implement","scope":"external"}]}),
+        json!({"action":"plan","write":false,"tasks":[]}),
     ] {
         let mut r = room();
         turn(&mut r, "마저 부탁합니다");

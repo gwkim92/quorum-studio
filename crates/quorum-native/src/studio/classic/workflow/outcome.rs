@@ -782,6 +782,10 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     if let Some(note) = vote::note(n).filter(|_| verdict.state == "answered") {
         verdict.notes.insert(0, note);
     }
+    if n["plainStep"] == true {
+        let note = "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다.";
+        verdict.notes.push(note.into());
+    }
     let unread = rows(&n["steeringQueue"]).len();
     if unread > 0 {
         let note = format!("전달하지 못한 추가 지시 {unread}건");

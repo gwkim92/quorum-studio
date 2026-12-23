@@ -56,6 +56,7 @@ pub(crate) use steering::{deliver, follow_steering, steer_decision, steering_due
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
+pub(crate) mod slips;
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
@@ -124,15 +125,21 @@ pub(crate) fn enabled(room: &Value) -> Vec<String> {
     pool.sort_by_key(|id| id != preference(room));
     pool
 }
+// What people and models call an agent.
+fn agent_id(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "안티" | "안티그래비티" | "anti" | "antigravity" => Some("anti"),
+        "클로" | "클로드" | "claude" | "claude code" => Some("claude"),
+        "코덱" | "코덱스" | "codex" | "codex cli" => Some("codex"),
+        _ => None,
+    }
+}
 fn recipients(text: &str) -> Vec<String> {
     let mut names = Vec::new();
-    for alias in authored::references(text, '@') {
-        let name = match alias.as_str() {
-            "안티" | "안티그래비티" | "anti" | "antigravity" => "anti",
-            "클로" | "클로드" | "claude" => "claude",
-            "코덱" | "코덱스" | "codex" => "codex",
-            _ => continue,
-        };
+    for name in authored::references(text, '@')
+        .iter()
+        .filter_map(|alias| agent_id(alias))
+    {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
@@ -2156,10 +2163,10 @@ fn rearm(s: &Studio, r: &Value, n: &mut Value, retry_shell: Option<&str>) -> Res
             st["status"] = json!("waiting");
         }
     }
-    if n["deciding"] == true {
-        n.as_object_mut()
-            .ok_or("INVALID_STORE")?
-            .shift_remove("decisionRetry");
+    let fields = n.as_object_mut().ok_or("INVALID_STORE")?;
+    fields.shift_remove("refused");
+    if fields.get("deciding").is_some_and(|v| *v == true) {
+        fields.shift_remove("decisionRetry");
     }
     n["retry"] = json!(true);
     Ok(())
@@ -2255,6 +2262,9 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
     coordinator::ready(&graph)?;
     check_plan_scope(&steps)?;
     let mut n = r["nativeRun"].take();
+    n.as_object_mut()
+        .ok_or("INVALID_STORE")?
+        .shift_remove("refused");
     // An inspection-only graph cannot trigger the post-edit command. Keep
     // the structured review and its required checks, including on retries.
     if n["mode"] != "plan" && n["worktree"].is_null() && graph.iter().all(|st| st["write"] == false)
@@ -3133,9 +3143,6 @@ pub(crate) fn prompt_with_access(n: &Value, st: &Value, base: &mut String, full_
     }
     if st["role"] == "plan" && n["action"] == "team" && n["write"] == true {
         base.push_str("\n이번 요청은 구현을 포함하는 협업으로 선택됐습니다. 요청한 수정에는 implement 단계와 독립적인 verify 단계를 배정하세요. 외부 작업을 수행할 수 없어도 로컬 구현을 누락하지 마세요. 사용자 요청이 실제로 조회 전용이면 수정 단계를 만들지 마세요.");
-        if st["scopeRetry"] == n["id"] && n["id"].is_string() {
-            base.push_str("\n직전 계획에 실행할 구현 단계가 없었습니다. 원래 요청을 다시 대조해 빠진 구현이 있으면 보완하고, 조회만 필요하면 그 범위를 명시하세요.");
-        }
     }
     if delivery::executor(n, st, full_access) {
         delivery::prompt(n, base);

@@ -15,29 +15,82 @@ pub(super) struct Completion<'a> {
     pub elapsed: Duration,
 }
 
+/// A plan as the host is going to use it.
+struct Plan {
+    text: String,
+    decision: coordinator::Decision,
+    /// What its author has to change first.
+    faults: Vec<String>,
+    /// The request itself as one step, because a second plan had faults too.
+    plain: bool,
+}
+
 impl Attempt<'_> {
+    fn read_plan(&self, text: String) -> Result<Plan> {
+        let agents = pool(self.run)?;
+        let decide = |text: &str| coordinator::decide(text, &agents, self.plan_writes());
+        let mut plan = Plan {
+            decision: decide(&text)?,
+            text,
+            faults: Vec::new(),
+            plain: false,
+        };
+        if self.run["classic"] == true {
+            let parsed = !plan.decision.fallback;
+            plan.faults = workflow::slips::plan_faults(&plan.text, &agents, parsed);
+        }
+        if !plan.faults.is_empty() && workflow::slips::sent_back(self.run) {
+            let text = workflow::slips::plain_plan(self.run, &plan.text, &agents)?;
+            plan = Plan {
+                decision: decide(&text)?,
+                text,
+                faults: Vec::new(),
+                plain: true,
+            };
+        }
+        Ok(plan)
+    }
+
     fn finish_plan(&self, result: &str, usage: Option<Value>, elapsed: Duration) -> Result<()> {
         let Self {
             run, index, step, ..
         } = *self;
-        if run["classic"] == true && workflow::plan_question(result) {
+        let classic = run["classic"] == true;
+        let text = if classic {
+            workflow::slips::plan(run, result)
+        } else {
+            result.to_owned()
+        };
+        if classic && workflow::plan_question(&text) {
             return update(self.shared, self.id, |room| {
-                workflow::ask_plan(room, index, result, usage)
+                workflow::ask_plan(room, index, &text, usage)
             });
         }
-        let mut decision = coordinator::decide(result, &pool(run)?, self.plan_writes())?;
+        let Plan {
+            text,
+            mut decision,
+            faults,
+            plain,
+        } = self.read_plan(text)?;
+        if let Some(message) = workflow::slips::plan_message(result).filter(|_| classic) {
+            decision.summary = message;
+        }
         update(self.shared, self.id, |room| {
+            if !faults.is_empty() {
+                routing::observe(room, index, false, elapsed, usage.as_ref());
+                return workflow::slips::refuse_plan(room, index, &faults, &text);
+            }
             if !decision.fallback
                 && missing_implementation(&room["nativeRun"], index, &decision.steps)
             {
                 routing::observe(room, index, false, elapsed, usage.as_ref());
-                return reconcile_plan(room, index, usage);
+                return reconcile_plan(room, index, &text, usage);
             }
             if !decision.fallback
                 && !workflow::requirements::admit_plan(
                     &mut room["nativeRun"],
                     index,
-                    result,
+                    &text,
                     &mut decision.steps,
                 )?
             {
@@ -46,6 +99,9 @@ impl Attempt<'_> {
             }
             routing::assign(room, &mut decision.steps);
             routing::observe(room, index, !decision.fallback, elapsed, usage.as_ref());
+            if plain {
+                room["nativeRun"]["plainStep"] = json!(true);
+            }
             let mut msg = message(self.agent, &decision.summary);
             if run["classic"] == true {
                 msg["runId"] = run["id"].clone();
