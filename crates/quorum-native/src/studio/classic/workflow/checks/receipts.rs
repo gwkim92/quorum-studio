@@ -174,8 +174,19 @@ pub(crate) struct ProofView {
     read_retry_reserved: bool,
     unreadable: Option<Suite>,
     invalid: bool,
+    // The reviewed project. A report may name it by a dot or by its path.
+    home: PathBuf,
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
+}
+
+/// The folder of a check as a command of the review would resolve it.
+fn folder<'a>(project: &Path, cwd: &'a str) -> &'a str {
+    if project.join(cwd.trim()) == project {
+        ""
+    } else {
+        cwd
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -386,12 +397,13 @@ impl ProofView {
             {
                 // A declared path must have been resolved by the host. Never
                 // silently run an unknown workspace's check in the primary.
-                let Some(workspace) = self.workspace(&check.recheck_cwd) else {
+                let cwd = folder(&self.home, &check.recheck_cwd);
+                let Some(workspace) = self.workspace(cwd) else {
                     continue;
                 };
                 let suite = Suite {
                     check: check.id.clone(),
-                    cwd: check.recheck_cwd.clone(),
+                    cwd: cwd.to_owned(),
                     command: check
                         .recheck_command
                         .split_ascii_whitespace()
@@ -1113,9 +1125,10 @@ impl ReviewProofs {
                 .chain(&view.failures)
                 .map(|s| s.cwd.clone())
                 .chain(super::verdict::declared_roots(text));
-            for cwd in roots.filter(|s| !s.is_empty()) {
+            for cwd in roots.filter(|s| !folder(project, s).is_empty()) {
                 view.linked.entry(cwd).or_default();
             }
+            view.home = project.to_owned();
             view.invalid |= view.linked.len() > 64
                 || !view.still_allowed(&self.linked_roots)
                 || !view.still_allowed(live);

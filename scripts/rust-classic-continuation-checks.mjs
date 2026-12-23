@@ -67,7 +67,7 @@ async function provider() {
   if (kind === 'steer') return done({write:true,message:'추가로 반영하겠습니다.',...reply});
   if (kind === 'answer') return emit({type:'result',result:'답변입니다.',structured_output:{message:'답변입니다.'}});
   const {requiredCheckIds} = JSON.parse(prompt.split('\n').find(line => line.includes('"requiredCheckIds"')));
-  const basis = reply.command ? {basis:'command',recheckCommand:reply.command,recheckCwd:'.'} :
+  const basis = reply.command ? {basis:'command',recheckCommand:reply.command,recheckCwd:reply.folder ?? '.'} :
     {basis:'inspection',recheckCommand:'',recheckCwd:''};
   const check = id => ({id,status:reply.status ?? 'passed',evidence:'cart.js:1을 확인했습니다.',
     verificationId:'',...basis});
@@ -729,6 +729,24 @@ test('a test allowed for this run alone reaches its review and nothing else',asy
   assert.ok(refused.command === other && refused.refused,JSON.stringify(refused));
   assert.equal(room.run.outcome.state,'done',JSON.stringify(room.run.outcome));
   assert.equal(room.allowTestShell,false);
+});
+
+// The field for the folder is empty for the project itself. Agents also write
+// a dot or the path.
+test('a check that a review left out in the project folder is asked for once more',async t => {
+  for (const [left,folder] of [['.','.'],['./','./'],['the path',''],['another folder','/']]) {
+    const s = await tested(t,[]);
+    const {id,workspace} = await s.classic(s.path);
+    await s.classic(s.path+'/settings',{body:{name:'장바구니',workspace,allowTestShell:true,nativeConfirmAccess:id}});
+    s.reply('write',{edit:'notes.txt'});
+    const report = {verdict:'BLOCKED',status:'not_run',command:cartTest,folder:folder || workspace};
+    s.reply('review',report,{run:[cartTest]});
+    const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+    const {run} = await s.ended(runId);
+    const elsewhere = folder === '/';
+    assert.deepEqual(s.kinds(),['decide','write','review',...elsewhere ? [] : ['review']],left);
+    assert.equal(run.outcome.state,elsewhere ? 'unverified' : 'done',left+' '+JSON.stringify(run.outcome));
+  }
 });
 
 test('a test permission can be switched off while the run goes on',async t => {
