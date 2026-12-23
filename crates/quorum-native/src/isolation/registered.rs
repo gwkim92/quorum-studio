@@ -85,10 +85,16 @@ pub(crate) async fn registered(project: &Path, data: &Path, requested: &str) -> 
         return Err(GRANT);
     }
     git.settings().await?;
+    git.idle().await?;
     Ok(path)
 }
 
-pub(super) async fn conflicts(git: Git<'_>, head: &str, other: &str) -> Result<Vec<String>> {
+/// The combined tree of two branches, or the files they disagree about.
+async fn joined(
+    git: Git<'_>,
+    head: &str,
+    other: &str,
+) -> Result<std::result::Result<String, Vec<String>>> {
     let (status, result) = git
         .exec(
             &[
@@ -103,71 +109,48 @@ pub(super) async fn conflicts(git: Git<'_>, head: &str, other: &str) -> Result<V
             None,
         )
         .await?;
+    let mut rows = result.split('\0');
+    let tree = rows.next().unwrap_or_default();
     match status {
-        0 => Ok(vec![]),
+        0 => Ok(Ok(object(tree)?.to_owned())),
         1 => {
-            let mut paths: Vec<_> = result
-                .split('\0')
-                .skip(1)
-                .take_while(|s| !s.is_empty())
-                .filter(|s| safe(s))
-                .take(100)
-                .map(str::to_owned)
-                .collect();
-            if paths.is_empty() {
-                paths.push("WORKTREE_CONFLICT".into());
-            }
-            Ok(paths)
+            let paths = rows.take_while(|s| !s.is_empty()).take(100);
+            Ok(Err(paths.map(str::to_owned).collect()))
         }
         _ => Err(FAILED),
     }
 }
 
-pub(crate) async fn preview(project: &Path, data: &Path, record: &Value) -> Result<Value> {
-    let path = resume(project, data, record).await?;
-    let source = Git::new(project);
-    let head = source.oid("HEAD").await?;
-    let branch = source.run(&["symbolic-ref", "--short", "HEAD"]).await?;
-    let base = object(string(record, "base")?)?;
-    let tree = tree(&path, base).await?;
-    let draft = candidate(source, record, &tree).await?;
-    let pending = draft != base && !source.ancestor(&draft, &head).await?;
-    let dirty = !source.status(false).await?.is_empty() && record["sourceHead"].is_null();
-    let changed = record["reviewTree"] != tree;
-    let conflict = if pending && head != base && record["sourceHead"].is_null() {
-        conflicts(source, &head, &draft).await?
-    } else {
-        vec![]
-    };
-    Ok(
-        json!({"worktreeBranch":format!("detached {}",string(record,"id")?),"mainBranch":branch,
-        "dirtyMain":dirty,"dirtyWorktree":changed,"aheadCount":usize::from(pending),
-        "canMerge":pending && !dirty && !changed && branch == record["branch"] && conflict.is_empty(),
-        "conflicts":conflict}),
-    )
+/// Unsaved changes only stand in the way of a merge that touches these files.
+async fn overlapping(git: Git<'_>, head: &str, tree: &str) -> Result<bool> {
+    let merged: std::collections::BTreeSet<_> = delta(git, head, tree)
+        .await?
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    let unsaved = git.status("all", false).await?;
+    Ok(unsaved
+        .split_terminator('\0')
+        .filter_map(|row| row.get(3..))
+        .any(|name| merged.contains(name)))
 }
 
 pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) -> Result<Value> {
     let project = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let root = Git::new(&project);
     let git = Git::new(path);
-    root.settings().await?;
-    git.settings().await?;
-    let head = root.oid("HEAD").await?;
-    let other = git.oid("HEAD").await?;
-    let branch = root.run(&["symbolic-ref", "--short", "HEAD"]).await?;
-    let name = git.run(&["symbolic-ref", "--short", "HEAD"]).await?;
-    let dirty = !root.status(false).await?.is_empty();
-    let changed = !git.status(false).await?.is_empty();
+    let (branch, head) = root.source().await?;
+    let (name, other) = git.source().await?;
+    let changed = !git.status("all", false).await?.is_empty();
     let ahead: usize = root
         .run(&["rev-list", "--count", &format!("{head}..{other}")])
         .await?
         .parse()
         .map_err(|_| FAILED)?;
-    let conflict = if ahead > 0 {
-        conflicts(root, &head, &other).await?
-    } else {
-        vec![]
+    let (conflict, dirty) = match joined(root, &head, &other).await? {
+        _ if ahead == 0 => (vec![], false),
+        Ok(tree) => (vec![], overlapping(root, &head, &tree).await?),
+        Err(paths) => (paths, false),
     };
     let allowed = !dirty && !changed && ahead > 0 && conflict.is_empty();
     if !publish {
@@ -177,13 +160,16 @@ pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) ->
         );
     }
     if !allowed {
-        return Err(if dirty || changed { DIRTY } else { CONFLICT });
+        return Err(if dirty || changed { OVERLAP } else { CONFLICT });
     }
-    let next = integrate(root, &head, &other, "Merge selected Quorum worktree").await?;
+    let title = "Merge selected Quorum worktree";
+    let next = landing::integrate(root, &head, &other, title).await?;
     if git.source().await? != (name.clone(), other) {
         return Err(CHANGED);
     }
-    publish_head(&project, root, branch.clone(), head, &next).await?;
+    if !landing::fast_forward(root, &branch, &head, &next).await? {
+        return Err(OVERLAP);
+    }
     Ok(
         json!({"merged":true,"head":next,"branch":name,"into":branch,"aheadCount":ahead,"cleaned":false}),
     )

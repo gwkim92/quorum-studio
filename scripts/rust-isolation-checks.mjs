@@ -61,7 +61,7 @@ test('parallel isolated edits use independent checkouts and publish nonconflicti
     assert.ok(room.run.merge.changed);
     assert.equal(room.run.merge.retained,false);
     assert.equal(existsSync(room.run.worktree.path),false);
-    assert.equal(room.checkpoints,null);
+    assert.deepEqual(room.checkpoints.map(c=>c.changes.map(file=>file.path)),[[job+'.txt']]);
     assert.deepEqual(calls(job).map(c=>c.role),['plan','inspect','write','review']);
     assert.ok(calls(job).every(c=>c.dir===room.run.worktree.path));
     assert.equal(text(job+'.txt'),job+' edited\n');
@@ -98,30 +98,31 @@ test('same-file conflict is retained across restart and cannot be replaced by a 
   assert.equal(text('shared.txt'),'alpha edited\n');
 });
 
-test('source edits block publication and a clean retry merges without replaying agents',async t=>{
-  const {dir,put,clear,text,api,ids:[id],calls,base,run}=await fixture(t);
+test('an unsaved edit in another file neither stops a result nor gets lost',async t=>{
+  const {dir,put,clear,text,api,ids:[id],calls,run}=await fixture(t);
   put('hold-dirty');
-  const {runId}=await ask(api,id,'dirty');
+  await ask(api,id,'dirty');
   await poll(()=>existsSync(join(dir,'dirty.ready')));
   put('project/shared.txt','user edits');
   clear('hold-dirty');
-  assert.equal((await final(api,id)).run.error,'WORKTREE_DIRTY');
-  assert.equal(run('rev-parse','HEAD'),base);
-  assert.equal(text('shared.txt'),'user edits');
-  put('project/shared.txt','initial\n');
-  await api(name(id)+'retry',{runId,...grant});
   const done=await final(api,id);
   assert.equal(done.run.status,'done',done.run.error);
+  assert.equal(text('shared.txt'),'user edits');
   assert.equal(text('dirty.txt'),'dirty edited\n');
+  assert.equal(run('status','--porcelain'),'M shared.txt');
   assert.equal(calls('dirty').length,4);
 });
 
 test('review drift requires another independent review, and an unsafe checkout never falls back to direct edits',async t=>{
   const {put,clear,api,text,run,base,ids:[id],calls}=await fixture(t);
-  put('project/local-file');
+  run('config','filter.example.clean','cat');
   await ask(api,id,'verify');
-  assert.equal((await final(api,id)).run.error,'WORKTREE_DIRTY');
-  clear('project/local-file');
+  const refused=(await final(api,id)).run;
+  assert.equal(refused.error,'WORKTREE_UNSAFE');
+  assert.equal(refused.refused.setting,'filter.example.clean');
+  assert.equal(run('status','--porcelain'),'');
+  run('config','--unset','filter.example.clean');
+  put('project/local-file');
   put('change-review');
   const {runId}=await ask(api,id,'verify');
   const blocked=await final(api,id);

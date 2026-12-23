@@ -18,6 +18,7 @@ pub(crate) enum Reason {
     System,
     Large,
     Special,
+    Repository,
     Limit,
     Foreign,
 }
@@ -33,6 +34,7 @@ impl Reason {
             Self::System => "system",
             Self::Large => "large",
             Self::Special => "special",
+            Self::Repository => "repository",
             Self::Limit => "limit",
             Self::Foreign => "foreign",
         }
@@ -48,6 +50,7 @@ impl Reason {
             Self::System => "시스템 파일",
             Self::Large => "큰 파일",
             Self::Special => "링크·특수 파일",
+            Self::Repository => "안에 있는 다른 Git 저장소",
             Self::Limit => "한도를 넘은 파일",
             Self::Foreign => "다룰 수 없는 경로",
         }
@@ -96,8 +99,11 @@ pub(crate) fn inside(path: &str) -> bool {
 }
 
 /// None is an ordinary project file. A file that Git tracks belongs to the
-/// project even when its folder is usually generated.
+/// project even when its folder is usually generated. Among files, Git lists a
+/// folder with a slash at its end only when it is a repository of its own.
 pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
+    let nested = path.ends_with('/');
+    let path = path.strip_suffix('/').unwrap_or(path);
     if !inside(path) {
         return Some(Reason::Foreign);
     }
@@ -111,6 +117,9 @@ pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
         if let Some(kind) = generated(folders, name) {
             return Some(kind);
         }
+    }
+    if nested {
+        return Some(Reason::Repository);
     }
     automation(folders, name).then_some(Reason::Automation)
 }
@@ -418,6 +427,9 @@ mod tests {
             assert_eq!(reason(path, true), None, "{path}");
         }
         assert_eq!(reason("scripts/build", false), None);
+        assert_eq!(reason("vendor/lib/", false), Some(Reason::Repository));
+        assert_eq!(reason("node_modules/lib/", false), Some(Reason::Packages));
+        assert_eq!(reason("../lib/", false), Some(Reason::Foreign));
         assert_eq!(reason(".npmrc", false), Some(Reason::Secret));
         assert_eq!(reason(".npmrc", true), None);
     }

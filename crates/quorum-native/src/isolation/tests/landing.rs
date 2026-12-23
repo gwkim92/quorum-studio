@@ -1,0 +1,543 @@
+//! What a copy starts with, how its result reaches the project and what
+//! happens when both sides moved on.
+use super::*;
+
+fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+async fn commit_all(root: &Path) -> String {
+    let git = Git::new(root);
+    git.run(&["add", "-A"]).await.unwrap();
+    git.run(&["commit", "-qm", "user commit"]).await.unwrap();
+    git.oid("HEAD").await.unwrap()
+}
+
+fn names(rows: &Value) -> Vec<&str> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_copy_has_every_unsaved_file_except_secrets_and_packages() {
+    let repo = Repo::new().await;
+    put(&repo.root, "gone", "x");
+    let head = commit_all(&repo.root).await;
+    fs::remove_file(repo.root.join("gone")).unwrap();
+    for name in [
+        ".github/workflows/ci.yml",
+        ".env.example",
+        ".prettierrc",
+        "src/새 파일.js",
+        ":(top)*[odd].txt",
+        ".env",
+        "deploy.key",
+        "web/node_modules/a/index.js",
+    ] {
+        put(&repo.root, name, name);
+    }
+    put(&repo.root, "shared", "staged\n");
+    let source = Git::new(&repo.root);
+    source.run(&["add", "shared"]).await.unwrap();
+    let staged = source.run(&["write-tree"]).await.unwrap();
+    put(&repo.root, "shared", "unsaved\n");
+    symlink("shared", repo.root.join("link")).unwrap();
+
+    let (mut record, path) = repo.start().await;
+    for name in [
+        ".github/workflows/ci.yml",
+        ".env.example",
+        ".prettierrc",
+        "src/새 파일.js",
+        ":(top)*[odd].txt",
+    ] {
+        assert_eq!(fs::read_to_string(path.join(name)).unwrap(), name);
+    }
+    assert_eq!(
+        fs::read_to_string(path.join("shared")).unwrap(),
+        "unsaved\n"
+    );
+    assert!(!path.join("gone").exists());
+    let mut left_out = names(&record["leftOut"]);
+    left_out.sort_unstable();
+    assert_eq!(
+        left_out,
+        [".env", "deploy.key", "link", "web/node_modules/a/index.js"]
+    );
+    assert!(!path.join(".env").exists() && !path.join("web").exists());
+
+    // The result comes back as an ordinary unsaved change.
+    put(&path, "shared", "unsaved\nagent\n");
+    put(&path, ".github/workflows/ci.yml", "changed by the agent");
+    fs::remove_file(path.join(".prettierrc")).unwrap();
+    let result = repo.deliver(&mut record).await;
+    assert_eq!(result["patched"], true);
+    assert_eq!(result["combined"], json!([]));
+    assert_eq!(repo.read("shared"), "unsaved\nagent\n");
+    assert_eq!(
+        repo.read(".github/workflows/ci.yml"),
+        "changed by the agent"
+    );
+    assert!(!repo.root.join(".prettierrc").exists());
+    assert_eq!(repo.read(".env"), ".env");
+    assert_eq!(source.oid("HEAD").await.unwrap(), head);
+    assert_eq!(source.run(&["write-tree"]).await.unwrap(), staged);
+    // A crash after publication repeats it without a trace.
+    assert_eq!(repo.publish(&record).await.unwrap()["changed"], true);
+    assert_eq!(repo.read("shared"), "unsaved\nagent\n");
+}
+
+#[tokio::test]
+async fn work_done_beside_the_copy_never_stands_in_the_way_of_another_file() {
+    // The other session saved nothing, committed, or switched the branch.
+    for beside in ["unsaved", "committed", "other branch", "detached"] {
+        let repo = Repo::new().await;
+        put(&repo.root, "both", "1\n2\n3\n4\n5\n6\n7\n8\n");
+        commit_all(&repo.root).await;
+        let (mut record, path) = repo.start().await;
+        put(&path, "agent", "new\n");
+        put(&path, "both", "1\n2\n3\n4\n5\n6\n7\nagent\n");
+        put(&repo.root, "shared", "user\n");
+        put(&repo.root, "both", "user\n2\n3\n4\n5\n6\n7\n8\n");
+        let source = Git::new(&repo.root);
+        match beside {
+            "committed" => drop(commit_all(&repo.root).await),
+            "other branch" => drop(source.run(&["switch", "-qc", "other"]).await.unwrap()),
+            "detached" => drop(source.run(&["checkout", "-q", "--detach"]).await.unwrap()),
+            _ => {}
+        }
+        let head = source.oid("HEAD").await.unwrap();
+        let preview = {
+            repo.review(&mut record).await;
+            preview(&repo.root, &repo.data, &record).await.unwrap()
+        };
+        assert_eq!(preview["canMerge"], true, "{beside}");
+        assert_eq!(preview["dirtyMain"], false);
+        let result = repo.deliver(&mut record).await;
+        assert_eq!(result["combined"], json!(["both"]), "{beside}");
+        assert_eq!(repo.read("agent"), "new\n");
+        assert_eq!(repo.read("shared"), "user\n");
+        assert_eq!(repo.read("both"), "user\n2\n3\n4\n5\n6\n7\nagent\n");
+        assert_eq!(source.oid("HEAD").await.unwrap(), head, "{beside}");
+        cleanup(&repo.root, &repo.data, &record).await.unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_real_conflict_names_each_file_and_changes_nothing() {
+    let repo = Repo::new().await;
+    for name in ["edited here", "removed here"] {
+        put(&repo.root, name, "old\n");
+    }
+    put(&repo.root, "old.bin", b"\0old");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    for (root, text) in [(&repo.root, "mine\n"), (&path, "theirs\n")] {
+        put(root, "shared", text);
+        put(root, "added", text);
+        put(root, "old.bin", format!("\0{text}"));
+    }
+    put(&repo.root, "edited here", "mine\n");
+    fs::remove_file(path.join("edited here")).unwrap();
+    fs::remove_file(repo.root.join("removed here")).unwrap();
+    put(&path, "removed here", "theirs\n");
+    put(&path, "fine", "no conflict\n");
+    repo.review(&mut record).await;
+    let before = repo.status().await;
+    let expected = json!(["added", "edited here", "old.bin", "removed here", "shared"]);
+    assert_eq!(
+        repo.refusal(repo.publish(&record)).await,
+        (CONFLICT, expected.clone())
+    );
+    assert_eq!(repo.status().await, before);
+    assert!(!repo.root.join("fine").exists());
+
+    let shown = preview(&repo.root, &repo.data, &record).await.unwrap();
+    assert_eq!(shown["conflicts"], expected);
+    assert_eq!(shown["canMerge"], false);
+    let part = |line: u32, current: &str, result: &str| json!([{"line":line,"current":current,"result":result,"truncated":false}]);
+    let file = |name: &str| {
+        let files = shown["files"].as_array().unwrap();
+        files.iter().find(|f| f["path"] == name).unwrap().clone()
+    };
+    assert_eq!(file("shared")["parts"], part(1, "mine", "theirs"));
+    assert_eq!(file("added")["kind"], "added");
+    assert_eq!(file("added")["parts"], part(1, "mine", "theirs"));
+    assert_eq!(file("edited here")["kind"], "deleted_in_result");
+    assert_eq!(file("edited here")["parts"], part(1, "mine", ""));
+    assert_eq!(file("removed here")["kind"], "deleted_here");
+    assert_eq!(file("removed here")["parts"], part(1, "", "theirs"));
+    assert!(file("old.bin")["parts"].is_null());
+
+    // Once the user settles the lines, the same result goes in.
+    for name in ["shared", "added", "old.bin", "edited here", "removed here"] {
+        let _ = fs::remove_file(repo.root.join(name));
+        if name != "edited here" {
+            fs::copy(path.join(name), repo.root.join(name)).unwrap();
+        }
+    }
+    repo.publish(&record).await.unwrap();
+    assert_eq!(repo.read("fine"), "no conflict\n");
+}
+
+#[tokio::test]
+async fn a_new_file_never_replaces_one_the_project_does_not_share() {
+    for occupant in ["ignored", "secret", "folder", "linked folder", "file"] {
+        let repo = Repo::new().await;
+        put(&repo.root, ".gitignore", "ignored\nlocal/\nout\n");
+        commit_all(&repo.root).await;
+        let (mut record, path) = repo.start().await;
+        put(&path, ".gitignore", "local/\n");
+        let added = match occupant {
+            "ignored" => "ignored",
+            "secret" | "file" => "out/new",
+            _ => "out",
+        };
+        put(&path, added, "agent");
+        put(&path, "shared", "agent");
+        repo.review(&mut record).await;
+        let outside = repo.data.join("outside");
+        fs::create_dir(&outside).unwrap();
+        match occupant {
+            "ignored" => put(&repo.root, "ignored", "precious"),
+            "secret" => put(&repo.root, "out/new", "precious"),
+            "folder" => put(&repo.root, "out/inner", "precious"),
+            "file" => put(&repo.root, "out", "precious"),
+            _ => symlink(&outside, repo.root.join("out")).unwrap(),
+        }
+        let refused = repo.refusal(repo.publish(&record)).await;
+        assert_eq!(refused, (CONFLICT, json!([added])), "{occupant}");
+        assert_eq!(repo.read("shared"), "original\n", "{occupant}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        match occupant {
+            "ignored" => assert_eq!(repo.read("ignored"), "precious"),
+            "secret" => assert_eq!(repo.read("out/new"), "precious"),
+            "folder" => assert_eq!(repo.read("out/inner"), "precious"),
+            "file" => assert_eq!(repo.read("out"), "precious"),
+            _ => assert!(repo.root.join("out").is_symlink()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn files_and_folders_can_trade_places_and_change_their_spelling() {
+    let repo = Repo::new().await;
+    put(&repo.root, "one", "file");
+    put(&repo.root, "two/a", "a");
+    put(&repo.root, "Name.txt", "old spelling");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    fs::remove_file(path.join("one")).unwrap();
+    put(&path, "one/inner", "folder now");
+    fs::remove_dir_all(path.join("two")).unwrap();
+    put(&path, "two", "file now");
+    fs::remove_file(path.join("Name.txt")).unwrap();
+    put(&path, "name.txt", "new spelling");
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("one/inner"), "folder now");
+    assert_eq!(repo.read("two"), "file now");
+    assert_eq!(repo.read("name.txt"), "new spelling");
+}
+
+#[tokio::test]
+async fn what_a_result_may_not_carry_stays_in_the_copy_by_name() {
+    let repo = Repo::new().await;
+    let (mut record, path) = repo.start().await;
+    put(&path, "shared", "agent");
+    put(&path, ".env", "TOKEN=1");
+    symlink("shared", path.join("link")).unwrap();
+    let sealed = sealed(&repo.root, &repo.data, &record).await.unwrap();
+    let mut left_out = names(&json!(sealed.left_out))
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    left_out.sort_unstable();
+    assert_eq!(left_out, [".env", "link"]);
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("shared"), "agent");
+    assert!(!repo.root.join(".env").exists() && !repo.root.join("link").exists());
+    let kept = repo.refusal(cleanup(&repo.root, &repo.data, &record)).await;
+    assert_eq!(kept, (UNIQUE, json!([".env", "link"])));
+    assert_eq!(fs::read_to_string(path.join(".env")).unwrap(), "TOKEN=1");
+}
+
+#[tokio::test]
+async fn only_generated_leftovers_go_away_with_a_merged_copy() {
+    let repo = Repo::new().await;
+    put(&repo.root, ".gitignore", "target/\nweb/dist/\nnotes\n");
+    commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    put(&path, "shared", "agent");
+    put(&path, "target/debug/app", "binary");
+    put(&path, "web/dist/app.js", "bundle");
+    put(&path, "notes", "somebody wrote this");
+    repo.deliver(&mut record).await;
+    let kept = repo.refusal(cleanup(&repo.root, &repo.data, &record)).await;
+    assert_eq!(kept, (UNIQUE, json!(["notes"])));
+    fs::remove_file(path.join("notes")).unwrap();
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    assert!(!path.exists() && !admin(&repo, &record).exists());
+}
+
+#[tokio::test]
+async fn a_result_over_the_limit_is_refused_with_the_name_of_the_file() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    for i in 0..5_001 {
+        put(&path, &format!("many/{i:04}"), "");
+    }
+    let (code, files) = repo.refusal(seal(&repo.root, &repo.data, &record)).await;
+    assert_eq!((code, files), (UNSAFE, json!(["many/5000"])));
+    // The user's own files beyond the limit only stay out of the copy.
+    fs::rename(path.join("many"), repo.root.join("many")).unwrap();
+    put(&repo.root, "shared", "unsaved");
+    let (record, path) = repo.start().await;
+    assert_eq!(names(&record["leftOut"]), ["many/4999", "many/5000"]);
+    assert_eq!(fs::read_to_string(path.join("shared")).unwrap(), "unsaved");
+}
+
+#[tokio::test]
+async fn a_repeated_run_takes_over_the_current_code_first() {
+    let repo = Repo::new().await;
+    put(&repo.root, "neighbour", "half fini");
+    let (mut record, path) = repo.start().await;
+    put(&path, "agent", "mine\n");
+    put(&path, "shared", "original\nagent\n");
+    repo.review(&mut record).await;
+    let start = snapshot(&repo.root).await.unwrap();
+    let same = refresh(&repo.root, &repo.data, &record, &start).await;
+    assert_eq!(same.unwrap(), None);
+
+    put(&repo.root, "neighbour", "finished\n");
+    put(&repo.root, "later", "new\n");
+    let start = snapshot(&repo.root).await.unwrap();
+    let mut moved = refresh(&repo.root, &repo.data, &record, &start)
+        .await
+        .unwrap()
+        .unwrap();
+    let text = |name: &str| fs::read_to_string(path.join(name)).unwrap();
+    assert_eq!(text("neighbour"), "finished\n");
+    assert_eq!(text("later"), "new\n");
+    assert_eq!(text("agent"), "mine\n");
+    // The host stopped before it saved the new record: the old one still
+    // delivers exactly the work of the run.
+    assert_eq!(moved["base"], start["base"]);
+    let again = refresh(&repo.root, &repo.data, &record, &start).await;
+    assert_eq!(again.unwrap().unwrap()["base"], start["base"]);
+    // It stopped right after: Git's position follows on its own.
+    resume(&repo.root, &repo.data, &moved).await.unwrap();
+    resume(&repo.root, &repo.data, &moved).await.unwrap();
+    let inside = Git::new(&path);
+    assert_eq!(inside.oid("HEAD").await.unwrap(), start["base"]);
+    assert_eq!(
+        inside.status("all", false).await.unwrap(),
+        " M shared\0?? agent\0"
+    );
+    // The reviewer saw something else than what is in there now.
+    assert_eq!(repo.publish(&moved).await, Err(REVIEW));
+    repo.deliver(&mut moved).await;
+    assert_eq!(repo.read("shared"), "original\nagent\n");
+    assert_eq!(repo.read("neighbour"), "finished\n");
+    cleanup(&repo.root, &repo.data, &moved).await.unwrap();
+}
+
+#[tokio::test]
+async fn new_code_that_contradicts_the_copy_stops_a_repeated_run_untouched() {
+    let repo = Repo::new().await;
+    let (record, path) = repo.start().await;
+    put(&path, "shared", "agent\n");
+    put(&repo.root, "shared", "user\n");
+    put(&repo.root, "other", "new\n");
+    let start = snapshot(&repo.root).await.unwrap();
+    let refused = repo
+        .refusal(refresh(&repo.root, &repo.data, &record, &start))
+        .await;
+    assert_eq!(refused, (CONFLICT, json!(["shared"])));
+    assert_eq!(fs::read_to_string(path.join("shared")).unwrap(), "agent\n");
+    assert!(!path.join("other").exists());
+}
+
+#[tokio::test]
+async fn an_agent_that_commits_inside_its_copy_still_delivers_its_files() {
+    let repo = Repo::new().await;
+    put(&repo.root, "gone", "x");
+    let head = commit_all(&repo.root).await;
+    let (mut record, path) = repo.start().await;
+    let inside = Git::new(&path);
+    put(&path, "shared", "committed\n");
+    put(&path, "new", "committed\n");
+    fs::remove_file(path.join("gone")).unwrap();
+    inside.run(&["switch", "-qc", "topic"]).await.unwrap();
+    commit_all(&path).await;
+    put(&path, "later", "not committed\n");
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("shared"), "committed\n");
+    assert_eq!(repo.read("new"), "committed\n");
+    assert_eq!(repo.read("later"), "not committed\n");
+    assert!(!repo.root.join("gone").exists());
+    assert_eq!(Git::new(&repo.root).oid("HEAD").await.unwrap(), head);
+    cleanup(&repo.root, &repo.data, &record).await.unwrap();
+    assert!(!path.exists());
+    // Any other position in the history belongs to another record.
+    let (record, path) = repo.start().await;
+    let orphan = Git::new(&path)
+        .run(&["commit-tree", "HEAD^{tree}", "-m", "unrelated"])
+        .await
+        .unwrap();
+    Git::new(&path)
+        .run(&["update-ref", "--no-deref", "HEAD", &orphan])
+        .await
+        .unwrap();
+    assert_eq!(resume(&repo.root, &repo.data, &record).await, Err(MISSING));
+}
+
+#[tokio::test]
+async fn commits_are_made_only_when_asked_for_and_only_on_an_unmoved_branch() {
+    for beside in ["elsewhere", "same file", "other branch"] {
+        let repo = Repo::new().await;
+        let (mut record, path) = repo.committing().await;
+        let source = Git::new(&repo.root);
+        put(&path, "shared", "original\nagent\n");
+        let mut head = source.oid("HEAD").await.unwrap();
+        match beside {
+            "elsewhere" => put(&repo.root, "unsaved", "user"),
+            "same file" => put(&repo.root, "shared", "user\noriginal\n"),
+            _ => drop(source.run(&["switch", "-qc", "other"]).await.unwrap()),
+        }
+        let result = repo.deliver(&mut record).await;
+        assert_eq!(result["patched"].is_null(), beside == "elsewhere");
+        if beside == "elsewhere" {
+            head = result["head"].as_str().unwrap().to_owned();
+            assert_eq!(repo.status().await, "?? unsaved\0");
+        }
+        assert_eq!(source.oid("HEAD").await.unwrap(), head, "{beside}");
+        let text = repo.read("shared");
+        let expected = match beside {
+            "same file" => "user\noriginal\nagent\n",
+            _ => "original\nagent\n",
+        };
+        assert_eq!(text, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_file_saved_in_the_last_moment_stops_the_whole_write() {
+    let repo = Repo::new().await;
+    put(&repo.root, "other", "old\n");
+    let head = commit_all(&repo.root).await;
+    let source = Git::new(&repo.root);
+    let now = Capture::take(&repo.root, &head, Owner::User).await.unwrap();
+    let (record, path) = repo.start().await;
+    put(&path, "other", "agent\n");
+    put(&path, "shared", "agent\n");
+    let result = seal(&repo.root, &repo.data, &record).await.unwrap();
+    put(&repo.root, "shared", "saved just now\n");
+    assert!(!now.install(&repo.root, &result).await.unwrap());
+    assert_eq!(repo.read("other"), "old\n");
+    assert_eq!(repo.read("shared"), "saved just now\n");
+    assert_eq!(source.oid("HEAD").await.unwrap(), head);
+}
+
+#[tokio::test]
+async fn a_repository_inside_is_named_and_its_settings_start_nothing() {
+    let repo = Repo::new().await;
+    let source = Git::new(&repo.root);
+    for name in ["linked", "loose"] {
+        let inner = repo.root.join(name);
+        put(&inner, "file", "inner\n");
+        let git = Git::new(&inner);
+        git.run(&["init", "-q"]).await.unwrap();
+        put(&inner, ".gitattributes", "* filter=probe\n");
+        commit_all(&inner).await;
+        let program = format!("touch '{}/ran'; cat", repo.data.display());
+        for key in ["filter.probe.clean", "core.fsmonitor"] {
+            git.run(&["config", key, &program]).await.unwrap();
+        }
+    }
+    let entry = Git::new(&repo.root.join("linked"))
+        .oid("HEAD")
+        .await
+        .unwrap();
+    let entry = format!("160000,{entry},linked");
+    source
+        .run(&["update-index", "--add", "--cacheinfo", &entry])
+        .await
+        .unwrap();
+    source.run(&["commit", "-qm", "inner"]).await.unwrap();
+    put(&repo.root, "linked/file", "changed\n");
+    put(&repo.root, "loose/file", "changed\n");
+    let (mut record, path) = repo.start().await;
+    let mut left_out = names(&record["leftOut"]);
+    left_out.sort_unstable();
+    assert_eq!(left_out, ["linked", "loose/"]);
+    assert_eq!(record["leftOut"][0]["reason"], "repository");
+    put(&path, "shared", "agent\n");
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("loose/file"), "changed\n");
+    assert!(!repo.data.join("ran").exists());
+}
+
+#[tokio::test]
+async fn settings_that_start_programs_and_an_unfinished_merge_refuse_a_copy() {
+    let repo = Repo::new().await;
+    let source = Git::new(&repo.root);
+    source
+        .run(&["config", "filter.example.clean", "touch ran"])
+        .await
+        .unwrap();
+    let Err((code, details)) = refusal::scope(snapshot(&repo.root)).await else {
+        panic!("not refused");
+    };
+    assert_eq!(code, UNSAFE);
+    assert_eq!(details, [("setting", json!("filter.example.clean"))]);
+    source
+        .run(&["config", "--unset", "filter.example.clean"])
+        .await
+        .unwrap();
+    put(&repo.root, ".git/MERGE_HEAD", "");
+    assert_eq!(snapshot(&repo.root).await, Err(DIRTY));
+    fs::remove_file(repo.root.join(".git/MERGE_HEAD")).unwrap();
+    // Another Git command finishes within a moment.
+    let lock = repo.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        fs::remove_file(&lock).unwrap();
+    };
+    let (start, ()) = tokio::join!(snapshot(&repo.root), release);
+    start.unwrap();
+}
+
+#[tokio::test]
+async fn line_endings_of_the_checkout_survive_the_way_back() {
+    for autocrlf in [false, true] {
+        let repo = Repo::new().await;
+        let source = Git::new(&repo.root);
+        if autocrlf {
+            source
+                .run(&["config", "core.autocrlf", "true"])
+                .await
+                .unwrap();
+            source
+                .run(&["config", "core.safecrlf", "true"])
+                .await
+                .unwrap();
+        } else {
+            put(&repo.root, ".git/info/attributes", "*.txt text eol=crlf\n");
+        }
+        put(&repo.root, "new.txt", "user\r\n");
+        put(&repo.root, "untouched.txt", "a\r\nb\r\n");
+        let (mut record, path) = repo.start().await;
+        assert_eq!(fs::read(path.join("new.txt")).unwrap(), b"user\r\n");
+        put(&path, "new.txt", "user\r\nagent\r\n");
+        repo.deliver(&mut record).await;
+        assert_eq!(repo.read("new.txt"), "user\r\nagent\r\n");
+        assert_eq!(repo.read("untouched.txt"), "a\r\nb\r\n");
+    }
+}

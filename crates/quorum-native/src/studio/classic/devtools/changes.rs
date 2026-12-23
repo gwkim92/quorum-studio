@@ -128,7 +128,10 @@ pub(super) fn selection<'a>(
         }
     };
     refuse("COMMIT_UNSAFE", &|entry| {
-        matches!(entry.reason, Some(Reason::Special | Reason::Foreign))
+        matches!(
+            entry.reason,
+            Some(Reason::Special | Reason::Repository | Reason::Foreign)
+        )
     })?;
     if body["confirmSecret"] != true {
         refuse("COMMIT_SECRET", &|entry| {

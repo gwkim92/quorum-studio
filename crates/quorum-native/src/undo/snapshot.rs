@@ -241,9 +241,13 @@ fn read_all(
     let mut skipped = BTreeMap::new();
     for (name, reason) in paths {
         let reason = match reason {
-            Some(kind @ (Reason::Secret | Reason::Packages | Reason::System | Reason::Foreign)) => {
-                kind
-            }
+            Some(
+                kind @ (Reason::Secret
+                | Reason::Packages
+                | Reason::System
+                | Reason::Repository
+                | Reason::Foreign),
+            ) => kind,
             _ if files.len() >= MAX_FILES || remaining == 0 => Reason::Limit,
             _ => match image_at(project, &name, remaining as u64) {
                 Ok(image) => {

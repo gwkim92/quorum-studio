@@ -104,6 +104,46 @@ pub(crate) fn text(code: &str) -> Option<(u16, &'static str)> {
             409,
             "병합 충돌이 남아 있는 파일이 있습니다. 충돌을 해결한 뒤 커밋하세요.",
         ),
+        "WORKTREE_CONFLICT" => (
+            409,
+            "그사이 프로젝트에서도 같은 부분이 바뀌어 반영하지 않았습니다. 겹친 내용을 확인한 뒤 다시 반영하세요.",
+        ),
+        "WORKTREE_CHANGED" => (
+            409,
+            "반영하는 동안 프로젝트 파일이 계속 바뀌었습니다. 잠시 후 다시 반영하세요.",
+        ),
+        "WORKTREE_REVIEW_CHANGED" => (
+            409,
+            "검토가 끝난 뒤 작업 사본의 파일이 바뀌었습니다. 다시 검토한 뒤 반영하세요.",
+        ),
+        "WORKTREE_DIRTY" => (
+            409,
+            "Git 병합이나 리베이스가 끝나지 않았습니다. 마치거나 취소한 뒤 다시 시도하세요.",
+        ),
+        "WORKTREE_UNSAFE" => (
+            409,
+            "작업 사본에서 다룰 수 없는 파일이나 Git 설정이 있습니다.",
+        ),
+        "WORKTREE_UNAVAILABLE" => (
+            409,
+            "Git 작업 사본을 만들 수 없습니다. 프로젝트가 Git 저장소이고 커밋이 하나 이상 있는지 확인하세요.",
+        ),
+        "WORKTREE_FAILED" => (
+            409,
+            "Git 작업을 마치지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하세요.",
+        ),
+        "WORKTREE_MISSING" => (
+            409,
+            "작업 사본을 찾을 수 없습니다. 폴더를 옮기거나 지웠는지 확인하세요.",
+        ),
+        "WORKTREE_UNIQUE" => (
+            409,
+            "작업 사본에만 있는 파일이 있어 지우지 않았습니다. 필요한 파일을 옮긴 뒤 다시 시도하세요.",
+        ),
+        "WORKTREE_OVERLAP" => (
+            409,
+            "저장하지 않은 변경이 합치려는 파일과 겹칩니다. 커밋하거나 되돌린 뒤 다시 시도하세요.",
+        ),
         "PROJECT_MISSING" => (409, "이 호스트에 등록된 프로젝트를 선택하세요."),
         "PROJECT_OVERLAP" => (
             409,
@@ -144,13 +184,33 @@ pub(crate) fn text(code: &str) -> Option<(u16, &'static str)> {
 /// The sentence for the user, with the names it is about.
 pub(crate) fn sentence(text: &str, details: &Details) -> String {
     let find = |key: &str| details.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
-    let paths = find("paths").and_then(Value::as_array);
-    match paths
-        .map(|rows| names(rows))
-        .filter(|names| !names.is_empty())
-    {
-        Some(names) => format!("{text} 해당 파일: {names}"),
-        None => text.to_owned(),
+    let paths = find("paths").and_then(Value::as_array).map(|r| names(r));
+    let setting = find("setting").and_then(Value::as_str);
+    if let Some(names) = paths.filter(|names| !names.is_empty()) {
+        format!("{text} 해당 파일: {names}")
+    } else if let Some(name) = setting {
+        format!("{text} 해당 설정: {name}")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The details of a refusal as they are kept with a stored run.
+pub(crate) fn record(code: &str, details: Details) -> Value {
+    let mut row = json!({"code":code});
+    for (key, value) in details {
+        row[key] = value;
+    }
+    row
+}
+
+/// The sentence of a stored refusal, as long as it still is the reason.
+pub(crate) fn recorded(text: &str, code: &str, row: &Value) -> String {
+    let noted = ["paths", "setting"].map(|key| (key, row[key].clone()));
+    if row["code"] == code {
+        sentence(text, &noted.into())
+    } else {
+        text.to_owned()
     }
 }
 
@@ -198,5 +258,11 @@ mod tests {
             "확인하세요. 해당 파일: 0.js, 1.js, 2.js 외 2개"
         );
         assert_eq!(sentence("그대로", &Vec::new()), "그대로");
+        let row = record("CODE", vec![("setting", json!("filter.example.clean"))]);
+        assert_eq!(
+            recorded("확인하세요.", "CODE", &row),
+            "확인하세요. 해당 설정: filter.example.clean"
+        );
+        assert_eq!(recorded("확인하세요.", "OTHER", &row), "확인하세요.");
     }
 }

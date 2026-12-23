@@ -112,8 +112,7 @@ pub(crate) fn carry_over(dir: &Path, from: &Path, to: &Path) -> Result<()> {
         }
         fs::rename(&store.from, &store.to).map_err(|_| "DATA_DIR")?;
     }
-    let records = store.to.clone();
-    let file = records.join(RECORDS);
+    let file = store.to.join(RECORDS);
     let mut data = crate::load(&file)?;
     if data["nativeProject"].as_str() == from.to_str() {
         let project = Move {
@@ -123,9 +122,6 @@ pub(crate) fn carry_over(dir: &Path, from: &Path, to: &Path) -> Result<()> {
         rewrite(&mut data, project, store)?;
         quorum_files::write(&file, &crate::encode(&data, false)?)?;
     }
-    // Without these notes, reviewed but uncommitted results only count as
-    // changes of the user from now on.
-    let _ = crate::isolation::move_approved(&records, from, to);
     Ok(())
 }
 

@@ -120,8 +120,7 @@ impl Attempt<'_> {
             } else {
                 prompt.push_str("\n현재 격리된 Git 작업 사본을 읽기 전용으로 검토하세요. 프로젝트와 연결된 저장소의 파일을 수정하지 마세요.");
             }
-            if let Some(notice) = excluded_approved(&run["worktree"]) {
-                prompt.push('\n');
+            if let Some(notice) = copies::guidance(&run["worktree"]) {
                 prompt.push_str(&notice);
             }
             if step["dependencyNotice"].is_string() {

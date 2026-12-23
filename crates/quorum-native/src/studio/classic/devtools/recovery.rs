@@ -1,7 +1,10 @@
 //! The private copies of a run. Paths in imported records are untrusted: only
 //! a copy that native execution created is eligible for a project write.
 use super::{Call, Result, Value, field, json, room, rows, save};
-use crate::{isolation, studio::classic::workflow};
+use crate::{
+    isolation,
+    studio::{classic::workflow, dispatch::copies},
+};
 use std::path::{Path, PathBuf};
 
 fn current(c: &Call<'_>) -> Result<Value> {
@@ -63,7 +66,7 @@ pub(super) async fn private_copy(
     };
     let data = store.parent().ok_or("INVALID_STORE")?;
     let path = isolation::resume(project, data, record).await?;
-    let base = record["base"].as_str().ok_or("WORKTREE_CHANGED")?;
+    let base = record["base"].as_str().ok_or("WORKTREE_MISSING")?;
     Ok(Some((path, base.to_owned())))
 }
 
@@ -106,7 +109,7 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
     isolation::resume(project, data, record).await?;
     let reviewed = reviewed_tree(&run);
     let merged = run["merge"]["head"].is_string();
-    let branch = record["branch"].as_str().ok_or("WORKTREE_CHANGED")?;
+    let branch = record["branch"].as_str().unwrap_or("프로젝트");
     let id = field(record, "id", 64)?;
     let label = format!("detached {id}");
     if c.method == "GET" {
@@ -136,21 +139,17 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
         .ok_or("INVALID_INPUT")?;
     let mut out = json!({"branch":label,"into":branch});
     if !remove {
-        let result = isolation::merge(project, data, record).await?;
-        out["aheadCount"] = json!(usize::from(result["changed"] == true));
-        out["head"] = result["head"].clone();
-        let text = format!("작업 사본 {id}을 {branch}에 반영했습니다.");
-        // Persist the merge before considering removal, exactly as the runner does.
-        out = save(c, out, Some(&text), |r| {
-            if r["nativeRun"]["id"] != run["id"] {
-                return Err("STALE_RUN");
-            }
-            r["nativeRun"]["merge"] = result;
+        let result = copies::publish(&c.entry.app, c.room, project, data, &run, |r| {
             r["nativeRun"]["status"] = json!("done");
             r["nativeRun"]["stage"] = json!("done");
             r["nativeRun"]["error"] = Value::Null;
             workflow::sync(r)
-        })?;
+        })
+        .await?;
+        out["aheadCount"] = json!(usize::from(result["changed"] == true));
+        out["head"] = result["head"].clone();
+        let text = format!("작업 사본 {id}을 {branch}에 반영했습니다.");
+        out = save(c, out, Some(&text), |_| Ok(()))?;
         out["cleaned"] = json!(false);
         if !cleanup {
             return Ok(out);

@@ -1,0 +1,249 @@
+//! The files of one working copy as a Git tree. Neither the files nor the
+//! real index are touched. The shared file rule decides what comes along, and
+//! everything that stays out keeps its name and the reason.
+use super::*;
+use crate::{
+    file_rule::{self, Reason},
+    refusal,
+};
+
+const MAX_FILES: usize = 5_000;
+const MAX_FILE: u64 = 32 * 1024 * 1024;
+const MAX_TOTAL: u64 = 256 * 1024 * 1024;
+
+/// Decides what happens beyond the limits. New files of the user stay out of
+/// a copy, while the result of a run is taken completely or not at all.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Owner {
+    User,
+    Run,
+}
+
+pub(super) struct Capture {
+    pub(super) tree: String,
+    /// How many files differ from the commit it was compared with.
+    pub(super) changed: usize,
+    left_out: Vec<(String, Reason)>,
+    folder: tempfile::TempDir,
+}
+
+struct Entry {
+    name: String,
+    tracked: bool,
+}
+
+impl Capture {
+    pub(super) async fn take(path: &Path, base: &str, owner: Owner) -> Result<Self> {
+        let folder = tempfile::tempdir().map_err(|e| {
+            eprintln!("quorum-native isolation: tempdir failed: {e}");
+            FAILED
+        })?;
+        let mut taken = Self {
+            tree: String::new(),
+            changed: 0,
+            left_out: Vec::new(),
+            folder,
+        };
+        let index = taken.index();
+        let git = Git {
+            cwd: path,
+            index: Some(&index),
+        };
+        let nested = seed_index(git, &index, base).await?;
+        let entries = differing(git).await?;
+        taken.changed = entries.len();
+        let entries = taken.select(path, entries, owner)?;
+        if owner == Owner::User {
+            taken.name_nested(nested);
+        }
+        taken.stage(git, &entries).await?;
+        taken.tree = git.run(&["write-tree"]).await?;
+        object(&taken.tree)?;
+        plain_files(git, base, &taken.tree).await?;
+        Ok(taken)
+    }
+
+    fn index(&self) -> PathBuf {
+        self.folder.path().join("index")
+    }
+
+    fn select(&mut self, root: &Path, mut entries: Vec<Entry>, owner: Owner) -> Result<Vec<Entry>> {
+        // A limit must never cost a change to a file the project already has.
+        entries.sort_by_key(|entry| !entry.tracked);
+        let (mut taken, mut total) = (Vec::new(), 0);
+        for entry in entries {
+            let size = match examine(root, &entry) {
+                Ok(size) if taken.len() < MAX_FILES && total + size <= MAX_TOTAL => size,
+                Ok(_) | Err(Reason::Limit) if owner == Owner::Run || entry.tracked => {
+                    let row = Reason::Limit.row(&entry.name);
+                    return Err(refusal::files(UNSAFE, vec![row]));
+                }
+                other => {
+                    let reason = other.err().unwrap_or(Reason::Limit);
+                    self.left_out.push((entry.name, reason));
+                    continue;
+                }
+            };
+            total += size;
+            taken.push(entry);
+        }
+        Ok(taken)
+    }
+
+    /// A copy never contains the files of a repository inside the project.
+    fn name_nested(&mut self, nested: Vec<String>) {
+        for name in nested {
+            if !self.left_out.iter().any(|(known, _)| *known == name) {
+                self.left_out.push((name, Reason::Repository));
+            }
+        }
+    }
+
+    async fn stage(&self, git: Git<'_>, entries: &[Entry]) -> Result<()> {
+        // An explicit add -A can fail on a tracked file whose folder is
+        // ignored by now, so known and new files are added separately.
+        for (flag, tracked) in [("-u", true), ("-A", false)] {
+            let names: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.tracked == tracked)
+                .map(|entry| entry.name.as_str())
+                .collect();
+            if names.is_empty() {
+                continue;
+            }
+            let list = self.folder.path().join("names");
+            fs::write(&list, names.join("\0")).map_err(|_| FAILED)?;
+            let list = format!("--pathspec-from-file={}", list.to_str().ok_or(FAILED)?);
+            git.run(&[
+                "-c",
+                "core.safecrlf=false",
+                "add",
+                flag,
+                &list,
+                "--pathspec-file-nul",
+            ])
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Turn the captured files into `tree`. Git compares every file with what
+    /// was captured before it writes the first one. False means that somebody
+    /// changed one in the meantime.
+    pub(super) async fn install(&self, path: &Path, tree: &str) -> Result<bool> {
+        if tree == self.tree {
+            return Ok(true);
+        }
+        let index = self.index();
+        let git = Git {
+            cwd: path,
+            index: Some(&index),
+        };
+        // Fails for files that stayed out of the capture. They stay as they are.
+        git.exec(&["update-index", "-q", "--refresh"], None).await?;
+        let (status, _) = git
+            .exec(&["read-tree", "-m", "-u", &self.tree, object(tree)?], None)
+            .await?;
+        Ok(status == 0)
+    }
+
+    pub(super) fn left_out(&self) -> Vec<Value> {
+        self.left_out
+            .iter()
+            .map(|(name, reason)| reason.row(name))
+            .collect()
+    }
+}
+
+// Starting from the checkout's own index keeps Git's stat cache, so that large
+// repositories do not hash every tracked file again. An index whose flags
+// could hide local changes is not used. Returns the nested repositories that
+// the commit refers to.
+async fn seed_index(git: Git<'_>, index: &Path, base: &str) -> Result<Vec<String>> {
+    let nested = |listed: &str| {
+        listed
+            .split_terminator('\0')
+            .filter(|row| row.starts_with("H 160000 "))
+            .filter_map(|row| Some(row.split_once('\t')?.1.to_owned()))
+            .collect()
+    };
+    let list = ["ls-files", "-v", "--stage", "-z"];
+    let own = Git::new(git.cwd)
+        .run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])
+        .await?;
+    let own = Path::new(&own);
+    if own.symlink_metadata().is_ok_and(|meta| meta.is_file()) && fs::copy(own, index).is_ok() {
+        if git.run(&["read-tree", "--reset", base]).await.is_ok()
+            && let Ok(listed) = git.run(&list).await
+            && listed
+                .split_terminator('\0')
+                .all(|row| row.starts_with("H "))
+        {
+            return Ok(nested(&listed));
+        }
+        let _ = fs::remove_file(index);
+    }
+    git.run(&["read-tree", base]).await?;
+    Ok(nested(&git.run(&list).await?))
+}
+
+async fn differing(git: Git<'_>) -> Result<Vec<Entry>> {
+    let listed = match git.status("all", false).await {
+        // More new files than fit into one listing. Name their folders.
+        Err(UNSAFE) => git.status("normal", false).await?,
+        listed => listed?,
+    };
+    let mut entries = Vec::new();
+    for row in listed.split_terminator('\0') {
+        let (state, name) = (row.get(..3), row.get(3..).ok_or(UNSAFE)?);
+        // The first letter compares with commits an agent made on its own.
+        if state.is_some_and(|state| !state[1..].starts_with(' ')) {
+            entries.push(Entry {
+                name: name.to_owned(),
+                tracked: state != Some("?? "),
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// The size of a file that comes along, or why it stays where it is.
+fn examine(root: &Path, entry: &Entry) -> std::result::Result<u64, Reason> {
+    let name = entry.name.trim_end_matches('/');
+    if let Some(reason @ (Reason::Secret | Reason::Packages | Reason::System | Reason::Foreign)) =
+        file_rule::reason(name, entry.tracked)
+    {
+        return Err(reason);
+    }
+    let path = root.join(name);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {
+            if path.join(".git").symlink_metadata().is_ok() {
+                Err(Reason::Repository)
+            } else if entry.tracked {
+                // The file made way for a folder of the same name.
+                Ok(0)
+            } else {
+                Err(Reason::Limit)
+            }
+        }
+        Ok(meta) if !meta.is_file() || meta.nlink() != 1 => Err(Reason::Special),
+        Ok(meta) if meta.len() > MAX_FILE => Err(Reason::Large),
+        Ok(meta) => Ok(meta.len()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+        Err(_) => Err(Reason::Special),
+    }
+}
+
+// A file can turn into a link between the look at it and its capture.
+async fn plain_files(git: Git<'_>, base: &str, tree: &str) -> Result<()> {
+    for change in delta(git, base, tree).await? {
+        if !matches!(change.mode.as_str(), "100644" | "100755" | "000000") {
+            return Err(refusal::files(
+                UNSAFE,
+                vec![Reason::Special.row(&change.path)],
+            ));
+        }
+    }
+    Ok(())
+}

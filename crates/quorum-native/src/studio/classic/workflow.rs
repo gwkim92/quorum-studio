@@ -1460,8 +1460,10 @@ fn admit_turn(
         && n["selectedWorktree"].is_null()
         && !s.remote_room(room)
         && local_write(room, n, &s.project)
+        && n["isolated"] != true
     {
         n["isolated"] = json!(true);
+        n["automaticCopy"] = json!(true);
     }
     bind_settings(room, n, &s.project, s.remote_room(room), mcp.is_some())?;
     bind_browser_verification(n, body)?;
@@ -2319,10 +2321,6 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "plan",
             "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
         ),
-        "WORKTREE_APPROVED_CHANGED" => (
-            "conflict",
-            "검토한 새 파일과 원본 상태가 달라 반영을 멈췄습니다. 원본과 작업 사본의 변경을 확인하세요.",
-        ),
         "VERIFY_FAILED" => (
             "unknown",
             "자동 검증에 실패했습니다. 실행 기록에서 검사 결과와 종료 코드를 확인하세요.",
@@ -2343,7 +2341,10 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "unknown",
             "현재 커밋에 실패한 CI 실행이 없어 변경하지 않았습니다.",
         ),
-        _ => ("unknown", "작업을 마치지 못했습니다."),
+        _ => crate::refusal::text(error).map_or(
+            ("unknown", "작업을 마치지 못했습니다."),
+            |(_, text)| ("conflict", text),
+        ),
     }
 }
 
@@ -2498,6 +2499,7 @@ pub(crate) fn sync(r: &mut Value) -> Result<()> {
                 .or(n["error"].as_str())
                 .unwrap_or("STEP_FAILED");
             let (kind, hint) = failures::details(error, st);
+            let hint = crate::refusal::recorded(hint, error, &n["refused"]);
             let mut row = message(author, &format!("{hint} ({error})"));
             row["error"] = json!(kind != "stopped");
             row["interrupted"] = json!(kind == "stopped");

@@ -1395,6 +1395,7 @@ pub(crate) fn commit_decision(
         }
         if n["isolateOnWrite"] == true || s.active.keys().any(|other| other != id) {
             n["isolated"] = json!(true);
+            n["automaticCopy"] = json!(n["isolateOnWrite"] != true);
         }
         bind_settings(room, &mut n, &s.project, false, false)?;
         if n["demo"] != true {

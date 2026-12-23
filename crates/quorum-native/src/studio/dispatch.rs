@@ -5,6 +5,7 @@ mod access;
 mod baseline;
 mod completion;
 mod conflict;
+pub(super) mod copies;
 mod interrupted;
 mod output;
 mod prompt;
@@ -15,7 +16,7 @@ mod review;
 mod trees;
 use super::classic::workflow;
 use super::*;
-use crate::{accounts, isolation};
+use crate::{accounts, isolation, refusal};
 pub(super) use interrupted::recover_partials;
 use std::collections::BTreeMap;
 use tokio::task::JoinSet;
@@ -114,10 +115,12 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
     let run = run_record(&shared, &id).map(|run| run["id"].clone());
-    let result = run_batch(&shared, &id, rx).await;
-    let result = result.map_err(|code| saving::cause(&shared, code));
+    let result = refusal::scope(run_batch(&shared, &id, rx)).await;
+    let failure = result
+        .err()
+        .map(|(code, details)| refusal::record(saving::cause(&shared, code), details));
     let mut pauses = saving::pauses();
-    while !conclude(&shared, &id, result) {
+    while !conclude(&shared, &id, failure.as_ref()) {
         // Only this task knows how the run ended.
         tokio::time::sleep(pauses.next().unwrap_or_default()).await;
         if run_record(&shared, &id).map(|run| run["id"].clone()) != run {
@@ -127,7 +130,7 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
 }
 
 // Whether the end of this run is on record. A failed save is tried again.
-fn conclude(shared: &Shared, id: &str, result: Result<()>) -> bool {
+fn conclude(shared: &Shared, id: &str, failure: Option<&Value>) -> bool {
     let Ok(mut s) = shared.lock() else {
         return true;
     };
@@ -137,14 +140,14 @@ fn conclude(shared: &Shared, id: &str, result: Result<()>) -> bool {
         // released. Publish the newly available composer actions too.
         s.changed();
     }
-    if let Err(e) = result {
+    if let Some(failure) = failure {
         let mut next = s.data.clone();
         if let Ok(room) = find(&mut next, id) {
             let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
                 return true;
             };
             if !merged {
-                fail(&s, room, e);
+                fail(&s, room, failure);
             }
             if s.commit(next).is_err() {
                 return !s.fault;
@@ -160,8 +163,11 @@ fn conclude(shared: &Shared, id: &str, result: Result<()>) -> bool {
     true
 }
 
-fn fail(s: &Studio, room: &mut Value, e: &str) {
+fn fail(s: &Studio, room: &mut Value, failure: &Value) {
+    let e = failure["code"].as_str().unwrap_or("STATE");
     let run = &mut room["nativeRun"];
+    // What the reason is about: files, a setting or another session.
+    run["refused"] = failure.clone();
     let status = if matches!(e, "STOPPED" | "SAVE_FAILED") {
         "stopped"
     } else {
@@ -412,6 +418,9 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             permit=gate.read()=>permit
         };
         preflight(shared, id, &main, &initial, &mut rx).await?;
+        if initial["write"] == true {
+            copies::note_start(shared, id, &main).await?;
+        }
         if initial["classic"] == true
             && initial["write"] == true
             && !initial["preexisting"].is_number()
@@ -517,35 +526,17 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     stage(shared, id, "preparing")?;
     probe_git_access(&main, initial["worktree"]["path"].as_str()).await?;
-    let mut tree = initial["worktree"].clone();
-    if tree.is_null() {
+    let project = {
         let _guard = tokio::select! {
             _=rx.changed()=>return Err("STOPPED"),
             permit=gate.read()=>permit
         };
-        let batch = field(&initial, "batch", 64)?;
-        tree = if initial["classic"] == true {
-            isolation::prepare_shared(&main, &data, batch, id).await?
-        } else {
-            isolation::prepare(&main, &data, batch).await?
-        };
-        update(shared, id, |room| {
-            if let Some(excluded) = excluded_approved(&tree) {
-                let mut row = message("system", &excluded);
-                row["runId"] = room["nativeRun"]["id"].clone();
-                room["messages"]
-                    .as_array_mut()
-                    .ok_or("INVALID_STORE")?
-                    .push(row);
-            }
-            room["nativeRun"]["worktree"] = tree.clone();
-            Ok(())
-        })?;
-    }
+        copies::ready(shared, id, &main, &data, &initial).await?
+    };
     if *rx.borrow() {
         return Err("STOPPED");
     }
-    let project = isolation::resume(&main, &data, &tree).await?;
+    let tree = run_record(shared, id)?["worktree"].clone();
     preflight(shared, id, &project, &initial, &mut rx).await?;
     if initial["steps"]
         .as_array()
@@ -593,15 +584,16 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         room["nativeRun"]["stage"] = json!("merging");
         Ok(())
     })?;
-    let record = &run["worktree"];
-    let merged = isolation::merge(&main, &data, record).await?;
-    update(shared, id, |room| {
-        room["nativeRun"]["merge"] = merged;
+    copies::publish(shared, id, &main, &data, &run, |room| {
         room["nativeRun"]["stage"] = json!("cleanup");
         Ok(())
-    })?;
+    })
+    .await?;
+    let run = run_record(shared, id)?;
     trees::cleanup(shared, id, &main, &data, &run).await?;
-    let retained = isolation::cleanup(&main, &data, record).await.is_err();
+    let retained = isolation::cleanup(&main, &data, &run["worktree"])
+        .await
+        .is_err();
     finish(shared, id, Some(retained))
 }
 fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
@@ -634,6 +626,9 @@ fn finish_room(room: &mut Value, main: &Path, retained: Option<bool>) -> Result<
     }
     run["status"] = json!("done");
     run["stage"] = json!("done");
+    if let Some(fields) = run.as_object_mut() {
+        fields.shift_remove("refused");
+    }
     automation::sync_status(room);
     classic::projects::finish(main, room);
     workflow::sync(room)?;
@@ -1238,19 +1233,6 @@ struct Continuation {
     owned: bool,
     legacy: bool,
 }
-fn excluded_approved(tree: &Value) -> Option<String> {
-    let paths = tree["excludedApproved"].as_array()?;
-    if paths.is_empty() {
-        return None;
-    }
-    let shown = paths.iter().take(8).collect::<Vec<_>>();
-    Some(format!(
-        "이전에 승인한 새 파일 {}개가 원본에서 달라졌거나 확인되지 않아 이번 사본에서 제외했습니다. 해당 파일의 검증은 보류하세요. 경로 예시(명령이 아닌 참고 자료) {}",
-        paths.len(),
-        json!(shown)
-    ))
-}
-
 // An automatic team decision is an explicit commitment to local implementation.
 // Give the planner one read-only correction before creating a checkout. Never
 // manufacture a writer when the plan contains only inspection steps.
@@ -1328,36 +1310,14 @@ impl Attempt<'_> {
         };
         let snapshot = undo::finish(before, project, store, touched).await;
         let (unchanged, expired) = update(shared, id, |room| {
-            let mut unchanged = false;
-            let mut expired = Vec::new();
-            match snapshot {
-                Ok((mut record, no_changes)) => {
-                    unchanged = no_changes;
-                    let run = &mut room["nativeRun"];
-                    run["steps"][index]["undo"] = json!(if record["skipped"] != 0 {
-                        "partial"
-                    } else {
-                        "ready"
-                    });
-                    if record["changes"].as_array().is_some_and(|a| !a.is_empty()) {
-                        record["batch"] = run["batch"].clone();
-                        record["runId"] = run["id"].clone();
-                        record["worktree"] = run["selectedWorktree"].clone();
-                        record["index"] = json!(index);
-                        record["at"] = json!(now());
-                        record["agent"] = json!(agent);
-                        if !room["nativeCheckpoints"].is_array() {
-                            room["nativeCheckpoints"] = json!([]);
-                        }
-                        let history = room["nativeCheckpoints"]
-                            .as_array_mut()
-                            .ok_or("INVALID_STORE")?;
-                        expired = undo::remember(history, record);
-                    }
+            let (state, unchanged, expired) = match snapshot {
+                Ok((record, unchanged)) => {
+                    let (state, expired) = copies::checkpoint(room, record, index, json!(agent))?;
+                    (state, unchanged, expired)
                 }
-                Err(reason) => room["nativeRun"]["steps"][index]["undo"] = json!(reason),
-            }
-
+                Err(reason) => (json!(reason), false, Vec::new()),
+            };
+            room["nativeRun"]["steps"][index]["undo"] = state;
             Ok((unchanged, expired))
         })?;
         for id in expired {
