@@ -100,3 +100,9 @@ test('좁은 창에서도 입력란과 보내기 단추가 창 밖으로 나가�
   assert.equal(columns('#mail-compose'), 'minmax(0, 1fr)');
   assert.equal(columns('.create-participant-row'), 'minmax(112px, auto) minmax(0, 1fr)');
 });
+
+test("입력창 아래 줄은 비었을 때만 접히고, '실행 환경'은 세션마다 같은 자리에 있다", () => {
+  const folded = rules.filter(rule => /composer-meta/.test(rule.selector) && /padding: 0;/.test(rule.body));
+  assert.equal(folded.length, 1);
+  assert.match(folded[0].selector, /:not\(:has\(#open-preflight:not\(\[hidden\]\)/);
+});
