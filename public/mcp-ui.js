@@ -51,6 +51,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   let editingArgs = null;
   let refreshRevision = 0;
   let servers = [];
+  let listed = false; // 목록을 한 번도 받지 못했으면 등록한 것이 있는지 모릅니다.
   let presets = [];
   let discovered = [];
   let editingName = '';
@@ -257,8 +258,10 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     const empty = $('mcp-server-empty');
     const count = $('mcp-server-count');
     if (!list) return;
-    if (count) statusText(count, String(servers.length));
-    if (empty) empty.hidden = servers.length > 0;
+    if (count) {
+      count.hidden = !listed;
+      statusText(count, String(servers.length));
+    }
     const rows = [];
     const room = getRoom?.();
     const approved = roomChoice?.status === 'approved';
@@ -285,7 +288,6 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
         row.append(meta, choose);
         rows.push(row);
       }
-      if (empty) empty.hidden = servers.length + rows.length > 0;
     }
     for (const server of servers) {
       const li = node('li', 'storage-backup-item mcp-server-item');
@@ -344,6 +346,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
       li.append(meta, actions);
       rows.push(li);
     }
+    if (empty) empty.hidden = !listed || rows.length > 0;
     list.replaceChildren(...rows);
   }
 
@@ -450,6 +453,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
 
   function applyState(res) {
     checks.clear();
+    listed = true;
     servers = Array.isArray(res?.servers) ? res.servers : [];
     if (Array.isArray(res?.presets)) presets = res.presets;
     updateBadge(res?.enabledCount);

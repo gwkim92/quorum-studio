@@ -5953,6 +5953,7 @@ const chooseProject = window.quorumNativeClassic && !studioPage && navigator.pla
 sidebarUi = createSidebarController({
   $, node, button, openModal, t, pathBase, relativeAge, agentIds, collapsedProjects, saveCollapsedProjects, projectKeyForRoom,
   chooseProject,
+  remote: studioPage,
   newRequest: () => savedDraft('new'),
   isReadOnlyProject,
   getRooms: () => rooms,

@@ -1,4 +1,4 @@
-// MCP를 추가할 때 어디를 고쳐야 하는지 저장하기 전에 그 칸에서 알려 주는지 확인한다.
+// 설정의 연결(MCP), 결제일, 원격 기기: 고칠 칸을 저장하기 전에 알리고, 모르는 것을 없다고 하지 않으며, 누르지 않은 것을 Mac에 묻지 않는지 확인한다.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -38,9 +38,10 @@ function form(t, answer = () => ({ servers: [] })) {
   stdio.append(...inputs(['mcp-command', 'mcp-args', 'mcp-env']), doc.element('p', { className: 'field-hint' }));
   box.append(...inputs(['mcp-name', 'mcp-transport', 'mcp-url', 'mcp-headers']), stdio);
   pane.append(doc.element('h3', { id: 'mcp-dialog-title' }), doc.element('p'), doc.element('span', { id: 'mcp-sidebar-badge' }), doc.element('p', { id: 'mcp-status' }), doc.element('p', { id: 'mcp-error' }),
-    doc.element('section', { id: 'mcp-discover-section', hidden: true }), doc.element('button', { id: 'mcp-save-btn' }), box);
+    doc.element('section', { id: 'mcp-discover-section', hidden: true }), doc.element('button', { id: 'mcp-save-btn' }), box,
+    doc.element('ul', { id: 'mcp-server-list' }), doc.element('p', { id: 'mcp-server-empty' }), doc.element('span', { id: 'mcp-server-count' }));
   doc.body.append(dialog);
-  createMcpController({
+  const mcp = createMcpController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal() {}, togglePanel() {}, getRoom: () => null,
     statusText: (item, text) => { item.textContent = text; },
     async api(path, body) { calls.push([path, body]); return answer(); },
@@ -50,7 +51,7 @@ function form(t, answer = () => ({ servers: [] })) {
     box.dispatch('submit');
     await tick();
   };
-  return { save, asked, calls, $: doc.getElementById };
+  return { save, asked, calls, mcp, dialog: pane, $: doc.getElementById };
 }
 
 test('저장할 수 없는 값이면 확인 창을 띄우지 않고 그 칸에 이유를 붙이며, 고치면 이유가 사라진다', async t => {
@@ -71,6 +72,20 @@ test('서버가 코드만 보내며 거절해도 무엇을 확인할지 말로 �
   await page.save({ 'mcp-command': '/bin/sh' });
   assert.match(page.$('mcp-error').textContent, /등록할 수 없습니다\..*셸/u);
   assert.doesNotMatch(page.$('mcp-error').textContent, /CUSTOM_/);
+});
+
+test('목록을 읽지 못했으면 등록한 MCP가 없다고 말하지 않는다', async t => {
+  let answer = () => { throw Error('Mac과 연결이 끊겼습니다.'); };
+  const page = form(t, () => answer());
+  page.dialog.open = true;
+  await page.mcp.refreshMcp();
+  assert.equal(page.$('mcp-error').textContent, 'Mac과 연결이 끊겼습니다.');
+  assert.equal(page.$('mcp-server-empty').hidden, true);
+  assert.equal(page.$('mcp-server-count').hidden, true, '모르는 개수를 0으로 적지 않는다');
+  answer = () => ({ servers: [] });
+  await page.mcp.refreshMcp();
+  assert.equal(page.$('mcp-server-empty').hidden, false);
+  assert.equal(page.$('mcp-server-count').hidden, false);
 });
 
 test('결제일 양식의 칸은 저마다 이름이 있고, 날짜 칸의 이름은 고른 방식을 따른다', t => {

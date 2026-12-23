@@ -295,6 +295,7 @@ export function createSidebarController({
   projectKeyForRoom,
   getRooms,
   getRoom,
+  remote,
   selectRoom,
   renderCreateCoordinatorHealth,
   renderOtherProjects,
@@ -472,7 +473,9 @@ export function createSidebarController({
     form.elements.ghAccount.value = ghAccount || '';
     const resolvedName = projectName || (workspace ? (collectProjects().find(p => p.workspace === workspace)?.name || pathBase(workspace)) : '');
     $('create-title').textContent = resolvedName ? `새 세션 · ${resolvedName}` : '새 세션';
-    $('create-error').textContent = '';
+    // 원격 기기에서는 세션을 만들 수 없습니다. 요청을 다 쓴 뒤에 거절하지 않도록 먼저 알립니다.
+    form.elements.request.disabled = form.querySelector('[type=submit]').disabled = Boolean(remote);
+    $('create-error').textContent = remote ? '새 세션은 Quorum을 실행 중인 Mac에서만 만들 수 있습니다. 여기서는 이미 있는 세션에 요청을 보내세요.' : '';
     renderCreateProjectPicks(workspace);
     renderCreateCoordinatorHealth?.({ init: true });
     openModal($('create-dialog'));

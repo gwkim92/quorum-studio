@@ -69,20 +69,25 @@ test('새 세션 창은 폴더와 첫 요청만 묻고 나머지는 설정 안�
   assert.match(form, /type="submit" class="primary">시작</);
 });
 
-test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 않고, 쓰던 첫 요청은 다시 열어도 남는다', () => {
+function createForm(options) {
   const doc = fakeDocument();
   globalThis.document = doc;
   const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
   doc.body.append(...[['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
   const dialogForm = make('form', 'create-form');
-  dialogForm.append(...['workspace', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })));
+  dialogForm.append(...['workspace', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })), doc.element('button', { type: 'submit' }));
   doc.body.append(dialogForm);
   const { openCreateSession } = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
     pathBase: path => path.split('/').at(-1), relativeAge: () => '', agentIds: ['codex', 'claude', 'anti'], collapsedProjects: new Set(), saveCollapsedProjects() {},
     projectKeyForRoom: room => room.workspace, getRooms: () => [{ id: 'a', name: '세션', workspace: '/work/shop' }], getRoom: () => undefined, selectRoom() {},
-    chooseProject: async () => ({}), newRequest: () => '쓰던 요청',
+    chooseProject: async () => ({}), newRequest: () => '쓰던 요청', ...options,
   });
+  return { openCreateSession, dialogForm, doc };
+}
+
+test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 않고, 쓰던 첫 요청은 다시 열어도 남는다', () => {
+  const { openCreateSession, dialogForm, doc } = createForm();
   const pressed = () => doc.querySelectorAll('.project-pick-chip').filter(chip => chip.classList.contains('is-active')).map(chip => chip.textContent);
   openCreateSession();
   assert.deepEqual(pressed(), [], '폴더 없음도 폴더 선택…도 미리 고르지 않는다');
@@ -93,6 +98,16 @@ test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 
   doc.querySelectorAll('.project-pick-chip').find(chip => chip.textContent === '폴더 없음').click();
   assert.deepEqual(pressed(), ['폴더 없음']);
   assert.equal(dialogForm.elements.workspace.value, '');
+});
+
+test('원격 기기에서는 요청을 쓰기 전에 새 세션을 만들 수 없다고 알린다', () => {
+  for (const [remote, blocked] of [[true, true], [false, false]]) {
+    const { openCreateSession, dialogForm, doc } = createForm({ remote });
+    openCreateSession();
+    assert.deepEqual([dialogForm.querySelector('[type=submit]').disabled, dialogForm.elements.request.disabled], [blocked, blocked]);
+    assert.equal(/Mac에서만 만들 수 있습니다/.test(doc.getElementById('create-error').textContent), blocked);
+  }
+  assert.match(body(app, "$('create-form').onsubmit", '\n};'), /if \(submit\.disabled\) return;/, 'Enter로도 보내지 않는다');
 });
 
 test('첫 요청은 세션을 만든 뒤 입력창과 같은 길로 보내고, 실패해도 입력창에 남긴다', () => {
