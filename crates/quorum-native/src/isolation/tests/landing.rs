@@ -361,6 +361,26 @@ async fn a_repeated_run_takes_over_the_current_code_first() {
 }
 
 #[tokio::test]
+async fn a_result_without_a_sealed_review_is_never_published() {
+    let repo = Repo::new().await;
+    let (mut record, path) = repo.start().await;
+    put(&path, "agent", "mine\n");
+    // The way into the project never puts the seal on by itself.
+    for seal in [
+        Value::Null,
+        json!(""),
+        json!("no tree"),
+        record["base"].clone(),
+    ] {
+        record["reviewTree"] = seal;
+        assert_eq!(repo.publish(&record).await, Err(REVIEW));
+    }
+    assert!(!repo.root.join("agent").exists());
+    repo.deliver(&mut record).await;
+    assert_eq!(repo.read("agent"), "mine\n");
+}
+
+#[tokio::test]
 async fn new_code_that_contradicts_the_copy_stops_a_repeated_run_untouched() {
     let repo = Repo::new().await;
     let (record, path) = repo.start().await;
