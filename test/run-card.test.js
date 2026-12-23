@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES } from '../public/run-state.js';
+import { RUN_ACTIONS, RUN_CAUSES, RUN_STATES, runStateKey } from '../public/run-state.js';
 import { checksText, createRunCards, legacyActions, legacyCause, replyTrouble, resetText, runCard } from '../public/run-card.js';
 import { withGa, withRo } from '../public/ui-format.js';
 import { cardPlaces, retryGroups, withRetryGroups } from '../public/feed-groups.js';
@@ -107,6 +107,23 @@ test('되돌린 파일이 있으면 되돌리기 취소를 두고, 지난 실행
   assert.deepEqual(labels(runCard(run({ outcome: done, undo: { files: 2, undone: 0 } }), { current: true, committable: false })), ['변경 보기', '되돌리기'], '이미 커밋했으면 커밋을 권하지 않는다');
   const past = outcome({ state: 'needs_fix', cause: 'defect', files, actions: [{ id: 'fix_findings', primary: true }, { id: 'view_changes' }, { id: 'undo' }] });
   assert.deepEqual(labels(runCard(run({ outcome: past }), { current: false })), ['변경 보기', '되돌리기']);
+});
+
+// 반영하지 못한 결과를 보관하거나 버린 뒤에는 그 실행의 카드가 남은 길을 보입니다. 보관한 결과의 동작은 방의 목록(savedTrees)이 정합니다.
+test('따로 보관한 결과는 지난 실행의 카드에서 다시 반영하거나 버리고, 버린 결과는 대기 중이라고 하지 않는다', () => {
+  const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'keep_copy' }, { id: 'view_changes' }] });
+  const kept = run({ status: 'error', copy: 'kept', worktree: '/data/worktrees/a', outcome: waiting });
+  const ready = { runId: 'run-1', actions: [{ id: 'merge_retry', primary: true }, { id: 'discard_copy', primary: false }] };
+  const model = runCard(kept, { saved: ready });
+  assert.deepEqual(labels(model), ['지금 프로젝트에 다시 반영', '작업 결과 버리기', '변경 보기']);
+  assert.ok(!model.boxed && model.actions.every(action => !action.primary), '이미 정한 일을 다시 재촉하지 않는다');
+  const unfinished = { ...ready, actions: [{ id: 'resume', primary: true }, { id: 'discard_copy', primary: false }] };
+  assert.deepEqual(labels(runCard(kept, { saved: unfinished })), ['작업 다시 불러오기', '작업 결과 버리기', '변경 보기'], '남은 작업이 있으면 먼저 불러온다');
+  assert.equal(RUN_ACTIONS.restore_copy.path, RUN_ACTIONS.merge_retry.path);
+  assert.deepEqual(labels(runCard(kept, {})), ['변경 보기'], '목록에서 빠지면 동작도 거둔다');
+  const discarded = run({ status: 'error', copy: 'discarded', outcome: waiting });
+  assert.equal(runCard(discarded, {}), null, '버린 결과는 서버가 대화에 한 줄로 적는다');
+  assert.equal(runStateKey(discarded), 'reverted', '실행 기록에도 반영 대기로 남지 않는다');
 });
 
 test('모두 되돌린 실행은 되돌리기 취소만 권하고, 사라진 결과의 검사와 파일을 내세우지 않는다', () => {

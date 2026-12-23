@@ -1,6 +1,6 @@
 // 실행 결과 카드입니다. 실행 하나가 끝난 자리에 카드 하나만 두고 상태·까닭·남은 항목·바뀐 파일·다음 행동을 모읍니다.
 // 상태 이름과 문구는 run-state.js에서만 읽습니다. 서버가 결과(run.outcome)를 보내지 않으면 남은 기록으로 같은 모양을 만듭니다.
-import { RUN_ACTIONS, RUN_CAUSES, causeInfo, needsUser, runStateKey, stateInfo } from './run-state.js';
+import { RUN_ACTIONS, RUN_CAUSES, causeInfo, discardWarning, needsUser, runStateKey, stateInfo } from './run-state.js';
 import { agentName, dayTime, isBlockedFailure, permissionNames, withRo } from './ui-format.js';
 import { splitFailureText } from './feed-groups.js';
 import { changeLabel, pathNode } from './diff.js';
@@ -120,10 +120,13 @@ export function resetText(resetAt, autoResume, now = new Date()) {
 // 일을 다시 시작하지 않는 동작입니다. 지난 실행의 카드에는 이것만 둡니다.
 const settled = new Set(['view_changes', 'commit', 'undo', 'redo']);
 
+// 따로 보관한 결과(room.savedTrees의 한 줄)에서 할 수 있는 동작입니다. 남은 작업이 있으면 먼저 불러온 뒤 이어서 진행합니다.
+export const savedActions = saved => (saved?.actions || []).map(({ id }) => ({ id: id === 'resume' ? 'restore_copy' : id })).filter(({ id }) => RUN_ACTIONS[id]);
+
 // 지금 할 수 있는 동작을 고릅니다. 되돌린 파일이 있으면 언제든 다시 가져올 수 있습니다.
-function offered(run, { current, actions, committable }) {
+function offered(run, { current, actions, committable, saved }) {
   const given = run.outcome ? run.outcome.actions || [] : actions || (run.changes?.files?.length ? [{ id: 'view_changes' }] : []);
-  const list = given.filter(({ id }) => (current || settled.has(id)) && (id !== 'commit' || committable));
+  const list = [...savedActions(saved), ...given.filter(({ id }) => (current || settled.has(id)) && (id !== 'commit' || committable))];
   return run.undo?.undone && !list.some(({ id }) => id === 'redo') ? [...list, { id: 'redo' }] : list;
 }
 
@@ -146,15 +149,16 @@ function undoNotes(run, state, files, { current, list }) {
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
 // agents: 넘겨받을 수 있는 에이전트 id, reported: 결과가 없는 실행에서 담당자가 적은 까닭, autoResume: 한도가 풀리면 스스로 이어가는지,
-// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지. 그릴 것이 없으면 null입니다.
-export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false } = {}) {
+// heldJobs: 이 결과 때문에 미뤄 둔 예약 실행이 있는지, canSettle: 결과를 정리했다고 적는 호스트인지, saved: 이 결과를 따로 보관한 기록. 그릴 것이 없으면 null입니다.
+export function runCard(run, { current = false, actions, committable = true, agents = [], busy = false, reported = '', autoResume = false, heldJobs = false, canSettle = false, saved } = {}) {
   const state = runStateKey(run);
-  if (cardless.has(state)) return null;
+  // 버린 결과는 서버가 어디에 보관했는지와 함께 대화에 한 줄로 적습니다.
+  if (cardless.has(state) || run.copy === 'discarded') return null;
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
   const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
   const settle = canSettle ? settleActions(run, outcome, { autoResume, heldJobs }) : [];
-  const list = actionList([...offered(run, { current, actions, committable }), ...settle], agents);
+  const list = actionList([...offered(run, { current, actions, committable, saved }), ...settle], agents);
   if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
   const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
@@ -295,7 +299,7 @@ export function createRunCards({ node, button, act }) {
     if (action.id === 'switch_agent' && model.agents.length > 1) {
       ask(model, '이어서 맡을 에이전트를 고르세요.', model.agents.map(({ id, name }) => button('secondary', name, () => press(model, action, { agent: id }))));
     } else if (action.confirm) {
-      ask(model, '변경 내용을 파일로 저장한 뒤 작업 결과를 버립니다.', [button('secondary danger', action.label, () => press(model, action))]);
+      ask(model, discardWarning, [button('secondary danger', action.label, () => press(model, action))]);
     } else press(model, action, action.id === 'switch_agent' ? { agent: model.agents[0].id } : {});
   }
 

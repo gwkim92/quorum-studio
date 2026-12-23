@@ -85,6 +85,7 @@ export const RUN_ACTIONS = {
   accept: { label: '이대로 완료', path: 'run-action' },
   merge_retry: { label: '지금 프로젝트에 다시 반영', path: 'worktree-remerge' },
   keep_copy: { label: '따로 보관하고 새로 시작', path: 'worktree-keep' },
+  restore_copy: { label: '작업 다시 불러오기', path: 'worktree-remerge' },
   discard_copy: { label: '작업 결과 버리기', path: 'worktree-discard', confirm: true },
   undo: { label: '되돌리기', path: '' },
   redo: { label: '되돌리기 취소', path: '' },
@@ -93,6 +94,7 @@ export const RUN_ACTIONS = {
   login: { label: '다시 로그인', path: '' },
   environment: { label: '실행 환경 확인', path: '' },
 };
+export const discardWarning = '변경 내용을 파일로 저장한 뒤 작업 결과를 버립니다.';
 
 const outcomeOf = run => (run?.outcome && typeof run.outcome === 'object' ? run.outcome : null);
 
@@ -104,6 +106,7 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   if (status === 'running') return approval ? 'approval' : run.stage === 'queued' ? 'queued' : 'running';
   if (run.awaitingReply) return 'reply';
   if (plan) return 'plan';
+  if (run.copy === 'discarded') return 'reverted';
   const outcome = outcomeOf(run);
   if (outcome && Object.hasOwn(RUN_STATES, outcome.state)) return outcome.state;
   if (status === 'done') return 'done';

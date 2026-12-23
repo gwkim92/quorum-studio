@@ -48,8 +48,8 @@ import {
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
   taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
-import { RUN_ACTIONS, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
-import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
+import { RUN_ACTIONS, discardWarning, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
+import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard, savedActions } from './run-card.js';
 import {
   attachInlineTitleEdit, createStateMark, createStatusIcon, renderReviewProgress,
 } from './uistacks-ui.js';
@@ -1118,9 +1118,12 @@ function hasUncommitted(run) {
   return dirty.size < gitInfo.changedCount || (paths.length ? paths.some(path => dirty.has(path)) : dirty.size > 0);
 }
 
+// 따로 보관한 결과의 기록입니다. 보관하거나 버린 실행은 마지막 실행이어도 지금 하는 일이 아닙니다.
+const savedCopy = run => room.savedTrees?.find(row => row.runId === run.id);
+
 function runCardOptions(run) {
-  const current = run.id === latestRunId() || run.id === room.openRun?.id;
-  const shared = { busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run) };
+  const current = !run.copy && (run.id === latestRunId() || run.id === room.openRun?.id);
+  const shared = { busy: running() || sending || awaitingRun() || Boolean(enablingTaskId), committable: hasUncommitted(run), saved: savedCopy(run) };
   if (!current) return shared;
   const author = room.messages.findLast(entry => entry.runId === run.id && entry.failure)?.author || run.coordinator;
   return {
@@ -1207,9 +1210,8 @@ async function requestRunAction({ id }, run, { agent } = {}) {
   try {
     const reply = await api(route(roomId) + '/' + path,
       path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }) } : { runId: run.id, confirmed: true });
-    if (path === 'run-action' && reply.runId !== run.id) noteAccepted(roomId, reply.runId);
+    if (reply.runId !== run.id) noteAccepted(roomId, reply.runId);
     takeRoom(reply.room);
-    if (reply.patch) showAppToast({ title: '작업 결과를 버렸습니다', body: '변경 내용은 ' + reply.patch + ' 파일에 저장했습니다.' });
   } catch (error) {
     // 거절당했으면 카드가 아는 상태가 낡은 것입니다. 다시 읽은 결과로 카드를 바꿉니다.
     if (error.status) takeRoom(await api(route(roomId)).catch(() => null));
@@ -4124,12 +4126,17 @@ async function mergeRunCopy(run) {
   render();
 }
 
+async function actOnSavedCopy(action, run) {
+  if (!RUN_ACTIONS[action.id].confirm || window.confirm(discardWarning)) await requestRunAction(action, run);
+}
+
 function runChangeActions(run, status) {
   if (room.demo || !room.workspace) return [];
   return [
     run.checkpoint && changeButton(RUN_ACTIONS.undo.label, () => openUndo(run), status),
     run.undo?.undone && changeButton(RUN_ACTIONS.redo.label, () => redoRun(run), status),
-    run.worktree && run.worktree !== room.workspace && changeButton('작업 사본 병합', () => mergeRunCopy(run), status),
+    ...savedActions(savedCopy(run)).map(action => changeButton(RUN_ACTIONS[action.id].label, () => actOnSavedCopy(action, run), status)),
+    !run.copy && run.worktree && run.worktree !== room.workspace && changeButton('작업 사본 병합', () => mergeRunCopy(run), status),
   ].filter(Boolean);
 }
 
@@ -4162,7 +4169,7 @@ function renderChangeList(els, { run, files, detail, actions }) {
   const source = room.id + ':' + (run?.id || '');
   const hasTests = files.some(file => isTestFilePath(file.path));
   const hideTests = Boolean(hasTests && diffReviewUi?.isHidingTests?.());
-  const signature = JSON.stringify([source, files, detail, hideTests, running() || sending, run?.checkpoint?.id, run?.undo, run?.worktree]);
+  const signature = JSON.stringify([source, files, detail, hideTests, running() || sending, run?.checkpoint?.id, run?.undo, run?.worktree, run?.copy, run && savedCopy(run)]);
   if (changesSection.dataset.signature === signature) return;
   changesSection.dataset.signature = signature;
   if (viewerEl.dataset.source !== source) {

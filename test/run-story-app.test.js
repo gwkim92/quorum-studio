@@ -105,7 +105,7 @@ test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행�
   let refusal;
   const { context, calls } = appWith(t, roomOf({ run: { id: 'a', status: 'error', outcome } }), { reply(path, body) {
     if (refusal && body) throw Object.assign(Error(refusal.text), { status: 409, code: refusal.code });
-    if (path.endsWith('worktree-discard')) return { ok: true, patch: 'cart.patch' };
+    if (path.endsWith('worktree-discard')) return { ok: true, recoveryCopy: 'cart' };
     return body ? undefined : fresh;
   } });
   await context.runCardAct({ id: 'merge_retry' }, 'a', {});
@@ -115,7 +115,7 @@ test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행�
     ['/api/rooms/r/worktree-remerge', { runId: 'a', confirmed: true }], ['/api/rooms/r/worktree-discard', { runId: 'a', confirmed: true }],
     ['/api/rooms/r/run-action', { runId: 'a', action: 'switch_agent', agent: 'claude' }],
   ]);
-  assert.match(calls.find(([path]) => path === 'toast')[1].body, /cart\.patch/u, '버린 내용을 저장한 파일을 알린다');
+  assert.ok(!calls.some(([path]) => path === 'toast'), '버린 내용을 둔 곳은 서버가 대화에 적으므로 알림으로 되풀이하지 않는다');
   assert.equal(context.acceptedRun.id, 'next');
   refusal = { code: 'STALE_RUN', text: '상태가 바뀌었습니다.' };
   await assert.rejects(context.runCardAct({ id: 'accept' }, 'a', {}), /상태가 바뀌었습니다\. 지금 상태를 다시 불러왔습니다/u);
@@ -125,6 +125,29 @@ test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행�
   refusal = { code: 'WORKTREE_REVIEW_CHANGED', text: '검토한 뒤 작업 결과가 바뀌었습니다.' };
   await assert.rejects(context.runCardAct({ id: 'accept' }, 'a', {}), /^Error: 검토한 뒤 작업 결과가 바뀌었습니다\.$/u);
   assert.equal(context.room, fresh);
+});
+
+test('따로 보관한 결과는 카드와 실행 기록에서 다시 부르거나 버린다', async t => {
+  const outcome = { version: 1, state: 'stopped', cause: 'stopped_user', open: [], notes: [], commits: [], actions: [{ id: 'resume' }] };
+  const kept = { id: 'a', lineageId: 'a', status: 'stopped', copy: 'kept', worktree: '/data/a', outcome };
+  const savedTrees = [{ id: 'w', runId: 'a', why: 'requested', unfinished: true, actions: [{ id: 'resume', primary: true }, { id: 'discard_copy', primary: false }] }];
+  const { context, calls } = appWith(t, roomOf({ run: null, history: [kept], savedTrees }));
+  const model = context.runCardModels().get('a');
+  assert.deepEqual(ids(model), ['restore_copy', 'discard_copy']);
+  await context.runCardAct(model.actions[0], 'a', {});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['/api/rooms/r/worktree-remerge', { runId: 'a', confirmed: true }]]);
+  // 대화가 길어 카드를 찾기 어려워도 실행 기록에서 같은 일을 합니다. 버릴 때는 한 번 더 묻습니다.
+  const asked = [];
+  Object.assign(context, { statusText: (element, text) => { element.textContent = text; } });
+  context.window.confirm = text => asked.push(text) > 1;
+  runInNewContext(part('// 누르면 비동기로 일하고, 실패하면 status에', 'function changeRow('), context);
+  const [bringBack, discard] = context.runChangeActions(kept, node('p'));
+  assert.deepEqual([bringBack.textContent, discard.textContent], ['작업 다시 불러오기', '작업 결과 버리기']);
+  await discard.click();
+  assert.equal(calls.length, 1, '취소하면 보내지 않는다');
+  await discard.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/api/rooms/r/worktree-discard', { runId: 'a', confirmed: true }]);
+  assert.equal(asked[0], states.discardWarning);
 });
 
 test('상단 바와 상태 줄은 목록과 같은 기준으로 상태를 정하고, 끝나지 않은 일은 뒤에 질문해도 남는다', t => {
@@ -301,7 +324,7 @@ function diffApp(t, room, reply) {
     ...choices, ...states, node, button, room, URLSearchParams, sending: false, diffReviewUi: undefined,
     statusText: (element, text) => { element.textContent = text; }, running: () => context.room.run?.status === 'running',
     route: () => '/api/rooms/r', api: async (path, body) => { calls.push(body === undefined ? path : [path, body]); return reply(path, body); },
-    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, openUndo() {}, redoRun() {}, mergeRunCopy() {},
+    changeLabel: () => '변경', pathCode: path => node('code', 'path-code', path), revealDiff() {}, showRun() {}, savedCopy() {}, savedActions: cards.savedActions, openUndo() {}, redoRun() {}, mergeRunCopy() {},
     restoreRunFiles: async (run, files, options) => { calls.push(['restore', files, options.redo]); },
     renderDiff(viewer, result, options = {}) { drawn = { result, ...options }; viewer.replaceChildren(node('pre', '', result.content || result.kind)); },
   };
