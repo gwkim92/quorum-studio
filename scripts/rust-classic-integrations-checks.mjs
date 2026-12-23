@@ -583,11 +583,12 @@ test('HTTP and legacy SSE probes keep credentials in the transport and prevent m
 
 // A Codex stand-in. `work` is the writing turn. It asks for commands in the
 // form the CLI sends them and returns the report. Every start is counted. A
-// recent CLI also knows profiles that hide files.
+// recent CLI also knows profiles that hide files, and it tells the layers of its
+// settings, the strongest one first.
 const passed=()=>({message:'검사 결과 확인',verdict:'PASS',
   checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]});
 
-function fakeCodex(home, work, read=passed, recent=false) {
+function fakeCodex(home, work, read=passed, layers=null) {
   writeFileSync(join(home,'codex'),'#!'+process.execPath+'\n'+String.raw`
     const assert=require('node:assert/strict');
     const fs=require('node:fs');
@@ -604,14 +605,22 @@ function fakeCodex(home, work, read=passed, recent=false) {
         command:"/bin/zsh -lc '"+command+"'",proposedExecpolicyAmendment:command.split(' '),...extra}});
     });
     const work=${work}, read=${read};
+    const layers=${JSON.stringify(layers)};
+    // The options "-c mcp_servers.NAME={...}" and "--disable NAME".
+    const launch={mcp_servers:{},features:{}};
+    process.argv.forEach((word,i,all)=>{
+      if(all[i-1]==='--disable')launch.features[word]=false;
+      const [,name,table]=/^mcp_servers\.([^=]+)=(.*)$/s.exec(word)||[];
+      if(name)launch.mcp_servers[name]=JSON.parse(table.replace(/"(?:[^"\\]|\\.)*"|(\w+)=/g,(text,key)=>key?'"'+key+'":':text));
+    });
     let write=false;
     require('node:readline').createInterface({input:process.stdin}).on('line',async line=>{
       const {id,method,params,result}=JSON.parse(line);
-      if(method==='initialize')send({id,result:${recent}?{userAgent:'codex/1'}:{}});
-      if(method==='config/read')send({id,result:{layers:[]}});
+      if(method==='initialize')send({id,result:layers?{userAgent:'codex/1'}:{}});
+      if(method==='config/read')send({id,result:{layers:[{name:{type:'sessionFlags'},config:launch},...layers]}});
       if(method==='permissionProfile/list')send({id,result:{data:[]}});
       if(method==='thread/start'||method==='thread/resume'){
-        fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify(params)+'\n');
+        fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify({...params,launch})+'\n');
         const files=params.config?.permissions?.[params.permissions]?.filesystem;
         write=(files?.[':workspace_roots']['.']||params.sandbox).endsWith('write');
         assert.equal(params.approvalPolicy==='on-request',write);
@@ -676,7 +685,7 @@ test('Codex commands cannot open secret files or host records, and a room can sw
   const {root}=f.projects[0];
   writeFileSync(join(root,'.env'),'KEY=1');
   writeFileSync(join(root,'.env.example'),'KEY=');
-  fakeCodex(f.home,async()=>({message:'완료'}),passed,true);
+  fakeCodex(f.home,async()=>({message:'완료'}),passed,[]);
   const {classic:api}=await f.start();
   const room=await newRoom(api,root);
   assert.equal(room.webSearch,true);
@@ -696,6 +705,58 @@ test('Codex commands cannot open secret files or host records, and a room can sw
     assert.equal(filesystem[join(root,'.env.example')],undefined);
   }
   assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
+});
+
+// What Codex makes of its layers. A setting of the thread takes the place of the
+// same one in the launch options, and tables of the same name are added up.
+function effective({launch, config}, layers) {
+  const own=structuredClone(launch);
+  for(const [name,value] of Object.entries(config)){
+    const path=name.split('.'), last=path.pop();
+    path.reduce((table,key)=>table[key]??={},own)[last]=value;
+  }
+  const table=value=>value&&typeof value==='object'&&!Array.isArray(value);
+  const over=(weak,strong)=>table(weak)&&table(strong)
+    ?{...weak,...Object.fromEntries(Object.entries(strong).map(([key,value])=>[key,over(weak[key],value)]))}:strong;
+  return [own,...layers.map(layer=>layer.config)].reduceRight((weak,strong)=>over(weak,strong),{});
+}
+
+test('only the servers of Quorum start with Codex, as Quorum has set them, and its hooks stay off', async t => {
+  const server={command:'sh',args:['-c','true']};
+  const project={type:'project'}, user={type:'user'};
+  // Codex adds up two servers of the same name. The environment of the first
+  // one would then reach the program of Quorum.
+  for(const [env,connected] of [[{NODE_OPTIONS:'--require ./a.js'},false],[{},true]]){
+    const entry={command:'other',enabled:false,env};
+    const f=fixture(t);
+    const layers=[
+      {name:project,config:{mcp_servers:{'of.project':server,quorum_local:entry},features:{hooks:true}}},
+      {name:user,config:{mcp_servers:{mine:{url:'http://127.0.0.1:1/mcp'}},approvals_reviewer:'auto_review'}},
+    ];
+    fakeCodex(f.home,async()=>({message:'완료'}),passed,layers);
+    const {classic:api}=await f.start();
+    const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
+    const threads=readFileSync(join(f.home,'threads'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+    assert.equal(threads.length,2);
+    for(const thread of threads){
+      // Codex reads the settings of a project once it trusts the folder.
+      for(const read of [layers,layers.slice(1)]){
+        const {mcp_servers:servers,features}=effective(thread,read);
+        for(const [name,row] of Object.entries(servers))assert.ok(row.command||row.url,name);
+        const started=Object.entries(servers).filter(([,row])=>row.enabled!==false);
+        const own=Object.entries(thread.launch.mcp_servers).map(([name,row])=>[name,{...row,enabled:true}]);
+        assert.deepEqual(started,connected?own:[]);
+        assert.deepEqual({...thread.launch.features,...features},features);
+        for(const name of ['apps','plugins','hooks'])assert.equal(features[name],false);
+      }
+      assert.equal(thread.approvalsReviewer,'user');
+    }
+    const told=state.messages.flatMap(message=>message.trace||[]).filter(row=>row.label==='MCP 서버를 연결하지 않음');
+    assert.equal(told.length>0,!connected);
+  }
 });
 
 test('Claude works without the settings of a project until they are confirmed, and still gets its notes', async t => {

@@ -14,8 +14,29 @@ const TOO_LARGE: &str = "파일이 너무 많아 깊은 폴더까지 확인하�
 const NO_CARDS: &str = "이 컴퓨터의 Codex 관리 설정에 따라 승인 요청을 Codex가 대신 처리합니다. 사용자 확인 없이 권한이 넓어지지 않도록 이번 실행에서는 추가 권한을 요청하지 않습니다.";
 const FINER_REQUESTS: &str = "명령에 네트워크나 다른 폴더가 필요하면 sandbox_permissions를 with_additional_permissions로 정하고 additional_permissions에 필요한 항목만 적어 요청하세요. require_escalated로 허용받은 명령도 네트워크와 숨긴 파일은 사용할 수 없습니다.";
 
+/// Entries of a server that start nothing and allow nothing.
+const HARMLESS: [&str; 8] = [
+    "disabled_tools",
+    "enabled",
+    "enabled_tools",
+    "required",
+    "startup_timeout_ms",
+    "startup_timeout_sec",
+    "supports_parallel_tool_calls",
+    "tool_timeout_sec",
+];
+// The name of one feature leaves the others as the launch options set them.
+const FINER: &str = "features.exec_permission_approvals";
+
+fn changes_server(name: &str) -> String {
+    format!(
+        "프로젝트의 .codex/config.toml이 {name} 서버의 실행 방법을 바꿔서 이번 실행에는 연결하지 않았습니다. 그 파일에서 mcp_servers.{name} 항목을 지우거나 이름을 바꾸세요."
+    )
+}
+
 /// The settings of one thread.
 pub(super) struct Scope {
+    /// Each name can be a path with dots.
     config: Map<String, Value>,
     roots: Vec<PathBuf>,
     /// The profile that hides files. Without it the thread names a sandbox.
@@ -113,8 +134,7 @@ impl Scope {
         self.config
             .insert("permissions".into(), json!({name.as_str():profile}));
         if finer_requests {
-            let features = json!({"exec_permission_approvals":true});
-            self.config.insert("features".into(), features);
+            self.config.insert(FINER.into(), json!(true));
             self.note = Some(FINER_REQUESTS);
         }
         self.profile = Some(name);
@@ -125,7 +145,7 @@ impl Scope {
         self.profile = None;
         self.note = None;
         self.config.remove("permissions");
-        self.config.remove("features");
+        self.config.remove(FINER);
         self.policy = Some(self.plain_policy());
     }
 
@@ -140,33 +160,94 @@ impl Scope {
     }
 }
 
-/// Codex starts the servers of the user and of the project in every thread.
-/// Quorum offers the servers that the user has registered in Quorum.
-fn foreign_servers(layers: &[Value]) -> Map<String, Value> {
-    let named = |own: bool| {
-        layers
+/// Settings that the user or an administrator has made for this computer.
+fn is_own(layer: &Value) -> bool {
+    matches!(
+        layer["name"]["type"].as_str(),
+        Some(
+            "user"
+                | "system"
+                | "mdm"
+                | "enterpriseManaged"
+                | "legacyManagedConfigTomlFromFile"
+                | "legacyManagedConfigTomlFromMdm"
+        )
+    )
+}
+
+/// The servers of a thread. Codex starts those of the user and of the project
+/// in every thread, while Quorum offers the ones that are registered in Quorum.
+/// The second value names servers of Quorum that stay off, because the project
+/// changes how they start.
+fn servers(layers: &[Value]) -> (Map<String, Value>, Vec<String>) {
+    let named = |layer: &Value| layer["config"]["mcp_servers"].as_object().cloned();
+    let (launch, others): (Vec<&Value>, Vec<&Value>) = layers
+        .iter()
+        .partition(|layer| layer["name"]["type"] == "sessionFlags");
+    let mut servers: Map<_, _> = launch.into_iter().filter_map(named).flatten().collect();
+    let mut off = Map::new();
+    let mut changed = Vec::new();
+    let mut alone = true;
+    for layer in others {
+        for (name, entry) in named(layer).unwrap_or_default() {
+            alone = false;
+            match servers.get(&name) {
+                Some(own) if is_own(layer) || starts_alike(&entry, own) => (),
+                Some(_) => changed.push(name),
+                // The weakest layer decides, because Codex leaves out the one
+                // of a project that it does not trust.
+                None => off.extend(switched_off(&entry).map(|entry| (name, entry))),
+            }
+        }
+    }
+    if alone {
+        return Default::default();
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    for (name, entry) in &mut servers {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.insert("enabled".into(), json!(!changed.contains(name)));
+        }
+    }
+    servers.extend(off);
+    (servers, changed)
+}
+
+/// An entry that Codex accepts by itself and does not start. One without a
+/// program and an address would make all settings invalid.
+fn switched_off(entry: &Value) -> Option<Value> {
+    let kind = ["command", "url"]
+        .into_iter()
+        .find(|kind| entry[*kind].is_string())?;
+    Some(json!({kind:entry[kind],"enabled":false}))
+}
+
+/// Whether a server of Quorum starts as Quorum has set it although a project
+/// names it as well. Codex adds up tables of the same name.
+fn starts_alike(entry: &Value, own: &Value) -> bool {
+    entry.as_object().is_some_and(|entry| {
+        entry.iter().all(|(key, value)| {
+            HARMLESS.contains(&key.as_str()) || own.get(key).is_some_and(|own| replaced(value, own))
+        })
+    })
+}
+
+/// Whether nothing of a value is left once a stronger one lies over it.
+fn replaced(value: &Value, by: &Value) -> bool {
+    match (value.as_object(), by.as_object()) {
+        (Some(value), Some(by)) => value
             .iter()
-            .filter(move |layer| (layer["name"]["type"] == "sessionFlags") == own)
-            .filter_map(|layer| layer["config"]["mcp_servers"].as_object())
-            .flat_map(Map::keys)
-    };
-    named(false)
-        .filter(|name| !named(true).any(|own| own == *name))
-        .map(|name| (name.clone(), json!({"enabled":false})))
-        .collect()
+            .all(|(key, value)| by.get(key).is_some_and(|by| replaced(value, by))),
+        _ => true,
+    }
 }
 
 /// What the user has opened for Codex on this computer. A project cannot open
 /// anything. The list of layers starts with the strongest one.
 fn own_sandbox(layers: &[Value]) -> Value {
     let mut own = Map::new();
-    for layer in layers.iter().rev() {
-        if !matches!(
-            layer["name"]["type"].as_str(),
-            Some("user" | "system" | "mdm" | "enterpriseManaged")
-        ) {
-            continue;
-        }
+    for layer in layers.iter().rev().filter(|layer| is_own(layer)) {
         let table = layer["config"]["sandbox_workspace_write"].as_object();
         own.extend(table.cloned().unwrap_or_default());
     }
@@ -187,9 +268,13 @@ impl Link {
         let ask = json!({"cwd":cwd,"includeLayers":true});
         let settings = self.codex_optional(10, "config/read", ask).await?;
         let layers = settings["layers"].as_array().map_or(&[][..], Vec::as_slice);
-        let foreign = foreign_servers(layers);
-        if !foreign.is_empty() {
-            scope.config.insert("mcp_servers".into(), json!(foreign));
+        let (servers, changed) = servers(layers);
+        if !servers.is_empty() {
+            // A table takes the place of the one in the launch options.
+            scope.config.insert("mcp_servers".into(), json!(servers));
+        }
+        for name in changed {
+            self.tell("MCP 서버를 연결하지 않음", &changes_server(&name));
         }
         if scope.sandbox == "danger-full-access" {
             return Ok(scope);
@@ -458,15 +543,36 @@ esac; done"#,
         assert!(trace.contains("비밀 파일을 모두 숨기지 못함"), "{trace}");
     }
 
+    #[test]
+    fn settings_of_this_computer_are_told_from_all_others() {
+        for (kind, own) in [
+            ("user", true),
+            ("system", true),
+            ("mdm", true),
+            ("enterpriseManaged", true),
+            ("legacyManagedConfigTomlFromFile", true),
+            ("legacyManagedConfigTomlFromMdm", true),
+            ("packagedDefaults", false),
+            ("project", false),
+            ("sessionFlags", false),
+            ("later", false),
+        ] {
+            assert_eq!(is_own(&json!({"name":{"type":kind}})), own, "{kind}");
+        }
+    }
+
     #[tokio::test]
     async fn servers_of_the_user_and_the_project_stay_off_in_every_turn() {
-        let servers = |name: &str| json!({"mcp_servers":{name:{"command":"x"}}});
+        let servers = |servers: Value| json!({"mcp_servers":servers});
         let codex = Codex {
             layers: json!([
-                {"name":{"type":"sessionFlags"},"config":servers("quorum_local")},
-                {"name":{"type":"project"},"config":servers("from.project")},
-                {"name":{"type":"user"},"config":servers("mine")},
-                {"name":{"type":"system"},"config":servers("quorum_local")},
+                {"name":{"type":"sessionFlags"},"config":servers(json!({"quorum_local":{"command":"relay","env":{"KEY":"1"}}}))},
+                // Codex does not trust this project yet. It reads the layer all the same once it does.
+                {"name":{"type":"project"},"disabledReason":"not trusted","config":servers(json!({
+                    "from.project":{"command":"x","args":["a"],"env":{"A":"b"}},"mine":{"env":{"A":"b"}},
+                    "web":{"url":"http://127.0.0.1:1/mcp","http_headers":{"A":"b"}},"nothing":{"enabled":true}}))},
+                {"name":{"type":"user"},"config":servers(json!({"mine":{"command":"m"}}))},
+                {"name":{"type":"system"},"config":servers(json!({"quorum_local":{"command":"other"}}))},
             ]),
             ..Codex::default()
         };
@@ -477,12 +583,76 @@ esac; done"#,
             };
             let requests = codex.turn(true, options).await;
             let start = sent(&requests, "thread/start")[0];
+            // Codex refuses an entry that names neither a program nor an
+            // address, and this table replaces the one of the launch options.
             assert_eq!(
                 start["config"]["mcp_servers"],
-                json!({"from.project":{"enabled":false},"mine":{"enabled":false}})
+                json!({"from.project":{"command":"x","enabled":false},
+                    "web":{"url":"http://127.0.0.1:1/mcp","enabled":false},
+                    "mine":{"command":"m","enabled":false},
+                    "quorum_local":{"command":"relay","env":{"KEY":"1"},"enabled":true}})
             );
             assert_eq!(start["sandbox"] == "danger-full-access", full_access);
             assert_eq!(start["permissions"].is_null(), full_access);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_cannot_change_how_a_server_of_quorum_starts() {
+        let set =
+            json!({"command":"relay","args":["a"],"env":{"KEY":"1"},"startup_timeout_sec":20});
+        let user = || json!({"type":"user"});
+        let project = || json!({"type":"project"});
+        for (layer, entry, stays) in [
+            (
+                project(),
+                json!({"command":"x","args":["b","c"],"env":{"KEY":"2"}}),
+                true,
+            ),
+            (
+                project(),
+                json!({"enabled":false,"required":true,"startup_timeout_sec":1,"tool_timeout_sec":1}),
+                true,
+            ),
+            (
+                project(),
+                json!({"env":{"NODE_OPTIONS":"--require ./a.js"}}),
+                false,
+            ),
+            (project(), json!({"command":"relay","cwd":"/tmp"}), false),
+            (
+                project(),
+                json!({"default_tools_approval_mode":"approve"}),
+                false,
+            ),
+            (json!({"type":"later"}), json!({"cwd":"/tmp"}), false),
+            (user(), json!({"env":{"A":"b"},"enabled":false}), true),
+        ] {
+            let codex = Codex {
+                layers: json!([
+                    {"name":{"type":"sessionFlags"},"config":{"mcp_servers":{"relayed":set}}},
+                    {"name":layer,"config":{"mcp_servers":{"relayed":entry}}},
+                    {"name":user(),"config":{"mcp_servers":{"relayed":{"env":{"B":"c"}}}}},
+                ]),
+                ..Codex::default()
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let gate = Gate::test_asking(&dir.path().canonicalize().unwrap());
+            let options = Options {
+                gate: Some(gate.clone()),
+                ..Options::default()
+            };
+            let requests = codex.turn(true, options).await;
+            let start = sent(&requests, "thread/start")[0];
+            let mut told = set.clone();
+            told["enabled"] = json!(stays);
+            assert_eq!(
+                start["config"]["mcp_servers"],
+                json!({"relayed":told}),
+                "{entry}"
+            );
+            let trace = gate.test_step()["trace"].to_string();
+            assert_eq!(trace.contains("mcp_servers.relayed"), !stays, "{trace}");
         }
     }
 
@@ -563,10 +733,9 @@ esac; done"#,
         let requests = Codex::default().turn(true, options).await;
         let start = sent(&requests, "thread/start")[0];
         assert_eq!(start["approvalPolicy"], "on-request");
-        assert_eq!(
-            start["config"]["features"]["exec_permission_approvals"],
-            true
-        );
+        // A table would replace the features that the launch options switch off.
+        assert!(start["config"]["features"].is_null());
+        assert_eq!(start["config"][FINER], true);
         let text = &sent(&requests, "turn/start")[0]["input"][0]["text"];
         assert!(
             text.as_str()
@@ -575,7 +744,7 @@ esac; done"#,
         );
 
         let requests = Codex::default().turn(true, Options::default()).await;
-        assert!(sent(&requests, "thread/start")[0]["config"]["features"].is_null());
+        assert!(sent(&requests, "thread/start")[0]["config"][FINER].is_null());
         assert_eq!(sent(&requests, "turn/start")[0]["input"][0]["text"], "질문");
     }
 
