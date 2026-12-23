@@ -24,7 +24,9 @@ pub(crate) mod pipeline;
 pub(in crate::studio) use checks::ProofView;
 pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
+mod check_output;
 pub(crate) mod commit;
+pub(crate) use check_output::{check_feedback, repairs_check};
 mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
@@ -3741,19 +3743,29 @@ fn unavailable_check(result: &Value) -> bool {
     }
 }
 
+/// The result, and how the output ends if the check failed.
 pub(crate) async fn verify_project(
     project: &Path,
     command: &str,
     stop: tokio::sync::watch::Receiver<bool>,
-) -> Result<Value> {
-    timed_check(project, command, stop, 300).await
+) -> Result<(Value, Option<String>)> {
+    run_check(project, command, stop, 300).await
 }
 pub(crate) async fn timed_check(
     project: &Path,
     command: &str,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    stop: tokio::sync::watch::Receiver<bool>,
     seconds: u64,
 ) -> Result<Value> {
+    let (result, _) = run_check(project, command, stop, seconds).await?;
+    Ok(result)
+}
+async fn run_check(
+    project: &Path,
+    command: &str,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    seconds: u64,
+) -> Result<(Value, Option<String>)> {
     use crate::terminal::{TEST_REPORT_BYTES, read_bounded, summarize_test_run};
     use quorum_process::child;
     use tokio::{
@@ -3830,14 +3842,20 @@ pub(crate) async fn timed_check(
         status = &mut wait => (status?, timeout(Duration::from_secs(2), capture).await.ok()),
         data = &mut capture => (wait.await?, Some(data)),
     };
-    let report = match output {
+    let (report, ending) = match output {
         Some(((out, out_cut), (err, err_cut))) => {
-            summarize_test_run(command, &out, &err, out_cut || err_cut)
+            let ending = check_output::ending(
+                Some(&out[..]).filter(|_| !out_cut),
+                Some(&err[..]).filter(|_| !err_cut),
+            );
+            let report = summarize_test_run(command, &out, &err, out_cut || err_cut);
+            (report, ending)
         }
-        None => Some(json!({"format":"incomplete"})),
+        None => (Some(json!({"format":"incomplete"})), None),
     };
     // Opaque project checks retain their exit-code contract. Only counts
     // from a recognized report may reach the room, never raw test names.
+    // The end of the output is for the agent that repairs the failure.
     let mut result = json!({"command":command,"exitCode":outcome.code(),"ok":outcome.success(),
         "at":now(),"durationMs":start.elapsed().as_millis()});
     if let Some(report) = report {
@@ -3862,7 +3880,7 @@ pub(crate) async fn timed_check(
     let status = verification_status(&result).unwrap_or("not_run");
     result["ok"] = json!(status == "passed");
     result["status"] = json!(status);
-    Ok(result)
+    Ok((result, ending.filter(|_| status == "failed")))
 }
 
 #[cfg(test)]

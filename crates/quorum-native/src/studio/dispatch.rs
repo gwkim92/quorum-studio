@@ -1103,7 +1103,8 @@ async fn run_waves(
                 } else if reused_tree.is_none() {
                     clear_review_cache(shared, id)?;
                     stage(shared, id, "verification")?;
-                    let mut result = workflow::verify_project(project, command, rx.clone()).await?;
+                    let (mut result, ending) =
+                        workflow::verify_project(project, command, rx.clone()).await?;
                     result["runId"] = run["id"].clone();
                     result["stepId"] = run["steps"][first]["stepId"].clone();
                     let ok = result["ok"] == true;
@@ -1133,6 +1134,8 @@ async fn run_waves(
                             .ok_or("INVALID_STORE")?
                             .push(row);
                         room["nativeRun"]["verification"] = result;
+                        // Private. It never becomes a part of the view.
+                        room["nativeRun"]["checkOutput"] = json!(ending);
                         room["nativeRun"]["stage"] = json!("review");
                         Ok(())
                     })?;

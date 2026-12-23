@@ -243,6 +243,7 @@ pub(crate) fn quality_repair(n: &mut Value, index: usize, enabled: &[String]) ->
         true,
     );
     fix["title"] = json!("자동 검증 실패 항목 수정");
+    fix["checkOutput"] = n["checkOutput"].clone();
     let steps = array(&mut n["steps"])?;
     if steps.len() >= 24 || steps.iter().any(|s| s["stepId"] == key) {
         return Ok(false);

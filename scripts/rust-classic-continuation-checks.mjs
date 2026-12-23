@@ -589,6 +589,41 @@ test('a retry uses the project check that is configured now',async t => {
   assert.deepEqual(calls().slice(rounds),['run check']);
 });
 
+// Whoever repairs a failed check has to know what failed, and may have no
+// right to run it.
+test('a repair sees how the output of the failed project check ends',async t => {
+  const npm = `[ "$1" = test ] || exit 0
+i=0; while [ $i -lt 400 ]; do echo "ok $i - 장바구니 $i"; i=$((i+1)); done
+printf '\\033[31mnot ok 401 - 할인 합계\\033[0m\\n'
+echo 'expected 18000, got 17100'
+echo 'token=q8Zk2LmN4pRt' >&2
+exit 1`;
+  for (const text of ['합계를 고쳐줘','@클로드 합계를 고쳐줘']) {
+    const s = await studio(t,{},{npm});
+    await s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand:'npm test'}});
+    const seen = (prompt,say) => {
+      assert.match(prompt,/not ok 401 - 할인 합계/u,say);
+      assert.match(prompt,/expected 18000, got 17100/u,say);
+      assert.match(prompt,/자동 검증 실패 항목만/u,say);
+      assert.doesNotMatch(prompt,/q8Zk2LmN4pRt|ok 1 - |\\u001b/u,say);
+    };
+    const failed = await s.ended((await s.post('message',{mode:'auto',text})).runId);
+    assert.equal(failed.run.outcome.cause,'check_failed',text);
+    const rounds = s.prompts('write');
+    assert.doesNotMatch(rounds[0],/할인 합계/u);
+    assert.ok(rounds.length > 1);
+    rounds.slice(1).forEach(prompt => seen(prompt,text));
+    // The same for the round that the user asks for.
+    const {runId} = await s.post('run-action',{runId:failed.run.id,action:'fix_findings'});
+    const again = await s.ended(runId);
+    assert.equal(s.prompts('write').length,rounds.length+1);
+    seen(s.prompts('write').at(-1),text);
+    // Only that agent gets it.
+    for (const room of [failed,again,await s.classic('rooms')])
+      assert.doesNotMatch(JSON.stringify(room),/할인 합계|17100/u);
+  }
+});
+
 test('a result in its own copy reaches the project without proof only when the user accepts it',async t => {
   const s = await studio(t,{review:[{verdict:'FIX',status:'not_run'}],write:[{edit:'cart.js'},{edit:'pay.js'}],
     decide:[{tasks:[step('cart'),step('pay')],
