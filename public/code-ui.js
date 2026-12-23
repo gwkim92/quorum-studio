@@ -29,7 +29,7 @@ function fillDraft(field, text) {
   field.dataset.draft = text;
 }
 
-export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
+export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged, canType }) {
   let loadedRoomId = '';
   let lastTab = '';
   let wasRunning = false;
@@ -533,15 +533,18 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     await refreshGitWorkflow();
   }
 
-  function commit() {
-    const message = $('code-git-msg').value.trim();
+  async function commit() {
+    const submit = $('code-git-commit-btn'), message = $('code-git-msg').value.trim();
     if (gitBusy) return;
     if (!message) return $('code-git-msg').focus();
-    runGit('커밋하는 중입니다…', '/git-commit', { message, files: chosenPaths() }, result => {
+    const held = document.activeElement === submit;
+    await runGit('커밋하는 중입니다…', '/git-commit', { message, files: chosenPaths() }, result => {
       $('code-git-msg').value = '';
       picked.clear();
       return `파일 ${result.filesCommitted?.length || 0}개를 커밋했습니다: ${result.sha}`;
     });
+    // 커밋하고 나면 고른 파일이 없어 단추가 꺼집니다. 초점을 다음 메시지를 쓸 자리로 옮깁니다.
+    if (held && submit.disabled && document.activeElement === document.body && canType?.()) $('code-git-msg').focus();
   }
 
   function openPullRequest() {

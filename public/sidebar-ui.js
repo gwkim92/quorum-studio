@@ -81,9 +81,11 @@ export function keepFocus(homeOf) {
     if (relatedTarget) return;
     const around = [];
     for (let item = target; item; item = item.parentElement) around.push(item);
+    // 답이 바로 오면 단추는 꺼지자마자 다시 켜집니다. 꺼져서 초점을 잃었는지는 지금만 알 수 있습니다.
+    const turnedOff = off(target);
     setTimeout(() => {
       // 요소가 그대로 있으면 사용자가 빈 곳을 눌렀거나 다른 창으로 간 것입니다.
-      if ((shown(target) && !off(target)) || settle(target, around)) return;
+      if ((shown(target) && !off(target) && !turnedOff) || settle(target, around)) return;
       const watch = new MutationObserver(() => { if (settle(target, around)) watch.disconnect(); });
       watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden'] });
     });

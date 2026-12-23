@@ -5,7 +5,7 @@ import test from 'node:test';
 import { renderDiffRail, syncActiveDiffRailDot } from '../public/diff-rail-ui.js';
 import { createMessageKeys, keepFocus } from '../public/sidebar-ui.js';
 import { attachInlineTitleEdit } from '../public/uistacks-ui.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const source = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
 const html = source('index.html'), app = source('app.js');
@@ -183,6 +183,74 @@ test('요청하는 동안 꺼진 단추는 기다렸다가, 다시 켜지면 그
   retry.remove();
   watch.changed();
   assert.equal(doc.activeElement, draft);
+});
+
+test('답이 바로 와서 단추가 꺼지자마자 다시 켜져도 그 단추로 돌아간다', t => {
+  const { doc, watch, retry, lose, wait } = page(t);
+  retry.focus();
+  retry.disabled = true;
+  lose(retry);
+  retry.disabled = false;
+  wait();
+  assert.equal(doc.activeElement, retry);
+  assert.equal(watch.count(), 0);
+});
+
+// 팀 탭의 카드를 그린다. room이 바뀌면 다시 그린다.
+function teamTab(room) {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  globalThis.CSS ??= { escape: value => value };
+  const list = doc.element('ul', { id: 'members' });
+  doc.body.append(list);
+  const scope = {
+    room, sending: false, links: [], agentIds: ['anti', 'claude', 'codex'], people: { anti: { name: '안티' }, claude: { name: '클로' }, codex: { name: '코덱' } },
+    $: id => (id === 'members' ? list : null), document: doc, node: doc.node, button: doc.button, running: () => false, byId: () => undefined,
+    enabledAgentIds: () => scope.room.enabledAgents, agentRoleOf: id => scope.room.agentRoles?.[id] || '', connectionLabel: () => scope.room.state || '연결됨',
+    memberOpen: new Set(['anti']), memberModelCustom: new Set(), memberModelFeedback: {}, effortLabels: {}, ROLE_PRESETS: ['구현 · 백엔드', '리서치 · 분석'], quotaRejoined: new Map(),
+    isAgentQuotaLimited: () => false, isAgentRejoined: () => false, roomModel: () => null, hasSharedSession: () => false, modelText: () => '모델', selectedEffort: () => '', contextSummary: () => null,
+    agentModelOptions: () => [], agentEffortOptions: () => ['high'], effortModel: () => null, avatar: () => doc.node('span', 'avatar'), statusText: (element, text) => { element.textContent = text; },
+  };
+  const draw = runPart(cut('function renderMembers(', '\n}\n') + '\n}', scope);
+  draw();
+  const card = () => list.querySelector('.member-card[data-agent="anti"]');
+  const nameOf = item => item.getAttribute('aria-label') || item.textContent;
+  const find = name => { const all = card().querySelectorAll('button, input, select, summary'); return all.find(item => nameOf(item) === name) || all.find(item => nameOf(item).includes(name)); };
+  return { doc, find, redraw(next) { Object.assign(scope.room, next); draw(); } };
+}
+
+test('팀 탭은 다시 그려도 초점이 있던 단추와 쓰던 글이 그대로다', t => {
+  t.after(() => { delete globalThis.document; });
+  const tab = teamTab({ enabledAgents: ['anti', 'claude', 'codex'] });
+  for (const [name, next] of [
+    ['참여', { enabledAgents: ['claude', 'codex'] }], ['참여', { enabledAgents: ['anti', 'claude', 'codex'] }],
+    ['멘션', { state: '로그인 필요' }], ['우선 모델', { agentRoles: { anti: '구현 · 백엔드' } }], ['리서치 · 분석', { agentRoles: { anti: '리서치 · 분석' } }], ['컨텍스트 보기', { state: '연결됨' }],
+  ]) {
+    const before = tab.find(name);
+    before.focus();
+    tab.redraw(next);
+    assert.ok(tab.find(name) !== before, name + ': 다시 그렸다');
+    assert.ok(tab.doc.activeElement === tab.find(name), name);
+  }
+  tab.find('세션 역할').focus();
+  tab.find('세션 역할').value = '문서 정리';
+  tab.redraw({ state: '확인 중' });
+  assert.ok(tab.doc.activeElement === tab.find('세션 역할'));
+  assert.equal(tab.find('세션 역할').value, '문서 정리');
+});
+
+test('⋯ 목록에서 편집 허용 방법을 열면 초점은 그 목록을 연 단추로 돌아간다', () => {
+  const doc = fakeDocument(), steps = [];
+  const add = id => { const item = doc.element('button', { id }); doc.body.append(item); return item; };
+  const trigger = add('header-more-trigger'), list = add('header-more'), help = add('project-access'), item = add('open-project-access');
+  // 브라우저는 목록이 닫히면 그 안에 있던 초점을 거둔다.
+  list.hidePopover = () => { steps.push('목록을 닫음'); doc.activeElement = doc.body; };
+  help.showPopover = ({ source }) => { if (steps.at(-1) !== '목록을 닫음') doc.activeElement = doc.body; steps.push(source.id); };
+  runPart('(' + cut("$('open-project-access').onclick = ", '\n// ').trim().replace(/;$/, '') + ')', { $: doc.getElementById });
+  item.focus();
+  item.onclick();
+  assert.equal(doc.activeElement, trigger);
+  assert.equal(steps.at(-1), 'header-more-trigger', '설명은 ⋯ 단추에 붙여 연다');
 });
 
 test('사용자가 빈 곳을 누르거나 다른 곳으로 옮긴 초점은 되돌리지 않는다', t => {

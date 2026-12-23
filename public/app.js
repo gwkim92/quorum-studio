@@ -1988,20 +1988,13 @@ function renderMembers() {
   const signature = JSON.stringify([states, models, activeProfiles, contexts, sessions, enabled, preferred, preferredEfforts, roleKey, quotaKey, linkCatalogKey, customKey, feedbackKey, isRunning, sending, Boolean(room?.demo)]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
-    // 다시 그려도 펼친 카드와 초점(펼침 줄·모델 선택·직접 입력·Effort)은 그대로 둡니다.
-    const activeEl = list.contains(document.activeElement) ? document.activeElement : null;
-    const focusedAgent = activeEl?.closest('.member-more') ? activeEl.closest('.member-card')?.dataset.agent : '';
-    const focusedRole = activeEl?.classList.contains('member-model-select')
-      ? 'select'
-      : activeEl?.classList.contains('member-effort-select')
-        ? 'effort'
-        : activeEl?.classList.contains('member-model-input')
-          ? 'input'
-          : activeEl?.classList.contains('member-role-input')
-            ? 'role-input'
-            : activeEl?.classList.contains('member-more-summary')
-              ? 'summary'
-              : '';
+    // 다시 그려도 펼친 카드와 초점, 쓰던 글은 그대로 둡니다. 초점이 있던 단추나 칸은 같은 카드에서 이름으로, 이름이 바뀌었으면 종류로 찾습니다.
+    const held = list.contains(document.activeElement) ? document.activeElement : null;
+    const nameOf = item => item.getAttribute('aria-label') || item.textContent;
+    const twinOf = item => {
+      const same = [...list.querySelectorAll('.member-card[data-agent="' + CSS.escape(item.closest('.member-card').dataset.agent) + '"] ' + item.tagName)];
+      return same.find(other => nameOf(other) === nameOf(item)) || same.find(other => other.className === item.className);
+    };
     list.replaceChildren(...agentIds.map((id, index) => {
       const person = people[id];
       const activeMember = enabled.includes(id);
@@ -2296,18 +2289,9 @@ function renderMembers() {
       li.append(more);
       return li;
     }));
-    if (focusedAgent && focusedRole) {
-      const selector = focusedRole === 'select'
-        ? '.member-model-select'
-        : focusedRole === 'effort'
-          ? '.member-effort-select'
-          : focusedRole === 'input'
-            ? '.member-model-input'
-            : focusedRole === 'role-input'
-              ? '.member-role-input'
-              : '.member-more-summary';
-      list.querySelector('.member-card[data-agent="' + CSS.escape(focusedAgent) + '"] ' + selector)?.focus();
-    }
+    const twin = held && twinOf(held);
+    if (twin?.type === 'text') twin.value = held.value;
+    twin?.focus();
   }
 
   const shellWrap = $('team-shell-wrap');
@@ -6085,6 +6069,7 @@ const voiceUi = createVoiceInput({
 });
 const codeUi = createCodeController({
   $, node, button, statusText, api, route,
+  canType: () => !touchScreen.matches,
   getRoom: () => room,
   isRunning: running,
   isSending: () => sending,
@@ -6872,7 +6857,10 @@ $('create-form').onsubmit = async event => {
   try {
     const payload = newSessionPayload(form);
     const request = form.elements.request.value.trim();
-    await resolveSessionFolder(payload);
+    await resolveSessionFolder(payload).catch(error => {
+      form.elements.workspace.focus();
+      throw error;
+    });
     const created = await api('/api/rooms', payload);
     listNewSession(created);
     if (created.workspace && testsChosen) saveTestAnswer(created.workspace, form.elements.allowTests.checked);
@@ -7204,8 +7192,13 @@ narrowScreen.addEventListener('change', () => {
   drawers.close();
   renderComposer();
 });
-// 목록은 고르면 닫히므로, 설명은 목록을 연 ⋯ 단추에 붙여 엽니다.
-$('open-project-access').onclick = () => $('project-access').showPopover({ source: $('header-more-trigger') });
+// 목록은 고르면 닫히므로, 설명은 목록을 연 ⋯ 단추에 붙여 열고 초점도 그 단추로 돌려줍니다.
+$('open-project-access').onclick = () => {
+  const trigger = $('header-more-trigger');
+  $('header-more').hidePopover();
+  trigger.focus();
+  $('project-access').showPopover({ source: trigger });
+};
 // '더 보기' 목록에서 항목을 누르면 목록을 닫고 그 동작(창 열기 등)을 이어갑니다.
 $('header-more').addEventListener('click', event => {
   if (event.target.closest('button') && $('header-more').matches(':popover-open')) $('header-more').hidePopover();

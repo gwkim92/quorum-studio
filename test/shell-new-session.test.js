@@ -138,7 +138,7 @@ test('테스트 실행은 찾은 명령을 보여 주고 프로젝트마다 한 
 });
 
 // 새 세션 창을 열어 폴더를 적고 시작한 뒤, 그 프로젝트에 남은 답과 새 세션에 허용한 것을 돌려준다.
-async function startWith({ stored = {}, typed, saved = typed, choose }) {
+async function startWith({ stored = {}, typed, saved = typed, choose, folderError }) {
   const doc = fakeDocument();
   globalThis.document = doc;
   const formBox = doc.element('form', { id: 'create-form' });
@@ -147,7 +147,7 @@ async function startWith({ stored = {}, typed, saved = typed, choose }) {
     .map(id => doc.element('button', { id })), doc.element('dialog', { id: 'create-dialog' }));
   const scope = {
     $: doc.getElementById, document: doc, testAnswers: new Map(Object.entries(stored)), testsChosen: false, agentIds: [], links: [], byId: () => undefined, people: { '': { name: '클로' } }, studioPage: false,
-    statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed }), resolveSessionFolder: async () => {}, listNewSession() {},
+    statusText: (element, text) => { element.textContent = text; }, newSessionPayload: () => ({ workspace: typed }), resolveSessionFolder: async () => { if (folderError) throw Error(folderError); }, listNewSession() {},
     api: async () => ({ id: 'n', workspace: saved, nativeEditable: true }), findTestCommand: async () => 'npm test', allowed: [], allowTests: async created => { scope.allowed.push(created.workspace); }, startSession: async () => {},
   };
   scope.saveTestAnswer = runPart(body(app, 'function saveTestAnswer(') + '\n}', { ...scope, localStorage: { setItem() {} } });
@@ -176,6 +176,15 @@ test('테스트 허용은 사용자가 답을 바꿀 때만 바뀐다: 폴더를
   const on = await startWith({ stored: { '/private/work/shop': false }, typed: '/work/shop', saved: '/private/work/shop', choose: true });
   await on.done;
   assert.deepEqual([on.asked, on.answers, on.scope.allowed], [false, { '/private/work/shop': true }, ['/private/work/shop']]);
+});
+
+test('적은 폴더를 쓸 수 없으면 까닭을 말하고 폴더 칸으로 간다', async t => {
+  t.after(() => { delete globalThis.document; });
+  const { doc, done, scope } = await startWith({ typed: '/work/none', folderError: '프로젝트 폴더를 찾을 수 없습니다. 경로를 확인하세요.' });
+  await done;
+  assert.equal(doc.getElementById('create-error').textContent, '프로젝트 폴더를 찾을 수 없습니다. 경로를 확인하세요.');
+  assert.equal(doc.activeElement, doc.getElementById('create-form').elements.workspace);
+  assert.deepEqual([[...scope.testAnswers], scope.allowed], [[], []]);
 });
 
 test('테스트를 허용할지 묻는 창을 닫으면 아무것도 허용하지 않고 답으로도 남기지 않는다', async t => {

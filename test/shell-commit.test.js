@@ -11,7 +11,7 @@ const file = (path, after = ' M') => ({ path, after, before: '', status: after.t
 const changed = (...paths) => ({ kind: 'git', files: paths.map(path => file(path)) });
 
 // 코드 탭에서 Git·서버·결과물 쪽 자리만 둔 화면입니다.
-function codeTab({ room = {}, git = {}, answer = {} } = {}) {
+function codeTab({ room = {}, git = {}, answer = {}, canType = true } = {}) {
   const doc = fakeDocument();
   globalThis.document = doc;
   for (const [tag, ids] of [
@@ -28,7 +28,7 @@ function codeTab({ room = {}, git = {}, answer = {} } = {}) {
   };
   const code = createCodeController({
     $: doc.getElementById, node: doc.node, button: doc.button, statusText: (item, text) => { item.textContent = text; },
-    route: id => '/' + id, getRoom: () => state.room, isRunning: () => state.running, isSending: () => false,
+    route: id => '/' + id, getRoom: () => state.room, isRunning: () => state.running, isSending: () => false, canType: () => canType,
     api: async (path, body) => {
       const action = path.split('?')[0].split('/').slice(2).join('/');
       if (body) state.sent.push([action, body]);
@@ -67,6 +67,24 @@ test('커밋은 고른 파일만 담는다: 이 세션이 바꾼 파일은 골�
   await settle();
   assert.deepEqual(tab.state.sent, [['git-commit', { message: '할인 계산과 안내문', files: ['src/cart.js', 'docs/guide.md', 'README.md'] }]]);
   assert.equal(tab.text('code-git-status'), '파일 3개를 커밋했습니다: abc1234');
+});
+
+test('커밋이 끝나 단추가 꺼지면 초점은 다음 커밋 메시지를 쓸 자리로 간다', async () => {
+  for (const [canType, moved, expected] of [[true, false, 'code-git-msg'], [true, true, 'code-git-pr-title'], [false, false, '']]) {
+    const tab = codeTab({
+      canType, git: { files: [file('a.js')] },
+      // 브라우저는 꺼진 단추에서 초점을 거둔다. 그사이 사용자가 다른 칸으로 옮겼을 수도 있다.
+      answer: { 'git-commit': () => { tab.doc.activeElement = moved ? tab.doc.getElementById('code-git-pr-title') : tab.doc.body; tab.state.git = { ...tab.state.git, files: [] }; return { sha: 'abc1234', filesCommitted: ['a.js'] }; } },
+    });
+    await tab.code.refreshGitWorkflow();
+    tab.tick(tab.box('a.js'));
+    tab.message.value = '첫 커밋';
+    tab.commit.focus();
+    tab.commit.click();
+    await settle();
+    assert.equal(tab.commit.disabled, true);
+    assert.equal(tab.doc.activeElement.id, expected);
+  }
 });
 
 test('묶음 이름의 상자는 그 묶음을 한 번에 고르고, 아무것도 고르지 않으면 커밋할 수 없는 까닭을 말한다', async () => {
