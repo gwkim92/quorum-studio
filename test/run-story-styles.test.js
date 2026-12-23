@@ -74,6 +74,14 @@ test('표시줄의 계획 보기는 글자만 한 줄이어도 누르는 자리�
   assert.equal(rail['margin-block'], '-2px', '표시줄의 높이는 그대로 둔다');
 });
 
+// 작은 글자를 큰 글자의 밑줄에 맞추면 줄이 20px에서 21px로 늘어, 'N초 전'이 나타나고 사라질 때마다 대화가 1px씩 움직였습니다.
+test('활동 옆에 시간이 붙어도 표시줄의 높이는 그대로다', () => {
+  const age = style(story, '.run-doing-age'), silent = style(story, '.run-doing[data-tone] > .run-doing-age');
+  assert.equal(style(story, '.run-doing')['align-items'], 'baseline');
+  assert.deepEqual([age['font-size'], age['line-height']], ['var(--font-xs)', '16px']);
+  assert.deepEqual([silent['font-size'], silent['line-height']], ['inherit', 'inherit'], '응답이 없다는 문장은 옆 글자와 같은 크기로 줄을 바꾼다');
+});
+
 // 좁은 화면에서 두 줄이 되는 안내가 '없으 / 면'처럼 꺾였습니다.
 test('표시줄의 안내는 낱말 사이에서 줄이 바뀐다', () => {
   assert.equal(style(story, '.run-strip-doings')['word-break'], 'keep-all');
