@@ -193,21 +193,15 @@ fn cut_off(r: &mut Value, reason: &str) -> Result<()> {
 }
 
 /// Nothing that another store or an earlier time allowed, started or planned
-/// is valid here.
+/// is valid here. Only the records that are named stay: one that nobody
+/// thought of cannot bring a permission along.
 fn disarm(r: &mut Value) -> Result<()> {
-    const LOCAL: [&str; 9] = [
-        "nativeSessions",
-        "nativeRun",
-        "nativeCheckpoints",
-        "savedTrees",
-        "nativeKeptRuns",
-        "nativeAutomations",
-        "nativeScheduleScope",
-        "nativeSamples",
-        "nativeSmartRouting",
-    ];
+    // The coordinator that the user chose, and files for the next message.
+    const KEPT: [&str; 2] = ["nativeCoordinator", "nativeUploads"];
     let room = r.as_object_mut().ok_or("INVALID_STORE")?;
-    room.retain(|key, _| !key.starts_with("nativeClassic") && !LOCAL.contains(&key.as_str()));
+    room.retain(|key, _| {
+        key != "savedTrees" && (!key.starts_with("native") || KEPT.contains(&key.as_str()))
+    });
     let tasks = room.get_mut("tasks").and_then(Value::as_array_mut);
     for task in tasks.into_iter().flatten() {
         if let Some(task) = task.as_object_mut() {
@@ -984,6 +978,21 @@ fn context(room: &Value, step: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_from_elsewhere_keeps_only_the_records_that_are_named() {
+        let mut room = json!({"id":"r","name":"room","messages":[],"savedTrees":[{"id":"copy"}],
+            "tasks":[{"id":"t","nativeSession":{"id":"s"}}],
+            "nativeCoordinator":"codex","nativeUploads":[{"id":"file"}],
+            "nativeRun":{"id":"run"},"nativeOpenRun":{"id":"earlier"},
+            "nativeClassicAccess":{"fullAccess":true},"nativeFromALaterVersion":true});
+        disarm(&mut room).unwrap();
+        assert_eq!(
+            room,
+            json!({"id":"r","name":"room","messages":[],"tasks":[{"id":"t"}],
+                "nativeCoordinator":"codex","nativeUploads":[{"id":"file"}]})
+        );
+    }
 
     #[test]
     fn recent_history_keeps_the_latest_visible_prerequisite_outside_the_window() {

@@ -7,8 +7,9 @@ const RECORDS: &str = "native-rooms.json";
 
 /// Room fields that name the project folder or a private copy next to the
 /// records. Messages and CLI sessions keep the path they were made with.
-const LOCATED: [&str; 4] = [
+const LOCATED: [&str; 5] = [
     "nativeRun",
+    "nativeOpenRun",
     "nativeCheckpoints",
     "savedTrees",
     "nativeKeptRuns",
@@ -229,7 +230,8 @@ mod tests {
                 "tasks":[],"messages":[{"id":"m","text":root}],"nativeSessions":{"codex":{"workspace":root}},
                 "nativeClassicAccess":{"workspace":root,"roomId":"r"},
                 "savedTrees":[{"path":store.join("worktrees/a"),"base":root}],
-                "nativeRun":{"worktree":{"path":store.join("worktrees/b")},"workspace":root}}]})
+                "nativeRun":{"worktree":{"path":store.join("worktrees/b")},"workspace":root},
+                "nativeOpenRun":{"nativeAccess":{"workspace":root}}}]})
     }
 
     #[test]
@@ -267,6 +269,10 @@ mod tests {
             let bound = if same { &new } else { &old };
             assert_eq!(room["nativeClassicAccess"]["workspace"], json!(bound));
             assert_eq!(room["nativeRun"]["workspace"], json!(bound));
+            assert_eq!(
+                room["nativeOpenRun"]["nativeAccess"]["workspace"],
+                json!(bound)
+            );
             assert_eq!(
                 room["savedTrees"][0]["path"],
                 json!(store(&new).join("worktrees/a"))
