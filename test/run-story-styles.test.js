@@ -61,6 +61,11 @@ test('표시줄의 계획 보기는 글자만 한 줄이어도 누르는 자리�
   assert.equal(rail['margin-block'], '-2px', '표시줄의 높이는 그대로 둔다');
 });
 
+// 좁은 화면에서 두 줄이 되는 안내가 '없으 / 면'처럼 꺾였습니다.
+test('표시줄의 안내는 낱말 사이에서 줄이 바뀐다', () => {
+  assert.equal(style(story, '.run-strip-doings')['word-break'], 'keep-all');
+});
+
 // 검사 명령이 여럿이거나 길면 카드가 높이 제한(휴대폰 340px)을 넘어, 허용 버튼이 화면 밖으로 밀렸습니다.
 test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보인다', () => {
   const actions = style(story, '.mcp-permission > .mcp-permission-actions');
