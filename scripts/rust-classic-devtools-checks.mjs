@@ -420,7 +420,8 @@ test('an undo lists its files first, leaves what no tool touched and can be take
   ]);
   assert.deepEqual([list.files[1].added,list.files[1].removed],[1,2]);
   assert.deepEqual([list.partial,list.moved],[false,false]);
-  await classic(path+'rollback',{body:{runId,files:['nowhere.js']},status:409});
+  const unknown=await classic(path+'rollback',{body:{runId,files:['nowhere.js']},status:409});
+  assert.equal(unknown.code,'UNDO_NO_RECORD');
   await classic(path+'rollback',{body:{runId,files:[]},status:400});
   const undone=await classic(path+'rollback',{body:{runId}});
   assert.deepEqual([undone.files,undone.remaining,undone.checkpointId],[[theirs],[mine],batch]);
@@ -428,6 +429,10 @@ test('an undo lists its files first, leaves what no tool touched and can be take
   assert.equal(readFileSync(join(root,mine),'utf8'),'changed\n');
   assert.match(readFileSync(join(root,theirs),'utf8'),/^\/\/ before/u);
   assert.equal(undone.room.run.error,'RESTORED');
+  // The same button on a second screen says what happened, not that something is busy.
+  const twice=await classic(path+'rollback',{body:{runId,files:[theirs]},status:409});
+  assert.deepEqual([twice.code,twice.paths],['STALE_RUN',[{path:theirs}]]);
+  assert.match(twice.error,/^이미 되돌린 파일입니다\..*one file\.js$/u);
   // What is left may be the user's work and needs an explicit choice.
   const choose=await classic(path+'rollback',{body:{runId},status:409});
   assert.equal(choose.code,'UNDO_CHOOSE');
@@ -436,6 +441,8 @@ test('an undo lists its files first, leaves what no tool touched and can be take
   assert.deepEqual([redone.redone,redone.files],[true,[theirs]]);
   assert.equal(readFileSync(join(root,theirs),'utf8'),'changed\n');
   assert.equal(redone.room.run.error,'INTERRUPTED');
+  const again=await classic(path+'rollback',{body:{runId,redo:true},status:409});
+  assert.match(again.error,/^이미 이 실행의 결과가 들어 있는 파일입니다\./u);
   await classic(path+'rollback',{body:{runId,files:[mine]}});
   assert.equal(readFileSync(join(root,mine),'utf8'),'before\n');
 });

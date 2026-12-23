@@ -42,6 +42,31 @@ fn pending(change: &Value) -> bool {
     change["undone"] == false
 }
 
+/// The files with such a change, each once.
+fn paths(records: &[Value], wanted: impl Fn(&Value) -> bool) -> BTreeSet<&str> {
+    changes(records)
+        .filter(|change| wanted(change))
+        .filter_map(|change| change["path"].as_str())
+        .collect()
+}
+
+fn listed<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<Value> {
+    paths.into_iter().map(|path| json!({"path":path})).collect()
+}
+
+/// Somebody pressed the button before, maybe on another screen.
+fn already(redo: bool, files: Vec<Value>) -> &'static str {
+    let state = if redo {
+        "이미 이 실행의 결과가 들어 있는"
+    } else {
+        "이미 되돌린"
+    };
+    let names = refusal::names(&files);
+    let text = format!("{state} 파일입니다. 화면을 새로고침해 확인하세요. 해당 파일: {names}");
+    refusal::explain(STALE, text);
+    refusal::files(STALE, files)
+}
+
 fn owns_history(record: &Value, archived: &Value) -> bool {
     archived["checkpoint"]["id"].is_string()
         && archived["id"].is_string()
@@ -352,8 +377,13 @@ pub(super) async fn rollback(
         }
         Ok(records_of(r, field(c.body, "runId", 64)?))
     })?;
-    if !changes(&records).any(|change| pending(change) != redo) {
-        return Err(STALE);
+    if paths(&records, |change| pending(change) != redo).is_empty() {
+        let known = listed(paths(&records, |_| true));
+        return Err(if known.is_empty() {
+            STALE
+        } else {
+            already(redo, known)
+        });
     }
     let root = checkout(c, &project, &store, &records).await?;
     let work = Work {
@@ -530,9 +560,14 @@ impl Work {
         }
         let mut plan = undo::plan(&self.store, &self.records, self.redo).await?;
         if let Some(chosen) = &self.chosen {
-            let known = |path: &&String| plan.iter().all(|file| file.path != **path);
-            if let Some(path) = chosen.iter().find(known) {
-                return Err(refusal::file(STALE, path));
+            let unavailable = |path: &&String| plan.iter().all(|file| file.path != **path);
+            if let Some(path) = chosen.iter().find(unavailable) {
+                let known = paths(&self.records, |change| change["path"] == path.as_str());
+                return Err(if known.is_empty() {
+                    refusal::file(NO_RECORD, path)
+                } else {
+                    already(self.redo, listed(known))
+                });
             }
         }
         plan.retain(|file| {
@@ -547,9 +582,8 @@ impl Work {
                 }
         });
         if plan.iter().all(Restore::unchanged) {
-            let left = changes(&self.records).filter(|change| pending(change) != self.redo);
-            let left = left.map(|change| json!({"path":change["path"]})).collect();
-            return Err(refusal::files("UNDO_CHOOSE", left));
+            let left = paths(&self.records, |change| pending(change) != self.redo);
+            return Err(refusal::files("UNDO_CHOOSE", listed(left)));
         }
         Ok(plan)
     }
@@ -578,12 +612,7 @@ impl Work {
 
     fn report(&self, done: &[Restore], keeper: &Keeper) -> (Value, String) {
         let files: Vec<_> = done.iter().filter(|file| !file.unchanged()).collect();
-        let paths = |wanted: &dyn Fn(&Value) -> bool| {
-            let rows = changes(&self.records).filter(|change| wanted(change));
-            rows.filter_map(|change| change["path"].as_str())
-                .collect::<BTreeSet<_>>()
-        };
-        let remaining = paths(&pending);
+        let remaining = paths(&self.records, pending);
         let sum = |key: &str| -> u64 {
             let counts = self.records.iter().map(|record| record[key].as_u64());
             counts.flatten().sum()
