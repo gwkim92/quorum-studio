@@ -72,7 +72,7 @@ impl Attempt<'_> {
             faults,
             plain,
         } = self.read_plan(text)?;
-        if let Some(message) = workflow::slips::plan_message(result).filter(|_| classic) {
+        if let Some(message) = workflow::slips::plan_message(run, result).filter(|_| classic) {
             decision.summary = message;
         }
         update(self.shared, self.id, |room| {

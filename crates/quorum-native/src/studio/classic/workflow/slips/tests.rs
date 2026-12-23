@@ -32,6 +32,15 @@ fn change(patch: impl Fn(&mut Value)) -> Value {
     d
 }
 
+/// A plan is only a proposal, so its form is put right without asking.
+fn proposed(patch: impl Fn(&mut Value)) -> Value {
+    change(|d| {
+        d["action"] = json!("plan");
+        d["write"] = json!(false);
+        patch(d);
+    })
+}
+
 /// The run after one decision, or after the same decision twice.
 fn decide(room: &mut Value, d: &Value) -> Result<Value> {
     decision(room, 0, &d.to_string(), None)?;
@@ -45,35 +54,55 @@ fn asked_again(run: &Value) -> Vec<String> {
     faults.map(str::to_owned).collect()
 }
 
+/// The field that is wrong, and how it became so.
+type Slip<'a> = (&'a str, &'a dyn Fn(&mut Value));
+
 #[test]
 fn a_slip_that_changes_nothing_about_the_work_needs_no_second_turn() {
     let long = "할인 계산 ".repeat(30);
-    for d in [
-        change(|d| d["tasks"][0]["title"] = json!(long)),
-        change(|d| d["tasks"][0]["title"] = json!(" ")),
-        change(|d| d["tasks"][0]["title"] = json!("할인\u{202e} 계산\u{7}")),
-        change(|d| d["tasks"][0]["agent"] = json!("코덱스")),
-        change(|d| d["participants"] = json!(["Codex"])),
-        change(|d| d["requirements"][0]["id"] = json!("fix")),
-        change(|d| {
+    let slips: [Slip; 7] = [
+        ("tasks[0].title: ", &|d| {
+            d["tasks"][0]["title"] = json!(long)
+        }),
+        ("tasks[0].title: ", &|d| d["tasks"][0]["title"] = json!(" ")),
+        ("tasks[0].title: ", &|d| {
+            d["tasks"][0]["title"] = json!("할인\u{202e} 계산\u{7}")
+        }),
+        ("tasks[0].agent: ", &|d| {
+            d["tasks"][0]["agent"] = json!("코덱스")
+        }),
+        ("participants: ", &|d| d["participants"] = json!(["Codex"])),
+        ("requirements[0]: id", &|d| {
+            d["requirements"][0]["id"] = json!("fix")
+        }),
+        ("tasks[0].stepId: ", &|d| {
             d["tasks"][0]["stepId"] = json!("review");
             d["requirements"][0]["stepIds"] = json!(["review"]);
             d["requirements"][1]["stepIds"] = json!(["review"]);
         }),
-    ] {
-        let run = decide(&mut room(), &d).unwrap();
+    ];
+    for (field, slip) in slips {
+        let mut planned = room();
+        let d = proposed(slip);
+        let run = decide(&mut planned, &d).unwrap();
         assert!(run["decisionRetry"].is_null(), "{d}");
         assert!(run["refused"].is_null() && run["plainStep"].is_null());
-        let step = &run["steps"][0];
-        assert_eq!(
-            (&step["agent"], &step["write"]),
-            (&json!("codex"), &json!(true))
-        );
-        let title = step["title"].as_str().unwrap();
+        let task = &planned["plan"]["tasks"][0];
+        assert_eq!(task["agent"], "codex");
+        let title = task["title"].as_str().unwrap();
         assert!((1..=TITLE).contains(&title.chars().count()), "{title}");
         assert!(!title.contains(coordinator::hidden));
-        assert_eq!(rows(&run["requirements"]).len(), 2);
-        assert_eq!(run["requirements"][0]["stepIds"][0], step["stepId"]);
+        let requirements = rows(&planned["plan"]["requirements"]);
+        assert_eq!(requirements.len(), 2);
+        assert_eq!(requirements[0]["stepIds"][0], task["stepId"]);
+        // The same slip in a decision that edits goes back to its author.
+        let run = decide(&mut room(), &change(slip)).unwrap();
+        let faults = asked_again(&run);
+        assert!(faults[0].starts_with(field), "{field}: {faults:?}");
+        assert_eq!(
+            (&run["deciding"], &run["write"]),
+            (&json!(true), &json!(false))
+        );
     }
 }
 
@@ -81,19 +110,24 @@ fn a_slip_that_changes_nothing_about_the_work_needs_no_second_turn() {
 fn a_bad_step_name_is_replaced_wherever_it_is_used() {
     let second = json!({"agent":"claude","stepId":"문구","title":"문구","instruction":"문구를 고치세요.",
         "phase":"implement","scope":"workspace","dependsOn":["1"],"computerUse":false});
-    let d = change(|d| {
+    let d = proposed(|d| {
         d["tasks"][0]["stepId"] = json!("1");
         d["tasks"].as_array_mut().unwrap().push(second.clone());
         d["requirements"][0]["stepIds"] = json!(["1", "문구"]);
         d["requirements"][1]["stepIds"] = json!(["1"]);
     });
-    let run = decide(&mut room(), &d).unwrap();
-    assert_eq!(run["steps"][0]["stepId"], "task1");
-    assert_eq!(run["steps"][1]["stepId"], "task2");
-    assert_eq!(run["steps"][1]["dependsOn"], json!(["task1"]));
-    assert_eq!(run["requirements"][0]["stepIds"], json!(["task1", "task2"]));
+    let mut planned = room();
+    decide(&mut planned, &d).unwrap();
+    let plan = &planned["plan"];
+    assert_eq!(plan["tasks"][0]["stepId"], "task1");
+    assert_eq!(plan["tasks"][1]["stepId"], "task2");
+    assert_eq!(plan["tasks"][1]["dependsOn"], json!(["task1"]));
+    assert_eq!(
+        plan["requirements"][0]["stepIds"],
+        json!(["task1", "task2"])
+    );
     // Nobody can tell which of two tasks with one name is meant.
-    let twins = change(|d| {
+    let twins = proposed(|d| {
         let twin = d["tasks"][0].clone();
         d["tasks"].as_array_mut().unwrap().push(twin);
     });
@@ -164,6 +198,18 @@ fn the_author_is_told_the_exact_field_and_sees_the_first_answer() {
             json!({"action":"consult","consultations":[{"agent":"codex","question":"?"}]}),
             "consultations: ",
         ),
+        (
+            change(|d| d["write"] = json!("yes")),
+            "write: true 또는 false",
+        ),
+        (change(|d| d["computerUse"] = json!(true)), "computerUse: "),
+        (
+            change(|d| {
+                d["action"] = json!("team");
+                d["tasks"] = json!([]);
+            }),
+            "requirements: 이 행동에서는",
+        ),
     ] {
         let run = decide(&mut room(), &d).unwrap();
         assert!(run["decisionRetry"].is_string(), "{d}");
@@ -180,12 +226,23 @@ fn the_author_is_told_the_exact_field_and_sees_the_first_answer() {
             d["action"]
         )));
     }
+    // Its author has one more try, so it gets everything at once.
+    let both = change(|d| {
+        d["tasks"][0]["title"] = json!("");
+        d["requirements"][1]["id"] = json!("R1");
+    });
+    let faults = asked_again(&decide(&mut room(), &both).unwrap());
+    for field in [
+        "tasks[0].title: ",
+        "requirements[0]: id",
+        "requirements[1]: id",
+    ] {
+        assert!(faults.iter().any(|f| f.starts_with(field)), "{faults:?}");
+    }
     let mut prose = room();
     decision(&mut prose, 0, "고치겠습니다.", None).unwrap();
-    assert_eq!(
-        asked_again(&prose["nativeRun"]),
-        ["JSON 객체 하나만 반환하세요."]
-    );
+    let faults = asked_again(&prose["nativeRun"]);
+    assert!(faults[0].starts_with("응답 전체를 JSON 객체 하나로만 쓰세요."));
 }
 
 #[test]
@@ -201,92 +258,109 @@ fn a_second_answer_is_used_as_soon_as_it_can_run() {
     assert!(run["plainStep"].is_null());
 }
 
+/// The same answer twice. Nothing may have been started for it.
+fn twice(room: &mut Value, answer: &str) -> Value {
+    for _ in 0..2 {
+        assert_eq!(room["nativeRun"]["deciding"], true, "{answer}");
+        decision(room, 0, answer, None).unwrap();
+        assert!(rows(&room["tasks"]).is_empty());
+    }
+    let run = room["nativeRun"].clone();
+    assert_eq!(
+        (&run["deciding"], &run["write"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(run["nativeAccess"].is_null());
+    run
+}
+
 #[test]
-fn work_that_nobody_can_plan_is_done_as_one_step_within_the_limits_of_the_request() {
+fn an_edit_that_nobody_could_plan_is_a_question_to_the_user() {
     for bad in [
+        change(|d| d["write"] = json!(false)),
         change(|d| d["tasks"][0]["dependsOn"] = json!(["missing"])),
         change(|d| d["tasks"][0]["instruction"] = json!("가".repeat(2001))),
         change(|d| d["tasks"] = json!([])),
         change(|d| d["tasks"][0]["phase"] = json!("verify")),
         change(|d| d["tasks"][0]["agent"] = json!("gemini")),
+        change(|d| d["tasks"][0]["agent"] = json!("코덱스")),
     ] {
-        let mut room = room();
-        decide(&mut room, &bad).unwrap();
-        assert!(rows(&room["tasks"]).is_empty());
-        let run = decide(&mut room, &bad).unwrap();
-        assert_eq!(run["plainStep"], true, "{bad}");
-        assert_eq!(rows(&run["steps"]).len(), 2);
-        let (step, review) = (&run["steps"][0], &run["steps"][1]);
+        let mut asking = room();
+        let run = twice(&mut asking, &bad.to_string());
         assert_eq!(
-            (&step["agent"], &step["write"]),
-            (&json!("codex"), &json!(true))
+            (&run["action"], &run["awaitingReply"]),
+            (&json!("ask"), &json!(true))
         );
-        let work = step["instruction"].as_str().unwrap();
-        assert!(work.contains("할인 계산을 고쳐줘.") && work.contains("푸시는 하지 마."));
+        let row = rows(&asking["messages"]).last().unwrap();
+        assert_eq!(row["questions"], json!([EDIT]), "{bad}");
         assert_eq!(
-            (&review["role"], &review["agent"]),
-            (&json!("review"), &json!("claude"))
+            row["questionOptions"],
+            json!([["수정해 주세요", "확인만 해 주세요"]])
         );
-        let checks: Vec<_> = rows(&run["requirements"])
-            .iter()
-            .map(|r| r["criterion"].as_str().unwrap())
-            .collect();
+        // The question is worth asking only once.
+        asking["nativeRun"]["status"] = json!("done");
+        let project = Path::new("/project");
+        let body = json!({"mode":"auto","text":"수정해 주세요"});
+        let mut next = prepare(&asking, &body, true, project).unwrap();
+        automatic_turn::arm(&asking, &mut next, &body, true, project).unwrap();
+        next["id"] = json!("next");
+        next["status"] = json!("running");
+        asking["nativeRun"] = next;
+        let run = twice(&mut asking, &bad.to_string());
         assert_eq!(
-            checks,
-            [
-                "요청 내용: 할인 계산을 고쳐줘.",
-                "요청 내용: 푸시는 하지 마."
-            ]
+            (&run["action"], &run["plainStep"]),
+            (&json!("answer"), &json!(true))
         );
     }
 }
 
 #[test]
-fn nobody_edits_when_the_coordinator_did_not_say_so() {
-    // Only the user can say which of the two was meant.
-    let torn = change(|d| d["write"] = json!(false));
-    let mut asking = room();
-    decide(&mut asking, &torn).unwrap();
-    let run = decide(&mut asking, &torn).unwrap();
-    assert_eq!(
-        (&run["action"], &run["awaitingReply"]),
-        (&json!("ask"), &json!(true))
-    );
-    assert_eq!(
-        (&run["write"], rows(&asking["tasks"]).len()),
-        (&json!(false), 0)
-    );
-    let question = asking["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(
-        question["questions"],
-        json!(["파일을 수정할까요, 확인만 할까요?"])
-    );
-    // Work outside of the project, a plan that waits for approval and a room
-    // that must not be edited have no such way out.
-    for bad in [
-        change(|d| d["tasks"][0]["scope"] = json!("external")),
-        change(|d| {
-            d["action"] = json!("plan");
-            d["tasks"] = json!([]);
-        }),
-    ] {
-        let mut room = room();
-        decide(&mut room, &bad).unwrap();
-        assert_eq!(decide(&mut room, &bad), Err("INVALID_RESPONSE"), "{bad}");
-        assert!(rows(&room["tasks"]).is_empty());
-    }
+fn a_request_that_nobody_could_read_is_answered_without_any_edit() {
     let mut closed = room();
     closed["nativeRun"]["mayEdit"] = json!(false);
-    decide(&mut closed, &work()).unwrap();
-    assert_eq!(decide(&mut closed, &work()), Err("INVALID_RESPONSE"));
+    for (mut room, answer) in [
+        (room(), "고치겠습니다.".to_owned()),
+        (
+            room(),
+            change(|d| d["tasks"][0]["scope"] = json!("external")).to_string(),
+        ),
+        (room(), proposed(|d| d["tasks"] = json!([])).to_string()),
+        (closed, work().to_string()),
+    ] {
+        let run = twice(&mut room, &answer);
+        assert_eq!(
+            (&run["action"], &run["mode"]),
+            (&json!("answer"), &json!("discuss"))
+        );
+        assert_eq!(rows(&run["steps"]).len(), 1);
+        let step = &run["steps"][0];
+        assert_eq!(
+            (
+                &step["stepId"],
+                &step["agent"],
+                &step["write"],
+                &step["status"]
+            ),
+            (
+                &json!("answer"),
+                &json!("codex"),
+                &json!(false),
+                &json!("waiting")
+            )
+        );
+        assert!(room["plan"].is_null());
+    }
 }
 
 #[test]
 fn an_answer_is_read_and_completed_where_its_meaning_is_clear() {
-    let wrapped = format!("이렇게 진행하겠습니다.\n```json\n{}\n```\n", work());
+    let wrapped = format!(
+        "이렇게 진행하겠습니다.\n```json\n{}\n```\n",
+        proposed(|_| ())
+    );
     let mut r = room();
     decision(&mut r, 0, &wrapped, None).unwrap();
-    assert_eq!(r["nativeRun"]["action"], "work");
+    assert_eq!(r["plan"]["tasks"][0]["stepId"], "fix");
     // The question is in the message.
     let mut r = room();
     let run = decide(
@@ -307,18 +381,10 @@ fn an_answer_is_read_and_completed_where_its_meaning_is_clear() {
         (&run["mode"], &run["write"]),
         (&json!("plan"), &json!(false))
     );
-    // The room has one possible task, so leaving it out is no question.
-    let mut lone = json!({"target":"task","steps":[]});
-    let mut d = json!({"action":"resume","taskId":"","write":true,"requirements":[{"id":"R1"}]});
-    tidy(&lone, &mut d);
-    assert_eq!(
-        (&d["taskId"], &d["requirements"]),
-        (&json!("task"), &json!([]))
-    );
-    lone["target"] = Value::Null;
-    d["taskId"] = json!("");
-    tidy(&lone, &mut d);
-    assert_eq!(d["taskId"], "");
+    // An answer has nothing that a requirement could be about.
+    let mut r = room();
+    let stray = json!({"action":"answer","message":"정상입니다.","requirements":[{"id":"R1"}]});
+    assert_eq!(decide(&mut r, &stray).unwrap()["action"], "answer");
 }
 
 fn team() -> Value {
@@ -340,7 +406,7 @@ fn a_team_plan_gets_the_same_help() {
     assert!(!decision.fallback);
     assert!(plan_faults(&plan, &agents, true).is_empty());
     assert_eq!(decision.steps[0]["agent"], "codex");
-    assert_eq!(plan_message(&d.to_string()).unwrap(), long.trim());
+    assert_eq!(plan_message(&run, &d.to_string()).unwrap(), long.trim());
     // A task that only looks would become an editor in this format.
     let mut looks = d.clone();
     looks["tasks"][0]["write"] = json!(false);
@@ -411,7 +477,7 @@ fn a_team_that_cannot_plan_does_the_request_in_one_step() {
 fn an_agent_without_quota_does_not_get_the_whole_request() {
     let pool = ["codex".to_owned(), "claude".to_owned()];
     let n = json!({"mayEdit":true,"runtimeLimited":["codex"]});
-    let plain = last_resort(&n, &work(), &pool).unwrap();
+    let plain = plain(&n, &work(), &pool).unwrap();
     assert_eq!(plain["tasks"][0]["agent"], "claude");
 }
 
@@ -419,8 +485,21 @@ fn an_agent_without_quota_does_not_get_the_whole_request() {
 async fn the_result_says_that_there_was_no_plan() {
     let lab = Lab::new();
     lab.edit(|room, _| room["nativeRun"]["plainStep"] = json!(true));
-    let notes = &lab.view()["run"]["outcome"]["notes"];
-    assert!(rows(notes).contains(&json!(
+    let notes = || lab.view()["run"]["outcome"]["notes"].take();
+    assert!(rows(&notes()).contains(&json!(
         "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다."
+    )));
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        for (key, value) in [
+            ("write", json!(false)),
+            ("mode", json!("discuss")),
+            ("status", json!("done")),
+        ] {
+            run[key] = value;
+        }
+    });
+    assert!(rows(&notes()).contains(&json!(
+        "진행 방법을 정하지 못해 파일을 바꾸지 않고 답변만 했습니다."
     )));
 }

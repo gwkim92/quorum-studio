@@ -575,7 +575,7 @@ write는 이번 사용자 요청이 후속 편집 실행을 요구하는지 표�
 "#));
     base.push_str("\n외부 실행을 요청받으면 이번 실행의 제한과 미실행 범위만 설명하세요. 직접 작업에는 프로젝트 편집과 전체 권한이 필요합니다. 확인하지 않은 권한 상태나 접근 실패를 추측하지 마세요.\n");
     requirements::plan_prompt(n, base);
-    base.push_str(r#"결정 하나만 JSON으로 반환하세요. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
+    base.push_str(r#"결정 하나만 JSON으로 반환하세요. 응답 전체가 JSON 객체 하나여야 하며, 앞뒤에 다른 말이 있으면 수정 작업을 시작하지 않습니다. 사용하지 않는 배열은 비우세요. 질문별 후보는 최대 3개입니다.
 {"action":"행동","message":"답변 또는 선택 이유","tasks":[],"requirements":[],"consultations":[],"questions":[],"questionOptions":[],"planTaskIds":[],"taskId":"","write":false,"computerUse":false,"preset":"","participants":[],"temporaryRoles":[]}
 사용자가 @멘션 없이도 특정 참여자만 콕 집어 교차 리뷰·협업을 지시하면(예: 코덱스와 안티만 교차 리뷰) participants에 해당 참여자 ID만 넣으세요(consensus·team은 2명 이상, 전체 진행이면 []). 사용자가 이번 채팅에서 참여자별 임시 역할을 부여하면 temporaryRoles에 {"agent":"참여자ID","role":"역할"} 목록으로 넣으세요(이번 턴에만 적용되며 기존 세션 역할 설정은 유지됩니다).
 work와 plan에는 과제 1~8개가 필요합니다. title은 100자, instruction은 2000자 이내입니다. 각 stepId는 영문자로 시작하고 영숫자, 밑줄, 하이픈으로 구성된 서로 다른 40자 이내의 ID입니다. plan, review, decide, final-review 및 repair 또는 steer-로 시작하는 ID는 예약되어 있습니다. dependsOn에는 같은 목록 내의 직접 선행 ID만 넣고 순환을 피하세요. implement는 verify에 의존할 수 없습니다. 검토는 호스트가 추가합니다.
@@ -765,10 +765,23 @@ pub(super) fn parse_temporary_roles(
     Ok(out)
 }
 
+fn begin(n: &mut Value, action: &str, write: bool) {
+    n["write"] = json!(write);
+    n["requiresEdit"] = json!(write);
+    if !write {
+        for key in ["nativeAccess", "verifyCommand", "projectHooks", "mcp"] {
+            n[key] = Value::Null;
+        }
+    }
+    n["autoReason"] = json!("coordinator");
+    n["action"] = json!(action);
+    n["mode"] = json!("discuss");
+}
+
 fn apply(
     room: &mut Value,
     n: &mut Value,
-    d: &Value,
+    d: &authority::Decision,
     row: &mut Value,
     pool: &[String],
 ) -> Result<()> {
@@ -803,16 +816,7 @@ fn apply(
         pool.to_vec()
     };
     let temp_roles = parse_temporary_roles(d, &effective_pool)?;
-    n["write"] = json!(write);
-    n["requiresEdit"] = json!(write);
-    if !write {
-        for key in ["nativeAccess", "verifyCommand", "projectHooks", "mcp"] {
-            n[key] = Value::Null;
-        }
-    }
-    n["autoReason"] = json!("coordinator");
-    n["action"] = json!(action);
-    n["mode"] = json!("discuss");
+    begin(n, action, write);
     if !temp_roles.is_empty() {
         n["temporaryRoles"] = Value::Object(temp_roles);
     }
@@ -1037,41 +1041,62 @@ pub(crate) fn decision(
     }
     let pool: Vec<String> =
         serde_json::from_value(n["pool"].clone()).map_err(|_| "INVALID_AGENTS")?;
-    let mut d = slips::read(raw);
-    if !delivery::checking(&n) {
-        slips::tidy(&n, &mut d);
-    }
-    if earlier_files::requested(&mut n, &d) {
-        n["steps"][index]["status"] = json!("waiting");
-        room["nativeRun"] = n;
+    let (error, faults, answer) = match authority::decide(&n, raw) {
+        Err(fault) => (INVALID, vec![fault], Value::Null),
+        Ok(d) => {
+            if earlier_files::requested(&mut n, &d) {
+                n["steps"][index]["status"] = json!("waiting");
+                room["nativeRun"] = n;
+                return sync(room);
+            }
+            match carry_out(room, &n, index, &d, &usage, &pool) {
+                Ok(accepted) => {
+                    *room = accepted;
+                    return sync(room);
+                }
+                // Never ask the model to invent a missing selection on a retry.
+                Err(error) if d["action"] == "approve" && n["approvalOffered"] == true => {
+                    return Err(error);
+                }
+                Err(error) => (error, slips::faults(&n, &d, &pool), d.clone()),
+            }
+        }
+    };
+    // Ask once more. Neither an unvalidated task nor an invented discussion
+    // response may escape the candidate.
+    let current = &mut room["nativeRun"];
+    if delivery::checking(&n) {
+        delivery::unclear(current);
+    } else if !n["decisionRetry"].is_string() {
+        slips::send_back(current, &faults, &answer);
+        current["decisionRetry"] = json!(error);
+    } else {
+        let next = match slips::question(room, &n, &answer) {
+            Some(question) => carry_out(room, &n, index, &question, &usage, &pool),
+            None => answer_only(room, &n),
+        };
+        *room = next.map_err(|_| "INVALID_RESPONSE")?;
         return sync(room);
     }
-    let accepted = match carry_out(room, &n, index, &d, &usage, &pool) {
-        // Never ask the model to invent a missing selection on a retry.
-        Err(error) if d["action"] == "approve" && n["approvalOffered"] == true => {
-            return Err(error);
-        }
-        Err(error) if !n["decisionRetry"].is_string() => {
-            // Retry the read-only decision once. Neither an unvalidated task
-            // nor an invented discussion response may escape the candidate.
-            let faults = slips::faults(&n, &d, &pool);
-            let current = &mut room["nativeRun"];
-            slips::send_back(current, &faults, &d);
-            current["decisionRetry"] = json!(error);
-            current["steps"][index]["status"] = json!("waiting");
-            return sync(room);
-        }
-        Err(_) => {
-            let plain = slips::last_resort(&n, &d, &pool).ok_or("INVALID_RESPONSE")?;
-            let mut accepted = carry_out(room, &n, index, &plain, &usage, &pool)
-                .map_err(|_| "INVALID_RESPONSE")?;
-            accepted["nativeRun"]["plainStep"] = json!(plain["action"] == "work");
-            accepted
-        }
-        Ok(accepted) => accepted,
-    };
-    *room = accepted;
+    current["steps"][index]["status"] = json!("waiting");
     sync(room)
+}
+
+/// The request as one read-only step, because nobody could say in two tries
+/// what else to do with it.
+fn answer_only(room: &Value, n: &Value) -> Result<Value> {
+    let mut n = n.clone();
+    n["deciding"] = json!(false);
+    n["plainStep"] = json!(true);
+    begin(&mut n, "answer", false);
+    let lead = input(&n, "coordinator", 12)?.to_owned();
+    schedule(&mut n, &[lead])?;
+    n["steps"][0]["instruction"] = json!(
+        "이번 단계에서는 파일을 수정할 수 없습니다. 사용자의 요청에 직접 답하세요. 변경을 요청했다면 바꿀 내용을 구체적으로 설명하고, 아직 수정하지 않았다고 알려 주세요."
+    );
+    let mut candidate = room.clone();
+    candidate["nativeRun"] = n;
+    Ok(candidate)
 }
 
 /// The room as it is after a decision, or why the decision cannot be used.
@@ -1079,7 +1104,7 @@ fn carry_out(
     room: &Value,
     n: &Value,
     index: usize,
-    d: &Value,
+    d: &authority::Decision,
     usage: &Option<Value>,
     pool: &[String],
 ) -> Result<Value> {
@@ -1498,6 +1523,7 @@ pub(crate) fn commit_decision(
         for key in [
             "decisionScope",
             "directCheck",
+            "directRetry",
             "isolateOnWrite",
             "mayEdit",
             "decisionRetry",

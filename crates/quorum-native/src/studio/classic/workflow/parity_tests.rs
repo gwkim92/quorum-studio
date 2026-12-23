@@ -209,8 +209,10 @@ fn a_task_decision_cannot_switch_sessions_or_publish_a_private_reply() {
 #[test]
 fn action_and_write_intent_must_agree_and_invalid_responses_never_create_tasks() {
     for bad in [
+        json!({"action":"work","write":false,"tasks":[{"agent":"codex","phase":"implement","title":"x","instruction":"x"}]}),
         json!({"action":"team","write":false}),
         json!({"action":"answer","write":true,"message":"x"}),
+        json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x"}]}),
         json!({"action":"work","write":true,"tasks":[{"agent":"codex","title":"x","instruction":"x","phase":"implement","scope":"external"}]}),
         json!({"action":"plan","write":false,"tasks":[]}),
     ] {
@@ -218,13 +220,16 @@ fn action_and_write_intent_must_agree_and_invalid_responses_never_create_tasks()
         turn(&mut r, "마저 부탁합니다");
         decision(&mut r, 0, &bad.to_string(), None).unwrap();
         assert!(r["nativeRun"]["decisionRetry"].is_string());
-        assert_eq!(
-            decision(&mut r, 0, &bad.to_string(), None),
-            Err("INVALID_RESPONSE")
+        decision(&mut r, 0, &bad.to_string(), None).unwrap();
+        let run = &r["nativeRun"];
+        assert!(
+            matches!(run["action"].as_str(), Some("ask" | "answer")),
+            "{bad}"
         );
-        assert_eq!(r["nativeRun"]["write"], false);
+        assert!(!rows(&run["steps"]).iter().any(|st| st["write"] == true));
+        assert_eq!(run["write"], false);
         assert_eq!(rows(&r["tasks"]).len(), 1);
-        assert_eq!(rows(&r["messages"]).len(), 1);
+        assert!(!rows(&r["messages"]).iter().any(|m| m["text"] == "x"));
     }
 }
 
@@ -2050,9 +2055,10 @@ fn chat_temporary_roles_and_explicit_participants_scope_cross_review_without_mut
         assert_eq!(retried["deciding"], true);
         assert!(retried["temporaryRoles"].is_null());
         assert_ne!(retried["mode"], json!("consensus"));
-        assert_eq!(
-            automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None),
-            Err("INVALID_RESPONSE")
-        );
+        automatic_turn::commit_decision(&mut s, "r-temp", 0, &bad.to_string(), None).unwrap();
+        let answering = &s.data["rooms"][0]["nativeRun"];
+        assert_eq!(answering["mode"], json!("discuss"));
+        assert!(answering["temporaryRoles"].is_null());
+        assert_eq!(rows(&answering["steps"]).len(), 1);
     }
 }

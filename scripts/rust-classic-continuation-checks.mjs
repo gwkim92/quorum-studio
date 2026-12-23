@@ -28,13 +28,16 @@ async function provider() {
     .filter(line => JSON.parse(line).kind === kind).length;
   while (fs.existsSync(file('hold-'+kind))) await new Promise(next => setTimeout(next,20));
   const replies = JSON.parse(fs.readFileSync(file('replies.json'),'utf8'))[kind] ?? [];
-  const {edit,...reply} = replies[Math.min(nth,replies.length)-1] ?? {};
+  const {edit,prose,...reply} = replies[Math.min(nth,replies.length)-1] ?? {};
   if (edit) fs.appendFileSync(edit,'edited\n');
-  if (kind === 'decide') return done({action:'work',write:true,computerUse:false,message:'고치겠습니다.',questions:[],
-    questionOptions:[],consultations:[],planTaskIds:[],taskId:'',preset:'',participants:[],temporaryRoles:[],
-    tasks:[{agent:'claude',stepId:'edit',title:'수정',instruction:'요청한 부분을 수정하세요.',phase:'implement',
-      scope:'workspace',dependsOn:[],computerUse:false}],
-    requirements:[{id:'R1',source:'S1',criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false}],...reply});
+  if (kind === 'decide') {
+    const decision = {action:'work',write:true,computerUse:false,message:'고치겠습니다.',questions:[],
+      questionOptions:[],consultations:[],planTaskIds:[],taskId:'',preset:'',participants:[],temporaryRoles:[],
+      tasks:[{agent:'claude',stepId:'edit',title:'수정',instruction:'요청한 부분을 수정하세요.',phase:'implement',
+        scope:'workspace',dependsOn:[],computerUse:false}],
+      requirements:[{id:'R1',source:'S1',criterion:'요청한 부분이 수정되었다.',stepIds:['edit'],browser:false}],...reply};
+    return prose ? emit({type:'result',result:prose.replace('@',JSON.stringify(decision))}) : done(decision);
+  }
   if (kind === 'write' || kind === 'result')
     return done({message:'수정했습니다.',status:'done',reason:'none',need:'',...reply});
   if (kind === 'steer') return done({write:true,message:'추가로 반영하겠습니다.',...reply});
@@ -72,8 +75,9 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
   const {classic} = await start();
   const {id} = await classic('rooms',{body:{name:'장바구니',workspace,enabledAgents:['claude']},status:201});
   const path = 'rooms/'+id;
+  // The CLI may still be writing the last line.
   const calls = () => existsSync(file('calls'))
-    ? readFileSync(file('calls'),'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    ? readFileSync(file('calls'),'utf8').split('\n').slice(0,-1).map(line => JSON.parse(line)) : [];
   const until = async (what,check) => {
     for (let i=0; i<400; i++) {
       const found = await check();
@@ -393,10 +397,11 @@ test('a slip in the form of a plan never ends a run before any work',async t => 
     return {room,kinds:calls.map(call => call.kind),
       prompt:kind => calls.filter(call => call.kind === kind).at(-1).prompt};
   };
-  const titled = await send('합계를 고쳐줘',{tasks:[{...task,title:'합계 '.repeat(60)}],
-    requirements:[{id:'edit',source:'S1',criterion:'합계가 맞다.',stepIds:['edit'],browser:false}]});
-  assert.deepEqual(titled.kinds,['decide','write','review']);
-  assert.ok(titled.room.tasks.at(-1).title.length <= 100);
+  const slip = {tasks:[{...task,title:'합계 '.repeat(60)}],
+    requirements:[{id:'edit',source:'S1',criterion:'합계가 맞다.',stepIds:['edit'],browser:false}]};
+  const titled = await send('합계를 고쳐줘',slip,{});
+  assert.deepEqual(titled.kinds,['decide','decide','write','review']);
+  assert.match(titled.prompt('decide'),/tasks\[0\]\.title: 100자 이내로[^]*requirements\[0\]: id/u);
 
   const short = await send('합계를 고쳐줘. 결제 문구도 바꿔줘.',{});
   assert.deepEqual(short.kinds,['decide','decide','write','review']);
@@ -404,22 +409,40 @@ test('a slip in the form of a plan never ends a run before any work',async t => 
   assert.match(short.prompt('write'),/요청의 다음 내용을 이 단계에서 반영하세요[^]*결제 문구도 바꿔줘/u);
   assert.match(short.prompt('review'),/요청 내용: 결제 문구도 바꿔줘/u);
 
+  // Nobody guesses an edit. The user is asked, and only once.
   const lost = {tasks:[{...task,dependsOn:['없음']}]};
-  const plain = await send('합계를 고쳐줘. 푸시는 하지 마.',lost,lost);
-  assert.deepEqual(plain.kinds,['decide','decide','write','review']);
-  assert.match(plain.prompt('decide'),/tasks\[0\]\.dependsOn: /u);
-  const {title,instruction} = plain.room.tasks.at(-1);
-  assert.equal(title,'요청한 작업');
-  assert.match(instruction,/푸시는 하지 마/u);
-  assert.match(plain.prompt('review'),/요청 내용: 푸시는 하지 마/u);
-  assert.match(plain.room.run.outcome.notes.join(),/한 단계로 진행했습니다/u);
-
-  const torn = {write:false};
-  const asked = await send('합계가 이상해.',torn,torn);
+  const asked = await send('합계를 고쳐줘. 푸시는 하지 마.',lost,lost);
   assert.deepEqual(asked.kinds,['decide','decide']);
+  assert.match(asked.prompt('decide'),/tasks\[0\]\.dependsOn: /u);
   assert.equal(asked.room.run.awaitingReply,true);
   assert.equal(asked.room.run.outcome.state,'answered');
-  assert.equal(asked.room.messages.at(-1).questions.length,1);
+  assert.deepEqual(asked.room.messages.at(-1).questions,['파일을 수정할까요, 확인만 할까요?']);
+  const plain = await send('수정해 주세요',lost,lost);
+  assert.deepEqual(plain.kinds,['decide','decide','answer']);
+  assert.equal(plain.room.run.write,false);
+  assert.match(plain.room.run.outcome.notes.join(),/파일을 바꾸지 않고 답변만 했습니다/u);
+
+  // A plan only proposes, so nobody has to write it again.
+  const planned = await send('합계를 고칠 계획을 세워줘',{...slip,action:'plan',write:false});
+  assert.deepEqual(planned.kinds,['decide']);
+  assert.equal(planned.room.plan.status,'pending');
+  assert.ok(planned.room.plan.tasks[0].title.length <= 100);
+});
+
+test('words around a decision never start an edit',async t => {
+  const s = await studio(t);
+  const quoted = {prose:'이전 답변을 옮깁니다.\n```json\n@\n```\n아직 실행하지 마세요.'};
+  s.reply('decide',quoted,{});
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const room = await s.ended(runId);
+  assert.deepEqual(s.kinds(),['decide','decide','write','review']);
+  assert.match(s.prompts('decide')[1],/응답 전체를 JSON 객체 하나로만 쓰세요/u);
+  assert.equal(room.run.outcome.state,'done');
+  const calls = s.calls().length;
+  s.reply('decide',quoted,quoted);
+  const second = await s.ended((await s.post('message',{mode:'auto',text:'환불도 고쳐줘'})).runId);
+  assert.deepEqual(s.kinds().slice(calls),['decide','decide','answer']);
+  assert.equal(second.tasks.length,room.tasks.length);
 });
 
 test('a retry uses the project check that is configured now',async t => {

@@ -61,7 +61,7 @@ fn automatic_omissions_are_corrected_before_any_task_is_materialized() {
 }
 
 #[test]
-fn a_name_that_is_already_taken_is_replaced_without_asking_again() {
+fn a_name_that_is_already_taken_is_never_kept() {
     for name in [
         json!("edit"),
         json!("R1"),
@@ -69,15 +69,24 @@ fn a_name_that_is_already_taken_is_replaced_without_asking_again() {
         json!("기준 2"),
         json!(7),
     ] {
+        // A decision that edits goes back to its author first.
         let mut room = room();
         let mut proposal = work();
         proposal["requirements"][1]["id"] = name;
         decision(&mut room, 0, &proposal.to_string(), None).unwrap();
+        assert_eq!(room["nativeRun"]["decisionRetry"], INVALID_PLAN);
+        decision(&mut room, 0, &proposal.to_string(), None).unwrap();
         let run = &room["nativeRun"];
-        assert!(run["decisionRetry"].is_null(), "{proposal}");
         assert_eq!(run["steps"][1]["requirementIds"], json!(["R1", "R2"]));
         assert_eq!(run["requirements"][1]["criterion"], "button works");
         assert_eq!(browser_ids(run, &run["steps"][1]), ["R2"]);
+        // A team plans within what it already may do.
+        let mut team = json!({"classic":true,"mode":"team","write":true,"text":run["text"],
+            "steps":[{"stepId":"plan","role":"plan","agent":"codex"}]});
+        let plan = slips::plan(&team, &proposal.to_string());
+        let mut steps = [step("edit", "codex", "work", "x", &[], true)];
+        bind(&mut team, &reply::decode(&plan), &mut steps).unwrap();
+        assert_eq!(team["requirements"][1]["id"], "R2");
     }
 }
 

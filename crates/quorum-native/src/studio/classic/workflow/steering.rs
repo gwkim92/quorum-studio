@@ -236,9 +236,7 @@ pub(crate) fn steer_decision(
     raw: &str,
     usage: Option<Value>,
 ) -> Result<()> {
-    let d = reply::decode(raw);
-    let write = d["write"].as_bool().ok_or("INVALID_RESPONSE")?;
-    let text = input(&d, "message", 48000).map_err(|_| "INVALID_RESPONSE")?;
+    let (write, text) = authority::follow_up(raw).ok_or("INVALID_RESPONSE")?;
     let n = &mut room["nativeRun"];
     if n["write"] != true
         || n["steps"][index]["role"] != "steer"
@@ -246,7 +244,7 @@ pub(crate) fn steer_decision(
     {
         return Err("STALE_RUN");
     }
-    let mut row = message(input(&n["steps"][index], "agent", 12)?, text);
+    let mut row = message(input(&n["steps"][index], "agent", 12)?, &text);
     row["runId"] = n["id"].clone();
     row["nativeBatch"] = n["batch"].clone();
     row["nativeStep"] = n["steps"][index]["stepId"].clone();

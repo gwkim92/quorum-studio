@@ -1,9 +1,11 @@
 //! A decision or a plan has a fixed form. A slip that changes nothing about
-//! the work is put right here. Everything else goes back to its author once,
-//! with the exact field. After that the host completes the plan, or runs the
-//! request as one step: a slip in the form must not end a run before any work.
+//! the work is put right here, unless the answer would start something that
+//! its run may not do yet. Everything else goes back to its author once, with
+//! the exact field. After that the host asks the user, answers without any
+//! edit, or runs a team's request as one step: a slip in the form must not end
+//! a run before any work.
 use super::automatic_turn::{
-    consultations, from_tasks, limited_agents, parse_participants, parse_temporary_roles,
+    consultations, limited_agents, parse_participants, parse_temporary_roles,
 };
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +17,7 @@ const SUMMARY: usize = 800; // As the shared plan parser accepts it.
 const QUESTION: usize = 500;
 const ANSWER: usize = 16_000;
 const LISTED: usize = 12;
+const EDIT: &str = "파일을 수정할까요, 확인만 할까요?";
 
 /// Names that the host gives to its own steps and checks.
 fn reserved(id: &str) -> bool {
@@ -39,32 +42,20 @@ fn edits(task: &Value) -> bool {
     task["phase"] != "verify" && task["write"] != false
 }
 
-/// One JSON object, also when a sentence or two are written around it.
-pub(super) fn read(raw: &str) -> Value {
-    let d = reply::decode(raw);
-    if d.is_null() {
-        return reply::extract_review_json(raw).map_or(Value::Null, reply::decode);
-    }
-    d
-}
-
 /// Put right what changes nothing about the work: names, lengths, labels.
 pub(super) fn tidy(n: &Value, d: &mut Value) {
-    if !d.is_object() || d["action"] == "direct" {
-        return;
-    }
     name_agents(d);
     entries(d, "tasks")
         .filter(|t| t.is_object())
         .for_each(tidy_texts);
     rename_steps(d);
-    rename_requirements(d, rows(&n["steps"]));
+    let steps = [rows(&d["tasks"]), rows(&n["steps"])].concat();
+    if let Some(items) = d.get_mut("requirements").and_then(Value::as_array_mut) {
+        name_requirements(items, &steps);
+    }
     let action = d["action"].as_str().unwrap_or_default().to_owned();
     match action.as_str() {
         "plan" => d["write"] = json!(false), // It never edits before its approval.
-        "resume" if n["target"].is_string() && bounded(&d["taskId"], 1).is_empty() => {
-            d["taskId"] = n["target"].clone();
-        }
         "ask" if rows(&d["questions"]).is_empty() => {
             let question = bounded(&d["message"], QUESTION + 1);
             if (1..=QUESTION).contains(&question.chars().count()) {
@@ -140,15 +131,15 @@ fn rename_steps(d: &mut Value) {
     }
 }
 
-// Nothing else in an answer refers to the name of a requirement.
-fn rename_requirements(d: &mut Value, existing: &[Value]) {
-    let mut taken: HashSet<String> = rows(&d["tasks"])
+/// Give every requirement a name of its own. Nothing else in an answer
+/// refers to it.
+pub(super) fn name_requirements(items: &mut [Value], steps: &[Value]) {
+    let mut taken: HashSet<String> = steps
         .iter()
-        .flat_map(|t| [&t["stepId"], &t["agent"]])
-        .chain(existing.iter().map(|st| &st["stepId"]))
+        .flat_map(|st| [&st["stepId"], &st["agent"]])
         .filter_map(|id| id.as_str().map(str::to_owned))
         .collect();
-    for item in entries(d, "requirements").filter(|item| item.is_object()) {
+    for item in items.iter_mut().filter(|item| item.is_object()) {
         let free = |id: &String| usable(id) && !taken.contains(id);
         let given = item["id"].as_str().map(str::to_owned).filter(free);
         let next = given.or_else(|| (1..).map(|i| format!("R{i}")).find(free));
@@ -179,6 +170,9 @@ pub(super) fn tasks(d: &Value, pool: &[String]) -> Vec<String> {
     }
     let staged = staged(tasks);
     let named = |id: &Value| tasks.iter().filter(|t| step_id(t, staged) == id).count();
+    let clear = |t: &Value, key: &str, limit: usize| {
+        input(t, key, limit).is_ok_and(|text| !text.contains(coordinator::hidden))
+    };
     let mut faults = Vec::new();
     for (i, t) in tasks.iter().enumerate() {
         let id = step_id(t, staged);
@@ -205,14 +199,14 @@ pub(super) fn tasks(d: &Value, pool: &[String]) -> Vec<String> {
                 "다른 과제와 겹치지 않는 ID를 쓰세요.".into(),
             ),
             (
-                input(t, "title", TITLE).is_ok(),
+                clear(t, "title", TITLE),
                 "title",
-                format!("{TITLE}자 이내로 쓰세요."),
+                format!("{TITLE}자 이내로 쓰고 제어 문자는 빼세요."),
             ),
             (
-                input(t, "instruction", INSTRUCTION).is_ok(),
+                clear(t, "instruction", INSTRUCTION),
                 "instruction",
-                format!("{INSTRUCTION}자 이내로 쓰세요. 더 길면 과제를 나누세요."),
+                format!("{INSTRUCTION}자 이내로 쓰고 제어 문자는 빼세요. 더 길면 과제를 나누세요."),
             ),
             (
                 matches!(t["phase"].as_str(), Some("implement" | "verify")),
@@ -256,9 +250,6 @@ pub(super) fn tasks(d: &Value, pool: &[String]) -> Vec<String> {
 /// Why a decision cannot run, by field. It can be empty: rules that depend on
 /// the room are checked where they are applied.
 pub(super) fn faults(n: &Value, d: &Value, pool: &[String]) -> Vec<String> {
-    if !d.is_object() {
-        return vec!["JSON 객체 하나만 반환하세요.".into()];
-    }
     let actions = offered(n);
     let action = d["action"].as_str().unwrap_or_default();
     if !actions.contains(&action) {
@@ -266,6 +257,9 @@ pub(super) fn faults(n: &Value, d: &Value, pool: &[String]) -> Vec<String> {
             "action: {} 중 하나를 고르세요.",
             actions.join(", ")
         )];
+    }
+    if action == "direct" {
+        return vec!["direct: write는 true로 쓰고 taskId, preset과 모든 배열은 비우세요.".into()];
     }
     let Ok(named) = parse_participants(d, pool) else {
         return vec![format!(
@@ -280,6 +274,18 @@ pub(super) fn faults(n: &Value, d: &Value, pool: &[String]) -> Vec<String> {
         rows(&d["tasks"]).iter().any(edits),
     );
     let rules = [
+        (
+            d.get("write").is_none_or(Value::is_boolean),
+            "write: true 또는 false를 쓰세요.",
+        ),
+        (
+            d.get("computerUse").is_none_or(|v| *v == false),
+            "computerUse: false를 쓰세요.",
+        ),
+        (
+            plans || rows(&d["requirements"]).is_empty(),
+            "requirements: 이 행동에서는 []로 두세요.",
+        ),
         (
             action != "answer" || !bounded(&d["message"], 1).is_empty(),
             "message: 사용자에게 보여 줄 답변을 쓰세요.",
@@ -329,11 +335,24 @@ pub(super) fn faults(n: &Value, d: &Value, pool: &[String]) -> Vec<String> {
     let mut faults: Vec<String> = broken.map(|(_, text)| text.into()).collect();
     if plans {
         faults.extend(tasks(d, people));
-        if let Ok(steps) = from_tasks(d, people) {
-            faults.extend(requirements::faults(n, d.get("requirements"), &steps));
-        }
+        faults.extend(list_faults(n, d));
     }
     faults
+}
+
+/// Its author can answer only once more, so the list is checked even while a
+/// task of the same answer is still wrong.
+fn list_faults(n: &Value, d: &Value) -> Vec<String> {
+    let tasks = rows(&d["tasks"]);
+    let staged = staged(tasks);
+    let steps: Vec<_> = tasks
+        .iter()
+        .map(|t| json!({"stepId":step_id(t, staged),"role":"work","write":edits(t)}))
+        .collect();
+    if steps.is_empty() {
+        return Vec::new();
+    }
+    requirements::faults(n, d.get("requirements"), &steps)
 }
 
 /// Give an answer back to its author, once, with what to change in it.
@@ -403,18 +422,31 @@ fn plain(n: &Value, d: &Value, pool: &[String]) -> Option<Value> {
     Some(plain)
 }
 
-/// What to do instead of a decision that was refused twice. Only its author
-/// can say that the request is a change, and only the user can say it for him.
-pub(super) fn last_resort(n: &Value, d: &Value, pool: &[String]) -> Option<Value> {
-    if d["action"] != "work" || n["mayEdit"] != true {
-        return None;
+/// What only the user can settle once a decision was refused twice. Nobody
+/// may guess an edit or an external change. A question that was just answered
+/// would not help again.
+pub(super) fn question(room: &Value, n: &Value, d: &Value) -> Option<authority::Decision> {
+    if delivery::routing(n) {
+        return Some(authority::question(
+            "요청한 외부 작업은 아직 시작하지 않았습니다.",
+            "무엇을 어디까지 반영할까요?",
+            &[],
+        ));
     }
-    if d["write"] == true {
-        return plain(n, d, pool);
-    }
-    rows(&d["tasks"]).iter().any(edits).then(|| {
-        json!({"action":"ask","write":false,"questions":["파일을 수정할까요, 확인만 할까요?"],
-            "questionOptions":[["수정해 주세요","확인만 해 주세요"]]})
+    let tasks = rows(&d["tasks"]);
+    let edit = d["write"] == true || tasks.iter().any(edits);
+    let outside = tasks.iter().any(|t| t["scope"] == "external");
+    let asked = rows(&room["messages"]).iter().any(|m| {
+        m["runId"].is_string()
+            && m["runId"] == n["carriedFrom"]
+            && rows(&m["questions"]).contains(&json!(EDIT))
+    });
+    (n["mayEdit"] == true && edit && !outside && !asked).then(|| {
+        authority::question(
+            "작업 계획을 완성하지 못해 아직 아무것도 바꾸지 않았습니다.",
+            EDIT,
+            &["수정해 주세요", "확인만 해 주세요"],
+        )
     })
 }
 
@@ -438,7 +470,7 @@ pub(crate) fn plan(n: &Value, raw: &str) -> String {
         "computerUse",
         "write",
     ];
-    let mut d = read(raw);
+    let mut d = authority::plan(n, raw);
     if !d.is_object() {
         return raw.to_owned();
     }
@@ -511,8 +543,8 @@ pub(crate) fn plain_plan(n: &Value, plan: &str, pool: &[String]) -> Result<Strin
 }
 
 /// The planner's own words. Only the shared parser limits their length.
-pub(crate) fn plan_message(raw: &str) -> Option<String> {
-    Some(bounded(&read(raw)["message"], 48000)).filter(|text| !text.is_empty())
+pub(crate) fn plan_message(n: &Value, raw: &str) -> Option<String> {
+    Some(bounded(&authority::plan(n, raw)["message"], 48000)).filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

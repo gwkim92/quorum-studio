@@ -11,6 +11,7 @@ use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
 mod authored;
+mod authority;
 mod automatic_turn;
 mod checks;
 pub(crate) mod conflict;

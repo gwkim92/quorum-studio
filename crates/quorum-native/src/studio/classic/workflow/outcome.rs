@@ -783,7 +783,11 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         verdict.notes.insert(0, note);
     }
     if n["plainStep"] == true {
-        let note = "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다.";
+        let note = if n["write"] == true {
+            "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다."
+        } else {
+            "진행 방법을 정하지 못해 파일을 바꾸지 않고 답변만 했습니다."
+        };
         verdict.notes.push(note.into());
     }
     let unread = rows(&n["steeringQueue"]).len();

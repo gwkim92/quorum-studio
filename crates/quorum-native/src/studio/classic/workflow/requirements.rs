@@ -230,8 +230,11 @@ fn complete_list(run: &mut Value, raw: &Value, steps: &mut [Value]) -> Result<()
     let parts = sources(run);
     let last = steps.iter().rposition(writer).ok_or(INVALID_PLAN)?;
     let last_id = steps[last]["stepId"].clone();
-    let given = rows(raw).iter().filter(|item| item.is_object());
+    let mut given = rows(raw).to_vec();
+    slips::name_requirements(&mut given, &[&*steps, rows(&run["steps"])].concat());
     let items: Vec<_> = given
+        .iter()
+        .filter(|item| item.is_object())
         .take(MAX_REQUIREMENTS)
         .map(|item| {
             let source = source_of(item, &parts).map_or_else(|| request(run), |i| parts[i].clone());
