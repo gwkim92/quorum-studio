@@ -1020,6 +1020,30 @@ mod tests {
     }
 
     #[test]
+    fn looking_at_a_failed_run_does_not_release_the_job_that_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let app = Studio::open(&dir.path().join("data"), &project, true, None).unwrap();
+        let s = app.lock().unwrap();
+        let mut room = json!({"id":"r","workspace":s.project,"enabledAgents":["claude"]});
+        let body = json!({"name":"update","prompt":"edit","schedule":"hourly","offsetMinutes":0,
+            "provider":"claude","confirmed":true});
+        s.stage_classic_job(&mut room, &body, "work", true, &["claude"], None)
+            .unwrap();
+        room["nativeRun"] = json!({"id":"run","status":"failed"});
+        let blocked = |room: &Value| {
+            let job = &room["nativeAutomations"][0];
+            s.job_blocked("r", room, job, approved(room, job))
+        };
+        assert_eq!(blocked(&room), Some("held"));
+        room["seenRunId"] = json!("run");
+        assert_eq!(blocked(&room), Some("held"));
+        room["acknowledgedFailureRunId"] = json!("run");
+        assert_eq!(blocked(&room), None);
+    }
+
+    #[test]
     fn classic_jobs_cannot_reenable_a_revoked_provider_or_schedule_a_writer() {
         let mut job = json!({"id":"job","provider":"auto","prompt":"/arch Review","mode":"auto","write":true,"mcp":"other"});
         let body = request(&job).unwrap();

@@ -236,6 +236,26 @@ test('an answer without a result is asked once and then decided by the files',as
   assert.deepEqual([nothing.run.outcome.state,nothing.run.outcome.code],['failed','TASK_UNVERIFIED']);
 });
 
+test('looking at a result takes it out of the count and decides nothing',async t => {
+  const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run',command:'npm test'}]});
+  const row = async () => (await s.classic('rooms'))[0];
+  s.hold('review');
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  await s.started('review');
+  await s.post('seen',{runId},409);
+  s.release('review');
+  const room = await s.ended(runId);
+  const before = await row();
+  assert.deepEqual([before.state,before.seen,Boolean(before.attention)],['unverified',false,true]);
+  assert.equal((await s.post('seen',{runId:'other'},409)).code,'STALE_RUN');
+  assert.equal((await s.post('seen',{},400)).code,'INVALID_INPUT');
+  assert.deepEqual(await row(),before);
+  await s.post('seen',{runId},200);
+  assert.deepEqual(await row(),{...before,seen:true});
+  assert.deepEqual(await s.classic(s.path),room);
+  assert.equal(room.acknowledgedFailureRunId ?? null,null);
+});
+
 const answer = (message,rest = {}) => ({action:'answer',message,write:false,tasks:[],requirements:[],...rest});
 const files = message => (message.attachments ?? []).map(({name,carried}) => [name,carried === true]);
 const said = (room,text) => room.messages.find(m => m.author === 'user' && m.text === text);

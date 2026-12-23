@@ -815,6 +815,11 @@ mod tests {
             changed["nativeRun"][key] = json!(true);
             assert!(!waiting(&s, &changed), "{key}");
         }
+        let mut looked = r.clone();
+        looked["seenRunId"] = r["nativeRun"]["id"].clone();
+        assert!(waiting(&s, &looked), "Looking decides nothing.");
+        looked["acknowledgedFailureRunId"] = r["nativeRun"]["id"].clone();
+        assert!(!waiting(&s, &looked));
         let mut old = r.clone();
         old["nativeClassicResume"] = Value::Null;
         old["autoResumeOnLimit"] = json!(true);

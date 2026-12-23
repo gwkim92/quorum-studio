@@ -17,6 +17,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod briefs;
 mod context;
 mod projection;
+mod seen;
 mod transcript;
 pub(crate) use context::project_context;
 pub(super) use context::references;
@@ -786,7 +787,7 @@ pub(super) fn summary(s: &Studio, r: &Value) -> Value {
     };
     let mut out = json!({"id":r["id"],"name":r["name"],"workspace":path,"demo":r["demo"]==true,
         "mail":media::summary(&s.data,r),"coordinator":coordinator(r),"status":current["status"].as_str(),
-        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"updatedAt":at,
+        "pendingPlan":pending_plan(r),"attention":attention,"state":state(r,&current,&open),"seen":seen::is_seen(r,&current),"updatedAt":at,
         "ghAccount":r["ghAccount"].as_str().unwrap_or_default(),"projectName":name});
     if open.is_object() {
         out["openRun"] = open;
@@ -2395,6 +2396,9 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         return Err("BUSY");
     }
     let mut draft = s.draft_room(id)?;
+    if c.action == "seen" {
+        return seen::seen(s, draft, c.body);
+    }
     let r = &mut draft;
     if c.action == "ack-failure"
         && (r["demo"] == true
@@ -2619,6 +2623,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
                         | "rename"
                         | "reset-session"
                         | "ack-failure"
+                        | "seen"
                         | "delete"
                         | "adopt-session"
                         | "memory"
