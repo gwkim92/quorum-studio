@@ -20,16 +20,21 @@ test('탭 제목은 실행이 사용자를 기다리는 까닭과, 볼 일이 �
 });
 
 test('볼 일이 있는 세션의 수는 본 결과와 정리한 결과를 빼고, 답을 기다리는 세션은 답할 때까지 센다', () => {
+  // k, l: 호스트는 마지막 실행만 보고 attention을 정하므로, 뒤에 질문만 오간 세션의 남은 일과 끊긴 실행에는 표시가 없습니다.
+  const openRun = { id: 'old', status: 'blocked', outcome: { state: 'needs_fix' } };
   const counted = [
     { id: 'a', status: 'running', attention: 'approval', seen: true }, { id: 'b', status: 'done', attention: 'reply', seen: true }, { id: 'c', status: 'done', pendingPlan: true, seen: true },
     { id: 'd', status: 'done', state: 'unverified', attention: 'review', seen: false }, { id: 'e', status: 'error', state: 'failed', attention: 'failed' },
+    { id: 'k', status: 'done', state: 'needs_fix', attention: null, seen: false, openRun }, { id: 'l', status: 'stopped', state: 'interrupted', attention: null, seen: false },
   ];
   const quiet = [
     { id: 'f', status: 'done', state: 'unverified', attention: 'review', seen: true }, { id: 'g', status: 'error', state: 'failed', attention: null, seen: false },
     { id: 'h', status: 'done', state: 'done', seen: false }, { id: 'i', demo: true, attention: 'approval' }, { id: 'j', status: 'stopped', state: 'stopped', seen: false },
+    { id: 'm', status: 'done', state: 'needs_fix', attention: null, seen: true, openRun }, { id: 'n', status: 'stopped', state: 'interrupted', attention: null, seen: true },
+    { id: 'o', status: 'stopped', state: 'interrupted', attention: null },
   ];
-  assert.equal(waitingCount([...counted, ...quiet]), 5);
-  assert.deepEqual(collectNeedsYouItems([...counted, ...quiet]).map(item => item.id).sort(), ['a', 'b', 'c', 'd', 'e'], '제목의 수와 확인할 세션 목록은 늘 같은 세션을 센다');
+  assert.equal(waitingCount([...counted, ...quiet]), 7);
+  assert.deepEqual(collectNeedsYouItems([...counted, ...quiet]).map(item => item.id).sort(), ['a', 'b', 'c', 'd', 'e', 'k', 'l'], '제목의 수와 확인할 세션 목록은 늘 같은 세션을 센다');
   assert.equal(waitingCount(), 0);
 });
 

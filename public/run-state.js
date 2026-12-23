@@ -148,10 +148,12 @@ export const waitsForAnswer = key => ['approval', 'reply', 'plan'].includes(key)
 
 // 볼 일이 있는 세션의 수(탭 제목, 앱 아이콘, 확인할 세션)에 넣을지 정합니다. 답할 것은 답할 때까지, 결과는 볼 때까지(seen) 셉니다.
 // 정리한 결과에는 서버가 attention을 비워 보냅니다. 수에서 빠져도 상태 그림은 남습니다.
+// attention은 마지막 실행만 말하므로, 질문 뒤에 남은 일(openRun)과 끊긴 실행은 본 것을 적어 두는(seen) 호스트에서만 따로 셉니다.
 export function needsLook(room) {
   const key = sessionStateKey(room);
   if (room.demo || !needsUser(key)) return false;
-  return waitsForAnswer(key) || Boolean(room.attention && room.seen !== true);
+  const left = typeof room.seen === 'boolean' && (room.openRun || key === 'interrupted');
+  return waitsForAnswer(key) || Boolean((room.attention || left) && room.seen !== true);
 }
 
 // 일은 끝났고 확인만 남은 결과입니다. 까닭을 몰라도 '마치지 못했다'고 하면 상태 말(완료 · 미확인)과 어긋납니다.
