@@ -477,3 +477,4 @@ async fn only_a_quick_general_failure_is_repeated_once() {
 }
 
 mod landing;
+mod removal;

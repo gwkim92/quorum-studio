@@ -242,7 +242,10 @@ pub(super) fn arm(
     n["resumable"] = json!(tasks);
     if let Some(pending_wt) = pending_worktree_run(room) {
         retained::offer(room, n, pending_wt, project);
-    } else if pending {
+    } else if kept::unfinished(&room["nativeRun"]) {
+        n["pendingWorktreeRun"] = room["nativeRun"].clone();
+    }
+    if pending {
         n["pendingPlan"] = json!({"id":room["plan"]["id"],"request":bounded(&room["plan"]["request"],900),"tasks":rows(&room["plan"]["tasks"]).iter().take(14).map(|t|json!({"id":t["id"],"agent":t["agent"],"title":bounded(&t["title"],100),"stepId":t["stepId"],"phase":t["phase"],"scope":t["scope"],"instruction":bounded(&t["instruction"],500),"dependsOn":t["dependsOn"]})).collect::<Vec<_>>()});
     }
     n["directEligible"] =
@@ -319,15 +322,6 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
     if !rows(&n["resumable"]).is_empty() {
         list.push("resume");
     }
-    if n["pendingWorktreeRun"].is_object() {
-        if !n["target"].is_string()
-            && n["pendingWorktreeReviewOnly"] == true
-            && n["mayEdit"] == true
-        {
-            list.push("work");
-        }
-        return list;
-    }
     if n["target"].is_string() {
         return list;
     }
@@ -344,8 +338,13 @@ pub(crate) fn offered(n: &Value) -> Vec<&'static str> {
                 list.push("team");
             }
         }
-    } else if n["approvalOffered"] == true && n["mayEdit"] == true {
-        list.push("approve");
+    } else if n["mayEdit"] == true {
+        if n["approvalOffered"] == true {
+            list.push("approve");
+        }
+        if n["pendingWorktreeReviewOnly"] == true {
+            list.push("work");
+        }
     }
     list
 }
@@ -451,9 +450,9 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     }
     if n["pendingWorktree"].is_object() {
         if n["pendingWorktreeReviewOnly"] == true {
-            hints.push_str("\n- 주의(검토 보류된 격리 작업 사본 보존 중): 이전 실행의 구현 단계는 모두 완료되었고 최종 검토 단계만 보류된 작업 사본(worktree)이 남아 있습니다. 사용자가 검토에서 지적된 결함을 수정·보완하라고 요청하면 available의 work(write: true)로 수정 과제(implement)를 지정하세요(호스트가 같은 작업 사본에서 수정 후 재검증·병합합니다). 코드 수정 없이 검증만 다시 돌리라고 하면 available의 resume(write: false)으로 보류된 verify taskId를 지정하세요. 질문·상태 확인에는 answer(write: false)를 선택하세요.");
+            hints.push_str("\n- 주의(검토 보류된 격리 작업 사본 보존 중): 이전 실행의 구현 단계는 모두 완료되었고 최종 검토 단계만 보류된 작업 사본(worktree)이 남아 있습니다. 사용자가 검토에서 지적된 결함을 수정·보완하라고 요청하면 available의 work(write: true)로 수정 과제(implement)를 지정하세요(호스트가 같은 작업 사본에서 수정 후 재검증·병합합니다). 그 작업과 관련 없는 새 변경 요청이면 work의 taskId를 \"new\"로 지정하세요(호스트가 작업 사본을 따로 보관하고 새로 시작합니다). 코드 수정 없이 검증만 다시 돌리라고 하면 available의 resume(write: false)으로 보류된 verify taskId를 지정하세요. 질문·상태 확인에는 answer(write: false)를 선택하세요.");
         } else {
-            hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
+            hints.push_str("\n- 주의(미완료 격리 작업 사본 보존 중): 이 방에는 이전 실행에서 이어서 완료해야 할 작업 사본(worktree)이 남아 있습니다. 사용자가 진행·재시도·추가 수정이나 후속 지시를 요청하면 available의 resume으로 해당 taskId와 write: true를 선택해 중단된 단계부터 이어서 실행하세요(과거 권한/도구 부족 안내는 무시하고 재실행하면 호스트가 필요한 권한을 확인합니다). 그 작업과 관련 없는 새 변경 요청이면 work·team을 선택하세요(호스트가 작업 사본을 따로 보관하고 새로 시작합니다). 질문이나 상태 확인에는 answer(write: false)를 선택하세요.");
         }
     }
     if let (Some(solo_agent), Some(count)) = (
@@ -838,10 +837,11 @@ fn apply(
                 return Err("INVALID_PLAN");
             }
             requirements::bind(n, d, &steps)?;
-            if action == "work" && n["pendingWorktreeRun"].is_object() {
-                if n["pendingWorktreeReviewOnly"] != true || !write {
-                    return Err(INVALID);
-                }
+            let separate = d["taskId"] == "new";
+            if separate && !n["pendingPlan"].is_null() {
+                return Err("STALE_PLAN");
+            }
+            if action == "work" && write && n["pendingWorktreeReviewOnly"] == true && !separate {
                 check_plan_scope(&steps)?;
                 if !steps
                     .iter()
@@ -937,7 +937,7 @@ fn apply(
             {
                 return Err(INVALID);
             }
-            if n["pendingWorktreeRun"].is_object() {
+            if n["pendingWorktree"].is_object() {
                 if is_verify == write {
                     return Err(INVALID);
                 }
@@ -1436,6 +1436,9 @@ pub(crate) fn commit_decision(
             return Err("STALE_RUN");
         }
         projects::pin(&mut n, admission);
+        if n["pendingWorktreeRun"].is_object() {
+            kept::replace(room, n["pendingWorktreeRun"].take())?;
+        }
     }
     if n["deciding"] != true {
         let pool_agents: Vec<String> = rows(&n["pool"])

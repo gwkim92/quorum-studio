@@ -7,7 +7,12 @@ const RECORDS: &str = "native-rooms.json";
 
 /// Room fields that name the project folder or a private copy next to the
 /// records. Messages and CLI sessions keep the path they were made with.
-const LOCATED: [&str; 3] = ["nativeRun", "nativeCheckpoints", "savedTrees"];
+const LOCATED: [&str; 4] = [
+    "nativeRun",
+    "nativeCheckpoints",
+    "savedTrees",
+    "nativeKeptRuns",
+];
 /// Permissions given for exactly this folder.
 const GRANTS: [&str; 4] = [
     "nativeClassicAccess",
@@ -69,6 +74,9 @@ fn rewrite(data: &mut Value, project: Move, store: Move) -> Result<()> {
     // Private copies always move with the store.
     let moves = [store, project];
     let moves = if same { &moves[..] } else { &moves[..1] };
+    if let Some(left) = data.get_mut(kept::LEFT) {
+        repoint(left, moves);
+    }
     for room in data["rooms"].as_array_mut().ok_or("INVALID_STORE")? {
         for key in LOCATED.iter().chain(if same { &GRANTS[..] } else { &[] }) {
             if let Some(value) = room.get_mut(*key) {
@@ -199,6 +207,7 @@ mod tests {
     fn records(root: &Path, dir: &Path) -> Value {
         let store = dir.join("projects").join(folder_key(root));
         json!({"version":1,"nativeProject":root,"nativeFolder":folder::identity(root),
+            "nativeCopies":[{"path":store.join("worktrees/c")}],
             "projects":{(root.to_str().unwrap()):{"name":"mine"}},
             "rooms":[{"id":"r","name":"room","workspace":root,
                 "tasks":[],"messages":[{"id":"m","text":root}],"nativeSessions":{"codex":{"workspace":root}},
@@ -246,6 +255,10 @@ mod tests {
                 json!(store(&new).join("worktrees/a"))
             );
             assert_eq!(room["savedTrees"][0]["base"], json!(old));
+            assert_eq!(
+                data["nativeCopies"][0]["path"],
+                json!(store(&new).join("worktrees/c"))
+            );
             assert_eq!(
                 room["nativeRun"]["worktree"]["path"],
                 json!(store(&new).join("worktrees/b"))

@@ -70,7 +70,7 @@ test('parallel isolated edits use independent checkouts and publish nonconflicti
   assert.equal(run('rev-list','--count','HEAD'),'4');
 });
 
-test('same-file conflict is retained across restart and cannot be replaced by a new message',async t=>{
+test('same-file conflict is retained across restart, and a new message sets it aside',async t=>{
   const {dir,put,clear,text,app,api,ids:[a,b],calls}=await fixture(t);
   put('conflicting');put('hold-alpha');put('hold-beta');
   await ask(api,a,'alpha');await ask(api,b,'beta');
@@ -85,17 +85,18 @@ test('same-file conflict is retained across restart and cannot be replaced by a 
   await app.close();
   const resumed=await nativeServer(t,dir,['--allow-edits']);
   const send=resumed.api;
-  assert.equal((await send(name(b)+'message',{text:'other',agents:['claude']},400)).error,'WORKTREE_PENDING');
   await send(name(b)+'retry',{runId:run.id,write:true},400);
   await send(name(b)+'retry',{runId:run.id,...grant});
   const blocked=await final(send,b);
   assert.equal(blocked.run.error,'WORKTREE_CONFLICT');
   assert.equal(calls('beta').length,4);
-  await send(name(b)+'keep',{runId:blocked.run.id,confirmed:true});
-  const parked=(await send('state')).rooms.find(r=>r.id===b);
-  assert.equal(parked.savedTrees[0].path,run.worktree.path);
+  // The same request again starts from the project as it is now.
+  await ask(send,b,'beta');
+  const {run:next,savedTrees:[row]}=await final(send,b);
+  assert.equal(next.status,'done',next.error);
+  assert.equal(text('shared.txt'),'beta edited\n');
+  assert.equal(row.path,run.worktree.path);
   assert.ok(existsSync(run.worktree.path));
-  assert.equal(text('shared.txt'),'alpha edited\n');
 });
 
 test('an unsaved edit in another file neither stops a result nor gets lost',async t=>{

@@ -3,7 +3,7 @@
 use super::{Call, projects, rooms};
 use crate::{
     Result, agent, coordinator,
-    studio::{Shared, Studio, find, message, now, preference, uuid},
+    studio::{Shared, Studio, find, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1289,6 +1289,15 @@ pub(super) fn pending_worktree_run(r: &Value) -> Option<&Value> {
 }
 
 pub(crate) fn restore_pending_worktree(room: &mut Value) -> Result<()> {
+    if room["nativeRun"]["mailId"].is_string() {
+        // The other session gets its answer from this record first.
+        return Ok(());
+    }
+    give_back(room)
+}
+
+/// A question is over. The unfinished result takes its place again.
+pub(crate) fn give_back(room: &mut Value) -> Result<()> {
     let Some(pending) = room["nativeRun"]
         .as_object_mut()
         .and_then(|run| run.shift_remove("pendingWorktreeRun"))
@@ -1511,18 +1520,10 @@ fn prepare_workspace(r: &mut Value, n: &mut Value) -> Result<()> {
         return Err("PROJECT");
     }
     n["withoutWorkspace"] = json!(r["workspace"] == "" && !demo);
-    if r["nativeRun"]["worktree"].is_object()
-        && r["nativeRun"]["status"] != "done"
-        && r["nativeRun"]["batch"] != n["batch"]
-        && !(n["deciding"] == true && n["pendingWorktreeRun"].is_object())
-    {
-        return Err("WORKTREE_PENDING");
+    if r["nativeRun"]["batch"] == n["batch"] || n["pendingWorktreeRun"].is_object() {
+        return Ok(());
     }
-    if r["nativeRun"]["merge"]["retained"] == true {
-        let saved = json!({"at":now(),"path":r["nativeRun"]["worktree"]["path"],"base":r["nativeRun"]["worktree"]["base"]});
-        array(&mut r["savedTrees"])?.push(saved);
-    }
-    Ok(())
+    kept::make_way(r, n, write)
 }
 
 fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
@@ -1582,7 +1583,7 @@ fn bind_providers(s: &Studio, r: &Value, n: &mut Value, body: &Value) -> Result<
 }
 
 fn record_attempt(s: &Studio, r: &mut Value, n: &mut Value, retry: bool) -> Result<()> {
-    if !(n["deciding"] == true && n["pendingWorktreeRun"].is_object()) {
+    if !n["pendingWorktreeRun"].is_object() {
         archive(r)?;
     }
     if retry {
@@ -1640,6 +1641,8 @@ fn append_retry(r: &mut Value, n: &mut Value) -> Result<()> {
             "사용 한도가 회복되어 중단된 단계부터 이어갑니다."
         } else if n["quotaRetryOf"] == r["nativeRun"]["id"] && n["quotaRetryOf"].is_string() {
             "사용 한도가 회복되어 전송하지 못한 요청을 시작합니다."
+        } else if n["continued"]["action"] == "merge_retry" {
+            "작업 결과를 지금 프로젝트에 다시 반영합니다."
         } else {
             "이전 결과를 유지하고 남은 단계부터 다시 시작합니다."
         },
@@ -1955,7 +1958,11 @@ fn reopen_acp_consultation(r: &mut Value, n: &mut Value, message_id: &Value) -> 
 
 // A retry resumes all unfinished steps. A task retry also retires older
 // notices for the selected task, including legacy rows without a run ID.
-fn retire_retries(r: &mut Value, run_id: &Value, selected: Option<&Value>) -> Result<()> {
+pub(super) fn retire_retries(
+    r: &mut Value,
+    run_id: &Value,
+    selected: Option<&Value>,
+) -> Result<()> {
     let retire = |msg: &mut Value, same_task: bool| {
         if (same_task || msg["runId"] == *run_id) && msg["failure"]["retryable"] == true {
             msg["failure"]["retryable"] = json!(false);
@@ -2010,6 +2017,9 @@ pub(super) fn retry(
     body: &Value,
 ) -> Result<Value> {
     let r = find(&mut next, id)?;
+    if action == "retry-task" && !s.remote_room(r) {
+        kept::take_up_task(r, &body["taskId"])?;
+    }
     let mut n = r["nativeRun"].clone();
     if n["computerUse"] == true {
         return Err("PERMISSION_REQUIRED");
@@ -2099,6 +2109,21 @@ pub(super) fn retry(
         }
         retire_retries(r, &n["id"], None)?;
     }
+    relaunch(s, shared, next, id, n, body, retry_shell)
+}
+
+/// Start the unfinished steps of a stored run again. When none is left, only
+/// the way into the project is.
+pub(super) fn relaunch(
+    s: &mut Studio,
+    shared: &Shared,
+    mut next: Value,
+    id: &str,
+    mut n: Value,
+    body: &Value,
+    retry_shell: Option<String>,
+) -> Result<Value> {
+    let r = find(&mut next, id)?;
     inspection::narrow_access(&mut n);
     n.as_object_mut()
         .ok_or("INVALID_STORE")?

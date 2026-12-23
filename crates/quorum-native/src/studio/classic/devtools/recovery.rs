@@ -3,13 +3,20 @@
 use super::{Call, Result, Value, field, json, room, rows, save};
 use crate::{
     isolation,
-    studio::{classic::workflow, dispatch::copies},
+    studio::{classic::workflow, dispatch::copies, kept},
 };
 use std::path::{Path, PathBuf};
 
 fn current(c: &Call<'_>) -> Result<Value> {
     let s = c.entry.app.lock().map_err(|_| "STATE")?;
     Ok(room(&s, c.room)?["nativeRun"].clone())
+}
+/// The run that works in this copy. It can be one that was set aside.
+fn owner(c: &Call<'_>, requested: &str) -> Result<Value> {
+    let s = c.entry.app.lock().map_err(|_| "STATE")?;
+    let r = room(&s, c.room)?;
+    let found = kept::runs(r).find(|run| run["worktree"]["path"] == requested);
+    Ok(found.unwrap_or(&r["nativeRun"]).clone())
 }
 fn tree<'a>(run: &'a Value, requested: &str) -> Result<&'a Value> {
     let tree = &run["worktree"];
@@ -49,7 +56,7 @@ pub(super) async fn private_copy(
     store: &Path,
     requested: &str,
 ) -> Result<Option<(PathBuf, String)>> {
-    let run = current(c)?;
+    let run = owner(c, requested)?;
     let parallel = || {
         rows(&run["steps"])
             .iter()
@@ -86,12 +93,13 @@ fn reviewed_tree(run: &Value) -> bool {
 }
 
 pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
-    let requested = if c.method == "GET" {
-        c.param("worktree")
+    let (requested, run) = if c.method == "GET" {
+        let path = c.param("worktree");
+        let run = owner(c, &path)?;
+        (path, run)
     } else {
-        field(c.body, "worktree", 4096)?.to_owned()
+        (field(c.body, "worktree", 4096)?.to_owned(), current(c)?)
     };
-    let run = current(c)?;
     let data = store.parent().ok_or("INVALID_STORE")?;
     let Ok(record) = tree(&run, &requested) else {
         if !local_copies(c)? || c.action == "worktree-remove" {

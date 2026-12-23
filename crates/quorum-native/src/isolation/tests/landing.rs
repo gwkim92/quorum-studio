@@ -2,13 +2,13 @@
 //! happens when both sides moved on.
 use super::*;
 
-fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
+pub(super) fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-async fn commit_all(root: &Path) -> String {
+pub(super) async fn commit_all(root: &Path) -> String {
     let git = Git::new(root);
     git.run(&["add", "-A"]).await.unwrap();
     git.run(&["commit", "-qm", "user commit"]).await.unwrap();

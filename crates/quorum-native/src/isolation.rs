@@ -17,6 +17,7 @@ pub(crate) use parallel::{changes, clean_fork, combine, fork};
 use quorum_process::child;
 pub(crate) use registered::{available, registered, sibling_merge};
 pub use removal::cleanup;
+pub(crate) use removal::discard;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -603,15 +604,20 @@ pub(crate) async fn clean_baseline(project: &Path, data: &Path, record: &Value) 
 pub async fn resume(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
     once_more(|| verified_copy(project, data, record)).await
 }
-async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
-    let id = string(record, "id")?;
-    let path = directory(data, id, false)?;
-    let base = object(string(record, "base")?)?;
+/// The folder of a copy, if the record names exactly its place.
+fn place(data: &Path, record: &Value) -> Result<PathBuf> {
+    let path = directory(data, string(record, "id")?, false)?;
     if path != Path::new(string(record, "path")?)
         || path.canonicalize().map_err(|_| MISSING)? != path
     {
         return Err(MISSING);
     }
+    Ok(path)
+}
+async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
+    let id = string(record, "id")?;
+    let path = place(data, record)?;
+    let base = object(string(record, "base")?)?;
     let root = project.canonicalize().map_err(|_| MISSING)?;
     let source = Git::new(&root);
     let common = source

@@ -5,6 +5,7 @@ pub(crate) mod classic;
 #[cfg(test)]
 mod cleanup_tests;
 mod dispatch;
+mod kept;
 mod listing;
 pub(crate) mod local;
 mod moved;
@@ -280,6 +281,7 @@ impl Studio {
                     "nativeRun",
                     "nativeCheckpoints",
                     "savedTrees",
+                    "nativeKeptRuns",
                     "nativeAutomations",
                     "nativeScheduleScope",
                     "nativeSamples",
@@ -306,6 +308,7 @@ impl Studio {
             settle_interrupted(r, "INTERRUPTED", &project, &file)?;
             automation::reopen(r, &file, &project)?;
         }
+        kept::reopen(&mut data, &dir);
         classic::media::initialize(&mut data);
         classic::media::settle(&mut data);
         let mut fault = false;
@@ -644,31 +647,14 @@ impl Studio {
             if !s.edits
                 || body["confirmed"] != true
                 || run["id"] != body["runId"]
-                || !run["worktree"].is_object()
-                || run["status"] == "done"
+                || !kept::unfinished(run)
             {
                 return Err("STALE_RUN");
             }
-            let record =
-                json!({"path":run["worktree"]["path"],"base":run["worktree"]["base"],"at":now()});
-            if r["savedTrees"].is_null() {
-                r["savedTrees"] = json!([]);
-            }
-            r["savedTrees"]
-                .as_array_mut()
-                .ok_or("INVALID_STORE")?
-                .push(record);
-            r.as_object_mut()
-                .ok_or("INVALID_STORE")?
-                .shift_remove("nativeRun");
+            let run = r["nativeRun"].take();
+            kept::set_aside(r, run, kept::ASKED)?;
             s.commit(next)?;
             return Ok(json!({"ok":true}));
-        }
-        if action == "message"
-            && r["nativeRun"]["worktree"].is_object()
-            && r["nativeRun"]["status"] != "done"
-        {
-            return Err("WORKTREE_PENDING");
         }
         if action == "settings" && device.is_none() {
             if !body.as_object().is_some_and(|fields| {
@@ -739,19 +725,6 @@ impl Studio {
         let run_id = uuid();
         match action {
             "message" => {
-                if r["nativeRun"]["classic"] == true {
-                    classic::workflow::archive(r)?;
-                }
-                if r["nativeRun"]["merge"]["retained"] == true {
-                    let entry = json!({"at":now(),"base":r["nativeRun"]["worktree"]["base"],"path":r["nativeRun"]["worktree"]["path"]});
-                    if r["savedTrees"].is_null() {
-                        r["savedTrees"] = json!([]);
-                    }
-                    r["savedTrees"]
-                        .as_array_mut()
-                        .ok_or("INVALID_STORE")?
-                        .push(entry);
-                }
                 let text = field(&body, "text", 36000)?;
                 let automatic = body["auto"] == true && device.is_none();
                 let discover = automatic && body.get("agents").is_none();
@@ -805,8 +778,10 @@ impl Studio {
                 }
                 input["nativeMedia"] = json!(attachments);
                 r["messages"].as_array_mut().unwrap().push(input);
-                r["nativeRun"] = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
+                let mut run = json!({"batch":uuid(),"steps":plan,"isolated":isolated,"automatic":automatic,"discover":discover,"pool":pool,"profiles":profiles,"remote":device.is_some(),"text":text,"requiresEdit":write,"attachments":attachments,
                     "routeByHistory":discover && r["nativeSmartRouting"] != false});
+                kept::make_way(r, &mut run, write)?;
+                r["nativeRun"] = run;
                 if let Origin::Schedule(job) = origin {
                     r["nativeRun"]["automationId"] = json!(job);
                     automation::configure_run(r, job)?;

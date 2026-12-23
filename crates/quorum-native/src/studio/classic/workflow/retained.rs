@@ -106,7 +106,6 @@ pub(super) fn offer(room: &Value, n: &mut Value, pending_wt: &Value, project: &P
         "remainingSteps": remaining_steps,
         "tasks": pending_tasks,
     });
-    n["approvalOffered"] = json!(false);
 }
 
 // Re-evaluate the offered ID under the commit lock. The proposal is not a grant.

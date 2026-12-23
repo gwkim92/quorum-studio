@@ -4,7 +4,7 @@ use super::{Call, media, projects, workflow};
 use crate::{
     Result,
     projects::Projects,
-    studio::{Studio, message, now, preference, uuid},
+    studio::{Studio, kept, message, now, preference, uuid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -534,7 +534,7 @@ fn archived_run(record: &Value) -> Value {
     }
     let mut out = fields(
         record,
-        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write",
+        "id mode phase stage startedAt endedAt status taskIds taskResults workflowId planId preset mailId mailCall request requestedMode autoReason lastErrorClass awaitingReply error blockedReason blockedNeed routing contexts agents progress changes checkpoint resumePoint computerUse quality verification worktree models coordinator steeringCount projectRevision followupId inputRuns outputPolicy action write copy",
     );
     if let Some(progress) = workflow::metrics::safe(&record["reviewProgress"]) {
         out["reviewProgress"] = progress;
@@ -635,7 +635,15 @@ fn run(r: &Value) -> Value {
         }
         return out;
     }
-    archived_run(&r["run"])
+    let imported = &r["run"];
+    if rows(&r["history"])
+        .iter()
+        .any(|h| h["id"] == imported["id"])
+    {
+        // Native runs came after it, even if none of them is current now.
+        return Value::Null;
+    }
+    archived_run(imported)
 }
 
 fn pending_plan(r: &Value) -> bool {
@@ -2357,10 +2365,8 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
     let input = c.body;
     match c.action {
         "delete" => {
-            if r["nativeRun"]["worktree"].is_object() && r["nativeRun"]["status"] != "done" {
-                return Err("WORKTREE_PENDING");
-            }
             let mut next = s.data.clone();
+            kept::leave_behind(&mut next, id)?;
             media::remove(&mut next, id)?;
             next["rooms"]
                 .as_array_mut()

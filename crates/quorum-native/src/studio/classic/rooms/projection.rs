@@ -1,7 +1,7 @@
 //! Build the volatile part of a room response without retaining grants,
 //! pending replies or task state in the shared transcript.
 use super::*;
-use crate::studio::classic::devtools;
+use crate::studio::{classic::devtools, kept};
 
 pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInfo) -> Value {
     let mut out = fields(
@@ -17,6 +17,7 @@ pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInf
     out["tasks"] = tasks(s, id, r);
     out["automations"] = projects::automations(r);
     out["artifacts"] = devtools::artifacts(r);
+    out["savedTrees"] = kept::listed(r);
     let mail = media::summary(&s.data, r);
     if !mail["version"].is_null() {
         out["mailVersion"] = mail["version"].clone();

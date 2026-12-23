@@ -1106,6 +1106,18 @@ fn coordinator_hints_surface_solo_streak_discussion_gap_and_limited_agents() {
     assert!(!calm_prompt.contains("주의(사용 한도 도달)"));
 }
 
+/// An unfinished copy adds a way to go on with it and takes none away.
+const BESIDE_PENDING_COPY: [&str; 8] = [
+    "answer",
+    "ask",
+    "resume",
+    "consult",
+    "consensus",
+    "plan",
+    "work",
+    "team",
+];
+
 #[test]
 fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
     let data = tempfile::tempdir().unwrap();
@@ -1167,7 +1179,7 @@ fn pending_worktree_can_answer_or_auto_resume_or_continue_without_blocking() {
         let body = json!({"text": "지금 어디까지 진행됐어?", "mode": "auto"});
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
-        assert_eq!(automatic_turn::offered(&n), vec!["answer", "ask", "resume"]);
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         assert!(n["pendingWorktree"]["remainingSteps"] == 2);
         assert_eq!(n["resumable"].as_array().unwrap().len(), 2);
         assert_eq!(n["resumable"][0]["id"], "t2");
@@ -1501,10 +1513,7 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         let mut n = prepare(&r, &body, true, &project).unwrap();
         automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
         assert_eq!(n["pendingWorktreeReviewOnly"], true);
-        assert_eq!(
-            automatic_turn::offered(&n),
-            vec!["answer", "ask", "resume", "work"]
-        );
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         let mut prompt = String::new();
         automatic_turn::prompt(&n, &mut prompt);
         assert!(prompt.contains("검토 보류된 격리 작업 사본 보존 중"));
@@ -1593,6 +1602,41 @@ async fn pending_worktree_review_blocked_allows_verify_resume_and_followup_work_
         assert_eq!(resumed["steps"][2]["dependsOn"], json!(["t1", "fix-t1"]));
         assert_eq!(resumed["nativeAccess"]["allowTestShell"], true);
         assert!(resumed["appendWorktreeSteps"].is_null());
+    }
+
+    // Unrelated work leaves the reviewed copy alone. Its result waits on the
+    // list of the room, and nothing of it is part of the new run.
+    {
+        let mut s = app.lock().unwrap();
+        let mut r = room_fixture();
+        let body = json!({"text": "다른 화면을 새로 만들어줘", "mode": "auto"});
+        let mut n = prepare(&r, &body, true, &project).unwrap();
+        automatic_turn::arm(&r, &mut n, &body, true, &project).unwrap();
+        n["id"] = json!("run-new");
+        n["batch"] = json!("batch-new");
+        n["status"] = json!("running");
+        n["profiles"] = json!({"codex":"default","claude":"default","anti":"default"});
+        r["nativeRun"] = n;
+        s.data["rooms"] = json!([r]);
+        let rev =
+            projects::admission(&s.data, "r", &project, true).unwrap()["brief"]["revision"].clone();
+        s.data["rooms"][0]["nativeRun"]["projectRevision"] = rev;
+        let work =
+            json!({"action":"work","write":true,"taskId":"new","message":"새 화면을 만듭니다.",
+            "tasks":[{"agent":"codex","stepId":"n1","title":"새 화면","instruction":"화면 추가",
+                "phase":"implement","scope":"workspace","dependsOn":[],"computerUse":false}]})
+            .to_string();
+        automatic_turn::commit_decision(&mut s, "r", 0, &work, None).unwrap();
+        let mut room = s.data["rooms"][0].clone();
+        let current = &room["nativeRun"];
+        assert_eq!(current["id"], "run-new");
+        assert_eq!(current["batch"], "batch-new");
+        assert!(current["worktree"].is_null() && current["appendWorktreeSteps"].is_null());
+        assert_eq!(room["savedTrees"][0]["runId"], "run-old");
+        assert_eq!(room["savedTrees"][0]["request"], "원래 요청");
+        assert_eq!(room["history"][0]["id"], "run-old");
+        restore_pending_worktree(&mut room).unwrap();
+        assert_eq!(room["nativeRun"]["id"], "run-new");
     }
 
     // A blocked peer must neither stall the new writer nor disappear
@@ -1707,7 +1751,7 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
     };
     assert_eq!(
         automatic_turn::offered(&arm(&r, false)),
-        vec!["answer", "ask"]
+        vec!["answer", "ask", "consult", "consensus", "plan"]
     );
     for (pointer, value) in [
         ("/nativeRun/steps/1/write", json!(true)),
@@ -1726,7 +1770,8 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
                 .any(|t| t["hostReview"] == true),
             "{pointer}"
         );
-        assert!(!automatic_turn::offered(&n).contains(&"work"), "{pointer}");
+        // An edit is new work then. It never goes into this copy.
+        assert_eq!(n["pendingWorktreeReviewOnly"], false, "{pointer}");
     }
     let recheck = json!({"action":"resume","taskId":"final-review","write":false}).to_string();
     let fix = json!({"action":"work","write":true,"tasks":[{
@@ -1736,10 +1781,7 @@ fn pending_worktree_host_review_uses_its_step_id_without_creating_a_task() {
     .to_string();
     for (proposal, verify_only) in [(&recheck, true), (&fix, false)] {
         let mut n = arm(&r, true);
-        assert_eq!(
-            automatic_turn::offered(&n),
-            vec!["answer", "ask", "resume", "work"]
-        );
+        assert_eq!(automatic_turn::offered(&n), BESIDE_PENDING_COPY);
         assert_eq!(n["resumable"][0]["id"], "final-review");
         assert_eq!(n["resumable"][0]["canEdit"], false);
         n["status"] = json!("running");

@@ -33,7 +33,6 @@ const labels = new Map(Object.entries({
   CONFIRM_REQUIRED:'실행하기 전에 확인이 필요합니다.',
   LOGIN_REQUIRED:'로그인한 에이전트가 없습니다. 계정을 연결하고 이어가세요.',
   WORKTREE_GRANT:'원래 요청과 같은 Git 사본 설정으로 이어가세요.',
-  WORKTREE_PENDING:'보존 중인 사본이 있습니다. 이어가거나 사본을 따로 보관한 뒤 새 요청을 보내세요.',
   WORKTREE_UNAVAILABLE:'커밋이 있는 Git 저장소의 최상위 폴더에서 브랜치를 선택하세요.',
   WORKTREE_DIRTY:'원본에 수정 중인 파일이나 Git 작업이 있습니다. 정리 후 이어가세요.',
   WORKTREE_UNSAFE:'보호된 파일, 링크, 용량 제한 또는 지원하지 않는 Git 설정을 확인하세요.',

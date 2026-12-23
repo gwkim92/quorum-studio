@@ -22,6 +22,10 @@ fn neighbour<'a>(s: &'a Studio, id: &str) -> Option<&'a Value> {
     })
 }
 
+pub(in crate::studio) fn beside_writer(shared: &Shared, id: &str) -> Result<bool> {
+    Ok(neighbour(&*shared.lock().map_err(|_| "STATE")?, id).is_some())
+}
+
 /// Keep the files as they are before this run edits the project itself. A copy
 /// that another session needs in the meantime starts from here.
 pub(super) async fn note_start(shared: &Shared, id: &str, main: &Path) -> Result<()> {

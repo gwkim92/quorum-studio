@@ -737,8 +737,7 @@ impl Studio {
             && run["status"] != "done"
             && !(reviewed
                 && room["acknowledgedFailureRunId"].is_string()
-                && room["acknowledgedFailureRunId"] == run["id"]
-                && !run["worktree"].is_object()))
+                && room["acknowledgedFailureRunId"] == run["id"]))
             || (reviewed && room["plan"]["status"] == "pending")
         {
             Some("held")

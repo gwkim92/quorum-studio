@@ -30,6 +30,7 @@ pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     Ok(repo.to_owned())
 }
 
+mod copies;
 mod publish;
 mod recovery;
 mod revision;
@@ -409,6 +410,9 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
         }
         ("GET", "rollback") => rollback::files(c, &project, &store).await,
         ("GET", "worktree-merge") => recovery::worktree(c, &project, &store).await,
+        ("POST", "worktree-keep" | "worktree-discard" | "worktree-remerge") => {
+            copies::act(c, project, store).await
+        }
         ("POST", action) => {
             let guard = controlled(c)?;
             match action {
@@ -434,8 +438,9 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
         "git-info" | "git-workflow" | "tree" | "file" | "files" | "symbols" | "diff"
         | "daemons" | "artifacts" => (true, false),
         "worktree-merge" | "rollback" => (true, true),
-        "worktree-remove" | "restore-step" | "restore-file" | "git-commit" | "git-pr"
-        | "diagnostics" | "terminal" | "daemons/stop" | "artifacts/delete" => (false, true),
+        "worktree-remove" | "worktree-keep" | "worktree-discard" | "worktree-remerge"
+        | "restore-step" | "restore-file" | "git-commit" | "git-pr" | "diagnostics"
+        | "terminal" | "daemons/stop" | "artifacts/delete" => (false, true),
         _ => return None,
     };
     if !((read && c.method == "GET") || (write && c.method == "POST")) {
@@ -483,6 +488,9 @@ mod tests {
             "git-commit",
             "worktree-merge",
             "worktree-remove",
+            "worktree-keep",
+            "worktree-discard",
+            "worktree-remerge",
             "restore-file",
             "rollback",
             "restore-step",

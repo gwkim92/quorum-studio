@@ -35,14 +35,27 @@ impl Keeper {
         format!("{FOLDER}/{}", self.name)
     }
 
+    /// A private folder for what is moved here. The caller removes it again
+    /// when nothing came in.
+    pub(crate) fn folder(&self) -> Result<PathBuf> {
+        let folder = self.root.join(&self.name);
+        private_folder(&folder)?;
+        Ok(folder)
+    }
+
     pub(super) fn save(&self, path: &str, image: &Image) -> Result<()> {
         let target = self.root.join(&self.name).join(path);
         private_folder(target.parent().ok_or(IO)?)?;
         quorum_files::create_bytes(&target, &image.bytes)
     }
 
-    /// Drop the oldest sets. The newest one always stays.
+    /// Drop the oldest sets. The newest one always stays, and a set that is
+    /// too large itself takes no other one with it.
     pub(crate) fn expire(&self) {
+        self.expire_above(TOTAL);
+    }
+
+    fn expire_above(&self, limit: u64) {
         let mut sets: Vec<_> = fs::read_dir(&self.root)
             .into_iter()
             .flatten()
@@ -52,14 +65,16 @@ impl Keeper {
         sets.sort();
         let mut total = 0;
         for (age, set) in sets.iter().rev().enumerate() {
-            total += size(set);
-            if age > 0 && (age >= SETS || total > TOTAL) {
-                let _ = if set.is_dir() {
-                    fs::remove_dir_all(set)
-                } else {
-                    fs::remove_file(set)
-                };
+            let size = size(set);
+            if age == 0 || age < SETS && total + size <= limit {
+                total += size;
+                continue;
             }
+            let _ = if set.is_dir() {
+                fs::remove_dir_all(set)
+            } else {
+                fs::remove_file(set)
+            };
         }
     }
 }
@@ -129,5 +144,23 @@ mod tests {
         assert_eq!(fs::read_dir(&root).unwrap().count(), SETS + 1);
         assert!(copy.exists() && root.join("notes of the user").exists());
         assert!(!root.join("2020-01-01T00-00-00-0123abcd").exists());
+    }
+
+    #[test]
+    fn a_large_set_goes_before_the_small_ones_around_it() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join(FOLDER);
+        let set = |day: u8, bytes: usize| {
+            let folder = root.join(format!("2020-01-0{day}T00-00-00-0123abcd"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("file"), vec![0; bytes]).unwrap();
+            folder
+        };
+        let sets = [set(1, 10), set(2, 90), set(3, 20), set(4, 30)];
+        Keeper::new(&data.path().join("rooms.json")).expire_above(100);
+        assert_eq!(
+            sets.map(|folder| folder.exists()),
+            [true, false, true, true]
+        );
     }
 }
