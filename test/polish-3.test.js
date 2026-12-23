@@ -163,7 +163,7 @@ test('D1: 파일 경로는 폴더·이름·확장자로 나눠 이름과 확장�
   assert.match(rule(css, '.path-dir'), /text-overflow: ellipsis; direction: rtl;/, '폴더는 앞쪽을 말줄임한다');
   assert.doesNotMatch(css, /\.path-(stem|ext|name) \{[^}]*text-overflow/, '이름과 확장자는 줄이지 않는다(4차 C)');
   assert.match(app, /return pathNode\(path\);/, '변경 파일 목록도 Diff 머리와 같은 규칙을 쓴다');
-  assert.match(html, /<h4>달라진 파일<\/h4>/);
+  assert.match(html, /<h4>바뀐 파일<\/h4>/);
   assert.doesNotMatch(html, /클릭하여 Diff 보기/);
 });
 

@@ -59,7 +59,7 @@ export function approvalShape(servers = []) {
 // 다시 승인을 묻는 까닭입니다. 서버는 바뀐 것이 .mcp.json인지(config), 실행할 작업 폴더 안 파일인지(files) 알려 줍니다.
 export function changedMessage(part) {
   return part === 'files'
-    ? '.mcp.json은 그대로이지만 실행할 작업 폴더 안 파일이 승인 뒤 바뀌었거나, 이번에 처음 확인합니다. 아래 파일을 다시 확인하세요.'
+    ? '.mcp.json은 그대로이지만 실행할 프로젝트 안 파일이 승인 뒤 바뀌었거나, 이번에 처음 확인합니다. 아래 파일을 다시 확인하세요.'
     : '이전 설정을 보관하지 않아 바뀐 부분을 따로 표시할 수 없습니다. 아래 전체를 다시 확인하세요.';
 }
 
@@ -68,7 +68,7 @@ export function localFilesShape(files = []) {
   if (!files.length) return null;
   const dirs = files.some(file => file.kind === 'dir');
   return {
-    title: '작업 폴더 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.',
+    title: '프로젝트 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.',
     items: files.map(file => (file.kind === 'dir' ? `${file.path}/ (폴더)` : file.path)),
     note: '아래 파일이 바뀌면 다시 묻습니다. 이 파일이 불러오는 다른 파일'
       + (dirs ? '과 폴더 안 내용' : '')
@@ -79,8 +79,8 @@ export function localFilesShape(files = []) {
 // 경로를 적지 않고도 작업 폴더의 코드를 실행할 수 있는 서버에 보일 경고입니다. 서버는 서버별 까닭(reasons)을 알려 줍니다.
 const opaqueReasonLabels = {
   script: '패키지 스크립트 실행 (package.json의 명령)',
-  package: '작업 폴더에 설치된 같은 이름의 프로그램을 먼저 실행',
-  module: '작업 폴더의 Python 모듈 실행',
+  package: '프로젝트에 설치된 같은 이름의 프로그램을 먼저 실행',
+  module: '프로젝트의 Python 모듈 실행',
   project: '프로젝트 설정 파일에 적힌 명령 실행',
   shell: '셸에 문자열로 넘긴 명령',
   inline: '명령줄에 적은 코드',
@@ -91,7 +91,7 @@ export function opaqueShape(opaque = []) {
   const rows = opaque.filter(item => item?.server && Array.isArray(item.reasons) && item.reasons.length);
   if (!rows.length) return null;
   return {
-    title: '이 명령은 작업 폴더의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.',
+    title: '이 명령은 프로젝트의 코드를 실행할 수 있고, 무엇이 실행되는지 Quorum이 확인하지 못합니다.',
     items: rows.map(item => `${item.server}: ${item.reasons.map(reason => opaqueReasonLabels[reason] || reason).join(' · ')}`),
     note: 'package.json처럼 확인할 수 있는 파일은 바뀌면 다시 묻지만, 그 파일이 실행하는 코드는 바뀌어도 다시 묻지 않습니다. 이 저장소를 믿을 수 있을 때만 연결하세요.',
   };
@@ -183,10 +183,10 @@ export function createProjectMcpController({ api, container, route }) {
       head.append(el('p', 'project-mcp-names', `서버 ${info.servers.length}개: ${names}`));
     }
     const lead = window.quorumNativeClassic === true
-      ? '승인하면 이 프로젝트의 편집 작업에서 아래 서버를 함께 사용합니다. 세션별 선택은 공용 MCP 설정에서 바꿀 수 있습니다. '
+      ? '승인하면 이 프로젝트의 편집 작업에서 아래 서버를 함께 사용합니다. 세션마다 쓸지는 설정의 연결(MCP)에서 바꿀 수 있습니다. '
         + (info.servers.some(s => s.transport === 'stdio') ? '로컬 명령은 내 권한으로 실행됩니다. ' : '')
         + (info.servers.some(s => s.transport !== 'stdio') ? '등록된 주소로 요청을 보냅니다. ' : '')
-        + '도구를 실행할 때 참여자별로 승인합니다. 계속 허용한 도구는 이 세션에서 앱을 종료할 때까지 다시 묻지 않습니다.'
+        + '도구를 실행할 때 에이전트별로 승인합니다. 계속 허용한 도구는 이 세션에서 앱을 종료할 때까지 다시 묻지 않습니다.'
       : shape.lead;
     head.append(el('p', 'project-mcp-lead', lead));
 

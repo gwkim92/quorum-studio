@@ -96,7 +96,7 @@ export function createStorageController({ $, node, openModal, togglePanel, statu
         : '');
     } catch (error) {
       statusText($('storage-status'), '');
-      statusText($('storage-error'), error.message || '데이터 상태를 불러오지 못했습니다.');
+      statusText($('storage-error'), error.message || '백업 상태를 불러오지 못했습니다.');
     } finally {
       storageBusy = false;
       $('refresh-storage').disabled = $('create-backup').disabled = false;

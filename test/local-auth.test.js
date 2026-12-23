@@ -532,7 +532,7 @@ test('connect window and approval card helpers pick the right wording', () => {
   assert.match(approvalShape([stdio]).lead, /연결하기 전에는 어떤 실행에도 붙지 않습니다/u);
   assert.equal(localFilesShape([]), null);
   const shape = localFilesShape([{ path: 'tools/server.js', kind: 'file' }, { path: 'data', kind: 'dir' }]);
-  assert.equal(shape.title, '작업 폴더 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.');
+  assert.equal(shape.title, '프로젝트 안 파일을 실행합니다. 에이전트가 고칠 수 있는 파일입니다.');
   assert.deepEqual(shape.items, ['tools/server.js', 'data/ (폴더)']);
   assert.match(shape.note, /불러오는 다른 파일과 폴더 안 내용은 확인하지 않으므로/u, 'the card says what the hash does not cover');
   assert.match(changedMessage('files'), /^\.mcp\.json은 그대로이지만/u);

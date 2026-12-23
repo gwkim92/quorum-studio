@@ -200,7 +200,7 @@ test('과제 카드는 대기 → 진행 중 → (결과 메시지로 바뀜) �
 
 test('화면 구조: 상태 상자 머리줄의 과제 수, 대화 아래 과제 카드 자리, 읽기 프로그램 구성은 그대로', () => {
   assert.match(html, /<strong id="run-live-stage" role="status"><\/strong>\s*<span id="run-live-count" class="run-live-count" hidden><\/span>/);
-  assert.match(html, /<div id="messages"[^>]*><\/div>\s*<div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden><\/div>/);
+  assert.match(html, /<div id="messages"[^>]*><\/div>\s*<div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 작업" hidden><\/div>/);
   // 참여자 줄 목록과 과제 카드에는 aria-live를 두지 않는다(활동이 바뀔 때마다 통째로 읽히지 않게).
   assert.doesNotMatch(html, /id="run-live-agents"[^>]*aria-live/);
   assert.doesNotMatch(html, /id="live-tasks"[^>]*aria-live/);

@@ -135,7 +135,7 @@
           <span class="storage-symbol" aria-hidden="true">!</span>
           <div><h2 id="storage-banner-title"></h2><p id="storage-banner-detail"></p></div>
         </div>
-        <button class="secondary" type="button" id="open-storage-banner">데이터 관리</button>
+        <button class="secondary" type="button" id="open-storage-banner">백업 열기</button>
       </section>
       <section id="update-banner" class="update-banner" aria-labelledby="update-banner-title" aria-live="polite" hidden>
         <div class="storage-banner-main">
@@ -155,7 +155,7 @@
         <button class="primary" type="button" id="open-plan">계획으로 이동</button>
       </section>
       <!-- 상태 보드: 대화 스크롤 영역 밖에서 한 줄(약 40px)을 차지합니다. 펼친 내용은 대화 위에 겹쳐 열려 대화 위치를 바꾸지 않습니다. -->
-      <section id="room-brief" class="room-brief" aria-label="방 상태 보드" hidden>
+      <section id="room-brief" class="room-brief" aria-label="세션 요약" hidden>
         <div class="room-brief-bar">
           <button type="button" id="room-brief-toggle" class="room-brief-toggle" aria-expanded="false" aria-controls="room-brief-body">
             <span id="room-brief-action" class="room-brief-action" aria-hidden="true"></span>
@@ -180,12 +180,12 @@
         </div>
       </div>
       <div class="conversation-stage">
-        <nav id="chat-diff-rail" class="chat-diff-rail" aria-label="변경 이력 타임라인" hidden></nav>
+        <nav id="chat-diff-rail" class="chat-diff-rail" aria-label="변경 위치" hidden></nav>
         <div class="conversation-scroll" id="scroll">
           <div class="conversation-inner">
             <div id="day-divider" class="day-divider" hidden><span id="conversation-date"></span></div>
             <div id="messages" class="messages" role="log" aria-live="off" aria-label="채팅 메시지"></div>
-            <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 과제" hidden></div>
+            <div id="live-tasks" class="messages live-tasks" role="group" aria-label="진행 중인 작업" hidden></div>
             <section id="inline-plan" class="inline-plan" aria-labelledby="inline-plan-title" hidden>
               <div class="inline-plan-head">
                 <div class="inline-plan-heading">
@@ -235,12 +235,12 @@
           </div>
           <div id="run-health" class="run-health" role="status" hidden></div>
           <div id="run-live-rail" class="us-gen-rail-host" hidden></div>
-          <ul id="run-live-agents" class="run-live-list" aria-label="참여자별 활동"></ul>
+          <ul id="run-live-agents" class="run-live-list" aria-label="에이전트별 활동"></ul>
         </section>
         <div id="review-progress" class="review-progress" hidden></div>
 
         <div id="selection-quote-bar" class="selection-quote-bar" role="region" aria-label="선택 텍스트 인용" hidden></div>
-        <div id="diff-review-bar" class="diff-review-bar" role="region" aria-label="Diff 인라인 리뷰 모음" hidden></div>
+        <div id="diff-review-bar" class="diff-review-bar" role="region" aria-label="변경 내용에 남긴 의견" hidden></div>
 
         <form id="composer" class="composer">
           <section id="continuation-choice" class="continuation-choice" aria-labelledby="continuation-question" tabindex="-1" hidden>
@@ -260,7 +260,7 @@
             <span id="voice-live-text" class="voice-live-text">음성을 듣고 있습니다…</span>
             <button type="button" id="voice-stop-btn" class="quiet-button">종료</button>
           </div>
-          <div id="mention-popover" class="mention-popover" role="listbox" aria-label="참여자, 파일 및 명령 추천" hidden></div>
+          <div id="mention-popover" class="mention-popover" role="listbox" aria-label="에이전트, 파일, 명령 추천" hidden></div>
           <input id="attach-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.hwp,.hwpx,.txt,.md,.csv,.tsv,.json,.doc,.xls,.ppt" multiple hidden>
 
           <label for="draft" class="sr-only">메시지</label>
@@ -276,9 +276,9 @@
             </div>
             <div class="composer-left-tools">
               <!-- 모든 폭에서 멘션·이미지·컴퓨터 사용을 이 + 버튼 뒤의 목록(popover)에 둡니다(4차 D). 컴퓨터 사용을 켜면 + 버튼이 강조색이 됩니다. -->
-              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
-              <div id="composer-tools" class="composer-tools" popover aria-label="멘션 · 이미지·문서 첨부 · 명령 · 컴퓨터 사용">
-                <div class="mention-chips" id="mentions" aria-label="참여자 멘션"></div>
+              <button type="button" id="composer-tools-trigger" class="icon-button composer-tools-trigger" popovertarget="composer-tools" aria-label="에이전트 부르기, 첨부, 명령, 컴퓨터 사용 열기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg></button>
+              <div id="composer-tools" class="composer-tools" popover aria-label="에이전트 부르기, 첨부, 명령, 컴퓨터 사용">
+                <div class="mention-chips" id="mentions" aria-label="에이전트 부르기"></div>
                 <button type="button" id="attach-image-btn" class="mention-chip attach-btn" title="입력란에 붙여넣거나 끌어다 놓아도 됩니다. 파일당 최대 6MB, 총 4개까지 첨부할 수 있습니다.">이미지·문서 첨부</button>
                 <button type="button" id="voice-input-btn" class="mention-chip voice-btn" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="6" y="1.75" width="4" height="7.5" rx="2"/><path d="M3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.5"/></svg><span>음성으로 입력</span></button>
                 <button type="button" id="show-commands" class="mention-chip" aria-controls="mention-popover" data-i18n="composer.commands">명령 목록</button>
@@ -304,12 +304,12 @@
               </button>
               <div id="permission-menu-extras" class="permission-menu-extras" role="group" aria-label="작업 방식"></div>
             </div>
-            <button type="button" id="composer-gh-account" class="gh-account-toggle" popovertarget="gh-account-menu" aria-haspopup="menu" aria-expanded="false" title="이 방에서 사용할 GitHub (gh) 계정 선택" hidden>
+            <button type="button" id="composer-gh-account" class="gh-account-toggle" popovertarget="gh-account-menu" aria-haspopup="menu" aria-expanded="false" title="이 세션에서 쓸 GitHub 계정" hidden>
               <svg class="gh-account-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.33.06.45-.14.45-.31v-1.1c-1.82.4-2.2-.88-2.2-.88-.3-.75-.73-.95-.73-.95-.6-.4.04-.4.04-.4.66.05 1 .68 1 .68.59 1 1.54.71 1.91.54.06-.42.23-.71.42-.88-1.45-.16-2.98-.72-2.98-3.23 0-.71.26-1.3.68-1.75-.07-.17-.3-.83.06-1.73 0 0 .55-.18 1.8.67a6.3 6.3 0 0 1 3.28 0c1.25-.85 1.8-.67 1.8-.67.36.9.13 1.56.06 1.73.42.45.68 1.04.68 1.75 0 2.52-1.53 3.07-2.99 3.23.24.2.45.6.45 1.22v1.8c0 .17.12.38.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>
               <span id="composer-gh-account-label">gh 기본</span>
               <svg class="full-access-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25 8 9.75l3.5-3.5"/></svg>
             </button>
-            <div id="gh-account-menu" class="gh-account-menu" popover role="menu" aria-label="GitHub (gh) 계정 선택"></div>
+            <div id="gh-account-menu" class="gh-account-menu" popover role="menu" aria-label="GitHub 계정"></div>
             <div class="send-controls">
               <button id="stop" class="stop-run" type="button" aria-label="중단" title="실행 중단" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg></button>
               <button id="send" class="primary send" type="submit" aria-label="메시지 보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
@@ -319,7 +319,7 @@
         <div class="composer-meta">
           <button type="button" id="open-preflight" class="text-toggle" aria-label="실행 환경 점검 및 권한 관리" aria-haspopup="dialog" aria-controls="preflight-dialog" hidden>실행 환경</button>
           <!-- 파일 작업에 필요한 폴더가 없을 때만 설정 바로가기를 보입니다. -->
-          <span class="composer-hint-line"><span id="composer-hint">@로 참여자 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
+          <span class="composer-hint-line"><span id="composer-hint">@로 에이전트 지정 · /로 명령 검색</span><button type="button" id="set-folder" class="text-toggle set-folder" hidden>폴더 지정</button></span>
           <span id="compose-status" class="status-line" role="status"></span>
         </div>
       </div>
@@ -418,7 +418,7 @@
             <progress id="execution-bar" aria-label="작업 진행률" hidden></progress>
           </div>
           <ul id="tasks" class="task-list"></ul>
-          <p id="tasks-empty" class="task-empty">작업을 시작하면 담당자와 진행 상태를 여기에 표시합니다.</p>
+          <p id="tasks-empty" class="task-empty">작업을 시작하면 맡은 에이전트와 진행 상태를 여기에 표시합니다.</p>
         </div>
 
         <div id="split-task-view" class="split-task-view" hidden>
@@ -446,13 +446,13 @@
           <form id="split-task-form" class="split-task-form">
             <div id="split-task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
             <label for="split-task-draft" class="sr-only">이 작업에 이어서 지시</label>
-            <textarea id="split-task-draft" rows="1" maxlength="9000" placeholder="이 작업 세션에 이어서 지시하세요 · Enter 전송" required></textarea>
+            <textarea id="split-task-draft" rows="1" maxlength="9000" placeholder="이 작업에 이어서 지시하세요 · Enter로 보내기" required></textarea>
             <p class="form-error" id="split-task-error" role="alert"></p>
             <div class="split-task-actions">
               <label class="checkbox-field" id="split-task-readonly-label"><input id="split-task-readonly" type="checkbox"> <span data-i18n="composer.readOnly">읽기 전용</span></label>
               <label class="computer-option" id="split-task-computer-use-label" hidden><input id="split-task-computer-use" type="checkbox" role="switch"><span id="split-task-computer-use-text">컴퓨터 사용</span></label>
               <button type="button" id="split-task-stop" class="secondary stop" hidden>중단</button>
-              <button type="submit" id="split-task-send" class="primary send split-send" aria-label="작업 후속 지시 보내기" title="보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
+              <button type="submit" id="split-task-send" class="primary send split-send" aria-label="이어서 지시 보내기" title="보내기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.75V3.5M4 7.5 8 3.5l4 4"/></svg></button>
             </div>
             <div class="task-live">
               <p id="split-task-status" class="field-hint" role="status"></p>
@@ -472,7 +472,7 @@
           <div class="studio-run-detail-head">
             <button type="button" class="quiet-button has-icon" id="studio-run-back"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 8H3.5M7.5 4 3.5 8l4 4"/></svg><span>목록</span></button>
             <h3 id="studio-run-title">실행</h3>
-            <button type="button" class="quiet-button has-icon" id="studio-run-popout"><span>상세 창</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75V6.5M13.25 2.75 7.75 8.25M7 3.5H4.25A1.5 1.5 0 0 0 2.75 5v6.75a1.5 1.5 0 0 0 1.5 1.5H11a1.5 1.5 0 0 0 1.5-1.5V9"/></svg></button>
+            <button type="button" class="quiet-button has-icon" id="studio-run-popout"><span>크게 보기</span><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75V6.5M13.25 2.75 7.75 8.25M7 3.5H4.25A1.5 1.5 0 0 0 2.75 5v6.75a1.5 1.5 0 0 0 1.5 1.5H11a1.5 1.5 0 0 0 1.5-1.5V9"/></svg></button>
           </div>
           <p id="studio-run-meta" class="field-hint"></p>
           <div class="request-text">
@@ -482,7 +482,7 @@
           <div id="studio-run-review" class="review-progress" hidden></div>
           <div id="studio-run-tasks" class="run-tasks"></div>
           <div class="changes-section" id="studio-run-changes" hidden>
-            <h4>달라진 파일</h4>
+            <h4>바뀐 파일</h4>
             <p id="studio-changes-detail" class="field-hint"></p>
             <ul id="studio-changes-list" class="changes-list"></ul>
           </div>
@@ -499,8 +499,8 @@
           <ul id="code-diag-list" class="code-diag-list" hidden></ul>
         </section>
         <section class="code-search-section">
-          <label for="code-symbol-input" class="sr-only">심볼 또는 코드 검색</label>
-          <input id="code-symbol-input" type="search" placeholder="함수·클래스·심볼 또는 코드 검색…" spellcheck="false">
+          <label for="code-symbol-input" class="sr-only">코드 검색</label>
+          <input id="code-symbol-input" type="search" placeholder="함수, 클래스, 코드 검색" spellcheck="false">
           <ul id="code-symbol-results" class="code-symbol-results" hidden></ul>
         </section>
         <section class="code-tree-section">
@@ -520,7 +520,7 @@
             <div class="code-git-body">
               <div class="code-git-row">
                 <label for="code-git-msg" class="sr-only">커밋 메시지</label>
-                <input id="code-git-msg" type="text" maxlength="500" placeholder="커밋 메시지 입력…" spellcheck="false">
+                <input id="code-git-msg" type="text" maxlength="500" placeholder="커밋 메시지" spellcheck="false">
                 <button type="button" class="quiet-button" id="code-git-draft-btn">초안</button>
                 <button type="button" class="secondary" id="code-git-commit-btn">커밋</button>
               </div>
@@ -530,7 +530,7 @@
                 <label for="code-git-pr-body" class="sr-only">PR 설명</label>
                 <textarea id="code-git-pr-body" rows="2" maxlength="4000" placeholder="PR 본문 (선택)"></textarea>
                 <div class="code-git-pr-actions">
-                  <button type="button" class="secondary" id="code-git-pr-btn">PR 생성</button>
+                  <button type="button" class="secondary" id="code-git-pr-btn">PR 만들기</button>
                 </div>
               </div>
               <p id="code-git-pr-note" class="field-hint" hidden></p>
@@ -649,7 +649,7 @@
           </div>
           <p id="create-participants-hint" class="field-hint">끄면 이 세션에 참여하지 않습니다. 역할은 비워 두어도 됩니다.</p>
         </div>
-        <label class="field" id="create-gh-account-wrap">GitHub (gh) 계정
+        <label class="field" id="create-gh-account-wrap">GitHub 계정
           <select name="ghAccount" id="create-gh-account">
             <option value="">기본 계정 (시스템 설정)</option>
           </select>
@@ -681,9 +681,9 @@
     <div class="mail-grid">
       <div class="mail-nav">
         <button type="button" class="secondary" id="mail-new">＋ 새 대화</button>
-        <div id="mail-list" aria-label="협의 이력"></div>
+        <div id="mail-list" aria-label="대화 목록"></div>
         <details id="mail-auto">
-          <summary id="mail-auto-title">자동 회신 설정</summary>
+          <summary id="mail-auto-title" class="disclosure">자동 답장</summary>
           <p class="field-hint">이 Mac에서 직접 요청한 질문은 별도 허용 없이 답합니다. 그 밖의 실행에서도 선택한 세션이 10분 안에 보내는 새 질문 한 건에 답하도록 허용할 수 있습니다.</p>
           <select id="mail-from" aria-label="질문을 보낼 세션"></select>
           <button class="secondary" id="mail-arm" type="button">한 번 허용</button>
@@ -706,11 +706,11 @@
             <span class="field-hint">붙여넣기 또는 드래그 · 이미지당 6MB</span>
           </div>
           <details id="mail-files">
-            <summary>결과물 첨부</summary>
+            <summary class="disclosure">결과물 첨부</summary>
             <select id="mail-root" aria-label="결과물 기준 폴더"></select>
             <select id="mail-recent" aria-label="최근 결과물 추가"></select>
             <textarea id="mail-paths" rows="2" aria-label="결과물 경로" placeholder="상대 경로를 한 줄에 하나씩 입력하세요"></textarea>
-            <p class="field-hint">최대 6개 · 합계 128MB. 전송 시점의 파일 사본을 보관합니다.</p>
+            <p class="field-hint">최대 6개 · 합계 128MB. 보낼 때의 파일 사본을 보관합니다.</p>
           </details>
           <div class="mail-row"><span class="field-hint" id="mail-help"></span><button class="primary" type="submit" id="mail-send">보내기</button></div>
         </form>
@@ -773,10 +773,10 @@
       <label class="pc-choice"><input type="checkbox" id="pf-next">이미 완료된 세션도 새 결과가 나올 때까지 기다리기</label>
       <div id="pf-compose">
         <h3><label for="pf-text">실행할 작업</label></h3>
-        <textarea id="pf-text" maxlength="9000" rows="4" placeholder="예) 검증된 분석 파일을 바탕으로 보고서를 작성해 줘."></textarea>
+        <textarea id="pf-text" maxlength="9000" rows="4" placeholder="예: 확인한 분석 파일로 보고서를 써 주세요"></textarea>
       </div>
       <div id="pf-plan"></div>
-      <p class="field-hint">조건이 이미 충족되면 바로 시작합니다. 창을 닫아도 서버가 실행 중이면 현재 세션 권한으로 한 번 실행합니다. 이 세션에서 다른 요청을 시작하면 예약이 취소됩니다. 서버 재시작 후에는 다시 승인해야 합니다.</p>
+      <p class="field-hint">조건이 이미 충족되면 바로 시작합니다. 이 창을 닫아도 Quorum이 켜져 있으면 지금 세션 권한으로 한 번 실행합니다. 이 세션에서 다른 요청을 시작하면 예약이 취소됩니다. Quorum을 다시 시작한 뒤에는 다시 승인해야 합니다.</p>
     </div>
     <footer class="pb-tools">
       <p id="pf-error" role="status"></p>
@@ -829,7 +829,7 @@
         <h3>이전 기록과 현재 파일</h3>
         <div id="pt-files"></div>
         <h3>검토용 계획</h3>
-        <p class="field-hint">단계 제목으로 만든 초안입니다. 세션에서 지시를 편집하고 실행할 수 있습니다. 계정, 권한, 실행 명령은 가져오지 않습니다.</p>
+        <p class="field-hint">작업 제목으로 만든 초안입니다. 세션에서 지시를 편집하고 실행할 수 있습니다. 계정, 권한, 실행 명령은 가져오지 않습니다.</p>
         <div id="pt-tasks"></div>
       </div>
     </div>
@@ -857,7 +857,7 @@
 
   <dialog id="project-recovery" aria-labelledby="pr-title">
     <header class="dialog-header">
-      <h2 id="pr-title">남은 단계 재배정</h2>
+      <h2 id="pr-title">남은 작업 다시 맡기기</h2>
       <button type="button" class="icon-button" data-close="project-recovery" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </header>
     <div class="dialog-content">
@@ -867,7 +867,7 @@
     <footer class="pb-tools">
       <p id="pr-error" role="alert" class="form-error"></p>
       <button type="button" id="pr-reload" class="secondary">다시 확인</button>
-      <button type="button" id="pr-resume" class="primary" disabled>선택한 담당자로 재개</button>
+      <button type="button" id="pr-resume" class="primary" disabled>선택한 에이전트로 이어서 진행</button>
     </footer>
   </dialog>
   <dialog id="project-rename-dialog" aria-labelledby="project-rename-title">
@@ -958,7 +958,7 @@
         </div>
       </section>
       <details class="settings-group settings-advanced">
-        <summary>고급</summary>
+        <summary class="disclosure">고급</summary>
         <div class="setting">
           <label class="checkbox-field"><input name="smartRouting" id="settings-smart-routing" type="checkbox" aria-describedby="settings-smart-routing-hint"><span>최근 성과를 보고 배정</span></label>
           <p class="field-hint" id="settings-smart-routing-hint">일을 나눌 때 에이전트별 최근 성공률, 처리 시간과 남은 사용량을 반영합니다.</p>
@@ -1054,33 +1054,33 @@
 
         <section id="mcp-discover-section" class="mcp-discover-box" aria-labelledby="mcp-discover-title" hidden>
           <div class="section-header storage-backups-header">
-            <h4 id="mcp-discover-title">로컬 CLI에서 찾은 MCP</h4>
+            <h4 id="mcp-discover-title">CLI에서 찾은 MCP</h4>
             <button type="button" class="secondary" id="mcp-import-all-btn" hidden>모두 등록</button>
           </div>
-          <ul id="mcp-discover-list" class="storage-backups" aria-label="발견된 로컬 MCP 목록"></ul>
-          <p id="mcp-discover-empty" class="field-hint storage-empty" hidden>가져올 수 있는 로컬 MCP 설정이 없습니다.</p>
+          <ul id="mcp-discover-list" class="storage-backups" aria-label="CLI에서 찾은 MCP 목록"></ul>
+          <p id="mcp-discover-empty" class="field-hint storage-empty" hidden>CLI에서 가져올 MCP 설정을 찾지 못했습니다.</p>
         </section>
 
         <section class="storage-backups-section" aria-labelledby="mcp-server-list-title">
           <div class="section-header storage-backups-header">
             <div class="remote-devices-heading">
-              <h4 id="mcp-server-list-title">등록된 공용 MCP</h4>
+              <h4 id="mcp-server-list-title">등록한 MCP</h4>
               <span class="count" id="mcp-server-count">0</span>
             </div>
           </div>
-          <ul id="mcp-server-list" class="storage-backups" aria-label="등록된 공용 MCP 목록"></ul>
-          <p id="mcp-server-empty" class="field-hint storage-empty">아직 등록된 공용 MCP가 없습니다. 기존 CLI에서 불러오거나 아래에서 직접 추가하세요.</p>
+          <ul id="mcp-server-list" class="storage-backups" aria-label="등록한 MCP 목록"></ul>
+          <p id="mcp-server-empty" class="field-hint storage-empty">아직 등록한 MCP가 없습니다. 기존 CLI에서 불러오거나 아래에서 직접 추가하세요.</p>
         </section>
 
         <section id="mcp-presets-section" class="mcp-presets-section" aria-labelledby="mcp-presets-title" hidden>
           <div class="section-header storage-backups-header">
-            <h4 id="mcp-presets-title">도구 설치 및 연결</h4>
+            <h4 id="mcp-presets-title">추천 MCP</h4>
           </div>
           <ul id="mcp-presets-list" class="storage-backups" aria-label="추천 MCP 목록"></ul>
         </section>
 
-        <form id="mcp-server-form" class="mcp-form">
-          <h4>직접 추가 / 수정</h4>
+        <form id="mcp-server-form" class="mcp-form" novalidate>
+          <h4>직접 추가하거나 수정</h4>
           <div class="mcp-form-row">
             <label class="field">이름
               <input id="mcp-name" name="name" maxlength="48" placeholder="예: github 또는 context7" spellcheck="false" required>
@@ -1104,7 +1104,7 @@
             <label class="field">환경변수 (KEY=VALUE · 줄바꿈 구분)
               <textarea id="mcp-env" name="env" rows="2" placeholder="예: API_KEY=..." spellcheck="false"></textarea>
             </label>
-            <p class="field-hint">인자·환경변수에 <code>${workspace}</code>를 넣으면 현재 방 폴더로 자동 치환되며, 프로젝트의 <code>.mcp.json</code>은 방에서 그 내용을 승인한 뒤에만 연결되고, 내용이 바뀌면 다시 묻습니다.</p>
+            <p class="field-hint">인자·환경변수에 <code>${workspace}</code>를 넣으면 지금 프로젝트의 폴더로 바꿔 씁니다. 프로젝트의 <code>.mcp.json</code>은 세션에서 내용을 승인해야 연결되고, 내용이 바뀌면 다시 묻습니다.</p>
           </div>
 
           <div id="mcp-http-fields" class="mcp-fieldset" hidden>
@@ -1118,7 +1118,7 @@
 
           <div class="dialog-actions">
             <button type="button" class="secondary" id="mcp-cancel-edit" hidden>수정 취소</button>
-            <button type="submit" class="primary" id="mcp-save-btn">공용 MCP 추가</button>
+            <button type="submit" class="primary" id="mcp-save-btn">MCP 추가</button>
           </div>
         </form>
 
@@ -1135,7 +1135,7 @@
           </div>
 
           <div id="remote-client-section" class="remote-client-section" hidden>
-            <p class="remote-client-note">현재 원격 기기(<strong id="remote-client-device-name"></strong>)로 안전하게 접속 중입니다.</p>
+            <p class="remote-client-note">지금 원격 기기(<strong id="remote-client-device-name"></strong>)로 접속 중입니다.</p>
             <p id="remote-client-device-exp" class="field-hint"></p>
           </div>
 
@@ -1154,38 +1154,36 @@
             <div id="remote-custom-url-wrap" class="field-group" hidden>
               <label id="remote-custom-url-label" for="remote-custom-url">외부 HTTPS 주소</label>
               <input id="remote-custom-url" type="url" placeholder="https://quorum.example.com" spellcheck="false">
-              <p id="remote-custom-proxy-note" class="field-hint" hidden>프록시는 원래 주소(Host 또는 X-Forwarded-Host)와 X-Forwarded-For 헤더를 Quorum에 넘겨야 합니다. 리모트를 켤 때 이 주소로 확인 요청을 한 번 보내고, 헤더가 넘어오지 않으면 켜지 않습니다.</p>
+              <p id="remote-custom-proxy-note" class="field-hint" hidden>프록시는 원래 주소(Host 또는 X-Forwarded-Host)와 X-Forwarded-For 헤더를 Quorum에 넘겨야 합니다. 원격 접속을 켤 때 이 주소로 확인 요청을 한 번 보내고, 헤더가 넘어오지 않으면 켜지 않습니다.</p>
               <p id="remote-custom-proxy-check" class="field-hint" hidden>켤 때 보낸 확인 요청이 Quorum까지 오지 않아 프록시 헤더를 확인하지 못했습니다. 원격 기기에서 연결되지 않으면 프록시 설정을 확인하세요.</p>
             </div>
 
             <details id="remote-cf-named-details" class="remote-cf-named" hidden>
-              <summary>내 도메인으로 고정 주소 쓰기 (선택 · 0원)</summary>
+              <summary class="disclosure">내 도메인으로 고정 주소 쓰기 (선택 · 0원)</summary>
               <div class="remote-cf-named-body">
-                <div class="field-group">
-                  <label for="remote-cf-url">내 고정 주소</label>
+                <label class="field">내 고정 주소
                   <input id="remote-cf-url" type="url" placeholder="https://quorum.example.com" spellcheck="false">
-                </div>
-                <div class="field-group">
-                  <label for="remote-cf-token">Cloudflare Tunnel 토큰</label>
+                </label>
+                <label class="field">Cloudflare Tunnel 토큰
                   <input id="remote-cf-token" type="password" placeholder="새 토큰을 넣으면 교체됩니다 (eyJhIjoi...)" autocomplete="off" spellcheck="false">
-                  <div id="remote-cf-token-row" class="remote-cf-token-row" hidden>
-                    <span id="remote-cf-token-saved" class="field-hint">저장된 토큰 유지 중</span>
-                    <button type="button" class="quiet-button" id="remote-cf-clear-token">토큰 지우고 임시 주소로</button>
-                  </div>
+                </label>
+                <div id="remote-cf-token-row" class="remote-cf-token-row" hidden>
+                  <span id="remote-cf-token-saved" class="field-hint">저장한 토큰을 쓰고 있습니다</span>
+                  <button type="button" class="quiet-button" id="remote-cf-clear-token">토큰 지우고 임시 주소로</button>
                 </div>
                 <ol class="remote-cf-steps">
                   <li>Cloudflare Zero Trust → Networks → Tunnels → <strong>Create a tunnel</strong> (Cloudflared)</li>
                   <li>Published application routes에 연결할 도메인 입력 → Service: <code>http://127.0.0.1:4387</code></li>
-                  <li>Install connector 단계의 <strong>eyJ... 토큰만 복사</strong>해 위에 붙여넣고 <strong>리모트 켜기</strong></li>
+                  <li>Install connector 단계의 <strong>eyJ... 토큰만 복사</strong>해 위에 붙여넣고 <strong>원격 접속 켜기</strong></li>
                 </ol>
               </div>
             </details>
 
             <div class="remote-controls-row">
-              <button type="button" class="primary" id="remote-toggle-btn">리모트 켜기</button>
+              <button type="button" class="primary" id="remote-toggle-btn">원격 접속 켜기</button>
               <label class="remote-sleep-toggle">
                 <input type="checkbox" id="remote-prevent-sleep">
-                <span>맥 잠자기 방지</span>
+                <span>Mac 잠자기 방지</span>
               </label>
             </div>
             <p id="remote-sleep-status" class="field-hint"></p>
@@ -1202,19 +1200,19 @@
 
         <section id="remote-pair-section" class="remote-pair-section" aria-labelledby="remote-pair-title" hidden>
           <div class="section-header">
-            <h4 id="remote-pair-title">1회 QR 연결</h4>
+            <h4 id="remote-pair-title">QR로 새 기기 연결</h4>
           </div>
           <div class="remote-pair-bar">
-            <label for="remote-device-label" class="sr-only">기기 별명</label>
-            <input id="remote-device-label" type="text" maxlength="40" placeholder="기기 이름 (예: 내 아이폰)">
-            <button type="button" class="secondary" id="remote-create-qr">새 QR 코드 생성</button>
+            <label for="remote-device-label" class="sr-only">기기 이름</label>
+            <input id="remote-device-label" type="text" maxlength="40" placeholder="예: 내 아이폰">
+            <button type="button" class="secondary" id="remote-create-qr">새 QR 코드 만들기</button>
           </div>
           <div id="remote-qr-box" class="remote-qr-box" hidden>
             <div class="remote-qr-card">
-              <img id="remote-qr-img" class="remote-qr-img" alt="Quorum 리모트 연결 QR 코드">
+              <img id="remote-qr-img" class="remote-qr-img" alt="원격 접속 QR 코드">
             </div>
             <div class="remote-qr-meta">
-              <p class="remote-qr-guide">폰 카메라로 QR을 스캔한 뒤 브라우저 메뉴에서 <strong>홈 화면에 추가</strong>하면 앱처럼 바로 열리고 재승인이 필요 없습니다.</p>
+              <p class="remote-qr-guide">폰 카메라로 QR을 스캔한 뒤 브라우저 메뉴에서 <strong>홈 화면에 추가</strong>하면 앱처럼 바로 열리고 다시 승인하지 않아도 됩니다.</p>
               <div class="remote-pair-link-row">
                 <code id="remote-pair-url" class="remote-pair-url"></code>
                 <button type="button" class="quiet-button" id="remote-copy-pair-url">링크 복사</button>
@@ -1233,7 +1231,7 @@
             <button type="button" class="quiet-button" id="remote-revoke-all" hidden>전체 해제</button>
           </div>
           <ul id="remote-devices-list" class="storage-backups remote-devices-list" aria-label="등록된 원격 기기 목록"></ul>
-          <p id="remote-devices-empty" class="field-hint storage-empty">연결된 기기가 없습니다. 리모트를 켜고 QR을 스캔해 등록하세요.</p>
+          <p id="remote-devices-empty" class="field-hint storage-empty">연결된 기기가 없습니다. 원격 접속을 켜고 QR 코드를 스캔해 등록하세요.</p>
         </section>
 
       </section>
@@ -1262,10 +1260,10 @@
             <span class="count" id="storage-backup-count">0</span>
           </div>
           <ul id="storage-backups" class="storage-backups" aria-label="저장된 백업 목록"></ul>
-          <p id="storage-backups-empty" class="field-hint storage-empty" hidden>아직 생성된 백업이 없습니다.</p>
+          <p id="storage-backups-empty" class="field-hint storage-empty" hidden>아직 백업이 없습니다.</p>
         </section>
         <details class="settings-block settings-details">
-          <summary><span id="runtime-diag-title">자세한 상태</span><span id="runtime-diagnostics-status" class="tag storage-health">확인 중</span></summary>
+          <summary class="disclosure"><span id="runtime-diag-title">자세한 상태</span><span id="runtime-diagnostics-status" class="tag storage-health">확인 중</span></summary>
           <dl id="runtime-diagnostics-meta" class="connection-fields storage-meta"></dl>
         </details>
       </section>
@@ -1310,9 +1308,9 @@
 
   <dialog id="task-dialog" class="task-dialog" aria-labelledby="task-dialog-title" tabindex="-1">
     <div class="dialog-header">
-      <div><h2 id="task-dialog-title">작업 세션</h2><div id="task-dialog-meta" class="field-hint"></div><div id="task-dialog-model" class="field-hint session-model"></div><div id="task-dialog-context" class="field-hint session-context" hidden></div></div>
+      <div><h2 id="task-dialog-title">작업 대화</h2><div id="task-dialog-meta" class="field-hint"></div><div id="task-dialog-model" class="field-hint session-model"></div><div id="task-dialog-context" class="field-hint session-context" hidden></div></div>
       <div class="dialog-header-actions">
-        <button type="button" class="quiet-button session-reset-btn" id="reset-task-session" hidden>세션 초기화</button>
+        <button type="button" class="quiet-button session-reset-btn" id="reset-task-session" hidden>CLI 세션 초기화</button>
         <button type="button" class="icon-button" data-close="task-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
@@ -1327,7 +1325,7 @@
       <p id="task-latest-summary" class="field-hint"></p>
       <button type="button" id="task-jump-latest" class="quiet-button">마지막 메시지로</button>
     </div>
-    <div id="task-messages" class="task-messages" aria-label="작업 세션 메시지"></div>
+    <div id="task-messages" class="task-messages" aria-label="작업 대화"></div>
     <div class="task-recovery" id="task-recovery" hidden>
       <p>원래 지시로 남은 작업을 이어서 진행합니다.</p>
       <div class="task-recovery-actions">
@@ -1337,14 +1335,14 @@
     </div>
     <form id="task-form" class="dialog-content task-form">
       <div id="task-mcp-permissions" class="mcp-permissions" aria-live="polite" hidden></div>
-      <label id="task-draft-label" class="task-draft-label" for="task-draft">후속 지시</label>
+      <label id="task-draft-label" class="task-draft-label" for="task-draft">이어서 지시</label>
       <textarea id="task-draft" rows="1" maxlength="9000" placeholder="앞 작업에서 이어갈 내용을 입력하세요" aria-describedby="task-send-status" required></textarea>
       <p class="form-error" id="task-error" role="alert"></p>
       <div class="dialog-actions">
         <label class="checkbox-field" id="task-readonly-label"><input id="task-readonly" type="checkbox"> <span data-i18n="composer.readOnly">읽기 전용</span></label>
         <label class="computer-option" id="task-computer-use-label" hidden><input id="task-computer-use" type="checkbox" role="switch" aria-describedby="task-send-status"><span id="task-computer-use-text">컴퓨터 사용</span></label>
         <button type="button" id="task-stop" class="secondary stop" hidden>중단</button>
-        <button type="submit" id="task-send" class="primary">후속 지시 보내기</button>
+        <button type="submit" id="task-send" class="primary">이어서 지시 보내기</button>
       </div>
       <div class="task-live">
         <p id="task-send-status" class="field-hint" role="status"></p>
@@ -1383,7 +1381,7 @@
       <div id="run-review" class="review-progress" hidden></div>
       <div id="run-tasks" class="run-tasks"></div>
       <section class="changes-section" id="run-changes" aria-labelledby="changes-title" hidden>
-        <h3 id="changes-title">실행 중 달라진 파일</h3>
+        <h3 id="changes-title">바뀐 파일</h3>
         <p id="changes-detail" class="field-hint"></p>
         <ul id="changes-list" class="changes-list"></ul>
         <div id="run-diff-viewer" class="diff-viewer" hidden></div>
@@ -1430,35 +1428,31 @@
     </div>
   </dialog>
 
-  <dialog id="decisions-dialog" class="work-dialog ledger-dialog" aria-labelledby="decisions-title" tabindex="-1">
+  <dialog id="decisions-dialog" class="work-dialog" aria-labelledby="decisions-title" tabindex="-1">
     <div class="dialog-header">
-      <h2 id="decisions-title">의사결정 해시 원장</h2>
+      <h2 id="decisions-title">결정 기록</h2>
       <div class="dialog-header-actions">
-        <button type="button" class="secondary" id="decisions-copy-all">전체 ADR 복사</button>
+        <button type="button" class="secondary" id="decisions-copy-all" hidden>모두 복사</button>
         <button type="button" class="icon-button" data-close="decisions-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
-    <div class="dialog-content ledger-content">
-      <div class="ledger-status-row">
-        <span id="decisions-chain-status" class="tag">확인 중</span>
-        <div id="decisions-chain-meta" class="ledger-meta-chips"></div>
-      </div>
-      <ul id="decisions-list" class="ledger-list" aria-label="합의 의사결정 기록 목록"></ul>
+    <div class="dialog-content">
+      <p id="decisions-chain-status" class="field-hint" role="status"></p>
+      <ul id="decisions-list" class="record-list" aria-label="결정 기록 목록"></ul>
     </div>
   </dialog>
-
-  <dialog id="reputation-dialog" class="work-dialog reputation-dialog" aria-labelledby="reputation-title" tabindex="-1">
+  <dialog id="reputation-dialog" class="work-dialog" aria-labelledby="reputation-title" tabindex="-1">
     <div class="dialog-header">
-      <h2 id="reputation-title">모델 평판 · 합의 텔레메트리</h2>
+      <h2 id="reputation-title">모델별 결과</h2>
       <div class="dialog-header-actions">
-        <button type="button" class="quiet-button" id="reputation-reset-all">전체 초기화</button>
+        <button type="button" class="quiet-button" id="reputation-reset-all" hidden>모두 초기화</button>
         <button type="button" class="icon-button" data-close="reputation-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
-    <div class="dialog-content reputation-content">
-      <div id="reputation-telemetry" class="reputation-telemetry"></div>
+    <div class="dialog-content">
+      <p id="reputation-telemetry"></p>
       <p id="reputation-status" class="field-hint" role="status"></p>
-      <ul id="reputation-list" class="reputation-list" aria-label="관측된 model.id 평판 목록"></ul>
+      <ul id="reputation-list" class="record-list" aria-label="모델별 결과 목록"></ul>
     </div>
   </dialog>
 
@@ -1469,13 +1463,13 @@
     </div>
     <div class="dialog-content">
       <p id="adopt-session-status" class="field-hint" role="status"></p>
-      <ul id="adopt-session-list" class="adopt-session-list" aria-label="로컬 CLI 세션 목록"></ul>
+      <ul id="adopt-session-list" class="adopt-session-list" aria-label="이 Mac의 CLI 세션 목록"></ul>
     </div>
   </dialog>
 
   <dialog id="workspace-hub-dialog" class="workspace-hub-dialog" aria-labelledby="workspace-hub-title">
     <div class="dialog-header">
-      <h2 id="workspace-hub-title">지침 문서 · 스케줄 자동화</h2>
+      <h2 id="workspace-hub-title">지침 · 기억 파일</h2>
       <button type="button" class="icon-button" data-close="workspace-hub-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
     <div class="dialog-content">
@@ -1485,54 +1479,58 @@
       </div>
 
       <section id="hub-pane-memory" class="hub-pane" role="tabpanel" aria-labelledby="hub-tab-memory">
-        <div id="md-doc-tabs" class="md-doc-tabs" role="group" aria-label="편집할 마크다운 파일">
-          <button type="button" class="quiet-button md-doc-tab is-active" data-doc-kind="soul" aria-pressed="true">SOUL.md (역할·원칙)</button>
-          <button type="button" class="quiet-button md-doc-tab" data-doc-kind="memory" aria-pressed="false">MEMORY.md (기억)</button>
+        <div id="md-doc-tabs" class="md-doc-tabs" role="group" aria-label="편집할 파일">
+          <button type="button" class="quiet-button md-doc-tab is-active" data-doc-kind="soul" aria-pressed="true">지침 (SOUL.md)</button>
+          <button type="button" class="quiet-button md-doc-tab" data-doc-kind="memory" aria-pressed="false">기억 (MEMORY.md)</button>
           <code id="md-doc-path" class="md-doc-path">.quorum/soul.md</code>
         </div>
         <p id="md-doc-status" class="field-hint" role="status"></p>
         <form id="md-doc-form" class="md-doc-form">
-          <label for="md-doc-editor" class="sr-only">마크다운 내용</label>
-          <textarea id="md-doc-editor" rows="11" maxlength="32000" spellcheck="false" placeholder="# 역할 또는 장기 기억을 마크다운으로 작성하세요"></textarea>
+          <label for="md-doc-editor" class="sr-only">파일 내용</label>
+          <textarea id="md-doc-editor" rows="11" maxlength="32000" spellcheck="false" placeholder="역할과 원칙, 기억할 내용을 마크다운으로 적으세요"></textarea>
           <div class="dialog-actions">
-            <button type="submit" class="primary">문서 저장</button>
+            <button type="submit" class="primary">저장</button>
           </div>
         </form>
       </section>
 
       <section id="hub-pane-automations" class="hub-pane" role="tabpanel" aria-labelledby="hub-tab-automations" hidden>
-        <ul id="automation-list" class="automation-list" aria-label="등록된 자동화 목록"></ul>
-        <p id="automation-empty" class="field-hint">등록된 스케줄 자동화가 없습니다.</p>
+        <ul id="automation-list" class="automation-list" aria-label="예약 목록"></ul>
+        <p id="automation-empty" class="field-hint">아직 예약이 없습니다.</p>
         <form id="automation-form" class="automation-form">
-          <h3>새 스케줄 추가</h3>
-          <div class="mcp-form-row">
-            <label class="field">이름
-              <input name="name" maxlength="60" placeholder="예: 아침 코드 리뷰" required>
-            </label>
+          <h3>새 예약</h3>
+          <label class="field">이름
+            <input name="name" maxlength="60" placeholder="예: 아침 변경 내용 검토" required>
+          </label>
+          <label class="field">요청
+            <textarea name="prompt" rows="3" maxlength="4000" placeholder="예: /review 최근 변경 내용을 검토해 주세요" required></textarea>
+          </label>
+          <div class="automation-when">
             <label class="field">주기
               <select name="schedule">
-                <option value="weekdays:09:00">평일 오전 9시 (weekdays:09:00)</option>
-                <option value="daily:09:00">매일 오전 9시 (daily:09:00)</option>
-                <option value="hourly">매시간 정각 (hourly)</option>
-                <option value="interval:30m">30분마다 (interval:30m)</option>
-                <option value="manual">수동 실행만 (manual)</option>
+                <option value="weekdays">평일</option>
+                <option value="daily">매일</option>
+                <option value="hourly">매시간 정각</option>
+                <option value="interval:30m">30분마다</option>
+                <option value="manual">직접 실행할 때만</option>
+              </select>
+            </label>
+            <!-- 시각이 필요한 주기를 고르면 orca-tools-ui.js가 보입니다. -->
+            <label class="field" hidden>시각
+              <input type="time" name="time" value="09:00" required disabled>
+            </label>
+            <label class="field">실행 방식
+              <select name="mode">
+                <option value="auto">자동 (진행자가 판단)</option>
+                <option value="discuss">논의</option>
+                <option value="work">작업</option>
+                <option value="team">협업</option>
               </select>
             </label>
           </div>
-          <label class="field">실행 모드
-            <select name="mode">
-              <option value="auto">자동 (진행자 판단)</option>
-              <option value="discuss">논의 / 정족수 리뷰</option>
-              <option value="work">작업</option>
-              <option value="team">3사 협업</option>
-            </select>
-          </label>
-          <label class="field">프롬프트 / 명령
-            <textarea name="prompt" rows="3" maxlength="4000" placeholder="예: /review 최근 변경분을 검증해 주세요." required></textarea>
-          </label>
           <p id="automation-error" class="form-error" role="alert"></p>
           <div class="dialog-actions">
-            <button type="submit" class="primary">자동화 추가</button>
+            <button type="submit" class="primary">예약 추가</button>
           </div>
         </form>
       </section>

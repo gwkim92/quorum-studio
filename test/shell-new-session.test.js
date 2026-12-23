@@ -74,9 +74,8 @@ test('폴더를 고르기 전에는 아무 폴더도 고른 것으로 보이지 
   globalThis.document = doc;
   const make = (tag, id) => Object.assign(doc.createElement(tag), { id });
   doc.body.append(...[['button', 'needs-you-filter'], ['h2', 'create-title'], ['div', 'create-project-picks'], ['p', 'create-error'], ['section', 'create-tests'], ['details', 'create-options'], ['dialog', 'create-dialog']].map(entry => make(...entry)));
-  const dialogForm = Object.assign(make('form', 'create-form'), {
-    reset() {}, elements: Object.fromEntries(['workspace', 'request', 'coordinator', 'ghAccount'].map(name => [name, doc.createElement('input')])),
-  });
+  const dialogForm = make('form', 'create-form');
+  dialogForm.append(...['workspace', 'request', 'coordinator', 'ghAccount'].map(name => doc.element('input', { name })));
   doc.body.append(dialogForm);
   const { openCreateSession } = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,

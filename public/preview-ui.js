@@ -10,19 +10,19 @@ const toolVerbs = {
   quorum_browser_open: '이동',
   quorum_browser_click: '클릭',
   quorum_browser_type: '입력',
-  quorum_browser_inspect: '검사',
+  quorum_browser_inspect: '확인',
   quorum_browser_eval: '실행',
   quorum_capture_url: '캡처',
 };
 
 export function normalizeLocalPreviewUrl(raw) {
   const input = String(raw || '').trim();
-  if (!input) return { ok: false, error: '미리 볼 로컬 URL 또는 포트를 입력하세요.' };
+  if (!input) return { ok: false, error: '미리 볼 주소나 포트 번호를 입력하세요.' };
 
   let candidate = input;
   if (/^:?\d{2,5}$/u.test(candidate)) {
     const portNum = Number(candidate.replace(/^:/u, ''));
-    if (portNum < 1 || portNum > 65535) return { ok: false, error: '유효한 포트 번호(1~65535)를 입력하세요.' };
+    if (portNum < 1 || portNum > 65535) return { ok: false, error: '포트 번호는 1부터 65535까지 쓸 수 있습니다.' };
     candidate = `http://localhost:${portNum}/`;
   } else if (/^(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/.*)?$/iu.test(candidate)) {
     candidate = `http://${candidate}`;
@@ -34,7 +34,7 @@ export function normalizeLocalPreviewUrl(raw) {
   try {
     parsed = new URL(candidate);
   } catch {
-    return { ok: false, error: '유효한 localhost 주소를 입력하세요.' };
+    return { ok: false, error: 'localhost 주소나 포트 번호를 입력하세요.' };
   }
   if (parsed.username || parsed.password || parsed.protocol !== 'http:' || !framedHosts.has(parsed.hostname)) {
     return { ok: false, key: 'preview.onlyLocal' };

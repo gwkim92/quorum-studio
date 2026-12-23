@@ -1,9 +1,19 @@
-// Orca-inspired quiet workspace tools controller:
-// - Environment Doctor inside #connection-dialog
-// - External CLI Session Adoption (#adopt-session-dialog)
-// - Editable SOUL.md / MEMORY.md + Room Schedule Automations (#workspace-hub-dialog)
-// Strict CSP safe: DOM helper APIs only.
+// 연결 점검(#connection-dialog), 외부 CLI 세션 가져오기(#adopt-session-dialog), 지침 · 기억 파일과 예약 실행(#workspace-hub-dialog)입니다.
 import { moveFocus } from './sidebar-ui.js';
+
+const periods = { weekdays: '평일', daily: '매일', hourly: '매시간 정각', manual: '직접 실행할 때만' };
+
+function clockText(clock) {
+  const [hour, minute] = clock.split(':').map(Number);
+  return (hour < 12 ? '오전 ' : '오후 ') + (hour % 12 || 12) + '시' + (minute ? ` ${minute}분` : '');
+}
+// 서버는 주기를 'weekdays:09:00', 'interval:30m'처럼 적습니다.
+export function scheduleText(schedule) {
+  const [, period, value] = /^([a-z]+)(?::(.+))?$/u.exec(schedule) || [];
+  const minutes = period === 'interval' && Number.parseInt(value, 10);
+  if (minutes) return minutes % 60 ? minutes + '분마다' : minutes / 60 + '시간마다';
+  return periods[period] ? [periods[period], value && clockText(value)].filter(Boolean).join(' ') : schedule;
+}
 
 export function createOrcaToolsController({
   $,
@@ -26,7 +36,7 @@ export function createOrcaToolsController({
     const btn = $('run-env-doctor');
     if (!box) return;
     if (btn) btn.disabled = true;
-    box.replaceChildren(node('p', 'field-hint', '로컬 환경 및 CLI 인증을 점검하는 중…'));
+    box.replaceChildren(node('p', 'field-hint', 'Node, Git, gh와 에이전트 로그인을 점검하는 중입니다…'));
     try {
       const current = getRoom?.();
       const qs = current && !current.demo ? `?roomId=${encodeURIComponent(current.id)}` : '';
@@ -54,7 +64,7 @@ export function createOrcaToolsController({
       }
       box.replaceChildren(summary, list);
     } catch (error) {
-      box.replaceChildren(node('p', 'form-error', error.message || '환경 진단에 실패했습니다.'));
+      box.replaceChildren(node('p', 'form-error', error.message || '점검하지 못했습니다. 다시 시도하세요.'));
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -67,16 +77,16 @@ export function createOrcaToolsController({
     const statusEl = $('adopt-session-status');
     if (!dlg || !list || !current || current.demo) return;
     list.replaceChildren();
-    if (statusEl) statusEl.textContent = '로컬 Claude Code · Codex 세션을 찾는 중…';
+    if (statusEl) statusEl.textContent = '이 Mac에서 Claude Code와 Codex 세션을 찾는 중입니다…';
     openModal(dlg);
     try {
       const data = await api(route(current.id) + '/external-sessions');
       const items = data.sessions || [];
       if (!items.length) {
-        if (statusEl) statusEl.textContent = '가져올 수 있는 로컬 CLI 세션을 찾지 못했습니다.';
+        if (statusEl) statusEl.textContent = '가져올 CLI 세션을 찾지 못했습니다.';
         return;
       }
-      if (statusEl) statusEl.textContent = `감지된 세션 ${items.length}개 · 프로젝트 일치 항목을 먼저 표시합니다.`;
+      if (statusEl) statusEl.textContent = `CLI 세션 ${items.length}개 · 이 프로젝트의 세션을 먼저 보여 줍니다.`;
       list.replaceChildren(...items.map(item => {
         const li = node('li', 'adopt-session-row');
         const info = node('div', 'adopt-session-info');
@@ -86,12 +96,12 @@ export function createOrcaToolsController({
           node('strong', 'adopt-session-title', item.title || item.sessionId),
         );
         if (item.matchesWorkspace) {
-          head.append(node('span', 'adopt-match-badge', '현재 폴더'));
+          head.append(node('span', 'adopt-match-badge', '이 프로젝트'));
         }
         const target = item.reconnect?.taskId ? current.tasks?.find(t => t.id === item.reconnect.taskId) : null;
-        const destination = target?.title || (item.reconnect?.taskId ? '하위 작업' : '현재 채팅방');
+        const destination = target?.title || (item.reconnect?.taskId ? '작업' : '이 세션');
         if (item.reconnect) head.append(node('span', 'adopt-match-badge', destination + ' · 읽기 전용'));
-        const metaText = [item.cwd || '폴더 미상', item.sessionId.slice(0, 8), new Date(item.updatedAt).toLocaleString('ko-KR')].join(' · ');
+        const metaText = [item.cwd || '폴더 모름', item.sessionId.slice(0, 8), new Date(item.updatedAt).toLocaleString('ko-KR')].join(' · ');
         info.append(head, node('span', 'adopt-session-meta field-hint', metaText));
         const adoptBtn = button('secondary adopt-btn', item.reconnect ? '다시 연결' : '가져오기', async () => {
           adoptBtn.disabled = true;
@@ -106,11 +116,11 @@ export function createOrcaToolsController({
             dlg.close();
             showAppToast?.({
               kind: 'done',
-              title: '외부 CLI 세션 연결 완료',
-              body: `${item.provider === 'claude' ? 'Claude Code' : 'Codex'} 세션을 ${destination}에 연결했습니다.`,
+              title: 'CLI 세션을 연결했습니다',
+              body: `${item.provider === 'claude' ? 'Claude Code' : 'Codex'} 세션 → ${destination}`,
             });
           } catch (error) {
-            if (statusEl) statusEl.textContent = error.message || '세션 가져오기에 실패했습니다.';
+            if (statusEl) statusEl.textContent = error.message || '세션을 가져오지 못했습니다.';
             adoptBtn.disabled = false;
           }
         });
@@ -163,10 +173,10 @@ export function createOrcaToolsController({
       docsCache = { soul: { path: '.quorum/soul.md', content: '' }, memory: { path: '.quorum/memory.md', content: '' } };
       renderDocEditor();
       setDocEditorEnabled(false);
-      if (status) status.textContent = '데모 방에서는 마크다운 메모리를 편집할 수 없습니다.';
+      if (status) status.textContent = '데모 세션에서는 파일을 고칠 수 없습니다.';
       return;
     }
-    if (status) status.textContent = '문서를 불러오는 중…';
+    if (status) status.textContent = '파일을 불러오는 중입니다…';
     try {
       const data = await api(route(current.id) + '/markdown-memory');
       docsCache = {
@@ -177,21 +187,60 @@ export function createOrcaToolsController({
       setDocEditorEnabled(hasWorkspace);
       if (status) {
         status.textContent = hasWorkspace
-          ? '저장한 내용은 모든 에이전트(안티·클로·코덱) 지침에 자동 포함되며, 세션 자동 메모리와 함께 공유됩니다.'
-          : '폴더 없는 방의 공용 세션 메모리입니다. 3사 에이전트가 자동으로 읽고 업데이트합니다(직접 편집은 프로젝트 폴더 지정 후 가능).';
+          ? '저장한 내용은 안티·클로·코덱에게 보내는 모든 요청에 함께 전달합니다.'
+          : '프로젝트 폴더가 없는 세션의 기억입니다. 에이전트가 읽고 씁니다. 직접 고치려면 프로젝트 폴더를 지정하세요.';
       }
       renderDocEditor();
     } catch (error) {
       setDocEditorEnabled(false);
-      if (status) status.textContent = error.message || '문서를 불러오지 못했습니다.';
+      if (status) status.textContent = error.message || '파일을 불러오지 못했습니다.';
     }
   }
 
   const automationForm = $('automation-form');
+  const scheduleError = text => { $('automation-error').textContent = text; };
+  // 평일·매일은 시각을 함께 고르고, 나머지 주기는 목록의 값을 그대로 보냅니다.
+  function syncClock() {
+    const { schedule, time } = automationForm.elements;
+    time.disabled = !['weekdays', 'daily'].includes(schedule.value);
+    time.closest('label').hidden = time.disabled;
+  }
+  function chosenSchedule() {
+    const { schedule, time } = automationForm.elements;
+    return time.disabled ? schedule.value : schedule.value + ':' + time.value;
+  }
+  function chooseSchedule(value) {
+    const { schedule, time } = automationForm.elements;
+    const [, period, clock] = /^(weekdays|daily):(\d{2}:\d{2})$/u.exec(value) || [value, value];
+    let added = null;
+    if (![...schedule.options].some(option => option.value === period)) {
+      added = node('option', '', scheduleText(value));
+      added.value = period;
+      schedule.append(added);
+    }
+    schedule.value = period;
+    if (clock) time.value = clock;
+    syncClock();
+    return added;
+  }
+  // 목록의 버튼 하나를 처리합니다. 실패하면 왜 바뀌지 않았는지 창 안에 남깁니다.
+  async function changeSchedules(control, request, failed) {
+    control.disabled = true;
+    scheduleError('');
+    try {
+      const res = await request();
+      if (res?.room) onReloadRoom?.(res.room);
+      await loadAutomations();
+    } catch (error) {
+      scheduleError(error.message || failed);
+    } finally {
+      control.disabled = false;
+    }
+  }
   let review = null;
   let localScheduleRoom = '';
   const editsFiles = mode => ['work', 'team', 'auto-edit'].includes(mode);
-  const modeNames = { auto: '자동', 'auto-edit': '자동 (파일 수정 허용)', discuss: '논의', consensus: '합의', work: '작업', team: '팀 협업' };
+  const modeNames = { auto: '자동', 'auto-edit': '자동 (파일 수정 허용)', discuss: '논의', consensus: '합의', work: '작업', team: '협업' };
   const skipped = {
     busy: '다른 작업 진행 중', held: '이전 작업 확인 필요', missed: '예약 시간 경과',
     remote: '공유 중', scope: '프로젝트 변경', invalid: '계정 또는 실행 설정 확인 필요',
@@ -221,8 +270,8 @@ export function createOrcaToolsController({
     const checked = node('input');
     checked.type = 'checkbox';
     const write = prior.some(item => editsFiles(item.mode));
-    label.append(checked, '이전에 켜 둔 예약의 내용과 주기, 모드를 확인했습니다.' +
-      (write ? ' 작업·팀 예약의 프로젝트 파일 수정을 허용합니다.' : ''));
+    label.append(checked, '이전에 켜 둔 예약의 내용과 주기, 실행 방식을 확인했습니다.' +
+      (write ? ' 작업·협업 예약의 프로젝트 파일 수정을 허용합니다.' : ''));
     const activate = button('quiet-button', `이전 예약 ${prior.length}개 켜기`, async () => {
       if (!checked.checked || getRoom?.()?.id !== current.id) return;
       activate.disabled = true;
@@ -235,7 +284,7 @@ export function createOrcaToolsController({
         if (res.room) onReloadRoom?.(res.room);
         await loadAutomations();
       } catch (error) {
-        $('automation-error').textContent = error.message || '이전 예약을 켜지 못했습니다. 목록을 다시 확인하세요.';
+        scheduleError(error.message || '이전 예약을 켜지 못했습니다. 목록을 다시 확인하세요.');
         checked.checked = false;
       }
     });
@@ -250,41 +299,36 @@ export function createOrcaToolsController({
     review.option?.remove();
     review.submit.textContent = review.submitText;
     automationForm.reset();
+    syncClock();
     review = null;
-    $('automation-error').textContent = '';
+    scheduleError('');
   }
   $('workspace-hub-dialog')?.addEventListener('close', clearReview);
   automationForm?.addEventListener('input', event => {
     if (!review || event.target === review.check) return;
     review.check.checked = false;
-    if (event.target === automationForm.elements.mode) $('automation-error').textContent = '';
+    if (event.target === automationForm.elements.mode) scheduleError('');
   });
+  automationForm?.addEventListener('change', syncClock);
+  if (automationForm) syncClock();
 
   function reviewImport(roomId, item) {
     if (!automationForm || getRoom?.()?.id !== roomId) return;
     clearReview();
-    const { name, schedule, mode, prompt } = automationForm.elements;
+    const { name, mode, prompt } = automationForm.elements;
     const label = node('label', 'checkbox-field');
     const check = node('input');
     check.type = 'checkbox';
     check.required = true;
     label.append(check, '내용과 주기를 확인했습니다. 이전 예약을 새 예약으로 교체합니다.');
     const submit = automationForm.querySelector('[type="submit"]');
-    review = { roomId, id: item.id, label, check, submit, submitText: submit.textContent };
-    if (![...schedule.options].some(o => o.value === item.schedule)) {
-      const option = node('option', '', item.schedule);
-      option.value = item.schedule;
-      schedule.append(option);
-      review.option = option;
-    }
+    review = { roomId, id: item.id, label, check, submit, submitText: submit.textContent, option: chooseSchedule(item.schedule) };
     name.value = item.name;
     prompt.value = item.prompt;
-    schedule.value = item.schedule;
     mode.value = item.mode !== 'auto-edit' && [...mode.options].some(o => o.value === item.mode) ? item.mode : '';
     submit.textContent = '새 예약으로 교체';
-    const error = $('automation-error');
-    error.textContent = mode.value ? '' : '이전 예약은 파일을 수정할 수 있습니다. 읽기 전용 모드를 선택하세요.';
-    error.before(label);
+    scheduleError(mode.value ? '' : '이전 예약은 파일을 수정할 수 있습니다. 읽기 전용 실행 방식을 선택하세요.');
+    $('automation-error').before(label);
     (mode.value ? name : mode).focus();
   }
 
@@ -306,10 +350,10 @@ export function createOrcaToolsController({
         const title = node('div', 'automation-title');
         title.append(
           node('strong', '', item.name),
-          node('span', 'automation-schedule', item.schedule),
+          node('span', '', scheduleText(item.schedule)),
         );
-        if (paused) title.append(node('span', 'automation-paused-tag', item.imported
-          ? item.wasEnabled ? '이전 예약 켜짐 · 검토 필요' : '검토 필요' : '일시정지'));
+        if (paused) title.append(node('span', 'automation-paused-tag' + (item.imported ? ' needs-review' : ''), item.imported
+          ? item.wasEnabled ? '이전 예약 켜짐 · 확인 필요' : '확인 필요' : '일시정지'));
         const modeLabel = item.mode === 'auto' && data.canReactivate
           ? (item.autoEdit ? modeNames['auto-edit'] : '자동 (읽기 전용)') : modeNames[item.mode];
         const metaParts = [modeLabel || item.mode, `실행 ${item.runCount || 0}회`].filter(Boolean);
@@ -324,33 +368,17 @@ export function createOrcaToolsController({
           node('p', 'automation-meta field-hint', metaParts.join(' · ')),
         );
         const actions = node('div', 'automation-actions');
-        const toggleBtn = button('quiet-button', paused ? '재개' : '일시정지', async () => {
-          toggleBtn.disabled = true;
-          try {
-            const res = await api(`${route(current.id)}/automations/toggle`, { id: item.id, enabled: paused });
-            if (res.room) onReloadRoom?.(res.room);
-            await loadAutomations();
-          } finally {
-            toggleBtn.disabled = false;
-          }
-        });
-        const runBtn = button('quiet-button', '지금 실행', async () => {
-          runBtn.disabled = true;
-          try {
-            const res = await api(`${route(current.id)}/automations/${encodeURIComponent(item.id)}/trigger`, {});
-            if (res.room) onReloadRoom?.(res.room);
-            await loadAutomations();
-          } catch (error) {
-            const errEl = $('automation-error');
-            if (errEl) errEl.textContent = error.message || '실행 실패';
-          } finally {
-            runBtn.disabled = false;
-          }
-        });
-        const delBtn = button('quiet-button stop', '삭제', async () => {
-          await api(`${route(current.id)}/automations/delete`, { id: item.id });
-          if (review?.id === item.id) clearReview();
-          await loadAutomations();
+        const base = route(current.id) + '/automations/';
+        const toggleBtn = button('quiet-button', paused ? '재개' : '일시정지', () => changeSchedules(toggleBtn,
+          () => api(base + 'toggle', { id: item.id, enabled: paused }), '예약을 바꾸지 못했습니다. 다시 시도하세요.'));
+        const runBtn = button('quiet-button', '지금 실행', () => changeSchedules(runBtn,
+          () => api(base + encodeURIComponent(item.id) + '/trigger', {}), '예약을 실행하지 못했습니다. 다시 시도하세요.'));
+        const delBtn = button('quiet-button stop', '삭제', () => {
+          if (!window.confirm(`‘${item.name}’ 예약을 삭제할까요? 삭제하면 되돌릴 수 없습니다.`)) return;
+          changeSchedules(delBtn, async () => {
+            await api(base + 'delete', { id: item.id });
+            if (review?.id === item.id) clearReview();
+          }, '예약을 삭제하지 못했습니다. 다시 시도하세요.');
         });
         if (item.imported && item.requiresApproval !== false) {
           const edit = button('quiet-button', '새 예약으로 검토', () => reviewImport(current.id, item));
@@ -364,8 +392,7 @@ export function createOrcaToolsController({
       const batch = batchReview(current, items, data);
       if (batch) list.append(batch);
     } catch (error) {
-      const errEl = $('automation-error');
-      if (errEl && getRoom?.()?.id === current.id) errEl.textContent = error.message || '예약 목록을 불러오지 못했습니다.';
+      if (getRoom?.()?.id === current.id) scheduleError(error.message || '예약 목록을 불러오지 못했습니다.');
     }
   }
 
@@ -416,22 +443,21 @@ export function createOrcaToolsController({
       });
       docsCache[activeDocKind] = { path: res.path, content: editor.value };
       if (res.room) onReloadRoom?.(res.room);
-      if (status) status.textContent = `저장 완료: ${res.path}`;
-      showAppToast?.({ kind: 'done', title: '지침 문서 저장됨', body: `${res.path} 업데이트 완료` });
+      if (status) status.textContent = `저장했습니다: ${res.path}`;
+      showAppToast?.({ kind: 'done', title: '파일을 저장했습니다', body: res.path });
     } catch (error) {
-      if (status) status.textContent = error.message || '저장에 실패했습니다.';
+      if (status) status.textContent = error.message || '저장하지 못했습니다.';
     }
   });
 
   $('automation-form')?.addEventListener('submit', async event => {
     event.preventDefault();
     const current = getRoom?.();
-    const errEl = $('automation-error');
     if (!current) return;
-    if (errEl) errEl.textContent = '';
+    scheduleError('');
     const form = event.currentTarget;
     if (review && (review.roomId !== current.id || !review.check.checked || !form.elements.mode.value)) {
-      errEl.textContent = '이 세션에서 예약 내용과 실행 모드를 확인하세요.';
+      scheduleError('이 세션에서 예약 내용과 실행 방식을 확인하세요.');
       return;
     }
     const pending = review;
@@ -441,7 +467,7 @@ export function createOrcaToolsController({
     try {
       const res = await api(route(current.id) + '/automations', {
         name: form.elements.name.value,
-        schedule: form.elements.schedule.value,
+        schedule: chosenSchedule(),
         mode: autoEdit ? 'auto' : form.elements.mode.value,
         ...(autoEdit ? { autoEdit: true } : {}),
         prompt: form.elements.prompt.value,
@@ -449,11 +475,14 @@ export function createOrcaToolsController({
         ...(pending ? { replaceImportedId: pending.id, confirmed: true } : {}),
       });
       if (pending && pending === review) clearReview();
-      else if (!review) form.reset();
+      else if (!review) {
+        form.reset();
+        syncClock();
+      }
       if (res.room) onReloadRoom?.(res.room);
       await loadAutomations();
     } catch (error) {
-      if (errEl) errEl.textContent = error.message || '자동화 등록 실패';
+      scheduleError(error.message || '예약을 추가하지 못했습니다.');
     }
   });
 

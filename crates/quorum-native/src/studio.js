@@ -199,7 +199,7 @@ function render() {
     messages.append(partial);
   }
   showPlan(r);
-  hint.textContent = '@로 참여자 지정 · /로 명령 검색';
+  hint.textContent = '@로 에이전트 지정 · /로 명령 검색';
   status.textContent = state.fault ? label('SAVE_FAILED') : label(r?.run?.error) || '';
   $('stop').hidden = !running || ['merging','cleanup'].includes(r.run.stage);
   retry.textContent=r?.run?.isolated && r.run.steps.every(s=>s.status==='done')?'병합 재시도':'이어하기';

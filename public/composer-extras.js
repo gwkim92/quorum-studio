@@ -7,7 +7,7 @@ import { formatOutgoingWithCitations } from './citations-ui.js';
 const shortcuts = [
   { name: 'plan', description: '실행 전 검토할 계획만 작성' },
   { name: 'discuss', description: '파일을 수정하지 않고 답변' },
-  { name: 'team', description: '참여자와 논의하고 협업 실행' },
+  { name: 'team', description: '에이전트끼리 논의하고 협업' },
   { name: 'work', description: '작업 실행 요청' },
 ];
 const consensusCommands = ['consensus', 'review', 'arch', 'redteam'];
@@ -143,7 +143,7 @@ export function permissionLabel({ readOnly, host, full, tests }) {
 const permissionRows = [
   { key: 'allowTestShell', label: '테스트·빌드 실행', access: true },
   { key: 'autoReview', label: '다른 에이전트가 검토' },
-  { key: 'parallelWorktrees', label: '작업 사본에서 동시에 작업' },
+  { key: 'parallelWorktrees', label: '작업 사본에서 동시에 진행' },
 ];
 
 function permissionNote({ room, host, remote, readOnly, locked, running }) {

@@ -99,7 +99,7 @@ const people = {
   user: { name: '나', mark: '나' },
 };
 const agentIds = ['anti', 'claude', 'codex'];
-const modeNames = { auto: '자동', discuss: '논의', team: '협업 작업', plan: '계획 검토', work: '작업', consensus: '정족수 합의' };
+const modeNames = { auto: '자동', discuss: '논의', team: '협업', plan: '계획', work: '작업', consensus: '합의' };
 // 자동 방식으로 보낸 실행은 실제로 고른 방식 앞에 '자동'을 붙여 보여 줍니다.
 const runModeName = run => (run?.requestedMode === 'auto' && run.mode !== 'auto' && modeNames[run.mode] ? '자동 · ' + modeNames[run.mode] : modeNames[run?.mode]);
 const activityPhases = {
@@ -146,7 +146,7 @@ function confirmNativeAccess(payload) {
   if (browser && !nativeBrowserAvailable(room)) return false;
   const detail = [
     full && nativeFullHint,
-    shell && !full && '에이전트가 이 작업 폴더에서 빌드와 테스트를 실행하고 미리보기 서버를 열 수 있습니다. 프로젝트에 포함된 코드가 실행됩니다.',
+    shell && !full && '에이전트가 이 프로젝트에서 빌드와 테스트를 실행하고 미리보기 서버를 열 수 있습니다. 프로젝트에 포함된 코드가 실행됩니다.',
     browser && nativeBrowserHint,
   ].filter(Boolean).join('\n\n');
   if (!window.confirm(detail + '\n\n‘' + room.name + '’ 세션에서 해제할 때까지 허용할까요?')) return false;
@@ -505,7 +505,7 @@ function isAgentRejoined(id, targetRoom = room) {
 }
 
 async function saveAgentRole(id, roleValue) {
-  if (!room || room.demo) return { ok: false, error: '이 방에서는 역할을 변경할 수 없습니다.' };
+  if (!room || room.demo) return { ok: false, error: '이 세션에서는 역할을 바꿀 수 없습니다.' };
   const trimmed = String(roleValue || '').replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim();
   const nextRoles = { ...(room.agentRoles || {}) };
   if (trimmed) nextRoles[id] = trimmed;
@@ -553,7 +553,7 @@ function openAgentRolePopover(id, anchor) {
     : unavailable
       ? '현재 기기에서 미설치 또는 로그아웃 상태입니다. 필요하지 않다면 아래에서 참여를 끌 수 있습니다.'
       : limited
-        ? '한도 도달로 회복 전까지 다른 참여자가 임시 대행합니다. 설정한 역할은 유지되며 회복 시 자동 복원됩니다.'
+        ? '사용 한도가 회복될 때까지 다른 에이전트가 대신합니다. 회복되면 정한 역할로 돌아옵니다.'
         : rejoined
           ? '한도가 회복되어 다시 참여합니다. 아래 역할로 작업을 배정합니다.'
           : '세션 동안 유지되는 담당 역할입니다. @멘션으로 직접 지시한 요청만 예외로 처리됩니다.';
@@ -591,7 +591,7 @@ function openAgentRolePopover(id, anchor) {
   input.type = 'text';
   input.className = 'agent-role-input';
   input.maxLength = 160;
-  input.placeholder = '예: 구현 · 백엔드, UI · 검증 등';
+  input.placeholder = '예: 구현 · 백엔드';
   input.value = currentRole;
   input.disabled = isRunning || sending;
   input.setAttribute('aria-label', person.name + ' 세션 역할');
@@ -919,7 +919,7 @@ function messageNode(item, enableActions = false) {
     const head = node('header','mail-receipt-head');
     head.append(node('strong','',item.direction), node('span','',item.status),
       node('time','message-time',dayKey(item.at) ? clock.format(new Date(item.at)) : ''),
-      button('secondary','협의 보기',() => sessionMail.open(item.threadId)));
+      button('secondary','대화 보기',() => sessionMail.open(item.threadId)));
     const text = node('div','mail-receipt-text');
     renderMarkdown(text,item.text);
     card.append(head,text);
@@ -1359,7 +1359,7 @@ function feedAnchor(element, scroll) {
 }
 
 // 첨부나 도구 기록이 뒤늦게 도착해도 기존 본문·초점·펼침 상태는 옮기지 않습니다.
-const messageOrder = ['quorum-card', 'message-body', 'message-attachments', 'message-trace', 'message-reviewers', 'message-questions', 'message-task'];
+const messageOrder = ['message-body', 'quorum-card', 'message-attachments', 'message-trace', 'message-reviewers', 'message-questions', 'message-task'];
 function messagePart(item, tag, klass, needed) {
   const existing = item.querySelector('.' + klass);
   if (existing || !needed) return existing;
@@ -2230,8 +2230,8 @@ function renderMembers() {
         moreBody.append(rolePresetBar);
         if (limited || !activeMember) {
           moreBody.append(node('p', 'member-role-note', limited
-            ? '한도 도달 상태에서는 다른 참여자가 임시 대행하며, 설정된 역할은 회복 시 자동 복원됩니다.'
-            : '비활성 참여자 역할도 유지되며, 다시 활성화하면 바로 적용됩니다.'));
+            ? '사용 한도가 회복될 때까지 다른 에이전트가 대신합니다. 회복되면 정한 역할로 돌아옵니다.'
+            : '참여를 꺼도 역할은 남아 있고, 다시 켜면 그대로 적용됩니다.'));
         }
 
         const fb = memberModelFeedback[id];
@@ -2263,7 +2263,7 @@ function renderMembers() {
         if (sessions[index]) {
           const resetBtn = button('quiet-button member-reset', '세션 초기화', () => resetSession({ agent: id }));
           resetBtn.disabled = isRunning || sending;
-          resetBtn.setAttribute('aria-label', person.name + ' 공용 CLI 세션 초기화');
+          resetBtn.setAttribute('aria-label', person.name + ' CLI 세션 초기화');
           extras.append(resetBtn);
         }
         moreBody.append(extras);
@@ -2725,14 +2725,14 @@ function renderMcpPermissions(container, taskId) {
       // 실행 폴더가 작업 폴더가 아니면(또는 확인하지 못했으면) 그 사실과 폴더를 함께 보여 줍니다.
       if (request.onceReason === 'cwd-other' || request.onceReason === 'cwd-unknown') {
         info.append(node('p', 'mcp-permission-why', request.onceReason === 'cwd-other'
-          ? '실행 폴더(작업 폴더 아님): ' + (request.runDir || '')
+          ? '실행 폴더(프로젝트 폴더 아님): ' + (request.runDir || '')
           : '실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.')));
       }
       const onceHints = {
         'local-command': '이 명령은 이번만 허용할 수 있습니다.',
-        'cwd-other': '작업 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
+        'cwd-other': '프로젝트 폴더가 아닌 곳에서 실행하는 명령이라 이번만 허용할 수 있습니다.',
         'cwd-unknown': '실행 폴더를 확인하지 못해 이번만 허용할 수 있습니다.',
-        outside: '작업 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
+        outside: '프로젝트 폴더 밖을 가리키는 경로가 있어 이번만 허용할 수 있습니다.',
       };
       info.append(node('p', 'field-hint', request.rememberable === true
         ? '계속 허용하면 이 방에서 위 명령과 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
@@ -3333,7 +3333,7 @@ function renderSplitTask(force = false, live = false) {
   const last = lastTaskMessage(task);
   renderFeed(pane, task.messages, pane, force, last?.id, false, task.id);
   if (!task.messages.length) {
-    const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
+    const empty = node('p', 'field-hint', '이 작업에는 아직 대화가 없습니다.');
     empty.dataset.id = 'empty-split-task';
     pane.append(empty);
   }
@@ -3369,7 +3369,7 @@ function renderTask(force = false, live = false) {
     $('task-worktree-merge').disabled = running() || sending || taskRetrying;
     $('task-worktree-remove').disabled = running() || sending || taskRetrying;
   }
-  statusText($('task-draft-label'), assignedName(task) + '에게 후속 지시');
+  statusText($('task-draft-label'), assignedName(task) + '에게 이어서 지시');
   $('task-recovery').hidden = !retryable.has(task.status);
   $('retry-task').hidden = !room.demo && !room.workspace;
   $('retry-task').disabled = taskRetrying || sending || running() || Boolean(task.pendingIntegration);
@@ -3398,7 +3398,7 @@ function renderTask(force = false, live = false) {
   if (last) statusText($('task-latest-summary'), senderName(last) + ' · ' + runDate(last.at));
   renderFeed(pane, task.messages, pane, force, last?.id, false, task.id);
   if (!task.messages.length) {
-    const empty = node('p', 'field-hint', '이 작업 세션에 아직 메시지가 없습니다.');
+    const empty = node('p', 'field-hint', '이 작업에는 아직 대화가 없습니다.');
     empty.dataset.id = 'empty-task';
     pane.append(empty);
   }
@@ -3543,7 +3543,7 @@ function renderRequestTools(task) {
     : computer && window.quorumNativeClassic ? (browserWork ? '작업에 전용 Chrome 창을 사용합니다.' : '전용 Chrome을 사용하려면 /work 뒤에 요청을 입력하세요.')
     : request.hint || (waitingForTeamAnswer && !task ? '질문에 답하면 원래 협업 작업을 이어갑니다.'
       : computer ? '전용 브라우저를 사용합니다.'
-      : task ? '이 작업 세션에서 이어갑니다.'
+      : task ? '이 작업에 이어서 지시합니다.'
       : !room?.run ? t('composer.shortcuts') : '');
   statusText($('composer-hint'), hint);
   $('set-folder').hidden = !needsWorkspace;
@@ -4240,7 +4240,7 @@ function renderRunDetailBlock(run, { tasksEl, changesSection, detailEl, listEl, 
         const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(run.worktree)}`);
         if (!status.canMerge) {
           const reason = status.dirtyMain ? '메인 폴더에 미커밋 변경이 있습니다.'
-            : status.dirtyWorktree ? '작업 사본에 미커밋 변경이 있습니다.'
+            : status.dirtyWorktree ? '작업 사본에 커밋하지 않은 변경이 있습니다.'
             : status.conflicts?.length ? `충돌 발생: ${status.conflicts.join(', ')}`
             : '병합할 새 커밋이 없습니다.';
           statusText(mergeStatus, reason);
@@ -5747,7 +5747,7 @@ function renderConnections() {
           ['플랜', formatPlanLabel(account.plan)],
           [t('info.credits'), creditDisplay],
           [t('info.loginExpires'), loginExpDisplay],
-          ['이 방 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
+          ['이 세션의 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
           ['CLI 기본 모델', link.defaultModel?.id],
           ['지원 능력', link.capabilities ? formatCapabilitiesSummary(link.capabilities) : ''],
         ];
@@ -6975,7 +6975,7 @@ $('split-task-form').onsubmit = event => {
 
 async function resetSession({ agent, taskId }) {
   if (!room || room.demo || running() || sending) return;
-  const label = taskId ? '이 작업의 CLI 세션을' : agent === 'all' ? '모든 참여자의 공용 CLI 세션을' : `${people[agent].name}의 공용 CLI 세션을`;
+  const label = taskId ? '이 작업의 CLI 세션을' : agent === 'all' ? '모든 에이전트의 CLI 세션을' : `${people[agent].name}의 CLI 세션을`;
   if (!window.confirm(`${label} 초기화할까요? 다음 요청부터 새 CLI 세션으로 시작합니다.`)) return;
   const roomId = room.id;
   try {
@@ -7101,7 +7101,7 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
     const status = await api(`${route()}/worktree-merge?worktree=${encodeURIComponent(task.worktree)}`);
     if (!status.canMerge) {
       const reason = status.dirtyMain ? '메인 폴더에 미커밋 변경이 있습니다.'
-        : status.dirtyWorktree ? '작업 사본에 미커밋 변경이 있습니다.'
+        : status.dirtyWorktree ? '작업 사본에 커밋하지 않은 변경이 있습니다.'
         : status.conflicts?.length ? `충돌 발생: ${status.conflicts.join(', ')}`
         : '병합할 새 커밋이 없습니다.';
       statusText(statusEl, reason);

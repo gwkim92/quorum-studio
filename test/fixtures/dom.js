@@ -65,6 +65,7 @@ class FakeElement {
   get children() { return this.childNodes.filter(child => child instanceof FakeElement); }
   get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
+  get nextElementSibling() { const all = this.parentElement?.children || []; return all[all.indexOf(this) + 1] || null; }
   get isConnected() { return this === this.ownerDocument.body || Boolean(this.parentElement?.isConnected); }
   get textContent() { return this.childNodes.map(child => (child instanceof FakeElement ? child.textContent : child)).join(''); }
   set textContent(value) { this.replaceChildren(...(value === '' ? [] : [String(value)])); }
@@ -111,6 +112,12 @@ class FakeElement {
     return this.isConnected;
   }
   getBoundingClientRect() { return this.box || { top: 0, bottom: 0, height: 0 }; }
+  // select와 form이 쓰는 만큼입니다. 양식을 비우면 처음 값으로 돌아갑니다.
+  get options() { return this.querySelectorAll('option'); }
+  get elements() { return Object.fromEntries(this.querySelectorAll('[name]').map(field => [field.getAttribute('name'), field])); }
+  reset() { for (const field of this.querySelectorAll('[name]')) { field.value = field.getAttribute('value') || field.options[0]?.value || ''; field.checked = false; } }
+  setCustomValidity(text) { this.validationMessage = text; }
+  reportValidity() { return !this.validationMessage; }
   scrollIntoView() {}
   select() {}
 }

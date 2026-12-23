@@ -130,7 +130,7 @@ export async function api(path, data, options = {}) {
     const url = new URL(path, location.origin);
     if (!studioMarker || !path.startsWith('/api/') || url.origin !== location.origin ||
         !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/local-auth/')) {
-      throw Object.assign(Error('이 요청은 원격 세션에서 사용할 수 없습니다.'), { status: 403 });
+      throw Object.assign(Error('원격 접속에서는 쓸 수 없는 기능입니다. Quorum을 실행 중인 Mac에서 사용하세요.'), { status: 403 });
     }
   } else if (!path.startsWith('/api/local-auth/') && await needsLocalConnect()) {
     announceLocalAuth();
@@ -172,7 +172,7 @@ export async function api(path, data, options = {}) {
       studioMarker = '';
       location.replace('/');
     }
-    throw Object.assign(Error('원격 세션이 끝났습니다.'), { status: 401 });
+    throw Object.assign(Error('원격 접속이 끝났습니다.'), { status: 401 });
   }
   if (nativeSession && response.status === 401) {
     throw Object.assign(Error('브라우저 연결이 해제됐습니다. 새로고침한 뒤 다시 연결하세요.'), {status: 401});

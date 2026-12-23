@@ -21,14 +21,27 @@ function phoneRules() {
 const rules = phoneRules();
 const bodyOf = part => rules.filter(rule => rule.selector.split(/,(?![^(]*\))/).some(item => item.trim() === part) || rule.selector === part).map(rule => rule.body).join(' ');
 
+// 선택자 하나의 우선순위 [아이디, 클래스, 요소]입니다. 이 파일이 쓰는 :where, :is, :not만 다룹니다.
+function weight(selector) {
+  const own = selector.replace(/:where\([^()]*(?:\([^()]*\))?[^()]*\)/g, '').replace(/:(?:is|not)\(([^(),]*)[^()]*\)/g, ' $1');
+  const count = pattern => (own.match(pattern) || []).length;
+  return [count(/#[\w-]+/g), count(/\.[\w-]+|\[[^\]]+\]|:root|:(?!:)[a-z-]+/g) - count(/:root:root/g), count(/(?:^|[\s>+~])[a-z][\w-]*/g)];
+}
+const beats = (a, b) => { const at = a.findIndex((value, index) => value !== b[index]); return at < 0 || a[at] > b[at]; };
+
 test('입력칸은 40px 이상이고 글자가 16px이라 초점이 가도 화면이 확대되지 않는다', () => {
-  const field = rules.find(rule => rule.selector.startsWith('input:where(:not(') && rule.selector.endsWith('select, textarea'));
-  assert.ok(field);
-  assert.match(field.body, /min-height: var\(--touch-h-sub\)/);
-  assert.match(field.body, /font-size: 16px/);
   assert.match(css, /--touch-h: 44px;[^}]*--touch-h-sub: 40px;/);
-  const later = [...css.slice(field.at).matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule => /(^|[\s,(])(input|select|textarea)\b/.test(rule[1]) && /font-size: var\(--font-(xs|sm|md)\)/.test(rule[2]));
-  assert.deepEqual(later.map(rule => rule[1].trim()), [], '뒤에서 다시 작게 정하지 않는다');
+  assert.match(rules.find(rule => rule.selector.startsWith('input:where(:not(') && rule.selector.endsWith('select, textarea')).body, /min-height: var\(--touch-h-sub\)/);
+  const large = ':root :is(input, select, textarea)';
+  assert.match(bodyOf(large), /font-size: 16px/);
+  // 클래스나 아이디로 글자를 더 작게 정한 입력칸도 이 규칙이 이겨야 합니다.
+  const fields = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*>/g)].filter(match => !/type="(?:checkbox|radio|file|range|hidden)"/.test(match[0]))
+    .flatMap(([tag]) => [/\sid="([^"]+)"/.exec(tag)?.[1], ...(/\sclass="([^"]+)"/.exec(tag)?.[1] || '').split(' ')].filter(Boolean));
+  const names = new RegExp('(?:^|[\\s>(])(?:input|select|textarea)\\b[^\\s]*$|[#.](?:' + [...fields, 'member-model-select', 'member-effort-select', 'member-model-input'].join('|') + ')$');
+  const small = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule => /font(?:-size)?: (?:[^;]*\s)?(?:var\(--(?:font-(?:xs|sm|md)|text-min)\)|1[0-5](?:\.\d+)?px)/.test(rule[2]))
+    .flatMap(rule => rule[1].split(/,(?![^(]*\))/).map(item => item.trim())).filter(item => names.test(item) && !/^(?:input:where|select$|textarea$)/.test(item));
+  assert.ok(small.length > 3, '작게 정한 칸을 찾아야 확인이 됩니다');
+  assert.deepEqual(small.filter(item => !beats(weight(large), weight(item)) && !bodyOf(item).includes('font-size: 16px')), []);
 });
 
 test('단추에서 여는 목록은 모두 화면 아래 같은 자리에 뜬다', () => {

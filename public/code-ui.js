@@ -2,6 +2,8 @@
 import { pushBlocker } from './git-quickbar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 
+const serverStates = { stopping: '끄는 중', exited: '꺼짐' };
+
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
   let currentDir = '';
@@ -42,7 +44,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     if (!room || room.demo || !room.workspace) {
       currentDir = '';
       renderBreadcrumbs();
-      list.replaceChildren(node('li', 'field-hint code-empty', '프로젝트 폴더가 지정된 방에서 코드를 탐색할 수 있습니다.'));
+      list.replaceChildren(node('li', 'field-hint code-empty', '프로젝트 폴더를 지정하면 여기에서 코드를 볼 수 있습니다.'));
       return;
     }
     const roomId = room.id;
@@ -160,7 +162,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       const matches = data.matches || [];
       list.hidden = false;
       if (!matches.length) {
-        list.replaceChildren(node('li', 'field-hint code-empty', '일치하는 심볼이나 코드가 없습니다.'));
+        list.replaceChildren(node('li', 'field-hint code-empty', '맞는 코드를 찾지 못했습니다.'));
         return;
       }
       list.replaceChildren(...matches.map(item => {
@@ -191,7 +193,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     const roomId = room.id;
     diagRunning = true;
     if (btn) btn.disabled = true;
-    if (summary) statusText(summary, '구문·타입 진단 실행 중…');
+    if (summary) statusText(summary, '코드를 진단하는 중입니다…');
     try {
       const url = route(roomId) + '/diagnostics';
       let options = {};
@@ -199,7 +201,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         const { compiler } = await api(url, { probeProject: true });
         if (getRoom()?.id !== roomId) return;
         if (compiler && globalThis.confirm(
-          `이 프로젝트에 설치된 ${compiler.path}로 전체 타입을 검사할까요?\n신뢰하는 프로젝트에서만 실행하세요. 취소하면 기본 구문 검사를 진행합니다.`
+          `이 프로젝트에 설치된 ${compiler.path}로 전체 타입을 확인할까요?\n신뢰하는 프로젝트에서만 실행하세요. 취소하면 문법만 확인합니다.`
         )) {
           options = { projectCompiler: compiler, confirmed: true };
         }
@@ -261,12 +263,12 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       const head = node('div', 'code-daemon-head');
       const info = node('div', 'code-daemon-info');
       info.append(
-        node('strong', '', `${d.name} (${d.status})`),
-        node('code', 'field-hint', `${d.command} · pid ${d.pid}`),
+        node('strong', '', d.name),
+        node('code', 'field-hint', [serverStates[d.status], d.command].filter(Boolean).join(' · ')),
       );
       head.append(info);
       if (d.status === 'running') {
-        const stopBtn = button('quiet-button', '종료', async () => {
+        const stopBtn = button('quiet-button', '끄기', async () => {
           stopBtn.disabled = true;
           await api(route(room.id) + '/daemons/stop', { id: d.id }).catch(() => {});
           refreshDaemons();
@@ -277,7 +279,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       if (Array.isArray(d.logsTail) && d.logsTail.length) {
         const logsBox = document.createElement('details');
         logsBox.className = 'code-daemon-logs';
-        logsBox.append(node('summary', 'disclosure', `최근 로그 (${d.logsTail.length}줄)`), node('pre', 'code-daemon-pre', d.logsTail.join('\n')));
+        logsBox.append(node('summary', 'disclosure', `최근 출력 ${d.logsTail.length}줄`), node('pre', 'code-daemon-pre', d.logsTail.join('\n')));
         li.append(logsBox);
       }
       return li;
@@ -312,7 +314,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       list.replaceChildren();
       return;
     }
-    const kindLabels = { plan: '계획', verify: '검증', review: '교차 리뷰', summary: '요약', consensus: '합의 판정', ship: '오토파일럿', 'ci-heal': 'CI 수리' };
+    const kindLabels = { plan: '계획', verify: '테스트', review: '검토', summary: '요약', consensus: '합의', ship: '커밋과 PR', 'ci-heal': 'CI 오류 수정' };
     list.replaceChildren(...items.map(item => {
       const li = node('li', 'code-artifact-item');
       const details = document.createElement('details');
@@ -428,11 +430,11 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       gitBusy = true;
       if (commitBtn) commitBtn.disabled = true;
       if (prBtn) prBtn.disabled = true;
-      if (statusEl) statusText(statusEl, '커밋 중…');
+      if (statusEl) statusText(statusEl, '커밋하는 중입니다…');
       try {
         const res = await api(route(room.id) + '/git-commit', { message: msg });
         if ($('code-git-msg')) $('code-git-msg').value = '';
-        if (statusEl) statusText(statusEl, `커밋 완료: ${res.sha} (${res.filesCommitted?.length || 0}개 파일)`);
+        if (statusEl) statusText(statusEl, `파일 ${res.filesCommitted?.length || 0}개를 커밋했습니다: ${res.sha}`);
         await refreshGitWorkflow();
         onGitChanged?.();
       } catch (error) {
@@ -450,14 +452,14 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       const title = ($('code-git-pr-title')?.value || '').trim();
       const body = ($('code-git-pr-body')?.value || '').trim();
       if (!room || gitBusy || !title) return;
-      if (!window.confirm(`현재 브랜치를 원격(origin)에 푸시하고 PR("${title}")을 생성할까요?`)) return;
+      if (!window.confirm(`현재 브랜치를 원격 저장소(origin)에 푸시하고 PR ‘${title}’을 만들까요?`)) return;
       gitBusy = true;
       if (commitBtn) commitBtn.disabled = true;
       if (prBtn) prBtn.disabled = true;
-      if (statusEl) statusText(statusEl, '원격 푸시 및 PR 생성 중…');
+      if (statusEl) statusText(statusEl, '푸시하고 PR을 만드는 중입니다…');
       try {
         const res = await api(route(room.id) + '/git-pr', { title, body });
-        if (statusEl) statusText(statusEl, `PR 생성 완료: ${res.url}`);
+        if (statusEl) statusText(statusEl, `PR을 만들었습니다: ${res.url}`);
         await refreshGitWorkflow();
         onGitChanged?.();
       } catch (error) {

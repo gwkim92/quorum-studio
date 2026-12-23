@@ -1,0 +1,71 @@
+// MCP를 추가할 때 어디를 고쳐야 하는지 저장하기 전에 그 칸에서 알려 주는지 확인한다.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMcpController, serverProblem } from '../public/mcp-ui.js';
+import { fakeDocument } from './fixtures/dom.js';
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const server = { name: 'context7', transport: 'stdio', command: '/opt/homebrew/bin/npx', url: '' };
+const problem = (change, native = true) => serverProblem({ ...server, ...change }, native);
+
+test('이름, 실행 파일, 주소 가운데 고칠 칸 하나와 이유를 알려 준다', () => {
+  assert.equal(problem({}), null);
+  for (const name of ['', '깃허브', '7context', 'my server']) assert.equal(problem({ name })[0], 'mcp-name', name);
+  for (const command of ['', 'npx', 'npx -y @upstash/context7-mcp', '~/bin/tool']) assert.equal(problem({ command })[0], 'mcp-command', command);
+  assert.match(problem({ command: 'npx' })[1], /절대 경로.*which npx/u);
+  assert.equal(problem({ transport: 'http', url: 'mcp.example.com/mcp' })[0], 'mcp-url');
+  assert.equal(problem({ transport: 'http', command: '', url: 'https://mcp.example.com/mcp' }), null);
+});
+
+test('PATH에서 찾는 서버에서는 npx만 적어도 되고, 옵션까지 적으면 인자 칸을 알려 준다', () => {
+  assert.equal(problem({ command: 'npx' }, false), null);
+  assert.match(problem({ command: 'npx -y @upstash/context7-mcp' }, false)[1], /옵션은 인자 칸/u);
+  assert.equal(problem({ command: '' }, false)[0], 'mcp-command');
+});
+
+function form(t, answer = () => ({ servers: [] })) {
+  const doc = fakeDocument(), asked = [], calls = [];
+  globalThis.document = doc;
+  globalThis.window = { quorumNativeClassic: true, confirm: text => { asked.push(text); return true; } };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const dialog = doc.element('dialog'), pane = doc.element('section', { id: 'mcp-dialog' }), stdio = doc.element('div', { id: 'mcp-stdio-fields' });
+  dialog.append(pane);
+  const box = doc.element('form', { id: 'mcp-server-form' });
+  const inputs = ids => ids.map(id => { const input = doc.element('input', { id, name: id }); return input; });
+  stdio.append(...inputs(['mcp-command', 'mcp-args', 'mcp-env']), doc.element('p', { className: 'field-hint' }));
+  box.append(...inputs(['mcp-name', 'mcp-transport', 'mcp-url', 'mcp-headers']), stdio);
+  pane.append(doc.element('h3', { id: 'mcp-dialog-title' }), doc.element('p'), doc.element('span', { id: 'mcp-sidebar-badge' }), doc.element('p', { id: 'mcp-status' }), doc.element('p', { id: 'mcp-error' }),
+    doc.element('section', { id: 'mcp-discover-section', hidden: true }), doc.element('button', { id: 'mcp-save-btn' }), box);
+  doc.body.append(dialog);
+  createMcpController({
+    $: doc.getElementById, node: doc.node, button: doc.button, openModal() {}, togglePanel() {}, getRoom: () => null,
+    statusText: (item, text) => { item.textContent = text; },
+    async api(path, body) { calls.push([path, body]); return answer(); },
+  });
+  const save = async values => {
+    for (const [id, value] of Object.entries({ 'mcp-name': 'context7', 'mcp-transport': 'stdio', 'mcp-args': '', 'mcp-env': '', ...values })) doc.getElementById(id).value = value;
+    box.dispatch('submit');
+    await tick();
+  };
+  return { save, asked, calls, $: doc.getElementById };
+}
+
+test('저장할 수 없는 값이면 확인 창을 띄우지 않고 그 칸에 이유를 붙이며, 고치면 이유가 사라진다', async t => {
+  const page = form(t);
+  await page.save({ 'mcp-command': 'npx' });
+  const field = page.$('mcp-command');
+  assert.match(field.validationMessage, /절대 경로/u);
+  assert.deepEqual([page.asked, page.calls], [[], []]);
+  field.dispatch('input');
+  assert.equal(field.validationMessage, '');
+  await page.save({ 'mcp-command': '/opt/homebrew/bin/npx' });
+  assert.equal(page.asked.length, 1);
+  assert.equal(page.calls[0][1].command, '/opt/homebrew/bin/npx');
+});
+
+test('서버가 코드만 보내며 거절해도 무엇을 확인할지 말로 보인다', async t => {
+  const page = form(t, () => { throw Object.assign(Error('CUSTOM_INPUT'), { code: 'CUSTOM_INPUT', status: 400 }); });
+  await page.save({ 'mcp-command': '/bin/sh' });
+  assert.match(page.$('mcp-error').textContent, /등록할 수 없습니다\..*셸/u);
+  assert.doesNotMatch(page.$('mcp-error').textContent, /CUSTOM_/);
+});
