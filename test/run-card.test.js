@@ -312,7 +312,8 @@ test('초점이 있던 동작이 사라지면 같은 카드의 첫 동작으로,
 test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다', () => {
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   const locked = /:is\(([^)]*)\) button\[aria-disabled="true"\]:is\(\*, :hover\) \{([^}]*)\}/u.exec(css);
-  for (const place of ['.run-card-actions', '.checkpoint-actions', '.file-picker', '.mcp-permission-actions']) assert.ok(locked?.[1].includes(place), place);
+  // 프로젝트 MCP 카드의 버튼은 목록을 다 볼 때까지 잠겨 있고 제 모양(점선)이 따로 있어, 요청 카드의 버튼 줄만 고릅니다.
+  assert.deepEqual(locked?.[1].split(', '), ['.run-card-actions', '.checkpoint-actions', '.file-picker', '.mcp-permission > .mcp-permission-actions']);
   assert.match(locked[2], /background: var\(--quiet-fill\);.* color: var\(--muted\);/u, '끈 버튼과 같은 모양');
   assert.doesNotMatch(locked[2], /opacity: 0?\./u, '글자를 흐리지 않는다');
 });

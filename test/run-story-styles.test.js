@@ -45,7 +45,7 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
 
 // 투명도로 흐리면 초점이 남은 버튼의 글자를 읽기 어렵고, 바탕에 따라 대비가 달라집니다.
 test('일하는 동안 잠긴 버튼의 글자도 두 테마에서 4.5:1을 넘는다', () => {
-  const { color, background, opacity = '1' } = style(story, ':is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover)');
+  const { color, background, opacity = '1' } = style(story, ':is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission > .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover)');
   assert.equal(opacity, '1');
   for (const theme of [':root {', ':root[data-theme="dark"] {']) {
     const token = tokens(theme), value = name => rgb(token(/^var\(--([a-z-]+)\)$/u.exec(name)[1]));
@@ -83,4 +83,25 @@ test('표시줄의 안내는 낱말 사이에서 줄이 바뀐다', () => {
 test('승인 요청 카드가 길어도 거절과 허용 버튼은 늘 보인다', () => {
   const actions = style(story, '.mcp-permission > .mcp-permission-actions');
   assert.deepEqual([actions.position, actions.bottom, actions.background], ['sticky', '0', 'var(--surface)']);
+});
+
+// 요청 카드의 규칙이 파일 뒤쪽으로 오면서, 이름을 하나씩만 쓴 프로젝트 MCP 카드의 규칙을 덮었습니다. 서버 목록과 버튼이 카드 밖으로 밀려 승인도 거절도 할 수 없었습니다.
+test('프로젝트 MCP 승인 카드의 모양은 요청 카드의 규칙에 밀리지 않는다', () => {
+  // 넓은 화면에서 이 이름들만으로 적은 규칙 가운데 이기는 값입니다. 이름이 많은 쪽이, 같으면 뒤에 온 쪽이 이깁니다.
+  const won = (...names) => {
+    const found = {};
+    for (const [, selectors, body] of css.replace(/@media[^{]*\{\n[\s\S]*?\n\}\n/gu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
+      const weight = Math.max(0, ...selectors.split(',').map(one => one.trim()).filter(one => /^(?:\.[\w-]+)+$/u.test(one)).map(one => one.slice(1).split('.')).filter(list => list.every(name => names.includes(name))).map(list => list.length));
+      if (!weight) continue;
+      for (const line of body.split(';')) {
+        const at = line.indexOf(':'), key = line.slice(0, at).trim();
+        if (at > 0 && weight >= (found[key]?.weight || 0)) found[key] = { weight, value: line.slice(at + 1).trim() };
+      }
+    }
+    return key => found[key]?.value;
+  };
+  const area = won('mcp-permissions', 'room-mcp-permissions', 'project-mcp-approval');
+  assert.deepEqual([area('display'), area('overflow')], ['flex', 'hidden'], '목록만 카드 안에서 내려간다');
+  const card = won('mcp-permission', 'project-mcp-card');
+  assert.deepEqual(['flex-direction', 'flex-wrap', 'align-items', 'padding'].map(card), ['column', 'nowrap', 'stretch', '0']);
 });
