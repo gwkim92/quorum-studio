@@ -4022,11 +4022,11 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 }
 
 .settings-tools-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.doctor-list, .adopt-session-list, .automation-list { display: grid; margin: var(--space-2) 0 0; padding: 0; list-style: none; font-size: var(--font-sm); }
+.doctor-list, .adopt-session-list, .automation-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: var(--space-2) 0 0; padding: 0; list-style: none; font-size: var(--font-sm); }
 .doctor-row, .adopt-session-row, .automation-row { padding: var(--space-3) 0; border-top: 1px solid var(--line); }
 .adopt-session-row, .automation-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .doctor-row-main, .adopt-session-head, .automation-title { display: flex; align-items: baseline; gap: var(--space-1) var(--space-2); flex-wrap: wrap; }
-.adopt-session-info, .automation-info { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.adopt-session-info, .automation-info { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .doctor-badge, .adopt-provider-tag, .adopt-match-badge, .automation-paused-tag { color: var(--muted); font-size: var(--font-xs); }
 .doctor-badge.is-warn, .automation-paused-tag.needs-review { color: var(--amber); }
 .doctor-badge.is-fail { color: var(--red); }
