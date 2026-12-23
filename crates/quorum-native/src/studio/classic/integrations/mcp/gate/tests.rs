@@ -397,6 +397,63 @@ async fn tests_that_are_switched_on_since_answer_a_request_without_a_card() {
 }
 
 #[tokio::test]
+async fn a_request_that_a_continued_run_cannot_make_is_not_promised_again() {
+    let merge = Ask::new(Kind::GitHub, "GitHub", "PR #7 병합");
+    let screen = Ask {
+        why: Some("화면 확인"),
+        ..Ask::new(Kind::Capability, "Quorum", "computerUse")
+    };
+    for (ask, request) in [(merge, "PR #7 병합"), (screen, "화면 확인")] {
+        let (_dir, gate) = asking();
+        gate.hold(&ask).unwrap();
+        let told = unanswered(&gate.test_step()).unwrap();
+        assert!(told.contains("새로 요청하세요"), "{told}");
+        assert!(!told.contains("다시 표시"), "{told}");
+        let gate = gate.test_retry();
+        let offer = offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+        let key = timeout(Duration::from_secs(2), offer).await;
+        assert_eq!(key.expect("a card was opened"), Ok(None), "{request}");
+        let notes = gate.test_notes((false, false));
+        assert!(notes.contains(request), "{notes}");
+        assert!(notes.contains("이번 실행에서는 쓸 수 없으니"), "{notes}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_a_secret_is_not_kept_and_not_promised_again() {
+    let (_dir, mut gate) = asking();
+    gate.limit = Duration::from_millis(30);
+    let expired = gate.capability("userAction", "설정 화면에 token: abcdef 입력");
+    assert_eq!(expired.await, Err("APPROVAL_EXPIRED"));
+    let step = gate.test_step();
+    assert!(!step.to_string().contains("abcdef"), "{step}");
+    let told = unanswered(&step).unwrap();
+    assert!(told.contains("에이전트가 필요할 때"), "{told}");
+    let gate = gate.test_retry();
+    let offer = offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+    let key = timeout(Duration::from_secs(2), offer).await;
+    assert_eq!(key.expect("a card was opened"), Ok(None));
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_a_step_over_asks_for_itself() {
+    for request in ["testShell", INSTALL] {
+        let (_dir, gate) = went_on(request, false, false).await;
+        assert!(gate.test_step()["heldRequest"].is_object());
+        gate.test_change(|room| room["nativeRun"]["steps"][0]["agent"] = json!("codex"));
+        let offer = offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+        let key = timeout(Duration::from_secs(2), offer).await;
+        assert_eq!(key.expect("a card was opened"), Ok(None), "{request}");
+        assert!(gate.test_step()["heldRequest"].is_null());
+        assert_eq!(gate.test_notes((false, false)), "");
+        let (allowed, card) = gate.test_ask(INSTALL, false, false).await;
+        assert_eq!(allowed, Ok(false));
+        assert_eq!(card["agent"], "codex");
+        assert!(card["again"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn a_check_that_only_needs_the_test_permission_says_so() {
     // A reviewer and an automatic step. Neither of them gets a card.
     for (write, other) in [(false, Refusal::Unavailable), (true, Refusal::ChecksOnly)] {

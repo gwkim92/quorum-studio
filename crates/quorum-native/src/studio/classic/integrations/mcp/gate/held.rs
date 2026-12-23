@@ -5,13 +5,27 @@
 use super::{access::admit_tests, refusal::Refusal, *};
 use rooms::contains_credential;
 
-const UNANSWERED: &str =
+const SHOWN_AGAIN: &str =
     "확인 요청에 답이 없어 멈췄습니다. 이어서 진행하면 같은 요청을 다시 표시합니다.";
+// A request with a password is not stored, so only the agent can repeat it.
+const ASKED_ANEW: &str =
+    "확인 요청에 답이 없어 멈췄습니다. 이어서 진행하면 에이전트가 필요할 때 다시 요청합니다.";
+const OVER: &str = "확인 요청에 답이 없어 멈췄습니다. GitHub 작업과 컴퓨터 사용은 이어서 진행할 때 쓸 수 없으니 새로 요청하세요.";
 
 /// What the chat says about a step that such a request has stopped. Nothing
 /// has to be allowed first, so the usual advice about permissions is wrong.
 pub(crate) fn unanswered(step: &Value) -> Option<&'static str> {
-    (step["errorDetail"] == UNANSWERED).then_some(UNANSWERED)
+    let mut texts = [SHOWN_AGAIN, ASKED_ANEW, OVER].into_iter();
+    texts.find(|text| step["errorDetail"] == *text)
+}
+
+/// Whether a continued run can make this request at all.
+fn comes_back(kind: Kind, tool: &str) -> bool {
+    match kind {
+        Kind::Tool | Kind::Shell | Kind::Daemon => true,
+        Kind::Capability => matches!(tool, "testShell" | "fullAccess" | "userAction"),
+        Kind::GitHub => false,
+    }
 }
 
 pub(super) struct Reply {
@@ -35,7 +49,12 @@ impl Reply {
     fn note(&self) -> String {
         let permission = permission(&self.tool).filter(|_| self.kind == Kind::Capability);
         let result = match (self.tool.as_str(), self.allowed) {
-            (_, None) => "답을 받지 못했습니다. 지금도 필요하면 다시 요청하세요.",
+            (_, None) if comes_back(self.kind, &self.tool) => {
+                "답을 받지 못했습니다. 지금도 필요하면 다시 요청하세요."
+            }
+            (_, None) => {
+                "답을 받지 못했습니다. 이번 실행에서는 쓸 수 없으니 이 작업을 빼고 진행하고 결과에 적으세요."
+            }
             ("userAction", Some(true)) => "사용자가 완료했다고 확인했습니다.",
             ("userAction", Some(false)) => "사용자가 건너뛰었습니다. 같은 요청을 반복하지 마세요.",
             // This turn has it already, so there is nothing left to ask for.
@@ -186,17 +205,22 @@ impl Gate {
     pub(super) fn hold(&self, ask: &Ask<'_>) -> Result<()> {
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
         let step = self.step_mut(&mut s).ok_or("STALE_RUN")?;
+        let agent = step["agent"].clone();
         let secret = contains_credential(&ask.extra.above(ask.tool))
             || ask.why.is_some_and(contains_credential);
         step["heldRequest"] = if secret {
             Value::Null
         } else {
-            json!({"kind":ask.kind.name(),"server":ask.server,"tool":ask.tool,"extra":ask.extra.store(),"why":ask.why,
-                "dir":ask.dir.store()})
+            json!({"agent":agent,"kind":ask.kind.name(),"server":ask.server,"tool":ask.tool,
+                "extra":ask.extra.store(),"why":ask.why,"dir":ask.dir.store()})
         };
         step["resultStatus"] = json!("blocked");
         step["blockedReason"] = json!("permission");
-        step["errorDetail"] = json!(UNANSWERED);
+        step["errorDetail"] = json!(match (comes_back(ask.kind, ask.tool), secret) {
+            (true, false) => SHOWN_AGAIN,
+            (true, true) => ASKED_ANEW,
+            (false, _) => OVER,
+        });
         let (kind, request) = (ask.kind.name(), ask.subject());
         refusal::record(step, &self.run_id, kind, &request, Refusal::Unanswered);
         s.changed();
@@ -220,13 +244,12 @@ impl Gate {
     }
 
     async fn offer(&self, ask: &Ask<'_>) -> Result<Option<bool>> {
-        let answer = match ask.kind {
-            Kind::Capability if ask.tool != "computerUse" => {
-                let why = ask.why.unwrap_or_default();
-                self.ask_capability(ask.tool, why, true).await
-            }
-            Kind::Tool | Kind::Shell | Kind::Daemon => self.request(ask).await,
-            _ => return Ok(None),
+        if !comes_back(ask.kind, ask.tool) {
+            return Ok(None);
+        }
+        let answer = match ask.why {
+            Some(why) => self.ask_capability(ask.tool, why, true).await,
+            None => self.request(ask).await,
         };
         match answer {
             Ok(allowed) => Ok(Some(allowed)),
@@ -277,8 +300,14 @@ pub(crate) async fn offer_held(
 ) -> Result<Option<String>> {
     let held = {
         let mut s = shared.lock().map_err(|_| "STATE")?;
-        let held = room(&s, id)?["nativeRun"]["steps"][index]["heldRequest"].clone();
+        let step = &mut find(&mut s.data, id)?["nativeRun"]["steps"][index];
+        let held = step["heldRequest"].clone();
         if !held.is_object() {
+            return Ok(None);
+        }
+        // Another agent has taken the step over. It asks for itself.
+        if held["agent"] != step["agent"] {
+            step["heldRequest"] = Value::Null;
             return Ok(None);
         }
         admit_tests(&mut s, id, index)?;
