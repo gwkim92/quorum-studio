@@ -313,7 +313,8 @@ test('초점을 지키려고 끄지 않은 버튼도 잠긴 것으로 보인다'
   const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
   const locked = /:is\(([^)]*)\) button\[aria-disabled="true"\]:is\(\*, :hover\) \{([^}]*)\}/u.exec(css);
   for (const place of ['.run-card-actions', '.checkpoint-actions', '.file-picker', '.mcp-permission-actions']) assert.ok(locked?.[1].includes(place), place);
-  assert.match(locked[2], /opacity: \.5/u);
+  assert.match(locked[2], /background: var\(--quiet-fill\);.* color: var\(--muted\);/u, '끈 버튼과 같은 모양');
+  assert.doesNotMatch(locked[2], /opacity: 0?\./u, '글자를 흐리지 않는다');
 });
 
 // 창 안에서 끝낸 일이 카드를 새로 그리면, 창이 닫힐 때 브라우저가 돌아갈 버튼은 이미 없습니다.

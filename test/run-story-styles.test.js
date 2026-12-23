@@ -43,6 +43,19 @@ test('빨강 글자는 두 테마 모두 놓이는 바탕에서 4.5:1을 넘는�
   }
 });
 
+// 투명도로 흐리면 초점이 남은 버튼의 글자를 읽기 어렵고, 바탕에 따라 대비가 달라집니다.
+test('일하는 동안 잠긴 버튼의 글자도 두 테마에서 4.5:1을 넘는다', () => {
+  const { color, background, opacity = '1' } = style(story, ':is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover)');
+  assert.equal(opacity, '1');
+  for (const theme of [':root {', ':root[data-theme="dark"] {']) {
+    const token = tokens(theme), value = name => rgb(token(/^var\(--([a-z-]+)\)$/u.exec(name)[1]));
+    for (const ground of ['paper', 'surface']) {
+      const share = contrast(value(color), over(value(background), rgb(token(ground))));
+      assert.ok(share >= 4.5, `${theme} ${ground}: ${share.toFixed(2)}`);
+    }
+  }
+});
+
 test('결과 카드의 파일 줄에서 바뀐 줄 수는 긴 경로 옆에서도 꺾이지 않는다', () => {
   const { flex, 'white-space': wrap } = style(story, '.run-card .diff-stat');
   assert.deepEqual([flex, wrap], ['none', 'nowrap']);

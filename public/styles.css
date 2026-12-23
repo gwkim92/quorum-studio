@@ -5394,8 +5394,7 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-actions:empty { display: none; }
 .run-card-ask { flex: 1 1 100%; color: var(--ink); }
 /* 일하는 동안 잠근 버튼입니다. 초점을 지키려고 끄지(disabled) 않으므로 모양만 같게 하고, 마우스를 올려도 바뀌지 않습니다. */
-:is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover) { opacity: .5; cursor: default; }
-:is(.run-card-actions, .checkpoint-actions, .mcp-permission-actions) button[aria-disabled="true"]:is(.quiet-button, .secondary):hover { background: var(--quiet-fill); color: var(--body); }
+:is(.run-card-actions, .checkpoint-actions, .file-picker, .mcp-permission-actions) button[aria-disabled="true"]:is(*, :hover) { border-color: var(--line); background: var(--quiet-fill); color: var(--muted); opacity: 1; cursor: default; }
 .run-card-error { margin: 0; }
 .run-card-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin-block: var(--space-1) var(--space-2); }
 .run-card-refused { margin-bottom: var(--space-1); color: var(--muted); }
