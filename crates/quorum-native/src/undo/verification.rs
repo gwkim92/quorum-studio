@@ -670,7 +670,7 @@ async fn plain_files(dir: &Path, skip_generated: bool) -> Read<Listing> {
     .map_err(|e| unreadable("", e))?
 }
 
-// Common places for generated files, which a project without Git cannot name.
+// Folders that tools fill all the time. A project without Git cannot name them.
 const GENERATED: &[&str] = &[
     "node_modules",
     "target",
@@ -679,10 +679,40 @@ const GENERATED: &[&str] = &[
     "tmp",
     "coverage",
     "__pycache__",
-    ".venv",
-    ".next",
     ".cache",
+    ".dart_tool",
+    ".godot",
+    ".gradle",
+    ".mypy_cache",
+    ".next",
+    ".nuxt",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".svelte-kit",
+    ".tox",
+    ".turbo",
+    ".venv",
 ];
+// An ordinary name is one of them only beside an entry that its tool needs.
+const GENERATED_BESIDE: &[(&str, &[&str])] = &[
+    (
+        "ProjectSettings",
+        &["Library", "Logs", "Temp", "UserSettings", "obj"],
+    ),
+    (
+        ".uproject",
+        &["Binaries", "DerivedDataCache", "Intermediate", "Saved"],
+    ),
+    (".csproj", &["bin", "obj"]),
+];
+
+fn generated(name: &str, beside: &[String]) -> bool {
+    GENERATED.contains(&name)
+        || GENERATED_BESIDE.iter().any(|(needed, folders)| {
+            folders.contains(&name) && beside.iter().any(|entry| entry.ends_with(needed))
+        })
+}
 
 fn walk(
     mut dir: Dir,
@@ -711,14 +741,14 @@ fn walk(
         *remaining = remaining.checked_sub(1).ok_or_else(|| fail(TOO_LARGE))?;
         names.push(name.to_owned());
     }
-    for name in names {
+    for name in &names {
         let Ok(stat) = fstatat(&dir, name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW) else {
             continue;
         };
         let path = format!("{prefix}{name}");
         if SFlag::from_bits_truncate(stat.st_mode) != SFlag::S_IFDIR {
             listing.open.insert(path);
-        } else if skip_generated && GENERATED.contains(&name.as_str()) {
+        } else if skip_generated && generated(name, &names) {
             listing.left_out.push(path);
         } else {
             match Dir::openat(&dir, name.as_str(), directory_flags(), Mode::empty()) {
@@ -993,6 +1023,32 @@ mod tests {
         assert_eq!(hidden.revision(), state(&root).await.revision());
         fs::write(root.join(".env"), "changed").unwrap();
         assert_eq!(state(&root).await.changed_since(&hidden), [".env"]);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_name_is_generated_only_beside_what_its_tool_needs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let write = |path: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        };
+        for path in ["game/ProjectSettings/x.asset", "app/shop.csproj"] {
+            write(path);
+        }
+        let quiet = state(&root).await;
+        for path in ["game/Library/db", "game/Temp/lock", "app/obj/shop.dll"] {
+            write(path);
+        }
+        assert_eq!(state(&root).await.changed_since(&quiet), [] as [&str; 0]);
+        for path in ["Library/book.php", "app/Library/book.cs"] {
+            write(path);
+        }
+        assert_eq!(
+            state(&root).await.changed_since(&quiet),
+            ["Library/book.php", "app/Library/book.cs"]
+        );
     }
 
     #[tokio::test]
