@@ -357,6 +357,21 @@ impl Projects {
         let s = entry.app.lock().map_err(|_| "STATE")?;
         Ok(s.folder_mark())
     }
+
+    /// The project whose missing folder turned up here under another name.
+    #[cfg(target_os = "macos")]
+    pub(super) fn turned_up(&self, root: &Path) -> Result<Option<String>> {
+        let Some(mark) = folder::identity(root) else {
+            return Ok(None);
+        };
+        for entry in self.entries()? {
+            let known = entry.app.lock().map_err(|_| "STATE")?.folder_mark();
+            if known.as_ref() == Some(&mark) && folder::check(&entry.root).is_err() {
+                return Ok(Some(entry.id.clone()));
+            }
+        }
+        Ok(None)
+    }
 }
 
 async fn reconnect(dir: &Path, root: &Path) {
@@ -379,6 +394,18 @@ pub(super) async fn point_to(
     } else {
         Some(consent.await?)
     };
+    follow(projects, dir, id, root, edits).await
+}
+
+/// The conversations go with their folder. Its permission stays as it is
+/// unless a new one is given.
+pub(super) async fn follow(
+    projects: &Projects,
+    dir: &Path,
+    id: &str,
+    root: &Path,
+    edits: Option<bool>,
+) -> Result<()> {
     studio::blocking(|| projects.relocate(dir, id, root, edits))?;
     reconnect(dir, root).await;
     Ok(())

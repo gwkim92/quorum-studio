@@ -267,6 +267,10 @@ impl Projects {
                 json!({"workspace":root})
             });
         }
+        if let Some(id) = self.turned_up(&root)? {
+            registry::follow(self, dir, &id, &root, None).await?;
+            return Ok(json!({"workspace":root}));
+        }
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME")?);
         let data = dir.join("projects").join(folder_key(&root));
         if home.starts_with(&root)

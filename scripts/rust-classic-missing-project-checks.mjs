@@ -142,6 +142,33 @@ test('a renamed folder takes its conversations and permissions to the new place'
   check(['far', 'near', 'new']);
 });
 
+test('choosing a renamed folder again brings its project back instead of a second one', {
+  skip: !mac && 'folders are chosen on macOS only',
+}, async t => {
+  const f = await used(t);
+  const copy = join(f.home, 'copy');
+  cpSync(f.healthy, copy, {recursive: true});
+  const host = await f.start();
+  const choose = (workspace, status) => host.classic('projects/choose', {
+    body: {action: 'register', workspace}, status,
+  });
+  renameSync(f.healthy, f.moved);
+  // A copy is another folder and needs the consent of the owner.
+  assert.equal((await choose(copy, 403)).code, 'PROJECT_CONSENT');
+  // A second path to a folder that is still in its place moves nothing.
+  const twin = '/System/Volumes/Data' + f.other;
+  if (existsSync(twin)) assert.equal((await choose(twin, 403)).code, 'PROJECT_CONSENT');
+  assert.equal((await choose(f.moved, 200)).workspace, f.moved);
+  const {projects} = await host.classic('projects/list');
+  assert.deepEqual(projects.map(project => [project.path, project.status, project.edits]).sort(), [
+    [f.moved, 'ready', true], [f.other, 'ready', false],
+  ].sort());
+  const room = await host.classic('rooms/' + f.near.id);
+  assert.deepEqual([room.name, room.workspace], ['near', f.moved]);
+  assert.deepEqual(names(await host.classic('rooms')), ['far', 'near']);
+  assert.deepEqual(json(f.config).projects[0], {root: f.moved, edits: true});
+});
+
 test('an interrupted relocation is finished at the next start', async t => {
   for (const carried of [false, true]) {
     const f = await used(t);

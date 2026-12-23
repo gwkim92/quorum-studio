@@ -2324,10 +2324,7 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "project",
             "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
         ),
-        "PROJECT_FOLDER" => (
-            "project",
-            "프로젝트 폴더를 찾을 수 없습니다. 설정의 프로젝트 목록에서 새 위치를 지정한 뒤 다시 시도하세요.",
-        ),
+        "PROJECT_FOLDER" => ("project", crate::refusal::text(error).unwrap_or_default().1),
         "PROJECT_ACCESS" => (
             "permission",
             "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
