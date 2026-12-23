@@ -273,10 +273,12 @@ fn describe(files: &[File], decided: &[Value]) -> Value {
 
 impl File {
     fn describe(&self) -> Value {
-        json!({"path":self.name,"commands":self.commands(),
+        let mut shown = json!({"path":self.name,"commands":self.commands(),
             "allows":self.settings["permissions"]["allow"].as_array().cloned().unwrap_or_default(),
             "others":self.others(),"starts":self.starts.keys().collect::<Vec<_>>(),
-            "text":self.text()})
+            "text":self.text()});
+        spell_out(&mut shown);
+        shown
     }
 
     /// The commands that Claude would start by itself.
@@ -292,7 +294,7 @@ impl File {
             *key != "permissions"
                 && !HARMLESS.contains(key)
                 && !empty(value)
-                && commands_of(key, value).is_empty()
+                && (commands_of(key, value).is_empty() || !only_commands(key, value))
         });
         let permissions = self.settings["permissions"]
             .as_object()
@@ -337,6 +339,31 @@ fn commands_of<'a>(key: &str, value: &'a Value) -> Vec<&'a str> {
     }
 }
 
+/// Whether the list of commands says everything about an entry. A hook may
+/// also call an address or a model.
+fn only_commands(key: &str, value: &Value) -> bool {
+    match value {
+        Value::String(_) => runs_as_command(key),
+        Value::Object(events) if key == "hooks" => events.values().all(plain_command),
+        _ => plain_command(value),
+    }
+}
+
+fn plain_command(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(plain_command),
+        Value::Object(fields) => fields.iter().all(|(name, value)| match name.as_str() {
+            "type" => value == "command",
+            "command" | "matcher" | "statusMessage" => value.is_string(),
+            "async" | "once" => value.is_boolean(),
+            "padding" | "timeout" => value.is_number(),
+            "hooks" => plain_command(value),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 fn runs_as_command(key: &str) -> bool {
     ["Helper", "Refresh", "Export"]
         .iter()
@@ -352,6 +379,15 @@ fn collect_commands<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
                 .values()
                 .for_each(|item| collect_commands(item, found));
         }
+        _ => (),
+    }
+}
+
+fn spell_out(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = spelled_out(text),
+        Value::Array(items) => items.iter_mut().for_each(spell_out),
+        Value::Object(entries) => entries.values_mut().for_each(spell_out),
         _ => (),
     }
 }
@@ -593,5 +629,52 @@ mod tests {
         assert_eq!(file["others"], json!(["env", "defaultMode"]));
         let text = file["text"].as_str().unwrap();
         assert!(!text.contains("abc") && text.contains("\"A\": \"1\""));
+    }
+
+    #[test]
+    fn the_card_names_an_entry_that_holds_more_than_commands() {
+        let project = Project::new();
+        for (more, others) in [
+            (
+                json!({"type":"command","command":"echo b","timeout":5}),
+                json!([]),
+            ),
+            (
+                json!({"type":"http","url":"https://example.test"}),
+                json!(["hooks"]),
+            ),
+            (json!({"type":"prompt","prompt":"b"}), json!(["hooks"])),
+            (
+                json!({"type":"command","command":"echo b","args":["c"]}),
+                json!(["hooks"]),
+            ),
+        ] {
+            let first = json!({"type":"command","command":"echo a"});
+            project.write(
+                SHARED,
+                json!({"hooks":{"Stop":[{"matcher":"Edit","hooks":[first, more]}]}}),
+            );
+            let file = &project.card()["files"][0];
+            assert_eq!(file["commands"][0], "echo a");
+            assert_eq!(file["others"], others, "{more}");
+        }
+    }
+
+    #[test]
+    fn the_card_spells_out_characters_that_nobody_can_see() {
+        let project = Project::new();
+        let mut settings = hook("node a\u{200b}.mjs\nnode \u{202e}b.mjs");
+        settings["permissions"]["allow"] = json!(["Bash(npm\u{2060} test)"]);
+        settings["정리\u{3164}"] = json!(1);
+        project.write(SHARED, &settings);
+        let file = &project.card()["files"][0];
+        assert_eq!(
+            file["commands"][0],
+            "node a\\u{200b}.mjs\nnode \\u{202e}b.mjs"
+        );
+        assert_eq!(file["allows"][0], "Bash(npm\\u{2060} test)");
+        assert_eq!(file["others"][0], "정리\\u{3164}");
+        let hidden = ['\u{200b}', '\u{202e}', '\u{2060}', '\u{3164}'];
+        assert!(!file["text"].as_str().unwrap().contains(hidden));
     }
 }

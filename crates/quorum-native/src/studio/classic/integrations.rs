@@ -37,6 +37,32 @@ pub(super) fn approved_mcp(c: &Call<'_>) -> Result<Option<String>> {
     project::selection(c)
 }
 
+/// Characters without a picture and those that change the order of others.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Text that somebody decides about. What nobody could see in it stands there
+/// as a code.
+fn spelled_out(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if unseen(c) && !matches!(c, '\n' | '\t') {
+            shown.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
 fn room_owner(c: &Call<'_>, room: &str) -> Result<std::sync::Arc<crate::projects::Project>> {
     let mut found = None;
     for entry in c.projects.entries()? {

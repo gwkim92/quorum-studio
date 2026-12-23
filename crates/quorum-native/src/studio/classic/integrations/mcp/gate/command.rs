@@ -1,5 +1,6 @@
 //! What a command would touch, as far as its text tells. Only a command that
 //! is plainly one program inside the working folder can be remembered.
+use crate::studio::classic::integrations::spelled_out;
 use crate::terminal::{
     denied_agent_command, leaves_folder, only_names_secrets, single_command, stays_inside,
 };
@@ -178,8 +179,8 @@ impl Extra {
     /// push that line out of sight.
     pub(super) fn above(&self, command: &str) -> String {
         let network = self.network.then(|| "네트워크 사용".to_owned());
-        let read = self.read.iter().map(|path| format!("{path} 읽기"));
-        let write = self.write.iter().map(|path| format!("{path} 쓰기"));
+        let read = self.read.iter().map(|path| spelled_out(path) + " 읽기");
+        let write = self.write.iter().map(|path| spelled_out(path) + " 쓰기");
         let access: Vec<_> = network.into_iter().chain(read).chain(write).collect();
         if access.is_empty() {
             return command.to_owned();
@@ -249,7 +250,7 @@ impl Once {
             Self::Outside => "outside",
             Self::UnknownFolder => "cwd-unknown",
             Self::OtherFolder(path) => {
-                card["runDir"] = json!(path);
+                card["runDir"] = json!(spelled_out(&path.to_string_lossy()));
                 "cwd-other"
             }
         };
@@ -324,6 +325,20 @@ mod tests {
         ] {
             assert_eq!(Extra::parse(&raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn a_card_spells_out_what_nobody_can_see_in_a_path() {
+        let path = "/a/\u{202e}b\u{200b}";
+        let extra = Extra::parse(&json!({"fileSystem":{"write":[path]}})).unwrap();
+        assert_eq!(
+            extra.above("ls"),
+            "이 명령에만 허용: /a/\\u{202e}b\\u{200b} 쓰기\nls"
+        );
+        assert_eq!(extra.store()["fileSystem"]["write"][0], path);
+        let mut card = json!({});
+        Once::OtherFolder(path.into()).describe(&mut card);
+        assert_eq!(card["runDir"], "/a/\\u{202e}b\\u{200b}");
     }
 
     #[test]
