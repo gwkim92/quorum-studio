@@ -53,6 +53,60 @@ test('중단은 나타난 뒤 0.6초 동안 누르지 않은 것으로 본다', 
   assert.equal(stopAccepts(1000, 1600), true);
 });
 
+test('보내기를 겨냥한 두 번째 누름은 막 나타난 중단을 누르지 않고, 다시 그려도 기다린 시간은 이어진다', t => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  doc.body.append(...['draft', 'send', 'stop'].map(id => doc.element('button', { id, value: '', hidden: id === 'stop' })));
+  let now = 5000, stopped = 0;
+  const scope = {
+    $: doc.getElementById, document: doc, room: { id: 'a' }, performance: { now: () => now }, stopShownAt: 0, stopAccepts, sendControls,
+    sending: false, savingComputerUse: false, awaitingRun: () => false, running: () => Boolean(scope.room.run), focusDraft() {}, stopMessage: () => { stopped += 1; },
+  };
+  const draw = runPart(part('function renderSendControls(', '\n}\n'), scope);
+  runPart(part("$('stop').onclick =", '};\n'), scope);
+  const stop = doc.getElementById('stop');
+  draw();
+  assert.equal(stop.hidden, true);
+  for (const start of [5000, 9000]) {
+    now = start;
+    scope.room.run = { status: 'running' };
+    draw();
+    assert.equal(stop.hidden, false);
+    now += 300;
+    draw();
+    stop.onclick();
+    now += 299;
+    stop.onclick();
+    assert.equal(stopped, 0, '나타난 뒤 0.6초가 안 됐다');
+    now += 1;
+    stop.onclick();
+    assert.equal(stopped, 1);
+    stopped = 0;
+    scope.room.run = undefined;
+    draw();
+  }
+});
+
+test('보내기를 잇달아 눌러도 요청은 하나만 나간다', async () => {
+  const sent = [], fields = { draft: { value: '할인을 상품 금액에만 적용해 주세요' } };
+  const answer = Promise.withResolvers();
+  const scope = {
+    room: { id: 'a' }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => [], clearCitations() {} },
+    $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => Boolean(scope.acceptedRun), composerRequest, roomCommands: () => [],
+    composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
+    draftScope: id => id, savedDraft: () => '', keepDraft() {}, nativeBrowserRequest: () => false, api: async (path, message) => { if (message) { sent.push([path, message.text]); return answer.promise; } return null; },
+  };
+  const sendMessage = runPart(part('async function sendMessage(', '\n}\n'), scope);
+  const send = () => sendMessage({ textarea: fields.draft, mode: 'auto' });
+  const first = send(), second = send();
+  await second;
+  answer.resolve({ runId: 'r1' });
+  await first;
+  await send();
+  assert.deepEqual(sent, [['/api/rooms/a/message', '할인을 상품 금액에만 적용해 주세요']], '답을 기다리는 동안에도, 받은 실행이 화면에 나타나기 전에도 다시 보내지 않는다');
+});
+
 test('추가 지시는 붙여 둔 인용을 함께 보내고, 서버가 받지 않는 길이는 보내기 전에 알린다', () => {
   assert.deepEqual(runNote('  배송비는 빼 주세요 '), { text: '배송비는 빼 주세요' });
   assert.match(runNote('이 부분이요', [{ text: '총액 계산', source: '클로' }]).text, /\[인용 · 클로\]\n> 총액 계산\n\n이 부분이요/);

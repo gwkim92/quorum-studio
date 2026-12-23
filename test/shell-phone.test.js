@@ -36,12 +36,12 @@ test('입력칸은 40px 이상이고 글자가 16px이라 초점이 가도 화�
   assert.match(rules.find(rule => rule.selector.startsWith('input:where(:not(') && rule.selector.endsWith('select, textarea')).body, /min-height: var\(--touch-h-sub\)/);
   const large = ':root :is(input, select, textarea)';
   assert.match(bodyOf(large), /font-size: 16px/);
-  // 클래스나 아이디로 글자를 더 작게 정한 입력칸도 이 규칙이 이겨야 합니다.
+  // 클래스나 아이디로 글자를 더 작게 정한 입력칸도 이 규칙이 이겨야 합니다. 파일을 고르는 단추에는 글자를 치지 않습니다.
   const fields = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*>/g)].filter(match => !/type="(?:checkbox|radio|file|range|hidden)"/.test(match[0]))
     .flatMap(([tag]) => [/\sid="([^"]+)"/.exec(tag)?.[1], ...(/\sclass="([^"]+)"/.exec(tag)?.[1] || '').split(' ')].filter(Boolean));
   const names = new RegExp('(?:^|[\\s>(])(?:input|select|textarea)\\b[^\\s]*$|[#.](?:' + [...fields, 'member-model-select', 'member-effort-select', 'member-model-input'].join('|') + ')$');
   const small = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule => /font(?:-size)?: (?:[^;]*\s)?(?:var\(--(?:font-(?:xs|sm|md)|text-min)\)|1[0-5](?:\.\d+)?px)/.test(rule[2]))
-    .flatMap(rule => rule[1].split(/,(?![^(]*\))/).map(item => item.trim())).filter(item => names.test(item) && !/^(?:input:where|select$|textarea$)/.test(item));
+    .flatMap(rule => rule[1].split(/,(?![^(]*\))/).map(item => item.trim())).filter(item => names.test(item) && !/^(?:input:where|select$|textarea$)|::file-selector-button$/.test(item));
   assert.ok(small.length > 3, '작게 정한 칸을 찾아야 확인이 됩니다');
   assert.deepEqual(small.filter(item => !beats(weight(large), weight(item)) && !bodyOf(item).includes('font-size: 16px')), []);
 });
