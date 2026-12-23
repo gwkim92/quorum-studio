@@ -306,18 +306,19 @@ export function createProjectListController({ $, node, button, openModal, toggle
     if (project.actions.includes('relocate')) {
       if (project.movedTo) {
         ways.append(node('p', 'field-hint storage-item-note', '옮긴 폴더를 찾았습니다. ' + project.movedTo),
-          act('이 폴더로 연결', '프로젝트를 찾은 폴더로 연결', () => relocate(project, name, project.movedTo)));
+          act('이 폴더로 연결', '프로젝트를 찾은 폴더로 연결', () => relocate(project, project.movedTo)));
       }
-      if (canChoose) ways.append(act('다른 폴더 선택…', '프로젝트의 폴더 선택', () => relocate(project, name)));
+      if (canChoose) ways.append(act('다른 폴더 선택…', '프로젝트의 폴더 선택', () => relocate(project)));
     }
     if (project.actions.includes('reopen')) ways.append(act('다시 열기', '프로젝트 다시 열기', () => change(() => api('/api/projects/reopen', { id: project.id }), '프로젝트를 여는 중입니다…', '프로젝트를 다시 확인했습니다.')));
     if (ways.childNodes.length) item.append(ways);
     return item;
   }
 
-  function relocate(project, name, workspace) {
+  // 폴더가 바뀌면 이름도 바뀔 수 있어 문장에는 이름을 적지 않습니다.
+  function relocate(project, workspace) {
     return change(() => api('/api/projects/relocate', { id: project.id, ...(workspace ? { workspace } : {}) }),
-      workspace ? '폴더를 연결하는 중입니다…' : 'Mac의 폴더 선택 창에서 폴더를 고르세요.', `‘${name}’ 프로젝트를 다시 연결했습니다.`);
+      workspace ? '폴더를 연결하는 중입니다…' : 'Mac의 폴더 선택 창에서 폴더를 고르세요.', '프로젝트를 다시 연결했습니다.');
   }
 
   function remove(project, name) {

@@ -185,7 +185,7 @@ const moved = { id: 'p2', name: 'api', path: '/work/api', edits: false, rooms: 3
 const own = { id: 'p3', name: 'general', path: '/data/general', edits: false, rooms: 2, actions: [], status: 'ready' };
 
 test('프로젝트 묶음은 폴더를 찾지 못한 까닭과 할 일을 보이고, 앱이 만든 폴더는 빼며, 찾은 폴더로 다시 잇는다', async t => {
-  const answers = { '/api/projects/list': { projects: [shop, moved, own] }, '/api/projects/relocate': { projects: [shop, { ...moved, path: '/work/api-2', status: 'ready', actions: ['remove'] }] } };
+  const answers = { '/api/projects/list': { projects: [shop, moved, own] }, '/api/projects/relocate': { projects: [shop, { ...moved, name: 'api-2', path: '/work/api-2', status: 'ready', actions: ['remove'] }] } };
   const { $, tools, calls, press, text } = settings(t, answers);
   const ui = createProjectListController(tools);
   assert.equal($('open-projects').hidden, true, '목록을 받기 전에는 보이지 않는다');
@@ -202,7 +202,8 @@ test('프로젝트 묶음은 폴더를 찾지 못한 까닭과 할 일을 보이
   await tick();
   assert.deepEqual(calls.at(-2), ['/api/projects/relocate', { id: 'p2', workspace: '/work/api-2' }]);
   assert.equal(calls.at(-1)[0], 'projects', '세션 목록도 다시 맞춘다');
-  assert.equal(text('projects-status'), '‘api’ 프로젝트를 다시 연결했습니다.');
+  assert.equal(text('projects-status'), '프로젝트를 다시 연결했습니다.', '폴더와 함께 바뀐 이름을 옛 이름으로 부르지 않는다');
+  assert.match($('projects-list').textContent, /api-2/u);
   assert.equal($('projects-sidebar-badge').hidden, true);
   assert.equal($('refresh-projects').disabled, false);
 });
