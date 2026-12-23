@@ -64,6 +64,12 @@ test('자리가 모자라면 세션 이름보다 브랜치 이름이 먼저 줄�
   const shrink = selector => Number(new RegExp(`\\n${selector.replace(/[.\s]/gu, x => (x === '.' ? '\\.' : '\\s'))} \\{[^}]*?flex: 0 (\\d+) auto;`, 'u').exec(css)?.[1]);
   assert.ok(shrink('.workspace-title h1') >= 1);
   assert.ok(shrink('button.git-branch-pill') >= 100 * shrink('.workspace-title h1'));
+  // 브랜치 단추 안에서는 이름 칸만 0까지 줄고, 아이콘과 바뀐 파일 수는 제 폭을 지킨다.
+  const pill = /\nbutton\.git-branch-pill \{([^}]*)\}/u.exec(css)[1];
+  assert.match(pill, /display: inline-grid;/u);
+  assert.match(pill, /grid-auto-flow: column;/u);
+  assert.match(pill, /grid-template-columns: auto minmax\(0, auto\);/u);
+  assert.match(pill, /min-width: min-content;/u);
 });
 
 test('푸시할 수 없으면 까닭과 할 일을 말하고, 할 수 있으면 아무 말도 하지 않는다', () => {

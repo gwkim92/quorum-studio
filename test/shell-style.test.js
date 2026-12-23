@@ -44,6 +44,12 @@ test('한국어는 낱말 가운데에서 줄을 바꾸지 않고, 긴 경로는
   assert.match(bodyOf('.studio-tabs'), /grid-auto-columns: max-content;/, '탭 이름은 줄이지 않고 줄 전체를 옆으로 민다');
 });
 
+test('점과 번호를 지운 목록은 브라우저가 주는 왼쪽 여백도 지운다', () => {
+  const lists = rules.filter(({ body }) => /list-style: none/.test(body) && /margin: 0/.test(body));
+  assert.ok(lists.some(rule => rule.selector === '.diff-rail-list'));
+  assert.deepEqual(lists.filter(({ body }) => !/padding/.test(body)).map(rule => rule.selector), []);
+});
+
 test('알림과 경고는 왼쪽 색 막대로 꾸미지 않는다', () => {
   const striped = rules.filter(({ body }) => /border-(?:left|inline-start)(?:-width)?: [23]px/.test(body)).map(rule => rule.selector)
     .filter(selector => /account|local-auth|project-mcp|quorum|record|remote|mail|settings|storage|terminal|palette|room-row|session/.test(selector));

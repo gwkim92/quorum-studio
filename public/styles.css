@@ -569,10 +569,12 @@ body.sidebar-collapsed .icon-button.sidebar-open-btn { display: inline-flex; ali
 /* 브랜치: 자리가 모자라면 이름이 줄고 아이콘과 바뀐 파일 수는 남습니다. */
 button.git-branch-pill {
   flex: 0 100 auto;
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: auto minmax(0, auto);
   align-items: center;
   gap: 4px;
-  min-width: 26px;
+  min-width: min-content;
   max-width: 160px;
   height: 24px;
   padding: 0 6px;
@@ -586,8 +588,8 @@ button.git-branch-pill {
 }
 button.git-branch-pill:hover { background: var(--surface-hover); color: var(--ink); }
 .git-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-branch-pill svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
-.git-dirty-badge { flex: none; font-size: var(--text-min); font-variant-numeric: tabular-nums; }
+.git-branch-pill svg { width: 12px; height: 12px; color: var(--muted); }
+.git-dirty-badge { font-size: var(--text-min); font-variant-numeric: tabular-nums; }
 .workspace-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .workspace-actions .icon-button, .workspace-head > .sidebar-open-btn { position: relative; width: var(--control-h); height: var(--control-h); }
 /* 터미널에서 명령이 도는 동안에는 더 보기 단추와 그 안의 터미널 줄에 점을 둡니다. */
@@ -3841,6 +3843,7 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   position: relative;
   list-style: none;
   margin: 0;
+  padding: 0;
   max-height: 100%;
   display: flex;
   flex-direction: column;
