@@ -206,6 +206,7 @@ fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
         ".secret",
         ".tfstate",
         ".tfstate.backup",
+        ".tfplan",
     ];
     const LOGINS: &[&str] = &[
         "auth.json",
@@ -242,7 +243,7 @@ fn secret(folders: &[&str], name: &str, tracked: bool) -> bool {
         || folders.last() == Some(&".docker") && name == "config.json"
         // These often hold plain settings. Once they are in the history,
         // hiding them protects nothing.
-        || !tracked && (name == ".npmrc" || name.ends_with(".tfvars"))
+        || !tracked && (name == ".npmrc" || terraform_values(name))
 }
 
 fn environment(name: &str) -> bool {
@@ -252,12 +253,27 @@ fn environment(name: &str) -> bool {
         (_, Some(stem)) => stem,
         _ => return false,
     };
-    let last = tail.rsplit(['.', '-', '_']).next().unwrap_or_default();
-    !CODE.contains(&last)
-        && !matches!(
-            last,
-            "example" | "sample" | "template" | "dist" | "defaults" | "schema"
-        )
+    let last = last_word(tail);
+    !CODE.contains(&last) && !template(last)
+}
+
+fn terraform_values(name: &str) -> bool {
+    name.strip_suffix(".json")
+        .unwrap_or(name)
+        .strip_suffix(".tfvars")
+        .is_some_and(|stem| !template(last_word(stem)))
+}
+
+fn last_word(name: &str) -> &str {
+    name.rsplit(['.', '-', '_']).next().unwrap_or_default()
+}
+
+/// It names the settings of a file and holds none of their values.
+fn template(word: &str) -> bool {
+    matches!(
+        word,
+        "example" | "sample" | "template" | "dist" | "defaults" | "schema"
+    )
 }
 
 fn private_key(name: &str, stem: &str) -> bool {
@@ -423,6 +439,7 @@ mod tests {
             ".aws/config",
             ".docker/config.json",
             "infra/terraform.tfstate",
+            "infra/release.tfplan",
         ] {
             assert_eq!(reason(path, true), Some(Reason::Secret), "{path}");
             assert!(!readable(path, false), "{path}");
@@ -433,6 +450,8 @@ mod tests {
             ".prettierrc",
             ".env.example",
             "example.env",
+            "infra/example.tfvars",
+            "infra/terraform.tfvars.example",
             ".env.d.ts",
             "id_rsa.pub",
             "src/id_rsa_test.rs",
@@ -467,8 +486,10 @@ mod tests {
         assert_eq!(reason("vendor/lib/", false), Some(Reason::Repository));
         assert_eq!(reason("node_modules/lib/", false), Some(Reason::Packages));
         assert_eq!(reason("../lib/", false), Some(Reason::Foreign));
-        assert_eq!(reason(".npmrc", false), Some(Reason::Secret));
-        assert_eq!(reason(".npmrc", true), None);
+        for path in [".npmrc", "infra/dev.tfvars", "infra/dev.auto.tfvars.json"] {
+            assert_eq!(reason(path, false), Some(Reason::Secret), "{path}");
+            assert_eq!(reason(path, true), None, "{path}");
+        }
     }
 
     #[test]
