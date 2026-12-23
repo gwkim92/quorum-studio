@@ -14,7 +14,7 @@ fn wanted(n: &Value) -> bool {
 /// Automatic work is never let in while the room is shared.
 pub(super) fn permitted(s: &Studio, room: &Value, n: &Value) -> bool {
     s.edits
-        && room["workspace"].as_str() == s.project.to_str()
+        && (n["classic"] != true || room["workspace"].as_str() == s.project.to_str())
         && (n["requestedMode"] != "auto" || !s.remote_room(room))
 }
 
@@ -36,5 +36,29 @@ pub(crate) fn editors(s: &Studio, room: &Value) -> Vec<String> {
         enabled(room)
     } else {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lab::Lab;
+    use super::*;
+
+    #[test]
+    fn a_room_edits_only_in_the_project_it_belongs_to() {
+        let lab = Lab::new();
+        assert!(lab.may_edit());
+        for other in [json!("/another"), json!(""), Value::Null] {
+            lab.edit(|room, _| room["workspace"] = other.clone());
+            assert!(!lab.may_edit(), "{other}");
+        }
+        // A run of the coordinator alone always works in the project itself.
+        lab.edit(|room, _| {
+            room["nativeRun"]["classic"] = Value::Null;
+            room["nativeRun"]["automatic"] = json!(true);
+        });
+        assert!(lab.may_edit());
+        lab.permit_edits(false);
+        assert!(!lab.may_edit());
     }
 }
