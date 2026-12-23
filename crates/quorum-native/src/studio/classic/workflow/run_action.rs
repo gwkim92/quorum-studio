@@ -189,10 +189,11 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
         "login" | "environment" => return true,
         _ => {}
     }
+    // After a failed save the click tries to save again first.
     let busy = room["id"]
         .as_str()
         .is_some_and(|id| s.active.contains_key(id));
-    if busy || s.fault {
+    if busy {
         return false;
     }
     match id {
@@ -348,6 +349,17 @@ pub(super) fn notice(action: &str) -> &'static str {
         "accept" => "확인하지 못한 항목을 남기고 작업 결과를 프로젝트에 반영합니다.",
         _ => "이전 결과를 유지하고 남은 작업을 이어서 진행합니다.",
     }
+}
+
+/// What a click needs before the store is locked for it. Nothing may start or
+/// be merged that could not be saved.
+pub(super) async fn ready(c: &Call<'_>) -> Result<Option<accept::Confirmed>> {
+    if c.action != "run-action" {
+        return Ok(None);
+    }
+    let shared = &c.entry.app;
+    shared.lock().map_err(|_| "STATE")?.retry_persistence()?;
+    accept::confirm(c).await
 }
 
 /// A button on the latest or the open run. The name of the action counts

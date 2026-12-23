@@ -411,7 +411,7 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
 // Whatever takes time is read before the store is locked for the change.
 async fn admit(c: &Call<'_>) -> Result<Value> {
     let command = command_for_request(c).await?;
-    let confirmed = accept::confirm(c).await?;
+    let confirmed = run_action::ready(c).await?;
     change(c, command.as_ref(), confirmed)
 }
 

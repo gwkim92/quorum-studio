@@ -19,7 +19,7 @@ pub(super) struct Confirmed {
 /// Look at the files before the store is locked, because it can take a while.
 /// If they are not the ones on the card, the card is made anew instead.
 pub(super) async fn confirm(c: &Call<'_>) -> Result<Option<Confirmed>> {
-    if c.action != "run-action" || c.body["action"] != "accept" {
+    if c.body["action"] != "accept" {
         return Ok(None);
     }
     let shared = &c.entry.app;

@@ -300,13 +300,11 @@ fn save_room(
 }
 
 fn controlled(c: &Call<'_>) -> Result<tokio::sync::OwnedSemaphorePermit> {
-    let s = c.entry.app.lock().map_err(|_| "STATE")?;
+    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
     if !s.edits {
         return Err("EDIT_DISABLED");
     }
-    if s.fault {
-        return Err("SAVE_FAILED");
-    }
+    s.retry_persistence()?;
     if !s.active.is_empty() || c.entry.terminal.running() {
         return Err("BUSY");
     }
@@ -520,7 +518,15 @@ mod tests {
         entry.app.lock().unwrap().edits = true;
         c.body = &Value::Null;
         assert_eq!(route(&c).await, Some(Err("CONFIRM_REQUIRED")));
+        // An earlier save failed. Undo and commit try to save again.
+        {
+            let mut s = entry.app.lock().unwrap();
+            let data = s.data.clone();
+            s.commit(data).unwrap();
+            s.fault = true;
+        }
         let permit = controlled(&c).unwrap();
+        assert!(!entry.app.lock().unwrap().fault);
         assert_eq!(route(&c).await, Some(Err("BUSY")));
         drop(permit);
         assert!(!entry.terminal.running());

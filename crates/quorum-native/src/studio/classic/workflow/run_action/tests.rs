@@ -272,6 +272,32 @@ async fn another_agent_takes_over_the_steps_that_are_left() {
 }
 
 #[tokio::test]
+async fn a_failed_save_takes_no_button_away() {
+    let lab = Lab::new();
+    let before = lab.actions();
+    lab.with(|s| {
+        let data = s.data.clone();
+        s.commit(data).unwrap();
+        s.fault = true;
+    });
+    assert_eq!(lab.actions(), before);
+    // Nothing starts and nothing is accepted as long as it cannot be saved.
+    let file = lab.look(|s| s.file.clone());
+    let held = file.with_extension("held");
+    std::fs::rename(&file, &held).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let room = lab.room();
+    for id in ["allow_tests_retry", "accept"] {
+        assert_eq!(lab.act(action(id)), Err("SAVE_FAILED"));
+    }
+    assert_eq!(lab.room(), room);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(held, &file).unwrap();
+    lab.act(action("allow_tests_retry")).unwrap();
+    assert!(!lab.look(|s| s.fault));
+}
+
+#[tokio::test]
 async fn a_limit_counts_only_until_the_quota_may_be_back() {
     let lab = Lab::new();
     lab.edit(|room, _| {

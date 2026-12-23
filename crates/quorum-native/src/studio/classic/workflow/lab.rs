@@ -194,7 +194,7 @@ impl Lab {
     ) -> Result<Value> {
         let entries = self.projects.entries().unwrap();
         let call = self.call(&entries[0], action, &body);
-        let confirmed = elsewhere(|| accept::confirm(&call))?;
+        let confirmed = elsewhere(|| run_action::ready(&call))?;
         meanwhile();
         let result = change(&call, None, confirmed);
         let mut s = entries[0].app.lock().unwrap();
