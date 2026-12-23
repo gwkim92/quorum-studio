@@ -1,5 +1,6 @@
 use super::*;
 
+mod harm;
 mod ordinary;
 mod spellings;
 mod wrapped;
@@ -213,7 +214,7 @@ fn what_nobody_can_undo_is_refused_in_every_disguise() {
         ("rm -r --force $HOME/x", Rule::DeletesOutside),
         ("rm -rf ../other", Rule::DeletesOutside),
         ("rm -rf dist/../..", Rule::DeletesOutside),
-        ("ls | xargs rm -rf /tmp/x", Rule::DeletesOutside),
+        ("ls | xargs rm -rf /srv/x", Rule::DeletesOutside),
         ("find . -exec rm -rf / \\;", Rule::DeletesOutside),
         ("if true; then rm -rf /; fi", Rule::DeletesOutside),
         ("echo `rm -rf /`", Rule::DeletesOutside),

@@ -8,24 +8,46 @@ use crate::source::{environment_file, secret};
 const LOGINS: &[&str] = &[
     ".aws",
     ".azure",
+    ".bash_history",
     ".cargo/credentials",
     ".cargo/credentials.toml",
+    ".claude.json",
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".config/gcloud",
     ".config/gh",
     ".config/git/credentials",
+    ".config/google-chrome",
     ".docker/config.json",
     ".gem/credentials",
     ".gemini/oauth_creds.json",
     ".git-credentials",
     ".gnupg",
     ".kube",
+    ".mozilla",
+    ".my.cnf",
+    ".mysql_history",
     ".netrc",
+    ".node_repl_history",
+    ".psql_history",
     ".pypirc",
+    ".python_history",
     ".ssh",
+    ".zsh_history",
+    "library/cookies",
     "library/keychains",
     "~/.npmrc",
+];
+/// Files of the system with the accounts of this computer.
+const ACCOUNTS: &[&str] = &["/etc/master.passwd", "/etc/shadow", "/etc/sudoers"];
+/// Browsers keep logins there. The blank in the name splits these paths into
+/// two words.
+const BROWSERS: &[&str] = &[
+    "application support/bravesoftware",
+    "application support/chromium",
+    "application support/firefox",
+    "application support/google",
+    "application support/microsoft edge",
 ];
 const PRIVATE_KEYS: &[&str] = &["id_dsa", "id_ecdsa", "id_ed25519", "id_rsa", "id_xmss"];
 const QUORUM: &[&str] = &[
@@ -80,6 +102,9 @@ fn named(text: &str) -> Option<Refusal> {
     if let Some(place) = inside.or_else(|| apart.then(|| &QUORUM[0])) {
         return Some(Rule::QuorumData.on(place));
     }
+    if let Some(place) = BROWSERS.iter().find(|place| lower.contains(*place)) {
+        return Some(Rule::Login.on(place));
+    }
     let words = text.split_whitespace().flat_map(alternatives);
     words.into_iter().find_map(|word| {
         let mut pieces = word.split(|c| BORDERS.contains(c));
@@ -108,14 +133,15 @@ fn closed(path: &str) -> Option<Rule> {
         let place: Vec<_> = place.split('/').collect();
         steps.windows(place.len()).any(|part| part == place)
     };
-    if key || process || LOGINS.iter().any(login) {
+    let accounts = path.strip_prefix("/private").unwrap_or(&path);
+    if key || process || ACCOUNTS.contains(&accounts) || LOGINS.iter().any(login) {
         return Some(Rule::Login);
     }
     environment_file(last).then_some(Rule::Secret)
 }
 
 /// The names in a path, after every `..` has gone back one folder.
-fn steps(path: &str) -> Vec<&str> {
+pub(super) fn steps(path: &str) -> Vec<&str> {
     let mut steps = Vec::new();
     for step in path.split('/') {
         match step {

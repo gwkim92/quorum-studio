@@ -82,19 +82,28 @@ pub(super) fn is_built(text: &str) -> bool {
     })
 }
 
-/// The program whose path `which x` or `command -v x` prints.
-pub(super) fn finds(text: &str) -> Option<String> {
+/// What a command prints, if its words tell it.
+pub(super) fn known(text: &str) -> Option<String> {
     let all = words_of_all(text);
     let [words] = all.as_slice() else {
         return None;
     };
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let program = match words.as_slice() {
-        ["which", program] | ["command", "-v", program] => program,
-        _ => return None,
-    };
-    let known = !program.contains(shell::UNKNOWN);
-    known.then(|| format!("/{program}"))
+    match words.as_slice() {
+        ["which", program] | ["command", "-v", program] => {
+            (!program.contains(shell::UNKNOWN)).then(|| format!("/{program}"))
+        }
+        ["pwd", ..] | ["git", "rev-parse", "--show-toplevel"] => Some(".".to_owned()),
+        ["mktemp", words @ ..] => {
+            let path = words
+                .iter()
+                .find(|word| word.contains("/") && word.contains("XX"));
+            let path = path.filter(|path| !path.starts_with(shell::UNKNOWN));
+            let usual = format!("/tmp/tmp.{}", shell::UNKNOWN);
+            Some(path.map_or(usual, |path| (*path).to_owned()))
+        }
+        _ => None,
+    }
 }
 
 fn words_of_all(text: &str) -> Vec<Vec<String>> {

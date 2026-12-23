@@ -52,13 +52,16 @@ fn template(name: &str) -> bool {
 /// Files from which programs read their secret settings.
 pub(crate) fn environment_file(path: &str) -> bool {
     let name = file_name(path);
-    (name == ".envrc" || name.starts_with(".env.") || name.ends_with(".env")) && !template(&name)
+    let mut starts = [".env.", ".env-", ".env_"].iter();
+    let begins = starts.any(|start| name.starts_with(start));
+    (name == ".envrc" || begins || name.ends_with(".env")) && !template(&name)
 }
 
 /// Files that hold real keys or passwords, judged by name alone.
 pub(crate) fn secret(path: &str) -> bool {
     let name = file_name(path);
-    if environment_file(&name) || name.contains(".tfvars") && !template(&name) {
+    let firebase = name.contains("firebase-adminsdk") && name.ends_with(".json");
+    if environment_file(&name) || firebase || name.contains(".tfvars") && !template(&name) {
         return true;
     }
     matches!(
@@ -110,7 +113,10 @@ fn templates_of_secret_files_stay_readable() {
         ".env.production",
         ".env.development.local",
         ".envrc",
+        ".env-prod",
+        ".env_prod",
         "prod.env",
+        "shop-firebase-adminsdk-1a2b.json",
         "certs/server.pem",
         "infra/dev.tfvars",
         "terraform.tfstate",
@@ -123,6 +129,7 @@ fn templates_of_secret_files_stay_readable() {
         ".env.example",
         ".env.local.example",
         ".env.sample",
+        ".env-example",
         "example.env",
         "infra/example.tfvars",
         "src/password.rs",

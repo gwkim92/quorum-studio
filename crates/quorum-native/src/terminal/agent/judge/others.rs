@@ -1,0 +1,253 @@
+//! Steps that others see: packages, images, deployments and GitHub.
+use super::super::refusal::Rule;
+use super::roles::{self, Later, Options, Program, Role};
+use super::{Care, Judged};
+
+const PACKAGE_MANAGERS: &[&str] = &["bun", "cargo", "npm", "pnpm", "poetry", "uv", "yarn"];
+/// What `npm` does for this computer only. It takes the beginning of a name
+/// for the whole one, so everything else is a question. The others share most
+/// of these names.
+const NPM_USUAL: &[&str] = &[
+    "add",
+    "audit",
+    "c",
+    "cache",
+    "ci",
+    "clean-install",
+    "config",
+    "create",
+    "dedupe",
+    "diff",
+    "doctor",
+    "exec",
+    "explain",
+    "find-dupes",
+    "fund",
+    "get",
+    "help",
+    "i",
+    "info",
+    "init",
+    "install",
+    "install-ci-test",
+    "install-test",
+    "it",
+    "link",
+    "list",
+    "ll",
+    "ln",
+    "ls",
+    "outdated",
+    "pack",
+    "ping",
+    "pkg",
+    "prefix",
+    "prune",
+    "query",
+    "r",
+    "rebuild",
+    "remove",
+    "restart",
+    "rm",
+    "root",
+    "run",
+    "run-script",
+    "sbom",
+    "search",
+    "show",
+    "start",
+    "stop",
+    "t",
+    "test",
+    "un",
+    "uninstall",
+    "unlink",
+    "up",
+    "update",
+    "upgrade",
+    "version",
+    "view",
+    "whoami",
+    "why",
+    "x",
+];
+const PACKAGE_OPTIONS: Options = &[
+    ("--cache", &[Role::Text]),
+    ("--filter", &[Role::Text]),
+    ("--include", &[Role::Text]),
+    ("--loglevel", &[Role::Text]),
+    ("--omit", &[Role::Text]),
+    ("--prefix", &[Role::Text]),
+    ("--registry", &[Role::Text]),
+    ("--workspace", &[Role::Text]),
+    ("-C", &[Role::Text]),
+    ("-w", &[Role::Text]),
+];
+/// What the others do with the account of the user. They take an unknown word
+/// for a script of the project.
+const ACCOUNT: &[&str] = &[
+    "access",
+    "adduser",
+    "deprecate",
+    "dist-tag",
+    "login",
+    "logout",
+    "owner",
+    "team",
+    "token",
+    "unpublish",
+    "yank",
+];
+/// Programs that act on servers with the login of the user, and how many
+/// words name an action, as in `aws s3 ls`.
+const REMOTE: &[(&str, usize)] = &[
+    ("aws", 2),
+    ("az", 3),
+    ("cdk", 1),
+    ("doctl", 3),
+    ("firebase", 1),
+    ("fly", 1),
+    ("flyctl", 1),
+    ("gcloud", 3),
+    ("glab", 2),
+    ("heroku", 1),
+    ("hub", 1),
+    ("kubectl", 1),
+    ("netlify", 1),
+    ("pulumi", 1),
+    ("serverless", 1),
+    ("sst", 1),
+    ("tea", 2),
+    ("terraform", 1),
+    ("tofu", 1),
+    ("vercel", 1),
+    ("wrangler", 1),
+];
+/// What they do without changing anything there.
+const LOOKS: &[&str] = &[
+    "build", "checkout", "clone", "describe", "dev", "diff", "explain", "fmt", "get", "help",
+    "init", "list", "logs", "ls", "plan", "show", "status", "synth", "validate", "version", "view",
+    "whoami",
+];
+/// Actions of the GitHub tool that change nothing on GitHub.
+const GITHUB_READS: &[&str] = &[
+    "checkout", "checks", "clone", "diff", "download", "list", "status", "view", "watch",
+];
+/// Words with which other programs hand something over.
+const HANDS_OVER: &[&str] = &["deploy", "publish", "push", "unpublish", "upload"];
+/// Known programs that do so, and how many words name an action, as in
+/// `docker image push`.
+const SENDERS: &[(&str, usize)] = &[
+    ("docker", 2),
+    ("dotnet", 2),
+    ("gem", 1),
+    ("pod", 2),
+    ("podman", 2),
+    ("prisma", 2),
+    ("supabase", 2),
+];
+
+/// None if nothing here is about this program.
+pub(super) fn of(name: &str, args: &[&str]) -> Option<Judged> {
+    if name == "gh" {
+        return Some(github(args));
+    }
+    if PACKAGE_MANAGERS.contains(&name) {
+        return Some(package(name, args));
+    }
+    let words = operands(args, &[]);
+    let length = |all: &[(&str, usize)]| {
+        let known = all.iter().find(|(program, _)| *program == name);
+        known.map(|(_, length)| *length)
+    };
+    let asks = match length(REMOTE) {
+        Some(length) => {
+            // `aws ec2 describe-instances`
+            let looks = |word: &&str| LOOKS.contains(&word.split('-').next().unwrap_or(word));
+            let help = |arg: &&str| matches!(*arg, "-h" | "--help" | "--version");
+            !words.iter().take(length).any(looks) && !args.iter().any(help)
+        }
+        None => {
+            let strange = roles::of(name, args).later == Later::Perhaps;
+            let length = length(SENDERS).unwrap_or(usize::from(strange));
+            let mut action = words.iter().take(length);
+            action.any(|word| HANDS_OVER.contains(word))
+        }
+    };
+    asks.then_some(Ok(Care::Ask))
+}
+
+fn operands<'a>(args: &[&'a str], options: Options) -> Vec<&'a str> {
+    let taken = Program::new(options, Role::Other).roles(args);
+    let operands = taken.iter().filter(|taken| taken.operand);
+    operands.map(|taken| taken.text).collect()
+}
+
+fn package(name: &str, args: &[&str]) -> Judged {
+    let has = |word: &str| args.contains(&word);
+    let words = operands(args, PACKAGE_OPTIONS);
+    let words = match words[..] {
+        // `yarn npm login`
+        ["npm", ..] if name == "yarn" => &words[1..],
+        _ => &words[..],
+    };
+    let action = words.first().copied().unwrap_or("help");
+    let known = NPM_USUAL.contains(&action);
+    let short = name == "npm" && action.len() > 1 && "publish".starts_with(action);
+    // `pnpm --option x publish`
+    if short || has("publish") && !known {
+        return match has("--dry-run") {
+            true => Ok(Care::Usual),
+            false => Err(Rule::Publish.on(&format!("{name} publish"))),
+        };
+    }
+    let settings = matches!(action, "c" | "config" | "get");
+    if let Some(login) = args.iter().find(|arg| settings && arg.contains("_auth")) {
+        return Err(Rule::Login.on(login));
+    }
+    let changes = settings && matches!(words.get(1), Some(&("delete" | "edit" | "set")));
+    let unknown = name == "npm" && !known;
+    Ok(match changes || unknown || ACCOUNT.contains(&action) {
+        true => Care::Ask,
+        false => Care::Usual,
+    })
+}
+
+fn github(args: &[&str]) -> Judged {
+    let words: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+    let has = |first: &str, second: &str| words.windows(2).any(|pair| pair == [first, second]);
+    let shows_token = args.contains(&"--show-token") || args.contains(&"-t");
+    let forced = args.contains(&"--force") || args.contains(&"-f");
+    let refused = match words[..] {
+        ["auth", "status", ..] if !shows_token => return Ok(Care::Usual),
+        ["auth", ..] => Rule::GitHubLogin.on("gh auth"),
+        ["workflow", "list" | "view", ..] => return Ok(Care::Usual),
+        ["workflow", ..] => Rule::GitHubWrite.on("gh workflow"),
+        _ if has("pr", "create") => Rule::GitHubWrite.on("gh pr create"),
+        _ if has("run", "rerun") => Rule::GitHubWrite.on("gh run rerun"),
+        ["api", ..] if !sends(args) => return Ok(Care::Usual),
+        [] | ["help" | "search" | "status" | "version", ..] => return Ok(Care::Usual),
+        [_, action, ..] if GITHUB_READS.contains(&action) && !forced => return Ok(Care::Usual),
+        _ => return Ok(Care::Ask),
+    };
+    Err(refused)
+}
+
+/// Whether a call of the GitHub interface does more than fetch something.
+fn sends(args: &[&str]) -> bool {
+    let sending = [
+        "--field",
+        "--input",
+        "--method",
+        "--raw-field",
+        "-F",
+        "-X",
+        "-f",
+    ];
+    args.iter()
+        .any(|arg| sending.iter().any(|option| arg.starts_with(option)))
+}

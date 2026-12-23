@@ -12,6 +12,8 @@ use std::{collections::HashMap, ops::Range};
 const RUN_A_FILE: &[&str] = &[".", "source"];
 /// Programs after which nobody knows the value of the variables they name.
 const FILL: &[&str] = &["getopts", "mapfile", "read", "readarray", "unset"];
+/// Variables with which programs for hooks are switched off.
+const HOOKS: &[(&str, &[&str])] = &[("HUSKY", &["0"]), ("LEFTHOOK", &["0", "false"])];
 /// Ends of the variables that name a program.
 const NAME_A_PROGRAM: &[&str] = &["ASKPASS", "COMMAND", "DIFF", "EDITOR", "PAGER", "SHELL"];
 /// A command is looked at once for each value of its variables, up to this.
@@ -56,6 +58,7 @@ struct Input {
 impl Judge {
     pub(super) fn new(scene: &Scene, commands: &[Command]) -> Self {
         let mut scene = scene.clone();
+        scene.loaded.extend(commands.iter().flat_map(saved_by));
         for command in commands.iter().filter(|command| !command.writes.is_empty()) {
             // Nobody has looked at its unknown parts as names or commands.
             let text = written_by(command).replace(UNKNOWN, &unknown("").repeat(2));
@@ -139,7 +142,8 @@ impl Judge {
         {
             args.extend(texts.into_iter().map(|text| Arg { text, word }));
         }
-        self.marks = vec![Mark::default(); command.words.len()];
+        // The last one is for words that only the running program gets.
+        self.marks = vec![Mark::default(); command.words.len() + 1];
         let texts_are_settled = self.run(&args, &input, output)?;
         self.inner_commands(command, texts_are_settled)
     }
@@ -186,14 +190,14 @@ impl Judge {
             Some(value) => value.clone(),
             None => unknown(name),
         });
-        let found = match word.inner.as_slice() {
-            [inner] => output::finds(&inner.text),
+        let known = match word.inner.as_slice() {
+            [inner] => output::known(&inner.text),
             _ => None,
         };
         // Text that a program has made says nothing about its origin.
         let built = word.inner.iter().any(|inner| output::is_built(&inner.text));
         let built = built.then(|| UNKNOWN.to_string().repeat(2));
-        if let Some(value) = found.or(built) {
+        if let Some(value) = known.or(built) {
             texts
                 .iter_mut()
                 .for_each(|text| *text = text.replace(UNKNOWN, &value));
@@ -328,7 +332,13 @@ impl Judge {
             },
             word: arg.word,
         };
-        let args: Vec<_> = args.iter().map(fill).collect();
+        let mut args: Vec<_> = args.iter().map(fill).collect();
+        if sign.is_none() {
+            args.push(Arg {
+                text: UNKNOWN.to_string(),
+                word: self.marks.len() - 1,
+            });
+        }
         self.run(&args, &Input::default(), output)?;
         self.names(input)
     }
@@ -539,7 +549,15 @@ impl Judge {
 
     /// What the program changes, for others or for the commands behind it.
     fn effects(&mut self, name: &str, words: &[&str], output: Output) -> Checked {
-        self.care = effects::of(name, words)?.max(self.care);
+        if let Some(setting) = self.without_hooks().filter(|_| name == "git") {
+            if words
+                .iter()
+                .any(|word| matches!(*word, "commit" | "merge" | "push"))
+            {
+                return Err(Rule::SkipsChecks.on(&setting));
+            }
+        }
+        self.care = effects::of(name, words, &self.scene.folder)?.max(self.care);
         self.ask_if(output == Output::Named && output::builds(name, words));
         self.ask_if(WRITE.contains(&name) && words.iter().any(|w| places::is_run_by_git(w)));
         self.variables(name, words);
@@ -548,6 +566,15 @@ impl Judge {
             self.scene.folder = self.scene.path(folder.unwrap_or(&"~"));
         }
         Ok(())
+    }
+
+    /// The variable that switches off the checks before a commit.
+    fn without_hooks(&self) -> Option<String> {
+        HOOKS.iter().find_map(|(name, off)| {
+            let values = self.scene.values.get(*name)?;
+            let value = values.iter().find(|value| off.contains(&value.as_str()))?;
+            Some(format!("{name}={value}"))
+        })
     }
 
     /// A script that the text itself has written tells what it does. The
@@ -563,6 +590,9 @@ impl Judge {
             false => Some(head),
         };
         let file = super::name(file.unwrap_or_default());
+        if self.scene.loaded.contains(&file) {
+            return Err(Rule::Downloaded.on(&file));
+        }
         let Some(text) = self.scene.written.remove(&file) else {
             return Ok(());
         };
@@ -686,6 +716,39 @@ fn innermost(command: &Command) -> Option<(String, Vec<String>)> {
             None => return Some((name, args.iter().map(|arg| (*arg).to_owned()).collect())),
         }
     }
+}
+
+/// The names of the files into which `curl` or `wget` puts what it loads.
+fn saved_by(command: &Command) -> Vec<String> {
+    let Some((program, args)) = innermost(command) else {
+        return Vec::new();
+    };
+    let (short, long) = match program.as_str() {
+        "curl" => ('o', "--output"),
+        "wget" => ('O', "--output-document"),
+        _ => return Vec::new(),
+    };
+    let mut files: Vec<String> = command
+        .writes
+        .iter()
+        .flat_map(|w| w.filled(unknown))
+        .collect();
+    for (at, arg) in args.iter().enumerate() {
+        let letters = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
+        let behind = letters.and_then(|letters| letters.split_once(short));
+        let behind = behind.map(|(_, value)| value).or(arg.strip_prefix(long));
+        match behind.map(|value| value.trim_start_matches('=')) {
+            Some("") => files.extend(args.get(at + 1).cloned()),
+            Some(value) => files.push(value.to_owned()),
+            // `curl -O` and `wget` take the name from the address.
+            None if arg.contains("://") => {
+                let path = arg.split(['?', '#']).next().unwrap_or_default();
+                files.push(path.to_owned());
+            }
+            None => {}
+        }
+    }
+    files.iter().map(|file| name(file)).collect()
 }
 
 /// The program that runs what was just loaded, as in `curl … | sh`,

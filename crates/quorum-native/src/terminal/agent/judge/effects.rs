@@ -1,8 +1,28 @@
 //! What a program does, apart from the files that it names: steps that nobody
 //! can undo, and steps that others see.
-use super::super::refusal::Rule;
-use super::{Care, Judged, git, roles};
+use super::super::refusal::{Refusal, Rule};
+use super::{Care, Judged, deletes, git, others, reserved, roles};
 
+/// Programs for the settings, services and users of the whole computer.
+const MACHINE: &[&str] = &[
+    "chgrp",
+    "chown",
+    "crontab",
+    "csrutil",
+    "defaults",
+    "dscl",
+    "hdiutil",
+    "launchctl",
+    "networksetup",
+    "nvram",
+    "passwd",
+    "pmset",
+    "softwareupdate",
+    "spctl",
+    "systemctl",
+    "systemsetup",
+    "tmutil",
+];
 /// What the keychain tool of macOS does without showing or changing a login.
 const KEYCHAIN_LOOKS: &[&str] = &[
     "cms",
@@ -14,56 +34,99 @@ const KEYCHAIN_LOOKS: &[&str] = &[
     "show-keychain-info",
     "verify-cert",
 ];
-/// Actions of the GitHub tool that change nothing on GitHub.
-const GITHUB_READS: &[&str] = &[
-    "checkout", "checks", "clone", "diff", "download", "list", "status", "view", "watch",
+/// Programs for which a number is a port, also without a colon.
+const TAKE_PORTS: &[&str] = &[
+    "fuser",
+    "kill-port",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "telnet",
 ];
 
-pub(super) fn of(name: &str, args: &[&str]) -> Judged {
-    let has = |word: &str| args.contains(&word);
-    let refused = match name {
-        "sudo" | "doas" | "su" => Rule::Root.on(name),
-        "diskutil" | "fdisk" | "halt" | "poweroff" | "reboot" | "shutdown" => {
-            Rule::Machine.on(name)
+/// `folder` is the one to which the text has changed before.
+pub(super) fn of(name: &str, args: &[&str], folder: &str) -> Judged {
+    // `python3 -m twine upload`
+    let module = args.iter().position(|arg| *arg == "-m");
+    let module = module.filter(|_| roles::is_python(name));
+    if let Some([module, rest @ ..]) = module.map(|at| &args[at + 1..]) {
+        return of(module, rest, folder);
+    }
+    if let Some(refused) = refused(name, args) {
+        return Err(refused);
+    }
+    if is_a_question(name, args) {
+        return Ok(Care::Ask);
+    }
+    if name == "git" {
+        return git::effects(args);
+    }
+    let judged = deletes::of(name, args, folder).or_else(|| others::of(name, args));
+    judged.unwrap_or(Ok(Care::Usual))
+}
+
+fn refused(name: &str, args: &[&str]) -> Option<Refusal> {
+    let first = args.iter().find(|arg| !arg.starts_with('-'));
+    let machine = matches!(
+        name,
+        "diskutil" | "fdisk" | "halt" | "poweroff" | "reboot" | "shutdown"
+    );
+    match name {
+        "sudo" | "doas" | "su" => Some(Rule::Root.on(name)),
+        "dd" if args.iter().any(|arg| arg.starts_with("if=")) => Some(Rule::Machine.on(name)),
+        _ if machine || name.starts_with("mkfs") => Some(Rule::Machine.on(name)),
+        "chmod" => {
+            let mode = first.filter(|mode| opens_to_all(mode))?;
+            Some(Rule::OpenToAll.on(&format!("chmod {mode}")))
         }
-        _ if name.starts_with("mkfs") => Rule::Machine.on(name),
-        "dd" if args.iter().any(|arg| arg.starts_with("if=")) => Rule::Machine.on(name),
-        "chmod" if has("777") || has("0777") => Rule::OpenToAll.on("chmod 777"),
-        "security" => match args.iter().find(|arg| !arg.starts_with('-')) {
-            Some(action) if !KEYCHAIN_LOOKS.contains(action) => {
-                Rule::Login.on(&format!("security {action}"))
-            }
-            _ => return Ok(Care::Usual),
-        },
-        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "poetry" | "uv"
-            if has("publish") && !has("run") && !has("--dry-run") =>
-        {
-            Rule::Publish.on(&format!("{name} publish"))
+        "security" => {
+            let action = first.filter(|action| !KEYCHAIN_LOOKS.contains(action))?;
+            Some(Rule::Login.on(&format!("security {action}")))
         }
+        _ if TAKE_PORTS.contains(&name) => {
+            let own = |arg: &&&str| {
+                let mut numbers = arg.split(|c: char| !c.is_ascii_digit());
+                numbers.any(|number| number.parse().is_ok_and(reserved))
+            };
+            args.iter().find(own).map(|arg| Rule::QuorumPort.on(arg))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the user decides about this program each time.
+fn is_a_question(name: &str, args: &[&str]) -> bool {
+    match name {
         // From here on a known program has a name that nobody knows.
-        "alias" if args.iter().any(|arg| arg.contains('=')) => return Ok(Care::Ask),
-        "cp" | "install" | "ln" | "mv" if args.iter().any(|arg| is_a_program(arg)) => {
-            return Ok(Care::Ask);
-        }
-        "open" if starts_an_app(args) => return Ok(Care::Ask),
+        "alias" => args.iter().any(|arg| arg.contains('=')),
+        "cp" | "install" | "ln" | "mv" => args.iter().any(|arg| is_a_program(arg)),
+        "open" => starts_an_app(args),
         // They load the settings file of a project for another program.
-        "dotenv" | "dotenv-cli" | "dotenvx" => return Ok(Care::Ask),
-        _ if has("dotenv") && has("-m") => return Ok(Care::Ask),
+        "dotenv" | "dotenv-cli" | "dotenvx" => true,
+        // They would stop this host with the others.
+        "killall" | "pgrep" | "pkill" => args.iter().any(|arg| arg.contains("quorum")),
+        "xattr" => args.iter().any(|arg| arg.contains("quarantine")),
+        _ if MACHINE.contains(&name) => true,
         // Patterns can match hidden files from here on.
-        _ if args.iter().any(|arg| {
+        _ => args.iter().any(|arg| {
             let arg = arg.to_ascii_lowercase().replace('_', "");
             matches!(arg.as_str(), "dotglob" | "globdots")
-        }) =>
-        {
-            return Ok(Care::Ask);
-        }
-        "rm" => return remove(args),
-        "find" if has("-delete") => return delete_found(args),
-        "git" => return git::effects(args),
-        "gh" => return github(args),
-        _ => return Ok(Care::Usual),
+        }),
+    }
+}
+
+/// Whether this mode of `chmod` lets everybody change a file.
+fn opens_to_all(mode: &str) -> bool {
+    if mode.len() > 2 && mode.chars().all(|c| c.is_digit(8)) {
+        return mode.ends_with(['2', '3', '6', '7']);
+    }
+    // `a+rwx` and `u=rw,go=rw`
+    let gives = |part: &str| {
+        let (who, what) = part.split_once(['+', '=']).unwrap_or_default();
+        who.contains(['a', 'o']) && what.contains('w')
     };
-    Err(refused)
+    mode.split(',').any(gives)
 }
 
 /// `/usr/bin/git`
@@ -86,76 +149,4 @@ fn starts_an_app(args: &[&str]) -> bool {
         let arg = arg.trim_end_matches('/');
         matches!(arg, "-a" | "-b") || programs.iter().any(|ending| arg.ends_with(ending))
     })
-}
-
-/// `rm -r` on the whole working folder or on anything outside of it.
-fn remove(args: &[&str]) -> Judged {
-    let recursive = args.iter().any(|arg| {
-        arg.len() > 3 && "--recursive".starts_with(arg)
-            || !arg.starts_with("--") && arg.starts_with('-') && arg.contains(['r', 'R'])
-    });
-    match args.iter().find(|arg| is_outside(arg)) {
-        Some(target) if recursive => Err(Rule::DeletesOutside.on(&format!("rm -r {target}"))),
-        _ => Ok(Care::Usual),
-    }
-}
-
-/// `find` deletes every file in its folders, unless a test chooses some.
-fn delete_found(args: &[&str]) -> Judged {
-    let tests = [
-        "-empty", "-iname", "-ipath", "-mmin", "-mtime", "-name", "-path", "-regex", "-size",
-    ];
-    let mut folders = args.iter().take_while(|arg| !arg.starts_with('-'));
-    match folders.find(|folder| is_outside(folder)) {
-        Some(folder) if !args.iter().any(|arg| tests.contains(arg)) => {
-            Err(Rule::DeletesOutside.on(&format!("find {folder} -delete")))
-        }
-        _ => Ok(Care::Usual),
-    }
-}
-
-/// Whether a path is the working folder itself or lies outside of it.
-fn is_outside(path: &str) -> bool {
-    let folder = path.trim_end_matches(['/', '*']);
-    matches!(folder, "" | "." | "./.")
-        || path.starts_with(['/', '~'])
-        || path.split('/').any(|part| part == "..")
-}
-
-fn github(args: &[&str]) -> Judged {
-    let words: Vec<&str> = args
-        .iter()
-        .copied()
-        .filter(|arg| !arg.starts_with('-'))
-        .collect();
-    let has = |first: &str, second: &str| words.windows(2).any(|pair| pair == [first, second]);
-    let shows_token = args.contains(&"--show-token") || args.contains(&"-t");
-    let refused = match words[..] {
-        ["auth", "status", ..] if !shows_token => return Ok(Care::Usual),
-        ["auth", ..] => Rule::GitHubLogin.on("gh auth"),
-        ["workflow", "list" | "view", ..] => return Ok(Care::Usual),
-        ["workflow", ..] => Rule::GitHubWrite.on("gh workflow"),
-        _ if has("pr", "create") => Rule::GitHubWrite.on("gh pr create"),
-        _ if has("run", "rerun") => Rule::GitHubWrite.on("gh run rerun"),
-        ["api", ..] if !sends(args) => return Ok(Care::Usual),
-        [] | ["help" | "search" | "status" | "version", ..] => return Ok(Care::Usual),
-        [_, action, ..] if GITHUB_READS.contains(&action) => return Ok(Care::Usual),
-        _ => return Ok(Care::Ask),
-    };
-    Err(refused)
-}
-
-/// Whether a call of the GitHub interface does more than fetch something.
-fn sends(args: &[&str]) -> bool {
-    let sending = [
-        "--field",
-        "--input",
-        "--method",
-        "--raw-field",
-        "-F",
-        "-X",
-        "-f",
-    ];
-    args.iter()
-        .any(|arg| sending.iter().any(|option| arg.starts_with(option)))
 }

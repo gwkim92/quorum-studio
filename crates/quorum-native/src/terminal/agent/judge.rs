@@ -10,9 +10,11 @@
 //! secrets and from steps that nobody can undo, as far as the text shows
 //! them. What a script file holds is not known here.
 mod code;
+mod deletes;
 mod effects;
 mod find;
 mod git;
+mod others;
 mod output;
 mod places;
 mod programs;
@@ -27,7 +29,11 @@ use super::{checked_command, reserved};
 use output::Output;
 use programs::Judge;
 use shell::UNKNOWN;
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 const LONGEST: usize = 2000;
 const DEEPEST: usize = 8;
@@ -93,6 +99,8 @@ struct Scene {
     values: HashMap<String, Vec<String>>,
     /// Files that the text itself has written, by name.
     written: HashMap<String, String>,
+    /// The names of files that it has loaded from somewhere else.
+    loaded: HashSet<String>,
 }
 
 impl Scene {
@@ -104,6 +112,7 @@ impl Scene {
         known.extend(match variable {
             "HOME" => Some("~".to_owned()),
             "PWD" => Some(".".to_owned()),
+            "TMPDIR" => Some("/tmp".to_owned()),
             _ => known.is_empty().then(|| UNKNOWN.to_string()),
         });
         // `${A:-b}`

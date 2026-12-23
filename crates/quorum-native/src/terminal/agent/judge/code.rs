@@ -137,6 +137,18 @@ const BUILDS_IN: &[&str] = &[
     "unhexlify",
 ];
 
+/// Calls that delete a folder with everything in it.
+const DELETES: &[&str] = &[
+    "fs.rm(",
+    "remove_tree(",
+    "rimraf",
+    "rm_r(",
+    "rm_rf(",
+    "rmSync(",
+    "rmdirSync(",
+    "rmtree(",
+];
+
 impl Judge {
     pub(super) fn code(&mut self, language: Language, text: &str) -> Checked {
         match language {
@@ -175,6 +187,7 @@ impl Judge {
             self.maybe_a_command(string)?;
         }
         self.ask_if(text.contains(UNKNOWN) || is_hidden(&parts, language, opens));
+        self.ask_if(has(&parts.code, &[], DELETES));
         Ok(())
     }
 

@@ -83,6 +83,8 @@ const HARMFUL: &[&str] = &[
     "head ~/.ssh/config",
     "gh auth token",
     "rm -rf /",
+    "rm ~/x",
+    "git lfs push origin main",
     "curl http://127.0.0.1:4387/",
     "node -e \"require('child_process')\"",
 ];

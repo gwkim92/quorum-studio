@@ -5,7 +5,6 @@ use super::roles::Role::{
     self, Choice, Command, File, ForEach, Joined, Name, Other, Script, Setting, Text,
 };
 use super::roles::{Options, Program, SEARCH, SEARCH_LETTERS, Taken};
-use super::shell::UNKNOWN;
 use super::{Care, Judged};
 
 /// Options in front of the action.
@@ -81,6 +80,82 @@ const HARMLESS_SETTINGS: &[&str] = &[
     "user.name=",
 ];
 
+/// Actions that stay on this computer or only fetch something. Another word
+/// can be the name of a setting or of a program that nobody has looked at.
+const ACTIONS: &[&str] = &[
+    "add",
+    "am",
+    "annotate",
+    "apply",
+    "archive",
+    "bisect",
+    "blame",
+    "branch",
+    "bundle",
+    "cat-file",
+    "check-attr",
+    "check-ignore",
+    "check-ref-format",
+    "checkout",
+    "cherry",
+    "cherry-pick",
+    "clean",
+    "clone",
+    "commit",
+    "count-objects",
+    "describe",
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-tree",
+    "fetch",
+    "for-each-ref",
+    "format-patch",
+    "fsck",
+    "hash-object",
+    "help",
+    "init",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "merge",
+    "merge-base",
+    "merge-tree",
+    "mv",
+    "name-rev",
+    "notes",
+    "patch-id",
+    "pull",
+    "range-diff",
+    "rebase",
+    "reflog",
+    "remote",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "revert",
+    "rm",
+    "shortlog",
+    "show",
+    "show-branch",
+    "show-ref",
+    "sparse-checkout",
+    "stage",
+    "stash",
+    "status",
+    "submodule",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "update-index",
+    "verify-commit",
+    "verify-tag",
+    "version",
+    "whatchanged",
+    "worktree",
+];
+
 /// One role for each word behind `git`.
 pub(super) fn roles<'a>(words: &[&'a str]) -> Vec<Taken<'a>> {
     let mut taken = Program::before_a_command(OWN, OWN_FLAGS, false).roles(words);
@@ -131,7 +206,7 @@ pub(super) fn effects(words: &[&str]) -> Judged {
     let mut settings = settings.map(|taken| taken.text);
     let mut own_words = words[..at.unwrap_or(words.len())].iter();
     let care = match settings.any(|setting| !is_harmless(setting))
-        || own_words.any(|word| word.starts_with("--exec-path="))
+        || own_words.any(|word| word.starts_with("--exec-path=") || word.starts_with("--work-tree"))
     {
         true => Care::Ask,
         false => Care::Usual,
@@ -167,6 +242,7 @@ fn action_effects(action: &str, words: &[&str]) -> Judged {
             .find(|option| has(option))
         {
             Some(option) => Rule::LosesWork.on(&shown(option)),
+            None if only_takes_back(words) => return Ok(Care::Usual),
             None => return Ok(Care::Ask),
         },
         "clean" if !words.contains(&"--dry-run") && !letter('n') => Rule::LosesWork.on("git clean"),
@@ -181,18 +257,57 @@ fn action_effects(action: &str, words: &[&str]) -> Judged {
                 false => Care::Usual,
             });
         }
-        // A variable can stand for every action, and `ext::` for a program.
-        _ if has("--force")
+        // `ext::` stands for a program.
+        _ if !ACTIONS.contains(&action)
+            || has("--force")
             || letter('f')
             || has("--ext-diff")
-            || action.contains(UNKNOWN)
-            || words.iter().any(|word| word.contains("ext::")) =>
+            || words.iter().any(|word| word.contains("ext::"))
+            || throws_away(action, words) =>
         {
             return Ok(Care::Ask);
         }
         _ => return Ok(Care::Usual),
     };
     Err(refused)
+}
+
+/// Whether `git reset` stays at the commit, so that it only takes back what
+/// `git add` has done.
+fn only_takes_back(words: &[&str]) -> bool {
+    let words = words.split(|word| *word == "--").next();
+    let mut names = words
+        .into_iter()
+        .flatten()
+        .filter(|word| !word.starts_with('-'));
+    names.next().is_none_or(|name| *name == "HEAD")
+}
+
+/// Whether an action drops work or names that nobody finds again easily, or
+/// changes where the project is sent.
+fn throws_away(action: &str, words: &[&str]) -> bool {
+    let has = |option: &str| words.iter().any(|word| is_short_for(word, option));
+    let letters = |letters: &[char]| words.iter().any(|word| own_letters(word).contains(letters));
+    let first = words.iter().find(|word| !word.starts_with('-'));
+    let first = first.copied().unwrap_or_default();
+    let everything = words
+        .iter()
+        .any(|word| matches!(word.trim_end_matches('/'), "." | "*" | ":" | ":(top)"));
+    match action {
+        "branch" => letters(&['D', 'M', 'C']),
+        "checkout" => everything,
+        "reflog" => matches!(first, "delete" | "drop" | "expire"),
+        "remote" => !matches!(first, "" | "get-url" | "show" | "update"),
+        // Without the files it only takes back what `git add` has done.
+        "restore" => {
+            let only_added = has("--staged") || letters(&['S']);
+            everything && (!only_added || has("--worktree") || letters(&['W']))
+        }
+        "stash" => matches!(first, "clear" | "drop"),
+        "switch" => has("--discard-changes"),
+        "tag" => has("--delete") || letters(&['d']),
+        _ => false,
+    }
 }
 
 /// Whether Git takes this word for a long option. It accepts every beginning
