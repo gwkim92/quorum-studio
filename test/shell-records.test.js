@@ -19,7 +19,7 @@ const verdict = {
 };
 const room = { id: 'r1', workspace: '/work/shop' };
 
-function records(t, { data = {}, answer } = {}) {
+function records(t, { data = {}, answer, onRerunConsensus = () => {} } = {}) {
   const doc = fakeDocument(), calls = [], copied = [];
   globalThis.document = doc;
   globalThis.window = { confirm: () => true };
@@ -32,7 +32,7 @@ function records(t, { data = {}, answer } = {}) {
   const ui = createQuorumController({
     $: doc.getElementById, node: doc.node, button: doc.button, route: id => '/api/rooms/' + id,
     statusText: (item, text) => { item.textContent = text; }, copyText: async text => { copied.push(text); return true; },
-    people: { claude: { name: '클로' }, codex: { name: '코덱' } }, getRoom: () => room, setRoom() {}, onRoomUpdated() {}, onPrefillWork() {}, onRerunConsensus() {},
+    people: { claude: { name: '클로' }, codex: { name: '코덱' } }, getRoom: () => room, setRoom() {}, onRoomUpdated() {}, onPrefillWork() {}, onRerunConsensus,
     onComposerError: text => problems.push(text),
     async api(path, body) { calls.push([path, body]); if (answer) return answer(path, body); return data; },
   });
@@ -101,10 +101,31 @@ test('기억 파일에 저장하지 못하면 이유를 알리고 다시 누를 
   assert.ok(card.querySelectorAll('button').every(item => !item.disabled));
 });
 
-test('합의한 뒤 코드가 바뀌면 알리고 지금 코드로 다시 합의할 수 있다', t => {
+// 합의 기록에는 요청의 앞 1,000자만 남는다.
+const request = ('환불 기한을 정해 줘. ' + '배송 조건 '.repeat(300)).trim();
+const stored = { ...verdict, runId: 'run', requestText: request.slice(0, 1000) };
+const own = { author: 'user', runId: 'run', text: '/consensus ' + request };
+const changed = { isGit: true, head: 'ffffff', diffHash: 'aa' };
+
+test('합의한 뒤 코드가 바뀌면 알리고, 다시 합의할 때는 내가 보낸 요청을 끝까지 보낸다', t => {
+  const asked = [];
+  const { draw, press } = records(t, { onRerunConsensus: value => asked.push(value) });
+  const here = messages => ({ room: { ...room, messages } });
+  assert.doesNotMatch(shown(draw(stored, { ...here([own]), gitInfo: { ...changed, head: verdict.gitHead } })), /코드가 바뀌었습니다/);
+  assert.match(shown(draw(stored, { ...here([own]), gitInfo: changed })), /합의한 뒤 코드가 바뀌었습니다.*지금 코드로 다시 합의/u);
+  press('지금 코드로 다시 합의');
+  draw({ ...stored, runId: 'again' }, { ...here([own, { author: 'system', runId: 'again', retryOf: 'run', text: '다시 시작합니다.' }]), gitInfo: changed });
+  press('지금 코드로 다시 합의');
+  assert.deepEqual(asked.map(({ preset, text }) => [preset, text === request]), [['general', true], ['general', true]], '다시 시도한 합의도 처음 요청을 찾는다');
+});
+
+test('다른 세션이나 에이전트가 전한 글로 시작한 합의는 내 요청으로 다시 보내지 않는다', t => {
   const { draw } = records(t);
-  assert.doesNotMatch(shown(draw(verdict, { gitInfo: { isGit: true, head: verdict.gitHead, diffHash: 'aa' } })), /코드가 바뀌었습니다/);
-  assert.match(shown(draw(verdict, { gitInfo: { isGit: true, head: 'ffffff', diffHash: 'aa' } })), /합의한 뒤 코드가 바뀌었습니다.*지금 코드로 다시 합의/u);
+  for (const messages of [[{ ...own, relayed: true }], [{ ...own, author: 'codex' }], [{ ...own, runId: 'other' }], undefined]) {
+    const text = shown(draw({ ...stored, seq: Math.random() }, { room: { ...room, messages }, gitInfo: changed }));
+    assert.match(text, /합의한 뒤 코드가 바뀌었습니다/);
+    assert.doesNotMatch(text, /다시 합의/);
+  }
 });
 
 test('결정 기록은 최근 것부터 말로 보이고, 저장한 뒤 바뀐 기록은 오류로 알린다', async t => {

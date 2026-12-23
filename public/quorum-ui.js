@@ -29,6 +29,17 @@ function isStale(record, room, now) {
   return Boolean((now.head && now.head !== record.gitHead) || (record.diffHash && now.diffHash && now.diffHash !== record.diffHash));
 }
 
+// 합의를 시작한 내 요청입니다. 합의 기록에는 앞부분만 남으므로 대화에서 원문을 찾습니다.
+// 다른 세션이나 에이전트가 전한 글은 내 요청이 아니므로 찾지 않습니다.
+function ownRequest({ requestText, runId }, messages = []) {
+  const ofRun = messages.filter(item => runId && item.runId === runId);
+  const own = ofRun.find(item => item.author === 'user' && !item.relayed && !item.steering);
+  // 원문 앞의 명령어는 합의 종류로 따로 보내므로 뺍니다.
+  if (own) return own.text.slice(Math.max(0, own.text.indexOf(requestText || '')));
+  const retried = ofRun.find(item => item.retryOf && item.retryOf !== runId);
+  return retried ? ownRequest({ requestText, runId: retried.retryOf }, messages) : '';
+}
+
 export function createQuorumController(deps) {
   const {
     $, node, button, statusText, api, route, copyText, people,
@@ -90,11 +101,11 @@ export function createQuorumController(deps) {
     return box;
   }
 
-  function staleNote(q) {
-    const box = node('div', 'quorum-stale');
+  function staleNote(q, room) {
+    const box = node('div', 'quorum-stale'), text = ownRequest(q, room.messages);
     box.append(node('span', '', `합의한 뒤 코드가 바뀌었습니다(합의한 커밋 ${shortCommit(q.gitHead)}).`));
-    if (q.requestText && onRerunConsensus) {
-      const rerun = button('secondary', '지금 코드로 다시 합의', () => onRerunConsensus({ preset: q.preset || 'general', text: q.requestText }));
+    if (text) {
+      const rerun = button('secondary', '지금 코드로 다시 합의', () => onRerunConsensus({ preset: q.preset || 'general', text }));
       rerun.dataset.idleOnly = 'true';
       box.append(rerun);
     }
@@ -218,7 +229,7 @@ export function createQuorumController(deps) {
       card.dataset.quorum = key;
       card.hidden = !q;
       card.replaceChildren(...(q ? [
-        verdictHead(q), stale && staleNote(q), voteList(q.votes),
+        verdictHead(q), stale && staleNote(q, room), voteList(q.votes),
         listBox('남은 쟁점과 조건', 'ul', [...new Set([...(q.openConflicts || []), ...(q.conditions || [])])].slice(0, 10)),
         listBox('할 일', 'ol', q.actionItems),
         q.humanDecision ? node('p', 'quorum-decided', decisionText(q.humanDecision)) : !room.demo && decisionBar(q, entry, room),

@@ -47,7 +47,7 @@ import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController, readGitInfo } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
-  elapsedLabel, relativeAge as formatRelativeAge,
+  elapsedLabel, quoteText, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth,
   taskStates, taskStateLabel, failureGuides, failureKind, isBlockedFailure,
 } from './ui-format.js';
@@ -5191,7 +5191,8 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
   if (roomDraft && composerExtras.isUploading()) return;
   const scope = draftScope(roomId, sourceTask);
   const computerId = inRoom ? 'computer-use' : inSplit ? 'split-task-computer-use' : 'task-computer-use';
-  const errorId = inRoom ? null : inSplit ? 'split-task-error' : 'task-error';
+  // 작업 대화에서 보낸 글의 오류만 그 창에 적고, 나머지는 입력창에 적습니다.
+  const errorId = inRoom || !taskId ? null : inSplit ? 'split-task-error' : 'task-error';
   const computerOption = $(computerId);
   const content = textarea.value.trim();
   const stagedCitations = inRoom && !taskId ? (citationsUi?.getCitations(roomId) || []) : [];
@@ -5265,7 +5266,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     }
   } catch (error) {
     if (room?.id === roomId) {
-      if (inRoom && composerTaskId === (sourceTask || '') && textarea.value.trim() === content) {
+      if (!errorId && (!inRoom || composerTaskId === (sourceTask || '') && textarea.value.trim() === content)) {
         if (error.continuation) askContinuation(error, content);
         else composerError = outgoingAttachments ? attachmentErrorMessage(error) : error.message;
       }
@@ -6052,13 +6053,13 @@ const composerExtras = createComposerExtras({
     const draft = $('draft');
     if (!draft) return;
     if (composerTaskId) selectTarget('');
-    const prefix = `[화면 위치: x=${xPct}%, y=${yPct}% · ${title}] `;
-    draft.value = draft.value ? `${draft.value.trimEnd()}\n${prefix}` : prefix;
+    const place = `화면 위치 x=${xPct}%, y=${yPct}% · ${title}`;
+    draft.value = (draft.value.trim() ? draft.value.trimEnd() + '\n\n' : '') + quoteText(place) + '\n\n';
     fitDraft(draft);
     if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
     draft.focus();
     draft.setSelectionRange(draft.value.length, draft.value.length);
-    showAppToast({ kind: 'done', title: '화면 좌표 입력됨', body: prefix });
+    showAppToast({ kind: 'done', title: '화면 좌표 입력됨', body: place });
   },
 });
 const voiceUi = createVoiceInput({
@@ -6087,7 +6088,7 @@ const codeUi = createCodeController({
     const draft = $('draft');
     if (!draft) return;
     if (composerTaskId) selectTarget('');
-    draft.value = text;
+    draft.value = draft.value.trim() ? draft.value.trimEnd() + '\n\n' + text : text;
     fitDraft(draft);
     drawers.close();
     draft.focus();
@@ -6181,19 +6182,17 @@ const quorumUi = createQuorumController({
   },
   onPrefillWork(text) {
     if (composerTaskId) selectTarget('');
-    $('draft').value = '/work ' + text;
+    // 첫 줄은 화면이 쓴 요청이고 그 아래는 에이전트가 쓴 항목입니다. 쓰던 글은 그 뒤에 남깁니다.
+    const [request, ...items] = text.split('\n');
+    $('draft').value = ['/work ' + request, quoteText(items.join('\n')), $('draft').value.trim()].filter(Boolean).join('\n\n');
     fitDraft($('draft'));
     renderComposer();
     $('draft').focus();
     statusText($('compose-status'), '합의 항목을 입력창에 채웠습니다 · Enter로 바로 실행');
   },
+  // 입력창을 거치지 않으므로 쓰던 글과 첨부는 그대로 남습니다.
   onRerunConsensus({ preset, text }) {
-    if (!room || sending || running() || awaitingRun() || !text) return;
-    if (composerTaskId) selectTarget('');
-    $('draft').value = text;
-    fitDraft($('draft'));
-    renderComposer();
-    sendMessage({ textarea: $('draft'), mode: 'consensus', preset: preset || 'general' });
+    sendMessage({ textarea: { value: text }, mode: 'consensus', preset });
   },
   onComposerError(msg) {
     composerError = msg;

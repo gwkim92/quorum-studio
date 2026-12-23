@@ -2,11 +2,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createPermissionMenu, permissionLabel, runNote, sendControls, stopAccepts } from '../public/composer-extras.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { createCodeController } from '../public/code-ui.js';
+import { composerRequest, createPermissionMenu, permissionLabel, runNote, sendControls, stopAccepts } from '../public/composer-extras.js';
+import * as format from '../public/ui-format.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const part = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)) + end.length);
+const handler = (name, scope) => runPart('({' + part('  ' + name + '(', '\n  },') + '}).' + name, scope);
 
 test('보내기는 실행 중에도 같은 자리에 남아 추가 지시를 전하고, 중단은 그 앞의 따로 떨어진 버튼이다', () => {
   const controls = html.slice(html.indexOf('<div class="send-controls">'), html.indexOf('</form>', html.indexOf('<div class="send-controls">')));
@@ -114,7 +119,6 @@ test('읽기 전용 프로젝트는 권한 단추에 그렇게 적고, 메뉴에
 });
 
 test('실행 중에는 편집할 수 있는지 알 수 없으므로 마지막으로 들은 값을 쓴다', () => {
-  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const source = app.slice(app.indexOf('const readOnlyProjects ='), app.indexOf('const nativeAccessLocked ='));
   const run = new Function('room', 'renderRooms', source + 'return { note: next => { room = next; noteProjectAccess(); return readOnlyProject(); } };');
   let drawn = 0;
@@ -134,4 +138,53 @@ test('권한 항목을 누르면 그 권한만 저장한다', () => {
   items()[3].click();
   items()[1].click();
   assert.deepEqual(saved, [{ allowTestShell: true }, { autoReview: false }, { fullAccess: true }]);
+});
+
+test('합의를 다시 해도 쓰던 글과 첨부는 입력창에 남고, 보내지 못한 까닭은 입력창에 보인다', async () => {
+  for (const refusal of ['', '다른 실행이 진행 중입니다.']) {
+    const sent = [], fields = { draft: { value: '이 부분도 봐 주세요' } };
+    const scope = {
+      room: { id: 'a', run: { id: 'r2' } }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '', citationsUi: { getCitations: () => ['인용'] },
+      $: id => (fields[id] ??= { value: '', textContent: '', hidden: true }), running: () => false, awaitingRun: () => false, composerRequest, roomCommands: () => [],
+      composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [{ name: '화면.png' }], hideMentionPopover() {}, clearAttachments() {} }, route: id => '/api/rooms/' + id, nameFromRequest: async () => {},
+      draftScope: id => id, savedDraft: () => fields.draft.value, api: async (path, message) => { sent.push(message); if (refusal) throw Error(refusal); return { runId: 'r2' }; },
+    };
+    let done;
+    const send = runPart(part('async function sendMessage(', '\n}\n'), scope);
+    scope.sendMessage = options => { done = send(options); };
+    handler('onRerunConsensus', scope)({ preset: 'review', text: '환불 기한을 정해 줘' });
+    await done;
+    assert.deepEqual([sent[0].text, sent[0].mode, sent[0].preset, sent[0].attachments], ['환불 기한을 정해 줘', 'consensus', 'review', undefined]);
+    assert.equal(fields.draft.value, '이 부분도 봐 주세요');
+    assert.equal(scope.composerError, refusal);
+    assert.equal(fields['task-error'].textContent, '', '열려 있지 않은 창에 적지 않는다');
+  }
+});
+
+// 호스트는 요청의 첫 글자를 명령으로, @이름을 받는 사람으로 읽는다. 인용한 줄은 읽지 않는다.
+test('다른 화면이 넣는 글은 쓰던 글을 지우지 않고, 파일·도구·에이전트가 쓴 부분은 인용이다', async t => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const draft = Object.assign(doc.element('textarea', { id: 'draft' }), { setSelectionRange() {} });
+  doc.body.append(draft, ...['code-file-viewer', 'code-file-head', 'code-diag-summary', 'code-diag-list'].map(id => doc.element('div', { id })), doc.element('button', { id: 'code-diag-btn' }));
+  const scope = { ...format, $: doc.getElementById, room: null, composerTaskId: '', running: () => false };
+  const filled = action => { draft.value = '쓰던 글\n'; action(); return draft.value; };
+  const press = label => doc.querySelectorAll('button').find(item => item.textContent === label).click();
+  const answers = {
+    '/r/file': { path: '/ship @코덱.js', startLine: 1, endLine: 1, totalLines: 1, lines: [{ num: 1, text: '' }] },
+    '/r/diagnostics': { tool: 'tsc', count: 1, diagnostics: [{ file: 'cart.js', line: 3, message: '첫 줄\n/ship --push' }] },
+  };
+  const code = createCodeController({
+    $: doc.getElementById, node: doc.node, button: doc.button, route: () => '/r', getRoom: () => ({ id: 'a', workspace: '/p' }), isRunning: () => false, isSending: () => false,
+    statusText() {}, api: async path => answers[path.split('?')[0]], onPrefillDraft: handler('onPrefillDraft', scope),
+  });
+  code.bind();
+  await code.loadFile('cart.js');
+  assert.equal(filled(() => press('질문하기')), '쓰던 글\n\n> /ship @코덱.js\n\n이 파일에 대해 질문: ');
+  doc.getElementById('code-diag-btn').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(filled(() => press('수정 요청')), '쓰던 글\n\n> cart.js:3\n> 첫 줄\n> /ship --push\n\n이 오류를 고쳐 주세요.');
+  assert.equal(filled(() => handler('onPrefillWork', scope)('구현해 주세요:\n1. 합계\n2. @코덱 할인')), '/work 구현해 주세요:\n\n> 1. 합계\n> 2. @코덱 할인\n\n쓰던 글');
+  assert.equal(filled(() => handler('onPinLocation', scope)({ xPct: 12, yPct: 40, title: '첫 화면.png' })), '쓰던 글\n\n> 화면 위치 x=12%, y=40% · 첫 화면.png\n\n');
 });

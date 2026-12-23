@@ -10,6 +10,10 @@ export const taskStates = {
   unverified: '확인 필요',
 };
 
+// 다른 사람(에이전트, 파일, 도구)이 쓴 글을 요청에 넣을 때는 인용으로 넣습니다. 호스트는 인용한 줄을 사용자의 말로 읽지 않습니다.
+// 입력창에 넣으면 줄바꿈이 되는 글자가 여럿이므로 모두 나눠 줄마다 표시합니다.
+export const quoteText = text => String(text ?? '').trim().split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u).map(line => ('> ' + line).trimEnd()).join('\n');
+
 export const shortDate = new Intl.DateTimeFormat('ko-KR', {
   month: 'numeric',
   day: 'numeric',
