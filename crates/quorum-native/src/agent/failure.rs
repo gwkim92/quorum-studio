@@ -399,17 +399,35 @@ fn code(class: Option<Class>, said: &[String]) -> &'static str {
     }
 }
 
-/// `API Error: 529 {"error":{"message":"Overloaded"}}` without the JSON.
+/// The first brace that a field name follows. Any other is part of a sentence.
+fn body_start(text: &str) -> Option<usize> {
+    text.match_indices('{')
+        .map(|(at, _)| at)
+        .find(|at| text[at + 1..].trim_start().starts_with('"'))
+}
+
+/// `API Error: 529 {"error":{"message":"Overloaded"}}` without the JSON. A
+/// message may itself be a body of the server behind the provider.
 fn without_body(text: &str) -> String {
-    let body = text.find('{').and_then(|at| {
-        let mut values = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
-        let body = values.next()?.ok()?;
-        let said = [&body["error"]["message"], &body["message"], &body["detail"]]
-            .into_iter()
-            .find_map(Value::as_str)?;
-        Some(format!("{}{said}", &text[..at]))
-    });
-    body.unwrap_or_else(|| text.to_owned())
+    let Some(at) = body_start(text) else {
+        return text.to_owned();
+    };
+    let before = text[..at].trim_end_matches(|c: char| c == '[' || c.is_whitespace());
+    let body = serde_json::Deserializer::from_str(&text[at..])
+        .into_iter::<Value>()
+        .next();
+    let body = body.and_then(|value| value.ok()).unwrap_or_default();
+    let said = [
+        &body["error"]["message"],
+        &body["message"],
+        &body["detail"],
+        &body["error_description"],
+        &body["error"],
+    ];
+    match said.into_iter().find_map(Value::as_str) {
+        Some(said) => format!("{before} {}", without_body(said)),
+        None => before.trim_end_matches(':').to_owned(),
+    }
 }
 
 fn detail(text: &str) -> Option<String> {
@@ -848,6 +866,22 @@ mod tests {
                 "{\"detail\":\"The 'x' model is not supported.\"}",
                 Some("The 'x' model is not supported."),
             ),
+            // Known words may be missing, cut off or packed into another body.
+            (
+                "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"x\"}}",
+                Some("API Error: 400"),
+            ),
+            (
+                "unexpected status 400:\n{\n  \"code\": 7\n}",
+                Some("unexpected status 400"),
+            ),
+            ("API Error: 529 {\"error\":{\"mess", Some("API Error: 529")),
+            ("{\"error\":\"invalid_grant\"}", Some("invalid_grant")),
+            (
+                "[{\"error\":{\"message\":\"{\\\"error\\\":{\\\"message\\\":\\\"Busy\\\"}}\"}}]",
+                Some("Busy"),
+            ),
+            ("{\"code\":7}", None),
             ("\n첫  줄입니다.\n둘째 줄입니다.", Some("첫 줄입니다.")),
             ("{broken", Some("{broken")),
             ("Request failed: api_key=abcdef", None),
