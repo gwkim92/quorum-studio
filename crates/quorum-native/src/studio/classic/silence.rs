@@ -29,7 +29,10 @@ pub(crate) fn limit(room: &Value) -> Option<Duration> {
 fn limit_of(room: &Value, host: Option<&str>) -> Option<Duration> {
     let limit = match room["silenceLimit"].as_u64() {
         Some(minutes) => Duration::from_secs(minutes * 60),
-        None => Duration::from_millis(host?.trim().parse().ok()?),
+        None => host
+            .and_then(|ms| ms.trim().parse().ok())
+            .filter(|ms| (1..=86_400_000).contains(ms))
+            .map(Duration::from_millis)?,
     };
     (!limit.is_zero()).then_some(limit)
 }
@@ -80,6 +83,8 @@ mod tests {
             (json!(null), Some("90000"), Some(Duration::from_secs(90))),
             (json!(null), Some("soon"), None),
             (json!(null), Some("0"), None),
+            (json!(null), Some("86400001"), None),
+            (json!(null), Some("18446744073709551615"), None),
             (json!(10), Some("90000"), minutes(10)),
             // The room can also refuse the limit of the host.
             (json!(0), Some("90000"), None),

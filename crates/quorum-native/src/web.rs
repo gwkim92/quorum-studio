@@ -156,6 +156,7 @@ fn classic_source(path: &str) -> Option<&'static str> {
         "search-ui.js",
         "session-mail.js",
         "sidebar-ui.js",
+        "silence-setting.js",
         "sound-ui.js",
         "storage-ui.js",
         "terminal-drawer-ui.js",

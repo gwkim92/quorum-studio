@@ -194,6 +194,7 @@ const staticFiles = new Map([
   ['/local-auth-ui.js', [join(publicDir, 'local-auth-ui.js'), 'text/javascript; charset=utf-8']],
   ['/project-mcp-ui.js', [join(publicDir, 'project-mcp-ui.js'), 'text/javascript; charset=utf-8']],
   ['/project-cli-ui.js', [join(publicDir, 'project-cli-ui.js'), 'text/javascript; charset=utf-8']],
+  ['/silence-setting.js', [join(publicDir, 'silence-setting.js'), 'text/javascript; charset=utf-8']],
   ['/markdown-it.js', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript; charset=utf-8']],
   ['/styles.css', [join(publicDir, 'styles.css'), 'text/css; charset=utf-8']],
   ['/manifest.webmanifest', [join(publicDir, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8']],
