@@ -3,8 +3,6 @@ import { pushBlocker } from './git-quickbar-ui.js';
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
 import { quoteText } from './ui-format.js';
 
-const serverStates = { stopping: '끄는 중', exited: '꺼짐' };
-
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
   let currentDir = '';
@@ -244,6 +242,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
     }
   }
 
+  const serverStates = { stopping: '끄는 중', exited: '꺼짐' };
   function applyDaemons(items = []) {
     const room = getRoom();
     const countBadge = $('code-daemon-count');
