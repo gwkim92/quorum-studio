@@ -147,6 +147,8 @@ const permissionRows = [
   { key: 'allowTestShell', label: '테스트·빌드 실행', access: true },
   { key: 'autoReview', label: '다른 에이전트가 검토' },
   { key: 'parallelWorktrees', label: '작업 사본에서 동시에 진행' },
+  // 이 설정이 없는 서버에서는 보이지 않습니다.
+  { key: 'webSearch', label: 'Codex 웹 검색', optional: true, folderless: true },
 ];
 
 function permissionNote({ room, host, remote, readOnly, locked, running }) {
@@ -183,7 +185,8 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
   function sync() {
     const state = getState();
     const { room, sending, running, readOnly, locked, host, hints } = state;
-    const usable = Boolean(room?.workspace) && !sending;
+    const ready = Boolean(room) && !sending;
+    const usable = ready && Boolean(room.workspace);
     const full = Boolean(room?.workspace && room.fullAccess);
     const label = permissionLabel({ readOnly, host, full, tests: room?.allowTestShell });
     trigger.hidden = !room || Boolean(room.demo);
@@ -197,7 +200,8 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
       if (hints) item.querySelector('.permission-menu-hint').textContent = hints[item.dataset.permission];
     }
     for (const row of rows) {
-      setItem(row.item, Boolean(room?.[row.key]), !usable || Boolean(running) || Boolean(row.access && locked));
+      row.item.hidden = Boolean(row.optional && typeof room?.[row.key] !== 'boolean');
+      setItem(row.item, Boolean(room?.[row.key]), !(row.folderless ? ready : usable) || Boolean(running) || Boolean(row.access && locked));
     }
     note.textContent = permissionNote(state);
     note.hidden = !note.textContent;

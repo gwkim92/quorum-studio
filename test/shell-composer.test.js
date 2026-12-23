@@ -105,6 +105,23 @@ test('권한을 바꿀 수 없으면 까닭을 글로 보이고, 항목을 눌�
   assert.equal(items()[1].getAttribute('aria-disabled'), 'true');
 });
 
+test('Codex 웹 검색은 그 설정이 있는 서버에서만 보이고, 폴더 없는 대화에서도 바꿀 수 있다', () => {
+  const state = { room: { workspace: '/p' } };
+  const { controller, items, saved } = menuFixture(state);
+  const shown = () => items().filter(item => item.textContent.includes('웹 검색'));
+  assert.equal(shown().length, 0);
+  state.room = { webSearch: true };
+  controller.sync();
+  assert.equal(shown()[0].getAttribute('aria-checked'), 'true');
+  shown()[0].click();
+  assert.deepEqual(saved, [{ webSearch: false }]);
+  assert.equal(items()[2].getAttribute('aria-disabled'), 'true', '다른 항목은 폴더가 있어야 바꾼다');
+  state.running = true;
+  controller.sync();
+  shown()[0].click();
+  assert.equal(saved.length, 1, '실행 중에는 바꾸지 않는다');
+});
+
 test('읽기 전용 프로젝트는 권한 단추에 그렇게 적고, 메뉴에서 편집을 허용하는 방법을 바로 연다', () => {
   assert.equal(permissionLabel({ readOnly: true, tests: true }), '읽기 전용');
   const { doc, items, label } = menuFixture({ room: { workspace: '/p' }, locked: true, readOnly: true });
