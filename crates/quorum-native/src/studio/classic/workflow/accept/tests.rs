@@ -1,0 +1,257 @@
+use super::super::lab::{Lab, elsewhere};
+use super::*;
+use crate::isolation;
+
+const BATCH: &str = "11111111-1111-4111-8111-111111111111";
+
+fn click() -> Value {
+    json!({"runId":"first","action":"accept"})
+}
+
+fn result(lab: &Lab) -> Value {
+    lab.view()["run"]["outcome"].clone()
+}
+
+fn text(lab: &Lab, file: &str) -> String {
+    lab.look(|s| std::fs::read_to_string(s.project.join(file)).unwrap())
+}
+
+#[tokio::test]
+async fn accepting_is_recorded_as_a_decision_and_not_as_a_passed_review() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    assert_eq!(lab.act(click()).unwrap()["runId"], "first");
+    let run = lab.run();
+    assert_eq!(run["status"], "done");
+    assert_eq!(run["steps"][1]["status"], "failed");
+    let outcome = result(&lab);
+    assert_eq!(outcome["state"], "accepted");
+    assert_eq!(outcome["open"][0]["id"], "r1");
+    assert_eq!(lab.view()["state"], "accepted");
+    assert!(!lab.actions().contains(&"accept".to_owned()));
+}
+
+#[tokio::test]
+async fn a_click_counts_only_for_the_files_on_the_card() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    lab.write("cart.js", "somebody else\n");
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    // The card is back, for the files as they are now.
+    let outcome = result(&lab);
+    assert_eq!(lab.run()["id"], "first");
+    assert_eq!(
+        (&outcome["state"], &outcome["cause"], &outcome["code"]),
+        (
+            &json!("unverified"),
+            &json!("source_changed"),
+            &json!(CHANGED)
+        )
+    );
+    assert_eq!(outcome["open"][0]["id"], "r1");
+    assert_eq!(outcome["files"]["list"][0]["path"], "cart.js");
+    // What the host compares stays with the host.
+    let state = &lab.run()["facts"]["state"]["files"]["cart.js"];
+    let state = state.as_str().unwrap();
+    assert!(!lab.view().to_string().contains(state));
+    assert_eq!(
+        lab.actions(),
+        ["retry_review", "accept", "view_changes", "undo"]
+    );
+    lab.act(click()).unwrap();
+    assert_eq!(result(&lab)["state"], "accepted");
+    assert_eq!(text(&lab, "cart.js"), "somebody else\n");
+}
+
+#[tokio::test]
+async fn other_files_and_files_taken_back_are_not_part_of_it() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js", "pay.js"]);
+    lab.write("README.md", "not of this run\n");
+    lab.write("pay.js", "before the run\n");
+    lab.edit(|room, _| {
+        room["nativeCheckpoints"][0]["changes"][1]["undone"] = json!(true);
+    });
+    lab.act(click()).unwrap();
+    assert_eq!(result(&lab)["state"], "accepted");
+}
+
+#[tokio::test]
+async fn an_unknown_state_is_refused_once_and_then_known() {
+    // An edit without a record, on a card from before the host kept a state.
+    let lab = Lab::new();
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    let outcome = result(&lab);
+    assert_eq!(outcome["cause"], "permission_tests", "nothing has changed");
+    assert_eq!(outcome["actions"][0]["id"], "allow_tests_retry");
+    // Nobody can say where that edit was, so every file counts.
+    lab.write("any.js", "somebody else\n");
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    assert_eq!(result(&lab)["cause"], "source_changed");
+    lab.act(click()).unwrap();
+    assert_eq!(result(&lab)["state"], "accepted");
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_read_changes_nothing() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    let (before, project) = (lab.room(), lab.look(|s| s.project.clone()));
+    let away = project.with_file_name("away");
+    std::fs::rename(&project, &away).unwrap();
+    assert_eq!(lab.act(click()), Err("FILES_UNKNOWN"));
+    assert_eq!(lab.room(), before);
+    std::fs::rename(&away, &project).unwrap();
+    lab.act(click()).unwrap();
+}
+
+#[tokio::test]
+async fn a_protected_file_of_the_run_counts_too() {
+    let lab = Lab::new();
+    lab.commit();
+    lab.write(".env", "TOKEN=1\n");
+    lab.edited(&["cart.js"]);
+    assert_eq!(result(&lab)["files"]["hidden"], 1);
+    let kept = lab.run()["facts"].to_string();
+    assert!(!kept.contains(".env"), "{kept}");
+    lab.write(".env", "TOKEN=12\n");
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    // Git cannot say any more which protected files there are.
+    let git = lab.look(|s| s.project.join(".git"));
+    std::fs::rename(git.join("HEAD"), git.join("away")).unwrap();
+    assert_eq!(lab.act(click()), Err("FILES_UNKNOWN"));
+    std::fs::rename(git.join("away"), git.join("HEAD")).unwrap();
+    lab.act(click()).unwrap();
+}
+
+#[tokio::test]
+async fn an_open_run_is_compared_like_the_latest_one() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    lab.answer();
+    lab.write("cart.js", "somebody else\n");
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    let view = lab.view();
+    assert_eq!(view["run"]["id"], "question");
+    assert_eq!(view["openRun"]["outcome"]["cause"], "source_changed");
+    lab.act(click()).unwrap();
+    let room = lab.room();
+    assert_eq!(room["nativeRun"]["id"], "first");
+    assert!(room["nativeOpenRun"].is_null());
+    assert_eq!(result(&lab)["state"], "accepted");
+}
+
+#[tokio::test]
+async fn a_passed_review_stays_when_only_the_commit_is_left() {
+    let lab = Lab::new();
+    lab.commit();
+    lab.finish();
+    lab.edit(|room, _| {
+        room["nativeRun"]["error"] = Value::Null;
+        room["nativeRun"]["commitAsked"] = json!(true);
+    });
+    lab.edited(&["cart.js"]);
+    assert_eq!(result(&lab)["state"], "blocked");
+    lab.write("cart.js", "somebody else\n");
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    let outcome = result(&lab);
+    assert_eq!(
+        (&outcome["state"], &outcome["cause"]),
+        (&json!("blocked"), &json!("user_action"))
+    );
+    let note = json!("결과가 나온 뒤에 파일이 바뀌었습니다.");
+    assert!(rows(&outcome["notes"]).contains(&note), "{outcome}");
+    assert_eq!(lab.run()["steps"][1]["status"], "done");
+    // A commit of the same files takes nothing away from the result.
+    lab.commit();
+    lab.act(click()).unwrap();
+    assert_eq!(result(&lab)["state"], "accepted");
+}
+
+#[tokio::test]
+async fn whatever_happens_during_the_comparison_comes_first() {
+    let lab = Lab::new();
+    lab.edited(&["cart.js"]);
+    let taken = lab.send_while("run-action", click(), || {
+        lab.edit(|room, _| room["nativeRun"]["steps"][1]["error"] = json!("TIMEOUT"));
+    });
+    assert_eq!(taken, Err("STALE_RUN"));
+    let started = lab.send_while("run-action", click(), || lab.start("review"));
+    assert_eq!(started, Err("BUSY"));
+}
+
+/// The result is in a private copy of a repository. Returns where that is.
+fn apart(lab: &Lab) -> std::path::PathBuf {
+    lab.write("cart.js", "before the run\n");
+    lab.commit();
+    let (main, data) = lab.look(|s| (s.project.clone(), s.file.parent().unwrap().to_owned()));
+    let tree = elsewhere(|| isolation::prepare(&main, &data, BATCH)).unwrap();
+    let copy = std::path::PathBuf::from(tree["path"].as_str().unwrap());
+    std::fs::write(copy.join("cart.js"), "of the run\n").unwrap();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["isolated"] = json!(true);
+        run["worktree"] = tree;
+    });
+    lab.show();
+    copy
+}
+
+#[tokio::test]
+async fn a_private_copy_is_merged_only_as_its_card_showed_it() {
+    let lab = Lab::new();
+    let copy = apart(&lab);
+    std::fs::write(copy.join("late.js"), "before the click\n").unwrap();
+    assert_eq!(lab.act(click()), Err(CHANGED));
+    let outcome = result(&lab);
+    assert_eq!(outcome["cause"], "source_changed");
+    assert_eq!(outcome["files"]["count"], 2);
+    assert!(lab.run()["worktree"]["reviewTree"].is_null());
+
+    let shown = lab.run()["facts"]["state"]["tree"].clone();
+    let started = lab.act(click()).unwrap();
+    let run = lab.run();
+    assert_eq!(started["runId"], run["id"]);
+    assert_ne!(run["id"], "first");
+    assert_eq!(run["accepted"]["code"], CHANGED);
+    assert_eq!(run["steps"][1]["status"], "failed", "nobody reviews it now");
+    assert_eq!(run["worktree"]["reviewTree"], shown);
+    // The merge compares the copy with the same state once more.
+    std::fs::write(copy.join("late.js"), "after the click\n").unwrap();
+    let (main, data) = lab.look(|s| (s.project.clone(), s.file.parent().unwrap().to_owned()));
+    let merged = elsewhere(|| isolation::merge(&main, &data, &run["worktree"]));
+    assert_eq!(merged, Err(CHANGED));
+    assert!(!main.join("late.js").exists());
+}
+
+#[tokio::test]
+async fn a_merged_copy_is_accepted_without_merging_it_again() {
+    let lab = Lab::new();
+    apart(&lab);
+    lab.finish();
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["error"] = Value::Null;
+        run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
+        run["merge"] = json!({"head":"def","changed":true,"patched":true});
+        run["commitAsked"] = json!(true);
+    });
+    lab.write("cart.js", "of the run\n");
+    lab.show();
+    assert_eq!(result(&lab)["state"], "blocked");
+    assert_eq!(lab.act(click()).unwrap()["runId"], "first");
+    assert_eq!(lab.run()["status"], "done");
+    assert_eq!(result(&lab)["state"], "accepted");
+}
+
+#[test]
+fn a_result_about_other_files_has_no_review_and_no_decision_left() {
+    let mut run = json!({"error":"REVIEW_BLOCKED","accepted":{"code":null},"steps":[
+        {"role":"work","status":"done"},{"role":"review","status":"done"}]});
+    outdated(&mut run);
+    assert_eq!(run["error"], CHANGED);
+    assert!(run["accepted"].is_null());
+    assert_eq!(run["steps"][0], json!({"role":"work","status":"done"}));
+    let review = json!({"role":"review","status":"failed","error":CHANGED});
+    assert_eq!(run["steps"][1], review);
+}

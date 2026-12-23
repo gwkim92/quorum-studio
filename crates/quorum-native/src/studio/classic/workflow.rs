@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-// Reuse the pure session decisions without linking the Node-API wrapper.
+mod accept;
 mod answers;
 pub(crate) mod approval;
 mod authored;
@@ -59,6 +59,7 @@ mod steering;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
 pub(super) use steering::steering_state;
 pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
+// Reuse the pure session decisions without linking the Node-API wrapper.
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -67,6 +68,7 @@ pub(crate) mod slips;
 #[path = "../../../../quorum-workflow/src/verification.rs"]
 mod verification;
 pub(crate) mod vote;
+pub(crate) use accept::outdated;
 pub(crate) use authored::direct_input;
 #[cfg(test)]
 use automatic_turn::decision;
@@ -393,11 +395,14 @@ pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     {
         return None;
     }
-    Some(
-        command_for_request(c)
-            .await
-            .and_then(|cmd| change(c, cmd.as_ref())),
-    )
+    Some(admit(c).await)
+}
+
+// Whatever takes time is read before the store is locked for the change.
+async fn admit(c: &Call<'_>) -> Result<Value> {
+    let command = command_for_request(c).await?;
+    let confirmed = accept::confirm(c).await?;
+    change(c, command.as_ref(), confirmed)
 }
 
 struct ProjectCommand {
@@ -551,7 +556,11 @@ fn request_mcp(c: &Call<'_>) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
+fn change(
+    c: &Call<'_>,
+    cmd: Option<&ProjectCommand>,
+    confirmed: Option<accept::Confirmed>,
+) -> Result<Value> {
     let id = c.room;
     let body = c.body;
     let shared = &c.entry.app;
@@ -607,7 +616,7 @@ fn change(c: &Call<'_>, cmd: Option<&ProjectCommand>) -> Result<Value> {
             }
             return retry(&mut s, shared, next, id, c.action, body);
         }
-        "run-action" => return run_action::perform(&mut s, c, next),
+        "run-action" => return run_action::perform(&mut s, c, next, confirmed),
         _ => {
             if let Some(tid) = continuation_task(&s, r, c)? {
                 return retry(
@@ -2382,6 +2391,10 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         "INVALID_PLAN" => (
             "plan",
             "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
+        ),
+        "WORKTREE_REVIEW_CHANGED" => (
+            "conflict",
+            "검토한 뒤에 파일이 바뀌어 프로젝트에 반영하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 검토하거나 이대로 완료하세요.",
         ),
         "WORKTREE_APPROVED_CHANGED" => (
             "conflict",

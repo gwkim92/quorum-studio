@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) const HINT: &str = "\n- 커밋: 이 실행의 에이전트는 커밋할 수 없습니다. 사용자가 결과의 ‘커밋’ 버튼을 눌러 직접 커밋합니다. 사용자가 커밋해 달라고 했으면 결정에 commit을 true로 넣고, 아니면 false로 두세요. 커밋을 과제나 완료 기준으로 만들지 마세요. 고칠 것 없이 커밋만 요청했으면 answer를 선택해 어떤 변경이 커밋될지 짧게 설명하세요. uncommitted는 호스트가 확인한 커밋하지 않은 파일입니다. 커밋했다고 말하지 마세요.";
-const WRITER: &str = "\n이 단계에는 커밋 권한이 없습니다. 스테이징, 커밋, 브랜치 이동을 시도하지 마세요. 요청에 커밋이 포함돼 있으면 파일 변경만 마치고 완료로 보고하되, 커밋은 하지 않았다고 적으세요. 호스트가 사용자에게 ‘커밋’ 버튼을 보여 줍니다.";
+const WRITER: &str = "\n이 단계에는 커밋 권한이 없습니다. 스테이징, 커밋, 브랜치 이동을 시도하지 마세요. 요청에 커밋이 포함돼 있으면 파일 변경만 마치고 완료로 보고하되, 커밋은 하지 않았다고 적으세요. 커밋은 사용자가 결과를 확인한 뒤 직접 합니다.";
 const REVIEWER: &str = "\n커밋은 이번 검토 대상이 아닙니다. 커밋하지 않은 것을 결함이나 미확인 항목으로 보고하지 마세요. 새 커밋이 있는지는 호스트가 직접 확인해 결과에 표시합니다.";
 
 /// Keep the wish that the coordinator found in the request. Whatever it
@@ -96,7 +96,8 @@ pub(super) fn offered(n: &Value, result: &Value) -> bool {
     n["awaitingReply"] != true
         && (n["isolated"] != true || n["merge"]["patched"] == true)
         && (files || n["commitAsked"] == true || result["state"] == "blocked")
-        && uncommitted(n).unwrap_or(files)
+        && uncommitted(n) == Some(true)
+        && n["facts"]["nested"] != true
         && rows(&result["commits"]).is_empty()
 }
 

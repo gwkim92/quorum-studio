@@ -217,23 +217,6 @@ async fn another_agent_takes_over_the_steps_that_are_left() {
 }
 
 #[tokio::test]
-async fn accepting_is_recorded_as_a_decision_and_not_as_a_passed_review() {
-    let lab = Lab::new();
-    let result = lab.act(action("accept")).unwrap();
-    assert_eq!(result["runId"], "first");
-    let room = lab.room();
-    let run = &room["nativeRun"];
-    assert_eq!(run["status"], "done");
-    assert_eq!(run["steps"][1]["status"], "failed");
-    let view = lab.view();
-    let outcome = &view["run"]["outcome"];
-    assert_eq!(outcome["state"], "accepted");
-    assert_eq!(outcome["open"][0]["id"], "r1");
-    assert_eq!(view["state"], "accepted");
-    assert!(!lab.actions().contains(&"accept".to_owned()));
-}
-
-#[tokio::test]
 async fn a_limit_counts_only_until_the_quota_may_be_back() {
     let lab = Lab::new();
     lab.edit(|room, _| {
@@ -282,53 +265,9 @@ async fn a_copy_of_its_own_has_its_buttons_until_it_is_merged() {
 }
 
 #[tokio::test]
-async fn accepting_merges_a_copy_once() {
-    let lab = Lab::new();
-    lab.edit(|room, _| isolate(room));
-    let started = lab.act(action("accept")).unwrap();
-    let run = lab.run();
-    assert_eq!(started["runId"], run["id"]);
-    assert_ne!(run["id"], "first");
-    assert_eq!(run["accepted"]["code"], "REVIEW_BLOCKED");
-    assert_eq!(run["steps"][1]["status"], "failed", "nobody reviews it now");
-
-    // Merged already. Only the commit that was asked for is left.
-    let lab = Lab::new();
-    lab.finish();
-    lab.edit(|room, _| {
-        isolate(room);
-        let run = &mut room["nativeRun"];
-        run["error"] = Value::Null;
-        run["merge"] = json!({"head":"def","patched":true});
-        run["commitAsked"] = json!(true);
-        run["facts"] = json!({"files":[],"commits":[],"uncommitted":1});
-    });
-    assert_eq!(lab.view()["state"], "blocked");
-    assert_eq!(lab.act(action("accept")).unwrap()["runId"], "first");
-    let run = lab.run();
-    assert_eq!(
-        (&run["id"], &run["status"]),
-        (&json!("first"), &json!("done"))
-    );
-    assert_eq!(lab.view()["state"], "accepted");
-}
-
-/// A later question in the same room, answered normally.
-fn answer(room: &mut Value) {
-    let mut next = json!({"id":"question","batch":"other","write":false,"deciding":false});
-    keep_open(room, &next);
-    archive(room).unwrap();
-    next["classic"] = json!(true);
-    next["mode"] = json!("discuss");
-    next["status"] = json!("done");
-    next["steps"] = json!([{"stepId":"answer","role":"work","agent":"claude","status":"done"}]);
-    room["nativeRun"] = next;
-}
-
-#[tokio::test]
 async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
     let lab = Lab::new();
-    lab.edit(|room, _| answer(room));
+    lab.answer();
     let view = lab.view();
     assert_eq!(view["run"]["outcome"]["state"], "answered");
     assert_eq!(view["state"], "unverified");
@@ -351,8 +290,8 @@ async fn a_later_answer_neither_closes_the_open_run_nor_turns_the_room_green() {
 #[tokio::test]
 async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     let lab = Lab::new();
+    lab.answer();
     lab.edit(|room, _| {
-        answer(room);
         room["nativeCheckpoints"] = json!([
             {"id":"c1","batch":"batch","runId":"first","at":"2026-01-01T00:00:00Z",
              "changes":[{"path":"src/a.js","undone":false}]},

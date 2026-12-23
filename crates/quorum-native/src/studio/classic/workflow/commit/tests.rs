@@ -157,7 +157,9 @@ async fn work_with_a_commit_is_complete_only_after_the_user_made_it() {
 #[tokio::test]
 async fn the_user_can_finish_without_the_commit() {
     let lab = Lab::new();
+    lab.commit();
     let id = done(&lab, "고치고 커밋해줘", work(), changed())["id"].clone();
+    lab.edited(&["src/cart.js"]);
     lab.act(json!({"runId":id,"action":"accept"})).unwrap();
     let result = lab.view()["run"]["outcome"].clone();
     assert_eq!(result["state"], "accepted");
@@ -166,7 +168,25 @@ async fn the_user_can_finish_without_the_commit() {
         result["notes"],
         json!(["요청한 커밋은 아직 하지 않았습니다."])
     );
-    assert_eq!(lab.actions(), ["view_changes", "commit"]);
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+}
+
+#[test]
+fn the_button_is_there_only_where_the_screen_can_commit() {
+    let lab = Lab::new();
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    lab.edited(&["cart.js"]);
+    assert_eq!(lab.actions(), ["view_changes", "undo"], "without Git");
+    lab.commit();
+    lab.edited(&["cart.js", "pay.js"]);
+    assert_eq!(lab.actions(), ["view_changes", "commit", "undo"]);
+    lab.edit(|room, _| room["nativeRun"]["facts"]["nested"] = json!(true));
+    assert_eq!(
+        lab.actions(),
+        ["view_changes", "undo"],
+        "only a part of a repository"
+    );
 }
 
 #[test]

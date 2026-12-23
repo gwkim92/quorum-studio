@@ -124,7 +124,7 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
     assert.fail('Timed out waiting for '+what+' '+JSON.stringify(calls().map(call => call.kind)));
   };
   return {
-    classic, path, workspace, calls,
+    classic, path, workspace, calls, until,
     // The calls of the local tools and what came back.
     used: () => existsSync(file('used'))
       ? readFileSync(file('used'),'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
@@ -606,6 +606,61 @@ test('a result in its own copy reaches the project without proof only when the u
   assert.ok(merged.run.outcome.notes.includes('확인하지 못한 항목을 남기고 완료로 처리했습니다.'));
   assert.equal(cart(),'export const total = 0;\nedited\n');
   assert.equal(s.calls().length,before);
+});
+
+// The click counts for the files that the card was about. Afterwards the card
+// is there again, for the files as they are now.
+async function refused(s,runId) {
+  const {code} = await s.post('run-action',{runId,action:'accept'},409);
+  assert.equal(code,'WORKTREE_REVIEW_CHANGED');
+  const {run} = await s.classic(s.path);
+  assert.deepEqual([run.id,run.outcome.state,run.outcome.cause],[runId,'unverified','source_changed']);
+  assert.ok(actions(run).includes('accept'),JSON.stringify(run.outcome));
+  return run;
+}
+
+for (const git of [true,false]) test(`work in a project ${git ? 'with' : 'without'} Git is accepted only as its card showed it`,async t => {
+  const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run'}]},{git});
+  const cart = join(s.workspace,'cart.js');
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  assert.ok(actions((await s.ended(runId)).run).includes('accept'));
+  writeFileSync(cart,'export const total = 0;\nsomebody else\n');
+  await refused(s,runId);
+  await s.post('run-action',{runId,action:'accept'});
+  const {run} = await s.classic(s.path);
+  assert.deepEqual([run.id,run.outcome.state],[runId,'accepted']);
+  assert.equal(readFileSync(cart,'utf8'),'export const total = 0;\nsomebody else\n');
+});
+
+test('a private copy is accepted and merged only as its card showed it',async t => {
+  const s = await studio(t,{review:[{verdict:'FIX',status:'not_run'}],write:[{edit:'cart.js'},{edit:'pay.js'}],
+    decide:[{tasks:[step('cart'),step('pay')],
+      requirements:[{id:'R1',source:'S1',criterion:'합계가 맞다.',stepIds:['cart','pay'],browser:false}]}]},{git:true});
+  const late = join(s.workspace,'late.js');
+  await s.classic(s.path+'/settings',{body:{name:'장바구니',parallelWorktrees:true}});
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const {run} = await s.ended(runId);
+  const copy = join(run.worktree,'late.js');
+  writeFileSync(copy,'before the click\n');
+  assert.equal((await refused(s,runId)).outcome.files.count,3);
+
+  // Another session looks at the project, so the merge has to wait.
+  const {id} = await s.classic('rooms',{body:{name:'질문',workspace:s.workspace,enabledAgents:['claude']},status:201});
+  s.hold('answer');
+  await s.classic('rooms/'+id+'/message',{body:{mode:'discuss',text:'합계는 어디서 계산해?'},status:202});
+  await s.started('answer');
+  const next = await s.post('run-action',{runId,action:'accept'});
+  await s.until('the merge to wait',async () => (await s.classic(s.path)).run.stage === 'mergeWait');
+  writeFileSync(copy,'after the click\n');
+  s.release('answer');
+  const held = await s.ended(next.runId);
+  assert.deepEqual([held.run.outcome.state,held.run.outcome.cause],['unverified','source_changed'],held.run.error);
+  assert.ok(!existsSync(late));
+
+  const last = await s.post('run-action',{runId:next.runId,action:'accept'});
+  const merged = await s.ended(last.runId);
+  assert.equal(merged.run.outcome.state,'accepted',merged.run.error);
+  assert.equal(readFileSync(late,'utf8'),'after the click\n');
 });
 
 const cartTest = 'node --test tests/cart.test.mjs';

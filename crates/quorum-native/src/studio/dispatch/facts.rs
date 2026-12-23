@@ -3,7 +3,8 @@
 //! made while it was running.
 use super::*;
 use crate::tools::git_bytes;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(4);
 const COMMITS: usize = 20;
@@ -13,26 +14,43 @@ const OUTPUT: u64 = 1024 * 1024;
 // Past this many changed lines the text counts as rewritten.
 const EDITS: usize = 1000;
 
+#[derive(Default)]
 struct Status {
-    // What the user can commit from the screen.
     paths: Vec<String>,
-    protected: usize,
+    // Names that no agent and no screen gets.
+    protected: Vec<String>,
+    // The project is only a folder of its repository. The screen cannot
+    // commit there.
+    nested: bool,
 }
 
+/// A new folder counts by its files, or as one if they are too many.
 async fn status(root: &Path) -> Option<Status> {
-    let args = ["status", "--porcelain=v1", "--no-renames", "-z", "--", "."];
-    let (raw, truncated) = git_bytes(root, &args, OUTPUT).await.ok()?;
-    if truncated {
-        return None;
-    }
+    let args = ["rev-parse", "--show-prefix"];
+    let (above, _) = git_bytes(root, &args, OUTPUT).await.ok()?;
+    let above = above.trim_ascii_end();
+    let list = async |untracked| {
+        let args = ["status", "--porcelain=v1", untracked, "--no-renames"];
+        let args = [&args[..], &["-z", "--", "."]].concat();
+        let (raw, truncated) = git_bytes(root, &args, OUTPUT).await.ok()?;
+        (!truncated).then_some(raw)
+    };
+    let raw = match list("--untracked-files=all").await {
+        Some(raw) => raw,
+        None => list("--untracked-files=normal").await?,
+    };
     let (paths, protected): (Vec<_>, Vec<_>) = raw
         .split(|b| *b == 0)
         .filter_map(|row| row.get(3..))
-        .map(|path| String::from_utf8_lossy(path).into_owned())
+        // Git names them from the top of the repository.
+        .map(|path| path.strip_prefix(above).unwrap_or(path))
+        .map(|path| String::from_utf8_lossy(path))
+        .map(|path| path.trim_end_matches('/').to_owned())
         .partition(|path| crate::source::allowed(path));
     Some(Status {
         paths,
-        protected: protected.len(),
+        protected,
+        nested: !above.is_empty(),
     })
 }
 
@@ -42,9 +60,12 @@ pub(super) async fn survey(shared: &Shared, id: &str, root: &Path, run: &Value) 
     if run["classic"] != true || run["mayEdit"] != true {
         return Ok(());
     }
-    let Ok(Some(status)) = tokio::time::timeout(WAIT, status(root)).await else {
+    let Ok(Some(status)) = timeout(WAIT, status(root)).await else {
         return Ok(());
     };
+    if status.nested {
+        return Ok(());
+    }
     let listed = &status.paths[..status.paths.len().min(LISTED)];
     update(shared, id, |room| {
         room["nativeRun"]["uncommitted"] = json!({"count":status.paths.len(),"files":listed});
@@ -74,8 +95,8 @@ pub(super) async fn begin(shared: &Shared, id: &str, root: &Path, run: &Value) -
     update(shared, id, |room| {
         let run = &mut room["nativeRun"];
         if !run["preexisting"].is_number() {
-            run["preexisting"] = json!(status.paths.len() + status.protected);
-            run["startProtected"] = json!(status.protected);
+            run["preexisting"] = json!(status.paths.len() + status.protected.len());
+            run["startProtected"] = json!(status.protected.len());
         }
         run["startHead"] = json!(head);
         Ok(())
@@ -83,96 +104,308 @@ pub(super) async fn begin(shared: &Shared, id: &str, root: &Path, run: &Value) -
 }
 
 /// Collect the facts of a run that is about to end. They only explain the
-/// result, so an unreadable repository must never change or delay it.
-pub(super) async fn record(shared: &Shared, id: &str) {
-    let source = shared.lock().ok().and_then(|mut s| {
-        let (main, store) = (s.project.clone(), s.file.clone());
-        let room = find(&mut s.data, id).ok()?;
-        let run = room["nativeRun"].clone();
-        let changes: Vec<_> = room["nativeCheckpoints"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| run["batch"].is_string() && c["batch"] == run["batch"])
-            .cloned()
-            .collect();
+/// result: a repository that cannot be read never changes it, and one that
+/// is slow keeps it waiting for a few seconds at most.
+pub(crate) async fn record(shared: &Shared, id: &str) {
+    let ended = shared.lock().ok().and_then(|s| {
+        let room = stored_room(&s, id).ok()?;
+        let run = &room["nativeRun"];
         let matters = run["write"] == true || run["commitAsked"] == true;
-        (run["classic"] == true && matters).then_some((main, store, run, changes))
+        (run["classic"] == true && matters).then(|| Ended::of(&s, room, run))
     });
-    let Some((main, store, run, changes)) = source else {
+    let Some(ended) = ended else {
         return;
     };
-    let Ok(facts) = tokio::time::timeout(WAIT, collect(&main, &store, &run, changes)).await else {
+    let Some(look) = ended.look(WAIT).await else {
         return;
     };
     let _ = update(shared, id, |room| {
-        if room["nativeRun"]["id"] == run["id"] {
-            room["nativeRun"]["facts"] = facts;
+        if room["nativeRun"]["id"] == ended.run["id"] {
+            let _ = look.keep(&mut room["nativeRun"]);
         }
         Ok(())
     });
 }
 
-async fn collect(main: &Path, store: &Path, run: &Value, changes: Vec<Value>) -> Value {
-    if run["write"] != true {
-        return json!({"uncommitted":uncommitted(main).await});
+/// An ended run with what the host needs to look at its files.
+pub(crate) struct Ended {
+    main: PathBuf,
+    store: PathBuf,
+    run: Value,
+    changes: Vec<Value>,
+}
+
+/// What a result card shows, and the state of the files it is about.
+pub(crate) struct Look {
+    facts: Value,
+    // Of a private copy. In the project the checkpoints list the changes.
+    changes: Option<Value>,
+    known: Result<()>,
+}
+
+impl Look {
+    /// An error says why nobody can tell later whether the files are still
+    /// the same. The list on the card is right all the same.
+    pub(crate) fn keep(self, run: &mut Value) -> Result<()> {
+        run["facts"] = self.facts;
+        if let Some(changes) = self.changes {
+            run["mergedChanges"] = changes;
+        }
+        self.known
     }
-    if run["isolated"] == true {
-        return copy_facts(main, store, run).await;
+}
+
+/// How the files of a run compare with the ones its card was about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Files {
+    Same,
+    Changed,
+    Unknown,
+}
+
+struct Found {
+    files: BTreeMap<String, File>,
+    // A number is all that the screen gets of these.
+    hidden: usize,
+    protected: Vec<String>,
+    commits: Vec<Value>,
+    uncommitted: Option<usize>,
+    nested: bool,
+}
+
+impl Found {
+    fn shown(&self) -> Value {
+        let mut facts = json!({"files":rows(&self.files),"hidden":self.hidden,
+            "commits":self.commits,"uncommitted":self.uncommitted});
+        if self.nested {
+            facts["nested"] = json!(true);
+        }
+        facts
     }
-    let root = run["selectedWorktree"].as_str().map_or(main, Path::new);
-    let new = commits(root, run).await;
-    let mut files = if new.is_empty() {
-        BTreeMap::new()
-    } else {
-        // A commit moves HEAD, and the step has no checkpoint for it.
-        let start = run["startHead"].as_str().unwrap_or_default();
-        numstat(root, base(start), "HEAD").await
-    };
-    let stored = store.to_owned();
-    if let Ok(own) = tokio::task::spawn_blocking(move || own_files(&stored, &changes)).await {
-        files.extend(own);
+}
+
+async fn within<T>(wait: Duration, result: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(wait, result).await.unwrap_or(Err(shown::UNKNOWN))
+}
+
+impl Ended {
+    pub(crate) fn of(s: &Studio, room: &Value, run: &Value) -> Self {
+        let changes = room["nativeCheckpoints"].as_array().into_iter().flatten();
+        Self {
+            main: s.project.clone(),
+            store: s.file.clone(),
+            run: run.clone(),
+            changes: changes
+                .filter(|c| run["batch"].is_string() && c["batch"] == run["batch"])
+                .cloned()
+                .collect(),
+        }
     }
-    let before = run["startProtected"].as_u64().unwrap_or_default();
-    let now = status(root).await;
-    let hidden = now
-        .as_ref()
-        .map_or(0, |s| (s.protected as u64).saturating_sub(before));
-    json!({"files":rows(files),"hidden":hidden,"commits":merged(&run["facts"]["commits"], new),
-        "uncommitted":now.map(|s| s.paths.len())})
+
+    pub(crate) fn run(&self) -> &Value {
+        &self.run
+    }
+
+    /// The state of the private copy that its card was about.
+    pub(crate) fn tree(&self) -> Option<&str> {
+        self.run["facts"]["state"]["tree"]
+            .as_str()
+            .or(self.run["worktree"]["reviewTree"].as_str())
+    }
+
+    fn root(&self) -> &Path {
+        self.run["selectedWorktree"]
+            .as_str()
+            .map_or(&self.main, Path::new)
+    }
+
+    /// The result is still in its private copy only.
+    fn apart(&self) -> bool {
+        self.run["isolated"] == true && !self.run["merge"]["head"].is_string()
+    }
+
+    async fn seal(&self) -> Result<String> {
+        let data = self.store.parent().ok_or("DATA_DIR")?;
+        isolation::seal(&self.main, data, &self.run["worktree"]).await
+    }
+
+    /// Look at the files as they are now. Each part has its own limit: a slow
+    /// repository may cost the state, but not the list.
+    pub(crate) async fn look(&self, wait: Duration) -> Option<Look> {
+        if self.run["write"] != true {
+            let left = timeout(wait, uncommitted(&self.main)).await.ok()?;
+            return Some(Look {
+                facts: json!({"uncommitted":left}),
+                changes: None,
+                known: Ok(()),
+            });
+        }
+        if self.apart() {
+            let sealed = within(wait, self.seal()).await;
+            return self.look_apart(wait, sealed).await;
+        }
+        let found = timeout(wait, self.find(None)).await.ok()?;
+        let mut facts = found.shown();
+        let state = within(wait, self.state(found)).await;
+        facts["state"] = json!(state.as_ref().ok());
+        Some(Look {
+            facts,
+            changes: None,
+            known: state.map(drop),
+        })
+    }
+
+    async fn look_apart(&self, wait: Duration, sealed: Result<String>) -> Option<Look> {
+        let tree = sealed.as_ref().ok();
+        let found = self.find(tree.map(String::as_str));
+        let mut facts = timeout(wait, found).await.ok()?.shown();
+        let mut changes = None;
+        if let Some(tree) = tree {
+            let mut record = self.run["worktree"].clone();
+            record["reviewTree"] = json!(tree);
+            changes = within(wait, isolation::changes(&self.main, &record))
+                .await
+                .ok();
+            facts["state"] = json!({"tree":tree});
+        }
+        Some(Look {
+            facts,
+            changes,
+            known: sealed.map(drop),
+        })
+    }
+
+    async fn state(&self, found: Found) -> Result<Value> {
+        let files = self.recorded().then(|| found.files.into_keys().collect());
+        shown::state(self.root(), files, found.protected).await
+    }
+
+    pub(crate) async fn compare(&self) -> Result<Files> {
+        let same = if self.apart() {
+            let Some(tree) = self.tree() else {
+                return Ok(Files::Unknown);
+            };
+            self.seal().await? == tree
+        } else {
+            let mut seen = self.run["facts"]["state"].clone();
+            let files = seen.get_mut("files").and_then(Value::as_object_mut);
+            let files: Option<Vec<_>> = files.map(|files| {
+                files.retain(|path, _| !self.undone(path));
+                files.keys().cloned().collect()
+            });
+            if files.is_none() && !seen["all"].is_string() {
+                return Ok(Files::Unknown);
+            }
+            let protected = if !seen["protected"].is_string() {
+                Vec::new()
+            } else if self.run["isolated"] == true {
+                self.find(None).await.protected
+            } else {
+                status(self.root()).await.ok_or(shown::UNKNOWN)?.protected
+            };
+            shown::state(self.root(), files, protected).await? == seen
+        };
+        Ok(if same { Files::Same } else { Files::Changed })
+    }
+
+    /// Every edit in the project left a list of its files. Those of a private
+    /// copy are known from its tree.
+    fn recorded(&self) -> bool {
+        let listed = |step: &Value| {
+            step["changed"] == true && matches!(step["undo"].as_str(), Some("ready" | "partial"))
+        };
+        let mut steps = self.run["steps"].as_array().into_iter().flatten();
+        self.run["isolated"] == true
+            || steps.all(|step| step["write"] != true || step["changed"] == false || listed(step))
+    }
+
+    fn undone(&self, path: &str) -> bool {
+        let changes = self.changes.iter().filter_map(|c| c["changes"].as_array());
+        changes
+            .flatten()
+            .any(|f| f["path"] == path && f["undone"] == true)
+    }
+
+    /// `sealed` is the present state of a private copy. Without it, the one
+    /// of its last review is what there is to see.
+    async fn find(&self, sealed: Option<&str>) -> Found {
+        if self.run["isolated"] == true {
+            let review = self.run["worktree"]["reviewTree"].as_str();
+            self.in_copy(sealed.or(review)).await
+        } else {
+            self.in_place().await
+        }
+    }
+
+    async fn in_place(&self) -> Found {
+        let (run, root) = (&self.run, self.root());
+        let new = commits(root, run).await;
+        let mut files = if new.is_empty() {
+            BTreeMap::new()
+        } else {
+            // A commit moves HEAD, and the step has no checkpoint for it.
+            let start = run["startHead"].as_str().unwrap_or_default();
+            numstat(root, base(start), "HEAD").await
+        };
+        let (store, changes) = (self.store.clone(), self.changes.clone());
+        if let Ok(own) = tokio::task::spawn_blocking(move || own_files(&store, &changes)).await {
+            files.extend(own);
+        }
+        let now = status(root).await;
+        let uncommitted = now.as_ref().map(|s| s.paths.len());
+        let Status {
+            mut protected,
+            nested,
+            ..
+        } = now.unwrap_or_default();
+        let before = run["startProtected"].as_u64().unwrap_or_default() as usize;
+        let hidden = protected.len().saturating_sub(before);
+        // The others were like this before the run.
+        if hidden == 0 {
+            protected.clear();
+        }
+        Found {
+            files,
+            hidden,
+            protected,
+            commits: merged(&run["facts"]["commits"], new),
+            uncommitted,
+            nested,
+        }
+    }
+
+    async fn in_copy(&self, tree: Option<&str>) -> Found {
+        let run = &self.run;
+        let files = match (run["worktree"]["base"].as_str(), tree) {
+            (Some(base), Some(tree)) => numstat(&self.main, base, tree).await,
+            _ => BTreeMap::new(),
+        };
+        let (files, protected): (BTreeMap<_, _>, BTreeMap<_, _>) = files
+            .into_iter()
+            .partition(|(path, _)| crate::source::allowed(path));
+        let mut new = Vec::new();
+        let mut left = None;
+        if run["merge"]["changed"] == true {
+            // A patch leaves the branch where it was.
+            if run["merge"]["patched"] == true {
+                left = uncommitted(&self.main).await;
+            } else if let Some(head) = run["merge"]["head"].as_str() {
+                new = log(&self.main, &["--max-count=1", head]).await;
+            }
+        }
+        Found {
+            files,
+            hidden: protected.len(),
+            protected: protected.into_keys().collect(),
+            commits: merged(&run["facts"]["commits"], new),
+            uncommitted: left,
+            nested: false,
+        }
+    }
 }
 
 async fn uncommitted(root: &Path) -> Option<usize> {
     status(root).await.map(|s| s.paths.len())
-}
-
-// The copy was sealed for its review. Before that, look at it as it is.
-async fn copy_facts(main: &Path, store: &Path, run: &Value) -> Value {
-    let tree = &run["worktree"];
-    let sealed = match (tree["reviewTree"].as_str(), store.parent()) {
-        (Some(id), _) => Some(id.to_owned()),
-        (None, Some(data)) if tree.is_object() => isolation::seal(main, data, tree).await.ok(),
-        _ => None,
-    };
-    let files = match (tree["base"].as_str(), sealed) {
-        (Some(base), Some(sealed)) => numstat(main, base, &sealed).await,
-        _ => BTreeMap::new(),
-    };
-    let (files, hidden): (BTreeMap<_, _>, BTreeMap<_, _>) = files
-        .into_iter()
-        .partition(|(path, _)| crate::source::allowed(path));
-    let mut new = Vec::new();
-    let mut left = None;
-    if run["merge"]["changed"] == true {
-        // A patch leaves the branch where it was.
-        if run["merge"]["patched"] == true {
-            left = uncommitted(main).await;
-        } else if let Some(head) = run["merge"]["head"].as_str() {
-            new = log(main, &["--max-count=1", head]).await;
-        }
-    }
-    json!({"files":rows(files),"hidden":hidden.len(),"commits":merged(&run["facts"]["commits"], new),
-        "uncommitted":left})
 }
 
 // Git's name for "nothing", used to compare with the first commit.
@@ -233,9 +466,9 @@ struct File {
     lines: Option<(usize, usize)>,
 }
 
-fn rows(files: BTreeMap<String, File>) -> Vec<Value> {
+fn rows(files: &BTreeMap<String, File>) -> Vec<Value> {
     files
-        .into_iter()
+        .iter()
         .take(FILES)
         .map(|(path, file)| {
             let mut row = json!({"path":path,"status":file.status});
@@ -252,6 +485,7 @@ async fn numstat(root: &Path, base: &str, tree: &str) -> BTreeMap<String, File> 
     let read = async |format: &str| {
         let args = [
             "diff",
+            "--relative",
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
@@ -418,35 +652,103 @@ mod tests {
         (dir, git)
     }
 
+    fn ended(root: &Path, run: Value) -> Ended {
+        Ended {
+            main: root.to_owned(),
+            store: root.join("store.json"),
+            run,
+            changes: Vec::new(),
+        }
+    }
+
+    async fn facts(root: &Path, run: &Value) -> Value {
+        let mut facts = ended(root, run.clone()).look(WAIT).await.unwrap().facts;
+        facts.as_object_mut().unwrap().shift_remove("state");
+        facts
+    }
+
     #[tokio::test]
     async fn the_repository_says_which_commits_a_run_made_and_what_is_left() {
         let (dir, git) = repository();
         let root = dir.path();
-        let store = root.join("store.json");
         std::fs::write(root.join("a.txt"), "one\nthree\nfour\n").unwrap();
         std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
         let mut run = json!({"write":true,"startHead":head(root).await,"startProtected":0,
             "startedAt":"2020-01-01T00:00:00Z"});
-        let facts = collect(root, &store, &run, vec![]).await;
-        assert_eq!(facts["commits"], json!([]));
+        let first = facts(root, &run).await;
+        assert_eq!(first["commits"], json!([]));
         assert_eq!(
-            (&facts["uncommitted"], &facts["hidden"]),
+            (&first["uncommitted"], &first["hidden"]),
             (&json!(1), &json!(1))
         );
         git(&["commit", "-qam", "second"]);
-        let facts = collect(root, &store, &run, vec![]).await;
-        assert_eq!(facts["commits"][0]["subject"], "second");
-        assert_eq!(facts["uncommitted"], 0);
+        let second = facts(root, &run).await;
+        assert_eq!(second["commits"][0]["subject"], "second");
+        assert_eq!(second["uncommitted"], 0);
         let file = json!([{"path":"a.txt","status":"M","added":2,"removed":1}]);
-        assert_eq!(facts["files"], file);
+        assert_eq!(second["files"], file);
         // An answer has no files of its own, only something to commit.
         std::fs::write(root.join("b.txt"), "new\n").unwrap();
         run["write"] = json!(false);
-        let facts = collect(root, &store, &run, vec![]).await;
-        assert_eq!(facts, json!({"uncommitted":1}));
+        assert_eq!(facts(root, &run).await, json!({"uncommitted":1}));
         let outside = tempfile::tempdir().unwrap();
-        let facts = collect(outside.path(), &store, &run, vec![]).await;
-        assert!(facts["uncommitted"].is_null());
+        assert!(facts(outside.path(), &run).await["uncommitted"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_counts_by_its_files() {
+        let (dir, _git) = repository();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/.cache")).unwrap();
+        for file in ["src/a.js", "src/b.js", "src/.cache/state"] {
+            std::fs::write(root.join(file), "new\n").unwrap();
+        }
+        let run = json!({"write":true,"startHead":head(root).await,"startProtected":0});
+        let facts = facts(root, &run).await;
+        assert_eq!(
+            (&facts["uncommitted"], &facts["hidden"]),
+            (&json!(2), &json!(1))
+        );
+        // Such as installed packages that nobody told Git to ignore.
+        let deep = root
+            .join("new")
+            .join(["x"; 240].concat())
+            .join("y".repeat(240));
+        std::fs::create_dir_all(&deep).unwrap();
+        for i in 0..OUTPUT / 400 {
+            std::fs::write(deep.join(i.to_string()), "").unwrap();
+        }
+        let now = status(root).await.unwrap();
+        assert!(now.paths == ["new", "src"], "{} names", now.paths.len());
+    }
+
+    #[tokio::test]
+    async fn a_project_in_a_folder_of_its_repository_lists_its_own_files() {
+        let (dir, git) = repository();
+        // The folders above it say nothing about the files of the project.
+        let root = dir.path().join(".work/app");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("b.txt"), "one\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "other\n").unwrap();
+        let run = json!({"write":true,"startHead":head(&root).await,
+            "startedAt":"2020-01-01T00:00:00Z"});
+        git(&["add", "."]);
+        git(&["commit", "-qm", "both"]);
+        let own = json!([{"path":"b.txt","status":"A","added":1,"removed":0}]);
+        assert_eq!(facts(&root, &run).await["files"], own);
+        for file in ["c.txt", ".env"] {
+            std::fs::write(root.join(file), "new\n").unwrap();
+        }
+        let now = status(&root).await.unwrap();
+        assert_eq!(
+            (now.paths, now.protected),
+            (vec!["c.txt".into()], vec![".env".into()])
+        );
+        let facts = facts(&root, &run).await;
+        assert_eq!(
+            (&facts["uncommitted"], &facts["nested"]),
+            (&json!(1), &json!(true))
+        );
     }
 
     #[test]

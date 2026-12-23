@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     accounts::Accounts,
     projects::{Project, Projects},
+    studio::dispatch::facts,
 };
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ impl Lab {
                               "status":"done","dependsOn":[],"instruction":"고치기","requirementIds":["r1"]},
                              {"stepId":"review","role":"review","agent":"claude","write":false,
                               "status":"failed","error":"REVIEW_BLOCKED","dependsOn":["edit"],
-                              "instruction":"검토"}]}});
+                              "requirementIds":["r1"],"instruction":"검토"}]}});
         });
         lab
     }
@@ -63,6 +64,56 @@ impl Lab {
             }
             change(&mut s.data["rooms"][0], &project);
         });
+    }
+
+    /// The project is a repository, and this is in its last commit.
+    pub(super) fn commit(&self) {
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            let project = self.look(|s| s.project.clone());
+            let mut git = std::process::Command::new("git");
+            let done = git.current_dir(project).args(who).args(args).output();
+            assert!(done.unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    }
+
+    pub(super) fn write(&self, file: &str, text: &str) {
+        self.edit(|_, project| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        });
+    }
+
+    /// The edit of the current run left these files, and its card lists them.
+    pub(super) fn edited(&self, files: &[&str]) {
+        for file in files {
+            self.write(file, "of the run\n");
+        }
+        self.edit(|room, _| {
+            let change = |path: &&str| json!({"path":path,"kind":"modify","undone":false});
+            let changes: Vec<_> = files.iter().map(change).collect();
+            let run = &mut room["nativeRun"];
+            for step in run["steps"].as_array_mut().unwrap() {
+                if step["write"] == true {
+                    step["changed"] = json!(true);
+                    step["undo"] = json!("partial");
+                }
+            }
+            let (batch, id) = (run["batch"].clone(), run["id"].clone());
+            room["nativeCheckpoints"] =
+                json!([{"id":"c","batch":batch,"runId":id,"changes":changes}]);
+        });
+        self.show();
+    }
+
+    /// The card of the current run appears, about the files as they are now.
+    pub(super) fn show(&self) {
+        let shared = self.shared();
+        elsewhere(|| facts::record(&shared, "r"));
     }
 
     /// The same run while its review is going on.
@@ -121,23 +172,31 @@ impl Lab {
         }
     }
 
-    /// Whether this message is a command of the project. Another thread waits
-    /// for the answer, so that no driver gets a turn on this one.
+    /// Whether this message is a command of the project.
     pub(super) fn commands(&self, body: Value) -> bool {
         let entries = self.projects.entries().unwrap();
         let call = self.call(&entries[0], "message", &body);
-        let ask = || {
-            let runtime = tokio::runtime::Runtime::new().unwrap();
-            runtime.block_on(command_for_request(&call)).unwrap()
-        };
-        std::thread::scope(|threads| threads.spawn(ask).join().unwrap().is_some())
+        elsewhere(|| command_for_request(&call)).unwrap().is_some()
     }
 
+    pub(super) fn send(&self, action: &str, body: Value) -> Result<Value> {
+        self.send_while(action, body, || {})
+    }
+
+    /// Something else happens before the store is locked for this request.
     /// The driver of a started run never gets a turn on this thread. End it
     /// before a CLI starts and return what was admitted.
-    pub(super) fn send(&self, action: &str, body: Value) -> Result<Value> {
+    pub(super) fn send_while(
+        &self,
+        action: &str,
+        body: Value,
+        meanwhile: impl FnOnce(),
+    ) -> Result<Value> {
         let entries = self.projects.entries().unwrap();
-        let result = change(&self.call(&entries[0], action, &body), None);
+        let call = self.call(&entries[0], action, &body);
+        let confirmed = elsewhere(|| accept::confirm(&call))?;
+        meanwhile();
+        let result = change(&call, None, confirmed);
         let mut s = entries[0].app.lock().unwrap();
         if let Some(live) = s.active.remove("r") {
             live.stop.send_replace(true);
@@ -176,6 +235,21 @@ impl Lab {
         let mut s = entries[0].app.lock().unwrap();
         commit_decision(&mut s, "r", 0, &decision.to_string(), None)?;
         Ok(s.data["rooms"][0]["nativeRun"].clone())
+    }
+
+    /// A later question in the same room, answered normally.
+    pub(super) fn answer(&self) {
+        self.edit(|room, _| {
+            let mut next = json!({"id":"question","batch":"other","write":false,"deciding":false});
+            run_action::keep_open(room, &next);
+            archive(room).unwrap();
+            next["classic"] = json!(true);
+            next["mode"] = json!("discuss");
+            next["status"] = json!("done");
+            next["steps"] =
+                json!([{"stepId":"answer","role":"work","agent":"claude","status":"done"}]);
+            room["nativeRun"] = next;
+        });
     }
 
     /// End the current run as if every step had answered.
@@ -222,6 +296,12 @@ impl Lab {
     pub(super) fn actions(&self) -> Vec<String> {
         ids(&self.view()["run"]["outcome"]["actions"])
     }
+}
+
+/// Another thread waits, so that no driver gets a turn on this one.
+pub(super) fn elsewhere<T: Send, F: Future<Output = T>>(ask: impl FnOnce() -> F + Send) -> T {
+    let wait = || tokio::runtime::Runtime::new().unwrap().block_on(ask());
+    std::thread::scope(|threads| threads.spawn(wait).join().unwrap())
 }
 
 pub(super) fn ids(actions: &Value) -> Vec<String> {

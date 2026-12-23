@@ -6,7 +6,7 @@ mod ask_result;
 mod baseline;
 mod completion;
 mod conflict;
-mod facts;
+pub(super) mod facts;
 mod interrupted;
 mod output;
 mod prompt;
@@ -14,6 +14,7 @@ mod reconnect;
 mod repair_progress;
 mod retry;
 mod review;
+mod shown;
 mod trees;
 use super::classic::workflow;
 use super::*;
@@ -167,13 +168,12 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
                     run["status"] = json!(status);
                     run["error"] = json!(e);
                     if let Some(steps) = run["steps"].as_array_mut() {
-                        for step in steps {
-                            if step["status"] == "running"
-                                || (e == "WORKTREE_REVIEW_CHANGED" && step["role"] == "review")
-                            {
-                                step["status"] = json!(status);
-                            }
+                        for step in steps.iter_mut().filter(|s| s["status"] == "running") {
+                            step["status"] = json!(status);
                         }
+                    }
+                    if e == "WORKTREE_REVIEW_CHANGED" {
+                        workflow::outdated(run);
                     }
                     let _ = recover_partials(room);
                     automation::sync_status(room);
@@ -541,16 +541,9 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     let project = isolation::resume(&main, &data, &tree).await?;
     preflight(shared, id, &project, &initial, &mut rx).await?;
-    // The user took this copy without a passed review. Merge exactly what
-    // the card showed: the merge itself refuses a copy that changed later.
+    // The user took this copy without a passed review, in the state that the
+    // card showed. The merge itself refuses any other one.
     let accepted = initial["accepted"].is_object();
-    if accepted && !tree["reviewTree"].is_string() {
-        let seal = isolation::seal(&main, &data, &tree).await?;
-        update(shared, id, |room| {
-            room["nativeRun"]["worktree"]["reviewTree"] = json!(seal);
-            Ok(())
-        })?;
-    }
     if !accepted
         && initial["steps"]
             .as_array()

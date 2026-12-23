@@ -377,6 +377,13 @@ fn defect(finding: &Value, index: usize) -> Value {
 /// The work exists, but its review did not pass. Say what is wrong if there
 /// is evidence for it, otherwise what could not be confirmed and why.
 fn unproven(room: &Value, n: &Value) -> Verdict {
+    if code(n) == "WORKTREE_REVIEW_CHANGED" {
+        // Whatever was found out before is about other files.
+        return Verdict {
+            open: owed(n, review_step(n)),
+            ..failure("unverified", &Value::Null, code(n))
+        };
+    }
     if let Some(verdict) = proof(n) {
         return verdict;
     }
@@ -499,11 +506,10 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 
 // No usable report: everything the review had to confirm is still open.
 fn owed(n: &Value, step: &Value) -> Vec<Value> {
-    super::checks::review_ids(n, step)
-        .into_iter()
-        .map(|id| criterion(n, &json!({"id":id})))
-        .take(OPEN)
-        .collect()
+    let ids = super::checks::review_ids(n, step).into_iter();
+    let mut open = distinct(ids.map(|id| criterion(n, &json!({"id":id}))).collect());
+    open.truncate(OPEN);
+    open
 }
 
 fn missing_proof(room: &Value, n: &Value, step: &Value, missing: &[&Value], ran: bool) -> Verdict {
@@ -778,6 +784,10 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         }
     }
     if let Some(note) = commit::note(n, verdict.state) {
+        verdict.notes.insert(0, note.into());
+    }
+    if n["facts"]["changed"] == true {
+        let note = "결과가 나온 뒤에 파일이 바뀌었습니다.";
         verdict.notes.insert(0, note.into());
     }
     if let Some(note) = vote::note(n).filter(|_| verdict.state == "answered") {

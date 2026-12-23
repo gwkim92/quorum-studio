@@ -336,15 +336,44 @@ pub(super) fn notice(action: &str) -> &'static str {
 
 /// A button on the latest or the open run. The name of the action counts
 /// exactly as it was sent, as it does where a request is let in.
-pub(super) fn perform(s: &mut Studio, c: &Call<'_>, next: Value) -> Result<Value> {
+pub(super) fn perform(
+    s: &mut Studio,
+    c: &Call<'_>,
+    next: Value,
+    confirmed: Option<accept::Confirmed>,
+) -> Result<Value> {
     let action = c.body["action"].as_str().ok_or(INVALID)?;
     let id = c.body["runId"].as_str().ok_or(INVALID)?;
-    let started = carry_out(s, c, next, id, action, None)?;
+    let started = match confirmed {
+        Some(confirmed) => accept::take(s, c, next, confirmed)?,
+        None => carry_out(s, c, next, id, action, None)?,
+    };
     Ok(json!({"ok":true,"runId":started["runId"]}))
 }
 
-/// Do one of the offered actions. `said` is the message of a user who asked
-/// for it in words instead of pressing the button.
+/// The run with this id, if the action is one of its buttons right now.
+pub(super) fn offering<'a>(
+    s: &Studio,
+    room: &'a Value,
+    id: &str,
+    action: &str,
+) -> Result<&'a Value> {
+    let target = ["nativeRun", "nativeOpenRun"]
+        .into_iter()
+        .map(|key| &room[key])
+        .find(|n| n["id"] == id)
+        .ok_or("STALE_RUN")?;
+    let result = project_run(room, target)["outcome"].take();
+    let offers = offered(s, room, target, &result);
+    rows(&offers)
+        .iter()
+        .any(|a| a["id"] == action)
+        .then_some(target)
+        .ok_or("STALE_RUN")
+}
+
+/// Do one of the offered actions that go on with the run. `said` is the
+/// message of a user who asked for it in words instead of pressing the button.
 pub(super) fn carry_out(
     s: &mut Studio,
     c: &Call<'_>,
@@ -354,16 +383,7 @@ pub(super) fn carry_out(
     said: Option<&str>,
 ) -> Result<Value> {
     let r = find(&mut next, c.room)?;
-    let target = ["nativeRun", "nativeOpenRun"]
-        .into_iter()
-        .map(|key| &r[key])
-        .find(|n| n["id"] == id)
-        .ok_or("STALE_RUN")?;
-    let result = project_run(r, target)["outcome"].take();
-    let offers = offered(s, r, target, &result);
-    if !rows(&offers).iter().any(|a| a["id"] == action) {
-        return Err("STALE_RUN");
-    }
+    offering(s, r, id, action)?;
     bring_back(r, id)?;
     let mut n = r["nativeRun"].clone();
     if n["discover"] == true && n["error"] == "QUOTA_LIMIT" {
@@ -373,10 +393,6 @@ pub(super) fn carry_out(
     let old = n["id"].clone();
     retire_retries(r, &old, None)?;
     n["continued"] = json!({"action":action,"said":said});
-    if action == "accept" {
-        r["nativeRun"] = n;
-        return accept(s, c, next);
-    }
     prepare(s, r, &mut n, action, &c.body["agent"])?;
     let shell = (action == "allow_tests_retry")
         .then(|| blocked_shell(&n))
@@ -424,7 +440,7 @@ fn blocked_shell(n: &Value) -> Option<String> {
 
 // The open run is not the latest one. Put it back first, so that every
 // action works on the record exactly as it ended.
-fn bring_back(room: &mut Value, id: &str) -> Result<()> {
+pub(super) fn bring_back(room: &mut Value, id: &str) -> Result<()> {
     if room["nativeRun"]["id"] != id {
         archive(room)?;
         room["nativeRun"] = room["nativeOpenRun"].take();
@@ -597,33 +613,6 @@ fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
         ensure_independent_reviewer(steps, &choices, &[]);
     }
     Ok(())
-}
-
-// Only this click can make an unconfirmed result count as finished. The
-// steps keep what the review really said. A private copy still has to be
-// merged, unless that is done and only the commit was left.
-fn accept(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
-    let r = find(&mut next, c.room)?;
-    let accepted = json!({"at":now(),"code":r["nativeRun"]["error"]});
-    if r["nativeRun"]["isolated"] == true && r["nativeRun"]["status"] != "done" {
-        let mut n = r["nativeRun"].clone();
-        n["accepted"] = accepted;
-        n["retry"] = json!(true);
-        return submit(s, &c.entry.app, next, c.room, n, &json!({}), None);
-    }
-    let n = &mut r["nativeRun"];
-    if let Some(fields) = n.as_object_mut() {
-        fields.shift_remove("continued");
-    }
-    n["accepted"] = accepted;
-    n["status"] = json!("done");
-    n["stage"] = json!("done");
-    n["error"] = Value::Null;
-    let id = n["id"].clone();
-    projects::finish(&s.project, r);
-    sync(r)?;
-    s.commit(next)?;
-    Ok(json!({"runId":id}))
 }
 
 #[cfg(test)]
