@@ -76,14 +76,20 @@ impl ToolAccess {
             let Some(agent) = step["agent"].as_str() else {
                 continue;
             };
-            let Some(last) = step["trace"].as_array().and_then(|a| a.last()) else {
+            let Some(progress) = run
+                .get_mut("progress")
+                .and_then(|all| all.get_mut(agent))
+                .filter(|progress| progress.is_object())
+            else {
                 continue;
             };
-            if run["progress"][agent].is_object() && last["kind"].is_string() {
-                run["progress"][agent]["kind"] = last["kind"].clone();
-                run["progress"][agent]["label"] = last["label"].clone();
-                run["progress"][agent]["updatedAt"] = last["at"].clone();
+            let trace = step["trace"].as_array().and_then(|a| a.last());
+            if let Some(last) = trace.filter(|last| last["kind"].is_string()) {
+                progress["kind"] = last["kind"].clone();
+                progress["label"] = last["label"].clone();
+                progress["updatedAt"] = last["at"].clone();
             }
+            silence::project(step, progress);
         }
     }
     pub(crate) fn allowed(&self, room: &Value) -> Value {

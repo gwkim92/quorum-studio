@@ -7,7 +7,7 @@ use super::Call;
 use crate::{Result, accounts, profiles, tools};
 pub(in crate::studio) use allowance::Evidence;
 pub(crate) use notifications::{
-    enable_notifications, notifications_supported, notify_approval, notify_finished,
+    enable_notifications, notifications_supported, notify_approval, notify_finished, notify_silence,
 };
 pub(crate) use probes::offers_effort;
 use serde_json::{Value, json};

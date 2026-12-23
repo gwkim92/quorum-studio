@@ -48,6 +48,7 @@ enum Kind {
     Partial,
     Question,
     Approval,
+    Silent,
 }
 
 fn finished(room: &Value) -> Option<Kind> {
@@ -83,6 +84,16 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
         (Kind::Approval, _) => (
             "실행 승인 대기",
             "세션에서 도구 실행 요청을 확인하세요.",
+            "Ping",
+        ),
+        (Kind::Silent, "en") => (
+            "No response",
+            "An agent has not responded for over 4 minutes. Open the session to wait or stop.",
+            "Ping",
+        ),
+        (Kind::Silent, _) => (
+            "응답 없음",
+            "에이전트가 4분 넘게 응답하지 않습니다. 계속 기다릴지 중단할지 세션에서 정하세요.",
             "Ping",
         ),
         (Kind::Done, "en") => ("Task complete", "The requested work is complete.", "Glass"),
@@ -162,15 +173,24 @@ pub(crate) fn notify_finished(room: &Value) {
     }
 }
 
-pub(crate) fn notify_approval(room: &Value) {
+fn running_here(room: &Value) -> bool {
     let n = &room["nativeRun"];
-    if room["demo"] != true
+    room["demo"] != true
         && n["classic"] == true
         && n["remote"] != true
         && n["demo"] != true
         && n["status"] == "running"
-    {
+}
+
+pub(crate) fn notify_approval(room: &Value) {
+    if running_here(room) {
         notify(room, Kind::Approval);
+    }
+}
+
+pub(crate) fn notify_silence(room: &Value) {
+    if running_here(room) {
+        notify(room, Kind::Silent);
     }
 }
 
@@ -245,6 +265,25 @@ mod tests {
         assert_eq!(locale(&p), Some("ko"));
         assert_eq!(content(Kind::Error, "ko").2, "Basso");
         assert_eq!(content(Kind::Question, "en").0, "Reply needed");
+        for lang in ["ko", "en"] {
+            assert!(content(Kind::Silent, lang).1.contains('4'), "{lang}");
+        }
+    }
+
+    #[test]
+    fn a_request_or_a_silence_is_reported_only_for_a_run_of_this_mac() {
+        let room = json!({"nativeRun":{"classic":true,"status":"running"}});
+        assert!(running_here(&room));
+        for (key, value) in [
+            ("remote", json!(true)),
+            ("demo", json!(true)),
+            ("classic", json!(false)),
+            ("status", json!("stopped")),
+        ] {
+            let mut other = room.clone();
+            other["nativeRun"][key] = value;
+            assert!(!running_here(&other), "{key}");
+        }
     }
 
     #[test]

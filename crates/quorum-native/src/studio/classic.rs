@@ -9,6 +9,7 @@ pub(crate) mod preflight;
 pub(crate) mod projects;
 pub(crate) mod recovery;
 pub(crate) mod rooms;
+pub(crate) mod silence;
 mod storage;
 pub(crate) mod workflow;
 

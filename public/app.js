@@ -6320,6 +6320,16 @@ function showAttachConfirm(show) {
   }
 }
 
+// 예전 호스트는 이 설정을 보내지 않습니다. 호스트가 정한 시간은 목록에 없을 수 있습니다.
+const hasSilenceLimit = () => typeof room.silenceLimit === 'number';
+function fillSilenceLimit(select) {
+  $('settings-silence-field').hidden = !hasSilenceLimit();
+  if (!hasSilenceLimit()) return;
+  const minutes = String(room.silenceLimit);
+  if (![...select.options].some(option => option.value === minutes)) select.append(new Option(minutes + '분 뒤 멈추기', minutes));
+  select.value = minutes;
+}
+
 let settingsRevision = 0;
 function openSettingsModal() {
   if (!room || room.demo) return;
@@ -6412,6 +6422,7 @@ function openSettingsModal() {
       });
     }
   }
+  fillSilenceLimit(fields.silenceLimit);
   if (fields.autoResumeOnLimit) {
     fields.autoResumeOnLimit.checked = Boolean(room.autoResumeOnLimit);
     if (window.quorumNativeClassic) fields.autoResumeOnLimit.disabled = busy || !room.nativeResumeAvailable;
@@ -6534,6 +6545,8 @@ $('settings-form').onsubmit = event => {
       .map(s => s.trim())
       .filter(Boolean);
   }
+  if (hasSilenceLimit()) payload.silenceLimit = Number(payload.silenceLimit);
+  else delete payload.silenceLimit;
   if (form.elements.autoResumeOnLimit && !form.elements.autoResumeOnLimit.disabled) payload.autoResumeOnLimit = Boolean(form.elements.autoResumeOnLimit.checked);
   if (form.elements.autoSessionMemory) payload.autoSessionMemory = Boolean(form.elements.autoSessionMemory.checked);
   // 대화가 있는 방에 폴더를 처음 붙일 때는 저장하기 전에 새 세션으로 시작한다는 점을 확인받습니다.

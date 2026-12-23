@@ -1,5 +1,7 @@
 //! Active turns share a sweep cadence. A silent work-step timeout is
 //! separate from transport failures and never interrupts sibling turns.
+mod tools;
+
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -22,19 +24,19 @@ struct Beat {
     at: Instant,
     note: &'static str,
     waits: usize,
+    patience: Duration,
     awaiting_first: bool,
 }
 
 impl Beat {
     fn status(self, now: Instant) -> &'static str {
-        if self.waits > 0 {
+        let age = now.saturating_duration_since(self.at);
+        if self.waits > 0 || age < self.patience + WARN {
             ""
-        } else if now >= self.at + STALL {
-            "stalled"
-        } else if now >= self.at + WARN {
+        } else if age < self.patience + STALL {
             "delayed"
         } else {
-            ""
+            "stalled"
         }
     }
 }
@@ -67,6 +69,12 @@ pub fn stats() -> Value {
         "activeTurns":s.active,"warnings":s.warnings,"stalls":s.stalls,"recentIncidents":s.recent})
 }
 
+fn has_block(row: &Value, kind: &str) -> bool {
+    row["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == kind))
+}
+
 struct Active;
 
 impl Drop for Active {
@@ -92,7 +100,10 @@ pub struct TurnWatch {
     delivery_started: AtomicBool,
     tool_started: AtomicBool,
     beat: watch::Sender<Beat>,
+    tools: Mutex<tools::Tools>,
     stall: tokio::sync::Notify,
+    limit: Option<Duration>,
+    noticed: AtomicBool,
     meta: Value,
 }
 
@@ -102,15 +113,43 @@ impl TurnWatch {
             at: Instant::now(),
             note: "",
             waits: 0,
+            patience: Duration::ZERO,
             awaiting_first: false,
         });
         Self {
             delivery_started: AtomicBool::new(false),
             tool_started: AtomicBool::new(false),
             beat,
+            tools: Mutex::default(),
             stall: tokio::sync::Notify::new(),
+            limit: None,
+            noticed: AtomicBool::new(false),
             meta: json!({"roomId":room,"agent":agent,"stage":stage,"turnKey":key}),
         }
+    }
+
+    /// End the turn once it has been silent for so long. Without a limit the
+    /// silence is only reported.
+    pub fn ending_after(mut self, limit: Option<Duration>) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// The time since the last sign of the turn.
+    pub fn silence(&self) -> Duration {
+        self.beat.borrow().at.elapsed()
+    }
+
+    /// The time until the limit, if nothing more comes.
+    pub fn time_left(&self) -> Option<Duration> {
+        let beat = *self.beat.borrow();
+        let limit = self.limit.filter(|_| beat.waits == 0)?;
+        Some((limit + beat.patience).saturating_sub(beat.at.elapsed()))
+    }
+
+    /// One turn asks for attention only once.
+    pub fn first_notice(&self) -> bool {
+        !self.noticed.swap(true, Ordering::AcqRel)
     }
 
     // Close before the first prompt byte, not after a successful write.
@@ -140,11 +179,18 @@ impl TurnWatch {
         }
     }
 
+    /// Returns when the turn has to end because of its silence.
     pub async fn silent_interruption(&self) {
+        let mut beats = self.beat.subscribe();
         loop {
-            self.stall.notified().await;
-            if self.silent_stall() {
+            let left = self.time_left();
+            if left == Some(Duration::ZERO) {
                 return;
+            }
+            tokio::select! {
+                _ = self.stall.notified() => if self.silent_stall() { return },
+                _ = beats.changed() => {}
+                _ = tokio::time::sleep(left.unwrap_or_default()), if left.is_some() => {}
             }
         }
     }
@@ -245,6 +291,7 @@ impl TurnWatch {
             {
                 match row["type"].as_str() {
                     Some("assistant" | "result") => "message",
+                    Some("user") if has_block(row, "tool_result") => "tool",
                     Some("stream_event")
                         if matches!(
                             row["event"]["type"].as_str(),
@@ -282,15 +329,19 @@ impl TurnWatch {
                 ))
             || (agent == "claude"
                 && (row["event"]["content_block"]["type"] == "tool_use"
-                    || row["message"]["content"]
-                        .as_array()
-                        .is_some_and(|v| v.iter().any(|b| b["type"] == "tool_use"))))
+                    || has_block(row, "tool_use")))
         {
             self.tool_started();
         }
+        let patience = {
+            let mut tools = self.tools.lock().unwrap_or_else(|e| e.into_inner());
+            tools.note(agent, row);
+            tools.patience()
+        };
         self.beat.send_modify(|b| {
             b.at = Instant::now();
             b.note = note;
+            b.patience = patience;
             // A new session or another attempt of the CLI is not an answer.
             b.awaiting_first &= match agent {
                 "codex" => row["method"] == "turn/started" || row["method"] == "error",
@@ -485,6 +536,77 @@ mod tests {
         assert_eq!(watch.beat.borrow().status(late), "");
         drop(second);
         assert_eq!(watch.beat.borrow().status(late + STALL), "stalled");
+    }
+
+    #[test]
+    fn a_running_command_is_not_the_silence_of_the_provider() {
+        let codex = |method: &str, status: &str| {
+            json!({"method":method,"params":{"threadId":"s",
+                "item":{"type":"commandExecution","id":"c","status":status}}})
+        };
+        let claude = |kind: &str, block: Value| json!({"type":kind,"session_id":"s","message":{"content":[block]}});
+        for (agent, start, end) in [
+            (
+                "codex",
+                codex("item/started", "inProgress"),
+                codex("item/completed", "completed"),
+            ),
+            (
+                "claude",
+                claude("assistant", json!({"type":"tool_use","id":"c"})),
+                claude("user", json!({"type":"tool_result","tool_use_id":"c"})),
+            ),
+        ] {
+            let watch = TurnWatch::new("r", agent, "work", "t");
+            let age = |by: Duration| watch.beat.send_modify(|b| b.at = Instant::now() - by);
+            let status = || watch.beat.borrow().status(Instant::now());
+            watch.observe(agent, Some("s"), &start);
+            age(tools::IN_FRONT);
+            assert_eq!(status(), "", "{agent}");
+            age(tools::IN_FRONT + STALL);
+            assert_eq!(status(), "stalled", "{agent}");
+            // The provider has had no time to answer yet.
+            watch.observe(agent, Some("s"), &end);
+            assert_eq!(status(), "", "{agent}");
+            age(STALL);
+            assert_eq!(status(), "stalled", "{agent}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_turn_ends_by_its_silence_only_with_a_limit() {
+        const LIMIT: Duration = Duration::from_millis(30);
+        let ends = async |watch: &TurnWatch| {
+            tokio::time::timeout(LIMIT * 4, watch.silent_interruption())
+                .await
+                .is_ok()
+        };
+        let watch = || TurnWatch::new("r", "codex", "work", "t").ending_after(Some(LIMIT));
+        let began = Instant::now();
+        assert!(ends(&watch()).await);
+        assert!(began.elapsed() >= LIMIT);
+        assert!(!ends(&TurnWatch::new("r", "codex", "work", "t")).await);
+        let asking = watch();
+        asking.pause(true);
+        assert!(!ends(&asking).await);
+        asking.pause(false);
+        assert!(ends(&asking).await);
+        let testing = watch();
+        testing.observe(
+            "codex",
+            Some("s"),
+            &json!({"method":"item/started","params":{"threadId":"s",
+                "item":{"type":"commandExecution","id":"c","status":"inProgress"}}}),
+        );
+        assert!(!ends(&testing).await);
+        assert!(testing.time_left().unwrap() > tools::IN_FRONT - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_turn_asks_for_attention_once() {
+        let watch = TurnWatch::new("r", "codex", "work", "t");
+        assert!(watch.first_notice());
+        assert!(!watch.first_notice());
     }
 
     #[test]

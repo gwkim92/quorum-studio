@@ -1474,12 +1474,10 @@ async fn execute_attempt(
     }
 
     let (browser_scope, mcp) = attempt.external_tools(&mut prompt, &setup)?;
-    let watch = Arc::new(quorum_process::child::watchdog::TurnWatch::new(
-        id,
-        agent,
-        phase,
-        &format!("{}:{agent}:{index}", run["id"].as_str().unwrap_or(id)),
-    ));
+    let key = format!("{}:{agent}:{index}", run["id"].as_str().unwrap_or(id));
+    let watch = quorum_process::child::watchdog::TurnWatch::new(id, agent, phase, &key)
+        .ending_after(attempt.silence_limit()?);
+    let watch = Arc::new(watch);
 
     let (reports, browser_review) = attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
     let access::Setup {

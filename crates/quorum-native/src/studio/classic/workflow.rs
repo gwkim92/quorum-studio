@@ -56,7 +56,7 @@ pub(crate) use checks::{
 pub(crate) use checks::{review_decision, review_outcome};
 pub(crate) use reply::{
     RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, owes_report, plan_question,
-    readable, result_error, review_schema, task_result, valid_outcome,
+    readable, result_error, review_schema, task_result, unfinished, valid_outcome,
 };
 
 const INVALID: &str = "INVALID_INPUT";
@@ -2855,7 +2855,8 @@ pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {
     let mut previous = history;
     reply::context(room, st, &mut previous);
     delivery::prior_scope(room, st, &mut previous);
-    if let Some(fragment) = quota_excerpt(room, st) {
+    // Records of an older host have the unfinished reply only as a message.
+    if let Some(fragment) = quota_excerpt(room, st).filter(|_| st["unfinished"].is_null()) {
         previous
             .push_str("\n한도 회복 전 같은 단계의 미완성 답변입니다. 진행 상황만 참고하세요.\n");
         previous.extend(fragment.chars().take(4000));

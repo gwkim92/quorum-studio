@@ -1,6 +1,7 @@
 use super::*;
 
 mod preview;
+pub(crate) mod unfinished;
 pub(crate) use preview::readable;
 
 pub(super) fn content(raw: &str) -> &str {
@@ -484,6 +485,7 @@ fn reviewers(room: &Value) -> Vec<Value> {
 
 pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
     let n = &room["nativeRun"];
+    unfinished::context(n, st, previous);
     if !rows(&st["steering"]).is_empty() {
         previous.push_str(&format!(
             "\n현재 요청에 추가한 사용자 지시입니다. 기존 권한은 유지합니다.\n{}",

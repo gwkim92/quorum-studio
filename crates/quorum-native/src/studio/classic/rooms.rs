@@ -1256,6 +1256,9 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
             }
         }
     }
+    if let Some(minutes) = body.get("silenceLimit") {
+        super::silence::choose(r, minutes)?;
+    }
     if let Some(v) = body.get("parallelWorktrees") {
         let enabled = v.as_bool().ok_or(INVALID)?;
         if enabled && !can_edit {

@@ -910,6 +910,15 @@
         <span class="field-hint">Terraform·인프라·공용 모듈 등 함께 읽고 수정할 관련 프로젝트 절대 경로를 한 줄에 하나씩 적거나 아래 감지된 저장소를 누르세요.</span>
       </label>
       <label class="checkbox-field"><input name="autoResumeOnLimit" id="settings-auto-resume-limit" type="checkbox"> 쿼터·사용 한도 해제 시 중단된 작업 자동 이어가기</label>
+      <label class="field" id="settings-silence-field" hidden>에이전트가 응답하지 않으면
+        <select name="silenceLimit" id="settings-silence-limit" aria-describedby="settings-silence-hint">
+          <option value="0">알리기만 하기</option>
+          <option value="10">10분 뒤 멈추기</option>
+          <option value="20">20분 뒤 멈추기</option>
+          <option value="30">30분 뒤 멈추기</option>
+        </select>
+        <span class="field-hint" id="settings-silence-hint">4분 넘게 응답이 없으면 알립니다. 명령을 실행하는 동안은 기다립니다. 멈춘 작업은 쓰던 답변부터 이어서 진행할 수 있습니다.</span>
+      </label>
       <label class="checkbox-field"><input name="autoSessionMemory" id="settings-auto-session-memory" type="checkbox"> 주요 결정·진행 자동 저장 및 같은 프로젝트 세션 간 인수인계</label>
       <p class="field-hint">각 요청에 함께 전달됩니다. 목표, 완료 기준, 지켜야 할 규칙을 적어 두세요.</p>
       <section class="settings-confirm" id="settings-attach-confirm" aria-labelledby="settings-attach-title" hidden>

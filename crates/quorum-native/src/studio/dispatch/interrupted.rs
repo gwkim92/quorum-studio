@@ -19,6 +19,12 @@ pub(super) fn discard(room: &mut Value, index: usize) {
                 .shift_remove("nativeTurnPartials");
         }
     }
+    if let Some(step) = room
+        .pointer_mut(&format!("/nativeRun/steps/{index}"))
+        .and_then(Value::as_object_mut)
+    {
+        step.shift_remove("unfinished");
+    }
 }
 
 pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
@@ -55,7 +61,9 @@ pub(super) fn save(room: &mut Value, index: usize, reason: &str) -> Result<()> {
         msg["trace"] = st["trace"].clone();
     }
     let private = n["mode"] == "discuss" && n["target"].is_string() && n["fromRoom"] != true;
-    if let Some(tid) = st["taskId"].as_str().map(str::to_owned) {
+    let task = st["taskId"].as_str().map(str::to_owned);
+    workflow::unfinished::keep(&mut room["nativeRun"]["steps"][index], text);
+    if let Some(tid) = task {
         if let Some(t) = room["tasks"]
             .as_array_mut()
             .and_then(|rows| rows.iter_mut().find(|t| t["id"] == tid))
@@ -131,6 +139,8 @@ mod tests {
         recover_partials(&mut r).unwrap();
         recover_partials(&mut r).unwrap();
         workflow::sync(&mut r).unwrap();
+        assert_eq!(r["nativeRun"]["steps"][0]["unfinished"], "일부 응답");
+        assert!(r["nativeRun"]["steps"][1].get("unfinished").is_none());
         let msg = &r["messages"][0];
         assert!(msg["text"].as_str().unwrap().starts_with("일부 응답\n\n"));
         assert_eq!(msg["interrupted"], true);

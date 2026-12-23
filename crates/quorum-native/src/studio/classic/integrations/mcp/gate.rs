@@ -12,7 +12,7 @@ use crate::{
     Result,
     studio::{
         Shared, Studio,
-        classic::{Call, accounts, rooms, workflow},
+        classic::{Call, accounts, rooms, silence, workflow},
         find, now, uuid,
     },
 };

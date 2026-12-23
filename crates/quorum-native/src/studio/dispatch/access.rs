@@ -74,6 +74,11 @@ impl Attempt<'_> {
         Ok(())
     }
 
+    pub(super) fn silence_limit(&self) -> Result<Option<std::time::Duration>> {
+        let mut studio = self.shared.lock().map_err(|_| "STATE")?;
+        Ok(classic::silence::limit(find(&mut studio.data, self.id)?))
+    }
+
     /// Keep the words of the provider with the step. A held request has left
     /// its own, and those of an earlier attempt no longer count.
     pub(super) fn note_failure(
