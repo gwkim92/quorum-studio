@@ -1,6 +1,7 @@
 // Private copies from the request to the files of the project. Only the
 // provider is scripted; Git, permissions, files and room state are real.
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
@@ -225,4 +226,85 @@ test('a session with an unfinished result can be deleted, and its copy stays', a
   s.job('gamma',{'gamma.txt':'gamma\n'});
   const {run:next} = await s.settled(other,await s.ask(other,'gamma'));
   assert.equal(next.status,'done',next.error);
+});
+
+const removeCopy = (s, id, status = 200) =>
+  s.api('storage/copies/remove',{body:{id,confirmed:true},status});
+
+test('the storage names every copy with its size, and removing one keeps what only it had', async t => {
+  const s = await studio(t);
+  const {id, neighbour, run} = await overlapping(s);
+  const folder = dirname(run.worktree);
+  s.job('gamma',{'gamma.txt':'gamma\n','.env':'TOKEN=1'});
+  const merged = await inCopy(s,neighbour,'gamma');
+  const stray = randomUUID();
+  s.git('worktree','add','-q','--detach',join(folder,stray));
+  writeFileSync(join(folder,stray,'stray.txt'),'stray\n');
+
+  const listed = async () => (await s.api('storage')).copies;
+  const all = await listed();
+  assert.deepEqual(new Set(all.map(row => row.state)),new Set(['waiting','merged','left']));
+  const row = (rows, state) => rows.find(row => row.state === state);
+  const waiting = row(all,'waiting');
+  assert.deepEqual([waiting.path,waiting.roomId,waiting.room,waiting.runId],[run.worktree,id,'문서 정리',run.id]);
+  assert.match(waiting.request,/job-beta/u);
+  assert.equal(row(all,'merged').runId,merged);
+  assert.equal(row(all,'left').room,null);
+  for (const {bytes, partial, project, text, actions} of all) {
+    assert.ok(bytes > 0 && !partial && text);
+    assert.deepEqual([project,actions],[s.root,['remove']]);
+  }
+
+  const unsure = await s.api('storage/copies/remove',{body:{id:stray},status:409});
+  assert.equal(unsure.code,'CONFIRM_REQUIRED');
+  const kept = out => join(dirname(folder),out.recoveryCopy);
+  let out = await removeCopy(s,row(all,'merged').id);
+  assert.equal(readFileSync(join(kept(out),'result/.env'),'utf8'),'TOKEN=1');
+  assert.ok(out.recoveryBytes > 0);
+  assert.equal(existsSync(join(kept(out),'result.patch')),false);
+  assert.equal((await s.api('rooms/' + neighbour)).run.worktree,undefined);
+  out = await removeCopy(s,stray);
+  assert.match(readFileSync(join(kept(out),'result.patch'),'utf8'),/\+stray/u);
+  await s.api('rooms/' + id + '/delete',{body:{}});
+  const [left] = await listed();
+  assert.deepEqual([left.state,left.room,left.runId],['left','문서 정리',run.id]);
+  out = await removeCopy(s,left.id);
+  assert.match(readFileSync(join(kept(out),'result.patch'),'utf8'),/\+BETA/u);
+  assert.deepEqual(out.copies,[]);
+  assert.equal((await removeCopy(s,left.id,409)).code,'WORKTREE_MISSING');
+  assert.equal(s.git('worktree','list','--porcelain').match(/^worktree /gmu).length,1);
+  assert.equal(s.text('gamma.txt'),'gamma\n');
+});
+
+test('a copy in use stays, a waiting result can go from the storage as well', async t => {
+  const s = await studio(t);
+  const {id, neighbour, run} = await overlapping(s);
+  s.job('gamma',{'gamma.txt':'gamma\n'});
+  s.hold('gamma');
+  const busy = await s.ask(neighbour,'gamma',{isolate:true});
+  await s.ready('gamma');
+  const copies = (await s.api('storage')).copies;
+  const working = copies.find(row => row.state === 'working');
+  assert.deepEqual(working.actions,[]);
+  const refused = await removeCopy(s,working.id,409);
+  assert.deepEqual([refused.code,refused.blockedBy.id],['BUSY',neighbour]);
+  const out = await removeCopy(s,copies.find(row => row.state === 'waiting').id);
+  assert.equal(existsSync(run.worktree),false);
+  assert.equal(out.copies.length,1);
+  const view = await s.api('rooms/' + id);
+  assert.equal(view.run,null);
+  assert.equal(view.history.find(entry => entry.id === run.id).copy,'discarded');
+  s.release('gamma');
+  assert.equal((await s.settled(neighbour,busy)).run.status,'done');
+});
+
+test('build results alone never keep the copy of a merged result', async t => {
+  const s = await studio(t);
+  s.put('.gitignore','dist/\n');
+  const id = await s.room('빌드');
+  s.job('beta',{'beta.txt':'beta\n','dist/app.js':'built'});
+  await inCopy(s,id,'beta');
+  assert.equal(s.text('beta.txt'),'beta\n');
+  assert.deepEqual((await s.api('storage')).copies,[]);
+  assert.equal(s.git('worktree','list','--porcelain').match(/^worktree /gmu).length,1);
 });

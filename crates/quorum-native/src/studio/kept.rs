@@ -36,12 +36,27 @@ pub(super) fn runs(room: &Value) -> impl Iterator<Item = &Value> {
     std::iter::once(&room["nativeRun"]).chain(kept)
 }
 
+/// The folders of a run: its own copy and those of parallel steps.
+pub(super) fn trees(run: &Value) -> impl Iterator<Item = &Value> {
+    let main = (run["merge"]["retained"] != false).then_some(&run["worktree"]);
+    let steps = run["steps"].as_array().into_iter().flatten();
+    let parallel = steps.map(|step| &step["parallelTree"]);
+    main.into_iter()
+        .chain(parallel.filter(|tree| tree["removed"] != true))
+        .filter(|tree| tree.is_object())
+}
+
+fn runs_mut(room: &mut Value) -> impl Iterator<Item = &mut Value> {
+    let fields = room.as_object_mut().into_iter().flatten();
+    fields.flat_map(|(key, value)| match key.as_str() {
+        "nativeRun" => std::slice::from_mut(value),
+        RUNS => value.as_array_mut().map_or(&mut [][..], Vec::as_mut_slice),
+        _ => &mut [],
+    })
+}
+
 pub(super) fn run_mut<'a>(room: &'a mut Value, run_id: &str) -> Option<&'a mut Value> {
-    if room["nativeRun"]["id"] == run_id {
-        return room.get_mut("nativeRun");
-    }
-    let mut kept = present(room, RUNS)?.iter_mut();
-    kept.find(|run| run["id"] == run_id)
+    runs_mut(room).find(|run| run["id"] == run_id)
 }
 
 /// The run whose result still waits: the current one, or one set aside.
@@ -219,20 +234,9 @@ pub(super) fn forget(room: &mut Value, run_id: &str) -> Option<Value> {
 /// the storage names them from here on.
 pub(super) fn leave_behind(data: &mut Value, id: &str) -> Result<()> {
     let room = find(data, id)?;
-    let mut left = Vec::new();
-    for run in runs(room) {
-        let steps = run["steps"].as_array().into_iter().flatten();
-        let main = &run["worktree"];
-        let trees = steps
-            .map(|step| &step["parallelTree"])
-            .filter(|tree| tree["removed"] != true)
-            .chain((run["merge"]["retained"] != false).then_some(main));
-        left.extend(
-            trees
-                .filter(|tree| tree.is_object())
-                .map(|tree| row(run, tree, ASKED)),
-        );
-    }
+    let mut left: Vec<_> = runs(room)
+        .flat_map(|run| trees(run).map(|tree| row(run, tree, ASKED)))
+        .collect();
     let rows = room[ROWS].as_array().into_iter().flatten();
     let named = |row: &&Value| !left.iter().any(|known| known["id"] == row["id"]);
     let others: Vec<_> = rows.filter(named).cloned().collect();
@@ -245,6 +249,126 @@ pub(super) fn leave_behind(data: &mut Value, id: &str) -> Result<()> {
         list(data, LEFT)?.extend(left);
     }
     Ok(())
+}
+
+/// What a private copy on the disk is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum State {
+    /// Its session uses it at this moment.
+    Working,
+    /// Its result is not in the project yet.
+    Waiting,
+    /// Its result is in the project, and it holds something besides.
+    Merged,
+    /// Nobody can go on with it.
+    Left,
+}
+
+/// The folders of one result, for the list of the storage.
+pub(super) struct Holding {
+    pub(super) state: State,
+    /// `runId`, `request` and `at`, and the session as `roomId` and `room`.
+    pub(super) about: Value,
+    pub(super) trees: Vec<Value>,
+}
+
+impl Holding {
+    fn of_run(room: &Value, run: &Value) -> Option<Self> {
+        let trees: Vec<_> = trees(run).cloned().collect();
+        let mut about = row(run, trees.first()?, ASKED);
+        about["at"] = run["startedAt"].clone();
+        let free = |id: &str| waiting(room, id).is_ok();
+        let state = match run["status"].as_str() {
+            Some("running" | "stopping") => State::Working,
+            _ if published(run) => State::Merged,
+            _ if run["id"].as_str().is_some_and(free) => State::Waiting,
+            // It is being cleared out, or a question borrows its place.
+            _ => State::Working,
+        };
+        Some(Self {
+            state,
+            about,
+            trees,
+        })
+    }
+
+    fn of_row(row: &Value) -> Self {
+        Self {
+            state: if row["why"] == MERGED {
+                State::Merged
+            } else {
+                State::Left
+            },
+            about: row.clone(),
+            trees: vec![row.clone()],
+        }
+    }
+
+    pub(super) fn holds(&self, id: &str) -> bool {
+        self.trees.iter().any(|tree| tree["id"] == id)
+    }
+}
+
+pub(super) fn holdings(data: &Value) -> Vec<Holding> {
+    let rooms = data["rooms"].as_array().into_iter().flatten();
+    let left = data[LEFT].as_array().into_iter().flatten();
+    rooms
+        .flat_map(of_session)
+        .chain(left.map(Holding::of_row))
+        .collect()
+}
+
+fn of_session(room: &Value) -> Vec<Holding> {
+    let borrowed = &room["nativeRun"]["pendingWorktreeRun"];
+    let runs = runs(room).chain([borrowed]);
+    let mut found: Vec<_> = runs.filter_map(|run| Holding::of_run(room, run)).collect();
+    for row in room[ROWS].as_array().into_iter().flatten() {
+        let id = row["id"].as_str().unwrap_or_default();
+        if !found.iter().any(|held| held.holds(id)) {
+            found.push(Holding::of_row(row));
+        }
+    }
+    for held in &mut found {
+        held.about["roomId"] = room["id"].clone();
+        held.about["room"] = room["name"].clone();
+    }
+    found
+}
+
+/// These folders are gone. Nothing in the session may point to them.
+pub(super) fn release(room: &mut Value, trees: &[Value]) {
+    let gone = |tree: &Value| trees.iter().any(|gone| gone["id"] == tree["id"]);
+    if let Some(rows) = present(room, ROWS) {
+        rows.retain(|row| !gone(row));
+    }
+    for run in runs_mut(room) {
+        if run["worktree"].is_object() && gone(&run["worktree"]) && published(run) {
+            run["merge"]["retained"] = json!(false);
+        }
+        for step in present(run, "steps").into_iter().flatten() {
+            if step["parallelTree"].is_object() && gone(&step["parallelTree"]) {
+                step["parallelTree"]["removed"] = json!(true);
+            }
+        }
+    }
+    for task in present(room, "tasks").into_iter().flatten() {
+        let place = &task["worktree"];
+        if place.is_string() && trees.iter().any(|gone| gone["path"] == *place) {
+            for key in ["worktree", "pendingIntegration"] {
+                task.as_object_mut().map(|task| task.shift_remove(key));
+            }
+        }
+    }
+}
+
+/// The same for all sessions, and for copies that belong to none.
+pub(super) fn release_everywhere(data: &mut Value, trees: &[Value]) {
+    if let Some(rows) = present(data, LEFT) {
+        rows.retain(|row| !trees.iter().any(|tree| tree["id"] == row["id"]));
+    }
+    for room in present(data, "rooms").into_iter().flatten() {
+        release(room, trees);
+    }
 }
 
 /// Say in the history what became of a result: `kept` or `discarded`.
@@ -418,9 +542,82 @@ mod tests {
         leave_behind(&mut data, "r").unwrap();
         let rows = data[LEFT].as_array().unwrap();
         let ids: Vec<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["fork", "batch-a", "old"]);
+        assert_eq!(ids, ["batch-a", "fork", "old"]);
         assert!(rows.iter().all(|row| row["room"] == "이름"));
-        assert_eq!(rows[1]["request"], "request a");
+        assert_eq!(rows[0]["request"], "request a");
+    }
+
+    #[test]
+    fn every_copy_is_listed_with_what_can_become_of_it() {
+        let mut question = json!({"id":"q","status":"running"});
+        question["pendingWorktreeRun"] = run("lent");
+        let mut asked = room(question);
+        asked["name"] = json!("이름");
+        let mut merged = run("merged");
+        merged["status"] = json!("done");
+        merged["merge"] = json!({"head":"h","retained":true});
+        merged["steps"][0]["parallelTree"] = json!({"id":"fork","path":"/data/worktrees/fork"});
+        merged["steps"][1]["parallelTree"] = json!({"id":"gone","removed":true});
+        asked[RUNS] = json!([run("kept"), merged]);
+        asked[ROWS] = json!([
+            {"id":"batch-kept","runId":"kept"},
+            {"id":"old","runId":"old","why":ASKED},
+            {"id":"rest","runId":"rest","why":MERGED}]);
+        let mut busy = room(run("busy"));
+        busy["nativeRun"]["status"] = json!("running");
+        let mut data = json!({"rooms":[asked,busy]});
+        data[LEFT] = json!([{"id":"left","room":"지운 세션"}]);
+
+        let listed: Vec<_> = holdings(&data)
+            .iter()
+            .map(|held| {
+                let ids: Vec<_> = held.trees.iter().map(|tree| tree["id"].clone()).collect();
+                (json!(ids), held.state, held.about["room"].clone())
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (json!(["batch-kept"]), State::Waiting, json!("이름")),
+                (
+                    json!(["batch-merged", "fork"]),
+                    State::Merged,
+                    json!("이름")
+                ),
+                (json!(["batch-lent"]), State::Working, json!("이름")),
+                (json!(["old"]), State::Left, json!("이름")),
+                (json!(["rest"]), State::Merged, json!("이름")),
+                (json!(["batch-busy"]), State::Working, Value::Null),
+                (json!(["left"]), State::Left, json!("지운 세션")),
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_points_to_a_folder_that_is_gone() {
+        let mut merged = run("a");
+        merged["merge"] = json!({"head":"h","retained":true});
+        merged["steps"][0]["parallelTree"] = json!({"id":"fork","path":"/data/worktrees/fork"});
+        let mut one = room(merged);
+        one["tasks"] = json!([
+            {"id":"t","worktree":"/data/worktrees/fork","pendingIntegration":true},
+            {"id":"other","worktree":"/data/worktrees/other"}]);
+        one[ROWS] = json!([{"id":"batch-a","runId":"a"},{"id":"other","runId":"b"}]);
+        let trees: Vec<_> = trees(&one["nativeRun"]).cloned().collect();
+        let mut data = json!({"rooms":[one]});
+        data[LEFT] = json!([{"id":"fork"},{"id":"left"}]);
+        release_everywhere(&mut data, &trees);
+        assert_eq!(data[LEFT], json!([{"id":"left"}]));
+        let one = &data["rooms"][0];
+        assert_eq!(ids(&one[ROWS]), ["b"]);
+        assert_eq!(one["nativeRun"]["merge"]["retained"], false);
+        assert_eq!(
+            one["nativeRun"]["steps"][0]["parallelTree"]["removed"],
+            true
+        );
+        assert_eq!(one["tasks"][0], json!({"id":"t"}));
+        assert_eq!(one["tasks"][1]["worktree"], "/data/worktrees/other");
+        assert_eq!(holdings(&data).len(), 2);
     }
 
     #[test]

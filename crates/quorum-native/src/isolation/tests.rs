@@ -478,3 +478,69 @@ async fn only_a_quick_general_failure_is_repeated_once() {
 
 mod landing;
 mod removal;
+
+#[tokio::test]
+async fn a_copy_without_a_record_goes_and_leaves_what_only_it_had() {
+    let repo = Repo::new().await;
+    let kept = repo.data.join("kept");
+    fs::create_dir(&kept).unwrap();
+    let (record, path) = repo.start().await;
+    fs::write(path.join("shared"), "changed\n").unwrap();
+    fs::write(path.join("ignored"), "local\n").unwrap();
+    // An agent that committed its work must not hide it from the patch.
+    let git = Git::new(&path);
+    git.run(&["add", "shared"]).await.unwrap();
+    git.run(&["commit", "-qm", "own"]).await.unwrap();
+    let id = record["id"].as_str().unwrap();
+    let known = identify(&repo.root, &repo.data, id).await.unwrap();
+    assert_eq!(known["base"], record["base"]);
+    discard(&repo.root, &repo.data, &known, &kept, "result")
+        .await
+        .unwrap();
+    assert!(absent(&path) && absent(&admin(&repo, &record)));
+    let patch = fs::read_to_string(kept.join("result.patch")).unwrap();
+    assert!(patch.contains("+changed"));
+    assert_eq!(
+        fs::read_to_string(kept.join("result/ignored")).unwrap(),
+        "local\n"
+    );
+}
+
+#[tokio::test]
+async fn only_what_came_after_the_merge_is_kept_of_a_merged_copy() {
+    let repo = Repo::new().await;
+    let kept = repo.data.join("kept");
+    fs::create_dir(&kept).unwrap();
+    let (mut record, path) = repo.start().await;
+    fs::write(path.join("new"), "result\n").unwrap();
+    repo.deliver(&mut record).await;
+    fs::write(path.join("late"), "later\n").unwrap();
+    discard(&repo.root, &repo.data, &record, &kept, "result")
+        .await
+        .unwrap();
+    assert!(absent(&path));
+    let patch = fs::read_to_string(kept.join("result.patch")).unwrap();
+    assert!(patch.contains("+later") && !patch.contains("+result"));
+}
+
+#[tokio::test]
+async fn a_folder_that_git_no_longer_knows_is_moved_as_it_is() {
+    let repo = Repo::new().await;
+    let kept = repo.data.join("kept");
+    fs::create_dir(&kept).unwrap();
+    let (record, path) = repo.start().await;
+    fs::write(path.join("new"), "result\n").unwrap();
+    fs::remove_dir_all(admin(&repo, &record)).unwrap();
+    let id = record["id"].as_str().unwrap();
+    assert!(identify(&repo.root, &repo.data, id).await.is_err());
+    let known = json!({"id":id,"path":path});
+    discard(&repo.root, &repo.data, &known, &kept, "result")
+        .await
+        .unwrap();
+    assert!(absent(&path));
+    assert_eq!(
+        fs::read_to_string(kept.join("result-folder/new")).unwrap(),
+        "result\n"
+    );
+    assert_eq!(repo.read("shared"), "original\n");
+}

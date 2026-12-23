@@ -175,15 +175,7 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
                 out["removed"] = json!(true);
             }
             save(c, out, None, |r| {
-                r["nativeRun"]["merge"]["retained"] = json!(false);
-                for t in r["tasks"].as_array_mut().into_iter().flatten() {
-                    if t["worktree"] == requested {
-                        if let Some(obj) = t.as_object_mut() {
-                            obj.shift_remove("worktree");
-                            obj.shift_remove("pendingIntegration");
-                        }
-                    }
-                }
+                kept::release(r, std::slice::from_ref(record));
                 Ok(())
             })
         }

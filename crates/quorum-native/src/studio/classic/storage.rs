@@ -1,5 +1,6 @@
 //! The shared client sees a combined backup, never the host directory,
 //! browser grants, account files or credentials.
+mod copies;
 use super::{Call, events};
 use crate::{
     Result,
@@ -50,12 +51,33 @@ pub(super) fn status(projects: &Projects, root: &Path) -> Result<Value> {
     summary["recoveredBackupAt"] = json!(recovery.1);
     Ok(summary)
 }
-fn backup(c: &Call<'_>) -> Result<Value> {
+
+/// The status with the private copies. Their sizes take a moment, so only the
+/// window that shows them asks for this.
+async fn overview(c: &Call<'_>) -> Result<Value> {
+    let mut out = status(c.projects, c.root)?;
+    // A slow disk must not hide whether the records are safe.
+    if let Ok(rows) = copies::list(c.projects).await {
+        out["copies"] = json!(rows);
+    }
+    Ok(out)
+}
+
+async fn backup(c: &Call<'_>) -> Result<Value> {
     crate::studio::blocking(|| {
         let text = crate::storage::export(c.root)?;
         crate::storage::backup(c.root, &text)
     })?;
-    status(c.projects, c.root)
+    overview(c).await
+}
+
+async fn remove_copy(c: &Call<'_>) -> Result<Value> {
+    let removed = copies::remove(c).await?;
+    let mut out = overview(c).await?;
+    for key in ["ok", "recoveryCopy", "recoveryBytes"] {
+        out[key] = removed[key].clone();
+    }
+    Ok(out)
 }
 
 pub(super) fn download(c: &Call<'_>) -> Option<Reply> {
@@ -170,8 +192,9 @@ async fn doctor(c: &Call<'_>) -> Result<Value> {
 
 pub(super) async fn route(c: &Call<'_>) -> Option<Result<Value>> {
     Some(match (c.method,c.path) {
-        ("GET","/api/storage")=>status(c.projects,c.root),
-        ("POST","/api/storage/backup")=>backup(c),
+        ("GET","/api/storage")=>overview(c).await,
+        ("POST","/api/storage/backup")=>backup(c).await,
+        ("POST","/api/storage/copies/remove")=>remove_copy(c).await,
         ("GET","/api/diagnostics")=>status(c.projects,c.root).map(|s|json!({"ok":s["health"]!="error","storage":s,"sse":events::stats(),"hangWatchdog":quorum_process::child::watchdog::stats(),"limitRecovery":super::recovery::status(),"keepAwake":crate::awake::status(c.projects.activity().map(|(rooms,terminals)|rooms.saturating_add(terminals)).unwrap_or_default())})),
         ("GET","/api/doctor")=>doctor(c).await,
         (_,"/api/preferences/notify")=>preferences(c,"osNotify"),

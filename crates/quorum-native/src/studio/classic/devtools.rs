@@ -30,7 +30,7 @@ pub(crate) async fn github_origin(project: &std::path::Path) -> Result<String> {
     Ok(repo.to_owned())
 }
 
-mod copies;
+pub(super) mod copies;
 mod publish;
 mod recovery;
 mod revision;

@@ -45,7 +45,9 @@ async fn clear_out(
     name: &str,
 ) -> Result<()> {
     let path = resume(project, data, record).await?;
-    let base = object(string(record, "base")?)?;
+    // What is in the project already needs no second place.
+    let since = record["landed"].as_str().or(record["base"].as_str());
+    let since = object(since.ok_or(MISSING)?)?;
     let folder = kept.join(name);
     let patch = kept.join(format!("{name}.patch"));
     let mut found = sealed(project, data, record).await;
@@ -55,22 +57,25 @@ async fn clear_out(
         found = sealed(project, data, record).await;
     }
     let mut found = found?;
-    write_patch(project, base, &found.tree, &patch).await?;
+    write_patch(project, since, &found.tree, &patch).await?;
     let mut rows = found.left_out;
     rows.extend(kept_by_git(Git::new(&path)).await?);
     if !rows.is_empty() {
         move_out(&path, &folder, rows)?;
         found = sealed(project, data, record).await?;
-        write_patch(project, base, &found.tree, &patch).await?;
+        write_patch(project, since, &found.tree, &patch).await?;
     }
     let mut last = record.clone();
     last["reviewTree"] = json!(found.tree);
+    if last["stamp"].is_null() {
+        last["stamp"] = json!(seconds()?);
+    }
     take_down(project, data, &last).await
 }
 
-async fn write_patch(project: &Path, base: &str, tree: &str, file: &Path) -> Result<()> {
+async fn write_patch(project: &Path, since: &str, tree: &str, file: &Path) -> Result<()> {
     let git = Git::new(project);
-    if git.oid(&format!("{base}^{{tree}}")).await? == tree {
+    if git.oid(&format!("{since}^{{tree}}")).await? == tree {
         return Ok(());
     }
     // Git writes the bytes itself. Text in an old encoding stays intact.
@@ -87,7 +92,7 @@ async fn write_patch(project: &Path, base: &str, tree: &str, file: &Path) -> Res
             "--src-prefix=a/",
             "--dst-prefix=b/",
             &output,
-            base,
+            since,
             object(tree)?,
             "--",
         ],

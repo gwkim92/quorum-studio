@@ -475,10 +475,7 @@ async fn create(
         return Err(UNSAFE);
     }
     discard_unrecorded(git, &path).await?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| FAILED)?
-        .as_secs();
+    let stamp = seconds()?;
     let added = git
         .run_timeout(
             &[
@@ -503,6 +500,11 @@ async fn create(
     record["path"] = json!(path);
     record["stamp"] = json!(stamp);
     Ok(record)
+}
+
+fn seconds() -> Result<u64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    Ok(since.map_err(|_| FAILED)?.as_secs())
 }
 
 fn absent(path: &Path) -> bool {
@@ -615,15 +617,39 @@ fn place(data: &Path, record: &Value) -> Result<PathBuf> {
     Ok(path)
 }
 async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<PathBuf> {
-    let id = string(record, "id")?;
     let path = place(data, record)?;
     let base = object(string(record, "base")?)?;
+    let git = recognized(project, &path).await?;
+    git.idle().await?;
+    let head = git.oid("HEAD").await?;
+    if head != base {
+        settle_base(git, record, &head, base).await?;
+    }
+    Ok(path)
+}
+
+/// The record of a copy that no session remembers. Git still knows the commit
+/// that it started from.
+pub(crate) async fn identify(project: &Path, data: &Path, id: &str) -> Result<Value> {
+    let path = directory(data, id, false)?;
+    let git = recognized(project, &path).await?;
+    let past = git.run(&["log", "--walk-reflogs", "--format=%H", "HEAD"]);
+    let base = match past.await?.lines().last() {
+        Some(first) => object(first)?.to_owned(),
+        None => git.oid("HEAD").await?,
+    };
+    Ok(json!({"id":id,"path":path,"base":base}))
+}
+
+/// Git in a folder that is a private copy of exactly this project.
+async fn recognized<'a>(project: &Path, path: &'a Path) -> Result<Git<'a>> {
     let root = project.canonicalize().map_err(|_| MISSING)?;
     let source = Git::new(&root);
     let common = source
         .run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .await?;
-    let admin = Path::new(&common).join("worktrees").join(id);
+    let name = path.file_name().ok_or(MISSING)?;
+    let admin = Path::new(&common).join("worktrees").join(name);
     let gitfile = path.join(".git");
     // Verify the bidirectional registration before running any command in a
     // resumed checkout. Never trust a path supplied by imported JSON.
@@ -640,7 +666,7 @@ async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<Pa
     {
         return Err(MISSING);
     }
-    let git = Git::new(&path);
+    let git = Git::new(path);
     if git
         .run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .await?
@@ -649,12 +675,7 @@ async fn verified_copy(project: &Path, data: &Path, record: &Value) -> Result<Pa
         return Err(MISSING);
     }
     git.settings().await?;
-    git.idle().await?;
-    let head = git.oid("HEAD").await?;
-    if head != base {
-        settle_base(git, record, &head, base).await?;
-    }
-    Ok(path)
+    Ok(git)
 }
 
 // The files were brought up to date first; what is missing is Git's position.

@@ -62,16 +62,17 @@ fn keep(c: &Call<'_>, run: &Value) -> Result<Value> {
     })
 }
 
-struct Discard {
-    app: Shared,
-    room: String,
-    project: PathBuf,
-    store: PathBuf,
-    run: Value,
+/// The user gives up the result of a run.
+pub(in crate::studio::classic) struct Discard {
+    pub(in crate::studio::classic) app: Shared,
+    pub(in crate::studio::classic) room: String,
+    pub(in crate::studio::classic) project: PathBuf,
+    pub(in crate::studio::classic) store: PathBuf,
+    pub(in crate::studio::classic) run: Value,
 }
 
 impl Discard {
-    async fn run(self) -> Result<Value> {
+    pub(in crate::studio::classic) async fn run(self) -> Result<Value> {
         let id = field(&self.run, "id", 64)?;
         let mut leaving = None;
         save_room(&self.app, &self.room, json!({}), None, |r| {
@@ -79,8 +80,9 @@ impl Discard {
             leaving = Some(kept::leave(r, id)?);
             Ok(())
         })?;
-        let label = match self.clear_out().await {
-            Ok(label) => label,
+        let trees: Vec<_> = kept::trees(&self.run).cloned().collect();
+        let cleared = match clear_out(&self.project, &self.store, &trees).await {
+            Ok(cleared) => cleared,
             Err(reason) => {
                 save_room(&self.app, &self.room, json!({}), None, |r| {
                     leaving.take().map_or(Ok(()), |l| l.undo(r, id))
@@ -88,45 +90,75 @@ impl Discard {
                 return Err(reason);
             }
         };
-        let text = match &label {
-            Some(label) => format!(
+        let text = match &cleared.kept {
+            Some((label, _)) => format!(
                 "작업 결과를 버렸습니다. 변경 내용은 앱 데이터 폴더의 {label}에 보관했습니다."
             ),
             None => "작업 결과를 버렸습니다. 작업 사본에 남은 변경 내용은 없었습니다.".to_owned(),
         };
-        let out = json!({"ok":true,"recoveryCopy":label});
-        save_room(&self.app, &self.room, out, Some(&text), |r| {
+        save_room(&self.app, &self.room, cleared.answer(), Some(&text), |r| {
             kept::forget(r, id);
             kept::mark(r, &json!(id), "discarded");
+            kept::release(r, &cleared.gone);
             Ok(())
         })
     }
+}
 
-    /// Everything that exists only in the copies of this run is kept first.
-    async fn clear_out(&self) -> Result<Option<String>> {
-        let data = self.store.parent().ok_or("INVALID_STORE")?;
-        let keeper = Keeper::new(&self.store);
-        let folder = keeper.folder()?;
-        let main = &self.run["worktree"];
-        let done = match isolation::discard(&self.project, data, main, &folder, "result").await {
-            // Somebody removed the folder. Only the record is left.
-            Err("WORKTREE_MISSING") if !exists(main) => Ok(()),
-            result => result,
+/// What is left of private copies that were removed.
+pub(in crate::studio::classic) struct Cleared {
+    pub(in crate::studio::classic) gone: Vec<Value>,
+    /// The place of what existed only there, and its size.
+    kept: Option<(String, u64)>,
+}
+
+impl Cleared {
+    pub(in crate::studio::classic) fn answer(&self) -> Value {
+        let kept = self.kept.as_ref();
+        json!({"ok":true,"recoveryCopy":kept.map(|(label, _)| label),
+            "recoveryBytes":kept.map(|(_, bytes)| bytes)})
+    }
+}
+
+/// Remove the folders of one result. Everything that exists only in them is
+/// kept first. The first folder holds the result itself: if it has to stay,
+/// so do the others.
+pub(in crate::studio::classic) async fn clear_out(
+    project: &Path,
+    store: &Path,
+    trees: &[Value],
+) -> Result<Cleared> {
+    let data = store.parent().ok_or("INVALID_STORE")?;
+    let keeper = Keeper::new(store);
+    let folder = keeper.folder()?;
+    let mut gone = Vec::new();
+    let mut failed = None;
+    for (index, tree) in trees.iter().enumerate() {
+        let name = match index {
+            0 => "result".to_owned(),
+            part => format!("part-{part}"),
         };
-        if done.is_ok() {
-            for (index, step) in rows(&self.run["steps"]).iter().enumerate() {
-                let tree = &step["parallelTree"];
-                if tree.is_object() && tree["removed"] != true {
-                    // What stays is still in the list of the storage.
-                    let name = format!("step-{}", index + 1);
-                    let _ = isolation::discard(&self.project, data, tree, &folder, &name).await;
-                }
+        match isolation::discard(project, data, tree, &folder, &name).await {
+            // Somebody removed the folder. Only the record is left.
+            Err("WORKTREE_MISSING") if !exists(tree) => gone.push(tree.clone()),
+            Ok(()) => gone.push(tree.clone()),
+            Err(reason) if index == 0 => {
+                failed = Some(reason);
+                break;
             }
+            // It is still in the list of the storage.
+            Err(_) => {}
         }
-        // Only an empty folder goes.
-        let empty = fs::remove_dir(&folder).is_ok();
-        keeper.expire();
-        done.map(|()| (!empty).then(|| keeper.label()))
+    }
+    // Only an empty folder goes.
+    let empty = fs::remove_dir(&folder).is_ok();
+    keeper.expire();
+    match failed {
+        Some(reason) => Err(reason),
+        None => Ok(Cleared {
+            gone,
+            kept: (!empty).then(|| (keeper.label(), keeper.bytes())),
+        }),
     }
 }
 

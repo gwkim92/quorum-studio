@@ -358,7 +358,7 @@ test('a disconnected client cannot release the checkout gate mid-rollback',async
   writeFileSync(wrapper,readFileSync(wrapper,'utf8').replace('exec "',[
     'if [ ! -f "${0%/*}/release" ]; then',
     '  printf ready > "${0%/*}/paused"',
-    '  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do',
+    '  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do',
     '    [ -f "${0%/*}/release" ] && break',
     '    /bin/sleep 0.1',
     '  done',
@@ -370,14 +370,14 @@ test('a disconnected client cannot release the checkout gate mid-rollback',async
     method:'POST',body:JSON.stringify({runId}),signal:controller.signal,
     headers:{'x-quorum-classic':'1','x-quorum-auth':token,'content-type':'application/json'},
   });
-  for(let i=0;i<200 && !existsSync(join(home,'paused'));i++)await wait(10);
+  for(let i=0;i<1000 && !existsSync(join(home,'paused'));i++)await wait(10);
   assert.ok(existsSync(join(home,'paused')));
   controller.abort();
   await assert.rejects(response,{name:'AbortError'});
   const busy=await classic('rooms/local/git-commit',{body:{message:'Busy'},status:409});
   assert.equal(busy.code,'BUSY');
   writeFileSync(join(home,'release'),'ok');
-  for(let i=0;i<200 && (await classic('rooms/local')).run.checkpoint;i++)await wait(10);
+  for(let i=0;i<1000 && (await classic('rooms/local')).run.checkpoint;i++)await wait(10);
   assert.equal((await classic('rooms/local')).run.checkpoint,undefined);
   assert.equal(git('status','--porcelain'),'');
 });

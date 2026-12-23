@@ -35,6 +35,11 @@ impl Keeper {
         format!("{FOLDER}/{}", self.name)
     }
 
+    /// How much room the copies take.
+    pub(crate) fn bytes(&self) -> u64 {
+        size(&self.root.join(&self.name))
+    }
+
     /// A private folder for what is moved here. The caller removes it again
     /// when nothing came in.
     pub(crate) fn folder(&self) -> Result<PathBuf> {
