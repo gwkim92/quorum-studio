@@ -860,6 +860,29 @@ test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 �
   assert.equal(app.toast(), null);
 });
 
+// 끝났다는 알림을 보고 사이드바에서 그 세션을 열었는데도 7.5초 동안 '열기'가 남아 있었습니다.
+test('끝난 세션의 알림은 그 세션을 열면 사라지고, 다른 세션을 열거나 그 세션의 소식이면 남는다', async t => {
+  const rooms = [sessionRow('r'), sessionRow('other'), sessionRow('third')];
+  const app = attentionApp(t, { room: openSession(), rooms });
+  const open = id => { app.context.room = { id, name: id, messages: [], run: { id: id + '-run', status: 'done' } }; app.context.renderAttention(); };
+  app.stream.send('room-summary', sessionRow('other', { status: 'done', state: 'done' }));
+  assert.equal(app.toast().title, '환불 화면');
+  open('third');
+  assert.equal(app.toast()?.title, '환불 화면');
+  open('other');
+  assert.equal(app.toast(), null);
+  // 지금 세션의 결과가 화면 밖에 있을 때의 알림은 열린 세션의 소식이므로 닫지 않는다.
+  const away = attentionApp(t, { room: openSession(), rooms: [sessionRow('r')] });
+  away.place.latest = { top: 900, bottom: 1100, height: 200 };
+  away.stream.send('room', openSession({ run: { status: 'done', outcome: { state: 'done' } } }));
+  away.context.renderAttention();
+  assert.equal(away.toast().action, '결과 보기');
+  // 그사이 다른 세션으로 옮겼으면 '결과 보기'는 지금 세션이 아니라 알림을 낸 세션을 연다.
+  away.context.room = { id: 'third', name: '다른 세션', messages: [] };
+  await away.press('app-toast-view');
+  assert.deepEqual(away.log.opened.map(([id]) => id), ['r']);
+});
+
 test('기다리는 세션의 알림은 덜 급한 소식에 덮이지 않고, 해결되면 스스로 사라진다', t => {
   const app = attentionApp(t, { room: openSession(), rooms: [sessionRow('r'), sessionRow('other'), sessionRow('third')] });
   app.stream.send('room-summary', sessionRow('other', { attention: 'approval' }));

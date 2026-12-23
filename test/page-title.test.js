@@ -15,6 +15,7 @@ test('탭 제목은 언제나 지금 세션의 이름을 담는다', () => {
 test('탭 제목은 실행이 사용자를 기다리는 까닭과, 볼 일이 있는 세션의 수를 앞에 적는다', () => {
   assert.equal(pageTitle({ name: '문서 정리', state: 'approval', stage: '작업 중' }), '승인 필요 · 문서 정리 · Quorum');
   assert.equal(pageTitle({ name: '문서 정리', state: 'reply' }), '답변 대기 · 문서 정리 · Quorum');
+  assert.equal(pageTitle({ name: '문서 정리', state: 'stopping', stage: '작업 중' }), '멈추는 중 · 문서 정리 · Quorum', '중단을 누른 뒤에는 하던 일을 적지 않는다');
   assert.equal(pageTitle({ name: '문서 정리', state: 'done', waiting: 2 }), '(2) 문서 정리 · Quorum');
   assert.equal(pageTitle({ waiting: 1 }), '(1) Quorum · Multi-Agent Studio');
 });
@@ -132,5 +133,9 @@ test('다 쓴 답은 한 번만 알린다', () => {
   const partial = { id: 'm4', author: 'codex', text: '보고 있습니다.', failure: { kind: 'stopped' } };
   assert.equal(replyNews(during([user], { status: 'running' }), during([user, { ...partial, failure: { kind: 'blocked' } }], { status: 'error' })), '');
   assert.equal(replyNews(during([user], { status: 'running' }), during([user, partial], { status: 'stopped' })), '요청을 중단했습니다.');
+  assert.equal(replyNews(during([user], { status: 'stopping' }), during([user], { status: 'stopped' })), '요청을 중단했습니다.', '아무도 답하기 전에 중단한 실행');
+  assert.equal(replyNews(during([user], { status: 'running' }), during([user, { id: 's', author: 'system', text: '중단됨', failure: { kind: 'stopped' } }], { status: 'stopped' })), '요청을 중단했습니다.', '누구의 답도 아닌 줄에 적는 호스트');
+  // 보관해 둔 작업을 다시 불러오면 예전에 중단한 실행이 그대로 돌아옵니다. 지금 중단한 것이 아닙니다.
+  assert.equal(replyNews(during([user, partial], { status: 'running' }), during([user, partial, { id: 's', author: 'system', text: '작업을 다시 불러왔습니다.' }], { status: 'stopped' })), '');
   assert.equal(replyNews(during([user], { status: 'running' }), during([user, { ...partial, failure: { kind: 'quota' } }], { status: 'running' })), '코덱이 답을 마치지 못했습니다.');
 });

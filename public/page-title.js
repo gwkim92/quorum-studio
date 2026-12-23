@@ -4,10 +4,10 @@ import { RUN_CAUSES, causeInfo, needsLook, needsUser, sessionStateKey, stateInfo
 import { legacyCause, resetText } from './run-card.js';
 import { agentName, agentNames, permissionLabel, withGa } from './ui-format.js';
 
-// 상태는 답해야 이어지는 것만 제목에 적습니다. 끝난 실행의 상태는 사이드바와 결과 카드가 말합니다.
+// 상태는 답해야 이어지는 것과 멈추는 중만 제목에 적습니다. 끝난 실행의 상태는 사이드바와 결과 카드가 말합니다.
 // stage는 진행 중인 실행이 지금 하는 일이고, waiting은 waitingCount의 값입니다.
 export function pageTitle({ name = '', state = 'idle', stage = '', waiting = 0 } = {}) {
-  const parts = [waitsForAnswer(state) ? stateInfo(state).word : stage, name].filter(Boolean);
+  const parts = [waitsForAnswer(state) || state === 'stopping' ? stateInfo(state).word : stage, name].filter(Boolean);
   return (waiting ? `(${waiting}) ` : '') + (parts.length ? [...parts, 'Quorum'].join(' · ') : 'Quorum · Multi-Agent Studio');
 }
 
@@ -68,16 +68,19 @@ export function sessionNotice(before, after) {
 
 // 화면 읽기 프로그램에 말할 소식입니다. 쓰는 중인 글은 계속 읽지 않게 하고, 답이 끝날 때마다 누가 답했는지만 한 번 말합니다.
 // 실행이 끝났으면 답하지 못한 까닭은 결과가 말하고, 결과를 알리지 않는 '직접 중단'만 여기서 확인해 줍니다.
+// 보관해 둔 작업을 불러오면 예전에 중단한 실행이 돌아오므로, 멈추는 중이었거나 그 때문에 끊긴 답이 새로 온 때만 중단으로 봅니다.
 export function replyNews(before, after) {
   if (before?.id !== after?.id) return '';
   const known = new Set((before.messages || []).filter(entry => !entry.pending).map(entry => entry.id));
-  const fresh = (after.messages || []).filter(entry => !entry.pending && agentNames[entry.author] && !known.has(entry.id));
+  const added = (after.messages || []).filter(entry => !entry.pending && !known.has(entry.id));
+  const fresh = added.filter(entry => agentNames[entry.author]);
   const ended = isLive(before) && !isLive(after);
   const who = list => withGa([...new Set(list.map(entry => agentName(entry.author)))].join(', '));
   const answered = fresh.filter(entry => !entry.failure);
   const failed = ended ? [] : fresh.filter(entry => entry.failure);
+  const stopped = ended && endingKey(after) === 'stopped' && (before.run?.status === 'stopping' || added.some(entry => entry.failure?.kind === 'stopped'));
   return [
     answered.length && who(answered) + ' 답했습니다.', failed.length && who(failed) + ' 답을 마치지 못했습니다.',
-    ended && endingKey(after) === 'stopped' && '요청을 중단했습니다.',
+    stopped && '요청을 중단했습니다.',
   ].filter(Boolean).join(' ');
 }

@@ -4841,6 +4841,8 @@ function replaceRooms(next) {
 
 let toastTimer = 0;
 let toastAction = null;
+// 다른 세션의 알림이면 그 세션의 id입니다. 그 세션을 열면 닫습니다.
+let toastRoom = '';
 // 사용자를 기다리는 다른 세션의 알림이면 그 세션의 id입니다. 열거나 해결될 때까지 닫지 않습니다.
 let toastWaiting = '';
 // 알림은 상태 줄과 대화 사이의 한 줄로 끼어들어 대화를 아래로 밀어냅니다(대화 내용을 덮지 않습니다).
@@ -4856,12 +4858,12 @@ function keepChatBottom(change) {
 function hideAppToast() {
   clearTimeout(toastTimer);
   toastAction = null;
-  toastWaiting = '';
+  toastRoom = toastWaiting = '';
   const el = $('app-toast');
   if (!el.hidden) keepChatBottom(() => { el.hidden = true; });
 }
 // state는 세션의 상태(run-state.js)이고, 그 밖의 안내는 kind로 그림을 고릅니다. 기다리는 세션의 알림과 답이 필요한 안내(stay)는 스스로 닫히지 않습니다.
-function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, waiting = '', stay = Boolean(waiting) } = {}) {
+function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'done', title = '', body = '', action = null, from = '', waiting = '', stay = Boolean(waiting) } = {}) {
   const el = $('app-toast');
   clearTimeout(toastTimer);
   const icon = createStatusIcon(state, 16);
@@ -4871,6 +4873,7 @@ function showAppToast({ kind = 'done', state = kind === 'error' ? 'failed' : 'do
   statusText($('app-toast-title'), title);
   statusText($('app-toast-text'), body);
   toastAction = action;
+  toastRoom = from;
   toastWaiting = waiting;
   const act = $('app-toast-view');
   act.hidden = !action;
@@ -4904,7 +4907,8 @@ function showNotice(notice, action) {
   const waits = needsUser(notice.key);
   // 기다리는 세션의 알림을 덜 급한 소식이 덮지 않게 합니다.
   if (toastWaiting && !waits) return;
-  showAppToast({ state: notice.key, title: notice.title, body: notice.body, action, waiting: waits && notice.id !== room?.id ? notice.id : '' });
+  const from = notice.id === room?.id ? '' : notice.id;
+  showAppToast({ state: notice.key, title: notice.title, body: notice.body, action, from, waiting: waits ? from : '' });
 }
 
 function tellOtherRoom(notice) {
@@ -4924,7 +4928,7 @@ function tellOpenRoom(previous) {
   afterLiveRender(() => {
     if (room?.id !== id) return;
     const away = Boolean(ending) && !latestOnScreen();
-    if (away) showNotice(ending, { label: '결과 보기', run: showLatest });
+    if (away) showNotice(ending, { label: '결과 보기', run: () => openNotice(id) });
     const silent = away || !ending || (replied && ending.key === 'answered');
     speak([replied, silent ? '' : ending.body].filter(Boolean).join(' '));
   });
@@ -4951,8 +4955,9 @@ function showLatest() {
 }
 
 let badgeCount = 0;
-// 탭 제목과 설치한 앱의 아이콘에 볼 일이 있는 세션의 수를 적습니다.
+// 탭 제목과 설치한 앱의 아이콘에 볼 일이 있는 세션의 수를 적습니다. 그 세션을 열었으면 그 세션의 알림은 할 일을 마쳤습니다.
 function renderAttention() {
+  if (toastRoom && toastRoom === room?.id) hideAppToast();
   const waiting = waitingCount(rooms);
   const title = pageTitle({ name: room?.name, state: currentStateKey(), stage: running() ? runStageText(room.run) : '', waiting });
   if (document.title !== title) document.title = title;
@@ -4961,12 +4966,12 @@ function renderAttention() {
   const shown = waiting ? navigator.setAppBadge?.(waiting) : navigator.clearAppBadge?.();
   shown?.catch(() => {});
 }
-// 목록이 바뀌면 수를 고치고, 이미 열었거나 해결된 세션의 알림을 거둡니다.
+// 목록이 바뀌면 수를 고치고, 이미 보았거나 해결된 세션의 알림을 거둡니다.
 function settleAttention() {
   renderAttention();
   if (!toastWaiting) return;
   const row = byId(rooms, toastWaiting);
-  if (toastWaiting === room?.id || row?.seen === true || !needsUser(sessionStateKey(row))) hideAppToast();
+  if (row?.seen === true || !needsUser(sessionStateKey(row))) hideAppToast();
 }
 
 // 이 화면에서 본 결과입니다(세션 id → 그 실행이 끝난 시각). 호스트의 소식이 늦거나 본 것을 적어 두지 않는 호스트여도 바로 수에서 뺍니다.
