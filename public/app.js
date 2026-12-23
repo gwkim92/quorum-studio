@@ -1111,9 +1111,11 @@ function legacyAbilities(run) {
   };
 }
 
-// 이 실행이 바꾼 파일 가운데 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸으면 있는 것으로 봅니다.
+// 이 실행이 바꾼 파일 가운데 프로젝트 폴더에서 아직 커밋하지 않은 것이 있는지 봅니다. 상태를 모르거나 목록이 잘렸으면 있는 것으로 봅니다.
 const runPaths = run => (run.outcome?.files?.list || run.changes?.files || []).map(file => file.path);
 function hasUncommitted(run) {
+  const elsewhere = run.worktree && run.worktree !== room.workspace;
+  if (elsewhere) return false;
   if (!gitInfo?.isGit) return !gitInfo;
   const dirty = new Set((gitInfo.files || []).map(file => file.path));
   const paths = runPaths(run);

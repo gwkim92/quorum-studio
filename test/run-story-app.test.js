@@ -303,6 +303,18 @@ test('커밋만 요청한 답변에서는 커밋하지 않은 변경을 모두 �
   assert.equal(context.runCardModels().get('a'), undefined, '커밋한 뒤에는 남은 일이 없다');
 });
 
+// 커밋은 프로젝트 폴더의 파일을 기록합니다. 결과가 다른 폴더에 있으면 같은 이름의 다른 변경을 커밋하게 됩니다.
+test('결과가 따로 둔 작업 사본에 있으면 커밋 버튼을 두지 않는다', t => {
+  const changes = { kind: 'git', files: [{ path: 'src/cart.js', after: ' M' }] };
+  const outcome = { state: 'done', cause: null, open: [], files: { count: 1, list: [{ path: 'src/cart.js' }] }, actions: [{ id: 'view_changes' }, { id: 'commit' }] };
+  const { context } = appWith(t, roomOf());
+  const offered = run => { context.room = roomOf({ run }); return ids(context.runCardModels().get('a')); };
+  assert.ok(offered(ended({ changes })).includes('commit'), '프로젝트에서 바꾼 파일은 커밋할 수 있다');
+  assert.ok(!offered(ended({ changes, worktree: '/tmp/data/worktrees/w' })).includes('commit'));
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop-other' }), ['view_changes'], '동작을 알려 주는 호스트에서도 같다');
+  assert.deepEqual(offered({ id: 'a', status: 'done', outcome, worktree: '/tmp/shop' }), ['view_changes', 'commit'], '이 세션의 프로젝트 폴더에서 작업했으면 그대로 둔다');
+});
+
 test('바꾼 파일을 모두 커밋한 실행에는 커밋 버튼을 두지 않는다', t => {
   const run = { id: 'a', status: 'done', changes: changed, checkpoint: { id: 'c' } };
   const { context } = appWith(t, roomOf({ run }));
