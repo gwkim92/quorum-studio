@@ -178,6 +178,12 @@ test('이름이 같은 프로젝트가 둘일 때만 경로를 보인다', async
   assert.match(text[1], /alpha\/web/);
   assert.match(text[2], /shop$/);
   assert.doesNotMatch(text[2], /work\/shop/);
+  // 경로가 길어도 세션 이름의 자리를 빼앗지 않는다. auto 열은 좁은 화면에서 이름을 0px까지 밀어낸다.
+  const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  for (const row of ['.palette-row {', '.palette-row.is-action, .palette-row.is-text {']) {
+    const at = css.indexOf('\n' + row), rule = css.slice(at, css.indexOf('}', at));
+    assert.match(rule, /grid-template-columns: (?:14px )?minmax\(0, 1fr\) fit-content\(40%\);/, row);
+  }
 });
 
 test('검색 창은 입력칸에 초점을 둔 채 고른 줄을 읽어 주는 콤보 상자다', async t => {
