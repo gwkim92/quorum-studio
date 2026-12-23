@@ -9,6 +9,7 @@ mod custom;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod document;
+mod errors;
 mod install;
 mod installed;
 mod installed_auth;

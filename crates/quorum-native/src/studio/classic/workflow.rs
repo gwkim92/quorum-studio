@@ -2250,106 +2250,7 @@ pub(crate) fn planned(r: &mut Value, mut steps: Vec<Value>) -> Result<()> {
 }
 
 pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
-    match error {
-        "STOPPED" | "INTERRUPTED" => ("stopped", "요청을 중단했습니다."),
-        "CLI_MISSING" | "CLI_START" | "DISCONNECTED" => (
-            "connection",
-            "참여자의 CLI 설치와 로그인 상태를 확인하세요.",
-        ),
-        "LOGIN_REQUIRED" => (
-            "connection",
-            "참여자의 로그인이 만료됐거나 로그인하지 않았습니다. 다시 로그인한 뒤 이어서 진행하세요.",
-        ),
-        "OVERLOADED" => (
-            "unknown",
-            "제공사 서버가 혼잡해 응답을 받지 못했습니다. 잠시 뒤 이어서 진행하세요.",
-        ),
-        "OFFLINE" => (
-            "connection",
-            "제공사 서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 이어서 진행하세요.",
-        ),
-        "CONTEXT_FULL" => (
-            "session",
-            "대화가 너무 길어 이어갈 수 없습니다. 세션을 초기화한 뒤 다시 시도하세요.",
-        ),
-        "MODEL_UNAVAILABLE" => (
-            "unknown",
-            "선택한 모델을 쓸 수 없습니다. 설정에서 다른 모델을 고른 뒤 다시 시도하세요.",
-        ),
-        "SESSION_UNAVAILABLE" => (
-            "session",
-            "기존 세션을 이어갈 수 없습니다. 세션을 초기화한 뒤 다시 시도하세요.",
-        ),
-        "TIMEOUT" => ("timeout", "응답 시간이 초과됐습니다."),
-        "QUOTA_LIMIT" => (
-            "quota",
-            "참여자의 사용 한도를 모두 소진했습니다. 한도가 갱신된 뒤 다시 시도하세요.",
-        ),
-        "PERMISSION_REQUIRED" => ("permission", "작업에 필요한 실행 권한을 확인하세요."),
-        "DOCUMENT_LOCKED" => ("input", "문서의 암호를 해제한 뒤 다시 첨부하세요."),
-        "DOCUMENT_LIMIT" => (
-            "input",
-            "문서를 처리할 수 있는 한도를 넘었습니다. 필요한 부분만 나눠서 첨부하세요.",
-        ),
-        "MISSING_MEDIA" | "MEDIA_ID" => (
-            "input",
-            "첨부 파일이 변경됐거나 없습니다. 원본을 다시 첨부하세요.",
-        ),
-        "MEDIA_FORMAT" => (
-            "input",
-            "첨부 파일을 읽지 못했습니다. 형식과 내용을 확인한 뒤 다시 첨부하세요.",
-        ),
-        "PROJECT_PREREQUISITES" => (
-            "project",
-            "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
-        ),
-        "PROJECT_ACCESS" => (
-            "permission",
-            "프로젝트 폴더를 열지 못했습니다. 이 Mac에서 폴더 접근을 허용한 뒤 다시 시도하세요.",
-        ),
-        "EMPTY_RESPONSE" => ("empty", "응답 내용이 없습니다. 같은 요청을 다시 보내세요."),
-        "TASK_BLOCKED" => (
-            "blocked",
-            "작업을 보류했습니다. 필요한 조건을 확인한 뒤 다시 시도하세요.",
-        ),
-        "TASK_UNVERIFIED" => (
-            "unknown",
-            "작업 완료를 확인하지 못했습니다. 작업 결과를 검토하세요.",
-        ),
-        "INVALID_RESPONSE" => (
-            "unknown",
-            "참여자의 응답 형식을 확인할 수 없어 실행을 중단했습니다.",
-        ),
-        "INVALID_PLAN" => (
-            "plan",
-            "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
-        ),
-        "WORKTREE_APPROVED_CHANGED" => (
-            "conflict",
-            "검토한 새 파일과 원본 상태가 달라 반영을 멈췄습니다. 원본과 작업 사본의 변경을 확인하세요.",
-        ),
-        "VERIFY_FAILED" => (
-            "unknown",
-            "자동 검증에 실패했습니다. 실행 기록에서 검사 결과와 종료 코드를 확인하세요.",
-        ),
-        "VERIFY_INCOMPLETE" => (
-            "unknown",
-            "테스트 완료를 확인할 수 없어 자동 수정 없이 검토를 멈췄습니다. 건너뛴 테스트나 누락된 결과를 확인한 뒤 다시 시도하세요.",
-        ),
-        "REVIEW_BLOCKED" => (
-            "unknown",
-            "검증을 통과하지 못했습니다. 검토 결과를 확인하세요.",
-        ),
-        "CI_UNAVAILABLE" => (
-            "connection",
-            "GitHub Actions 실행 기록을 확인하지 못했습니다.",
-        ),
-        "NO_FAILED_CI" => (
-            "unknown",
-            "현재 커밋에 실패한 CI 실행이 없어 변경하지 않았습니다.",
-        ),
-        _ => ("unknown", "작업을 마치지 못했습니다."),
-    }
+    crate::errors::of_run(error)
 }
 
 // A partial reply already reports its own failure. A different step or the
@@ -2938,10 +2839,9 @@ fn quota_excerpt<'a>(room: &'a Value, st: &Value) -> Option<&'a str> {
     {
         return None;
     }
-    m["text"]
-        .as_str()?
-        .strip_suffix(failure_details("QUOTA_LIMIT").1)?
-        .strip_suffix("\n\n")
+    // The notice is the last paragraph. An older host may have worded it otherwise.
+    let (text, _) = m["text"].as_str()?.rsplit_once("\n\n")?;
+    Some(text)
 }
 
 pub(crate) fn context(room: &Value, st: &Value, history: String) -> String {

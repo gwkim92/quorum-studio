@@ -163,3 +163,36 @@ test('already migrated videos seek by the original run digest and session files 
   writeFileSync(join(store,'native-session-files',shared.id),Buffer.alloc(clip.length));
   assert.equal((await get(route,'4-7')).status,404);
 });
+
+test('a refused request answers with a sentence and keeps its code in a field of its own',async t=>{
+  const {token,projects,start}=fixture(t);
+  const {address,classic}=await start();
+  const workspace=projects[0].root;
+  const room=await classic('rooms',{body:{name:'Only Codex',workspace,enabledAgents:['codex']},status:201});
+  const say=(text,status)=>classic('rooms/'+room.id+'/messages',{body:{text,mode:'discuss'},status});
+  const server={name:'local',transport:'stdio',command:process.execPath,args:[],enabled:true,confirmed:true};
+  const register=change=>classic('mcp/servers',{body:{...server,...change},status:400});
+  const plain=async()=>{
+    const res=await fetch(new URL('/api/rooms',address),{method:'POST',body:'{}',
+      headers:{'x-quorum-classic':'1','x-quorum-auth':token,'content-type':'text/plain'}});
+    assert.equal(res.status,415);
+    return res.json();
+  };
+  const refused=[
+    ['SIZE',await say('가'.repeat(20_000),413)],
+    ['INVALID_AGENTS',await say('@안티 안녕',400)],
+    ['CUSTOM_NAME',await register({name:'내 서버'})],
+    ['CUSTOM_PROGRAM',await register({command:'my-mcp'})],
+    ['CUSTOM_ARGUMENTS',await register({args:['--token','value']})],
+    ['TERMINAL_BLOCKED',await classic('rooms/'+room.id+'/terminal',{body:{action:'run',command:'cat .env',confirmed:true},status:403})],
+    ['UNKNOWN_ROUTE',await classic('no-such-feature',{status:404})],
+    ['AUTH',await classic('rooms',{key:null,status:401})],
+    ['CONTENT_TYPE',await plain()],
+  ];
+  for(const [code,answer] of refused){
+    assert.equal(answer.code,code);
+    assert.match(answer.error,/[가-힣].*(?:니다|세요)\.$/u,code);
+    assert.doesNotMatch(answer.error,/[A-Z]{2,}_[A-Z]/u);
+  }
+  assert.equal(new Set(refused.map(([,answer])=>answer.error)).size,refused.length);
+});

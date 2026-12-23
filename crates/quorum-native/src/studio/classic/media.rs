@@ -394,7 +394,7 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
         if let Some(id) = c.action.strip_prefix("captures/live-") {
             return Some(match crate::browser::preview::image(c.room, id) {
                 Some((mime, bytes)) => reply(200, mime, bytes),
-                None => reply(404, "application/json", r#"{"error":"FRAME_EXPIRED"}"#),
+                None => super::fail("FRAME_EXPIRED"),
             });
         }
     }
@@ -468,7 +468,7 @@ pub(super) async fn binary(c: &Call<'_>) -> Option<Reply> {
     .await;
     Some(match res {
         Ok(Ok(r)) => r,
-        _ => reply(404, "application/json", r#"{"error":"MEDIA_MISSING"}"#),
+        _ => super::fail("MEDIA_MISSING"),
     })
 }
 
