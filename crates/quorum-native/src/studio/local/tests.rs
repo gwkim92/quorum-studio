@@ -616,8 +616,12 @@ async fn anti_post_edit_review_exposes_only_structured_review_tool() {
         json!({"message":"ok","verdict":"PASS","checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10"}],"extra":1}),
     ] {
         let local = open();
-        let first = local.call("one", "quorum_submit_review", &bad).await;
-        let first = answer(first.unwrap());
+        let first = local
+            .call("one", "quorum_submit_review", &bad)
+            .await
+            .unwrap();
+        assert_eq!(first["isError"], true);
+        let first = answer(first);
         assert_eq!(first["ok"], false, "{bad}");
         assert_eq!(first["problems"].as_array().unwrap().len(), 1, "{first}");
         assert_eq!(first["requiredCheckIds"], json!(["edit"]));
@@ -632,10 +636,8 @@ async fn anti_post_edit_review_exposes_only_structured_review_tool() {
         "verdict":"PASS",
         "checks":[{"id":"edit","status":"passed","evidence":"src/main.rs:10 확인, 테스트 4건 통과"}]
     });
-    local
-        .call("one", "quorum_submit_review", &valid)
-        .await
-        .unwrap();
+    let taken = local.call("one", "quorum_submit_review", &valid).await;
+    assert!(taken.unwrap()["isError"].is_null());
     assert!(local.reports().has_answer());
     assert_eq!(
         local.call("one", "quorum_submit_review", &valid).await,

@@ -214,7 +214,9 @@ impl Checks<'_> {
         }
         self.proofs
             .record(target.clone(), start, end, &mut result, report)?;
-        explain(&before, &after, &moved, &mut result["verification"]);
+        if let Some(verification) = result.get_mut("verification") {
+            explain(&before, &after, &moved, verification);
+        }
         Ok((result, moved, after))
     }
 
@@ -336,6 +338,49 @@ mod tests {
     async fn view(local: &Local, project: &Path) -> workflow::ProofView {
         let proofs = &local.reports.proofs;
         proofs.finish_review(project, "", &[]).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unknown_check_is_an_error_that_names_the_known_ones() {
+        let Some((_tmp, _app, project, local)) = review() else {
+            return;
+        };
+        let mut args = test_file(&project, PASSES);
+        args["checkId"] = json!("other");
+        let refused = local
+            .call("one", "quorum_run_command", &args)
+            .await
+            .unwrap();
+        assert_eq!(refused["isError"], true, "{refused}");
+        let text = refused["content"][0]["text"].as_str().unwrap();
+        let told: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(told["checkIds"], json!(["work"]));
+        // A test that fails is a result and no error of the call.
+        let mut args = test_file(&project, "throw new Error('broken');");
+        args["checkId"] = json!("work");
+        let ran = local
+            .call("one", "quorum_run_command", &args)
+            .await
+            .unwrap();
+        assert!(ran["isError"].is_null(), "{ran}");
+    }
+
+    #[tokio::test]
+    async fn a_list_of_tests_comes_without_a_verification() {
+        let Some((_tmp, _app, project, local)) = review() else {
+            return;
+        };
+        if crate::tools::locate("npm").is_err() {
+            return;
+        }
+        let list = "console.log(JSON.stringify(['cart.test.mjs']));";
+        fs::write(project.join("list.mjs"), list).unwrap();
+        let scripts = json!({"scripts":{"test":"node list.mjs"}});
+        fs::write(project.join("package.json"), scripts.to_string()).unwrap();
+        let args = json!({"command":"npm test -- --list","checkId":"work"});
+        let listed = local.checks("one").run(&args).await.unwrap();
+        assert_eq!(listed["discovery"], true, "{listed}");
+        assert!(listed.get("verification").is_none(), "{listed}");
     }
 
     #[tokio::test]

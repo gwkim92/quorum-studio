@@ -543,6 +543,11 @@ impl Local {
         if text.len() > 1024 * 1024 {
             return Err("OUTPUT_LIMIT");
         }
-        Ok(json!({"content":[{"type":"text","text":text}]}))
+        let mut answer = json!({"content":[{"type":"text","text":text}]});
+        // Some refusals say how to do it right. They are errors all the same.
+        if data["error"] == "INVALID_INPUT" {
+            answer["isError"] = json!(true);
+        }
+        Ok(answer)
     }
 }
