@@ -1649,7 +1649,6 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
    620px 이하에서 작업을 고른 때만 대상 줄과 보내기 줄로 나눕니다(아래 @media). */
 .composer-toolbar {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   flex-wrap: nowrap;
   padding-top: 2px;

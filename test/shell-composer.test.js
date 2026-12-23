@@ -18,6 +18,7 @@ test('보내기는 실행 중에도 같은 자리에 남아 추가 지시를 전
   assert.ok(controls.indexOf('id="stop"') < controls.indexOf('id="send"'), '중단이 나타나도 보내기가 오른쪽 끝에 남는다');
   assert.doesNotMatch(css, /#send \{ display: none; \}/, '실행 중에 보내기를 숨기지 않는다');
   assert.doesNotMatch(html, /id="steer"/, '추가 지시를 보내는 버튼은 보내기 하나다');
+  assert.doesNotMatch(/\n\.composer-toolbar \{([^}]*)\}/u.exec(css)[1], /justify-content/u, '좁아서 줄이 나뉘어도 도구는 왼쪽에 모여 있다');
 
   const idle = sendControls({ hasRoom: true, text: '' });
   assert.deepEqual(idle, { sendLabel: '메시지 보내기', sendDisabled: false, stopHidden: true, stopDisabled: false });
