@@ -185,6 +185,29 @@ test('실행 환경 점검은 권한 메뉴의 마지막 항목이고, 꼭 확�
   assert.equal(trigger.classList.contains('needs-check'), false, '점검할 프로젝트가 없는 세션');
 });
 
+test('실행 중에는 켜 둔 권한을 끌 수만 있고, 켜거나 다른 설정을 바꾸는 항목은 그대로 잠근다', () => {
+  const room = { workspace: '/p', allowTestShell: true, fullAccess: true, autoReview: true };
+  const state = { room, running: true, locked: true, hints: { safe: '', full: '' } };
+  const { doc, items, saved, controller } = menuFixture(state);
+  const note = () => doc.getElementById('permission-menu-note').textContent;
+  const blocked = () => items().map(item => item.getAttribute('aria-disabled'));
+  assert.deepEqual(blocked(), ['false', 'true', 'false', 'true', 'true'], '기본 권한과 켜진 테스트·빌드 실행만 누를 수 있다');
+  assert.match(note(), /끌 수만/u);
+  for (const item of items()) item.click();
+  assert.deepEqual(saved, [{ fullAccess: false }, { allowTestShell: false }]);
+  Object.assign(room, { allowTestShell: false, fullAccess: false });
+  controller.sync();
+  assert.deepEqual(blocked().slice(1), ['true', 'true', 'true', 'true'], '한번 끈 권한은 실행이 끝나야 켤 수 있다');
+  assert.match(note(), /실행이 끝나면/u);
+  Object.assign(room, { allowTestShell: true });
+  for (const more of [{ remote: true }, { running: false }, { hints: false }]) {
+    Object.assign(state, { remote: false, running: true, hints: { safe: '', full: '' } }, more);
+    controller.sync();
+    assert.equal(blocked()[2], 'true', JSON.stringify(more));
+    assert.doesNotMatch(note(), /끌 수만/u);
+  }
+});
+
 test('권한을 바꿀 수 없으면 까닭을 글로 보이고, 항목을 눌러도 저장하지 않는다', () => {
   const { doc, items, saved } = menuFixture({ room: { workspace: '/p' }, locked: true });
   assert.equal(doc.getElementById('permission-menu-note').hidden, false);

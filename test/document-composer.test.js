@@ -201,6 +201,13 @@ test('대화 기록에서 문서는 현재 방의 인증된 URL로만 다운로�
   assert.equal(nodes[0]['aria-label'], '설계.pdf 다운로드');
   assert.equal(nodes[1].children[0].tag, 'img');
   assert.equal(c.messageAttachmentNodes([doc, screenshot, screenshot]).at(-1).textContent, '전후 비교');
+  const earlier = { ...screenshot, name: '예전 캡처', carried: true };
+  const [own, folded, ...rest] = c.messageAttachmentNodes([screenshot, earlier, { ...doc, carried: true }]);
+  assert.equal(rest.length, 0, '이번에 보낸 화면과 예전 화면을 전후 비교로 묶지 않는다');
+  assert.equal(own['aria-label'], '캡처 크게 보기');
+  assert.equal(folded.tag, 'details');
+  assert.equal(folded.children[0].textContent, '함께 전달한 이전 파일 2개');
+  assert.deepEqual(folded.children.slice(1).map(item => item['aria-label']), ['예전 캡처 크게 보기', '설계.pdf 다운로드']);
   await nodes[0].click();
   assert.equal(requests[0].url, '/api/rooms/one/attachments/kept.pdf');
   assert.equal(requests[0].options.headers['x-quorum-auth'], 'device-test');

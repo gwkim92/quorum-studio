@@ -1124,6 +1124,13 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 
 .message-attachments { display: flex; flex-wrap: wrap; gap: 7px; padding: 8px 0 2px; max-width: 100%; }
 .message.user .message-attachments { padding: 8px 0 0; justify-content: flex-end; }
+/* 앞선 메시지에서 이어 받은 파일은 한 줄로 접어, 메시지마다 같은 화면이 되풀이되지 않게 합니다. */
+.attachments-carried { color: var(--muted); font-size: var(--font-xs); }
+.message-attachment-btn ~ .attachments-carried { width: 0; min-width: 100%; }
+.attachments-carried > :not(summary) { margin: var(--space-2) var(--space-2) 0 0; }
+.message.user .attachments-carried { text-align: end; }
+.message.user .attachments-carried > summary { justify-content: flex-end; }
+.message.user .attachments-carried > :not(summary) { margin: var(--space-2) 0 0 var(--space-2); }
 .message-attachment-btn { padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
 .message-attachment-img { display: block; max-width: 180px; max-height: 120px; object-fit: cover; }
 .document-download {

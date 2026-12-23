@@ -255,6 +255,33 @@ test('꺼 둔 에이전트는 어디서나 제외라고 적고, 상태 점은 �
   assert.match(css, /\n\.member-state\.inactive \.state-dot \{ background: var\(--amber\); \}/);
 });
 
+test('팀 탭의 권한은 실행 중에 끌 수만 있고, 저장하지 못하면 체크 상자가 실제 권한으로 돌아온다', async t => {
+  t.after(() => { delete globalThis.document; });
+  const doc = fakeDocument(), sent = [];
+  globalThis.document = doc;
+  for (const id of ['members', 'team-shell-wrap', 'team-allow-shell', 'team-full-access-wrap', 'team-full-access']) doc.body.append(doc.element('div', { id }));
+  const scope = {
+    room: { id: 'r1', name: '결제', workspace: '/p', allowTestShell: true, fullAccess: false }, sending: false, studioPage: false, composerError: '',
+    $: doc.getElementById, document: doc, window: { quorumNativeClassic: true }, enabledAgentIds: () => ['claude'], agentIds: [], memberModelCustom: new Set(), memberOpen: new Set(), running: () => true, nativeAccessHint: '작업이 끝난 뒤',
+    confirmNativeAccess: () => true, route: id => '/api/rooms/' + id, api: async (path, body) => { sent.push(body); throw Error('실행이 끝난 뒤 다시 시도하세요.'); },
+  };
+  for (const name of ['nativeAccessLocked', 'canLowerAccess']) scope[name] = runPart(cut('const ' + name + ' = ', ';\n').replace('const ' + name + ' = ', ''), scope);
+  scope.renderMembers = runPart(cut('function renderMembers(', '\n}\n') + '\n}', scope);
+  const save = runPart(cut('async function saveRoomSettings(', '\n}\n') + '\n}', scope);
+  scope.renderMembers();
+  const tests = doc.getElementById('team-allow-shell'), full = doc.getElementById('team-full-access');
+  assert.deepEqual([tests.checked, tests.disabled, tests.title], [true, false, '']);
+  assert.deepEqual([full.checked, full.disabled, full.title], [false, true, '작업이 끝난 뒤'], '꺼 둔 권한은 실행이 끝나야 켤 수 있다');
+  tests.checked = false;
+  assert.equal((await save({ allowTestShell: false })).ok, false);
+  assert.equal(sent[0].allowTestShell, false);
+  assert.equal(tests.checked, true, '끄지 못한 권한을 꺼진 것처럼 보이지 않는다');
+  assert.equal(scope.composerError, '실행이 끝난 뒤 다시 시도하세요.');
+  scope.studioPage = true;
+  scope.renderMembers();
+  assert.equal(tests.disabled, true, '연결한 기기에서는 바꿀 수 없다');
+});
+
 test('⋯ 목록에서 편집 허용 방법을 열면 초점은 그 목록을 연 단추로 돌아간다', () => {
   const doc = fakeDocument(), steps = [];
   const add = id => { const item = doc.element('button', { id }); doc.body.append(item); return item; };

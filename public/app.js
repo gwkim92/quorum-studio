@@ -133,6 +133,8 @@ function noteProjectAccess() {
   renderRooms();
 }
 const nativeAccessLocked = () => Boolean(studioPage || (window.quorumNativeClassic && !room?.nativeEditable));
+// 실행 중에도 켜 둔 권한은 끌 수 있습니다. 호스트가 남은 단계부터 적용합니다.
+const canLowerAccess = key => Boolean(window.quorumNativeClassic && !studioPage && running() && room?.[key]);
 const nativeBrowserHint = '이 Mac에서 /work로 직접 요청할 때마다 새 임시 프로필로 전용 Chrome 창을 엽니다. 에이전트가 이 창의 화면을 읽고 조작할 수 있습니다. 기존 Chrome 프로필은 사용하지 않습니다. Mac 창을 읽거나 입력하려면 작업마다 Mac에서 별도로 승인해야 합니다. 요청이 끝나면 창을 닫고 임시 프로필을 삭제합니다.';
 let savingComputerUse = false;
 
@@ -463,6 +465,7 @@ async function saveRoomSettings(patch) {
     return { ok: true, room: updated };
   } catch (error) {
     composerError = error.message;
+    renderMembers();
     renderComposer();
     return { ok: false, error: error.message };
   }
@@ -2299,16 +2302,18 @@ function renderMembers() {
   if (shellWrap && shellInput) {
     shellWrap.hidden = !room || room.demo || !room.workspace || !enabled.includes('claude');
     shellInput.checked = Boolean(room?.allowTestShell);
-    shellInput.disabled = sending || nativeAccessLocked();
-    if (window.quorumNativeClassic) shellInput.title = nativeAccessLocked() ? nativeAccessHint : '';
+    const locked = nativeAccessLocked() && !canLowerAccess('allowTestShell');
+    shellInput.disabled = sending || locked;
+    if (window.quorumNativeClassic) shellInput.title = locked ? nativeAccessHint : '';
   }
   const fullWrap = $('team-full-access-wrap');
   const fullInput = $('team-full-access');
   if (fullWrap && fullInput) {
     fullWrap.hidden = !room || room.demo || !room.workspace;
     fullInput.checked = Boolean(room?.fullAccess);
-    fullInput.disabled = sending || nativeAccessLocked();
-    if (window.quorumNativeClassic) fullInput.title = nativeAccessLocked() ? nativeAccessHint : '';
+    const locked = nativeAccessLocked() && !canLowerAccess('fullAccess');
+    fullInput.disabled = sending || locked;
+    if (window.quorumNativeClassic) fullInput.title = locked ? nativeAccessHint : '';
   }
   renderFullAccessToggle();
   renderGhAccountControls();

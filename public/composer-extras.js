@@ -151,11 +151,12 @@ const permissionRows = [
   { key: 'webSearch', label: 'Codex 웹 검색', optional: true, folderless: true },
 ];
 
-function permissionNote({ room, host, remote, readOnly, locked, running }) {
+function permissionNote({ room, host, remote, readOnly, locked, running, canLower }) {
   if (!room?.workspace) return '프로젝트 폴더를 지정하면 권한을 바꿀 수 있습니다.';
   if (readOnly) return '읽기 전용 프로젝트입니다. 에이전트가 파일을 고치거나 명령을 실행할 수 없습니다.';
   if (host) return 'Mac에서 직접 실행을 항상 허용하고 있습니다. 맨 아래 실행 환경에서 해제하세요.';
   if (remote) return '권한은 Quorum을 실행 중인 Mac에서만 바꿀 수 있습니다.';
+  if (canLower && (room.fullAccess || room.allowTestShell)) return '실행 중에는 켜 둔 권한을 끌 수만 있습니다. 끄면 남은 단계부터 적용됩니다.';
   return locked || running ? '실행이 끝나면 바꿀 수 있습니다.' : '';
 }
 
@@ -189,6 +190,8 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
     const usable = ready && Boolean(room.workspace);
     const full = Boolean(room?.workspace && room.fullAccess);
     const label = permissionLabel({ readOnly, host, full, tests: room?.allowTestShell });
+    // 실행 중에 호스트가 받는 변경은 켜 둔 권한을 끄는 것뿐입니다.
+    const canLower = Boolean(running && hints && !state.remote && !host);
     trigger.hidden = !room || Boolean(room.demo);
     trigger.classList.toggle('is-on', full || Boolean(host));
     // 꼭 확인할 점검 항목은 메뉴를 열지 않아도 알 수 있게 단추에도 알립니다.
@@ -204,9 +207,10 @@ export function createPermissionMenu({ $, node, menu, trigger, getState, save })
     }
     for (const row of rows) {
       row.item.hidden = Boolean(row.optional && typeof room?.[row.key] !== 'boolean');
-      setItem(row.item, Boolean(room?.[row.key]), !(row.folderless ? ready : usable) || Boolean(running) || Boolean(row.access && locked));
+      const on = Boolean(room?.[row.key]), held = running || (row.access && locked);
+      setItem(row.item, on, !(row.folderless ? ready : usable) || Boolean(held && !(canLower && row.access && on)));
     }
-    note.textContent = permissionNote(state);
+    note.textContent = permissionNote({ ...state, canLower });
     note.hidden = !note.textContent;
     howTo.hidden = !readOnly;
   }
@@ -477,7 +481,16 @@ export function createComposerExtras({
     return btn;
   }
 
+  // 앞선 메시지의 파일을 호스트가 함께 전달하면, 새로 보낸 파일과 섞이지 않게 접어 둡니다.
   function messageAttachmentNodes(attachList) {
+    const earlier = attachList.filter(att => att.carried);
+    if (!earlier.length) return attachmentNodes(attachList);
+    const folded = node('details', 'attachments-carried');
+    folded.append(node('summary', 'disclosure', '함께 전달한 이전 파일 ' + earlier.length + '개'), ...attachmentNodes(earlier));
+    return [...attachmentNodes(attachList.filter(att => !att.carried)), folded];
+  }
+
+  function attachmentNodes(attachList) {
     const peerImages = attachList.filter(att => !isDocumentAttachment(att)).map(att => ({
       url: att.url || (route() + '/attachments/' + encodeURIComponent(att.file)),
       name: att.name || '첨부 이미지',
