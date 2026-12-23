@@ -36,7 +36,7 @@ const assertWords = (where, texts) => {
 
 function visibleTexts(html) {
   const plain = html.replace(/<!--[\s\S]*?-->/gu, '').replace(/<(script|svg)\b[\s\S]*?<\/\1>/gu, '');
-  const labels = [...plain.matchAll(/\s(?:aria-label|title|placeholder|alt|value)="([^"]+)"/gu)].map(match => match[1]);
+  const labels = [...plain.matchAll(/\s(?:aria-label|title|placeholder|alt|value|content)="([^"]+)"/gu)].map(match => match[1]);
   return [...plain.replace(/<[^>]+>/gu, '\n').split('\n'), ...labels].filter(text => korean.test(text));
 }
 // 검색어(keywords)는 옛 이름으로도 찾을 수 있게 남기며 화면에 보이지 않습니다.
@@ -45,6 +45,8 @@ const spokenTexts = source => (source.replace(/^\s*(?:\/\/|\*|\/\*).*$/gmu, '').
 
 test('화면 틀은 한 가지를 한 이름으로 부른다', () => {
   assertWords('index.html', visibleTexts(read('index.html')));
+  const { name, description } = JSON.parse(read('manifest.webmanifest'));
+  assertWords('앱을 설치할 때 보이는 이름과 설명', [name, description]);
 });
 
 test('설정·원격·MCP·기록·예약·세션 메시지 화면도 같은 이름을 쓴다', () => {
