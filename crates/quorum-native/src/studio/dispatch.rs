@@ -1873,6 +1873,26 @@ fn repair(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn only_a_click_counts_as_the_users_own_stop() {
+        for (clicked, reason) in [(true, "STOPPED"), (false, "INTERRUPTED")] {
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().join("project");
+            fs::create_dir(&project).unwrap();
+            let app = Studio::open(&root.path().join("data"), &project, false, None).unwrap();
+            app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R","workspace":project,
+                "messages":[],"tasks":[],"history":[],"nativeRun":{"id":"run","batch":"b","classic":true,
+                    "mode":"discuss","status":"running","stopping":clicked,"steps":[{"stepId":"answer",
+                        "role":"work","agent":"codex","write":false,"status":"running"}]}}]);
+            drive(app.clone(), "r".into(), watch::channel(true).1).await;
+            let run = run_record(&app, "r").unwrap();
+            assert_eq!(
+                (&run["status"], &run["error"]),
+                (&json!("stopped"), &json!(reason))
+            );
+        }
+    }
+
     #[test]
     fn a_held_writer_stops_only_what_builds_on_it_or_shares_its_half_done_files() {
         let mut run = json!({"classic":true,"automatic":true,"write":true,"requiresEdit":true,"steps":[

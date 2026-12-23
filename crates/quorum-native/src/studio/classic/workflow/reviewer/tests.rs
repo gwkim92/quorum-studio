@@ -38,7 +38,7 @@ fn a_mention_or_a_task_limits_who_writes_and_not_who_reviews() {
 fn a_peer_that_cannot_work_now_is_passed_over() {
     let body = json!({"text":"@클로 세금도 넣어줘","mode":"work"});
     let mut limited = room();
-    limited["limitedAgents"] = json!({"codex":{"at":"2026-12-23T00:00:00Z"}});
+    limited["limitedAgents"] = json!({"codex":{"at":crate::studio::now()}});
     let n = invited(&limited, body.clone(), |_| {});
     assert_eq!(agents(&n)[1], ("review", "anti"));
 

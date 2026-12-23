@@ -253,6 +253,7 @@ impl Studio {
                 for key in [
                     "nativeSessions",
                     "nativeRun",
+                    "nativeOpenRun",
                     "nativeCheckpoints",
                     "savedTrees",
                     "nativeAutomations",

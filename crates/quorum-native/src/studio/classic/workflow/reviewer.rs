@@ -1,4 +1,5 @@
 //! Who reviews an edit: another agent than its author whenever there is one.
+use super::super::recovery;
 use super::{Result, Value, array, enabled, json, rows};
 
 /// A mention or a task decides who writes, not who reviews. The peer comes
@@ -33,7 +34,7 @@ pub(super) fn invite(room: &Value, n: &mut Value) -> Result<()> {
 fn exhausted(room: &Value, n: &Value, agent: &str) -> bool {
     match n["allowances"][agent].as_f64() {
         Some(left) => left == 0.0,
-        None => room["limitedAgents"][agent].is_object(),
+        None => recovery::limited(room, agent),
     }
 }
 

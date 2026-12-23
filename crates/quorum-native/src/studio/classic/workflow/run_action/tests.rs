@@ -184,6 +184,106 @@ async fn accepting_is_recorded_as_a_decision_and_not_as_a_passed_review() {
     assert!(!lab.actions().contains(&"accept".to_owned()));
 }
 
+#[tokio::test]
+async fn a_limit_counts_only_until_the_quota_may_be_back() {
+    let lab = Lab::new();
+    lab.edit(|room, _| {
+        let review = &mut room["nativeRun"]["steps"][1];
+        review["error"] = json!("QUOTA_LIMIT");
+        room["nativeRun"]["error"] = json!("QUOTA_LIMIT");
+        room["enabledAgents"] = json!(["codex", "claude"]);
+        room["limitedAgents"] = json!({"codex":{"at":now()}});
+    });
+    let offered = |lab: &Lab| lab.actions().contains(&"switch_agent".to_owned());
+    assert!(!offered(&lab), "nobody is left who could answer");
+    lab.edit(|room, _| {
+        room["limitedAgents"]["codex"]["at"] = json!("2026-01-01T00:00:00Z");
+    });
+    assert!(offered(&lab));
+}
+
+#[tokio::test]
+async fn tests_approved_on_a_card_are_for_the_review_of_this_attempt_only() {
+    let lab = Lab::new();
+    let may_test = |lab: &Lab| {
+        lab.look(|s| {
+            let room = &s.data["rooms"][0];
+            let steps = rows(&room["nativeRun"]["steps"]);
+            review_shell_access(room, steps.last().unwrap(), &s.project)
+        })
+    };
+    assert!(!may_test(&lab));
+    lab.edit(|room, project| approve_checks(room, false, project).unwrap());
+    assert!(may_test(&lab));
+    let room = lab.room();
+    let project = Path::new(room["workspace"].as_str().unwrap());
+    assert!(!rooms::access(&room, project, "allowTestShell"));
+    lab.act(action("retry_review")).unwrap();
+    assert!(!may_test(&lab), "the next attempt needs its own permission");
+}
+
+/// The result is in a copy of its own.
+fn isolate(room: &mut Value) {
+    let run = &mut room["nativeRun"];
+    run["isolated"] = json!(true);
+    run["worktree"] = json!({"path":"/copy","base":"abc"});
+}
+
+#[tokio::test]
+async fn a_copy_of_its_own_has_its_buttons_until_it_is_merged() {
+    let copy = |lab: &Lab| {
+        let ours = |id: &String| id.ends_with("_copy") || id == "merge_retry";
+        lab.actions().into_iter().filter(ours).collect::<Vec<_>>()
+    };
+    let lab = Lab::new();
+    assert!(copy(&lab).is_empty());
+    lab.edit(|room, _| isolate(room));
+    assert_eq!(copy(&lab), ["keep_copy", "discard_copy"]);
+    lab.edit(|room, _| {
+        let run = &mut room["nativeRun"];
+        run["error"] = json!("WORKTREE_CONFLICT");
+        run["steps"][1]["status"] = json!("done");
+    });
+    assert_eq!(lab.view()["state"], "merge_pending");
+    assert_eq!(copy(&lab), ["merge_retry", "keep_copy", "discard_copy"]);
+    lab.finish();
+    lab.edit(|room, _| room["nativeRun"]["error"] = Value::Null);
+    assert_eq!(lab.view()["state"], "done");
+    assert!(copy(&lab).is_empty());
+}
+
+#[tokio::test]
+async fn accepting_merges_a_copy_once() {
+    let lab = Lab::new();
+    lab.edit(|room, _| isolate(room));
+    let started = lab.act(action("accept")).unwrap();
+    let run = lab.run();
+    assert_eq!(started["runId"], run["id"]);
+    assert_ne!(run["id"], "first");
+    assert_eq!(run["accepted"]["code"], "REVIEW_BLOCKED");
+    assert_eq!(run["steps"][1]["status"], "failed", "nobody reviews it now");
+
+    // Merged already. Only the commit that was asked for is left.
+    let lab = Lab::new();
+    lab.finish();
+    lab.edit(|room, _| {
+        isolate(room);
+        let run = &mut room["nativeRun"];
+        run["error"] = Value::Null;
+        run["merge"] = json!({"head":"def","patched":true});
+        run["commitAsked"] = json!(true);
+        run["facts"] = json!({"files":[],"commits":[],"uncommitted":1});
+    });
+    assert_eq!(lab.view()["state"], "blocked");
+    assert_eq!(lab.act(action("accept")).unwrap()["runId"], "first");
+    let run = lab.run();
+    assert_eq!(
+        (&run["id"], &run["status"]),
+        (&json!("first"), &json!("done"))
+    );
+    assert_eq!(lab.view()["state"], "accepted");
+}
+
 /// A later question in the same room, answered normally.
 fn answer(room: &mut Value) {
     let mut next = json!({"id":"question","batch":"other","write":false,"deciding":false});
@@ -243,6 +343,30 @@ async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     let view = lab.view();
     assert!(view["openRun"].is_null());
     assert_eq!(view["state"], "answered");
+}
+
+#[test]
+fn an_imported_room_brings_no_run_that_could_go_on() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let open = |data: &str, import: Option<&Path>| {
+        Studio::open(&root.path().join(data), &project, true, import).unwrap()
+    };
+    let room = Lab::new().room();
+    let saved = open("old", None);
+    {
+        let mut s = saved.lock().unwrap();
+        let mut next = s.data.clone();
+        next["rooms"] = json!([{"id":"r","name":"R","workspace":s.project,"history":[],"tasks":[],
+            "messages":[],"nativeOpenRun":room["nativeRun"]}]);
+        s.commit(next).unwrap();
+    }
+    let copy = open("new", Some(&root.path().join("old/native-rooms.json")));
+    let s = copy.lock().unwrap();
+    assert_eq!(s.data["rooms"][0]["id"], "r");
+    assert!(s.data["rooms"][0]["nativeOpenRun"].is_null());
+    assert!(rooms::view(&s, "r").unwrap()["openRun"].is_null());
 }
 
 #[test]

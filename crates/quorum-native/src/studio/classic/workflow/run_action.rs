@@ -1,6 +1,7 @@
 //! What the user can still do with an ended run. The list that the screen
 //! shows and the route that carries it out share the same conditions, so a
 //! button never leads to a refusal the host could have foreseen.
+use super::super::recovery;
 use super::*;
 use crate::studio::dispatch;
 
@@ -286,16 +287,12 @@ pub(super) fn stopped_step(n: &Value) -> Option<&Value> {
         .or_else(|| unfinished(n).next())
 }
 
-fn exhausted(room: &Value, agent: &str) -> bool {
-    room["limitedAgents"][agent].is_object()
-}
-
 // Prefer somebody who can answer and has no part in the work yet. Then the
 // review of the result stays independent.
 fn substitutes(room: &Value, n: &Value, from: &Value) -> Vec<String> {
     let mut list: Vec<_> = enabled(room)
         .into_iter()
-        .filter(|a| *from != a.as_str() && !exhausted(room, a))
+        .filter(|a| *from != a.as_str() && !recovery::limited(room, a))
         .collect();
     list.sort_by_key(|a| {
         let absent = rows(&n["absentAgents"]).iter().any(|v| v == a.as_str());
@@ -591,11 +588,12 @@ fn switch(r: &mut Value, n: &mut Value, wanted: &Value) -> Result<()> {
 }
 
 // Only this click can make an unconfirmed result count as finished. The
-// steps keep what the review really said.
+// steps keep what the review really said. A private copy still has to be
+// merged, unless that is done and only the commit was left.
 fn accept(s: &mut Studio, c: &Call<'_>, mut next: Value) -> Result<Value> {
     let r = find(&mut next, c.room)?;
     let accepted = json!({"at":now(),"code":r["nativeRun"]["error"]});
-    if r["nativeRun"]["isolated"] == true {
+    if r["nativeRun"]["isolated"] == true && r["nativeRun"]["status"] != "done" {
         let mut n = r["nativeRun"].clone();
         n["accepted"] = accepted;
         n["retry"] = json!(true);

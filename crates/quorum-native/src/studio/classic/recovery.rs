@@ -67,6 +67,19 @@ fn direct_reader(n: &Value) -> bool {
 
 const LIMIT_COOLDOWN_NS: i128 = 30 * 60 * 1_000_000_000;
 
+fn cooled_down(limit: &Value) -> bool {
+    limit["at"]
+        .as_str()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .is_some_and(|at| (OffsetDateTime::now_utc() - at).whole_nanoseconds() >= LIMIT_COOLDOWN_NS)
+}
+
+/// The agent used up its quota a short time ago.
+pub(super) fn limited(room: &Value, agent: &str) -> bool {
+    let limit = &room["limitedAgents"][agent];
+    limit.is_object() && !cooled_down(limit)
+}
+
 fn move_to_rejoined(room: &mut Value, agent: &str, via: &str) {
     if let Some(map) = room["limitedAgents"].as_object_mut() {
         map.shift_remove(agent);
@@ -121,7 +134,6 @@ pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::ac
         return;
     }
     super::accounts::bind_allowances(n, accounts, &r["preferredModels"]);
-    let now_dt = OffsetDateTime::now_utc();
     for id in ["codex", "claude", "anti"] {
         if let Some(bal) = n["allowances"][id].as_f64() {
             if bal == 0.0 {
@@ -131,11 +143,7 @@ pub(super) fn prepare_runtime(r: &mut Value, n: &mut Value, accounts: &crate::ac
             }
             continue;
         }
-        let expired = r["limitedAgents"][id]["at"]
-            .as_str()
-            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
-            .is_some_and(|at| (now_dt - at).whole_nanoseconds() >= LIMIT_COOLDOWN_NS);
-        if expired {
+        if cooled_down(&r["limitedAgents"][id]) {
             move_to_rejoined(r, id, "cooldown");
         }
     }

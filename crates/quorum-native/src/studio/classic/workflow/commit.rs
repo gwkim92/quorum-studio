@@ -89,10 +89,12 @@ pub(super) fn note(n: &Value, state: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether the button would find something to commit that belongs here.
+/// Whether the button would find something to commit that belongs here. A
+/// question of the coordinator comes first.
 pub(super) fn offered(n: &Value, result: &Value) -> bool {
     let files = result["files"]["count"].as_u64().unwrap_or_default() > 0;
-    (n["isolated"] != true || n["merge"]["patched"] == true)
+    n["awaitingReply"] != true
+        && (n["isolated"] != true || n["merge"]["patched"] == true)
         && (files || n["commitAsked"] == true || result["state"] == "blocked")
         && uncommitted(n).unwrap_or(files)
         && rows(&result["commits"]).is_empty()

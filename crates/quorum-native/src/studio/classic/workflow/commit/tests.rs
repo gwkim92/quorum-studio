@@ -102,6 +102,18 @@ async fn a_request_that_only_wants_a_commit_is_answered_with_the_button() {
 }
 
 #[tokio::test]
+async fn a_question_about_the_commit_comes_before_the_button() {
+    let lab = Lab::new();
+    let question = json!({"action":"ask","message":"","write":false,"commit":true,
+        "questions":["문서 변경도 함께 커밋할까요?"]});
+    let run = done(&lab, "커밋해줘", question, json!({"uncommitted":2}));
+    assert_eq!(run["awaitingReply"], true);
+    assert_eq!(run["outcome"]["actions"], json!([]));
+    let run = done(&lab, "응", answer(true), json!({"uncommitted":2}));
+    assert_eq!(run["outcome"]["actions"][0]["id"], "commit");
+}
+
+#[tokio::test]
 async fn work_with_a_commit_is_complete_only_after_the_user_made_it() {
     let lab = Lab::new();
     let run = done(&lab, "할인을 고치고 커밋까지 해줘", work(), changed());

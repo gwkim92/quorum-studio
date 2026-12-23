@@ -201,3 +201,32 @@ async fn scoped_gh_agent_commands_keep_data_arguments_isolated_and_block_exec() 
         Err("TERMINAL_BLOCKED")
     );
 }
+
+// Turning on full access for a room does not reach a run that was admitted
+// without it, also when that run goes on afterwards.
+#[test]
+fn linked_projects_follow_the_permissions_of_the_run() {
+    let tmp = tempfile::Builder::new()
+        .prefix("quorum-linked-")
+        .tempdir_in(crate::tools::home().unwrap())
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (project, linked) = (root.join("project"), root.join("linked"));
+    for dir in [&project, &linked] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let app = Studio::open(&root.join("state"), &project, true, None).unwrap();
+    let mut s = app.lock().unwrap();
+    let access = |full| json!({"workspace":project,"fullAccess":full,"allowTestShell":true});
+    s.data["rooms"] = json!([{"id":"room","workspace":project,"nativeClassicAccess":access(true),
+        "nativeClassicRelated":{"roomId":"room","workspace":project,"paths":[linked],"allowSiblingRepos":false},
+        "nativeRun":{"id":"run","batch":"batch","classic":true,"write":true,"mode":"work","status":"running",
+            "nativeAccess":access(true),
+            "steps":[{"role":"review","write":false,"agent":"claude","status":"running"}]}}]);
+    s.active
+        .insert("room".into(), Live::new(watch::channel(false).0));
+    let roots = |s: &Studio| linked_test_roots(s, "room", 0, &project).unwrap();
+    assert_eq!(roots(&s), [linked]);
+    s.data["rooms"][0]["nativeRun"]["nativeAccess"] = access(false);
+    assert!(roots(&s).is_empty());
+}

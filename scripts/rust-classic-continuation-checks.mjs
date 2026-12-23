@@ -60,7 +60,7 @@ function repository(home,root) {
   git('commit','-qm','first');
 }
 
-async function studio(t,replies = {},{git = false} = {}) {
+async function studio(t,replies = {},{git = false,npm} = {}) {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
   const file = name => join(home,name);
@@ -68,6 +68,7 @@ async function studio(t,replies = {},{git = false} = {}) {
   writeFileSync(file('replies.json'),JSON.stringify({write:[{edit:'cart.js'}],...replies}));
   writeFileSync(join(workspace,'cart.js'),'export const total = 0;\n');
   if (git) repository(home,workspace);
+  if (npm) writeFileSync(file('npm'),'#!/bin/sh\n'+npm+'\n',{mode:0o700});
   const {classic} = await start();
   const {id} = await classic('rooms',{body:{name:'장바구니',workspace,enabledAgents:['claude']},status:201});
   const path = 'rooms/'+id;
@@ -419,4 +420,42 @@ test('a slip in the form of a plan never ends a run before any work',async t => 
   assert.equal(asked.room.run.awaitingReply,true);
   assert.equal(asked.room.run.outcome.state,'answered');
   assert.equal(asked.room.messages.at(-1).questions.length,1);
+});
+
+test('a retry uses the project check that is configured now',async t => {
+  const s = await studio(t,{},{npm:'echo "$@" >> npm-calls; [ "$1" != test ]'});
+  const check = verifyCommand => s.classic(s.path+'/settings',{body:{name:'장바구니',verifyCommand}});
+  const calls = () => readFileSync(join(s.workspace,'npm-calls'),'utf8').trim().split('\n');
+  await check('npm test');
+  const failed = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
+  assert.equal(failed.run.outcome.cause,'check_failed');
+  assert.equal(actions(failed.run)[0],'fix_findings');
+  await check('npm run check');
+  const rounds = calls().length;
+  const {runId} = await s.post('run-action',{runId:failed.run.id,action:'retry_review'});
+  const fixed = await s.ended(runId);
+  assert.equal(fixed.run.outcome.state,'done',fixed.run.error);
+  assert.match(fixed.run.outcome.notes.join(),/npm run check/u);
+  assert.deepEqual(calls().slice(rounds),['run check']);
+});
+
+test('a result in its own copy reaches the project without proof only when the user accepts it',async t => {
+  const s = await studio(t,{review:[{verdict:'FIX',status:'not_run'}],write:[{edit:'cart.js'},{edit:'pay.js'}],
+    decide:[{tasks:[step('cart'),step('pay')],
+      requirements:[{id:'R1',source:'S1',criterion:'합계가 맞다.',stepIds:['cart','pay'],browser:false}]}]},{git:true});
+  const cart = () => readFileSync(join(s.workspace,'cart.js'),'utf8');
+  await s.classic(s.path+'/settings',{body:{name:'장바구니',parallelWorktrees:true}});
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const waiting = await s.ended(runId);
+  assert.equal(waiting.run.outcome.state,'unverified',waiting.run.error);
+  assert.deepEqual(actions(waiting.run).slice(-2),['keep_copy','discard_copy']);
+  assert.equal(waiting.run.outcome.files.count,2);
+  assert.equal(cart(),'export const total = 0;\n');
+  const before = s.calls().length;
+  const next = await s.post('run-action',{runId,action:'accept'});
+  const merged = await s.ended(next.runId);
+  assert.equal(merged.run.outcome.state,'accepted',merged.run.error);
+  assert.ok(merged.run.outcome.notes.includes('확인하지 못한 항목을 남기고 완료로 처리했습니다.'));
+  assert.equal(cart(),'export const total = 0;\nedited\n');
+  assert.equal(s.calls().length,before);
 });

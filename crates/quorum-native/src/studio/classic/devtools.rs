@@ -195,10 +195,12 @@ pub(crate) fn linked_test_roots(
 ) -> Result<Vec<std::path::PathBuf>> {
     let (scope, _) = agent_grant(s, id, index, project)?;
     let r = room(s, id)?;
-    let retry = &r["nativeRun"]["retryScope"];
+    let run = &r["nativeRun"];
+    let retry = &run["retryScope"];
     let (related, _) = verification_roots(s, id)?;
     if scope != CommandScope::ReadOnlyVerify
         || !rooms::access(r, &s.project, "fullAccess")
+        || (run["write"] == true && run["nativeAccess"]["fullAccess"] != true)
         || (retry.is_object() && retry["prior"]["fullAccess"] != true)
     {
         return Ok(Vec::new());
