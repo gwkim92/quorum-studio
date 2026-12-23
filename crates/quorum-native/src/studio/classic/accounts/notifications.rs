@@ -48,6 +48,7 @@ enum Kind {
     Partial,
     Question,
     Approval,
+    Plan,
 }
 
 fn finished(room: &Value) -> Option<Kind> {
@@ -59,9 +60,11 @@ fn finished(room: &Value) -> Option<Kind> {
     {
         return None;
     }
+    let plan = &room["plan"];
     let kind = match run["status"].as_str()? {
-        "done" => Kind::Done,
         _ if super::super::workflow::needs_review(room) => Kind::Partial,
+        "done" if plan["status"] == "pending" && plan["id"] == run["planId"] => Kind::Plan,
+        "done" => Kind::Done,
         _ if super::super::workflow::blocked(run) => Kind::Blocked,
         "failed" | "error" => Kind::Error,
         "partial" => Kind::Partial,
@@ -85,6 +88,16 @@ fn content(kind: Kind, lang: &str) -> (&'static str, &'static str, &'static str)
             "실행 승인 대기",
             "세션에서 도구 실행 요청을 확인하세요.",
             "Ping",
+        ),
+        (Kind::Plan, "en") => (
+            "Plan ready",
+            "Review the plan in the session and approve it.",
+            "Glass",
+        ),
+        (Kind::Plan, _) => (
+            "계획 승인 대기",
+            "세션에서 계획을 확인하고 승인하세요.",
+            "Glass",
         ),
         (Kind::Done, "en") => ("Task complete", "The requested work is complete.", "Glass"),
         (Kind::Question, "en") => (
@@ -283,6 +296,21 @@ mod tests {
                 {"stepId":"edit","role":"work","write":true,"status":"done"},
                 {"stepId":"review","role":"review","status":"failed","error":"REVIEW_BLOCKED"}]}});
         assert_eq!(finished(&room), Some(Kind::Partial));
+    }
+
+    #[test]
+    fn a_result_that_waits_for_the_user_is_not_reported_as_complete() {
+        let mut room = json!({"id":"r","nativeRun":{"id":"run","classic":true,"write":true,"status":"done",
+            "steps":[{"stepId":"edit","role":"work","write":true,"status":"done"}],
+            "proof":{"status":"unverified"}}});
+        assert_eq!(finished(&room), Some(Kind::Partial));
+        room["nativeRun"] = json!({"id":"run","classic":true,"mode":"plan","status":"done","planId":"plan",
+            "steps":[{"stepId":"plan","role":"plan","status":"done"}]});
+        room["plan"] = json!({"id":"plan","status":"pending"});
+        assert_eq!(finished(&room), Some(Kind::Plan));
+        // Another answer while the plan of an earlier run still waits.
+        room["nativeRun"]["planId"] = Value::Null;
+        assert_eq!(finished(&room), Some(Kind::Done));
     }
 
     #[test]
