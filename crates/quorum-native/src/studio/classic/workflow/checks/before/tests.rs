@@ -294,6 +294,8 @@ fn a_result_is_known_for_the_same_files_in_the_same_place() {
     // A check that did not end in time would not end the next time either.
     remember(&mut room, "npm test", "b", 60_000, None);
     assert_eq!(known(&room, "c"), Some(false));
+    room["checkResults"][0]["at"] = json!(0);
+    assert_eq!(known(&room, "c"), None);
     for i in 0..9 {
         remember(&mut room, &format!("make {i}"), "a", 1, None);
     }

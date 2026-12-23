@@ -13,7 +13,7 @@ test('할인', { skip: cart === 'skips' }, () => { if (cart === 'broken') throw 
 ";
 
 impl Scene {
-    fn mixed(project_check: bool) -> Option<Self> {
+    pub(super) fn mixed(project_check: bool) -> Option<Self> {
         let scene = if project_check {
             Self::with_project_check(MIXED)?
         } else {
@@ -34,12 +34,12 @@ impl Scene {
     }
 
     /// What happens before the writer starts.
-    async fn measure(&self) -> Result<()> {
+    pub(super) async fn measure(&self) -> Result<()> {
         let run = self.run();
         before::measure(&self.app, "one", &run, &[0], &self.project, &self.rx).await
     }
 
-    fn write(&self, text: &str) {
+    pub(super) fn write(&self, text: &str) {
         self.save("cart.js", text);
         self.change(|room| {
             let writer = &mut room["nativeRun"]["steps"][0];
@@ -48,7 +48,7 @@ impl Scene {
         });
     }
 
-    fn runs(&self) -> usize {
+    pub(super) fn runs(&self) -> usize {
         let log = fs::read_to_string(self.project.join("runs.log"));
         log.unwrap().len()
     }
@@ -149,6 +149,24 @@ async fn a_reviewer_can_prove_a_check_beside_old_failures() {
         notes(&proof).contains("예전부터 실패하던 검사 1건"),
         "{proof}"
     );
+}
+
+#[tokio::test]
+async fn old_failures_are_still_old_after_somebody_saved_a_note() {
+    let Some(scene) = Scene::mixed(false) else {
+        return;
+    };
+    scene.measure().await.unwrap();
+    scene.write("two");
+    let round = scene
+        .review(async |r| {
+            let receipt = r.tests().await;
+            r.scene.save("README.md", "two");
+            receipt
+        })
+        .await;
+    assert!(round.passed(), "{}", round.step);
+    assert!(notes(&scene.proof()).contains("README.md"));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 //! One run of the project's check before the first edit. It happens in the place
 //! and the environment of the later ones, so that their results compare.
+use super::measure::{own_check, remember_slow};
 use super::*;
 use crate::terminal::Terminal;
 use workflow::{Before, Recalled};
@@ -21,27 +22,6 @@ fn due(run: &Value, starting: &[usize]) -> bool {
         && steps().any(|step| step["role"] == "review")
 }
 
-// The check that will judge this run, as far as the user allows it.
-async fn command(shared: &Shared, id: &str, run: &Value, project: &Path) -> Option<String> {
-    if let Some(command) = run["verifyCommand"].as_str() {
-        let allowed = gate::allow(shared, id, run, command).is_ok();
-        return allowed.then(|| command.to_owned());
-    }
-    let allowed = {
-        let s = shared.lock().ok()?;
-        let room = s.data["rooms"]
-            .as_array()?
-            .iter()
-            .find(|room| room["id"] == id)?;
-        let reviewer = json!({"role":"review","write":false});
-        workflow::review_shell_access(room, &reviewer, &s.project())
-    };
-    match allowed {
-        true => workflow::project_test(project).await,
-        false => None,
-    }
-}
-
 /// A check that cannot be measured leaves no record, and its later results then
 /// speak for themselves. Only the user's stop ends the run.
 pub(in super::super) async fn measure(
@@ -55,7 +35,7 @@ pub(in super::super) async fn measure(
     if !due(run, starting) {
         return Ok(());
     }
-    let Some(command) = command(shared, id, run, project).await else {
+    let Some(command) = own_check(shared, id, run, project).await else {
         return Ok(());
     };
     let Ok(state) = SourceState::read(project).await else {
@@ -78,13 +58,7 @@ pub(in super::super) async fn measure(
     }
     let (checked, after) = match (checked, after) {
         (Err("STOPPED"), _) => return Err("STOPPED"),
-        (Err("TIMEOUT"), _) => {
-            return update(shared, id, |room| {
-                let limit = SECONDS * 1000;
-                workflow::remember(room, &command, state.revision(), limit, None);
-                Ok(())
-            });
-        }
+        (Err("TIMEOUT"), _) => return remember_slow(shared, id, &command, SECONDS),
         (Ok(checked), Ok(after)) => (checked, after),
         _ => return Ok(()),
     };

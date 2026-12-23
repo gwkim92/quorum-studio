@@ -199,6 +199,10 @@ impl SourceWatch {
         }
     }
 
+    pub(crate) fn began_with(&self) -> Option<&SourceState> {
+        self.before.as_ref()?.as_deref().ok()
+    }
+
     /// Nobody knows what an attempt changed until it has ended. What had
     /// changed before the run is only known now.
     pub(crate) fn begin(&self, run: &mut Value, index: usize) {

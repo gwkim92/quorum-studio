@@ -4,6 +4,7 @@
 mod cache;
 pub(crate) use cache::ReviewCache;
 mod coverage;
+mod handover;
 mod progress;
 use super::before::{self, Before, Compared, Standing};
 use super::tally::Tally;
@@ -12,6 +13,7 @@ use crate::{
     terminal::{checksum_digest, review_checksum},
     undo::{SourceState, verification_stamp},
 };
+pub(crate) use handover::{Handover, Offer, Unrun};
 #[cfg(test)]
 mod tests;
 use serde::{Deserialize, Serialize};
@@ -179,6 +181,8 @@ pub(crate) struct Target {
     args: Value,
     // A repeated check keeps the ID that the reviewer already has.
     receipt: Option<String>,
+    // The host ran it on its own, see `handover`.
+    offered: bool,
 }
 
 impl Target {
@@ -263,6 +267,7 @@ pub(crate) struct ProofView {
     // A correction asks for one result per check. Otherwise one result proves
     // every check that needs the same command.
     targeted: bool,
+    unrun: Option<Unrun>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -391,6 +396,11 @@ impl ProofView {
     /// The result of a check changed together with a file.
     pub(crate) fn unsettled(&self) -> bool {
         self.unsettled
+    }
+
+    /// The tests of the project, if nobody ran them.
+    pub(super) fn unrun(&self) -> Option<&Unrun> {
+        self.unrun.as_ref()
     }
 
     pub(super) fn corrected_progress(&self, correction: &Value) -> Value {
@@ -679,6 +689,17 @@ impl ProofView {
             .map(|last| &last.tally)
     }
 
+    /// Why the last result of this check is no pass, as far as the host has
+    /// compared it with the time before the run.
+    pub(super) fn settled(&self, check: &str) -> Option<String> {
+        if self.invalid {
+            return None;
+        }
+        let results = self.open_results(check).map(|tally| &tally.compared);
+        let mut decided = results.filter(|result| result.standing != Standing::Idle);
+        decided.find_map(Compared::reason)
+    }
+
     pub(super) fn recheck_key(
         &self,
         checks: &[super::verdict::Check],
@@ -837,14 +858,24 @@ impl ReviewProofs {
     }
 
     /// The result beside the one from before the first edit. Another folder and
-    /// a database of its own make it a different check.
-    fn compare(&self, suite: &Suite, on: Option<&Stamp>, exit: &Value, report: &Value) -> Compared {
+    /// a database of its own make it a different check. A failure that nobody
+    /// asked about only counts if the host knows that it is new.
+    fn compare(
+        &self,
+        (suite, offered): (&Suite, bool),
+        on: Option<&Stamp>,
+        exit: &Value,
+        report: &Value,
+    ) -> Compared {
         let state = on.and_then(|stamp| stamp.state.as_ref());
-        match (&self.before, state) {
+        let before = self.before.as_ref();
+        let before = before.filter(|before| !offered || before.measures(&suite.command));
+        match (before, state) {
             (Some(before), Some(state)) if report.get("environment").is_none() => {
                 let rules = before::rules(state);
                 before.compare(&suite.command, &rules, exit.as_i64(), report)
             }
+            _ if offered => Compared::alone(exit.as_i64(), report),
             _ => Compared::default(),
         }
     }
@@ -916,6 +947,7 @@ impl ReviewProofs {
                     request: None,
                     args: last.args.clone(),
                     receipt: Some(receipt.id.clone()),
+                    offered: false,
                 };
                 list.push((target, files));
             }
@@ -1059,25 +1091,32 @@ impl ReviewProofs {
                 return Err("PERMISSION_REQUIRED");
             }
         }
-        // A disposable DB has its own setup and lifecycle. Include the host
-        // reporting mode even when the requester did not specify a reporter.
-        let request = (test
-            && args.get("testDatabase").is_none()
-            && !crate::terminal::requests_inventory(command))
-        .then(|| {
-            let mut asked = args.clone();
-            if let Some(fields) = asked.as_object_mut() {
-                fields.shift_remove("checkId");
-            }
-            Sha256::digest(json!([asked, self.track_cases]).to_string()).into()
-        });
         Ok(Some(Target {
             check,
             cwd,
-            request,
+            request: self.request(args),
             args: args.clone(),
             receipt: None,
+            offered: false,
         }))
+    }
+
+    // What makes two calls the same. A disposable DB has its own setup and
+    // lifecycle. Include the host reporting mode even when the requester did
+    // not specify a reporter.
+    fn request(&self, args: &Value) -> Option<[u8; 32]> {
+        let command = args["command"].as_str().unwrap_or_default().trim();
+        if !crate::terminal::review_test(command)
+            || args.get("testDatabase").is_some()
+            || crate::terminal::requests_inventory(command)
+        {
+            return None;
+        }
+        let mut asked = args.clone();
+        if let Some(fields) = asked.as_object_mut() {
+            fields.shift_remove("checkId");
+        }
+        Some(Sha256::digest(json!([asked, self.track_cases]).to_string()).into())
     }
 
     pub(crate) fn reused(
@@ -1274,7 +1313,8 @@ impl ReviewProofs {
             return Ok(());
         }
         let compared = if executed {
-            self.compare(&suite, after.as_ref(), &result["exitCode"], &report)
+            let asked = (&suite, target.offered);
+            self.compare(asked, after.as_ref(), &result["exitCode"], &report)
         } else {
             Compared::default()
         };
@@ -1410,7 +1450,9 @@ impl ReviewProofs {
             // Replace an inherited obligation with this observation rather
             // than queuing the exact same test again on every repair.
             existing.revision = suite.revision;
-        } else if compared.standing == Standing::Idle {
+        } else if compared.standing == Standing::Idle
+            || target.offered && !red && compared.standing == Standing::Plain
+        {
             // Another command can still prove the check.
         } else if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
@@ -1467,16 +1509,17 @@ impl ReviewProofs {
         live: &[PathBuf],
     ) -> Result<ProofView> {
         let mut view = self.state.lock().map_err(|_| "STATE")?.clone();
-        if view.active {
+        if view.active || !view.receipts.is_empty() {
             // Claims and saved obligations are never file capabilities. Intersect
             // with the grants at both ends of the review before any file I/O.
+            let declared = super::report::declared(text);
             let roots = view
                 .pending
                 .iter()
                 .chain(view.receipts.iter().map(|r| &r.suite))
                 .chain(&view.failures)
                 .map(|s| s.cwd.clone())
-                .chain(super::report::declared(text));
+                .chain(declared.filter(|_| view.active));
             for cwd in roots.filter(|s| !s.is_empty()) {
                 view.linked.entry(cwd).or_default();
             }

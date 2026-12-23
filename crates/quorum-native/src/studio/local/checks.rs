@@ -261,9 +261,10 @@ fn explain(before: &Read, after: &Read, moved: &Moved, verification: &mut Value)
     }
 }
 
-// How the tests themselves ended, whatever moved in the meantime.
+// How the tests themselves ended, whatever moved in the meantime. With old
+// failures only the host can say that this is no failure.
 fn green(result: &Value) -> bool {
-    result["ok"] == true
+    result["ok"] == true || result["verification"]["complete"] == true
 }
 
 fn take_report(result: &mut Value) -> Value {

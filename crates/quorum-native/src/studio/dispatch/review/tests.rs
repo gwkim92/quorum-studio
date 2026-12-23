@@ -2,6 +2,7 @@
 use super::*;
 use std::fs;
 
+mod handed_over;
 mod old_failures;
 
 const CHECK: &str = "node --test cart.test.mjs";
@@ -21,6 +22,8 @@ struct Reviewer<'a> {
     scene: &'a Scene,
     attempt: &'a Attempt<'a>,
     proofs: &'a ReviewProofs,
+    // What the host tells it before it starts.
+    prompt: String,
 }
 
 struct Round {
@@ -114,6 +117,12 @@ impl Scene {
         Ok(result)
     }
 
+    /// What the host does for the reviews that are about to start.
+    async fn offer(&self) -> Result<()> {
+        let run = self.run();
+        briefing::offer(&self.app, "one", &run, &[1], &self.project, &self.rx).await
+    }
+
     /// One turn of the reviewer. It reports PASS with the receipt that `during`
     /// returns, or as an inspection.
     async fn review(&self, during: impl AsyncFnOnce(&Reviewer<'_>) -> Option<String>) -> Round {
@@ -150,13 +159,20 @@ impl Scene {
             planning: false,
             review: true,
         };
+        self.offer().await.unwrap();
         let tools = local::Local::open(&self.app, "one", 1, &self.project, &run, false).unwrap();
-        let reports = tools.map(|tools| tools.reports()).unwrap_or_default();
+        let mut reports = tools.map(|tools| tools.reports()).unwrap_or_default();
         let source = attempt.watch_source().await.unwrap();
+        let mut prompt = String::new();
+        attempt
+            .brief_reviewer(&source, &mut reports, &mut prompt)
+            .await
+            .unwrap();
         let report = during(&Reviewer {
             scene: self,
             attempt: &attempt,
             proofs: &reports.proofs,
+            prompt,
         })
         .await;
         let evidence = attempt
@@ -191,6 +207,19 @@ impl Reviewer<'_> {
     async fn tests(&self) -> Option<String> {
         let result = self.runs(CHECK).await;
         result["verification"]["id"].as_str().map(str::to_owned)
+    }
+
+    /// The result of the project check that came with the prompt.
+    fn given(&self) -> Option<Value> {
+        let (_, told) = self.prompt.split_once("호스트가 검토 전에")?;
+        let json = &told[told.find('{')?..];
+        let mut values = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+        values.next()?.ok()
+    }
+
+    fn receipt(&self) -> Option<String> {
+        let given = self.given()?;
+        given["verification"]["id"].as_str().map(str::to_owned)
     }
 }
 

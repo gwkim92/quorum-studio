@@ -111,8 +111,23 @@ fn digest<'a>(root: &Path, entries: impl Iterator<Item = (&'a String, &'a Entry)
     format!("{:x}", hash.finalize())
 }
 
+// The machine had no time for a call. That passes.
+fn busy(reason: &str) -> bool {
+    matches!(
+        reason,
+        "TIMEOUT" | "PROJECT_ACCESS" | "CLI_START" | "CLEANUP" | "GIT"
+    )
+}
+
 impl SourceState {
     pub(crate) async fn read(project: &Path) -> Read<Self> {
+        match Self::read_once(project).await {
+            Err(error) if busy(error.reason) => Self::read_once(project).await,
+            state => state,
+        }
+    }
+
+    async fn read_once(project: &Path) -> Read<Self> {
         let root = project.to_owned();
         project_read(move || {
             (root.canonicalize().as_deref().ok() == Some(root.as_path()))

@@ -48,6 +48,60 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     result
 }
 
+/// What kept a check from running to its end.
+#[derive(Clone)]
+pub(crate) struct Obstacle {
+    pub(crate) cause: &'static str,
+    pub(crate) reason: String,
+}
+
+impl Obstacle {
+    /// None if the error has nothing to do with the check.
+    pub(crate) fn of(command: &str, code: &str, limit_seconds: u64) -> Option<Self> {
+        let program = command.split(' ').next().unwrap_or_default();
+        let (cause, reason) = match code {
+            "TIMEOUT" => {
+                let limit = duration(limit_seconds);
+                (
+                    "timeout",
+                    format!("제한 시간 {limit} 안에 끝나지 않았습니다."),
+                )
+            }
+            "CLI_MISSING" => (
+                "tests_unavailable",
+                format!("실행에 필요한 프로그램을 찾을 수 없습니다: {program}"),
+            ),
+            "CLI_START" | "CLI_EXIT" | "WRONG_PROJECT" => {
+                ("tests_unavailable", "검사를 시작하지 못했습니다.".into())
+            }
+            _ => return None,
+        };
+        Some(Self { cause, reason })
+    }
+
+    /// The host cannot say how the check ended.
+    pub(crate) fn unknown() -> Self {
+        Self {
+            cause: "tests_unavailable",
+            reason: "실행한 결과를 확인하지 못했습니다.".into(),
+        }
+    }
+
+    /// The result as it is stored with the run.
+    pub(crate) fn stored(self, command: &str) -> Value {
+        json!({"command":command,"exitCode":null,"at":now(),"ok":false,"status":"not_run",
+            "timedOut":self.cause == "timeout","detail":self.reason})
+    }
+}
+
+fn duration(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds}초"),
+        (minutes, 0) => format!("{minutes}분"),
+        (minutes, seconds) => format!("{minutes}분 {seconds}초"),
+    }
+}
+
 /// The command that runs the tests of a project, if its own files declare one.
 /// It still takes the permission of the user to run it.
 pub(crate) async fn project_test(project: &Path) -> Option<String> {

@@ -49,12 +49,12 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Before, Ground, Judgement, Moved, Recalled, ReviewCache, ReviewOutcome, ReviewProofs,
-    ReviewSpec, SourceWatch, Stamp, Target, ask_reviewer, begin, check_result, claims_pass,
-    continues, governs_checks, hooks, judge, link_repair, open_question, outdate_proof, output,
-    project_check_passed, project_hooks, project_test, prove_project_check, prove_review,
-    quality_repair, question_answered, recall, remember, restart_review, review_can_restart,
-    review_diff, review_prompt, rules, targeted_review,
+    Before, Ground, Handover, Judgement, Moved, Obstacle, Offer, Recalled, ReviewCache,
+    ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target, Unrun, ask_reviewer,
+    begin, check_result, claims_pass, continues, governs_checks, hooks, judge, link_repair,
+    open_question, outdate_proof, output, project_check_passed, project_hooks, project_test,
+    prove_project_check, prove_review, quality_repair, question_answered, recall, remember,
+    restart_review, review_can_restart, review_diff, review_prompt, rules, targeted_review,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, verified_outcome};

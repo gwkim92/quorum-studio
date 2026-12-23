@@ -179,6 +179,10 @@ impl Before {
         self.located
     }
 
+    pub(super) fn measures(&self, command: &str) -> bool {
+        self.command == command
+    }
+
     /// The record of this run. What the user asks for is never excused, also
     /// if it was only said after the measurement.
     pub(crate) fn of(run: &Value) -> Option<Self> {
@@ -352,6 +356,20 @@ impl Compared {
         self.standing = Standing::Open;
         self.reason = Some(reason);
         self
+    }
+
+    /// A result without one from before the first edit. A failure may be old.
+    pub(super) fn alone(exit: Option<i64>, report: &Value) -> Self {
+        let now = Results::read(exit, report, report["cases"].is_object());
+        if now.green() {
+            return Self::default();
+        }
+        let mut reason =
+            "작업 전에 실행한 결과가 없어 새로 생긴 실패인지 구분할 수 없습니다.".to_owned();
+        if let Some(failing) = now.failing.filter(|names| !names.is_empty()) {
+            reason.push_str(&format!(" 실패한 테스트: {}", list(&failing, 3)));
+        }
+        Self::default().open(reason)
     }
 
     /// What the user should know about this result.

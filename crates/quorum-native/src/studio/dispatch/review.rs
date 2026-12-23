@@ -6,8 +6,10 @@ use drift::{Drift, Observed};
 use std::{collections::BTreeSet, time::Instant};
 use workflow::{ReviewCache, ReviewOutcome, ReviewProofs};
 pub(super) mod before;
+pub(super) mod briefing;
 mod drift;
 pub(super) mod gate;
+mod measure;
 #[cfg(test)]
 mod tests;
 
@@ -230,10 +232,12 @@ impl Attempt<'_> {
             if self.outdated(cache, proofs, &now).is_none() {
                 break;
             }
-            self.checks(proofs).refresh(&now).await;
             if let Some(files) = self.unchecked(cache, proofs, &now) {
-                self.repeat_project_check(cache, proofs, &files).await?;
+                if !self.repeat_project_check(cache, proofs, &files).await? {
+                    break;
+                }
             }
+            self.checks(proofs).refresh(&now).await;
         }
         Ok(())
     }
@@ -324,7 +328,7 @@ impl Attempt<'_> {
             .finish_review(self.project, result, &self.linked_roots(reports)?)
             .await?;
 
-        self.check_review_access(reports, &proofs, !reports.proofs.ids.is_empty())?;
+        self.check_review_access(reports, &proofs, reports.proofs.runs_commands())?;
         let browser_proof = if let Some(browser) = browser_review {
             browser.finish().await?
         } else {

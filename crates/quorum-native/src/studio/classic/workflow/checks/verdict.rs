@@ -49,7 +49,9 @@ impl Review {
                         && !proofs.saw_failure(&check.id)
                 }
                 "passed" => {
-                    !proofs.active && (check.needs_command() || !check.verification_id.is_empty())
+                    !proofs.active
+                        && (check.needs_command() || !check.verification_id.is_empty())
+                        && !proofs.confirms(&check.id, &check.verification_id, false)
                 }
                 _ => false,
             };
@@ -476,8 +478,10 @@ impl ReviewSpec {
         }
         let defects = report.defects();
         let key = proofs.recheck_key(&report.checks, &pending);
+        // Running a check again changes nothing if the host has compared its
+        // result with the one from before the run.
         if key.is_some()
-            && !recheck.is_empty()
+            && recheck.iter().any(|id| proofs.settled(id).is_none())
             && recheck
                 .iter()
                 .all(|id| rows(&pending).iter().any(|s| s["check"] == **id))
@@ -593,6 +597,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     let mut overruled = Vec::new();
     if question::possible(run, step) {
         problems.extend(claims.iter().map(claims::Claim::question));
+        problems.extend(claims::about_open_results(&report, proofs));
     } else {
         overruled = claims::overrule(&mut report, &claims);
     }

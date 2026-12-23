@@ -127,6 +127,13 @@ fn main_result<'a>(
         })
 }
 
+// It takes a command to confirm this check.
+fn takes_command(check: &Value) -> bool {
+    check["basis"] == "command"
+        || check["recheckCommand"].is_string()
+        || check["status"] == "passed"
+}
+
 struct Review<'a> {
     room: &'a Value,
     run: &'a Value,
@@ -147,11 +154,20 @@ impl Review<'_> {
         for check in rows(&self.judgement.report["checks"]) {
             let id = check["id"].as_str().unwrap_or_default();
             let mut check = check.clone();
+            let broken = check["status"] != "failed" && self.proofs.failed(id);
             if check["status"] == "passed" {
-                if !unproven.contains(&check["id"]) && !self.proofs.missing(id) {
+                let evidence = if broken {
+                    "통과했다는 보고와 달리 호스트가 실행한 검사는 실패했습니다."
+                } else if unproven.contains(&check["id"]) || self.proofs.missing(id) {
+                    "통과했다는 보고는 있지만 실행 기록이 없습니다."
+                } else {
                     continue;
-                }
-                check["evidence"] = json!("통과했다는 보고는 있지만 실행 기록이 없습니다.");
+                };
+                check["evidence"] = json!(evidence);
+            }
+            if broken {
+                check["status"] = json!("failed");
+                check["basis"] = json!("command");
             }
             // The names of the host say more than the words of a reviewer.
             if let Some(reason) = self.proofs.open_results(id).find_map(Tally::reason) {
@@ -179,18 +195,40 @@ impl Review<'_> {
                 "tests_unavailable"
             };
         }
-        let mut cause = "report_incomplete";
-        for (_, tally) in self.proofs.results() {
-            if tally.timed_out {
-                return "timeout";
-            }
-            if tally.left_out() || tally.compared.standing == Standing::Open {
-                cause = "check_failed";
-            } else if !tally.executed && cause == "report_incomplete" {
-                cause = "tests_unavailable";
-            }
+        let any = |says: fn(&Tally) -> bool| self.proofs.results().any(|(_, tally)| says(tally));
+        let doubtful = |t: &Tally| t.left_out() || t.compared.standing == Standing::Open;
+        if any(|tally| tally.timed_out) {
+            "timeout"
+        } else if self.proofs.failing() || any(doubtful) {
+            "check_failed"
+        } else if let Some(obstacle) = self.obstacle() {
+            obstacle.cause
+        } else if any(|tally| !tally.executed) {
+            "tests_unavailable"
+        } else {
+            "report_incomplete"
         }
-        cause
+    }
+
+    fn obstacle(&self) -> Option<&Obstacle> {
+        self.proofs.unrun()?.obstacle.as_ref()
+    }
+
+    // The project's tests have no result, although the review has one.
+    fn untested(&self) -> Option<String> {
+        let Unrun { command, obstacle } = self.proofs.unrun()?;
+        let mut results = self.proofs.results();
+        if results.any(|(ran, tally)| ran == command && tally.executed) {
+            return None;
+        }
+        let why = match obstacle {
+            Some(Obstacle { reason, .. }) => format!(" 결과가 없습니다. {reason}"),
+            None if test_permission(self.room, self.run) == Some(false) => {
+                "를 실행하지 않았습니다. 테스트·빌드 실행을 허용하면 확인할 수 있습니다.".into()
+            }
+            None => "를 실행하지 않았습니다.".into(),
+        };
+        Some(format!("프로젝트 테스트({command}){why}"))
     }
 
     fn cause(
@@ -199,9 +237,6 @@ impl Review<'_> {
         failed: bool,
         missing: &[Value],
     ) -> (&'static str, &'static str) {
-        let command = |c: &Value| {
-            c["basis"] == "command" || c["recheckCommand"].is_string() || c["status"] == "passed"
-        };
         let stats = &self.step["reviewStats"];
         if stats["changedFiles"].is_array() {
             ("unverified", "source_changed")
@@ -213,7 +248,7 @@ impl Review<'_> {
             ("unverified", "user_action")
         } else if self.judgement.report.is_null() {
             ("unverified", "report_incomplete")
-        } else if missing.iter().any(command) {
+        } else if missing.iter().any(takes_command) {
             ("unverified", self.no_command())
         } else if self.step["browserRequired"] == true
             && self.step["browserProof"]["status"] != "observed"
@@ -238,6 +273,11 @@ impl Review<'_> {
                 "읽을 수 없는 항목이 있어 검사 결과를 확인하지 못했습니다: {}",
                 stats["unreadable"].as_str()?
             ),
+            "tests_unavailable" | "timeout" => {
+                let command = &self.proofs.unrun()?.command;
+                let reason = &self.obstacle()?.reason;
+                format!("프로젝트 검사({command}) 결과가 없습니다. {reason}")
+            }
             // A block without an open check only has the reviewer's own words.
             "report_incomplete" if open.is_empty() => {
                 self.judgement.report["message"].as_str()?.to_owned()
@@ -287,8 +327,9 @@ impl Review<'_> {
 
     fn prove(&self) -> Value {
         let checks = main_result(self.proofs.results()).map(|(cmd, tally)| tests(cmd, tally));
-        let notes = self.notes();
+        let mut notes = self.notes();
         if matches!(self.judgement.outcome, ReviewOutcome::Pass) {
+            notes.extend(self.untested());
             return json!({"status":"verified","cause":null,"detail":null,"open":[],
                 "notes":notes,"checks":checks});
         }
@@ -303,14 +344,17 @@ impl Review<'_> {
             .enumerate()
             .map(|(i, f)| defect(f["evidence"].as_str().unwrap_or_default(), i))
             .collect();
+        // What the user has to allow or to run, if the reviewer did not say it.
+        let unrun = self.proofs.unrun().map(|unrun| unrun.command.as_str());
+        let unrun = unrun.filter(|_| cause != "report_incomplete");
         open.extend(failed.iter().chain(&missing).map(|check| {
             let text = |key: &str| check[key].as_str().unwrap_or_default();
-            named(
-                self.run,
-                text("id"),
-                text("evidence"),
-                text("recheckCommand"),
-            )
+            let command = match text("recheckCommand") {
+                "" if check["status"] != "failed" && takes_command(check) => unrun,
+                command => Some(command),
+            };
+            let command = command.unwrap_or_default();
+            named(self.run, text("id"), text("evidence"), command)
         }));
         if self.judgement.report.is_null() {
             let ids = review_ids(self.run, self.step);
@@ -389,6 +433,7 @@ fn project_check(run: &Value) -> Option<Value> {
         "passed" => ("verified", None),
         "failed" => ("failed", Some("check_failed")),
         _ if check["timedOut"] == true => ("unverified", Some("timeout")),
+        _ if check["exitCode"].is_null() => ("unverified", Some("tests_unavailable")),
         _ if tally.skipped.unwrap_or(0) > 0 || check["detail"].is_string() => {
             ("unverified", Some("check_failed"))
         }

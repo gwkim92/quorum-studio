@@ -1030,6 +1030,7 @@ async fn run_waves(
                 continue;
             }
         }
+        review::briefing::offer(shared, id, &run, &indices, project, rx).await?;
         if role == "review" && run["isolated"] == true {
             let main = shared.lock().map_err(|_| "STATE")?.project();
             let seal = match reused_tree {
@@ -1436,7 +1437,11 @@ async fn execute_attempt(
         &format!("{}:{agent}:{index}", run["id"].as_str().unwrap_or(id)),
     ));
 
-    let (reports, browser_review) = attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
+    let (mut reports, browser_review) =
+        attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
+    attempt
+        .brief_reviewer(&source, &mut reports, &mut prompt)
+        .await?;
     let access::Setup {
         mut options,
         session_binding,

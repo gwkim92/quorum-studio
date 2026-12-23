@@ -442,9 +442,11 @@ mod tests {
         use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
         let (_tmp, checkout, node) = two_folders();
         let pids = checkout.join("pids");
+        // The file is complete as soon as it exists.
+        let write = "echo $$ $! > \"$out.new\"\nmv \"$out.new\" \"$out\"";
         script(
             &node,
-            &format!("sleep 60 &\necho $$ $! > '{}'\nwait", pids.display()),
+            &format!("out='{}'\nsleep 60 &\n{write}\nwait", pids.display()),
         );
         for stopped in [false, true] {
             let (sender, mut stop) = watch::channel(false);

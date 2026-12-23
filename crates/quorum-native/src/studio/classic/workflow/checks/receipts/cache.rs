@@ -9,8 +9,8 @@ pub(crate) struct ReviewCache(Arc<Mutex<Entries>>);
 struct Entries {
     passes: Vec<Pass>,
     turns: Vec<(Owner, Turn)>,
-    // What the last project check was measured on.
-    checked: Option<(Owner, Arc<SourceState>)>,
+    // The project's own check before the current review of this run.
+    offer: Option<(String, Offer)>,
 }
 
 /// What a review knew at the end of a turn that another one continues.
@@ -58,17 +58,15 @@ impl ReviewCache {
         Some(turn.1.clone())
     }
 
-    /// The checkout that the project check of this review ran on.
-    pub(crate) fn checked(&self, run: &Value, step: &Value) -> Option<Arc<SourceState>> {
-        let owner = owner(run, step)?;
+    pub(crate) fn offer(&self, run: &Value) -> Option<Offer> {
         let entries = self.0.lock().ok()?;
-        let (held, state) = entries.checked.as_ref()?;
-        (*held == owner).then(|| state.clone())
+        let (held, offer) = entries.offer.as_ref()?;
+        (run["id"] == *held).then(|| offer.clone())
     }
 
-    pub(crate) fn keep_checked(&self, run: &Value, step: &Value, state: Option<Arc<SourceState>>) {
-        if let Ok(mut entries) = self.0.lock() {
-            entries.checked = owner(run, step).zip(state);
+    pub(crate) fn keep_offer(&self, run: &Value, offer: Offer) {
+        if let (Some(run), Ok(mut entries)) = (run["id"].as_str(), self.0.lock()) {
+            entries.offer = Some((run.to_owned(), offer));
         }
     }
 

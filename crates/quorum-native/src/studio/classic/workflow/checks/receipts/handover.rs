@@ -1,0 +1,106 @@
+//! The host runs the project's own check before a review, so that a reviewer
+//! can cite its result. Nobody relied on it by then: if it proves nothing,
+//! another command can still prove a check.
+use super::*;
+use crate::terminal::Checked;
+
+pub(crate) struct Handover {
+    pub(crate) command: String,
+    pub(crate) checked: Checked,
+    // The checkout that the result belongs to.
+    pub(crate) state: Arc<SourceState>,
+    // Files that moved while the check ran.
+    pub(crate) moved: BTreeSet<String>,
+}
+
+/// The project's own check gave no result. Without an obstacle nobody was
+/// allowed to run it.
+#[derive(Clone)]
+pub(crate) struct Unrun {
+    pub(crate) command: String,
+    pub(crate) obstacle: Option<Obstacle>,
+}
+
+/// What the host has to say about the project's own check.
+#[derive(Clone)]
+pub(crate) enum Offer {
+    Measured(Arc<Handover>),
+    Unrun(Unrun),
+}
+
+impl ReviewProofs {
+    /// The record for a reviewer without a tool of the host. It can only cite
+    /// what the host ran on its own.
+    pub(crate) fn for_reader(run: &Value, step: &Value) -> Self {
+        Self {
+            state: Default::default(),
+            ..Self::new(run, step)
+        }
+    }
+
+    /// Record this result as if the reviewer had asked for it. A repetition
+    /// keeps the ID that the reviewer already knows. Null if no report of this
+    /// review could cite it.
+    pub(crate) fn adopt(&self, given: &Handover) -> Result<Value> {
+        let Handover {
+            command,
+            checked,
+            state,
+            moved,
+        } = given;
+        self.note_noise(moved);
+        let Some(check) = self.ids.first().cloned() else {
+            return Ok(Value::Null);
+        };
+        let args = json!({"command":command,"checkId":check});
+        let target = Target {
+            check,
+            cwd: String::new(),
+            request: self.request(&args),
+            args,
+            receipt: self.known_as(command),
+            offered: true,
+        };
+        let stamp = self.stamp(&target, state);
+        let mut result = json!({"command":command,"ok":checked.exit == Some(0),
+            "exitCode":checked.exit,"truncated":checked.truncated});
+        let report = match checked.report.is_null() {
+            true => json!({"format":"command"}),
+            false => checked.report.clone(),
+        };
+        self.record(
+            target,
+            Some(stamp.clone()),
+            Some(stamp),
+            &mut result,
+            report,
+        )?;
+        if !checked.output.is_empty() {
+            result["output"] = json!(checked.output);
+        }
+        Ok(result)
+    }
+
+    /// No file that counts differs between both states.
+    pub(crate) fn same_ground(&self, one: &SourceState, other: &SourceState) -> bool {
+        self.ground.revision(one) == self.ground.revision(other)
+    }
+
+    fn known_as(&self, command: &str) -> Option<String> {
+        let view = self.state.lock().ok()?;
+        let mut receipts = view.receipts.iter();
+        let known = receipts.find(|r| r.suite.cwd.is_empty() && r.suite.command == command);
+        known.map(|receipt| receipt.id.clone())
+    }
+
+    pub(crate) fn note_unrun(&self, unrun: Unrun) {
+        if let Ok(mut view) = self.state.lock() {
+            view.unrun = Some(unrun);
+        }
+    }
+
+    /// The reviewer has a tool that runs commands.
+    pub(crate) fn runs_commands(&self) -> bool {
+        self.state.lock().is_ok_and(|view| view.active)
+    }
+}

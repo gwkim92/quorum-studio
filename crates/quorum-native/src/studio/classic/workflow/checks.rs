@@ -148,7 +148,7 @@ pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, rem
 mod changes;
 pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, record_edits};
 mod project;
-pub(crate) use project::{check_result, project_test};
+pub(crate) use project::{Obstacle, check_result, project_test};
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;
@@ -158,7 +158,7 @@ pub(crate) use question::{
 pub(crate) use report::claims_pass;
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
-pub(crate) use receipts::{ReviewCache, ReviewProofs, Stamp, Target};
+pub(crate) use receipts::{Handover, Offer, ReviewCache, ReviewProofs, Stamp, Target, Unrun};
 mod report;
 mod tally;
 mod verdict;

@@ -755,6 +755,13 @@ fn migration_check(project: &Path, script: &str) -> Result<Check> {
     ))
 }
 
+// The processes have ended, so only a busy machine can delay the rest.
+async fn printed(output: tokio::task::JoinHandle<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
+    let output = timeout(Duration::from_secs(10), output).await;
+    let output = output.ok().and_then(std::result::Result::ok);
+    output.unwrap_or_else(|| (Vec::new(), true))
+}
+
 async fn run_read_only_verify(
     project: &Path,
     command: &str,
@@ -901,16 +908,8 @@ async fn run_read_only_verify(
             .and_then(|v| v.map_err(|_| "CLI_EXIT")),
     };
     guard.stop().await.map_err(|_| "CLEANUP")?;
-    let (mut stdout_bytes, out_cut) = timeout(Duration::from_secs(2), out_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_else(|| (Vec::new(), true));
-    let (mut stderr_bytes, err_cut) = timeout(Duration::from_secs(2), err_task)
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .unwrap_or_else(|| (Vec::new(), true));
+    let (mut stdout_bytes, out_cut) = printed(out_task).await;
+    let (mut stderr_bytes, err_cut) = printed(err_task).await;
     let outcome = outcome?;
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
@@ -1009,6 +1008,19 @@ pub(crate) struct Checked {
     pub(crate) ms: u64,
     /// What the test runner reported, or null.
     pub(crate) report: Value,
+    pub(crate) truncated: bool,
+    /// The end of what a check printed that did not succeed, without secrets.
+    pub(crate) output: String,
+}
+
+// Runners print the failures and their totals at the end.
+const SHOWN_OUTPUT: usize = 4000;
+
+fn printed_last(result: &Value) -> String {
+    let streams = ["stdout", "stderr"].map(|key| result[key].as_str().unwrap_or_default().trim());
+    let text = streams.join("\n");
+    let skipped = text.chars().count().saturating_sub(SHOWN_OUTPUT);
+    text.chars().skip(skipped).collect::<String>().trim().into()
 }
 
 impl Terminal {
@@ -1038,6 +1050,11 @@ impl Terminal {
             exit: result["exitCode"].as_i64(),
             ms: result["durationMs"].as_u64().unwrap_or_default(),
             report: result["_testExecution"].take(),
+            truncated: result["truncated"] == true,
+            output: match result["ok"] == true {
+                true => String::new(),
+                false => printed_last(&result),
+            },
         })
     }
 
