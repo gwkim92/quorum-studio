@@ -346,7 +346,7 @@ export function createAccountController({
     }
     accountAction(id, '/activate', { profileId: profile.id }, () => {
       ui.mode = '';
-      ui.message = `‘${profile.name}’ 계정으로 바꿨습니다. 이 계정에서 처음 이어가는 대화는 새 세션으로 시작하고, 원래 계정으로 돌아오면 이전 세션을 다시 씁니다.`;
+      ui.message = `‘${profile.name}’ 계정으로 바꿨습니다. 이 계정에서는 에이전트가 대화를 새로 시작하고, 원래 계정으로 돌아오면 하던 대화를 이어 갑니다.`;
       setAccountFocus('message-' + id);
     });
   }

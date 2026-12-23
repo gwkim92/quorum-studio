@@ -258,6 +258,9 @@ body {
   color: var(--ink);
   background: var(--paper);
   -webkit-font-smoothing: antialiased;
+  /* 한국어는 띄어쓰기에서만 줄을 바꿉니다. 경로처럼 긴 글자는 상자 끝에서 끊습니다. */
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 /* 브라우저 기본 테두리와 회색 바탕을 지웁니다. 테두리와 바탕은 아래 공용 입력란 규칙이나 각 클래스가 정합니다. */
 button, input, textarea, select { font: inherit; color: inherit; border: 0 solid transparent; }
@@ -2029,7 +2032,7 @@ body.is-resizing-inspector { cursor: col-resize; user-select: none; }
 body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 /* 탭 줄(5C2)은 넓은 화면 가운데 상단 바와 같은 높이(--head-h)라 두 아래 구분선이 한 줄로 이어집니다. 탭은 세로 가운데입니다. */
 .studio-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 12px 0 8px; border-bottom: 1px solid var(--line); }
-.studio-tabs { flex: 1; min-width: 0; display: grid; grid-auto-flow: column; justify-content: start; align-content: center; gap: 2px; min-height: var(--head-h); overflow-x: auto; scrollbar-width: none; }
+.studio-tabs { flex: 1; min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-content: center; gap: 2px; min-height: var(--head-h); overflow-x: auto; scrollbar-width: none; }
 .studio-tab { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: var(--control-h); padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: var(--font-sm); font-weight: 500; white-space: nowrap; }
 /* 탭 줄은 옆으로 넘치면 밀리므로 초점 테두리를 안쪽에 그립니다. */
 .studio-tab:focus-visible { outline-offset: -2px; }
@@ -4285,7 +4288,6 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 .us-tree-row { gap: 6px; transition: border-color .14s ease, background-color .14s ease; }
 .us-tree-icon { flex: none; color: var(--muted); transition: transform .16s ease, color .14s ease; }
 .us-tree-icon.is-chevron.is-expanded { transform: rotate(90deg); }
-.us-tree-row.is-dir .us-tree-icon.is-dir { color: var(--accent-ink); }
 .us-tree-row.is-active .us-tree-icon.is-file { color: var(--ink); }
 .us-skeleton-list { display: grid; gap: 7px; list-style: none; margin: 0; padding: 10px; }
 .us-skeleton-row { list-style: none; display: flex; align-items: center; min-height: 22px; }

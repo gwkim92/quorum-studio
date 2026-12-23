@@ -53,3 +53,16 @@ test('설정·원격·MCP·기록·예약·세션 메시지 화면도 같은 이
     assertWords(name + '.js', spokenTexts(read(name + '.js')));
   }
 });
+
+test('세션 정보는 지침 파일과 앞 대화 요약을 저마다 다른 줄에 쉬운 말로 보인다', () => {
+  const app = read('app.js'), start = app.indexOf('function contextRows(');
+  assert.ok(start > 0);
+  const contextRows = new Function('keptMessages', app.slice(start, app.indexOf('\n}\n', start) + 2) + '\nreturn contextRows;')(12);
+  const loaded = { files: [{ path: 'AGENTS.md' }], skills: [{}, {}], commands: [] };
+  assert.deepEqual(contextRows(loaded, { messages: [] }), [['지침 · 스킬', 'AGENTS.md · 스킬 2개']]);
+  assert.deepEqual(contextRows({}, { messages: Array(12).fill({}) }), [], '요약할 앞 대화가 없으면 줄도 없다');
+  assert.deepEqual(contextRows({}, { messages: Array(13).fill({}) }), [['앞 대화 요약', '아직 없음']]);
+  assert.deepEqual(contextRows({}, { messages: [], compactedMemory: { coveredCount: 24, mode: 'llm' } }), [['앞 대화 요약', '24건 요약함']]);
+  const panel = app.slice(app.indexOf("$('studio-workspace-fields')"), app.indexOf('fieldsEl.replaceChildren'));
+  assert.doesNotMatch(panel + app.slice(app.indexOf('fieldsEl.replaceChildren'), app.indexOf("node('dt', '', term)")), /메모리|압축/u);
+});

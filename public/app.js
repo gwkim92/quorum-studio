@@ -1936,6 +1936,18 @@ async function applyMemberModel(id, modelValue) {
   }
 }
 
+// 서버는 최근 12건을 그대로 두고 그 앞의 대화만 요약합니다.
+const keptMessages = 12;
+
+function contextRows({ files = [], skills = [], commands = [] }, { compactedMemory, messages = [] }) {
+  const loaded = [files.map(file => file.path).join(', '), skills.length && `스킬 ${skills.length}개`, commands.length && `명령 ${commands.length}개`].filter(Boolean);
+  const covered = compactedMemory?.coveredCount || 0;
+  return [
+    ...(loaded.length ? [['지침 · 스킬', loaded.join(' · ')]] : []),
+    ...(covered || messages.length > keptMessages ? [['앞 대화 요약', covered ? `${covered}건 요약함` : '아직 없음']] : []),
+  ];
+}
+
 function renderMembers() {
   const list = $('members');
   const isRunning = running();
@@ -2321,18 +2333,7 @@ function renderMembers() {
         ['프로젝트 폴더', room.demo ? '체험 세션' : room.workspace ? shortPath(room.workspace) : '연결 안 됨', room.workspace || ''],
         ...(gitInfo?.isGit && gitInfo.branch ? [['Git 브랜치', gitInfo.branch]] : []),
       ];
-      if (!room.demo && roomMemory && memoryRoomId === room.id) {
-        const memParts = [];
-        if (roomMemory.files?.length) memParts.push(`지침 ${roomMemory.files.map(f => f.path).join(', ')}`);
-        if (roomMemory.skills?.length) memParts.push(`스킬 ${roomMemory.skills.length}개`);
-        if (roomMemory.commands?.length) memParts.push(`명령 ${roomMemory.commands.length}개`);
-        if (room.compactedMemory?.coveredCount) {
-          memParts.push(`${room.compactedMemory.mode === 'llm' ? 'AI 압축' : '압축됨'}(${room.compactedMemory.coveredCount}건)`);
-        }
-        if (memParts.length || room.messages?.length >= 12) {
-          rows.push(['메모리 · 스킬', memParts.join(' · ') || '일반 대화 유지']);
-        }
-      }
+      if (!room.demo && roomMemory && memoryRoomId === room.id) rows.push(...contextRows(roomMemory, room));
       // 기록이 생긴 뒤에만 보여 줍니다. 빈 기록 창을 여는 단추는 두지 않습니다.
       const decisions = Array.isArray(room.decisionChain) ? room.decisionChain.length : 0;
       if (!room.demo && modelReputation.length) rows.push([
@@ -2345,16 +2346,13 @@ function renderMembers() {
         const row = node('div');
         const dd = node('dd', '', value);
         if (full) dd.title = full;
-        if (term === '메모리 · 스킬' && !room.demo && !isRunning && !sending) {
-          if (room.messages?.length >= 12) {
-            const cBtn = button('quiet-button', compacting ? '압축 중…' : '지금 압축', () => compactCurrentRoom());
-            cBtn.disabled = compacting;
-            dd.append(' ', cBtn);
-          }
-          if (room.workspace && room.compactedMemory?.summary) {
-            const sBtn = button('quiet-button', '메모리 저장', () => saveCompactedMemory());
-            sBtn.disabled = compacting;
-            dd.append(' ', sBtn);
+        if (term === '앞 대화 요약' && !isRunning && !sending) {
+          const summarize = room.messages?.length > keptMessages && button('quiet-button', compacting ? '요약하는 중…' : '지금 요약', () => compactCurrentRoom());
+          if (summarize) summarize.title = `최근 ${keptMessages}건보다 앞선 대화를 진행자가 요약합니다`;
+          const save = room.workspace && room.compactedMemory?.summary && button('quiet-button', '기억 파일에 저장', () => saveCompactedMemory());
+          for (const control of [summarize, save].filter(Boolean)) {
+            control.disabled = compacting;
+            dd.append(' ', control);
           }
         }
         const open = { '모델별 결과': () => quorumUi.openReputationDialog(), '결정 기록': () => quorumUi.openDecisionLedger(room) }[term];

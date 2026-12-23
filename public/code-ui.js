@@ -495,7 +495,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
         $('code-symbol-results').hidden = true;
         $('code-symbol-results').replaceChildren();
       }
-      if ($('code-diag-summary')) statusText($('code-diag-summary'), enabled ? '파일 탐색이나 진단을 실행해 보세요.' : '');
+      if ($('code-diag-summary')) statusText($('code-diag-summary'), enabled ? '문법과 타입 오류를 찾습니다.' : '');
       if ($('code-diag-list')) {
         $('code-diag-list').hidden = true;
         $('code-diag-list').replaceChildren();

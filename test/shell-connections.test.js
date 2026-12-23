@@ -1,6 +1,8 @@
 // MCP를 추가할 때 어디를 고쳐야 하는지 저장하기 전에 그 칸에서 알려 주는지 확인한다.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { renderBillingBox } from '../public/billing-ui.js';
+import { t as text } from '../public/i18n.js';
 import { createMcpController, serverProblem } from '../public/mcp-ui.js';
 import { fakeDocument } from './fixtures/dom.js';
 
@@ -68,4 +70,18 @@ test('서버가 코드만 보내며 거절해도 무엇을 확인할지 말로 �
   await page.save({ 'mcp-command': '/bin/sh' });
   assert.match(page.$('mcp-error').textContent, /등록할 수 없습니다\..*셸/u);
   assert.doesNotMatch(page.$('mcp-error').textContent, /CUSTOM_/);
+});
+
+test('결제일 양식의 칸은 저마다 이름이 있고, 날짜 칸의 이름은 고른 방식을 따른다', t => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.document; });
+  const box = renderBillingBox({ id: 'claude', link: {}, billingState: {}, editing: true, t: (key, vars) => text(key, vars, 'ko'), node: doc.node, button: doc.button });
+  const names = () => box.querySelectorAll('select, input').map(field => field.getAttribute('aria-label'));
+  assert.deepEqual(names(), ['결제일 종류', '매월 결제일', '메모']);
+  const kind = box.querySelector('select');
+  kind.value = 'date';
+  kind.dispatch('change');
+  assert.deepEqual(names(), ['결제일 종류', '만료 날짜', '메모']);
+  assert.equal(box.querySelector('.billing-pill').textContent, '구독 · 결제일: 설정 안 함');
 });

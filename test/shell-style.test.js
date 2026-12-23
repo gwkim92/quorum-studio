@@ -38,3 +38,8 @@ test('글자를 흐리게 할 때 투명도 대신 보조 글자 색을 쓴다',
   const faded = rules.filter(({ body }) => /(^|[;\s])opacity: *0?\.\d+/.test(body)).map(rule => rule.selector).filter(selector => !allowed.test(selector));
   assert.deepEqual(faded, []);
 });
+
+test('한국어는 낱말 가운데에서 줄을 바꾸지 않고, 긴 경로는 상자 밖으로 나가지 않는다', () => {
+  assert.match(bodyOf('body'), /word-break: keep-all;\s*overflow-wrap: break-word;/);
+  assert.match(bodyOf('.studio-tabs'), /grid-auto-columns: max-content;/, '탭 이름은 줄이지 않고 줄 전체를 옆으로 민다');
+});
