@@ -5452,7 +5452,7 @@ body:not(.native-ready) .composer-area:has(> .run-strip:not([hidden])) > .compos
 .run-card-head .state-mark { font-size: var(--font-sm); line-height: 22px; font-weight: 600; }
 .run-card-title { min-width: 0; color: var(--ink); font-size: var(--font-md); line-height: 22px; font-weight: 600; }
 .run-card-detail, .run-card-next { max-width: 66ch; }
-.run-card :is(ul, dl) { margin: 0; padding: 0; list-style: none; }
+:where(.run-card) :is(ul, dl) { margin: 0; padding: 0; list-style: none; }
 .run-card-open { display: grid; gap: var(--space-2); }
 .run-card-item { display: grid; justify-items: start; gap: 2px; padding-inline-start: 14px; position: relative; }
 .run-card-item::before { content: ""; position: absolute; inset: 8px auto auto 2px; width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--muted); }

@@ -2863,12 +2863,11 @@ function requestTitle({ kind, capability }, agent) {
 // 무엇을 어디까지 허용하는지 적습니다. 명령은 잘라 보이지 않습니다.
 function requestDetails(request) {
   const line = (text, className = 'field-hint') => node('p', className, text);
-  // 기한까지 답이 없으면 호스트가 실행을 멈추고, 이어서 진행할 때 같은 요청을 다시 보냅니다.
   const until = dayTime(request.expiresAt);
   return [
     ...(request.again ? [line('지난번에 답을 받지 못한 요청을 다시 묻습니다.')] : []),
     ...requestScope(request, line),
-    ...(until ? [line(until + '까지 답이 없으면 실행을 멈춥니다. 이어서 진행하면 다시 묻습니다.')] : []),
+    ...(until ? [line(until + '까지 답이 없으면 실행을 멈춥니다.')] : []),
   ];
 }
 
@@ -2882,7 +2881,7 @@ function requestScope(request, line) {
   const parts = [node('code', 'mcp-tool-name mcp-command', request.tool)];
   if (request.onceReason === 'cwd-other') parts.push(line('실행 폴더(작업 폴더 아님): ' + (request.runDir || ''), 'mcp-permission-why'));
   if (request.onceReason === 'cwd-unknown') parts.push(line('실행 폴더를 확인하지 못했습니다' + (request.runDir ? ': ' + request.runDir : '.'), 'mcp-permission-why'));
-  return [...parts, line(request.rememberable === true ? '계속 허용하면 이 세션에서 똑같은 명령만 다시 묻지 않습니다. 다른 명령은 그때마다 묻습니다.'
+  return [...parts, line(request.rememberable === true ? '‘계속 허용’은 똑같은 명령에만 적용됩니다.'
     : request.commandUnknown === true ? '실행할 명령을 확인하지 못해 이번만 허용할 수 있습니다.'
       : onceHints[request.onceReason] || '여러 명령을 이은 명령이라 이번만 허용할 수 있습니다.')];
 }
