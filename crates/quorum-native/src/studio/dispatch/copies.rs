@@ -8,20 +8,34 @@ const MAX_NAMED: usize = 50;
 const START_WAIT: Duration = Duration::from_secs(20);
 
 /// Keep the files as they are before this run edits the project itself. A copy
-/// that another session needs in the meantime starts from here.
+/// that another session needs in the meantime starts from here. A repeated run
+/// looks again, because the user may have gone on since. What it left
+/// half-finished itself is not part of that state.
 pub(super) async fn note_start(shared: &Shared, id: &str, main: &Path) -> Result<()> {
-    if run_record(shared, id)?["startState"].is_object() {
-        // A repeated run continues its own unfinished edits.
-        return Ok(());
-    }
-    let start = match isolation::snapshot(main).await {
+    let run = run_record(shared, id)?;
+    let start = match unfinished_start(shared, id, main).await {
         Ok(start) => named(start),
         Err(reason) => json!({"error":reason}),
     };
     update(shared, id, |room| {
         room["nativeRun"]["startState"] = start;
+        room["nativeRun"]["startState"]["run"] = run["id"].clone();
         Ok(())
     })
+}
+
+async fn unfinished_start(shared: &Shared, id: &str, main: &Path) -> Result<Value> {
+    let (records, store) = {
+        let s = shared.lock().map_err(|_| "STATE")?;
+        let room = s.draft_room(id)?;
+        let batch = &room["nativeRun"]["batch"];
+        let own = |record: &&Value| record["batch"] == *batch && record["worktree"].is_null();
+        let records = room["nativeCheckpoints"].as_array().into_iter().flatten();
+        let records: Vec<_> = records.filter(own).cloned().collect();
+        (records, s.file.clone())
+    };
+    let before = undo::earlier(main, &store, &records).await?;
+    isolation::snapshot_without(main, &before).await
 }
 
 /// The project without the half-finished edits of another session.
@@ -52,7 +66,12 @@ fn start_beside(shared: &Shared, main: &Path) -> Result<Value> {
         return Ok(Value::Null);
     };
     let room = s.draft_room(&editor)?;
-    let mut start = room["nativeRun"]["startState"].clone();
+    let run = &room["nativeRun"];
+    let mut start = run["startState"].clone();
+    // An earlier attempt started from other files.
+    if start["run"] != run["id"] {
+        return Ok(Value::Null);
+    }
     if start.is_object() {
         start["beside"] = json!({"id":room["id"],"name":room["name"]});
     }

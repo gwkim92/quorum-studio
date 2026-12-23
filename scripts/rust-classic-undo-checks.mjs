@@ -89,8 +89,7 @@ test('an app that ends while a result arrives leaves every file as it was', asyn
   assert.match(messages.at(-1).text,/반영하다가 중간에 끊겼습니다/u);
 
   // The same work goes on and has a way back.
-  const failed = messages.findLast(message => message.failure?.retryable);
-  await s.api('rooms/' + id + '/retry-message',{body:{messageId:failed.id},status:202});
+  await s.again(id);
   const {run} = await finished(s,id);
   assert.equal(run.status,'done',run.error);
   assert.equal(before(),MANY.map(() => 'agent\n').join(''));

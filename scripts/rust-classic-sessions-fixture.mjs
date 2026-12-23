@@ -93,6 +93,13 @@ export async function studio(t, {repository = true} = {}) {
   const ask = async (id, name, extra = {}) => (await api('rooms/' + id + '/message',{
     body:{mode:'work',text:'@클로 job-' + name + ' 요청한 파일을 고쳐 줘.',...extra},status:202,
   })).runId;
+  // The button that lets a run go on after a failure.
+  const again = async id => {
+    const {messages} = await api('rooms/' + id);
+    const {id:messageId, taskId} = messages.findLast(message => message.failure?.retryable);
+    const [action, body] = taskId ? ['retry-task',{taskId}] : ['retry-message',{messageId}];
+    await api('rooms/' + id + '/' + action,{body,status:202});
+  };
   // A session at work on the project itself, before its first change.
   const editing = async (id, name, ...turns) => {
     job(name,...turns);
@@ -121,5 +128,5 @@ export async function studio(t, {repository = true} = {}) {
     child.kill('SIGKILL');
     await restart();
   };
-  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,editing,settled,calls,until,restart,crash};
+  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,again,editing,settled,calls,until,restart,crash};
 }

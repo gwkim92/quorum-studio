@@ -135,6 +135,43 @@ fn combine(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> 
     Ok(plan.into_values().collect())
 }
 
+/// What files were before a run that did not finish them.
+#[derive(Default)]
+pub(crate) struct Earlier {
+    /// Each under its own path, as far as it existed.
+    pub(crate) folder: Option<tempfile::TempDir>,
+    pub(crate) names: Vec<String>,
+}
+
+/// The files that still hold exactly what these steps left in them. A file
+/// that somebody changed since then is that person's work now.
+pub(crate) async fn earlier(project: &Path, store: &Path, records: &[Value]) -> Result<Earlier> {
+    let files = plan(store, records, false).await?;
+    let project = project.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let folder = tempfile::tempdir().map_err(|_| IO)?;
+        let mut names = Vec::new();
+        for file in files {
+            if !file.unchanged() && file.state(&project) == Ok(true) {
+                if let Some(image) = &file.before {
+                    let path = folder.path().join(&file.path);
+                    std::fs::create_dir_all(path.parent().ok_or(IO)?).map_err(|_| IO)?;
+                    quorum_files::create_bytes(&path, &image.bytes)?;
+                    let mode = std::fs::Permissions::from_mode(image.mode);
+                    std::fs::set_permissions(&path, mode).map_err(|_| IO)?;
+                }
+                names.push(file.path);
+            }
+        }
+        Ok(Earlier {
+            folder: Some(folder),
+            names,
+        })
+    })
+    .await
+    .map_err(|_| IO)?
+}
+
 /// Files that went back or forward. The caller saves that, or takes it back.
 pub(crate) struct Applied {
     pub(crate) files: Vec<Restore>,

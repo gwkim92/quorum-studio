@@ -106,6 +106,44 @@ async fn a_copy_has_every_unsaved_file_except_secrets_and_packages() {
 }
 
 #[tokio::test]
+async fn a_copy_starts_without_what_a_failed_attempt_left_behind() {
+    let repo = Repo::new().await;
+    put(&repo.root, ".gitattributes", "*.txt text eol=crlf\n");
+    put(&repo.root, "gone/deep.txt", "g\r\n");
+    commit_all(&repo.root).await;
+    // The files as they were, beside what the attempt made of them.
+    let earlier = Earlier {
+        folder: Some(tempfile::tempdir().unwrap()),
+        names: ["shared", "gone/deep.txt", "half.txt"]
+            .map(str::to_owned)
+            .into(),
+    };
+    let before = earlier.folder.as_ref().unwrap().path();
+    put(before, "shared", "unsaved line of the user\n");
+    put(before, "gone/deep.txt", "g\r\n");
+    put(&repo.root, "shared", "half\n");
+    put(&repo.root, "half.txt", "half\r\n");
+    fs::remove_dir_all(repo.root.join("gone")).unwrap();
+    put(&repo.root, "mine", "since then\n");
+
+    let start = snapshot_without(&repo.root, &earlier).await.unwrap();
+    assert_eq!(start["preexisting"], 2);
+    let id = Uuid::new_v4().to_string();
+    let record = copy(&repo.root, &repo.data, &id, &start).await.unwrap();
+    let path = resume(&repo.root, &repo.data, &record).await.unwrap();
+    let text = |name: &str| fs::read_to_string(path.join(name)).ok();
+    assert_eq!(text("shared").unwrap(), "unsaved line of the user\n");
+    assert_eq!(text("gone/deep.txt").unwrap(), "g\r\n");
+    assert_eq!(text("mine").unwrap(), "since then\n");
+    assert_eq!(text("half.txt"), None);
+    // Neither the project nor its staging area took part.
+    assert_eq!(repo.read("shared"), "half\n");
+    assert!(!repo.root.join("gone").exists());
+    let staged = Git::new(&repo.root).run(&["diff", "--cached"]);
+    assert_eq!(staged.await.unwrap(), "");
+}
+
+#[tokio::test]
 async fn work_done_beside_the_copy_never_stands_in_the_way_of_another_file() {
     // The other session saved nothing, committed, or switched the branch.
     for beside in ["unsaved", "committed", "other branch", "detached"] {

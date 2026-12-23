@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     file_rule::{self, Reason},
     refusal,
-    undo::Exchange,
+    undo::{Earlier, Exchange},
 };
 use std::collections::BTreeSet;
 
@@ -127,6 +127,44 @@ impl Capture {
             ])
             .await?;
         }
+        Ok(())
+    }
+
+    /// These files count as what `folder` has of them. A name that is missing
+    /// there did not exist.
+    pub(super) async fn without(&mut self, path: &Path, earlier: &Earlier) -> Result<()> {
+        let Some(folder) = earlier
+            .folder
+            .as_ref()
+            .filter(|_| !earlier.names.is_empty())
+        else {
+            return Ok(());
+        };
+        let folder = folder.path();
+        let index = self.index();
+        let git = Git {
+            cwd: path,
+            index: Some(&index),
+        };
+        let place = format!("--work-tree={}", folder.to_str().ok_or(FAILED)?);
+        let admin = git.run(&["rev-parse", "--absolute-git-dir"]).await?;
+        let admin = format!("--git-dir={admin}");
+        let list = self.folder.path().join("earlier");
+        fs::write(&list, earlier.names.join("\0")).map_err(|_| FAILED)?;
+        let list = format!("--pathspec-from-file={}", list.to_str().ok_or(FAILED)?);
+        let beside = Git {
+            cwd: folder,
+            index: Some(&index),
+        };
+        let add = ["-c", "core.safecrlf=false", "add", "-A", "-f", &list];
+        let add = [&[&*admin, &*place][..], &add, &["--pathspec-file-nul"]].concat();
+        beside.run(&add).await?;
+        self.tree = git.run(&["write-tree"]).await?;
+        object(&self.tree)?;
+        let head = git.oid("HEAD^{tree}").await?;
+        self.changed = delta(git, &head, &self.tree).await?.len();
+        self.left_out
+            .retain(|(name, _)| !earlier.names.contains(name));
         Ok(())
     }
 

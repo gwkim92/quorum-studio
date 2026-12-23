@@ -27,7 +27,8 @@ use nix::{
 };
 use restore::create_folders;
 pub(crate) use restore::{
-    Applied, Restore, apply, head, moved, plan, preview, review_files, verify_parent,
+    Applied, Earlier, Restore, apply, earlier, head, moved, plan, preview, review_files,
+    verify_parent,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

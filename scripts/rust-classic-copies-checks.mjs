@@ -2,7 +2,7 @@
 // provider is scripted; Git, permissions, files and room state are real.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {studio} from './rust-classic-sessions-fixture.mjs';
@@ -45,6 +45,39 @@ test('a copy never contains the half-finished edit of another session', async t 
   assert.equal(done.run.status,'done',done.run.error);
   assert.equal(s.text('shared.txt'),'ONE\ntwo\nthree\nfour\nFIVE\n');
   assert.equal(s.text('beta.txt'),'beta\n');
+});
+
+test('a copy beside a repeated run has what the user did since, and nothing half-finished', async t => {
+  const s = await studio(t);
+  const [first, second] = [await s.room('화면 정리'), await s.room('문서 정리')];
+  s.put('readme.txt','old\n');
+  s.job('alpha',{'shared.txt':'half\n','half.txt':'half\n'},{'shared.txt':'whole\n','half.txt':'whole\n'});
+  s.hold('alpha');
+  const cut = await s.ask(first,'alpha');
+  await s.ready('alpha');
+  await s.api('rooms/' + first + '/stop',{body:{runId:cut}});
+  await s.settled(first,cut);
+  assert.equal(s.text('half.txt'),'half\n');
+
+  // The user goes on, commits and lets the same work continue.
+  s.put('readme.txt','my text\n');
+  s.git('add','readme.txt');
+  s.git('-c','user.name=Fixture','-c','user.email=local@example.invalid','commit','-qm','my work');
+  rmSync(join(s.home,'alpha.ready'));
+  await s.again(first);
+  await s.ready('alpha');
+
+  s.job('beta',{'beta.txt':'beta\n'});
+  s.hold('beta');
+  await s.ask(second,'beta');
+  await s.ready('beta');
+  const [{dir}] = s.calls('beta');
+  assert.notEqual(dir,s.root);
+  assert.equal(readFileSync(join(dir,'readme.txt'),'utf8'),'my text\n');
+  assert.equal(readFileSync(join(dir,'shared.txt'),'utf8'),'one\ntwo\nthree\nfour\nfive\n');
+  assert.ok(!existsSync(join(dir,'half.txt')));
+  s.release('alpha');
+  s.release('beta');
 });
 
 test('an automatic copy leaves no commit, and its result can be undone and brought back', async t => {

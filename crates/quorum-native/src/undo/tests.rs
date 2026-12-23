@@ -214,6 +214,37 @@ async fn files_that_are_back_already_do_not_stop_the_others() {
 }
 
 #[tokio::test]
+async fn unfinished_files_are_told_apart_from_later_work_of_the_user() {
+    let repo = Repo::committed(&[("a.js", "a\n"), ("b.js", "b\n"), ("gone.js", "g\n")]);
+    repo.write("a.js", "my unsaved work\n");
+    let paths = ["a.js", "b.js", "gone.js", "new.js"];
+    let first = repo
+        .step(&paths, |repo| {
+            for path in ["a.js", "b.js", "new.js"] {
+                repo.write(path, "half\n");
+            }
+        })
+        .await;
+    let second = repo
+        .step(&paths, |repo| {
+            repo.write("a.js", "half of it\n");
+            fs::remove_file(repo.root.join("gone.js")).unwrap();
+        })
+        .await;
+    // Since then the user went on with one of them.
+    repo.write("b.js", "mine now\n");
+    let records = [second, first];
+    let found = earlier(&repo.root, &repo.store, &records).await.unwrap();
+    assert_eq!(found.names, ["a.js", "gone.js", "new.js"]);
+    let folder = found.folder.unwrap();
+    let before = |path: &str| fs::read_to_string(folder.path().join(path)).ok();
+    assert_eq!(before("a.js").unwrap(), "my unsaved work\n");
+    assert_eq!(before("gone.js").unwrap(), "g\n");
+    assert_eq!(before("new.js"), None);
+    assert_eq!(repo.read("a.js").unwrap(), "half of it\n");
+}
+
+#[tokio::test]
 async fn files_that_no_tool_touched_are_told_apart() {
     let repo = Repo::committed(&[
         ("a.js", "a\n"),

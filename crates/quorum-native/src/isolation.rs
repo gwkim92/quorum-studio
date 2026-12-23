@@ -10,7 +10,7 @@ mod landing;
 mod parallel;
 mod registered;
 mod removal;
-use crate::{Result, refusal, tools};
+use crate::{Result, refusal, tools, undo::Earlier};
 pub(crate) use arrival::{Landing, unwind};
 use capture::{Capture, Owner};
 pub use landing::merge;
@@ -431,13 +431,21 @@ fn string<'a>(record: &'a Value, key: &str) -> Result<&'a str> {
 /// What a private copy starts from: the project's files as they are now. Taken
 /// before another room begins to edit, it stays free of half-finished work.
 pub(crate) async fn snapshot(project: &Path) -> Result<Value> {
-    once_more(|| current_files(project)).await
+    snapshot_without(project, &Earlier::default()).await
 }
-async fn current_files(project: &Path) -> Result<Value> {
+
+/// The same, but some files count as what they were before a run that was cut
+/// off in the middle of them.
+pub(crate) async fn snapshot_without(project: &Path, unfinished: &Earlier) -> Result<Value> {
+    once_more(|| current_files(project, unfinished)).await
+}
+
+async fn current_files(project: &Path, unfinished: &Earlier) -> Result<Value> {
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let git = Git::new(&root);
     let (branch, head) = git.source().await?;
-    let now = Capture::take(&root, &head, Owner::User).await?;
+    let mut now = Capture::take(&root, &head, Owner::User).await?;
+    now.without(&root, unfinished).await?;
     let mut start = json!({"branch":branch,"base":head,"preexisting":now.changed});
     if now.tree != git.oid("HEAD^{tree}").await? {
         // Never on a branch and never staged: only the copies refer to it.
