@@ -2914,7 +2914,8 @@ function requestDetails(request) {
 function requestChecks({ checks }, line) {
   if (!Array.isArray(checks)) return [];
   const once = '‘이번 실행만 허용’을 누르면 검토에서는 ';
-  return [line(once + (checks.length ? '아래 검사만 실행합니다.' : '테스트를 실행하지 않습니다.')), ...checks.map(command => node('code', 'mcp-tool-name mcp-command', command))];
+  const { length } = checks;
+  return [line(once + (length ? `아래 검사${length > 1 ? ` ${length}개` : ''}만 실행합니다.` : '테스트를 실행하지 않습니다.')), ...checks.map(command => node('code', 'mcp-tool-name mcp-command', command))];
 }
 
 function requestScope(request, line) {

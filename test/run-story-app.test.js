@@ -1125,7 +1125,8 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   // ‘이번 실행만 허용’이 허용하는 것: 검토는 카드에 적힌 검사만 실행한다. 적지 않으면 무엇을 허용했는지 알 수 없다.
   const checks = ['npm test', 'node --test test/' + 'cart-'.repeat(60) + '.test.js'];
   const scoped = show({ kind: 'capability', capability: 'testShell', why: '테스트를 돌려야 합니다.', checks });
-  assert.match(scoped.text, /‘이번 실행만 허용’을 누르면 검토에서는 아래 검사만 실행합니다\./u);
+  assert.match(scoped.text, /‘이번 실행만 허용’을 누르면 검토에서는 아래 검사 2개만 실행합니다\./u, '카드가 넘쳐 아래쪽이 가려져도 몇 개인지는 안다');
+  assert.match(show({ kind: 'capability', capability: 'testShell', why: '', checks: ['npm test'] }).text, /검토에서는 아래 검사만 실행합니다\./u);
   assert.deepEqual(scoped.card.querySelectorAll('code').map(item => item.textContent), checks, '검사 명령은 하나도 빼거나 자르지 않는다');
   const none = show({ kind: 'capability', capability: 'fullAccess', why: '설정을 읽어야 합니다.', checks: [] });
   assert.match(none.text, /‘이번 실행만 허용’을 누르면 검토에서는 테스트를 실행하지 않습니다\./u);
