@@ -1,5 +1,6 @@
 // 변경 내용을 보고 하는 일입니다: 줄마다 의견 남기기, 테스트 파일 숨기기, 되돌리거나 커밋할 파일 고르기.
 import { changeLabel, pathNode } from './diff.js';
+import { ownWords, quoteText } from './ui-format.js';
 
 export function isTestFilePath(filePath) {
   return /(\.(test|spec)\.[^./\\]+$|[\\/]__tests__[\\/]|^tests?[\\/])/iu.test(String(filePath || ''));
@@ -8,12 +9,13 @@ export function isTestFilePath(filePath) {
 export function formatDiffReviewPrompt(comments) {
   const list = Array.isArray(comments) ? comments.filter(c => c && c.path && c.note) : [];
   if (!list.length) return '';
-  const lines = list.map((c, idx) => {
-    const loc = `${c.path}${c.lineNo ? ':' + c.lineNo : ''}`;
-    const snippet = c.code ? ` — \`${String(c.code).trim().slice(0, 80)}\`` : '';
-    return `${idx + 1}. \`${loc}\`${snippet}\n   의견: ${String(c.note).trim()}`;
+  // 파일 이름과 코드는 인용으로 두고 의견만 사용자의 말로 적습니다.
+  const notes = list.map(c => {
+    const place = c.path + (c.lineNo ? ':' + c.lineNo : '');
+    const code = String(c.code || '').trim().slice(0, 80);
+    return quoteText(code ? place + '\n' + code : place) + '\n\n' + String(c.note).trim();
   });
-  return `변경 내용에 남긴 의견 ${list.length}건을 반영해 고치고 확인해 주세요:\n\n${lines.join('\n')}`;
+  return [`변경 내용에 남긴 의견 ${list.length}건을 반영해 고치고 확인해 주세요.`, ...notes].join('\n\n');
 }
 
 export function createDiffReviewController({ $, node, button, getRoomId, onApplyPrompt }) {
@@ -133,9 +135,9 @@ export function wholeRunChoice(files) {
   };
 }
 
-// 요청의 첫 줄을 커밋 메시지로 제안합니다. 보내기 전에 고칠 수 있습니다.
+// 요청에서 사용자가 쓴 첫 줄을 커밋 메시지로 제안합니다. 보내기 전에 고칠 수 있습니다.
 export function commitMessage(request) {
-  const line = String(request || '').split('\n').map(text => text.trim()).find(Boolean) || '';
+  const line = ownWords(request).split('\n')[0].trim();
   return line.length > 72 ? line.slice(0, 71).trimEnd() + '…' : line;
 }
 

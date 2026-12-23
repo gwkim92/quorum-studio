@@ -44,6 +44,7 @@ test('커밋 메시지는 요청의 첫 줄에서 만들고 길면 줄인다', (
   assert.equal(commitMessage('\n  할인을 고쳐줘 \n둘째 줄'), '할인을 고쳐줘');
   assert.equal(commitMessage('가'.repeat(100)).length, 72);
   assert.equal(commitMessage(undefined), '');
+  assert.equal(commitMessage('> 부분 환불을 허용할까요?\n\n전액만 허용'), '전액만 허용', '인용한 글은 내 말이 아니다');
 });
 
 test('커밋은 이 실행이 바꾼 파일만 골라 두고, 비밀 파일은 고를 수 없다', () => {

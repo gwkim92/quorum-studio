@@ -21,6 +21,32 @@ const rieul = 8;
 export const withGa = name => name + (finalSound(name) ? '이' : '가');
 export const withRo = name => name + ([0, rieul].includes(finalSound(name)) ? '로' : '으로');
 
+// 다른 사람(에이전트, 파일, 도구)이 쓴 글을 요청에 넣을 때는 인용으로 넣습니다. 호스트는 인용한 줄을 사용자의 말로 읽지 않습니다.
+// 입력창에 넣으면 줄바꿈이 되는 글자가 여럿이므로 모두 나눠 줄마다 표시합니다.
+export const quoteText = text => String(text ?? '').trim().split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/u).map(line => ('> ' + line).trimEnd()).join('\n');
+// 인용 표시만 지웁니다. 요청을 제목처럼 한 줄로 보일 때 씁니다.
+export const unquoted = text => String(text ?? '').replace(/^ {0,3}> ?/gmu, '');
+// 요청에서 인용한 글과 터미널 출력을 뺀, 사용자가 직접 쓴 말입니다.
+export const ownWords = text => String(text ?? '').replace(/^(`{3,})[^\n]*\n[\s\S]*?^\1$/gmu, '').replace(/^\[(?:인용|터미널 출력)[^\n]*\]$/gmu, '').replace(/^\s*>.*$/gmu, '').trim();
+
+const oneLine = text => String(text ?? '').replace(/[\s\u0085]+/gu, ' ').trim();
+// 질문은 인용으로, 고른 답은 사용자의 말로 입력창의 글에 넣습니다. 같은 질문의 다른 후보를 고르면 답만 바꾸고, 직접 고쳐 쓴 답은 두고 아래에 더합니다.
+// end는 넣은 답이 끝나는 자리입니다.
+export function draftAnswer(draft, question, answer, options = []) {
+  const quote = quoteText(question).split('\n');
+  const lines = draft.trim() ? draft.trimEnd().split('\n') : [];
+  let asked = lines.findIndex((_, index) => quote.every((line, offset) => lines[index + offset] === line));
+  if (asked < 0) asked = lines.push(...(lines.length ? [''] : []), ...quote) - quote.length;
+  const from = asked + quote.length + 1;
+  if (lines[from - 1] !== '') lines.splice(from - 1, 0, '');
+  let to = from;
+  while (lines[to]?.trim() && !lines[to].startsWith('>')) to++;
+  const written = oneLine(lines.slice(from, to).join(' '));
+  const at = written && !options.some(option => oneLine(option) === written) ? to : from;
+  lines.splice(at, to - at, oneLine(answer));
+  return { text: lines.join('\n'), end: lines.slice(0, at + 1).join('\n').length };
+}
+
 export const shortDate = new Intl.DateTimeFormat('ko-KR', {
   month: 'numeric',
   day: 'numeric',

@@ -44,9 +44,9 @@ import { createSoundController } from './sound-ui.js';
 import { createGitQuickbarController } from './git-quickbar-ui.js';
 import { createTerminalDrawerController } from './terminal-drawer-ui.js';
 import {
-  elapsedLabel, relativeAge as formatRelativeAge,
+  draftAnswer, elapsedLabel, quoteText, relativeAge as formatRelativeAge,
   runDate, runDateSeconds, runLabel, shortDate, snapInspectorWidth as calcSnapInspectorWidth,
-  taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, withGa,
+  taskStateKey, taskStates, taskStateLabel, reportedCause, permissionLabel, unquoted, withGa,
 } from './ui-format.js';
 import { RUN_ACTIONS, mostUrgent, needsLook, needsUser, runStageText, runStateKey, sessionStateKey, stateInfo, waitsForAnswer } from './run-state.js';
 import { createRunCards, heldReply, isUnreadableYet, legacyActions, permissionAction, replyTrouble, runCard } from './run-card.js';
@@ -938,7 +938,7 @@ function messageNode(item, enableActions = false) {
       const firstLine = text.split('\n').find(l => l.trim()) || text;
       const snippetLine = firstLine.length > 140 ? firstLine.slice(0, 140) + '…' : firstLine;
       const draft = $('draft');
-      const prefix = `> ${people[item.author]?.name || '메시지'}: ${snippetLine}\n\n`;
+      const prefix = quoteText(`${people[item.author]?.name || '메시지'}: ${snippetLine}`) + '\n\n';
       draft.value = prefix + draft.value;
       if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
       fitDraft(draft);
@@ -1338,9 +1338,11 @@ function renderQuestions(questions, entry, open) {
   const list = Array.isArray(entry.questions) ? entry.questions : [];
   const choices = list.map((_, index) => {
     const offered = open && Array.isArray(entry.questionOptions) ? entry.questionOptions[index] : [];
-    return (Array.isArray(offered) ? offered : []).filter(option => typeof option === 'string' && option);
+    return (Array.isArray(offered) ? offered : []).map((text, at) => ({ text, at })).filter(({ text }) => typeof text === 'string' && text);
   });
-  const key = JSON.stringify([list, choices, open]);
+  // 질문이 하나면 누르는 것으로 답을 보냅니다. 여럿이면 답을 입력창에 모아 한 번에 보냅니다.
+  const direct = open && list.length === 1 && takesNumbers();
+  const key = JSON.stringify([list, choices, open, direct]);
   if (questions.dataset.list !== key) {
     questions.dataset.list = key;
     questions.hidden = !list.length;
@@ -1350,12 +1352,12 @@ function renderQuestions(questions, entry, open) {
     options.append(...list.map((text, index) => {
       const row = node('li');
       row.append(node('span', 'question-text', text));
-      if (choices[index].length) row.append(answerChoices(text, choices[index], index, list.length === 1));
+      if (choices[index].length) row.append(answerChoices(entry, index, choices[index], direct));
       return row;
     }));
     questions.replaceChildren(node('strong', '', '확인할 내용'), options);
     if (choices.some(item => item.length)) {
-      questions.append(node('p', 'question-hint', list.length === 1
+      questions.append(node('p', 'question-hint', direct
         ? '답을 누르면 바로 보냅니다. 고쳐서 보내려면 연필을 누르세요.' : '후보를 누르면 입력창에 답이 채워집니다. 확인한 뒤 보내세요.'));
     }
     if (focused) questions.querySelector('[data-choice="' + CSS.escape(focused) + '"]')?.focus();
@@ -1364,23 +1366,23 @@ function renderQuestions(questions, entry, open) {
   for (const choice of questions.querySelectorAll('button')) choice.disabled = answering;
 }
 
-// 질문이 하나뿐이면 누르는 것으로 답을 보냅니다. 여럿이면 답을 입력창에 모아 한 번에 보냅니다.
-function answerChoices(question, options, index, single) {
+function answerChoices(entry, question, options, direct) {
+  const fill = answer => fillAnswer(entry.questions[question], answer, options.map(({ text }) => text));
   const group = node('div', 'question-options');
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', '빠른 답변 후보');
-  group.append(...options.map((option, at) => {
-    const pick = button('question-option', option, event => {
-      if (!single) return fillAnswer(question, option);
+  group.append(...options.map(({ text, at }) => {
+    const pick = button('question-option', text, event => {
+      if (!direct) return fill(text);
       // 키보드로 골랐으면 단추가 사라진 뒤에도 이어서 쓸 수 있게 입력창으로 옮깁니다.
       if (!event.detail) $('draft').focus();
-      return sendText(answerLine(question, option));
+      return sendByNumber({ answer: { messageId: entry.id, choices: [{ question, option: at }] } }, () => fill(text));
     });
-    pick.dataset.choice = index + ':' + at;
-    if (!single) return pick;
-    const edit = button('question-edit', undefined, () => fillAnswer(question, option));
+    pick.dataset.choice = question + ':' + at;
+    if (!direct) return pick;
+    const edit = button('question-edit', undefined, () => fill(text));
     edit.title = '고쳐서 보내기';
-    edit.setAttribute('aria-label', `‘${option}’ 고쳐서 보내기`);
+    edit.setAttribute('aria-label', `‘${text}’ 고쳐서 보내기`);
     edit.append(svgIcon('pencil'));
     const choice = node('span', 'question-choice');
     choice.append(pick, edit);
@@ -1389,24 +1391,29 @@ function answerChoices(question, options, index, single) {
   return group;
 }
 
-const answerLine = (question, answer) => question + ' → ' + answer;
-
-// 단추가 가진 문장을 새 요청으로 바로 보냅니다. 입력창에 쓰던 글은 건드리지 않고, 문장을 명령이나 권한으로 풀이하지 않습니다.
-async function sendText(text) {
+// 단추로 보내는 답과 지시는 메시지의 번호만 댑니다. 내용은 호스트가 자기 기록에서 찾아 쓰므로, 에이전트가 쓴 글이 사용자의 말로 나가지 않습니다.
+// 번호를 모르는 호스트는 빈 요청으로 보고 거절합니다(400). 그때부터는 글을 입력창에 채워 사용자가 확인하고 보내게 합니다.
+let numbersRefused = false;
+const takesNumbers = () => !numbersRefused && Boolean(room?.run?.outcome);
+async function sendByNumber(content, fill) {
   if (!room || sending || running() || awaitingRun()) return;
   const roomId = room.id;
+  let refused = false;
   sending = true;
   composerError = '';
   render();
   try {
-    const { runId } = await api(route(roomId) + '/message', { text, mode: 'auto', computerUse: false });
+    const { runId } = await api(route(roomId) + '/message', content);
     noteAccepted(roomId, runId);
   } catch (error) {
-    if (room?.id === roomId) composerError = error.message;
+    refused = error.status === 400;
+    numbersRefused ||= refused;
+    if (!refused && room?.id === roomId) composerError = error.message;
   } finally {
     sending = false;
     render();
   }
+  if (refused && room?.id === roomId) fill();
 }
 
 // 실행 중에 보낸 추가 지시가 어디까지 갔는지와, 아무도 받지 못했으면 다시 보낼 수 있는지입니다.
@@ -1423,25 +1430,19 @@ function renderDelivery(item, note, { text, missed, again }) {
   const slot = item.querySelector('.message-delivery');
   slot.classList.toggle('is-missed', missed);
   slot.replaceChildren(node('span', '', text));
-  if (again) slot.append(button('quiet-button', '다시 보내기', () => sendText(note.text)));
+  if (again) slot.append(button('quiet-button', '다시 보내기', () => sendByNumber({ resend: { messageId: note.id } }, () => draftRequest(note.text))));
 }
 
-function fillAnswer(question, answer) {
+function fillAnswer(question, answer, options) {
   if (!room || running() || sending) return;
   if (composerTaskId) selectTarget('');
   const input = $('draft');
-  const prefix = answerLine(question, '');
-  const line = answerLine(question, answer);
-  const lines = input.value ? input.value.split('\n') : [];
-  let index = lines.findIndex(value => value.startsWith(prefix));
-  if (index < 0) index = lines.length && !lines.at(-1).trim() ? lines.length - 1 : lines.length;
-  lines[index] = line;
-  input.value = lines.join('\n');
-  keepDraft(draftScope(room.id, composerTaskId), input.value);
+  const { text, end } = draftAnswer(input.value, question, answer, options);
+  input.value = text;
+  keepDraft(draftScope(room.id, composerTaskId), text);
   fitDraft(input);
   clearContinuation();
   togglePanel(null);
-  const end = lines.slice(0, index + 1).join('\n').length;
   input.focus();
   input.setSelectionRange(end, end);
 }
@@ -2543,7 +2544,7 @@ function syncPlanPicker(groups) {
   }
   planPicker.hidden = !groups.size;
   const choices = [...groups].map(([id, tasks], index) => {
-    const title = (tasks[0].request || tasks[0].title).replace(/\s+/gu, ' ').slice(0, 65);
+    const title = unquoted(tasks[0].request || tasks[0].title).replace(/\s+/gu, ' ').slice(0, 65);
     const count = tasks.filter(task => task.status === 'done').length;
     return [id, (id === latest ? '이번 계획' : '계획 ' + (index + 1)) + ' · ' + count + '/' + tasks.length + ' · ' + title];
   }).reverse();
@@ -3742,7 +3743,7 @@ function briefOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const line = item => (typeof item === 'string' ? item.trim() : '');
   const list = items => (Array.isArray(items) ? items.map(line).filter(Boolean).slice(0, 5) : []);
-  const brief = { goal: line(value.goal), done: list(value.done), next: list(value.next), blocked: list(value.blocked), updatedAt: value.updatedAt };
+  const brief = { goal: unquoted(line(value.goal)), done: list(value.done), next: list(value.next), blocked: list(value.blocked), updatedAt: value.updatedAt };
   return brief.goal || brief.done.length || brief.next.length || brief.blocked.length ? brief : null;
 }
 
@@ -4303,7 +4304,7 @@ function renderHistory() {
       const line = node('span', 'history-main');
       const status = node('span', 'history-status');
       status.append(createStateMark(runStateKey(run), { size: 13 }));
-      line.append(node('strong', 'history-request', run.request || modeNames[run.mode]), status);
+      line.append(node('strong', 'history-request', unquoted(run.request) || modeNames[run.mode]), status);
       const changes = run.changes?.kind === 'git' ? '변경 ' + run.changes.files.length + '개' : '';
       row.append(line, node('span', 'history-meta', [runDate(run.startedAt), changes].filter(Boolean).join(' · ')));
       item.append(row);
@@ -6074,13 +6075,13 @@ const composerExtras = createComposerExtras({
     const draft = $('draft');
     if (!draft) return;
     if (composerTaskId) selectTarget('');
-    const prefix = `[화면 위치: x=${xPct}%, y=${yPct}% · ${title}] `;
-    draft.value = draft.value ? `${draft.value.trimEnd()}\n${prefix}` : prefix;
+    const place = `화면 위치 x=${xPct}%, y=${yPct}% · ${title}`;
+    draft.value = (draft.value.trim() ? draft.value.trimEnd() + '\n\n' : '') + quoteText(place) + '\n\n';
     fitDraft(draft);
     if (room) keepDraft(draftScope(room.id, composerTaskId), draft.value);
     draft.focus();
     draft.setSelectionRange(draft.value.length, draft.value.length);
-    showAppToast({ kind: 'done', title: '화면 좌표 입력됨', body: prefix });
+    showAppToast({ kind: 'done', title: '화면 좌표 입력됨', body: place });
   },
 });
 const voiceUi = createVoiceInput({
@@ -6109,7 +6110,7 @@ const codeUi = createCodeController({
     const draft = $('draft');
     if (!draft) return;
     if (composerTaskId) selectTarget('');
-    draft.value = text;
+    draft.value = draft.value.trim() ? draft.value.trimEnd() + '\n\n' + text : text;
     fitDraft(draft);
     if (window.innerWidth <= 880 && document.body.classList.contains('show-inspector')) {
       togglePanel(null);
@@ -6207,7 +6208,9 @@ const quorumUi = createQuorumController({
   },
   onPrefillWork(text) {
     if (composerTaskId) selectTarget('');
-    $('draft').value = '/work ' + text;
+    // 첫 줄은 화면이 쓴 요청이고 그 아래는 에이전트가 쓴 항목입니다. 쓰던 글은 그 뒤에 남깁니다.
+    const [request, ...items] = text.split('\n');
+    $('draft').value = ['/work ' + request, quoteText(items.join('\n')), $('draft').value.trim()].filter(Boolean).join('\n\n');
     fitDraft($('draft'));
     renderComposer();
     $('draft').focus();

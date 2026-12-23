@@ -197,6 +197,7 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   const { runInNewContext } = await import('node:vm');
   const { installDom, node } = await import('./fixtures/mini-dom.js');
   const states = await import('../public/run-state.js');
+  const { unquoted } = await import('../public/ui-format.js');
   const document = installDom(t);
   const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
   for (const id of ['room-brief', 'room-brief-toggle', 'room-brief-goal', 'room-brief-status', 'room-brief-body']) {
@@ -207,9 +208,9 @@ test('접힌 세션 요약은 막힌 것을 되풀이하지 않고, 실행 중�
   let live = false;
   let open = false;
   const context = {
-    ...states, node, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
+    ...states, unquoted, node, $: id => document.getElementById(id), running: () => live, briefOpen: () => open, syncBriefFade() {},
     statusText: (item, text) => { item.textContent = text; }, shortDate: { format: () => '' },
-    room: { id: 'r', messages: [], run: { id: 'a', status: 'error' }, brief: { goal: '할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
+    room: { id: 'r', messages: [], run: { id: 'a', status: 'error' }, brief: { goal: '> 할인 고치기', next: ['문구 정리'], done: ['조사'], blocked: ['요청 실패 · 검토를 통과하지 못했습니다. (REVIEW_BLOCKED)'] } },
   };
   runInNewContext([part('const briefGroups =', 'const briefOpenKey ='), part('function briefOf(', 'function briefOpen('), part('function briefLead(', 'function setBriefOpen(')].join('\n'), context);
   context.renderBrief();

@@ -1,5 +1,6 @@
 // 스튜디오 패널 '코드' 탭 컨트롤러입니다: 프로젝트 파일 탐색·심볼 검색·구문/타입 진단·Git 커밋/PR·백그라운드 서버·방 아티팩트 관리.
 import { createCopyIconButton, createSkeletonLines, createTreeIcon } from './uistacks-ui.js';
+import { quoteText } from './ui-format.js';
 
 export function createCodeController({ $, node, button, statusText, api, route, getRoom, isRunning, isSending, onPrefillDraft, onGitChanged }) {
   let loadedRoomId = '';
@@ -114,7 +115,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
       });
       const navControls = [copyFileBtn];
       if (typeof onPrefillDraft === 'function') {
-        navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(`${data.path} 파일에 대해 질문: `)));
+        navControls.push(button('quiet-button', '질문하기', () => onPrefillDraft(quoteText(data.path) + '\n\n이 파일에 대해 질문: ')));
       }
       if (data.startLine > 1) {
         navControls.push(button('quiet-button', '이전 200줄', () => loadFile(filePath, Math.max(1, data.startLine - 200), 0)));
@@ -225,7 +226,7 @@ export function createCodeController({ $, node, button, statusText, api, route, 
           li.append(row);
           if (typeof onPrefillDraft === 'function') {
             const fixBtn = button('quiet-button code-diag-fix', '수정 요청', () => {
-              onPrefillDraft(`${d.file}:${d.line} 오류를 수정해 주세요: ${d.message}`);
+              onPrefillDraft(quoteText(`${d.file}:${d.line}\n${d.message}`) + '\n\n이 오류를 고쳐 주세요.');
             });
             li.append(fixBtn);
           }

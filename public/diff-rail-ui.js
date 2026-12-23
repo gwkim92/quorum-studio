@@ -1,10 +1,11 @@
 // Codex / Antigravity / Cursor style left vertical turn & diff minimap rail with pure-CSS hover tooltips (strict CSP safe).
+import { unquoted } from './ui-format.js';
 
 const MAX_RAIL_ITEMS = 32;
 const MAX_TOOLTIP_FILES = 6;
 
 function cleanOneLine(text, limit = 56) {
-  const flat = String(text || '').trim().replace(/\s+/g, ' ');
+  const flat = unquoted(text).trim().replace(/\s+/g, ' ');
   if (!flat) return '';
   return flat.length > limit ? flat.slice(0, limit - 1) + '…' : flat;
 }
