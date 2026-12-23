@@ -2,6 +2,7 @@
 //! project, edit permission and lifetime come from the host.
 mod database;
 mod judge;
+mod missed;
 mod options;
 mod refusal;
 mod shell;
@@ -778,6 +779,9 @@ async fn run_read_only_verify(
             }
         }
     }
+    let missed = (inspect && !outcome.success())
+        .then(|| missed::missed(home.path(), [&stdout_bytes, &stderr_bytes]))
+        .flatten();
     let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
     let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
     leave_out_middle(&mut stdout_bytes);
@@ -800,6 +804,9 @@ async fn run_read_only_verify(
         "stdout": stdout,
         "stderr": stderr,
     });
+    if let Some(missed) = missed {
+        result["environment"] = json!(missed);
+    }
     if let Some(report) = report {
         result["_testExecution"] = report;
     }
@@ -852,6 +859,8 @@ pub(crate) struct Checked {
     pub(crate) truncated: bool,
     /// The end of what a check printed that did not succeed, without secrets.
     pub(crate) output: String,
+    /// What it looked for in vain in the environment of the host.
+    pub(crate) missed: Option<String>,
 }
 
 // Runners print the failures and their totals at the end.
@@ -896,6 +905,7 @@ impl Terminal {
                 true => String::new(),
                 false => printed_last(&result),
             },
+            missed: result["environment"].as_str().map(str::to_owned),
         })
     }
 

@@ -83,12 +83,8 @@ pub(in super::super) fn row(run: &Value, result: &Value) -> Value {
         result["command"].as_str().unwrap_or_default().to_owned(),
     ];
     let notes = result["notes"].as_array().into_iter().flatten();
-    parts.extend(
-        notes
-            .chain([&result["detail"]])
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
+    let told = std::iter::once(&result["detail"]).chain(notes);
+    parts.extend(told.filter_map(Value::as_str).map(str::to_owned));
     if let (2, "실패", Some(code)) = (parts.len(), state, result["exitCode"].as_i64()) {
         parts.push(format!("종료 코드 {code}"));
     }

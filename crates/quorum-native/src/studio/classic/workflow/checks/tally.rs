@@ -19,6 +19,8 @@ pub(crate) struct Tally {
     pub(crate) timed_out: bool,
     /// The same result beside the one from before the first edit.
     pub(crate) compared: Compared,
+    /// What the check looked for in vain in the environment of the host.
+    pub(crate) missed: Option<String>,
 }
 
 /// A name that could hold a secret is only good for comparing.
@@ -109,7 +111,7 @@ impl Tally {
             skipping: named("skipped"),
             executed,
             timed_out,
-            compared: Compared::default(),
+            ..Self::default()
         }
     }
 

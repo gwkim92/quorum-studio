@@ -308,6 +308,11 @@ impl Review<'_> {
         notes.extend(before::notes(
             results.filter(|result| result.standing != Standing::Idle),
         ));
+        let missed = self
+            .proofs
+            .results()
+            .filter_map(|(_, tally)| tally.missed.clone());
+        notes.extend(missed.collect::<BTreeSet<_>>());
         let words = [
             (
                 "검토자가 다시 확인하고 철회한 지적",

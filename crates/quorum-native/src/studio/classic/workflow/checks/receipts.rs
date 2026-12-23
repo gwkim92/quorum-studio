@@ -1394,6 +1394,7 @@ impl ReviewProofs {
                 failed: red && !excused,
                 tally: Tally {
                     compared: compared.clone(),
+                    missed: result["environment"].as_str().map(str::to_owned),
                     ..Tally::of(&report, executed, result["timedOut"] == true)
                 },
             },

@@ -64,6 +64,9 @@ impl ReviewProofs {
         let stamp = self.stamp(&target, state);
         let mut result = json!({"command":command,"ok":checked.exit == Some(0),
             "exitCode":checked.exit,"truncated":checked.truncated});
+        if let Some(missed) = &checked.missed {
+            result["environment"] = json!(missed);
+        }
         let report = match checked.report.is_null() {
             true => json!({"format":"command"}),
             false => checked.report.clone(),

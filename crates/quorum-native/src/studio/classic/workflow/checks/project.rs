@@ -36,14 +36,13 @@ pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&C
     if let Some(reason) = tally.reason() {
         result["detail"] = json!(reason);
     }
-    if let Some(compared) = compared {
-        let notes = compared.notes();
-        if !notes.is_empty() {
-            result["notes"] = json!(notes);
-        }
-        if let Some(told) = compared.explained() {
-            result["beforeTheRun"] = told;
-        }
+    let mut notes = compared.map(Compared::notes).unwrap_or_default();
+    notes.extend(checked.missed.clone());
+    if !notes.is_empty() {
+        result["notes"] = json!(notes);
+    }
+    if let Some(told) = compared.and_then(Compared::explained) {
+        result["beforeTheRun"] = told;
     }
     result
 }
