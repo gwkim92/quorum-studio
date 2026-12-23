@@ -573,6 +573,17 @@ test('기록과 다른 내용을 보일 때는 되돌리기 버튼 없이 무엇
   assert.doesNotMatch(app, /restore-file/u, '사본 없이 마지막 커밋으로 덮어쓰는 요청은 쓰지 않는다');
 });
 
+// 되돌린 파일은 호스트가 바뀐 파일의 목록에서 빼므로, 모두 되돌리면 목록이 없어집니다. 바로 아래에 '되돌리기 취소'가 있는데도 기록이 없다고 했습니다.
+test('실행이 바꾼 파일을 모두 되돌렸으면 기록이 없다고 하지 않는다', t => {
+  const { context, els } = diffApp(t, roomOf({ run: work() }), () => ({}));
+  const says = run => { context.renderRunChanges(run, els); return els.detailEl.textContent; };
+  assert.match(says(work({ changes: undefined })), /기록이 없습니다/u);
+  for (const run of [work({ changes: undefined, undo: { files: 0, undone: 2 } }), work({ changes: undefined, outcome: { version: 1, state: 'reverted' } }), work({ changes: undefined, status: 'stopped', error: 'RESTORED' })]) {
+    assert.equal(says(run), '이 실행이 바꾼 파일을 되돌렸습니다.');
+  }
+  assert.match(says(work({ undo: { files: 1, undone: 1 } })), /이 실행이 바꾼 파일은 1개입니다/u, '일부만 되돌렸으면 남은 파일을 센다');
+});
+
 // code-3: 다른 창의 변화나 서버의 주기적 전송이 올 때마다 펼친 내용이 닫혔습니다.
 test('펼쳐 둔 변경 내용은 상태가 다시 와도 그대로이고, 되돌린 뒤에만 새로 읽는다', async t => {
   let content = '+1';

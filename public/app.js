@@ -4143,6 +4143,8 @@ function runChangesText(run) {
   if (room.demo) return '데모는 실제 프로젝트를 수정하지 않습니다.';
   const { changes } = run;
   const copy = run.worktree ? ' 작업 사본 · ' + run.worktree : '';
+  // 되돌린 파일은 목록에서 빠지므로, 모두 되돌린 실행에는 목록이 없습니다.
+  if (!changes && (run.undo?.undone || run.error === 'RESTORED' || run.outcome?.state === 'reverted')) return '이 실행이 바꾼 파일을 되돌렸습니다.' + copy;
   if (changes?.kind !== 'git') {
     return ({
       'not-git': '이 폴더에는 Git 저장소가 없어 바뀐 파일을 비교하지 못했습니다.',
