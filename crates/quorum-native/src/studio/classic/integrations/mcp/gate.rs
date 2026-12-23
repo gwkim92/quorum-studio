@@ -626,10 +626,11 @@ impl Gate {
             tool: ask.extra.above(ask.tool),
         };
         let task = step["taskId"].clone();
+        let permissions = s.tool_access.permissions(r);
         if once.is_none() && ask.why.is_none() && s.tool_access.grants.contains(&key) {
             allowed = allowed.or_else(|| Some(ask.remembered()));
         }
-        if allowed.is_none() && s.tool_access.spend_reply(self, ask) {
+        if allowed.is_none() && s.tool_access.spend_reply(self, ask, &permissions) {
             allowed = Some(("실행 허용", ask.activity().into()));
         }
         if let Some((label, detail)) = allowed {

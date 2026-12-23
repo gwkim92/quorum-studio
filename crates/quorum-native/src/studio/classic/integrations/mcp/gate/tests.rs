@@ -240,6 +240,69 @@ async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
     assert_eq!(refused, Ok(Some(Refusal::User)));
 }
 
+/// A step whose unanswered command was offered again. Its card gets this
+/// answer, or none has to appear.
+async fn offered(remember: Option<bool>) -> (tempfile::TempDir, Gate) {
+    let (dir, mut gate) = asking();
+    gate.limit = Duration::from_millis(30);
+    let expired = gate.ask(SHELL, INSTALL, true).await;
+    assert_eq!(expired, Err("APPROVAL_EXPIRED"));
+    let gate = gate.test_retry();
+    if remember.is_none() {
+        // Kept for the room by another request in the meantime.
+        gate.test_ask(INSTALL, true, true).await.0.unwrap();
+    }
+    let offer = offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+    let answer = async {
+        if let Some(remember) = remember {
+            let card = gate.test_card().await;
+            gate.test_answer(&card, true, remember).unwrap();
+        }
+    };
+    let (key, ()) = timeout(Duration::from_secs(2), async {
+        tokio::join!(offer, answer)
+    })
+    .await
+    .expect("a card was opened");
+    assert_eq!(key, Ok(None));
+    (dir, gate)
+}
+
+#[tokio::test]
+async fn a_withdrawn_permission_ends_every_answer_that_goes_back_to_it() {
+    // Kept for the room with the offered card, or already before it.
+    for remember in [Some(true), None] {
+        let (_dir, gate) = offered(remember).await;
+        {
+            let mut s = gate.shared.lock().unwrap();
+            let kept = s.tool_access.allowed(&s.data["rooms"][0]);
+            access::forget(&mut s, "room", &kept[0]).unwrap();
+        }
+        let (allowed, _) = gate.test_ask(INSTALL, false, false).await;
+        assert_eq!(allowed, Ok(false), "{remember:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_for_one_repetition_ends_when_the_permissions_of_the_room_change() {
+    let (_dir, gate) = offered(Some(false)).await;
+    gate.test_change(|room| {
+        room["nativeClassicAccess"] = json!({"roomId":"room","workspace":room["workspace"],
+            "fullAccess":false,"allowTestShell":true,"computerUse":false});
+    });
+    let (allowed, _) = gate.test_ask(INSTALL, false, false).await;
+    assert_eq!(allowed, Ok(false));
+}
+
+#[tokio::test]
+async fn an_answer_for_one_repetition_ends_with_its_attempt() {
+    let (_dir, gate) = offered(Some(false)).await;
+    gate.test_change(|room| room["nativeRun"]["id"] = json!("later"));
+    let gate = gate.test_reopen();
+    let (allowed, _) = gate.test_ask(INSTALL, false, false).await;
+    assert_eq!(allowed, Ok(false));
+}
+
 #[tokio::test]
 async fn an_unanswered_permission_opens_the_next_turn_with_it() {
     let (_dir, mut gate) = asking();

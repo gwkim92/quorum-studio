@@ -101,6 +101,10 @@ impl ToolAccess {
                 .collect(),
         )
     }
+    /// Everything the user allows in this room until it is withdrawn.
+    pub(super) fn permissions(&self, room: &Value) -> Value {
+        json!([room["nativeClassicAccess"], self.allowed(room)])
+    }
     pub(super) fn turn(&self, room: &str, run: &Value, index: usize) -> Option<Arc<Turn>> {
         self.turns
             .iter()
@@ -162,21 +166,20 @@ pub(super) fn eligible(s: &Studio, r: &Value, index: usize, shell: bool) -> bool
             .is_some_and(|live| !*live.stop.borrow())
 }
 
-fn forget(c: &Call<'_>) -> Result<Value> {
-    let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
-    let b = c.body;
+/// Take back what the user allowed for the room before.
+pub(super) fn forget(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
     let n = s.tool_access.grants.len();
     s.tool_access.grants.retain(|g| {
-        !(g.room == c.room
-            && b["agent"] == g.agent
-            && b["server"] == g.server
-            && b["tool"] == g.tool)
+        !(g.room == id
+            && body["agent"] == g.agent
+            && body["server"] == g.server
+            && body["tool"] == g.tool)
     });
     if s.tool_access.grants.len() == n {
         return Err("APPROVAL_EXPIRED");
     }
     s.changed();
-    rooms::view(&s, c.room)
+    rooms::view(s, id)
 }
 
 /// Turn an answer for the room into its lasting permission. Only this explicit
@@ -209,10 +212,10 @@ fn keep_capability(s: &mut Studio, room: &str, capability: &str) -> Result<()> {
 }
 
 pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
-    if c.action == "mcp-allowed" {
-        return forget(c);
-    }
     let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
+    if c.action == "mcp-allowed" {
+        return forget(&mut s, c.room, c.body);
+    }
     resolve(&mut s, c.room, c.body)
 }
 

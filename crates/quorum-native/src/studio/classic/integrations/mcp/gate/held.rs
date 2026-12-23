@@ -18,6 +18,8 @@ pub(super) struct Reply {
     extra: Extra,
     why: String,
     dir: RunDir,
+    // What the user had allowed for the room at that moment.
+    permissions: Value,
     // None when the agent itself has to ask again.
     allowed: Option<bool>,
     spent: bool,
@@ -66,11 +68,13 @@ impl RunDir {
 }
 
 impl ToolAccess {
-    /// Use the answer to the same request once.
-    pub(super) fn spend_reply(&mut self, gate: &Gate, ask: &Ask<'_>) -> bool {
+    /// Use the answer to the same request once. It ends with any change of
+    /// the room's permissions, so nothing that was withdrawn lives on in it.
+    pub(super) fn spend_reply(&mut self, gate: &Gate, ask: &Ask<'_>, permissions: &Value) -> bool {
         let found = self.replies.iter_mut().find(|reply| {
             reply.allowed == Some(true)
                 && !reply.spent
+                && reply.permissions == *permissions
                 && reply.room == gate.room
                 && reply.run_id == gate.run_id
                 && reply.index == gate.index
@@ -171,6 +175,7 @@ impl Gate {
         let kind = Kind::ALL
             .into_iter()
             .find(|kind| held["kind"] == kind.name());
+        let permissions = s.tool_access.permissions(room(&s, &self.room)?);
         let replies = &mut s.tool_access.replies;
         replies.retain(|old| old.room != self.room || old.run_id == self.run_id);
         replies.extend(kind.map(|kind| Reply {
@@ -183,6 +188,7 @@ impl Gate {
             extra: Extra::parse(&held["extra"]).unwrap_or_default(),
             why: text("why"),
             dir: RunDir::load(&held["dir"]),
+            permissions,
             allowed,
             spent,
         }));
