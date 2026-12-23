@@ -94,3 +94,48 @@ test('초록은 실행 중과 끝남에만 쓴다: 가리킴·고름·켜짐·�
   const green = rules.filter(({ selector, body }) => chosen.test(selector) && !elsewhere.test(selector) && /var\(--accent/.test(body)).map(rule => rule.selector);
   assert.deepEqual(green, []);
 });
+
+// 색 토큰과 색을 섞은 값까지 풀어 글자와 바탕의 대비를 잽니다. 풀 수 없는 색(그림, 그러데이션)은 건너뜁니다.
+const tokensIn = head => {
+  const from = css.indexOf('\n' + head + ' {');
+  return Object.fromEntries([...css.slice(from, css.indexOf('\n}', from)).matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
+};
+function colorOf(value, tokens) {
+  const named = value.match(/^var\((--[\w-]+)(?:,\s*(.+))?\)$/);
+  if (named) return tokens[named[1]] || named[2] ? colorOf(tokens[named[1]] || named[2], tokens) : null;
+  const mixed = value.match(/^color-mix\(in srgb, (.+?) (\d+)%, (.+)\)$/);
+  if (mixed) {
+    const [a, b] = [colorOf(mixed[1], tokens), colorOf(mixed[3], tokens)], part = Number(mixed[2]) / 100;
+    return a?.[3] === 1 && b?.[3] === 1 ? [0, 1, 2].map(i => a[i] * part + b[i] * (1 - part)).concat(1) : null;
+  }
+  const rgba = value.match(/^rgba?\(([^)]+)\)$/)?.[1].split(/[\s,/]+/).map(Number);
+  if (rgba) return [...rgba.slice(0, 3), rgba[3] ?? 1];
+  const hex = value.match(/^#([\da-f]{3}|[\da-f]{6})$/i)?.[1].replace(/^(.)(.)(.)$/, '$1$1$2$2$3$3');
+  return hex ? [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)).concat(1) : null;
+}
+function contrast(front, back) {
+  const [high, low] = [front, back].map(color => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const v = color[i] / 255;
+    return sum + weight * (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0)).sort((a, b) => b - a);
+  return (high + 0.05) / (low + 0.05);
+}
+
+test('색을 정한 글자는 밝은 화면과 어두운 화면 모두에서 바탕과 4.5:1 이상으로 구분된다', () => {
+  const root = tokensIn(':root'), themes = { 밝음: root, 어두움: { ...root, ...tokensIn(':root[data-theme="dark"]') } };
+  // 실행 이야기(run story) 쪽 규칙과 글자가 없는 체크 상자는 여기서 재지 않습니다.
+  const elsewhere = /run-health|inline-plan|input\[type="checkbox"\]/;
+  const valueOf = (body, name) => body.match(new RegExp('(?:^|[;\\s])' + name + ':\\s*([^;]+)'))?.[1].trim();
+  let measured = 0;
+  const weak = Object.entries(themes).flatMap(([theme, tokens]) => rules.flatMap(({ selector, body }) => {
+    const front = valueOf(body, 'color'), back = valueOf(body, 'background(?:-color)?');
+    if (!front || !back || elsewhere.test(selector)) return [];
+    const text = colorOf(front, tokens), wash = colorOf(back, tokens), paper = colorOf('var(--paper)', tokens);
+    if (text?.[3] !== 1 || !wash) return [];
+    measured += 1;
+    const seen = contrast(text, [0, 1, 2].map(i => wash[i] * wash[3] + paper[i] * (1 - wash[3])));
+    return seen < 4.5 ? [`${theme} ${selector} ${seen.toFixed(2)}`] : [];
+  }));
+  assert.ok(measured > 200, '규칙을 읽었는지 확인한다: ' + measured);
+  assert.deepEqual(weak, []);
+});
