@@ -6,6 +6,7 @@ mod claude_scope;
 mod codex;
 mod codex_scope;
 mod failure;
+mod rows;
 mod sandbox;
 mod usage;
 use crate::{
@@ -23,7 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
     sync::watch,
     time::timeout,
@@ -221,7 +222,6 @@ pub struct Answer {
 struct Link {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
-    remaining: u64,
     acp: bool,
     anti: anti_edit::Turn,
     claude_start: bool,
@@ -402,22 +402,7 @@ impl Link {
             .map_err(|_| "DISCONNECTED")
     }
     async fn read_message(&mut self) -> Result<Value> {
-        loop {
-            let mut line = Vec::new();
-            let n = (&mut self.stdout)
-                .take(self.remaining + 1)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|_| "DISCONNECTED")?;
-            if n == 0 {
-                return Err("DISCONNECTED");
-            }
-            self.remaining = self.remaining.checked_sub(n as u64).ok_or("OUTPUT_LIMIT")?;
-            if line.iter().all(u8::is_ascii_whitespace) {
-                continue;
-            }
-            return serde_json::from_slice(&line).map_err(|_| "INVALID_RESPONSE");
-        }
+        rows::next(&mut self.stdout).await
     }
     async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
         loop {
@@ -1578,7 +1563,6 @@ async fn execute_once(
     let mut link = Link {
         stdin: Some(stdin),
         stdout: BufReader::new(stdout),
-        remaining: 16 * 1024 * 1024,
         acp: agent == "anti",
         anti: Default::default(),
         claude_start: agent == "claude" && options.resume.is_some(),
@@ -1805,7 +1789,6 @@ mod transport_tests {
         let mut link = Link {
             stdin: child.stdin.take(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
-            remaining: 1 << 20,
             acp: agent == "anti",
             anti: Default::default(),
             claude_start: agent == "claude" && options.resume.is_some(),
