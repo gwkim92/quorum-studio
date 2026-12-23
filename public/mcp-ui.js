@@ -29,12 +29,23 @@ function formatPairsText(map) {
 }
 
 // 저장하기 전에 고칠 칸과 이유를 알려 줍니다. 서버도 같은 규칙으로 다시 확인합니다.
-export function serverProblem({ name, transport, command, url }, native) {
+export function serverProblem(server, native, stored) {
+  const { name, transport, command, url } = server;
   if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/u.test(name)) return ['mcp-name', '이름은 영문자로 시작하고 영문자, 숫자, -, _만 쓸 수 있습니다.'];
-  if (transport !== 'stdio') return /^https?:\/\/./iu.test(url) ? null : ['mcp-url', 'http:// 또는 https://로 시작하는 주소를 입력하세요.'];
-  if (command.startsWith('/')) return null;
+  if (transport !== 'stdio') return /^https?:\/\/./iu.test(url) ? hiddenProblem(server, native, stored) : ['mcp-url', 'http:// 또는 https://로 시작하는 주소를 입력하세요.'];
+  if (command.startsWith('/')) return hiddenProblem(server, native, stored);
   if (native) return ['mcp-command', '실행 파일의 절대 경로를 입력하세요. 예: /opt/homebrew/bin/npx. 경로는 터미널에서 ‘which npx’로 찾을 수 있습니다. 옵션은 인자 칸에 적으세요.'];
   return command && !/\s/u.test(command) ? null : ['mcp-command', '실행할 명령만 입력하고 옵션은 인자 칸에 적으세요. 예: npx'];
+}
+
+// 저장해 둔 비밀 값은 ••••••••로만 보입니다. 설치된 앱의 서버는 그 값을 저장할 때의 명령이나 주소에만 쓰므로, 바꾼 곳에는 값을 다시 받습니다.
+const hiddenValue = '••••••••';
+function hiddenProblem(server, native, stored) {
+  const local = server.transport === 'stdio';
+  const kept = Object.entries((local ? server.env : server.headers) || {}).filter(([, value]) => value === hiddenValue).map(([key]) => key);
+  const target = item => JSON.stringify([item.transport, local ? [item.command, item.args || []] : item.url]);
+  if (!native || !kept.length || (stored && !stored.changed && target(server) === target(stored))) return null;
+  return [local ? 'mcp-env' : 'mcp-headers', `저장해 둔 비밀 값은 저장할 때의 ${local ? '명령과 인자' : '주소'}에만 쓸 수 있습니다. ${kept.join(', ')} 값을 다시 입력하세요.`];
 }
 
 // 설치된 앱의 서버는 받지 않은 까닭을 코드로만 보냅니다.
@@ -73,6 +84,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
     $(id).scrollIntoView({ block: 'nearest' });
   }
   function showError(error) {
+    statusText($('mcp-status'), '');
     announce('mcp-error', refusals[error.code] || refusals[error.message] || error.message);
   }
   function describe(server) {
@@ -578,6 +590,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
   async function submitForm(event) {
     event.preventDefault();
     if (busy) return;
+    statusText($('mcp-status'), '');
     const name = ($('mcp-name')?.value || '').trim();
     const transport = $('mcp-transport')?.value || 'stdio';
     const existing = servers.find(item => item.name === name);
@@ -600,7 +613,7 @@ export function createMcpController({ connectionLabel, $, node, button, openModa
       if (Object.keys(headers).length) payload.headers = headers;
     }
 
-    const problem = serverProblem(payload, native);
+    const problem = serverProblem(payload, native, servers.find(item => editingKey && item.key === editingKey));
     if (problem) return showProblem(...problem);
     if (native) {
       if (!window.confirm('다음 MCP를 저장할까요? 신뢰하는 서버만 등록하세요.\n\n' + describe(payload))) return;

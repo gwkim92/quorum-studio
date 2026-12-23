@@ -28,6 +28,24 @@ test('PATH에서 찾는 서버에서는 npx만 적어도 되고, 옵션까지 �
   assert.equal(problem({ command: '' }, false)[0], 'mcp-command');
 });
 
+test('명령이나 주소를 바꾸면 저장해 둔 비밀 값을 보내지 않고, 다시 입력할 이름을 알려 준다', () => {
+  const hidden = '••••••••';
+  const stored = { ...server, key: 'k1', args: ['-y', '@upstash/context7-mcp'], env: { TOKEN: hidden, REGION: 'kr' } };
+  const edited = (change, native = true, before = stored) => serverProblem({ ...before, ...change }, native, before);
+  assert.equal(edited({ env: { TOKEN: hidden, REGION: 'us' } }), null, '명령이 그대로면 저장해 둔 값을 계속 쓴다');
+  for (const change of [{ args: ['-y', 'other'] }, { command: '/usr/local/bin/npx' }]) {
+    assert.equal(edited(change)[0], 'mcp-env');
+    assert.match(edited(change)[1], /TOKEN 값을 다시 입력하세요/u);
+    assert.doesNotMatch(edited(change)[1], /REGION|•/u);
+  }
+  assert.equal(edited({ args: [], env: { TOKEN: 'new' } }), null, '다시 입력하면 저장한다');
+  assert.equal(edited({}, true, { ...stored, changed: true })[0], 'mcp-env', '실행 파일이 바뀐 뒤에도 다시 입력해야 한다');
+  const remote = { name: 'docs', key: 'k2', transport: 'http', url: 'https://a.example/mcp', headers: { Authorization: hidden } };
+  assert.equal(edited({ url: 'https://b.example/mcp' }, true, remote)[0], 'mcp-headers');
+  assert.equal(edited({}, true, remote), null);
+  assert.equal(edited({ args: [] }, false), null, '저장해 둔 값을 새 명령에도 쓰는 서버에서는 막지 않는다');
+});
+
 function form(t, answer = () => ({ servers: [] })) {
   const doc = fakeDocument(), asked = [], calls = [];
   globalThis.document = doc;
@@ -67,6 +85,22 @@ test('저장할 수 없는 값이면 확인 창을 띄우지 않고 그 칸에 �
   await page.save({ 'mcp-command': '/opt/homebrew/bin/npx' });
   assert.equal(page.asked.length, 1);
   assert.equal(page.calls[0][1].command, '/opt/homebrew/bin/npx');
+});
+
+test('저장하지 못한 수정은 앞에서 한 일의 결과를 지우고, 무엇을 다시 입력할지 그 칸에 적는다', async t => {
+  const saved = { name: 'context7', key: 'k1', transport: 'stdio', command: '/opt/homebrew/bin/npx', args: ['-y', 'context7'], env: { TOKEN: '••••••••' }, enabled: true };
+  const page = form(t, () => ({ servers: [saved] }));
+  await page.mcp.refreshMcp();
+  page.$('mcp-server-list').querySelectorAll('button').find(item => item.textContent === '수정').click();
+  page.$('mcp-status').textContent = '‘docs’ MCP를 추가했습니다.';
+  page.calls.length = 0;
+  await page.save({ 'mcp-command': saved.command, 'mcp-args': '-y context7 --verbose', 'mcp-env': 'TOKEN=••••••••' });
+  assert.match(page.$('mcp-env').validationMessage, /TOKEN 값을 다시 입력하세요/u);
+  assert.equal(page.$('mcp-status').textContent, '');
+  assert.deepEqual([page.asked, page.calls], [[], []]);
+  await page.save({ 'mcp-command': saved.command, 'mcp-args': '-y context7 --verbose', 'mcp-env': 'TOKEN=새 값' });
+  assert.deepEqual(page.calls[0][1].env, { TOKEN: '새 값' });
+  assert.equal(page.calls[0][1].key, 'k1');
 });
 
 test('서버가 코드만 보내며 거절해도 무엇을 확인할지 말로 보인다', async t => {
