@@ -1,14 +1,16 @@
 //! Node's built-in TAP omits the file of a passing or skipped test. Observe
 //! source locations from the same invocation, without changing its selection.
 use super::{Outcome, Report, TEST_REPORT_BYTES, Value, json};
+use quorum_process::child;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use tokio::{
     process::Command,
+    sync::watch,
     time::{Duration, Instant, timeout_at},
 };
 
@@ -16,6 +18,16 @@ use tokio::{
 const ANSWER: Duration = Duration::from_secs(5);
 
 pub(crate) struct NodeCoverage(PathBuf);
+
+/// The place and the limits of one test run.
+pub(crate) struct Run<'a> {
+    pub(crate) checkout: &'a Path,
+    /// The private folder that the host made for this run.
+    pub(crate) home: &'a Path,
+    /// Neither a network nor write access outside of that folder.
+    pub(crate) offline: bool,
+    pub(crate) deadline: Instant,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,28 +48,26 @@ impl NodeCoverage {
     /// Adds the reporter to a command before it starts, or nothing if these
     /// tests have to run as they are.
     pub(crate) async fn prepare(
+        run: &Run<'_>,
         cmd: &mut Command,
-        home: &Path,
-        checkout: &Path,
         command: &str,
-        deadline: Instant,
+        stop: &mut watch::Receiver<bool>,
     ) -> crate::Result<Option<Self>> {
         if !super::super::review_test(command)
             || super::requests_inventory(command)
-            || !super::script::takes_reporter(checkout, command)
+            || !super::script::takes_reporter(run.checkout, command)
         {
             return Ok(None);
         }
         let Ok(node) = crate::tools::locate("node") else {
             return Ok(None);
         };
-        let option = Self::install(home, checkout)?;
-        let deadline = deadline.min(Instant::now() + ANSWER);
-        if !accepts(&node, cmd, checkout, &option, deadline).await {
+        let option = Self::install(run.home, run.checkout)?;
+        if !run.accepts(&node, cmd, &option, stop).await? {
             return Ok(None);
         }
         cmd.env("NODE_OPTIONS", option);
-        Ok(Some(Self(home.join("node-events.json"))))
+        Ok(Some(Self(run.home.join("node-events.json"))))
     }
 
     fn install(home: &Path, checkout: &Path) -> crate::Result<String> {
@@ -125,29 +135,59 @@ fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
-// Node checks its options even for this question, and an old one refuses this
-// option. The version can depend on the folder, so ask in the same place.
-async fn accepts(
-    node: &Path,
-    cmd: &Command,
-    checkout: &Path,
-    option: &str,
-    deadline: Instant,
-) -> bool {
-    let environment = cmd.as_std().get_envs();
-    let mut question = Command::new(node);
-    question
-        .env_clear()
-        .envs(environment.filter_map(|(name, value)| Some((name, value?))))
-        .env("NODE_OPTIONS", option)
-        .arg("--version")
-        .current_dir(checkout)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let answer = timeout_at(deadline, question.status()).await;
-    answer.is_ok_and(|status| status.is_ok_and(|status| status.success()))
+impl Run<'_> {
+    /// Whether this version of Node knows the option of the host. It checks its
+    /// options even for this question. That starts a program, so everything
+    /// that limits the test limits the question as well.
+    async fn accepts(
+        &self,
+        node: &Path,
+        cmd: &Command,
+        option: &str,
+        stop: &mut watch::Receiver<bool>,
+    ) -> crate::Result<bool> {
+        let program = node.canonicalize().ok();
+        let Some(program) = program.filter(|path| !path.starts_with(self.checkout)) else {
+            return Ok(false);
+        };
+        // Behind a version manager the answer depends on the folder.
+        let folder = if is_node(&program) {
+            self.home
+        } else {
+            self.checkout
+        };
+        let mut question = if self.offline {
+            super::super::baseline_command(node, folder, self.home)?
+        } else {
+            Command::new(node)
+        };
+        let environment = cmd.as_std().get_envs();
+        question
+            .env_clear()
+            .envs(environment.filter_map(|(name, value)| Some((name, value?))))
+            .env("NODE_OPTIONS", option);
+        // Nobody reads the answer, so its size is limited by the pipe.
+        let Ok(mut child) = child::spawn_command(question, &["--version".into()], folder) else {
+            return Ok(false);
+        };
+        let deadline = self.deadline.min(Instant::now() + ANSWER);
+        let answer = tokio::select! {
+            biased;
+            _ = stop.changed() => Err("STOPPED"),
+            status = timeout_at(deadline, child.guard.leader()) => {
+                Ok(matches!(status, Ok(Ok(status)) if status.success()))
+            }
+        };
+        child.guard.stop().await.map_err(|_| "CLEANUP")?;
+        answer
+    }
+}
+
+// Not the program or the script of a version manager with another name.
+fn is_node(program: &Path) -> bool {
+    let mut start = [0; 2];
+    let read = std::fs::File::open(program).and_then(|mut file| file.read_exact(&mut start));
+    program.file_name().is_some_and(|name| name == "node") && read.is_ok() && &start != b"#!"
 }
 
 fn safe_hint(path: &str) -> bool {
@@ -247,9 +287,24 @@ mod tests {
         })
     }
 
+    /// The home of this run is its checkout as well.
+    fn run(folder: &Path, seconds: u64) -> Run<'_> {
+        Run {
+            checkout: folder,
+            home: folder,
+            offline: false,
+            deadline: Instant::now() + Duration::from_secs(seconds),
+        }
+    }
+
+    fn script(path: &Path, text: &str) {
+        fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     async fn prepare(cmd: &mut Command, home: &Path, command: &str) -> crate::Result<bool> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let prepared = NodeCoverage::prepare(cmd, home, home, command, deadline).await?;
+        let (_sender, mut stop) = watch::channel(false);
+        let prepared = NodeCoverage::prepare(&run(home, 5), cmd, command, &mut stop).await?;
         let option = cmd
             .as_std()
             .get_envs()
@@ -286,29 +341,139 @@ mod tests {
         assert_eq!(prepare(&mut cmd, &home, "node --test").await, Ok(true));
     }
 
-    #[tokio::test]
-    async fn an_old_or_silent_node_runs_the_tests_as_they_are() {
+    /// A folder for a checkout and one for a program outside of it.
+    fn two_folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let folder = tmp.path().canonicalize().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for name in ["checkout", "bin"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        let (checkout, node) = (root.join("checkout"), root.join("bin/node"));
+        (tmp, checkout, node)
+    }
+
+    fn clean() -> Command {
         let mut cmd = Command::new("node");
         cmd.env_clear().env("PATH", "/usr/bin:/bin");
-        let node = folder.join("node");
-        for (script, seconds, expected) in [
+        cmd
+    }
+
+    #[tokio::test]
+    async fn an_old_or_silent_node_runs_the_tests_as_they_are() {
+        let (_tmp, checkout, node) = two_folders();
+        let (_sender, mut stop) = watch::channel(false);
+        for (text, seconds, expected) in [
             ("[ -z \"$NODE_OPTIONS\" ] || exit 9", 30, false),
             ("exec sleep 60", 1, false),
+            // More than anybody reads.
+            ("exec yes", 1, false),
             (
                 "[ \"$1\" = --version ] && [ \"$PATH\" = /usr/bin:/bin ]",
                 30,
                 true,
             ),
         ] {
-            fs::write(&node, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+            script(&node, text);
             let started = Instant::now();
-            let deadline = started + Duration::from_secs(seconds);
-            let answer = accepts(&node, &cmd, &folder, "--test-reporter=x", deadline).await;
-            assert_eq!(answer, expected, "{script}");
+            let answer = run(&checkout, seconds)
+                .accepts(&node, &clean(), "--test-reporter=x", &mut stop)
+                .await;
+            assert_eq!(answer, Ok(expected), "{text}");
             assert!(started.elapsed() < Duration::from_secs(30));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_of_the_checkout_is_never_started() {
+        let (_tmp, checkout, node) = two_folders();
+        let (_sender, mut stop) = watch::channel(false);
+        let own = checkout.join("node");
+        let mark = checkout.join("started");
+        script(&own, &format!("touch '{}'", mark.display()));
+        symlink(&own, &node).unwrap();
+        for node in [&own, &node] {
+            let answer = run(&checkout, 5)
+                .accepts(node, &clean(), "--test-reporter=x", &mut stop)
+                .await;
+            assert_eq!(answer, Ok(false));
+            assert!(!mark.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_question_of_an_offline_run_changes_nothing_and_reaches_nobody() {
+        if super::super::super::offline_runner().is_none() {
+            return;
+        }
+        let (tmp, checkout, node) = two_folders();
+        let home = tmp.path().canonicalize().unwrap().join("home");
+        fs::create_dir(&home).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        script(
+            &node,
+            &format!(
+                "touch '{0}/private'; touch '{1}/changed'; /usr/bin/nc -z -w 1 127.0.0.1 {port}; exit 0",
+                home.display(),
+                checkout.display()
+            ),
+        );
+        let (_sender, mut stop) = watch::channel(false);
+        for offline in [true, false] {
+            let run = Run {
+                checkout: &checkout,
+                home: &home,
+                offline,
+                deadline: Instant::now() + Duration::from_secs(20),
+            };
+            let answer = run
+                .accepts(&node, &clean(), "--test-reporter=x", &mut stop)
+                .await;
+            assert_eq!(answer, Ok(true));
+            assert!(home.join("private").exists());
+            assert_eq!(checkout.join("changed").exists(), !offline);
+            assert_eq!(listener.accept().is_ok(), !offline);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_without_an_answer_ends_with_everything_it_started() {
+        use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+        let (_tmp, checkout, node) = two_folders();
+        let pids = checkout.join("pids");
+        script(
+            &node,
+            &format!("sleep 60 &\necho $$ $! > '{}'\nwait", pids.display()),
+        );
+        for stopped in [false, true] {
+            let (sender, mut stop) = watch::channel(false);
+            let (run, cmd) = (run(&checkout, 60), clean());
+            let press = async {
+                while stopped && !pids.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                sender.send_replace(stopped);
+            };
+            let mut ask = async || {
+                run.accepts(&node, &cmd, "--test-reporter=x", &mut stop)
+                    .await
+            };
+            if stopped {
+                assert_eq!(tokio::join!(ask(), press).0, Err("STOPPED"));
+            } else {
+                // A busy machine can need more time to start it at all.
+                while !pids.exists() {
+                    assert_eq!(ask().await, Ok(false));
+                }
+            }
+            let text = fs::read_to_string(&pids).unwrap();
+            fs::remove_file(&pids).unwrap();
+            assert_eq!(text.split_whitespace().count(), 2);
+            for pid in text.split_whitespace() {
+                let gone = kill(Pid::from_raw(pid.parse().unwrap()), None);
+                assert_eq!(gone, Err(Errno::ESRCH), "{pid}");
+            }
         }
     }
 

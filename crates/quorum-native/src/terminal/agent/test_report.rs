@@ -6,7 +6,7 @@ mod script;
 mod summary;
 mod tap;
 
-pub(super) use node::NodeCoverage;
+pub(super) use node::{NodeCoverage, Run};
 
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};

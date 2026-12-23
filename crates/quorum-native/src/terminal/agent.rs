@@ -828,8 +828,13 @@ async fn run_read_only_verify(
     let coverage = if test.is_some_and(|t| t.cases) {
         // Go only names its tests when it is asked to.
         cmd.env("GOFLAGS", "-v");
-        test_report::NodeCoverage::prepare(&mut cmd, home.path(), project, command, deadline)
-            .await?
+        let run = test_report::Run {
+            checkout: project,
+            home: home.path(),
+            offline: baseline,
+            deadline,
+        };
+        test_report::NodeCoverage::prepare(&run, &mut cmd, command, &mut stop).await?
     } else {
         None
     };

@@ -4,11 +4,15 @@
 //! others run as they are, and no test runs a second time to find out.
 use super::super::shell;
 use super::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 const MANIFEST: u64 = 512 * 1024;
-// Scripts that start each other in a circle end here.
-const DEPTH: usize = 6;
+// A script can name many others and pass on more to each of them. All of this
+// is read before the test starts, so there is an end to it.
+const STEPS: usize = 256;
+const LINE: usize = 4 * 1024;
+const TEXT: usize = 64 * 1024;
 // Tools that build, check or clean up. None of them starts a test.
 const BUILDERS: [&str; 13] = [
     "biome", "cp", "echo", "esbuild", "eslint", "mkdir", "prettier", "rimraf", "rm", "swc", "tsc",
@@ -63,51 +67,78 @@ pub(super) fn takes_reporter(root: &Path, command: &str) -> bool {
             .symlink_metadata()
             .is_ok()
     });
-    !own_node && Scripts::of(root).tests(command, DEPTH) == Some(true)
+    !own_node && Scripts::of(root).tests(command) == Some(true)
 }
 
-struct Scripts(Value);
+struct Scripts {
+    lines: Value,
+    /// What was read before. A script that is still being read starts itself,
+    /// and nobody knows how that ends.
+    known: HashMap<String, Option<bool>>,
+    steps: usize,
+    text: usize,
+}
 
 impl Scripts {
     fn of(root: &Path) -> Self {
         let text = crate::undo::read_text(root, "package.json", MANIFEST).unwrap_or_default();
         let mut package: Value = serde_json::from_str(&text).unwrap_or_default();
-        Self(package["scripts"].take())
+        Self {
+            lines: package["scripts"].take(),
+            known: HashMap::new(),
+            steps: STEPS,
+            text: TEXT,
+        }
     }
 
-    /// Whether this line runs Node tests, or nothing if a step is unknown.
-    fn tests(&self, line: &str, depth: usize) -> Option<bool> {
+    /// Whether this line runs Node tests, or nothing if a step is unknown or
+    /// there is too much to read.
+    fn tests(&mut self, line: &str) -> Option<bool> {
+        self.text = self.text.checked_sub(line.len())?;
+        (line.len() <= LINE).then_some(())?;
         let mut found = false;
         for words in shell::commands(line)? {
+            self.steps = self.steps.checked_sub(1)?;
             let words: Vec<_> = words.iter().map(String::as_str).collect();
-            found |= self.step(&words, depth)?;
+            found |= self.step(&words)?;
         }
         Some(found)
     }
 
-    fn step(&self, words: &[&str], depth: usize) -> Option<bool> {
-        match words {
-            ["cross-env", rest @ ..] => self.step(rest, depth),
-            [first, rest @ ..] if is_variable(first) => self.step(rest, depth),
+    fn step(&mut self, words: &[&str]) -> Option<bool> {
+        let start = words
+            .iter()
+            .position(|word| *word != "cross-env" && !is_variable(word));
+        match &words[start.unwrap_or(words.len())..] {
             ["node", "--check", ..] => Some(false),
             ["node", args @ ..] => runs_tests(args).then_some(true),
-            ["npm" | "pnpm" | "yarn", "run", name, args @ ..] => self.script(name, args, depth),
-            ["npm" | "pnpm" | "yarn", "test", args @ ..] => self.script("test", args, depth),
+            ["npm" | "pnpm" | "yarn", "run", name, args @ ..] => self.script(name, args),
+            ["npm" | "pnpm" | "yarn", "test", args @ ..] => self.script("test", args),
             ["npx", tool, ..] | [tool, ..] => BUILDERS.contains(tool).then_some(false),
             [] => Some(false),
         }
     }
 
-    fn script(&self, name: &str, args: &[&str], depth: usize) -> Option<bool> {
-        let depth = depth.checked_sub(1)?;
-        let line = [&[self.0[name].as_str()?], args].concat().join(" ");
-        let mut found = self.tests(&line, depth)?;
-        for hook in [format!("pre{name}"), format!("post{name}")] {
-            if let Some(line) = self.0[hook].as_str() {
-                found |= self.tests(line, depth)?;
-            }
+    fn script(&mut self, name: &str, args: &[&str]) -> Option<bool> {
+        let call = [&[name], args].concat().join(" ");
+        if let Some(known) = self.known.get(&call) {
+            return *known;
         }
+        self.known.insert(call.clone(), None);
+        let mut found = false;
+        for (line, args) in [
+            (self.line(name)?, args),
+            (self.line(&format!("pre{name}")).unwrap_or_default(), &[]),
+            (self.line(&format!("post{name}")).unwrap_or_default(), &[]),
+        ] {
+            found |= self.tests(&[&[line.as_str()], args].concat().join(" "))?;
+        }
+        self.known.insert(call, Some(found));
         Some(found)
+    }
+
+    fn line(&self, name: &str) -> Option<String> {
+        self.lines[name].as_str().map(str::to_owned)
     }
 }
 
@@ -191,6 +222,10 @@ mod tests {
             let scripts = json!({"test":script,"unit":"tsc && node --test --test-reporter=tap"});
             assert!(!takes(scripts, "npm test"), "{script}");
         }
+        // Two scripts share a third one, and that is no circle.
+        let shared = json!({"test":"npm run a && npm run b","a":"npm run build && node --test a",
+            "b":"npm run build && node --test b","build":"tsc"});
+        assert!(takes(shared, "npm test"));
         let hooked =
             json!({"test":"node --test","posttest":"node --test --test-reporter=spec e2e"});
         assert!(!takes(hooked, "npm test"));
@@ -205,5 +240,35 @@ mod tests {
         fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
         fs::write(root.join("node_modules/.bin/node"), "").unwrap();
         assert!(!takes(plain, "npm test"));
+    }
+    #[test]
+    fn there_is_an_end_to_reading_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        // Every script starts all of the next ones, each with other arguments.
+        let mut wide = json!({"test":"npm run s0"});
+        for level in 0..20 {
+            let calls = (0..9).map(|n| format!("npm run s{} -- x{level}{n}", level + 1));
+            wide[format!("s{level}")] = json!(calls.collect::<Vec<_>>().join(" && "));
+        }
+        wide["s20"] = json!("node --test");
+        let long = "a".repeat(1500);
+        let many = vec!["node --test"; 300].join(" && ");
+        for scripts in [
+            wide,
+            json!({"test":"npm run test"}),
+            json!({"test":"npm run a","a":"npm run b","b":"npm run a"}),
+            json!({"test":format!("npm run test -- {long}")}),
+            json!({"test":"npm run grow -- a","grow":"npm run grow -- a"}),
+            json!({"test":format!("node --test {}", long.repeat(4))}),
+            json!({"test":many}),
+        ] {
+            let package = json!({"scripts":scripts}).to_string();
+            fs::write(root.join("package.json"), package).unwrap();
+            let started = std::time::Instant::now();
+            assert!(!takes_reporter(&root, "npm test"), "{scripts}");
+            let spent = started.elapsed();
+            assert!(spent < std::time::Duration::from_millis(50), "{spent:?}");
+        }
     }
 }
