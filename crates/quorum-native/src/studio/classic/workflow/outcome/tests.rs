@@ -393,6 +393,31 @@ fn files_and_commits_come_from_the_host() {
 }
 
 #[test]
+fn no_key_of_a_service_is_shown() {
+    let long = "a1B2".repeat(12);
+    for key in [
+        "ghp_", "sk-", "eyJ", "xoxb-", "xapp-", "AIza", "glpat-", "npm_",
+    ] {
+        let found = format!("src/a.txt 1행에 {key}{long} 값이 있습니다.");
+        let room = json!({"id":"r","messages":[{"runId":"run","nativeBatch":"batch","nativeStep":"review",
+                "nativeFindings":[{"id":"r1","evidence":found}],
+                "nativeChecks":[{"id":"r1","status":"failed","evidence":found,"recheckCommand":found}]}],
+            "nativeRun":{"id":"run","batch":"batch","status":"failed","error":"REVIEW_BLOCKED","write":true,
+                "steps":[{"stepId":"edit","role":"work","write":true,"status":"done"},
+                    {"stepId":"review","role":"review","status":"failed","error":"REVIEW_BLOCKED",
+                     "blockedDetail":found}]}});
+        let result = outcome(&room)["outcome"].take();
+        assert!(!rows(&result["open"]).is_empty(), "{result}");
+        assert!(!result.to_string().contains(key), "{result}");
+    }
+    // Words that only begin like one are shown.
+    assert_eq!(
+        line("sk-1 npm_test AIza", 40).unwrap(),
+        "sk-1 npm_test AIza"
+    );
+}
+
+#[test]
 fn numbers_cover_all_files_or_are_missing() {
     let mut room = json!({"id":"r","messages":[],"nativeRun":{"id":"run","batch":"batch","status":"done",
         "write":true,"steps":[{"role":"work","write":true,"status":"done"}],

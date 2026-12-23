@@ -34,6 +34,33 @@ impl Verdict {
     }
 }
 
+// How the keys of more services begin, and how long they are at least.
+const KEYS: [(&str, usize); 12] = [
+    // The header of a signed token, which is JSON in Base64.
+    ("eyJ", 20),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("xoxa-", 20),
+    ("xapp-", 20),
+    ("AIza", 35),
+    ("ASIA", 20),
+    ("glpat-", 20),
+    ("npm_", 36),
+    ("hf_", 30),
+    ("sk_live_", 20),
+    ("rk_live_", 20),
+];
+
+/// What could hold a key or a password is neither shown nor passed on.
+pub(super) fn sensitive(text: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let key = |word: &str| {
+        let mut kinds = KEYS.iter();
+        kinds.any(|(start, length)| word.starts_with(start) && word.len() >= *length)
+    };
+    rooms::contains_credential(text) || text.split(|c| !part(c)).any(key)
+}
+
 /// Text written by an agent or a tool is data. Show one bounded line of it,
 /// and none at all if it could hold a credential.
 pub(super) fn line(text: &str, max: usize) -> Option<String> {
@@ -42,7 +69,7 @@ pub(super) fn line(text: &str, max: usize) -> Option<String> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let flat = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.is_empty() || rooms::contains_credential(&flat) {
+    if flat.is_empty() || sensitive(&flat) {
         return None;
     }
     if flat.chars().count() <= max {
