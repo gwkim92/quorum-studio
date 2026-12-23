@@ -6,6 +6,7 @@ mod claude_scope;
 mod codex;
 mod codex_scope;
 mod failure;
+mod helpers;
 mod rows;
 mod sandbox;
 mod usage;

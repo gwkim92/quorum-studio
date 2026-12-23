@@ -12,46 +12,11 @@ fn persisted(thread: &Value) -> bool {
                 .is_some_and(|p| !p.trim().is_empty()))
 }
 
-/// The threads that Codex has started for sub-agents, as this row tells, and
-/// the thread that they work for.
-fn started_helpers(row: &Value) -> (&Value, Vec<&Value>) {
-    let params = &row["params"];
-    if row["method"] == "thread/started" {
-        let thread = &params["thread"];
-        return (&thread["parentThreadId"], vec![&thread["id"]]);
-    }
-    let item = &params["item"];
-    let named = match item["type"].as_str() {
-        Some("collabAgentToolCall") => &item["receiverThreadIds"],
-        Some("subAgentActivity") => return (&params["threadId"], vec![&item["agentThreadId"]]),
-        _ => &Value::Null,
-    };
-    let named = named.as_array().into_iter().flatten().collect();
-    (&params["threadId"], named)
-}
-
 fn quorum_origin(thread: &Value, id: &str) -> bool {
     thread["id"] == id && thread["originator"] == "quorum" && thread["ephemeral"] != true
 }
 
 impl Link {
-    /// Whether a request comes from this turn or from one of its sub-agents.
-    pub(super) fn is_own_thread(&self, id: &Value) -> bool {
-        let id = id.as_str();
-        id.is_some()
-            && (self.session.as_deref() == id || self.helpers.iter().any(|own| Some(&**own) == id))
-    }
-
-    pub(super) fn note_helpers(&mut self, row: &Value) {
-        let (parent, named) = started_helpers(row);
-        if self.acp || named.is_empty() || !self.is_own_thread(parent) {
-            return;
-        }
-        let new = named.into_iter().filter(|id| !self.is_own_thread(id));
-        let new: Vec<String> = new.filter_map(Value::as_str).map(str::to_owned).collect();
-        self.helpers.extend(new);
-    }
-
     // Before host ownership was recorded, Codex itself recorded which
     // client created each thread. Never inspect or restore a manual import.
     async fn verify_archive_owner(&mut self, id: &str) -> Result<()> {
