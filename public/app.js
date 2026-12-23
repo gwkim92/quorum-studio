@@ -872,6 +872,15 @@ const updateRoomSummary = summary => {
   sidebarUi?.updateRoomSummary(summary);
   if (room && summary.id === room.id) renderRoomState();
 };
+// 설정을 저장한 세션의 줄을 고칩니다. 상태와 시각처럼 설정이 바꾸지 않는 것은 그대로 둡니다.
+function relistRoom({ id, name, workspace, coordinator = 'codex', ghAccount = '' }) {
+  updateRoomSummary({ ...byId(rooms, id), id, name, workspace, coordinator, ghAccount, projectName: customProjectName(workspace) });
+}
+// 이름을 바꾼 프로젝트의 이름입니다. 바꾸지 않았으면 빈 글자이고 폴더 이름으로 보입니다.
+function customProjectName(workspace) {
+  const project = workspace && collectProjects().find(item => item.workspace === workspace);
+  return project?.hasCustomName ? project.name : '';
+}
 
 // 620px 이하의 사용자 말풍선은 ⋯ 버튼을 쉬는 상태에서 숨기고, 말풍선을 누르거나 키보드 초점이 가면 보입니다(5차 A).
 // 누른 말풍선에 is-revealed를 붙이고, 그 메시지 밖을 누르면 뗍니다. 버튼은 늘 탭 순서·화면 읽기 프로그램에 남습니다.
@@ -5239,7 +5248,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
     }
     if (stagedCitations.length) citationsUi?.clearCitations(roomId);
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
-    if (room.id === roomId) {
+    if (room?.id === roomId) {
       if (composerTaskId === (sourceTask || '') && $('draft').value.trim() === content) $('draft').value = '';
       if ($('task-dialog').open && sessionTaskId === taskId && $('task-draft').value.trim() === content) $('task-draft').value = '';
       if (splitTaskId === taskId && $('split-task-draft').value.trim() === content) $('split-task-draft').value = '';
@@ -5254,10 +5263,10 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
           acceptedRun = undefined;
         }
       }
-      render(room.id === roomId);
+      render(room?.id === roomId);
     }
   } catch (error) {
-    if (room.id === roomId) {
+    if (room?.id === roomId) {
       if (inRoom && composerTaskId === (sourceTask || '') && textarea.value.trim() === content) {
         if (error.continuation) askContinuation(error, content);
         else composerError = outgoingAttachments ? attachmentErrorMessage(error) : error.message;
@@ -5923,15 +5932,7 @@ const roomTitleEdit = attachInlineTitleEdit({
   onSave: async nextName => {
     const res = await saveRoomSettings({ name: nextName });
     if (res?.ok && res.room) {
-      updateRoomSummary({
-        id: res.room.id,
-        name: res.room.name,
-        workspace: res.room.workspace,
-        demo: false,
-        coordinator: res.room.coordinator || 'codex',
-        status: res.room.run?.status,
-        pendingPlan: res.room.plan?.status === 'pending',
-      });
+      relistRoom(res.room);
       showAppToast({ kind: 'done', title: '세션 이름을 바꿨습니다', body: res.room.name });
     }
   },
@@ -6566,13 +6567,9 @@ async function saveSettingsForm(payload, submit) {
   try {
     await resolveSessionFolder(payload);
     const updated = await api(route(id) + '/settings', payload);
-    if (room.id === id) {
+    if (room?.id === id) {
       room = updated;
-      updateRoomSummary({
-        id, name: room.name, workspace: room.workspace, demo: false,
-        coordinator: room.coordinator || 'codex',
-        status: room.run?.status, pendingPlan: room.plan?.status === 'pending',
-      });
+      relistRoom(updated);
       showAttachConfirm(false);
       $('settings-dialog').close();
       render();
@@ -6799,13 +6796,12 @@ function newSessionPayload(form) {
 }
 
 function listNewSession(created) {
-  const project = created.workspace && collectProjects().find(p => p.workspace === created.workspace);
   updateRoomSummary({
     id: created.id, name: created.name, workspace: created.workspace, demo: false,
     coordinator: created.coordinator || 'codex', pendingPlan: false,
     updatedAt: new Date().toISOString(),
     ghAccount: created.ghAccount || '',
-    projectName: project?.hasCustomName ? project.name : '',
+    projectName: customProjectName(created.workspace),
   });
   if (created.workspace && collapsedProjects.delete(created.workspace)) saveCollapsedProjects();
 }

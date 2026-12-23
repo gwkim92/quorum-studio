@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { createSettingsHub } from '../public/sidebar-ui.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -160,4 +160,18 @@ test('알림음은 설정의 스위치 하나로만 켜고 끈다', async t => {
   sound.setEnabled(true);
   sound.playCompletion();
   assert.equal(sounds, 1);
+});
+
+test('세션 설정을 저장해도 목록의 줄은 상태와 시각, 바꾼 프로젝트 이름을 지킨다', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const part = head => app.slice(app.indexOf(head), app.indexOf('\n}\n', app.indexOf(head)) + 2);
+  const listed = { id: 'a', name: '결제', workspace: '/work/shop', demo: false, coordinator: 'claude', status: 'error', attention: 'failed', updatedAt: '2026-12-20T01:00:00Z', ghAccount: '', projectName: '가게' };
+  const scope = {
+    rooms: [listed], room: { id: 'a' }, byId: (items, id) => items.find(item => item.id === id), route: id => '/api/rooms/' + id,
+    collectProjects: () => [{ workspace: '/work/shop', hasCustomName: true, name: '가게' }], updateRoomSummary: next => { scope.rooms = [next]; },
+    api: async () => ({ id: 'a', name: '결제 오류', workspace: '/work/shop', coordinator: 'claude' }),
+  };
+  for (const name of ['relistRoom', 'customProjectName']) if (app.includes('function ' + name + '(')) scope[name] = runPart(part('function ' + name + '('), scope);
+  await runPart(part('async function saveSettingsForm('), scope)({ name: '결제 오류' }, {});
+  assert.deepEqual(scope.rooms, [{ ...listed, name: '결제 오류' }]);
 });

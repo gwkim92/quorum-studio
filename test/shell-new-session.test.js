@@ -150,3 +150,18 @@ test('마지막 세션을 지우면 연결을 닫고 첫 화면으로 돌아간�
   assert.match(body(app, "$('delete-room').onclick", '\n};'), /openNextRoom\(\)/);
   assert.match(body(app, "connection.addEventListener('room-deleted'", '\n  });'), /openNextRoom\(\)/);
 });
+
+test('요청을 보내는 사이에 마지막 세션이 지워져도 보내기가 끝나고 새 글을 쓸 수 있다', async () => {
+  for (const [name, answer] of [['받은 뒤', () => ({ runId: 'r1' })], ['거절된 뒤', () => { throw Error('세션이 없습니다.'); }]]) {
+    const draft = { value: '고쳐 주세요' };
+    const scope = {
+      room: { id: 'a', name: '결제', messages: [] }, sending: false, savingComputerUse: false, composerTaskId: '', composerError: '',
+      running: () => false, awaitingRun: () => false, $: id => (id === 'draft' ? draft : { hidden: true }), composerRequest: text => ({ mode: 'auto', text }),
+      composerExtras: { isUploading: () => false, getOutgoingAttachments: () => [], hideMentionPopover() {} }, citationsUi: undefined, savedDraft: () => '',
+      route: id => '/api/rooms/' + id, nameFromRequest: async () => {}, api: async () => { scope.room = null; return answer(); },
+    };
+    await runPart(body(app, 'async function sendMessage(') + '\n}', scope)({ textarea: draft });
+    assert.equal(scope.sending, false, name);
+    assert.equal(scope.composerError, '', name);
+  }
+});
