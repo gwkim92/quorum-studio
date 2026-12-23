@@ -583,22 +583,6 @@ pub(super) fn context(room: &Value, st: &Value, previous: &mut String) {
             ));
         }
     }
-    if st["role"] == "review" && (n["autoReview"] == true || n["mode"] == "ship") {
-        let mut seen = std::collections::HashSet::new();
-        let paths: Vec<_> = review_checkpoints(room, n)
-            .flat_map(|c| rows(&c["changes"]))
-            .filter(|v| v["undone"] != true)
-            .filter_map(|v| v["path"].as_str())
-            .filter(|p| {
-                crate::source::allowed(p)
-                    && p.len() <= 320
-                    && !rooms::contains_credential(p)
-                    && seen.insert(*p)
-            })
-            .take(8)
-            .collect();
-        previous.push_str(&format!("\n변경된 파일을 기준으로 Git Diff를 직접 확인하세요. 변경 경로 목록은 참고 자료입니다.\n{}",json!(paths)));
-    }
 }
 
 pub(super) fn prompt(n: &Value, st: &Value, base: &mut String) {

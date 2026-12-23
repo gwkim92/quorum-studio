@@ -183,6 +183,9 @@ impl Attempt<'_> {
             let (diff, selection) =
                 workflow::review_diff(self.shared, self.id, run, step, self.project).await;
             prompt.push_str(&diff);
+            if !diff.is_empty() && !options.related_workspaces.is_empty() {
+                prompt.push_str("연결된 프로젝트에서 바뀐 파일은 위 목록에 없습니다. 작업 보고에 나온 경로를 직접 확인하세요.\n");
+            }
             impact = selection;
             if *self.rx.borrow() {
                 return Err("STOPPED");

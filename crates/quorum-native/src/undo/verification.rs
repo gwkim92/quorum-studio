@@ -7,6 +7,8 @@ use crate::{
     studio::classic::{devtools, project_read},
 };
 use std::path::PathBuf;
+mod history;
+pub(crate) use history::{History, Unsaved, current_text};
 
 // Changed files of a repository, or all entries of a folder without Git.
 const LIMIT: usize = 20_000;
@@ -301,11 +303,20 @@ fn kind(dir: &Path, main: Option<&Path>) -> Result<Kind> {
 // attributes.
 const STRICT: &[&str] = &["-c", "core.trustctime=true", "-c", "core.checkStat=default"];
 
-async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<String> {
+async fn git_out(
+    dir: &Path,
+    options: &[String],
+    args: &[&str],
+    limit: u64,
+) -> Result<(Vec<u8>, bool)> {
     let mut all = [devtools::VERIFY_GIT_OPTIONS, STRICT].concat();
     all.extend(options.iter().map(String::as_str));
     all.extend(args);
-    let (out, truncated) = git_bytes(dir, &all, LISTING).await?;
+    git_bytes(dir, &all, limit).await
+}
+
+async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<String> {
+    let (out, truncated) = git_out(dir, options, args, LISTING).await?;
     if truncated {
         return Err(TOO_LARGE);
     }
@@ -696,7 +707,7 @@ mod tests {
 
     type Arrange = fn(&Path);
 
-    fn run(root: &Path, args: &[&str]) {
+    pub(super) fn run(root: &Path, args: &[&str]) {
         let result = std::process::Command::new(crate::tools::locate("git").unwrap())
             .current_dir(root)
             .env_clear()
@@ -728,7 +739,7 @@ mod tests {
     }
 
     // A project with one source file, next to a second repository to nest.
-    fn shop() -> (tempfile::TempDir, PathBuf) {
+    pub(super) fn shop() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         for name in ["shop", "lib"] {

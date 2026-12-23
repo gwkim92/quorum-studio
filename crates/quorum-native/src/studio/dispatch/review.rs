@@ -180,7 +180,7 @@ impl Attempt<'_> {
         let source = workflow::SourceWatch::start(self.run, self.step, self.project, earlier).await;
         if self.write {
             update(self.shared, self.id, |room| {
-                source.begin(&mut room["nativeRun"]["steps"][self.index]);
+                source.begin(&mut room["nativeRun"], self.index);
                 Ok(())
             })?;
         }

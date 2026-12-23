@@ -195,7 +195,7 @@ fn ambiguous_resolution_and_broad_impact_keep_full_validation() {
 }
 
 #[test]
-fn ninety_four_authenticated_edits_beyond_snippets_reach_verified_batches() {
+fn ninety_four_authenticated_edits_reach_verified_batches() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let store = root.join("native-rooms.json");
@@ -206,10 +206,8 @@ fn ninety_four_authenticated_edits_beyond_snippets_reach_verified_batches() {
     for path in &files {
         fs::write(root.join(path), source).unwrap();
     }
-    let (diff, changes) = render(&store, &[record]);
-    let snippets: Value = serde_json::from_str(diff.lines().last().unwrap()).unwrap();
-    assert_eq!(rows(&snippets).len(), 4);
-    assert!(!diff.contains("unit093"));
+    let (versions, changes) = fold(&store, &[record]);
+    assert_eq!(versions.len(), 94);
     let s = select(&root, &files, &changes, |_| true);
     assert_eq!(s["mode"], "focused", "{s}");
     assert_eq!(s["changedFiles"], 94);
@@ -260,9 +258,9 @@ fn truncated_or_relabelled_checkpoint_metadata_cannot_hide_a_later_edit() {
     let paths = ["a.js", "b.js", "c.js", "d.js", "e.js"];
     let mut record = super::super::tests::multi_record(&store, &paths, "old", "new");
     record["changes"][4]["path"] = json!("other.js");
-    assert!(render(&store, &[record.clone()]).1.incomplete);
+    assert!(fold(&store, &[record.clone()]).1.incomplete);
     record["changes"].as_array_mut().unwrap().pop();
-    assert!(render(&store, &[record]).1.incomplete);
+    assert!(fold(&store, &[record]).1.incomplete);
 }
 
 #[tokio::test]

@@ -20,7 +20,9 @@ use std::{
     path::{Component, Path},
 };
 use uuid::Uuid;
-pub(crate) use verification::{SourceState, Unreadable, verification_stamp};
+pub(crate) use verification::{
+    History, SourceState, Unreadable, Unsaved, current_text, verification_stamp,
+};
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;
