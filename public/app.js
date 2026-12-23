@@ -23,10 +23,10 @@ import { createQuorumController } from './quorum-ui.js';
 import { createRemoteController } from './remote-ui.js';
 import { createMcpController } from './mcp-ui.js';
 import { createVoiceInput } from './voice-ui.js';
-import { applyI18n, formatShortDate, getActiveLocale, localeKey, resolveLocale, savedLocale, setLocaleChoice, t } from './i18n.js';
+import { applyI18n, formatShortDate, getActiveLocale, localeKey, resolveLocale, setLocaleChoice, t } from './i18n.js';
 import { createPreviewController } from './preview-ui.js';
 import {
-  billingCountdown, billingKeyFor, earliestBillingAlert as pickEarliestBillingAlert,
+  earliestBillingAlert as pickEarliestBillingAlert,
   renderBillingBox as renderBillingCard,
 } from './billing-ui.js';
 import { createAccountController } from './account-ui.js';
