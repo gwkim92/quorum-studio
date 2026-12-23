@@ -215,6 +215,7 @@ test('세션이 하나도 없으면 첫 화면에 폴더 열기와 에이전트 
   assert.match(render, /classList\.remove\('no-session'\)/);
   assert.match(body(app, 'function renderWelcome('), /classList\.add\('no-session'\)/);
   assert.match(css, /\n\.no-session :is\(#messages, [^{}]*#inspector, [^{}]*\) \{ display: none; \}/, '지운 세션의 대화와 패널이 남지 않는다');
+  assert.match(css, /\n\.no-session :is\([^{}]*#room-mcp-permissions, #room-project-mcp, #room-project-cli, /, '허용할지 묻는 카드도 남지 않는다');
   assert.doesNotMatch(html, /불러오는 중입니다/);
   assert.equal(sendControls({ hasRoom: false, text: '' }).sendDisabled, false);
   assert.equal(sendControls({ hasRoom: false, text: '' }).sendLabel, '새 세션 시작');

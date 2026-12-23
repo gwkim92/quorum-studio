@@ -743,7 +743,7 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .empty-roster-role { min-width: 0; margin-left: auto; overflow: hidden; color: var(--body); text-overflow: ellipsis; white-space: nowrap; }
 .empty-roster-role.is-unset { color: var(--muted); }
 /* 세션이 하나도 없을 때: 지운 세션의 대화, 패널, 권한을 한꺼번에 가리고 첫 화면과 입력창만 둡니다. */
-.no-session :is(#messages, .rooms-header, #open-session-mail, #live-tasks, #inline-plan, #plan-banner, #room-brief, #room-progress, #review-progress, #room-mcp-permissions, #room-project-mcp, #diff-review-bar, #chat-diff-rail, #chat-jump-latest, #inspector, #inspector-resizer, #toggle-inspector, #open-team-panel, #header-more .mobile-only:not(#open-run-search-mobile), #workspace-detail, #toggle-terminal, #terminal-drawer, #composer-tools-trigger, #composer-full-access, #composer-gh-account, #worktree-picker, .composer-meta > :not(#compose-status)) { display: none; }
+.no-session :is(#messages, .rooms-header, #open-session-mail, #live-tasks, #inline-plan, #plan-banner, #room-brief, #room-progress, #review-progress, #room-mcp-permissions, #room-project-mcp, #room-project-cli, #diff-review-bar, #chat-diff-rail, #chat-jump-latest, #inspector, #inspector-resizer, #toggle-inspector, #open-team-panel, #header-more .mobile-only:not(#open-run-search-mobile), #workspace-detail, #toggle-terminal, #terminal-drawer, #composer-tools-trigger, #composer-full-access, #composer-gh-account, #worktree-picker, .composer-meta > :not(#compose-status)) { display: none; }
 .create-options { margin-bottom: 12px; }
 .create-options > summary { display: flex; align-items: center; gap: 8px; min-height: var(--row-h); font-size: var(--font-sm); font-weight: 500; }
 .create-options[open] > summary { margin-bottom: 8px; }
