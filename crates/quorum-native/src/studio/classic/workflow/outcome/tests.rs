@@ -328,6 +328,31 @@ fn a_permission_that_went_missing_is_named() {
 }
 
 #[test]
+fn a_private_copy_that_cannot_be_merged_names_its_reason() {
+    let nothing = super::super::failure_details("").1;
+    let mut room = reviewed_room(not_run());
+    let run = &mut room["nativeRun"];
+    run["isolated"] = json!(true);
+    run["steps"][1]["error"] = Value::Null;
+    for (code, known) in [
+        ("WORKTREE_UNSAFE", false),
+        ("WORKTREE_FAILED", false),
+        ("WORKTREE_MISSING", false),
+        ("WORKTREE_CHANGED", true),
+        ("WORKTREE_DIRTY", true),
+        ("WORKTREE_CONFLICT", true),
+    ] {
+        room["nativeRun"]["error"] = json!(code);
+        let result = outcome(&room)["outcome"].take();
+        // The title of a known cause already says it.
+        assert_eq!(result["cause"] != "unknown", known, "{code}");
+        assert_eq!(result["detail"].is_null(), known, "{code}");
+        assert_ne!(result["detail"], nothing, "{code}");
+        assert_ne!(super::super::failure_details(code).1, nothing, "{code}");
+    }
+}
+
+#[test]
 fn a_stored_proof_wins_over_the_derived_result() {
     let mut room = reviewed_room(not_run());
     room["nativeRun"]["proof"] = json!({"status":"failed","cause":"check_failed",

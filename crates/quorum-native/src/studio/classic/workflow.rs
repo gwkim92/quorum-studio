@@ -2402,6 +2402,34 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
             "plan",
             "계획의 단계, 선행 조건 또는 배포 범위를 확인하세요.",
         ),
+        "WORKTREE_UNAVAILABLE" => (
+            "unknown",
+            "작업 사본을 만들 수 없습니다. 프로젝트가 저장소의 최상위 폴더인지, 커밋이 있고 브랜치를 선택했는지 확인하세요.",
+        ),
+        "WORKTREE_UNSAFE" => (
+            "unknown",
+            "작업 사본에서 다룰 수 없는 파일이나 Git 설정이 있습니다. 링크, 보호된 파일, 저장소의 Git 설정을 확인하세요.",
+        ),
+        "WORKTREE_FAILED" => (
+            "unknown",
+            "작업 사본을 준비하거나 합치는 Git 명령이 실패했습니다. 저장소 상태와 저장 공간을 확인한 뒤 이어서 진행하세요.",
+        ),
+        "WORKTREE_MISSING" => (
+            "unknown",
+            "작업 사본을 찾을 수 없습니다. 지웠다면 새로 요청하세요.",
+        ),
+        "WORKTREE_CHANGED" => (
+            "unknown",
+            "작업 사본을 만든 뒤 프로젝트의 브랜치나 커밋이 바뀌었습니다. Git 상태를 확인한 뒤 이어서 진행하세요.",
+        ),
+        "WORKTREE_DIRTY" => (
+            "unknown",
+            "프로젝트에 커밋하지 않은 변경이나 끝나지 않은 Git 작업이 있습니다. 정리한 뒤 이어서 진행하세요.",
+        ),
+        "WORKTREE_CONFLICT" => (
+            "conflict",
+            "프로젝트의 변경과 겹쳐 합치지 못했습니다. 작업 사본에서 충돌을 해결한 뒤 이어서 진행하세요.",
+        ),
         "WORKTREE_REVIEW_CHANGED" => (
             "conflict",
             "검토한 뒤에 파일이 바뀌어 프로젝트에 반영하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 검토하거나 이대로 완료하세요.",
