@@ -95,6 +95,44 @@ async fn work_in_the_place_of_another_repository_is_moved_and_not_shown_as_its_r
     assert!(patch.contains("+agent") && !patch.contains("vendor"));
 }
 
+// Git never removes a worktree in which a submodule was set up.
+#[tokio::test]
+async fn a_submodule_that_the_agent_set_up_never_keeps_the_folder() {
+    let repo = Repo::new().await;
+    let source = repo.data.join("source");
+    put(&source, "file", "inner\n");
+    let inner = Git::new(&source);
+    inner.run(&["init", "-q"]).await.unwrap();
+    commit_all(&source).await;
+    let set_up = async |root: &Path, args: &str| {
+        let local = ["-c", "protocol.file.allow=always", "submodule"];
+        let args: Vec<_> = local.into_iter().chain(args.split(' ')).collect();
+        let done = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let origin = source.to_str().unwrap();
+    set_up(&repo.root, &format!("add -q {origin} vendor")).await;
+    let git = Git::new(&repo.root);
+    git.run(&["commit", "-qm", "refer"]).await.unwrap();
+    let (record, path) = repo.start().await;
+    set_up(&path, "update --init -q").await;
+    put(&path, "shared", "agent\n");
+    put(&path, "vendor/file", "agent\n");
+
+    let kept = give_up(&repo, &record).await.unwrap();
+    assert!(!path.exists());
+    let moved = kept.join("result/vendor/file");
+    assert_eq!(fs::read_to_string(moved).unwrap(), "agent\n");
+    let patch = fs::read_to_string(kept.join("result.patch")).unwrap();
+    assert!(patch.contains("+agent") && !patch.contains("vendor"));
+    let worktrees = git.run(&["worktree", "list", "--porcelain"]).await.unwrap();
+    assert_eq!(worktrees.matches("worktree ").count(), 1);
+}
+
 #[tokio::test]
 async fn too_many_new_files_for_a_patch_do_not_keep_the_folder() {
     let repo = Repo::new().await;
