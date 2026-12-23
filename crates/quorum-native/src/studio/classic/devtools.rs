@@ -473,7 +473,7 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             git::diff(&target, &c.param("path")).await
         }
         ("GET", "rollback") => rollback::files(c, &project, &store).await,
-        ("GET", "worktree-merge") => recovery::worktree(c, &project, &store).await,
+        ("GET", "worktree-merge") => recovery::worktree(c, &project, &store, ()).await,
         ("POST", "worktree-keep" | "worktree-discard" | "worktree-remerge") => {
             copies::act(c, project, store).await
         }
@@ -494,8 +494,8 @@ async fn handle(c: &Call<'_>) -> Result<Value> {
             rollback::rollback(c, project, store, guard).await
         }
         ("POST", "worktree-merge" | "worktree-remove") => {
-            let _guard = alone(c, &project).await?;
-            recovery::worktree(c, &project, &store).await
+            let guard = std::sync::Arc::new(alone(c, &project).await?);
+            recovery::worktree(c, &project, &store, guard).await
         }
         ("POST", _) => Err("UNKNOWN_ROUTE"),
         _ => Err("METHOD"),

@@ -51,15 +51,6 @@ impl Paths {
 }
 
 impl Touched {
-    /// Exactly these paths, for changes the host itself makes.
-    pub(crate) fn of<'a>(paths: impl Iterator<Item = &'a str>) -> Self {
-        Self(Arc::new(Mutex::new(Seen {
-            acted: true,
-            paths: paths.map(str::to_owned).collect(),
-            ..Seen::default()
-        })))
-    }
-
     pub(crate) fn observe(&self, agent: &str, session: Option<&str>, row: &Value) {
         let params = &row["params"];
         let mut found = Found::default();

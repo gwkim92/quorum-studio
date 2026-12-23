@@ -208,6 +208,12 @@ impl Projects {
         self.publish(Project::entry(app, id.clone(), root, data)?)?;
         Ok(id)
     }
+    /// Files that were changing when the app ended last time.
+    pub(crate) async fn settle(&self) {
+        for entry in self.entries().unwrap_or_default() {
+            crate::studio::unfinished::settle(&entry.app).await;
+        }
+    }
     /// Never publish a project before both its store and grant are durable.
     pub(crate) fn connect(&self, dir: &Path, root: &Path, edits: bool) -> Result<()> {
         let new = Projects::installed();

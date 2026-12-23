@@ -58,7 +58,7 @@ const labels = new Map(Object.entries({
   UNDO_CONFLICT:'기록 이후 파일이 변경됐습니다. 현재 내용을 보존했습니다.',
   UNDO_GIT_CHANGED:'브랜치, 커밋 또는 스테이징이 변경돼 복구를 중단했습니다.',
   UNDO_IO:'복구 기록과 파일 권한을 확인해 주세요.',
-  UNDO_RACE:'다른 프로그램이 동시에 파일을 변경했습니다. 같은 폴더의 .quorum-old- 파일을 확인하세요.',
+  UNDO_WRITE:'파일을 쓰지 못했습니다. 파일은 그대로입니다. 저장 공간과 폴더 권한을 확인하세요.',
   MISSING_MEDIA:'누락된 파일이 있어 전체 백업을 만들지 못했습니다.', COPY_FAILED:'백업 복사에 실패했습니다.',
   INVALID_EXE:'mcp-for-blender 실행 파일을 선택하세요.', CANCELLED:'선택을 취소했습니다.',
   SOURCE_UNAVAILABLE:'Git에서 추적하는 512 KiB 이하 일반 텍스트 파일만 열 수 있습니다.',

@@ -4,10 +4,11 @@
 //! runs the same check, so it never promises what publishing then refuses.
 //! The user's staging area is neither read nor written.
 use super::{
+    arrival::{Advance, Tried},
     capture::{Capture, Owner},
     *,
 };
-use crate::refusal;
+use crate::{refusal, undo::Trouble};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The user keeps working while a result is published.
@@ -239,7 +240,8 @@ async fn check(root: &Path, base: &str, result: &str) -> Result<Check> {
 
 /// Publish the reviewed result. The files of the project take it over without
 /// a commit, unless the user asked for commits and nothing speaks against one.
-pub async fn merge(project: &Path, data: &Path, record: &Value) -> Result<Value> {
+/// `about` says for whom, should the app end in between.
+pub async fn merge(project: &Path, data: &Path, record: &Value, about: Value) -> Result<Landing> {
     let path = resume(project, data, record).await?;
     let base = object(string(record, "base")?)?;
     let review = object(string(record, "reviewTree").map_err(|_| REVIEW)?).map_err(|_| REVIEW)?;
@@ -249,26 +251,57 @@ pub async fn merge(project: &Path, data: &Path, record: &Value) -> Result<Value>
     let root = project.canonicalize().map_err(|_| CHANGED)?;
     if record["commit"] == true
         && record["sourceHead"].is_null()
-        && let Some(done) = commit(&root, record, base, review).await?
+        && let Some(landing) = commit(&root, data, record, (base, review), &about).await?
     {
-        return Ok(done);
+        return landing.recorded(data).await;
     }
+    let git = Git::new(&root);
     let mut earlier = None;
     for _ in 0..ATTEMPTS {
         let found = check(&root, base, review).await?;
         let next = found.merged.settled()?;
-        if found.now.install(&root, next).await? {
-            let git = Git::new(&root);
-            return Ok(json!({"head":found.head,"patched":true,"retained":true,
-                "changed":git.oid(&format!("{base}^{{tree}}")).await? != review,
-                "combined":mixed(git, base, review, next).await?}));
-        }
-        // Nobody else was in the way: Git itself could not write the files.
+        let merged = json!({"head":found.head,"patched":true,"retained":true,
+            "changed":git.oid(&format!("{base}^{{tree}}")).await? != review,
+            "combined":mixed(git, base, review, next).await?});
+        let changed = match patch(git, data, &found, next, &about).await? {
+            Ok(mut landing) => {
+                landing.merged = merged;
+                return landing.recorded(data).await;
+            }
+            Err(Trouble::Changed(paths)) => paths,
+            Err(trouble) => return Err(arrival::failed(trouble)),
+        };
+        // Nobody else was in the way: these files stayed out of the capture.
         if earlier.replace(found.now.tree.clone()) == Some(found.now.tree) {
-            return Err(FAILED);
+            return Err(arrival::failed(Trouble::Changed(changed)));
         }
     }
     Err(CHANGED)
+}
+
+/// Only the files change. Commit, branch and staging area stay.
+async fn patch(
+    git: Git<'_>,
+    data: &Path,
+    found: &Check,
+    next: &str,
+    about: &Value,
+) -> Result<Tried<Landing>> {
+    let now = &found.now;
+    if next == now.tree {
+        return Ok(Ok(Landing::nothing(git.cwd, Value::Null)));
+    }
+    let exchange = match arrival::stage(git, data, true, &now.tree, next).await? {
+        Ok(exchange) => exchange,
+        Err(trouble) => return Ok(Err(trouble)),
+    };
+    let changed = now.changed_since(git.cwd, &exchange).await?;
+    if !changed.is_empty() {
+        return Ok(Err(Trouble::Changed(changed)));
+    }
+    let mut about = about.clone();
+    about["head"] = json!(found.head);
+    Landing::new(git.cwd, exchange, None, about).await
 }
 
 /// Files of the result that also carry changes from elsewhere. Nobody has
@@ -289,7 +322,13 @@ async fn mixed(git: Git<'_>, base: &str, review: &str, merged: &str) -> Result<V
 
 // None: the project moved to another branch or history, or an unsaved file is
 // in the way. The result can still reach the files without a commit.
-async fn commit(root: &Path, record: &Value, base: &str, review: &str) -> Result<Option<Value>> {
+async fn commit(
+    root: &Path,
+    data: &Path,
+    record: &Value,
+    (base, review): (&str, &str),
+    about: &Value,
+) -> Result<Option<Landing>> {
     let git = Git::new(root);
     let (branch, head) = git.source().await?;
     if branch.is_none()
@@ -302,23 +341,30 @@ async fn commit(root: &Path, record: &Value, base: &str, review: &str) -> Result
     let done = |head: &str, changed: bool| json!({"head":head,"changed":changed,"retained":true});
     let draft = candidate(git, record, review).await?;
     if git.ancestor(&draft, &head).await? {
-        return Ok(Some(done(&head, draft != base)));
+        return Ok(Some(Landing::nothing(root, done(&head, draft != base))));
     }
     let title = format!("Merge Quorum Native edit {}", string(record, "id")?);
     let next = match integrate(git, &head, &draft, &title).await {
         Err(CONFLICT) => return Ok(None),
         next => next?,
     };
-    if !occupied(root, git, &head, &next).await?.is_empty()
-        || !fast_forward(git, &branch, &head, &next).await?
-    {
+    if !occupied(root, git, &head, &next).await?.is_empty() {
         return Ok(None);
     }
     let mut result = done(&next, true);
     let subject = git.run(&["log", "-1", "--format=%s", &next]).await?;
     result["commit"] = json!({"sha":next,"subject":subject});
     result["combined"] = json!(mixed(git, base, review, &next).await?);
-    Ok(Some(result))
+    let step = Advance {
+        branch,
+        from: head,
+        to: next,
+    };
+    let mut landing = advance(git, data, step, about.clone()).await?;
+    if let Some(landing) = &mut landing {
+        landing.merged = result;
+    }
+    Ok(landing)
 }
 
 pub(super) async fn integrate(
@@ -351,31 +397,31 @@ pub(super) async fn integrate(
     Ok(object(&commit)?.to_owned())
 }
 
-/// Git checks every file first and refuses to overwrite unsaved changes. False
-/// means that the branch and the files are as before.
-pub(super) async fn fast_forward(
+/// Move a branch and the files with it. None: an unsaved change is in the way,
+/// or somebody else was faster. Then the branch and the files are as before.
+pub(super) async fn advance(
     git: Git<'_>,
-    branch: &Option<String>,
-    head: &str,
-    next: &str,
-) -> Result<bool> {
-    if git.source().await? != (branch.clone(), head.to_owned()) {
-        return Ok(false);
+    data: &Path,
+    step: Advance,
+    mut about: Value,
+) -> Result<Option<Landing>> {
+    if git.source().await? != (step.branch.clone(), step.from.clone()) {
+        return Ok(None);
     }
-    // Never perform a three-way merge in the user's checkout.
-    git.exec(
-        &[
-            "merge",
-            "--ff-only",
-            "--no-overwrite-ignore",
-            "--no-autostash",
-            "--no-edit",
-            next,
-        ],
-        None,
-    )
-    .await?;
-    Ok(git.oid("HEAD").await? == next)
+    let exchange = match arrival::stage(git, data, true, &step.from, &step.to).await? {
+        Ok(exchange) => exchange,
+        Err(Trouble::Changed(_)) => return Ok(None),
+        Err(trouble) => return Err(arrival::failed(trouble)),
+    };
+    if !step.clear(git).await? {
+        return Ok(None);
+    }
+    about["head"] = json!(step.from);
+    match Landing::new(git.cwd, exchange, Some(step), about).await? {
+        Ok(landing) => Ok(Some(landing)),
+        Err(Trouble::Changed(_)) => Ok(None),
+        Err(trouble) => Err(arrival::failed(trouble)),
+    }
 }
 
 /// Whether the result can be published right now, and what stands against it.
@@ -478,7 +524,7 @@ pub(crate) async fn refresh(
     }
     // Files first. Should the host stop here, the same changes on both sides
     // merge again without a trace.
-    if !own.install(&path, merged.settled()?).await? {
+    if !arrival::renew(git, data, &own, merged.settled()?).await? {
         return Err(CHANGED);
     }
     let mut moved = record.clone();

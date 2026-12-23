@@ -2,7 +2,7 @@
 //! a copy that native execution created is eligible for a project write.
 use super::{Call, Result, Value, field, json, room, rows, save};
 use crate::{
-    isolation,
+    isolation, refusal,
     studio::{classic::workflow, dispatch::copies, kept},
 };
 use std::path::{Path, PathBuf};
@@ -92,7 +92,13 @@ fn reviewed_tree(run: &Value) -> bool {
         && workflow::requirements::complete(run)
 }
 
-pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Result<Value> {
+/// `turn` is held while files of the project change.
+pub(super) async fn worktree(
+    c: &Call<'_>,
+    project: &Path,
+    store: &Path,
+    turn: impl Clone + Send + 'static,
+) -> Result<Value> {
     let (requested, run) = if c.method == "GET" {
         let path = c.param("worktree");
         let run = owner(c, &path)?;
@@ -107,7 +113,16 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
         }
         let path = isolation::registered(project, data, &requested).await?;
         let publish = c.method == "POST";
-        let result = isolation::sibling_merge(project, &path, publish).await?;
+        let result = if publish {
+            let (project, data) = (project.to_owned(), data.to_owned());
+            let work = async move {
+                let _turn = turn;
+                isolation::sibling_merge(&project, &data, &path, true).await
+            };
+            refusal::detached(work).await?
+        } else {
+            isolation::sibling_merge(project, data, &path, false).await?
+        };
         if publish {
             // The checkout existed before this request and belongs to its owner.
             return save(c, result, None, |_| Ok(()));
@@ -147,7 +162,8 @@ pub(super) async fn worktree(c: &Call<'_>, project: &Path, store: &Path) -> Resu
         .ok_or("INVALID_INPUT")?;
     let mut out = json!({"branch":label,"into":branch});
     if !remove {
-        let result = copies::publish(&c.entry.app, c.room, project, data, &run, |r| {
+        let app = &c.entry.app;
+        let result = copies::publish(app, c.room, project, data, &run, turn, |r| {
             r["nativeRun"]["status"] = json!("done");
             r["nativeRun"]["stage"] = json!("done");
             r["nativeRun"]["error"] = Value::Null;

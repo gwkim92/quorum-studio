@@ -48,10 +48,38 @@ impl Keeper {
         Ok(folder)
     }
 
-    pub(super) fn save(&self, path: &str, image: &Image) -> Result<()> {
+    /// The same set again after a restart. `note` lies beside the rooms.
+    pub(super) fn again(note: &Path, label: &str) -> Option<Self> {
+        let name = label.strip_prefix(FOLDER)?.strip_prefix('/')?;
+        let known = !name.contains('/') && ours(Path::new(name));
+        known.then(|| Self {
+            root: note.with_file_name(FOLDER),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Move a file here. It goes away from its place only once it is complete
+    /// in here.
+    pub(super) fn take(&self, from: &Path, path: &str) -> Result<()> {
         let target = self.root.join(&self.name).join(path);
         private_folder(target.parent().ok_or(IO)?)?;
-        quorum_files::create_bytes(&target, &image.bytes)
+        let meta = from.symlink_metadata().map_err(|_| IO)?;
+        if fs::rename(from, &target).is_err() {
+            // On another volume.
+            if meta.is_symlink() {
+                let to = fs::read_link(from).map_err(|_| IO)?;
+                std::os::unix::fs::symlink(to, &target).map_err(|_| IO)?;
+            } else {
+                let source = File::open(from).map_err(|_| IO)?;
+                quorum_files::create_from_reader(&target, meta.len(), source)?;
+            }
+            fs::remove_file(from).map_err(|_| IO)?;
+        }
+        if meta.is_file() {
+            let private = fs::Permissions::from_mode(0o600);
+            fs::set_permissions(&target, private).map_err(|_| IO)?;
+        }
+        Ok(())
     }
 
     /// Drop the oldest sets. The newest one always stays, and a set that is
@@ -126,13 +154,15 @@ mod tests {
     fn copies_are_private_and_the_oldest_sets_expire() {
         let data = tempfile::tempdir().unwrap();
         let store = data.path().join("rooms.json");
-        let image = Image {
-            mode: 0o755,
-            bytes: b"mine".to_vec(),
-        };
+        let mine = data.path().join("mine");
+        fs::write(&mine, "mine").unwrap();
+        fs::set_permissions(&mine, fs::Permissions::from_mode(0o755)).unwrap();
         let keeper = Keeper::new(&store);
-        keeper.save("src/한글.js", &image).unwrap();
+        keeper.take(&mine, "src/한글.js").unwrap();
         let copy = data.path().join(keeper.label()).join("src/한글.js");
+        assert!(!mine.exists());
+        assert!(Keeper::again(&store, &keeper.label()).is_some());
+        assert!(Keeper::again(&store, "recovery/../rooms").is_none());
         assert_eq!(fs::read(&copy).unwrap(), b"mine");
         assert_eq!(copy.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(

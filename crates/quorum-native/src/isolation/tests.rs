@@ -50,7 +50,8 @@ impl Repo {
         r["reviewTree"] = json!(seal(&self.root, &self.data, r).await.unwrap());
     }
     async fn publish(&self, r: &Value) -> Result<Value> {
-        merge(&self.root, &self.data, r).await
+        let landing = merge(&self.root, &self.data, r, json!({})).await?;
+        Ok(landing.keep().await)
     }
     async fn deliver(&self, r: &mut Value) -> Value {
         self.review(r).await;
@@ -363,21 +364,30 @@ async fn selected_registered_branch_has_preview_and_never_removes_existing_copy(
     let git = Git::new(&sibling);
     fs::write(sibling.join("feature"), "new").unwrap();
     assert_eq!(
-        sibling_merge(&repo.root, &sibling, false).await.unwrap()["dirtyWorktree"],
+        sibling_merge(&repo.root, &repo.data, &sibling, false)
+            .await
+            .unwrap()["dirtyWorktree"],
         true
     );
     git.run(&["add", "feature"]).await.unwrap();
     git.run(&["commit", "-qm", "feature"]).await.unwrap();
     let alias = repo.data.join("project-alias");
     symlink(&repo.root, &alias).unwrap();
-    let preview = sibling_merge(&alias, &sibling, false).await.unwrap();
+    let preview = sibling_merge(&alias, &repo.data, &sibling, false)
+        .await
+        .unwrap();
     assert_eq!(preview["aheadCount"], 1);
     assert_eq!(preview["canMerge"], true);
     assert_eq!(
-        sibling_merge(&alias, &sibling, true).await.unwrap()["cleaned"],
+        sibling_merge(&alias, &repo.data, &sibling, true)
+            .await
+            .unwrap()["cleaned"],
         false
     );
     assert!(sibling.is_dir() && repo.root.join("feature").exists());
+    // The commit is the record. Nothing else is kept of it.
+    let mut names = fs::read_dir(&repo.data).unwrap().flatten();
+    assert!(names.all(|entry| entry.file_name() == "project-alias"));
 }
 #[tokio::test]
 async fn seal_detects_edits_even_when_assume_unchanged_is_set_in_worktree() {
@@ -492,6 +502,7 @@ async fn only_a_quick_general_failure_is_repeated_once() {
     assert_eq!(attempts.get(), 1);
 }
 
+mod arrival;
 mod landing;
 mod removal;
 

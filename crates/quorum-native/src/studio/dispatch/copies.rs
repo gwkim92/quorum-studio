@@ -135,72 +135,102 @@ pub(super) async fn ready(
 }
 
 /// Put the reviewed result into the project's files. What it changed there is
-/// on record like a direct edit, so the same undo takes it back. `settled`
-/// moves the run on in the same save: a published result is never retried.
+/// on record like a direct edit, so the same undo takes it back. Without that
+/// record the project stays as it was. `settled` moves the run on in the same
+/// save: a published result is never retried. `turn` keeps others out of the
+/// project meanwhile, even if nobody waits for the answer any more.
 pub(in crate::studio) async fn publish(
     shared: &Shared,
     id: &str,
     main: &Path,
     data: &Path,
     run: &Value,
-    settled: impl FnOnce(&mut Value) -> Result<()>,
+    turn: impl Send + 'static,
+    settled: impl FnOnce(&mut Value) -> Result<()> + Send + 'static,
 ) -> Result<Value> {
-    let store = shared.lock().map_err(|_| "STATE")?.file.clone();
-    let record = &run["worktree"];
-    let changes = isolation::changes(main, record).await?;
-    let paths = changes["files"].as_array().into_iter().flatten();
-    let touched = undo::Touched::of(paths.filter_map(|row| row["path"].as_str()));
-    let mut left_out = isolation::sealed(main, data, record).await?.left_out;
-    // The same for the separate copies of steps that ran side by side.
-    let steps = run["steps"].as_array().into_iter().flatten();
-    let stayed = steps.filter_map(|step| step["parallelTree"]["stayed"].as_array());
-    left_out.extend(stayed.flatten().cloned());
-    let before = undo::snapshot(main).await;
-    let merged = isolation::merge(main, data, record).await;
-    // A disk that filled up half-way leaves something to take back as well.
-    let undo = undo::finish(before, main, &store, &touched).await;
-    let expired = update(shared, id, |room| {
-        if room["nativeRun"]["id"] != run["id"] {
-            return Err("STALE_RUN");
-        }
-        let state = match undo {
-            Ok((mut record, _)) => {
-                if let Ok(merged) = &merged {
-                    note_commit(&mut record, &merged["commit"]);
-                }
-                let steps = run["steps"].as_array().ok_or("INVALID_PLAN")?;
-                let writer = steps
-                    .iter()
-                    .rposition(|step| step["role"] == "work" && step["write"] == true)
-                    .unwrap_or_default();
-                let agent = steps
-                    .get(writer)
-                    .map_or(Value::Null, |s| s["agent"].clone());
-                checkpoint(room, record, writer, agent)?
+    let (shared, id, run) = (shared.clone(), id.to_owned(), run.clone());
+    let (main, data) = (main.to_owned(), data.to_owned());
+    refusal::detached(async move {
+        let _turn = turn;
+        unfinished::settle(&shared).await;
+        let record = &run["worktree"];
+        let mut left_out = isolation::sealed(&main, &data, record).await?.left_out;
+        // The same for the separate copies of steps that ran side by side.
+        let steps = run["steps"].as_array().into_iter().flatten();
+        let stayed = steps.filter_map(|step| step["parallelTree"]["stayed"].as_array());
+        left_out.extend(stayed.flatten().cloned());
+        let about = json!({"kind":"result","room":id});
+        let landing = isolation::merge(&main, &data, record, about).await?;
+        let saved = update(&shared, &id, |room| {
+            if room["nativeRun"]["id"] != run["id"] {
+                return Err("STALE_RUN");
             }
-            Err(reason) => (json!(reason), Vec::new()),
-        };
-        if let Ok(merged) = &merged {
-            let now = &mut room["nativeRun"];
-            now["merge"] = merged.clone();
-            now["merge"]["undo"] = state.0;
-            now["worktree"]["landed"] = record["reviewTree"].clone();
-            if !left_out.is_empty() {
-                now["merge"]["leftOut"] = shortened(left_out.clone());
-                let text = "비밀 파일이나 링크처럼 옮길 수 없는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.";
-                note(
-                    room,
-                    &refusal::sentence(text, &vec![("paths", json!(left_out))]),
-                )?;
-            }
+            let expired = enter(room, &run, &landing, left_out)?;
             settled(room)?;
+            Ok(expired)
+        });
+        let undo = |id: &str| data.join(format!("undo-{id}.json"));
+        match saved {
+            Ok(expired) => {
+                for id in expired {
+                    let _ = fs::remove_file(undo(&id.to_string()));
+                }
+                Ok(landing.keep().await)
+            }
+            Err(reason) => {
+                let file = landing.undo["id"].as_str().map(undo);
+                landing.take_back().await?;
+                if let Some(file) = file {
+                    let _ = fs::remove_file(file);
+                }
+                Err(reason)
+            }
         }
-        Ok(state.1)
-    })?;
-    for id in expired {
-        let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
+    })
+    .await
+}
+
+/// What the session keeps of a result that is in the project now.
+fn enter(
+    room: &mut Value,
+    run: &Value,
+    landing: &isolation::Landing,
+    left_out: Vec<Value>,
+) -> Result<Vec<Uuid>> {
+    let mut record = landing.undo.clone();
+    note_commit(&mut record, &landing.merged["commit"]);
+    let steps = run["steps"].as_array().ok_or("INVALID_PLAN")?;
+    let writer = steps
+        .iter()
+        .rposition(|step| step["role"] == "work" && step["write"] == true)
+        .unwrap_or_default();
+    let agent = steps
+        .get(writer)
+        .map_or(Value::Null, |s| s["agent"].clone());
+    let (state, expired) = checkpoint(room, record, writer, agent)?;
+    let now = &mut room["nativeRun"];
+    now["merge"] = landing.merged.clone();
+    now["merge"]["undo"] = state;
+    now["worktree"]["landed"] = run["worktree"]["reviewTree"].clone();
+    if !left_out.is_empty() {
+        now["merge"]["leftOut"] = shortened(left_out.clone());
+        let text = "비밀 파일이나 링크처럼 옮길 수 없는 파일은 프로젝트에 반영하지 않고 작업 사본에 남겨 두었습니다.";
+        note(
+            room,
+            &refusal::sentence(text, &vec![("paths", json!(left_out))]),
+        )?;
     }
-    merged
+    if let Some(place) = landing.recovery() {
+        room["nativeRun"]["merge"]["recoveryCopy"] = json!(place);
+        let text = format!(
+            "파일이 크거나 많아 일부는 앱에서 되돌릴 수 없습니다. 반영하기 전 내용은 앱 데이터 폴더의 {place}에 있습니다."
+        );
+        let rows = landing.beyond.iter().map(|path| json!({"path":path}));
+        let rows = vec![("paths", rows.collect())];
+        note(room, &refusal::sentence(&text, &rows))?;
+    }
+    landing.sign(room);
+    Ok(expired)
 }
 
 /// The commit that brought the result stays when its files go back.
@@ -309,10 +339,18 @@ pub(super) fn guidance(tree: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn files_that_parallel_steps_could_not_pass_on_are_named_with_the_result() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().canonicalize().unwrap().join("project");
+    struct World {
+        _tmp: tempfile::TempDir,
+        app: Shared,
+        project: PathBuf,
+        data: PathBuf,
+        file: PathBuf,
+    }
+
+    /// A project with one committed file.
+    async fn world() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().canonicalize().unwrap().join("project");
         fs::create_dir(&project).unwrap();
         fs::write(project.join("a.txt"), "a\n").unwrap();
         for args in [
@@ -325,8 +363,94 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let app = Studio::open(&root.path().join("data"), &project, true, None).unwrap();
-        let data = app.lock().unwrap().file.parent().unwrap().to_owned();
+        let app = Studio::open(&tmp.path().join("data"), &project, true, None).unwrap();
+        let file = app.lock().unwrap().file.clone();
+        World {
+            _tmp: tmp,
+            app,
+            data: file.parent().unwrap().to_owned(),
+            file,
+            project,
+        }
+    }
+
+    impl World {
+        /// A session whose reviewed result waits in a copy.
+        async fn edited(&self) -> Value {
+            let batch = uuid();
+            let mut tree = isolation::prepare(&self.project, &self.data, &batch)
+                .await
+                .unwrap();
+            let copy = isolation::resume(&self.project, &self.data, &tree)
+                .await
+                .unwrap();
+            fs::write(copy.join("a.txt"), "agent\n").unwrap();
+            let seal = isolation::seal(&self.project, &self.data, &tree).await;
+            tree["reviewTree"] = json!(seal.unwrap());
+            self.app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R",
+                "workspace":self.project,"messages":[],"tasks":[],"history":[],
+                "nativeRun":{"id":"run","batch":batch,"classic":true,"write":true,"isolated":true,
+                    "status":"running","worktree":tree,"steps":[
+                        {"role":"work","write":true,"agent":"claude","status":"done"}]}}]);
+            run_record(&self.app, "r").unwrap()
+        }
+
+        async fn publish(&self, run: &Value) -> Result<Value> {
+            publish(&self.app, "r", &self.project, &self.data, run, (), |_| {
+                Ok(())
+            })
+            .await
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(self.project.join("a.txt")).unwrap()
+        }
+
+        fn undo_files(&self) -> usize {
+            let entries = fs::read_dir(&self.data).unwrap().flatten();
+            entries
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("undo-"))
+                .count()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_that_cannot_be_saved_does_not_stay_in_the_project() {
+        let world = world().await;
+        let run = world.edited().await;
+        // A folder in the place of the records: nothing can be saved.
+        let held = world.file.with_extension("held");
+        fs::rename(&world.file, &held).unwrap();
+        fs::create_dir(&world.file).unwrap();
+        world.publish(&run).await.unwrap_err();
+        assert_eq!(world.text(), "a\n");
+        assert_eq!(world.undo_files(), 0);
+        let room = world.app.lock().unwrap().draft_room("r").unwrap();
+        assert!(room["nativeRun"]["merge"].is_null());
+        fs::remove_dir(&world.file).unwrap();
+        fs::rename(&held, &world.file).unwrap();
+        // As soon as that works, the same result arrives with its way back.
+        world.publish(&run).await.unwrap();
+        assert_eq!(world.text(), "agent\n");
+        assert_eq!(world.undo_files(), 1);
+        let room = world.app.lock().unwrap().draft_room("r").unwrap();
+        assert_eq!(room["nativeCheckpoints"][0]["runId"], "run");
+    }
+
+    #[tokio::test]
+    async fn the_result_of_an_earlier_run_does_not_stay_in_the_project() {
+        let world = world().await;
+        let mut run = world.edited().await;
+        run["id"] = json!("earlier");
+        assert_eq!(world.publish(&run).await, Err("STALE_RUN"));
+        assert_eq!(world.text(), "a\n");
+        assert_eq!(world.undo_files(), 0);
+    }
+
+    #[tokio::test]
+    async fn files_that_parallel_steps_could_not_pass_on_are_named_with_the_result() {
+        let world = world().await;
+        let (app, project, data) = (world.app, world.project, world.data);
         let batch = uuid();
         let mut tree = isolation::prepare(&project, &data, &batch).await.unwrap();
         let fork = isolation::fork(&project, &data, &tree).await.unwrap();
@@ -344,7 +468,7 @@ mod tests {
         tree["reviewTree"] = json!(isolation::seal(&project, &data, &tree).await.unwrap());
         let mut run = run_record(&app, "r").unwrap();
         run["worktree"] = tree;
-        publish(&app, "r", &project, &data, &run, |_| Ok(()))
+        publish(&app, "r", &project, &data, &run, (), |_| Ok(()))
             .await
             .unwrap();
         assert_eq!(

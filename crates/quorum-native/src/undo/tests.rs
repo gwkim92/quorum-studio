@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, path::PathBuf, process::Command, sync::Arc};
+use std::{fs, path::PathBuf, process::Command};
 
 struct Repo {
     _dir: tempfile::TempDir,
@@ -94,12 +94,21 @@ impl Repo {
             .0
     }
 
-    async fn undo(&self, records: &[Value], redo: bool, paths: &[&str]) -> Result<Arc<Keeper>> {
-        let keeper = Arc::new(Keeper::new(&self.store));
+    async fn begin(&self, records: &[Value], redo: bool, paths: &[&str]) -> Result<Applied> {
         let mut plan = plan(&self.store, records, redo).await?;
         plan.retain(|file| paths.is_empty() || paths.contains(&file.path.as_str()));
-        apply(&self.root, plan, Some(keeper.clone())).await?;
-        Ok(keeper)
+        let data = self.store.parent().unwrap();
+        apply(&self.root, data, true, plan, json!({"kind":"undo"})).await
+    }
+
+    /// Returns the folder with the replaced versions.
+    async fn undo(&self, records: &[Value], redo: bool, paths: &[&str]) -> Result<PathBuf> {
+        let done = self.begin(records, redo, paths).await?;
+        let place = self
+            .store
+            .with_file_name(done.recovery().unwrap_or_default());
+        done.close().await;
+        Ok(place)
     }
 }
 
@@ -128,11 +137,11 @@ async fn one_file_goes_back_to_the_moment_before_the_step_and_not_to_the_commit(
         })
         .await;
     let records = [record];
-    let keeper = repo.undo(&records, false, &["a.js"]).await.unwrap();
+    let recovery = repo.undo(&records, false, &["a.js"]).await.unwrap();
     assert_eq!(repo.read("a.js").unwrap(), "my unsaved work\n");
     assert_eq!(repo.read("b.js").unwrap(), "agent\n");
     // What the restore replaced is still there.
-    let copy = repo.store.with_file_name(keeper.label()).join("a.js");
+    let copy = recovery.join("a.js");
     assert_eq!(fs::read_to_string(copy).unwrap(), "agent\n");
 }
 
@@ -149,6 +158,59 @@ async fn a_later_edit_stops_the_whole_restore_before_anything_is_written() {
     assert_eq!(repo.undo(&[record], false, &[]).await.err(), Some(CONFLICT));
     assert_eq!(repo.read("a.js").unwrap(), "agent\n");
     assert_eq!(repo.read("b.js").unwrap(), "mine\n");
+}
+
+#[tokio::test]
+async fn an_undo_that_cannot_write_one_file_changes_none() {
+    let files = [("a.js", "a\n"), ("locked/b.js", "b\n"), ("z.js", "z\n")];
+    let repo = Repo::committed(&files);
+    let paths = files.map(|(path, _)| path);
+    let record = repo
+        .step(&paths, |repo| {
+            for path in paths {
+                repo.write(path, "agent\n");
+            }
+        })
+        .await;
+    let mode = |mode| {
+        let locked = repo.root.join("locked");
+        fs::set_permissions(locked, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    let refused = repo.undo(std::slice::from_ref(&record), false, &[]).await;
+    mode(0o755);
+    assert_eq!(refused, Err("UNDO_WRITE"));
+    for path in paths {
+        assert_eq!(repo.read(path).unwrap(), "agent\n", "{path}");
+    }
+    repo.undo(&[record], false, &[]).await.unwrap();
+    for (path, text) in files {
+        assert_eq!(repo.read(path).unwrap(), text, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn files_that_are_back_already_do_not_stop_the_others() {
+    let repo = Repo::committed(&[("a.js", "a\n"), ("b.js", "b\n")]);
+    let record = repo
+        .step(&["a.js", "b.js", "new.js"], |repo| {
+            for path in ["a.js", "b.js", "new.js"] {
+                repo.write(path, "agent\n");
+            }
+        })
+        .await;
+    repo.write("a.js", "a\n");
+    fs::remove_file(repo.root.join("new.js")).unwrap();
+    let records = [record];
+    let files = plan(&repo.store, &records, false).await.unwrap();
+    assert!(!files.iter().any(|file| file.changed_since(&repo.root)));
+    let done = repo.begin(&records, false, &[]).await.unwrap();
+    // All three count as undone, but only one was written.
+    assert_eq!(done.files.len(), 3);
+    done.close().await;
+    assert_eq!(repo.read("a.js").unwrap(), "a\n");
+    assert_eq!(repo.read("b.js").unwrap(), "b\n");
+    assert_eq!(repo.read("new.js"), None);
 }
 
 #[tokio::test]
@@ -619,19 +681,32 @@ fn paths_outside_the_project_are_never_opened_and_reads_are_bounded() {
 #[test]
 fn rollback_checks_binary_bytes_and_permissions() {
     let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     let path = root.path().join("file");
     std::fs::write(&path, [0, 1, 255]).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (dir, name) = parent(root.path(), "file").unwrap();
     let image = read(&dir, name).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(replace(&dir, name, image.as_ref(), None), Err(CONFLICT));
+    let replace = |old: Option<&Image>, new: Option<&Image>| {
+        let mut exchange = Exchange::begin(root.path(), data.path(), true)?;
+        exchange.swap("file", old, new)?;
+        exchange.ready(json!({}))?;
+        exchange.go()?;
+        exchange.close(|_| true);
+        Ok(())
+    };
+    let changed = Trouble::Changed(vec!["file".into()]);
+    assert_eq!(replace(image.as_ref(), None), Err(changed));
     let current = read(&dir, name).unwrap();
     let target = Image {
         mode: 0o755,
         bytes: vec![0, 30, 255],
     };
-    replace(&dir, name, current.as_ref(), Some(&target)).unwrap();
+    replace(current.as_ref(), Some(&target)).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), [0, 30, 255]);
     assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o755);
+    // Nothing of the exchange is left behind.
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
 }

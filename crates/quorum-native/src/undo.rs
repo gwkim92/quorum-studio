@@ -1,5 +1,6 @@
 //! Checkpoint ordinary project files without staging, stashing or resetting.
 //! Only the bytes of changed files are retained, outside the project.
+mod exchange;
 mod keep;
 mod lines;
 mod listing;
@@ -13,6 +14,7 @@ mod touched;
 mod verification;
 use crate::{Result, tools::git_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(crate) use exchange::{Exchange, Trouble};
 pub(crate) use keep::Keeper;
 pub(crate) use lines::Lines;
 pub(crate) use listing::{compare, unfiltered, unsaved};
@@ -23,9 +25,13 @@ use nix::{
     sys::stat::{Mode, SFlag, fstatat, mkdirat},
     unistd::{UnlinkatFlags::NoRemoveDir, fsync, linkat, unlinkat},
 };
-pub(crate) use restore::{Restore, apply, moved, plan, preview, review_files, verify_parent};
+use restore::create_folders;
+pub(crate) use restore::{
+    Applied, Restore, apply, head, moved, plan, preview, review_files, verify_parent,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+pub(crate) use snapshot::Draft;
 pub use snapshot::{Snapshot, finish, snapshot};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -88,6 +94,7 @@ fn long_plans_keep_the_same_request_until_the_next_edit() {
 }
 const CONFLICT: &str = "UNDO_CONFLICT";
 const IO: &str = "UNDO_IO";
+const PARTIAL: &str = "UNDO_PARTIAL";
 
 #[derive(Clone, PartialEq)]
 struct Image {
@@ -162,7 +169,7 @@ fn parent<'a>(project: &Path, path: &'a str) -> Result<(Dir, &'a str)> {
     parent_no_links(project, path)
 }
 /// None when a folder on the way does not exist, for example because the step
-/// removed it together with its files.
+/// removed it together with its files, or because a file took its name.
 fn existing_parent<'a>(project: &Path, path: &'a str) -> Result<Option<(Dir, &'a str)>> {
     if !crate::file_rule::inside(path) {
         return Err(CONFLICT);
@@ -172,7 +179,7 @@ fn existing_parent<'a>(project: &Path, path: &'a str) -> Result<Option<(Dir, &'a
     for folder in folders.split('/').filter(|part| !part.is_empty()) {
         dir = match openat(&dir, folder, directory_flags(), Mode::empty()) {
             Ok(fd) => Dir::from_fd(fd).map_err(|_| CONFLICT)?,
-            Err(Errno::ENOENT) => return Ok(None),
+            Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(None),
             Err(_) => return Err(CONFLICT),
         };
     }
@@ -261,55 +268,4 @@ fn read_limited(dir: &Dir, name: &str, limit: u64) -> Result<Option<Image>> {
         mode: meta.mode() & 0o777,
         bytes,
     }))
-}
-
-// Move aside and verify the actual inode before publishing. A concurrent
-// creator wins: linkat never replaces it, and the displaced copy is retained.
-fn replace(dir: &Dir, name: &str, expected: Option<&Image>, target: Option<&Image>) -> Result<()> {
-    if read(dir, name)?.as_ref() != expected {
-        return Err(CONFLICT);
-    }
-    let backup = format!(".quorum-old-{}", Uuid::new_v4());
-    let part = format!(".quorum-new-{}", Uuid::new_v4());
-    let remove = |path: &str| unlinkat(dir, path, NoRemoveDir).map_err(|_| IO);
-    let install = |path: &str| linkat(dir, path, dir, name, AtFlags::empty()).map_err(|_| CONFLICT);
-    if let Some(image) = target {
-        let flags = OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_WRONLY | OFlag::O_CLOEXEC;
-        let mut f = File::from(
-            openat(dir, part.as_str(), flags, Mode::from_bits_truncate(0o600)).map_err(|_| IO)?,
-        );
-        if f.write_all(&image.bytes)
-            .and_then(|_| f.set_permissions(std::fs::Permissions::from_mode(image.mode)))
-            .and_then(|_| f.sync_all())
-            .is_err()
-        {
-            let _ = remove(&part);
-            return Err(IO);
-        }
-    }
-    let mut displaced = false;
-    let result = (|| {
-        if expected.is_some() {
-            renameat(dir, name, dir, backup.as_str()).map_err(|_| CONFLICT)?;
-            displaced = true;
-            if read(dir, &backup)?.as_ref() != expected {
-                return Err(CONFLICT);
-            }
-        }
-        if target.is_some() {
-            install(&part)?;
-        }
-        Ok(())
-    })();
-    if target.is_some() {
-        remove(&part)?;
-    }
-    if displaced {
-        if result.is_err() {
-            install(&backup).map_err(|_| "UNDO_RACE")?;
-        }
-        remove(&backup)?;
-    }
-    fsync(dir).map_err(|_| IO)?;
-    result
 }

@@ -95,6 +95,10 @@ pub(crate) fn text(code: &str) -> Option<(u16, &'static str)> {
             409,
             "저장해 둔 이전 내용을 읽지 못해 되돌리지 않았습니다. 파일은 그대로입니다.",
         ),
+        "UNDO_WRITE" => (
+            409,
+            "파일을 쓰지 못해 되돌리지 않았습니다. 파일은 그대로입니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도하세요.",
+        ),
         "UNDO_LIMIT" => (
             409,
             "파일이 너무 많거나 커서 이전 내용을 저장하지 못했습니다.",
@@ -224,7 +228,7 @@ pub(crate) fn record(code: &str, details: Details) -> Value {
 
 /// The sentence of a stored refusal, as long as it still is the reason.
 pub(crate) fn recorded(text: &str, code: &str, row: &Value) -> String {
-    let noted = ["paths", "setting"].map(|key| (key, row[key].clone()));
+    let noted = ["paths", "setting", EXPLANATION].map(|key| (key, row[key].clone()));
     if row["code"] == code {
         sentence(text, &noted.into())
     } else {
@@ -282,5 +286,7 @@ mod tests {
             "확인하세요. 해당 설정: filter.example.clean"
         );
         assert_eq!(recorded("확인하세요.", "OTHER", &row), "확인하세요.");
+        let row = record("CODE", vec![(EXPLANATION, json!("쓰지 못했습니다."))]);
+        assert_eq!(recorded("확인하세요.", "CODE", &row), "쓰지 못했습니다.");
     }
 }

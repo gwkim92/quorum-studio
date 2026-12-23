@@ -471,7 +471,8 @@ async fn a_file_saved_in_the_last_moment_stops_the_whole_write() {
     put(&path, "shared", "agent\n");
     let result = seal(&repo.root, &repo.data, &record).await.unwrap();
     put(&repo.root, "shared", "saved just now\n");
-    assert!(!now.install(&repo.root, &result).await.unwrap());
+    let done = crate::isolation::arrival::renew(source, &repo.data, &now, &result).await;
+    assert!(!done.unwrap());
     assert_eq!(repo.read("other"), "old\n");
     assert_eq!(repo.read("shared"), "saved just now\n");
     assert_eq!(source.oid("HEAD").await.unwrap(), head);

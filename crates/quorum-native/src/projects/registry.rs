@@ -184,6 +184,7 @@ impl Projects {
             projects.connect(dir, &general(dir)?, false)?;
         }
         studio::classic::rooms::recover_moves(&projects)?;
+        projects.settle().await;
         Ok(projects)
     }
 
@@ -408,6 +409,7 @@ pub(super) async fn follow(
 ) -> Result<()> {
     studio::blocking(|| projects.relocate(dir, id, root, edits))?;
     reconnect(dir, root).await;
+    projects.settle().await;
     Ok(())
 }
 

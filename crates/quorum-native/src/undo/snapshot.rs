@@ -267,7 +267,7 @@ fn read_all(project: &Path, position: Position, listing: Listing) -> Snapshot {
     taken
 }
 
-fn unreadable(project: &Path, name: &str) -> Reason {
+pub(super) fn unreadable(project: &Path, name: &str) -> Reason {
     match Stat::read(project, name) {
         Some(stat) if stat.regular() && stat.size > MAX_FILE => Reason::Large,
         Some(stat) if stat.regular() => Reason::Limit,
@@ -486,37 +486,80 @@ impl Step<'_> {
     }
 
     fn record(&self, store: &Path) -> Result<Value> {
-        let mut left_out = self.unrecorded();
+        let mut sheet = Sheet {
+            left_out: self.unrecorded(),
+            ..Sheet::default()
+        };
         let mut changed = self.changed();
         // A limit must cost generated files first, never the agent's own edits.
         changed.sort_by_key(|c| (!self.touched.contains(c.name), priority(c.name)));
-        let mut total = 0;
-        let mut kept = Vec::new();
         for change in changed {
-            if kept.len() >= MAX_CHANGES || total + change.size() > CHANGED_LIMIT {
-                left_out.push((change.name.to_owned(), Reason::Limit));
-            } else {
-                total += change.size();
-                kept.push(change);
+            let mut row = json!({});
+            if self.touched.known() {
+                row["touched"] = json!(self.touched.contains(change.name));
             }
+            if self.history.paths.contains(change.name) {
+                row["committed"] = json!(true);
+            }
+            sheet.add(change, row);
         }
-        kept.sort_by_key(|change| change.name);
+        let mut record = sheet.record(store, &self.after.position)?;
+        record["attributed"] = json!(self.touched.known());
+        if !self.history.commits.is_empty() {
+            record["commits"] = json!(self.history.commits);
+        }
+        Ok(record)
+    }
+}
 
-        let mut lines = Lines::default();
-        let changes: Vec<_> = kept.iter().map(|c| self.describe(c, &mut lines)).collect();
-        let rows: Vec<_> = kept
-            .iter()
-            .map(|c| json!({"path":c.name,"before":Image::encode(c.old),"after":Image::encode(c.new)}))
-            .collect();
+/// The changes of one record in the making.
+#[derive(Default)]
+struct Sheet {
+    total: usize,
+    /// What the room keeps of a change, and its bytes for the file beside it.
+    kept: Vec<(Value, Value)>,
+    left_out: Vec<(String, Reason)>,
+    lines: Lines,
+}
+
+impl Sheet {
+    fn add(&mut self, change: Change<'_>, more: Value) {
+        if self.kept.len() >= MAX_CHANGES || self.total + change.size() > CHANGED_LIMIT {
+            let row = (change.name.to_owned(), Reason::Limit);
+            return self.left_out.push(row);
+        }
+        self.total += change.size();
+        let size = |image: Option<&Image>| image.map(|i| i.bytes.len());
+        let mut row = json!({"path":change.name,"kind":change_kind(change.old, change.new),"undone":false,
+            "before":size(change.old),"after":size(change.new)});
+        if let Some((added, removed)) = self.lines.count(change.old, change.new) {
+            row["added"] = json!(added);
+            row["removed"] = json!(removed);
+        }
+        if let (Some(row), Value::Object(more)) = (row.as_object_mut(), more) {
+            row.extend(more);
+        }
+        if let Some(reason) = file_rule::reason(change.name, true) {
+            reason.mark(&mut row);
+        }
+        let bytes = json!({"path":change.name,"before":Image::encode(change.old),
+            "after":Image::encode(change.new)});
+        self.kept.push((row, bytes));
+    }
+
+    fn record(mut self, store: &Path, position: &Position) -> Result<Value> {
+        self.kept
+            .sort_by(|(a, _), (b, _)| a["path"].as_str().cmp(&b["path"].as_str()));
+        let (changes, rows): (Vec<_>, Vec<_>) = self.kept.into_iter().unzip();
         let id = Uuid::new_v4().to_string();
-        let text = json!({"key":self.after.position.key,"rows":rows}).to_string();
+        let text = json!({"key":position.key,"rows":rows}).to_string();
         let hash = format!("{:x}", Sha256::digest(&text));
         if !changes.is_empty() {
             quorum_files::create(&store.with_file_name(format!("undo-{id}.json")), &text)?;
         }
+        let mut left_out = self.left_out;
         let mut record = json!({"id":id,"hash":hash,"changes":changes,
-            "skipped":left_out.len(),"attributed":self.touched.known(),
-            "head":self.after.position.head});
+            "skipped":left_out.len(),"attributed":true,"head":position.head});
         if !left_out.is_empty() {
             left_out.sort_by(|(a, x), (b, y)| (x, a).cmp(&(y, b)));
             let mut rows: Vec<_> = left_out.iter().map(|(name, why)| why.row(name)).collect();
@@ -524,30 +567,37 @@ impl Step<'_> {
             rows.truncate(MAX_NAMES);
             record["unrecorded"] = json!(rows);
         }
-        if !self.history.commits.is_empty() {
-            record["commits"] = json!(self.history.commits);
-        }
         Ok(record)
     }
+}
 
-    fn describe(&self, change: &Change<'_>, lines: &mut Lines) -> Value {
-        let size = |image: Option<&Image>| image.map(|i| i.bytes.len());
-        let mut row = json!({"path":change.name,"kind":change_kind(change.old, change.new),"undone":false,
-            "before":size(change.old),"after":size(change.new)});
-        if let Some((added, removed)) = lines.count(change.old, change.new) {
-            row["added"] = json!(added);
-            row["removed"] = json!(removed);
+/// What an exchange is about to change, for its undo record. `record` adds
+/// where Git stands once the change is made.
+#[derive(Default)]
+pub(crate) struct Draft(Sheet);
+
+impl Draft {
+    pub(crate) fn of(exchange: &Exchange) -> std::result::Result<Self, Trouble> {
+        let mut sheet = Sheet::default();
+        for (name, versions) in exchange.versions(priority) {
+            match versions? {
+                Ok((old, new)) => {
+                    let (old, new) = (old.as_ref(), new.as_ref());
+                    sheet.add(Change { name, old, new }, json!({"touched":true}));
+                }
+                Err(reason) => sheet.left_out.push((name.to_owned(), reason)),
+            }
         }
-        if self.touched.known() {
-            row["touched"] = json!(self.touched.contains(change.name));
-        }
-        if self.history.paths.contains(change.name) {
-            row["committed"] = json!(true);
-        }
-        if let Some(reason) = file_rule::reason(change.name, true) {
-            reason.mark(&mut row);
-        }
-        row
+        Ok(Self(sheet))
+    }
+
+    /// Whether the record can bring this file back.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.0.kept.iter().any(|(row, _)| row["path"] == path)
+    }
+
+    pub(crate) async fn record(self, project: &Path, store: &Path) -> Result<Value> {
+        self.0.record(store, &Position::read(project).await?)
     }
 }
 

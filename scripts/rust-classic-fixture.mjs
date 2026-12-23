@@ -84,7 +84,7 @@ export function fixture(t,{env={},groupProjects=false,binary=(built ??= rustBina
       assert.equal(res.status,status,path+' '+(data.code||data.error||''));
       return data;
     }
-    return {address,request,close,classic};
+    return {address,request,close,classic,child};
   }
   function expectRefusal(error){
     const result=spawnSync(binary,['host',dir],{...options,encoding:'utf8',timeout:3000});

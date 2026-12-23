@@ -5,7 +5,9 @@ use super::*;
 use crate::{
     file_rule::{self, Reason},
     refusal,
+    undo::Exchange,
 };
+use std::collections::BTreeSet;
 
 const MAX_FILES: usize = 5_000;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -128,24 +130,25 @@ impl Capture {
         Ok(())
     }
 
-    /// Turn the captured files into `tree`. Git compares every file with what
-    /// was captured before it writes the first one. False means that somebody
-    /// changed one in the meantime.
-    pub(super) async fn install(&self, path: &Path, tree: &str) -> Result<bool> {
-        if tree == self.tree {
-            return Ok(true);
-        }
+    /// The files of an exchange that are no longer what was captured. Asked
+    /// after it has seen them: later changes it notices itself.
+    pub(super) async fn changed_since(
+        &self,
+        path: &Path,
+        exchange: &Exchange,
+    ) -> Result<Vec<String>> {
         let index = self.index();
         let git = Git {
             cwd: path,
             index: Some(&index),
         };
-        // Fails for files that stayed out of the capture. They stay as they are.
+        // Fails for files that stayed out of the capture. They are changed.
         git.exec(&["update-index", "-q", "--refresh"], None).await?;
-        let (status, _) = git
-            .exec(&["read-tree", "-m", "-u", &self.tree, object(tree)?], None)
-            .await?;
-        Ok(status == 0)
+        let list = ["diff-files", "--name-only", "-z", "--ignore-submodules=all"];
+        let listed = git.run(&list).await?;
+        let changed: BTreeSet<_> = listed.split_terminator('\0').collect();
+        let ours = exchange.replaced().filter(|name| changed.contains(name));
+        Ok(ours.map(str::to_owned).collect())
     }
 
     pub(super) fn left_out(&self) -> Vec<Value> {

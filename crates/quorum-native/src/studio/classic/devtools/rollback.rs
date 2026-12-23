@@ -12,14 +12,13 @@ use super::{
 };
 use crate::{
     file_rule, isolation, refusal,
-    studio::{Shared, classic::workflow},
+    studio::{Shared, classic::workflow, unfinished},
     tools,
-    undo::{self, Keeper, Lines, Restore},
+    undo::{self, Applied, Lines, Restore},
 };
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 const STALE: &str = "STALE_RUN";
@@ -506,9 +505,12 @@ async fn restore_in_copy(
             _ => return Err(refusal::file(NO_RECORD, &path)),
         };
         let file = Restore::of_current(&copy, &path, target)?;
-        let keeper = Arc::new(Keeper::new(&store));
-        undo::apply(&copy, vec![file], Some(keeper.clone())).await?;
-        Ok(json!({"restored":true,"path":path,"recoveryCopy":keeper.label()}))
+        let data = store.parent().ok_or("INVALID_STORE")?;
+        let about = json!({"kind":"copy"});
+        let done = undo::apply(&copy, data, false, vec![file], about).await?;
+        let out = json!({"restored":true,"path":path,"recoveryCopy":done.recovery()});
+        done.close().await;
+        Ok(out)
     })
     .await
 }
@@ -529,22 +531,13 @@ struct Work {
 
 impl Work {
     async fn run(mut self) -> Result<Value> {
+        unfinished::settle(&self.app).await;
         let plan = self.plan().await?;
         let movement = match &self.confirmed {
             Some(head) => Some(Move::prepare(&self.root, &self.store, &self.records, head).await?),
             None => None,
         };
-        if let Some(movement) = &movement {
-            movement.transition(&self.root, true).await?;
-        }
-        let result = self.restore(plan).await;
-        if let (Err(_), Some(movement)) = (&result, movement) {
-            movement
-                .transition(&self.root, false)
-                .await
-                .map_err(|_| "UNDO_PARTIAL")?;
-        }
-        result
+        self.restore(plan, movement).await
     }
 
     async fn plan(&self) -> Result<Vec<Restore>> {
@@ -588,30 +581,48 @@ impl Work {
         Ok(plan)
     }
 
-    async fn restore(&mut self, plan: Vec<Restore>) -> Result<Value> {
-        let keeper = Arc::new(Keeper::new(&self.store));
-        let done = undo::apply(&self.root, plan, Some(keeper.clone())).await?;
-        let cells: Vec<_> = done.iter().flat_map(|file| file.cells.clone()).collect();
+    async fn restore(&mut self, plan: Vec<Restore>, movement: Option<Move>) -> Result<Value> {
+        let mut about = json!({"kind":if self.redo { "redo" } else { "undo" },
+            "room":self.room,"head":undo::head(&self.root).await});
+        if let Some(movement) = &movement {
+            about["commit"] = movement.note();
+        }
+        let data = self.store.parent().ok_or("INVALID_STORE")?;
+        let own = self.records[0]["worktree"].is_null();
+        let done = undo::apply(&self.root, data, own, plan, about).await?;
+        if let Some(movement) = &movement
+            && let Err(reason) = movement.transition(&self.root, true).await
+        {
+            done.take_back().await?;
+            return Err(reason);
+        }
+        let cells: Vec<_> = done.files.iter().flat_map(|f| f.cells.clone()).collect();
         for &(i, j) in &cells {
             self.records[i]["changes"][j]["undone"] = json!(!self.redo);
         }
-        let (out, text) = self.report(&done, &keeper);
+        let (out, text) = self.report(&done);
         let restored =
             self.step || !changes(&self.records).any(|change| pending(change) && agents(change));
         let (records, redo) = (&self.records, self.redo);
         let saved = super::save_room(&self.app, &self.room, out, Some(&text), |r| {
+            done.sign(r);
             mark(r, records, &cells, redo, restored)
         });
-        if saved.is_err() {
-            undo::apply(&self.root, done, None)
-                .await
-                .map_err(|_| "UNDO_PARTIAL")?;
+        if saved.is_ok() {
+            done.close().await;
+            return saved;
         }
+        if let Some(movement) = &movement {
+            let back = movement.transition(&self.root, false).await;
+            back.map_err(|_| "UNDO_PARTIAL")?;
+        }
+        done.take_back().await?;
         saved
     }
 
-    fn report(&self, done: &[Restore], keeper: &Keeper) -> (Value, String) {
-        let files: Vec<_> = done.iter().filter(|file| !file.unchanged()).collect();
+    fn report(&self, done: &Applied) -> (Value, String) {
+        let files = done.files.iter().filter(|file| !file.unchanged());
+        let files: Vec<_> = files.collect();
         let remaining = paths(&self.records, pending);
         let sum = |key: &str| -> u64 {
             let counts = self.records.iter().map(|record| record[key].as_u64());
@@ -624,11 +635,8 @@ impl Work {
             "files":files.iter().map(|file| &file.path).collect::<Vec<_>>(),
             "remaining":remaining,"skipped":skipped,
             "unrecorded":gathered(&self.records, "unrecorded", "path"),"commits":commits});
-        if files
-            .iter()
-            .any(|file| file.kind() != "delete" || self.redo)
-        {
-            out["recoveryCopy"] = json!(keeper.label());
+        if let Some(place) = done.recovery() {
+            out["recoveryCopy"] = json!(place);
         }
         let count = files.len();
         if self.redo {

@@ -13,6 +13,7 @@ mod moved;
 mod preferences;
 mod routing;
 mod saving;
+pub(crate) mod unfinished;
 use crate::{
     Result, agent, coordinator, media, projects::folder, undo, web::local_messages as messages,
 };
@@ -518,26 +519,34 @@ impl Studio {
         } else {
             project.clone()
         };
+        unfinished::settle(shared).await;
         let mut plan = undo::plan(&path, std::slice::from_ref(record), redo).await?;
         plan.retain(|entry| entry.cells == [(0, file)]);
         if plan.is_empty() {
             return Err("UNDO_CONFLICT");
         }
-        let keeper = Arc::new(undo::Keeper::new(&path));
-        let done = undo::apply(&target, plan, Some(keeper)).await?;
+        let data = path.parent().ok_or("INVALID_STORE")?;
+        let own = record["worktree"].is_null();
+        let kind = if redo { "redo" } else { "undo" };
+        let about = json!({"kind":kind,"room":id,"head":undo::head(&target).await});
+        let done = undo::apply(&target, data, own, plan, about).await?;
         record["changes"][file]["undone"] = json!(!redo);
         let batch = record["batch"].clone();
         let step = record["index"].as_u64().unwrap_or_default();
         let run = &mut room["nativeRun"];
         if !batch.is_null() && batch == run["batch"] {
             let cell = (format!("{checkpoint}/{file}"), step);
-            classic::devtools::settle(run, &[cell], redo, true)?;
+            if let Err(reason) = classic::devtools::settle(run, &[cell], redo, true) {
+                done.take_back().await?;
+                return Err(reason);
+            }
         }
+        done.sign(room);
         let saved = shared.lock().map_err(|_| "STATE")?.commit(next);
-        if saved.is_err() {
-            undo::apply(&target, done, None)
-                .await
-                .map_err(|_| "UNDO_PARTIAL")?;
+        if saved.is_ok() {
+            done.close().await;
+        } else {
+            done.take_back().await?;
         }
         saved.map(|()| json!({"ok":true}))
     }

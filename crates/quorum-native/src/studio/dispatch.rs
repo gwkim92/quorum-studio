@@ -119,6 +119,7 @@ pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>)
         return;
     };
     let failure = refusal::record(saving::cause(&shared, code), details);
+    unfinished::settle(&shared).await;
     let mut pauses = saving::pauses();
     while !conclude(&shared, &id, &run, &failure) {
         // Only this task knows how the run ended.
@@ -332,6 +333,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
     }
     if initial["withoutWorkspace"] != true {
         moved::folder_ready(shared, &main).await?;
+        unfinished::settle(shared).await;
     }
     if initial["discover"] == true {
         tokio::select! {
@@ -560,7 +562,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         room["nativeRun"]["stage"] = json!("merging");
         Ok(())
     })?;
-    copies::publish(shared, id, &main, &data, &run, |room| {
+    copies::publish(shared, id, &main, &data, &run, (), |room| {
         room["nativeRun"]["stage"] = json!("cleanup");
         Ok(())
     })

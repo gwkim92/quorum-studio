@@ -135,7 +135,12 @@ async fn overlapping(git: Git<'_>, head: &str, tree: &str) -> Result<bool> {
         .any(|name| merged.contains(name)))
 }
 
-pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) -> Result<Value> {
+pub(crate) async fn sibling_merge(
+    project: &Path,
+    data: &Path,
+    path: &Path,
+    publish: bool,
+) -> Result<Value> {
     let project = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     let root = Git::new(&project);
     let git = Git::new(path);
@@ -167,8 +172,18 @@ pub(crate) async fn sibling_merge(project: &Path, path: &Path, publish: bool) ->
     if git.source().await? != (name.clone(), other) {
         return Err(CHANGED);
     }
-    if !landing::fast_forward(root, &branch, &head, &next).await? {
-        return Err(OVERLAP);
+    if head != next {
+        let step = arrival::Advance {
+            branch: branch.clone(),
+            from: head,
+            to: next.clone(),
+        };
+        let about = json!({"kind":"branch"});
+        match landing::advance(root, data, step, about).await? {
+            // The commit itself is the record.
+            Some(landing) => landing.keep().await,
+            None => return Err(OVERLAP),
+        };
     }
     Ok(
         json!({"merged":true,"head":next,"branch":name,"into":branch,"aheadCount":ahead,"cleaned":false}),

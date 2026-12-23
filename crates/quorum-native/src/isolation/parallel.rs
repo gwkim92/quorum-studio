@@ -39,7 +39,7 @@ pub(crate) async fn combine(
         record["stayed"] = json!(result.left_out);
         record["integrated"] = json!(true);
     }
-    if current.install(&path, &next).await? {
+    if arrival::renew(git, data, &current, &next).await? {
         Ok(())
     } else {
         Err(CHANGED)

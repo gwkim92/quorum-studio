@@ -124,6 +124,10 @@ pub(crate) fn caution(rows: &[Value]) -> String {
     text
 }
 
+/// How the names of the app's own files in a project begin. They are there only
+/// while it exchanges files.
+pub(crate) const OWN: &str = ".quorum-";
+
 /// A path that names something inside the project and outside Git's own data.
 pub(crate) fn inside(path: &str) -> bool {
     path.len() <= 4096
@@ -147,6 +151,9 @@ pub(crate) fn reason(path: &str, tracked: bool) -> Option<Reason> {
     let path = path.to_ascii_lowercase();
     let parts: Vec<_> = path.split('/').collect();
     let (name, folders) = parts.split_last()?;
+    if !tracked && parts.iter().any(|part| part.starts_with(OWN)) {
+        return Some(Reason::System);
+    }
     if secret(folders, name, tracked) {
         return Some(Reason::Secret);
     }

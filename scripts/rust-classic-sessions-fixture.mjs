@@ -70,7 +70,7 @@ export async function studio(t, {repository = true} = {}) {
   }
   writeFileSync(join(f.home,'claude'),'#!' + process.execPath + '\n(' + provider.toString() + ')();\n',{mode:0o700});
 
-  let {classic, close} = await f.start();
+  let {classic, close, child} = await f.start();
   const api = (...args) => classic(...args);
   const until = async check => {
     for (let i = 0; i < 500; i++) {
@@ -108,7 +108,18 @@ export async function studio(t, {repository = true} = {}) {
   const calls = name => readFileSync(join(f.home,name + '.log'),'utf8').trim().split('\n').map(line => JSON.parse(line));
   const restart = async () => {
     await close();
-    ({classic, close} = await f.start());
+    ({classic, close, child} = await f.start());
   };
-  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,editing,settled,calls,until,restart};
+  // The app ends without a chance to finish anything, as soon as this file
+  // of the project is another one.
+  const crash = async name => {
+    const now = () => {
+      try { return text(name); } catch { return null; }
+    };
+    const before = now(), end = Date.now() + 20000;
+    while (now() === before) if (Date.now() > end) assert.fail(name + ' did not change');
+    child.kill('SIGKILL');
+    await restart();
+  };
+  return {...f,root,git,put,text,api,room,job,hold,release,ready,ask,editing,settled,calls,until,restart,crash};
 }

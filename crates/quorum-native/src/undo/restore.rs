@@ -3,7 +3,6 @@
 //! not matter: a commit in between does not change what a file was.
 use super::*;
 use crate::refusal;
-use std::sync::Arc;
 
 /// One file over all recorded steps of a run.
 pub(crate) struct Restore {
@@ -45,8 +44,25 @@ impl Restore {
 
     /// Something wrote this file after the recorded change.
     pub(crate) fn changed_since(&self, project: &Path) -> bool {
-        let (expected, _) = self.sides();
-        self.gap || image_at(project, &self.path, MAX_FILE).as_ref().ok() != Some(expected)
+        self.state(project).is_err()
+    }
+
+    /// Whether the file still has to be written. An undo that was cut off may
+    /// have done it already, and so may the user.
+    fn state(&self, project: &Path) -> Result<bool> {
+        let (expected, target) = self.sides();
+        let now = match image_at(project, &self.path, MAX_FILE) {
+            // It makes way for the file once nothing is left in it.
+            Err(_) if expected.is_none() && project.join(&self.path).is_dir() => None,
+            now => now?,
+        };
+        if now == *target {
+            Ok(false)
+        } else if now == *expected && !self.gap {
+            Ok(true)
+        } else {
+            Err(CONFLICT)
+        }
     }
 
     /// What the run changed, as `git diff` would show it. None for binary
@@ -77,18 +93,6 @@ impl Restore {
         } else {
             (&self.after, &self.before)
         }
-    }
-
-    fn run(&self, project: &Path) -> Result<()> {
-        let (expected, target) = self.sides();
-        if target.is_some() {
-            create_folders(project, &self.path)?;
-        }
-        if expected == target {
-            return Ok(());
-        }
-        let (dir, name) = parent(project, &self.path)?;
-        replace(&dir, name, expected.as_ref(), target.as_ref())
     }
 }
 
@@ -131,60 +135,109 @@ fn combine(store: &Path, records: &[Value], redo: bool) -> Result<Vec<Restore>> 
     Ok(plan.into_values().collect())
 }
 
-/// Write every file or none, and keep a copy of what is replaced first.
-/// The plan comes back turned around, ready to take the restore back.
-pub(crate) async fn apply(
-    project: &Path,
-    plan: Vec<Restore>,
-    keep: Option<Arc<Keeper>>,
-) -> Result<Vec<Restore>> {
-    let project = project.to_owned();
-    tokio::task::spawn_blocking(move || write(&project, plan, keep.as_deref()))
-        .await
-        .map_err(|_| "UNDO_PARTIAL")?
-        .map_err(|(code, paths)| {
-            let rows = paths.iter().map(|path| json!({"path":path})).collect();
-            refusal::files(code, rows)
-        })
+/// Files that went back or forward. The caller saves that, or takes it back.
+pub(crate) struct Applied {
+    pub(crate) files: Vec<Restore>,
+    exchange: Option<Exchange>,
 }
 
-type Refused = (&'static str, Vec<String>);
+impl Applied {
+    /// Where the replaced versions go, relative to the data folder.
+    pub(crate) fn recovery(&self) -> Option<String> {
+        let exchange = self.exchange.as_ref()?;
+        let first = exchange.replaced().next();
+        first.map(|_| exchange.recovery())
+    }
+
+    pub(crate) fn sign(&self, room: &mut Value) {
+        if let Some(exchange) = &self.exchange {
+            exchange.sign(room);
+        }
+    }
+
+    /// It is on record.
+    pub(crate) async fn close(self) {
+        if let Some(exchange) = self.exchange {
+            let work = move || exchange.close(|_| false);
+            let _ = tokio::task::spawn_blocking(work).await;
+        }
+    }
+
+    pub(crate) async fn take_back(self) -> Result<()> {
+        let Some(exchange) = self.exchange else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || exchange.take_back())
+            .await
+            .map_err(|_| PARTIAL)?
+            .map_err(refused)
+    }
+}
+
+fn refused(trouble: Trouble) -> &'static str {
+    let (code, paths) = match trouble {
+        Trouble::Changed(paths) => (CONFLICT, paths),
+        Trouble::Write => ("UNDO_WRITE", Vec::new()),
+        Trouble::Stuck(paths) => (PARTIAL, paths),
+    };
+    let rows = paths.iter().map(|path| json!({"path":path})).collect();
+    refusal::files(code, rows)
+}
+
+/// Write every file or none. `data` is the folder of the rooms, and `about`
+/// tells whoever finds the files after a crash what was going on.
+pub(crate) async fn apply(
+    root: &Path,
+    data: &Path,
+    own: bool,
+    files: Vec<Restore>,
+    about: Value,
+) -> Result<Applied> {
+    let (root, data) = (root.to_owned(), data.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let exchange = write(&root, &data, own, &files, about)?;
+        Ok(Applied { files, exchange })
+    })
+    .await
+    .map_err(|_| PARTIAL)?
+    .map_err(refused)
+}
 
 fn write(
-    project: &Path,
-    mut plan: Vec<Restore>,
-    keep: Option<&Keeper>,
-) -> std::result::Result<Vec<Restore>, Refused> {
-    let changed: Vec<_> = plan
-        .iter()
-        .filter(|file| file.changed_since(project))
-        .map(|file| file.path.clone())
-        .collect();
+    root: &Path,
+    data: &Path,
+    own: bool,
+    files: &[Restore],
+    about: Value,
+) -> std::result::Result<Option<Exchange>, Trouble> {
+    let (mut due, mut changed) = (Vec::new(), Vec::new());
+    for file in files {
+        match file.state(root) {
+            Ok(true) => due.push(file),
+            Ok(false) => {}
+            Err(_) => changed.push(file.path.clone()),
+        }
+    }
     if !changed.is_empty() {
-        return Err((CONFLICT, changed));
+        return Err(Trouble::Changed(changed));
     }
-    if let Some(keeper) = keep {
-        for file in &plan {
-            if let (Some(image), _) = file.sides() {
-                let named = |code| (code, vec![file.path.clone()]);
-                keeper.save(&file.path, image).map_err(named)?;
-            }
-        }
-        keeper.expire();
+    if due.is_empty() {
+        return Ok(None);
     }
-    for at in 0..plan.len() {
-        let result = plan[at].run(project);
-        plan[at].redo ^= true;
-        if let Err(code) = result {
-            let failed = plan[at].path.clone();
-            for file in plan[..at].iter().rev() {
-                let left = |_| ("UNDO_PARTIAL", vec![file.path.clone()]);
-                file.run(project).map_err(left)?;
-            }
-            return Err((code, vec![failed]));
-        }
+    let mut exchange = Exchange::begin(root, data, own)?;
+    for file in due {
+        let (old, new) = file.sides();
+        exchange.swap(&file.path, old.as_ref(), new.as_ref())?;
     }
-    Ok(plan)
+    exchange.ready(about)?;
+    exchange.go()?;
+    Ok(Some(exchange))
+}
+
+/// The commit that is checked out now. Null when Git does not tell.
+pub(crate) async fn head(project: &Path) -> Value {
+    let position = snapshot::position(project).await;
+    position.map_or(Value::Null, |(_, head)| json!(head))
 }
 
 /// Whether the branch moved since this step ended.
@@ -198,7 +251,7 @@ pub(crate) async fn moved(project: &Path, store: &Path, record: &Value) -> Resul
 }
 
 /// An agent may have removed a folder together with its files.
-fn create_folders(project: &Path, path: &str) -> Result<()> {
+pub(super) fn create_folders(project: &Path, path: &str) -> Result<()> {
     if !crate::file_rule::inside(path) {
         return Err(CONFLICT);
     }

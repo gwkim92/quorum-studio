@@ -3,6 +3,7 @@
 //! throwaway index. The reviewed result is merged into the project's files, or
 //! committed when the user asked for commits. The caller serializes
 //! publication and persists success before cleanup.
+mod arrival;
 mod capture;
 pub(crate) mod dependencies;
 mod landing;
@@ -10,6 +11,7 @@ mod parallel;
 mod registered;
 mod removal;
 use crate::{Result, refusal, tools};
+pub(crate) use arrival::{Landing, unwind};
 use capture::{Capture, Owner};
 pub use landing::merge;
 pub(crate) use landing::{preview, refresh};
@@ -356,6 +358,8 @@ impl<'a> Git<'a> {
 
 struct Change {
     status: char,
+    /// The mode of the earlier version, all zero for a new file.
+    was: String,
     /// The mode of the new version, all zero for a deleted file.
     mode: String,
     path: String,
@@ -376,10 +380,11 @@ async fn delta(git: Git<'_>, from: &str, to: &str) -> Result<Vec<Change>> {
     let mut rows = listed.split_terminator('\0');
     let mut changes = Vec::new();
     while let (Some(entry), Some(path)) = (rows.next(), rows.next()) {
-        let mut fields = entry.split(' ');
-        let (mode, status) = (fields.nth(1), fields.nth(2));
+        let mut fields = entry.trim_start_matches(':').split(' ');
+        let (was, mode, status) = (fields.next(), fields.next(), fields.nth(2));
         changes.push(Change {
             status: status.and_then(|s| s.chars().next()).ok_or(FAILED)?,
+            was: was.ok_or(FAILED)?.to_owned(),
             mode: mode.ok_or(FAILED)?.to_owned(),
             path: path.to_owned(),
         });

@@ -187,6 +187,7 @@ async fn run() -> Result<()> {
             edits,
             import.map(Into::into),
         )?;
+        projects.settle().await;
         return web::listen(Default::default(), Some(projects), false).await;
     }
     let target = args.next();
