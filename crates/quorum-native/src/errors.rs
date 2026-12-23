@@ -1,7 +1,7 @@
 //! The one sentence for every error code that can reach a person: what
-//! happened and what to do next. HTTP answers, run messages and tool results
-//! all take it from here, so one cause never reads in two ways. The code
-//! itself travels beside the sentence in a field of its own.
+//! happened and what to do next. HTTP answers and run messages take it from
+//! here, so one cause never reads in two ways. The code itself travels beside
+//! the sentence in a field of its own. Agents get the code alone.
 #[cfg(test)]
 mod tests;
 
@@ -39,7 +39,8 @@ pub(crate) fn status(code: &str) -> u16 {
         | "SOURCE_UNAVAILABLE"
         | "TERMINAL_BLOCKED"
         | "UNSUPPORTED_PERMISSION" => 403,
-        "AUTOMATION_NOT_FOUND"
+        "ARTIFACT_NOT_FOUND"
+        | "AUTOMATION_NOT_FOUND"
         | "FRAME_EXPIRED"
         | "MEDIA_MISSING"
         | "PREVIEW_UNAVAILABLE"
@@ -243,6 +244,8 @@ fn session(code: &str) -> Option<&'static str> {
         "ROOM_NOT_FOUND" => "이 세션을 찾지 못했습니다. 목록을 새로고침하세요.",
         "TASK_NOT_FOUND" => "작업을 찾지 못했습니다. 세션을 새로고침하세요.",
         "UNKNOWN_MAIL" => "보낸 메시지를 찾지 못했습니다. 세션을 새로고침하세요.",
+        "ARTIFACT_NOT_FOUND" => "삭제할 항목을 찾지 못했습니다. 세션을 새로고침하세요.",
+        "SAME_ROOM" => "같은 세션에는 보낼 수 없습니다. 다른 세션을 고르세요.",
         "AMBIGUOUS_ROOM" => {
             "같은 세션이 두 프로젝트에 있어 어느 것인지 알 수 없습니다. 한쪽 프로젝트에서 세션을 삭제한 뒤 다시 시도하세요."
         }
@@ -293,7 +296,7 @@ fn project(code: &str) -> Option<&'static str> {
         "PROJECT_SETTINGS_UNREADABLE" => {
             "프로젝트의 Claude 설정을 읽지 못했습니다. .claude 폴더의 settings.json과 settings.local.json을 확인하세요."
         }
-        "PROJECT_OVERLAP" => {
+        "PROJECT_OVERLAP" | "SEPARATE_DIRECTORIES" => {
             "이미 등록한 프로젝트나 Quorum 데이터 폴더와 겹칩니다. 다른 폴더를 선택하세요."
         }
         "WRONG_PROJECT" => {

@@ -5,7 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Signals between parts of the host, and answers that only a terminal prints.
+/// Signals between parts of the host, answers that only a terminal prints and
+/// one that only an agent hears.
 const INTERNAL: &[&str] = &[
     "ACCEPT",
     "APPROVED_CONTINUATION",
@@ -20,6 +21,7 @@ const INTERNAL: &[&str] = &[
     "RESUME_SILENT",
     "RETRY_UNSENT",
     "SIGNAL",
+    "WORKSPACE_COMMAND_BLOCKED",
 ];
 const TERMINAL_ONLY: &[&str] = &["main.rs", "installed", "review_cli.rs"];
 
@@ -106,6 +108,16 @@ fn raised(source: &str) -> BTreeSet<&str> {
     .collect()
 }
 
+/// A file without the tests written into it. Many files only name their test
+/// modules at the top, and everything after such a line still counts.
+fn shipped(source: &str) -> &str {
+    let tests = source.match_indices("#[cfg(test)]\nmod ").find(|(at, _)| {
+        let module = source[*at..].lines().nth(1);
+        module.is_some_and(|line| line.ends_with('{'))
+    });
+    tests.map_or(source, |(at, _)| &source[..at])
+}
+
 #[test]
 fn every_code_raised_by_the_host_has_a_sentence() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -115,8 +127,7 @@ fn every_code_raised_by_the_host_has_a_sentence() {
     let mut count = 0;
     for path in files {
         let text = fs::read_to_string(&path).unwrap();
-        let source = text.split("#[cfg(test)]\nmod ").next().unwrap();
-        for code in raised(source) {
+        for code in raised(shipped(&text)) {
             count += 1;
             if known(code).is_none() && !INTERNAL.contains(&code) {
                 let file = path.strip_prefix(&root).unwrap().display().to_string();
@@ -140,6 +151,15 @@ fn the_scan_sees_literals_constants_and_stored_errors() {
         raised(source).into_iter().collect::<Vec<_>>(),
         ["FIRST_CODE", "NAMED_CODE", "SECOND_CODE", "STORED_CODE"]
     );
+}
+
+#[test]
+fn the_scan_reads_on_after_the_name_of_a_test_module() {
+    let named = "#[cfg(test)]\nmod tests;\nfn a() { Err(\"LATER_CODE\") }\n";
+    let written = "#[cfg(test)]\nmod more {\nfn b() { Err(\"TEST_CODE\") }\n}\n";
+    let source = format!("{named}{written}");
+    let found: Vec<_> = raised(shipped(&source)).into_iter().collect();
+    assert_eq!(found, ["LATER_CODE"]);
 }
 
 #[test]
