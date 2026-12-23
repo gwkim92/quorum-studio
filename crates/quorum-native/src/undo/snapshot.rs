@@ -2,7 +2,7 @@
 //! count: a commit, a staged file or another branch in between never hides
 //! which files the step changed.
 use super::{
-    listing::{Listing, git, names},
+    listing::{Listing, compare, git, names},
     marks::{Mark, Stat},
     *,
 };
@@ -162,34 +162,43 @@ pub async fn snapshot(project: &Path) -> Result<Snapshot> {
     let begun = SystemTime::now();
     let position = Position::read(project).await?;
     let listing = Listing::read(project).await?;
+    // Only a commit during the step asks for this. Without an answer every file
+    // counts as edited: rather one name too many than no way back.
     let edited = if position.head.is_empty() {
-        Vec::new()
+        Some(Vec::new())
     } else {
-        git(
-            project,
-            &[
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-ext-diff",
-                "--no-renames",
-                "--ignore-submodules=all",
-                "HEAD",
-                "--",
-                ".",
-            ],
-        )
-        .await?
+        edited(project).await.ok()
     };
     let project = project.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut taken = read_all(&project, position, listing);
         taken.begun = clock(begun);
-        taken.edited.extend(names(&edited).map(String::from));
+        match edited {
+            Some(edited) => taken.edited.extend(names(&edited).map(String::from)),
+            None => {
+                let all = taken.files.keys().chain(taken.skipped.keys());
+                taken.edited.extend(all.cloned());
+            }
+        }
         taken
     })
     .await
     .map_err(|_| IO)
+}
+
+async fn edited(project: &Path) -> Result<Vec<u8>> {
+    let args = [
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-ext-diff",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "HEAD",
+        "--",
+        ".",
+    ];
+    compare(project, &args).await
 }
 
 // Some file systems keep the time of a change a few milliseconds behind.

@@ -33,6 +33,7 @@ async function provider() {
     const files = queue.shift() ?? {};
     fs.writeFileSync(at(job + '.json'), JSON.stringify(queue));
     for (const [name, content] of Object.entries(files)) {
+      emit({type:'assistant', message:{content:[{type:'tool_use', name:'Write', input:{file_path:name}}]}});
       if (content === null) { fs.rmSync(name); continue; }
       fs.mkdirSync(require('node:path').dirname(name), {recursive:true});
       fs.writeFileSync(name, content);

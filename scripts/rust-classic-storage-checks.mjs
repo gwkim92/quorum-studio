@@ -180,14 +180,14 @@ test('a session that was deleted by mistake comes back with its conversation and
 
 test('a session of today stays when an older state of it is restored', async t => {
   const s = await studio(t);
-  const id = await s.room('문서 정리');
+  const [id, idle] = [await s.room('문서 정리'), await s.room('다른 작업')];
   s.hold('alpha');
   s.job('alpha',{'alpha.txt':'alpha\n'});
   const run = await s.ask(id,'alpha');
   await s.ready('alpha');
   await s.api('storage/backup',{body:{}});
   const backup = await latest(s,'manual');
-  assert.equal((await sessions(s,backup)).find(row => row.id === id).state,'same');
+  assert.equal((await sessions(s,backup)).find(row => row.id === idle).state,'same');
   s.release('alpha');
   const today = await s.settled(id,run);
 

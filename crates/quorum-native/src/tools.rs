@@ -476,6 +476,8 @@ pub async fn git(project: &Path, diff: bool) -> Result<Value> {
             ".",
         ]);
     }
+    let options = crate::undo::unfiltered(project).await?;
+    args.splice(0..0, options.iter().map(String::as_str));
     let (out, truncated) = git_bytes(project, &args, 512 * 1024).await?;
     Ok(json!({"text":String::from_utf8_lossy(&out),"truncated":truncated}))
 }

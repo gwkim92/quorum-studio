@@ -416,20 +416,12 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         if initial["classic"] == true
             && initial["write"] == true
             && !initial["preexisting"].is_number()
+            && let Ok(count) = undo::unsaved(&main).await
         {
-            if let Ok((status, false)) = crate::tools::git_bytes(
-                &main,
-                &["status", "--porcelain=v1", "--no-renames", "-z", "--", "."],
-                1024 * 1024,
-            )
-            .await
-            {
-                let count = status.iter().filter(|b| **b == 0).count();
-                update(shared, id, |room| {
-                    room["nativeRun"]["preexisting"] = json!(count);
-                    Ok(())
-                })?;
-            }
+            update(shared, id, |room| {
+                room["nativeRun"]["preexisting"] = json!(count);
+                Ok(())
+            })?;
         }
         if initial["mode"] == "heal-ci" {
             let ci = tokio::select! {
@@ -1299,7 +1291,14 @@ impl Attempt<'_> {
             return Ok(!write);
         };
         let snapshot = undo::finish(before, project, store, touched).await;
+        let missing = match &snapshot {
+            Err(_) => copies::no_way_back(project, touched).await,
+            Ok(_) => None,
+        };
         let (unchanged, expired) = update(shared, id, |room| {
+            if let Some(text) = missing {
+                copies::note_once(room, &text)?;
+            }
             let (state, unchanged, expired) = match snapshot {
                 Ok((record, unchanged)) => {
                     let (state, expired) = copies::checkpoint(room, record, index, json!(agent))?;

@@ -230,6 +230,30 @@ fn note(room: &mut Value, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// What to say when a step left no record: nothing in the app takes it back.
+pub(super) async fn no_way_back(project: &Path, touched: &undo::Touched) -> Option<String> {
+    let paths = touched.names(project);
+    let inside = crate::tools::git_bytes(project, &["rev-parse", "--git-dir"], 4096);
+    if inside.await.is_err() {
+        let text = "Git 저장소가 아닌 폴더라서 에이전트가 바꾼 파일을 앱에서 되돌릴 수 없습니다. 되돌리기를 쓰려면 이 폴더를 Git 저장소로 만드세요.";
+        return (!paths.is_empty()).then(|| text.to_owned());
+    }
+    let paths = paths.iter().map(|path| json!({"path":path})).collect();
+    Some(refusal::sentence(
+        "바뀐 파일의 이전 내용을 저장하지 못해 이번 작업은 앱에서 되돌릴 수 없습니다. Git에서 변경 내용을 확인하세요.",
+        &vec![("paths", Value::Array(paths))],
+    ))
+}
+
+/// The same sentence is enough once in a session.
+pub(super) fn note_once(room: &mut Value, text: &str) -> Result<()> {
+    let messages = room["messages"].as_array().ok_or("INVALID_STORE")?;
+    if messages.iter().any(|row| row["text"] == text) {
+        return Ok(());
+    }
+    note(room, text)
+}
+
 /// Attach the record of what a step changed. Returns whether it is complete
 /// and the records that made room for it.
 pub(super) fn checkpoint(

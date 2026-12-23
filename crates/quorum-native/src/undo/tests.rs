@@ -539,6 +539,45 @@ async fn a_repository_inside_the_project_starts_no_program_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_filter_program_of_the_project_costs_no_record_and_is_never_started() {
+    // As `git lfs install --local` leaves it, on a machine without the program.
+    let settings = [
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+        ("filter.lfs.required", "true"),
+    ];
+    // An option cannot carry the second name.
+    for (driver, own) in [("filter.x.y", Some(2)), ("filter.x=y", None)] {
+        let repo = Repo::committed(&[
+            (".gitattributes", "*.bin filter=lfs\n*.js filter=x.y\n"),
+            ("a.bin", "pointer\n"),
+            ("b.js", "b\n"),
+        ]);
+        let mark = repo.root.with_file_name("started");
+        for (key, value) in settings {
+            repo.git(&["config", key, value]);
+        }
+        let program = format!("touch '{}'; cat", mark.display());
+        repo.git(&["config", &format!("{driver}.clean"), &program]);
+        repo.write("a.bin", "my unsaved asset\n");
+        repo.write("new.js", "mine\n");
+        assert_eq!(unsaved(&repo.root).await.ok(), own);
+        let record = repo
+            .step(&["a.bin", "b.js"], |repo| {
+                repo.write("a.bin", "agent\n");
+                repo.write("b.js", "agent\n");
+                repo.git(&["commit", "-q", "--allow-empty", "-m", "a commit in between"]);
+            })
+            .await;
+        assert_eq!(names(&record["changes"]), ["a.bin", "b.js"], "{driver}");
+        repo.undo(&[record], false, &[]).await.unwrap();
+        assert_eq!(repo.read("a.bin").unwrap(), "my unsaved asset\n");
+        assert_eq!(repo.read("b.js").unwrap(), "b\n");
+        assert!(!mark.exists(), "{driver}");
+    }
+}
+
+#[tokio::test]
 async fn an_ignored_file_that_a_tool_changed_is_named() {
     let repo = Repo::committed(&[("a.js", "a\n"), (".gitignore", "local.json\ncache/\n")]);
     repo.write("local.json", "{}\n");

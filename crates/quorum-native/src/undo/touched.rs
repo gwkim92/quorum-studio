@@ -102,6 +102,11 @@ impl Touched {
         }
     }
 
+    /// What the tools wrote, relative to the project.
+    pub(crate) fn names(&self, project: &Path) -> Vec<String> {
+        self.paths(project).paths.into_values().collect()
+    }
+
     pub(super) fn paths(&self, project: &Path) -> Paths {
         let Ok(seen) = self.0.lock() else {
             return Paths::default();
