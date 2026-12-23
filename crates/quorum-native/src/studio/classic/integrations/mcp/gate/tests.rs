@@ -397,6 +397,40 @@ async fn tests_that_are_switched_on_since_answer_a_request_without_a_card() {
 }
 
 #[tokio::test]
+async fn a_check_that_only_needs_the_test_permission_says_so() {
+    // A reviewer and an automatic step. Neither of them gets a card.
+    for (write, other) in [(false, Refusal::Unavailable), (true, Refusal::ChecksOnly)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let gate = Gate::test_related_workspace(&root, &root.join("related"), write);
+        gate.test_change(|room| {
+            room["nativeRun"]["nativeAccess"] = Value::Null;
+            room["nativeRun"]["requestedMode"] = json!("auto");
+        });
+        gate.test_permit(false, false);
+        let asked = async |command: &str, extra: Extra| {
+            let gate = Gate::open(&gate.shared, "room", 0, &gate.cwd, write);
+            let raw = json!({"command":command});
+            let answer = gate.unwrap().unwrap().command(&raw, command, extra).await;
+            answer.unwrap()
+        };
+        let plain = Extra::default;
+        for check in ["npm test", "git status --short"] {
+            assert_eq!(asked(check, plain()).await, Some(Refusal::TestsOff));
+        }
+        // Tests would not open any of these.
+        assert_eq!(asked(INSTALL, plain()).await, Some(other));
+        assert_eq!(asked("npm test", network()).await, Some(other));
+        gate.test_change(|room| room["nativeRun"]["automationId"] = json!("job"));
+        assert_ne!(asked("npm test", plain()).await, Some(Refusal::TestsOff));
+        gate.test_change(|room| room["nativeRun"]["automationId"] = Value::Null);
+        // Switched on later. An editing run keeps the permissions of its start.
+        gate.test_permit(false, true);
+        assert_eq!(asked("npm test", plain()).await, write.then_some(other));
+    }
+}
+
+#[tokio::test]
 async fn a_request_that_tests_do_not_cover_is_shown_again() {
     for (request, full, tests) in [("fullAccess", true, false), (INSTALL, true, true)] {
         let (_dir, gate) = went_on(request, full, tests).await;
@@ -427,6 +461,7 @@ async fn what_is_allowed_by_now_is_not_held_against_the_next_attempt() {
     for command in ["npm test", INSTALL] {
         assert_eq!(gate.test_ask(command, false, false).await.0, Ok(false));
     }
+    gate.refused("shell", "npm run build", Refusal::TestsOff);
     gate.refused("file", "../shared/price.js", Refusal::FileOutside);
     gate.refused("shell", "git push origin main", Refusal::Forbidden);
     let gate = gate.test_retry();
@@ -441,13 +476,14 @@ async fn what_is_allowed_by_now_is_not_held_against_the_next_attempt() {
     let requests = [
         "\"테스트·빌드 실행\"",
         "\"npm test\"",
+        "\"npm run build\"",
         INSTALL,
         "../shared/price.js",
         "git push origin main",
     ];
     // Without a change nothing is allowed. Tests open their permission and the
     // check, full access everything but what stays blocked for safety.
-    for (access, open) in [((false, false), 0), ((false, true), 2), ((true, true), 4)] {
+    for (access, open) in [((false, false), 0), ((false, true), 3), ((true, true), 5)] {
         let [allowed, refused] = told(access);
         for (at, request) in requests.iter().enumerate() {
             assert_eq!(allowed.contains(request), at < open, "{access:?} {request}");

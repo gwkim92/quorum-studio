@@ -139,7 +139,14 @@ fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bo
         Some("capability") => ["testShell", "fullAccess"]
             .into_iter()
             .any(|key| permission(key) == Some(request) && open(Kind::Capability, key)),
-        Some("shell") if because(&[Refusal::User, Refusal::ChecksOnly, Refusal::Unavailable]) => {
+        Some("shell")
+            if because(&[
+                Refusal::User,
+                Refusal::TestsOff,
+                Refusal::ChecksOnly,
+                Refusal::Unavailable,
+            ]) =>
+        {
             open(Kind::Shell, request)
         }
         // With full access these agents ask the host about nothing of the kind.

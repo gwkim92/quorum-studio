@@ -12,6 +12,7 @@ pub(crate) enum Refusal {
     Unanswered,
     Outside,
     Forbidden,
+    TestsOff,
     ChecksOnly,
     Network,
     FileOutside,
@@ -31,6 +32,7 @@ impl Refusal {
             Self::Unanswered => ("unanswered", "제한 시간 안에 답을 받지 못했습니다."),
             Self::Outside => ("outside", "작업 폴더 밖에서 실행하는 명령입니다."),
             Self::Forbidden => ("forbidden", "보안을 위해 막아 둔 명령입니다."),
+            Self::TestsOff => ("tests_off", "테스트·빌드 실행 권한이 꺼져 있습니다."),
             Self::ChecksOnly => (
                 "checks_only",
                 "이 단계에서는 정해진 검사 명령만 실행할 수 있습니다.",

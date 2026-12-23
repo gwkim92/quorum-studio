@@ -512,6 +512,35 @@ impl Gate {
         };
         self.request(&Ask::new(kind, server, tool)).await
     }
+    /// Whether this is a check that the step could run if the user had
+    /// switched tests on for the room.
+    fn needs_tests(&self, command: &str) -> bool {
+        let Ok(s) = self.shared.lock() else {
+            return false;
+        };
+        let Ok(r) = room(&s, &self.room) else {
+            return false;
+        };
+        let run = &r["nativeRun"];
+        let step = &run["steps"][self.index];
+        let from_room = run["transfer"] != true
+            && run["computerUse"] != true
+            && [
+                "automationId",
+                "followupId",
+                "mailId",
+                "mailCall",
+                "selectedWorktree",
+            ]
+            .iter()
+            .all(|key| run[*key].is_null());
+        let on = |key| rooms::access(r, &s.project, key);
+        from_room
+            && (step["role"] == "review" || step["role"] == "work" && step["write"] == true)
+            && !on("allowTestShell")
+            && !on("fullAccess")
+            && crate::terminal::is_read_only_verify_command(command)
+    }
     /// Decide about a command of the provider's own shell. None allows it.
     pub(crate) async fn command(
         &self,
@@ -520,8 +549,14 @@ impl Gate {
         extra: Extra,
     ) -> Result<Option<Refusal>> {
         let command = crate::terminal::unwrap_shell(command);
+        let plain = extra.is_empty();
+        let blocked = |why| {
+            let tests = plain && self.needs_tests(&command);
+            Ok(Some(if tests { Refusal::TestsOff } else { why }))
+        };
         let dir = match self.run_dir(raw, &command) {
             Ok(dir) => dir,
+            Err(Refusal::Unavailable) => return blocked(Refusal::Unavailable),
             Err(why) => return Ok(Some(why)),
         };
         if command::is_forbidden(&command) || extra.opens_hidden() {
@@ -536,7 +571,7 @@ impl Gate {
             Ok(true) => Ok(None),
             Ok(false) => Ok(Some(Refusal::User)),
             Err("APPROVAL_EXPIRED") => Err("TASK_BLOCKED"),
-            Err("WORKSPACE_COMMAND_BLOCKED") => Ok(Some(Refusal::ChecksOnly)),
+            Err("WORKSPACE_COMMAND_BLOCKED") => blocked(Refusal::ChecksOnly),
             Err(_) => Ok(Some(Refusal::Unavailable)),
         }
     }
