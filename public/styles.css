@@ -2872,12 +2872,12 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .storage-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .storage-export { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .storage-status:empty { display: none; }
-.storage-backups-section { display: grid; gap: 7px; }
+.storage-backups-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .storage-backups-header { margin-bottom: 0; }
-.storage-backups { display: grid; }
+.storage-backups { display: grid; grid-template-columns: minmax(0, 1fr); }
 .storage-backups:empty { display: none; }
 .storage-backup-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 40px; padding: 8px 0; border-top: 1px solid var(--line); font-size: var(--font-sm); }
-.storage-backup-meta { color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; margin-left: auto; }
+.storage-backup-meta { color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; margin-left: auto; min-width: 0; overflow-wrap: anywhere; }
 /* 백업에 든 세션, 작업 사본, 프로젝트도 백업 목록과 같은 줄입니다. 설명과 펼친 목록은 줄 전체를 씁니다. */
 .storage-backup-item > strong { min-width: 0; overflow-wrap: anywhere; }
 .storage-backup-item > :is(p, div) { flex: 1 0 100%; min-width: 0; }
@@ -2885,7 +2885,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .storage-item-note { overflow-wrap: anywhere; }
 .storage-item-request { overflow: hidden; color: var(--body); font-size: var(--font-xs); text-overflow: ellipsis; white-space: nowrap; }
 .storage-backup-item > .storage-item-request { flex-basis: 0; min-width: 100%; }
-.storage-sessions { display: grid; gap: 4px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--quiet-fill); }
+.storage-sessions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--quiet-fill); }
+.storage-sessions > :empty { display: none; }
 .storage-sessions .quiet-button { background: var(--surface); }
 .storage-sessions li:first-child { border-top: 0; }
 .project-problem { color: var(--amber); font-size: var(--font-xs); line-height: 1.48; }

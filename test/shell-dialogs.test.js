@@ -38,11 +38,15 @@ test('창마다 닫기는 머리의 ✕ 하나이고, 아래 줄은 저장하거
 
 // 칸 너비를 정하지 않은 grid는 말줄임으로 자르려던 한 줄 글의 전체 길이만큼 넓어진다.
 test('줄 제목이 아무리 길어도 줄 끝의 단추는 창 안에 있다', () => {
-  for (const head of ['.doctor-list, .adopt-session-list, .automation-list', '.adopt-session-info, .automation-info']) {
+  const body = head => {
     const at = css.indexOf('\n' + head + ' {');
     assert.notEqual(at, -1, head);
-    assert.match(css.slice(at, css.indexOf('}', at)), /grid-template-columns: minmax\(0, 1fr\);/u, head);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  for (const head of ['.doctor-list, .adopt-session-list, .automation-list', '.adopt-session-info, .automation-info', '.storage-backups-section', '.storage-backups', '.storage-sessions']) {
+    assert.match(body(head), /grid-template-columns: minmax\(0, 1fr\);/u, head);
   }
+  assert.match(body('.storage-backup-meta'), /min-width: 0; overflow-wrap: anywhere;/u, '빈칸 없는 폴더 이름도 줄 안에서 바꿔 적는다');
 });
 
 test('설정은 한 창이고, 왼쪽 목록의 항목마다 자기 묶음이 있다', () => {
