@@ -239,3 +239,10 @@ fn an_unknown_code_is_answered_with_a_sentence() {
     assert_eq!(status("SOMETHING_NEW"), 400);
     assert_eq!(of_run("SOMETHING_NEW"), ("unknown", UNFINISHED));
 }
+
+#[test]
+fn a_run_that_may_not_edit_asks_for_a_permission() {
+    for code in ["EDIT_DISABLED", "PERMISSION_REQUIRED", "RETRY_GRANT"] {
+        assert_eq!(of_run(code).0, "permission", "{code}");
+    }
+}

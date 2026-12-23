@@ -120,7 +120,7 @@ fn kind(code: &str) -> &'static str {
         "CI_UNAVAILABLE" | "CLI_EXIT" | "CLI_MISSING" | "CLI_START" | "DISCONNECTED"
         | "LOGIN_REQUIRED" | "OFFLINE" | "PROFILE_MISSING" => "connection",
         "CONTEXT_FULL" | "SESSION_UNAVAILABLE" => "session",
-        "PERMISSION_REQUIRED" | "PROJECT_ACCESS" | "RETRY_GRANT" => "permission",
+        "EDIT_DISABLED" | "PERMISSION_REQUIRED" | "PROJECT_ACCESS" | "RETRY_GRANT" => "permission",
         "DOCUMENT_LIMIT" | "DOCUMENT_LOCKED" | "MEDIA_FORMAT" | "MEDIA_ID" | "MEDIA_SIZE"
         | "MISSING_MEDIA" => "input",
         "PROJECT_PREREQUISITES" => "project",
