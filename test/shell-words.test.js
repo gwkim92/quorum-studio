@@ -1,7 +1,7 @@
 // 한 가지는 어디에서나 한 이름으로 부릅니다. 화면 틀(index.html)과 설정·기록·예약·원격 화면의 문구를 확인합니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
 const korean = /[가-힣]/u;
@@ -65,4 +65,14 @@ test('세션 정보는 지침 파일과 앞 대화 요약을 저마다 다른 �
   assert.deepEqual(contextRows({}, { messages: [], compactedMemory: { coveredCount: 24, mode: 'llm' } }), [['앞 대화 요약', '24건 요약함']]);
   const panel = app.slice(app.indexOf("$('studio-workspace-fields')"), app.indexOf('fieldsEl.replaceChildren'));
   assert.doesNotMatch(panel + app.slice(app.indexOf('fieldsEl.replaceChildren'), app.indexOf("node('dt', '', term)")), /메모리|압축/u);
+});
+
+test('낱말 사전은 두 언어에 같은 항목이 있고, 화면에서 쓰는 항목만 남긴다', () => {
+  const words = read('i18n.js'), english = words.indexOf('\n  en: {');
+  const keysOf = part => [...part.matchAll(/^    '([\w.]+)':/gmu)].map(match => match[1]);
+  const korean = keysOf(words.slice(0, english)), page = readdirSync(new URL('../public/', import.meta.url))
+    .filter(name => /\.(?:js|html)$/u.test(name) && name !== 'i18n.js').map(read).join('\n');
+  assert.ok(korean.length > 100);
+  assert.deepEqual(korean, keysOf(words.slice(english)));
+  assert.deepEqual(korean.filter(key => !new RegExp(`['"]${key.replace('.', '\\.')}['"]`, 'u').test(page)), []);
 });
