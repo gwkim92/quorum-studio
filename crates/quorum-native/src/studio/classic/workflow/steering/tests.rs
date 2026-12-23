@@ -1,6 +1,7 @@
 use super::*;
 
 const NOTE: &str = "환불 사유 칸도 같이 넣어줘";
+const COLOR: &str = "버튼 색도 바꿔줘";
 
 /// A plan with one editor per name, and a final review by Claude.
 fn room(editors: &[&str]) -> Value {
@@ -53,10 +54,42 @@ fn at(room: &Value, id: &str) -> usize {
 }
 
 fn start(room: &mut Value, id: &str) -> usize {
+    begin(room, id, true)
+}
+
+fn begin(room: &mut Value, id: &str, may_edit: bool) -> usize {
     let index = at(room, id);
-    deliver(room, &[index]).unwrap();
+    deliver(room, &[index], may_edit).unwrap();
     room["nativeRun"]["steps"][index]["status"] = json!("running");
     index
+}
+
+/// The agent says whether the notes of its step ask for an edit.
+fn answer(room: &mut Value, index: usize, asks: bool, may_edit: bool) {
+    let raw = json!({"write":asks,"message":"답변입니다."}).to_string();
+    steer_decision(room, index, &raw, None, may_edit).unwrap();
+}
+
+/// An edit that is still to come.
+fn edit_ahead(room: &Value) -> bool {
+    rows(&room["nativeRun"]["steps"])
+        .iter()
+        .any(|st| requirements::writer(st) && st["status"] != "done")
+}
+
+/// The last review ends without a pass.
+fn fail_review(room: &mut Value) {
+    let steps = array(&mut room["nativeRun"]["steps"]).unwrap();
+    let review = steps.last_mut().unwrap();
+    review["status"] = json!("failed");
+    review["error"] = json!("REVIEW_BLOCKED");
+}
+
+fn fate(lab: &lab::Lab, text: &str) -> String {
+    let view = lab.view();
+    let row = |m: &&Value| m["text"] == text && m["steeringState"].is_string();
+    let note = rows(&view["messages"]).iter().find(row).unwrap();
+    note["steeringState"].as_str().unwrap().to_owned()
 }
 
 #[test]
@@ -127,7 +160,14 @@ fn the_last_editor_follows_a_note_before_the_review() {
     assert_eq!(state(&r), Some("delivered"));
     // Another note arrives while the agent decides about the first one.
     send(&mut r, "로그도 남겨줘");
-    steer_decision(&mut r, index, r#"{"write":true,"message":"칸 추가"}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        index,
+        r#"{"write":true,"message":"칸 추가"}"#,
+        None,
+        true,
+    )
+    .unwrap();
     start(&mut r, "steer-1");
     let steps = rows(&r["nativeRun"]["steps"]);
     assert_eq!(steps.len(), 3, "one review checks the final state");
@@ -152,12 +192,35 @@ fn a_question_is_answered_without_another_check() {
         index,
         r#"{"write":false,"message":"cart.js입니다."}"#,
         None,
+        true,
     )
     .unwrap();
     let n = &r["nativeRun"];
     assert_eq!(n["steps"][1]["status"], "done");
     assert_eq!(n["steps"][2]["requirementIds"], json!(["r1"]));
     assert_eq!(coordinator::ready(rows(&n["steps"])).unwrap(), [2]);
+}
+
+#[test]
+fn an_answer_in_other_words_is_asked_for_once_more() {
+    let mut r = room(&["edit"]);
+    end(&mut r, "edit");
+    send(&mut r, NOTE);
+    follow_steering(&mut r["nativeRun"]).unwrap();
+    let prose = "네, 칸을 추가하겠습니다. {\"write\":true}";
+    let index = start(&mut r, "steer-1");
+    steer_decision(&mut r, index, prose, None, true).unwrap();
+    let st = &r["nativeRun"]["steps"][index];
+    assert_eq!(
+        (&st["role"], &st["status"]),
+        (&json!("steer"), &json!("waiting"))
+    );
+    assert_eq!(st["steering"], json!([NOTE]));
+    assert!(rows(&r["messages"]).iter().all(|m| m["text"] != prose));
+
+    r["nativeRun"]["steps"][index]["status"] = json!("running");
+    let again = steer_decision(&mut r, index, prose, None, true);
+    assert_eq!(again, Err("INVALID_RESPONSE"));
 }
 
 #[test]
@@ -278,6 +341,122 @@ async fn a_note_that_came_during_the_decision_goes_on_with_the_open_run() {
         .find(|m| m["text"] == NOTE)
         .unwrap();
     assert_eq!(row["steeringState"], "queued");
+}
+
+/// An edited result whose review did not pass and is looked at again. The
+/// first attempt has left a note that nobody carried out.
+fn second_look() -> lab::Lab {
+    let lab = lab::Lab::with_finding();
+    lab.edit(|room, _| send(room, NOTE));
+    lab.act(json!({"runId":"first","action":"retry_review"}))
+        .unwrap();
+    lab
+}
+
+#[tokio::test]
+async fn a_note_never_makes_an_edit_of_a_second_look() {
+    let lab = second_look();
+    let n = lab.run();
+    assert_eq!(
+        (&n["write"], &n["verifyOnly"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(!lab.may_edit());
+    assert_eq!(fate(&lab, NOTE), "missed");
+
+    // Another note comes during the review, which does not pass again.
+    lab.steer(COLOR).unwrap();
+    assert_eq!(fate(&lab, COLOR), "queued");
+    let may_edit = lab.may_edit();
+    lab.edit(|room, _| {
+        assert!(steering_due(&room["nativeRun"], &[1]));
+        fail_review(room);
+        assert!(follow_steering(&mut room["nativeRun"]).unwrap());
+        let index = begin(room, "steer-1", may_edit);
+        let asked = &room["nativeRun"]["steps"][index]["steering"];
+        assert_eq!(*asked, json!([COLOR]), "the older note is not for it");
+        answer(room, index, true, may_edit);
+        assert!(!edit_ahead(room));
+        assert!(review_ended(&room["nativeRun"]));
+        room["nativeRun"]["status"] = json!("failed");
+        room["nativeRun"]["error"] = json!("REVIEW_BLOCKED");
+    });
+    let view = lab.view();
+    let outcome = &view["run"]["outcome"];
+    assert_eq!(outcome["state"], "needs_fix");
+    assert_eq!(outcome["notes"][0], "반영하지 않은 추가 지시 2건");
+    assert_eq!(
+        (fate(&lab, NOTE), fate(&lab, COLOR)),
+        ("missed".into(), "missed".into())
+    );
+    let said = |m: &Value| m["author"] == "codex" && m["text"] == "답변입니다.";
+    assert!(rows(&view["messages"]).iter().any(said));
+
+    // The user wants it fixed. Now an editor gets both notes.
+    assert_eq!(lab.actions()[0], "fix_findings");
+    let id = lab.run()["id"].clone();
+    lab.act(json!({"runId":id,"action":"fix_findings"}))
+        .unwrap();
+    assert!(lab.may_edit());
+    lab.edit(|room, _| {
+        let fix = rows(&room["nativeRun"]["steps"])
+            .iter()
+            .find(|st| requirements::writer(st) && st["status"] == "waiting")
+            .unwrap()["stepId"]
+            .clone();
+        let index = start(room, fix.as_str().unwrap());
+        let asked = &room["nativeRun"]["steps"][index]["steering"];
+        assert_eq!(*asked, json!([NOTE, COLOR]));
+    });
+    assert_eq!(
+        (fate(&lab, NOTE), fate(&lab, COLOR)),
+        ("delivered".into(), "delivered".into())
+    );
+}
+
+#[tokio::test]
+async fn a_question_during_a_second_look_is_answered() {
+    let lab = second_look();
+    lab.steer("어느 파일을 봤어?").unwrap();
+    lab.edit(|room, _| {
+        end(room, "review");
+        assert!(follow_steering(&mut room["nativeRun"]).unwrap());
+        let index = begin(room, "steer-1", false);
+        answer(room, index, false, false);
+        assert_eq!(rows(&room["nativeRun"]["steps"]).len(), 3);
+    });
+    assert_eq!(fate(&lab, "어느 파일을 봤어?"), "delivered");
+    assert_eq!(fate(&lab, NOTE), "missed");
+}
+
+#[test]
+fn an_edit_needs_the_permission_at_the_time_of_the_answer() {
+    let gone: [fn(&lab::Lab); 2] = [|lab| lab.permit_edits(false), lab::Lab::share];
+    for take_away in gone {
+        let lab = lab::Lab::new();
+        lab.edit(|room, _| {
+            let n = &mut room["nativeRun"];
+            n["status"] = json!("running");
+            n["requestedMode"] = json!("auto");
+            n["steps"][1]["status"] = json!("waiting");
+            send(room, NOTE);
+            assert!(follow_steering(&mut room["nativeRun"]).unwrap());
+        });
+        assert!(lab.may_edit());
+        lab.edit(|room, _| {
+            begin(room, "steer-1", true);
+        });
+        take_away(&lab);
+        let may_edit = lab.may_edit();
+        lab.edit(|room, _| {
+            answer(room, 1, true, may_edit);
+            assert!(!edit_ahead(room));
+            // The review of what was edited before still has to run.
+            let steps = rows(&room["nativeRun"]["steps"]);
+            assert_eq!(coordinator::ready(steps).unwrap(), [2]);
+        });
+        assert_eq!(fate(&lab, NOTE), "missed");
+    }
 }
 
 #[test]

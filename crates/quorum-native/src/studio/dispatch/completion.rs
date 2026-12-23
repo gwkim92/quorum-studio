@@ -207,8 +207,9 @@ impl Attempt<'_> {
             return self.finish_plan(&result, usage, elapsed);
         }
         if run["classic"] == true && self.phase == "steer" {
-            return update(self.shared, id, |room| {
-                workflow::steer_decision(room, index, &result, usage)
+            return update_with(self.shared, id, |s, room| {
+                let may_edit = workflow::editing::may_join(s, room);
+                workflow::steer_decision(room, index, &result, usage, may_edit)
             });
         }
         if run["classic"] == true && self.phase == "decide" {
@@ -230,7 +231,7 @@ impl Attempt<'_> {
         if let Some(decision) = outcome {
             output["nativeReview"] = json!(decision == "PASS");
         }
-        update(self.shared, id, |room| {
+        update_with(self.shared, id, |s, room| {
             routing::observe(
                 room,
                 index,
@@ -276,20 +277,27 @@ impl Attempt<'_> {
                     *slot = Some(report);
                     return Ok(Ok(()));
                 }
-                let enabled = workflow::enabled(room);
-                if review::advance_live(&mut room["nativeRun"], index, report, &enabled)? {
+                let editors = workflow::editing::editors(s, room);
+                if review::advance_live(&mut room["nativeRun"], index, report, &editors)? {
                     workflow::sync(room)?;
                     return Ok(Ok(()));
                 }
                 let run = &mut room["nativeRun"];
                 proofs.preserve_unfinished(&mut run["steps"][index]);
-                // What the user added meanwhile changes the work once more.
-                // This review then has to start again in any case.
-                if workflow::steering_due(run, &[index]) && workflow::follow_steering(run)? {
-                    workflow::sync(room)?;
-                    return Ok(Ok(()));
+                if !workflow::steering_due(run, &[index]) {
+                    return Ok(Err("REVIEW_BLOCKED"));
                 }
-                return Ok(Err("REVIEW_BLOCKED"));
+                if editors.is_empty() {
+                    // The answer to a note cannot change what was reviewed.
+                    run["steps"][index]["status"] = json!("failed");
+                    run["steps"][index]["error"] = json!("REVIEW_BLOCKED");
+                } else {
+                    // What the user added meanwhile changes the work once
+                    // more. This review then has to start again in any case.
+                    workflow::follow_steering(run)?;
+                }
+                workflow::sync(room)?;
+                return Ok(Ok(()));
             }
             let run = &mut room["nativeRun"];
             let role = run["steps"][index]["role"]

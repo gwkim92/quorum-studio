@@ -1393,7 +1393,8 @@ pub(crate) fn commit_decision(
         let verify_only = n["write"] != true;
         // Retain the original command and review gates, but a verification-only
         // request cannot authorize a new agent write in the old checkout.
-        resumed["verifyOnly"] = json!(verify_only);
+        // Going on does not lift such a request either.
+        resumed["verifyOnly"] = json!(verify_only || resumed["verifyOnly"] == true);
         if verify_only {
             if !s.edits || s.remote_room(room) {
                 return Err("RETRY_GRANT");

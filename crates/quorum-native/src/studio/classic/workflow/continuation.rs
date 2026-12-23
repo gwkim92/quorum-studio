@@ -424,9 +424,12 @@ pub(super) fn resume(s: &Studio, room: &mut Value, id: &str, n: &Value) -> Resul
     }
     let old = run["id"].clone();
     retire_retries(room, &old, None)?;
-    // Asked to look only, a new finding is no permission to edit.
-    run["verifyOnly"] = json!(n["write"] != true);
-    run_action::prepare(room, &mut run, action, &Value::Null, &s.project)?;
+    // Asked to look only, a new finding is no permission to edit. The other
+    // way round, going on does not lift that.
+    if n["write"] != true {
+        run["verifyOnly"] = json!(true);
+    }
+    run_action::prepare(s, room, &mut run, action, &Value::Null)?;
     rearm(s, room, &mut run, None)?;
     reset_retry(room, &mut run)?;
     follow(&mut run, n["text"].as_str().unwrap_or_default(), |_| true)?;

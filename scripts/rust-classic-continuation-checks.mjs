@@ -147,6 +147,36 @@ test('a note sent during a review survives a review that cannot pass',async t =>
   assert.equal(note(room,'환불 사유 칸도 넣어줘').steeringState,'delivered');
 });
 
+test('a second look answers a note and edits nothing until the user wants it fixed',async t => {
+  const finding = {verdict:'FIX',status:'failed',findings:[{id:'R1',evidence:'할인이 두 번 적용됩니다.'}]};
+  const s = await studio(t,{review:[{verdict:'BLOCKED',status:'not_run'},finding,{}],
+    write:[{edit:'cart.js'},{edit:'cart.js'}],steer:[{message:'버튼 색을 바꿔야 합니다.'}]});
+  const edits = () => readFileSync(join(s.workspace,'cart.js'),'utf8').split('edited').length - 1;
+  const first = await s.ended((await s.post('message',{mode:'auto',text:'합계를 고쳐줘'})).runId);
+  assert.equal(actions(first.run)[0],'retry_review');
+  const looks = s.kinds().length;
+
+  s.hold('review');
+  const again = await s.post('run-action',{runId:first.run.id,action:'retry_review'});
+  await s.started('review',s.kinds().filter(kind => kind === 'review').length + 1);
+  await s.post('steer',{text:'버튼 색도 바꿔줘'});
+  s.release('review');
+  const looked = await s.ended(again.runId);
+  assert.deepEqual(s.kinds().slice(looks),['review','steer']);
+  assert.match(s.prompts('steer')[0],/확인만/u);
+  assert.equal(edits(),1);
+  assert.deepEqual([looked.run.outcome.state,actions(looked.run)[0]],['needs_fix','fix_findings']);
+  assert.equal(looked.run.outcome.notes[0],'반영하지 않은 추가 지시 1건');
+  assert.equal(note(looked,'버튼 색도 바꿔줘').steeringState,'missed');
+  assert.ok(looked.messages.some(m => m.author === 'claude' && m.text === '버튼 색을 바꿔야 합니다.'));
+
+  const fixed = await s.ended((await s.post('run-action',{runId:looked.run.id,action:'fix_findings'})).runId);
+  assert.ok(s.prompts('write').at(-1).includes('버튼 색도 바꿔줘'));
+  assert.equal(edits(),2);
+  assert.equal(fixed.run.outcome.state,'done');
+  assert.equal(note(fixed,'버튼 색도 바꿔줘').steeringState,'delivered');
+});
+
 test('a note is refused instead of being dropped when nobody could carry it out',async t => {
   const s = await studio(t);
   s.hold('review');

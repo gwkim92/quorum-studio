@@ -27,6 +27,7 @@ pub(crate) mod commit;
 mod delivery;
 mod earlier_files;
 pub(crate) mod edit_result;
+pub(crate) mod editing;
 mod host_retry;
 pub(crate) use answers::said;
 pub(super) use answers::show as show_questions;
@@ -56,7 +57,7 @@ mod run_action;
 mod steering;
 pub(super) use run_action::{needs_user, offer, open_run, settle_archived};
 pub(super) use steering::steering_state;
-pub(crate) use steering::{deliver, follow_steering, steer_decision, steering_due};
+pub(crate) use steering::{deliver, follow_steering, review_ended, steer_decision, steering_due};
 #[allow(dead_code)]
 #[path = "../../../../quorum-workflow/src/session.rs"]
 mod session;
@@ -1538,7 +1539,7 @@ fn reset_retry(r: &mut Value, n: &mut Value) -> Result<()> {
     if n["quotaRetryOf"].is_string() && n["quotaRetryOf"] == r["nativeRun"]["id"] {
         retire_retries(r, &n["quotaRetryOf"], None)?;
     }
-    steering::reopen(n);
+    steering::reopen(n)?;
     if n["accepted"].is_object() {
         // Only the merge is left. The steps keep what the review said.
         return Ok(());

@@ -115,6 +115,47 @@ async fn fixing_opens_one_round_with_the_findings_for_another_agent() {
 }
 
 #[tokio::test]
+async fn fixing_needs_the_permission_to_edit_at_the_time_of_the_click() {
+    let lab = Lab::with_finding();
+    lab.edit(|room, _| room["nativeRun"]["requestedMode"] = json!("auto"));
+    lab.share();
+    assert_eq!(lab.actions()[0], "retry_review", "looking edits nothing");
+    assert_eq!(lab.act(action("fix_findings")), Err("STALE_RUN"));
+    let prepared = lab.look(|s| {
+        let mut room = s.data["rooms"][0].clone();
+        let mut n = room["nativeRun"].clone();
+        prepare(s, &mut room, &mut n, "fix_findings", &Value::Null)
+    });
+    assert_eq!(prepared, Err("EDIT_DISABLED"));
+}
+
+#[tokio::test]
+async fn going_on_never_lifts_the_wish_to_look_only() {
+    for (next, status, error) in [
+        ("resume", "stopped", "STOPPED"),
+        ("switch_agent", "failed", "QUOTA_LIMIT"),
+        ("allow_tests_retry", "failed", "REVIEW_BLOCKED"),
+    ] {
+        let lab = Lab::with_finding();
+        lab.act(action("retry_review")).unwrap();
+        assert_eq!(lab.run()["verifyOnly"], true);
+        lab.edit(|room, _| {
+            // This time only the tests are missing.
+            room["messages"][1]["nativeFindings"] = json!([]);
+            let run = &mut room["nativeRun"];
+            for (key, value) in [("status", json!(status)), ("error", json!(error))] {
+                run["steps"][1][key] = value.clone();
+                run[key] = value;
+            }
+        });
+        let id = lab.run()["id"].clone();
+        lab.act(json!({"runId":id,"action":next})).unwrap();
+        assert_eq!(lab.run()["verifyOnly"], true, "{next}");
+        assert!(!lab.may_edit());
+    }
+}
+
+#[tokio::test]
 async fn a_failed_project_check_is_fixed_under_a_new_step_name() {
     let lab = Lab::new();
     lab.edit(|room, project| {

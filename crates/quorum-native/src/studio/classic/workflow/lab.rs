@@ -159,6 +159,23 @@ impl Lab {
         });
     }
 
+    /// The host may edit this project, or may not any more.
+    pub(super) fn permit_edits(&self, on: bool) {
+        let entries = self.projects.entries().unwrap();
+        entries[0].app.lock().unwrap().edits = on;
+    }
+
+    /// The room is shared with a paired device from now on.
+    pub(super) fn share(&self) {
+        let entries = self.projects.entries().unwrap();
+        let mut s = entries[0].app.lock().unwrap();
+        s.set_shared(vec!["r".into()]);
+    }
+
+    pub(super) fn may_edit(&self) -> bool {
+        self.look(|s| editing::may_join(s, &s.data["rooms"][0]))
+    }
+
     pub(super) fn look<T>(&self, read: impl FnOnce(&Studio) -> T) -> T {
         let entries = self.projects.entries().unwrap();
         let s = entries[0].app.lock().unwrap();

@@ -140,6 +140,7 @@ pub(super) fn reset_step(step: &mut Value) -> Result<()> {
         "resultStatus",
         "untested",
         "incomplete",
+        "asked",
         "trace",
         "health",
     ] {
@@ -182,7 +183,7 @@ pub(super) fn publish(
     resumed["stopping"] = json!(false);
     resumed["retry"] = json!(true);
     resumed["deciding"] = json!(false);
-    steering::reopen(&mut resumed);
+    steering::reopen(&mut resumed)?;
     steering::take_over(&mut resumed, n)?;
     earlier_files::take_over(&mut resumed, n);
     commit::inherit(&mut resumed, n);

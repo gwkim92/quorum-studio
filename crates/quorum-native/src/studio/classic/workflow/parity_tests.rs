@@ -278,7 +278,14 @@ fn isolated_question_ends_before_checkout_and_late_steering_keeps_review() {
         {"stepId":"review","role":"review","agent":"claude","write":false,"status":"done","dependsOn":["edit"]}]});
     assert!(follow_steering(&mut r["nativeRun"]).unwrap());
     r["nativeRun"]["steps"][2]["status"] = json!("running");
-    steer_decision(&mut r, 2, r#"{"message":"report","write":false}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        2,
+        r#"{"message":"report","write":false}"#,
+        None,
+        true,
+    )
+    .unwrap();
     let steps = rows(&r["nativeRun"]["steps"]);
     assert_eq!(steps[3]["role"], "review");
     assert_eq!(steps[3]["agent"], "claude");
@@ -616,7 +623,14 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     assert_eq!(n["steps"][4]["role"], "steer");
     n["steps"][4]["status"] = json!("running");
     let mut r = json!({"nativeRun":n,"messages":[]});
-    steer_decision(&mut r, 4, r#"{"write":true,"message":"문서 변경"}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        4,
+        r#"{"write":true,"message":"문서 변경"}"#,
+        None,
+        true,
+    )
+    .unwrap();
     let n = &mut r["nativeRun"];
     assert_eq!(n["steps"][4]["write"], true);
     assert_eq!(n["steps"][5]["role"], "review");
@@ -626,7 +640,14 @@ fn steering_and_repairs_are_bounded_and_recheck_edits() {
     assert!(follow_steering(n).unwrap());
     assert_eq!(n["steps"][6]["write"], false);
     n["steps"][6]["status"] = json!("running");
-    steer_decision(&mut r, 6, r#"{"write":false,"message":"검토 결과"}"#, None).unwrap();
+    steer_decision(
+        &mut r,
+        6,
+        r#"{"write":false,"message":"검토 결과"}"#,
+        None,
+        true,
+    )
+    .unwrap();
     assert_eq!(r["messages"][1]["text"], "검토 결과");
     let n = &mut r["nativeRun"];
     assert_eq!(n["steps"][6]["status"], "done");

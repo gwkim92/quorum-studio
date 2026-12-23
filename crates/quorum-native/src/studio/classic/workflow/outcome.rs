@@ -4,7 +4,7 @@
 //! apart from a failure.
 use super::{
     Value, checks_possible, commit, enabled, failures, json, request_message, reviewer, rooms,
-    rows, verification_status, vote,
+    rows, steering, verification_status, vote,
 };
 
 const OPEN: usize = 8;
@@ -115,14 +115,17 @@ fn all_done(n: &Value) -> bool {
     !steps.is_empty() && steps.iter().all(|s| s["status"] == "done")
 }
 
-// Everything that was asked for exists; only its review has not passed.
+// Everything that was asked for exists; only its review has not passed. A
+// note that got no answer after that takes nothing away.
 fn work_finished(n: &Value) -> bool {
     let (reviews, rest): (Vec<_>, Vec<_>) = rows(&n["steps"])
         .iter()
         .partition(|s| s["role"] == "review");
     !reviews.is_empty()
         && rest.iter().any(|s| s["role"] == "work")
-        && rest.iter().all(|s| s["status"] == "done")
+        && rest
+            .iter()
+            .all(|s| s["status"] == "done" || s["role"] == "steer" && steering::review_ended(n))
 }
 
 fn reverted(room: &Value, n: &Value) -> bool {
@@ -790,10 +793,16 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
         };
         verdict.notes.push(note.into());
     }
-    let unread = rows(&n["steeringQueue"]).len();
-    if unread > 0 {
-        let note = format!("전달하지 못한 추가 지시 {unread}건");
-        verdict.notes.insert(0, note);
+    let (left, refused) = steering::left(n);
+    if left > 0 {
+        let what = if refused {
+            "반영하지 않은"
+        } else {
+            "전달하지 못한"
+        };
+        verdict
+            .notes
+            .insert(0, format!("{what} 추가 지시 {left}건"));
     }
     verdict.notes.truncate(NOTES);
     let files = files(room, n, out);

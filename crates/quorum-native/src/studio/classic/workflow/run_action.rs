@@ -210,6 +210,10 @@ pub(super) fn continues(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
 }
 
 fn restarts(s: &Studio, room: &Value, n: &Value, id: &str) -> bool {
+    let edits = id == "fix_findings" || unfinished(n).any(requirements::writer);
+    if edits && !editing::permitted(s, room, n) {
+        return false;
+    }
     match id {
         "resume" | "retry_review" => agents_ready(room, n),
         "allow_tests_retry" => {
@@ -373,7 +377,7 @@ pub(super) fn carry_out(
         r["nativeRun"] = n;
         return accept(s, c, next);
     }
-    prepare(r, &mut n, action, &c.body["agent"], &s.project)?;
+    prepare(s, r, &mut n, action, &c.body["agent"])?;
     let shell = (action == "allow_tests_retry")
         .then(|| blocked_shell(&n))
         .flatten();
@@ -383,22 +387,25 @@ pub(super) fn carry_out(
 
 /// Turn the stored record into one whose unfinished steps do what was asked.
 pub(super) fn prepare(
+    s: &Studio,
     r: &mut Value,
     n: &mut Value,
     action: &str,
     agent: &Value,
-    project: &Path,
 ) -> Result<()> {
     match action {
-        "allow_tests_retry" => allow_tests(r, n, project),
-        "fix_findings" => fix(r, n),
-        "switch_agent" => switch(r, n, agent),
-        "resume" | "retry_review" => {
+        "allow_tests_retry" => allow_tests(r, n, &s.project)?,
+        "fix_findings" => fix(s, r, n)?,
+        "switch_agent" => switch(r, n, agent)?,
+        "resume" => refresh(r, n),
+        "retry_review" => {
+            // Only a look at what was edited. Findings wait for the user.
+            n["verifyOnly"] = json!(n["write"] == true);
             refresh(r, n);
-            Ok(())
         }
-        _ => Err(INVALID),
+        _ => return Err(INVALID),
     }
+    Ok(())
 }
 
 // Antigravity asks for each command. Its cancelled conversation cannot take
@@ -484,10 +491,14 @@ fn repair_source(room: &Value, n: &Value) -> Option<Repair> {
     })
 }
 
-fn fix(r: &Value, n: &mut Value) -> Result<()> {
+fn fix(s: &Studio, r: &Value, n: &mut Value) -> Result<()> {
+    if !editing::permitted(s, r, n) {
+        return Err("EDIT_DISABLED");
+    }
     let stalled = n["repairStalled"] == true;
     let everyone = AGENTS.map(str::to_owned);
-    // Its last attempt may have been asked to look only.
+    // The last attempt may have been asked to look only. This is the one way
+    // back to editing the same work.
     n["verifyOnly"] = json!(false);
     // Both kinds put the new step right before the review.
     let index = match repair_source(r, n).ok_or("STALE_RUN")? {

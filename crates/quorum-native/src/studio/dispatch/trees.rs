@@ -403,6 +403,10 @@ mod tests {
         (run, room)
     }
 
+    fn everyone() -> Vec<String> {
+        workflow::enabled(&Value::Null)
+    }
+
     fn finding(owner: &str) -> workflow::ReviewOutcome {
         workflow::ReviewOutcome::Fix(json!({"checks":[
             {"id":owner,"status":"failed","evidence":format!("{owner}.rs:42")}
@@ -414,14 +418,19 @@ mod tests {
         let (started, mut room) = peer_reviews();
         let original = room.clone();
         assert_eq!(
-            finish_peer_reviews(&mut room, &started, BTreeMap::from([(3, finding("right"))])),
+            finish_peer_reviews(
+                &mut room,
+                &started,
+                BTreeMap::from([(3, finding("right"))]),
+                &everyone()
+            ),
             Err("STALE_RUN")
         );
         assert_eq!(room, original);
         let mut completed = BTreeMap::new();
         completed.insert(3, finding("right"));
         completed.insert(2, finding("left"));
-        finish_peer_reviews(&mut room, &started, completed).unwrap();
+        finish_peer_reviews(&mut room, &started, completed, &everyone()).unwrap();
         let run = &room["nativeRun"];
         let steps = &run["steps"];
         assert_eq!(run["repairCount"], 2);
@@ -450,11 +459,11 @@ mod tests {
         room["nativeRun"]["steps"][3]["error"] = json!("QUOTA_LIMIT");
         room["nativeRun"]["stopping"] = json!(true);
         assert_eq!(
-            finish_peer_reviews(&mut room, &started, pending()),
+            finish_peer_reviews(&mut room, &started, pending(), &everyone()),
             Err("STOPPED")
         );
         room["nativeRun"]["stopping"] = json!(false);
-        finish_peer_reviews(&mut room, &started, pending()).unwrap();
+        finish_peer_reviews(&mut room, &started, pending(), &everyone()).unwrap();
         let run = &room["nativeRun"];
         assert_eq!(run["steps"].as_array().unwrap().len(), 5);
         assert!(run["repairCount"].is_null());

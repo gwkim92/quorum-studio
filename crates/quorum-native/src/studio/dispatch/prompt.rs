@@ -63,10 +63,17 @@ impl Attempt<'_> {
                 self.allow_answer(),
             )
         } else if self.phase == "steer" && run["classic"] == true {
-            format!(
+            let mut prompt = format!(
                 "이전 대화와 참고 자료\n{history}\n추가 지시\n{}",
                 step["steering"]
-            )
+            );
+            if run["verifyOnly"] == true {
+                prompt.push_str("\n이번 실행은 확인만 하며 파일을 고치지 않습니다. 추가 변경을 요청한 지시라면 write를 true로 두고, message에는 무엇을 바꿔야 하는지만 적으세요. 바꿨거나 바꾸겠다고 쓰지 마세요.");
+            }
+            if step["asked"] == true {
+                prompt.push_str("\n직전 응답은 형식이 달라 사용하지 못했습니다. 응답 전체를 아래 형식의 JSON 객체 하나로만 쓰세요.");
+            }
+            prompt
         } else if self.phase == "decide" && run["classic"] == true {
             format!(
                 "대화 맥락을 바탕으로 이번 사용자 요청에 맞는 행동을 결정하세요.\n이전 대화와 참고 자료\n{history}\n사용자 요청\n{text}\n"

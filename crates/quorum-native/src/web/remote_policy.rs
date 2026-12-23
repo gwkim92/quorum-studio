@@ -75,7 +75,7 @@ fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
             RUN,
         ),
         "retry_review" => (
-            "작업 결과를 다시 검토합니다. 문제가 나오면 프로젝트가 변경될 수 있습니다.",
+            "작업 결과를 고치지 않고 다시 검토합니다. 세션 권한에 따라 테스트를 실행할 수 있습니다.",
             RUN,
         ),
         "fix_findings" => (
@@ -484,7 +484,7 @@ mod tests {
         let act = |action: Value| post("run-action", json!({"runId":"run","action":action}));
         for (action, effect) in [
             ("resume", "이어서 실행"),
-            ("retry_review", "다시 검토"),
+            ("retry_review", "고치지 않고 다시 검토"),
             ("fix_findings", "고치고"),
             ("switch_agent", "다른 에이전트"),
             ("accept", "완료로 처리"),

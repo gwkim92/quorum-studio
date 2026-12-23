@@ -1,11 +1,16 @@
 //! What the user adds while a run works. The step that is running cannot take
 //! it any more, and a review could only judge it. A note therefore waits for
 //! the next step that can act on it. If none is left, the last editor gets
-//! one more step, before the final review as long as that has not passed.
+//! one more step, before the final review as long as that has not passed. An
+//! attempt that only looks answers a note, but never edits because of it.
 use super::*;
 
 /// Steps that notes alone may add to one attempt of a run.
 const ROUNDS: u64 = 2;
+
+/// Notes for the next step that can act on them, and notes that no step of
+/// this attempt may carry out.
+const LISTS: [&str; 2] = ["steeringQueue", "steeringHeld"];
 
 fn added(step: &Value) -> bool {
     step["role"] != "review"
@@ -14,11 +19,11 @@ fn added(step: &Value) -> bool {
             .is_some_and(|id| id.starts_with("steer-"))
 }
 
-fn takes(n: &Value, step: &Value) -> bool {
+fn takes(n: &Value, step: &Value, may_edit: bool) -> bool {
     match step["role"].as_str() {
         Some("review" | "decide") => false,
         // Without any edit, answering is the work.
-        _ => step["write"] == true || n["write"] != true || added(step),
+        _ => added(step) || n["write"] != true || may_edit && step["write"] == true,
     }
 }
 
@@ -53,6 +58,7 @@ pub(super) fn receive(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<usize> 
     if text.is_empty() || text.contains('\0') || text.encode_utf16().count() > 2000 {
         return Err(INVALID);
     }
+    let may_edit = editing::may_join(s, r);
     let n = &mut r["nativeRun"];
     if body.get("runId").is_some() && body["runId"] != n["id"] {
         return Err("STALE_RUN");
@@ -69,7 +75,7 @@ pub(super) fn receive(s: &Studio, r: &mut Value, c: &Call<'_>) -> Result<usize> 
     {
         return Err("NOT_RUNNING");
     }
-    let ahead = |st: &Value| st["status"] == "waiting" && takes(n, st);
+    let ahead = |st: &Value| st["status"] == "waiting" && takes(n, st, may_edit);
     if !extendable(n) && !rows(&n["steps"]).iter().any(ahead) {
         return Err("STEER_LIMIT");
     }
@@ -119,7 +125,7 @@ pub(in crate::studio::classic) fn steering_state(room: &Value, m: &Value) -> Opt
 
 /// These steps start now. Give the waiting notes to those that can act on
 /// them, and tell every later editor as well.
-pub(crate) fn deliver(room: &mut Value, starting: &[usize]) -> Result<()> {
+pub(crate) fn deliver(room: &mut Value, starting: &[usize], may_edit: bool) -> Result<()> {
     let n = &mut room["nativeRun"];
     if !waiting(n) {
         return Ok(());
@@ -128,7 +134,7 @@ pub(crate) fn deliver(room: &mut Value, starting: &[usize]) -> Result<()> {
     let takers: Vec<_> = starting
         .iter()
         .copied()
-        .filter(|&i| takes(n, &n["steps"][i]))
+        .filter(|&i| takes(n, &n["steps"][i], may_edit))
         .collect();
     let steps = array(&mut n["steps"])?;
     if takers.is_empty() {
@@ -144,7 +150,7 @@ pub(crate) fn deliver(room: &mut Value, starting: &[usize]) -> Result<()> {
     let mut owners = Vec::new();
     for (i, st) in steps.iter_mut().enumerate() {
         let starts = takers.contains(&i);
-        let edits = requirements::writer(st);
+        let edits = may_edit && requirements::writer(st);
         let later = edits && st["status"] == "waiting";
         if !starts && !later {
             continue;
@@ -190,7 +196,16 @@ pub(crate) fn steering_due(n: &Value, starting: &[usize]) -> bool {
         && matches!(starting, [i] if i + 1 == steps.len() && steps[*i]["role"] == "review")
 }
 
-/// Add a step for the notes that are still waiting.
+/// The last review did not pass, and its result stands.
+pub(crate) fn review_ended(n: &Value) -> bool {
+    let failed = |st: &Value| {
+        st["role"] == "review" && st["status"] == "failed" && st["error"] == "REVIEW_BLOCKED"
+    };
+    n["classic"] == true && rows(&n["steps"]).last().is_some_and(failed)
+}
+
+/// Add a step for the notes that are still waiting. It only decides what
+/// they ask for.
 pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
     if rows(&n["steeringQueue"]).is_empty() || !extendable(n) {
         n["steerClosed"] = json!(true);
@@ -215,9 +230,11 @@ pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
     }
     let at = steps.len() - 1;
     if editor.is_some() && last["role"] == "review" && last["status"] != "done" {
-        // It still has to check everything, but only once and at the end.
         st["dependsOn"] = last["dependsOn"].clone();
-        link_repair(&mut steps[at], &key, None)?;
+        if last["status"] != "failed" {
+            // It still has to check everything, but only once and at the end.
+            link_repair(&mut steps[at], &key, None)?;
+        }
         steps.insert(at, st);
     } else {
         st["dependsOn"] = json!([input(last, "stepId", 40)?]);
@@ -230,20 +247,31 @@ pub(crate) fn follow_steering(n: &mut Value) -> Result<bool> {
 
 // Only the same previously admitted writer may continue, and only after a
 // read-only decision on the new user input. Reuse the original review gate.
+// The answer says what the user wants. Whether that may be done now is not
+// for the agent to say.
 pub(crate) fn steer_decision(
     room: &mut Value,
     index: usize,
     raw: &str,
     usage: Option<Value>,
+    may_edit: bool,
 ) -> Result<()> {
-    let (write, text) = authority::follow_up(raw).ok_or("INVALID_RESPONSE")?;
     let n = &mut room["nativeRun"];
-    if n["write"] != true
-        || n["steps"][index]["role"] != "steer"
-        || n["steps"][index]["status"] != "running"
-    {
+    let edited = n["write"] == true;
+    let st = &mut n["steps"][index];
+    if !edited || st["role"] != "steer" || st["status"] != "running" {
         return Err("STALE_RUN");
     }
+    let Some((asked, text)) = authority::follow_up(raw) else {
+        // The rest of the run does not depend on one slip in the form.
+        if st["asked"] == true {
+            return Err("INVALID_RESPONSE");
+        }
+        st["asked"] = json!(true);
+        st["status"] = json!("waiting");
+        return sync(room);
+    };
+    let write = asked && may_edit;
     let mut row = message(input(&n["steps"][index], "agent", 12)?, &text);
     row["runId"] = n["id"].clone();
     row["nativeBatch"] = n["batch"].clone();
@@ -286,8 +314,27 @@ pub(crate) fn steer_decision(
     } else {
         st["status"] = json!("done");
     }
+    if asked && !write {
+        hold_back(room, index)?;
+    }
     array(&mut room["messages"])?.push(row);
     sync(room)
+}
+
+/// The notes of this step ask for an edit that this attempt may not make.
+/// Nobody carried them out, so they count as missed and wait for an attempt
+/// that the user starts to edit.
+fn hold_back(room: &mut Value, index: usize) -> Result<()> {
+    let notes = rows(&room["nativeRun"]["steps"][index]["steering"]).to_vec();
+    for note in &notes {
+        let n = &room["nativeRun"];
+        let sent = |m: &Value| m["text"] == *note && m["steering"] == true && sent_to(n, m);
+        if let Some(at) = rows(&room["messages"]).iter().rposition(sent) {
+            room["messages"][at]["steeredTo"] = json!([]);
+        }
+    }
+    array(&mut room["nativeRun"]["steeringHeld"])?.extend(notes);
+    Ok(())
 }
 
 /// A note to the latest run that nobody got.
@@ -304,18 +351,33 @@ pub(super) fn withdraw(room: &mut Value, id: &str) -> Option<Value> {
     let note = &mut room["messages"][at];
     note.as_object_mut()?.shift_remove("steeredTo");
     let text = note["text"].clone();
-    if let Some(queue) = room["nativeRun"]["steeringQueue"].as_array_mut() {
-        if let Some(at) = queue.iter().position(|waiting| *waiting == text) {
-            queue.remove(at);
+    let n = &mut room["nativeRun"];
+    for list in LISTS {
+        if let Some(at) = rows(&n[list]).iter().position(|left| *left == text) {
+            array(&mut n[list]).ok()?.remove(at);
+            break;
         }
     }
     Some(text)
 }
 
-/// A new attempt can take notes again. Those that nobody got still wait.
-pub(super) fn reopen(n: &mut Value) {
+/// A new attempt can take notes again. What nobody carried out so far is for
+/// an editor, and does not make one of an attempt that only looks.
+pub(super) fn reopen(n: &mut Value) -> Result<()> {
     n["steerClosed"] = json!(false);
     n["steerTurns"] = json!(0);
+    let mut left = std::mem::take(array(&mut n["steeringHeld"])?);
+    left.append(array(&mut n["steeringQueue"])?);
+    let list = LISTS[usize::from(n["verifyOnly"] == true)];
+    n[list] = json!(left);
+    Ok(())
+}
+
+/// How many notes nobody carried out, and whether one of them reached an
+/// agent that was not allowed to edit.
+pub(super) fn left(n: &Value) -> (usize, bool) {
+    let [waiting, held] = LISTS.map(|list| rows(&n[list]).len());
+    (waiting + held, held > 0)
 }
 
 /// Notes sent while the coordinator was deciding are for the run it chose.

@@ -24,21 +24,38 @@ use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
 fn update<T>(shared: &Shared, id: &str, change: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
+    update_with(shared, id, |_, room| change(room))
+}
+/// A change that depends on what is permitted now, under the same lock.
+fn update_with<T>(
+    shared: &Shared,
+    id: &str,
+    change: impl FnOnce(&Studio, &mut Value) -> Result<T>,
+) -> Result<T> {
     let mut s = shared.lock().map_err(|_| "STATE")?;
     let mut draft = s.draft_room(id)?;
-    let value = change(&mut draft)?;
+    let value = change(&s, &mut draft)?;
     s.commit_room(id, draft)?;
     Ok(value)
 }
-fn run_record(shared: &Shared, id: &str) -> Result<Value> {
-    let s = shared.lock().map_err(|_| "STATE")?;
-    let room = s.data["rooms"]
+fn stored_room<'a>(s: &'a Studio, id: &str) -> Result<&'a Value> {
+    s.data["rooms"]
         .as_array()
         .ok_or("INVALID_STORE")?
         .iter()
         .find(|row| row["id"] == id)
-        .ok_or("ROOM_NOT_FOUND")?;
-    Ok(room["nativeRun"].clone())
+        .ok_or("ROOM_NOT_FOUND")
+}
+fn run_record(shared: &Shared, id: &str) -> Result<Value> {
+    let s = shared.lock().map_err(|_| "STATE")?;
+    Ok(stored_room(&s, id)?["nativeRun"].clone())
+}
+/// The plan says that a step edits. Whether it may is decided when it starts.
+fn check_edit(shared: &Shared, id: &str) -> Result<()> {
+    let s = shared.lock().map_err(|_| "STATE")?;
+    workflow::editing::may_start(&s, stored_room(&s, id)?)
+        .then_some(())
+        .ok_or("EDIT_DISABLED")
 }
 fn stage(shared: &Shared, id: &str, name: &str) -> Result<()> {
     update(shared, id, |room| {
@@ -638,7 +655,17 @@ fn wave(run: &Value) -> Result<Vec<usize>> {
         .as_array()
         .filter(|s| !s.is_empty())
         .ok_or("INVALID_PLAN")?;
+    let ended = workflow::review_ended(run);
+    if ended {
+        let asked = |s: &Value| s["role"] == "steer" && s["status"] == "waiting";
+        if let Some(answer) = steps.iter().position(asked) {
+            return Ok(vec![answer]);
+        }
+    }
     if run["automatic"] != true {
+        if ended {
+            return Err("REVIEW_BLOCKED");
+        }
         return Ok(steps
             .iter()
             .position(|s| s["status"] != "done")
@@ -751,8 +778,8 @@ fn finish_peer_reviews(
     room: &mut Value,
     started: &Value,
     pending: BTreeMap<usize, workflow::ReviewOutcome>,
+    editors: &[String],
 ) -> Result<()> {
-    let enabled = workflow::enabled(room);
     let run = &mut room["nativeRun"];
     if run["id"] != started["id"] || run["batch"] != started["batch"] || run["status"] != "running"
     {
@@ -782,7 +809,7 @@ fn finish_peer_reviews(
             .iter()
             .position(|s| s["stepId"] == id && s["role"] == "review" && s["status"] == "running")
             .ok_or("STALE_RUN")?;
-        if !blocked && review::advance_live(run, index, outcome, &enabled)? {
+        if !blocked && review::advance_live(run, index, outcome, editors)? {
             continue;
         }
         blocked = true;
@@ -921,7 +948,18 @@ async fn run_waves(
         if run["parallelWorktrees"] == true && trees::flush(shared, id, data, &run).await? {
             continue;
         }
-        let indices = wave(&run)?;
+        let indices = match wave(&run) {
+            // Its result stands, but a note that came meanwhile gets an answer.
+            Err("REVIEW_BLOCKED")
+                if workflow::review_ended(&run)
+                    && update(shared, id, |room| {
+                        workflow::follow_steering(&mut room["nativeRun"])
+                    })? =>
+            {
+                continue;
+            }
+            next => next?,
+        };
         if workflow::steering_due(&run, &indices)
             && update(shared, id, |room| {
                 workflow::follow_steering(&mut room["nativeRun"])
@@ -965,7 +1003,7 @@ async fn run_waves(
         } else {
             None
         };
-        update(shared, id, |room| {
+        update_with(shared, id, |s, room| {
             if first_edit {
                 let prior = room["nativeTestIndex"]
                     .as_array()
@@ -977,7 +1015,7 @@ async fn run_waves(
                     .collect::<Vec<_>>();
                 room["nativeRun"]["baselineTests"] = json!(prior);
             }
-            workflow::deliver(room, &indices)?;
+            workflow::deliver(room, &indices, workflow::editing::may_join(s, room))?;
             let run = &mut room["nativeRun"];
             run["stage"] = json!(role);
             for &idx in &indices {
@@ -1107,11 +1145,11 @@ async fn run_waves(
                     })?;
                 }
             }
-            let failed = update(shared, id, |room| {
+            let failed = update_with(shared, id, |s, room| {
                 if outputs {
                     classic::projects::finish(project, room);
                 }
-                let enabled = workflow::enabled(room);
+                let editors = workflow::editing::editors(s, room);
                 let n = &mut room["nativeRun"];
                 // An incomplete run is not evidence of a code defect. Keep
                 // the writer's result and retry only the outstanding gate.
@@ -1119,7 +1157,7 @@ async fn run_waves(
                     return Err("VERIFY_INCOMPLETE");
                 }
                 if n["verification"]["ok"] == false || n["quality"]["ok"] == false {
-                    if !rechecking && workflow::quality_repair(n, first, &enabled)? {
+                    if !rechecking && workflow::quality_repair(n, first, &editors)? {
                         return Ok(true);
                     }
                     return Err("VERIFY_FAILED");
@@ -1223,7 +1261,10 @@ async fn run_waves(
             return Err("STOPPED");
         }
         if !pending.is_empty() {
-            update(shared, id, |room| finish_peer_reviews(room, &run, pending))?;
+            update_with(shared, id, |s, room| {
+                let editors = workflow::editing::editors(s, room);
+                finish_peer_reviews(room, &run, pending, &editors)
+            })?;
         }
         if let Some(reason) = failure {
             return Err(reason);
@@ -1467,6 +1508,9 @@ async fn execute_attempt(
     let agent = field(step, "agent", 12)?;
     let phase = field(step, "role", 12)?;
     let write = run["write"] == true && phase == "work" && step["write"] != false;
+    if write && run["classic"] == true {
+        check_edit(shared, id)?;
+    }
     let resumed = continuation.as_ref();
     let approved_browser = resumed.is_some_and(|v| v.key == "computerUse");
     let browser = write && (run["computerUse"] == true || approved_browser);
@@ -1872,6 +1916,39 @@ fn repair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_review_keeps_its_result_while_a_note_is_answered() {
+        for automatic in [true, false] {
+            let mut run = json!({"classic":true,"automatic":automatic,"write":true,"steps":[
+                {"stepId":"edit","role":"work","agent":"codex","write":true,"status":"done","dependsOn":[]},
+                {"stepId":"steer-1","role":"steer","agent":"codex","write":false,"status":"waiting","dependsOn":["edit"]},
+                {"stepId":"review","role":"review","agent":"claude","write":false,"status":"failed",
+                 "error":"REVIEW_BLOCKED","dependsOn":["edit"]}]});
+            assert_eq!(wave(&run).unwrap(), [1]);
+            run["steps"][1]["status"] = json!("done");
+            assert_eq!(wave(&run), Err("REVIEW_BLOCKED"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_planned_edit_does_not_start_without_the_permission() {
+        for (edits, only_look) in [(false, false), (true, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().join("project");
+            fs::create_dir(&project).unwrap();
+            let app = Studio::open(&root.path().join("data"), &project, edits, None).unwrap();
+            app.lock().unwrap().data["rooms"] = json!([{"id":"r","name":"R","workspace":project,
+                "messages":[],"tasks":[],"history":[],"nativeRun":{"id":"run","batch":"b","classic":true,
+                    "mode":"work","write":true,"verifyOnly":only_look,"status":"running","text":"고치기",
+                    "attachments":[],"pool":["codex"],"steps":[{"stepId":"edit","role":"work",
+                        "agent":"codex","write":true,"status":"waiting"}]}}]);
+            let (_stop, rx) = watch::channel(false);
+            drive(app.clone(), "r".into(), rx).await;
+            let run = run_record(&app, "r").unwrap();
+            assert_eq!(run["error"], "EDIT_DISABLED");
+        }
+    }
 
     #[tokio::test]
     async fn only_a_click_counts_as_the_users_own_stop() {
