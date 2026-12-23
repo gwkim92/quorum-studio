@@ -202,7 +202,7 @@ for (const [scenario, starts, delivered, status] of [
     const path = 'rooms/' + room.id;
     const {runId} = await classic(path + '/message', {body: {text: '@코덱 확인해 줘', mode: 'discuss'}, status: 202});
     const done = await poll(classic, path, r => r.run?.id === runId && ['done', 'error'].includes(r.run.status));
-    const calls = readFileSync(join(workspace, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const calls = readFileSync(join(workspace, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.equal(calls.filter(row => row.method === 'thread/start').length, starts);
     assert.equal(calls.filter(row => row.method === 'turn/start').length, delivered);
     assert.equal(done.run.status, status, done.run.error);

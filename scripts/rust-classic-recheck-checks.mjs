@@ -389,8 +389,11 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
   }
   symlinkSync(process.execPath,join(home,'node'));
   if (scenario === 'declared') {
-    writeFileSync(join(home,'npm'),'#!'+process.execPath+'\n'+
-      "require('node:fs').appendFileSync(__dirname+'/gate',process.argv.slice(2).join(' '));\n",{mode:0o700});
+    writeFileSync(join(home,'npm'),'#!'+process.execPath+'\n'+`
+const fs = require('node:fs');
+const when = fs.readFileSync('ledger.mjs','utf8').includes('total') ? 'after' : 'before';
+fs.appendFileSync(__dirname+'/gate',process.argv.slice(2).join(' ')+' '+when+'\\n');
+`,{mode:0o700});
   }
   const args = JSON.stringify({scenario,command,other,linked,discovery,testDatabase});
   writeFileSync(join(home,'claude'),'#!'+process.execPath+'\n('+provider.toString()+')('+args+');\n',{mode:0o700});
@@ -444,7 +447,8 @@ console.log(JSON.stringify(readdirSync('tests').filter(name => name.endsWith('.t
     return;
   }
   if (scenario === 'declared') {
-    assert.equal(readFileSync(join(home,'gate'),'utf8'),'test');
+    // The host compares the result with one from before the edit.
+    assert.equal(readFileSync(join(home,'gate'),'utf8'),'test before\ntest after\n');
     assert.deepEqual(results.map(r => [r.command,r.exitCode,r.verification?.complete]),[['node --check ledger.mjs',0,true]]);
     return;
   }

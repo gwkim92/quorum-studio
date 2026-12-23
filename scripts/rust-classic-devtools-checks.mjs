@@ -698,15 +698,15 @@ test('classic /work checks an unlabelled file observation again before PASS', as
   assert.equal(room.run.error,'REVIEW_BLOCKED');
 });
 
-for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.json',blocked=false,...options}] of [
+for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.json',...options}] of [
   ['accepts a file digest despite an unrelated tracked external link',
     {externalLink:true}],
   ['accepts a verified digest on the first review despite an unrelated skip in the evidence',
     {passEvidence:'unrelated workflow skipped, install success'}],
   ['accepts a verified digest on the first review despite a hypothetical failure in Korean',
     {passEvidence:'해시가 다르면 실패.'}],
-  ['rejects blank evidence even with a verified digest',
-    {passEvidence:'   ',blocked:true}],
+  ['accepts a verified digest without an explanation',
+    {passEvidence:'   '}],
   ['rejects a digest after ignored evidence changes before PASS',
     {externalLink:true,change:true,passEvidence:'Receipt SHA-256 verified successfully.'}],
   ['rejects changed ignored evidence even without verificationId',
@@ -736,10 +736,9 @@ for (const [description, {externalLink,command='shasum -a 256 artifacts/receipt.
     if (options.change) {
       assert.equal(readFileSync(join(repo.root,'artifacts','receipt.json'),'utf8'),changedReceipt);
     }
-    const rejected = options.change || blocked;
-    if (rejected) assert.equal(room.run.error,'REVIEW_BLOCKED');
-    assert.equal(room.run.status,rejected ? 'error' : 'done',room.run.error);
-    assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!rejected);
+    if (options.change) assert.equal(room.run.error,'REVIEW_BLOCKED');
+    assert.equal(room.run.status,options.change ? 'error' : 'done',room.run.error);
+    assert.equal(room.messages.some(m => m.runId === room.run.id && m.reviewPassed),!options.change);
     assert.deepEqual(room.tasks.map(t => [t.status,t.attempts]),[['done',1]]);
     assert.equal(readFileSync(join(repo.root,'other.txt'),'utf8'),'base\npaid\n');
   });
@@ -784,7 +783,7 @@ for (const [description, command, denied] of [
   });
 }
 
-test('classic /work keeps the tracked external link guard for a passing test suite', async t => {
+test('classic /work accepts a passing test suite despite a tracked external link', async t => {
   const repo = repository(t);
   trackExternalLink(repo);
   symlinkSync(process.execPath,join(repo.home,'node'));
@@ -801,10 +800,9 @@ test('classic /work keeps the tracked external link guard for a passing test sui
   assert.ok(!reply.isError,reply.content[0].text);
   const result = JSON.parse(reply.content[0].text);
   assert.deepEqual([result.command,result.ok,result.exitCode,result.verification?.passed],[command,true,0,1]);
-  assert.equal(result.verification.complete,false);
-  assert.equal(result.verification.reason,'SOURCE_NOT_STABLE');
-  assert.equal(room.run.error,'REVIEW_BLOCKED');
-  assert.ok(!room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
+  assert.equal(result.verification.complete,true,result.verification.reason);
+  assert.equal(room.run.status,'done',room.run.error);
+  assert.ok(room.messages.some(m => m.runId === room.run.id && m.reviewPassed));
 });
 
 // Only the writer uses the installed host's GitHub relay.

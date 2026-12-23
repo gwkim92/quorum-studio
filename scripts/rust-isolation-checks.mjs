@@ -122,17 +122,22 @@ test('review drift requires another independent review, and an unsafe checkout n
   await ask(api,id,'verify');
   assert.equal((await final(api,id)).run.error,'WORKTREE_DIRTY');
   clear('project/local-file');
-  put('change-review');
+  put('change-review','shared.txt');
   const {runId}=await ask(api,id,'verify');
-  const blocked=await final(api,id);
-  assert.equal(blocked.run.error,'WORKTREE_REVIEW_CHANGED');
+  const {run:blocked}=await final(api,id);
+  assert.equal(blocked.error,'REVIEW_BLOCKED');
+  assert.equal(blocked.proof.cause,'source_changed');
+  assert.match(blocked.proof.detail,/shared\.txt/u);
   assert.equal(run('rev-parse','HEAD'),base);
   assert.equal(calls('verify').length,4);
-  clear('change-review');
+  // A test may leave a new file behind. That only costs a second review.
+  put('change-review','extra.txt');
   await api(name(id)+'retry',{runId,...grant});
-  assert.equal((await final(api,id)).run.status,'done');
-  assert.equal(text('extra.txt'),'changed during review');
-  assert.deepEqual(calls('verify').map(c=>c.role),['plan','inspect','write','review','review']);
+  const {run:done}=await final(api,id);
+  assert.equal(done.status,'done',done.error);
+  assert.ok(done.proof.notes.some(note=>note.includes('extra.txt')));
+  for(const file of ['shared.txt','extra.txt'])assert.equal(text(file),'// changed during review\n');
+  assert.deepEqual(calls('verify').map(c=>c.role),['plan','inspect','write','review','review','review']);
 });
 
 test('stopped isolated edit survives restart and resumes the same checkout without replaying completed steps',async t=>{

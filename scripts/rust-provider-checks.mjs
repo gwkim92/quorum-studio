@@ -46,11 +46,11 @@ after(() => {
 function workspace(scenario = '') {
   const cwd = mkdtempSync(join(home, '작업 사본 '));
   writeFileSync(join(cwd, '.fixture'), scenario);
-  const rows = () => readFileSync(join(cwd, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const rows = () => readFileSync(join(cwd, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   return {
     cwd, rows, starts: () => rows().filter(row => row.pid), methods: () => rows().flatMap(row => row.method || []),
     async ready(field) {
-      const log = join(cwd, 'calls.jsonl');
+      const log = join(cwd, 'calls.log');
       const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
         // The fixture creates the file before its first write. While it is
@@ -328,7 +328,7 @@ test('실행기 경로가 잘못되면 다른 실행기로 대체하지 않고 �
   assert.throws(() => createRustProvider('quorum-runtime'), TypeError);
   const app = workspace();
   await assert.rejects(app.turn('anti', {}, createRustProvider(join(home, 'missing'))), { kind: 'connection' });
-  assert(!existsSync(join(app.cwd, 'calls.jsonl')));
+  assert(!existsSync(join(app.cwd, 'calls.log')));
 });
 
 async function isolatedServer(t, ...options) {

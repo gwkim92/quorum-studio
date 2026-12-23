@@ -99,7 +99,7 @@ test('native studio runs three CLI protocols, holds dependent work and retries o
   assert.equal(done.name,'검증');
   assert.deepEqual(done.messages.map(m=>m.author),['user','codex','claude','anti']);
   assert.ok(done.messages.slice(1).every(m=>m.text==='안녕 🧭'));
-  const calls=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  const calls=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(calls.filter(c=>c.provider==='codex').length,1);
   assert.ok(calls.filter(c=>c.prompt).at(-1).prompt.includes('안녕 🧭'));
   await app.close();
@@ -140,15 +140,16 @@ test('native edit grant covers only the work step and never bypasses review', as
   const review=await until(r=>r.run?.status==='failed');
   assert.equal(review.run.error,'REVIEW_BLOCKED');
   assert.deepEqual(review.run.steps.map(s=>s.status),['done','done','failed']);
-  const calls=()=>readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n')
+  const calls=()=>readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n')
     .map(line=>JSON.parse(line)).filter(row=>row.args);
-  assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false]);
+  // The reviewer names no verdict, so it is asked once more.
+  assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false,false]);
   await api(path+'retry',{runId},400);
   const file=join(dir,'claude');
   writeFileSync(file,reviewedClaude(readFileSync(file,'utf8')));
   await api(path+'retry',{runId,write:true});
   await until(r=>r.run?.status==='done');
-  assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false,false]);
+  assert.deepEqual(calls().map(c=>c.args.includes('acceptEdits')),[false,true,false,false,false]);
 });
 
 test('native CLI requests for extra privileges are denied and put later stages on hold', async t => {
@@ -182,7 +183,7 @@ test('native startup recovers an interrupted plan from disk without calling an a
   const room = (await second.api('state')).rooms[0];
   assert.equal(room.run.error, 'INTERRUPTED');
   assert.deepEqual(room.run.steps.map(s=>s.status), ['done','stopped']);
-  assert.throws(()=>readFileSync(join(dir,'project','calls.jsonl')), {code:'ENOENT'});
+  assert.throws(()=>readFileSync(join(dir,'project','calls.log')), {code:'ENOENT'});
   await second.api('rooms/'+id+'/retry', { runId:'previous' });
   const done = await second.until(r=>r.run.status==='done');
   assert.deepEqual(done.messages.map(m=>m.author), ['claude']);
@@ -210,12 +211,12 @@ test('media upload, session mail, replies and explicit agent dispatch survive a 
   assert.equal(inbox.messages[0].mail.unread,true);
   assert.equal(outbox.messages[0].mail.unread,false);
   assert.equal(inbox.messages[0].attachments[0].id,media.id);
-  assert.throws(()=>readFileSync(join(dir,'project','calls.jsonl')),{code:'ENOENT'});
+  assert.throws(()=>readFileSync(join(dir,'project','calls.log')),{code:'ENOENT'});
   await api('rooms/'+to+'/mail',{to:from,text:'답변',replyTo:id,kind:'result'});
   await api('rooms/'+to+'/message',{text:'별도 작업',agents:['codex']});
   const room=await app.until(r=>r.run?.status==='done');
   assert.equal(room.messages[0].mail.unread,false);
-  assert.doesNotMatch(readFileSync(join(dir,'project','calls.jsonl'),'utf8'),/이미지 확인/);
+  assert.doesNotMatch(readFileSync(join(dir,'project','calls.log'),'utf8'),/이미지 확인/);
   await app.close();
   const next=await nativeServer(t,dir);
   const saved=await next.api('state');
@@ -348,7 +349,7 @@ async function checkpointFixture(t) {
   run('init','-q');
   writeFileSync(join(cwd,'source.txt'),'base');
   writeFileSync(join(cwd,'delete-me'),'restore this');
-  writeFileSync(join(cwd,'.gitignore'),'calls.jsonl\nignored\n');
+  writeFileSync(join(cwd,'.gitignore'),'calls.log\nignored\n');
   run('add','source.txt','delete-me','.gitignore');
   run('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','initial');
   writeFileSync(join(cwd,'source.txt'),'staged');
@@ -435,7 +436,7 @@ test('retry after a rollback reopens only the affected work and review, keeping 
   assert.deepEqual(steps.map(s=>s.status),['done','waiting','waiting']);
   await api(path+'retry',{runId,write:true});
   await until(r=>r.run.status==='done');
-  const starts=readFileSync(join(cwd,'calls.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(c=>c.args);
+  const starts=readFileSync(join(cwd,'calls.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(c=>c.args);
   assert.equal(starts.length,5);
   assert.equal(readFileSync(join(cwd,'source.txt'),'utf8'),'agent edit');
 });
@@ -599,7 +600,7 @@ test('native profiles survive restart, stay attached to retries and never silent
   await resumed.api(path+'retry',{runId,profiles:{}},400);
   await resumed.api(path+'retry',{runId});
   await resumed.until(r=>r.run?.status==='done');
-  const calls=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(c=>c.provider);
+  const calls=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(c=>c.provider);
   assert.deepEqual(calls.map(c=>c.provider),['codex','claude']);
   for(const call of calls)assert.equal(call.profile,join(dir,'.quorum-native','profiles',profiles[call.provider]));
   writeFileSync(join(dir,'project','.fixture'),'hang');
@@ -662,8 +663,8 @@ test('custom MCP diagnostics only list tools, work alone receives the grant and 
   const {runId}=await api(path+'message',{...request,write:true});
   const room=await until(r=>r.run?.status==='failed');
   assert.equal(room.run.error,'REVIEW_BLOCKED');
-  const turns=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n').map(row=>JSON.parse(row)).filter(c=>c.provider);
-  assert.deepEqual(turns.map(c=>c.args.includes('mcp__local_test__*')),[false,true,false]);
+  const turns=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n').map(row=>JSON.parse(row)).filter(c=>c.provider);
+  assert.deepEqual(turns.map(c=>c.args.includes('mcp__local_test__*')),[false,true,false,false]);
   assert.equal(turns.filter(c=>c.args.some(arg=>arg.includes(program))).length,1);
   assert.doesNotMatch(JSON.stringify(room),/custom-mcp|--stdio/);
   const changed=await api('custom',{...spec,key,args:['--updated']});
@@ -728,7 +729,7 @@ test('private remote endpoint restricts pairing, rooms, media and message grants
   await api('rooms/'+roomId+'/message',{text:'local edit',agents:['claude'],write:true,
     profiles:{claude:profile.id},mcp:preset.key});
   await until(r=>r.run?.status==='done'&&r.run.text==='local edit');
-  const localCalls=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n')
+  const localCalls=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n')
     .map(line=>JSON.parse(line)).filter(c=>c.provider).slice(-3);
   assert.ok(localCalls.every(call=>call.profile.endsWith(profile.id)));
   assert.deepEqual(localCalls.map(call=>call.args.includes('mcp__local_tools__*')),[false,true,false]);
@@ -780,7 +781,7 @@ test('private remote endpoint restricts pairing, rooms, media and message grants
   assert.equal(done.run.mcp,null);
   assert.deepEqual(done.run.profiles,{});
   assert.equal(done.messages.at(-2).deviceName,'내 폰');
-  const last=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n')
+  const last=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n')
     .map(line=>JSON.parse(line)).filter(c=>c.provider).at(-1);
   assert.equal(last.profile,undefined);
   assert.ok(!last.args.includes('mcp__local_tools__*'));

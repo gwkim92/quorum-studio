@@ -10,7 +10,7 @@ import {nativeServer, workspace} from './rust-native-fixture.mjs';
 const path = id => 'rooms/'+encodeURIComponent(id)+'/';
 const make = (props={}) => ({action:'create',name:'검토',prompt:'변경 확인',schedule:'manual',
   provider:'claude',offsetMinutes:540,confirmed:true,...props});
-const commands = dir => readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+const commands = dir => readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
 function online(dir){
   for(const [name,probe,output] of [
     ['codex','login status','Logged in using fixture'],
@@ -170,7 +170,7 @@ test('busy, unfinished and replaced workspaces never receive a scheduled prompt'
   mkdirSync(project);
   writeFileSync(join(project,'.fixture'),'normal');
   assert.equal((await app.api(route,now,400)).error,'WRONG_PROJECT');
-  assert.equal(existsSync(join(project,'calls.jsonl')),false);
+  assert.equal(existsSync(join(project,'calls.log')),false);
   await app.close();
   const reopened=await nativeServer(t,dir);
   assert.deepEqual((await reopened.api('rooms'))[0].automations,[]);

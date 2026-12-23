@@ -207,7 +207,7 @@ test('one-shot followup runs once, retains its completed step across recovery, t
   await post(api, 'projects/followup-schedule', { ...input, key: 'expired' }, 409);
   await post(api, 'projects/followup-schedule', input, 201);
   const target = async () => (await board(api, roomId)).rooms.find(r => r.id === roomId);
-  // The fake review initially omits its verdict and the native engine stops.
+  // The fake review omits its verdict, also when asked about it, and the run stops.
   const failed = await until(target, r => r.followup?.status === 'error');
   assert.equal(failed.done, 1);
   assert.equal(failed.unfinished.length, 1);
@@ -224,8 +224,8 @@ test('one-shot followup runs once, retains its completed step across recovery, t
   assert.equal(succeeded.done, 2);
   assert.equal(succeeded.followup.status, 'done');
   assert.equal(succeeded.unfinished.length, 0);
-  const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.filter(row => row.method === 'turn/start').length, 3);
+  const calls = readFileSync(join(root, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(calls.filter(row => row.method === 'turn/start').length, 4);
   const path = 'rooms/target/automations';
   const job = await post(api, path, { name: 'Manual', mode: 'discuss', prompt: 'Observe', schedule: 'manual', enabled: false }, 201);
   await post(api, path + '/' + job.automation.id + '/trigger', {});
@@ -276,7 +276,7 @@ test('disabling automatic runs blocks followups but permits isolated manual read
   assert.equal(room.run.write, false);
   const card = room.messages.find(m => m.quorum);
   assert.equal(card.quorum.counts.total, 2);
-  const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const calls = readFileSync(join(root, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const prompts = calls.filter(row => row.prompt).map(row => row.prompt);
   assert.equal(prompts.length, 5);
   assert.match(prompts[0], /Check results/);

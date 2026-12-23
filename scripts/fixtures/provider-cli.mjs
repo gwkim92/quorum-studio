@@ -9,7 +9,8 @@ if (dirname(file) !== process.env.HOME || !existsSync('.fixture')) process.exit(
 const provider = basename(file, '.mjs');
 const acp = provider === 'anti';
 const scenario = readFileSync('.fixture', 'utf8');
-const log = row => appendFileSync('calls.jsonl', JSON.stringify(row) + '\n');
+// It lies in the project. Only a log may grow there while a review reads.
+const log = row => appendFileSync('calls.log', JSON.stringify(row) + '\n');
 const send = row => process.stdout.write(JSON.stringify(acp ? { jsonrpc: '2.0', ...row } : row) + '\n');
 const chunks = ['안녕 ', '🧭'];
 const hang = () => new Promise(() => setInterval(() => {}, 60_000));

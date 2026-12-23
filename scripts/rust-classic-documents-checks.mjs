@@ -113,7 +113,7 @@ test('classic mixed attachments reach Codex on both the original turn and a retr
   const done = await finished(again.classic, path, retry.runId, 'done');
   assert.equal(done.run.write, false);
   assert.deepEqual(done.messages.filter(m => m.author === 'user').map(m => m.attachments), [attachments]);
-  const calls = readFileSync(join(workspace, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const calls = readFileSync(join(workspace, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const turns = calls.filter(row => row.prompt);
   assert.equal(turns.length, 2);
   for (const {prompt, images} of turns) {

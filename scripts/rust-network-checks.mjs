@@ -68,7 +68,7 @@ test('Streamable HTTP requires confirmation, supports JSON, persistent SSE and p
   await api('rooms/'+id+'/message',turn,403);
   await api('rooms/'+id+'/message',{...turn,write:true});
   const room=await until(r=>['failed','done'].includes(r.run?.status));
-  const cli=readFileSync(join(dir,'project','calls.jsonl'),'utf8').trim().split('\n').map(row=>JSON.parse(row)).filter(c=>c.provider);
+  const cli=readFileSync(join(dir,'project','calls.log'),'utf8').trim().split('\n').map(row=>JSON.parse(row)).filter(c=>c.provider);
   const grant=cli.filter(c=>c.args.some(a=>a.includes(spec.url)));
   assert.equal(grant.length,1);
   const args=grant[0].args;

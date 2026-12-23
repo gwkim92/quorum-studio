@@ -108,6 +108,7 @@ test('automatic planning keeps usage on each attempt and retry cannot inherit an
   const done = await until(r=>r.run?.status!=='running');
   assert.equal(done.run.status,'done',done.run.error);
   assert.equal(done.run.steps[2].usage,undefined);
-  assert.deepEqual(done.messages.slice(1).map(m=>m.stepId),['plan','execute','review','review']);
-  assert.deepEqual(done.messages.map(m=>m.usage?.model),[undefined,'fixture-v1','fixture-v1','fixture-v1',undefined]);
+  // The first review names no verdict, so it is asked once more.
+  assert.deepEqual(done.messages.slice(1).map(m=>m.stepId),['plan','execute','review','review','review']);
+  assert.deepEqual(done.messages.map(m=>m.usage?.model),[undefined,...Array(4).fill('fixture-v1'),undefined]);
 });

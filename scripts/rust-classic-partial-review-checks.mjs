@@ -45,10 +45,11 @@ function provider() {
     call.report = {message:'영수증 검토 결과',verdict,checks,findings};
     return result(call.report);
   }
-  // First omit the outstanding check even though the repair itself passed.
+  // First omit the outstanding check even though the repair itself passed, also
+  // when the host asks about it.
   if (readFileSync('ledger.txt','utf8') !== 'initial\npaid\nreceipt\n') process.exit(3);
   const checks = [{id:'repair1',status:'passed',evidence:'ledger.txt:3 receipt'}];
-  if (reviews === 4) checks.push({id:'execute',status:'passed',evidence:'ledger.txt:2 paid'});
+  if (reviews >= 5) checks.push({id:'execute',status:'passed',evidence:'ledger.txt:2 paid'});
   return result({message:'결제 기록 확인 완료',verdict:'PASS',checks,findings:[]});
 }
 
@@ -98,7 +99,7 @@ test('isolated mixed review repairs a confirmed defect once and keeps the skippe
   assert.equal(ledger(checkout),'initial\npaid\n');
 
   const held = await retry(first);
-  const steps = ['execute','review','review','review','repair1','review'];
+  const steps = ['execute','review','review','review','repair1','review','review'];
   const log = calls();
   assert.deepEqual(log.map(c => c.stepId),steps);
   const [,,mixed,correction,repair] = log;
