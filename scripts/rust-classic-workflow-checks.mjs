@@ -910,9 +910,9 @@ test('classic auto asks with strict schema, reuses the answer, and retries a blo
 case "$*" in
   "auth status --json") printf '%s\n' '{"loggedIn":true}' ;;
   "--print --verbose "*)
-    /bin/cat > "$HOME/prompt"
-    printf '%s\n' "$*" >> "$HOME/calls"
-    if /usr/bin/grep -q 'quorum_run_command' "$HOME/prompt"; then echo "check relay" >> "$HOME/calls"; check=relay; else check=no; fi
+    /bin/cat > "$HOME/.prompt"
+    printf '%s\n' "$*" >> "$HOME/.calls"
+    if /usr/bin/grep -q 'quorum_run_command' "$HOME/.prompt"; then echo "check relay" >> "$HOME/.calls"; check=relay; else check=no; fi
     case "$* $check" in
       *Read,Glob,Grep,Edit,Write*quorum_local*relay) printf '%s\n' '{"type":"result","structured_output":{"message":"문서 변경과 검사 완료","status":"done","reason":"none","need":""}}' ;;
       *Read,Glob,Grep,Edit,Write*) printf '%s\n' '{"type":"result","structured_output":{"message":"테스트 명령 실행 권한이 필요합니다.","status":"blocked","reason":"permission","need":"testShell"}}' ;;
@@ -939,7 +939,7 @@ esac
   respond({action:'answer', message:'안내서로 정했습니다.'});
   const answer = await send('안내서');
   assert.equal(answer.run.action,'answer');
-  assert.match(readFileSync(join(home,'prompt'),'utf8'), /대상 문서가 무엇인가요/u);
+  assert.match(readFileSync(join(home,'.prompt'),'utf8'), /대상 문서가 무엇인가요/u);
   assert.equal(answer.messages.at(-1).text,'안내서로 정했습니다.');
   respond({action:'work', write:true, message:'진행합니다.', tasks:[
     {agent:'claude',title:'안내서',stepId:'guide',instruction:'안내서 수정',phase:'implement',scope:'workspace',dependsOn:[],computerUse:false},
@@ -961,7 +961,7 @@ esac
   assert.equal(done.tasks.at(-1).attempts,2);
   assert.equal(done.tasks.at(-1).blockedNeed,undefined);
   assert.ok(done.tasks.at(-1).messages.some(m => m.blockedNeed==='testShell'));
-  const calls = readFileSync(join(home,'calls'),'utf8');
+  const calls = readFileSync(join(home,'.calls'),'utf8');
   assert.match(calls,/--json-schema.*"action"/u);
   assert.equal(calls.match(/check relay/gu)?.length, 2);
   assert.match(calls,/--tools Read,Glob,Grep --permission-mode dontAsk[^\n]*quorum_local/u);
