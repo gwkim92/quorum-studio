@@ -164,7 +164,10 @@ pub(in crate::studio) async fn publish(
             return Err("STALE_RUN");
         }
         let state = match undo {
-            Ok((record, _)) => {
+            Ok((mut record, _)) => {
+                if let Ok(merged) = &merged {
+                    note_commit(&mut record, &merged["commit"]);
+                }
                 let steps = run["steps"].as_array().ok_or("INVALID_PLAN")?;
                 let writer = steps
                     .iter()
@@ -198,6 +201,23 @@ pub(in crate::studio) async fn publish(
         let _ = fs::remove_file(store.with_file_name(format!("undo-{id}.json")));
     }
     merged
+}
+
+/// The commit that brought the result stays when its files go back.
+fn note_commit(record: &mut Value, commit: &Value) {
+    if commit.is_null() {
+        return;
+    }
+    if let Some(commits) = record["commits"].as_array_mut() {
+        commits.push(commit.clone());
+    } else {
+        record["commits"] = json!([commit]);
+    }
+    for change in record["changes"].as_array_mut().into_iter().flatten() {
+        if change["touched"] == true {
+            change["committed"] = json!(true);
+        }
+    }
 }
 
 fn note(room: &mut Value, text: &str) -> Result<()> {

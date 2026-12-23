@@ -75,9 +75,14 @@ test('commits are made only for the explicit choice, and undo gives the files ba
   assert.equal(done.run.status,'done',done.run.error);
   assert.equal(s.git('rev-list','--count','HEAD'),'2');
   assert.equal(s.git('status','--porcelain'),'');
-  await undo(s,id,run);
+  const list = await s.api('rooms/' + id + '/rollback?runId=' + run);
+  assert.deepEqual(list.commits.map(commit => commit.sha),[s.git('rev-parse','HEAD')]);
+  assert.equal(list.files[0].committed,true);
+  const {room} = await undo(s,id,run);
   assert.equal(s.text('shared.txt'),'one\ntwo\nthree\nfour\nfive\n');
   assert.equal(s.git('rev-list','--count','HEAD'),'2');
+  // It may just as well be one that the user made in the meantime.
+  assert.match(room.messages.at(-1).text,/이 실행 중에 생긴 커밋 1개는 그대로 있습니다/u);
 });
 
 test('unsaved results of other runs never stop a merge and are part of the next copy', async t => {

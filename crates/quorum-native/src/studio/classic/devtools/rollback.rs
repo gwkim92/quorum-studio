@@ -619,7 +619,7 @@ impl Work {
         }
         let kept = rows(&commits).len();
         if kept > 0 && self.confirmed.is_none() {
-            text += &format!(" 이 실행이 만든 커밋 {kept}개는 그대로 있습니다.");
+            text += &format!(" 이 실행 중에 생긴 커밋 {kept}개는 그대로 있습니다.");
         }
         (out, text)
     }

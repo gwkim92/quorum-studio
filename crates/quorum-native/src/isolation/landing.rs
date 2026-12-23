@@ -315,6 +315,8 @@ async fn commit(root: &Path, record: &Value, base: &str, review: &str) -> Result
         return Ok(None);
     }
     let mut result = done(&next, true);
+    let subject = git.run(&["log", "-1", "--format=%s", &next]).await?;
+    result["commit"] = json!({"sha":next,"subject":subject});
     result["combined"] = json!(mixed(git, base, review, &next).await?);
     Ok(Some(result))
 }
