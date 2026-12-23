@@ -333,12 +333,20 @@ fn texts_of_agents_are_bounded_and_never_carry_a_secret() {
     let long = "가".repeat(400);
     wrong["findings"] = json!([
         {"scope":"review","evidence":secret},
-        {"scope":"review","evidence":format!("첫 줄\u{7}\n{long}")}
+        {"scope":"review","evidence":format!("첫 줄\u{7}\n{long}")},
+        {"scope":"review","evidence":"ghp_4fK9sLq2Zt7Vb1Xc"},
     ]);
+    wrong["checks"][1] = command("b", "failed", "로그인 실패");
+    wrong["checks"][1]["recheckCommand"] = json!("curl -u shop:hunter2-hunter2 https://shop.test");
     let proof = prove(&mut room, &wrong, &ProofView::default());
-    assert!(!proof.to_string().contains("hunter2"));
-    assert_eq!(proof["open"][0]["label"], HIDDEN);
+    assert!(!proof.to_string().contains("hunter2") && !proof.to_string().contains("ghp_"));
+    // The rest of the line tells where the problem is.
+    let label = "config.js:1 password=[redacted] 노출";
+    assert_eq!(proof["open"][0]["label"], label);
     assert_eq!(proof["open"][1]["label"], "첫 줄");
+    assert_eq!(proof["open"][2]["label"], HIDDEN);
+    let failed = &proof["open"][3];
+    assert_eq!([&failed["id"], &failed["command"]], ["b", ""]);
     let evidence = proof["open"][1]["evidence"].as_str().unwrap();
     assert_eq!(evidence.chars().count(), EVIDENCE);
     assert!(!evidence.contains(char::is_control));

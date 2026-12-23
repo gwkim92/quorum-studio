@@ -4,9 +4,11 @@ use std::ops::Range;
 use value::{Form, placeholder, plausible};
 
 mod assigned;
+mod shown;
 #[cfg(test)]
 mod tests;
 mod value;
+pub(crate) use shown::hide_values;
 
 /// Stands where a line was hidden.
 pub(crate) const HIDDEN: &str = "[redacted]";

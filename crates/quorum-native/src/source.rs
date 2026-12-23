@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 mod credentials;
 pub(crate) use credentials::{
-    HIDDEN, contains_credential, contains_key, hands_over_secret, hide_credentials,
+    HIDDEN, contains_credential, contains_key, hands_over_secret, hide_credentials, hide_values,
 };
 
 const DENIED: &str = "SOURCE_UNAVAILABLE";

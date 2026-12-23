@@ -5,6 +5,7 @@ use super::before::{self, Standing};
 use super::tally::{HIDDEN, Tally, list};
 use super::verdict::UNRECORDED;
 use super::*;
+use crate::source;
 use std::{collections::BTreeSet, path::Path};
 
 #[cfg(test)]
@@ -16,11 +17,13 @@ const LABEL: usize = 160;
 const EVIDENCE: usize = 240;
 const DETAIL: usize = 200;
 
-/// One bounded line, or nothing when it could hold a credential.
+/// One bounded line without the values of keys and passwords, or nothing if no
+/// other words are left.
 fn line(text: &str, max: usize) -> Option<String> {
-    let plain = text.replace(char::is_control, " ");
+    let plain = source::hide_values(text).replace(char::is_control, " ");
     let flat = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.is_empty() || rooms::contains_credential(&flat) {
+    let words = flat.replace(source::HIDDEN, "");
+    if !words.contains(char::is_alphanumeric) {
         return None;
     }
     if flat.chars().count() <= max {
@@ -28,6 +31,12 @@ fn line(text: &str, max: usize) -> Option<String> {
     }
     let cut: String = flat.chars().take(max - 1).collect();
     Some(cut + "…")
+}
+
+/// Without one of its words a command is another one.
+fn whole(command: &str) -> String {
+    let shown = line(command, LABEL).filter(|shown| !shown.contains(source::HIDDEN));
+    shown.unwrap_or_default()
 }
 
 fn words(list: &[Value]) -> BTreeSet<String> {
@@ -40,7 +49,7 @@ fn item(id: &str, kind: &str, label: &str, evidence: &str, command: &str) -> Val
         "id":id, "kind":kind,
         "label":line(label, LABEL).unwrap_or_else(|| HIDDEN.into()),
         "evidence":line(evidence, EVIDENCE).unwrap_or_default(),
-        "command":line(command, LABEL).unwrap_or_default(),
+        "command":whole(command),
     })
 }
 
@@ -113,7 +122,7 @@ fn distinct(mut open: Vec<Value>) -> Vec<Value> {
 
 fn tests(command: &str, tally: &Tally) -> Value {
     let source = if tally.by_agent { "agent" } else { "host" };
-    json!({"command":line(command, LABEL).unwrap_or_default(),"passed":tally.passed.unwrap_or(0),
+    json!({"command":whole(command),"passed":tally.passed.unwrap_or(0),
         "failed":tally.failed.unwrap_or(0),"skipped":tally.skipped.unwrap_or(0),"source":source})
 }
 
