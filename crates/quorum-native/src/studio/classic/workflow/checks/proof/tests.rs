@@ -113,15 +113,14 @@ fn defects_and_failed_checks_are_failures() {
 
 #[test]
 fn a_check_that_nobody_could_run_names_the_missing_permission() {
-    let open = report(
-        "BLOCKED",
-        [passed("a"), command("b", "not_run", "실행하지 못했습니다.")],
-    );
+    let said = "실행하지 못했습니다.";
+    let open = report("BLOCKED", [passed("a"), command("b", "not_run", said)]);
     let claimed = report(
         "PASS",
         [passed("a"), command("b", "passed", "npm test 통과")],
     );
-    for report in [open, claimed] {
+    let unseen = "통과했다는 보고는 있지만 실행 기록이 없습니다.";
+    for (report, evidence) in [(open, said), (claimed, unseen)] {
         for (field, value, cause) in [
             ("write", json!(true), "permission_tests"),
             (
@@ -137,6 +136,7 @@ fn a_check_that_nobody_could_run_names_the_missing_permission() {
             assert_eq!(result(&proof), ("unverified", cause), "{field}");
             assert_eq!(proof["open"].as_array().unwrap().len(), 1);
             assert_eq!(proof["open"][0]["id"], "b");
+            assert_eq!(proof["open"][0]["evidence"], evidence, "{field}");
         }
     }
 }

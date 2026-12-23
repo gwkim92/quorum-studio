@@ -22,6 +22,9 @@ pub(super) struct Review {
     pub(super) findings: Vec<Finding>,
 }
 
+/// Why a check stays open although its reviewer reported a pass.
+pub(super) const UNRECORDED: &str = "통과했다는 보고는 있지만 실행 기록이 없습니다.";
+
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Finding {
@@ -56,6 +59,9 @@ impl Review {
                 _ => false,
             };
             if unproven {
+                if check.status == "passed" {
+                    check.evidence = UNRECORDED.into();
+                }
                 check.status = "not_run".into();
             }
         }

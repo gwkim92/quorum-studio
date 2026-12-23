@@ -3,6 +3,7 @@
 //! texts of agents in it are data.
 use super::before::{self, Standing};
 use super::tally::{HIDDEN, Tally, list};
+use super::verdict::UNRECORDED;
 use super::*;
 use std::{collections::BTreeSet, path::Path};
 
@@ -180,7 +181,7 @@ impl Review<'_> {
                 let evidence = if broken {
                     "통과했다는 보고와 달리 호스트가 실행한 검사는 실패했습니다."
                 } else if unproven.contains(&check["id"]) || self.proofs.missing(id) {
-                    "통과했다는 보고는 있지만 실행 기록이 없습니다."
+                    UNRECORDED
                 } else {
                     continue;
                 };
