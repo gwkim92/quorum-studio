@@ -34,11 +34,9 @@ test('D: 도구 줄에는 보낼 대상, +, 권한, 계정, 중단(실행 중), 
   assert.match(css, /\.composer-tools:not\(:popover-open\) \{ display: none; \}/);
 });
 
-test('D: 컴퓨터 사용이 켜져 있거나 실행 중이면 목록을 닫아도 + 버튼이 강조색이다', () => {
-  const on = rule(css, '.composer:has(#computer-use:checked, #computer-use-label.active) .composer-tools-trigger');
-  assert.match(on, /border-color: var\(--accent-border\);/);
-  assert.match(on, /background: var\(--accent-wash\);/);
-  assert.match(on, /color: var\(--accent-ink\);/);
+test('D: 컴퓨터 사용을 켜 두면 목록을 닫아도 + 버튼에 테두리가 남고, 실제로 쓰는 동안만 초록이다', () => {
+  assert.match(rule(css, '.composer:has(#computer-use:checked) .composer-tools-trigger'), /border-color: var\(--ink\); color: var\(--ink\);/);
+  assert.match(rule(css, '.composer:has(#computer-use-label.active) .composer-tools-trigger'), /border-color: var\(--accent-border\); background: var\(--accent-wash\); color: var\(--accent-ink\);/);
 });
 
 test('D: 컴퓨터 사용은 이름 왼쪽, 켜짐·꺼짐 스위치 오른쪽의 한 줄이고 의미는 체크박스(role=switch) 그대로다', () => {

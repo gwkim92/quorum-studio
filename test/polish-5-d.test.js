@@ -91,12 +91,12 @@ test('5D: 넓은 화면 도구 줄의 대상 선택·스플릿 보기·공용으
   assert.match(rule(css, '.primary.send'), /width: 32px; height: 32px;/);
 });
 
-test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사용이 켜졌을 때만 강조 테두리다', () => {
+test('5D2: + 버튼은 테두리 없이 --quiet-fill 배경이고, 컴퓨터 사용이 켜졌을 때만 테두리가 생긴다', () => {
   const plus = rule(css, '.composer-toolbar .composer-tools-trigger');
   assert.match(plus, /border-color: transparent;/);
   assert.match(plus, /background: var\(--quiet-fill\);/);
   assert.match(rule(css, '.composer-toolbar .composer-tools-trigger:hover'), /background: var\(--surface-hover\);/);
-  assert.match(css, /\.composer:has\(#computer-use:checked, #computer-use-label\.active\) \.composer-tools-trigger \{ border-color: var\(--accent-border\);/);
+  assert.match(rule(css, '.composer:has(#computer-use:checked) .composer-tools-trigger'), /border-color: var\(--ink\);/);
 });
 
 test('5D2: 620px 이하 작업 대상 입력 영역의 둘째 줄은 보내기를 오른쪽 끝에 둔다', () => {

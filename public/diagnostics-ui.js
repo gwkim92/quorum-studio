@@ -6,7 +6,7 @@ export function formatDiagnosticsRows(diag) {
   if (diag.storage) {
     const sqlite = diag.storage.sqlite;
     const detail = sqlite
-      ? `${diag.storage.engine || 'sqlite-wal'} · 방 ${sqlite.roomCount ?? 0} · 이벤트 ${sqlite.eventCount ?? 0}`
+      ? `${diag.storage.engine || 'sqlite-wal'} · 세션 ${sqlite.roomCount ?? 0} · 이벤트 ${sqlite.eventCount ?? 0}`
       : (diag.storage.engine || 'json');
     rows.push(['저장 엔진', detail]);
   }
@@ -64,11 +64,11 @@ export function renderDiagnosticsSummary({ container, badge, diag, node, statusT
 
 export function formatCapabilitiesSummary(caps) {
   if (!caps || typeof caps !== 'object') return '';
-  const tags = [];
-  if (caps.streaming) tags.push('스트리밍');
-  if (caps.sessionResume) tags.push('세션 이어가기');
-  if (caps.nativeStructuredOutput) tags.push('구조화 출력');
-  if (caps.nativeComputerUse) tags.push('네이티브 컴퓨터 사용');
-  if (caps.mcpTransport && caps.mcpTransport !== 'none') tags.push(`MCP(${caps.mcpTransport})`);
-  return tags.join(' · ');
+  return [
+    caps.streaming && '실시간 출력',
+    caps.sessionResume && '대화 이어가기',
+    caps.nativeStructuredOutput && '정해진 형식으로 답변',
+    caps.nativeComputerUse && '컴퓨터 사용',
+    caps.mcpTransport && caps.mcpTransport !== 'none' && 'MCP',
+  ].filter(Boolean).join(' · ');
 }

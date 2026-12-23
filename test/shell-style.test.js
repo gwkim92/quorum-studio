@@ -43,3 +43,17 @@ test('한국어는 낱말 가운데에서 줄을 바꾸지 않고, 긴 경로는
   assert.match(bodyOf('body'), /word-break: keep-all;\s*overflow-wrap: break-word;/);
   assert.match(bodyOf('.studio-tabs'), /grid-auto-columns: max-content;/, '탭 이름은 줄이지 않고 줄 전체를 옆으로 민다');
 });
+
+test('알림과 경고는 왼쪽 색 막대로 꾸미지 않는다', () => {
+  const striped = rules.filter(({ body }) => /border-(?:left|inline-start)(?:-width)?: [23]px/.test(body)).map(rule => rule.selector)
+    .filter(selector => /account|local-auth|project-mcp|quorum|record|remote|mail|settings|storage|terminal|palette|room-row|session/.test(selector));
+  assert.deepEqual(striped, []);
+});
+
+test('초록은 실행 중과 끝남에만 쓴다: 가리킴·고름·켜짐·링크는 무채색이다', () => {
+  const chosen = /:hover|:checked|\.is-selected|\[aria-(?:pressed|selected|checked)="true"\]|\ba\b(?=[ ,:]|$)|link\b/;
+  // 실행 이야기(run story) 쪽 규칙과 '복사함' 표시(끝남)는 이 화면 껍데기의 규칙이 아닙니다.
+  const elsewhere = /run-metrics|workflow|question-option|\.copied/;
+  const green = rules.filter(({ selector, body }) => chosen.test(selector) && !elsewhere.test(selector) && /var\(--accent/.test(body)).map(rule => rule.selector);
+  assert.deepEqual(green, []);
+});

@@ -112,11 +112,11 @@ test('5B2: 사용량 막대는 기본 모양을 지우고 6px 바탕 위에 채�
   assert.match(meter, /appearance: none;/);
   assert.match(meter, /height: 6px;/);
   assert.match(rule(css, '.quota-meter::-webkit-meter-bar'), /height: 6px;[^}]*background: var\(--line-strong\)/);
-  assert.match(css, /\.quota-meter::-webkit-meter-even-less-good-value \{ height: 100%; border-radius: 999px; background: var\(--accent-ink\); \}/);
+  assert.match(css, /\.quota-meter::-webkit-meter-even-less-good-value \{ height: 100%; border-radius: 999px; background: var\(--muted\); \}/);
   const bg = hex(lightToken('surface-2'));
   const line = lightToken('line-strong').match(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/).slice(1).map(Number);
   const track = bg.map((v, i) => line[i] * line[3] + v * (1 - line[3]));
-  assert.ok(contrast(hex(lightToken('accent-ink')), track) >= 3, contrast(hex(lightToken('accent-ink')), track).toFixed(2));
+  assert.ok(contrast(hex(lightToken('muted')), track) >= 3, contrast(hex(lightToken('muted')), track).toFixed(2));
 });
 
 test('5B2: 에이전트 한 명의 계정·사용량·결제일은 구분선 없이 여백으로 나눈다', () => {
@@ -129,8 +129,7 @@ test('5B2: 창 링크는 한 가지 모양이고, 계정 안내 문장은 상자
   assert.match(css, /\na:where\([^)]*\)\) \{ color: inherit; text-decoration: underline;/, '링크는 글자색에 밑줄이다. 초록은 진행과 완료에만 쓴다');
   assert.doesNotMatch(rule(css, '.connection-link'), /color/);
   const message = rule(css, '.account-message');
-  assert.match(message, /border-left: 2px solid var\(--accent\)/, '왼쪽 2px 강조 막대');
-  assert.doesNotMatch(message, /(^|[;{\s])border: /, '네 변 테두리 없음');
+  assert.doesNotMatch(message, /(^|[;{\s])border/, '상자도 옆 색 막대도 없이 글로만 둔다');
   assert.match(css, /\.account-message:focus, \.account-box \.form-error:focus \{ outline: none; \}/);
   assert.match(css, /\.account-message:focus-visible, \.account-box \.form-error:focus-visible \{ outline: 2px solid var\(--focus\)/, '키보드로 왔을 때만 초점 테두리');
   assert.match(app, /message\.tabIndex = -1;/, '화면 읽기 프로그램용 초점 이동은 유지');

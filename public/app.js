@@ -2336,11 +2336,7 @@ function renderMembers() {
       if (!room.demo && roomMemory && memoryRoomId === room.id) rows.push(...contextRows(roomMemory, room));
       // 기록이 생긴 뒤에만 보여 줍니다. 빈 기록 창을 여는 단추는 두지 않습니다.
       const decisions = Array.isArray(room.decisionChain) ? room.decisionChain.length : 0;
-      if (!room.demo && modelReputation.length) rows.push([
-        '모델별 결과',
-        modelReputation.slice(0, 3).map(m => `${m.modelId} ×${Number(m.weight ?? 1).toFixed(2)}`).join(' · '),
-        modelReputation.map(m => `${m.modelId}: ×${Number(m.weight ?? 1).toFixed(2)} (점수 ${m.score ?? 0}, 테스트 통과 ${m.events?.verifyPass || 0} · 실패 ${m.events?.verifyFail || 0})`).join('\n'),
-      ]);
+      if (!room.demo && modelReputation.length) rows.push(['모델별 결과', `모델 ${modelReputation.length}개`]);
       if (!room.demo && decisions) rows.push(['결정 기록', `${decisions}건`]);
       fieldsEl.replaceChildren(...rows.map(([term, value, full]) => {
         const row = node('div');
@@ -5747,7 +5743,7 @@ function renderConnections() {
           [t('info.loginExpires'), loginExpDisplay],
           ['이 세션의 모델', roomModel(id) ? modelText(roomModel(id)) : ''],
           ['CLI 기본 모델', link.defaultModel?.id],
-          ['지원 능력', link.capabilities ? formatCapabilitiesSummary(link.capabilities) : ''],
+          ['쓸 수 있는 기능', link.capabilities ? formatCapabilitiesSummary(link.capabilities) : ''],
         ];
         for (const [label, value] of details) {
           if (!value) continue;
