@@ -746,7 +746,7 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 .create-options[open] .create-options-summary { display: none; }
 .create-participants { display: grid; gap: 4px; margin-bottom: 12px; font-size: var(--font-sm); }
 .create-participants > span { font-weight: 600; }
-.create-participant-row { display: grid; grid-template-columns: minmax(112px, auto) 1fr; align-items: center; gap: 8px; }
+.create-participant-row { display: grid; grid-template-columns: minmax(112px, auto) minmax(0, 1fr); align-items: center; gap: 8px; }
 .create-participant-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
 .create-agent-state { font-size: var(--text-min); color: var(--amber); font-weight: 500; }
 .create-tests:focus { outline: none; }
@@ -4685,7 +4685,7 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .mail-post.mine { margin-left: auto; background: var(--surface-hover); border-radius: 14px 4px 14px 14px; }
 .mail-post p { margin: 5px 0 0; line-height: 1.65; white-space: pre-wrap; }
 .mail-file { display: block; margin-top: 8px; font-size: var(--font-sm); text-decoration: underline; }
-#mail-compose { display: grid; gap: 10px; padding: 14px 16px; border-top: 1px solid var(--line); }
+#mail-compose { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 14px 16px; border-top: 1px solid var(--line); }
 #mail-to { flex: 1; }
 #mail-files { font-size: var(--font-sm); color: var(--muted); }
 #mail-files summary { cursor: pointer; }

@@ -92,3 +92,11 @@ test('원격 기기에서 볼 때 기기 이름이 세션 이름의 자리를 �
   assert.match(bodyOf('.remote-client-name'), /display: none/, '휴대폰에서는 원격만 적는다');
   assert.match(css, /\.workspace-title \.remote-client-pill \{ flex: 0 100 auto;[^}]*text-overflow: ellipsis/, '넓은 화면에서도 기기 이름이 먼저 줄어든다');
 });
+
+test('좁은 창에서도 입력란과 보내기 단추가 창 밖으로 나가지 않는다', () => {
+  // 크기를 정하지 않은 격자 칸은 안에 든 입력란의 기본 너비보다 좁아지지 않습니다. 0까지 줄 수 있어야 창 너비를 따릅니다.
+  const columns = selector => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(rule => rule[1].trim() === selector)
+    .map(rule => /grid-template-columns: ([^;]+);/.exec(rule[2])?.[1]).find(Boolean);
+  assert.equal(columns('#mail-compose'), 'minmax(0, 1fr)');
+  assert.equal(columns('.create-participant-row'), 'minmax(112px, auto) minmax(0, 1fr)');
+});
