@@ -267,7 +267,12 @@ esac
     assert.equal(await run(pending+'.dataset.copy'),'First chunk then second');
     writeFileSync(join(home,'finish-stream'),'');
     await until('!'+pending+' && '+item('#messages')+'.textContent.includes("First chunk then second")');
-    const saved=await classic('rooms/'+room.id);
+    // The host stores a reply a moment before it ends the run.
+    let saved=await classic('rooms/'+room.id);
+    for(let i=0;i<40&&saved.run.status==='running';i++){
+      await wait(50);
+      saved=await classic('rooms/'+room.id);
+    }
     assert.equal(saved.run.status,'done');
     assert.equal(saved.messages.filter(m=>m.text==='First chunk then second').length,1);
     const files=saved.messages.findLast(m=>m.author==='user').attachments;
