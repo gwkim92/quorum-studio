@@ -544,7 +544,7 @@ function openAgentRolePopover(id, anchor) {
   const head = node('div', 'agent-role-popover-head');
   const titleWrap = node('div', 'agent-role-popover-title');
   titleWrap.append(node('strong', '', person.name));
-  const statusLabel = !activeMember ? '제외됨' : unavailable ? '미연결' : limited ? '한도 도달' : rejoined ? '복귀' : '참여 중';
+  const statusLabel = !activeMember ? stateWords.disabled : unavailable ? '미연결' : limited ? '한도 도달' : rejoined ? '복귀' : '참여 중';
   const statusClass = !activeMember ? 'is-disabled' : unavailable ? 'is-disabled' : limited ? 'is-limit' : rejoined ? 'is-rejoined' : 'is-active';
   titleWrap.append(node('span', 'agent-role-status ' + statusClass, statusLabel));
   const closeBtn = button('icon-button compact', '×', () => pop.hidePopover?.());
@@ -697,7 +697,7 @@ function renderEmptyRoster() {
     if (coord === id) left.append(node('span', 'empty-roster-coord', '진행자'));
     if (state === 'limit') left.append(node('span', 'room-model-state is-limit', '한도'));
     else if (state === 'rejoined') left.append(node('span', 'room-model-state is-rejoined', '복귀'));
-    else if (state === 'disabled') left.append(node('span', 'room-model-state is-disabled', '제외'));
+    else if (state === 'disabled') left.append(node('span', 'room-model-state is-disabled', stateWords.disabled));
     else if (state === 'unavailable') left.append(node('span', 'room-model-state is-disabled', '미연결'));
     const right = node('span', 'empty-roster-role' + (role ? '' : ' is-unset'), role || (state === 'disabled' ? '참여 안 함' : '역할 지정하기'));
     rowBtn.append(left, right);
@@ -2001,7 +2001,7 @@ function renderMembers() {
       const limited = isAgentQuotaLimited(id);
       const rejoined = isAgentRejoined(id);
       const assignedRole = roleKey[index];
-      const state = !activeMember ? '비활성' : limited ? '한도 도달' : states[index];
+      const state = !activeMember ? stateWords.disabled : limited ? '한도 도달' : states[index];
       const effortVal = selectedEffort(id);
       const row = button('member', undefined, () => {
         if (activeMember) mention(id);
@@ -2017,7 +2017,7 @@ function renderMembers() {
       const memberModel = models[index]?.id || modelText(models[index]);
       if (memberModel) info.append(node('span', 'member-model', memberModel));
       if (effortVal) info.append(node('span', 'member-effort-badge', effortVal));
-      const inactive = !activeMember || /실패|필요|중단/.test(state);
+      const inactive = activeMember && /실패|필요|중단/.test(state);
       const activeWork = activeMember && isRunning && !inactive && state !== '차례 대기' && state !== '응답 완료';
       const label = node('span', 'member-state' + (inactive ? ' inactive' : activeWork ? ' active' : ''));
       label.append(node('span', 'state-dot'), document.createTextNode(state === '하위 에이전트 작업 중' ? '하위 작업 중' : state));

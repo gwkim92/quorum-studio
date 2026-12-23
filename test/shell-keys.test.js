@@ -210,13 +210,14 @@ function teamTab(room) {
     memberOpen: new Set(['anti']), memberModelCustom: new Set(), memberModelFeedback: {}, effortLabels: {}, ROLE_PRESETS: ['구현 · 백엔드', '리서치 · 분석'], quotaRejoined: new Map(),
     isAgentQuotaLimited: () => false, isAgentRejoined: () => false, roomModel: () => null, hasSharedSession: () => false, modelText: () => '모델', selectedEffort: () => '', contextSummary: () => null,
     agentModelOptions: () => [], agentEffortOptions: () => ['high'], effortModel: () => null, avatar: () => doc.node('span', 'avatar'), statusText: (element, text) => { element.textContent = text; },
+    stateWords: { disabled: /const stateWords = \{[^}]*disabled: '([^']+)'/.exec(app)[1] },
   };
   const draw = runPart(cut('function renderMembers(', '\n}\n') + '\n}', scope);
   draw();
   const card = () => list.querySelector('.member-card[data-agent="anti"]');
   const nameOf = item => item.getAttribute('aria-label') || item.textContent;
   const find = name => { const all = card().querySelectorAll('button, input, select, summary'); return all.find(item => nameOf(item) === name) || all.find(item => nameOf(item).includes(name)); };
-  return { doc, find, redraw(next) { Object.assign(scope.room, next); draw(); } };
+  return { doc, find, state: () => card().querySelector('.member-state'), redraw(next) { Object.assign(scope.room, next); draw(); } };
 }
 
 test('팀 탭은 다시 그려도 초점이 있던 단추와 쓰던 글이 그대로다', t => {
@@ -237,6 +238,21 @@ test('팀 탭은 다시 그려도 초점이 있던 단추와 쓰던 글이 그�
   tab.redraw({ state: '확인 중' });
   assert.ok(tab.doc.activeElement === tab.find('세션 역할'));
   assert.equal(tab.find('세션 역할').value, '문서 정리');
+});
+
+test('꺼 둔 에이전트는 어디서나 제외라고 적고, 상태 점은 할 일이 있을 때만 주황, 일하는 동안만 초록이다', t => {
+  t.after(() => { delete globalThis.document; });
+  const tab = teamTab({ enabledAgents: ['claude', 'codex'], state: '로그인 필요' });
+  assert.equal(tab.state().textContent, '제외', '꺼 둔 에이전트의 로그인은 할 일이 아니다');
+  assert.equal(tab.state().className, 'member-state');
+  tab.redraw({ enabledAgents: ['anti', 'claude', 'codex'] });
+  assert.deepEqual([tab.state().textContent, tab.state().className], ['로그인 필요', 'member-state inactive']);
+  tab.redraw({ state: '연결됨' });
+  assert.deepEqual([tab.state().textContent, tab.state().className], ['연결됨', 'member-state']);
+  assert.doesNotMatch(app, /'비활성'|'제외됨'/, '같은 상태의 이름은 하나다');
+  assert.match(css, /\n\.state-dot \{[^}]*background: var\(--muted\); \}/);
+  assert.match(css, /\n\.member-state\.active \.state-dot \{ background: var\(--accent\);/);
+  assert.match(css, /\n\.member-state\.inactive \.state-dot \{ background: var\(--amber\); \}/);
 });
 
 test('⋯ 목록에서 편집 허용 방법을 열면 초점은 그 목록을 연 단추로 돌아간다', () => {

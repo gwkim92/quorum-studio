@@ -2151,10 +2151,10 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .session-context.is-warn { color: var(--amber); }
 .session-context.is-high { color: var(--red); }
 
-/* 연결 상태(5C2): 색은 6px 점에만 쓰고 글자는 보조 색입니다(경고 상태 글자는 주황 그대로). */
+/* 연결 상태(5C2): 색은 6px 점에만 쓰고 글자는 보조 색입니다(경고 상태 글자는 주황 그대로). 연결됐거나 꺼 둔 에이전트의 점은 회색이고, 일하는 동안만 초록입니다. */
 .member-state { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--text-min); font-weight: 600; white-space: nowrap; }
-.state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.member-state.active .state-dot { animation: pulse 1.2s ease-in-out infinite; }
+.state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.member-state.active .state-dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 /* 경고 상태 글자(5C2)는 라이트 테마에서도 4.5:1을 넘게 --amber에 --ink를 섞습니다. 연결 · 사용량 창(.connection-state)과 같은 값이고, 점은 --amber 그대로입니다. */
 .member-state.inactive { color: color-mix(in srgb, var(--amber) 78%, var(--ink)); }
 .member-state.inactive .state-dot { background: var(--amber); }
