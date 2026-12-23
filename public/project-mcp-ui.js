@@ -118,8 +118,11 @@ export function createReviewTracker(total) {
   let atEnd = false;
   return {
     update({ itemBottoms = [], viewBottom = 0, scrollHeight = 0 }) {
-      itemBottoms.forEach((itemBottom, index) => { if (itemBottom <= viewBottom + 2) seen.add(index); });
-      if (scrollHeight - viewBottom <= 4) atEnd = true;
+      // 화면에 없는 목록은 높이가 0입니다. 그동안은 아무것도 본 것으로 세지 않습니다.
+      if (scrollHeight > 0) {
+        itemBottoms.forEach((itemBottom, index) => { if (itemBottom <= viewBottom + 2) seen.add(index); });
+        if (scrollHeight - viewBottom <= 4) atEnd = true;
+      }
       return reviewGate({ total, seen: seen.size, atEnd });
     },
   };

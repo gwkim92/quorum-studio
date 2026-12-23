@@ -562,6 +562,11 @@ test('project MCP card: approval stays off until every server has been in view',
   // 서버 하나라도 명령이 잘리면 같은 규칙입니다.
   assert.deepEqual(createReviewTracker(1).update({ itemBottoms: [300], viewBottom: 150, scrollHeight: 320 }), { ready: false, message: '아래에 남은 내용이 있습니다. 목록을 끝까지 내려 확인하세요.' });
   assert.equal(reviewGate({ total: 0, seen: 0, atEnd: false }).ready, true);
+
+  // 다른 카드에 가려져 화면에 없는 목록은 높이가 모두 0입니다. 다시 보일 때까지 세지 않습니다.
+  const covered = createReviewTracker(2);
+  assert.equal(covered.update({ itemBottoms: [0, 0], viewBottom: 0, scrollHeight: 0 }).ready, false);
+  assert.equal(covered.update({ itemBottoms: [150, 330], viewBottom: 200, scrollHeight: 360 }).message, '서버 2개 중 1개만 보입니다. 목록을 아래까지 확인하세요.');
 });
 
 test('agent turns: file tools and auto-allowed commands cannot reach the auth folder', async t => {

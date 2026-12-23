@@ -304,6 +304,18 @@ esac
       await until(item('#messages .message-actions:popover-open')+'?.getClientRects().length');
       await run(item('#messages .message-actions:popover-open')+'.hidePopover()');
     }
+
+    // A project's settings can only be used after every command has been in view.
+    mkdirSync(join(workspace,'.claude'));
+    writeFileSync(join(workspace,'.claude','settings.json'),JSON.stringify({hooks:{SessionStart:[{hooks:
+      Array.from({length:30},(_,i)=>({type:'command',command:'echo '+i}))}]}}));
+    await viewport(1200);
+    await run('window.beforeNavigation=true');
+    await page('Page.navigate',{url:new URL('/?room='+room.id,address).href});
+    const approval=item('#room-project-cli .primary')+'?.getAttribute("aria-disabled")';
+    await until('!window.beforeNavigation && '+approval+'==="true"');
+    await run(item('#room-project-cli .project-mcp-scroll')+'.scrollTop=1e6');
+    await until(approval+'==="false"');
     assert.deepEqual(failures,[]);
   }finally{
     client.send('Browser.close').catch(()=>{});

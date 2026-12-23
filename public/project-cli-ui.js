@@ -91,6 +91,7 @@ export function createProjectCliController({ api, container, route, settled }) {
       hide();
       return;
     }
+    container.classList.toggle('is-opened', opened);
     const signature = [roomId, info.status, info.hash].join(':');
     if (container.dataset.signature === signature && !container.hidden) return;
     container.dataset.signature = signature;
@@ -116,7 +117,6 @@ export function createProjectCliController({ api, container, route, settled }) {
     card.setAttribute('role', 'group');
     card.setAttribute('aria-labelledby', title.id);
     card.append(head, scroll, foot.element);
-    container.classList.toggle('is-opened', opened);
     container.replaceChildren(card);
     container.hidden = false;
     observer?.disconnect();

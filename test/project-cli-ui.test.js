@@ -9,10 +9,10 @@ const file = {
 const pending = { status: 'pending', hash: 'one', changed: false, files: [file] };
 
 // A tiny DOM and the same GET/POST boundary as the app.
-function fixture(t, answers, { scrollHeight = 100 } = {}) {
+function fixture(t, answers, { clientHeight = 100, scrollHeight = 100 } = {}) {
   const createElement = tag => ({
-    tag, children: [], dataset: {}, listeners: {}, textContent: '', clientHeight: 100, scrollTop: 0, scrollHeight,
-    classList: { add() {}, toggle() {} },
+    tag, children: [], dataset: {}, listeners: {}, textContent: '', clientHeight, scrollTop: 0, scrollHeight,
+    classList: { on: new Set(), add(name) { this.on.add(name); }, toggle(name, force) { this.on[force ? 'add' : 'delete'](name); } },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
     setAttribute(key, value) { this[key] = value; },
@@ -22,7 +22,7 @@ function fixture(t, answers, { scrollHeight = 100 } = {}) {
   });
   const before = { document: globalThis.document, ResizeObserver: globalThis.ResizeObserver };
   globalThis.document = { createElement };
-  globalThis.ResizeObserver = class { constructor(run) { this.run = run; } observe() { this.run(); } disconnect() {} };
+  globalThis.ResizeObserver = class { constructor(run) { this.run = run; } observe(target) { target.resized = this.run; this.run(); } disconnect() {} };
   t.after(() => Object.assign(globalThis, before));
   const focused = [], calls = [], settled = [];
   const all = item => [item, ...item.children.flatMap(all)];
@@ -95,6 +95,18 @@ test('가려진 명령이 있으면 끝까지 본 뒤에만 저장한다', async
   assert.equal(approve['aria-disabled'], 'false');
   await approve.listeners.click();
   assert.equal(calls.length, 2);
+});
+
+test('다른 카드 뒤에 있는 동안은 읽은 것으로 세지 않고 실행 환경에서 열면 앞에 나온다', async t => {
+  const { ui, container, focused, find } = fixture(t, [pending, pending], { clientHeight: 0, scrollHeight: 0 });
+  await ui.refresh(room);
+  assert.equal(container.classList.on.has('is-opened'), false);
+  await ui.open(room);
+  assert.equal(container.classList.on.has('is-opened'), true);
+  assert.deepEqual(focused, ['project-mcp-scroll']);
+  const scroll = container.querySelector('.project-mcp-scroll');
+  Object.assign(scroll, { clientHeight: 100, scrollHeight: 300 }).resized();
+  assert.equal(find('이 설정 사용')['aria-disabled'], 'true');
 });
 
 test('Claude가 없거나 폴더가 없는 방에는 묻지 않는다', async t => {

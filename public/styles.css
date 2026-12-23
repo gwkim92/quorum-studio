@@ -3012,6 +3012,8 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); backdrop-filter: blur(5px)
   overflow-wrap: normal;
   word-break: normal;
 }
+/* 확인할 명령은 따로 스크롤하지 않아 목록을 끝까지 내리면 빠짐없이 보입니다. */
+.project-mcp-item > .project-mcp-command { max-height: none; }
 .project-mcp-arg { white-space: nowrap; }
 .project-mcp-arg.is-long { white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
 .project-mcp-env code { white-space: pre-wrap; word-break: break-all; }
