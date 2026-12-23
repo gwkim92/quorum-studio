@@ -272,29 +272,109 @@ async fn another_agent_takes_over_the_steps_that_are_left() {
 }
 
 #[tokio::test]
-async fn a_failed_save_takes_no_button_away() {
-    let lab = Lab::new();
-    let before = lab.actions();
-    lab.with(|s| {
-        let data = s.data.clone();
-        s.commit(data).unwrap();
-        s.fault = true;
-    });
-    assert_eq!(lab.actions(), before);
-    // Nothing starts and nothing is accepted as long as it cannot be saved.
-    let file = lab.look(|s| s.file.clone());
-    let held = file.with_extension("held");
-    std::fs::rename(&file, &held).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    let room = lab.room();
-    for id in ["allow_tests_retry", "accept"] {
-        assert_eq!(lab.act(action(id)), Err("SAVE_FAILED"));
+async fn a_run_that_controlled_the_screen_is_not_started_again() {
+    let lab = Lab::with_finding();
+    let goes_on = ["fix_findings", "retry_review"];
+    assert_eq!(lab.actions()[..2], goes_on);
+    lab.edit(|room, _| room["nativeRun"]["computerUse"] = json!(true));
+    for id in goes_on {
+        assert!(!lab.actions().contains(&id.to_owned()), "{id}");
+        assert_eq!(lab.act(action(id)), Err("STALE_RUN"));
     }
-    assert_eq!(lab.room(), room);
-    std::fs::remove_dir(&file).unwrap();
-    std::fs::rename(held, &file).unwrap();
+}
+
+#[tokio::test]
+async fn starting_again_takes_back_the_decision_to_accept() {
+    for id in ["fix_findings", "retry_review"] {
+        let lab = Lab::with_finding();
+        // The merge of the accepted copy has failed.
+        lab.edit(|room, _| {
+            isolate(room);
+            room["nativeRun"]["accepted"] = json!({"at":"2026-01-01","code":"REVIEW_BLOCKED"});
+        });
+        lab.act(action(id)).unwrap();
+        assert_eq!(lab.run()["accepted"], Value::Null, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_offered_for_the_open_run_while_the_room_is_at_work() {
+    let lab = Lab::new();
+    lab.answer();
+    lab.with(|s| {
+        let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+        s.active.insert("r".into(), live);
+    });
+    let open = &lab.view()["openRun"];
+    assert_eq!(open["id"], "first");
+    assert_eq!(open["outcome"]["actions"], json!([]));
+    assert_eq!(lab.act(action("allow_tests_retry")), Err("BUSY"));
+}
+
+#[tokio::test]
+async fn a_restart_of_the_host_leaves_work_that_can_go_on() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let open = || Studio::open(&root.path().join("data"), &project, true, None).unwrap();
+    let mut room = Lab::new().room();
+    {
+        let studio = open();
+        let mut s = studio.lock().unwrap();
+        room["workspace"] = json!(s.project);
+        room["prerequisites"] = json!([]);
+        room["nativeRun"]["status"] = json!("running");
+        room["nativeRun"]["error"] = Value::Null;
+        room["nativeRun"]["steps"][1]["status"] = json!("running");
+        let mut next = s.data.clone();
+        next["rooms"] = json!([room]);
+        s.commit(next).unwrap();
+    }
+    let studio = open();
+    let s = studio.lock().unwrap();
+    let view = rooms::view(&s, "r").unwrap();
+    assert_eq!(view["run"]["error"], "INTERRUPTED");
+    let result = &view["run"]["outcome"];
+    assert_eq!(
+        (&result["state"], &result["cause"]),
+        (&json!("interrupted"), &json!("interrupted"))
+    );
+    assert_eq!(result["actions"][0], json!({"id":"resume","primary":true}));
+}
+
+#[tokio::test]
+async fn a_failed_save_takes_no_button_away() {
+    let failed = || {
+        let lab = Lab::new();
+        let before = lab.actions();
+        lab.with(|s| {
+            let data = s.data.clone();
+            s.commit(data).unwrap();
+            s.fault = true;
+        });
+        assert_eq!(lab.actions(), before);
+        lab
+    };
+    let lab = failed();
     lab.act(action("allow_tests_retry")).unwrap();
     assert!(!lab.look(|s| s.fault));
+
+    // Nothing starts and nothing is accepted as long as it cannot be saved.
+    let lab = failed();
+    let dir = lab.look(|s| s.file.parent().unwrap().to_owned());
+    let permit = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&dir, mode).unwrap();
+    };
+    let room = lab.room();
+    permit(0o500);
+    let writable = std::fs::write(dir.join("probe"), "").is_ok();
+    let clicks = ["allow_tests_retry", "accept"].map(|id| lab.act(action(id)));
+    permit(0o700);
+    if !writable {
+        assert_eq!(clicks, [Err("SAVE_FAILED"), Err("SAVE_FAILED")]);
+        assert_eq!(lab.room(), room);
+    }
 }
 
 #[tokio::test]

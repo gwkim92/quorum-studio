@@ -244,6 +244,40 @@ async fn a_private_copy_is_merged_only_as_its_card_showed_it() {
 }
 
 #[tokio::test]
+async fn only_a_passed_review_or_the_click_lets_a_private_copy_in() {
+    for (accepted, status) in [(false, "failed"), (true, "done")] {
+        let lab = Lab::new();
+        apart(&lab);
+        // Every step has ended, but none of them was a review. An older run
+        // has no list of what a review must check either.
+        lab.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run.as_object_mut().unwrap().shift_remove("requirements");
+            run["steps"].as_array_mut().unwrap().truncate(1);
+            run["steps"][0]["requirementIds"] = Value::Null;
+            run["status"] = json!("running");
+            run["error"] = Value::Null;
+            run["worktree"]["reviewTree"] = run["facts"]["state"]["tree"].clone();
+            if accepted {
+                run["accepted"] = json!({"code":null});
+            }
+        });
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        lab.with(|s| {
+            s.active.insert("r".into(), crate::studio::Live::new(stop));
+        });
+        let shared = lab.shared();
+        elsewhere(|| crate::studio::dispatch::drive(shared, "r".into(), rx));
+        let run = lab.run();
+        assert_eq!(run["status"], status, "{run}");
+        let error = (!accepted).then_some("REVIEW_BLOCKED");
+        assert_eq!(run["error"], json!(error));
+        let now = ["before the run\n", "of the run\n"][usize::from(accepted)];
+        assert_eq!(text(&lab, "cart.js"), now);
+    }
+}
+
+#[tokio::test]
 async fn a_merged_copy_is_accepted_without_merging_it_again() {
     let lab = Lab::new();
     apart(&lab);
