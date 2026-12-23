@@ -1,6 +1,7 @@
 //! The provider receives only a private per-step socket. Session identity,
 //! project, edit permission and lifetime come from the host.
 mod database;
+mod shell;
 mod syntax;
 mod test_report;
 mod verification;
@@ -16,7 +17,7 @@ pub(crate) use test_report::{TEST_REPORT_BYTES, requests_inventory, summarize_te
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
-    time::{sleep, timeout},
+    time::{sleep, timeout, timeout_at},
 };
 pub(crate) use verification::checksum_digest;
 use verification::{Check, resolve_command_cwd, split_git_c};
@@ -737,33 +738,15 @@ async fn run_read_only_verify(
     project: &Path,
     command: &str,
     check: Check,
-    stop: watch::Receiver<bool>,
-    seconds: u64,
-    test: Option<&TestRun>,
-) -> Result<Value> {
-    let run = |cases| start_verify(project, command, &check, stop.clone(), seconds, test, cases);
-    let cases = test.is_some_and(|t| t.cases) && review_test(command);
-    match run(cases).await? {
-        Some(result) => Ok(result),
-        // The reporter of the host must never be the reason for a failure.
-        None => run(false).await?.ok_or("INVALID_RESPONSE"),
-    }
-}
-
-// Returns nothing if the test runner refused the reporter for single cases.
-async fn start_verify(
-    project: &Path,
-    command: &str,
-    check: &Check,
     mut stop: watch::Receiver<bool>,
     seconds: u64,
     test: Option<&TestRun>,
-    cases: bool,
-) -> Result<Option<Value>> {
+) -> Result<Value> {
     if *stop.borrow() {
         return Err("STOPPED");
     }
-    let argv = match check {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let argv = match &check {
         Check::Command(argv) | Check::ListFiles(argv) | Check::Syntax { argv, .. } => argv,
     };
     let (tool, args) = argv.split_first().ok_or(INVALID)?;
@@ -811,7 +794,7 @@ async fn start_verify(
             .env("GOTOOLCHAIN", "local")
             .env("PYTHONDONTWRITEBYTECODE", "1");
     }
-    let cwd = if let Check::Syntax { source, .. } = check {
+    let cwd = if let Check::Syntax { source, .. } = &check {
         let snapshot = home.path().join(args.last().ok_or(INVALID)?);
         quorum_files::create_bytes(&snapshot, source.as_bytes())?;
         cmd.env("PATH", "/usr/bin:/bin")
@@ -841,13 +824,9 @@ async fn start_verify(
             db.pin_migration(&mut cmd)?;
         }
     }
-    let coverage = if cases {
-        Some(test_report::NodeCoverage::prepare(
-            &mut cmd,
-            home.path(),
-            project,
-            command,
-        )?)
+    let coverage = if test.is_some_and(|t| t.cases) {
+        test_report::NodeCoverage::prepare(&mut cmd, home.path(), project, command, deadline)
+            .await?
     } else {
         None
     };
@@ -889,7 +868,7 @@ async fn start_verify(
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => Err("STOPPED"),
-        status = timeout(Duration::from_secs(seconds), guard.leader()) => status
+        status = timeout_at(deadline, guard.leader()) => status
             .map_err(|_| "TIMEOUT")
             .and_then(|v| v.map_err(|_| "CLI_EXIT")),
     };
@@ -905,11 +884,6 @@ async fn start_verify(
         .and_then(std::result::Result::ok)
         .unwrap_or_else(|| (Vec::new(), true));
     let outcome = outcome?;
-    if let Some(coverage) = &coverage {
-        if !outcome.success() && coverage.refused(&stdout_bytes, &stderr_bytes) {
-            return Ok(None);
-        }
-    }
     // Parse before truncating the public preview. Raw names never leave
     // the host and cannot be replaced by the agent's description.
     let mut report = if let Some(coverage) = coverage {
@@ -961,7 +935,7 @@ async fn start_verify(
     if let Some(report) = report {
         result["_testExecution"] = report;
     }
-    Ok(Some(result))
+    Ok(result)
 }
 
 fn reserved(port: u16) -> bool {
@@ -1570,33 +1544,106 @@ mod tests {
         assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
     }
 
-    // Two tests share a name, or the script names a reporter of its own.
+    /// A package whose tests and scripts leave a mark for every start.
+    struct Package {
+        root: tempfile::TempDir,
+    }
+
+    impl Package {
+        fn new(script: &str, test: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let mark = "import { appendFileSync } from 'node:fs'; import test from 'node:test';\n";
+            let package = json!({"scripts":{"test":script}}).to_string();
+            for (name, text) in [
+                ("package.json", package.as_str()),
+                (
+                    "build.mjs",
+                    &format!("{mark}appendFileSync('builds', 'x');"),
+                ),
+                (
+                    "a.test.mjs",
+                    &format!("{mark}appendFileSync('starts', 'x');\n{test}"),
+                ),
+            ] {
+                std::fs::write(root.path().join(name), text).unwrap();
+            }
+            Self { root }
+        }
+
+        fn marks(&self, name: &str) -> usize {
+            std::fs::read(self.root.path().join(name)).map_or(0, |marks| marks.len())
+        }
+
+        /// Runs `npm test` the way the review does when it follows single cases.
+        async fn run(&self) -> Value {
+            let root = self.root.path().canonicalize().unwrap();
+            let (_sender, stop) = watch::channel(false);
+            let check = Check::Command(vec!["npm".into(), "test".into()]);
+            let run = TestRun {
+                cases: true,
+                database: None,
+                baseline: false,
+            };
+            run_read_only_verify(&root, "npm test", check, stop, 60, Some(&run))
+                .await
+                .unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn the_reporter_of_the_host_never_turns_a_green_suite_red() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let (_sender, stop) = watch::channel(false);
-        let save = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
-        save(
-            "loop.test.mjs",
-            "import test from 'node:test'; for (const n of [1, 2]) test('works', () => {});",
-        );
-        let run = TestRun {
-            cases: true,
-            database: None,
-            baseline: false,
-        };
-        for script in ["node --test", "node --test --test-reporter=spec"] {
-            let scripts = json!({"scripts":{"test":script}});
-            save("package.json", &scripts.to_string());
-            let check = Check::Command(vec!["npm".into(), "test".into()]);
-            let result =
-                run_read_only_verify(&root, "npm test", check, stop.clone(), 60, Some(&run))
-                    .await
-                    .unwrap();
-            assert_eq!(result["exitCode"], 0, "{script}");
-            let counts = &result["_testExecution"]["counts"];
-            assert_eq!(counts["passed"], 2, "{script}: {result}");
+        let twice = "for (const n of [1, 2]) test('works', () => {});";
+        // This test starts a runner that names a reporter of its own.
+        let nested =
+            "import { spawnSync } from 'node:child_process'; import assert from 'node:assert';
+            test('one', () => { const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+              const args = ['--test', '--test-reporter=spec', 'build.mjs'];
+              assert.equal(spawnSync(process.execPath, args, { env }).status, 0); });
+            test('two', () => {});";
+        for (script, test, builds) in [
+            ("node --test", twice, 0),
+            ("node --test --test-reporter=spec", twice, 0),
+            (
+                "node build.mjs && node --test --test-reporter=spec",
+                twice,
+                1,
+            ),
+            ("node --test a.test.mjs", nested, 1),
+        ] {
+            let package = Package::new(script, test);
+            let result = package.run().await;
+            assert_eq!(result["exitCode"], 0, "{script}: {result}");
+            let report = &result["_testExecution"];
+            let listed = report["passed"].as_array().map(|names| json!(names.len()));
+            let passed = listed.unwrap_or_else(|| report["counts"]["passed"].clone());
+            assert_eq!(passed, 2, "{script}: {result}");
+            assert_eq!(package.marks("starts"), 1, "{script}");
+            assert_eq!(package.marks("builds"), builds, "{script}");
+        }
+    }
+
+    // A second run could hide what the first one found.
+    #[tokio::test]
+    async fn a_failing_suite_runs_once_and_stays_failed() {
+        let failing = "test('old', () => { throw Error('failed'); });";
+        let printing = "console.error(\"node: --test-reporter= is not allowed in NODE_OPTIONS\");
+            console.log(\"The argument '--test-reporter' must match\");
+            test('old', () => { throw Error('--test-reporter-destination'); });";
+        let once = "import { existsSync, writeFileSync } from 'node:fs';
+            test('flaky', () => { const seen = existsSync('seen'); writeFileSync('seen', '');
+              if (!seen) throw Error('first'); });";
+        for script in [
+            "node --test",
+            "node --test --test-reporter=spec",
+            "node build.mjs && node --test --test-reporter=spec",
+        ] {
+            for test in [failing, printing, once] {
+                let package = Package::new(script, test);
+                let result = package.run().await;
+                assert_eq!(result["ok"], false, "{script}: {result}");
+                assert_eq!(package.marks("starts"), 1, "{script}: {test}");
+                assert!(package.marks("builds") <= 1, "{script}: {test}");
+            }
         }
     }
 

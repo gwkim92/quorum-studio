@@ -6,7 +6,14 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use std::process::Stdio;
+use tokio::{
+    process::Command,
+    time::{Duration, Instant, timeout_at},
+};
+
+// The version call answers within milliseconds.
+const ANSWER: Duration = Duration::from_secs(5);
 
 pub(crate) struct NodeCoverage(PathBuf);
 
@@ -24,22 +31,34 @@ struct Events {
 }
 
 impl NodeCoverage {
-    pub(crate) fn prepare(
+    /// Adds the reporter to a command before it starts, or nothing if these
+    /// tests have to run as they are.
+    pub(crate) async fn prepare(
         cmd: &mut Command,
         home: &Path,
         checkout: &Path,
         command: &str,
-    ) -> crate::Result<Self> {
-        let mut words = command.split_ascii_whitespace();
-        if !matches!(words.next(), Some("node" | "npm" | "pnpm" | "yarn"))
-            || !super::super::review_test(command)
+        deadline: Instant,
+    ) -> crate::Result<Option<Self>> {
+        if !super::super::review_test(command)
             || super::requests_inventory(command)
-            || words.any(|s| s.replace('_', "-").starts_with("--test-reporter"))
-            || !home.is_absolute()
-            || !checkout.is_absolute()
+            || !super::script::takes_reporter(checkout, command)
         {
-            return Err("PERMISSION_REQUIRED");
+            return Ok(None);
         }
+        let Ok(node) = crate::tools::locate("node") else {
+            return Ok(None);
+        };
+        let option = Self::install(home, checkout)?;
+        let deadline = deadline.min(Instant::now() + ANSWER);
+        if !accepts(&node, cmd, checkout, &option, deadline).await {
+            return Ok(None);
+        }
+        cmd.env("NODE_OPTIONS", option);
+        Ok(Some(Self(home.join("node-events.json"))))
+    }
+
+    fn install(home: &Path, checkout: &Path) -> crate::Result<String> {
         // The private temporary home is created by the host for this child.
         // Never import an argument supplied by the project or the provider.
         let module = home.join("node-reporter.mjs");
@@ -56,15 +75,7 @@ impl NodeCoverage {
                 option.push_str(&format!("%{b:02X}"));
             }
         }
-        cmd.env("NODE_OPTIONS", option);
-        Ok(Self(home.join("node-events.json")))
-    }
-
-    /// Node takes one reporter only, and an old one refuses this option. The
-    /// script then ends before it runs a single test.
-    pub(crate) fn refused(&self, stdout: &[u8], stderr: &[u8]) -> bool {
-        let named = |text: &[u8]| String::from_utf8_lossy(text).contains("--test-reporter");
-        self.0.symlink_metadata().is_err() && (named(stderr) || named(stdout))
+        Ok(option)
     }
 
     pub(crate) fn review_report(
@@ -125,6 +136,31 @@ impl NodeCoverage {
 
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+// Node checks its options even for this question, and an old one refuses this
+// option. The version can depend on the folder, so ask in the same place.
+async fn accepts(
+    node: &Path,
+    cmd: &Command,
+    checkout: &Path,
+    option: &str,
+    deadline: Instant,
+) -> bool {
+    let environment = cmd.as_std().get_envs();
+    let mut question = Command::new(node);
+    question
+        .env_clear()
+        .envs(environment.filter_map(|(name, value)| Some((name, value?))))
+        .env("NODE_OPTIONS", option)
+        .arg("--version")
+        .current_dir(checkout)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let answer = timeout_at(deadline, question.status()).await;
+    answer.is_ok_and(|status| status.is_ok_and(|status| status.success()))
 }
 
 fn safe_hint(path: &str) -> bool {
@@ -210,7 +246,7 @@ impl Events {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     const TAP: &str = "TAP version 13\nok 1 - first\nok 2 - second # SKIP\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n";
 
@@ -224,27 +260,64 @@ mod tests {
         })
     }
 
-    #[test]
-    fn opt_in_never_loads_a_user_reporter_or_follows_an_existing_link() {
-        let home = tempfile::tempdir().unwrap();
+    async fn prepare(cmd: &mut Command, home: &Path, command: &str) -> crate::Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let prepared = NodeCoverage::prepare(cmd, home, home, command, deadline).await?;
+        let option = cmd
+            .as_std()
+            .get_envs()
+            .any(|(key, _)| key == "NODE_OPTIONS");
+        assert_eq!(prepared.is_some(), option);
+        Ok(option)
+    }
+
+    #[tokio::test]
+    async fn opt_in_never_loads_a_user_reporter_or_follows_an_existing_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
         let mut cmd = Command::new("node");
-        for denied in [
+        for plain in [
             "cargo test",
             "npm run build",
+            "npm test",
             "npm test -- --list",
             "npm test -- --test-reporter=tap",
             "node --test --test-reporter-destination=path",
         ] {
-            assert!(matches!(
-                NodeCoverage::prepare(&mut cmd, home.path(), home.path(), denied),
-                Err("PERMISSION_REQUIRED")
-            ));
+            assert_eq!(prepare(&mut cmd, &home, plain).await, Ok(false), "{plain}");
         }
-        let module = home.path().join("node-reporter.mjs");
+        let module = home.join("node-reporter.mjs");
         assert!(!module.exists());
         symlink("other.mjs", &module).unwrap();
-        assert!(NodeCoverage::prepare(&mut cmd, home.path(), home.path(), "node --test").is_err());
-        assert!(!home.path().join("other.mjs").exists());
+        assert!(prepare(&mut cmd, &home, "node --test").await.is_err());
+        assert!(!home.join("other.mjs").exists());
+        fs::remove_file(&module).unwrap();
+        assert_eq!(prepare(&mut cmd, &home, "node --test").await, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn an_old_or_silent_node_runs_the_tests_as_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().canonicalize().unwrap();
+        let mut cmd = Command::new("node");
+        cmd.env_clear().env("PATH", "/usr/bin:/bin");
+        let node = folder.join("node");
+        for (script, expected) in [
+            ("[ -z \"$NODE_OPTIONS\" ] || exit 9", false),
+            ("exec sleep 20", false),
+            (
+                "[ \"$1\" = --version ] && [ \"$PATH\" = /usr/bin:/bin ]",
+                true,
+            ),
+        ] {
+            fs::write(&node, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(1);
+            let answer = accepts(&node, &cmd, &folder, "--test-reporter=x", deadline).await;
+            assert_eq!(answer, expected, "{script}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
     }
 
     #[test]
@@ -262,10 +335,12 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let mut cmd = Command::new(crate::tools::locate("node").unwrap());
             let command = "node --test same.mjs";
-            let reporter = NodeCoverage::prepare(&mut cmd, home.path(), &root, command).unwrap();
+            let option = NodeCoverage::install(home.path(), &root).unwrap();
+            let reporter = NodeCoverage(home.path().join("node-events.json"));
             let output = cmd
                 .as_std_mut()
                 .current_dir(cwd)
+                .env("NODE_OPTIONS", option)
                 .args(["--test", "same.mjs"])
                 .output()
                 .unwrap();
@@ -283,8 +358,7 @@ mod tests {
     fn ordinary_tap_retains_names_and_only_bound_events_add_case_ids() {
         let home = tempfile::tempdir().unwrap();
         let cmd = "npm test";
-        let node =
-            NodeCoverage::prepare(&mut Command::new("npm"), home.path(), home.path(), cmd).unwrap();
+        let node = NodeCoverage(home.path().join("node-events.json"));
         let stdout = format!("> package test\n> node wrapper.mjs\n\n{TAP}");
         let run = || {
             node.review_report(cmd, stdout.as_bytes(), b"", false)
@@ -347,18 +421,6 @@ mod tests {
             assert_eq!(report["cases"]["skipped"], report["skipped"]);
             assert_eq!(report["names"]["skipped"], names);
         }
-    }
-
-    #[test]
-    fn the_reporter_of_the_host_steps_back_for_the_one_of_a_script() {
-        let home = tempfile::tempdir().unwrap();
-        let node = NodeCoverage(home.path().join("node-events.json"));
-        let message = "The argument '--test-reporter' must match the number of specified '--test-reporter-destination'.";
-        assert!(node.refused(b"", message.as_bytes()));
-        assert!(!node.refused(b"", b"AssertionError: 1 == 2"));
-        // It ran, so whatever the tests print is their own business.
-        fs::write(&node.0, "").unwrap();
-        assert!(!node.refused(b"", message.as_bytes()));
     }
 
     #[test]

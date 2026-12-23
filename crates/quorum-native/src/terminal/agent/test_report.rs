@@ -4,6 +4,7 @@ mod node;
 mod summary;
 
 pub(super) use node::NodeCoverage;
+mod script;
 
 use serde_json::{Value, json};
 use std::collections::HashSet;

@@ -7,13 +7,17 @@ import { tap } from 'node:test/reporters';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 
+// Only this runner takes the reporter of the host. A program that a test
+// starts may name a reporter of its own.
+delete process.env.NODE_OPTIONS;
+
 export default async function* report(source) {
   let fd;
   try {
     fd = openSync(new URL('./node-events.json', import.meta.url), 'wx', 0o600);
   } catch (error) {
-    // A fixture can launch another Node test runner. Only the first runner
-    // owns this invocation's evidence; never overwrite or follow a link.
+    // A script can start more than one runner. Only the first one owns this
+    // invocation's evidence; never overwrite or follow a link.
     if (error.code !== 'EEXIST') throw error;
     yield* tap(source);
     return;
