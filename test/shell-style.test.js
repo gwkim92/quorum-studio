@@ -29,6 +29,26 @@ test('화면에 보이는 글자는 12px보다 작지 않다', () => {
   assert.deepEqual(small, []);
 });
 
+test('글자 크기는 12·13·15·18·22px, 굵기는 400·500·600만 쓴다', () => {
+  // 대화, 실행, 작업과 통계 그림은 그 화면의 규칙에서 따로 정합니다. 여기에 없는 이름은 모두 이 단계를 따라야 합니다.
+  const drawings = /^\.(message|avatar|room-brief|trace|question-option|code-block|markdown|run-|review-head|live-task|inline-plan|plan-agent|execution-progress|task-|split-task|history|studio-run|diff-|mcp-badge|app-toast|workflow|agent-checklist|pb-|us-approval)|^#pb-totals/;
+  // 휴대폰에서 16px보다 작은 입력란을 누르면 화면이 저절로 커집니다.
+  const phoneFields = selector => selector.startsWith(':root :is(input, select, textarea)');
+  const sizes = ['12px', '13px', '15px', '18px', '22px', '0', 'inherit', '1em'], weights = ['400', '500', '600', 'normal', 'inherit'];
+  const odd = [];
+  for (const { selector, body } of rules) {
+    if (drawings.test(selector) || phoneFields(selector)) continue;
+    const short = /(?:^|[;\s])font: *(?:(\d+) +)?([^\s/;]+)/.exec(body);
+    const used = [...[...body.matchAll(/font-size: *([^;]+)/g)].map(match => ({ kind: sizes, value: match[1] })), ...[...body.matchAll(/font-weight: *([^;]+)/g)].map(match => ({ kind: weights, value: match[1] })),
+      ...(short ? [{ kind: sizes, value: short[2] }, { kind: weights, value: short[1] || 'normal' }] : [])];
+    for (const { kind, value } of used) {
+      const plain = value.replace('!important', '').trim();
+      if (!plain.startsWith('var(') && !kind.includes(plain)) odd.push(selector + ' ' + plain);
+    }
+  }
+  assert.deepEqual(odd, []);
+});
+
 test('버튼과 입력란은 브라우저 기본 테두리와 회색 바탕을 쓰지 않는다', () => {
   assert.match(bodyOf('button, input, textarea, select'), /border: 0 solid transparent;/);
   assert.match(bodyOf('button'), /background-color: transparent;/);

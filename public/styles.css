@@ -773,7 +773,7 @@ button.empty-roster-row:hover { background: var(--surface-hover); }
 /* 연한 빨강 위에서는 --red가 4.5:1에 못 미쳐, 그 위의 글자는 조금 더 진하게 씁니다. */
 .storage-banner.is-error { border-color: var(--red-border); background: var(--red-wash); color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .storage-banner-main, .plan-banner-main { display: flex; align-items: center; min-width: 0; gap: 10px; }
-.storage-symbol, .plan-symbol { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; font: 760 15px/1 system-ui, sans-serif; }
+.storage-symbol, .plan-symbol { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; font: 600 var(--font-md)/1 system-ui, sans-serif; }
 .storage-symbol { background: rgba(180, 105, 14, 0.16); color: var(--amber); }
 .storage-banner.is-error .storage-symbol { background: rgba(201, 59, 59, 0.16); color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
 .storage-banner h2, .plan-banner h2 { font-size: var(--font-sm); line-height: 1.35; }
@@ -2978,7 +2978,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { min-height: var(--touch-h); font-size: var(--font-md); }
-  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
+  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
   /* 머리 줄: 이름·진행자·시간·⋯ 버튼만 한 줄에 둡니다. 도구 이름과 모델은 화면 읽기 프로그램에만 남기고, 팀 창과 넓은 화면에서 보입니다. */
   .message-head > :is(.message-product, .message-model) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .message-head:has(> :is(.message-route, .message-latest))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
@@ -4161,7 +4161,7 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   background: currentColor;
 }
 .us-gen-label {
-  font-weight: 560;
+  font-weight: 500;
   white-space: nowrap;
 }
 .us-gen-step.is-done .us-gen-node {
@@ -4176,16 +4176,16 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   color: var(--accent-ink);
   box-shadow: 0 0 0 3px var(--accent-wash);
 }
-.us-gen-step.is-active .us-gen-label { color: var(--accent-ink); font-weight: 680; }
+.us-gen-step.is-active .us-gen-label { color: var(--accent-ink); font-weight: 600; }
 .us-gen-step.is-active .us-gen-dot { animation: us-breathe 1.6s ease-in-out infinite; }
 .us-gen-step.is-failed .us-gen-node {
   border-color: var(--red);
   background: var(--red-wash);
   color: color-mix(in srgb, var(--red) 80%, var(--ink));
 }
-.us-gen-step.is-failed .us-gen-label { color: var(--red); font-weight: 650; }
+.us-gen-step.is-failed .us-gen-label { color: var(--red); font-weight: 600; }
 .us-gen-step.is-blocked .us-gen-node { border-color: var(--amber-border); color: var(--amber); background: var(--amber-wash); }
-.us-gen-step.is-blocked .us-gen-label { color: var(--ink); font-weight: 650; }
+.us-gen-step.is-blocked .us-gen-label { color: var(--ink); font-weight: 600; }
 .us-gen-connector {
   flex: 1 1 14px;
   min-width: 10px;
@@ -4307,7 +4307,7 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
 .us-ring-value {
   position: absolute;
   font-size: var(--text-min);
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -4651,10 +4651,10 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 #pt-error { flex-basis: 100%; }
 #project-transfer p { margin: 6px 0; line-height: 1.55; white-space: pre-wrap; }
 #project-transfer p:empty { display: none; }
-#project-transfer h3 { margin: 18px 0 8px; font-size: 14px; }
+#project-transfer h3 { margin: 18px 0 8px; font-size: var(--font-md); font-weight: 600; }
 #pt-fields, #pt-tasks, .pt-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .pt-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#pt-fields label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 650; }
+#pt-fields label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
 #pt-tasks select { min-width: 0; max-width: 100%; flex: 0 1 235px; }
 @media (max-width: 620px) {
   .pt-columns { grid-template-columns: minmax(0, 1fr); }
@@ -4666,7 +4666,7 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .pc-row { margin-top: 10px; }
 .pc-row span { flex: 1 1 145px; }
 :is(#project-coordination, #project-followup) { overflow-wrap: anywhere; font-size: var(--font-sm); }
-:is(#project-coordination, #project-followup) h3 { font-size: 14px; margin-top: 16px; }
+:is(#project-coordination, #project-followup) h3 { font-size: var(--font-md); font-weight: 600; margin-top: 16px; }
 :is(#project-coordination, #project-followup) h3:first-child { margin-top: 0; }
 :is(#project-coordination, #project-followup) p { margin: 6px 0; line-height: 1.55; }
 .pc-choice { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
