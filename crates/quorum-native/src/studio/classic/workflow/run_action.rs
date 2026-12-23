@@ -285,12 +285,36 @@ fn changed_since(s: &Studio, room: &Value, n: &Value) -> bool {
         .flat_map(|c| rows(&c["changes"]))
         .filter_map(|f| f["path"].as_str())
         .collect();
-    rows(&s.data["rooms"])
+    rows(&s.data["rooms"]).iter().any(|r| {
+        let edited = rows(&r["nativeCheckpoints"])
+            .iter()
+            .filter(|c| c["batch"] != n["batch"] && c["at"].as_str().is_some_and(|at| at > last))
+            .flat_map(|c| rows(&c["changes"]))
+            .filter(|f| f["undone"] != true);
+        let merged = merged(r)
+            .filter(|(at, _)| at.as_str().is_none_or(|at| at > last))
+            .flat_map(|(_, changes)| rows(&changes["files"]));
+        edited
+            .chain(merged)
+            .any(|f| f["path"].as_str().is_some_and(|path| paths.contains(path)))
+    })
+}
+
+/// When the runs of a session ended that brought a private copy into the
+/// project, and what they changed. They leave no undo record.
+fn merged(room: &Value) -> impl Iterator<Item = (&Value, &Value)> {
+    let n = &room["nativeRun"];
+    let latest = (n["merge"]["changed"] == true).then(|| (&n["endedAt"], &n["mergedChanges"]));
+    let recorded = |batch: &Value| {
+        rows(&room["nativeCheckpoints"])
+            .iter()
+            .any(|c| c["batch"] == *batch)
+    };
+    let earlier = rows(&room["history"])
         .iter()
-        .flat_map(|r| rows(&r["nativeCheckpoints"]))
-        .filter(|c| c["batch"] != n["batch"] && c["at"].as_str().is_some_and(|at| at > last))
-        .flat_map(|c| rows(&c["changes"]))
-        .any(|f| f["undone"] != true && f["path"].as_str().is_some_and(|path| paths.contains(path)))
+        .filter(move |run| run["status"] == "done" && !recorded(&run["lineageId"]))
+        .map(|run| (&run["endedAt"], &run["changes"]));
+    latest.into_iter().chain(earlier)
 }
 
 /// The step that ended the run, or the first one that never started.

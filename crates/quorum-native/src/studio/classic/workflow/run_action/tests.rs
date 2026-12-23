@@ -394,6 +394,77 @@ async fn new_work_or_a_later_edit_of_the_same_files_ends_the_open_run() {
     assert_eq!(view["state"], "answered");
 }
 
+#[tokio::test]
+async fn a_copy_that_another_session_merges_later_changes_the_files_too() {
+    let lab = Lab::new();
+    lab.answer();
+    let record = |batch: &str, at: &str| {
+        json!([{"id":batch,"batch":batch,"runId":batch,"at":at,
+            "changes":[{"path":"src/a.js","undone":false}]}])
+    };
+    let late = "2026-01-02T00:00:00Z";
+    lab.edit(|room, _| {
+        room["nativeCheckpoints"] = record("batch", "2026-01-01T00:00:00Z");
+    });
+    let offered = || {
+        let open = lab.view()["openRun"]["outcome"]["actions"].take();
+        ids(&open).contains(&"allow_tests_retry".to_owned())
+    };
+    let other = |change: &dyn Fn(&mut Value)| {
+        lab.with(|s| {
+            s.data["rooms"].as_array_mut().unwrap().truncate(1);
+            let mut room = json!({"id":"b","name":"B","workspace":s.project,"messages":[],
+                "tasks":[],"history":[],"prerequisites":[],"nativeRun":{"id":"b1","batch":"b",
+                "classic":true,"isolated":true,"write":true,"status":"done","steps":[],"endedAt":late,
+                "merge":{"head":"abc","changed":true,"retained":false},
+                "mergedChanges":{"kind":"git","files":[{"path":"src/a.js","after":" M"}]}}});
+            change(&mut room);
+            s.data["rooms"].as_array_mut().unwrap().push(room);
+        });
+        let now = offered();
+        // The other session goes on. Its history has the run now.
+        lab.with(|s| {
+            let room = &mut s.data["rooms"][1];
+            archive(room).unwrap();
+            room["nativeRun"] = Value::Null;
+        });
+        assert_eq!(offered(), now);
+        now
+    };
+    assert!(!other(&|_| {}));
+    let run = |key: &'static str, value: Value| {
+        move |room: &mut Value| room["nativeRun"][key] = value.clone()
+    };
+    assert!(other(&run("endedAt", json!("2025-12-31T00:00:00Z"))));
+    let elsewhere = json!({"kind":"git","files":[{"path":"src/b.js","after":" M"}]});
+    assert!(other(&run("mergedChanges", elsewhere)));
+    // It was not merged, or there was nothing to bring.
+    assert!(other(&|room| {
+        let run = &mut room["nativeRun"];
+        run["status"] = json!("failed");
+        run["error"] = json!("WORKTREE_CONFLICT");
+        run["merge"] = Value::Null;
+        run["worktree"] = json!({"path":"/copy","base":"abc"});
+    }));
+    assert!(other(&|room| {
+        let run = &mut room["nativeRun"];
+        run["merge"]["changed"] = json!(false);
+        run["mergedChanges"]["files"] = json!([]);
+    }));
+    // An edit in the project itself counts until it is taken back.
+    assert!(!other(&|room| {
+        let run = &mut room["nativeRun"];
+        run["isolated"] = json!(false);
+        run["merge"] = Value::Null;
+        run["mergedChanges"] = Value::Null;
+        room["nativeCheckpoints"] = record("b", late);
+    }));
+    lab.with(|s| {
+        s.data["rooms"][1]["nativeCheckpoints"][0]["changes"][0]["undone"] = json!(true);
+    });
+    assert!(offered());
+}
+
 #[test]
 fn an_imported_room_brings_no_run_that_could_go_on() {
     let root = tempfile::tempdir().unwrap();
