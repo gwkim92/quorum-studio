@@ -225,6 +225,14 @@ fn announces_tool(row: &Value) -> bool {
         || update == "tool_call_update"
 }
 
+/// A new block of text, or text after a tool, is a new paragraph. The CLIs
+/// send no break there.
+fn ends_paragraph(row: &Value) -> bool {
+    let block = row["type"] == "assistant" || row["event"]["type"] == "content_block_start";
+    block && row["parent_tool_use_id"].is_null()
+        || row["params"]["update"]["sessionUpdate"] == "tool_call"
+}
+
 pub struct Answer {
     pub text: String,
     pub usage: Option<Value>,
@@ -895,6 +903,7 @@ impl Link {
         let mut remaining = 120_000;
         // Codex can write several messages in one turn. The last one counts.
         let mut item = Value::Null;
+        let mut paragraph_ended = false;
         // The request ID distinguishes the original turn, its one summary,
         // and the optional new-session retry after a completely silent turn.
         let mut prompt_id = ANTI_PROMPT;
@@ -931,6 +940,7 @@ impl Link {
             if announces_tool(&row) {
                 self.tool.notify_one();
             }
+            paragraph_ended |= ends_paragraph(&row);
             if let Some(watch) = &self.options.watchdog {
                 watch.observe(agent, session.as_deref(), &row);
             }
@@ -983,6 +993,7 @@ impl Link {
                 }
                 "claude"
                     if row["type"] == "stream_event"
+                        && row["parent_tool_use_id"].is_null()
                         && row["event"]["delta"]["type"] == "text_delta" =>
                 {
                     row["event"]["delta"]["text"].as_str()
@@ -1029,6 +1040,10 @@ impl Link {
                 if replace {
                     answer.clear();
                     remaining = 120_000;
+                }
+                let paragraph = std::mem::take(&mut paragraph_ended);
+                if paragraph && !answer.is_empty() && !answer.ends_with('\n') {
+                    append_answer(&mut answer, &mut remaining, "\n\n");
                 }
                 if remaining > 0 {
                     append_answer(&mut answer, &mut remaining, text);
@@ -2748,6 +2763,60 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
         )
         .await;
         assert_eq!(result.err(), Some("OVERLOADED"));
+    }
+
+    #[tokio::test]
+    async fn text_around_a_tool_call_stays_in_paragraphs_of_its_own() {
+        let print = |rows: &[Value]| {
+            let rows: Vec<_> = rows.iter().map(sq).collect();
+            format!("printf '%s\\n' {}\n", rows.join(" "))
+        };
+        let piece = |text: &str| {
+            json!({"type":"stream_event","parent_tool_use_id":null,
+                "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":text}}})
+        };
+        let mut helper = piece("보조 에이전트의 말");
+        helper["parent_tool_use_id"] = json!("t1");
+        let claude = print(&[
+            piece("먼저 파일을 "),
+            piece("확인하겠습니다."),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read"}]}}),
+            helper,
+            piece("순서가 바뀌어 "),
+            piece("있습니다."),
+            json!({"type":"stream_event","event":{"type":"content_block_start"}}),
+            piece("고치겠습니다."),
+            json!({"type":"result","result":"고치겠습니다."}),
+        ]);
+        let (result, _, shown) =
+            scripted("claude", false, &format!("cat >/dev/null; {claude}")).await;
+        let whole = "먼저 파일을 확인하겠습니다.\n\n순서가 바뀌어 있습니다.\n\n고치겠습니다.";
+        assert_eq!(result.as_deref(), Ok(whole));
+        assert_eq!(shown.last().map(String::as_str), Some(whole));
+
+        let update = |update: Value| json!({"method":"session/update","params":{"sessionId":"s1","update":update}});
+        let chunk = |text: &str| {
+            update(json!({"sessionUpdate":"agent_message_chunk","content":{"text":text}}))
+        };
+        let tool = |kind: &str| {
+            update(
+                json!({"sessionUpdate":kind,"toolCallId":"t","kind":"read","status":"in_progress"}),
+            )
+        };
+        let anti = print(&[
+            chunk("먼저 확인합니다."),
+            tool("tool_call"),
+            chunk("순서가 "),
+            // The progress of a tool can arrive in the middle of a sentence.
+            tool("tool_call_update"),
+            chunk("바뀌었습니다."),
+            json!({"id":3,"result":{"stopReason":"end_turn"}}),
+        ]);
+        let (result, _, _) = scripted("anti", false, &format!("{OPEN}read -r l\n{anti}")).await;
+        assert_eq!(
+            result.as_deref(),
+            Ok("먼저 확인합니다.\n\n순서가 바뀌었습니다.")
+        );
     }
 
     #[tokio::test]
