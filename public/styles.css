@@ -2229,7 +2229,7 @@ body.is-resizing-inspector .preview-iframe { pointer-events: none; }
 .split-task-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .split-task-head-actions { display: flex; align-items: center; gap: 4px; }
 .split-task-meta-box { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.split-task-meta-box h3 { font-size: var(--font-sm); line-height: 1.35; overflow-wrap: anywhere; margin-bottom: 3px; }
+.split-task-meta-box h3 { font-size: 13.5px; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; margin-bottom: 3px; }
 .split-task-messages { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 14px; padding: 14px; background: var(--paper); scrollbar-color: var(--line-strong) transparent; }
 .split-task-messages .message { grid-template-columns: 24px minmax(0, 1fr); gap: 9px; max-width: 100%; }
 .split-task-messages .message.user { display: flex; justify-content: flex-end; max-width: 88%; }
@@ -2928,7 +2928,7 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   }
   :is(.composer-tools, .message-actions, .header-more):popover-open :is(.mention-chip, .computer-option, .msg-action-btn):where(:not([hidden])),
   .header-more:popover-open > button:where(:not([hidden])) { min-height: var(--touch-h); font-size: var(--font-md); }
-  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: var(--font-sm); font-weight: 500; }
+  .message-actions-title { display: block; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
   /* 머리 줄: 이름·진행자·시간·⋯ 버튼만 한 줄에 둡니다. 도구 이름과 모델은 화면 읽기 프로그램에만 남기고, 팀 창과 넓은 화면에서 보입니다. */
   .message-head > :is(.message-product, .message-model) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .message-head:has(> :is(.message-route, .message-latest))::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
