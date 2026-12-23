@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import { isBareDirective, refersToPrior, resolveAutoMode, stripQuestionReply, writeBlocked } from '../lib/auto-mode.js';
 import { createCollaboration, recipients } from '../lib/collaboration.js';
 import { openStore } from '../lib/store.js';
-import { composeStage } from '../public/layout-rules.js';
 import { passedVerification } from './fixtures/verification.js';
 
 const all = ['anti', 'claude', 'codex'];
@@ -187,17 +186,6 @@ test('writeBlocked는 까지+마무리·마쳐·말끔히 같은 실행 지시�
   for (const blockedText of ['배포하지 마', '수정하지 말고 기다려', '건드리지 마세요']) {
     assert.equal(writeBlocked(blockedText), 'forbidden', blockedText);
   }
-});
-
-test('입력 상태 줄은 끝난 자동 실행이 실제로 고른 방식을 알린다', () => {
-  const running = { id: 'r', mode: 'team', requestedMode: 'auto', status: 'running', stage: '요청 접수' };
-  assert.deepEqual(composeStage({ run: running, busy: true }), { text: '', error: false }, '진행 중에는 표시줄이 말한다');
-  assert.deepEqual(composeStage({ run: { ...running, status: 'done' }, busy: true }), { text: '', error: false }, '보내는 중에는 이전 실행을 쓰지 않는다');
-  assert.deepEqual(composeStage({ run: { ...running, mode: 'team', status: 'done', stage: '협업 작업 완료' } }), { text: '자동 · 협업 작업 완료', error: false });
-  assert.deepEqual(composeStage({ run: { ...running, mode: 'work', status: 'done', stage: '완료' } }), { text: '자동 · 작업 · 완료', error: false });
-  assert.deepEqual(composeStage({ run: { ...running, mode: 'plan', status: 'done', stage: '검토할 계획 준비됨' } }), { text: '자동 · 검토할 계획 준비됨', error: false });
-  const failed = { ...running, status: 'error', stage: '응답 실패' };
-  assert.deepEqual(composeStage({ run: failed, entries: [{ runId: 'r', error: true }] }), { text: '자동 · 협업', error: false }, '실패는 목록이 알리고 고른 방식만 남긴다');
 });
 
 async function until(check) {

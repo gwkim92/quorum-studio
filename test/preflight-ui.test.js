@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { connectPreflight } from '../public/project-recovery.js';
 import { failureKind, runLabel } from '../public/ui-format.js';
-import { composeStage, resultBadge } from '../public/layout-rules.js';
+import { resultBadge } from '../public/layout-rules.js';
 import { retryGroups, retrySummary } from '../public/feed-groups.js';
 
 // Exercise the controller with a tiny DOM and the same GET/POST boundary as the native app.
@@ -174,6 +174,4 @@ test('이전 승인 오류도 원인에 따라 외부 조건, 계획 오류, 권
   assert.equal(runLabel({ status: 'error', failure: { kind: 'plan' } }), '계획 오류');
   const run = { status: 'blocked', failure: { kind: 'project' } };
   assert.equal(runLabel(run), '보류 · 프로젝트 점검 필요');
-  assert.deepEqual(composeStage({ run }), { text: '보류 · 프로젝트 점검 필요', held: true, error: false });
-  assert.match(composeStage({ run, tasks: [{ status: 'blocked' }] }).text, /프로젝트 점검 필요/);
 });

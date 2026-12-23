@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { usesCoordinator } from '../lib/auto-mode.js';
 import { autoActions, autoOffer, checkDecision, createCollaboration, decisionInstructions, parseDecision, stripInternalTags } from '../lib/collaboration.js';
 import { openStore, workflow } from '../scripts/workflow-test-env.mjs';
-import { composeStage, runStrip } from '../public/layout-rules.js';
+import { runStrip } from '../public/layout-rules.js';
 import { passedVerification } from './fixtures/verification.js';
 
 const safety = '이 실행은 승인받은 범위의 로컬 작업입니다. 외부 전송, 커밋, 푸시, 배포는 별도 요청이 있을 때 진행합니다.';
@@ -772,8 +772,6 @@ test('판단 중인지, 정해진 뒤 무엇을 하는지는 입력창 위 표�
   assert.equal(runStrip({ run }).title, '진행자가 할 일 정하는 중');
   assert.equal(runStrip({ run: { ...run, stage: 'decide' } }).title, '할 일 정하는 중');
   assert.equal(runStrip({ run: { ...run, stage: 'work', mode: 'consensus' } }).title, '의견 모으는 중');
-  assert.deepEqual(composeStage({ run, busy: true }), { text: '', error: false });
-  assert.deepEqual(composeStage({ run: { ...run, status: 'stopped', stage: '중단됨' } }), { text: '중단됨', error: false });
 });
 
 test('자동 판단은 읽기 전용 경계를 지키고 명시적인 변경은 검증까지 진행한다', async t => {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { composeStage, draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
+import { draftMaxRows, draftPlaceholder, draftRows } from '../public/layout-rules.js';
 
 const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -131,30 +131,11 @@ test('대화 본문의 인라인 코드·파일 이름은 표·목록 안에서�
   assert.match(rule(css, '.message-body :is(code, .markdown-file):not(pre code)'), /font-size: max\(var\(--text-min\), \.88em\);/);
 });
 
-test('입력 영역 아래 상태 줄은 대화에 이미 보이는 실패·중단을 다시 적지 않는다(G4)', () => {
-  const failed = { id: 'r1', status: 'error', stage: '응답 실패' };
-  const entries = [{ id: 'u', author: 'user', runId: 'r1' }, { id: 'a', author: 'codex', runId: 'r1', error: true, failure: { kind: 'timeout', retryable: true } }];
-  assert.deepEqual(composeStage({ run: failed, entries }), { text: '', error: false });
-  assert.deepEqual(composeStage({ run: { ...failed, status: 'partial', stage: '일부 응답 실패' }, entries }), { text: '', error: false });
-  assert.deepEqual(composeStage({ run: { id: 'r1', status: 'stopped', stage: '중단됨' }, entries: [{ id: 'a', author: 'claude', runId: 'r1', interrupted: true, failure: { kind: 'stopped' } }] }), { text: '', error: false });
-  assert.deepEqual(composeStage({ run: { id: 'r1', status: 'error', stage: '요청 처리 실패' }, entries: [{ id: 's', author: 'system', runId: 'r1', error: true }] }), { text: '', error: false });
-  // 대화에서 그 실행의 실패를 찾지 못하면 지금처럼 단계를 보인다.
-  assert.deepEqual(composeStage({ run: failed, entries: [{ id: 'old', author: 'codex', runId: 'r0', error: true, failure: {} }] }), { text: '응답 실패', error: true });
-  assert.deepEqual(composeStage({ run: { id: 'r2', status: 'done', stage: '완료' }, entries }), { text: '완료', error: false });
-  assert.deepEqual(composeStage({ run: failed, entries, busy: true }), { text: '', error: false }, '진행 중에는 비운다');
-  assert.deepEqual(composeStage({}), { text: '', error: false });
-});
-
-test('보류된 작업은 실패 대신 보류 배지와 요약을 사용한다', async () => {
+test('보류된 작업은 실패 대신 보류 배지를 사용한다', async () => {
   const { resultBadge } = await import('../public/layout-rules.js');
   const badge = resultBadge({ entry: { error: true }, task: { status: 'blocked' }, order: 2, total: 3, duration: '12초' });
   assert.equal(badge.state, 'blocked');
   assert.equal(badge.badge, '보류 · 12초');
-  assert.deepEqual(
-    composeStage({ run: { id: 'r1', status: 'partial', stage: '완료 · 일부 확인 필요' }, tasks: [{ status: 'done' }, { status: 'blocked' }], entries: [] }),
-    // Phase 6 다듬기 3차: 이 줄은 이번 실행만 세므로 범위·단위를 글자로 밝히고(held는 보류 아이콘용), 방 전체 수는 작업 패널이 셉니다.
-    { text: '이번 실행: 작업 1개 완료 · 1개 보류', error: false, failed: false, held: true, parts: [{ text: '이번 실행: 작업 1개 완료' }, { text: '1개 보류' }] },
-  );
 });
 
 test('작업 계획은 대화 흐름 안(#inline-plan)에 바로 펼치고, 화면에 보일 때 상단 #plan-banner를 숨긴다', () => {

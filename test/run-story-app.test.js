@@ -695,3 +695,28 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   context.room.messages[0].trace[0].detail = '';
   assert.doesNotMatch(show({ kind: 'shell', tool: 'npm start' }).text, /직전에 한 일/u, '대화에 이미 보이는 단계 이름뿐이면 되풀이하지 않는다');
 });
+
+// 일을 남긴 채 질문만 오갔을 때 그림은 남은 일, 말은 마지막 답변을 따라 서로 달랐다.
+test('입력창 아래 상태 줄의 그림과 말은 세션의 같은 상태를 가리킨다', t => {
+  const document = installDom(t);
+  const line = node('p');
+  line.id = 'compose-status';
+  document.body.append(line);
+  const work = { id: 'a', status: 'done', taskIds: ['1', '2', '3'], outcome: { version: 1, state: 'unverified' } };
+  const context = {
+    ...rules, ...icons, ...states, node, document, $: id => document.getElementById(id), composerError: '',
+    byId: () => null, rooms: [], endedRun: id => (id === 'a' ? work : null),
+    room: { id: 'r', history: [work], run: { id: 'b', status: 'done', outcome: { version: 1, state: 'answered' } }, openRun: { id: 'a', status: 'done', outcome: work.outcome },
+      tasks: ['1', '2', '3'].map((id, i) => ({ id, status: i ? 'done' : 'blocked' })) },
+  };
+  runInNewContext(part('function renderStatusParts(', '// 상태 그림과 말을 한자리에') + part('function currentStateKey()', 'const awaitingRun =') + part('// 입력창 아래 상태 줄입니다.', 'function syncPlanBanner('), context);
+  const draw = (options = {}) => { context.renderStatusLine({ busy: false, uploading: false, ...options }); return line.textContent; };
+  assert.equal(draw(), '완료 · 미확인 · 작업 2/3');
+  assert.equal(line.querySelector('.us-status-icon').getAttribute('data-icon'), states.RUN_STATES.unverified.icon);
+  assert.equal(draw({ busy: true }), '', '진행 중에는 표시줄이 말한다');
+  assert.equal(line.classList.contains('has-state'), false);
+  assert.equal(draw({ uploading: true }), '파일 업로드 중…');
+  context.composerError = '보내지 못했습니다.';
+  assert.equal(draw({ busy: true }), '보내지 못했습니다.');
+  assert.equal(line.classList.contains('error'), true);
+});

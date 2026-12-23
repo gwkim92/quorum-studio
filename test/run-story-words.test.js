@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { RUN_STATES, runStageText, stageText } from '../public/run-state.js';
-import { composeStage, runStrip } from '../public/layout-rules.js';
+import { runStrip, stateLine } from '../public/layout-rules.js';
 import { runLabel, taskStates } from '../public/ui-format.js';
 import { pageTitle } from '../public/page-title.js';
 import { runStatusLabels } from '../public/metrics-ui.js';
@@ -23,24 +23,22 @@ test('실행 기록과 상태 줄은 서버가 보낸 결과를 같은 말로 �
   for (const state of ended) {
     const word = RUN_STATES[state].word;
     assert.equal(runLabel(outcomeRun(state)), word, state + ' 실행 기록');
-    const line = composeStage({ run: outcomeRun(state), tasks: [{ status: 'done', stepId: 'a' }] });
-    assert.ok(line.text.startsWith(word), state + ' 상태 줄: ' + line.text);
+    assert.deepEqual(stateLine(state), [{ text: word, error: RUN_STATES[state].tone === 'danger' }], state + ' 상태 줄');
   }
+  assert.deepEqual(stateLine('idle'), [{ text: '', error: false }]);
 });
 
-test('실패로 끝난 실행을 상태 줄이 완료로 적지 않는다', () => {
-  // 검토 단계는 작업이 아니라서 작업 수만 세면 "1/1단계 완료"만 남습니다.
-  const line = composeStage({ run: { id: 'r', status: 'error', error: 'REVIEW_BLOCKED', stage: 'review', workflowId: 'w' }, tasks: [{ status: 'done', stepId: 'a' }] });
-  assert.match(line.text, /^실패/u);
-  assert.equal(line.failed, true);
+test('상태 줄은 작업이 둘 이상일 때만 끝낸 수를 붙인다', () => {
+  const text = (key, statuses) => stateLine(key, statuses.map(status => ({ status }))).map(part => part.text).join(' · ');
+  assert.equal(text('done', ['done']), '완료');
+  assert.equal(text('stopped', ['done', 'stopped', 'blocked']), '중단함 · 작업 1/3');
+  assert.equal(text('failed', ['done', 'done', 'error']), '실패 · 작업 2/3');
 });
 
 test('단계 id는 어느 화면에도 영어로 나오지 않는다', () => {
   assert.equal(runStrip({ run: { status: 'running', stage: 'decide' } }).title, stageText('decide'));
   assert.equal(runStrip({ run: { status: 'running', stage: 'something-new' } }).title, '진행 중');
   assert.equal(pageTitle({ name: '결제', state: 'running', stage: runStageText({ status: 'running', stage: 'work' }) }), '작업 중 · 결제 · Quorum');
-  assert.equal(composeStage({ run: { status: 'done', stage: 'done', requestedMode: 'auto', mode: 'discuss' } }).text, '자동 · 논의 · 완료');
-  assert.doesNotMatch(composeStage({ run: { status: 'done', stage: 'done', requestedMode: 'auto', mode: 'plan' } }).text, /done/u);
 });
 
 test('작업 상태도 같은 이름표에서 읽는다', () => {

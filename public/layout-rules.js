@@ -1,5 +1,5 @@
 // 화면 배치에서 쓰는 순수 규칙입니다. DOM 없이 쓰며 브라우저(app.js)와 테스트가 함께 씁니다.
-import { blockedLabel, isBlockedFailure } from './ui-format.js';
+import { isBlockedFailure } from './ui-format.js';
 import { runStageText, runStateKey, stageText, stateInfo } from './run-state.js';
 
 // 입력란이 늘어날 수 있는 최대 줄 수입니다. 넘으면 입력란 안에서 스크롤합니다.
@@ -38,85 +38,12 @@ export function splitPath(path) {
   return { dir: value.slice(0, slash), stem: ext ? name.slice(0, dot) : name, ext };
 }
 
-// 입력 영역 아래 상태 줄에 보일 실행 단계입니다. 진행 중(busy)이면 비웁니다(입력창 위 표시줄이 말합니다).
-// 실패·일부 실패·중단으로 끝난 실행은 대화에 그 실행의 실패 안내(실패한 응답·중단된 응답·오류 알림)가 이미 있으면
-// 같은 내용을 다시 적지 않으려고 비웁니다. 대화에서 찾지 못하면 지금처럼 단계를 보입니다.
-// 돌려주는 error는 상태 줄을 빨간색으로 보일지입니다.
-const endedBadly = new Set(['partial', 'error', 'stopped']);
-// 자동 방식으로 보낸 실행이 실제로 고른 방식입니다(상태 줄: '자동 · 협업 · 완료').
-const autoModes = { discuss: '논의', consensus: '정족수 합의', plan: '계획', work: '작업', team: '협업' };
-
-// 구현 단계를 끝낸 것만으로 검증 통과를 표시하지 않습니다. 이전 방식의 단순 검토는 판정 근거로 세지 않습니다.
-function verificationPart(run, tasks) {
-  const checks = tasks.filter(task => task?.phase === 'verify' && (run.workflowId || task.automaticCheck || task.commandGate));
-  const receipts = [run.verification, run.quality].filter(Boolean);
-  if (!checks.length && !receipts.length) return null;
-  if (receipts.some(item => item.ok === false) || checks.some(task => task.status === 'error')) {
-    return { text: '검증 실패', error: true };
-  }
-  if (run.status !== 'done' || tasks.some(task => task?.status !== 'done') || receipts.some(item => item.ok !== true)) {
-    return { text: '검증 미완료' };
-  }
-  return { text: '검증 통과' };
-}
-
-// 결과 카드·사이드바와 같은 상태 말에, 작업이 둘 이상이면 끝낸 수를 붙입니다.
-function stateStage(key, tasks) {
+// 입력창 아래 상태 줄의 조각입니다. 상단 바·사이드바·결과 카드와 같은 말에, 작업이 둘 이상이면 끝낸 수를 붙입니다.
+export function stateLine(key, tasks = []) {
   const { word, tone } = stateInfo(key);
-  const done = tasks.filter(task => task?.status === 'done').length;
   const parts = [{ text: word, error: tone === 'danger' }];
-  if (tasks.length > 1) parts.push({ text: '작업 ' + done + '/' + tasks.length });
-  return { text: parts.map(part => part.text).join(' · '), error: false, failed: tone === 'danger', held: tone === 'attention', parts };
-}
-
-// tasks: 이번 실행이 나눈 작업(runTasks). 있으면 끝난 뒤의 단계 대신 '작업 3개 완료'처럼 대상을 적습니다.
-// 작업 요약은 parts(조각 목록, 실패 조각은 error)로도 돌려주어 화면이 실패 부분만 위험 색으로 칠합니다.
-export function composeStage({ run, entries = [], busy = false, tasks = [], plan = false } = {}) {
-  if (busy) return { text: '', error: false };
-  const auto = run?.requestedMode === 'auto' ? autoModes[run.mode] : undefined;
-  const key = runStateKey(run, { plan });
-  if (run?.outcome || key === 'reply' || key === 'plan') return stateStage(key, tasks);
-  if (run?.status === 'blocked' && !tasks.length) return { text: blockedLabel(run), error: false, held: true };
-  if (!run?.stage && run?.status !== 'blocked') return { text: '', error: false };
-  const verification = verificationPart(run, tasks);
-  // 작업을 나눈 실행은 성공·실패·중단 모두 같은 자리에 요약을 남깁니다('작업 2개 완료 · 1개 실패', '작업 0개 완료 · 중단함').
-  // 실패가 대화에 이미 보인다고 비우던 아래 규칙은 작업이 없는 실행에만 씁니다.
-  if (tasks.length) {
-    const count = status => tasks.filter(task => task?.status === status).length;
-    const parts = [];
-    if (auto && !verification) parts.push({ text: '자동 · ' + auto });
-    if (run.workflowId) {
-      const plan = workflowProgress(tasks);
-      // 검토는 작업으로 세지 않습니다. 작업이 모두 끝났어도 실행이 실패했으면 실패를 먼저 적습니다.
-      if (run.status === 'error') parts.push({ text: stateInfo('failed').word, error: true });
-      parts.push({ text: (verification ? '' : '계획 ') + plan.done + '/' + plan.total + '단계 완료' });
-      if (verification) parts.push(verification);
-      if (run.status === 'blocked') parts.push({ text: blockedLabel(run) });
-      else if (plan.issues.length) parts.push({ text: plan.issues.length + '개 확인 필요', error: count('error') > 0 });
-      if (plan.waiting) parts.push({ text: plan.waiting + '개 선행 단계 대기' });
-      if (run.status === 'stopped') parts.push({ text: '중단함' });
-      return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: run.status === 'blocked' || plan.issues.length > 0, parts };
-    }
-    // 이 줄은 방 전체가 아니라 이번 실행이 나눈 작업만 셉니다. 작업 패널(방 전체)과 숫자가 다를 수 있어 범위를 글자로 밝힙니다.
-    parts.push({ text: '이번 실행: 작업 ' + count('done') + '개 완료' });
-    if (verification) parts.push(verification);
-    if (count('error')) parts.push({ text: count('error') + '개 실패', error: true });
-    if (run.status === 'blocked') parts.push({ text: blockedLabel(run) });
-    else if (count('blocked')) parts.push({ text: count('blocked') + '개 보류' });
-    if (count('unverified')) parts.push({ text: count('unverified') + '개 확인 필요' });
-    if (run.status === 'stopped') parts.push({ text: '중단함' });
-    return { text: parts.map(part => part.text).join(' · '), error: false, failed: parts.some(part => part.error), held: run.status === 'blocked' || count('blocked') > 0, parts };
-  }
-  if (verification) return { text: verification.text, error: Boolean(verification.error) };
-  if (endedBadly.has(run.status) && run.id && entries.some(entry => entry?.runId === run.id
-    && (entry.failure || entry.error === true || entry.interrupted === true))) {
-    // 실패는 메시지 목록이 알립니다. 자동 실행이면 고른 방식만 남깁니다.
-    return { text: auto ? '자동 · ' + auto : '', error: false };
-  }
-  const stage = stageText(run.stage, { ended: true });
-  // 끝난 자동 실행은 단계 앞에 고른 방식을 붙입니다. 단계에 이미 방식 이름이 있으면('논의 정리 완료') 되풀이하지 않습니다.
-  const text = !auto ? stage : stage.includes(auto) ? '자동 · ' + stage : '자동 · ' + auto + ' · ' + stage;
-  return { text, error: run.status === 'partial' || run.status === 'error' };
+  if (tasks.length > 1) parts.push({ text: '작업 ' + tasks.filter(task => task?.status === 'done').length + '/' + tasks.length });
+  return parts;
 }
 
 // ── 실행 중 표시줄(입력창 위) ──

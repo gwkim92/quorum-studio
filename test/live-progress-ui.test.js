@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { activityFile, composeStage, resultBadge, runStrip, runTasks, taskCount } from '../public/layout-rules.js';
+import { activityFile, resultBadge, runStrip, runTasks, taskCount } from '../public/layout-rules.js';
 import { runStageText, stageText } from '../public/run-state.js';
 import { isUnreadableYet } from '../public/run-card.js';
 
@@ -126,27 +126,6 @@ test('결과 메시지 표시: 과제 차례와 상태 · 걸린 시간, 실행 
   // 예전 기록(실행을 찾지 못함)과 과제 하나뿐인 실행에는 차례를 쓰지 않는다.
   assert.deepEqual(resultBadge({ entry: {}, order: 0, total: 0 }), { order: '', badge: '완료', state: 'done' });
   assert.equal(resultBadge({ entry: {}, order: 1, total: 1, duration: '3초' }).order, '');
-});
-
-test('입력창 아래 표시는 끝난 실행의 작업 수를 적고, 진행 중에는 표시줄에 맡긴다', () => {
-  const tasks = ['done', 'done', 'done'].map(status => ({ status }));
-  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }).text, '이번 실행: 작업 3개 완료');
-  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' }, tasks }).failed, false);
-  // 실패·중단으로 끝나도 같은 자리에 요약을 남긴다. 실패가 대화에 이미 있어도 비우지 않는다(과제가 있는 실행).
-  const failedRun = { id: 'r', status: 'partial', stage: '작업 일부 완료' };
-  const failure = composeStage({ run: failedRun, entries: [{ runId: 'r', error: true }], tasks: [...tasks.slice(0, 2), { status: 'error' }] });
-  assert.equal(failure.text, '이번 실행: 작업 2개 완료 · 1개 실패');
-  assert.equal(failure.failed, true);
-  assert.deepEqual(failure.parts.filter(part => part.error).map(part => part.text), ['1개 실패'], '실패 조각만 위험 색');
-  const stopped = composeStage({ run: { id: 'r', status: 'stopped', stage: '중단됨' }, entries: [{ runId: 'r', interrupted: true }],
-    tasks: [{ status: 'stopped' }, { status: 'stopped' }, { status: 'queued' }] });
-  assert.equal(stopped.text, '이번 실행: 작업 0개 완료 · 중단함');
-  assert.equal(stopped.failed, false);
-  // 과제가 없는 실행은 예전 규칙 그대로(실패가 대화에 있으면 비운다).
-  assert.equal(composeStage({ run: failedRun, entries: [{ runId: 'r', error: true }] }).text, '');
-  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료', requestedMode: 'auto', mode: 'work' }, tasks }).text, '자동 · 작업 · 이번 실행: 작업 3개 완료');
-  assert.equal(composeStage({ run: { status: 'done', stage: '작업 완료' } }).text, '작업 완료', '과제가 없으면 그대로');
-  assert.equal(composeStage({ run: live({ requestedMode: 'auto' }), tasks: [{ status: 'running' }], busy: true }).text, '', '같은 말을 두 곳에 적지 않는다');
 });
 
 test('화면 구조: 진행 중 표시는 표시줄 하나이고, 활동이 바뀔 때마다 통째로 읽히지 않는다', () => {

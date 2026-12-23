@@ -7,8 +7,7 @@ import { highlightParts } from './markdown-text.js';
 import { cardPlaces, headMeta, opinionGroups, opinionPreview, opinionSummary, retryGroups, retrySummary, withRetryGroups } from './feed-groups.js';
 import { pageTitle, replyNews, sessionNotice, waitingCount } from './page-title.js';
 import {
-  composeStage, deliveryText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, workflowGroups,
-  workflowProgress,
+  deliveryText, draftPlaceholder, draftRows, isTaskRunning, noteDelivery, resultBadge, runStrip, runTasks, shortPath, stateLine, workflowGroups, workflowProgress,
 } from './layout-rules.js';
 import { contextSummary, formatTokens, formatRemaining, renderQuota } from './quota-ui.js';
 import { createStorageController } from './storage-ui.js';
@@ -3434,17 +3433,27 @@ function renderComposer() {
   renderPermissionMenuExtras();
   syncTerminalToggle();
   citationsUi?.renderChips?.();
-  const plan = room?.plan?.status === 'pending';
-  const status = uploadingAttachment && !busy ? { text: '파일 업로드 중…' }
-    : composeStage({ run: room?.run, entries: room?.messages, busy, plan, tasks: room?.run ? runTasks(room.run, room.tasks) : [] });
-  const line = $('compose-status');
-  line.classList.toggle('error', Boolean(composerError || status.error));
-  // 끝난 실행은 앞의 점 대신 사이드바·결과 카드와 같은 상태 그림을 둡니다.
-  const state = composerError || busy || uploadingAttachment || !status.text ? '' : currentStateKey();
-  line.classList.toggle('has-state', Boolean(state));
-  renderStatusParts(line, composerError ? [{ text: composerError }] : status.parts || [{ text: status.text }], state);
+  renderStatusLine({ busy, uploading: uploadingAttachment });
   renderRunStrip();
   renderAttention();
+}
+
+// 입력창 아래 상태 줄입니다. 오류를 먼저 적고, 진행 중에는 입력창 위 표시줄에 맡깁니다.
+function renderStatusLine({ busy, uploading }) {
+  const line = $('compose-status');
+  const key = busy || uploading || composerError ? 'idle' : currentStateKey();
+  const parts = composerError ? [{ text: composerError }]
+    : uploading && !busy ? [{ text: '파일 업로드 중…' }] : stateLine(key, tasksBehind(key));
+  line.classList.toggle('error', Boolean(composerError));
+  // 끝난 실행은 앞의 점 대신 사이드바·결과 카드와 같은 상태 그림을 둡니다.
+  line.classList.toggle('has-state', key !== 'idle');
+  renderStatusParts(line, parts, key === 'idle' ? '' : key);
+}
+
+// 그 상태인 실행이 나눈 작업입니다. 질문만 오간 뒤에는 마지막 실행이 아니라 끝나지 않은 실행(openRun)의 것입니다.
+function tasksBehind(key) {
+  const run = [room?.run, room?.openRun && endedRun(room.openRun.id)].find(item => item && runStateKey(item) === key);
+  return run ? runTasks(run, room.tasks) : [];
 }
 
 function syncPlanBanner() {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { composeStage, isTaskRunning, runTasks, workflowGroups, workflowProgress } from '../public/layout-rules.js';
+import { isTaskRunning, runTasks, workflowGroups, workflowProgress } from '../public/layout-rules.js';
 
 function steps(statuses, workflowId = 'plan') {
   return statuses.map((status, index) => ({
@@ -48,9 +48,6 @@ test('독립 단계가 실행 중이면 별도로 표시하고 대기하는 후�
   assert.deepEqual(plan.steps[4].pending, ['s1', 's3']);
   tasks[3].status = 'done';
   assert.equal(workflowProgress(tasks).focus.number, 2);
-  const summary = composeStage({ run: { status: 'partial', stage: '확인 필요', workflowId: 'plan' }, tasks });
-  assert.equal(summary.text, '계획 2/5단계 완료 · 1개 확인 필요 · 2개 선행 단계 대기');
-  assert.equal(summary.failed, true);
 });
 
 test('선행 단계 수동 완료 후 종속 단계가 재개 가능해지고 누락된 선행 단계는 계속 대기한다', () => {
