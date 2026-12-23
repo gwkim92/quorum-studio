@@ -180,3 +180,24 @@ test('요청을 보내는 사이에 마지막 세션이 지워져도 보내기�
     assert.equal(scope.composerError, '', name);
   }
 });
+
+// 서버는 연결한 뒤에 바뀐 세션만 알려 준다. 새 세션은 열자마자 첫 요청을 보내므로 그 실행은 연결보다 먼저 시작할 수 있다.
+test('연결하는 사이에 시작한 첫 실행도 목록의 줄에 나타나고, 더 새 소식은 되돌리지 않는다', async () => {
+  const listeners = {}, at = second => `2026-01-01T00:00:0${second}.000Z`;
+  let drawn = 0, answer;
+  const scope = {
+    room: { id: 'new' }, rooms: [{ id: 'new', updatedAt: at(1) }, { id: 'other', status: 'running', updatedAt: at(1) }],
+    EventSource: class { addEventListener(name, handler) { listeners[name] = handler; } }, route: id => '/api/rooms/' + id, authUrl: path => path,
+    byId: (list, id) => list.find(item => item.id === id), renderRooms() { drawn += 1; },
+    updateRoomSummary(row) { scope.rooms = scope.rooms.map(item => (item.id === row.id ? row : item)); },
+    api: path => (path === '/api/rooms' ? new Promise(resolve => { answer = resolve; }) : Promise.resolve({})),
+  };
+  scope.readRooms = runPart(body(app, 'async function readRooms(') + '\n}', scope);
+  runPart(body(app, 'function connectRoom(') + '\n}', scope)('new');
+  listeners['server-info']({ data: '{}' });
+  listeners['room-summary']({ data: JSON.stringify({ id: 'other', status: 'done', updatedAt: at(5) }) });
+  answer([{ id: 'new', status: 'running', updatedAt: at(3) }, { id: 'other', status: 'running', updatedAt: at(2) }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(scope.rooms.map(row => row.status), ['running', 'done']);
+  assert.ok(drawn > 0, '목록을 다시 그린다');
+});

@@ -4830,6 +4830,7 @@ function connectRoom(id) {
   connection.addEventListener('server-info', event => {
     if (stream !== connection) return;
     lastStreamBeat = Date.now();
+    readRooms(connection);
     try {
       const info = JSON.parse(event.data);
       handleServerVersion(info?.version);
@@ -4937,6 +4938,16 @@ function connectRoom(id) {
     composerError = '채팅 연결을 복구하는 중입니다…';
     renderComposer();
   };
+}
+
+// 서버는 연결한 뒤에 바뀐 세션만 알려 줍니다. 연결하는 사이에 바뀐 것(새 세션의 첫 실행 등)은 목록을 다시 읽어 맞춥니다.
+async function readRooms(connection) {
+  const next = await api('/api/rooms').catch(() => null);
+  if (stream !== connection || !Array.isArray(next)) return;
+  // 기다리는 동안 연결이 더 새 소식을 알려 준 줄은 그대로 둡니다.
+  const newer = (shown, row) => (shown?.updatedAt > row.updatedAt ? shown : row);
+  rooms = next.map(row => newer(byId(rooms, row.id), row));
+  renderRooms();
 }
 
 async function fetchReputation() {
