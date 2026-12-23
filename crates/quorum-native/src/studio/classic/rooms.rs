@@ -812,6 +812,7 @@ fn messages(id: &str, r: &Value, owner: &Value) -> Value {
             out["usage"] = usage;
         }
         if let Some(passed) = m["nativeReview"].as_bool() { out["reviewPassed"] = json!(passed); }
+        if let Some(text) = workflow::stored_report(m) { out["text"] = json!(text); }
         if m["trace"].is_array() {
             out["trace"] = Value::Array(rows(&m["trace"]).iter().filter(|v| visible(v))
                 .map(|entry| fields(entry,"label detail kind at")).collect());
@@ -3285,6 +3286,36 @@ mod tests {
         assert_eq!(route(&request).await.unwrap().unwrap()["deleted"], id);
         assert_eq!(list(&projects).unwrap(), json!([]));
         assert!(workspace.exists());
+    }
+
+    #[test]
+    fn a_cut_off_report_that_was_stored_as_json_is_shown_as_text() {
+        let end = "요청을 중단했습니다.";
+        let row = |text: &str| {
+            json!({"author":"codex","interrupted":true,
+            "failure":{"kind":"stopped"},"text":format!("{text}\n\n{end}")})
+        };
+        let mut answer = row("{\"message\":\"예시\"}");
+        answer.as_object_mut().unwrap().shift_remove("failure");
+        let r = json!({"id":"r","messages":[
+            row(r#"{"message":"할인을 고쳤습니다.\n\n확인 중","status":"do"#),
+            row(r#"{"status":"done","r"#),
+            row(r#"{"name":"shop","message":"asked for"#),
+            row("고치는 중입니다."),
+            answer,
+        ]});
+        let shown = messages("r", &r, &r);
+        let texts: Vec<_> = rows(&shown).iter().map(|m| m["text"].as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                Some("할인을 고쳤습니다.\n\n확인 중\n\n요청을 중단했습니다."),
+                Some(end),
+                r["messages"][2]["text"].as_str(),
+                r["messages"][3]["text"].as_str(),
+                r["messages"][4]["text"].as_str(),
+            ]
+        );
     }
 
     #[test]

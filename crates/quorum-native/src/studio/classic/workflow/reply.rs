@@ -2,7 +2,7 @@ use super::*;
 
 mod preview;
 pub(crate) mod unfinished;
-pub(crate) use preview::readable;
+pub(crate) use preview::{readable, stored_report};
 
 pub(super) fn content(raw: &str) -> &str {
     let mut clean = raw.trim();

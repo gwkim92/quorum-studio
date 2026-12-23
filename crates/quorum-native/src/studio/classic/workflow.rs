@@ -56,7 +56,7 @@ pub(crate) use checks::{
 pub(crate) use checks::{review_decision, review_outcome};
 pub(crate) use reply::{
     RESULT_NEEDS, ask_plan, draft_step, internal_step, mark_discussion, owes_report, plan_question,
-    readable, result_error, review_schema, task_result, unfinished, valid_outcome,
+    readable, result_error, review_schema, stored_report, task_result, unfinished, valid_outcome,
 };
 
 const INVALID: &str = "INVALID_INPUT";

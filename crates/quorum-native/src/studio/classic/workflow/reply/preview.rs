@@ -1,6 +1,7 @@
 //! What a person can read of a reply. Some replies are reports in JSON: only
 //! their message is meant for people, the rest belongs to the host. A reply
 //! that is still being written can be cut off at any character.
+use serde_json::Value;
 use std::str::CharIndices;
 
 const TAGS: [&str; 10] = [
@@ -48,6 +49,21 @@ pub(super) fn undecoded(raw: &str, report: bool) -> String {
         // The person asked for this JSON.
         None => raw.to_owned(),
     }
+}
+
+/// The text of an unfinished reply that an older version stored as it came:
+/// a cut-off report, an empty line and the reason for its end. None when the
+/// stored text can stay.
+pub(crate) fn stored_report(row: &Value) -> Option<String> {
+    let text = row["text"]
+        .as_str()
+        .filter(|_| row["failure"].is_object())?;
+    let (raw, reason) = text.rsplit_once("\n\n")?;
+    let report = object(raw, true).filter(|json| is_report(json, false))?;
+    Some(match message(report) {
+        Some(shown) if !shown.trim().is_empty() => format!("{shown}\n\n{reason}"),
+        _ => reason.to_owned(),
+    })
 }
 
 fn read(raw: &str, report: bool, complete: bool) -> Option<String> {
@@ -263,7 +279,7 @@ fn hex(chars: &mut CharIndices) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     const MESSAGE: &str = "할인 순서를 고쳤습니다.\n\"쿠폰\" C:\\shop\\cart\t끝 🌏 <a>";
 
