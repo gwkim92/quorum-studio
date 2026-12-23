@@ -146,11 +146,19 @@ test('색을 정한 글자는 밝은 화면과 어두운 화면 모두에서 바
   // 실행 이야기(run story) 쪽 규칙과 글자가 없는 체크 상자는 여기서 재지 않습니다.
   const elsewhere = /run-health|inline-plan|input\[type="checkbox"\]/;
   const valueOf = (body, name) => body.match(new RegExp('(?:^|[;\\s])' + name + ':\\s*([^;]+)'))?.[1].trim();
+  const pairs = rules.flatMap(({ selector, body }) => selector.split(/,(?![^()]*\))/).map(part => ({ selector: part.trim(), color: valueOf(body, 'color'), back: valueOf(body, 'background(?:-color)?') })));
+  const base = {};
+  for (const { selector, color, back } of pairs) base[selector] = { ...base[selector], ...(color && { color }), ...(back && { back }) };
+  // 상태만 적은 규칙(.is-…, [data-…], :hover)은 색이나 바탕 가운데 적지 않은 것을 기본 규칙에서 물려받습니다.
+  const inherited = (selector, name) => {
+    const plain = selector.replace(/(?:\[[^\]]*\]|\.is-[\w-]+|:[\w-]+(?:\([^)]*\))?)$/, '');
+    return plain === selector ? undefined : base[plain]?.[name] || inherited(plain, name);
+  };
   let measured = 0;
-  const weak = Object.entries(themes).flatMap(([theme, tokens]) => rules.flatMap(({ selector, body }) => {
-    const front = valueOf(body, 'color'), back = valueOf(body, 'background(?:-color)?');
-    if (!front || !back || elsewhere.test(selector)) return [];
-    const text = colorOf(front, tokens), wash = colorOf(back, tokens), paper = colorOf('var(--paper)', tokens);
+  const weak = Object.entries(themes).flatMap(([theme, tokens]) => pairs.flatMap(({ selector, color, back }) => {
+    const front = color || (back && inherited(selector, 'color')), behind = back || (color && inherited(selector, 'back'));
+    if (!front || !behind || elsewhere.test(selector)) return [];
+    const text = colorOf(front, tokens), wash = colorOf(behind, tokens), paper = colorOf('var(--paper)', tokens);
     if (text?.[3] !== 1 || !wash) return [];
     measured += 1;
     const seen = contrast(text, [0, 1, 2].map(i => wash[i] * wash[3] + paper[i] * (1 - wash[3])));

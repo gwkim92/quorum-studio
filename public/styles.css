@@ -4054,8 +4054,8 @@ body[data-inspector-w="860"] .layout { --inspector-width: 860px; }
   background: var(--surface-2);
   color: var(--muted);
 }
-.diff-rail-file-badge.is-add { color: var(--green); }
-.diff-rail-file-badge.is-del { color: var(--red); }
+.diff-rail-file-badge.is-add { color: var(--diff-add-ink); }
+.diff-rail-file-badge.is-del { color: var(--diff-del-ink); }
 .diff-rail-file-badge.is-mod { color: var(--accent-ink); }
 .diff-rail-file-path {
   min-width: 0;
@@ -4624,7 +4624,8 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 .pb-progress { display: block; width: 100%; height: 7px; margin-top: 12px; accent-color: var(--accent); }
 .pb-badge { font-size: 12px; background: var(--surface-2); padding: 4px 8px; border-radius: 12px; }
 .pb-badge[data-tone="live"] { color: var(--accent-ink); background: var(--accent-wash); }
-.pb-badge[data-tone="review"], .pb-alert { color: var(--red); }
+.pb-badge[data-tone="review"] { color: color-mix(in srgb, var(--red) 80%, var(--ink)); }
+.pb-alert { color: var(--red); }
 @media (max-width: 620px) {
   #pb-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #pb-rooms { grid-template-columns: minmax(0, 1fr); }
