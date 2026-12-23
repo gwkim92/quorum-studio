@@ -107,6 +107,17 @@ impl Folders {
         self.board().lines.is_empty()
     }
 
+    /// The turn of a session is over, although its task still ends.
+    fn leave(&self, room: &str) {
+        let mut board = self.board();
+        board.lines.retain(|_, line| {
+            line.holder.take_if(|holder| holder.room == room);
+            line.holder.is_some() || !line.waiting.is_empty()
+        });
+        drop(board);
+        self.news.send_replace(());
+    }
+
     /// Whether files are being put in place that must not be left half-way.
     pub(super) fn settling(&self) -> bool {
         let board = self.board();
@@ -313,6 +324,16 @@ impl Studio {
             self.resolve_mcp(id, name, &self.project)?;
         }
         Ok(())
+    }
+
+    /// The session and its folder take new work from now on.
+    pub(super) fn release(&mut self, id: &str) {
+        self.review_caches.remove(id);
+        self.folders.leave(id);
+        if self.active.remove(id).is_some() {
+            // The screens learn that the session is available again.
+            self.changed();
+        }
     }
 
     /// For whom this session waits right now.

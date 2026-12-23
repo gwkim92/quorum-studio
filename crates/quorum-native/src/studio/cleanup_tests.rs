@@ -138,6 +138,30 @@ async fn late_stop_does_not_replace_a_durable_merge_with_a_retryable_failure() {
 }
 
 #[test]
+fn whoever_sees_the_result_can_go_on_at_once() {
+    let (tmp, app, room) = fixture();
+    save(&app, room);
+    let folder = tmp.path().join("project");
+    let (turn, next) = {
+        let mut s = app.lock().unwrap();
+        s.active
+            .insert("r".into(), Live::new(watch::channel(false).0));
+        let turn = s.folders.line_up(&folder, "r", false);
+        assert!(turn.take());
+        assert_eq!(s.admit("r", true, None), Err("BUSY"));
+        (turn, s.folders.line_up(&folder, "other", false))
+    };
+    dispatch::finish(&app, "r", Some(true)).unwrap();
+    // The task that did the work has not ended yet.
+    let s = app.lock().unwrap();
+    assert_eq!(s.data["rooms"][0]["nativeRun"]["status"], "done");
+    assert_eq!(s.admit("r", true, None), Ok(()));
+    assert!(next.take());
+    drop(turn);
+    assert_eq!(s.folders.editor(&folder).as_deref(), Some("other"));
+}
+
+#[test]
 fn incomplete_publication_is_still_an_interruption() {
     let (_tmp, app, room) = fixture();
     let s = app.lock().unwrap();

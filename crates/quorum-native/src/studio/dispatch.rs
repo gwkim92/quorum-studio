@@ -114,53 +114,52 @@ async fn probe_git_access(main: &Path, worktree_path: Option<&str>) -> Result<()
 }
 
 pub(super) async fn drive(shared: Shared, id: String, rx: watch::Receiver<bool>) {
-    let run = run_record(&shared, &id).map(|run| run["id"].clone());
-    let result = refusal::scope(run_batch(&shared, &id, rx)).await;
-    let failure = result
-        .err()
-        .map(|(code, details)| refusal::record(saving::cause(&shared, code), details));
+    let run = run_record(&shared, &id).unwrap_or_default()["id"].clone();
+    let Err((code, details)) = refusal::scope(run_batch(&shared, &id, rx)).await else {
+        return;
+    };
+    let failure = refusal::record(saving::cause(&shared, code), details);
     let mut pauses = saving::pauses();
-    while !conclude(&shared, &id, failure.as_ref()) {
+    while !conclude(&shared, &id, &run, &failure) {
         // Only this task knows how the run ended.
         tokio::time::sleep(pauses.next().unwrap_or_default()).await;
-        if run_record(&shared, &id).map(|run| run["id"].clone()) != run {
-            return;
-        }
     }
 }
 
-// Whether the end of this run is on record. A failed save is tried again.
-fn conclude(shared: &Shared, id: &str, failure: Option<&Value>) -> bool {
+// Whether the failure of this run is on record. A failed save is tried again.
+fn conclude(shared: &Shared, id: &str, run: &Value, failure: &Value) -> bool {
     let Ok(mut s) = shared.lock() else {
         return true;
     };
-    s.review_caches.remove(id);
-    if s.active.remove(id).is_some() {
-        // A completed turn can be observed before its reservation is
-        // released. Publish the newly available composer actions too.
-        s.changed();
+    if find(&mut s.data, id).is_ok_and(|room| room["nativeRun"]["id"] != *run) {
+        // The session went on with something else between two attempts.
+        return true;
     }
-    if let Some(failure) = failure {
-        let mut next = s.data.clone();
-        if let Ok(room) = find(&mut next, id) {
-            let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
-                return true;
-            };
-            if !merged {
-                fail(&s, room, failure);
-            }
-            if s.commit(next).is_err() {
-                return !s.fault;
-            }
+    s.release(id);
+    let mut next = s.data.clone();
+    if let Ok(room) = find(&mut next, id) {
+        let Ok(merged) = recover_cleanup(room, &s.project, &s.file) else {
+            return true;
+        };
+        if !merged {
+            fail(&s, room, failure);
+        }
+        if s.commit(next).is_err() {
+            return !s.fault;
         }
     }
-    // Only terminal records successfully committed by this invocation.
-    if !s.fault {
-        if let Ok(room) = find(&mut s.data, id) {
-            classic::accounts::notify_finished(room);
-        }
-    }
+    announce(&mut s, id);
     true
+}
+
+// Only terminal records successfully committed by this invocation.
+fn announce(s: &mut Studio, id: &str) {
+    if s.fault {
+        return;
+    }
+    if let Ok(room) = find(&mut s.data, id) {
+        classic::accounts::notify_finished(room);
+    }
 }
 
 fn fail(s: &Studio, room: &mut Value, failure: &Value) {
@@ -581,9 +580,15 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
         .is_err();
     finish(shared, id, Some(retained))
 }
-fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
-    let main = shared.lock().map_err(|_| "STATE")?.project();
-    update(shared, id, |room| finish_room(room, &main, retained))
+// Whoever sees the result can go on in the same moment.
+pub(super) fn finish(shared: &Shared, id: &str, retained: Option<bool>) -> Result<()> {
+    let mut s = shared.lock().map_err(|_| "STATE")?;
+    let mut room = s.draft_room(id)?;
+    finish_room(&mut room, &s.project, retained)?;
+    s.commit_room(id, room)?;
+    s.release(id);
+    announce(&mut s, id);
+    Ok(())
 }
 
 // Once publication is durable, a crash or failed cleanup save must never
