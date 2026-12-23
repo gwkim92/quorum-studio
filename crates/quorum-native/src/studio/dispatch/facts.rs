@@ -24,15 +24,19 @@ struct Status {
     nested: bool,
 }
 
-/// A new folder counts by its files, or as one if they are too many.
 async fn status(root: &Path) -> Option<Status> {
+    status_within(root, OUTPUT).await
+}
+
+/// A new folder counts by its files, or as one if they are too many.
+async fn status_within(root: &Path, limit: u64) -> Option<Status> {
     let args = ["rev-parse", "--show-prefix"];
     let (above, _) = git_bytes(root, &args, OUTPUT).await.ok()?;
     let above = above.trim_ascii_end();
     let list = async |untracked| {
         let args = ["status", "--porcelain=v1", untracked, "--no-renames"];
         let args = [&args[..], &["-z", "--", "."]].concat();
-        let (raw, truncated) = git_bytes(root, &args, OUTPUT).await.ok()?;
+        let (raw, truncated) = git_bytes(root, &args, limit).await.ok()?;
         (!truncated).then_some(raw)
     };
     let raw = match list("--untracked-files=all").await {
@@ -710,16 +714,8 @@ mod tests {
             (&json!(2), &json!(1))
         );
         // Such as installed packages that nobody told Git to ignore.
-        let deep = root
-            .join("new")
-            .join(["x"; 240].concat())
-            .join("y".repeat(240));
-        std::fs::create_dir_all(&deep).unwrap();
-        for i in 0..OUTPUT / 400 {
-            std::fs::write(deep.join(i.to_string()), "").unwrap();
-        }
-        let now = status(root).await.unwrap();
-        assert!(now.paths == ["new", "src"], "{} names", now.paths.len());
+        assert_eq!(status_within(root, 20).await.unwrap().paths, ["src"]);
+        assert!(status_within(root, 5).await.is_none());
     }
 
     #[tokio::test]
