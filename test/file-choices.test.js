@@ -27,6 +27,7 @@ test('되돌릴 수 없는 파일과 남는 커밋을 미리 알린다', () => {
   assert.equal(notes.length, 2);
   assert.match(notes[0], /\.env/u);
   assert.match(notes[1], /커밋 1개는 그대로/u);
+  assert.doesNotMatch(notes[1], /실행이 만든/u, '실행하는 동안 사용자가 직접 커밋했을 수 있다');
 });
 
 test('파일별 기록이 없는 호스트에서는 무엇이 사라지는지 적고 고르는 칸을 두지 않는다', t => {

@@ -119,7 +119,7 @@ export function undoChoices({ files = [], unrecorded = [], commits = [] }) {
     ],
     notes: [
       unrecorded.length ? `이전 내용을 저장하지 못해 되돌릴 수 없는 파일: ${names(unrecorded)}` : '',
-      commits.length ? `이 실행이 만든 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
+      commits.length ? `이 실행 중에 생긴 커밋 ${commits.length}개는 그대로 남습니다. 되돌린 내용은 커밋하지 않은 변경이 됩니다.` : '',
     ].filter(Boolean),
     verb: count => `파일 ${count}개 되돌리기`,
   };
