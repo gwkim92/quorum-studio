@@ -6896,7 +6896,7 @@ async function startSession(created, request, { send, problem }) {
     composerError = problem;
     renderComposer();
   }
-  focusDraft();
+  startWriting();
 }
 
 $('create-form').onsubmit = async event => {

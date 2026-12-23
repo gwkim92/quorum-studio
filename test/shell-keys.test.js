@@ -338,6 +338,9 @@ test('사용자가 고른 세션은 입력칸에서 시작하고, 처음 열 때
   const select = cut('async function selectRoom(', '\n}\n');
   assert.match(select, /const starting = !room;/);
   assert.match(select, /else if \(!starting\) startWriting\(\);/);
+  // 새로 만든 세션도 같은 길로 시작한다.
+  const created = cut('async function startSession(', '\n}\n');
+  assert.match(created, /\n  startWriting\(\);\s*$/);
   const writing = cut('function startWriting(', '\n}\n');
   assert.match(writing, /touchScreen\.matches/);
   assert.match(writing, /dialog\[open\]/);
