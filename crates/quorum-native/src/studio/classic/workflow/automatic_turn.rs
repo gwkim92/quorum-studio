@@ -410,7 +410,11 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     if !files.is_empty() {
         facts["earlierFiles"] = json!(files);
     }
-    for (name, record) in [("openRun", "openRecord"), ("lastFailure", "lastFailure")] {
+    for (name, record) in [
+        ("openRun", "openRecord"),
+        ("lastFailure", "lastFailure"),
+        ("uncommitted", "uncommitted"),
+    ] {
         if n[record].is_object() {
             facts[name] = n[record].clone();
         }
@@ -490,6 +494,9 @@ pub(super) fn prompt(n: &Value, base: &mut String) {
     continuation::hints(n, &mut hints);
     if !files.is_empty() {
         hints.push_str(earlier_files::HINT);
+    }
+    if n["uncommitted"].is_object() {
+        hints.push_str(commit::HINT);
     }
     if let (Some(solo_agent), Some(count)) = (
         n["recentSolo"]["agent"].as_str(),
@@ -837,6 +844,7 @@ fn apply(
         n["pool"] = json!(effective_pool);
     }
     row["text"] = json!(bounded(&d["message"], 48000));
+    commit::ask(n, d, row);
     let earlier = continuation::followed(n, d).cloned();
     match action {
         "answer" if row["text"] != "" => {}
@@ -913,6 +921,7 @@ fn apply(
                 room["plan"] = json!({"id":n["planId"],"status":"pending","request":n["text"],"workspace":room["workspace"],"tasks":items,"nativePool":effective_pool,"requestedMode":"auto","createdAt":now()});
                 room["plan"]["nativeSkills"] = n["nativeSkills"].clone();
                 room["plan"]["authoredBrowserTarget"] = n["authoredBrowserTarget"].clone();
+                commit::inherit(&mut room["plan"], n);
                 bind_plan_source(&mut room["plan"], n);
                 if n["requirements"].is_array() {
                     room["plan"]["requirements"] = n["requirements"].clone();
@@ -962,6 +971,7 @@ fn apply(
             n["text"] = json!(input(plan, "request", 9000)?);
             n["nativeSkills"] = plan["nativeSkills"].clone();
             n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+            commit::inherit(n, plan);
             requirements::approved(n, plan, &steps)?;
             room["plan"]["status"] = json!("approved");
             room["plan"]["approvedTasks"] = json!(steps);
@@ -1499,6 +1509,7 @@ pub(crate) fn commit_decision(
             "resumeWorktreeTaskId",
             "openRecord",
             "lastFailure",
+            "uncommitted",
         ] {
             n.as_object_mut().ok_or(INVALID)?.shift_remove(key);
         }

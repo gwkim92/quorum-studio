@@ -869,6 +869,9 @@ pub(crate) fn schema(n: &Value, st: &Value) -> Option<Value> {
                 properties["files"] =
                     json!({"type":"array","items":{"type":"string","enum":files}});
             }
+            if n["uncommitted"].is_object() && !delivery::routing(n) {
+                properties["commit"] = json!({"type":"boolean"});
+            }
         }
         return Some(object(properties));
     }

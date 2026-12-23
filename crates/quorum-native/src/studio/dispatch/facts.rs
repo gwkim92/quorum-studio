@@ -8,12 +8,14 @@ use std::{collections::BTreeMap, time::Duration};
 const WAIT: Duration = Duration::from_secs(4);
 const COMMITS: usize = 20;
 const FILES: usize = 250;
+const LISTED: usize = 12;
 const OUTPUT: u64 = 1024 * 1024;
 // Past this many changed lines the text counts as rewritten.
 const EDITS: usize = 1000;
 
 struct Status {
-    changed: usize,
+    // What the user can commit from the screen.
+    paths: Vec<String>,
     protected: usize,
 }
 
@@ -23,14 +25,30 @@ async fn status(root: &Path) -> Option<Status> {
     if truncated {
         return None;
     }
-    let paths: Vec<_> = raw
+    let (paths, protected): (Vec<_>, Vec<_>) = raw
         .split(|b| *b == 0)
         .filter_map(|row| row.get(3..))
-        .map(String::from_utf8_lossy)
-        .collect();
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .partition(|path| crate::source::allowed(path));
     Some(Status {
-        changed: paths.len(),
-        protected: paths.iter().filter(|p| !crate::source::allowed(p)).count(),
+        paths,
+        protected: protected.len(),
+    })
+}
+
+/// Tell the coordinator what a commit would contain. It has no Git tool, and
+/// without a repository there is nothing to say.
+pub(super) async fn survey(shared: &Shared, id: &str, root: &Path, run: &Value) -> Result<()> {
+    if run["classic"] != true || run["mayEdit"] != true {
+        return Ok(());
+    }
+    let Ok(Some(status)) = tokio::time::timeout(WAIT, status(root)).await else {
+        return Ok(());
+    };
+    let listed = &status.paths[..status.paths.len().min(LISTED)];
+    update(shared, id, |room| {
+        room["nativeRun"]["uncommitted"] = json!({"count":status.paths.len(),"files":listed});
+        Ok(())
     })
 }
 
@@ -56,7 +74,7 @@ pub(super) async fn begin(shared: &Shared, id: &str, root: &Path, run: &Value) -
     update(shared, id, |room| {
         let run = &mut room["nativeRun"];
         if !run["preexisting"].is_number() {
-            run["preexisting"] = json!(status.changed);
+            run["preexisting"] = json!(status.paths.len() + status.protected);
             run["startProtected"] = json!(status.protected);
         }
         run["startHead"] = json!(head);
@@ -78,7 +96,8 @@ pub(super) async fn record(shared: &Shared, id: &str) {
             .filter(|c| run["batch"].is_string() && c["batch"] == run["batch"])
             .cloned()
             .collect();
-        (run["classic"] == true && run["write"] == true).then_some((main, store, run, changes))
+        let matters = run["write"] == true || run["commitAsked"] == true;
+        (run["classic"] == true && matters).then_some((main, store, run, changes))
     });
     let Some((main, store, run, changes)) = source else {
         return;
@@ -95,6 +114,9 @@ pub(super) async fn record(shared: &Shared, id: &str) {
 }
 
 async fn collect(main: &Path, store: &Path, run: &Value, changes: Vec<Value>) -> Value {
+    if run["write"] != true {
+        return json!({"uncommitted":uncommitted(main).await});
+    }
     if run["isolated"] == true {
         return copy_facts(main, store, run).await;
     }
@@ -112,10 +134,16 @@ async fn collect(main: &Path, store: &Path, run: &Value, changes: Vec<Value>) ->
         files.extend(own);
     }
     let before = run["startProtected"].as_u64().unwrap_or_default();
-    let hidden = status(root)
-        .await
+    let now = status(root).await;
+    let hidden = now
+        .as_ref()
         .map_or(0, |s| (s.protected as u64).saturating_sub(before));
-    json!({"files":rows(files),"hidden":hidden,"commits":merged(&run["facts"]["commits"], new)})
+    json!({"files":rows(files),"hidden":hidden,"commits":merged(&run["facts"]["commits"], new),
+        "uncommitted":now.map(|s| s.paths.len())})
+}
+
+async fn uncommitted(root: &Path) -> Option<usize> {
+    status(root).await.map(|s| s.paths.len())
 }
 
 // The copy was sealed for its review. Before that, look at it as it is.
@@ -134,13 +162,17 @@ async fn copy_facts(main: &Path, store: &Path, run: &Value) -> Value {
         .into_iter()
         .partition(|(path, _)| crate::source::allowed(path));
     let mut new = Vec::new();
-    // A patch leaves the branch where it was.
-    if run["merge"]["changed"] == true && run["merge"]["patched"] != true {
-        if let Some(head) = run["merge"]["head"].as_str() {
+    let mut left = None;
+    if run["merge"]["changed"] == true {
+        // A patch leaves the branch where it was.
+        if run["merge"]["patched"] == true {
+            left = uncommitted(main).await;
+        } else if let Some(head) = run["merge"]["head"].as_str() {
             new = log(main, &["--max-count=1", head]).await;
         }
     }
-    json!({"files":rows(files),"hidden":hidden.len(),"commits":merged(&run["facts"]["commits"], new)})
+    json!({"files":rows(files),"hidden":hidden.len(),"commits":merged(&run["facts"]["commits"], new),
+        "uncommitted":left})
 }
 
 // Git's name for "nothing", used to compare with the first commit.
@@ -369,6 +401,53 @@ fn distance(old: &[&str], new: &[&str]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn repository() -> (tempfile::TempDir, impl Fn(&[&str])) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let git = move |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            let mut git = std::process::Command::new("git");
+            let done = git.current_dir(&root).args(who).args(args).output();
+            assert!(done.unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        (dir, git)
+    }
+
+    #[tokio::test]
+    async fn the_repository_says_which_commits_a_run_made_and_what_is_left() {
+        let (dir, git) = repository();
+        let root = dir.path();
+        let store = root.join("store.json");
+        std::fs::write(root.join("a.txt"), "one\nthree\nfour\n").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+        let mut run = json!({"write":true,"startHead":head(root).await,"startProtected":0,
+            "startedAt":"2020-01-01T00:00:00Z"});
+        let facts = collect(root, &store, &run, vec![]).await;
+        assert_eq!(facts["commits"], json!([]));
+        assert_eq!(
+            (&facts["uncommitted"], &facts["hidden"]),
+            (&json!(1), &json!(1))
+        );
+        git(&["commit", "-qam", "second"]);
+        let facts = collect(root, &store, &run, vec![]).await;
+        assert_eq!(facts["commits"][0]["subject"], "second");
+        assert_eq!(facts["uncommitted"], 0);
+        let file = json!([{"path":"a.txt","status":"M","added":2,"removed":1}]);
+        assert_eq!(facts["files"], file);
+        // An answer has no files of its own, only something to commit.
+        std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        run["write"] = json!(false);
+        let facts = collect(root, &store, &run, vec![]).await;
+        assert_eq!(facts, json!({"uncommitted":1}));
+        let outside = tempfile::tempdir().unwrap();
+        let facts = collect(outside.path(), &store, &run, vec![]).await;
+        assert!(facts["uncommitted"].is_null());
+    }
 
     #[test]
     fn line_counts_match_a_diff_and_stay_bounded() {

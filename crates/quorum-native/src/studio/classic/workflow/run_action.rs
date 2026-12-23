@@ -148,14 +148,22 @@ fn menu(state: &str, cause: &str) -> &'static [&'static str] {
         ("interrupted" | "stopped", _) => &["resume", "view_changes", "undo"],
         ("merge_pending", _) => &["merge_retry", "view_changes"],
         ("done" | "accepted", _) => &["view_changes", "commit", "undo"],
+        ("answered", _) => &["commit"],
         _ => &[],
     }
 }
 
+// Everything is done except the commit, and that is up to the user.
+const COMMIT_LEFT: [&str; 4] = ["commit", "accept", "view_changes", "undo"];
+
 pub(super) fn offered(s: &Studio, room: &Value, n: &Value, result: &Value) -> Value {
     let state = result["state"].as_str().unwrap_or_default();
     let cause = result["cause"].as_str().unwrap_or_default();
-    let mut ids = menu(state, cause).to_vec();
+    let mut ids = if state == "blocked" && n["status"] == "done" {
+        COMMIT_LEFT.to_vec()
+    } else {
+        menu(state, cause).to_vec()
+    };
     // Its own copy keeps this room busy until the user decides about it.
     if n["isolated"] == true && n["worktree"].is_object() && n["status"] != "done" {
         ids.extend(["keep_copy", "discard_copy"]);
@@ -188,9 +196,7 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
     }
     match id {
         "undo" => undoable(room, n),
-        "commit" => {
-            files && n["isolated"] != true && s.edits && rows(&result["commits"]).is_empty()
-        }
+        "commit" => s.edits && commit::offered(n, result),
         "accept" => n["classic"] == true,
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
         _ => continues(s, room, n, id),
@@ -309,6 +315,7 @@ pub(super) fn label(action: &str) -> Option<&'static str> {
         "keep_copy" => "따로 보관하고 새로 시작",
         "discard_copy" => "작업 결과 버리기",
         "undo" => "되돌리기",
+        "commit" => "커밋",
         "login" => "다시 로그인",
         "environment" => "실행 환경 확인",
         _ => return None,

@@ -673,7 +673,7 @@ fn attention(r: &Value, current: &Value) -> (Option<&'static str>, usize) {
     if matches!(state, Some("unverified" | "needs_fix" | "merge_pending")) {
         return (Some("review"), 0);
     }
-    if status == Some("blocked") {
+    if status == Some("blocked") || state == Some("blocked") {
         let held = rows(&current["taskResults"])
             .iter()
             .filter(|t| t["status"] == "blocked" && t["blockedReason"] != "dependency")

@@ -185,6 +185,7 @@ pub(super) fn publish(
     steering::reopen(&mut resumed);
     steering::take_over(&mut resumed, n)?;
     earlier_files::take_over(&mut resumed, n);
+    commit::inherit(&mut resumed, n);
     bind_settings(room, &mut resumed, &s.project, false, false)?;
     let admission = projects::admission(&s.data, id, &s.project, true)?;
     if admission["brief"]["revision"] != n["projectRevision"] {

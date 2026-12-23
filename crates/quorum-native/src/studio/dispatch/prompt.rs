@@ -128,6 +128,7 @@ impl Attempt<'_> {
                 prompt.push_str("\n호스트가 잠금 파일에 따른 오프라인 의존성 준비를 완료하지 못했습니다. 실행하지 못한 검사는 이유와 함께 미실행으로 보고하세요. 설치나 네트워크 사용 권한은 추가되지 않습니다.");
             }
         }
+        prompt.push_str(workflow::commit::guidance(run, step, options.full_access));
     }
 
     fn provider_guidance(&self, prompt: &mut String, has_project: bool) {

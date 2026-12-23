@@ -3,8 +3,8 @@
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
 use super::{
-    Value, checks_possible, enabled, failures, json, request_message, reviewer, rooms, rows,
-    verification_status,
+    Value, checks_possible, commit, enabled, failures, json, request_message, reviewer, rooms,
+    rows, verification_status,
 };
 
 const OPEN: usize = 8;
@@ -149,7 +149,7 @@ pub(super) fn verdict(room: &Value, n: &Value) -> Option<Verdict> {
         accepted(room, n)
     } else {
         match status {
-            "done" => finished(n),
+            "done" => finished(room, n),
             "stopped" => match n["error"].as_str() {
                 Some(code @ ("INTERRUPTED" | "SAVE_FAILED")) => {
                     failure("interrupted", &Value::Null, code)
@@ -163,11 +163,12 @@ pub(super) fn verdict(room: &Value, n: &Value) -> Option<Verdict> {
 
 // The user took the result as it is. Keep saying what nobody confirmed.
 fn accepted(room: &Value, n: &Value) -> Verdict {
+    let passed = n["accepted"]["code"].is_null();
     let mut verdict = Verdict {
         state: "accepted",
         cause: None,
         detail: None,
-        ..unproven(room, n)
+        ..if passed { proven(n) } else { unproven(room, n) }
     };
     if !verdict.open.is_empty() {
         let note = "확인하지 못한 항목을 남기고 완료로 처리했습니다.";
@@ -176,10 +177,23 @@ fn accepted(room: &Value, n: &Value) -> Verdict {
     verdict
 }
 
-fn finished(n: &Value) -> Verdict {
+fn finished(room: &Value, n: &Value) -> Verdict {
     if n["awaitingReply"] == true || !edits(n) {
         return Verdict::new("answered", None);
     }
+    let verdict = proven(n);
+    match commit::left(room, n) {
+        Some(detail) if verdict.state == "done" => Verdict {
+            state: "blocked",
+            cause: Some("user_action"),
+            detail: Some(detail.into()),
+            ..verdict
+        },
+        _ => verdict,
+    }
+}
+
+fn proven(n: &Value) -> Verdict {
     proof(n).unwrap_or_else(|| Verdict {
         checks: check_counts(n),
         notes: passed_check(n).into_iter().collect(),
@@ -761,6 +775,9 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
                 .notes
                 .insert(0, "테스트는 실행하지 못했습니다.".into());
         }
+    }
+    if let Some(note) = commit::note(n, verdict.state) {
+        verdict.notes.insert(0, note.into());
     }
     let unread = rows(&n["steeringQueue"]).len();
     if unread > 0 {

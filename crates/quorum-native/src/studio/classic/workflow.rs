@@ -21,6 +21,7 @@ pub(crate) mod pipeline;
 pub(in crate::studio) use checks::ProofView;
 pub(in crate::studio) use continuity::Binding;
 pub(super) use continuity::has_work_session;
+pub(crate) mod commit;
 mod delivery;
 mod earlier_files;
 mod edit_result;
@@ -194,10 +195,14 @@ pub(super) fn run(room: &Value) -> Value {
     project_run(room, &room["nativeRun"])
 }
 
-/// The work exists, but it is not proven, not right or not merged yet.
+/// The work exists, but it is not proven, not right, or not merged or
+/// committed yet.
 pub(super) fn needs_review(room: &Value) -> bool {
-    outcome::verdict(room, &room["nativeRun"])
-        .is_some_and(|v| matches!(v.state, "unverified" | "needs_fix" | "merge_pending"))
+    let n = &room["nativeRun"];
+    outcome::verdict(room, n).is_some_and(|v| {
+        matches!(v.state, "unverified" | "needs_fix" | "merge_pending")
+            || v.state == "blocked" && n["status"] == "done"
+    })
 }
 
 fn project_run(room: &Value, n: &Value) -> Value {
@@ -1808,6 +1813,7 @@ pub(crate) fn approve(
         "planId":plan["id"],"transfer":plan["transfer"].is_object(),"requestedMode":Value::Null,"attachments":[],"discover":false});
     n["nativeSkills"] = plan["nativeSkills"].clone();
     n["authoredBrowserTarget"] = plan["authoredBrowserTarget"].clone();
+    commit::inherit(&mut n, plan);
     requirements::approved(&mut n, plan, &steps)?;
     let roles = agent_roles(r);
     if roles.as_object().is_some_and(|m| !m.is_empty()) {

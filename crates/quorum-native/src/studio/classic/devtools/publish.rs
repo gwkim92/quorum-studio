@@ -179,7 +179,10 @@ pub(super) async fn commit(c: &Call<'_>, root: &Path) -> Result<Value> {
         c,
         json!({"committed":true,"sha":sha,"branch":branch,"message":message,"filesCommitted":paths}),
         Some(&text),
-        |_| Ok(()),
+        |room| {
+            super::super::workflow::commit::made(room, &sha, message, &paths);
+            Ok(())
+        },
     )
 }
 

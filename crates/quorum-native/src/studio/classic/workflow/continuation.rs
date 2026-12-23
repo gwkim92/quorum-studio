@@ -232,6 +232,7 @@ pub(super) fn carry_run(n: &mut Value, earlier: &Value) {
         n["carriedBatch"] = earlier["batch"].clone();
     }
     carry(n, origin(earlier), &earlier["priorAnswers"]);
+    commit::inherit(n, earlier);
     n["carriedFiles"] = earlier["attachments"].clone();
 }
 
@@ -311,6 +312,7 @@ fn record(s: &Studio, room: &Value, run: &Value) -> Value {
         .map(|f| f["path"].clone())
         .collect();
     record["checks"] = result["checks"].clone();
+    commit::inherit(&mut record, run);
     record["continue"] = Value::Array(ways(s, room, run, &result, &offers));
     record["buttons"] = rows(&offers)
         .iter()
@@ -392,6 +394,7 @@ pub(super) fn extend(n: &mut Value, earlier: &Value, steps: &[Value]) -> Result<
     }
     carry(n, &earlier["request"], &earlier["answers"]);
     n["carriedFrom"] = earlier["id"].clone();
+    commit::inherit(n, earlier);
     let files = n["openFiles"][earlier["id"].as_str().unwrap_or_default()].take();
     earlier_files::join(n, rows(&files));
     let writers = steps.iter().filter(|st| requirements::writer(st));

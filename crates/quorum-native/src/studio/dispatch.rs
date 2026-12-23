@@ -334,6 +334,7 @@ async fn run_batch(shared: &Shared, id: &str, mut rx: watch::Receiver<bool>) -> 
             _=rx.changed()=>return Err("STOPPED"),
             permit=gate.read()=>permit
         };
+        facts::survey(shared, id, &main, &initial).await?;
         run_steps(shared, id, &main, &data, &rx, Until::Decision).await?;
         run_record(shared, id)?
     } else {

@@ -1,7 +1,8 @@
 // What a user can add, continue or repair around a run, against the installed
 // host in a private HOME. Only the CLI is scripted.
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -46,13 +47,27 @@ async function provider() {
       verificationId:'',...basis}))});
 }
 
-async function studio(t,replies = {}) {
+// The private HOME is the whole PATH of the host.
+function repository(home,root) {
+  const binary = execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  symlinkSync(binary,join(home,'git'));
+  const env = {HOME:home,PATH:home,GIT_CONFIG_NOSYSTEM:'1'};
+  const git = (...args) => execFileSync(binary,args,{cwd:root,env,stdio:'ignore'});
+  git('init','-q');
+  git('config','user.name','Fixture');
+  git('config','user.email','fixture@example.invalid');
+  git('add','.');
+  git('commit','-qm','first');
+}
+
+async function studio(t,replies = {},{git = false} = {}) {
   const {home,projects,start} = fixture(t);
   const workspace = projects[0].root;
   const file = name => join(home,name);
   writeFileSync(file('claude'),'#!'+process.execPath+'\n('+provider.toString()+')();\n',{mode:0o700});
   writeFileSync(file('replies.json'),JSON.stringify({write:[{edit:'cart.js'}],...replies}));
   writeFileSync(join(workspace,'cart.js'),'export const total = 0;\n');
+  if (git) repository(home,workspace);
   const {classic} = await start();
   const {id} = await classic('rooms',{body:{name:'장바구니',workspace,enabledAgents:['claude']},status:201});
   const path = 'rooms/'+id;
@@ -83,10 +98,15 @@ async function studio(t,replies = {}) {
     hold: kind => writeFileSync(file('hold-'+kind),''),
     release: kind => rmSync(file('hold-'+kind)),
     started: (kind,count = 1) => until(kind,() => calls().filter(call => call.kind === kind).length >= count),
-    ended: runId => until('the end of the run',async () => {
-      const room = await classic(path);
-      return room.run?.id === runId && !['running','stopping'].includes(room.run.status) && room;
-    }),
+    // The host releases a run right after it has stored the result.
+    ended: async runId => {
+      await until('the end of the run',async () => {
+        const {run} = await classic(path);
+        return run?.id === runId && !['running','stopping'].includes(run.status);
+      });
+      await delay(50);
+      return classic(path);
+    },
   };
 }
 
@@ -264,4 +284,42 @@ test('the answer to a question keeps the file of the request',async t => {
   const second = await s.post('message',{mode:'auto',text:'장바구니 화면'});
   await s.ended(second.runId);
   for (const kind of ['decide','write','review']) assert.match(s.prompts(kind).at(-1),/RULE-7/u,kind);
+});
+
+test('a commit is left to the user and no agent can claim it',async t => {
+  const s = await studio(t,{
+    decide:[{commit:true},answer('cart.js의 변경을 커밋할 수 있습니다.',{commit:true}),{}],
+    write:[{edit:'cart.js',message:'합계를 고쳤습니다. 커밋은 하지 않았습니다.'},
+      {edit:'cart.js',message:'환불을 고치고 커밋했습니다.'}],
+  },{git:true});
+  const send = async text => s.ended((await s.post('message',{mode:'auto',text})).runId);
+  const first = await send('합계를 고치고 커밋까지 해줘');
+  assert.match(s.prompts('decide')[0],/"uncommitted":\{"count":0,"files":\[\]\}/u);
+  assert.match(s.prompts('write')[0],/커밋 권한이 없습니다/u);
+  assert.match(s.prompts('review')[0],/커밋은 이번 검토 대상이 아닙니다/u);
+  const {status,outcome} = first.run;
+  assert.deepEqual([status,outcome.state,outcome.cause,outcome.commits],['done','blocked','user_action',[]]);
+  assert.deepEqual(actions(first.run),['commit','accept','view_changes','undo']);
+
+  // A request for nothing but the commit starts no work.
+  const before = s.calls().length;
+  const asked = await send('지금 바뀐 것 커밋해줘');
+  assert.deepEqual(s.kinds().slice(before),['decide']);
+  assert.match(s.prompts('decide')[1],/"uncommitted":\{"count":1,"files":\["cart.js"\]\}/u);
+  assert.equal(asked.run.outcome.state,'answered');
+  assert.deepEqual(asked.run.outcome.actions,[{id:'commit',primary:true}]);
+  assert.match(asked.messages.at(-1).text,/아직 커밋하지 않았습니다/u);
+  assert.equal(asked.openRun.id,first.run.id);
+
+  // The commit of the user completes both.
+  const {sha} = await s.post('git-commit',{message:'합계 수정'},200);
+  const room = await s.classic(s.path);
+  assert.equal(room.openRun ?? null,null);
+  const settled = room.history.find(run => run.id === first.run.id).outcome;
+  assert.deepEqual([settled.state,settled.commits],['done',[{sha,subject:'합계 수정'}]]);
+  assert.deepEqual(actions(room.run),[]);
+
+  const claimed = await send('환불도 고쳐줘');
+  assert.equal(claimed.run.outcome.state,'blocked');
+  assert.match(claimed.run.outcome.detail,/새 커밋이 없습니다/u);
 });
