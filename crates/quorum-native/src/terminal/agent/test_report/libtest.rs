@@ -96,7 +96,8 @@ fn named(lines: &[&str]) -> Option<Report> {
 }
 
 /// A test that prints the report of another program mixes the lines of both.
-/// Their totals still say how many tests ran.
+/// Their totals still say how many tests ran, and no line that shows a test
+/// that did not pass may get lost.
 fn totals(lines: &[&str]) -> Option<Counts> {
     let headers: Vec<_> = lines.iter().filter_map(|line| header(line)).collect();
     let results: Vec<_> = lines.iter().filter(|line| is_result(line)).collect();
@@ -104,5 +105,14 @@ fn totals(lines: &[&str]) -> Option<Counts> {
     for line in &results {
         all.add(&result(line)?);
     }
-    (headers.len() == results.len() && headers.iter().sum::<usize>() == all.total()).then_some(all)
+    let mut shown = Counts::default();
+    for (_, outcome) in lines.iter().filter_map(|line| point(line)) {
+        match outcome {
+            Outcome::Pass => {}
+            Outcome::Skip => shown.skipped += 1,
+            Outcome::Fail => shown.failed += 1,
+        }
+    }
+    (headers.len() == results.len() && headers.iter().sum::<usize>() == all.total())
+        .then(|| all.or_worse(&shown))
 }

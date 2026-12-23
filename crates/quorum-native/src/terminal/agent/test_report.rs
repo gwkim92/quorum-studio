@@ -37,6 +37,16 @@ impl Counts {
     fn total(&self) -> usize {
         self.passed + self.skipped + self.failed
     }
+
+    /// A counter can leave out tests that the report shows, for example those
+    /// of a skipped group. The shown failures have their groups among them.
+    fn or_worse(mut self, shown: &Self) -> Self {
+        self.skipped = self.skipped.max(shown.skipped);
+        if self.failed == 0 {
+            self.failed = shown.failed;
+        }
+        self
+    }
 }
 
 /// The totals at the end of a report of Node.
@@ -228,7 +238,9 @@ impl Report {
                 incomplete()
             });
         }
-        let named = self.unnamed.total() == 0 && self.unusable.is_empty();
+        // Packages that say nothing about their tests can have skipped some.
+        let silent = self.packages > 0;
+        let named = self.unnamed.total() == 0 && self.unusable.is_empty() && !silent;
         if named && !matches!(format, "summary" | "packages") {
             return Some(json!({
                 "format": format, "passed": self.passed,
@@ -241,6 +253,9 @@ impl Report {
             json!({"format":"summary","counts":{"passed":counts.passed,
                 "skipped":counts.skipped,"failed":counts.failed}})
         };
+        if silent && counts.skipped == 0 {
+            value["counts"].as_object_mut()?.shift_remove("skipped");
+        }
         let names = self.names();
         if names.as_object().is_some_and(|names| !names.is_empty()) {
             value["names"] = names;

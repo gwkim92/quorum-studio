@@ -292,12 +292,17 @@ fn nested_tap_keeps_full_names_and_reconciles_each_plan_and_suite() {
             "failed":[]
         })
     );
+    for (sample, skipped, failed) in [
+        // What a broken tree still shows counts beside the totals.
+        (NESTED.replace("ok 1 - GET", "not ok 1 - GET"), 1, 1),
+        (NESTED.replace("ok 1 - API", "ok 1 - API # TODO"), 2, 0),
+    ] {
+        assert_eq!(parse(&sample), Some(totals(3, skipped, failed)), "{sample}");
+    }
     for sample in [
         NESTED.replacen("1..2", "1..1", 1),
         NESTED.replacen("1..2", "", 1),
         NESTED.replace("ok 1 - GET", "ok 2 - GET"),
-        NESTED.replace("ok 1 - GET", "not ok 1 - GET"),
-        NESTED.replace("ok 1 - GET", "ok 1 - GET # SKIP"),
         NESTED.replace("# suites 2", "# suites 1"),
         NESTED.replace("# Subtest: GET", "# Subtest: POST"),
         NESTED.replace("'suite'", "'test'"),
@@ -499,12 +504,10 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
         parse(&format!("{RUST}{failed}")).unwrap(),
         json!({"format":"libtest","passed":["io::read"],"skipped":["io::write"],"failed":["api::write"]})
     );
-    for sample in [
-        RUST.replace("logging", "test missing ... FAILED\nlogging"),
-        RUST.replace("test io::read ... ok", ""),
-    ] {
-        assert_eq!(parse(&sample), Some(totals(1, 1, 0)), "{sample}");
-    }
+    let missing = RUST.replace("test io::read ... ok", "");
+    assert_eq!(parse(&missing), Some(totals(1, 1, 0)));
+    let more = RUST.replace("logging", "test missing ... FAILED\nlogging");
+    assert_eq!(parse(&more), Some(totals(1, 1, 1)));
     for sample in [
         RUST.replace("0 filtered", "-3 filtered"),
         RUST.replace("running 2", "running 3"),
@@ -784,7 +787,7 @@ FAIL
     assert_eq!(
         parse(plain),
         Some(json!({"format":"packages","counts":{"failed":2},
-            "names":{"failed":["example.com/shop/one::TestOld","example.com/shop/three"]}}))
+            "names":{"failed":["example.com/shop/one::TestOld/sub","example.com/shop/three"]}}))
     );
     let passed = "?   \tpkg/a\t[no test files]\nok  \tpkg/b\t(cached)";
     assert_eq!(parse(passed), Some(json!({"format":"packages"})));
@@ -823,3 +826,5 @@ fn go_json_requires_every_test_and_package_to_finish() {
         assert_eq!(parse(&invalid), None);
     }
 }
+
+mod visible;

@@ -6,7 +6,7 @@ use super::{Counters, Counts, Outcome, Report, digits, duration};
 
 /// Adds the totals of every runner that printed something in these lines.
 pub(super) fn read(lines: &[&str], report: &mut Report) {
-    for read in [spec, javascript, mocha, pytest, unittest, go::read] {
+    for read in [spec, javascript, bun, mocha, pytest, unittest, go::read] {
         if read(lines, report).is_none() {
             report.damaged = true;
         }
@@ -21,9 +21,21 @@ fn spec(lines: &[&str], report: &mut Report) -> Option<()> {
         let (counters, length) = Counters::read(&lines[at..], "ℹ ")?;
         let total = counters.total()?;
         let tree = names::spec(&lines[start..at]);
+        // Skipped groups are listed, but no counter has them.
+        let groups = tree.skips.saturating_sub(total.skipped);
+        let known = groups <= counters.suites.unwrap_or_default();
+        let total = total.or_worse(&Counts {
+            passed: 0,
+            skipped: tree.skips,
+            failed: tree.failures,
+        });
         let mut own = Report::default();
         own.count(total.passed, Outcome::Pass);
-        own.listed(total.skipped, tree.skipped, Outcome::Skip);
+        own.listed(
+            total.skipped,
+            tree.skipped.into_iter().filter(|_| known).collect(),
+            Outcome::Skip,
+        );
         // A test fails with its children, whose names say it all. A group
         // looks like such a test, but it does not count.
         let parents = total.failed.checked_sub(tree.failed.len());
@@ -64,13 +76,14 @@ fn javascript(lines: &[&str], report: &mut Report) -> Option<()> {
 }
 
 fn javascript_total(line: &str) -> Option<Option<Counts>> {
-    let line = line.trim_start();
+    // Jest indents what a test prints, but not its own totals.
     let (parts, total, separator) = if let Some(row) = line.strip_prefix("Tests:") {
         let row = row.trim().strip_suffix(" total")?;
         let (parts, total) = row.rsplit_once(", ").unwrap_or(("", row));
         (parts, total, ", ")
     } else {
-        let row = line.strip_prefix("Tests ")?.trim().strip_suffix(')')?;
+        let row = line.trim_start().strip_prefix("Tests ")?;
+        let row = row.trim().strip_suffix(')')?;
         let (parts, total) = row.rsplit_once(" (")?;
         (parts, total, " | ")
     };
@@ -90,9 +103,12 @@ fn fields<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Counts> {
         let (number, word) = part.trim().split_once(' ')?;
         let number = number.parse::<usize>().ok()?;
         match word {
-            "passed" | "expected fail" | "xpassed" => counts.passed += number,
-            "failed" | "error" | "errors" => counts.failed += number,
-            "skipped" | "todo" | "xfailed" => counts.skipped += number,
+            "passed" | "xpassed" => counts.passed += number,
+            "failed" | "error" | "errors" | "subtests failed" => counts.failed += number,
+            // A test that is known to fail proves nothing.
+            "skipped" | "todo" | "xfailed" | "expected fail" | "subtests skipped" => {
+                counts.skipped += number;
+            }
             "warning" | "warnings" | "deselected" | "rerun" | "subtests passed" => {}
             _ => return None,
         }
@@ -100,6 +116,46 @@ fn fields<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Counts> {
     Some(counts)
 }
 
+// ` 3 pass`, ` 1 skip` and so on, then `Ran 4 tests across 2 files. [9.00ms]`.
+fn bun(lines: &[&str], report: &mut Report) -> Option<()> {
+    let count = |line: &str, word: &str| {
+        let (number, unit) = line.strip_prefix(' ')?.split_once(' ')?;
+        (unit == word).then(|| number.parse::<usize>().ok())?
+    };
+    let mut start = 0;
+    for (at, line) in lines.iter().enumerate() {
+        let Some(ran) = bun_total(line) else {
+            continue;
+        };
+        let own = &lines[start..at];
+        let totals = &own[own.iter().rposition(|line| count(line, "pass").is_some())?..];
+        let sum = |word| totals.iter().filter_map(|line| count(line, word)).sum();
+        let (passed, skipped, failed): (usize, usize, usize) =
+            (sum("pass"), sum("skip") + sum("todo"), sum("fail"));
+        if passed + skipped + failed != ran {
+            return None;
+        }
+        let tests = names::bun(own);
+        let mut own = Report::default();
+        own.count(passed, Outcome::Pass);
+        own.listed(skipped, tests.skipped, Outcome::Skip);
+        own.listed(failed, tests.failed, Outcome::Fail);
+        report.merge("summary", own);
+        start = at + 1;
+    }
+    Some(())
+}
+
+fn bun_total(line: &str) -> Option<usize> {
+    let (count, rest) = line.strip_prefix("Ran ")?.split_once(' ')?;
+    let files = ["tests across ", "test across "]
+        .iter()
+        .find_map(|start| rest.strip_prefix(start))?;
+    let files = files.split(' ').next()?;
+    (digits(files) && line.ends_with("s]")).then(|| count.parse().ok())?
+}
+
+// The pending tests of a skipped suite are in the totals, too.
 fn mocha(lines: &[&str], report: &mut Report) -> Option<()> {
     let count = |line: &str, word: &str| {
         let (number, rest) = line.strip_prefix("  ")?.split_once(' ')?;
@@ -140,11 +196,13 @@ fn pytest(lines: &[&str], report: &mut Report) -> Option<()> {
         let Some(results) = pytest_results(line.trim_matches('=').trim()) else {
             continue;
         };
-        let counts = match fields(results.split(", ").filter(|part| *part != "no tests ran")) {
-            Some(counts) => counts,
-            None if framed => return None,
-            None => continue,
-        };
+        // Without its frame the line has to name at least one result. Others
+        // write "12 modules in 0.35s".
+        let results = results.split(", ").filter(|part| *part != "no tests ran");
+        if !framed && !results.clone().any(is_test_count) {
+            continue;
+        }
+        let counts = fields(results)?;
         let mut own = Report::default();
         own.count(counts.passed, Outcome::Pass);
         own.count(counts.skipped, Outcome::Skip);
@@ -157,6 +215,10 @@ fn pytest(lines: &[&str], report: &mut Report) -> Option<()> {
         start = at + 1;
     }
     Some(())
+}
+
+fn is_test_count(part: &str) -> bool {
+    fields([part].into_iter()).is_some_and(|counts| counts.total() > 0)
 }
 
 fn pytest_results(line: &str) -> Option<&str> {
@@ -173,16 +235,14 @@ fn unittest(lines: &[&str], report: &mut Report) -> Option<()> {
         let Some(ran) = unittest_total(line) else {
             continue;
         };
-        let (status, rest) = lines
-            .get(at + 1)?
-            .split_once(' ')
-            .unwrap_or((lines[at + 1], ""));
+        let status = lines.get(at + 1)?;
+        let (status, rest) = status.split_once(" (").unwrap_or((*status, ""));
         let mut own = Report::default();
         let (mut failed, mut skipped) = (0, 0);
         for part in rest
-            .trim_matches(['(', ')'])
+            .trim_end_matches(')')
             .split(", ")
-            .filter(|part| part.contains('='))
+            .filter(|p| !p.is_empty())
         {
             let (word, number) = part.split_once('=')?;
             let number = number.parse::<usize>().ok()?;
@@ -192,11 +252,14 @@ fn unittest(lines: &[&str], report: &mut Report) -> Option<()> {
                 _ => return None,
             }
         }
-        let known = matches!(status, "OK" | "FAILED") || (status, rest) == ("NO", "TESTS RAN");
+        let known = matches!(status, "OK" | "FAILED" | "NO TESTS RAN");
         if !known || (status == "FAILED") != (failed > 0) {
             return None;
         }
-        own.count(ran.saturating_sub(failed + skipped), Outcome::Pass);
+        // Classes and parts of a test can be skipped without being counted.
+        let seen = names::unittest_passes(&lines[start..at]).min(ran);
+        let passed = ran.saturating_sub(failed + skipped).max(seen);
+        own.count(passed, Outcome::Pass);
         own.count(skipped, Outcome::Skip);
         own.listed(failed, names::unittest(&lines[start..at]), Outcome::Fail);
         report.merge("summary", own);

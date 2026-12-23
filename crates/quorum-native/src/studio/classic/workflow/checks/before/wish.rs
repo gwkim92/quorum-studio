@@ -123,13 +123,14 @@ impl Wish {
             ),
         };
         let file = file.rsplit('/').next().unwrap_or_default();
-        let own = name
-            .rsplit([':', '>', '›'])
-            .next()
-            .unwrap_or_default()
-            .trim();
+        let own = name.rsplit([':', '>', '›']).next().unwrap_or_default();
         let said = |word: &str| !word.is_empty() && self.text.contains(word);
-        file.contains('.') && said(file) || own.chars().count() >= 6 && said(own)
+        // Go writes "TestTable/one_case".
+        file.contains('.') && said(file)
+            || std::iter::once(own)
+                .chain(own.split('/'))
+                .map(str::trim)
+                .any(|own| own.chars().count() >= 6 && said(own))
     }
 }
 
@@ -182,12 +183,13 @@ mod tests {
 
     #[test]
     fn a_test_counts_as_named_by_its_own_name_or_its_file() {
-        let wish = Wish::read("cart.test.js가 이상해. '총액을 반올림한다'도 봐 줘");
+        let wish = Wish::read("cart.test.js가 이상해. '총액을 반올림한다'와 TestTable도 봐 줘");
         for name in [
             "works (test/cart.test.js)",
             "test/cart.test.js",
             "group > 총액을 반올림한다",
             "tests/cart.test.js::adds",
+            "shop/api::TestTable/bad/case_(x)",
         ] {
             assert!(wish.mentions(name), "{name}");
         }
@@ -195,6 +197,7 @@ mod tests {
             "works (test/api.test.js)",
             "봐 줘 (test/api.test.js)",
             "works",
+            "shop/api::TestOther/works",
         ] {
             assert!(!wish.mentions(name), "{name}");
         }

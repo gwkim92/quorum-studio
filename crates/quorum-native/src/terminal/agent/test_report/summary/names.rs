@@ -8,8 +8,10 @@ pub(super) struct Tree {
     /// Failed tests without a failed child.
     pub(super) failed: Vec<String>,
     pub(super) skipped: Vec<String>,
-    /// Every failed entry, groups included.
+    /// Every entry that failed, and every one that is left out or to do. Groups
+    /// are among them, and entries without a place in the tree.
     pub(super) failures: usize,
+    pub(super) skips: usize,
 }
 
 pub(super) fn spec(lines: &[&str]) -> Tree {
@@ -23,19 +25,27 @@ pub(super) fn spec(lines: &[&str]) -> Tree {
         if listed {
             continue;
         }
-        let text = line.trim_start_matches(' ');
-        let level = (line.len() - text.len()) / 2;
-        let Some((sign, rest)) = text.split_once(' ') else {
+        let Some((level, sign, rest)) = spec_line(line) else {
             continue;
         };
-        if sign == "▶" {
-            groups.truncate(level);
+        if sign == '▶' {
+            groups.truncate(level.unwrap_or(groups.len()));
             groups.push((rest, tree.failures));
             continue;
         }
-        let Some((name, to_do)) = spec_entry(rest).filter(|_| level <= groups.len()) else {
+        let Some((name, to_do)) = spec_entry(rest) else {
             continue;
         };
+        let left_out = to_do || sign == '﹣';
+        let failures = tree.failures;
+        tree.skips += usize::from(left_out);
+        tree.failures += usize::from(sign == '✖' && !left_out);
+        // It is a test of the open group or the end of that group.
+        let ends = groups.last().is_some_and(|group| group.0 == name);
+        let level = level.unwrap_or(groups.len() - usize::from(ends));
+        if level > groups.len() {
+            continue;
+        }
         // A group is closed by a line with its own name.
         let closed = groups
             .get(level)
@@ -45,16 +55,10 @@ pub(super) fn spec(lines: &[&str]) -> Tree {
         let path = groups.iter().map(|group| group.0).chain([name]);
         let path = path.collect::<Vec<_>>().join(" > ");
         *seen.entry(path.clone()).or_default() += 1;
-        match sign {
-            "﹣" => tree.skipped.push(path),
-            "✔" | "✖" if to_do => tree.skipped.push(path),
-            "✖" => {
-                if closed.is_none_or(|failures| failures == tree.failures) {
-                    tree.failed.push(path);
-                }
-                tree.failures += 1;
-            }
-            _ => {}
+        if left_out {
+            tree.skipped.push(path);
+        } else if tree.failures > failures && closed.is_none_or(|before| before == failures) {
+            tree.failed.push(path);
         }
     }
     // A name that fits two tests names none.
@@ -66,6 +70,17 @@ pub(super) fn spec(lines: &[&str]) -> Tree {
     single(&mut tree.failed);
     single(&mut tree.skipped);
     tree
+}
+
+/// The level, the sign and the rest of a line of the tree. Text that a test
+/// prints without a line break stands in front of all that and hides the level.
+fn spec_line(line: &str) -> Option<(Option<usize>, char, &str)> {
+    let (at, sign) = line
+        .char_indices()
+        .rfind(|(_, c)| matches!(c, '▶' | '✔' | '✖' | '﹣'))?;
+    let rest = line[at + sign.len_utf8()..].strip_prefix(' ')?;
+    let indented = line[..at].bytes().all(|b| b == b' ');
+    Some((indented.then_some(at / 2), sign, rest))
 }
 
 // `name (1.5ms)`, with a reason behind it when the test is left out or to do.
@@ -153,6 +168,45 @@ pub(super) fn pytest(lines: &[&str]) -> Vec<String> {
         .rposition(|line| line.contains(" short test summary info "));
     let lines = start.map_or(&[][..], |start| &lines[start..]);
     lines.iter().filter_map(entry).collect()
+}
+
+#[derive(Default)]
+pub(super) struct Unpassed {
+    pub(super) skipped: Vec<String>,
+    pub(super) failed: Vec<String>,
+}
+
+/// Bun prints `(fail) suite > test [0.08ms]` below `file:`.
+pub(super) fn bun(lines: &[&str]) -> Unpassed {
+    let mut tests = Unpassed::default();
+    let mut file = "";
+    for line in lines {
+        let (list, entry) = match line.split_once(") ") {
+            Some(("(fail", entry)) => (&mut tests.failed, entry),
+            Some(("(skip" | "(todo", entry)) => (&mut tests.skipped, entry),
+            _ => {
+                if let Some(path) = line.strip_suffix(':').filter(|path| !path.contains(' ')) {
+                    file = path;
+                }
+                continue;
+            }
+        };
+        let name = match entry.rsplit_once(" [") {
+            Some((name, time)) if time.ends_with("s]") => name,
+            _ => entry,
+        };
+        list.push(format!("{file}: {name}"));
+    }
+    tests
+}
+
+/// The tests that passed: a dot for each of them, or a line that ends with "ok".
+pub(super) fn unittest_passes(lines: &[&str]) -> usize {
+    let passes = |line: &&str| match line.bytes().all(|b| b".sxuFE".contains(&b)) {
+        true => line.bytes().filter(|b| *b == b'.').count(),
+        false => usize::from(line.ends_with(" ... ok")),
+    };
+    lines.iter().map(passes).sum()
 }
 
 /// `FAIL: test_old (tests.test_a.A.test_old)` below a double line.

@@ -646,6 +646,26 @@ pub(crate) async fn read_bounded(
     (out, truncated)
 }
 
+/// Keeps the start of a long output and more of its end, where most tools tell
+/// what went wrong.
+fn leave_out_middle(output: &mut Vec<u8>) {
+    if output.len() <= OUTPUT_BYTES {
+        return;
+    }
+    let head = &output[..OUTPUT_BYTES / 4];
+    let head = head
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    let tail = output.len() - (OUTPUT_BYTES - OUTPUT_BYTES / 4);
+    let tail = output[tail..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(tail, |at| tail + at + 1);
+    let note = format!("[... {} bytes left out ...]\n", tail - head);
+    output.splice(head..tail, note.into_bytes());
+}
+
 fn scrub_output(bytes: &[u8]) -> String {
     crate::source::hide_credentials(&String::from_utf8_lossy(bytes)).0
 }
@@ -825,9 +845,9 @@ async fn run_read_only_verify(
             db.pin_migration(&mut cmd)?;
         }
     }
+    // Go only shows its tests, and the skipped ones among them, when asked to.
+    cmd.env("GOFLAGS", "-v");
     let coverage = if test.is_some_and(|t| t.cases) {
-        // Go only names its tests when it is asked to.
-        cmd.env("GOFLAGS", "-v");
         let run = test_report::Run {
             checkout: project,
             home: home.path(),
@@ -920,8 +940,8 @@ async fn run_read_only_verify(
     }
     let out_cut = out_cut || stdout_bytes.len() > OUTPUT_BYTES;
     let err_cut = err_cut || stderr_bytes.len() > OUTPUT_BYTES;
-    stdout_bytes.truncate(OUTPUT_BYTES);
-    stderr_bytes.truncate(OUTPUT_BYTES);
+    leave_out_middle(&mut stdout_bytes);
+    leave_out_middle(&mut stderr_bytes);
     let (stdout, stderr) = match check {
         Check::Command(_) => (scrub_output(&stdout_bytes), scrub_output(&stderr_bytes)),
         Check::ListFiles(_) => (
@@ -1567,6 +1587,13 @@ mod tests {
         let result = execute("node --test review.test.mjs").await.unwrap();
         assert_eq!(result["exitCode"], 0);
         assert_eq!(result["truncated"], true);
+        // The totals stand at the end.
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("\n# skipped 1\n")
+        );
         assert_eq!(
             result["_testExecution"],
             json!({
@@ -1589,6 +1616,31 @@ mod tests {
         assert_eq!(failed["ok"], false);
         assert_ne!(failed["exitCode"], 0);
         assert_eq!(failed["_testExecution"]["failed"], json!(["third"]));
+    }
+
+    #[test]
+    fn a_long_output_keeps_its_start_and_its_end() {
+        let lines = |count: usize| {
+            (0..count)
+                .map(|n| format!("line {n}\n"))
+                .collect::<String>()
+        };
+        let mut short = lines(20).into_bytes();
+        leave_out_middle(&mut short);
+        assert_eq!(short, lines(20).into_bytes());
+        for text in [lines(50_000), "가".repeat(OUTPUT_BYTES)] {
+            let mut output = text.clone().into_bytes();
+            leave_out_middle(&mut output);
+            assert!(output.len() <= OUTPUT_BYTES + 64);
+            let output = String::from_utf8_lossy(&output);
+            assert!(output.contains(" bytes left out ...]\n"));
+            assert!(output.ends_with(&text[text.len() - 9..]));
+        }
+        let mut output = lines(50_000).into_bytes();
+        leave_out_middle(&mut output);
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.starts_with("line 0\nline 1\n"));
+        assert!(output.lines().all(|line| line.starts_with(['l', '['])));
     }
 
     /// A package whose tests and scripts leave a mark for every start.
