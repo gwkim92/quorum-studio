@@ -875,11 +875,24 @@ pub(crate) struct Checked {
 // Runners print the failures and their totals at the end.
 const SHOWN_OUTPUT: usize = 4000;
 
+// The failures stand in one stream, often beside a long log in the other one.
 fn printed_last(result: &Value) -> String {
-    let streams = ["stdout", "stderr"].map(|key| result[key].as_str().unwrap_or_default().trim());
-    let text = streams.join("\n");
-    let skipped = text.chars().count().saturating_sub(SHOWN_OUTPUT);
-    text.chars().skip(skipped).collect::<String>().trim().into()
+    let [out, err] =
+        ["stdout", "stderr"].map(|key| result[key].as_str().unwrap_or_default().trim());
+    let spare = SHOWN_OUTPUT.saturating_sub(out.chars().count());
+    let err = last_lines(err, spare.max(SHOWN_OUTPUT / 3));
+    let out = last_lines(out, SHOWN_OUTPUT - err.chars().count());
+    [out, err].join("\n").trim().into()
+}
+
+fn last_lines(text: &str, max: usize) -> &str {
+    let skipped = text.chars().count().saturating_sub(max);
+    if skipped == 0 {
+        return text;
+    }
+    let start = text.char_indices().nth(skipped).map_or(0, |(at, _)| at);
+    let end = &text[start..];
+    end.split_once('\n').map_or(end, |(_, whole)| whole)
 }
 
 impl Terminal {
@@ -1516,6 +1529,24 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.starts_with("line 0\nline 1\n"));
         assert!(output.lines().all(|line| line.starts_with(['l', '['])));
+    }
+
+    #[test]
+    fn a_long_log_does_not_push_the_failures_out() {
+        let log = "Compiling shop v0.1.0\n".repeat(400);
+        let many = "ok - 합계\n".repeat(800);
+        let printed = |out: &str, err: &str| printed_last(&json!({"stdout":out,"stderr":err}));
+        let text = printed(&format!("{many}not ok - 할인\n기대 18000"), &log);
+        assert!(
+            text.contains("\nnot ok - 할인\n기대 18000\nCompiling"),
+            "{text}"
+        );
+        assert!(text.chars().count() <= SHOWN_OUTPUT + 1);
+        // Nobody misreads a line that has lost its start.
+        assert!(text.starts_with("ok - 합계\n"), "{text}");
+        assert_eq!(printed("\n", "error[E0425]\n"), "error[E0425]");
+        // A single line that is too long still says how it ends.
+        assert!(printed(&format!("{}끝", "x".repeat(9000)), "").ends_with("x끝"));
     }
 
     #[test]
