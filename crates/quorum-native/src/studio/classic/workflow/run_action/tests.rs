@@ -344,36 +344,38 @@ async fn a_restart_of_the_host_leaves_work_that_can_go_on() {
 
 #[tokio::test]
 async fn a_failed_save_takes_no_button_away() {
-    let failed = || {
-        let lab = Lab::new();
-        let before = lab.actions();
+    let lab = Lab::new();
+    let before = lab.actions();
+    let failed = |lab: &Lab, before_the_click: bool| {
         lab.with(|s| {
             let data = s.data.clone();
             s.commit(data).unwrap();
-            s.fault = true;
+            s.fault = before_the_click;
         });
         assert_eq!(lab.actions(), before);
-        lab
     };
-    let lab = failed();
+    failed(&lab, true);
     lab.act(action("allow_tests_retry")).unwrap();
     assert!(!lab.look(|s| s.fault));
 
     // Nothing starts and nothing is accepted as long as it cannot be saved.
-    let lab = failed();
-    let dir = lab.look(|s| s.file.parent().unwrap().to_owned());
-    let permit = |mode| {
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
-        std::fs::set_permissions(&dir, mode).unwrap();
-    };
-    let room = lab.room();
-    permit(0o500);
-    let writable = std::fs::write(dir.join("probe"), "").is_ok();
-    let clicks = ["allow_tests_retry", "accept"].map(|id| lab.act(action(id)));
-    permit(0o700);
-    if !writable {
-        assert_eq!(clicks, [Err("SAVE_FAILED"), Err("SAVE_FAILED")]);
-        assert_eq!(lab.room(), room);
+    for known in [true, false] {
+        let lab = Lab::new();
+        failed(&lab, known);
+        let dir = lab.look(|s| s.file.parent().unwrap().to_owned());
+        let permit = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(&dir, mode).unwrap();
+        };
+        let room = lab.room();
+        permit(0o500);
+        let writable = std::fs::write(dir.join("probe"), "").is_ok();
+        let clicks = ["allow_tests_retry", "accept"].map(|id| lab.act(action(id)));
+        permit(0o700);
+        if !writable {
+            assert_eq!(clicks, [Err("SAVE_FAILED"), Err("SAVE_FAILED")]);
+            assert_eq!(lab.room(), room);
+        }
     }
 }
 

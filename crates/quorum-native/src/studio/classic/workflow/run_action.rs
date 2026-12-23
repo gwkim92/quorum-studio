@@ -199,7 +199,7 @@ fn possible(s: &Studio, room: &Value, n: &Value, result: &Value, id: &str) -> bo
     match id {
         "undo" => undoable(room, n),
         "commit" => s.edits && commit::offered(room, n, result),
-        "accept" => n["classic"] == true,
+        "accept" => n["classic"] == true && n["facts"]["unreadable"].is_null(),
         "keep_copy" | "discard_copy" | "merge_retry" => s.edits,
         _ => continues(s, room, n, id),
     }
@@ -397,9 +397,11 @@ pub(super) fn perform(
     let action = c.body["action"].as_str().ok_or(INVALID)?;
     let id = c.body["runId"].as_str().ok_or(INVALID)?;
     let started = match confirmed {
-        Some(confirmed) => accept::take(s, c, next, confirmed)?,
-        None => carry_out(s, c, next, id, action, None)?,
+        Some(confirmed) => accept::take(s, c, next, confirmed),
+        None => carry_out(s, c, next, id, action, None),
     };
+    // Saving worked just before the click, so nothing else went wrong.
+    let started = started.map_err(|code| if s.fault { "SAVE_FAILED" } else { code })?;
     Ok(json!({"ok":true,"runId":started["runId"]}))
 }
 

@@ -244,6 +244,26 @@ async fn a_private_copy_is_merged_only_as_its_card_showed_it() {
 }
 
 #[tokio::test]
+async fn a_copy_that_cannot_be_read_is_not_offered_for_accepting() {
+    let lab = Lab::new();
+    let copy = apart(&lab);
+    let offered = |id: &str| lab.actions().contains(&id.to_owned());
+    assert!(offered("accept"));
+    // No merge takes a protected file along.
+    let key = copy.join("server.pem");
+    std::fs::write(&key, "key\n").unwrap();
+    lab.show();
+    assert!(!offered("accept"));
+    assert_eq!(lab.act(click()), Err("STALE_RUN"));
+    for id in ["allow_tests_retry", "keep_copy", "discard_copy"] {
+        assert!(offered(id), "{id}");
+    }
+    std::fs::remove_file(key).unwrap();
+    lab.show();
+    assert!(offered("accept"));
+}
+
+#[tokio::test]
 async fn only_a_passed_review_or_the_click_lets_a_private_copy_in() {
     for (accepted, status) in [(false, "failed"), (true, "done")] {
         let lab = Lab::new();

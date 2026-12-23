@@ -313,6 +313,11 @@ impl Ended {
                 .ok();
             facts["state"] = json!({"tree":tree});
         }
+        // A slow repository or a failing Git may be fine again soon. These
+        // stay until somebody changes the copy.
+        if let Err(code @ ("WORKTREE_UNSAFE" | "WORKTREE_CHANGED" | "WORKTREE_MISSING")) = sealed {
+            facts["unreadable"] = json!(code);
+        }
         Some(Look {
             facts,
             changes,
