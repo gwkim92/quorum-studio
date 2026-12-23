@@ -54,7 +54,16 @@ test('요청을 보낸 직후와 승인을 기다릴 때, 멈출 때를 구분�
   assert.deepEqual([second.count, second.title], ['작업 2/2', '환불 화면']);
   assert.equal(runStrip({ run: live({ status: 'stopping' }) }).state, 'stopping');
   const queued = runStrip({ run: live({ stage: 'queued' }) });
-  assert.deepEqual([queued.state, queued.title], ['queued', '차례 기다리는 중']);
+  assert.deepEqual([queued.state, queued.title, queued.note], ['queued', '차례 기다리는 중', '']);
+  // 같은 폴더를 고치는 다른 세션을 기다리면 어느 세션인지 말합니다.
+  const other = { id: 'x', name: '장바구니 할인' };
+  const waits = strip => [strip.waitsFor, strip.note, strip.doings.length];
+  const busy = { waitingFor: other, progress: { codex: { kind: 'working', label: '진행 중' } } };
+  assert.deepEqual(waits(runStrip({ agents: ['codex'], run: live({ stage: 'queued', ...busy }) })), ['장바구니 할인', '작업이 끝나면 시작합니다.', 0]);
+  assert.deepEqual(waits(runStrip({ agents: ['codex'], run: live({ stage: 'mergeWait', ...busy }) })), ['장바구니 할인', '작업이 끝나면 변경을 합칩니다.', 0]);
+  assert.deepEqual(waits(runStrip({ agents: ['codex'], run: live({ stage: 'work', ...busy }) })), ['', '', 1], '차례가 왔으면 하는 일을 적는다');
+  assert.deepEqual(waits(runStrip({ run: live({ stage: 'queued', waitingFor: { id: 'x', name: null } }) })), ['', '', 0], '이름을 모르면 지어내지 않는다');
+  assert.deepEqual(waits(runStrip({ run: live({ status: 'stopping', stage: 'queued', waitingFor: other }) })), ['', '하던 작업을 정리하고 있습니다.', 0]);
 });
 
 test('응답이 늦거나 멈춘 에이전트는 활동 대신 그 사실을 알린다', () => {

@@ -82,6 +82,9 @@ function agentDoing(agent, activity, { workspace, writing }) {
 
 // 표시줄에 적을 내용입니다. count: 몇 번째 작업인지, title: 하는 일, note: 사용자가 할 일이나 곧 일어날 일, doings: 에이전트별 활동.
 // agents는 보일 순서, writing(agent)은 답을 쓰고 있지만 아직 읽을 글이 없는지, accepted는 요청은 갔고 실행이 시작되기 전인지입니다.
+// 같은 폴더를 고치는 다른 세션(run.waitingFor)을 기다리는 동안 그 이름 뒤에 붙는 말입니다.
+const afterWaiting = { queued: '작업이 끝나면 시작합니다.', mergeWait: '작업이 끝나면 변경을 합칩니다.' };
+
 export function runStrip({ run, tasks = [], agents = [], workspace = '', accepted = false, writing = () => false } = {}) {
   if (!run) return { state: 'running', count: '', title: accepted ? '실행을 시작하는 중' : '요청을 보내는 중', note: '', doings: [] };
   const requests = run.mcpPermissions || [];
@@ -92,9 +95,10 @@ export function runStrip({ run, tasks = [], agents = [], workspace = '', accepte
     stopping: '하던 작업을 정리하고 있습니다.',
     approval: requests.every(item => item.capability === 'userAction') ? '위 요청을 마치면 이어서 진행합니다.' : '위 요청을 허용하거나 거절하면 이어서 진행합니다.',
   };
-  const working = state === 'running' ? agents.filter(id => run.progress?.[id] && !restingKinds.has(run.progress[id].kind)) : [];
+  const waitsFor = !notes[state] && afterWaiting[run.stage] && run.waitingFor?.name || '';
+  const working = state === 'running' && !waitsFor ? agents.filter(id => run.progress?.[id] && !restingKinds.has(run.progress[id].kind)) : [];
   return {
-    state, count: taskCount(tasks, task), title: task?.title || runStageText(run), note: notes[state] || '',
+    state, count: taskCount(tasks, task), title: task?.title || runStageText(run), waitsFor, note: waitsFor ? afterWaiting[run.stage] : notes[state] || '',
     doings: working.map(id => agentDoing(id, run.progress[id], { workspace, writing: writing(id) })),
   };
 }

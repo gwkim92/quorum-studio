@@ -3132,11 +3132,17 @@ function isWriting(agent) {
   return isUnreadableYet((taskById(taskId)?.messages || room.messages).findLast(item => item.id === messageId));
 }
 
-function renderDoings(list, { note, doings }) {
-  const signature = JSON.stringify([note, doings]);
+function noteRow(name, text) {
+  const row = node('li', 'run-doing', name ? undefined : text);
+  if (name) row.append(node('span', 'run-doing-name', `‘${name}’`), node('span', '', text));
+  return row;
+}
+
+function renderDoings(list, { waitsFor, note, doings }) {
+  const signature = JSON.stringify([waitsFor, note, doings]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
-  list.replaceChildren(...(note ? [node('li', 'run-doing', note)] : doings.map(({ agent, text, file, at, tone }) => {
+  list.replaceChildren(...(note ? [noteRow(waitsFor, note)] : doings.map(({ agent, text, file, at, tone }) => {
     const row = node('li', 'run-doing');
     if (tone) row.dataset.tone = tone;
     row.append(node('span', 'run-doing-agent', people[agent]?.name || agent));

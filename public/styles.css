@@ -5390,8 +5390,10 @@ button.git-branch-pill:hover { background: var(--surface-hover); border-color: v
 .run-strip-doings { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 0 var(--space-4); min-width: 0; margin: 0; padding: 0; list-style: none; }
 .run-strip-doings:empty { display: none; }
 .run-doing { display: flex; flex: 0 1 auto; align-items: baseline; gap: var(--space-2); min-width: 0; max-width: 100%; }
-/* 자리가 모자라면 파일의 폴더부터 줄입니다. */
-.run-doing > span:not(.run-doing-file) { flex: none; white-space: nowrap; }
+/* 자리가 모자라면 파일의 폴더나 기다리는 세션의 이름부터 줄입니다. */
+.run-doing > span:not(.run-doing-file, .run-doing-name) { flex: none; white-space: nowrap; }
+.run-doing-name { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.run-doing:has(> .run-doing-name) { gap: var(--space-1); }
 .run-doing-agent { color: var(--ink); font-weight: 500; }
 .run-doing-age { color: var(--muted); font-size: var(--font-xs); font-variant-numeric: tabular-nums; }
 .run-doing[data-tone] > .run-doing-age { flex: 0 1 auto; color: var(--amber); font-size: inherit; white-space: normal; }
