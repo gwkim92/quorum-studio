@@ -93,7 +93,8 @@ test('D: 세 팝오버 목록(입력 도구·메시지 동작·상단 ⋯)의 �
 
 test('D: 620px 이하에서 입력 안내 문구는 화면에서 빼고(설명은 유지) 상태 글이 있을 때만 아래 줄을 둔다. 폴더 없는 방 안내는 그대로 보인다', () => {
   assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\) \.composer-hint-line \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/);
-  assert.match(narrowCss, /\.composer-meta:not\(:has\(#set-folder:not\(\[hidden\]\)\)\):has\(#compose-status:empty\) \{ min-height: 0; padding: 0; \}/);
+  // '실행 환경' 단추가 있는 줄은 비어 있지 않습니다. 접으면 단추가 세션마다 다른 자리에 섭니다.
+  assert.match(narrowCss, /\.composer-meta:not\(:has\(#open-preflight:not\(\[hidden\]\), #set-folder:not\(\[hidden\]\)\)\):has\(#compose-status:empty\) \{ min-height: 0; padding: 0; \}/);
   assert.match(html, /<select id="target-task"[^>]*aria-describedby="composer-hint"/, '화면 읽기 프로그램은 계속 입력 안내를 읽는다');
   assert.match(html, /<span id="composer-hint">/);
   assert.match(app, /\$\('set-folder'\)\.hidden = !needsWorkspace;/);
