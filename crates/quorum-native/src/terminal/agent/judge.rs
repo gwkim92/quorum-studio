@@ -1,33 +1,53 @@
 //! What a command would do, told by its programs, their subcommands and the
 //! files that they name. A word such as `password` in a search says nothing.
 //!
+//! Every rule below knows what is harmless. What it does not know counts as a
+//! file, and when nobody can tell what a part stands for, the user is asked.
+//! In the end the whole text is searched once more for closed places, apart
+//! from the parts that are certainly only text.
+//!
 //! This is neither a sandbox nor a permission. It keeps an agent away from
 //! secrets and from steps that nobody can undo, as far as the text shows
-//! them. What a script file or a variable holds is not known here.
+//! them. What a script file holds is not known here.
+mod code;
 mod effects;
+mod find;
+mod git;
+mod output;
+mod places;
 mod programs;
-mod words;
+mod roles;
+mod shell;
 
 #[cfg(test)]
 mod tests;
 
 use super::refusal::{Refusal, Rule};
 use super::{checked_command, reserved};
-use crate::terminal::gh_guard::{Segment, Word, tokenize};
-use words::Use;
+use output::Output;
+use programs::Judge;
+use shell::UNKNOWN;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 const LONGEST: usize = 2000;
 const DEEPEST: usize = 8;
+/// A command can contain others, and these others again. More are not read.
+const MOST: usize = 300;
+/// A variable with more values than this, or with a longer one than a command
+/// can be, counts as built.
+const MOST_VALUES: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Care {
     /// The permissions of the room decide.
+    #[default]
     Usual,
     /// The user decides every time, also with full access.
     Ask,
 }
 
 type Judged = std::result::Result<Care, Refusal>;
+type Checked = std::result::Result<(), Refusal>;
 
 /// Why this command never runs, whatever the user allows.
 pub(super) fn refusal(command: &str, daemon: bool) -> Option<Refusal> {
@@ -42,8 +62,8 @@ pub(super) fn refusal(command: &str, daemon: bool) -> Option<Refusal> {
     }
 }
 
-/// A push or a changed setting of Git. No permission of the room stands for
-/// the answer of the user.
+/// A step that others see, such as a push, or a command that nobody can read
+/// for sure. No permission of the room stands for the answer of the user.
 pub(crate) fn asks_every_time(command: &str) -> bool {
     judge(command) != Ok(Care::Usual)
 }
@@ -55,46 +75,137 @@ fn judge(text: &str) -> Judged {
     if crate::source::contains_credential(text) {
         return Err(Rule::SecretValue.on(""));
     }
-    script(text, 0)
+    script(text, &Scene::default())
+}
+
+/// What is known where a text runs.
+#[derive(Clone, Default)]
+struct Scene {
+    depth: usize,
+    /// How many texts were read so far, over all depths.
+    read: Rc<Cell<usize>>,
+    /// Where the output of the whole text goes.
+    output: Output,
+    /// The folder to which the text has changed.
+    folder: String,
+    /// Every value that the text gives to a variable. Nobody knows which of its
+    /// parts run, and in which order.
+    values: HashMap<String, Vec<String>>,
+    /// Files that the text itself has written, by name.
+    written: HashMap<String, String>,
+}
+
+impl Scene {
+    /// All that the shell can put in the place of `$name`.
+    fn values(&self, name: &str) -> Vec<String> {
+        let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let (variable, change) = name.split_at(end.unwrap_or(name.len()));
+        let mut known = self.values.get(variable).cloned().unwrap_or_default();
+        known.extend(match variable {
+            "HOME" => Some("~".to_owned()),
+            "PWD" => Some(".".to_owned()),
+            _ => known.is_empty().then(|| UNKNOWN.to_string()),
+        });
+        // `${A:-b}`
+        let other = change.trim_start_matches(':').strip_prefix(['-', '=', '+']);
+        match other {
+            Some(other) if !other.contains('$') => known.push(other.to_owned()),
+            None if change.is_empty() => {}
+            // `${A[0]}`, `${#A}` and `$@`
+            _ if change.starts_with('[') || variable.is_empty() => known = vec![UNKNOWN.into()],
+            // `${A%b}` makes a new text. Two signs in a row stand for that.
+            _ => known = vec![UNKNOWN.to_string().repeat(2)],
+        }
+        known
+    }
+
+    /// Remember one more value of a variable. `added` goes behind the values
+    /// that it already has.
+    fn assign(&mut self, name: &str, value: &str, added: bool) {
+        let before = self.values(name);
+        let values = self.values.entry(name.to_owned()).or_default();
+        let new = match added {
+            true => before
+                .iter()
+                .map(|before| format!("{before}{value}"))
+                .collect(),
+            false => vec![value.to_owned()],
+        };
+        for value in new {
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+        // `A=$A$A` doubles its length each time.
+        if values.len() > MOST_VALUES || values.iter().any(|value| value.len() > LONGEST) {
+            *values = vec![UNKNOWN.to_string().repeat(2)];
+        }
+    }
+
+    /// Whether the shell splits values at other signs than blanks.
+    fn splits_oddly(&self) -> bool {
+        let values = self.values.get("IFS").into_iter().flatten();
+        values
+            .flat_map(|value| value.chars())
+            .any(|sign| !sign.is_whitespace())
+    }
+
+    /// The path from the folder in which the text started.
+    fn path(&self, text: &str) -> String {
+        match self.folder.is_empty() || text.starts_with(['/', '~']) {
+            true => text.to_owned(),
+            false => format!("{}/{text}", self.folder),
+        }
+    }
 }
 
 /// Every command of a shell text, also those that it builds for others.
-fn script(text: &str, depth: usize) -> Judged {
-    let commands = match tokenize(text) {
-        Ok(commands) if depth < DEEPEST => commands,
-        _ => roughly(text),
+fn script(text: &str, scene: &Scene) -> Judged {
+    scene.read.set(scene.read.get() + 1);
+    if scene.depth > DEEPEST || scene.read.get() > MOST {
+        return places::named_in(text).map_or(Ok(Care::Ask), Err);
+    }
+    let Some(read) = shell::read(text) else {
+        return unread(text, scene);
     };
-    if let Some(shell) = programs::run_a_download(&commands) {
+    if let Some(shell) = programs::run_a_download(&read.commands) {
         return Err(Rule::Downloaded.on(&shell));
     }
-    let mut care = Care::Usual;
-    for command in &commands {
-        for word in command.words.iter().chain(&command.redirs) {
-            for inner in &word.substitutions {
-                care = care.max(script(inner, depth + 1)?);
-            }
-        }
-        for target in &command.redirs {
-            words::file(&target.unquoted, Use::Any)?;
-            words::port(&target.unquoted)?;
-        }
-        care = care.max(programs::command(&command.words, depth)?);
+    let mut judge = Judge::new(scene, &read.commands);
+    let outputs = output::of_all(&read.commands, scene.output);
+    for (command, output) in read.commands.iter().zip(outputs) {
+        judge.command(command, output)?;
     }
-    Ok(care)
+    let mut left: Vec<char> = text.chars().collect();
+    for place in judge.settled.iter().chain(&read.comments) {
+        left[place.clone()].fill(' ');
+    }
+    match places::named_in(&left.iter().collect::<String>()) {
+        Some(refused) => Err(refused),
+        None => Ok(judge.care),
+    }
 }
 
-/// The commands of a text with open quotes, such as one that hands a small
-/// program to an interpreter. Every sign and every line starts a new one.
-fn roughly(text: &str) -> Vec<Segment> {
-    let word = |raw: &str| Word {
-        unquoted: raw.replace(['\'', '"', '\\'], ""),
-        substitutions: Vec::new(),
-        assignment: false,
-    };
-    text.split(|c: char| ";&|()<>{}`\n".contains(c))
-        .map(|part| Segment {
-            words: part.split_whitespace().map(word).collect(),
-            redirs: Vec::new(),
-        })
-        .collect()
+/// A text of which nobody knows what a shell makes. It never passes without
+/// a question, and each part can still be refused.
+fn unread(text: &str, scene: &Scene) -> Judged {
+    if let Some(refused) = places::named_in(text) {
+        return Err(refused);
+    }
+    let plain = text.replace(['\'', '"', '\\', '$'], "");
+    let parts = plain.split(|c: char| ";&|(){}<>`\n".contains(c));
+    for part in parts.take(MOST) {
+        let commands = shell::read(part).unwrap_or_default().commands;
+        let mut judge = Judge::new(scene, &commands);
+        for command in &commands {
+            judge.command(command, Output::Named)?;
+        }
+    }
+    Ok(Care::Ask)
+}
+
+/// The name of a program without its folder.
+fn name(head: &str) -> String {
+    let path = head.to_ascii_lowercase();
+    path.rsplit('/').next().unwrap_or_default().to_owned()
 }

@@ -1,0 +1,221 @@
+//! Git: which option takes a text depends on the action, and some options
+//! start a program.
+use super::super::refusal::Rule;
+use super::roles::Role::{
+    self, Choice, Command, File, ForEach, Joined, Name, Other, Script, Setting, Text,
+};
+use super::roles::{Options, Program, SEARCH, SEARCH_LETTERS, Taken};
+use super::shell::UNKNOWN;
+use super::{Care, Judged};
+
+/// Options in front of the action.
+const OWN: Options = &[
+    ("-C", &[Other]),
+    ("-c", &[Setting]),
+    ("--config-env", &[Setting]),
+    ("--exec-path", &[Other]),
+    ("--git-dir", &[Other]),
+    ("--namespace", &[Text]),
+    ("--work-tree", &[Other]),
+];
+const OWN_FLAGS: &str = "-p -P -h -v --paginate --no-pager --bare --version --help \
+    --no-replace-objects --literal-pathspecs --no-optional-locks";
+const MESSAGE: Options = &[
+    ("-m", &[Text]),
+    ("--message", &[Text]),
+    ("-F", &[File]),
+    ("--file", &[File]),
+];
+const COMMIT: Options = &[
+    ("-C", &[Text]),
+    ("-c", &[Text]),
+    ("--author", &[Text]),
+    ("--date", &[Text]),
+    ("--fixup", &[Text]),
+    ("--trailer", &[Text]),
+];
+const HISTORY: Options = &[
+    ("-S", &[Text]),
+    ("-G", &[Text]),
+    ("-n", &[Text]),
+    ("--grep", &[Text]),
+    ("--author", &[Text]),
+    ("--committer", &[Text]),
+    ("--since", &[Text]),
+    ("--until", &[Text]),
+    ("--format", &[Text]),
+    ("--pretty", &[Text]),
+    ("-O", &[File]),
+];
+const PAGER: Options = &[("-O", &[ForEach]), ("--open-files-in-pager", &[ForEach])];
+const OTHER_SIDE: Options = &[
+    ("--upload-pack", &[Script]),
+    ("--receive-pack", &[Script]),
+    ("--exec", &[Script]),
+    ("-u", &[Script]),
+];
+const STARTS: Options = &[
+    ("-x", &[Script]),
+    ("--exec", &[Script]),
+    ("--extcmd", &[Script]),
+    ("--command", &[Script]),
+];
+const FILTERS: Options = &[
+    ("--env-filter", &[Script]),
+    ("--tree-filter", &[Script]),
+    ("--index-filter", &[Script]),
+    ("--msg-filter", &[Script]),
+    ("--commit-filter", &[Script]),
+    ("--tag-name-filter", &[Script]),
+];
+
+/// Settings on the command line that change only the output or the author.
+/// Others can start a program or send data elsewhere.
+const HARMLESS_SETTINGS: &[&str] = &[
+    "advice.",
+    "color.",
+    "commit.gpgsign=",
+    "core.quotepath=",
+    "init.defaultbranch=",
+    "user.email=",
+    "user.name=",
+];
+
+/// One role for each word behind `git`.
+pub(super) fn roles<'a>(words: &[&'a str]) -> Vec<Taken<'a>> {
+    let mut taken = Program::before_a_command(OWN, OWN_FLAGS, false).roles(words);
+    let Some(at) = taken.iter().position(|taken| taken.role == Command) else {
+        return taken;
+    };
+    taken.truncate(at + 1);
+    taken[at].role = Text;
+    let behind = &words[at + 1..];
+    taken.extend(action(words[at], behind).roles(behind));
+    taken
+}
+
+fn action(name: &str, words: &[&str]) -> Program {
+    let has = |word: &str| words.contains(&word);
+    let new = |options, rest: Role| Program::new(options, rest);
+    match name {
+        "commit" => new(MESSAGE, Choice).more(COMMIT).letters("aeiopqsvz"),
+        "merge" | "notes" | "stash" | "tag" => new(MESSAGE, Choice).letters("aefknopqsuvz"),
+        "blame" | "diff" | "log" | "shortlog" | "show" | "whatchanged" => new(HISTORY, Choice),
+        "grep" => {
+            let search = new(SEARCH, Choice).more(PAGER);
+            search.with_pattern().letters(SEARCH_LETTERS)
+        }
+        "check-ignore" | "ls-files" | "ls-tree" | "status" => new(&[], Name),
+        "rm" if has("--cached") => new(&[], Name),
+        "archive" | "clone" | "fetch" | "ls-remote" | "pull" => {
+            new(OTHER_SIDE, Choice).letters("aflnpqtv")
+        }
+        "push" => new(OTHER_SIDE_OF_A_PUSH, Choice),
+        "difftool" | "maintenance" | "rebase" => new(STARTS, Choice).letters("dfginpqrvy"),
+        "filter-branch" => new(FILTERS, Choice),
+        "bisect" if words.first() == Some(&"run") => new(&[], Command).first(Text, &[]),
+        "submodule" if has("foreach") => new(&[], Joined).first(Text, &[]),
+        "config" => new(&[], Setting),
+        _ => new(&[], Choice),
+    }
+}
+
+// `-u` of a push names no program.
+const OTHER_SIDE_OF_A_PUSH: Options = &[("--receive-pack", &[Script]), ("--exec", &[Script])];
+
+/// What Git changes, for others or without a way back.
+pub(super) fn effects(words: &[&str]) -> Judged {
+    let own = Program::before_a_command(OWN, OWN_FLAGS, false).roles(words);
+    let at = own.iter().position(|taken| taken.role == Command);
+    let settings = own.iter().filter(|taken| taken.role == Setting);
+    let mut settings = settings.map(|taken| taken.text);
+    let mut own_words = words[..at.unwrap_or(words.len())].iter();
+    let care = match settings.any(|setting| !is_harmless(setting))
+        || own_words.any(|word| word.starts_with("--exec-path="))
+    {
+        true => Care::Ask,
+        false => Care::Usual,
+    };
+    match at {
+        Some(at) => Ok(care.max(action_effects(words[at], &words[at + 1..])?)),
+        None => Ok(care),
+    }
+}
+
+fn is_harmless(setting: &str) -> bool {
+    let setting = setting.to_ascii_lowercase();
+    setting == "core.pager=cat"
+        || HARMLESS_SETTINGS
+            .iter()
+            .any(|start| setting.starts_with(start))
+}
+
+fn action_effects(action: &str, words: &[&str]) -> Judged {
+    let has = |option: &str| words.iter().any(|word| is_short_for(word, option));
+    let letter = |letter: char| words.iter().any(|word| own_letters(word).contains(letter));
+    let shown = |word: &str| format!("git {action} {word}");
+    if has("--no-verify") || action == "commit" && letter('n') {
+        return Err(Rule::SkipsChecks.on(&shown("--no-verify")));
+    }
+    let refused = match action {
+        "push" => match words.iter().find(|word| overwrites(word)) {
+            Some(word) => Rule::ForcedPush.on(&shown(word)),
+            None => return Ok(Care::Ask),
+        },
+        "reset" => match ["--hard", "--merge", "--keep"]
+            .into_iter()
+            .find(|option| has(option))
+        {
+            Some(option) => Rule::LosesWork.on(&shown(option)),
+            None => return Ok(Care::Ask),
+        },
+        "clean" if !words.contains(&"--dry-run") && !letter('n') => Rule::LosesWork.on("git clean"),
+        "credential" => Rule::Login.on("git credential"),
+        "config" => return Ok(Care::Ask),
+        "grep" => return Ok(Care::Usual),
+        // A number instead of a path can name every version of every file.
+        "cat-file" if !words.iter().any(|word| word.contains(':')) => {
+            let shows = words.iter().any(|word| word.starts_with("--batch"));
+            return Ok(match shows || letter('p') || words.contains(&"blob") {
+                true => Care::Ask,
+                false => Care::Usual,
+            });
+        }
+        // A variable can stand for every action, and `ext::` for a program.
+        _ if has("--force")
+            || letter('f')
+            || has("--ext-diff")
+            || action.contains(UNKNOWN)
+            || words.iter().any(|word| word.contains("ext::")) =>
+        {
+            return Ok(Care::Ask);
+        }
+        _ => return Ok(Care::Usual),
+    };
+    Err(refused)
+}
+
+/// Whether Git takes this word for a long option. It accepts every beginning
+/// that stands for one option only.
+fn is_short_for(word: &str, option: &str) -> bool {
+    word == option || word.len() > 4 && option.starts_with(word)
+}
+
+fn overwrites(word: &str) -> bool {
+    word.starts_with("--force")
+        || is_short_for(word, "--force")
+        || is_short_for(word, "--mirror")
+        || word.starts_with('+')
+        || own_letters(word).contains('f')
+}
+
+/// The options in a word such as `-am`, up to one that takes the rest of the
+/// word as its value.
+fn own_letters(word: &str) -> &str {
+    let letters = word
+        .strip_prefix('-')
+        .filter(|letters| !letters.starts_with('-') && !letters.contains(' '))
+        .unwrap_or_default();
+    let end = letters.find(['m', 'F', 'C', 'c', 't', 'o', 'S', 'G']);
+    &letters[..end.unwrap_or(letters.len())]
+}

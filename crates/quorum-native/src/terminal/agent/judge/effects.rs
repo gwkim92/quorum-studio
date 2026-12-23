@@ -1,19 +1,8 @@
 //! What a program does, apart from the files that it names: steps that nobody
 //! can undo, and steps that others see.
 use super::super::refusal::Rule;
-use super::{Care, Judged};
+use super::{Care, Judged, git, roles};
 
-/// Settings on the command line of Git that change only its output or the
-/// author. Others can start a program or send data elsewhere.
-const HARMLESS_SETTINGS: &[&str] = &[
-    "advice.",
-    "color.",
-    "commit.gpgsign=",
-    "core.quotepath=",
-    "init.defaultbranch=",
-    "user.email=",
-    "user.name=",
-];
 /// What the keychain tool of macOS does without showing or changing a login.
 const KEYCHAIN_LOOKS: &[&str] = &[
     "cms",
@@ -51,117 +40,86 @@ pub(super) fn of(name: &str, args: &[&str]) -> Judged {
         {
             Rule::Publish.on(&format!("{name} publish"))
         }
+        // From here on a known program has a name that nobody knows.
+        "alias" if args.iter().any(|arg| arg.contains('=')) => return Ok(Care::Ask),
+        "cp" | "install" | "ln" | "mv" if args.iter().any(|arg| is_a_program(arg)) => {
+            return Ok(Care::Ask);
+        }
+        "open" if starts_an_app(args) => return Ok(Care::Ask),
+        // They load the settings file of a project for another program.
+        "dotenv" | "dotenv-cli" | "dotenvx" => return Ok(Care::Ask),
+        _ if has("dotenv") && has("-m") => return Ok(Care::Ask),
+        // Patterns can match hidden files from here on.
+        _ if args.iter().any(|arg| {
+            let arg = arg.to_ascii_lowercase().replace('_', "");
+            matches!(arg.as_str(), "dotglob" | "globdots")
+        }) =>
+        {
+            return Ok(Care::Ask);
+        }
         "rm" => return remove(args),
-        "git" => return git(args),
+        "find" if has("-delete") => return delete_found(args),
+        "git" => return git::effects(args),
         "gh" => return github(args),
         _ => return Ok(Care::Usual),
     };
     Err(refused)
 }
 
+/// `/usr/bin/git`
+fn is_a_program(path: &str) -> bool {
+    path.starts_with('/') && roles::is_guarded(&super::name(path))
+}
+
+/// `open` shows a file or an address, or it starts another program.
+fn starts_an_app(args: &[&str]) -> bool {
+    let programs = [
+        ".app",
+        ".command",
+        ".scpt",
+        ".sh",
+        ".terminal",
+        ".tool",
+        ".workflow",
+    ];
+    args.iter().any(|arg| {
+        let arg = arg.trim_end_matches('/');
+        matches!(arg, "-a" | "-b") || programs.iter().any(|ending| arg.ends_with(ending))
+    })
+}
+
 /// `rm -r` on the whole working folder or on anything outside of it.
 fn remove(args: &[&str]) -> Judged {
-    let recursive =
-        args.contains(&"--recursive") || args.iter().any(|arg| letters(arg).contains(['r', 'R']));
-    let outside = |arg: &&&str| {
-        let folder = arg.trim_end_matches(['/', '*']);
-        matches!(folder, "" | "." | "$PWD" | "${PWD}")
-            || ["/", "~", "$HOME", "${HOME}"]
-                .iter()
-                .any(|start| arg.starts_with(start))
-            || arg.split('/').any(|part| part == "..")
-    };
-    match args.iter().find(outside) {
+    let recursive = args.iter().any(|arg| {
+        arg.len() > 3 && "--recursive".starts_with(arg)
+            || !arg.starts_with("--") && arg.starts_with('-') && arg.contains(['r', 'R'])
+    });
+    match args.iter().find(|arg| is_outside(arg)) {
         Some(target) if recursive => Err(Rule::DeletesOutside.on(&format!("rm -r {target}"))),
         _ => Ok(Care::Usual),
     }
 }
 
-/// The letters of a word such as `-an`.
-fn letters(arg: &str) -> &str {
-    arg.strip_prefix('-')
-        .filter(|letters| !letters.starts_with('-'))
-        .unwrap_or_default()
-}
-
-fn git(args: &[&str]) -> Judged {
-    let mut care = Care::Usual;
-    let mut rest = args;
-    while let Some((option, after)) = rest.split_first().filter(|(arg, _)| arg.starts_with('-')) {
-        let setting = after.first().copied().unwrap_or_default();
-        if *option == "-c" && !is_harmless(setting)
-            || option.starts_with("--config-env")
-            || option.starts_with("--exec-path=")
-        {
-            care = Care::Ask;
+/// `find` deletes every file in its folders, unless a test chooses some.
+fn delete_found(args: &[&str]) -> Judged {
+    let tests = [
+        "-empty", "-iname", "-ipath", "-mmin", "-mtime", "-name", "-path", "-regex", "-size",
+    ];
+    let mut folders = args.iter().take_while(|arg| !arg.starts_with('-'));
+    match folders.find(|folder| is_outside(folder)) {
+        Some(folder) if !args.iter().any(|arg| tests.contains(arg)) => {
+            Err(Rule::DeletesOutside.on(&format!("find {folder} -delete")))
         }
-        let valued = matches!(
-            *option,
-            "-C" | "-c" | "--config-env" | "--git-dir" | "--namespace" | "--work-tree"
-        );
-        rest = if valued {
-            after.get(1..).unwrap_or_default()
-        } else {
-            after
-        };
+        _ => Ok(Care::Usual),
     }
-    let Some((action, args)) = rest.split_first() else {
-        return Ok(care);
-    };
-    Ok(care.max(git_action(action, args)?))
 }
 
-fn is_harmless(setting: &str) -> bool {
-    let setting = setting.to_ascii_lowercase();
-    setting == "core.pager=cat"
-        || HARMLESS_SETTINGS
-            .iter()
-            .any(|start| setting.starts_with(start))
-}
-
-fn git_action(action: &str, args: &[&str]) -> Judged {
-    let has = |word: &str| args.contains(&word);
-    let letter = |letter: char| args.iter().any(|arg| own_letters(arg).contains(letter));
-    let shown = |word: &str| format!("git {action} {word}");
-    if has("--no-verify") || action == "commit" && letter('n') {
-        return Err(Rule::SkipsChecks.on(&shown("--no-verify")));
-    }
-    let refused = match action {
-        "push" => match args.iter().find(|arg| overwrites(arg)) {
-            Some(arg) => Rule::ForcedPush.on(&shown(arg)),
-            None => return Ok(Care::Ask),
-        },
-        "reset" => match ["--hard", "--merge", "--keep"]
-            .into_iter()
-            .find(|arg| has(arg))
-        {
-            Some(arg) => Rule::LosesWork.on(&shown(arg)),
-            None => return Ok(Care::Ask),
-        },
-        "clean" if !has("--dry-run") && !letter('n') => Rule::LosesWork.on("git clean"),
-        "credential" => Rule::Login.on("git credential"),
-        "config" => return Ok(Care::Ask),
-        "grep" => return Ok(Care::Usual),
-        // A variable can stand for every action.
-        _ if has("--force") || letter('f') || action.starts_with('$') => return Ok(Care::Ask),
-        _ => return Ok(Care::Usual),
-    };
-    Err(refused)
-}
-
-fn overwrites(arg: &str) -> bool {
-    arg.starts_with("--force")
-        || arg.starts_with('+')
-        || arg == "--mirror"
-        || own_letters(arg).contains('f')
-}
-
-/// The options in a word such as `-am`, up to one that takes the rest of the
-/// word as its value.
-fn own_letters(arg: &str) -> &str {
-    let letters = letters(arg);
-    let end = letters.find(['m', 'F', 'C', 'c', 't', 'o']);
-    &letters[..end.unwrap_or(letters.len())]
+/// Whether a path is the working folder itself or lies outside of it.
+fn is_outside(path: &str) -> bool {
+    let folder = path.trim_end_matches(['/', '*']);
+    matches!(folder, "" | "." | "./.")
+        || path.starts_with(['/', '~'])
+        || path.split('/').any(|part| part == "..")
 }
 
 fn github(args: &[&str]) -> Judged {

@@ -1,5 +1,9 @@
 use super::*;
 
+mod ordinary;
+mod spellings;
+mod wrapped;
+
 fn rule(command: &str) -> Option<Rule> {
     judge(command).err().map(|refused| refused.rule)
 }
@@ -299,7 +303,7 @@ fn the_guard_of_the_users_terminal_allows_no_less() {
 
 #[test]
 fn a_reason_names_the_part_on_one_short_line() {
-    let long = format!("cat '{}\n/.ssh/x'", "a/".repeat(200));
+    let long = format!("cat {}.ssh/x", "a/".repeat(200));
     let text = refusal(&long, false).unwrap().text();
     assert!(
         text.starts_with("`a/a/") && text.contains("…`: 로그인 정보"),
@@ -320,4 +324,39 @@ fn a_server_never_takes_a_port_of_the_host() {
         assert_eq!(refusal(command, false), None, "{command}");
     }
     assert_eq!(refusal("npm run dev -- --port 3000", true), None);
+}
+
+#[test]
+fn every_text_comes_to_an_end() {
+    let words = (0..60)
+        .map(|at| format!("w{at}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let nested = |start: &str, end: &str, times: usize| {
+        format!("{}x{}", start.repeat(times), end.repeat(times))
+    };
+    let texts = [
+        // Signs that only some call a blank
+        "cat\u{a0}x".to_owned(),
+        "$'\\ud'".to_owned(),
+        "$'{\\uc'".to_owned(),
+        // Texts that grow or that contain themselves
+        format!("A=a; {}cat $A", "A=$A$A$A; ".repeat(100)),
+        format!("A=x; {}cat $A", "A+=$A; ".repeat(200)),
+        format!("for a in {words}; do for b in {words}; do sh -c \"$a $b\"; done; done"),
+        nested("echo $(", ")", 200),
+        nested("{", "}", 900),
+        nested("sh -c \"", "\"", 200),
+        "`".repeat(1900),
+        "env ".repeat(480),
+        "foo 'git x' ".repeat(150),
+        format!("cat {}", ".*".repeat(900)),
+        format!("cat {}", "{a,b}".repeat(300)),
+        format!("node -e \"{}\"", "'a'+".repeat(480)),
+    ];
+    let start = std::time::Instant::now();
+    for text in &texts {
+        let _ = judge(text);
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
