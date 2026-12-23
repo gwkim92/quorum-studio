@@ -88,6 +88,9 @@ fn clean_line(v: &Value) -> String {
         .collect()
 }
 fn secret(s: &str) -> bool {
+    if crate::source::contains_credential(s) {
+        return true;
+    }
     let lower = s.to_lowercase();
     let flat = lower.split_whitespace().collect::<String>();
     [
