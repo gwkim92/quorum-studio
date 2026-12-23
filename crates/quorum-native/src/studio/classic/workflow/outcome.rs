@@ -3,8 +3,8 @@
 //! merges and schedules read it. Only this projection tells missing proof
 //! apart from a failure.
 use super::{
-    Value, checks_possible, commit, enabled, failures, json, request_message, reviewer, rooms,
-    rows, steering, verification_status, vote,
+    Value, checks_possible, commit, enabled, failures, json, permits_tests, request_message,
+    reviewer, rooms, rows, steering, verification_status, vote,
 };
 
 const OPEN: usize = 8;
@@ -86,7 +86,11 @@ pub(crate) fn cause(code: &str) -> &'static str {
 pub(super) fn step_cause(room: &Value, n: &Value, code: &str) -> &'static str {
     if matches!(
         code,
-        "TASK_BLOCKED" | "REVIEW_BLOCKED" | "VERIFY_FAILED" | "VERIFY_INCOMPLETE"
+        "TASK_BLOCKED"
+            | "REVIEW_BLOCKED"
+            | "PERMISSION_REQUIRED"
+            | "VERIFY_FAILED"
+            | "VERIFY_INCOMPLETE"
     ) {
         if let Some(cause) = verdict(room, n).and_then(|v| v.cause) {
             return cause;
@@ -412,10 +416,13 @@ fn reviewed(room: &Value, n: &Value) -> Verdict {
     let report = report(room, n, step);
     // A report from before a provider error says nothing about later edits.
     if code != "REVIEW_BLOCKED" {
-        return Verdict {
-            open: owed(n, step),
-            ..failure("unverified", step, code)
-        };
+        let mut verdict = failure("unverified", step, code);
+        // The permission that a review can lose is the one to run tests.
+        if code == "PERMISSION_REQUIRED" && test_tool(room, n) == Some(false) {
+            verdict.cause = Some("permission_tests");
+        }
+        verdict.open = owed(n, step);
+        return verdict;
     }
     let ran = executed(step);
     // The host asked for evidence of this claim twice and did not get it.
@@ -507,10 +514,8 @@ fn missing_proof(room: &Value, n: &Value, step: &Value, missing: &[&Value], ran:
         Some("browser") => "browser_check",
         Some("source_unreadable") => "user_action",
         Some("invalid_report") => "report_incomplete",
-        _ if command && !ran => match test_tool(room, n) {
-            Some(false) => "permission_tests",
-            _ => "tests_unavailable",
-        },
+        _ if command && test_tool(room, n) == Some(false) => "permission_tests",
+        _ if command && !ran => "tests_unavailable",
         _ => "report_incomplete",
     };
     let closed = rows(&n["steps"]).iter().any(|s| s["closedByUser"] == true);
@@ -525,21 +530,14 @@ fn missing_proof(room: &Value, n: &Value, step: &Value, missing: &[&Value], ran:
     }
 }
 
-/// Whether the reviewer of this run was given the test tool. None means that
-/// no permission could have changed that, for example in a scheduled run.
+/// Whether the reviewer of this run could run any test. None means that no
+/// permission could have changed that, for example in a scheduled run.
 pub(super) fn test_tool(room: &Value, n: &Value) -> Option<bool> {
     if !checks_possible(room, n) {
         return None;
     }
-    if super::approved_checks(n) {
-        return Some(true);
-    }
     if n["write"] == true {
-        return Some(
-            ["allowTestShell", "fullAccess"]
-                .iter()
-                .any(|key| n["nativeAccess"][*key] == true),
-        );
+        return Some(permits_tests(&n["nativeAccess"]));
     }
     let project = std::path::Path::new(room["workspace"].as_str().unwrap_or_default());
     Some(

@@ -65,7 +65,7 @@ impl Attempt<'_> {
         if require_grant {
             let s = self.shared.lock().map_err(|_| "STATE")?;
             let (access, stop) =
-                classic::devtools::agent_grant(&s, self.id, self.index, self.project)?;
+                workflow::approval::review_grant(&s, self.id, self.index, self.project)?;
             if !matches!(access, classic::devtools::CommandScope::ReadOnlyVerify) || *stop.borrow()
             {
                 return Err("STALE_RUN");

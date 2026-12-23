@@ -1097,6 +1097,29 @@ pub(crate) fn allow_tests(r: &mut Value, project: &Path) -> Result<()> {
     Ok(())
 }
 
+/// While a run goes on, its room can lose permissions and nothing else can
+/// change. The next command of the run already finds them gone.
+fn withdraw(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
+    let mut draft = s.draft_room(id)?;
+    let has = |key: &str| access(&draft, &s.project, key);
+    let same = |(key, value): (&String, &Value)| match key.as_str() {
+        key if LOCAL_PERMISSIONS.contains(&key) => *value == false || *value == true && has(key),
+        "coordinator" => *value == coordinator(&draft),
+        key => *value == draft[key] || draft[key].is_null() && *value == "",
+    };
+    let less = LOCAL_PERMISSIONS
+        .iter()
+        .any(|key| has(key) && body[*key] == false);
+    if !less || !body.as_object().is_some_and(|all| all.iter().all(same)) {
+        return Err("BUSY");
+    }
+    local_settings(s, &mut draft, body)?;
+    workflow::approval::lower(&mut draft, &s.project);
+    s.commit_room(id, draft)?;
+    workflow::approval::forget(s, id);
+    view(s, id)
+}
+
 fn local_settings(s: &Studio, r: &mut Value, body: &Value) -> Result<()> {
     let can_edit = local_project(s, r);
     let mut ordinary = body.clone();
@@ -2393,7 +2416,10 @@ fn handle(s: &mut Studio, c: &Call<'_>, llm: Option<(u64, Value)>) -> Result<Val
         return create(s, c.body);
     }
     if s.active.contains_key(id) {
-        return Err("BUSY");
+        return match c.action {
+            "settings" => withdraw(s, id, c.body),
+            _ => Err("BUSY"),
+        };
     }
     let mut draft = s.draft_room(id)?;
     if c.action == "seen" {
@@ -3012,8 +3038,8 @@ mod tests {
             s.active.insert(
                 "r".to_string(),
                 crate::studio::Live {
-                    stop,
                     streams: [(0, "stream".to_string())].into(),
+                    ..crate::studio::Live::new(stop)
                 },
             );
             let projected = view(&s, "r").unwrap();
@@ -3630,6 +3656,78 @@ mod tests {
         assert_eq!(after["computerUse"], false);
         assert_eq!(after["allowTestShell"], true);
         assert_eq!(s.data["rooms"][0]["computerUse"], true);
+    }
+
+    #[test]
+    fn a_running_room_can_lose_permissions_and_change_in_no_other_way() {
+        let (tmp, projects) = fixture();
+        let entries = projects.entries().unwrap();
+        let entry = &entries[1];
+        let accounts = crate::accounts::Accounts::default();
+        let mut s = entry.app.lock().unwrap();
+        s.edits = true;
+        let access = json!({"roomId":"r","workspace":s.project,"allowTestShell":true,
+            "fullAccess":true,"computerUse":false});
+        s.data["rooms"] = json!([{"id":"r","name":"방","notes":"규칙","workspace":s.project,
+            "messages":[],"tasks":[],"history":[],"nativeClassicAccess":access,
+            "nativeRun":{"id":"run","classic":true,"write":true,"mode":"work","status":"running",
+                "nativeAccess":{"workspace":s.project,"allowTestShell":true,"fullAccess":true},
+                "steps":[{"role":"review","write":false,"agent":"codex","status":"running"}]}}]);
+        let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+        s.active.insert("r".into(), live);
+        let mut save = |change: Value| {
+            let mut body = json!({"name":"방","notes":"규칙","coordinator":"codex","ghAccount":"",
+                "fullAccess":true});
+            for (key, value) in change.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            let call = Call {
+                owner: "local",
+                method: "POST",
+                path: "/api/rooms/r/settings",
+                query: "",
+                room: "r",
+                action: "settings",
+                range: "",
+                body: &body,
+                projects: &projects,
+                entry,
+                accounts: &accounts,
+                root: tmp.path(),
+            };
+            let saved = handle(&mut s, &call, None);
+            let room = s.data["rooms"][0].clone();
+            (saved.map(|_| ()), room)
+        };
+        let (_, before) = save(json!({}));
+        for change in [
+            json!({}),
+            json!({"computerUse":true}),
+            json!({"computerUse":false}),
+            json!({"name":"다른 이름","allowTestShell":false}),
+            json!({"notes":"다른 규칙","allowTestShell":false}),
+            json!({"coordinator":"claude","allowTestShell":false}),
+            json!({"verifyCommand":"npm test","allowTestShell":false}),
+            json!({"relatedWorkspaces":["/tmp"],"allowTestShell":false}),
+            json!({"allowTestShell":"false"}),
+        ] {
+            let (saved, after) = save(change.clone());
+            assert_eq!(saved, Err("BUSY"), "{change}");
+            assert_eq!(after, before, "{change}");
+        }
+        let (saved, after) = save(json!({"allowTestShell":false}));
+        assert_eq!(saved, Ok(()));
+        let run = &after["nativeRun"];
+        assert_eq!(after["nativeClassicAccess"]["allowTestShell"], false);
+        assert_eq!(after["nativeClassicAccess"]["fullAccess"], true);
+        assert_eq!(run["nativeAccess"]["fullAccess"], true);
+        // The page sends the last value of full access together with it.
+        let (saved, after) = save(json!({"fullAccess":false}));
+        assert_eq!(saved, Ok(()));
+        assert!(after.get("nativeClassicAccess").is_none());
+        assert!(after["nativeRun"]["nativeAccess"].is_null());
+        assert_eq!(after["nativeRun"]["status"], "running");
+        assert_eq!(save(json!({"fullAccess":true})).0, Err("BUSY"));
     }
 
     #[test]

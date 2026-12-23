@@ -73,6 +73,10 @@ fn the_cause_of_missing_proof_follows_the_permission_and_the_report() {
     room["nativeRun"]["nativeAccess"] = json!({"workspace":"/project","allowTestShell":true});
     assert_eq!(cause(&room), "tests_unavailable");
     room["nativeRun"]["nativeAccess"] = Value::Null;
+    // A card allowed one check for this run. Another one is still open.
+    room["nativeRun"]["steps"][1]["reviewStats"] = json!({"executed":1});
+    assert_eq!(cause(&room), "permission_tests");
+    room["nativeRun"]["steps"][1]["reviewStats"] = Value::Null;
     // Nobody can permit tests in a scheduled run by clicking.
     room["nativeRun"]["automationId"] = json!("job");
     assert_eq!(cause(&room), "tests_unavailable");
@@ -87,6 +91,7 @@ fn the_cause_of_missing_proof_follows_the_permission_and_the_report() {
     }
     // The review itself never ran.
     for (code, expected) in [
+        ("PERMISSION_REQUIRED", "permission_tests"),
         ("QUOTA_LIMIT", "quota"),
         ("LOGIN_REQUIRED", "login"),
         ("OVERLOADED", "overloaded"),
@@ -120,6 +125,7 @@ fn defects_and_failing_checks_need_a_fix() {
     let failed = json!({"checks":[{"id":"r1","status":"failed","basis":"command",
         "evidence":"2 failed","recheckCommand":"npm test"}],"findings":[]});
     let mut room = reviewed_room(failed);
+    room["nativeRun"]["nativeAccess"] = json!({"workspace":"/project","allowTestShell":true});
     room["nativeRun"]["steps"][1]["reviewStats"] = json!({"executed":1});
     let run = outcome(&room);
     assert_eq!(run["outcome"]["state"], "needs_fix");

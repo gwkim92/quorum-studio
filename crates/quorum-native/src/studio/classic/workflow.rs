@@ -11,6 +11,7 @@ use std::path::Path;
 
 // Reuse the pure session decisions without linking the Node-API wrapper.
 mod answers;
+pub(crate) mod approval;
 mod authored;
 mod authority;
 mod automatic_turn;
@@ -2689,6 +2690,11 @@ fn current_access(room: &Value, n: &Value, project: &Path) -> Value {
     }
 }
 
+// Full access includes the right to run tests.
+fn permits_tests(grant: &Value) -> bool {
+    grant["allowTestShell"] == true || grant["fullAccess"] == true
+}
+
 /// What the run was admitted with and the room still allows. A permission
 /// that the room gained later belongs to new runs, and one that was taken
 /// away is gone at once. Neither is a reason to refuse the rest of the run.
@@ -2707,7 +2713,10 @@ fn held_access(room: &Value, n: &Value, project: &Path) -> Value {
         if saved.get(key).is_none() {
             continue;
         }
-        let allowed = saved[key] == true && live[key] == true;
+        let allowed = match key {
+            "allowTestShell" => permits_tests(saved) && permits_tests(&live),
+            _ => saved[key] == true && live[key] == true,
+        };
         any |= allowed;
         if allowed || key != "computerUse" {
             held[key] = json!(allowed);
@@ -2738,11 +2747,12 @@ fn renewed(n: &Value, st: &Value, key: &str) -> bool {
 /// that the room gained in the meantime.
 fn admit_tests(room: &Value, n: &mut Value, project: &Path) -> Result<()> {
     let mut grant = current_access(room, n, project);
-    if grant["allowTestShell"] != true {
+    if !permits_tests(&grant) {
         return Err("PERMISSION_REQUIRED");
     }
     let before = shared_access(n);
     grant["fullAccess"] = json!(before["fullAccess"] == true && grant["fullAccess"] == true);
+    grant["allowTestShell"] = json!(true);
     let browser = before["computerUse"] == true;
     if let (Some(fields), false) = (grant.as_object_mut(), browser) {
         fields.shift_remove("computerUse");
@@ -2752,25 +2762,6 @@ fn admit_tests(room: &Value, n: &mut Value, project: &Path) -> Result<()> {
         fields.shift_remove("retryScope");
     }
     Ok(())
-}
-
-/// Tests that the user approved on a card were for the result of this run,
-/// so its reviewer may run them as well. A later attempt has another ID and
-/// needs a permission that the room really keeps.
-pub(crate) fn approve_checks(room: &mut Value, keep: bool, project: &Path) -> Result<()> {
-    let mut n = room["nativeRun"].take();
-    n["approvedChecks"] = n["id"].clone();
-    let result = if keep && n["write"] == true {
-        admit_tests(room, &mut n, project)
-    } else {
-        Ok(())
-    };
-    room["nativeRun"] = n;
-    result
-}
-
-fn approved_checks(n: &Value) -> bool {
-    n["approvedChecks"].is_string() && n["approvedChecks"] == n["id"]
 }
 
 // The user clicked "enable and retry" after a specific capability request.
@@ -2921,25 +2912,26 @@ fn checks_possible(room: &Value, run: &Value) -> bool {
         && room["followup"]["status"] != "started"
 }
 
+/// A review that runs checks itself as far as the user permits them.
+fn runs_checks(room: &Value, st: &Value, project: &Path) -> bool {
+    st["role"] == "review"
+        && st["write"] == false
+        && checks_possible(room, &room["nativeRun"])
+        && project.is_absolute()
+        && room["workspace"].as_str() == project.to_str()
+}
+
+/// Whether the room permits this review to run checks. What a card allowed
+/// for one run is not part of it. See approval::command_grant.
 pub(crate) fn review_shell_access(room: &Value, st: &Value, project: &Path) -> bool {
     let run = &room["nativeRun"];
-    if st["role"] != "review"
-        || st["write"] != false
-        || !checks_possible(room, run)
-        || !project.is_absolute()
-        || room["workspace"].as_str() != project.to_str()
-    {
-        return false;
-    }
-    if approved_checks(run) {
-        return true;
-    }
-    if run["write"] == true {
-        let grant = held_access(room, run, project);
-        grant["allowTestShell"] == true || grant["fullAccess"] == true
-    } else {
-        rooms::access(room, project, "allowTestShell") || rooms::access(room, project, "fullAccess")
-    }
+    runs_checks(room, st, project)
+        && if run["write"] == true {
+            permits_tests(&held_access(room, run, project))
+        } else {
+            rooms::access(room, project, "allowTestShell")
+                || rooms::access(room, project, "fullAccess")
+        }
 }
 
 pub(crate) fn options(room: &Value, st: &Value, project: &Path, write: bool) -> agent::Options {
@@ -4599,10 +4591,10 @@ mod tests {
         s.active.insert(
             "r".into(),
             crate::studio::Live {
-                stop: tokio::sync::watch::channel(false).0,
                 streams: [(0, "opinion".into()), (1, "conclusion".into())]
                     .into_iter()
                     .collect(),
+                ..crate::studio::Live::new(tokio::sync::watch::channel(false).0)
             },
         );
         let view = rooms::view(&s, "r").unwrap();

@@ -33,12 +33,15 @@ enum Origin<'a> {
 struct Live {
     stop: watch::Sender<bool>,
     streams: std::collections::BTreeMap<usize, String>,
+    // What the user allowed on a card for the review of this turn alone.
+    checks: Vec<String>,
 }
 impl Live {
     fn new(stop: watch::Sender<bool>) -> Self {
         Self {
             stop,
             streams: Default::default(),
+            checks: Vec::new(),
         }
     }
 

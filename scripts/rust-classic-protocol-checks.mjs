@@ -99,7 +99,10 @@ async function provider(){
   const tools=args[args.indexOf('--tools')+1];
   const config=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.quorum_local;
   const done=result=>console.log(JSON.stringify({type:'result',result}));
-  if(!config)return done('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","evidence":"result.txt:1"}]}');
+  if(text.includes('requiredCheckIds')){
+    fs.writeFileSync(process.env.HOME+'/reviewer',JSON.stringify({tools:Boolean(config)}));
+    return done('{"message":"검사 결과 확인","verdict":"PASS","checks":[{"id":"execute","status":"passed","basis":"inspection","evidence":"result.txt:1","verificationId":"","recheckCommand":"","recheckCwd":""}],"findings":[]}');
+  }
   const record=value=>fs.appendFileSync(process.env.HOME+'/attempts',JSON.stringify(value)+'\n');
   record([tools,config.args[0]]);
   const p=require('node:child_process').spawn(config.command,config.args,{stdio:['pipe','pipe','ignore']});
@@ -170,6 +173,9 @@ for(const choice of ['once','remember','deny','status']){
       assert.equal(log.length,3);
       assert.ok(log[2][0].includes('Bash'));
       assert.equal(end.run.status,'done');
+      // This card names no check, so only a kept permission reaches the review.
+      const reviewer=JSON.parse(readFileSync(join(f.home,'reviewer'),'utf8'));
+      assert.deepEqual([card.checks,reviewer.tools],[[],body.remember]);
       assert.equal(end.brief.goal,'검사 목표');
       assert.ok(end.messages.some(row=>row.text===(choice==='status'?'담당자가 이 단계의 완료를 보고했습니다.':'승인된 단계 완료')));
       const memory=await classic(path+'/markdown-memory');

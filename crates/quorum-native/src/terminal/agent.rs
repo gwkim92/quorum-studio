@@ -6,7 +6,7 @@ mod test_report;
 mod verification;
 use super::*;
 use crate::studio::classic::{
-    devtools::{CommandScope, agent_grant, linked_test_roots, verification_roots},
+    devtools::{CommandScope, linked_test_roots, verification_roots},
     integrations::Gate,
     workflow,
 };
@@ -1048,7 +1048,7 @@ impl Terminal {
         };
         let grant = || {
             let s = app.lock().map_err(|_| "STATE")?;
-            agent_grant(&s, room, index, project)
+            workflow::approval::command_grant(&s, room, index, project, args)
         };
         let (scope, mut lifetime) = grant()?;
         let host = scope == CommandScope::HostRetry;
@@ -1096,7 +1096,8 @@ impl Terminal {
             let single_file = digest.is_some() || syntax::requested(effective);
             let recheck = || {
                 let s = app.lock().map_err(|_| "STATE")?;
-                let (current, live) = agent_grant(&s, room, index, project)?;
+                let (current, live) =
+                    workflow::approval::command_grant(&s, room, index, project, args)?;
                 if current != scope || !live.same_channel(&lifetime) || *lifetime.borrow() {
                     return Err("STALE_RUN");
                 }

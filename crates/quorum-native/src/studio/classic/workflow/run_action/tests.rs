@@ -251,26 +251,6 @@ async fn a_limit_counts_only_until_the_quota_may_be_back() {
     assert!(offered(&lab));
 }
 
-#[tokio::test]
-async fn tests_approved_on_a_card_are_for_the_review_of_this_attempt_only() {
-    let lab = Lab::new();
-    let may_test = |lab: &Lab| {
-        lab.look(|s| {
-            let room = &s.data["rooms"][0];
-            let steps = rows(&room["nativeRun"]["steps"]);
-            review_shell_access(room, steps.last().unwrap(), &s.project)
-        })
-    };
-    assert!(!may_test(&lab));
-    lab.edit(|room, project| approve_checks(room, false, project).unwrap());
-    assert!(may_test(&lab));
-    let room = lab.room();
-    let project = Path::new(room["workspace"].as_str().unwrap());
-    assert!(!rooms::access(&room, project, "allowTestShell"));
-    lab.act(action("retry_review")).unwrap();
-    assert!(!may_test(&lab), "the next attempt needs its own permission");
-}
-
 /// The result is in a copy of its own.
 fn isolate(room: &mut Value) {
     let run = &mut room["nativeRun"];

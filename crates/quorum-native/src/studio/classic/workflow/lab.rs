@@ -47,14 +47,48 @@ impl Lab {
         lab
     }
 
+    pub(super) fn shared(&self) -> Shared {
+        self.projects.entries().unwrap()[0].app.clone()
+    }
+
+    pub(super) fn with(&self, change: impl FnOnce(&mut Studio)) {
+        change(&mut self.shared().lock().unwrap());
+    }
+
     pub(super) fn edit(&self, change: impl FnOnce(&mut Value, &Path)) {
-        let entries = self.projects.entries().unwrap();
-        let mut s = entries[0].app.lock().unwrap();
-        let project = s.project.clone();
-        if rows(&s.data["rooms"]).is_empty() {
-            s.data["rooms"] = json!([{}]);
-        }
-        change(&mut s.data["rooms"][0], &project);
+        self.with(|s| {
+            let project = s.project.clone();
+            if rows(&s.data["rooms"]).is_empty() {
+                s.data["rooms"] = json!([{}]);
+            }
+            change(&mut s.data["rooms"][0], &project);
+        });
+    }
+
+    /// The same run while its review is going on.
+    pub(super) fn reviewing() -> Self {
+        let lab = Self::new();
+        lab.start("review");
+        lab
+    }
+
+    /// This step of the current run is at work, but no CLI is.
+    pub(super) fn start(&self, step: &str) {
+        self.edit(|room, _| {
+            let run = &mut room["nativeRun"];
+            run["status"] = json!("running");
+            run["error"] = Value::Null;
+            for st in array(&mut run["steps"]).unwrap() {
+                if st["stepId"] == step {
+                    st["status"] = json!("running");
+                    st["error"] = Value::Null;
+                }
+            }
+        });
+        self.with(|s| {
+            let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+            s.active.insert("r".into(), live);
+        });
     }
 
     /// The review found something the automatic rounds could not solve.
@@ -113,14 +147,10 @@ impl Lab {
 
     /// A note from the composer while the run is going on.
     pub(super) fn steer(&self, text: &str) -> Result<Value> {
-        let entries = self.projects.entries().unwrap();
-        let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
-        entries[0]
-            .app
-            .lock()
-            .unwrap()
-            .active
-            .insert("r".into(), live);
+        self.with(|s| {
+            let live = crate::studio::Live::new(tokio::sync::watch::channel(false).0);
+            s.active.insert("r".into(), live);
+        });
         self.send("steer", json!({"text":text}))
     }
 
@@ -161,15 +191,12 @@ impl Lab {
 
     /// The host may edit this project, or may not any more.
     pub(super) fn permit_edits(&self, on: bool) {
-        let entries = self.projects.entries().unwrap();
-        entries[0].app.lock().unwrap().edits = on;
+        self.with(|s| s.edits = on);
     }
 
     /// The room is shared with a paired device from now on.
     pub(super) fn share(&self) {
-        let entries = self.projects.entries().unwrap();
-        let mut s = entries[0].app.lock().unwrap();
-        s.set_shared(vec!["r".into()]);
+        self.with(|s| s.set_shared(vec!["r".into()]));
     }
 
     pub(super) fn may_edit(&self) -> bool {
@@ -177,9 +204,7 @@ impl Lab {
     }
 
     pub(super) fn look<T>(&self, read: impl FnOnce(&Studio) -> T) -> T {
-        let entries = self.projects.entries().unwrap();
-        let s = entries[0].app.lock().unwrap();
-        read(&s)
+        read(&self.shared().lock().unwrap())
     }
 
     pub(super) fn room(&self) -> Value {

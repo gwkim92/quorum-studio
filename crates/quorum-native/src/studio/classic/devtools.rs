@@ -110,12 +110,14 @@ pub(crate) fn step_cwd_matches(
         && cwd.to_str() == Some(expected)
 }
 
-pub(crate) fn agent_grant(
-    s: &Studio,
+/// The room and the step of a turn that is going on in this folder. It says
+/// nothing about what the step may do.
+pub(in crate::studio) fn live_step<'a>(
+    s: &'a Studio,
     id: &str,
     index: usize,
     root: &std::path::Path,
-) -> Result<(CommandScope, tokio::sync::watch::Receiver<bool>)> {
+) -> Result<(&'a Value, &'a Value, &'a crate::studio::Live)> {
     let r = room(s, id)?;
     let run = &r["nativeRun"];
     let step = &run["steps"][index];
@@ -135,6 +137,16 @@ pub(crate) fn agent_grant(
     {
         return Err("PERMISSION_REQUIRED");
     }
+    Ok((r, step, live))
+}
+
+pub(crate) fn agent_grant(
+    s: &Studio,
+    id: &str,
+    index: usize,
+    root: &std::path::Path,
+) -> Result<(CommandScope, tokio::sync::watch::Receiver<bool>)> {
+    let (r, step, live) = live_step(s, id, index, root)?;
     if step["role"] == "review"
         && step["write"] == false
         && super::workflow::review_shell_access(r, step, &s.project)

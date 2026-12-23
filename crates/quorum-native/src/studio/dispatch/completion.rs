@@ -278,6 +278,7 @@ impl Attempt<'_> {
                     return Ok(Ok(()));
                 }
                 let editors = workflow::editing::editors(s, room);
+                let report = workflow::approval::within_reach(s, id, index, self.project, report);
                 if review::advance_live(&mut room["nativeRun"], index, report, &editors)? {
                     workflow::sync(room)?;
                     return Ok(Ok(()));

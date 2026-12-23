@@ -128,7 +128,8 @@ impl Local {
         }
         let validate = || {
             let s = self.app.lock().map_err(|_| "STATE")?;
-            let (scope, live) = devtools::agent_grant(&s, room, self.index, &self.project)?;
+            let (scope, live) =
+                workflow::approval::command_grant(&s, room, self.index, &self.project, args)?;
             if scope != devtools::CommandScope::ReadOnlyVerify
                 || !s.data["rooms"].as_array().is_some_and(|rooms| {
                     rooms

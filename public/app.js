@@ -2634,6 +2634,11 @@ function renderMcpPermissions(container, taskId) {
       titleRow.append(node('strong', '', agent + '의 권한 요청'), node('span', 'mcp-capability-name', capabilityLabels[capability] || capability));
       info.append(titleRow, node('p', 'mcp-permission-why', request.why || ''));
       info.append(node('p', 'field-hint', '허용하면 같은 작업을 새 권한으로 이어서 실행합니다.'));
+      if (request.checks) {
+        info.append(node('p', 'field-hint', request.checks.length ? '‘이번 실행만 허용’을 누르면 검토에서는 아래 검사만 실행합니다.'
+          : '‘이번 실행만 허용’을 누르면 검토에서는 테스트를 실행하지 않습니다.'),
+        ...request.checks.map(command => node('code', 'mcp-tool-name mcp-command', command)));
+      }
     } else if (request.kind === 'computer') {
       titleRow.append(node('strong', '', agent + '의 앱 사용 요청'));
       info.append(titleRow, node('code', 'mcp-tool-name', request.tool));

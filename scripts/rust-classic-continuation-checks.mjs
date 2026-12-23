@@ -26,10 +26,34 @@ async function provider() {
   fs.appendFileSync(file('calls'),JSON.stringify({kind,prompt})+'\n');
   const nth = fs.readFileSync(file('calls'),'utf8').trim().split('\n')
     .filter(line => JSON.parse(line).kind === kind).length;
+  // What the local tools of the host answer, in the order of the calls.
+  async function use(calls) {
+    const {command,args} = JSON.parse(flag('--mcp-config')).mcpServers.quorum_local;
+    const relay = require('node:child_process').spawn(command,args,{stdio:['pipe','pipe','ignore']});
+    const lines = require('node:readline').createInterface({input:relay.stdout})[Symbol.asyncIterator]();
+    let id = 0;
+    const ask = async (method,params = {}) => {
+      relay.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method,params})+'\n');
+      return JSON.parse((await lines.next()).value).result;
+    };
+    await ask('initialize',{protocolVersion:'2025-06-18'});
+    const {tools} = await ask('tools/list');
+    const answers = [];
+    for (const [name,input] of calls) {
+      const offered = tools.find(tool => tool.name === name)?.inputSchema.properties.command?.enum;
+      const {isError,content:[{text}]} = await ask('tools/call',{name,arguments:input});
+      answers.push({name,command:input.command,offered,...isError ? {refused:text} : {answer:JSON.parse(text)}});
+      fs.appendFileSync(file('used'),JSON.stringify(answers.at(-1))+'\n');
+    }
+    relay.stdin.end();
+    return answers;
+  }
   while (fs.existsSync(file('hold-'+kind))) await new Promise(next => setTimeout(next,20));
   const replies = JSON.parse(fs.readFileSync(file('replies.json'),'utf8'))[kind] ?? [];
-  const {edit,prose,...reply} = replies[Math.min(nth,replies.length)-1] ?? {};
+  const {edit,prose,permission,run = [],...reply} = replies[Math.min(nth,replies.length)-1] ?? {};
   if (edit) fs.appendFileSync(edit,'edited\n');
+  // An approved request goes on in a new turn of the same step.
+  if (permission) await use([['quorum_request_permission',permission]]);
   if (kind === 'decide') {
     const decision = {action:'work',write:true,computerUse:false,message:'고치겠습니다.',questions:[],
       questionOptions:[],consultations:[],planTaskIds:[],taskId:'',preset:'',participants:[],temporaryRoles:[],
@@ -45,9 +69,22 @@ async function provider() {
   const {requiredCheckIds} = JSON.parse(prompt.split('\n').find(line => line.includes('"requiredCheckIds"')));
   const basis = reply.command ? {basis:'command',recheckCommand:reply.command,recheckCwd:'.'} :
     {basis:'inspection',recheckCommand:'',recheckCwd:''};
-  done({message:'검토했습니다.',verdict:reply.verdict ?? 'PASS',findings:reply.findings ?? [],
-    checks:requiredCheckIds.map(id => ({id,status:reply.status ?? 'passed',evidence:'cart.js:1을 확인했습니다.',
-      verificationId:'',...basis}))});
+  const check = id => ({id,status:reply.status ?? 'passed',evidence:'cart.js:1을 확인했습니다.',
+    verificationId:'',...basis});
+  if (!run.length) return done({message:'검토했습니다.',verdict:reply.verdict ?? 'PASS',
+    findings:reply.findings ?? [],checks:requiredCheckIds.map(check)});
+  // A review with commands passes with the result that the host has recorded
+  // for the first of them.
+  const answers = await use(requiredCheckIds.flatMap(checkId =>
+    run.map(command => ['quorum_run_command',{command,checkId}])));
+  const checks = requiredCheckIds.map((id,i) => {
+    const {verification} = answers[i*run.length].answer ?? {};
+    return verification?.complete
+      ? {...check(id),basis:'command',recheckCommand:'',recheckCwd:'',verificationId:verification.id}
+      : {...check(id),basis:'command',status:'not_run',recheckCommand:run[0],recheckCwd:'.'};
+  });
+  done({message:'검토했습니다.',verdict:checks.some(row => row.status !== 'passed') ? 'BLOCKED' : 'PASS',
+    findings:[],checks});
 }
 
 // The private HOME is the whole PATH of the host.
@@ -88,6 +125,11 @@ async function studio(t,replies = {},{git = false,npm} = {}) {
   };
   return {
     classic, path, workspace, calls,
+    // The calls of the local tools and what came back.
+    used: () => existsSync(file('used'))
+      ? readFileSync(file('used'),'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    // The card on which an agent asks for a permission.
+    card: () => until('a permission card',async () => (await classic(path)).run.mcpPermissions?.[0]),
     // The replies from now on, for turns of this kind that did not start yet.
     reply: (kind,...next) => {
       const all = JSON.parse(readFileSync(file('replies.json'),'utf8'));
@@ -564,4 +606,58 @@ test('a result in its own copy reaches the project without proof only when the u
   assert.ok(merged.run.outcome.notes.includes('확인하지 못한 항목을 남기고 완료로 처리했습니다.'));
   assert.equal(cart(),'export const total = 0;\nedited\n');
   assert.equal(s.calls().length,before);
+});
+
+const cartTest = 'node --test tests/cart.test.mjs';
+
+// A project with a test that passes, and a writer that asks to run it.
+async function tested(t,review) {
+  const s = await studio(t,{review,
+    write:[{edit:'notes.txt',permission:{capability:'testShell',why:'합계 테스트를 실행해야 합니다.',command:cartTest}},{}]});
+  symlinkSync(process.execPath,join(s.workspace,'..','node'));
+  mkdirSync(join(s.workspace,'tests'));
+  writeFileSync(join(s.workspace,'tests','cart.test.mjs'),
+    "import test from 'node:test';\ntest('total',() => {});\n");
+  writeFileSync(join(s.workspace,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  return s;
+}
+
+test('a test allowed for this run alone reaches its review and nothing else',async t => {
+  const other = 'node --test tests/other.test.mjs';
+  const s = await tested(t,[{run:[cartTest,other]}]);
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const card = await s.card();
+  assert.deepEqual(card.checks,[cartTest,'npm test']);
+  await s.classic(s.path+'/mcp-permission',{body:{id:card.id,allow:true}});
+  const room = await s.ended(runId);
+  assert.deepEqual(s.kinds(),['decide','write','write','review']);
+  const [,ran,refused] = s.used();
+  assert.deepEqual(ran.offered,card.checks);
+  assert.ok(ran.answer.verification.complete,JSON.stringify(ran));
+  assert.ok(refused.command === other && refused.refused,JSON.stringify(refused));
+  assert.equal(room.run.outcome.state,'done',JSON.stringify(room.run.outcome));
+  assert.equal(room.allowTestShell,false);
+});
+
+test('a test permission can be switched off while the run goes on',async t => {
+  const s = await tested(t,[{run:[cartTest]}]);
+  s.hold('review');
+  const {runId} = await s.post('message',{mode:'auto',text:'합계를 고쳐줘'});
+  const card = await s.card();
+  await s.classic(s.path+'/mcp-permission',{body:{id:card.id,allow:true,remember:true}});
+  await s.started('review');
+  const {id,name,notes,coordinator,fullAccess,allowTestShell} = await s.classic(s.path);
+  assert.equal(allowTestShell,true);
+  // The page sends the settings around the switch as they are.
+  const settings = {name,notes,coordinator,fullAccess,ghAccount:''};
+  const lowered = await s.classic(s.path+'/settings',{body:{...settings,allowTestShell:false}});
+  assert.deepEqual([lowered.allowTestShell,lowered.run.status],[false,'running']);
+  await s.classic(s.path+'/settings',{status:409,
+    body:{...settings,allowTestShell:true,nativeConfirmAccess:id,workspace:s.workspace}});
+  s.release('review');
+  const room = await s.ended(runId);
+  const refused = s.used().filter(call => call.name === 'quorum_run_command');
+  assert.ok(refused.length && refused.every(call => call.refused),JSON.stringify(refused));
+  assert.deepEqual([room.run.outcome.state,room.run.outcome.cause],['unverified','permission_tests']);
+  assert.equal(actions(room.run)[0],'allow_tests_retry');
 });

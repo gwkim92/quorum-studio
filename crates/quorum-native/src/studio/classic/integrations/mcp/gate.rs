@@ -282,15 +282,12 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
         }
         room["nativeClassicAccess"] = grant;
         if checks {
-            workflow::approve_checks(room, key == "allowTestShell", &s.project)?;
+            workflow::approval::keep(room, &s.project)?;
         }
         // Persist only the explicit room choice. A one-shot grant lives
         // exclusively in the awaiting invocation and cannot survive restart.
         s.commit(next)?;
-    } else if checks {
-        let mut next = s.data.clone();
-        workflow::approve_checks(find(&mut next, c.room)?, false, &s.project)?;
-        s.commit(next)?;
+        workflow::approval::forget(&mut s, c.room);
     }
     if remember && !capability && s.tool_access.grants.len() >= 512 {
         return Err("CUSTOM_LIMIT");
@@ -298,6 +295,9 @@ pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
     let p = s.tool_access.pending.remove(pos);
     s.changed();
     p.sender.send(allow).map_err(|_| "APPROVAL_EXPIRED")?;
+    if let Some(live) = s.active.get_mut(c.room).filter(|_| checks && !remember) {
+        workflow::approval::once(live, &p.request["checks"]);
+    }
     if remember && !capability {
         s.tool_access
             .grants
@@ -570,7 +570,12 @@ impl Gate {
         s.changed();
     }
 
-    pub(crate) async fn capability(&self, key: &str, why: &str) -> Result<bool> {
+    pub(crate) async fn capability(
+        &self,
+        key: &str,
+        why: &str,
+        check: Option<&str>,
+    ) -> Result<bool> {
         {
             let s = self.shared.lock().map_err(|_| "STATE")?;
             let r = self.current(&s)?;
@@ -593,15 +598,24 @@ impl Gate {
                 _ => return Err("PERMISSION_REQUIRED"),
             }
         }
-        self.request("Quorum", key, true, Some(why), false).await
+        let checks = match key {
+            "testShell" | "fullAccess" => {
+                workflow::approval::offer(&self.shared, &self.room, &self.cwd, check).await?
+            }
+            _ => Vec::new(),
+        };
+        self.request("Quorum", key, true, Some(why), false, checks)
+            .await
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
-        self.request(server, tool, command, None, false).await
+        self.request(server, tool, command, None, false, Vec::new())
+            .await
     }
     // This is host-formatted review text, never an executable command.
     // It always needs a new one-time decision and cannot share shell grants.
     pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
-        self.request("GitHub", summary, true, None, true).await
+        self.request("GitHub", summary, true, None, true, Vec::new())
+            .await
     }
     async fn request(
         &self,
@@ -610,6 +624,7 @@ impl Gate {
         command: bool,
         why: Option<&str>,
         github: bool,
+        checks: Vec<String>,
     ) -> Result<bool> {
         if command
             && !github
@@ -709,6 +724,9 @@ impl Gate {
                 request["capability"] = json!(tool);
                 request["rememberable"] = json!(tool != "userAction");
                 request["why"] = json!(why);
+                if matches!(tool, "testShell" | "fullAccess") {
+                    request["checks"] = json!(checks);
+                }
             } else if command {
                 request["onceReason"] = json!("local-command")
             }
