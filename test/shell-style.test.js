@@ -32,6 +32,12 @@ test('화면에 보이는 글자는 12px보다 작지 않다', () => {
 test('버튼과 입력란은 브라우저 기본 테두리와 회색 바탕을 쓰지 않는다', () => {
   assert.match(bodyOf('button, input, textarea, select'), /border: 0 solid transparent;/);
   assert.match(bodyOf('button'), /background-color: transparent;/);
+  // 파일 입력란의 단추는 문서에 없는 요소라 위 규칙이 닿지 않는다. 보조 단추와 같은 모양으로 따로 정한다.
+  const secondary = bodyOf('.secondary'), file = bodyOf('input[type="file"]::file-selector-button');
+  for (const name of ['color', 'background', 'border', 'border-radius', 'padding', 'font-size', 'font-weight', 'min-height']) {
+    const same = new RegExp('(?:^|[;\\s])' + name + ': ([^;]+);');
+    assert.equal(same.exec(file)?.[1], same.exec(secondary)[1], name);
+  }
 });
 
 test('입력란과 선택 상자는 한 모양을 나눠 쓰고, 클래스로 정한 모양이 그보다 우선한다', () => {

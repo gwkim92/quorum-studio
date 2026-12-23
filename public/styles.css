@@ -1827,6 +1827,21 @@ input[type="checkbox"][role="switch"]:disabled,
   min-height: 32px;
 }
 .secondary:hover:not(:disabled) { background: var(--surface-hover); }
+/* 파일 입력란의 단추: 브라우저가 그리는 단추라 .secondary와 같은 값을 따로 적습니다. */
+input[type="file"]::file-selector-button {
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  font-size: var(--font-sm);
+  min-height: 32px;
+  margin: 0 10px 0 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+input[type="file"]:hover:not(:disabled)::file-selector-button { background: var(--surface-hover); }
 .secondary.stop:not(:disabled) { color: var(--red); border-color: var(--red-border); background: var(--red-wash); }
 /* 실행 중에도 보내기는 제자리에 있고, 중단은 그 왼쪽에 따로 나타납니다. */
 .stop-run { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-sm); background: var(--quiet-fill); color: var(--ink); }
@@ -4785,6 +4800,7 @@ dialog > .pb-tools { flex: none; justify-content: flex-end; padding: 12px 20px; 
 @media (max-width: 620px) {
   input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"])), select, textarea { min-height: var(--touch-h-sub); }
   :root :is(input, select, textarea), .palette-input-row input[type="search"] { font-size: 16px; }
+  input[type="file"]::file-selector-button { min-height: var(--touch-h-sub); }
   dialog :is(summary, .project-pick-chip, .verify-preset-chip, .remote-sleep-toggle, .create-participant-toggle) { min-height: var(--touch-h-sub); }
   dialog li a, .connection-link, .storage-backup-item a { display: inline-flex; align-items: center; min-height: var(--touch-h-sub); }
   .studio-tab, .inspector .icon-button { min-width: var(--touch-h-sub); }

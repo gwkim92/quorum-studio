@@ -136,7 +136,7 @@ export function connectTransfer({ $, node, openModal, api, selectRoom, getRoom, 
       documentData = doc;
       await compare();
     } catch {
-      if (epoch === token) error.textContent = 'Quorum에서 내보낸 JSON v1 파일을 확인하세요.';
+      if (epoch === token) error.textContent = '읽을 수 없는 파일입니다. 프로젝트 현황의 ‘인수인계 내보내기’로 저장한 JSON 파일을 선택하세요.';
     }
   };
   refresh.onclick = source.onchange = compare;
