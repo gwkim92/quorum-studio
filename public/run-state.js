@@ -98,6 +98,10 @@ export const discardWarning = '변경 내용을 파일로 저장한 뒤 작업 �
 
 const outcomeOf = run => (run?.outcome && typeof run.outcome === 'object' ? run.outcome : null);
 
+// outcome 없이 완료로 적힌 기록에서도, 스스로 돌린 검사가 통과하지 못했으면 완료로 읽히지 않게 합니다.
+const doneState = ({ verification, quality }) => (verification?.status === 'not_run' ? 'unverified'
+  : verification?.ok === false || quality?.ok === false ? 'needs_fix' : 'done');
+
 // 한 실행의 상태입니다. 서버가 outcome을 보내면 그 값을 따르고, 예전 기록이면 status만으로 정합니다.
 export function runStateKey(run, { approval = false, plan = false } = {}) {
   if (!run) return 'idle';
@@ -109,7 +113,7 @@ export function runStateKey(run, { approval = false, plan = false } = {}) {
   if (run.copy === 'discarded') return 'reverted';
   const outcome = outcomeOf(run);
   if (outcome && Object.hasOwn(RUN_STATES, outcome.state)) return outcome.state;
-  if (status === 'done') return 'done';
+  if (status === 'done') return doneState(run);
   if (status === 'stopped') return { RESTORED: 'reverted', INTERRUPTED: 'interrupted' }[run.error] || 'stopped';
   if (status === 'blocked') return 'blocked';
   if (status === 'partial') return 'needs_fix';

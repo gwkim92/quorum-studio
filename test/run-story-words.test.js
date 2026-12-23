@@ -28,6 +28,16 @@ test('실행 기록과 상태 줄은 서버가 보낸 결과를 같은 말로 �
   assert.deepEqual(stateLine('idle'), [{ text: '', error: false }]);
 });
 
+test('서버가 완료라고 적은 기록이라도 스스로 돌린 검사가 통과하지 못했으면 완료로 읽히지 않는다', () => {
+  const word = run => runLabel({ id: 'r', status: 'done', stage: '완료', ...run });
+  assert.equal(word({ verification: { ok: true, status: 'passed' } }), RUN_STATES.done.word);
+  assert.equal(word({ verification: { ok: false, status: 'failed' } }), RUN_STATES.needs_fix.word);
+  assert.equal(word({ verification: { ok: false, status: 'not_run' } }), RUN_STATES.unverified.word);
+  assert.equal(word({ quality: { ok: false } }), RUN_STATES.needs_fix.word, '필수 결과물이 빠졌다');
+  assert.equal(word({ status: 'partial', verification: { ok: true, status: 'passed' } }), RUN_STATES.needs_fix.word, '일부만 끝났다');
+  assert.equal(word({ verification: { ok: false, status: 'failed' }, outcome: { version: 1, state: 'accepted' } }), RUN_STATES.accepted.word, '서버의 결과가 있으면 그 말을 따른다');
+});
+
 test('상태 줄은 작업이 둘 이상일 때만 끝낸 수를 붙인다', () => {
   const text = (key, statuses) => stateLine(key, statuses.map(status => ({ status }))).map(part => part.text).join(' · ');
   assert.equal(text('done', ['done']), '완료');
