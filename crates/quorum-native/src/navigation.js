@@ -200,7 +200,7 @@ export function mountNavigation({
   const palette = createSearchController({
     $, node:element, button, selectRoom, runDate, highlightParts,
     statusText:(el, text) => { el.textContent = text; },
-    getRooms:() => rooms, api:path => searchVisible(getState(), rooms, path),
+    getRooms:() => rooms, getRoom:current, api:path => searchVisible(getState(), rooms, path),
     people:{user:{name:'나'}, mail:{name:'세션 메시지'}, codex:{name:'Codex'}, claude:{name:'Claude'}, anti:{name:'Antigravity'}},
     getQuickActions:() => [
       {label:'새 세션', run:openCreate},

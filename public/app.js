@@ -4941,7 +4941,7 @@ function leaveRoom() {
   render();
 }
 
-async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = false } = {}) {
+async function selectRoom(id, { runId, atRequest = false, searchRevision, messageId, ackFailure = false } = {}) {
   const transition = ++switched;
   const fromSearch = searchRevision !== undefined;
   const current = () => transition === switched && (!fromSearch || searchUi.isCurrent(searchRevision));
@@ -4950,8 +4950,9 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
     if (!current()) return false;
     const run = runId && byId(selected.history || [], runId);
     const missingRun = '이 실행 기록을 찾을 수 없습니다.';
-    // 실행 기록 결과(runId)에서만 기록이 없을 때 멈춥니다. 방·메시지 결과는 방을 엽니다.
-    if (fromSearch && runId && !run) {
+    const message = messageId || (atRequest && selected.messages.find(item => item.runId === runId && item.author === 'user')?.id);
+    // 실행 기록 결과(runId)에서만 기록이 없을 때 멈춥니다. 세션·메시지 결과는 세션을 엽니다.
+    if (fromSearch && runId && !run && !message) {
       searchUi.setRunSearchStatus(missingRun, true);
       return false;
     }
@@ -5007,19 +5008,16 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
     }
     if (fromSearch) {
       searchUi.closeIfOpen();
-      // 좁은 화면의 검색 버튼은 '더 보기' 목록 안에 있으므로, 목록이 닫혀 있으면 '더 보기' 버튼으로 초점을 돌립니다.
-      const desktop = $('open-run-search');
-      const mobile = $('open-run-search-mobile').getClientRects().length ? $('open-run-search-mobile') : $('header-more-trigger');
-      (window.getComputedStyle(desktop).visibility === 'hidden' || narrowScreen.matches ? mobile : desktop).focus();
+      if (!touchScreen.matches) focusDraft();
     }
-    if (run) showRun(run);
-    // 검색한 메시지로 이동합니다. 접힌 참여자 의견 안이면 펼친 뒤 이동합니다.
-    else if (messageId) revealMessage($('messages'), messageId);
+    // 찾은 메시지가 접힌 의견 안이면 펼친 뒤 이동합니다.
+    if (message) revealMessage($('messages'), message);
+    else if (run) showRun(run);
     return true;
   } catch (error) {
     if (!current()) return false;
     if (fromSearch) {
-      searchUi.setRunSearchStatus(error.status === 404 ? '이 실행의 채팅방을 찾을 수 없습니다.' : '실행 기록을 열지 못했습니다. 다시 선택하세요.', true);
+      searchUi.setRunSearchStatus(error.status === 404 ? '삭제된 세션입니다. 다른 결과를 고르세요.' : '세션을 열지 못했습니다. 다시 고르세요.', true);
     } else {
       composerError = error.message;
       renderComposer();
@@ -5822,62 +5820,63 @@ const mcpUi = createMcpController({
 });
 const sessionMail = connectSessionMail({ $, node, button, onFeed: () => render(), openImage: (...args) => composerExtras.openImageModal(...args), openModal, api, authUrl, selectRoom, getRooms: () => rooms, getRoom: () => room });
 const projectBoard = connectProjectBoard({ $, node, button, openModal, api, selectRoom, getRooms: () => rooms, getRoom: () => room });
+const settingKeywords = {
+  'settings-tab-connections': 'usage accounts connections 계정 할당량 로그인',
+  'open-mcp': 'mcp server 서버 도구',
+  'open-remote': 'remote qr tailscale phone 폰 휴대폰',
+  'open-storage': 'storage backup 데이터 저장',
+  'settings-tab-display': 'theme dark light language 테마 다크 라이트 언어',
+  'settings-tab-notify': 'sound notification 알림음 소리',
+  'open-run-metrics': 'metrics stats 토큰 시간',
+};
+
+// 설정 창의 항목은 이름과 여는 방법을 그 목록에서 그대로 가져옵니다.
+const settingCommands = () => [...document.querySelectorAll('#app-settings .settings-nav-item:not([hidden])')]
+  .map(tab => ({ label: tab.firstElementChild.textContent, hint: '설정', keywords: settingKeywords[tab.id], run: () => tab.click() }));
+
+// 바로 바꾸는 명령에는 바꾼 뒤의 상태를 적습니다. changes가 있으면 검색 창이 저절로 고르지 않습니다.
+function switchCommands() {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches ? savedTheme() !== 'light' : savedTheme() === 'dark';
+  const korean = resolveLocale() === 'ko';
+  return [
+    { label: dark ? '밝은 테마로 바꾸기' : '어두운 테마로 바꾸기', keywords: 'theme dark light 다크 라이트', run: () => chooseTheme(dark ? 'light' : 'dark') },
+    { label: korean ? 'English로 바꾸기' : '한국어로 바꾸기', keywords: 'language locale 언어 영어 korean', run: () => selectLocaleChoice(korean ? 'en' : 'ko') },
+    { label: soundUi.isEnabled() ? '알림음 끄기' : '알림음 켜기', keywords: 'sound mute 소리', run: () => { soundUi.toggle(); renderNotifySwitches(); } },
+  ].map(command => ({ ...command, changes: true }));
+}
+
+function sessionCommands() {
+  if (!room || room.demo) return [];
+  const reviews = running() || sending || awaitingRun() ? [] : [
+    { label: '변경 내용 검토', hint: '/review', keywords: 'diff pr consensus 리뷰 코드', run: () => prefillCommand('review') },
+    { label: '설계 검토', hint: '/arch', keywords: 'architecture design adr 아키텍처', run: () => prefillCommand('arch') },
+    { label: '기획서 검토', hint: '/redteam', keywords: 'redteam spec 허점 실패', run: () => prefillCommand('redteam') },
+  ];
+  return [
+    { label: '세션 설정', keywords: 'settings verify rules 규칙 권한 테스트 폴더', run: () => openSettingsModal() },
+    { label: '터미널', keys: '⌘J', keywords: 'terminal shell cmd 셸 명령', run: () => terminalUi.toggle() },
+    ...reviews,
+    { label: '예약 실행', keywords: 'automation schedule cron 자동화 매일', run: () => orcaToolsUi.openWorkspaceHub('automations') },
+    { label: '지침 · 기억 파일', keywords: 'soul memory markdown 메모리', run: () => orcaToolsUi.openWorkspaceHub('memory') },
+    ...($('open-decisions').hidden ? [] : [{ label: '결정 기록', keywords: 'decisions ledger adr', run: () => quorumUi.openDecisionLedger(room) }]),
+    { label: '외부 CLI 세션 가져오기', keywords: 'adopt import claude codex', run: () => orcaToolsUi.openAdoptSessionDialog() },
+  ];
+}
+
 const searchUi = createSearchController({
-  $, node, button, statusText, api, selectRoom, modeNames, people, runLabel, runDate, highlightParts,
+  $, node, button, statusText, api, selectRoom, people, runDate, highlightParts,
   getRooms: () => rooms,
-  getQuickActions: () => {
-    const actions = [
-      { label: '세션 메시지', hint: '질문 · 작업 요청 · 결과물 전달', keywords: '협의 답장 회신 메시지 mail', run: sessionMail.open },
-      { label: '프로젝트 현황', hint: '목표 · 담당자 · 사본과 결과물 비교', keywords: '프로젝트 현황 기준 인수인계 project board', run: projectBoard.open },
-      { label: '코드 · Diff 리뷰 합의 (3-AI)', hint: '현재 Diff · PR 교차 검증', keywords: 'review diff pr consensus 리뷰', run: () => prefillCommand('review') },
-      { label: '아키텍처 설계 검증 합의', hint: '확장성 · ADR 도출', keywords: 'architecture arch design 설계 아키텍처', run: () => prefillCommand('arch') },
-      { label: '스펙 · 기획서 레드팀 검증', hint: '허점 · 실패 시나리오 공격', keywords: 'redteam spec 공격 레드팀', run: () => prefillCommand('redteam') },
-      { label: '새 세션 만들기', hint: '프로젝트 또는 일반 세션 추가', keywords: 'new room session create 프로젝트 세션 방 만들기', run: () => $('open-create')?.click() },
-      { label: studioPage ? '원격 세션' : '리모트 접속 · 폰 연결', hint: studioPage ? '접속 기기 확인 · 세션 종료' : 'QR 페어링 · 영구 연결 관리', keywords: 'remote qr tailscale phone 리모트 폰 원격', run: () => remoteUi.showRemote() },
-      { label: '공용 MCP 서버 · 3사 공통', hint: '안티·클로·코덱 통합 MCP 관리', keywords: 'mcp server stdio http 공용 도구', run: () => mcpUi.showMcp() },
-      { label: '에이전트 연결 · 사용량', hint: 'CLI 계정 · 할당량 · 지원 능력 확인', keywords: 'usage accounts connections capabilities 사용량 계정', run: () => showUsage() },
-      { label: '데이터 백업 · 런타임 진단', hint: 'SQLite WAL · 세션 풀 · 이벤트 루프', keywords: 'storage backup diagnostics sqlite 데이터 백업 진단', run: () => storageUi.showStorage() },
-      {
-        label: '완료 · 승인 대기 알림음 켜기/끄기',
-        hint: soundUi.isEnabled() ? '현재: 켬' : '현재: 끔',
-        keywords: 'sound chime audio mute 알림음 소리',
-        run: () => { soundUi.toggle(); renderNotifySwitches(); },
-      },
-      {
-        label: '화면 테마 전환 (시스템 · 라이트 · 다크)',
-        hint: `현재: ${savedTheme()}`,
-        keywords: 'theme dark light system 테마 다크 라이트',
-        run: () => {
-          const next = themeOrder[(themeOrder.indexOf(savedTheme()) + 1) % themeOrder.length];
-          try { localStorage.setItem(themeKey, next); } catch {}
-          applyTheme(next);
-        },
-      },
-      {
-        label: '화면 언어 전환 (자동 · 한국어 · English)',
-        hint: `${t('locale.' + savedLocale())} (${resolveLocale()})`,
-        keywords: 'language locale english korean 언어 영문 한국어',
-        run: () => {
-          const order = ['auto', 'ko', 'en'];
-          const next = order[(order.indexOf(savedLocale()) + 1) % order.length];
-          selectLocaleChoice(next);
-        },
-      },
-    ];
-    if (room && !room.demo) {
-      actions.unshift(
-        { label: '내장 터미널 열기/닫기 (⌘J)', hint: room.workspace || '폴더 필요', keywords: 'terminal shell cmd 터미널 명령', run: () => terminalUi.toggle() },
-        { label: '외부 CLI 세션 가져오기 (Claude · Codex)', hint: '터미널 세션을 방에 이어붙이기', keywords: 'adopt import claude codex session 세션 가져오기', run: () => orcaToolsUi.openAdoptSessionDialog() },
-        { label: 'SOUL.md · MEMORY.md 편집', hint: '에이전트 역할 · 장기 기억 문서', keywords: 'soul memory markdown 지침 메모리', run: () => orcaToolsUi.openWorkspaceHub('memory') },
-        { label: '방 스케줄 자동화 관리', hint: '매일 · 평일 · 매시간 자동 실행', keywords: 'automation schedule cron 자동화 스케줄', run: () => orcaToolsUi.openWorkspaceHub('automations') },
-        { label: '환경 진단 실행 (Doctor)', hint: 'Node · Git · gh · 3사 CLI 점검', keywords: 'doctor check diagnostics 환경 진단', run: () => { showUsage(); orcaToolsUi.runDoctor(); } },
-        { label: '의사결정 해시 원장 열기', hint: 'SHA-256 무결성 · ADR 기록', keywords: 'decisions ledger adr sha256 원장', run: () => quorumUi.openDecisionLedger(room) },
-        { label: '모델 평판 · 텔레메트리 열기', hint: 'model.id 가중치 · 초기화', keywords: 'reputation telemetry weights 평판', run: () => quorumUi.openReputationDialog() },
-        { label: '워크스페이스 설정 열기', hint: '폴더 · 규칙 · 자동 검증 · 한도 자동복구', keywords: 'settings verify rules 설정 검증', run: () => openSettingsModal() },
-      );
-    }
-    return actions;
-  },
+  getRoom: () => room,
+  getQuickActions: () => [
+    { label: '새 세션', keywords: 'new session create 만들기 시작', run: () => $('open-create').click() },
+    ...sessionCommands(),
+    { label: '프로젝트 현황', keywords: 'project board 목표 인수인계', run: projectBoard.open },
+    ...($('open-session-mail').hidden ? [] : [{ label: '세션 메시지', keywords: 'mail 답장 회신 전달', run: sessionMail.open }]),
+    ...settingCommands(),
+    ...($('open-reputation').hidden ? [] : [{ label: '모델별 결과', keywords: 'reputation 평판', run: () => quorumUi.openReputationDialog() }]),
+    { label: '연결 점검', keywords: 'doctor diagnostics 환경 진단', run: () => { showUsage(); orcaToolsUi.runDoctor(); } },
+    ...switchCommands(),
+  ],
 });
 const soundUi = createSoundController();
 const roomTitleEdit = attachInlineTitleEdit({
@@ -6961,13 +6960,13 @@ $('connection-dialog')?.addEventListener('close', () => {
 });
 applyI18n();
 
+function chooseTheme(mode) {
+  try { localStorage.setItem(themeKey, mode); } catch {}
+  applyTheme(mode);
+}
+
 for (const btn of document.querySelectorAll('#theme-switcher .theme-opt')) {
-  btn.addEventListener('click', () => {
-    const next = btn.dataset.themeChoice;
-    if (!themeOrder.includes(next)) return;
-    try { localStorage.setItem(themeKey, next); } catch {}
-    applyTheme(next);
-  });
+  btn.addEventListener('click', () => chooseTheme(btn.dataset.themeChoice));
 }
 
 function showNotificationChoice(result, revision) {

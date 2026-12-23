@@ -2797,9 +2797,9 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
 .change-file-btn:hover { background: var(--surface-hover); }
 .change-file-btn.is-active { background: var(--accent-wash); color: var(--ink); }
 
-/* Command Palette Unified Search */
+/* 검색 창(⌘K). 입력칸이 초점을 지키고, 고른 줄은 바탕색으로만 보입니다. */
 .run-search-dialog[open] { display: flex; flex-direction: column; }
-.palette-input-row { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); }
+.palette-input-row { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 18px; border-bottom: 1px solid var(--line); }
 .palette-search-icon { width: 16px; height: 16px; flex: none; color: var(--muted); }
 .palette-input-row input[type="search"] {
   -webkit-appearance: textfield;
@@ -2814,27 +2814,30 @@ dialog::backdrop { background: rgba(7, 10, 15, 0.56); }
   padding: 4px 0;
 }
 .palette-input-row input[type="search"]:focus-visible { outline: none; }
-.palette-input-row:focus-within { border-bottom-color: var(--line-strong); }
-.run-search-content { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 8px; padding: 10px 14px 12px; }
-.run-search-status { min-height: 1.4em; padding: 0 4px; word-break: keep-all; overflow-wrap: anywhere; }
-.run-search-status:empty { display: none; }
+.palette-input-row input[type="search"]::-webkit-search-cancel-button { display: none; }
+.run-search-content { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 8px; padding: 8px; }
+.run-search-status { padding: 8px 10px; word-break: keep-all; overflow-wrap: anywhere; }
 .run-search-status.error { color: var(--red); }
-.run-search-results { min-height: 0; flex: 1; overflow: auto; display: grid; align-content: start; gap: 10px; padding: 2px; scrollbar-color: var(--line-strong) transparent; }
+.run-search-results { min-height: 0; flex: 1; overflow: auto; display: grid; align-content: start; gap: 8px; scroll-padding: 28px; }
 .run-search-results:empty { display: none; }
-.search-group { display: grid; gap: 3px; }
-.search-group-title { font-size: var(--text-min); font-weight: 600; letter-spacing: .02em; color: var(--muted); padding: 2px 8px; }
-.search-group-list { display: grid; gap: 2px; }
-.run-search-result { display: grid; gap: 3px; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink); text-align: left; }
-button.run-search-result:hover { background: var(--surface-2); border-color: var(--line); }
-button.run-search-result.is-focused { background: var(--surface-hover); border-color: var(--line-strong); box-shadow: inset 2px 0 0 var(--accent); }
-.run-search-result-title { display: block; min-width: 0; font-size: var(--font-sm); font-weight: 600; line-height: 1.42; color: var(--ink); word-break: keep-all; overflow-wrap: anywhere; }
-.run-search-result-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; min-width: 0; font-size: var(--font-sm); font-weight: 400; line-height: 1.5; color: var(--body); word-break: keep-all; overflow-wrap: anywhere; }
-.search-hit { border-radius: var(--radius-sm); padding: 0 1px; background: var(--amber-wash); box-shadow: 0 0 0 1px var(--amber-border); color: var(--ink); }
-.run-search-result-meta { display: block; min-width: 0; font-size: var(--text-min); line-height: 1.45; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.run-search-result-paths { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-min); }
-.run-search-result-paths > code { padding: 1px 6px; border-radius: var(--radius-sm); background: var(--surface-code); border: 1px solid var(--line); color: var(--body); }
-.palette-footer { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.palette-group-title { padding: 4px 10px; font-size: var(--text-min); font-weight: 600; line-height: 16px; color: var(--muted); }
+.palette-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--font-sm); line-height: 20px; text-align: left; }
+.palette-row.is-action, .palette-row.is-text { padding-left: 34px; grid-template-columns: minmax(0, 1fr) auto; }
+.palette-row.is-text { grid-template-columns: minmax(0, 1fr); padding-block: 6px; }
+.palette-row:hover { background: var(--surface-2); }
+.palette-row[aria-selected="true"] { background: var(--surface-hover); }
+.palette-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.palette-side { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-min); font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.palette-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; font-weight: 400; overflow-wrap: anywhere; }
+.palette-path { font-family: var(--mono); }
+.palette-keys { font: inherit; font-size: var(--text-min); color: var(--muted); }
+.search-hit { background: none; color: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+.palette-footer { flex: none; padding: 8px 18px; border-top: 1px solid var(--line); }
 .search-kbd-hint { font-size: var(--text-min); }
+@media (pointer: coarse), (max-width: 620px) {
+  .palette-footer { display: none; }
+  .palette-row { min-height: var(--touch-h-sub); }
+}
 
 .storage-alerts { display: grid; gap: 7px; }
 .storage-alert { padding: 9px 11px; border: 1px solid var(--amber-border); border-radius: var(--radius-md); background: var(--amber-wash); color: var(--amber); font-size: var(--font-sm); line-height: 1.5; }

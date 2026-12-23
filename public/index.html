@@ -43,7 +43,7 @@
 
       <div class="sidebar-actions">
         <button type="button" id="open-create" class="new-room"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg><span data-i18n="sidebar.newSession">새 세션</span></button>
-        <button type="button" id="open-run-search" class="sidebar-search" title="통합 검색 · 이동 (⌘K)" data-i18n-aria="sidebar.searchAria" aria-label="통합 검색 · 이동">
+        <button type="button" id="open-run-search" class="sidebar-search" title="검색 (⌘K)" data-i18n-aria="sidebar.search" aria-label="검색" aria-haspopup="dialog">
           <svg class="search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
           <span data-i18n="sidebar.search">검색</span>
         </button>
@@ -1383,16 +1383,15 @@
   </dialog>
 
   <dialog id="run-search-dialog" class="work-dialog run-search-dialog" aria-labelledby="run-search-title">
-    <h2 id="run-search-title" class="sr-only">커맨드 팔레트 · 통합 검색</h2>
+    <h2 id="run-search-title" class="sr-only">검색</h2>
     <div class="palette-input-row">
       <svg class="search-icon palette-search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
-      <label for="run-search-query" class="sr-only">통합 검색어</label>
-      <input type="search" id="run-search-query" maxlength="120" autocomplete="off" spellcheck="false" placeholder="방 이름, 실행 요청, 변경 파일 경로, 메시지 본문 검색…" autofocus>
+      <input type="search" id="run-search-query" role="combobox" aria-labelledby="run-search-title" aria-controls="run-search-results" aria-autocomplete="list" aria-expanded="false" maxlength="120" autocomplete="off" spellcheck="false" placeholder="세션, 대화, 변경한 파일, 명령 찾기" autofocus>
       <button type="button" class="icon-button palette-close" data-close="run-search-dialog" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
     <div class="dialog-content run-search-content">
       <p id="run-search-status" class="field-hint run-search-status" role="status"></p>
-      <div id="run-search-results" class="run-search-results" aria-label="통합 검색 결과"></div>
+      <div id="run-search-results" class="run-search-results" role="listbox" aria-label="검색 결과"></div>
     </div>
     <div class="palette-footer">
       <span class="field-hint search-kbd-hint">↑↓ 이동 · Enter 열기 · Esc 닫기</span>
