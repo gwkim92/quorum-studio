@@ -2877,10 +2877,17 @@ function requestDetails(request) {
   ];
 }
 
+// ‘이번 실행만 허용’을 누르면 검토가 실행할 수 있는 검사입니다. 허용하는 것을 모두 보이려고 명령마다 한 줄씩 둡니다.
+function requestChecks({ checks }, line) {
+  if (!Array.isArray(checks)) return [];
+  const once = '‘이번 실행만 허용’을 누르면 검토에서는 ';
+  return [line(once + (checks.length ? '아래 검사만 실행합니다.' : '테스트를 실행하지 않습니다.')), ...checks.map(command => node('code', 'mcp-tool-name mcp-command', command))];
+}
+
 function requestScope(request, line) {
   if (request.capability) {
     const why = line(request.why || '', 'mcp-permission-why');
-    return request.capability === 'userAction' ? [why, line('마친 뒤 ‘완료하고 계속’을 누르면 이어서 진행합니다.')] : [why];
+    return [why, ...(request.capability === 'userAction' ? [line('마친 뒤 ‘완료하고 계속’을 누르면 이어서 진행합니다.')] : requestChecks(request, line))];
   }
   if (request.kind === 'computer') return [node('code', 'mcp-tool-name', request.tool)];
   if (!commandKinds[request.kind]) return [node('code', 'mcp-tool-name', request.server + ' / ' + request.tool)];
@@ -2963,7 +2970,7 @@ function renderMcpPermissions(container, taskId) {
   const area = $(container);
   const requests = running() ? (room.run.mcpPermissions || []).filter(request => !taskId || request.taskId === taskId) : [];
   area.hidden = requests.length === 0;
-  const signature = requests.map(request => `${request.id}:${approvalTraceHistory(request, taskById(request.taskId)).length}`).join();
+  const signature = JSON.stringify(requests.map(request => [request.id, request.checks, approvalTraceHistory(request, taskById(request.taskId)).length]));
   if (area.dataset.signature === signature) return;
   area.dataset.signature = signature;
   area.replaceChildren(...requests.map(request => requestCard(request, !taskId && requests.length > 1)));

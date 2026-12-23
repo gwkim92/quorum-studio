@@ -872,6 +872,22 @@ test('승인 요청 카드는 누가 무엇을 요청했는지 말하고, 고른
   await again.buttons[1].click();
   assert.deepEqual(plain(calls.at(-1)[1]), { id: context.room.run.mcpPermissions[0].id, allow: true, remember: true });
 
+  // ‘이번 실행만 허용’이 허용하는 것: 검토는 카드에 적힌 검사만 실행한다. 적지 않으면 무엇을 허용했는지 알 수 없다.
+  const checks = ['npm test', 'node --test test/' + 'cart-'.repeat(60) + '.test.js'];
+  const scoped = show({ kind: 'capability', capability: 'testShell', why: '테스트를 돌려야 합니다.', checks });
+  assert.match(scoped.text, /‘이번 실행만 허용’을 누르면 검토에서는 아래 검사만 실행합니다\./u);
+  assert.deepEqual(scoped.card.querySelectorAll('code').map(item => item.textContent), checks, '검사 명령은 하나도 빼거나 자르지 않는다');
+  const none = show({ kind: 'capability', capability: 'fullAccess', why: '설정을 읽어야 합니다.', checks: [] });
+  assert.match(none.text, /‘이번 실행만 허용’을 누르면 검토에서는 테스트를 실행하지 않습니다\./u);
+  for (const quiet of [tests, show({ kind: 'capability', capability: 'computerUse', why: '화면을 봐야 합니다.' })]) assert.doesNotMatch(quiet.text, /검토에서는/u, '알려 주지 않는 호스트와 권한에는 적지 않는다');
+  const { card: before } = scoped;
+  context.room.run.mcpPermissions = [{ id: 'same', agent: 'claude', kind: 'capability', capability: 'testShell', why: '', checks: ['npm test'] }];
+  context.renderMcpPermissions('room-mcp-permissions');
+  context.room.run.mcpPermissions = [{ ...context.room.run.mcpPermissions[0], checks: ['npm run lint'] }];
+  context.renderMcpPermissions('room-mcp-permissions');
+  assert.deepEqual(area.querySelectorAll('code').map(item => item.textContent), ['npm run lint'], '같은 요청의 검사가 바뀌면 카드도 바뀐다');
+  assert.notEqual(area.querySelector('.mcp-permission'), before);
+
   assert.equal(show({ kind: 'capability', capability: 'fullAccess', why: '' }).title, '클로가 전체 권한을 요청했습니다');
   const own = show({ kind: 'capability', capability: 'userAction', why: '기기에서 로그인하세요.' });
   assert.equal(own.title, '직접 하실 일이 있습니다');
