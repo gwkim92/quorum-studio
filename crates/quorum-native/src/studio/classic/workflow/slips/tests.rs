@@ -456,7 +456,7 @@ fn a_team_that_cannot_plan_does_the_request_in_one_step() {
     let plan = plain_plan(&run, "계획은 이렇습니다.", &agents).unwrap();
     let mut decision = coordinator::decide(&plan, &agents, true).unwrap();
     assert!(!decision.fallback);
-    assert_eq!(decision.summary, "요청 전체를 한 단계로 진행합니다.");
+    assert_eq!(decision.summary, "요청 전체를 한 번에 진행합니다.");
     assert!(requirements::admit_plan(&mut run, 0, &plan, &mut decision.steps).unwrap());
     let work = decision.steps[0]["instruction"].as_str().unwrap();
     assert!(work.contains("푸시는 하지 마."));
@@ -487,7 +487,7 @@ async fn the_result_says_that_there_was_no_plan() {
     lab.edit(|room, _| room["nativeRun"]["plainStep"] = json!(true));
     let notes = || lab.view()["run"]["outcome"]["notes"].take();
     assert!(rows(&notes()).contains(&json!(
-        "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다."
+        "작업을 나누지 못해 요청 전체를 한 번에 진행했습니다."
     )));
     lab.edit(|room, _| {
         let run = &mut room["nativeRun"];

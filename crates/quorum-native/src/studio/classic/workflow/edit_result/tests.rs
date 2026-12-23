@@ -122,7 +122,7 @@ fn closing_the_stopped_step_leaves_only_the_review() {
     assert_eq!(outcome["state"], "unverified");
     assert_eq!(
         outcome["detail"],
-        "직접 완료로 닫은 단계가 있어 아직 검토하지 않았습니다."
+        "직접 완료로 닫은 작업이 있어 아직 검토하지 않았습니다."
     );
     assert_eq!(lab.actions()[..2], ["retry_review", "accept"]);
 }

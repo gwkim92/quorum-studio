@@ -71,7 +71,7 @@ fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
     }
     Some(match body["action"].as_str()? {
         "resume" => (
-            "멈춘 작업을 남은 단계부터 이어서 실행합니다. 프로젝트가 변경될 수 있습니다.",
+            "멈춘 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
             RUN,
         ),
         "retry_review" => (
@@ -83,7 +83,7 @@ fn run_action(body: &Value) -> Option<(&'static str, &'static [&'static str])> {
             RUN,
         ),
         "switch_agent" => (
-            "다른 에이전트가 남은 단계를 이어서 실행합니다. 프로젝트가 변경될 수 있습니다.",
+            "다른 에이전트가 남은 작업을 이어서 진행합니다. 프로젝트가 변경될 수 있습니다.",
             &["runId", "action", "agent"],
         ),
         "accept" => (
@@ -483,7 +483,7 @@ mod tests {
     fn a_device_can_only_ask_for_the_listed_run_actions_by_their_exact_names() {
         let act = |action: Value| post("run-action", json!({"runId":"run","action":action}));
         for (action, effect) in [
-            ("resume", "이어서 실행"),
+            ("resume", "이어서 진행"),
             ("retry_review", "고치지 않고 다시 검토"),
             ("fix_findings", "고치고"),
             ("switch_agent", "다른 에이전트"),

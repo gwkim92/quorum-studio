@@ -2344,7 +2344,7 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         "STOPPED" => ("stopped", "요청을 중단했습니다."),
         "INTERRUPTED" => (
             "stopped",
-            "앱이 다시 시작되면서 작업이 끊겼습니다. 멈춘 단계부터 이어서 진행할 수 있습니다.",
+            "앱이 다시 시작되면서 작업이 끊겼습니다. 멈춘 작업부터 이어서 진행할 수 있습니다.",
         ),
         "SAVE_FAILED" => (
             "unknown",
@@ -2379,7 +2379,7 @@ pub(crate) fn failure_details(error: &str) -> (&'static str, &'static str) {
         ),
         "PROJECT_PREREQUISITES" => (
             "project",
-            "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 누락된 항목을 확인한 뒤 재개하세요.",
+            "프로젝트에 필요한 항목이 없습니다. 사전 검사에서 빠진 항목을 확인한 뒤 이어서 진행하세요.",
         ),
         "PROJECT_ACCESS" => (
             "permission",

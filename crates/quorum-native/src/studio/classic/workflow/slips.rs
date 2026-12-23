@@ -417,7 +417,7 @@ fn plain(n: &Value, d: &Value, pool: &[String]) -> Option<Value> {
         "scope":"workspace","dependsOn":[],"computerUse":false}]);
     plain["requirements"] = json!([]);
     if bounded(&plain["message"], 1).is_empty() {
-        plain["message"] = json!("요청 전체를 한 단계로 진행합니다.");
+        plain["message"] = json!("요청 전체를 한 번에 진행합니다.");
     }
     Some(plain)
 }

@@ -571,7 +571,7 @@ fn missing_proof(room: &Value, n: &Value, step: &Value, missing: &[&Value], ran:
             line(failures::details("REVIEW_BLOCKED", step).1, DETAIL)
         } else {
             (closed && step["status"] == "waiting")
-                .then(|| "직접 완료로 닫은 단계가 있어 아직 검토하지 않았습니다.".into())
+                .then(|| "직접 완료로 닫은 작업이 있어 아직 검토하지 않았습니다.".into())
         },
         ..Verdict::new("unverified", Some(cause))
     }
@@ -866,7 +866,7 @@ pub(super) fn attach(room: &Value, n: &Value, out: &mut Value) {
     }
     if n["plainStep"] == true {
         let note = if n["write"] == true {
-            "작업 계획을 세우지 못해 요청 전체를 한 단계로 진행했습니다."
+            "작업을 나누지 못해 요청 전체를 한 번에 진행했습니다."
         } else {
             "진행 방법을 정하지 못해 파일을 바꾸지 않고 답변만 했습니다."
         };
