@@ -1,5 +1,6 @@
 //! Read-only review hints. Never execute project code, replace a configured
 //! verification command or generate evidence from a recommendation.
+use super::super::changes::Edits;
 use super::*;
 use crate::studio::classic::{devtools, project_read};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +34,13 @@ impl Changes {
             self.incomplete |= change["kind"] == "delete";
         }
         self.incomplete |= active != selected;
+    }
+
+    /// Git says nothing about files of a repository inside of the project. The
+    /// record of the run does.
+    fn leave_out(&self, run: &Value) -> bool {
+        let recorded = Edits::of(run).files;
+        recorded.keys().any(|path| !self.edits.contains_key(path))
     }
 
     pub(super) fn include(&mut self, name: &str, before: &str, after: &str) {
@@ -82,7 +90,8 @@ pub(super) async fn isolated(
             return Err(INCOMPLETE);
         }
         let stamp = crate::undo::verification_stamp(root).await?;
-        let changes = isolated_changes(root, tree["base"].as_str().ok_or(INCOMPLETE)?).await?;
+        let mut changes = isolated_changes(root, tree["base"].as_str().ok_or(INCOMPLETE)?).await?;
+        changes.incomplete |= changes.leave_out(run);
         let plan = recommend(root, changes, true).await;
         if crate::undo::verification_stamp(root).await? != stamp {
             return Err(INCOMPLETE);
@@ -95,7 +104,8 @@ pub(super) async fn isolated(
 
 async fn isolated_changes(root: &Path, base: &str) -> Result<Changes> {
     async fn list(root: &Path, args: &[&str]) -> Result<String> {
-        let args = [devtools::VERIFY_GIT_OPTIONS, args].concat();
+        let args = crate::undo::up_to_inner(args);
+        let args = [devtools::VERIFY_GIT_OPTIONS, &args].concat();
         let (raw, truncated) = crate::tools::git_bytes(root, &args, 256 * 1024).await?;
         if truncated {
             return Err(LIMIT);

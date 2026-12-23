@@ -327,7 +327,8 @@ pub(super) async fn git_check(root: &Path, command: &str) -> Result<Check> {
     match parts[1] {
         "status" => argv.push("--ignore-submodules=all"),
         "diff" | "log" | "show" => {
-            argv.extend(["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]);
+            argv.extend(["--no-ext-diff", "--no-textconv"]);
+            argv.extend(["--ignore-submodules=all", "--submodule=short"]);
         }
         _ => {}
     }
@@ -785,6 +786,34 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_question_of_an_agent_starts_no_program_of_an_inner_repository() {
+    let project = crate::undo::inner::Inner::new();
+    project.edit(200);
+    project.save();
+    for form in ["short", "log", "diff"] {
+        project.git(&["config", "diff.submodule", form]);
+        project.edit(300);
+        for command in [
+            "git status --short",
+            "git diff",
+            "git diff HEAD~1 HEAD",
+            "git show HEAD",
+            "git log --stat -n 2",
+        ] {
+            let Check::Command(argv) = git_check(&project.root, command).await.unwrap() else {
+                panic!("{command}");
+            };
+            let args: Vec<_> = argv[1..].iter().map(String::as_str).collect();
+            crate::tools::git_bytes(&project.root, &args, 8192)
+                .await
+                .unwrap();
+            assert_eq!(project.started(), [""; 0], "{form}: {command}");
+        }
     }
 }
 

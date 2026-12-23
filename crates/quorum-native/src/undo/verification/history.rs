@@ -42,7 +42,6 @@ impl History {
                 "-z",
                 "--untracked-files=all",
                 "--no-renames",
-                "--ignore-submodules=dirty",
                 "--",
                 ".",
             ])
@@ -67,7 +66,7 @@ impl History {
 
     /// The changed parts of one file, or nothing if it is the same. The text is
     /// empty when there are no lines to show. Without a second tree the file
-    /// counts as it is now.
+    /// counts as it is now. Fails for a file that this repository does not have.
     pub(crate) async fn hunks(
         &self,
         from: &str,
@@ -90,7 +89,10 @@ impl History {
         let (out, _) = git_out(&self.dir, &self.options, &args, HUNKS).await?;
         let text = String::from_utf8_lossy(&out);
         if text.is_empty() {
-            return Ok(None);
+            // Git is just as silent about a file that it does not have, such as
+            // one of a repository inside of the project.
+            let known = format!("{from}:{path}");
+            return self.ask(&["cat-file", "-e", &known]).await.map(|_| None);
         }
         let start = text.find("\n@@").map_or(text.len(), |at| at + 1);
         Ok(Some(text[start..].to_owned()))
@@ -165,6 +167,31 @@ mod tests {
             current_text(&root, "own notes.md").await.as_deref(),
             Some("mine")
         );
+    }
+
+    #[tokio::test]
+    async fn an_inner_repository_starts_no_program() {
+        let project = super::super::inner::Inner::new();
+        let history = History::open(&project.root).await.unwrap();
+        let commit = async || history.unsaved().await.unwrap().head.unwrap();
+        let first = commit().await;
+        project.edit(200);
+        project.save();
+        let second = commit().await;
+        for (number, form) in ["short", "log", "diff"].into_iter().enumerate() {
+            project.git(&["config", "diff.submodule", form]);
+            project.edit(300 + number as u16);
+            assert!(history.unsaved().await.unwrap().files.is_empty());
+            let names = history.between(&first, &second).await.unwrap();
+            assert_eq!(names, BTreeSet::from(["sub".to_owned()]));
+            let moved = history.hunks(&first, Some(&second), "sub").await.unwrap();
+            assert!(moved.unwrap().contains("\n+Subproject commit "), "{form}");
+            // Edits inside of it have to be read there.
+            for path in ["sub", "sub/part.txt"] {
+                assert!(history.hunks(&second, None, path).await.is_err());
+            }
+            assert_eq!(project.started(), [""; 0], "{form}");
+        }
     }
 
     #[tokio::test]

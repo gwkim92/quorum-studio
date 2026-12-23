@@ -48,6 +48,17 @@ fn lists(text: &str) -> (Value, Value) {
 }
 
 #[tokio::test]
+async fn a_file_of_an_inner_repository_is_named() {
+    let project = crate::undo::inner::Inner::new();
+    let head = git(&project.root, &["rev-parse", "HEAD"]).await;
+    project.edit(200);
+    let run = run(&head, json!([{"path":"sub/part.txt","status":"M"}]));
+    let text = handout(&run, &project.root, &Versions::new()).await;
+    let (own, _) = lists(&text);
+    assert_eq!(own, json!([{"path":"sub/part.txt","status":"M"}]));
+}
+
+#[tokio::test]
 async fn the_changes_of_a_run_and_earlier_ones_are_two_lists() {
     let (_tmp, root, head) = shop().await;
     // The user had edited two files. The run then changed one of them, another

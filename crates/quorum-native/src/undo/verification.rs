@@ -8,6 +8,8 @@ use crate::{
 };
 use std::path::PathBuf;
 mod history;
+#[cfg(test)]
+pub(crate) mod inner;
 pub(crate) use history::{History, Unsaved, current_text};
 
 // Changed files of a repository, or all entries of a folder without Git.
@@ -330,8 +332,20 @@ async fn git_out(
 ) -> Result<(Vec<u8>, bool)> {
     let mut all = [devtools::VERIFY_GIT_OPTIONS, STRICT].concat();
     all.extend(options.iter().map(String::as_str));
-    all.extend(args);
+    all.extend(up_to_inner(args));
     git_bytes(dir, &all, limit).await
+}
+
+/// Git looks into a repository inside of the project with the settings of that
+/// one, and these can name programs. So a comparison ends at its commit.
+pub(crate) fn up_to_inner<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let options: &[&str] = match args.first() {
+        Some(&"diff") => &["--ignore-submodules=dirty", "--submodule=short"],
+        Some(&"status") => &["--ignore-submodules=dirty"],
+        _ => &[],
+    };
+    let (action, rest) = args.split_at(args.len().min(1));
+    [action, options, rest].concat()
 }
 
 async fn git_text(dir: &Path, options: &[String], args: &[&str]) -> Result<String> {
@@ -858,6 +872,19 @@ mod tests {
         // Committing there keeps every file as it was.
         save(&root.join("vendor"));
         assert_eq!(state(&root).await.revision(), edited.revision());
+    }
+
+    #[tokio::test]
+    async fn edits_show_without_the_programs_of_an_inner_repository() {
+        let project = inner::Inner::new();
+        let before = state(&project.root).await;
+        project.edit(200);
+        let edited = state(&project.root).await;
+        assert_eq!(
+            edited.changed_since(&before),
+            ["sub/deep/part.txt", "sub/part.txt"]
+        );
+        assert_eq!(project.started(), [""; 0]);
     }
 
     #[tokio::test]
