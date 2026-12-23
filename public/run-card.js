@@ -89,7 +89,7 @@ export const permissionAction = name => (name === 'testShell' ? RUN_ACTIONS.allo
 const fileLabels = { A: '새 파일', D: '삭제', R: '이름 바꿈', M: '변경' };
 const titles = { reverted: '이 실행이 바꾼 파일을 되돌렸습니다' };
 // 상태 말만으로 충분하거나 질문·계획·승인처럼 따로 그리는 상태입니다.
-const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', 'reply', 'plan', 'answered']);
+const cardless = new Set(['idle', 'running', 'stopping', 'queued', 'approval', 'reply', 'plan']);
 
 function filesView(files, state) {
   if (!files?.count) return null;
@@ -134,7 +134,9 @@ function actionList(actions, agents) {
 function undoNotes(run, state, files, current) {
   if (state === 'reverted') return [];
   if (run.undo?.undone) return [`파일 ${run.undo.undone}개를 되돌렸습니다.`];
-  return current && run.outcome && files && !run.undo && !run.checkpoint ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
+  // 따로 둔 작업 사본의 변경은 프로젝트를 아직 바꾸지 않았습니다.
+  const unsaved = current && run.outcome && files && !run.undo && !run.checkpoint && !run.worktree && state !== 'merge_pending';
+  return unsaved ? ['바꾸기 전 내용이 저장되지 않아 이 화면에서 되돌릴 수 없습니다.'] : [];
 }
 
 // run: 끝난 실행, current: 지금 이어갈 수 있는 실행인지, actions: 결과가 없는 실행에 화면이 고른 동작, committable: 커밋하지 않은 파일이 남았는지,
@@ -145,10 +147,10 @@ export function runCard(run, { current = false, actions, committable = true, age
   const outcome = run.outcome || legacyOutcome(run, reported);
   const files = filesView(outcome.files, state);
   const facts = Boolean(files || outcome.commits?.length || run.undo?.undone);
-  if (state === 'done' && !facts) return null;
+  const list = actionList(offered(run, { current, actions, committable }), agents);
+  if (state === 'done' && !facts || state === 'answered' && !(current && list.length)) return null;
   const cause = outcome.cause === 'stopped_user' ? null : causeInfo(outcome);
   const open = (outcome.open || []).map(({ label, evidence, command }) => ({ label, evidence, command })).filter(item => item.label);
-  const list = actionList(offered(run, { current, actions, committable }), agents);
   const title = titles[state] || cause?.title || '';
   const primary = list.some(action => action.primary);
   return {

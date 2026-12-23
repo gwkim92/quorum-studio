@@ -1,6 +1,6 @@
 // 화면 배치에서 쓰는 순수 규칙입니다. DOM 없이 쓰며 브라우저(app.js)와 테스트가 함께 씁니다.
 import { isBlockedFailure } from './ui-format.js';
-import { runStageText, runStateKey, stageText, stateInfo } from './run-state.js';
+import { runStageText, runStateKey, stateInfo } from './run-state.js';
 
 // 입력란이 늘어날 수 있는 최대 줄 수입니다. 넘으면 입력란 안에서 스크롤합니다.
 export const draftMaxRows = 8;

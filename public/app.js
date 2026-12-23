@@ -1114,7 +1114,8 @@ const runPaths = run => (run.outcome?.files?.list || run.changes?.files || []).m
 function hasUncommitted(run) {
   if (!gitInfo?.isGit) return !gitInfo;
   const dirty = new Set((gitInfo.files || []).map(file => file.path));
-  return dirty.size < gitInfo.changedCount || runPaths(run).some(path => dirty.has(path));
+  const paths = runPaths(run);
+  return dirty.size < gitInfo.changedCount || (paths.length ? paths.some(path => dirty.has(path)) : dirty.size > 0);
 }
 
 function runCardOptions(run) {
@@ -1261,7 +1262,7 @@ async function agentPaths(run) {
   return runPaths(run).filter(path => !mine.has(path));
 }
 
-// 실행이 바꾼 파일을 미리 골라 커밋합니다. 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
+// 실행이 바꾼 파일을 미리 골라 커밋합니다. 바꾼 파일이 없는 실행(커밋만 요청한 답변)이나 실행 없이 부르면 커밋하지 않은 변경을 모두 고릅니다.
 async function openCommit(run) {
   const roomId = room.id;
   const found = await api(route(roomId) + '/git-workflow');
@@ -1269,7 +1270,7 @@ async function openCommit(run) {
     await fetchGitInfo(roomId);
     throw Error('커밋할 변경이 없습니다.');
   }
-  const about = run ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
+  const about = run && runPaths(run).length ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
   pickFiles({ ...commitChoices(found, about), async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
     takeRoom(reply.room);

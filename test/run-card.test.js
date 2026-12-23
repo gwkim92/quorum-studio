@@ -107,6 +107,17 @@ test('바꾸기 전 내용이 저장되지 않았으면 되돌릴 수 없다고 
   const made = outcome({ files, actions: [{ id: 'view_changes' }] });
   assert.ok(runCard(run({ outcome: made }), { current: true }).notes.some(text => /되돌릴 수 없습니다/u.test(text)));
   assert.deepEqual(runCard(run({ outcome: made, checkpoint: { id: 'c' } }), { current: true }).notes, []);
+  // 아직 반영하지 않은 작업 사본의 변경은 프로젝트를 바꾸지 않았으므로 되돌릴 것이 없습니다.
+  const waiting = outcome({ state: 'merge_pending', cause: 'merge_conflict', files, actions: [{ id: 'merge_retry', primary: true }, { id: 'view_changes' }] });
+  assert.deepEqual(runCard(run({ status: 'error', outcome: waiting }), { current: true }).notes, []);
+});
+
+test('답변만 한 실행도 커밋이 남았으면 커밋 버튼을 두고, 다음 요청 뒤에는 거둔다', () => {
+  const asked = outcome({ state: 'answered', actions: [{ id: 'commit', primary: true }] });
+  const model = runCard(run({ outcome: asked }), { current: true });
+  assert.deepEqual(labels(model), ['커밋']);
+  assert.equal(model.boxed, false);
+  assert.equal(runCard(run({ outcome: asked }), { current: false }), null);
 });
 
 test('기본 동작이 없으면 할 일을 문장으로 알리고, 있으면 되풀이하지 않는다', () => {
