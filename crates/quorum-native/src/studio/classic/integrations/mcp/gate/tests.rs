@@ -74,6 +74,25 @@ impl Gate {
         });
         self.test_reopen()
     }
+    /// The user changes the permissions of the room in its menu.
+    fn test_permit(&self, full: bool, tests: bool) {
+        self.test_change(|room| {
+            room["nativeClassicAccess"] = json!({"roomId":"room","workspace":room["workspace"],
+                "fullAccess":full,"allowTestShell":tests,"computerUse":false});
+        });
+    }
+    /// What a step of the run may do, full access and then tests.
+    fn test_access(&self, index: usize) -> (bool, bool) {
+        let s = self.shared.lock().unwrap();
+        let room = &s.data["rooms"][0];
+        let step = &room["nativeRun"]["steps"][index];
+        workflow::step_access(room, step, &s.project, true)
+    }
+    /// What the agent hears about earlier requests in a turn with this access.
+    fn test_notes(&self, access: (bool, bool)) -> String {
+        let s = self.shared.lock().unwrap();
+        earlier_requests(&s, &s.data["rooms"][0], 0, access)
+    }
     pub(crate) fn test_step(&self) -> Value {
         self.shared.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][0].clone()
     }
@@ -223,10 +242,7 @@ async fn an_unanswered_command_ends_the_turn_and_is_offered_again() {
     assert_eq!(card["tool"], INSTALL);
     assert_eq!(card["again"], true);
     assert!(gate.test_step()["heldRequest"].is_null());
-    let notes = {
-        let s = gate.shared.lock().unwrap();
-        s.tool_access.notes(&s.data["rooms"][0], 0)
-    };
+    let notes = gate.test_notes((false, false));
     assert!(notes.contains(INSTALL) && notes.contains("한 번 허용"));
     // The answer covers one repetition of the same request.
     assert_eq!(
@@ -286,10 +302,7 @@ async fn a_withdrawn_permission_ends_every_answer_that_goes_back_to_it() {
 #[tokio::test]
 async fn an_answer_for_one_repetition_ends_when_the_permissions_of_the_room_change() {
     let (_dir, gate) = offered(Some(false)).await;
-    gate.test_change(|room| {
-        room["nativeClassicAccess"] = json!({"roomId":"room","workspace":room["workspace"],
-            "fullAccess":false,"allowTestShell":true,"computerUse":false});
-    });
+    gate.test_permit(false, true);
     let (allowed, _) = gate.test_ask(INSTALL, false, false).await;
     assert_eq!(allowed, Ok(false));
 }
@@ -321,10 +334,7 @@ async fn an_unanswered_permission_opens_the_next_turn_with_it() {
     assert_eq!(card["capability"], "testShell");
     assert_eq!(card["why"], "빌드 확인");
     assert_eq!(key, Ok(Some("testShell".into())));
-    let notes = {
-        let s = gate.shared.lock().unwrap();
-        s.tool_access.notes(&s.data["rooms"][0], 0)
-    };
+    let notes = gate.test_notes((false, true));
     assert!(notes.contains("\"테스트·빌드 실행: 빌드 확인\""), "{notes}");
     // Such a turn has no tool to ask with.
     assert!(notes.contains("다시 요청하지 말고"), "{notes}");
@@ -344,6 +354,113 @@ async fn an_unanswered_permission_opens_the_next_turn_with_it() {
         }
     );
     assert_eq!(key, Ok(None));
+}
+
+/// Two tasks of one run. The first one waits for an answer until its time is
+/// over. Then the user changes the permissions and goes on.
+async fn went_on(request: &str, full: bool, tests: bool) -> (tempfile::TempDir, Gate) {
+    let (dir, mut gate) = asking();
+    gate.test_change(|room| {
+        let steps = &mut room["nativeRun"]["steps"];
+        steps[0]["taskId"] = json!("first");
+        let mut other = steps[0].clone();
+        other["taskId"] = json!("second");
+        steps.as_array_mut().unwrap().push(other);
+    });
+    gate.limit = Duration::from_millis(30);
+    let unanswered = match permission(request) {
+        Some(_) => gate.capability(request, "결과 확인").await,
+        None => gate.ask(SHELL, request, true).await,
+    };
+    assert_eq!(unanswered, Err("APPROVAL_EXPIRED"));
+    gate.test_permit(full, tests);
+    let gate = gate.test_retry();
+    (dir, gate)
+}
+
+#[tokio::test]
+async fn tests_that_are_switched_on_since_answer_a_request_without_a_card() {
+    for request in ["testShell", "npm test"] {
+        let (_dir, gate) = went_on(request, true, true).await;
+        let offer = offer_held(&gate.shared, "room", 0, &gate.cwd, true);
+        let key = timeout(Duration::from_secs(2), offer).await;
+        assert_eq!(key.expect("a card was opened"), Ok(None), "{request}");
+        // The step opens like after any other retry. Full access and the
+        // other task wait for a decision of their own.
+        assert_eq!(gate.test_access(0), (false, true), "{request}");
+        assert_eq!(gate.test_access(1), (false, false), "{request}");
+        assert!(gate.test_step()["heldRequest"].is_null());
+        let notes = gate.test_notes(gate.test_access(0));
+        assert!(notes.contains("이번 실행에 적용했습니다"), "{notes}");
+        assert_eq!(gate.test_silent("npm test").await, Ok(true));
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_tests_do_not_cover_is_shown_again() {
+    for (request, full, tests) in [("fullAccess", true, false), (INSTALL, true, true)] {
+        let (_dir, gate) = went_on(request, full, tests).await;
+        let (key, card) = tokio::join!(
+            offer_held(&gate.shared, "room", 0, &gate.cwd, true),
+            async {
+                let card = gate.test_card().await;
+                gate.test_answer(&card, false, false).unwrap();
+                card
+            }
+        );
+        assert_eq!(key, Ok(None));
+        assert_eq!(card["again"], true);
+        assert_eq!(card["tool"], request);
+        assert_eq!(gate.test_access(0), (false, tests));
+    }
+}
+
+#[tokio::test]
+async fn what_is_allowed_by_now_is_not_held_against_the_next_attempt() {
+    let (_dir, gate) = asking();
+    gate.test_change(|room| room["nativeRun"]["steps"][0]["agent"] = json!("codex"));
+    let (allowed, ()) = tokio::join!(gate.capability("testShell", "결과 확인"), async {
+        let card = gate.test_card().await;
+        gate.test_answer(&card, false, false).unwrap();
+    });
+    assert_eq!(allowed, Ok(false));
+    for command in ["npm test", INSTALL] {
+        assert_eq!(gate.test_ask(command, false, false).await.0, Ok(false));
+    }
+    gate.refused("file", "../shared/price.js", Refusal::FileOutside);
+    gate.refused("shell", "git push origin main", Refusal::Forbidden);
+    let gate = gate.test_retry();
+    let told = |access| {
+        let notes = gate.test_notes(access);
+        let line = |mark: &str| {
+            let line = notes.lines().find(|line| line.contains(mark));
+            line.unwrap_or_default().to_owned()
+        };
+        [line("지금은 허용된 요청"), line("허용되지 않은 요청")]
+    };
+    let requests = [
+        "\"테스트·빌드 실행\"",
+        "\"npm test\"",
+        INSTALL,
+        "../shared/price.js",
+        "git push origin main",
+    ];
+    // Without a change nothing is allowed. Tests open their permission and the
+    // check, full access everything but what stays blocked for safety.
+    for (access, open) in [((false, false), 0), ((false, true), 2), ((true, true), 4)] {
+        let [allowed, refused] = told(access);
+        for (at, request) in requests.iter().enumerate() {
+            assert_eq!(allowed.contains(request), at < open, "{access:?} {request}");
+            assert_eq!(
+                refused.contains(request),
+                at >= open,
+                "{access:?} {request}"
+            );
+        }
+    }
+    // This agent asks about every file, also with full access.
+    gate.test_change(|room| room["nativeRun"]["steps"][0]["agent"] = json!("anti"));
+    assert!(told((true, true))[1].contains("../shared/price.js"));
 }
 
 #[tokio::test]
@@ -370,9 +487,7 @@ async fn refused_requests_stay_with_the_run_and_reach_the_next_attempt() {
         room["nativeRun"]["status"] = json!("running");
         room["nativeRun"]["steps"][0]["status"] = json!("running");
     });
-    let gate = gate.test_retry();
-    let s = gate.shared.lock().unwrap();
-    let notes = s.tool_access.notes(&s.data["rooms"][0], 0);
+    let notes = gate.test_retry().test_notes((false, false));
     assert!(notes.contains(INSTALL) && notes.contains(Refusal::Network.cause()));
 }
 

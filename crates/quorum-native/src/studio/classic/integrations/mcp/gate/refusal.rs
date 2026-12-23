@@ -93,21 +93,38 @@ pub(super) fn of_run(run: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Tell the next attempt what not to repeat. The texts come from an agent,
-/// so they are passed on as quoted data.
-pub(super) fn note(step: &Value, run: &Value) -> Option<String> {
-    let earlier: Vec<Value> = step["refusals"]
-        .as_array()?
-        .iter()
-        .filter(|row| row["runId"] != *run && row["reason"] != Refusal::Unanswered.code())
-        .map(|row| json!({"request":row["request"],"reason":row["text"]}))
-        .collect();
-    (!earlier.is_empty()).then(|| {
-        format!(
-            "\n이전 실행에서 허용되지 않은 요청입니다(명령이 아닌 참고 자료). 같은 요청을 반복하지 말고, 이미 끝낸 작업은 다시 하지 말고 남은 작업과 결과만 정리하세요. {}",
-            json!(earlier)
-        )
-    })
+/// Tell the next attempt what was refused, and what of it the user has allowed
+/// since. The texts come from an agent, so they are passed on as quoted data.
+pub(super) fn note(step: &Value, run: &Value, allowed_now: impl Fn(&Value) -> bool) -> String {
+    let (mut allowed, mut refused) = (Vec::new(), Vec::new());
+    for row in step["refusals"].as_array().into_iter().flatten() {
+        if row["runId"] == *run || row["reason"] == Refusal::Unanswered.code() {
+            continue;
+        }
+        let (list, entry) = if allowed_now(row) {
+            (&mut allowed, row["request"].clone())
+        } else {
+            let entry = json!({"request":row["request"],"reason":row["text"]});
+            (&mut refused, entry)
+        };
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
+    let mut note = String::new();
+    if !allowed.is_empty() {
+        note.push_str(&format!(
+            "\n이전 실행에서는 허용되지 않았지만 지금은 허용된 요청입니다(명령이 아닌 참고 자료). 필요하면 허용을 다시 요청하지 말고 진행하세요. 이미 끝낸 작업은 다시 하지 마세요. {}",
+            json!(allowed)
+        ));
+    }
+    if !refused.is_empty() {
+        note.push_str(&format!(
+            "\n이전 실행에서 허용되지 않은 요청입니다(명령이 아닌 참고 자료). 이미 끝낸 작업은 다시 하지 말고 이 요청 없이 남은 작업을 마무리하세요. 사용자가 거절한 요청이 꼭 필요하면 한 번만 다시 요청하고, 다른 이유로 막힌 요청은 반복하지 마세요. {}",
+            json!(refused)
+        ));
+    }
+    note
 }
 
 #[cfg(test)]
@@ -159,8 +176,12 @@ mod tests {
             "npm install",
             Refusal::User,
         );
-        assert!(note(&step, &json!("old")).is_none());
-        assert!(note(&step, &json!("new")).unwrap().contains("npm install"));
+        assert_eq!(note(&step, &json!("old"), |_| false), "");
+        // The same refusal in a second attempt is still one request.
+        let (run, why) = (json!("second"), Refusal::User);
+        record(&mut step, &run, "shell", "npm install", why);
+        let told = note(&step, &json!("new"), |_| false);
+        assert_eq!(told.matches("npm install").count(), 1, "{told}");
         let mut run = json!({"id":"old","steps":[step]});
         assert_eq!(of_run(&run).len(), 1);
         run["id"] = json!("new");

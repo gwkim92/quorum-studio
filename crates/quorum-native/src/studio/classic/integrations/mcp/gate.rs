@@ -20,7 +20,7 @@ use access::{Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
 pub(crate) use command::Extra;
 use command::{Once, RunDir};
-pub(crate) use held::{offer_held, unanswered};
+pub(crate) use held::{earlier_requests, offer_held, unanswered};
 use quorum_process::child::watchdog::TurnWatch;
 pub(crate) use refusal::Refusal;
 use serde_json::{Value, json};
@@ -64,6 +64,9 @@ impl Kind {
             Self::Capability => "capability",
             Self::GitHub => "github",
         }
+    }
+    fn named(name: &Value) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| *name == kind.name())
     }
 }
 
@@ -179,11 +182,16 @@ fn approval_limit(value: Option<&str>) -> Duration {
 /// Why a provider command needs no card, as a line for the activity record.
 /// It uses the same local, step-scoped grant as the managed terminal. Never
 /// reuse a previous one-time answer. A browser launch and a command that names
-/// a secret still need a confirmation.
-fn automatic(s: &Studio, r: &Value, step: &Value, ask: &Ask<'_>) -> Result<Option<&'static str>> {
+/// a secret still need a confirmation. The access is full, then tests.
+fn automatic(
+    s: &Studio,
+    r: &Value,
+    step: &Value,
+    ask: &Ask<'_>,
+    access: (bool, bool),
+) -> Result<Option<&'static str>> {
     let tool = ask.tool;
     let n = &r["nativeRun"];
-    let access = workflow::step_access(r, step, &s.project, true);
     let review = step["role"] == "review"
         && step["write"] == false
         && workflow::review_shell_access(r, step, &s.project);
@@ -612,7 +620,8 @@ impl Gate {
         let step = &n["steps"][self.index];
         let mut allowed = None;
         if ask.kind == Kind::Shell {
-            allowed = automatic(&s, r, step, ask)?.map(|label| (label, String::new()));
+            let access = workflow::step_access(r, step, &s.project, true);
+            allowed = automatic(&s, r, step, ask, access)?.map(|label| (label, String::new()));
         }
         if allowed.is_none()
             && matches!(ask.kind, Kind::Shell | Kind::Daemon | Kind::GitHub)

@@ -2,7 +2,7 @@
 //! and the project. The next attempt shows the same request before the agent
 //! starts, while the person who pressed continue is still there. The answer
 //! counts for that attempt only and is never stored.
-use super::{refusal::Refusal, *};
+use super::{access::admit_tests, refusal::Refusal, *};
 use rooms::contains_credential;
 
 const UNANSWERED: &str =
@@ -38,8 +38,8 @@ impl Reply {
             (_, None) => "답을 받지 못했습니다. 지금도 필요하면 다시 요청하세요.",
             ("userAction", Some(true)) => "사용자가 완료했다고 확인했습니다.",
             ("userAction", Some(false)) => "사용자가 건너뛰었습니다. 같은 요청을 반복하지 마세요.",
-            // It opens the whole turn, which has nothing left to ask for.
-            (_, Some(true)) if permission.is_some() => {
+            // This turn has it already, so there is nothing left to ask for.
+            (_, Some(true)) if self.spent => {
                 "사용자가 허용해 이번 실행에 적용했습니다. 다시 요청하지 말고 진행하세요."
             }
             (_, Some(true)) => {
@@ -98,19 +98,70 @@ impl ToolAccess {
         });
         found.map(|reply| reply.spent = true).is_some()
     }
+}
 
-    /// What the agent of this step has to know about requests of the last
-    /// attempt.
-    pub(crate) fn notes(&self, room: &Value, index: usize) -> String {
-        let run = &room["nativeRun"];
-        let answered = self
-            .replies
-            .iter()
-            .filter(|r| room["id"] == r.room && run["id"] == r.run_id && r.index == index)
-            .map(Reply::note);
-        let refused = refusal::note(&run["steps"][index], &run["id"]);
-        answered.chain(refused).collect()
+/// What the agent of this step has to know about requests of an earlier
+/// attempt. The access is what this very turn has, full and then tests.
+pub(crate) fn earlier_requests(
+    s: &Studio,
+    room: &Value,
+    index: usize,
+    access: (bool, bool),
+) -> String {
+    let run = &room["nativeRun"];
+    let step = &run["steps"][index];
+    let replies = s.tool_access.replies.iter();
+    let answered = replies
+        .filter(|r| room["id"] == r.room && run["id"] == r.run_id && r.index == index)
+        .map(Reply::note);
+    let refused = refusal::note(step, &run["id"], |row| lifted(s, room, step, row, access));
+    answered.chain([refused]).collect()
+}
+
+/// Whether the turn may do this without a card.
+fn opened(s: &Studio, room: &Value, step: &Value, ask: &Ask<'_>, access: (bool, bool)) -> bool {
+    match (ask.kind, ask.tool) {
+        (Kind::Capability, "testShell") => access.0 || access.1,
+        (Kind::Capability, "fullAccess") => access.0,
+        (Kind::Shell, _) => matches!(automatic(s, room, step, ask, access), Ok(Some(_))),
+        _ => false,
     }
+}
+
+/// Whether the turn may do by now what was refused to an earlier one.
+fn lifted(s: &Studio, room: &Value, step: &Value, row: &Value, access: (bool, bool)) -> bool {
+    let Some(request) = row["request"].as_str() else {
+        return false;
+    };
+    let because = |reasons: &[Refusal]| reasons.iter().any(|why| row["reason"] == why.code());
+    let open = |kind, tool| opened(s, room, step, &Ask::new(kind, SHELL, tool), access);
+    match row["kind"].as_str() {
+        Some("capability") => ["testShell", "fullAccess"]
+            .into_iter()
+            .any(|key| permission(key) == Some(request) && open(Kind::Capability, key)),
+        Some("shell") if because(&[Refusal::User, Refusal::ChecksOnly, Refusal::Unavailable]) => {
+            open(Kind::Shell, request)
+        }
+        // With full access these agents ask the host about nothing of the kind.
+        Some("shell" | "file" | "permissions")
+            if because(&[Refusal::Outside, Refusal::FileOutside, Refusal::ExtraAccess]) =>
+        {
+            access.0 && step["agent"] != "anti"
+        }
+        _ => false,
+    }
+}
+
+/// The stored request as it is shown for the second time.
+fn again(held: &Value) -> Option<Ask<'_>> {
+    let text = |key: &str| held[key].as_str().unwrap_or_default();
+    Some(Ask {
+        extra: Extra::parse(&held["extra"]).unwrap_or_default(),
+        why: held["why"].as_str(),
+        dir: RunDir::load(&held["dir"]),
+        again: true,
+        ..Ask::new(Kind::named(&held["kind"])?, text("server"), text("tool"))
+    })
 }
 
 impl Gate {
@@ -148,24 +199,26 @@ impl Gate {
         Ok(())
     }
 
-    async fn offer(&self, held: &Value) -> Result<Option<bool>> {
-        let text = |key: &str| held[key].as_str().unwrap_or_default();
-        let kind = Kind::ALL
-            .into_iter()
-            .find(|kind| held["kind"] == kind.name());
-        let answer = match kind {
-            Some(Kind::Capability) if text("tool") != "computerUse" => {
-                self.ask_capability(text("tool"), text("why"), true).await
+    /// Whether the user has switched on by now what the request was about.
+    fn granted(&self, ask: &Ask<'_>) -> bool {
+        let Ok(s) = self.shared.lock() else {
+            return false;
+        };
+        let Ok(room) = self.current_for(&s, ask.kind == Kind::Shell) else {
+            return false;
+        };
+        let step = &room["nativeRun"]["steps"][self.index];
+        let access = workflow::step_access(room, step, &s.project, true);
+        opened(&s, room, step, ask, access)
+    }
+
+    async fn offer(&self, ask: &Ask<'_>) -> Result<Option<bool>> {
+        let answer = match ask.kind {
+            Kind::Capability if ask.tool != "computerUse" => {
+                let why = ask.why.unwrap_or_default();
+                self.ask_capability(ask.tool, why, true).await
             }
-            Some(kind @ (Kind::Tool | Kind::Shell | Kind::Daemon)) => {
-                let ask = Ask {
-                    extra: Extra::parse(&held["extra"]).unwrap_or_default(),
-                    dir: RunDir::load(&held["dir"]),
-                    again: true,
-                    ..Ask::new(kind, text("server"), text("tool"))
-                };
-                self.request(&ask).await
-            }
+            Kind::Tool | Kind::Shell | Kind::Daemon => self.request(ask).await,
             _ => return Ok(None),
         };
         match answer {
@@ -183,13 +236,10 @@ impl Gate {
         if let Some(step) = step.as_object_mut() {
             step.shift_remove("heldRequest");
         }
-        let kind = Kind::ALL
-            .into_iter()
-            .find(|kind| held["kind"] == kind.name());
         let permissions = s.tool_access.permissions(room(&s, &self.room)?);
         let replies = &mut s.tool_access.replies;
         replies.retain(|old| old.room != self.room || old.run_id == self.run_id);
-        replies.extend(kind.map(|kind| Reply {
+        replies.extend(Kind::named(&held["kind"]).map(|kind| Reply {
             room: self.room.clone(),
             run_id: self.run_id.clone(),
             index: self.index,
@@ -208,8 +258,9 @@ impl Gate {
     }
 }
 
-/// Show the unanswered request of the last attempt again. Returns the
-/// permission with which the step must continue, if one was approved.
+/// Show the unanswered request of the last attempt again, unless the user has
+/// allowed it for the room since. Returns the permission with which the step
+/// must continue, if one was approved on the card.
 pub(crate) async fn offer_held(
     shared: &Shared,
     id: &str,
@@ -218,16 +269,27 @@ pub(crate) async fn offer_held(
     write: bool,
 ) -> Result<Option<String>> {
     let held = {
-        let s = shared.lock().map_err(|_| "STATE")?;
-        room(&s, id)?["nativeRun"]["steps"][index]["heldRequest"].clone()
+        let mut s = shared.lock().map_err(|_| "STATE")?;
+        let held = room(&s, id)?["nativeRun"]["steps"][index]["heldRequest"].clone();
+        if !held.is_object() {
+            return Ok(None);
+        }
+        admit_tests(&mut s, id, index)?;
+        held
     };
-    if !held.is_object() {
-        return Ok(None);
-    }
     let Some(gate) = Gate::open(shared, id, index, project, write)? else {
         return Ok(None);
     };
-    let allowed = gate.offer(&held).await?;
+    let ask = again(&held);
+    if let Some(ask) = ask.as_ref().filter(|ask| gate.granted(ask)) {
+        gate.trace("approval", "켜 둔 권한 적용", ask.activity());
+        gate.settle(&held, Some(true), true)?;
+        return Ok(None);
+    }
+    let allowed = match &ask {
+        Some(ask) => gate.offer(ask).await?,
+        None => None,
+    };
     // A permission opens the whole turn. Every other answer covers one
     // repetition of the same request.
     let key = held["tool"].as_str().filter(|key| {

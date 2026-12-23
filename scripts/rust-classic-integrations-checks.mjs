@@ -891,6 +891,40 @@ test('a card without an answer pauses the task, frees the run and comes back on 
   assert.match(turns[1],/기다리던 요청.*npm install lodash.*한 번 허용/u);
 });
 
+test('tests that are switched on after a card reach the task that asked, without a second card', async t => {
+  for(const refused of [false,true]){
+    const f=fixture(t,{env:{QUORUM_APPROVAL_TIMEOUT:refused?'60000':'700'}});
+    fakeCodex(f.home,async({ask})=>{
+      const {decision}=await ask('npm test');
+      return decision==='accept'?{message:'검사했습니다'}
+        :{message:'검사하지 못했습니다',status:'blocked',reason:'permission',need:'testShell'};
+    });
+    const {classic:api}=await f.start();
+    const root=f.projects[0].root;
+    const {id}=await newRoom(api,root);
+    const path='rooms/'+id;
+    const cards=[];
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const ended=await follow(api,path,runId,card=>{
+      cards.push(card.tool);
+      return refused&&post(api,path+'/mcp-permission',{id:card.id,allow:false});
+    });
+    assert.equal(ended.run.error,'TASK_BLOCKED');
+    const {id:taskId}=ended.tasks.find(row=>row.status==='blocked');
+    await post(api,path+'/settings',{name:'Test',workspace:root,allowTestShell:true,nativeConfirmAccess:id});
+    const retry=await post(api,path+'/retry-task',{taskId},202);
+    const done=await follow(api,path,retry.runId,card=>{
+      cards.push(card.tool);
+      return post(api,path+'/mcp-permission',{id:card.id,allow:false});
+    });
+    assert.deepEqual(cards,['npm test']);
+    assert.equal(done.run.status,'done',done.run.error);
+    const [,told]=readFileSync(join(f.home,'turns'),'utf8').trim().split('\n');
+    assert.match(told,refused?/지금은 허용된 요청[^[]*\["npm test"\]/u:/기다리던 요청[^"]*"npm test" — [^"]*적용했습니다/u);
+    assert.doesNotMatch(told,/이전 실행에서 허용되지 않은 요청/u);
+  }
+});
+
 // Collect every text that a viewer of the room sees while a run goes on.
 async function watch(f, address, path) {
   const controller=new AbortController();

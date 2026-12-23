@@ -211,6 +211,31 @@ fn keep_capability(s: &mut Studio, room: &str, capability: &str) -> Result<()> {
     s.commit(next)
 }
 
+/// Tests that the user has switched on while a request stayed unanswered are
+/// the answer to it. As in every other retry, they reach this step alone.
+pub(super) fn admit_tests(s: &mut Studio, id: &str, index: usize) -> Result<()> {
+    let current = room(s, id)?;
+    let run = &current["nativeRun"];
+    let access = workflow::current_access(current, run, &s.project);
+    let task = &run["steps"][index]["taskId"];
+    // A run that has permissions already was let in with exactly these.
+    if access["allowTestShell"] != true
+        || access["computerUse"] == true
+        || !run["nativeAccess"].is_null()
+        || !run["mcp"].is_null()
+        || !task.is_string()
+        || !eligible(s, current, index, false)
+    {
+        return Ok(());
+    }
+    let scope = json!({"taskId":task,"key":"allowTestShell","prior":null});
+    let mut next = s.data.clone();
+    let run = &mut find(&mut next, id)?["nativeRun"];
+    run["nativeAccess"] = access;
+    run["retryScope"] = scope;
+    s.commit(next)
+}
+
 pub(crate) fn decide(c: &Call<'_>) -> Result<Value> {
     let mut s = c.entry.app.lock().map_err(|_| "STATE")?;
     if c.action == "mcp-allowed" {

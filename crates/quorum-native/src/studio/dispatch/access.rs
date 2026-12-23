@@ -1,7 +1,7 @@
 //! Select the session and tool grants from the live room. A continuation
 //! must still own a running step and pass the interactive gate.
 use super::*;
-use classic::integrations::{Gate, offer_held};
+use classic::integrations::{Gate, earlier_requests, offer_held};
 use quorum_process::child::watchdog::TurnWatch;
 
 pub(super) struct Setup {
@@ -256,13 +256,14 @@ impl Attempt<'_> {
         Ok((browser_scope, mcp))
     }
 
-    fn request_notes(&self) -> Result<String> {
+    fn request_notes(&self, options: &agent::Options) -> Result<String> {
         let s = self.shared.lock().map_err(|_| "STATE")?;
         let room = s.data["rooms"]
             .as_array()
             .and_then(|all| all.iter().find(|r| r["id"] == self.id))
             .ok_or("ROOM_NOT_FOUND")?;
-        Ok(s.tool_access.notes(room, self.index))
+        let access = (options.full_access, options.test_shell);
+        Ok(earlier_requests(&s, room, self.index, access))
     }
 
     pub(super) async fn local_tools(
@@ -272,7 +273,7 @@ impl Attempt<'_> {
         watch: &Arc<TurnWatch>,
     ) -> Result<(local::Reports, Option<crate::browser::Review>)> {
         let Self { run, index, .. } = *self;
-        prompt.push_str(&self.request_notes()?);
+        prompt.push_str(&self.request_notes(&setup.options)?);
         let has_project = setup.has_project;
         let options = &mut setup.options;
         if !self.browser
