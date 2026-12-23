@@ -5230,9 +5230,7 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
       attachments: outgoingAttachments,
       fromRoom: taskId && inRoom ? true : undefined,
     });
-    if (outgoingAttachments && room?.id === roomId) {
-      composerExtras.clearAttachments();
-    }
+    if (outgoingAttachments) composerExtras.clearAttachments(roomId);
     if (stagedCitations.length) citationsUi?.clearCitations(roomId);
     if (savedDraft(scope).trim() === content) keepDraft(scope, '');
     if (room?.id === roomId) {

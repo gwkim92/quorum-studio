@@ -311,8 +311,10 @@ export function createComposerExtras({
   closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, getComposerTaskId,
   getCommands = () => [], isTaskReadOnly = () => false, isRunning, isSending, setComposerError, onPinLocation,
 }) {
-  let pendingAttachments = [];
-  let activeUpload = null;
+  // 보내기를 기다리는 첨부는 세션마다 따로 둡니다. 다른 세션을 보고 와도 쓰던 글과 함께 남아 있습니다.
+  const waiting = new Map();
+  const uploading = new Set();
+  const waitingIn = roomId => waiting.get(roomId) || [];
   let mentionState = null;
   let fileListCache = { roomId: '', files: [], fetchedAt: 0 };
   let modalState = { src: '', title: '첨부 이미지', peerImages: [], compare: false, pinMode: false, beforeImg: null, afterImg: null };
@@ -512,9 +514,10 @@ export function createComposerExtras({
     const draft = $('draft');
     if (!strip) return;
     const room = getRoom();
-    const show = Boolean(room && !room.demo && !getComposerTaskId() && pendingAttachments.length);
+    const attachments = waitingIn(room?.id);
+    const show = Boolean(room && !room.demo && !getComposerTaskId() && attachments.length);
     strip.hidden = !show;
-    const key = show ? JSON.stringify(pendingAttachments.map(a => a.file)) : '';
+    const key = show ? JSON.stringify(attachments.map(a => a.file)) : '';
     if (draft) draft.required = !show;
     if (strip.dataset.files === key) return;
     strip.dataset.files = key;
@@ -522,7 +525,7 @@ export function createComposerExtras({
       strip.replaceChildren();
       return;
     }
-    strip.replaceChildren(...pendingAttachments.map((att, index) => {
+    strip.replaceChildren(...attachments.map(att => {
       const chip = node('div', 'attachment-chip');
       if (isDocumentAttachment(att)) {
         const kind = node('span', 'attachment-kind', att.file.split('.').at(-1).toUpperCase());
@@ -540,7 +543,7 @@ export function createComposerExtras({
       const label = node('span', 'attachment-name', att.name);
       label.title = att.name;
       const removeBtn = button('attachment-remove', undefined, () => {
-        pendingAttachments = pendingAttachments.filter((_, i) => i !== index);
+        waiting.set(room.id, waitingIn(room.id).filter(item => item !== att));
         renderAttachmentsStrip();
         renderComposer();
       });
@@ -555,7 +558,7 @@ export function createComposerExtras({
     const room = getRoom();
     if (!room || room.demo) return '이 세션에는 파일을 첨부할 수 없습니다. 새 세션에서 첨부하세요.';
     if (getComposerTaskId()) return '작업에는 파일을 첨부할 수 없습니다. 보낼 대상을 이 세션으로 바꾼 뒤 첨부하세요.';
-    if (activeUpload) return '업로드가 끝나면 파일을 추가해 주세요.';
+    if (uploading.has(room.id)) return '업로드가 끝나면 파일을 추가해 주세요.';
     if (isRunning() || isSending()) return '진행 중인 요청이 끝나면 파일을 첨부해 주세요.';
     return '';
   }
@@ -569,15 +572,14 @@ export function createComposerExtras({
       renderComposer();
       return;
     }
-    const roomId = getRoom().id;
-    activeUpload = files;
-    const current = () => activeUpload === files && getRoom()?.id === roomId;
+    // 올리는 사이에 다른 세션을 열어도 고른 파일은 고른 세션에 모두 올립니다.
+    const { id: roomId, name: roomName } = getRoom();
+    uploading.add(roomId);
     const errors = [];
     renderComposer();
     try {
       for (const file of files) {
-        if (!current()) return;
-        if (pendingAttachments.length >= maxAttachments) {
+        if (waitingIn(roomId).length >= maxAttachments) {
           errors.push(attachmentErrors.get('MEDIA_COUNT'));
           break;
         }
@@ -593,30 +595,28 @@ export function createComposerExtras({
         }
         try {
           const dataBase64 = await fileToBase64(file);
-          if (!current()) return;
           const uploaded = await api(route(roomId) + '/attachments', { name, mimeType, dataBase64 });
-          if (!current()) return;
           if (!uploaded?.file) throw new Error('MEDIA_ID');
-          pendingAttachments.push({
+          waiting.set(roomId, [...waitingIn(roomId), {
             file: uploaded.file,
             name: uploaded.name || name,
             mimeType: uploaded.mimeType || mimeType,
             url: uploaded.url,
-          });
+          }]);
         } catch (error) {
           errors.push(name + ' · ' + attachmentErrorMessage(error));
           if (error.status === 401 || error.status === 403) break;
         }
       }
     } finally {
-      if (activeUpload === files) {
-        if (errors.length && current()) {
-          setComposerError(errors.length > 1 ? '첨부 오류 ' + errors.length + '건 · ' + errors[0] : errors[0]);
-        }
-        activeUpload = null;
-        renderAttachmentsStrip();
-        renderComposer();
+      uploading.delete(roomId);
+      if (errors.length) {
+        const problem = errors.length > 1 ? '첨부 오류 ' + errors.length + '건 · ' + errors[0] : errors[0];
+        if (getRoom()?.id === roomId) setComposerError(problem);
+        else showAppToast({ kind: 'error', title: `‘${roomName}’에 첨부하지 못한 파일이 있습니다`, body: problem });
       }
+      renderAttachmentsStrip();
+      renderComposer();
     }
   }
 
@@ -855,15 +855,13 @@ export function createComposerExtras({
     refreshMentionPopover,
     handleDraftKeydown,
     handleDraftPaste,
-    isUploading: () => Boolean(activeUpload),
-    getOutgoingAttachments: () => pendingAttachments.map(({ file, name, mimeType }) => ({ file, name, mimeType })),
-    clearAttachments: () => {
-      pendingAttachments = [];
+    isUploading: () => uploading.has(getRoom()?.id),
+    getOutgoingAttachments: () => waitingIn(getRoom()?.id).map(({ file, name, mimeType }) => ({ file, name, mimeType })),
+    clearAttachments: (roomId = getRoom()?.id) => {
+      waiting.delete(roomId);
       renderAttachmentsStrip();
     },
     resetRoom: () => {
-      activeUpload = null;
-      pendingAttachments = [];
       fileListCache = { roomId: '', files: [], fetchedAt: 0 };
       hideMentionPopover();
       renderAttachmentsStrip();

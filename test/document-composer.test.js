@@ -126,7 +126,7 @@ test('형식·용량·암호 오류를 알리고 같은 묶음의 정상 파일�
   }
 });
 
-test('작업·데모·중복 업로드를 차단하고 방 전환 뒤 늦은 응답으로 첨부를 복원하지 않는다', async t => {
+test('작업·데모·중복 업로드를 차단하고, 방을 바꾼 뒤에 끝난 첨부는 올린 방에만 남는다', async t => {
   const pending = Promise.withResolvers();
   const c = composer(t, () => pending.promise);
   c.state.taskId = 'task';
@@ -142,11 +142,45 @@ test('작업·데모·중복 업로드를 차단하고 방 전환 뒤 늦은 응
   assert.equal(c.isUploading(), true);
   c.state.room = { id: 'two' };
   c.resetRoom();
+  assert.equal(c.isUploading(), false, '다른 방의 업로드가 이 방의 보내기를 막지 않는다');
   pending.resolve({ file: 'id.pdf', name: 'first.pdf' });
   await upload;
-  assert.equal(c.isUploading(), false);
-  assert.equal(c.state.calls.length, 1);
   assert.deepEqual(c.getOutgoingAttachments(), []);
+  assert.deepEqual(c.state.calls.map(([url]) => url), ['/api/rooms/one/attachments', '/api/rooms/one/attachments'], '고른 파일은 고른 방에 모두 올린다');
+  c.state.room = { id: 'one' };
+  c.resetRoom();
+  assert.equal(c.isUploading(), false);
+  assert.equal(c.getOutgoingAttachments().length, 2);
+});
+
+test('보내기를 기다리는 첨부는 다른 세션을 보고 와도 남고, 보낸 세션의 것만 비운다', async t => {
+  const c = composer(t, async (url, data) => {
+    if (data.name === '큰.pdf') throw new Error('MEDIA_SIZE');
+    return { file: url.split('/')[3] + '-' + data.name, ...data, url: url + '/' + data.name };
+  });
+  const names = () => c.getOutgoingAttachments().map(item => item.name);
+  const open = id => { c.state.room = { id, name: '세션 ' + id }; c.resetRoom(); };
+  open('one');
+  await c.uploadFiles([file('메모.txt')]);
+  open('two');
+  assert.deepEqual([names(), c.strip.hidden], [[], true]);
+  await c.uploadFiles([file('표.csv')]);
+  open('one');
+  assert.deepEqual([names(), c.strip.hidden, c.strip.children.length], [['메모.txt'], false, 1]);
+  open('two');
+  assert.deepEqual(names(), ['표.csv']);
+  c.clearAttachments('one');
+  assert.deepEqual(names(), ['표.csv'], '보내는 사이에 다른 세션을 열어도 그 세션의 첨부는 남는다');
+  open('one');
+  assert.deepEqual(names(), []);
+  const late = c.uploadFiles([file('큰.pdf')]);
+  open('two');
+  c.state.error = '';
+  await late;
+  assert.equal(c.state.error, '', '다른 세션의 오류를 이 세션의 입력창에 적지 않는다');
+  assert.equal(c.state.toast.kind, 'error');
+  assert.match(c.state.toast.title, /세션 one/);
+  assert.match(c.state.toast.body, /큰\.pdf.*6MB/);
 });
 
 test('대화 기록에서 문서는 현재 방의 인증된 URL로만 다운로드하고 이미지 비교에서 제외한다', async t => {
