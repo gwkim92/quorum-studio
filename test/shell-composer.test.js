@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { directInput } from '../lib/authored-input.js';
+import { recipients } from '../lib/collab-protocol.js';
 import { nativeBrowserRequest } from '../public/api-client.js';
 import { createCodeController } from '../public/code-ui.js';
-import { composerRequest, createPermissionMenu, permissionLabel, runNote, sendControls, stopAccepts } from '../public/composer-extras.js';
+import { composerRequest, createComposerExtras, createPermissionMenu, permissionLabel, runNote, sendControls, stopAccepts } from '../public/composer-extras.js';
 import * as format from '../public/ui-format.js';
 import { fakeDocument, runPart } from './fixtures/dom.js';
 
@@ -206,6 +208,46 @@ test('다른 화면이 넣는 글은 쓰던 글을 지우지 않고, 파일·도
   assert.equal(filled(() => press('수정 요청')), '쓰던 글\n\n> cart.js:3\n> 첫 줄\n> /ship --push\n\n이 오류를 고쳐 주세요.');
   assert.equal(filled(() => handler('onPrefillWork', scope)('구현해 주세요:\n1. 합계\n2. @코덱 할인')), '/work 구현해 주세요:\n\n> 1. 합계\n> 2. @코덱 할인\n\n쓰던 글');
   assert.equal(filled(() => handler('onPinLocation', scope)({ xPct: 12, yPct: 40, title: '첫 화면.png' })), '쓰던 글\n\n> 화면 위치 x=12%, y=40% · 첫 화면.png\n\n');
+});
+
+// '@'를 누르고 추천 목록의 첫 파일을 고른 뒤의 글입니다. 고를 것이 없으면 undefined입니다.
+async function pickFile(name, before = '', after = '') {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  try {
+    const draft = Object.assign(doc.element('textarea', { id: 'draft' }), { value: before + '@' + after, selectionStart: before.length + 1, setSelectionRange() {} });
+    doc.body.append(draft, doc.element('div', { id: 'mention-popover' }));
+    const extras = createComposerExtras({
+      $: doc.getElementById, node: doc.node, button: doc.button, people: {}, enabledAgentIds: () => [], getRoom: () => ({ id: 'a', workspace: '/p' }), getComposerTaskId: () => '',
+      isRunning: () => false, isSending: () => false, route: () => '/r', api: async () => ({ files: [name] }), draftScope: () => 'a', keepDraft() {},
+    });
+    await extras.refreshMentionPopover();
+    const [option] = doc.querySelectorAll('.mention-option');
+    if (!option) return;
+    assert.equal(option.querySelector('.mention-option-path').textContent, name);
+    option.click();
+    return draft.value;
+  } finally { delete globalThis.document; }
+}
+
+test('@ 목록에서 고른 파일은 이름이 무엇이든 인용으로 들어가, 답할 에이전트나 기술을 고르지 않는다', async () => {
+  assert.equal(await pickFile('src/cart.js', '이 파일 ', '\n봐 주세요'), '이 파일 `src/cart.js` \n봐 주세요');
+  assert.equal(await pickFile('b.js', '`a.js` 와 '), '`a.js` 와 `b.js` ', '앞의 짝이 맞는 인용은 모양을 바꾸지 않는다');
+  const names = ['안티', 'claude', '메모 @안티 정리.md', '안티,정리.md', '코덱:1.md', '(@클로).md', '$deploy.md', 'app/[id]/page.tsx', '`@안티.md', '@안티`', '``@안티``.md', "'@안티'.md"];
+  for (const before of ['', '고쳐 주세요 ', '`a.js` 와 ', '`닫지 않은 글 ', '\\`닫지` 않은 글 ', '``두 겹 ` 글 ', "'닫지 않은 글 "]) {
+    for (const name of names) {
+      const text = await pickFile(name, before, '다음 글');
+      const closes = mark => name.includes(mark) && before.replace('`a.js`', '').includes(mark);
+      if (closes('`') || closes("'")) {
+        assert.equal(text, undefined, '앞글의 `나 따옴표를 닫을 수 있는 이름은 권하지 않는다');
+        continue;
+      }
+      assert.ok(text.includes(name), text);
+      assert.deepEqual(recipients(text), [], text);
+      assert.equal(directInput(text), directInput(await pickFile('x.md', before, '다음 글')), text);
+    }
+  }
+  for (const name of ['줄\n@안티.md', '[인용] 글.md', '[터미널 출력: a].md']) assert.equal(await pickFile(name), undefined, '서버가 다르게 읽는 이름은 권하지 않는다');
 });
 
 test('전용 브라우저는 아는 방식과 아는 값만 든 요청에 쓴다', () => {

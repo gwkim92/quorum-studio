@@ -287,6 +287,22 @@ function downloadName({ name, file }) {
   return documentMimeType(base) === documentMimeType(file) ? base : base + file.slice(file.lastIndexOf('.'));
 }
 
+// 파일 이름은 사용자가 쓴 글이 아니므로 늘 인용(`…`)으로 넣습니다. 그러면 이름에 든 @에이전트나 $기술을 서버가 지시로 읽지 않습니다.
+// 앞글에 닫지 않은 `가 있어도 인용으로 남도록, 이름과 앞글에 없는 너비를 고릅니다. 한 줄에서 짝이 맞는 `…`은 닫힌 것으로 봅니다.
+const closedCode = /(?<![`\\])`(?!`)[^`\\\r\n"'“”‘’「」『』]+`(?!`)/gu;
+const quoteMark = /["'“”‘’「」『』]/u;
+
+function fileReference(name, before) {
+  const open = before.replace(closedCode, ' ');
+  // 줄바꿈이나 인용 머리말이 든 이름, 그리고 앞글의 `나 따옴표를 닫을 수 있는 이름은 권하지 않습니다.
+  if (/\p{Cc}|\[(?:인용|터미널 출력)/u.test(name) || [/`/u, quoteMark].some(mark => mark.test(name) && mark.test(open))) return '';
+  const used = (open + ' ' + name).match(/`+/gu) || [];
+  let mark = '`';
+  while (used.includes(mark)) mark += '`';
+  const pad = /^`|`$/u.test(name) ? ' ' : '';
+  return mark + pad + name + pad + mark;
+}
+
 export function createComposerExtras({
   $, node, button, svgIcon, statusText, openModal, api, route, keepDraft, draftScope,
   closeComposerTools, renderComposer, showAppToast, people, enabledAgentIds, getRoom, getComposerTaskId,
@@ -717,7 +733,8 @@ export function createComposerExtras({
       } else if (query) {
         files = files.filter(f => f.toLowerCase().includes(qLower));
       }
-      fileItems = files.slice(0, 10).map(f => ({ kind: 'file', value: '@' + f, label: f, meta: '파일' }));
+      const before = draft.value.slice(0, start);
+      fileItems = files.map(name => ({ kind: 'file', value: fileReference(name, before), label: name })).filter(item => item.value).slice(0, 10);
     }
 
     const currentPos = draft.selectionStart ?? draft.value.length;
