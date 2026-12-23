@@ -1,20 +1,27 @@
 //! What a test runner counted and named in one execution. The names belong to
 //! the project: they are shown and compared, never obeyed.
+use super::before::{Compared, Standing};
 use super::*;
 use std::collections::BTreeSet;
+
+/// Stands for a text that must not be shown.
+pub(super) const HIDDEN: &str = "표시할 수 없는 내용";
 
 #[derive(Clone, Default)]
 pub(crate) struct Tally {
     pub(crate) passed: Option<u64>,
     pub(crate) failed: Option<u64>,
     pub(crate) skipped: Option<u64>,
+    pub(crate) failing: BTreeSet<String>,
     pub(crate) skipping: BTreeSet<String>,
     /// The command ran to its end on files that did not change.
     pub(crate) executed: bool,
     pub(crate) timed_out: bool,
+    /// The same result beside the one from before the first edit.
+    pub(crate) compared: Compared,
 }
 
-// A name that could hold a secret is only good for comparing.
+/// A name that could hold a secret is only good for comparing.
 fn known_as(name: &str) -> String {
     if name.chars().count() > 160 || rooms::contains_credential(name) {
         format!("#{:x}", Sha256::digest(name.as_bytes()))
@@ -23,26 +30,86 @@ fn known_as(name: &str) -> String {
     }
 }
 
+/// How many tests of a report ended this way.
+pub(super) fn count(report: &Value, key: &str) -> Option<u64> {
+    let list = report[key].as_array().map(|list| list.len() as u64);
+    list.or_else(|| report["counts"][key].as_u64())
+}
+
+/// Their names, with their files if those are asked for. There are none if the
+/// report cannot tell its tests apart that way.
+pub(super) fn names<'a>(
+    report: &'a Value,
+    key: &str,
+    located: bool,
+) -> impl Iterator<Item = String> + 'a {
+    let list = if located || !report[key].is_array() {
+        &report["names"][key]
+    } else {
+        &report[key]
+    };
+    // The reporter of the host finds the files, and it only gives digests
+    // where one name stands for several tests.
+    let usable =
+        located == report["cases"].is_object() || !located && report["format"] != "node-events";
+    rows(list)
+        .iter()
+        .filter(move |_| usable)
+        .filter_map(Value::as_str)
+        .map(move |name| match located {
+            true => known_as(&readable(name)),
+            false => known_as(name),
+        })
+}
+
+// The reporter of the host writes "file: name".
+fn readable(name: &str) -> String {
+    match name.split_once(": ") {
+        Some((file, name)) if file != name => format!("{name} ({file})"),
+        Some((file, _)) => file.to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+/// A few names, and how many more there are.
+pub(super) fn list<'a>(names: impl IntoIterator<Item = &'a String>, shown: usize) -> String {
+    let all: Vec<_> = names.into_iter().collect();
+    let mut text = all
+        .iter()
+        .take(shown)
+        .map(|name| match name.strip_prefix('#') {
+            Some(_) => HIDDEN,
+            None => name.as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if all.len() > shown {
+        text.push_str(&format!(" 외 {}개", all.len() - shown));
+    }
+    text
+}
+
+/// Groups of tests in one line, without the empty ones.
+pub(super) fn groups(groups: &[(&str, &BTreeSet<String>)]) -> Option<String> {
+    let groups = groups.iter().filter(|(_, names)| !names.is_empty());
+    let texts = groups.map(|(text, names)| format!("{text}: {}", list(*names, 3)));
+    texts.reduce(|all, text| format!("{all} · {text}"))
+}
+
 impl Tally {
     /// Read the report of the host's own parser, never the words of an agent.
     pub(crate) fn of(report: &Value, executed: bool, timed_out: bool) -> Self {
-        // Without unique names the parser reports digests of source positions.
-        let named = report["format"] != "node-events";
-        let names = |key: &str| {
-            let list = rows(&report[key]).iter().filter_map(Value::as_str);
-            list.filter(|_| named).map(known_as).collect()
-        };
-        let count = |key: &str| {
-            let list = report[key].as_array().map(|list| list.len() as u64);
-            list.or_else(|| report["counts"][key].as_u64())
-        };
+        let count = |key: &str| count(report, key);
+        let named = |key: &str| names(report, key, report["cases"].is_object()).collect();
         Self {
             passed: count("passed"),
             failed: count("failed"),
             skipped: count("skipped"),
-            skipping: names("skipped"),
+            failing: named("failed"),
+            skipping: named("skipped"),
             executed,
             timed_out,
+            compared: Compared::default(),
         }
     }
 
@@ -60,6 +127,38 @@ impl Tally {
 
     pub(crate) fn all_passed(count: u64) -> Self {
         Self::stored(&json!({"passed":count,"failed":0,"skipped":0}))
+    }
+
+    // Tests that were open before the run are no fault of it.
+    fn blames_the_run(&self) -> bool {
+        matches!(self.compared.standing, Standing::Plain | Standing::Open)
+    }
+
+    pub(crate) fn broken(&self) -> bool {
+        self.failed.unwrap_or(0) > 0 && self.blames_the_run()
+    }
+
+    pub(crate) fn left_out(&self) -> bool {
+        self.skipped.unwrap_or(0) > 0 && self.blames_the_run()
+    }
+
+    /// Which tests keep this result from being a proof.
+    pub(super) fn reason(&self) -> Option<String> {
+        if self.compared.standing == Standing::Excused {
+            return None;
+        }
+        let open = [
+            ("실패한 테스트", &self.failing, self.failed),
+            ("건너뛴 테스트", &self.skipping, self.skipped),
+        ];
+        let named = groups(&open.map(|(text, names, _)| (text, names)));
+        let counted = || {
+            let (text, count) = open
+                .iter()
+                .find_map(|(text, _, count)| Some((text, count.filter(|count| *count > 0)?)))?;
+            Some(format!("{text}가 {count}개 있습니다."))
+        };
+        self.compared.reason().or(named).or_else(counted)
     }
 
     pub(crate) fn total(&self) -> u64 {

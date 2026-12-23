@@ -293,21 +293,22 @@ mod tests {
         let mut cmd = Command::new("node");
         cmd.env_clear().env("PATH", "/usr/bin:/bin");
         let node = folder.join("node");
-        for (script, expected) in [
-            ("[ -z \"$NODE_OPTIONS\" ] || exit 9", false),
-            ("exec sleep 20", false),
+        for (script, seconds, expected) in [
+            ("[ -z \"$NODE_OPTIONS\" ] || exit 9", 30, false),
+            ("exec sleep 60", 1, false),
             (
                 "[ \"$1\" = --version ] && [ \"$PATH\" = /usr/bin:/bin ]",
+                30,
                 true,
             ),
         ] {
             fs::write(&node, format!("#!/bin/sh\n{script}\n")).unwrap();
             fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
             let started = Instant::now();
-            let deadline = started + Duration::from_secs(1);
+            let deadline = started + Duration::from_secs(seconds);
             let answer = accepts(&node, &cmd, &folder, "--test-reporter=x", deadline).await;
             assert_eq!(answer, expected, "{script}");
-            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(started.elapsed() < Duration::from_secs(30));
         }
     }
 

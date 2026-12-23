@@ -49,11 +49,12 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Ground, Judgement, Moved, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch,
-    Stamp, Target, ask_reviewer, claims_pass, continues, governs_checks, hooks, judge, link_repair,
-    open_question, outdate_proof, project_check_passed, project_hooks, prove_project_check,
-    prove_review, quality_repair, question_answered, restart_review, review_can_restart,
-    review_diff, review_prompt, targeted_review,
+    Before, Ground, Judgement, Moved, Recalled, ReviewCache, ReviewOutcome, ReviewProofs,
+    ReviewSpec, SourceWatch, Stamp, Target, ask_reviewer, begin, check_result, claims_pass,
+    continues, governs_checks, hooks, judge, link_repair, open_question, outdate_proof, output,
+    project_check_passed, project_hooks, project_test, prove_project_check, prove_review,
+    quality_repair, question_answered, recall, remember, restart_review, review_can_restart,
+    review_diff, review_prompt, rules, targeted_review,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, verified_outcome};
@@ -3805,6 +3806,10 @@ pub(crate) fn verification_status(result: &Value) -> Option<&'static str> {
     {
         return Some("not_run");
     }
+    // Only tests are open that were open before the first edit.
+    if result["status"] == "passed" && result["excused"] == true {
+        return Some("passed");
+    }
     let tests = &result["tests"];
     if result["status"] == "failed"
         || result["exitCode"].as_i64().is_some_and(|code| code != 0)
@@ -3846,130 +3851,6 @@ fn unavailable_check(result: &Value) -> bool {
         }
         _ => false,
     }
-}
-
-pub(crate) async fn verify_project(
-    project: &Path,
-    command: &str,
-    stop: tokio::sync::watch::Receiver<bool>,
-) -> Result<Value> {
-    timed_check(project, command, stop, 300).await
-}
-pub(crate) async fn timed_check(
-    project: &Path,
-    command: &str,
-    mut stop: tokio::sync::watch::Receiver<bool>,
-    seconds: u64,
-) -> Result<Value> {
-    use crate::terminal::{TEST_REPORT_BYTES, read_bounded, summarize_test_run};
-    use quorum_process::child;
-    use tokio::{
-        process::Command,
-        time::{Duration, Instant, timeout},
-    };
-    if *stop.borrow() {
-        return Err("STOPPED");
-    }
-    if !verification_command(command) {
-        return Err("PERMISSION_REQUIRED");
-    }
-    let mut argv = command.split_ascii_whitespace();
-    let tool = argv.next().ok_or(INVALID)?;
-    let program = crate::tools::locate(tool)?;
-    let args: Vec<_> = argv.map(str::to_owned).collect();
-    let mut cmd = Command::new(&program);
-    let home = tempfile::tempdir().map_err(|_| "DATA_DIR")?;
-    if project.canonicalize().as_deref().ok() != Some(project)
-        || program
-            .canonicalize()
-            .map_err(|_| "CLI_START")?
-            .starts_with(project)
-    {
-        return Err("WRONG_PROJECT");
-    }
-    cmd.env_clear()
-        .env("PATH", crate::tools::cli_path())
-        .env("HOME", home.path())
-        .env("LANG", "C")
-        .env("CI", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    // cargo may be the rustup proxy. Locate the installed toolchain without
-    // restoring the user's HOME, Cargo credentials or automatic downloads.
-    if tool == "cargo" {
-        let rustup = std::env::var_os("RUSTUP_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| crate::tools::home().ok().map(|h| h.join(".rustup")));
-        if let Some(dir) =
-            rustup.filter(|d| d.is_absolute() && d.is_dir() && !d.starts_with(project))
-        {
-            cmd.env("RUSTUP_HOME", dir);
-        }
-        cmd.env("RUSTUP_AUTO_INSTALL", "0");
-    }
-    let start = Instant::now();
-    let child::AgentChild {
-        stdin,
-        stdout,
-        stderr,
-        mut guard,
-    } = child::spawn_command(cmd, &args, project).map_err(|_| "CLI_START")?;
-    drop(stdin);
-    // Drain both pipes while the child runs. Keep the readers scoped to this
-    // invocation even if an inherited pipe outlives the command group.
-    let capture = async {
-        tokio::join!(
-            read_bounded(stdout, TEST_REPORT_BYTES),
-            read_bounded(stderr, TEST_REPORT_BYTES)
-        )
-    };
-    let wait = async {
-        let outcome = tokio::select! {
-            biased;
-            _ = stop.changed() => Err("STOPPED"),
-            status = timeout(Duration::from_secs(seconds), guard.leader()) => status
-                .map_err(|_| "TIMEOUT").and_then(|v| v.map_err(|_| "CLI_EXIT")),
-        };
-        guard.stop().await.map_err(|_| "CLEANUP")?;
-        outcome
-    };
-    tokio::pin!(capture, wait);
-    let (outcome, output) = tokio::select! {
-        status = &mut wait => (status?, timeout(Duration::from_secs(2), capture).await.ok()),
-        data = &mut capture => (wait.await?, Some(data)),
-    };
-    let report = match output {
-        Some(((out, out_cut), (err, err_cut))) => {
-            summarize_test_run(command, &out, &err, out_cut || err_cut)
-        }
-        None => Some(json!({"format":"incomplete"})),
-    };
-    // Opaque project checks retain their exit-code contract. Only counts
-    // from a recognized report may reach the room, never raw test names.
-    let mut result = json!({"command":command,"exitCode":outcome.code(),"ok":outcome.success(),
-        "at":now(),"durationMs":start.elapsed().as_millis()});
-    if let Some(report) = report {
-        let count = |field: &str| {
-            if report["format"] == "summary" {
-                report["counts"][field].as_u64().unwrap_or_default()
-            } else {
-                rows(&report[field]).len() as u64
-            }
-        };
-        let passed = count("passed");
-        let skipped = count("skipped");
-        let failed = count("failed");
-        let complete = outcome.success()
-            && report["format"] != "incomplete"
-            && passed > 0
-            && skipped == 0
-            && failed == 0;
-        result["tests"] = json!({"passed":passed,"skipped":skipped,"failed":failed,
-            "complete":complete});
-    }
-    let status = verification_status(&result).unwrap_or("not_run");
-    result["ok"] = json!(status == "passed");
-    result["status"] = json!(status);
-    Ok(result)
 }
 
 #[cfg(test)]

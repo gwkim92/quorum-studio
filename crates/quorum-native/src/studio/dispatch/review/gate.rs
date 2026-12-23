@@ -2,10 +2,14 @@
 //! it ran on. If somebody else saves a file, it runs again, and a result that
 //! then differs says nothing about this run.
 use super::*;
-use workflow::{Ground, Moved, ReviewCache, ReviewProofs};
+use crate::terminal::{Checked, Terminal};
+use workflow::{Before, Ground, Moved, ReviewCache, ReviewProofs};
+
+const SECONDS: u64 = 300;
 
 struct Measured {
     result: Value,
+    checked: Checked,
     // The checkout that the result belongs to.
     state: Option<Arc<SourceState>>,
     // Nobody saved a file while the check ran.
@@ -62,10 +66,52 @@ pub(in super::super) async fn check(
         stop(shared, id, index, files.unwrap_or_default())?;
         return Err("REVIEW_BLOCKED");
     }
+    remember(shared, id, &measured)?;
     cache.keep_checked(run, step, measured.state);
     measured.result["runId"] = run["id"].clone();
     measured.result["stepId"] = step["stepId"].clone();
     Ok(Some(measured.result))
+}
+
+// The next run then knows what was open before it, without a check of its own.
+fn remember(shared: &Shared, id: &str, measured: &Measured) -> Result<()> {
+    let Some(state) = measured.state.as_ref().filter(|_| measured.settled) else {
+        return Ok(());
+    };
+    let command = measured.result["command"].as_str().unwrap_or_default();
+    let Checked { exit, ms, report } = &measured.checked;
+    let result = Before::measured(command, workflow::rules(state), *exit, report);
+    update(shared, id, |room| {
+        workflow::remember(room, command, state.revision(), *ms, Some(result));
+        Ok(())
+    })
+}
+
+/// What the chat says about a result.
+pub(in super::super) fn row(run: &Value, result: &Value) -> Value {
+    let state = match result["status"].as_str() {
+        Some("passed") => "통과",
+        Some("not_run") => "미완료",
+        _ => "실패",
+    };
+    let mut parts = vec![
+        format!("자동 검증 {state}"),
+        result["command"].as_str().unwrap_or_default().to_owned(),
+    ];
+    let notes = result["notes"].as_array().into_iter().flatten();
+    parts.extend(
+        notes
+            .chain([&result["detail"]])
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    if let (2, "실패", Some(code)) = (parts.len(), state, result["exitCode"].as_i64()) {
+        parts.push(format!("종료 코드 {code}"));
+    }
+    let mut row = message("system", &parts.join(" · "));
+    row["runId"] = run["id"].clone();
+    row["commandGate"] = json!(true);
+    row
 }
 
 // Nobody can say which version of a file the check has seen that was saved
@@ -94,7 +140,7 @@ async fn measure_once(
     let command = field(run, "verifyCommand", 300)?;
     let read = async || SourceState::read(project).await.map(Arc::new).ok();
     let before = read().await;
-    let mut result = workflow::verify_project(project, command, rx.clone()).await?;
+    let checked = Terminal::project_check(project, command, true, SECONDS, rx.clone()).await?;
     let after = read().await;
     let moved = before.as_ref().zip(after.as_ref());
     let moved = moved.map(|(before, after)| Moved::between(&Ground::of(run), before, after));
@@ -103,9 +149,15 @@ async fn measure_once(
     moved.incidental.retain(|path| !earlier.contains(path));
     let settled = moved.saved().is_empty();
     let state = if settled { after } else { before };
+    let compared = Before::of(run).map(|record| {
+        let rules = state.as_deref().map(workflow::rules).unwrap_or_default();
+        record.compare(command, &rules, checked.exit, &checked.report)
+    });
+    let mut result = workflow::check_result(command, &checked, compared.as_ref());
     result["revision"] = json!(state.as_ref().map(|state| state.revision()));
     Ok(Measured {
         result,
+        checked,
         state,
         settled,
         moved: all,
@@ -123,6 +175,7 @@ fn stop(shared: &Shared, id: &str, index: usize, files: Files) -> Result<()> {
             outcome: workflow::ReviewOutcome::Blocked,
             report: Value::Null,
             withdrawn: Vec::new(),
+            overruled: Vec::new(),
         };
         workflow::prove_review(room, index, &nothing, &Default::default());
         Ok(())

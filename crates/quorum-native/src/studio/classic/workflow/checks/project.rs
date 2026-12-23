@@ -1,0 +1,232 @@
+//! The project's own check: what one result of it means.
+use super::tally::Tally;
+use super::*;
+use crate::terminal::Checked;
+
+/// The result of one execution as it is stored with a run. A command without a
+/// report of its tests is judged by its exit code alone.
+pub(crate) fn check_result(command: &str, checked: &Checked, compared: Option<&Compared>) -> Value {
+    let mut result = json!({"command":command,"exitCode":checked.exit,"at":now(),
+        "durationMs":checked.ms});
+    let report = &checked.report;
+    let green = checked.exit == Some(0);
+    let tally = Tally {
+        compared: compared.cloned().unwrap_or_default(),
+        ..Tally::of(report, true, false)
+    };
+    if !report.is_null() && report["format"] != "opaque" {
+        let [passed, skipped, failed] =
+            [tally.passed, tally.skipped, tally.failed].map(|count| count.unwrap_or(0));
+        let complete = green && passed > 0 && skipped == 0 && failed == 0;
+        result["tests"] = json!({"passed":passed,"skipped":skipped,"failed":failed,
+            "complete":complete});
+    }
+    result["ok"] = json!(green);
+    let status = match compared.map(|compared| compared.standing) {
+        Some(Standing::Excused) => {
+            result["excused"] = json!(true);
+            result["tests"]["complete"] = json!(true);
+            "passed"
+        }
+        Some(Standing::Open | Standing::Idle) => "not_run",
+        _ => verification_status(&result).unwrap_or("not_run"),
+    };
+    result["ok"] = json!(status == "passed");
+    result["status"] = json!(status);
+    if let Some(reason) = tally.reason() {
+        result["detail"] = json!(reason);
+    }
+    if let Some(compared) = compared {
+        let notes = compared.notes();
+        if !notes.is_empty() {
+            result["notes"] = json!(notes);
+        }
+        if let Some(told) = compared.explained() {
+            result["beforeTheRun"] = told;
+        }
+    }
+    result
+}
+
+/// The command that runs the tests of a project, if its own files declare one.
+/// It still takes the permission of the user to run it.
+pub(crate) async fn project_test(project: &Path) -> Option<String> {
+    let root = project.to_owned();
+    let command = super::super::super::project_read(move || Ok(declared_test(&root)));
+    command.await.ok().flatten().map(str::to_owned)
+}
+
+fn declared_test(root: &Path) -> Option<&'static str> {
+    let read = |path: &str| rooms::read_entry(root, path);
+    let has = |path: &str| {
+        root.join(path)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    };
+    let node = read("package.json").and_then(|manifest| node_test(&manifest, has));
+    if node.is_some() {
+        return node;
+    }
+    if let Some(manifest) = read("Cargo.toml") {
+        let workspace = manifest.lines().any(|line| line.trim() == "[workspace]");
+        return Some(match workspace {
+            true => "cargo test --workspace",
+            false => "cargo test",
+        });
+    }
+    [
+        (has("go.mod"), "go test ./..."),
+        (has("Package.swift"), "swift test"),
+        (has("pom.xml"), "mvn test"),
+        (
+            has("build.gradle") || has("build.gradle.kts"),
+            "gradle test",
+        ),
+        (has_target(read("Makefile"), 8), "make test"),
+        (
+            has_target(read("justfile").or_else(|| read("Justfile")), 1),
+            "just test",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(declared, command)| declared.then_some(command))
+    .or_else(|| python_test(root))
+}
+
+fn python_test(root: &Path) -> Option<&'static str> {
+    let names = |dir: &str| {
+        let entries = std::fs::read_dir(root.join(dir)).into_iter().flatten();
+        let names = entries.flatten().map(|entry| entry.file_name());
+        names.filter_map(|name| name.into_string().ok())
+    };
+    let says = |path: &str, word: &str| {
+        let text = rooms::read_entry(root, path);
+        text.is_some_and(|text| text.contains(word))
+    };
+    let declares_pytest = names("").any(|name| match name.as_str() {
+        "pytest.ini" | "conftest.py" => true,
+        "pyproject.toml" | "setup.cfg" | "tox.ini" | "Pipfile" => says(&name, "pytest"),
+        _ => name.starts_with("requirements") && says(&name, "pytest"),
+    });
+    if declares_pytest {
+        return Some("pytest");
+    }
+    // Python itself only looks into folders that are packages.
+    let mut folders = ["", "tests/", "test/"].into_iter();
+    let has_tests = folders.any(|dir| {
+        let package = dir.is_empty() || names(dir).any(|name| name == "__init__.py");
+        package
+            && names(dir)
+                .filter(|name| name.starts_with("test") && name.ends_with(".py"))
+                .any(|name| says(&format!("{dir}{name}"), "unittest"))
+    });
+    has_tests.then_some("python3 -m unittest")
+}
+
+fn node_test(manifest: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let manifest: Value = serde_json::from_str(manifest).ok()?;
+    let script = manifest["scripts"]["test"].as_str()?.trim();
+    // npm writes this line into every new manifest.
+    if script.is_empty() || script.contains("no test specified") {
+        return None;
+    }
+    let named = manifest["packageManager"].as_str().unwrap_or_default();
+    let uses = |name: &str, locks: &[&str]| {
+        named.split('@').next() == Some(name)
+            || named.is_empty() && locks.iter().any(|lock| has(lock))
+    };
+    Some(if uses("pnpm", &["pnpm-lock.yaml"]) {
+        "pnpm test"
+    } else if uses("yarn", &["yarn.lock"]) {
+        "yarn test"
+    } else if uses("bun", &["bun.lock", "bun.lockb"]) {
+        // Without "run", bun looks for tests itself.
+        "bun run test"
+    } else {
+        "npm test"
+    })
+}
+
+// A recipe of just can take parameters after its name, a line of make can name
+// several targets.
+fn has_target(text: Option<String>, names: usize) -> bool {
+    let text = text.unwrap_or_default();
+    text.lines()
+        .filter(|line| !line.starts_with([' ', '\t', '#']))
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(_, rest)| !rest.starts_with('='))
+        .any(|(line, _)| {
+            line.split_whitespace()
+                .take(names)
+                .any(|name| name == "test")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_files_of_a_project_name_its_test_command() {
+        let manifest = |test: &str| json!({"scripts":{"test":test}}).to_string();
+        let node = manifest("node --test");
+        let placeholder = manifest("echo \"Error: no test specified\" && exit 1");
+        let bun = json!({"packageManager":"bun@1.2.0","scripts":{"test":"vitest"}}).to_string();
+        for (files, command) in [
+            (vec![("package.json", node.as_str())], Some("npm test")),
+            (
+                vec![("package.json", node.as_str()), ("yarn.lock", "")],
+                Some("yarn test"),
+            ),
+            (
+                vec![("package.json", bun.as_str()), ("yarn.lock", "")],
+                Some("bun run test"),
+            ),
+            (vec![("package.json", placeholder.as_str())], None),
+            (
+                vec![
+                    ("package.json", placeholder.as_str()),
+                    ("Makefile", "build test: deps\n\tnode --test\n"),
+                ],
+                Some("make test"),
+            ),
+            (vec![("Makefile", "test := unit\n# test:\n")], None),
+            (vec![("justfile", "build test:\n  true\n")], None),
+            (
+                vec![("justfile", "test filter=\"\":\n  true\n")],
+                Some("just test"),
+            ),
+            (vec![("Cargo.toml", "[package]\n")], Some("cargo test")),
+            (
+                vec![("Cargo.toml", "[workspace]\n")],
+                Some("cargo test --workspace"),
+            ),
+            (vec![("go.mod", "module shop\n")], Some("go test ./...")),
+            (
+                vec![("pyproject.toml", "[tool.pytest.ini_options]\n")],
+                Some("pytest"),
+            ),
+            (
+                vec![("requirements-dev.txt", "pytest>=8\n")],
+                Some("pytest"),
+            ),
+            (vec![("pyproject.toml", "[project]\n")], None),
+            (
+                vec![("test_cart.py", "import unittest\n")],
+                Some("python3 -m unittest"),
+            ),
+            (vec![("test_cart.py", "import cart\n")], None),
+            (vec![], None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            for (name, text) in &files {
+                fs::write(root.join(name), text).unwrap();
+            }
+            let found = declared_test(&root);
+            assert_eq!(found, command, "{files:?}");
+            assert!(found.is_none_or(verification_command));
+        }
+    }
+}

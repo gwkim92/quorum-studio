@@ -157,7 +157,7 @@ pub(in super::super) fn leftover(path: &str) -> bool {
 }
 
 /// What programs write again each time they run. Nobody edits it by hand.
-pub(in super::super) fn output(path: &str) -> bool {
+pub(crate) fn output(path: &str) -> bool {
     let name = path.to_ascii_lowercase();
     leftover(path) || built(path) || database(Name::of(&name).kind)
 }

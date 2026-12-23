@@ -2,6 +2,8 @@
 use super::*;
 use std::fs;
 
+mod old_failures;
+
 const CHECK: &str = "node --test cart.test.mjs";
 const PASSES: &str = "import test from 'node:test'; test('합계', () => {});";
 const FAILS: &str = "throw new Error('broken');";
@@ -11,7 +13,7 @@ struct Scene {
     _tmp: tempfile::TempDir,
     app: Shared,
     project: PathBuf,
-    _stop: watch::Sender<bool>,
+    stop: watch::Sender<bool>,
     rx: watch::Receiver<bool>,
 }
 
@@ -48,7 +50,7 @@ impl Scene {
             _tmp: tmp,
             app,
             project,
-            _stop: stop,
+            stop,
             rx,
         };
         for name in ["cart.js", "api.js", "README.md", "package.json"] {
@@ -115,6 +117,19 @@ impl Scene {
     /// One turn of the reviewer. It reports PASS with the receipt that `during`
     /// returns, or as an inspection.
     async fn review(&self, during: impl AsyncFnOnce(&Reviewer<'_>) -> Option<String>) -> Round {
+        self.reported(async |r| {
+            let receipt = during(r).await;
+            let basis = match receipt {
+                Some(_) => "command",
+                None => "inspection",
+            };
+            report("PASS", "passed", basis, &receipt.unwrap_or_default())
+        })
+        .await
+    }
+
+    /// One turn of the reviewer with this report.
+    async fn reported(&self, during: impl AsyncFnOnce(&Reviewer<'_>) -> Value) -> Round {
         self.change(|room| room["nativeRun"]["steps"][1]["status"] = json!("running"));
         let run = self.run();
         let attempt = Attempt {
@@ -138,20 +153,12 @@ impl Scene {
         let tools = local::Local::open(&self.app, "one", 1, &self.project, &run, false).unwrap();
         let reports = tools.map(|tools| tools.reports()).unwrap_or_default();
         let source = attempt.watch_source().await.unwrap();
-        let receipt = during(&Reviewer {
+        let report = during(&Reviewer {
             scene: self,
             attempt: &attempt,
             proofs: &reports.proofs,
         })
         .await;
-        let basis = if receipt.is_some() {
-            "command"
-        } else {
-            "inspection"
-        };
-        let report = json!({"message":"확인했습니다.","verdict":"PASS","findings":[],"checks":[
-            {"id":"work","status":"passed","basis":basis,"evidence":"cart.js:1",
-                "verificationId":receipt.unwrap_or_default()}]});
         let evidence = attempt
             .verify(&reports, None, &source, &report.to_string())
             .await
@@ -206,6 +213,12 @@ impl Round {
             && self.step["reviewStop"].is_null()
             && self.step["reviewAgain"]["files"] == json!(files)
     }
+}
+
+fn report(verdict: &str, status: &str, basis: &str, receipt: &str) -> Value {
+    json!({"message":"확인했습니다.","verdict":verdict,"findings":[],"checks":[
+        {"id":"work","status":status,"basis":basis,"evidence":"cart.js:1",
+            "verificationId":receipt}]})
 }
 
 fn notes(proof: &Value) -> String {

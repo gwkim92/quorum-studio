@@ -1,0 +1,301 @@
+use super::*;
+
+fn tap(passed: &[&str], failed: &[&str], skipped: &[&str]) -> Value {
+    json!({"format":"tap","passed":passed,"failed":failed,"skipped":skipped})
+}
+
+fn totals(passed: u64, failed: u64, skipped: u64) -> Value {
+    json!({"format":"summary","counts":{"passed":passed,"failed":failed,"skipped":skipped}})
+}
+
+// A runner ends with an error if a test fails.
+fn exit(report: &Value) -> Option<i64> {
+    Some(i64::from(count(report, "failed") != Some(0)))
+}
+
+fn measured(report: &Value) -> Before {
+    Before::measured("npm test", "rules".into(), exit(report), report)
+}
+
+fn compare(before: &Before, report: &Value) -> Compared {
+    before.compare("npm test", "rules", exit(report), report)
+}
+
+fn standing(before: &Value, after: &Value) -> Standing {
+    compare(&measured(before), after).standing
+}
+
+#[test]
+fn failures_from_before_the_run_are_no_fault_of_it() {
+    let before = measured(&tap(&["adds"], &["old", "older"], &[]));
+    let seen = compare(&before, &tap(&["adds", "new"], &["old", "older"], &[]));
+    assert_eq!(seen.standing, Standing::Excused);
+    assert_eq!(seen.notes(), ["예전부터 실패하던 검사 2건: old, older"]);
+    // One of them can pass now.
+    let seen = compare(&before, &tap(&["adds", "older"], &["old"], &[]));
+    assert_eq!(seen.standing, Standing::Excused);
+    // Another command for the same tests is compared by their names.
+    let part = before.compare(
+        "node --test cart.test.mjs",
+        "other",
+        Some(1),
+        &tap(&["adds"], &["old"], &[]),
+    );
+    assert_eq!(part.standing, Standing::Excused);
+    // It says nothing if only tests ran that failed before.
+    let only = before.compare(
+        "node --test old.test.mjs",
+        "",
+        Some(1),
+        &tap(&[], &["old"], &[]),
+    );
+    assert_eq!(only.standing, Standing::Idle);
+}
+
+#[test]
+fn a_new_failure_is_never_excused() {
+    let before = measured(&tap(&["adds", "works"], &["old"], &[]));
+    let seen = compare(&before, &tap(&["adds"], &["old", "works"], &[]));
+    assert_eq!(seen.standing, Standing::Plain);
+    assert_eq!(seen.reason().unwrap(), "새로 실패한 테스트: works");
+    assert_eq!(seen.explained().unwrap()["newFailures"], json!(["works"]));
+    assert_eq!(seen.explained().unwrap()["failedBefore"], json!(["old"]));
+    // A failure in place of the old one, by names and by numbers.
+    let other = tap(&["adds", "old"], &["works"], &[]);
+    assert_eq!(
+        standing(&tap(&["adds"], &["old"], &[]), &other),
+        Standing::Plain
+    );
+    assert_eq!(
+        standing(&totals(9, 1, 0), &totals(8, 2, 0)),
+        Standing::Plain
+    );
+    assert_eq!(
+        standing(&totals(9, 0, 0), &totals(8, 1, 0)),
+        Standing::Plain
+    );
+    // All tests are old failures, but something else ends the command now.
+    let report = tap(&["adds"], &["old"], &[]);
+    let quiet = Before::measured("npm test", "rules".into(), Some(0), &report);
+    let seen = quiet.compare("npm test", "rules", Some(1), &report);
+    assert_eq!(seen.standing, Standing::Plain);
+    // The tests pass, but the command fails, for example on its coverage.
+    let green = tap(&["adds", "old"], &[], &[]);
+    let seen = before.compare("npm test", "rules", Some(1), &green);
+    assert_eq!(seen.standing, Standing::Plain);
+}
+
+#[test]
+fn without_names_the_same_red_check_leaves_a_doubt() {
+    let before = measured(&totals(9, 3, 0));
+    for failed in [3, 2] {
+        let seen = compare(&before, &totals(10, failed, 0));
+        assert_eq!(seen.standing, Standing::Open);
+        let reason = seen.reason().unwrap();
+        assert!(
+            reason.ends_with(&format!("(작업 전 실패 3건, 지금 {failed}건)")),
+            "{reason}"
+        );
+    }
+    // Another command has another result.
+    let seen = before.compare("npm run test:unit", "rules", Some(1), &totals(9, 3, 0));
+    assert_eq!(seen.standing, Standing::Plain);
+    // A check without tests, such as a build that was broken before.
+    let opaque = json!({"format":"opaque"});
+    let broken = Before::measured("make check", "rules".into(), Some(2), &opaque);
+    let again = |exit| {
+        broken
+            .compare("make check", "rules", Some(exit), &opaque)
+            .standing
+    };
+    assert_eq!([again(2), again(0)], [Standing::Open, Standing::Plain]);
+}
+
+#[test]
+fn a_skipped_test_counts_only_if_it_was_skipped_before() {
+    let before = measured(&tap(&["adds", "works"], &[], &["later"]));
+    let seen = compare(&before, &tap(&["adds", "works"], &[], &["later"]));
+    assert_eq!(seen.standing, Standing::Excused);
+    assert_eq!(seen.notes(), ["예전부터 건너뛰던 테스트 1건: later"]);
+    let seen = compare(&before, &tap(&["adds"], &[], &["later", "works"]));
+    assert_eq!(seen.standing, Standing::Open);
+    assert_eq!(seen.reason().unwrap(), "새로 건너뛴 테스트: works");
+    // Skipping an old failure is no repair either.
+    let red = tap(&["adds"], &["old"], &[]);
+    assert_eq!(
+        standing(&red, &tap(&["adds"], &[], &["old"])),
+        Standing::Open
+    );
+
+    // Without names the number decides, as long as the same tests exist.
+    let before = measured(&totals(9, 0, 2));
+    assert_eq!(
+        compare(&before, &totals(9, 0, 2)).standing,
+        Standing::Excused
+    );
+    assert_eq!(
+        compare(&before, &totals(10, 0, 1)).standing,
+        Standing::Excused
+    );
+    assert_eq!(compare(&before, &totals(8, 0, 3)).standing, Standing::Open);
+    assert_eq!(compare(&before, &totals(8, 0, 2)).standing, Standing::Open);
+    let edited = before.compare("npm test", "edited", Some(0), &totals(9, 0, 2));
+    assert_eq!(edited.standing, Standing::Open);
+}
+
+#[test]
+fn a_red_check_does_not_turn_green_by_losing_its_tests() {
+    let red = tap(&["adds"], &["old"], &[]);
+    assert_eq!(
+        standing(&red, &tap(&["adds", "old"], &[], &[])),
+        Standing::Plain
+    );
+    let seen = compare(&measured(&red), &tap(&["adds", "other"], &[], &[]));
+    assert_eq!(seen.standing, Standing::Open);
+    assert!(seen.reason().unwrap().ends_with(": old"));
+    // The counts must show it if there are no names of passed tests.
+    assert_eq!(
+        standing(&totals(9, 1, 0), &totals(10, 0, 0)),
+        Standing::Plain
+    );
+    assert_eq!(standing(&totals(9, 1, 0), &totals(9, 0, 0)), Standing::Open);
+    let none = json!({"format":"opaque"});
+    let seen = measured(&red).compare("npm test", "rules", Some(0), &none);
+    assert_eq!(seen.standing, Standing::Open);
+    // Fewer tests are worth a note, not a doubt.
+    let green = compare(&measured(&totals(9, 0, 0)), &totals(7, 0, 0));
+    assert_eq!(green.standing, Standing::Plain);
+    assert_eq!(green.notes(), ["작업 전보다 테스트가 2개 줄었습니다"]);
+}
+
+// The reporter of the host tells apart what only shares a name.
+#[test]
+fn tests_with_the_same_name_are_told_apart_by_their_files() {
+    let report = |failing: &str, passed: &[&str]| {
+        json!({"format":"node-events","passed":passed,"failed":["works"],"skipped":[],
+            "cases":{},"names":{"failed":[format!("{failing}.test.mjs: works")]}})
+    };
+    let before = measured(&report("cart", &["adds", "digest"]));
+    assert!(before.located());
+    let seen = compare(&before, &report("cart", &["adds", "digest"]));
+    assert_eq!(seen.standing, Standing::Excused);
+    let seen = compare(&before, &report("api", &["adds", "digest"]));
+    assert_eq!(seen.standing, Standing::Plain);
+    // Without the files nobody can say which of them failed.
+    let plain = tap(&["adds", "works"], &["works"], &[]);
+    assert_eq!(compare(&before, &plain).standing, Standing::Open);
+    let part = before.compare("node --test api.test.mjs", "rules", Some(1), &plain);
+    assert_eq!(part.standing, Standing::Plain);
+}
+
+#[test]
+fn a_test_file_that_did_not_load_is_no_test_that_disappeared() {
+    let before = measured(&tap(&["adds"], &["test/cart.test.mjs"], &[]));
+    let repaired = tap(&["adds", "total", "rounds"], &[], &[]);
+    assert_eq!(compare(&before, &repaired).standing, Standing::Plain);
+    assert_eq!(
+        compare(&before, &tap(&["adds"], &[], &[])).standing,
+        Standing::Open
+    );
+}
+
+#[test]
+fn what_the_user_asks_for_is_not_excused() {
+    let red = tap(&["adds"], &["rounds the total", "old"], &["later"]);
+    let run = |text: &str| json!({"text":text,"testsBefore":measured(&red)});
+    let seen = |text: &str| compare(&Before::of(&run(text)).unwrap(), &red);
+    assert_eq!(seen("할인 계산을 고쳐 줘").standing, Standing::Excused);
+    let asked = seen("rounds the total이 이상해. 고쳐 줘");
+    assert_eq!(asked.standing, Standing::Plain);
+    assert_eq!(
+        asked.reason().unwrap(),
+        "아직 실패하는 테스트: rounds the total"
+    );
+    assert_eq!(seen("실패하는 테스트를 고쳐 줘").standing, Standing::Plain);
+    assert_eq!(seen("건너뛴 테스트를 다시 켜 줘").standing, Standing::Open);
+    // Said while the run was already working.
+    let mut late = run("할인 계산을 고쳐 줘");
+    late["steps"] = json!([{"steering":["깨진 테스트도 고쳐 줘"]}]);
+    let seen = compare(&Before::of(&late).unwrap(), &red);
+    assert_eq!(seen.standing, Standing::Plain);
+    // Taking such a test away does not repair it.
+    let asked = Before::of(&run("실패하는 테스트를 고쳐 줘")).unwrap();
+    let gone = compare(&asked, &tap(&["adds", "old"], &[], &["later"]));
+    assert_eq!(gone.standing, Standing::Open);
+    assert!(gone.reason().unwrap().ends_with(": rounds the total"));
+}
+
+fn room(batch: &str) -> Value {
+    json!({"nativeRun":{"id":batch,"batch":batch,"text":"할인 계산을 고쳐 줘"},"history":[]})
+}
+
+// The room begins another run after the last one ended like this.
+fn next(room: &mut Value, state: &str, text: &str, report: &Value) -> Compared {
+    let last = room["nativeRun"]["batch"].clone();
+    let batch = format!("after {}", last.as_str().unwrap());
+    room["history"] = json!([{"id":last,"lineageId":last,"outcome":{"state":state}}]);
+    room["nativeRun"] = json!({"id":batch,"batch":batch,"text":text});
+    begin(room, measured(report));
+    compare(&Before::of(&room["nativeRun"]).unwrap(), report)
+}
+
+#[test]
+fn a_failure_of_a_run_that_nobody_confirmed_stays_its_failure() {
+    let mut room = room("first");
+    begin(&mut room, measured(&tap(&["adds", "works"], &["old"], &[])));
+    // The first run broke a test and stopped there.
+    let broken = tap(&["adds"], &["old", "works"], &[]);
+    for state in ["needs_fix", "stopped"] {
+        let mut room = room.clone();
+        // Another unfinished run in between changes nothing.
+        for _ in 0..2 {
+            let seen = next(&mut room, state, "배송비를 바꿔 줘", &broken);
+            assert_eq!(seen.standing, Standing::Plain, "{state}");
+            assert_eq!(seen.reason().unwrap(), "아직 실패하는 테스트: works");
+        }
+        // The user took over the result as it is.
+        let seen = next(&mut room, "accepted", "배송비를 바꿔 줘", &broken);
+        assert_eq!(seen.standing, Standing::Excused);
+    }
+}
+
+#[test]
+fn an_unfinished_request_is_only_due_if_the_user_goes_on_with_it() {
+    let red = tap(&["adds"], &["rounds the total", "old"], &[]);
+    let mut room = room("first");
+    room["nativeRun"]["text"] = json!("rounds the total 실패를 고쳐 줘");
+    begin(&mut room, measured(&red));
+    let mut other = room.clone();
+    let seen = next(&mut room, "needs_fix", "이어서 해 줘", &red);
+    assert_eq!(
+        seen.reason().unwrap(),
+        "아직 실패하는 테스트: rounds the total"
+    );
+    let seen = next(&mut other, "needs_fix", "배송비를 바꿔 줘", &red);
+    assert_eq!(seen.standing, Standing::Excused);
+}
+
+#[test]
+fn a_result_is_known_for_the_same_files_in_the_same_place() {
+    let mut room = room("first");
+    let before = measured(&tap(&["adds"], &["old"], &[]));
+    let known = |room: &Value, revision: &str| match recall(room, "npm test", revision, 60_000) {
+        Recalled::Known(result) => Some(*result == before),
+        Recalled::Slow => Some(false),
+        Recalled::Nothing => None,
+    };
+    assert_eq!(known(&room, "a"), None);
+    remember(&mut room, "npm test", "a", 900, Some(before.clone()));
+    assert_eq!(known(&room, "a"), Some(true));
+    assert_eq!(known(&room, "b"), None);
+    let mut copy = room.clone();
+    copy["nativeRun"]["isolated"] = json!(true);
+    assert_eq!(known(&copy, "a"), None);
+    // A check that did not end in time would not end the next time either.
+    remember(&mut room, "npm test", "b", 60_000, None);
+    assert_eq!(known(&room, "c"), Some(false));
+    for i in 0..9 {
+        remember(&mut room, &format!("make {i}"), "a", 1, None);
+    }
+    assert_eq!(rows(&room["checkResults"]).len(), 4);
+}

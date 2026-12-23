@@ -5,6 +5,7 @@ use crate::undo::SourceState;
 use drift::{Drift, Observed};
 use std::{collections::BTreeSet, time::Instant};
 use workflow::{ReviewCache, ReviewOutcome, ReviewProofs};
+pub(super) mod before;
 mod drift;
 pub(super) mod gate;
 #[cfg(test)]
@@ -114,7 +115,9 @@ impl Attempt<'_> {
     ) -> Result<Vec<Value>> {
         let Self { run, index, .. } = *self;
         let mut samples = Vec::new();
-        if run["isolated"] != true || run["automatic"] != true {
+        // The host has already measured the checks of this run before its edits.
+        let measured = run["testsBefore"].is_object();
+        if measured || run["isolated"] != true || run["automatic"] != true {
             return Ok(samples);
         }
         let prior = run["baselineAttempts"]

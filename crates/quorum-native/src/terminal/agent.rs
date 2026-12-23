@@ -13,7 +13,8 @@ use crate::studio::classic::{
 };
 pub(crate) use database::workflow_document;
 use std::path::Path;
-pub(crate) use test_report::{TEST_REPORT_BYTES, requests_inventory, summarize_test_run};
+use test_report::TEST_REPORT_BYTES;
+pub(crate) use test_report::requests_inventory;
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -825,6 +826,8 @@ async fn run_read_only_verify(
         }
     }
     let coverage = if test.is_some_and(|t| t.cases) {
+        // Go only names its tests when it is asked to.
+        cmd.env("GOFLAGS", "-v");
         test_report::NodeCoverage::prepare(&mut cmd, home.path(), project, command, deadline)
             .await?
     } else {
@@ -975,7 +978,44 @@ async fn probe((port, path): &(u16, String)) -> bool {
     socket.read_exact(&mut prefix).await.is_ok() && &prefix == b"HTTP/"
 }
 
+/// One execution of a project check by the host.
+pub(crate) struct Checked {
+    pub(crate) exit: Option<i64>,
+    pub(crate) ms: u64,
+    /// What the test runner reported, or null.
+    pub(crate) report: Value,
+}
+
 impl Terminal {
+    /// Run a check of the project like a reviewer would, in the same
+    /// environment. With `named` every test is reported by its name if its
+    /// runner can do that.
+    pub(crate) async fn project_check(
+        project: &Path,
+        command: &str,
+        named: bool,
+        seconds: u64,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Checked> {
+        if !workflow::verification_command(command) {
+            return Err("PERMISSION_REQUIRED");
+        }
+        let argv = command.split_ascii_whitespace().map(str::to_owned);
+        let check = Check::Command(argv.collect());
+        let test = TestRun {
+            cases: named,
+            database: None,
+            baseline: false,
+        };
+        let mut result =
+            run_read_only_verify(project, command, check, stop, seconds, Some(&test)).await?;
+        Ok(Checked {
+            exit: result["exitCode"].as_i64(),
+            ms: result["durationMs"].as_u64().unwrap_or_default(),
+            report: result["_testExecution"].take(),
+        })
+    }
+
     pub(crate) fn baseline_allowed(command: &str) -> bool {
         offline_runner().is_some() && review_test(command) && !requests_inventory(command)
     }
@@ -1133,7 +1173,9 @@ impl Terminal {
             } else if scope == CommandScope::ChecksOnly && workflow::verification_command(command) {
                 gate.trace("executing", "검증 명령", command);
                 recheck()?;
-                return workflow::timed_check(project, command, lifetime, seconds).await;
+                let checked =
+                    Self::project_check(project, command, false, seconds, lifetime).await?;
+                return Ok(workflow::check_result(command, &checked, None));
             } else if scope != CommandScope::ChecksOnly && is_read_only_verify_command(command) {
                 Check::Command(
                     command

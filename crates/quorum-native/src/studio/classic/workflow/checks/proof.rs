@@ -1,7 +1,8 @@
 //! What an ended review or project check proved, in the words of the result the
 //! user reads. It explains the stored verdict. It never grants anything, and
 //! texts of agents in it are data.
-use super::tally::Tally;
+use super::before::{self, Standing};
+use super::tally::{HIDDEN, Tally, list};
 use super::*;
 use std::{collections::BTreeSet, path::Path};
 
@@ -13,7 +14,6 @@ const NOTES: usize = 5;
 const LABEL: usize = 160;
 const EVIDENCE: usize = 240;
 const DETAIL: usize = 200;
-const HIDDEN: &str = "표시할 수 없는 내용";
 
 /// One bounded line, or nothing when it could hold a credential.
 fn line(text: &str, max: usize) -> Option<String> {
@@ -32,24 +32,6 @@ fn line(text: &str, max: usize) -> Option<String> {
 fn words(list: &[Value]) -> BTreeSet<String> {
     let words = list.iter().filter_map(Value::as_str);
     words.map(str::to_owned).collect()
-}
-
-/// A few names, and how many more there are.
-fn list<'a>(names: impl IntoIterator<Item = &'a String>, shown: usize) -> String {
-    let all: Vec<_> = names.into_iter().collect();
-    let mut text = all
-        .iter()
-        .take(shown)
-        .map(|name| match name.strip_prefix('#') {
-            Some(_) => HIDDEN,
-            None => name.as_str(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    if all.len() > shown {
-        text.push_str(&format!(" 외 {}개", all.len() - shown));
-    }
-    text
 }
 
 fn item(id: &str, kind: &str, label: &str, evidence: &str, command: &str) -> Value {
@@ -139,7 +121,10 @@ fn main_result<'a>(
 ) -> Option<(&'a str, &'a Tally)> {
     results
         .filter(|(_, tally)| tally.total() > 0)
-        .max_by_key(|(_, tally)| (tally.failed.unwrap_or(0) > 0, tally.total()))
+        .max_by_key(|(_, tally)| {
+            let says_something = tally.compared.standing != Standing::Idle;
+            (tally.broken(), says_something, tally.total())
+        })
 }
 
 struct Review<'a> {
@@ -166,7 +151,15 @@ impl Review<'_> {
                 if !unproven.contains(&check["id"]) && !self.proofs.missing(id) {
                     continue;
                 }
-                check["evidence"] = json!(self.unproven(id));
+                check["evidence"] = json!("통과했다는 보고는 있지만 실행 기록이 없습니다.");
+            }
+            // The names of the host say more than the words of a reviewer.
+            if let Some(reason) = self.proofs.open_results(id).find_map(Tally::reason) {
+                let said = check["evidence"].as_str().unwrap_or_default();
+                check["evidence"] = match check["status"] == "failed" && !said.is_empty() {
+                    true => json!(format!("{reason} · {said}")),
+                    false => json!(reason),
+                };
             }
             if check["status"] == "failed" {
                 failed.push(check);
@@ -175,18 +168,6 @@ impl Review<'_> {
             }
         }
         (failed, missing)
-    }
-
-    // The words of the reviewer do not explain why a passed check is open.
-    fn unproven(&self, id: &str) -> String {
-        let skipped = |tally: &&Tally| tally.skipped.unwrap_or(0) > 0;
-        match self.proofs.open_results(id).find(skipped) {
-            Some(tally) if !tally.skipping.is_empty() => {
-                format!("건너뛴 테스트: {}", list(&tally.skipping, 3))
-            }
-            Some(tally) => format!("건너뛴 테스트가 {}개 있습니다.", tally.skipped.unwrap_or(0)),
-            None => "통과했다는 보고는 있지만 실행 기록이 없습니다.".into(),
-        }
     }
 
     // Why nobody could confirm a check that takes a command.
@@ -203,7 +184,7 @@ impl Review<'_> {
             if tally.timed_out {
                 return "timeout";
             }
-            if tally.skipped.unwrap_or(0) > 0 {
+            if tally.left_out() || tally.compared.standing == Standing::Open {
                 cause = "check_failed";
             } else if !tally.executed && cause == "report_incomplete" {
                 cause = "tests_unavailable";
@@ -283,11 +264,23 @@ impl Review<'_> {
             "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다",
             &words(rows(&self.step["reviewStats"]["leftOut"])),
         );
-        let mut withdrawn = BTreeSet::new();
-        for text in &self.judgement.withdrawn {
-            if withdrawn.insert(text) {
-                notes.push(format!("검토자가 다시 확인하고 철회한 지적: {text}"));
-            }
+        let results = self.proofs.results().map(|(_, tally)| &tally.compared);
+        notes.extend(before::notes(
+            results.filter(|result| result.standing != Standing::Idle),
+        ));
+        let words = [
+            (
+                "검토자가 다시 확인하고 철회한 지적",
+                &self.judgement.withdrawn,
+            ),
+            (
+                "작업 전에도 실패하던 검사라서 결함에서 뺀 지적",
+                &self.judgement.overruled,
+            ),
+        ];
+        for (text, said) in words {
+            let said: BTreeSet<_> = said.iter().collect();
+            notes.extend(said.into_iter().map(|said| format!("{text}: {said}")));
         }
         notes
     }
@@ -396,21 +389,17 @@ fn project_check(run: &Value) -> Option<Value> {
         "passed" => ("verified", None),
         "failed" => ("failed", Some("check_failed")),
         _ if check["timedOut"] == true => ("unverified", Some("timeout")),
-        _ if tally.skipped.unwrap_or(0) > 0 => ("unverified", Some("check_failed")),
+        _ if tally.skipped.unwrap_or(0) > 0 || check["detail"].is_string() => {
+            ("unverified", Some("check_failed"))
+        }
         _ => ("unverified", Some("tests_unavailable")),
     };
-    let open = cause.map(|_| {
-        item(
-            "project-check",
-            "check",
-            "프로젝트 검사",
-            &tally.summary(),
-            command,
-        )
-    });
+    let summary = tally.summary();
+    let evidence = check["detail"].as_str().unwrap_or(&summary);
+    let open = cause.map(|_| item("project-check", "check", "프로젝트 검사", evidence, command));
     Some(
         json!({"status":state,"cause":cause,"detail":null,"open":open.into_iter().collect::<Vec<_>>(),
-        "notes":[],"checks":(tally.total() > 0).then(|| tests(command, &tally))}),
+        "notes":rows(&check["notes"]),"checks":(tally.total() > 0).then(|| tests(command, &tally))}),
     )
 }
 

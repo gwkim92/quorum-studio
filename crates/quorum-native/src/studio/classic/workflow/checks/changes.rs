@@ -11,7 +11,7 @@ mod edits;
 mod kinds;
 pub(super) use edits::{Edit, Edits};
 pub(crate) use kinds::governs_checks;
-pub(super) use kinds::output;
+pub(crate) use kinds::output;
 
 // Nobody reads a longer list, and a run of that size can be anywhere.
 const RECORDED: usize = 1000;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::Terminal;
 use tokio::sync::watch;
 
 #[cfg(test)]
@@ -99,7 +100,8 @@ pub(crate) async fn hooks(
                 "건너뜀 · {cmd} · 현재 프로젝트에서 승인되지 않았습니다."
             ));
         } else {
-            let verdict = match timed_check(project, cmd, rx.clone(), 60).await {
+            let checked = Terminal::project_check(project, cmd, false, 60, rx.clone()).await;
+            let verdict = match checked.map(|checked| check_result(cmd, &checked, None)) {
                 Ok(v) if v["ok"] == true => "통과".to_owned(),
                 Ok(v) if v["status"] == "not_run" => "미완료".to_owned(),
                 Ok(v) => format!("실패 (종료 코드 {})", v["exitCode"].as_i64().unwrap_or(1)),
@@ -140,8 +142,13 @@ pub(crate) fn continues(run: &Value, step: &Value) -> bool {
 
 mod again;
 pub(crate) use again::{restart_review, review_can_restart};
+mod before;
+mod claims;
+pub(crate) use before::{Before, Compared, Recalled, Standing, begin, recall, remember, rules};
 mod changes;
-pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, record_edits};
+pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, output, record_edits};
+mod project;
+pub(crate) use project::{check_result, project_test};
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;

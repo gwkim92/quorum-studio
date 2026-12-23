@@ -5,6 +5,7 @@ mod cache;
 pub(crate) use cache::ReviewCache;
 mod coverage;
 mod progress;
+use super::before::{self, Before, Compared, Standing};
 use super::tally::Tally;
 use super::*;
 use crate::{
@@ -29,6 +30,7 @@ pub(crate) struct ReviewProofs {
     track_cases: bool,
     pub(crate) linked_roots: Vec<PathBuf>,
     ground: Ground,
+    before: Option<Before>,
 }
 
 /// What a result is bound to. All files that count decide whether it still
@@ -647,6 +649,20 @@ impl ProofView {
             .any(|r| self.confirms(check, &r.id, false))
     }
 
+    /// A complete result for this check in which only tests are open that were
+    /// open before the first edit.
+    pub(super) fn excused(&self, check: &str) -> Option<(&str, &Compared)> {
+        self.receipts.iter().rev().find_map(|receipt| {
+            let compared = &self
+                .executions
+                .get(&self.slot(&receipt.suite))?
+                .tally
+                .compared;
+            (compared.standing == Standing::Excused && self.confirms(check, &receipt.id, false))
+                .then_some((receipt.id.as_str(), compared))
+        })
+    }
+
     /// The last result of every command that ran.
     pub(super) fn results(&self) -> impl Iterator<Item = (&str, &Tally)> {
         self.executions
@@ -806,14 +822,30 @@ impl ReviewProofs {
             view.pending.clone()
         });
         view.targeted = correction.is_some();
+        let before = Before::of(run);
+        let located = before.as_ref().is_some_and(Before::located);
         Self {
             cache: Default::default(),
             ids,
             correction,
-            track_cases: run["automatic"] == true && run["requiresEdit"] == true,
+            track_cases: located || run["automatic"] == true && run["requiresEdit"] == true,
             state: Arc::new(Mutex::new(view)),
             linked_roots: Vec::new(),
             ground: Ground::of(run),
+            before,
+        }
+    }
+
+    /// The result beside the one from before the first edit. Another folder and
+    /// a database of its own make it a different check.
+    fn compare(&self, suite: &Suite, on: Option<&Stamp>, exit: &Value, report: &Value) -> Compared {
+        let state = on.and_then(|stamp| stamp.state.as_ref());
+        match (&self.before, state) {
+            (Some(before), Some(state)) if report.get("environment").is_none() => {
+                let rules = before::rules(state);
+                before.compare(&suite.command, &rules, exit.as_i64(), report)
+            }
+            _ => Compared::default(),
         }
     }
 
@@ -931,10 +963,15 @@ impl ReviewProofs {
     // through its repairs. Never replace an explicitly selected reporter.
     pub(crate) fn needs_cases(&self, target: &Target) -> bool {
         let command = target.command().unwrap_or_default();
+        if !crate::terminal::review_test(command) || crate::terminal::requests_inventory(command) {
+            return false;
+        }
         let mut words = command.split_ascii_whitespace();
-        matches!(words.next(), Some("node" | "npm" | "pnpm" | "yarn"))
-            && crate::terminal::review_test(command)
-            && !crate::terminal::requests_inventory(command)
+        let runner = words.next();
+        if runner == Some("go") {
+            return self.before.is_some();
+        }
+        matches!(runner, Some("node" | "npm" | "pnpm" | "yarn"))
             && !words.any(|s| s.replace('_', "-").starts_with("--test-reporter"))
             && self.state.lock().is_ok_and(|view| {
                 self.track_cases
@@ -1236,23 +1273,27 @@ impl ReviewProofs {
             result["discovery"] = json!(true);
             return Ok(());
         }
-        let failed_execution =
-            executed && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0));
-        if failed_execution && crate::terminal::review_test(&suite.command) {
+        let compared = if executed {
+            self.compare(&suite, after.as_ref(), &result["exitCode"], &report)
+        } else {
+            Compared::default()
+        };
+        let excused = compared.standing == Standing::Excused;
+        let red = executed && (result["exitCode"] != 0 || failed.is_some_and(|n| n > 0));
+        if red && crate::terminal::review_test(&suite.command) {
             view.coverage.invalidate_failures(&suite, &report);
         }
         let success =
             executed && result["ok"] == true && result["exitCode"] == 0 && failed == Some(0);
         view.progress.observe(&suite, &report, executed, success);
+        // Skipped tests that are no fault of the run need no other execution.
+        let samples = success && compared.standing == Standing::Plain;
         let observed = view
             .coverage
-            .observe(&id, &suite, &report, &labels, success);
-        let complete = executed
-            && result["ok"] == true
-            && result["exitCode"] == 0
-            && supported
-            && skipped == Some(0)
-            && failed == Some(0);
+            .observe(&id, &suite, &report, &labels, samples);
+        let green = success && result["ok"] == true && skipped == Some(0);
+        let complete =
+            executed && supported && (excused || green && compared.standing == Standing::Plain);
         view.executed += usize::from(executed);
         // Only a fresh, complete, case-bound run can retire the paired
         // "not run" and file-name obligations. Other signatures still apply.
@@ -1310,8 +1351,11 @@ impl ReviewProofs {
             Execution {
                 after,
                 args: target.args,
-                failed: failed_execution,
-                tally: Tally::of(&report, executed, result["timedOut"] == true),
+                failed: red && !excused,
+                tally: Tally {
+                    compared: compared.clone(),
+                    ..Tally::of(&report, executed, result["timedOut"] == true)
+                },
             },
         );
         // Another check may already cite an earlier pass of this command. Keep
@@ -1320,7 +1364,8 @@ impl ReviewProofs {
             .retain(|r| !r.suite.same_command(&suite) && (complete || !same(&r.suite)));
         view.failures
             .retain(|s| !s.same_command(&suite) && (!complete || !same(s)));
-        if failed_execution
+        if red
+            && compared.standing == Standing::Plain
             && view.failures.len() < 64
             && self.can_record_failure(&suite, &report, result, failed)
         {
@@ -1365,6 +1410,8 @@ impl ReviewProofs {
             // Replace an inherited obligation with this observation rather
             // than queuing the exact same test again on every repair.
             existing.revision = suite.revision;
+        } else if compared.standing == Standing::Idle {
+            // Another command can still prove the check.
         } else if view.receipts.len() + view.pending.len() >= 64 {
             view.invalid = true;
         } else {
@@ -1376,15 +1423,20 @@ impl ReviewProofs {
             "SOURCE_NOT_STABLE"
         } else if !executed || report["format"] == "incomplete" || opaque && !supported {
             "INCOMPLETE_REPORT"
-        } else if skipped.is_some_and(|n| n > 0) {
-            "SKIPPED_TESTS"
-        } else if !complete {
-            "CHECK_FAILED"
-        } else {
+        } else if complete {
             ""
+        } else if skipped.is_some_and(|n| n > 0) && !red {
+            "SKIPPED_TESTS"
+        } else if matches!(compared.standing, Standing::Open | Standing::Idle) {
+            "NOT_COMPARABLE"
+        } else {
+            "CHECK_FAILED"
         };
         result["verification"] = json!({"id":id,"reason":reason,"passed":passed,"skipped":skipped,
             "failed":failed,"complete":complete,"recovered":recovered});
+        if let Some(told) = compared.explained() {
+            result["verification"]["beforeTheRun"] = told;
+        }
         if observed {
             if report["caseFiles"].is_array() {
                 result["verification"]["skippedFiles"] = report["caseFiles"].clone();
@@ -1398,7 +1450,7 @@ impl ReviewProofs {
                 && receipts.iter().any(|r| r.id == id && r.recovered);
             result["verification"]["coverage"] = json!({"complete":covered,"remaining":remaining});
         }
-        if complete && named && result["truncated"] != true {
+        if complete && !excused && named && result["truncated"] != true {
             if let Some(receipt) = view.receipts.last_mut().filter(|r| r.id == id) {
                 receipt.completed = target
                     .request

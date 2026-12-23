@@ -951,6 +951,8 @@ async fn run_waves(
                 prepared.ensure(shared, id, index, path, rx).await?;
             }
         }
+        let path = paths.get(&first).map_or(project, PathBuf::as_path);
+        review::before::measure(shared, id, &run, &indices, path, rx).await?;
         let mut reused_tree = None;
         if role == "review"
             && run["classic"] == true
@@ -992,24 +994,8 @@ async fn run_waves(
                     None => review::gate::check(shared, id, &run, first, project, rx).await?,
                 };
                 if let Some(result) = checked {
-                    let ok = result["ok"] == true;
                     update(shared, id, |room| {
-                        let mut row = message(
-                            "system",
-                            &format!(
-                                "자동 검증 {} · {command} · exit {}",
-                                if ok {
-                                    "통과"
-                                } else if result["status"] == "not_run" {
-                                    "미완료"
-                                } else {
-                                    "실패"
-                                },
-                                result["exitCode"]
-                            ),
-                        );
-                        row["runId"] = run["id"].clone();
-                        row["commandGate"] = json!(true);
+                        let row = review::gate::row(&run, &result);
                         room["messages"]
                             .as_array_mut()
                             .ok_or("INVALID_STORE")?

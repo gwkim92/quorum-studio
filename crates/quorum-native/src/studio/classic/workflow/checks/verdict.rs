@@ -1,5 +1,6 @@
 //! Bind review claims to this step's host-owned requirements. An agent
 //! observation never satisfies the separate project command gate.
+use super::claims;
 use super::question::{self, CONFLICT, RETRACTED, UNREADABLE};
 use super::receipts::ProofView;
 use super::report::Reading;
@@ -329,6 +330,7 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
     if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
         prompt.push_str(&format!("\n이전 작업에서 남은 검사입니다. 각 항목의 check를 checkId로 지정하고 해당 command와 cwd(생략 시 주 프로젝트)를 사용하세요. expectations는 과거 결과와 대조할 기준입니다. 동일한 명령은 같은 환경에서 한 번만 실행하세요. 여러 기준이 있어도 기록 수만큼 반복하지 마세요. 프로젝트에서 별도 환경을 요구하면 해당 환경도 검사하고, 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"], None)));
     }
+    before::prompt(run, &mut prompt);
     again::prompt(run, step, &mut prompt);
     question::prompt(run, step, &mut prompt);
     let correction = &step["reviewCorrection"];
@@ -540,6 +542,8 @@ pub(crate) struct Judgement {
     pub(crate) report: Value,
     /// Defects that the reviewer took back when it was asked about them.
     pub(crate) withdrawn: Vec<String>,
+    /// Failures from before the run that the reviewer still blamed on it.
+    pub(crate) overruled: Vec<String>,
 }
 
 pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -> Judgement {
@@ -561,6 +565,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
             outcome,
             report: Value::Null,
             withdrawn: Vec::new(),
+            overruled: Vec::new(),
         };
     };
     let earlier = |v: &Value| serde_json::from_value::<Review>(v["report"].clone()).ok();
@@ -583,6 +588,13 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
     }
     if let Some(prior) = asked.and_then(earlier) {
         withdrawn.extend(report.keep_defects(&prior, confirmed));
+    }
+    let claims = claims::about_old_failures(&report, proofs);
+    let mut overruled = Vec::new();
+    if question::possible(run, step) {
+        problems.extend(claims.iter().map(claims::Claim::question));
+    } else {
+        overruled = claims::overrule(&mut report, &claims);
     }
     report.discount(proofs);
     let stored = json!(report);
@@ -608,6 +620,7 @@ pub(crate) fn judge(text: &str, run: &Value, index: usize, proofs: &ProofView) -
         outcome,
         report: stored,
         withdrawn,
+        overruled,
     }
 }
 
@@ -622,6 +635,7 @@ impl From<ReviewOutcome> for Judgement {
             outcome,
             report,
             withdrawn: Vec::new(),
+            overruled: Vec::new(),
         }
     }
 }
