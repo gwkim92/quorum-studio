@@ -1,6 +1,7 @@
 //! Own one CLI and its private Unix process group. The bridge supplies the
 //! provider's environment and keeps exclusive control of the three pipes.
 
+pub mod family;
 pub mod reaper;
 pub mod watchdog;
 

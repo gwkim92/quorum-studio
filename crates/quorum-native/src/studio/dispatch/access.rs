@@ -59,6 +59,8 @@ impl Attempt<'_> {
             gate.attend(watch.clone())?;
         }
         options.stop_after_refusal = self.stops_after_refusal();
+        let terminal = self.shared.lock().map_err(|_| "STATE")?.terminal.clone();
+        options.programs = Some(terminal.programs(self.id, self.agent));
         if let Some(binding) = binding.filter(|b| b.from_work_head && self.resumed.is_none()) {
             update(self.shared, self.id, |room| {
                 if room["nativeRun"]["id"] != self.run["id"]

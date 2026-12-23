@@ -2,6 +2,7 @@
 //! agent process registry are separate. A reload never starts a job.
 mod agent;
 mod gh_guard;
+mod left;
 mod words;
 use crate::{
     Result,
@@ -15,6 +16,7 @@ pub(crate) use agent::{
     is_automatic_check, is_read_only_verify_command, read_bounded, requests_inventory,
     review_check, review_checksum, review_test, summarize_test_run, workflow_document,
 };
+pub(crate) use left::{RoomPrograms, settle};
 use quorum_process::child;
 use serde_json::{Value, json};
 use std::{
@@ -47,6 +49,7 @@ struct Session {
     cancel: Option<watch::Sender<bool>>,
     entries: VecDeque<Entry>,
     managed: Vec<agent::Managed>,
+    left: Vec<left::Left>,
 }
 
 struct Entry {
@@ -138,6 +141,7 @@ impl Terminal {
                 .filter(|job| job.room == room)
                 .map(|job| job.summary(30)),
         );
+        jobs.extend(state.left_in(room));
         Ok(json!({"daemons":jobs}))
     }
 
@@ -145,6 +149,9 @@ impl Terminal {
         if let Ok(mut s) = self.0.lock() {
             if let Some(job) = s.managed.iter_mut().find(|job| job.matches(room, id)) {
                 return Ok(job.stop());
+            }
+            if let Some(ending) = self.end_left(&mut s, room, id) {
+                return Ok(ending);
             }
         }
         self.scoped(app, json!({"action":"stop","id":id}), Some(room), None)?;

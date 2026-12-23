@@ -15,7 +15,10 @@ use crate::{
 };
 pub(crate) use codex_scope::SHOWS_SECRETS;
 pub(crate) use failure::{Failure, legacy_anti_notice};
-use quorum_process::child;
+use quorum_process::child::{
+    self,
+    family::{Family, MARK},
+};
 pub(crate) use sandbox::{is_hidden, is_secret_file};
 use serde_json::{Value, json};
 use std::{
@@ -26,7 +29,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
-    sync::watch,
+    sync::{Notify, watch},
     time::timeout,
 };
 pub(crate) use usage::project_usage;
@@ -213,6 +216,15 @@ fn append_answer(answer: &mut String, remaining: &mut usize, text: &str) {
     answer.push_str(&text[..end]);
 }
 
+fn announces_tool(row: &Value) -> bool {
+    let item = &row["params"]["item"]["type"];
+    let update = &row["params"]["update"]["sessionUpdate"];
+    row["type"] == "assistant"
+        || row["method"] == "item/started" && item != "agentMessage" && item != "reasoning"
+        || update == "tool_call"
+        || update == "tool_call_update"
+}
+
 pub struct Answer {
     pub text: String,
     pub usage: Option<Value>,
@@ -233,6 +245,8 @@ struct Link {
     has_attachments: bool,
     images: Vec<Value>,
     registered: PathBuf,
+    // Wakes the record of started programs.
+    tool: std::sync::Arc<Notify>,
     // The host refused a Codex request. Later stages may depend on it.
     refused: bool,
     notices: failure::Notices,
@@ -914,6 +928,9 @@ impl Link {
             // Claude can initialize MCP before reporting a missing conversation.
             // A later init must never reopen the retry window after actual output.
             self.claude_start &= row["type"] == "system" && row["subtype"] == "init";
+            if announces_tool(&row) {
+                self.tool.notify_one();
+            }
             if let Some(watch) = &self.options.watchdog {
                 watch.observe(agent, session.as_deref(), &row);
             }
@@ -1195,6 +1212,8 @@ pub struct Options {
     pub gate: Option<crate::studio::classic::integrations::Gate>,
     pub watchdog: Option<std::sync::Arc<child::watchdog::TurnWatch>>,
     pub(crate) reports: Option<crate::studio::local::Reports>,
+    // Where a finished turn leaves programs that go on.
+    pub(crate) programs: Option<crate::terminal::RoomPrograms>,
     pub(crate) local: Option<(String, crate::browser::Local)>,
     pub persist: bool,
     pub resume: Option<String>,
@@ -1535,6 +1554,8 @@ async fn execute_once(
             flags.extend(["--add-dir".into(), related.to_string_lossy().into_owned()]);
         }
     }
+    let turn = uuid::Uuid::new_v4().to_string();
+    cmd.env(MARK, &turn);
     let child::AgentChild {
         stdin,
         stdout,
@@ -1547,6 +1568,8 @@ async fn execute_once(
             "CLI_START"
         }
     })?;
+    let mut family = Family::of(guard.pid(), &turn);
+    let tool = std::sync::Arc::new(Notify::new());
     // Keep only a bounded tail. It is read solely to classify a Claude exit
     // and is never stored or shown.
     let errors = tokio::spawn(async move {
@@ -1583,11 +1606,13 @@ async fn execute_once(
             .map(|(path, _)| json!({"type":"localImage","path":path}))
             .collect(),
         registered: registered.to_owned(),
+        tool: tool.clone(),
         refused: false,
         notices: Default::default(),
     };
     let watchdog = link.options.watchdog.clone();
     let gate = link.options.gate.clone();
+    let programs = link.options.programs.clone();
     let run = async {
         let answer = link.turn(agent, cwd, write, &prompt, stream).await?;
         if agent == "claude" && !guard.leader().await.map_err(|_| "CLI_EXIT")?.success() {
@@ -1617,11 +1642,14 @@ async fn execute_once(
                 None => std::future::pending().await,
             }
         }=>Err("TASK_BLOCKED"),
+        never=family.watch(&tool)=>match never {},
     };
     let claude_start = link.claude_start;
-    link.archive_codex_thread(7).await;
+    tokio::join!(family.note(), link.archive_codex_thread(7));
     drop(link);
-    guard.stop().await.map_err(|_| "CLEANUP")?;
+    let stopped = guard.stop().await;
+    crate::terminal::settle(family, result.is_ok(), programs.as_ref(), gate.as_ref()).await;
+    stopped.map_err(|_| "CLEANUP")?;
     // A provider error row is authoritative. Stderr may contain unrelated
     // warnings or a transcript from an earlier retry.
     if agent == "claude" && matches!(result, Err("CLI_EXIT" | "DISCONNECTED")) {
@@ -1800,6 +1828,7 @@ mod transport_tests {
             has_attachments: false,
             images: vec![],
             registered: "/tmp".into(),
+            tool: Default::default(),
             refused: false,
             notices: Default::default(),
             options,

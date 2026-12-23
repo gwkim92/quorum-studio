@@ -3472,6 +3472,7 @@ button.run-search-result.is-focused { background: var(--surface-hover); border-c
 .code-line-num { text-align: right; color: var(--muted); user-select: none; }
 .code-line-text { white-space: pre; color: var(--body); }
 .code-daemon-item {
+  overflow-wrap: anywhere;
   display: flex; flex-direction: column; gap: 6px;
   padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper);
 }
