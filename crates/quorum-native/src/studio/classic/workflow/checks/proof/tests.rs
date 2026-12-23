@@ -217,21 +217,66 @@ fn moved_and_unreadable_files_are_named() {
     }
 }
 
-#[test]
-fn a_missing_look_at_the_screen_is_its_own_cause() {
+/// The step `a` changed what the user sees, and nobody could open a page.
+fn unseen_room() -> Value {
     let mut room = room();
     let run = &mut room["nativeRun"];
     run["requirements"] = json!([{"id":"screen","source":"화면","criterion":"합계가 화면에 보임",
         "stepIds":["a","b"],"browser":true}]);
+    run["steps"][2]["agent"] = json!("claude");
     run["steps"][2]["browserRequired"] = json!(true);
     run["steps"][2]["requirementIds"] = json!(["screen"]);
-    let mut report = report("BLOCKED", [passed("a"), passed("b")]);
-    let open = json!({"id":"screen","status":"not_run","basis":"inspection","evidence":"주소가 없습니다."});
-    report["checks"].as_array_mut().unwrap().push(open);
-    let proof = prove(&mut room, &report, &ProofView::default());
-    assert_eq!(result(&proof), ("unverified", "browser_check"));
-    assert_eq!(proof["open"][0]["label"], "합계가 화면에 보임");
-    assert_eq!(proof["open"][0]["kind"], "requirement");
+    run["steps"][2]["browserProof"] = crate::browser::unavailable(run, &run["steps"][2]);
+    room
+}
+
+fn screen(status: &str, evidence: &str) -> Value {
+    json!({"id":"screen","status":status,"basis":"inspection","evidence":evidence})
+}
+
+#[test]
+fn a_missing_look_at_the_screen_is_its_own_cause() {
+    let missing = "확인할 로컬 페이지 주소와 컴퓨터 사용 권한이 필요합니다.";
+    // A pass is only a claim there, and a report may forget the check.
+    for row in [
+        Some(screen("not_run", "화면을 열 수 없었습니다.")),
+        Some(screen("passed", "pay.css:3 오른쪽 정렬을 확인했습니다.")),
+        None,
+    ] {
+        let mut report = report("BLOCKED", [passed("a"), passed("b")]);
+        report["checks"].as_array_mut().unwrap().extend(row);
+        let proof = prove(&mut unseen_room(), &report, &ProofView::default());
+        assert_eq!(result(&proof), ("unverified", "browser_check"));
+        assert_eq!(proof["detail"], missing);
+        assert_eq!(
+            proof["open"],
+            json!([{"id":"screen","kind":"requirement","label":"합계가 화면에 보임",
+                "evidence":missing,"command":""}])
+        );
+    }
+}
+
+#[test]
+fn a_reviewer_that_had_the_page_says_itself_what_is_left() {
+    let mut room = unseen_room();
+    let step = &mut room["nativeRun"]["steps"][2];
+    step["browserProof"]["reason"] = json!("BROWSER_ACTION_REQUIRED");
+    let look = &mut step["browserProof"]["checks"][0];
+    look["reason"] = json!("BROWSER_ACTION_REQUIRED");
+    look["opened"] = json!(true);
+    let mut open = |row: Value| {
+        let mut report = report("BLOCKED", [passed("a"), passed("b")]);
+        report["checks"].as_array_mut().unwrap().push(row);
+        let proof = prove(&mut room, &report, &ProofView::default());
+        assert_eq!(result(&proof), ("unverified", "browser_check"));
+        proof["open"][0]["evidence"].clone()
+    };
+    let login = "로그인 화면이 열려 합계를 볼 수 없었습니다.";
+    assert_eq!(open(screen("not_run", login)), login);
+    assert_eq!(
+        open(screen("passed", "합계가 보입니다.")),
+        "검토자가 화면에서 클릭하거나 입력하지 않았습니다."
+    );
 }
 
 #[test]

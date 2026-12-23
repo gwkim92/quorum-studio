@@ -276,6 +276,34 @@ fn only_explicit_review_retry_can_open_a_fresh_browser_under_the_original_grant(
     }
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn the_address_and_the_permission_may_come_after_the_run_has_ended() {
+    let project = Path::new("/project");
+    let mut ended = run();
+    ended["text"] = json!("Verify saving");
+    ended["mode"] = json!("work");
+    ended["browserVerification"] = Value::Null;
+    ended["nativeAccess"] = Value::Null;
+    ended["status"] = json!("failed");
+    ended["steps"][1]["status"] = json!("failed");
+    let room = json!({"id":"room","workspace":"/project","nativeClassicAccess":{"workspace":"/project",
+        "roomId":"room","fullAccess":false,"allowTestShell":false,"computerUse":true}});
+    workflow::look_again(&room, &mut ended, project, false, &json!(TARGET)).unwrap();
+    let mut next = ended;
+    for (path, value) in [
+        ("/id", json!("next")),
+        ("/status", json!("running")),
+        ("/steps/1/status", json!("running")),
+    ] {
+        *next.pointer_mut(path).unwrap() = value;
+    }
+    next["retry"] = json!(true);
+    let binding = Binding::read(&next, 1, project).unwrap();
+    assert_eq!((binding.url.as_str(), binding.ids.len()), (TARGET, 2));
+    assert_eq!(binding.run, "next");
+}
+
 fn seen(revision: &str) -> Observation {
     Observation {
         revision: Some(revision.to_owned()),

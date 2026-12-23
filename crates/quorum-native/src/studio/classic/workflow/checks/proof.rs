@@ -138,12 +138,32 @@ fn takes_command(check: &Value) -> bool {
 struct Review<'a> {
     room: &'a Value,
     run: &'a Value,
+    index: usize,
     step: &'a Value,
     judgement: &'a Judgement,
     proofs: &'a ProofView,
 }
 
 impl Review<'_> {
+    // What somebody should have seen on the screen and nobody has.
+    fn unseen(&self) -> impl Iterator<Item = &Value> {
+        let looks = rows(&self.step["browserProof"]["checks"]).iter();
+        looks.filter(|look| look["status"] != "observed")
+    }
+
+    // Without a look at the screen a pass is only a claim. The host knows why no
+    // page was open, and a reviewer that had one knows why it saw nothing.
+    fn unless_seen(&self, check: &Value) -> Option<Value> {
+        let look = self.unseen().find(|look| look["id"] == check["id"])?;
+        let evidence = match check["status"].as_str() {
+            Some("failed") => return None,
+            Some("not_run") if look["opened"] == true => check["evidence"].clone(),
+            _ => json!(screen::unseen(self.room, self.run, self.index, look)),
+        };
+        let id = &check["id"];
+        Some(json!({"id":id,"status":"not_run","basis":"inspection","evidence":evidence}))
+    }
+
     // Failures, and checks that nobody has confirmed.
     fn checks(&self) -> (Vec<Value>, Vec<Value>) {
         let unproven = match &self.judgement.outcome {
@@ -154,7 +174,7 @@ impl Review<'_> {
         let mut missing = Vec::new();
         for check in rows(&self.judgement.report["checks"]) {
             let id = check["id"].as_str().unwrap_or_default();
-            let mut check = check.clone();
+            let mut check = self.unless_seen(check).unwrap_or_else(|| check.clone());
             let broken = check["status"] != "failed" && self.proofs.failed(id);
             if check["status"] == "passed" {
                 let evidence = if broken {
@@ -278,6 +298,10 @@ impl Review<'_> {
                 let reason = &self.obstacle()?.reason;
                 format!("프로젝트 검사({command}) 결과가 없습니다. {reason}")
             }
+            "browser_check" => {
+                let look = self.unseen().next()?;
+                screen::unseen(self.room, self.run, self.index, look).to_owned()
+            }
             // A block without an open check only has the reviewer's own words.
             "report_incomplete" if open.is_empty() => {
                 self.judgement.report["message"].as_str()?.to_owned()
@@ -368,9 +392,6 @@ impl Review<'_> {
         if self.judgement.report.is_null() {
             let ids = review_ids(self.run, self.step);
             open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
-        } else if cause == "browser_check" {
-            let ids = requirements::browser_ids(self.run, self.step);
-            open.extend(ids.into_iter().map(|id| named(self.run, id, "", "")));
         }
         let open = distinct(open);
         json!({"status":status,"cause":cause,"detail":self.detail(cause, &open),"open":open,
@@ -390,6 +411,7 @@ pub(crate) fn prove_review(
     let proof = Review {
         room,
         run,
+        index,
         step: &run["steps"][index],
         judgement,
         proofs,

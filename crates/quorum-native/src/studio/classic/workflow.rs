@@ -52,7 +52,7 @@ pub(crate) use checks::{
     Before, Ground, Handover, Judgement, Moved, Obstacle, Offer, Recalled, ReviewCache,
     ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch, Stamp, Target, Unrun, Witness,
     ask_reviewer, begin, check_minutes, check_result, check_seconds, choose_limit, claims_pass,
-    continues, governs_checks, hooks, judge, known_check, link_repair, open_question,
+    continues, governs_checks, hooks, judge, known_check, link_repair, look_again, open_question,
     outdate_proof, output, project_check_passed, project_hooks, project_test, prove_project_check,
     prove_review, quality_repair, question_answered, recall, remember, restart_review,
     review_can_restart, review_diff, review_prompt, rules, targeted_review, witnessed,
@@ -1486,6 +1486,12 @@ fn bind_browser_verification(n: &mut Value, body: &Value) -> Result<()> {
     if body["browserVerification"].is_null() {
         return Ok(());
     }
+    // A retry has already taken the address for its own look at the screen.
+    if n["browserRetry"].is_object()
+        && n["browserRetry"]["url"] == body["browserVerification"]["url"]
+    {
+        return Ok(());
+    }
     if n["retry"] == true
         || !n["browserVerification"]["url"].is_string()
         || body["browserVerification"]["url"] != n["browserVerification"]["url"]
@@ -2104,30 +2110,8 @@ pub(super) fn retry(
     n.as_object_mut()
         .ok_or("INVALID_STORE")?
         .shift_remove("browserRetry");
-    if let Some((step, earlier)) = rows(&n["steps"]).split_last() {
-        if step["browserRequired"] == true
-            && step["role"] == "review"
-            && matches!(step["status"].as_str(), Some("failed" | "stopped"))
-            && earlier.iter().all(|s| s["status"] == "done")
-        {
-            if s.remote_room(r)
-                || n["nativeAccess"]["computerUse"] != true
-                || n["nativeAccess"] != current_access(r, &n, &s.project)
-                || n["nativeAccess"] != r["nativeRun"]["nativeAccess"]
-                || !n["retryScope"].is_null()
-                || !n["quotaRetryOf"].is_null()
-                || browser_target(&n).as_deref() != n["browserVerification"]["url"].as_str()
-            {
-                return Err("RETRY_GRANT");
-            }
-            let index = earlier.len();
-            n["browserRetry"] = json!({"prior":n["id"],"stepId":step["stepId"],"url":n["browserVerification"]["url"],"grant":n["nativeAccess"]});
-            n["steps"][index]
-                .as_object_mut()
-                .ok_or("INVALID_STORE")?
-                .shift_remove("browserProof");
-        }
-    }
+    let page = &body["browserVerification"]["url"];
+    look_again(r, &mut n, &s.project, s.remote_room(r), page)?;
     let pool = enabled(r);
     for st in array(&mut n["steps"])? {
         if st["status"] != "done" {

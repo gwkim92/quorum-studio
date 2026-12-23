@@ -219,6 +219,17 @@ impl Binding {
     }
 }
 
+/// Whether the review at this step gets a browser when the user starts the ended
+/// run again.
+pub(crate) fn opens_again(run: &Value, index: usize, project: &Path) -> bool {
+    let mut next = run.clone();
+    next["id"] = json!("next");
+    next["retry"] = json!(true);
+    next["status"] = json!("running");
+    next["steps"][index]["status"] = json!("running");
+    Binding::read(&next, index, project).is_some()
+}
+
 // A correction repeats other checks, and this one passed before.
 fn settled(correction: &Value, id: &str) -> bool {
     let passed = |row: &Value| row["id"] == id && row["status"] == "passed";

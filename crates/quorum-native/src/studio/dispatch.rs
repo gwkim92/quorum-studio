@@ -1440,7 +1440,7 @@ async fn execute_attempt(
     let (mut reports, browser_review) =
         attempt.local_tools(&mut prompt, &mut setup, &watch).await?;
     attempt
-        .brief_reviewer(&source, &mut reports, &mut prompt)
+        .brief_reviewer(&source, &mut reports, browser_review.as_ref(), &mut prompt)
         .await?;
     let witness = attempt.witness(&source, &mut prompt).await;
     let access::Setup {

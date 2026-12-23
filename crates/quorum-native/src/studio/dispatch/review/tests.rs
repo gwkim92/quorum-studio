@@ -6,6 +6,7 @@ mod handed_over;
 mod old_failures;
 mod surroundings;
 mod time_limit;
+mod unseen;
 mod witnessed;
 
 const CHECK: &str = "node --test cart.test.mjs";
@@ -176,7 +177,7 @@ impl Scene {
         let source = attempt.watch_source().await.unwrap();
         let mut prompt = String::new();
         attempt
-            .brief_reviewer(&source, &mut reports, &mut prompt)
+            .brief_reviewer(&source, &mut reports, None, &mut prompt)
             .await
             .unwrap();
         let witness = attempt.witness(&source, &mut prompt).await;
