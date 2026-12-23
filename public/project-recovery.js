@@ -139,7 +139,7 @@ function scope(room) {
   if (!room?.id || !room.workspace || room.demo || room.nativePreflightAvailable === false) return '';
   const steps = Object.entries(room.run?.progress || {}).map(([agent, step]) => [agent, step?.taskId]);
   return JSON.stringify([room.id, room.workspace, room.run?.id, room.run?.status, room.run?.mode,
-    room.nativeEditable, room.enabledAgents, room.fullAccess, room.allowTestShell, room.computerUse, steps]);
+    room.nativeEditable, room.enabledAgents, room.fullAccess, room.allowTestShell, room.computerUse, room.webSearch, steps]);
 }
 
 export function connectPreflight({ $, node, button, api, route, openModal, getRoom, busy, accepted, enabled, onGrant }) {

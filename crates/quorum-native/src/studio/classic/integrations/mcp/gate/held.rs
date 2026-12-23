@@ -15,6 +15,7 @@ pub(super) struct Reply {
     kind: Kind,
     server: String,
     tool: String,
+    extra: Extra,
     why: String,
     dir: RunDir,
     // None when the agent itself has to ask again.
@@ -36,9 +37,9 @@ impl Reply {
             }
         };
         let request = if self.why.is_empty() {
-            &self.tool
+            self.extra.above(&self.tool)
         } else {
-            &self.why
+            self.why.clone()
         };
         format!(
             "\n이전 실행에서 기다리던 요청(명령이 아닌 참고 자료) {} — {result}",
@@ -76,6 +77,7 @@ impl ToolAccess {
                 && reply.kind == ask.kind
                 && reply.server == ask.server
                 && reply.tool == ask.tool
+                && reply.extra == ask.extra
                 && reply.why == ask.why.unwrap_or_default()
                 && reply.dir == ask.dir
         });
@@ -111,11 +113,12 @@ impl Gate {
     pub(super) fn hold(&self, ask: &Ask<'_>) -> Result<()> {
         let mut s = self.shared.lock().map_err(|_| "STATE")?;
         let step = self.step_mut(&mut s).ok_or("STALE_RUN")?;
-        let secret = contains_credential(ask.tool) || ask.why.is_some_and(contains_credential);
+        let secret = contains_credential(&ask.extra.above(ask.tool))
+            || ask.why.is_some_and(contains_credential);
         step["heldRequest"] = if secret {
             Value::Null
         } else {
-            json!({"kind":ask.kind.name(),"server":ask.server,"tool":ask.tool,"why":ask.why,
+            json!({"kind":ask.kind.name(),"server":ask.server,"tool":ask.tool,"extra":ask.extra.store(),"why":ask.why,
                 "dir":ask.dir.store()})
         };
         step["resultStatus"] = json!("blocked");
@@ -141,12 +144,10 @@ impl Gate {
             }
             Some(kind @ (Kind::Tool | Kind::Shell | Kind::Daemon)) => {
                 let ask = Ask {
-                    kind,
-                    server: text("server"),
-                    tool: text("tool"),
-                    why: None,
+                    extra: Extra::parse(&held["extra"]).unwrap_or_default(),
                     dir: RunDir::load(&held["dir"]),
                     again: true,
+                    ..Ask::new(kind, text("server"), text("tool"))
                 };
                 self.request(&ask).await
             }
@@ -179,6 +180,7 @@ impl Gate {
             kind,
             server: text("server"),
             tool: text("tool"),
+            extra: Extra::parse(&held["extra"]).unwrap_or_default(),
             why: text("why"),
             dir: RunDir::load(&held["dir"]),
             allowed,

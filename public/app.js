@@ -4449,6 +4449,14 @@ function renderPermissionMenuExtras() {
       disabled: !hasWorkspace || busy,
       onClick: () => saveRoomSettings({ parallelWorktrees: !room.parallelWorktrees }),
     },
+    // 웹 검색 설정이 있는 호스트에서만 보여 줍니다.
+    ...(typeof room.webSearch === 'boolean' ? [{
+      key: 'webSearch',
+      label: 'Codex 웹 검색',
+      active: room.webSearch,
+      disabled: busy,
+      onClick: () => saveRoomSettings({ webSearch: !room.webSearch }),
+    }] : []),
     {
       key: 'sound',
       label: '알림음',

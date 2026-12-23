@@ -18,6 +18,7 @@ use crate::{
 };
 use access::{Grant, Pending, Turn, eligible, room};
 pub(crate) use access::{ToolAccess, decide};
+pub(crate) use command::Extra;
 use command::{Once, RunDir};
 pub(crate) use held::offer_held;
 use quorum_process::child::watchdog::TurnWatch;
@@ -72,11 +73,23 @@ struct Ask<'a> {
     kind: Kind,
     server: &'a str,
     tool: &'a str,
+    extra: Extra,
     why: Option<&'a str>,
     dir: RunDir,
     again: bool,
 }
-impl Ask<'_> {
+impl<'a> Ask<'a> {
+    fn new(kind: Kind, server: &'a str, tool: &'a str) -> Self {
+        Self {
+            kind,
+            server,
+            tool,
+            extra: Extra::default(),
+            why: None,
+            dir: RunDir::Root,
+            again: false,
+        }
+    }
     /// The request as one text for the run card.
     fn subject(&self) -> String {
         match (self.kind, self.tool) {
@@ -160,7 +173,8 @@ fn approval_limit(value: Option<&str>) -> Duration {
 /// It uses the same local, step-scoped grant as the managed terminal. Never
 /// reuse a previous one-time answer. A browser launch and a command that names
 /// a secret still need a confirmation.
-fn automatic(s: &Studio, r: &Value, step: &Value, tool: &str) -> Result<Option<&'static str>> {
+fn automatic(s: &Studio, r: &Value, step: &Value, ask: &Ask<'_>) -> Result<Option<&'static str>> {
+    let tool = ask.tool;
     let n = &r["nativeRun"];
     let access = workflow::step_access(r, step, &s.project, true);
     let review = step["role"] == "review"
@@ -177,6 +191,8 @@ fn automatic(s: &Studio, r: &Value, step: &Value, tool: &str) -> Result<Option<&
     }
     Ok(if access.0 {
         Some("전체 권한으로 명령 실행")
+    } else if !ask.extra.is_empty() {
+        None
     } else if workflow::sandboxed_shell_access(r, step, &s.project) && !command::is_external(tool) {
         Some("작업 폴더 전체 권한으로 명령 실행")
     } else if review && inspects {
@@ -467,47 +483,39 @@ impl Gate {
             }
         }
         self.request(&Ask {
-            kind: Kind::Capability,
-            server: "Quorum",
-            tool: key,
             why: Some(why),
-            dir: RunDir::Root,
             again,
+            ..Ask::new(Kind::Capability, "Quorum", key)
         })
         .await
     }
     pub(crate) async fn ask(&self, server: &str, tool: &str, command: bool) -> Result<bool> {
-        self.request(&Ask {
-            kind: match (command, server) {
-                (false, _) => Kind::Tool,
-                (true, DAEMON) => Kind::Daemon,
-                (true, _) => Kind::Shell,
-            },
-            server,
-            tool,
-            why: None,
-            dir: RunDir::Root,
-            again: false,
-        })
-        .await
+        let kind = match (command, server) {
+            (false, _) => Kind::Tool,
+            (true, DAEMON) => Kind::Daemon,
+            (true, _) => Kind::Shell,
+        };
+        self.request(&Ask::new(kind, server, tool)).await
     }
     /// Decide about a command of the provider's own shell. None allows it.
-    pub(crate) async fn command(&self, raw: &Value, command: &str) -> Result<Option<Refusal>> {
+    pub(crate) async fn command(
+        &self,
+        raw: &Value,
+        command: &str,
+        extra: Extra,
+    ) -> Result<Option<Refusal>> {
         let command = crate::terminal::unwrap_shell(command);
         let dir = match self.run_dir(raw, &command) {
             Ok(dir) => dir,
             Err(why) => return Ok(Some(why)),
         };
-        if command::is_forbidden(&command) {
+        if command::is_forbidden(&command) || extra.opens_hidden() {
             return Ok(Some(Refusal::Forbidden));
         }
         let ask = Ask {
-            kind: Kind::Shell,
-            server: SHELL,
-            tool: &command,
-            why: None,
+            extra,
             dir,
-            again: false,
+            ..Ask::new(Kind::Shell, SHELL, &command)
         };
         match self.request(&ask).await {
             Ok(true) => Ok(None),
@@ -520,15 +528,8 @@ impl Gate {
     // This is host-formatted review text, never an executable command.
     // It always needs a new one-time decision and cannot share shell grants.
     pub(crate) async fn github_approval(&self, summary: &str) -> Result<bool> {
-        self.request(&Ask {
-            kind: Kind::GitHub,
-            server: "GitHub",
-            tool: summary,
-            why: None,
-            dir: RunDir::Root,
-            again: false,
-        })
-        .await
+        self.request(&Ask::new(Kind::GitHub, "GitHub", summary))
+            .await
     }
 
     async fn request(&self, ask: &Ask<'_>) -> Result<bool> {
@@ -593,7 +594,8 @@ impl Gate {
     fn enter(&self, ask: &Ask<'_>) -> Result<Entry> {
         let once = match ask.kind {
             Kind::Tool => None,
-            Kind::Shell | Kind::Daemon => Once::reason(ask.tool, &ask.dir, &self.cwd),
+            Kind::Shell | Kind::Daemon => Once::reason(ask.tool, &ask.dir, &self.cwd)
+                .or_else(|| ask.extra.leaves(&self.cwd).then_some(Once::Outside)),
             Kind::Capability => (ask.tool == "userAction").then_some(Once::Local),
             Kind::GitHub => Some(Once::Local),
         };
@@ -603,7 +605,7 @@ impl Gate {
         let step = &n["steps"][self.index];
         let mut allowed = None;
         if ask.kind == Kind::Shell {
-            allowed = automatic(&s, r, step, ask.tool)?.map(|label| (label, String::new()));
+            allowed = automatic(&s, r, step, ask)?.map(|label| (label, String::new()));
         }
         if allowed.is_none()
             && matches!(ask.kind, Kind::Shell | Kind::Daemon | Kind::GitHub)
@@ -621,7 +623,7 @@ impl Gate {
             selection: n["mcp"].as_str().unwrap_or_default().into(),
             agent: agent.into(),
             server: ask.server.into(),
-            tool: ask.tool.into(),
+            tool: ask.extra.above(ask.tool),
         };
         let task = step["taskId"].clone();
         if once.is_none() && ask.why.is_none() && s.tool_access.grants.contains(&key) {
@@ -642,7 +644,7 @@ impl Gate {
         let id = uuid();
         let mut card = json!({"id":id,"agent":key.agent,"taskId":task,"server":ask.server,
             "kind":if ask.kind == Kind::GitHub { "shell" } else { ask.kind.name() },
-            "tool":ask.tool,"rememberable":once.is_none(),"expiresAt":after(self.limit)});
+            "tool":key.tool,"rememberable":once.is_none(),"expiresAt":after(self.limit)});
         if let Some(once) = once {
             once.describe(&mut card);
         }

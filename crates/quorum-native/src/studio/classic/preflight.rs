@@ -63,7 +63,65 @@ fn host_setting(s: &mut Studio, id: &str, body: &Value) -> Result<Value> {
     Ok(json!({"alwaysHost":enabled}))
 }
 
-fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
+/// Whether an agent can open files such as .env, as a state and a sentence.
+fn secret_files(
+    agent: &str,
+    access: &str,
+    codex_hides: Option<bool>,
+) -> (&'static str, &'static str) {
+    match (agent, access, codex_hides) {
+        ("anti", ..) => (
+            "unsupported",
+            "Antigravity에는 .env 같은 비밀 파일을 숨기는 설정을 적용하지 못합니다.",
+        ),
+        (_, "host", _) => ("visible", ".env 같은 비밀 파일도 읽을 수 있습니다."),
+        ("claude", ..) => (
+            "hidden",
+            "읽기와 검색 도구로는 .env 같은 비밀 파일을 열지 못합니다.",
+        ),
+        (_, _, Some(true)) => (
+            "hidden",
+            ".env, SSH 키, 클라우드 로그인 같은 비밀 파일을 열지 못합니다.",
+        ),
+        (_, _, Some(false)) => ("visible", crate::agent::SHOWS_SECRETS),
+        _ => (
+            "unknown",
+            "설치된 Codex가 지원하면 .env 같은 비밀 파일을 열지 못하게 막습니다.",
+        ),
+    }
+}
+
+fn describe_reach(row: &mut Value, room: &Value, codex_hides: Option<bool>, full_by_hand: bool) {
+    let (Some(agent), Some(access)) = (row["id"].as_str(), row["access"].as_str()) else {
+        return;
+    };
+    if access == "unavailable" {
+        return;
+    }
+    let (state, sentence) = secret_files(agent, access, codex_hides);
+    let mut detail = format!("{} {sentence}", row["detail"].as_str().unwrap_or_default());
+    if full_by_hand && access == "workspace" && state == "hidden" {
+        detail.push_str(" 전체 권한으로 실행하는 작업은 예외입니다.");
+    }
+    let searches = (agent == "codex").then(|| room["webSearch"] != false);
+    detail.push_str(match searches {
+        Some(true) => " 웹 검색을 할 수 있습니다.",
+        Some(false) => " 웹 검색은 꺼져 있습니다.",
+        None => "",
+    });
+    row["detail"] = json!(detail);
+    row["secretFiles"] = json!(state);
+    if let Some(searches) = searches {
+        row["webSearch"] = json!(searches);
+    }
+}
+
+fn capabilities(
+    s: &Studio,
+    r: &Value,
+    unavailable: &[&str],
+    codex_hides: Option<bool>,
+) -> Vec<Value> {
     let run = &r["nativeRun"];
     let grant = rooms::host_access(r, &s.project) && s.edits;
     let manual = s.edits && rooms::access(r, &s.project, "fullAccess");
@@ -93,11 +151,11 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
         };
         let mut detail = match access {
             "unavailable" => "설치와 로그인을 확인하세요.",
-            "readOnly" => "현재 편집과 호스트 실행을 사용할 수 없습니다.",
-            "host" if agent=="anti" => "호스트 명령 도구를 통해 실행합니다. CLI 자체의 제한은 유지됩니다.",
+            "readOnly" => "지금은 파일 편집과 Mac에서 직접 실행을 사용할 수 없습니다.",
+            "host" if agent=="anti" => "Quorum의 명령 도구로 Mac에서 직접 실행합니다. Antigravity 자체의 제한은 그대로입니다.",
             "host" => "이 세션의 로컬 작업에서 Mac 앱과 시스템 서비스에 접근할 수 있습니다.",
-            _ if manual => "자동 작업은 프로젝트 안에서 실행됩니다. 직접 지정한 /work 작업에는 전체 접근을 허용했습니다.",
-            _ => "호스트 실행에 별도 승인이 필요합니다. 기기와 화면 접근이 제한될 수 있습니다.",
+            _ if manual => "자동 작업은 프로젝트 안에서 실행합니다. /work로 직접 맡긴 작업은 전체 권한으로 실행합니다.",
+            _ => "Mac에서 직접 실행하려면 별도 승인이 필요합니다. 기기와 화면 접근은 제한될 수 있습니다.",
         }.to_owned();
         if active.is_some() {
             detail.insert_str(0, "현재 단계 · ");
@@ -108,7 +166,7 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
                 && t["blockedReason"] != "dependency"
         }) {
             if grant && workflow::can_retry_with_host(s, r, t) {
-                detail.push_str(" 보류된 단계를 다시 시도하면 호스트 실행이 적용됩니다.");
+                detail.push_str(" 보류된 단계를 다시 시도하면 Mac에서 직접 실행합니다.");
             } else if grant {
                 detail.push_str(" 보류된 단계는 항상 허용 대상에 포함되지 않습니다.");
             } else if t["nativeSession"]["write"] == true
@@ -117,7 +175,9 @@ fn capabilities(s: &Studio, r: &Value, unavailable: &[&str]) -> Vec<Value> {
                 detail.push_str(" 이 단계에 저장된 실행은 프로젝트 범위입니다.");
             }
         }
-        agents.push(json!({"id":agent,"access":access,"detail":detail,"testShell":!readonly && access!="unavailable" && (shell || full)}));
+        let mut row = json!({"id":agent,"access":access,"detail":detail,"testShell":!readonly && access!="unavailable" && (shell || full)});
+        describe_reach(&mut row, r, codex_hides, manual);
+        agents.push(row);
     }
     agents
 }
@@ -136,6 +196,7 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
         s.project()
     };
     let report = inspect(&root).await?;
+    let codex_hides = accounts::codex_hides_secrets(c.accounts);
     let mut down = accounts::unavailable(c.accounts);
     for id in ["codex", "anti", "claude"] {
         if crate::agent::program(id)
@@ -164,8 +225,15 @@ pub(super) async fn route(c: &Call<'_>) -> Result<Value> {
     out["runId"] = r["nativeRun"]["id"].clone();
     out["alwaysHost"] = json!(rooms::host_access(r, &root) && s.edits);
     out["canSetHost"] = json!(can_set(&s, r));
-    out["agents"] = json!(capabilities(&s, r, &down));
-    out["checks"] = Value::Array(report.checks);
+    out["agents"] = json!(capabilities(&s, r, &down, codex_hides));
+    let mut checks = report.checks;
+    if codex_hides == Some(false) && workflow::enabled(r).iter().any(|id| id == "codex") {
+        checks.push(
+            json!({"kind":"codex","label":"Codex 버전","detail":crate::agent::SHOWS_SECRETS,
+            "status":"warning","required":false}),
+        );
+    }
+    out["checks"] = Value::Array(checks);
     Ok(out)
 }
 

@@ -126,3 +126,41 @@ fn native_host_grant_is_not_a_legacy_switch_and_cannot_travel() {
     r["id"] = json!("other");
     assert!(!rooms::host_access(&r, root));
 }
+
+#[test]
+fn every_agent_says_whether_it_can_open_secret_files() {
+    let row = |agent: &str, access: &str, hides, room: &Value, full_by_hand| {
+        let mut row = json!({"id":agent,"access":access,"detail":"처음."});
+        describe_reach(&mut row, room, hides, full_by_hand);
+        row
+    };
+    let room = json!({});
+    for (agent, access, hides, state) in [
+        ("codex", "workspace", Some(true), json!("hidden")),
+        ("codex", "readOnly", Some(true), json!("hidden")),
+        ("codex", "workspace", Some(false), json!("visible")),
+        ("codex", "workspace", None, json!("unknown")),
+        ("codex", "host", Some(true), json!("visible")),
+        ("claude", "workspace", None, json!("hidden")),
+        ("claude", "host", None, json!("visible")),
+        ("anti", "workspace", Some(true), json!("unsupported")),
+        ("codex", "unavailable", Some(true), Value::Null),
+    ] {
+        let shown = row(agent, access, hides, &room, false);
+        assert_eq!(shown["secretFiles"], state, "{agent} {access} {hides:?}");
+        assert_eq!(
+            shown["webSearch"].is_null(),
+            agent != "codex" || state.is_null()
+        );
+    }
+    let by_hand = row("codex", "workspace", Some(true), &room, true);
+    assert!(by_hand["detail"].as_str().unwrap().contains("예외"));
+    let off = row(
+        "codex",
+        "workspace",
+        None,
+        &json!({"webSearch":false}),
+        false,
+    );
+    assert_eq!(off["webSearch"], false);
+}

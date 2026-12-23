@@ -483,6 +483,9 @@ async fn exchange(
                         if full {
                             next.push((4, "account/read", json!({"refreshToken":false})));
                         }
+                        if reply["userAgent"].is_string() {
+                            next.push((6, "permissionProfile/list", json!({"cwd":dir})));
+                        }
                     } else if full {
                         next.push((2, "get_usage", json!({})));
                     }
@@ -508,6 +511,9 @@ async fn exchange(
         return Err("CLI_START");
     }
     if codex {
+        if let Some(profiles) = results.get("6") {
+            link["hidesSecrets"] = json!(profiles["data"].is_array());
+        }
         models(
             link,
             provider,
@@ -672,6 +678,32 @@ fn profile_status(profile: &mut Value, link: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connection_tells_whether_codex_can_hide_files() {
+        let supported = json!({"id":6,"result":{"data":[]}});
+        let older = json!({"id":6,"error":{"message":"unknown variant"}});
+        for (hello, answer, expected) in [
+            (json!({"userAgent":"codex/1"}), &supported, json!(true)),
+            (json!({"userAgent":"codex/1"}), &older, json!(false)),
+            (json!({}), &supported, Value::Null),
+        ] {
+            let rows = [
+                json!({"id":1,"result":hello}),
+                answer.clone(),
+                json!({"id":2,"result":{}}),
+                json!({"id":3,"result":{}}),
+            ];
+            let response = rows.map(|row| format!("{row}\n")).concat();
+            let mut link = json!({});
+            let cwd = std::path::Path::new("/fixture");
+            let (mut sent, reader) = (Vec::new(), response.as_bytes());
+            exchange("codex", false, &mut link, &mut sent, reader, cwd)
+                .await
+                .unwrap();
+            assert_eq!(link["hidesSecrets"], expected);
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn discovery_requests_are_read_only_and_preserve_partial_data() {
         let response = concat!(

@@ -1242,7 +1242,12 @@ fn settings(r: &mut Value, body: &Value, can_edit: bool) -> Result<()> {
     if let Some(v) = body.get("outputFiles") {
         r["outputFiles"] = outputs(v)?;
     }
-    for key in ["autoReview", "autoSessionMemory", "smartRouting"] {
+    for key in [
+        "autoReview",
+        "autoSessionMemory",
+        "smartRouting",
+        "webSearch",
+    ] {
         if let Some(v) = body.get(key) {
             let enabled = v.as_bool().ok_or(INVALID)?;
             r[key] = json!(enabled);
@@ -2463,7 +2468,7 @@ pub(in crate::studio) fn has_gh_account(room: &Value) -> bool {
 }
 
 async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
-    let (root, revision, agent, prompt, count, isolate_gh) = {
+    let (root, revision, agent, prompt, count, options) = {
         let s = c.entry.app.lock().ok()?;
         let r = room(&s, c.room).ok()?;
         if r["demo"] == true
@@ -2505,7 +2510,12 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
             agent.to_owned(),
             prompt,
             count,
-            has_gh_account(r),
+            crate::agent::Options {
+                isolate_gh: has_gh_account(r),
+                records: s.file.parent().map(PathBuf::from),
+                no_web_search: true,
+                ..Default::default()
+            },
         )
     };
     require_project(&root).ok()?;
@@ -2513,10 +2523,7 @@ async fn compact_llm(c: &Call<'_>) -> Option<(u64, Value)> {
     let inputs = crate::media::Inputs::prepare(&root, &Value::Null).ok()?;
     let resources = crate::agent::Resources {
         registered: &root,
-        options: crate::agent::Options {
-            isolate_gh,
-            ..Default::default()
-        },
+        options,
         inputs: &inputs,
         mcp: None,
         profile: Some(&profile),

@@ -29,7 +29,9 @@ use tokio::{
     sync::{oneshot, watch},
 };
 use uuid::Uuid;
-pub(crate) use words::{leaves_folder, only_names_secrets, single_command, unwrap_shell};
+pub(crate) use words::{
+    leaves_folder, only_names_secrets, single_command, stays_inside, unwrap_shell,
+};
 
 const OUTPUT_BYTES: usize = 64 * 1024;
 const HISTORY: usize = 20;
@@ -376,11 +378,9 @@ fn blocked(source: &str) -> bool {
             .first()
             .and_then(|s| s.rsplit('/').next())
             .unwrap_or("");
-        let sensitive = fields.iter().any(|f| {
-            let base = f.rsplit('/').next().unwrap_or("");
-            base == ".env"
-                || (base.starts_with(".env.") && !matches!(base, ".env.example" | ".env.sample"))
-        });
+        let sensitive = fields
+            .iter()
+            .any(|f| crate::agent::is_secret_file(f.rsplit('/').next().unwrap_or("")));
         match command {
             "sudo" | "doas" | "su" | "shutdown" | "reboot" | "mkfs" | "fdisk" | "diskutil"
             | "poweroff" | "halt" => true,

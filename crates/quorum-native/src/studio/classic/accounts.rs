@@ -219,6 +219,11 @@ pub(in crate::studio) fn limited(run: &Value, agent: &str) -> bool {
         .is_some_and(|v| v.matches_run(run, agent) && v.remaining() == Some(0.0))
 }
 
+fn last_link<'a>(cache: &'a accounts::ConnectionSnapshots, id: &'static str) -> Option<&'a Value> {
+    let snap = cache.get(&(id, true)).or_else(|| cache.get(&(id, false)))?;
+    Some(&snap.2)
+}
+
 pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
     let Ok(cache) = accounts.snapshots.try_lock() else {
         return vec![];
@@ -226,10 +231,17 @@ pub(super) fn unavailable(accounts: &accounts::Accounts) -> Vec<&'static str> {
     AGENTS
         .into_iter()
         .filter(|id| {
-            let snap = cache.get(&(id, true)).or_else(|| cache.get(&(id, false)));
-            snap.is_some_and(|(_, _, link)| link["installed"] == false || link["loggedIn"] == false)
+            last_link(&cache, id)
+                .is_some_and(|link| link["installed"] == false || link["loggedIn"] == false)
         })
         .collect()
+}
+
+/// Whether the installed Codex can hide files from its commands. None as long
+/// as nobody has looked at its connection.
+pub(super) fn codex_hides_secrets(accounts: &accounts::Accounts) -> Option<bool> {
+    let cache = accounts.snapshots.try_lock().ok()?;
+    last_link(&cache, "codex")?["hidesSecrets"].as_bool()
 }
 
 // An in-flight quota error names no particular window. Observe the actual

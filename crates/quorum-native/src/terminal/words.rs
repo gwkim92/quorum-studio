@@ -140,7 +140,7 @@ fn word_leaves(word: &str, root: &Path) -> bool {
 
 // A link inside the folder can point anywhere. A name that does not exist
 // yet is judged by its nearest existing parent.
-fn stays_inside(path: &Path, root: &Path) -> bool {
+pub(crate) fn stays_inside(path: &Path, root: &Path) -> bool {
     path.ancestors()
         .find(|p| p.symlink_metadata().is_ok())
         .and_then(|p| p.canonicalize().ok())

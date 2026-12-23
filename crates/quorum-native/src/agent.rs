@@ -3,13 +3,23 @@
 mod activity;
 mod anti_edit;
 mod codex;
+mod codex_scope;
 mod failure;
+mod sandbox;
 mod usage;
-use crate::{Result, studio::classic::integrations::Refusal};
+use crate::{
+    Result,
+    studio::classic::integrations::{Extra, Refusal},
+};
+pub(crate) use codex_scope::SHOWS_SECRETS;
 pub(crate) use failure::{Failure, legacy_anti_notice};
 use quorum_process::child;
+pub(crate) use sandbox::{is_hidden, is_secret_file};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
@@ -220,6 +230,7 @@ struct Link {
     local_scope: Option<crate::browser::Scope>,
     has_attachments: bool,
     images: Vec<Value>,
+    registered: PathBuf,
     // The host refused a Codex request. Later stages may depend on it.
     refused: bool,
     notices: failure::Notices,
@@ -231,17 +242,17 @@ enum CommandReply {
     Refused(Refusal),
 }
 
-// Codex can attach more to a command than the command itself. Network access
-// and other folders would widen this very command. A proposed lasting rule is
-// only a suggestion: a plain accept never applies it.
-fn wider_access(request: &Value) -> Option<Refusal> {
+// Codex can attach more to a command than the command itself. The card shows
+// the network and the folders that this command gets. A proposed lasting rule
+// is only a suggestion: a plain accept never applies it.
+fn extra_access(request: &Value) -> std::result::Result<Extra, Refusal> {
     if ["networkApprovalContext", "proposedNetworkPolicyAmendments"]
         .iter()
         .any(|key| !request[*key].is_null())
     {
-        return Some(Refusal::Network);
+        return Err(Refusal::Network);
     }
-    (!request["additionalPermissions"].is_null()).then_some(Refusal::ExtraAccess)
+    Extra::parse(&request["additionalPermissions"]).ok_or(Refusal::ExtraAccess)
 }
 
 fn valid_mcp_tool_name(name: &str) -> bool {
@@ -338,6 +349,7 @@ impl Link {
             return Ok(CommandReply::NotCommand);
         };
         let p = &row["params"];
+        let mut extra = Extra::default();
         let raw = if self.acp
             && row["method"] == "session/request_permission"
             && p["sessionId"] == session
@@ -348,8 +360,9 @@ impl Link {
             && row["method"] == "item/commandExecution/requestApproval"
             && p["threadId"] == session
         {
-            if let Some(why) = wider_access(p) {
-                return Ok(CommandReply::Refused(why));
+            match extra_access(p) {
+                Ok(asked) => extra = asked,
+                Err(why) => return Ok(CommandReply::Refused(why)),
             }
             p
         } else {
@@ -367,7 +380,7 @@ impl Link {
         let Some(command) = activity::command(raw) else {
             return Ok(CommandReply::Refused(Refusal::Unreadable));
         };
-        Ok(match gate.command(raw, command).await? {
+        Ok(match gate.command(raw, command, extra).await? {
             None => CommandReply::Reply(json!({"id":row["id"],"result":accept})),
             Some(why) => CommandReply::Refused(why),
         })
@@ -828,14 +841,11 @@ impl Link {
                 Some(id)
             }
             _ => {
-                self.rpc(1,"initialize",json!({"clientInfo":{"name":"quorum","title":"Quorum","version":"0.4.0"},"capabilities":{"experimentalApi":true}})).await?;
+                let hello = self.rpc(1,"initialize",json!({"clientInfo":{"name":"quorum","title":"Quorum","version":"0.4.0"},"capabilities":{"experimentalApi":true}})).await?;
                 self.send(json!({"method":"initialized"})).await?;
-                let mut params = json!({"cwd":cwd,"approvalPolicy":"never","sandbox":if write && self.options.full_access {"danger-full-access"}else if write{"workspace-write"}else{"read-only"}});
-                if write
-                    && !self.options.full_access
-                    && !self.options.workspace_only
-                    && self.options.gate.as_ref().is_some_and(|g| g.interactive())
-                {
+                let mut scope = self.codex_scope(&hello, cwd, write).await?;
+                let mut params = json!({"cwd":cwd,"approvalPolicy":"never"});
+                if write && self.asks_the_user() {
                     params["approvalPolicy"] = json!("on-request");
                 }
                 if params["approvalPolicy"] == "never" && !self.selected.is_empty() {
@@ -850,19 +860,16 @@ impl Link {
                 if let Some(model) = &self.options.model {
                     params["model"] = json!(model);
                 }
-                let (id, model) = self.codex_thread(params).await?;
-                usage.model(&model);
-                let mut input = vec![json!({"type":"text","text":prompt})];
+                let (id, reply) = self.codex_start(&params, &mut scope).await?;
+                usage.model(&reply["model"]);
+                let text = scope
+                    .note
+                    .map_or_else(|| prompt.to_owned(), |note| format!("{prompt}\n{note}"));
+                let mut input = vec![json!({"type":"text","text":text})];
                 input.append(&mut self.images);
                 let mut turn = json!({"threadId":id,"cwd":cwd,"input":input});
-                let mut roots = vec![cwd.to_path_buf()];
-                roots.extend(self.options.related_workspaces.iter().cloned());
-                if write
-                    && (self.options.workspace_only
-                        || (!self.options.full_access
-                            && !self.options.related_workspaces.is_empty()))
-                {
-                    turn["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false});
+                if let Some(policy) = scope.turn_policy() {
+                    turn["sandboxPolicy"] = policy.clone();
                 }
                 if let Some(schema) = &self.options.output_schema {
                     turn["outputSchema"] = schema.clone();
@@ -1210,7 +1217,10 @@ pub struct Options {
     pub(crate) resume_legacy: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub related_workspaces: Vec<std::path::PathBuf>,
+    pub related_workspaces: Vec<PathBuf>,
+    /// The folder with the records of this project. Agents never see it.
+    pub(crate) records: Option<PathBuf>,
+    pub(crate) no_web_search: bool,
 }
 // Model selection, discovery and recorded usage share one wire format.
 // Keep session IDs separate: the CLI accepts a narrower alphabet there.
@@ -1479,6 +1489,10 @@ async fn execute_once(
         flags.push("--allowedTools".into());
         flags.extend(TEST_COMMANDS.iter().map(|cmd| format!("Bash({cmd}*)")));
     }
+    if agent == "claude" && !(write && options.full_access) {
+        flags.push("--disallowedTools".into());
+        flags.extend(sandbox::claude_rules());
+    }
     // Claude starts a new process on resume failure. Each invocation needs
     // its own single-use endpoint, sharing the original step's grants and reports.
     let mut local_scope = None;
@@ -1575,6 +1589,7 @@ async fn execute_once(
             .filter(|(_, mime)| mime.starts_with("image/"))
             .map(|(path, _)| json!({"type":"localImage","path":path}))
             .collect(),
+        registered: registered.to_owned(),
         refused: false,
         notices: Default::default(),
     };
@@ -1762,7 +1777,7 @@ mod transport_tests {
         scripted_link(agent, write, script, options, |_| {}).await
     }
 
-    async fn scripted_link(
+    pub(super) async fn scripted_link(
         agent: &str,
         write: bool,
         script: &str,
@@ -1792,6 +1807,7 @@ mod transport_tests {
             local_scope: None,
             has_attachments: false,
             images: vec![],
+            registered: "/tmp".into(),
             refused: false,
             notices: Default::default(),
             options,
@@ -1836,7 +1852,7 @@ mod transport_tests {
             .collect()
     }
 
-    fn sq(value: impl std::fmt::Display) -> String {
+    pub(super) fn sq(value: impl std::fmt::Display) -> String {
         format!("'{}'", value.to_string().replace('\'', r"'\''"))
     }
 
@@ -2875,13 +2891,20 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
 
     #[tokio::test]
     async fn codex_command_card_shows_the_inner_command_and_never_accepts_a_rule() {
-        for (allow, decision) in [(true, "accept"), (false, "decline")] {
+        let command = "npm install lodash";
+        let network = json!({"network":{"enabled":true},"fileSystem":null});
+        let with_network = format!("이 명령에만 허용: 네트워크 사용\n{command}");
+        for (extra, shown, allow, decision) in [
+            (Value::Null, command, true, "accept"),
+            (Value::Null, command, false, "decline"),
+            (network, with_network.as_str(), true, "accept"),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let gate = crate::studio::classic::integrations::Gate::test_asking(&root);
             let ask = json!({"method":"item/commandExecution/requestApproval","id":90,"params":{
                 "threadId":"t1","command":"/bin/zsh -lc 'npm install lodash'","cwd":root.join("primary"),
-                "proposedExecpolicyAmendment":["npm","install"]}});
+                "additionalPermissions":extra,"proposedExecpolicyAmendment":["npm","install"]}});
             let options = Options {
                 gate: Some(gate.clone()),
                 ..Options::default()
@@ -2893,12 +2916,12 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 gate.test_answer(&card, allow, false).unwrap();
                 card
             });
-            assert_eq!(card["tool"], "npm install lodash");
+            assert_eq!(card["tool"], shown);
             assert_eq!(answer.as_deref(), Ok("reported"));
             let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
             assert_eq!(reply["result"], json!({"decision":decision}));
             let kept = gate.test_step()["refusals"][0]["request"].clone();
-            assert_eq!(kept == "npm install lodash", !allow);
+            assert_eq!(kept == command, !allow);
         }
     }
 

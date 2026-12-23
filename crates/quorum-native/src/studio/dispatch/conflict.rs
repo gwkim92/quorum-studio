@@ -16,6 +16,7 @@ pub(super) struct Turn<'a> {
 pub(super) struct Scope {
     binding: String,
     related: Vec<PathBuf>,
+    records: Option<PathBuf>,
     local_only: bool,
 }
 
@@ -24,6 +25,7 @@ impl Scope {
         Self {
             binding,
             related: options.related_workspaces.clone(),
+            records: options.records.clone(),
             local_only: !options.full_access && !options.host_access && options.resume.is_none(),
         }
     }
@@ -79,6 +81,8 @@ impl Scope {
             workspace_only: true,
             model: t.run["preferredModels"][agent].as_str().map(str::to_owned),
             effort: t.run["preferredEfforts"][agent].as_str().map(str::to_owned),
+            records: self.records.clone(),
+            no_web_search: true,
             ..Default::default()
         };
         let registered = self.access(t)?;

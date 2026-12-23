@@ -133,7 +133,7 @@ impl Attempt<'_> {
                 .find(|r| r["id"] == self.id)
                 .ok_or("ROOM_NOT_FOUND")?;
 
-            let (options, session_binding) = if s.remote_room(room) {
+            let (mut options, session_binding) = if s.remote_room(room) {
                 (
                     agent::Options {
                         isolate_gh: classic::rooms::has_gh_account(room),
@@ -144,6 +144,8 @@ impl Attempt<'_> {
             } else {
                 workflow::prepare_session(room, step, &s.project, self.write)
             };
+            options.records = s.file.parent().map(Path::to_owned);
+            options.no_web_search = room["webSearch"] == false;
             Setup {
                 history: if isolated_confirmation {
                     String::new()

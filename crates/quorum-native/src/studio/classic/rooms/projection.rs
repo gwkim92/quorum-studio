@@ -10,6 +10,7 @@ pub(super) fn current_view(s: &Studio, id: &str, r: &Value, history: &MessageInf
     );
     out["workspace"] = json!(workspace(s, r));
     out["demo"] = json!(r["demo"] == true);
+    out["webSearch"] = json!(r["webSearch"] != false);
     out["coordinator"] = json!(coordinator(r));
     capabilities(s, id, r, &mut out);
     agents_and_run(s, id, r, history, &mut out);

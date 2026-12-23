@@ -579,11 +579,12 @@ test('HTTP and legacy SSE probes keep credentials in the transport and prevent m
 });
 
 // A Codex stand-in. `work` is the writing turn. It asks for commands in the
-// form the CLI sends them and returns the report. Every start is counted.
+// form the CLI sends them and returns the report. Every start is counted. A
+// recent CLI also knows profiles that hide files.
 const passed=()=>({message:'검사 결과 확인',verdict:'PASS',
   checks:[{id:'execute',status:'passed',evidence:'result.txt:1'}]});
 
-function fakeCodex(home, work, read=passed) {
+function fakeCodex(home, work, read=passed, recent=false) {
   writeFileSync(join(home,'codex'),'#!'+process.execPath+'\n'+String.raw`
     const assert=require('node:assert/strict');
     const fs=require('node:fs');
@@ -603,11 +604,15 @@ function fakeCodex(home, work, read=passed) {
     let write=false;
     require('node:readline').createInterface({input:process.stdin}).on('line',async line=>{
       const {id,method,params,result}=JSON.parse(line);
-      if(method==='initialize')send({id,result:{}});
-      if(method==='thread/start'){
-        write=params.sandbox==='workspace-write';
+      if(method==='initialize')send({id,result:${recent}?{userAgent:'codex/1'}:{}});
+      if(method==='config/read')send({id,result:{layers:[]}});
+      if(method==='permissionProfile/list')send({id,result:{data:[]}});
+      if(method==='thread/start'||method==='thread/resume'){
+        fs.appendFileSync(process.env.HOME+'/threads',JSON.stringify(params)+'\n');
+        const files=params.config?.permissions?.[params.permissions]?.filesystem;
+        write=(files?.[':workspace_roots']['.']||params.sandbox).endsWith('write');
         assert.equal(params.approvalPolicy==='on-request',write);
-        send({id,result:{thread:{id:threadId}}});
+        send({id,result:{thread:{id:threadId},activePermissionProfile:files?{id:params.permissions}:null}});
       }
       if(method==='turn/start'){
         if(!write)return finish(JSON.stringify(await read({send,threadId})));
@@ -661,6 +666,33 @@ test('Codex command pauses once and resumes the same turn without persisting the
   assert.equal(state.mcpAllowed.length,1);
   assert.doesNotMatch(JSON.stringify({...state,mcpAllowed:null}),/fixture-local-command/);
   assert.ok(state.messages.some(m=>m.trace?.some(e=>e.kind==='executing')));
+});
+
+test('Codex commands cannot open secret files or host records, and a room can switch web search off', async t => {
+  const f=fixture(t);
+  const {root}=f.projects[0];
+  writeFileSync(join(root,'.env'),'KEY=1');
+  writeFileSync(join(root,'.env.example'),'KEY=');
+  fakeCodex(f.home,async()=>({message:'완료'}),passed,true);
+  const {classic:api}=await f.start();
+  const room=await newRoom(api,root);
+  assert.equal(room.webSearch,true);
+  const path='rooms/'+room.id;
+  for(const webSearch of [true,false]){
+    assert.equal((await post(api,path+'/settings',{name:room.name,webSearch})).webSearch,webSearch);
+    const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 작업해줘'},202);
+    const state=await follow(api,path,runId,()=>assert.fail('No card expected'));
+    assert.equal(state.run.status,'done',state.run.error);
+  }
+  await post(api,path+'/settings',{name:room.name,webSearch:'off'},400);
+  const threads=readFileSync(join(f.home,'threads'),'utf8').trim().split('\n').map(row=>JSON.parse(row));
+  for(const {config,permissions,sandbox} of threads){
+    assert.equal(sandbox,undefined);
+    const {filesystem}=config.permissions[permissions];
+    for(const hidden of [join(root,'.env'),f.dir])assert.equal(filesystem[hidden],'deny');
+    assert.equal(filesystem[join(root,'.env.example')],undefined);
+  }
+  assert.deepEqual([...new Set(threads.map(thread=>thread.config.web_search))],[undefined,'disabled']);
 });
 
 test('refused Codex requests end neither the turn nor the report and stay with their reason', async t => {

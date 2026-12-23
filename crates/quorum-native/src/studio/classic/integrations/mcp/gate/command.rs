@@ -1,8 +1,10 @@
 //! What a command would touch, as far as its text tells. Only a command that
 //! is plainly one program inside the working folder can be remembered.
-use crate::terminal::{denied_agent_command, leaves_folder, only_names_secrets, single_command};
+use crate::terminal::{
+    denied_agent_command, leaves_folder, only_names_secrets, single_command, stays_inside,
+};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 fn has_word(command: &str, predicate: fn(&str) -> bool) -> bool {
     command
@@ -75,6 +77,132 @@ pub(super) fn is_forbidden(command: &str) -> bool {
 
 pub(super) fn names_secret(command: &str) -> bool {
     only_names_secrets(command, denied_agent_command)
+}
+
+/// What Codex asks for on top of the sandbox, for one command only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Extra {
+    network: bool,
+    read: Vec<String>,
+    write: Vec<String>,
+}
+
+impl Extra {
+    /// Accept only what a card can show in full. None stands for a request
+    /// that contains anything else.
+    pub(crate) fn parse(raw: &Value) -> Option<Self> {
+        let mut extra = Self::default();
+        if raw.is_null() {
+            return Some(extra);
+        }
+        for (key, value) in raw.as_object()? {
+            match key.as_str() {
+                _ if value.is_null() => {}
+                "network" => extra.network = network(value)?,
+                "fileSystem" => extra.add_files(value)?,
+                _ => return None,
+            }
+        }
+        Some(extra)
+    }
+
+    fn add_files(&mut self, files: &Value) -> Option<()> {
+        for (key, value) in files.as_object()? {
+            match key.as_str() {
+                _ if value.is_null() => {}
+                "read" | "write" => {
+                    for path in value.as_array()? {
+                        self.add(key, path)?;
+                    }
+                }
+                "entries" => {
+                    for entry in value.as_array()? {
+                        let path = &entry["path"];
+                        if path["type"] != "path" {
+                            return None;
+                        }
+                        self.add(entry["access"].as_str()?, &path["path"])?;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn add(&mut self, access: &str, path: &Value) -> Option<()> {
+        let path = path.as_str()?;
+        let exact = Path::new(path).is_absolute()
+            && !Path::new(path)
+                .components()
+                .any(|part| part == Component::ParentDir)
+            && !path.chars().any(char::is_control);
+        if !exact {
+            return None;
+        }
+        let list = match access {
+            "read" => &mut self.read,
+            "write" => &mut self.write,
+            _ => return None,
+        };
+        if !list.iter().any(|known| known == path) {
+            list.push(path.to_owned());
+        }
+        Some(())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.read.iter().chain(&self.write).cloned().collect()
+    }
+
+    pub(super) fn leaves(&self, root: &Path) -> bool {
+        let Ok(root) = root.canonicalize() else {
+            return !self.paths().is_empty();
+        };
+        self.paths()
+            .iter()
+            .any(|path| !stays_inside(Path::new(path), &root))
+    }
+
+    pub(super) fn opens_hidden(&self) -> bool {
+        self.paths()
+            .iter()
+            .any(|path| crate::agent::is_hidden(Path::new(path)))
+    }
+
+    /// The command below a line that names the access. A long command cannot
+    /// push that line out of sight.
+    pub(super) fn above(&self, command: &str) -> String {
+        let network = self.network.then(|| "네트워크 사용".to_owned());
+        let read = self.read.iter().map(|path| format!("{path} 읽기"));
+        let write = self.write.iter().map(|path| format!("{path} 쓰기"));
+        let access: Vec<_> = network.into_iter().chain(read).chain(write).collect();
+        if access.is_empty() {
+            return command.to_owned();
+        }
+        format!("이 명령에만 허용: {}\n{command}", access.join(", "))
+    }
+
+    /// The same form in which Codex sends it.
+    pub(super) fn store(&self) -> Value {
+        if self.is_empty() {
+            return Value::Null;
+        }
+        json!({"network":{"enabled":self.network},
+            "fileSystem":{"read":self.read,"write":self.write}})
+    }
+}
+
+fn network(value: &Value) -> Option<bool> {
+    let known = value
+        .as_object()?
+        .iter()
+        .all(|(key, value)| key == "enabled" && (value.is_boolean() || value.is_null()));
+    known.then(|| value["enabled"] == true)
 }
 
 /// The folder in which a provider wants to run a command.
@@ -165,6 +293,52 @@ mod tests {
         ] {
             assert_eq!(Once::reason("npm test", &folder, &root), Some(reason));
         }
+    }
+
+    #[test]
+    fn only_access_that_a_card_can_show_is_accepted() {
+        let path = |path: &str| json!({"type":"path","path":path});
+        assert_eq!(Extra::parse(&Value::Null), Some(Extra::default()));
+        let full = Extra::parse(&json!({"network":{"enabled":true},"fileSystem":{
+            "read":["/a"],"write":["/b"],"entries":[
+                {"path":path("/a"),"access":"read"},{"path":path("/c"),"access":"write"}]}}))
+        .unwrap();
+        assert_eq!(
+            full.above("ls"),
+            "이 명령에만 허용: 네트워크 사용, /a 읽기, /b 쓰기, /c 쓰기\nls"
+        );
+        assert_eq!(Extra::parse(&full.store()), Some(full));
+        let entry = |path: Value, access: &str| json!({"fileSystem":{"entries":[{"path":path,"access":access}]}});
+        for raw in [
+            json!(true),
+            json!({"network":{"enabled":"yes"}}),
+            json!({"network":{"enabled":true,"hosts":["a"]}}),
+            json!({"macos":{"automation":true}}),
+            json!({"fileSystem":{"write":["relative"]}}),
+            json!({"fileSystem":{"write":["/a\n/b"]}}),
+            json!({"fileSystem":{"write":["/a/../b"]}}),
+            json!({"fileSystem":{"globScanMaxDepth":2}}),
+            entry(json!({"type":"glob_pattern","pattern":"/a/**"}), "read"),
+            entry(json!({"type":"special","value":{"kind":"root"}}), "write"),
+            entry(path("/a"), "deny"),
+        ] {
+            assert_eq!(Extra::parse(&raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_the_project_is_not_outside_whatever_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let leaves = |path: &Path| {
+            let raw = json!({"fileSystem":{"write":[path]}});
+            Extra::parse(&raw).unwrap().leaves(&root)
+        };
+        assert!(!leaves(&root.join("새 폴더 (1)/.git")));
+        assert!(leaves(dir.path().parent().unwrap()));
+        std::os::unix::fs::symlink("/", root.join("link")).unwrap();
+        assert!(leaves(&root.join("link/etc")));
+        assert!(!Extra::default().leaves(&root));
     }
 
     #[test]

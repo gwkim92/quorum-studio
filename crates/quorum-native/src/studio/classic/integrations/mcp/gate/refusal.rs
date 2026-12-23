@@ -39,7 +39,10 @@ impl Refusal {
             Self::FileOutside => ("file_outside", "수정할 수 있는 범위를 벗어난 파일입니다."),
             Self::ReadOnly => ("read_only", "읽기 전용 단계라 파일을 수정하지 않습니다."),
             Self::Lookup => ("lookup", "읽을 수 있는 범위를 벗어난 파일입니다."),
-            Self::ExtraAccess => ("extra_access", "추가 접근 권한은 허용하지 않습니다."),
+            Self::ExtraAccess => (
+                "extra_access",
+                "명령별로 확인할 수 없는 접근 권한이라 허용하지 않습니다.",
+            ),
             Self::Question => (
                 "question",
                 "실행 중에는 에이전트의 질문에 답할 수 없습니다.",

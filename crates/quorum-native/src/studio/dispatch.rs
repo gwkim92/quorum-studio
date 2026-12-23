@@ -1499,6 +1499,7 @@ async fn execute_attempt(
             isolate_gh: true,
             model: options.model,
             effort: options.effort,
+            records: options.records,
             output_schema: Some(workflow::confirmation_schema()),
             ..Default::default()
         };
