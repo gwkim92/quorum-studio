@@ -170,3 +170,50 @@ test('세션을 여는 것만으로는 그 결과를 정리했다고 알리지 �
   assert.equal(scope.room.id, 'a');
   assert.deepEqual(calls, [['/api/rooms/a']]);
 });
+
+// 묶음 { a, b: 값, c(…) {…} }의 이름들. 안쪽 괄호와 문자열은 건너뜁니다.
+function namesIn(text, start) {
+  const names = [];
+  let depth = 0, part = '';
+  for (let i = text.indexOf('{', start); i < text.length; i += 1) {
+    const char = text[i];
+    if ("'`\"".includes(char)) { i = text.indexOf(char, i + 1); continue; }
+    if ('{(['.includes(char)) depth += 1;
+    else if ('})]'.includes(char)) depth -= 1;
+    if (depth === 1 && char !== '{' && !'})]'.includes(char)) part += char;
+    if (depth === 0 || (depth === 1 && char === ',')) {
+      const [name] = part.replace(/\/\/[^\n]*/gu, '').match(/[$\w]+/u) || [];
+      if (name) names.push(name);
+      part = '';
+    }
+    if (depth === 0) return names;
+  }
+  return names;
+}
+
+test('호스트가 직접 여는 화면이 넘기는 것은 공용 모듈이 모두 받아 쓴다', () => {
+  const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const folder = 'crates/quorum-native/src/';
+  const uses = [
+    ['navigation.js', 'createSidebarController', 'sidebar-ui.js'], ['navigation.js', 'createSearchController', 'search-ui.js'],
+    ['workspace.js', 'attachInlineTitleEdit', 'uistacks-ui.js'],
+  ];
+  for (const [user, name, file] of uses) {
+    const from = read(folder + user), given = namesIn(from, from.indexOf(name + '({'));
+    const module = read('public/' + file), accepted = namesIn(module, module.indexOf('export function ' + name + '({'));
+    assert.ok(given.length > 3 && accepted.length > 3, user + ' ' + name);
+    assert.deepEqual(given.filter(item => !accepted.includes(item)), [], `${user} → ${name}`);
+  }
+  // 다른 프로젝트는 이 목록을 그릴 때마다 그 아래에 다시 그려집니다.
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
+  let drawn = 0;
+  const { renderRooms } = createSidebarController({
+    $: doc.getElementById, node: doc.node, button: doc.button, t: key => key, pathBase: path => path, relativeAge: () => '', agentIds: [], collapsedProjects: new Set(),
+    projectKeyForRoom: item => item.workspace, getRooms: () => [room('a')], getRoom: () => null, renderOtherProjects: () => { drawn += 1; },
+  });
+  renderRooms();
+  renderRooms();
+  assert.equal(drawn, 2);
+});

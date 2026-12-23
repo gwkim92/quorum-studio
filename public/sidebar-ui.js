@@ -300,6 +300,7 @@ export function createSidebarController({
   remote,
   selectRoom,
   renderCreateCoordinatorHealth,
+  renderOtherProjects,
   openProjects,
   onList,
   chooseProject,
@@ -571,6 +572,7 @@ export function createSidebarController({
     for (const kept of [sessionLinks, projectSections]) {
       for (const [key, item] of kept) if (!(item.section || item).isConnected) kept.delete(key);
     }
+    renderOtherProjects?.(); // 호스트가 직접 여는 화면이 다른 프로젝트를 이 목록 아래에 그립니다.
     onList?.();
     const wsList = $('recent-workspaces');
     if (wsList) {
