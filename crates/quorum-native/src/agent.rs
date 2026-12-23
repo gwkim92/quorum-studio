@@ -246,6 +246,8 @@ struct Link {
     anti: anti_edit::Turn,
     claude_start: bool,
     session: Option<String>,
+    // Threads that a Codex turn has started for its sub-agents.
+    helpers: Vec<String>,
     codex_archive: Option<String>,
     selected: Vec<String>,
     servers: Value,
@@ -328,7 +330,7 @@ impl Link {
         match row["method"].as_str()? {
             "mcpServer/elicitation/request"
                 if !self.acp
-                    && params["threadId"] == session
+                    && self.is_own_thread(&params["threadId"])
                     && matches!(
                         params["mode"].as_str(),
                         Some("form" | "openai/form" | "openaiForm")
@@ -382,7 +384,7 @@ impl Link {
             &p["toolCall"]["rawInput"]
         } else if !self.acp
             && row["method"] == "item/commandExecution/requestApproval"
-            && p["threadId"] == session
+            && self.is_own_thread(&p["threadId"])
         {
             match extra_access(p) {
                 Ok(asked) => extra = asked,
@@ -429,6 +431,7 @@ impl Link {
     async fn read(&mut self, edits: Option<&anti_edit::Scope>, read_only: bool) -> Result<Value> {
         loop {
             let row = self.read_message().await?;
+            self.note_helpers(&row);
             if self.options.classify_only
                 && ((row.get("method").is_some() && !row["id"].is_null())
                     || row["params"]["update"]["sessionUpdate"] == "tool_call"
@@ -613,11 +616,7 @@ impl Link {
         };
         self.send(json!({"id":row["id"],"result":result})).await?;
         let params = &row["params"];
-        if self
-            .session
-            .as_deref()
-            .is_none_or(|session| params["threadId"] != session)
-        {
+        if !self.is_own_thread(&params["threadId"]) {
             return Err("PERMISSION_REQUIRED");
         }
         // The user answered a card. The agent works on with that answer.
@@ -1613,6 +1612,7 @@ async fn execute_once(
         anti: Default::default(),
         claude_start: agent == "claude" && options.resume.is_some(),
         session: None,
+        helpers: vec![],
         codex_archive: None,
         selected: protected
             .as_ref()
@@ -1845,6 +1845,7 @@ mod transport_tests {
             anti: Default::default(),
             claude_start: agent == "claude" && options.resume.is_some(),
             session: None,
+            helpers: vec![],
             codex_archive: None,
             selected: vec![],
             servers: json!([]),
@@ -2974,7 +2975,9 @@ read -r l; printf '%s\n' "$l" >&2; echo '{{"id":20,"result":{{"sessionId":"new"}
         }
     }
 
-    fn codex_turn(request: &Value, report: &str) -> String {
+    /// A turn that sends these rows, reads one answer and ends with a report.
+    fn codex_turn(rows: &[&Value], report: &str) -> String {
+        let rows: Vec<String> = rows.iter().map(|row| sq((*row).clone())).collect();
         format!(
             r#"read -r l; echo '{{"id":1,"result":{{}}}}'
 read -r l
@@ -2984,7 +2987,7 @@ read -r l; echo "$l" >&2
 echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"t1","delta":"{report}"}}}}'
 echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"completed"}}}}}}'
 "#,
-            sq(request.clone())
+            rows.join(" ")
         )
     }
 
@@ -3008,7 +3011,7 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                 gate: Some(gate.clone()),
                 ..Options::default()
             };
-            let script = codex_turn(&ask, "reported");
+            let script = codex_turn(&[&ask], "reported");
             let turn = scripted_with_options("codex", true, &script, options);
             let ((answer, requests, _), card) = tokio::join!(turn, async {
                 let card = gate.test_card().await;
@@ -3052,7 +3055,7 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                     stop_after_refusal: later,
                     ..Options::default()
                 };
-                let script = codex_turn(&ask, report);
+                let script = codex_turn(&[&ask], report);
                 let (answer, requests, shown) =
                     scripted_with_options("codex", true, &script, options).await;
                 assert_eq!(answer.as_deref().map_err(|e| *e), expected);
@@ -3123,7 +3126,7 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
             classify_only: true,
             ..Options::default()
         };
-        let script = codex_turn(&ask, "ignored");
+        let script = codex_turn(&[&ask], "ignored");
         let (answer, _, shown) = scripted_with_options("codex", false, &script, options).await;
         let decision: Value = serde_json::from_str(&answer.unwrap()).unwrap();
         assert_eq!(decision, json!({"action":"decline","github":"none"}));
@@ -3192,6 +3195,48 @@ echo '{{"method":"turn/completed","params":{{"threadId":"t1","turn":{{"status":"
                         .iter()
                         .any(|r| r["id"] == 90 && r["result"] == expected)
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_of_a_sub_agent_is_answered_like_one_of_the_turn() {
+        let started = |id: &str, parent: &str| json!({"method":"thread/started","params":{"thread":{"id":id,"parentThreadId":parent}}});
+        let told = |thread: &str, item: Value| json!({"method":"item/completed","params":{"threadId":thread,"item":item}});
+        let spawned = |id: &str| json!({"type":"collabAgentToolCall","tool":"spawnAgent","id":"i","receiverThreadIds":[id]});
+        let active = |id: &str| json!({"type":"subAgentActivity","kind":"started","id":"i","agentThreadId":id});
+        for (rows, own) in [
+            (vec![started("child", "t1")], true),
+            (vec![told("t1", spawned("child"))], true),
+            (vec![told("t1", active("child"))], true),
+            (
+                vec![started("first", "t1"), told("first", spawned("child"))],
+                true,
+            ),
+            (vec![started("child", "stranger")], false),
+            (vec![told("stranger", spawned("child"))], false),
+            (
+                vec![
+                    json!({"method":"thread/started","params":{"thread":{"id":"child","parentThreadId":null}}}),
+                ],
+                false,
+            ),
+        ] {
+            let ask = json!({"method":"item/commandExecution/requestApproval","id":90,
+                "params":{"threadId":"child","command":"echo denied"}});
+            let sent: Vec<&Value> = rows.iter().chain([&ask]).collect();
+            let script = codex_turn(&sent, "reported");
+            let (answer, requests, _) =
+                scripted_link("codex", true, &script, Options::default(), |_| {}).await;
+            let expected = own.then_some("reported").ok_or("PERMISSION_REQUIRED");
+            assert_eq!(
+                answer.as_deref().map_err(|code| *code),
+                expected,
+                "{rows:?}"
+            );
+            if own {
+                let reply = requests.iter().find(|r| r["id"] == 90).unwrap();
+                assert_eq!(reply["result"], json!({"decision":"decline"}));
             }
         }
     }

@@ -834,6 +834,27 @@ test('refused Codex requests end neither the turn nor the report and stay with t
   assert.ok(state.run.refusedRequests.every(r=>/[가-힣]/u.test(r.text)));
 });
 
+test('a sub-agent of Codex asks with the same cards', async t => {
+  const f=fixture(t);
+  fakeCodex(f.home,async({ask,send,threadId})=>{
+    send({method:'thread/started',params:{thread:{id:'helper',parentThreadId:threadId}}});
+    assert.deepEqual(await ask('npm install lodash',{threadId:'helper'}),{decision:'accept'});
+    assert.deepEqual(await ask('npm install express',{threadId:'helper'}),{decision:'decline'});
+    return {message:'나눠서 확인했습니다'};
+  });
+  const {classic:api}=await f.start();
+  const path='rooms/'+(await newRoom(api,f.projects[0].root)).id;
+  const {runId}=await post(api,path+'/message',{mode:'work',text:'@코덱 나눠서 작업해줘'},202);
+  const cards=[];
+  const state=await follow(api,path,runId,card=>{
+    cards.push(card.tool);
+    return post(api,path+'/mcp-permission',{id:card.id,allow:cards.length===1});
+  });
+  assert.equal(state.run.status,'done',state.run.error);
+  assert.deepEqual(cards,['npm install lodash','npm install express']);
+  assert.deepEqual(state.run.refusedRequests.map(r=>[r.request,r.reason]),[['npm install express','user']]);
+});
+
 test('a card without an answer pauses the task, frees the run and comes back on resume', async t => {
   const f=fixture(t,{env:{QUORUM_APPROVAL_TIMEOUT:'700'}});
   fakeCodex(f.home,async({ask})=>{
