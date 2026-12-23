@@ -18,7 +18,7 @@ function code(first, next) {
   return app.slice(start, end);
 }
 
-function fixture(room) {
+function fixture(room, { tolerant = false } = {}) {
   let lookups = 0;
   const timers = [];
   const optional = new Set(['.quorum-card', '.message-attachments', '.message-trace', '.message-reviewers', '.message-questions']);
@@ -70,7 +70,9 @@ function fixture(room) {
   }
   const feed = node();
   const noop = () => {};
+  const faults = [];
   const context = {
+    draw: (part, paint) => { try { paint(); } catch (error) { if (!tolerant) throw error; faults.push(part); } },
     ...groups, ...format, ...cards, ...states, ...rules, room, node, button: noop, messageNode: () => node('article', 'message'),
     createRunCards: () => ({ render: () => node('section', 'run-card') }), createFilePicker: () => noop, openModal: noop,
     document: { createElement: node }, $: () => feed, performance: { now: () => 0 },
@@ -94,7 +96,7 @@ function fixture(room) {
   context.renderFeed(feed, context.roomFeedEntries(), feed, false, undefined, true);
   lookups = 0;
   return {
-    context, feed, node, delta: context.applyRoomDelta,
+    context, feed, node, faults, delta: context.applyRoomDelta,
     flush() { assert.equal(timers.length, 1); timers.shift()(); },
     lookups: () => lookups,
   };
@@ -308,4 +310,16 @@ test('full rendering finds the last failed reply of each run in linear reads', (
     const last = entries.findLastIndex(other => other.failure && other.runId === entry.runId);
     assert.equal(covered.get(entry.id), Boolean(entry.failure) && last === i, entry.id);
   }
+});
+
+test('a message that cannot be drawn does not hide the ones after it', () => {
+  const ui = fixture(sample([{ id: 'a', author: 'user', text: '고쳐줘' }, { id: 'bad', author: 'codex', text: '깨진 기록', questions: ['무엇을 먼저 할까요?'], questionOptions: [null] }, { id: 'z', author: 'codex', text: '마지막 답' }]), { tolerant: true });
+  const refresh = () => ui.context.renderFeed(ui.feed, ui.context.roomFeedEntries(), ui.feed, false, undefined, true);
+  const message = ui.context.room.messages[1];
+  Object.defineProperty(message, 'reviewedBy', { get() { throw TypeError('bad record'); } });
+  message.text = '바뀐 글';
+  ui.context.room.messages[2].text = '새 마지막 답';
+  refresh();
+  assert.deepEqual(ui.faults, ['대화']);
+  assert.equal(body(ui.feed.children[2]).textContent, '새 마지막 답');
 });

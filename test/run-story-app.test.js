@@ -33,13 +33,14 @@ function appWith(t, room, extra = {}) {
     preflight: { available: () => true, open: id => calls.push(['preflight', id]) },
     enabledAgentIds: () => ['codex', 'claude', 'anti'], isAgentUnavailable: () => false, isAgentQuotaLimited: () => false,
     route: (id = context.room.id) => '/api/rooms/' + id,
-    api: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; },
+    sendRequest: async (path, body) => { calls.push(body === undefined ? [path] : [path, body]); return extra.reply?.(path, body) ?? { ok: true, runId: 'next' }; }, stream: undefined,
     saveRoomSettings: async patch => { calls.push(['settings', patch]); Object.assign(context.room, patch); return { ok: true }; },
     openModal: dialog => { dialog.open = true; }, fetchGitInfo: async id => calls.push(['git', id]),
     render() {}, renderComposer() {}, showAppToast: toast => calls.push(['toast', toast]),
+    draw(part, paint) { try { paint(); } catch { calls.push(['fault', part]); } },
     ...extra.context,
   };
-  runInNewContext(part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
+  runInNewContext(part('const askedWith =', '// 답으로 받은 내용 끝') + part('const capabilitySettings =', '// 답변 대기 중인 가장 최근 질문 메시지에서만') + part('let entryRetrying', '// 사용자가 직접 펼치거나 접은 참여자 의견 묶음입니다')
     + '\nObject.assign(globalThis, { needsHost, runCards });', context);
   return { context, calls };
 }
@@ -89,6 +90,13 @@ test('권한이 없어 멈춘 실행은 그 권한을 허용하고 이어가며,
   assert.deepEqual(ids(again), ['host_retry*']);
   await context.runCardAct(again.actions[0], 'a', {});
   assert.deepEqual(calls.at(-1), ['preflight', 't']);
+});
+
+// 저장된 기록 하나가 깨졌을 때 카드를 만들다 난 오류로 대화 전체가 사라지면 안 됩니다.
+test('기록 하나가 깨졌어도 다른 실행의 카드는 그대로 둔다', t => {
+  const { context, calls } = appWith(t, roomOf({ history: [ended({ id: 'old', lineageId: 'old', changes: { kind: 'git', files: 7 } })], run: ended({ id: 'b', lineageId: 'b' }) }));
+  assert.deepEqual([...context.runCardModels().keys()], ['b']);
+  assert.deepEqual(calls, [['fault', '실행 결과']]);
 });
 
 test('결과를 보내는 호스트에는 정해진 요청만 보내고, 실행이 바뀌었으면 다시 불러온다', async t => {
@@ -489,6 +497,29 @@ function attentionApp(t, { room, rooms = [], ...extra } = {}) {
 }
 const sessionRow = (id, extra) => ({ id, name: id === 'other' ? '환불 화면' : '결제 화면', status: 'running', ...extra });
 const openSession = extra => ({ id: 'r', name: '결제 화면', messages: [], ...extra, run: { id: 'a', status: 'running', ...extra?.run } });
+
+// code-20: 같은 프로젝트의 다른 세션이 일하면 열어 둔 세션이 초당 여러 번 다시 그려져, 펼친 diff와 메뉴의 초점이 사라졌습니다.
+test('내용이 같은 갱신은 그리지 않고, 그사이 화면이 바뀌었으면 다시 맞춘다', t => {
+  const room = openSession({ run: { status: 'done' } });
+  const app = attentionApp(t, { room, rooms: [sessionRow('r', { status: 'done' })] });
+  let drawn = 0;
+  app.context.scheduleLiveRender = () => { drawn++; };
+  for (let i = 0; i < 44; i++) app.stream.send('room', room);
+  assert.equal(drawn, 1);
+  const shown = app.context.room;
+  app.stream.send('room', room);
+  assert.equal(app.context.room, shown);
+  app.context.room = { ...shown, name: '답으로 받은 이름' };
+  app.stream.send('room', room);
+  assert.deepEqual([drawn, app.context.room.name], [2, '결제 화면']);
+
+  let composer = 0;
+  app.context.renderComposer = () => { composer++; };
+  app.stream.onerror();
+  assert.match(app.context.composerError, /복구하는 중/u);
+  app.stream.send('room', room);
+  assert.deepEqual([app.context.composerError, composer, drawn], ['', 2, 2], '연결이 돌아오면 안내만 지운다');
+});
 
 // FLOW-10: 열지 않은 세션의 질문·실패·승인 요청은 사이드바를 볼 때까지 알 수 없었습니다.
 test('열지 않은 세션도 끝나거나 사용자를 기다리면 이름과 함께 알리고, 열기를 누르면 그 세션을 연다', async t => {

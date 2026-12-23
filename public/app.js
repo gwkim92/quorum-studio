@@ -1,5 +1,5 @@
 import { copyText, renderMarkdown } from './markdown.js';
-import { api, authUrl, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage } from './api-client.js';
+import { api as sendRequest, authUrl, nativeBrowserAvailable, nativeBrowserRequest, refreshNativeSession, studioPage } from './api-client.js';
 import { createLocalAuthGate } from './local-auth-ui.js';
 import { createProjectMcpController } from './project-mcp-ui.js';
 import { changeLabel, pathNode, renderDiff, runTasksSummaryText } from './diff.js';
@@ -28,7 +28,7 @@ import {
   renderBillingBox as renderBillingCard,
 } from './billing-ui.js';
 import { createAccountController } from './account-ui.js';
-import { formatCapabilitiesSummary } from './diagnostics-ui.js';
+import { formatCapabilitiesSummary, recordFault } from './diagnostics-ui.js';
 import { createCitationsController } from './citations-ui.js';
 import { commitChoices, createDiffReviewController, createFilePicker, isTestFilePath, undoChoices, wholeRunChoice } from './diff-review-ui.js';
 import { renderDiffRail, syncActiveDiffRailDot } from './diff-rail-ui.js';
@@ -381,6 +381,22 @@ function enabledAgentIds(targetRoom = room) {
   return active.length ? active : agentIds;
 }
 
+// 답에 담긴 세션 내용은 요청할 때의 것입니다. 기다리는 동안 열린 연결이 더 새 내용을 보냈으면 낡은 것이므로 화면에 쓰지 않습니다.
+const askedWith = new WeakMap();
+async function api(...args) {
+  const shown = room;
+  const reply = await sendRequest(...args);
+  for (const content of [reply, reply?.room]) if (content && typeof content === 'object') askedWith.set(content, shown);
+  return reply;
+}
+// 요청한 세션이 아직 열려 있으면 true입니다. 답의 세션 내용을 화면에 쓰는 곳은 모두 이 함수를 거칩니다.
+function takeRoom(next) {
+  if (!next || next.id !== room?.id) return false;
+  if (askedWith.get(next) === room || stream?.readyState !== EventSource.OPEN) room = next;
+  return true;
+}
+// 답으로 받은 내용 끝
+
 async function saveRoomSettings(patch) {
   if (!room || room.demo || sending) return { ok: false, error: '지금은 설정을 변경할 수 없습니다.' };
   const id = room.id;
@@ -398,10 +414,7 @@ async function saveRoomSettings(patch) {
       ghAccount: room.ghAccount || '',
       ...patch,
     });
-    if (room?.id === id) {
-      room = updated;
-      render();
-    }
+    if (takeRoom(updated)) render();
     return { ok: true, room: updated };
   } catch (error) {
     composerError = error.message;
@@ -945,8 +958,7 @@ function messageNode(item, enableActions = false) {
         if (!rule || !rule.trim()) return;
         try {
           const out = await api(route(room.id) + '/rules', { rule: rule.trim() });
-          if (out.room) room = out.room;
-          render();
+          if (takeRoom(out.room)) render();
           showAppToast({
             kind: 'done',
             title: '프로젝트 규칙 저장됨',
@@ -1121,8 +1133,15 @@ function runCardOptions(run) {
 function runCardModels() {
   const runs = endedRuns();
   const last = new Map([...runs, ...(running() ? [room.run] : [])].map(run => [run.lineageId || run.id, run.id]));
-  return new Map(runs.filter(run => last.get(run.lineageId || run.id) === run.id)
-    .map(run => [run.id, runCard(run, runCardOptions(run))]).filter(([, model]) => model));
+  const models = new Map();
+  for (const run of runs) {
+    if (last.get(run.lineageId || run.id) !== run.id) continue;
+    draw('실행 결과', () => {
+      const model = runCard(run, runCardOptions(run));
+      if (model) models.set(run.id, model);
+    });
+  }
+  return models;
 }
 
 const runCards = createRunCards({ node, button, act: runCardAct });
@@ -1160,11 +1179,11 @@ async function requestRunAction({ id }, run, { agent } = {}) {
     const reply = await api(route(roomId) + '/' + path,
       path === 'run-action' ? { runId: run.id, action: id, ...(agent && { agent }) } : { runId: run.id, confirmed: true });
     if (path === 'run-action' && reply.runId && reply.runId !== run.id) acceptedRun = { id: reply.runId, roomId, at: new Date().toISOString() };
-    if (reply.room && room?.id === roomId) room = reply.room;
+    takeRoom(reply.room);
     if (reply.patch) showAppToast({ title: '작업 결과를 버렸습니다', body: '변경 내용은 ' + reply.patch + ' 파일에 저장했습니다.' });
   } catch (error) {
     if (error.code !== 'STALE_RUN') throw error;
-    if (room?.id === roomId) room = await api(route(roomId));
+    takeRoom(await api(route(roomId)));
     throw Error(staleRunText);
   } finally {
     render();
@@ -1226,7 +1245,7 @@ async function redoRun(run) {
 async function restoreRunFiles(run, files, { redo = false } = {}) {
   const roomId = room.id;
   const reply = await api(route(roomId) + '/rollback', { runId: run.id, files, ...(redo && { redo }) });
-  if (reply.room && room?.id === roomId) room = reply.room;
+  takeRoom(reply.room);
   render();
   await fetchGitInfo(roomId);
 }
@@ -1249,7 +1268,7 @@ async function openCommit(run) {
   const about = run ? { paths: await agentPaths(run), request: run.request, earlier: Number(run.changes?.preexisting) > 0 } : {};
   pickFiles({ ...commitChoices(found, about), async act({ files, message }) {
     const reply = await api(route(roomId) + '/git-commit', { message, files });
-    if (reply.room && room?.id === roomId) room = reply.room;
+    takeRoom(reply.room);
     await fetchGitInfo(roomId);
   } });
 }
@@ -1538,7 +1557,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
   entries.forEach((entry, index) => { if (entry.failure || heldReply(entry)) lastTrouble.set(entry.runId, index); });
   // 바로 위에 의견 묶음이 붙은 결론입니다. 묶음 줄에 이름이 나오므로 결론 아래 '의견을 보탠 에이전트' 줄은 숨깁니다.
   const groupedConclusions = new Set(layout.units.filter(unit => unit.kind === 'group' && unit.conclusion >= 0).map(unit => unit.conclusion));
-  for (const [entryIndex, entry] of entries.entries()) {
+  const fillMessage = (entry, entryIndex) => {
     keep.add(entry.id);
     let item = cached.get(entry.id);
     const previous = renderedMessages.get(item);
@@ -1557,10 +1576,10 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     const latest = entry.id === latestId;
     const showMeta = metaShown[entryIndex];
     const key = settledMessageKey(entry, latest, showMeta);
-    if (key && previous?.frame === frame && previous.key === key && previous.text === entry.text) continue;
+    if (key && previous?.frame === frame && previous.key === key && previous.text === entry.text) return;
     renderedMessages.set(item, { frame, key, text: entry.text });
     const body = item.querySelector('.message-body');
-    if (!body) continue;
+    if (!body) return;
     let label = item.querySelector('.message-latest');
     if (latest && !label) {
       label = node('span', 'message-latest', '마지막 메시지');
@@ -1613,7 +1632,7 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
     }
     const list = Array.isArray(entry.questions) ? entry.questions : [];
     const questions = messagePart(item, 'div', 'message-questions', list.length);
-    if (!questions) continue;
+    if (!questions) return;
     const choices = entry.id === questionTarget && Array.isArray(entry.questionOptions)
       ? list.map((_, index) => (Array.isArray(entry.questionOptions[index]) ? entry.questionOptions[index] : []).filter(option => typeof option === 'string' && option))
       : [];
@@ -1644,7 +1663,8 @@ function renderFeed(element, entries, scroll, force = false, latestId, showDates
       if (focused) questions.querySelector('[data-choice="' + CSS.escape(focused) + '"]')?.focus();
     }
     for (const pick of questions.querySelectorAll('.question-option')) pick.disabled = answering;
-  }
+  };
+  entries.forEach((entry, index) => draw('대화', () => fillMessage(entry, index)));
 
   const dividerPool = new Map();
   for (const divider of element.querySelectorAll('.feed-day-divider')) {
@@ -2550,9 +2570,7 @@ function renderWorkflowInfo(scope) {
         restore.disabled = true;
         try {
           const data = await api(route(roomId) + '/restore-step', {runId:run.id, taskId:recovery.taskId, confirm:true});
-          if (room?.id !== roomId) return;
-          room = data;
-          render();
+          if (takeRoom(data)) render();
         } catch (e) { error.textContent = e.message; }
         finally { restore.disabled = false; }
       });
@@ -2810,13 +2828,7 @@ function requestCard(request, named) {
     error.textContent = '';
     try {
       await api(route(roomId) + '/mcp-permission', { id: request.id, allow, ...(remember && { remember }) });
-      if (room?.id === roomId && stream?.readyState !== EventSource.OPEN) {
-        const latest = await api(route(roomId));
-        if (room?.id === roomId) {
-          room = latest;
-          render();
-        }
-      }
+      if (room?.id === roomId && stream?.readyState !== EventSource.OPEN && takeRoom(await api(route(roomId)))) render();
     } catch (failure) {
       error.textContent = failure.message;
       for (const control of actions.children) control.disabled = false;
@@ -2872,10 +2884,7 @@ function renderMcpAllowed() {
       $('mcp-allowed-error').textContent = '';
       try {
         const updated = await api(route(roomId) + '/mcp-allowed', { agent: item.agent, server: item.server, tool: item.tool });
-        if (room?.id === roomId) {
-          room = updated;
-          render();
-        }
+        if (takeRoom(updated)) render();
       } catch (failure) {
         $('mcp-allowed-error').textContent = failure.message;
         release.disabled = false;
@@ -3896,7 +3905,7 @@ async function rollbackRun(run) {
       '도 되돌릴까요? 이 실행에서 기록한 파일만 담은 커밋 한 개에 한해 이전 커밋으로 이동하고 파일을 복원합니다.')) return;
     reply = await api(endpoint + '/rollback', { runId: run.id, confirmedHead: git.head });
   }
-  if (reply.room) room = reply.room;
+  takeRoom(reply.room);
   await fetchGitInfo(room.id);
   render();
 }
@@ -3976,7 +3985,7 @@ async function mergeRunCopy(run) {
   }
   if (!window.confirm(`${status.worktreeBranch} 브랜치(${status.aheadCount}개 커밋)를 ${status.mainBranch}에 병합할까요?`)) return;
   const reply = await api(route() + '/worktree-merge', { worktree: run.worktree });
-  if (reply.room) room = reply.room;
+  takeRoom(reply.room);
   await fetchGitInfo(room.id);
   render();
 }
@@ -4389,25 +4398,46 @@ function renderRoomState() {
   if (!slot.hidden) showState(slot, key);
 }
 
+// 화면을 부분마다 따로 그립니다. 한 부분이 실패해도 입력창과 중단 버튼을 포함한 나머지는 그려집니다.
+function draw(part, paint) {
+  try { paint(); } catch (error) { reportFault(part, error); }
+}
+// 같은 오류는 한 번만 조용히 알립니다. 기록은 백업·진단 창에 남습니다.
+function reportFault(part, error, { quiet = false } = {}) {
+  console.error(error);
+  if (!recordFault(part || '동작', error) || quiet || toastWaiting) return;
+  showAppToast({
+    kind: 'error', action: { label: '새로고침', run: () => location.reload() },
+    ...(part ? { title: '화면 일부를 표시하지 못했습니다', body: `‘${part}’ 부분입니다. 나머지는 계속 쓸 수 있습니다.` }
+      : { title: '화면에서 오류가 났습니다', body: '방금 한 동작이 끝나지 않았을 수 있습니다. 새로고침한 뒤 다시 시도하세요.' }),
+  });
+}
+window.addEventListener('error', event => { if (event.error) reportFault('', event.error); });
+window.addEventListener('unhandledrejection', ({ reason }) => {
+  // 요청이 실패한 것은 화면 오류가 아니므로 기록만 합니다.
+  const broken = [TypeError, ReferenceError, RangeError].some(kind => reason instanceof kind) && !/fetch|network|load failed/iu.test(reason.message);
+  reportFault('', reason, { quiet: !broken });
+});
+// 화면 오류 끝
+
 function render(force = false) {
   if (!room) return;
   const scroll = $('scroll');
   const follow = force || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
   $('room-title').textContent = room.name;
-  renderRoomState();
-  sessionMail.sync();
+  draw('상태', renderRoomState);
+  draw('세션 메시지', sessionMail.sync);
   roomTitleEdit?.sync?.();
   $('demo-tag').hidden = !room.demo;
-  preflight.sync();
-  renderFullAccessToggle();
-  renderGhAccountControls();
+  draw('연결 점검', preflight.sync);
+  draw('권한', renderFullAccessToggle);
+  draw('GitHub 계정', renderGhAccountControls);
   $('open-settings').hidden = room.demo;
   if ($('open-decisions')) $('open-decisions').hidden = room.demo;
   if ($('open-reputation')) $('open-reputation').hidden = room.demo;
-  gitQuickbarUi?.sync?.();
-  diffReviewUi?.renderReviewBar?.(room.id);
-  terminalUi?.sync?.();
-  syncTerminalToggle();
+  draw('Git', () => gitQuickbarUi?.sync?.());
+  draw('변경 검토', () => diffReviewUi?.renderReviewBar?.(room.id));
+  draw('터미널', () => { terminalUi?.sync?.(); syncTerminalToggle(); });
   const detail = room.demo ? '실제 에이전트 호출 없이 협업을 체험해 보세요.' : room.workspace || '프로젝트 폴더가 지정되지 않았습니다.';
   $('workspace-detail').textContent = room.workspace && !room.demo ? shortPath(room.workspace) : detail;
   $('workspace-detail').title = room.workspace || '';
@@ -4415,22 +4445,21 @@ function render(force = false) {
   const entries = roomFeedEntries();
   $('empty-state').hidden = entries.length > 0;
   $('day-divider').hidden = true;
-  renderRoomModels();
-  renderMembers();
-  renderTasks();
-  renderHistory();
-  renderBrief();
-  renderMcpPermissions('room-mcp-permissions');
-  renderMcpAllowed();
-  renderComposer();
-  codeUi?.sync(studioTab);
-  if (room && memoryRoomId !== room.id) fetchRoomMemory(room.id);
-  renderFeed($('messages'), entries, scroll, follow, undefined, true, undefined, runCardModels());
-  renderRoomDiffRail();
-  syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages'));
-  renderPlan(follow);
-  if ($('run-dialog').open) renderRunTaskStates();
-  renderTask();
+  draw('모델', renderRoomModels);
+  draw('팀', renderMembers);
+  draw('작업', renderTasks);
+  draw('실행 기록', renderHistory);
+  draw('요약', renderBrief);
+  draw('승인 요청', () => renderMcpPermissions('room-mcp-permissions'));
+  draw('허용한 도구', renderMcpAllowed);
+  draw('입력창', renderComposer);
+  draw('코드', () => codeUi?.sync(studioTab));
+  ensureRoomMemory();
+  draw('대화', () => renderFeed($('messages'), entries, scroll, follow, undefined, true, undefined, runCardModels()));
+  draw('변경 위치', () => { renderRoomDiffRail(); syncActiveDiffRailDot($('chat-diff-rail'), scroll, $('messages')); });
+  draw('계획', () => renderPlan(follow));
+  if ($('run-dialog').open) draw('실행 기록', renderRunTaskStates);
+  draw('작업 대화', renderTask);
   updateJumpLatest();
 }
 
@@ -4532,10 +4561,12 @@ function scheduleLiveRender(full = false, immediate = false) {
     }
     const scroll = $('scroll');
     const feed = $('messages');
-    if (!patchLiveFeed(feed, scroll)) renderFeed(feed, roomFeedEntries(), scroll, false, undefined, true, undefined, runCardModels());
-    renderRunStrip();
-    renderMembers();
-    renderTask(false, true);
+    draw('대화', () => {
+      if (!patchLiveFeed(feed, scroll)) renderFeed(feed, roomFeedEntries(), scroll, false, undefined, true, undefined, runCardModels());
+    });
+    draw('진행 표시', renderRunStrip);
+    draw('팀', renderMembers);
+    draw('작업 대화', () => renderTask(false, true));
   }, immediate ? 0 : Math.max(0, 200 - (performance.now() - liveRenderAt)));
 }
 
@@ -4570,10 +4601,9 @@ async function recoverLiveConnection() {
       api(route(targetId)).catch(() => null),
     ]);
     if (Array.isArray(nextRooms)) replaceRooms(nextRooms);
-    if (latestRoom && room?.id === targetId) {
-      const previous = room;
-      room = latestRoom;
-      if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
+    const previous = room;
+    if (takeRoom(latestRoom)) {
+      if (composerError === reconnecting) composerError = '';
       render();
       tellOpenRoom(previous);
     }
@@ -4757,6 +4787,9 @@ function offerNotifications() {
   });
 }
 
+// 서버는 같은 프로젝트의 다른 세션이 바뀔 때도 열린 세션의 전체 내용을 다시 보냅니다. 내용이 같으면 다시 그리지 않습니다.
+let streamed = { data: '', room: null };
+const reconnecting = '채팅 연결을 복구하는 중입니다…';
 function connectRoom(id) {
   const connection = new EventSource(authUrl(route(id) + '/events'));
   stream = connection;
@@ -4775,10 +4808,15 @@ function connectRoom(id) {
   connection.addEventListener('room', event => {
     if (stream !== connection) return;
     lastStreamBeat = Date.now();
-    if (composerError === '채팅 연결을 복구하는 중입니다…') composerError = '';
+    if (composerError === reconnecting) {
+      composerError = '';
+      renderComposer();
+    }
+    if (event.data === streamed.data && streamed.room === room) return;
     const previous = room;
     const wasRunning = running();
     room = JSON.parse(event.data);
+    streamed = { data: event.data, room };
     if (acceptedRun?.id === room.run?.id) acceptedRun = undefined;
     scheduleLiveRender(true, promptRoomRender(previous, room));
     tellOpenRoom(previous);
@@ -4847,7 +4885,7 @@ function connectRoom(id) {
         }
       }).catch(() => {});
     }
-    composerError = '채팅 연결을 복구하는 중입니다…';
+    composerError = reconnecting;
     renderComposer();
   };
 }
@@ -4913,7 +4951,8 @@ async function selectRoom(id, { runId, searchRevision, messageId, ackFailure = f
       if ($('task-dialog').open) $('task-dialog').close();
       for (const dialog of ['plan-dialog', 'run-dialog', 'settings-dialog']) if ($(dialog).open) $(dialog).close();
     }
-    room = selected;
+    if (switchingRoom) room = selected;
+    else takeRoom(selected);
     if (!selected.demo) {
       const key = projectKeyForRoom(selected);
       if (collapsedProjects.delete(key)) saveCollapsedProjects();
@@ -5125,12 +5164,9 @@ async function sendMessage({ textarea, mode, preset, taskId }) {
         acceptedRun = { id: runId, roomId, taskId, at: new Date().toISOString() };
         renderComposer();
         renderTask();
-        const before = room;
         const latest = await api(route(roomId)).catch(() => null);
-        if (latest?.run?.id === runId && room === before) {
-          room = latest;
-          acceptedRun = undefined;
-        }
+        if (latest?.run?.id === runId) takeRoom(latest);
+        if (room.run?.id === runId) acceptedRun = undefined;
       }
       render(room.id === roomId);
     }
@@ -5159,16 +5195,26 @@ async function stopMessage() {
   }
 }
 
+const memoryRetryMs = 30_000;
+// 세션 id → 지침을 다시 물어도 되는 시각입니다. 읽지 못했을 때 화면을 그릴 때마다 묻지 않게 합니다.
+const memoryAskAfter = new Map();
+function ensureRoomMemory() {
+  if (memoryRoomId !== room.id && Date.now() >= (memoryAskAfter.get(room.id) ?? 0)) fetchRoomMemory(room.id);
+}
 async function fetchRoomMemory(id) {
+  memoryAskAfter.set(id, Infinity);
   try {
     const data = await api(route(id) + '/memory');
+    memoryAskAfter.delete(id);
     if (room?.id === id) {
       roomMemory = data;
       memoryRoomId = id;
       renderDirectWorkDraft();
       renderMembers();
     }
-  } catch {}
+  } catch {
+    memoryAskAfter.set(id, Date.now() + memoryRetryMs);
+  }
 }
 
 async function compactCurrentRoom() {
@@ -5177,11 +5223,7 @@ async function compactCurrentRoom() {
   compacting = true;
   renderMembers();
   try {
-    const updated = await api(route(id) + '/compact', { useLlm: true });
-    if (room?.id === id) {
-      room = updated;
-      render();
-    }
+    if (takeRoom(await api(route(id) + '/compact', { useLlm: true }))) render();
   } catch (error) {
     composerError = error.message;
     renderComposer();
@@ -5199,7 +5241,7 @@ async function saveCompactedMemory() {
   try {
     const res = await api(route(id) + '/memory', { content: room.compactedMemory.summary, heading: room.name });
     if (room?.id === id) {
-      if (res.room) room = res.room;
+      takeRoom(res.room);
       fetchRoomMemory(id);
       render();
     }
@@ -5833,10 +5875,7 @@ const orcaToolsUi = createOrcaToolsController({
   getRoom: () => room,
   showAppToast,
   onReloadRoom(nextRoom) {
-    if (nextRoom && room?.id === nextRoom.id) {
-      room = nextRoom;
-      render();
-    }
+    if (takeRoom(nextRoom)) render();
   },
 });
 $('open-adopt-session')?.addEventListener('click', () => {
@@ -6032,7 +6071,7 @@ if (inspectorResizer) {
 const quorumUi = createQuorumController({
   $, node, button, statusText, api, route, copyText, people,
   getRoom: () => room,
-  setRoom: next => { room = next; },
+  setRoom: takeRoom,
   onRoomUpdated({ refreshMemory } = {}) {
     if (refreshMemory && room) fetchRoomMemory(room.id);
     render();
@@ -6161,10 +6200,7 @@ $('room-coordinator-select').onchange = async event => {
   const coordinator = event.currentTarget.value;
   try {
     const updated = await api(route(id) + '/settings', { name: room.name, notes: room.notes || '', coordinator });
-    if (room?.id === id) {
-      room = updated;
-      render();
-    }
+    if (takeRoom(updated)) render();
   } catch (error) {
     composerError = error.message;
     renderComposer();
@@ -6438,12 +6474,11 @@ async function saveSettingsForm(payload, submit) {
   try {
     await resolveSessionFolder(payload);
     const updated = await api(route(id) + '/settings', payload);
-    if (room.id === id) {
-      room = updated;
+    if (takeRoom(updated)) {
       updateRoomSummary({
-        id, name: room.name, workspace: room.workspace, demo: false,
-        coordinator: room.coordinator || 'codex',
-        status: room.run?.status, pendingPlan: room.plan?.status === 'pending',
+        id, name: updated.name, workspace: updated.workspace, demo: false,
+        coordinator: updated.coordinator || 'codex',
+        status: updated.run?.status, pendingPlan: updated.plan?.status === 'pending',
       });
       showAttachConfirm(false);
       $('settings-dialog').close();
@@ -6518,7 +6553,7 @@ async function savePlan(action, tasks, options = {}) {
   try {
     const updated = await api(route(id) + '/' + action, { planId, tasks });
     if (room.id !== id) return;
-    if (action === 'dismiss-plan') room = updated;
+    if (action === 'dismiss-plan') takeRoom(updated);
     inlinePlanEditing = false;
     if ($('plan-dialog').open) $('plan-dialog').close();
     $('draft').focus();
@@ -6611,10 +6646,7 @@ async function resolveActiveTask(taskId, errorEl) {
   errorEl.textContent = '';
   renderTask();
   try {
-    const updated = await api(route(id) + '/resolve-task', { taskId });
-    if (room.id !== id) return;
-    room = updated;
-    render();
+    if (takeRoom(await api(route(id) + '/resolve-task', { taskId }))) render();
   } catch (error) {
     errorEl.textContent = error.message;
   } finally {
@@ -6781,10 +6813,7 @@ async function resetSession({ agent, taskId }) {
   const roomId = room.id;
   try {
     const updated = await api(route(roomId) + '/reset-session', taskId ? { taskId } : { agent });
-    if (room?.id === roomId) {
-      room = updated;
-      render();
-    }
+    if (takeRoom(updated)) render();
   } catch (error) {
     if (room?.id === roomId) {
       if (taskId && $('task-dialog').open) $('task-error').textContent = error.message;
@@ -6913,7 +6942,7 @@ $('task-worktree-merge')?.addEventListener('click', async () => {
       return;
     }
     const out = await api(route() + '/worktree-merge', { worktree: task.worktree, cleanup: true });
-    if (out.room) room = out.room;
+    takeRoom(out.room);
     await fetchGitInfo(room.id);
     render();
   } catch (error) {
@@ -6934,7 +6963,7 @@ $('task-worktree-remove')?.addEventListener('click', async () => {
   removeBtn.disabled = true;
   try {
     const out = await api(route() + '/worktree-remove', { worktree: task.worktree });
-    if (out.room) room = out.room;
+    takeRoom(out.room);
     await fetchGitInfo(room.id);
     render();
   } catch (error) {
