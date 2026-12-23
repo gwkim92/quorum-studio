@@ -135,6 +135,48 @@ test('보내기를 잇달아 눌러도 요청은 하나만 나간다', async () 
   assert.deepEqual(sent, [['/api/rooms/a/message', '할인을 상품 금액에만 적용해 주세요']], '답을 기다리는 동안에도, 받은 실행이 화면에 나타나기 전에도 다시 보내지 않는다');
 });
 
+test('쓰던 글은 세션마다 따로 남고, 세션이 없을 때 쓴 글과 앱을 다시 연 뒤에도 그대로다', async () => {
+  const stored = new Map();
+  // 앱을 한 번 여는 것과 같다. 다음에 열 때까지 남는 것은 저장소뿐이다.
+  const openApp = () => {
+    const box = { value: '', addEventListener: (type, listener) => { box[type] = listener; } };
+    const scope = {
+      room: null, switched: 0, composerTaskId: '', drafts: new Map(), draftKey: id => 'draft:' + id, draftScope: (roomId, taskId) => (taskId ? roomId + ':' + taskId : roomId),
+      localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, text) => stored.set(key, text), removeItem: key => stored.delete(key) }, localRoom: 'last',
+      $: id => (id === 'draft' ? box : { dataset: {} }), route: id => id, api: async id => ({ id, messages: [], history: [] }), render: () => { if (!scope.room) scope.renderWelcome(); },
+    };
+    for (const head of ['function keepDraft(', 'function savedDraft(', 'function renderWelcome(', 'function leaveRoom(', 'async function selectRoom(']) scope[head.match(/(\w+)\($/)[1]] = runPart(part(head, '\n}\n'), scope);
+    runPart(part("$('draft').addEventListener('input'", '\n})'), scope);
+    scope.render();
+    return { box, scope, write: text => { box.value = text; box.input(); } };
+  };
+
+  let page = openApp();
+  page.write('세션을 만들기 전에 쓴 글');
+  page = openApp();
+  assert.equal(page.box.value, '세션을 만들기 전에 쓴 글');
+  await page.scope.selectRoom('장바구니');
+  assert.equal(page.box.value, '', '다른 곳에서 쓴 글이 따라오지 않는다');
+  page.write('장바구니에 쓰던 글');
+  await page.scope.selectRoom('결제');
+  assert.equal(page.box.value, '');
+  page.box.value = '자판이 아닌 길로 들어온 글';
+  await page.scope.selectRoom('장바구니');
+  assert.equal(page.box.value, '장바구니에 쓰던 글');
+  await page.scope.selectRoom('결제');
+  assert.equal(page.box.value, '자판이 아닌 길로 들어온 글');
+  page.scope.leaveRoom();
+  assert.equal(page.box.value, '세션을 만들기 전에 쓴 글', '남은 세션이 없으면 첫 화면에서 쓰던 글이 나온다');
+
+  page = openApp();
+  await page.scope.selectRoom('장바구니');
+  assert.equal(page.box.value, '장바구니에 쓰던 글');
+  page.write('');
+  page = openApp();
+  await page.scope.selectRoom('장바구니');
+  assert.equal(page.box.value, '', '지운 글은 되살아나지 않는다');
+});
+
 test('추가 지시는 붙여 둔 인용을 함께 보내고, 서버가 받지 않는 길이는 보내기 전에 알린다', () => {
   assert.deepEqual(runNote('  배송비는 빼 주세요 '), { text: '배송비는 빼 주세요' });
   assert.match(runNote('이 부분이요', [{ text: '총액 계산', source: '클로' }]).text, /\[인용 · 클로\]\n> 총액 계산\n\n이 부분이요/);
@@ -393,8 +435,11 @@ test('전용 브라우저는 아는 방식과 아는 값만 든 요청에 쓴다
   const room = { id: 'r', workspace: '/work/shop', computerUse: true, nativeBrowserAvailable: true, nativeEditable: true };
   const work = { mode: 'work', text: '결제 화면을 확인해 주세요' };
   assert.equal(nativeBrowserRequest(room, { ...work, taskId: undefined, preset: undefined }), true, '값이 없는 칸은 없는 것과 같다');
-  for (const extra of [{ taskId: 't' }, { worktree: '/copy' }, { retry: 'now' }, { write: false }, { scopeOfTomorrow: true }]) {
+  for (const extra of [{ taskId: 't' }, { worktree: '/copy' }, { retry: 'now' }, { write: false }, { scopeOfTomorrow: true }, { mode: 'auto' }, { mode: 'team' }, { mode: 'discuss' }, { mode: undefined }, { text: '/ship 배포' }, { text: ' ' }, { text: undefined }]) {
     assert.equal(nativeBrowserRequest(room, { ...work, ...extra }), false, JSON.stringify(extra));
+  }
+  for (const change of [{ computerUse: false }, { nativeBrowserAvailable: undefined }, { nativeEditable: false }, { workspace: '' }, { demo: true }]) {
+    assert.equal(nativeBrowserRequest({ ...room, ...change }, work), false, JSON.stringify(change));
   }
   const allowed = (text, options) => composerRequest(text, { room, ...options }).allowComputer;
   assert.equal(allowed('화면을 확인해 주세요', { override: 'team' }), true);

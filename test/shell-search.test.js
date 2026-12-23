@@ -126,6 +126,22 @@ test('한글을 조합하는 동안에는 결과만 보이고 골라 두지 않�
   assert.deepEqual(opened.map(item => item.id), ['hook']);
 });
 
+test('결과가 오기 전에 한글 조합을 끝낸 Enter는 찾은 것을 열지 않고, 조합 없이 누른 Enter는 연다', async t => {
+  const answer = { runs: [{ roomId: 'pay', roomName: '결제 화면 점검', runId: 'r1', request: '영수증 문구', startedAt: '2026-12-10T00:00:00Z', matchedPaths: ['src/receipt.js'] }], messages: [] };
+  const { query, type, options, opened, settle } = palette(t, { answer });
+  query.dispatch('compositionstart');
+  await type('영수증', { composing: true, wait: false });
+  assert.equal(options().length, 0);
+  query.dispatch('keydown', { key: 'Enter', isComposing: true, keyCode: 229 });
+  query.dispatch('compositionend');
+  await settle();
+  assert.deepEqual([options().length, opened], [1, []]);
+  await type('영수증 문구', { wait: false });
+  query.dispatch('keydown', { key: 'Enter' });
+  await settle();
+  assert.equal(opened.length, 1);
+});
+
 test('설정을 바꾸는 명령은 저절로 골라지지 않고, 화살표로 고른 뒤에만 실행된다', async t => {
   const ran = [];
   const { type, press, chosen } = palette(t, { actions: [{ label: '알림음 끄기', changes: true, run: () => ran.push('sound') }] });
