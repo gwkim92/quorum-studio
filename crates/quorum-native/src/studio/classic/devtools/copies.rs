@@ -214,7 +214,7 @@ async fn bring_in(c: &Call<'_>, project: &Path, store: &Path, run: &Value) -> Re
 /// Unfinished work has to be continued first. The session shows it again.
 fn bring_back(c: &Call<'_>, run: &Value) -> Result<Value> {
     let out = json!({"ok":true,"runId":run["id"],"restored":true});
-    let text = "보관한 작업을 다시 불러왔습니다. 남은 단계를 이어서 진행할 수 있습니다.";
+    let text = "보관한 작업을 다시 불러왔습니다. 남은 작업을 이어서 진행할 수 있습니다.";
     save(c, out, Some(text), |r| {
         if r["nativeRun"]["id"] == run["id"] {
             return Err("STALE_RUN");
