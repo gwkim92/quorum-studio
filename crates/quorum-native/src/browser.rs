@@ -8,7 +8,7 @@ pub(crate) mod preview;
 mod review;
 mod screenshot;
 pub(crate) use cdp::block_host_port;
-pub(crate) use review::{Review, unavailable, valid_review_url};
+pub(crate) use review::{Review, STALE as STALE_SCREEN, unavailable, valid_review_url};
 
 use crate::{
     Result,

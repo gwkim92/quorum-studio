@@ -3,7 +3,7 @@
 //! texts of agents in it are data.
 use super::tally::Tally;
 use super::*;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +27,11 @@ fn line(text: &str, max: usize) -> Option<String> {
     }
     let cut: String = flat.chars().take(max - 1).collect();
     Some(cut + "…")
+}
+
+fn words(list: &[Value]) -> BTreeSet<String> {
+    let words = list.iter().filter_map(Value::as_str);
+    words.map(str::to_owned).collect()
 }
 
 /// A few names, and how many more there are.
@@ -242,10 +247,10 @@ impl Review<'_> {
         let stats = &self.step["reviewStats"];
         let text = match cause {
             "source_changed" => {
-                let files: Vec<_> = rows(&stats["changedFiles"])
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect();
+                let files = words(rows(&stats["changedFiles"]));
+                if files.is_empty() {
+                    return None;
+                }
                 format!("검토하는 동안 바뀐 파일: {}", list(&files, 3))
             }
             "user_action" => format!(
@@ -263,25 +268,22 @@ impl Review<'_> {
 
     fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
+        let mut note = |text: &str, names: &BTreeSet<String>| {
+            if !names.is_empty() {
+                notes.push(format!("{text}: {}", list(names, 3)));
+            }
+        };
+        if let Some(files) = again::files(self.run, self.step) {
+            let text = "검토하는 동안 파일이 바뀌어 처음부터 다시 검토했습니다";
+            note(text, &words(files));
+        }
         let repeated = self.proofs.repeated_for();
-        if !repeated.is_empty() {
-            notes.push(format!(
-                "검사 중 다른 파일이 바뀌어 한 번 더 실행했습니다: {}",
-                list(repeated, 3)
-            ));
-        }
-        let folders = rows(&self.step["reviewStats"]["leftOut"]);
-        if !folders.is_empty() {
-            let names: Vec<_> = folders
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect();
-            notes.push(format!(
-                "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다: {}",
-                list(&names, 3)
-            ));
-        }
-        let mut withdrawn = std::collections::BTreeSet::new();
+        note("파일이 바뀌어 검사를 한 번 더 실행했습니다", repeated);
+        note(
+            "Git이 없는 프로젝트라서 생성 폴더의 변경은 비교하지 않았습니다",
+            &words(rows(&self.step["reviewStats"]["leftOut"])),
+        );
+        let mut withdrawn = BTreeSet::new();
         for text in &self.judgement.withdrawn {
             if withdrawn.insert(text) {
                 notes.push(format!("검토자가 다시 확인하고 철회한 지적: {text}"));
@@ -298,6 +300,7 @@ impl Review<'_> {
                 "notes":notes,"checks":checks});
         }
         let (failed, missing) = self.checks();
+        let checks = checks.filter(|_| !self.step["reviewStats"]["changedFiles"].is_array());
         let findings = rows(&self.judgement.report["findings"]);
         let wrong = |c: &Value| c["basis"] != "command";
         let defects = !findings.is_empty() || failed.iter().any(wrong);
@@ -357,7 +360,7 @@ pub(crate) fn prove_project_check(run: &mut Value) {
 }
 
 /// Starting steps take the ground from earlier results: an edit from all of
-/// them, a repeated review from its own.
+/// them and from the project check, a repeated review from its own.
 pub(crate) fn outdate_proof(run: &mut Value, starting: &[usize]) {
     let edits = starting.iter().any(|&i| run["steps"][i]["write"] == true);
     let forget = |value: &mut Value| {
@@ -378,6 +381,8 @@ pub(crate) fn outdate_proof(run: &mut Value, starting: &[usize]) {
     forget(run);
     if !edits {
         combine(run);
+    } else if let Some(check) = run["verification"].as_object_mut() {
+        check.shift_remove("stepId");
     }
 }
 
@@ -439,7 +444,8 @@ fn combine(run: &mut Value) {
     }
     notes.truncate(NOTES);
     proof["notes"] = json!(notes);
-    if proof["checks"].is_null() {
+    // A result from before somebody changed a file would mislead.
+    if proof["checks"].is_null() && proof["cause"] != "source_changed" {
         let known = parts.iter().map(|p| &p["checks"]).find(|v| v.is_object());
         proof["checks"] = known.cloned().unwrap_or_default();
     }

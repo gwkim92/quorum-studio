@@ -124,6 +124,13 @@ impl LooseFinding {
     }
 }
 
+/// Whether a report says PASS. Only then it matters that every result is fresh.
+pub(crate) fn claims_pass(text: &str) -> bool {
+    reply::extract_review_json(text)
+        .and_then(|raw| serde_json::from_str::<Loose>(raw).ok())
+        .is_some_and(|loose| word(&loose.verdict).trim().eq_ignore_ascii_case("PASS"))
+}
+
 /// Folders of the checks that the report asks to run again.
 pub(super) fn declared(text: &str) -> impl Iterator<Item = String> {
     reply::extract_review_json(text)

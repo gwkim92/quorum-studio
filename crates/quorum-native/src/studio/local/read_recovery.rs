@@ -2,7 +2,7 @@
 //! from a message, or a previously accepted review. The normal grant, source
 //! stamp and proof checks still decide whether the new result can be used.
 use super::{
-    checks::{Read, read},
+    checks::{Call, Read, read},
     *,
 };
 use std::time::{Duration, Instant};
@@ -112,9 +112,12 @@ impl Checks<'_> {
         args: &Value,
         root: &Path,
         before: &mut Read,
-        result: &mut Value,
+        call: &mut Call,
         started: Instant,
     ) -> Result<()> {
+        let Ok(result) = &mut call.result else {
+            return Ok(());
+        };
         if result["cwd"].as_str().map(Path::new) != Some(root) || !loader_error(args, result) {
             return Ok(());
         }
@@ -141,9 +144,9 @@ impl Checks<'_> {
             {
                 return Err("STALE_RUN");
             }
-            Ok((s.terminal.clone(), live))
+            Ok(live)
         };
-        let (terminal, mut live) = validate()?;
+        let mut live = validate()?;
         tokio::select! {
             _ = live.changed() => return Err("STOPPED"),
             _ = tokio::time::sleep(Duration::from_millis(450))=> {}
@@ -159,7 +162,7 @@ impl Checks<'_> {
             return Ok(());
         }
         let seconds = limit.saturating_sub(started.elapsed()).as_secs();
-        if seconds == 0 || !live.same_channel(&validate()?.1) {
+        if seconds == 0 || !live.same_channel(&validate()?) {
             return Ok(());
         }
         let mut retry = args.clone();
@@ -182,23 +185,16 @@ impl Checks<'_> {
                 "같은 검증 명령을 한 번 다시 실행합니다.",
             );
         }
-        *result = terminal
-            .agent_call(
-                self.app,
-                self.room,
-                self.index,
-                self.project,
-                "quorum_run_command",
-                &retry,
-            )
-            .await?;
-        if !live.same_channel(&validate()?.1) {
+        *before = Ok(fresh);
+        *call = self.call(&retry, root, before).await;
+        if !live.same_channel(&validate()?) {
             return Err("STALE_RUN");
         }
-        *before = Ok(fresh);
-        result["readRetry"] = json!(true);
-        if loader_error(args, result) {
-            result["sourceReadError"] = json!(true);
+        if let Ok(result) = &mut call.result {
+            result["readRetry"] = json!(true);
+            if loader_error(args, result) {
+                result["sourceReadError"] = json!(true);
+            }
         }
         Ok(())
     }
@@ -207,6 +203,8 @@ impl Checks<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::SourceState;
+    use std::sync::Arc;
 
     fn loader() -> (Value, Value) {
         let args = json!({"command":"node --test alpha.test.mjs beta.test.mjs", "checkId":"work"});
@@ -312,14 +310,21 @@ mod tests {
         let (args, mut failure) = loader();
         failure["cwd"] = json!(project);
         let mut before = read(&project).await;
+        let call = |result: &Value| Call {
+            result: Ok(result.clone()),
+            after: Ok(Arc::new(SourceState::clone(before.as_ref().unwrap()))),
+            moved: Default::default(),
+        };
+        let (mut stale, mut denied) = (call(&failure), call(&failure));
+        let (mut restored, mut failed) = (call(&failure), call(&failure));
         std::fs::write(project.join("saved.txt"), "later").unwrap();
         // Never run the failed command on a new revision or after revocation.
-        let mut stale = failure.clone();
         open()
             .checks("one")
             .retry_load(&args, &project, &mut before, &mut stale, Instant::now())
             .await
             .unwrap();
+        let stale = stale.result.unwrap();
         before = read(&project).await;
         assert_eq!(stale["sourceReadError"], true);
         assert!(stale["readRetry"].is_null());
@@ -328,13 +333,7 @@ mod tests {
         assert_eq!(
             revoked
                 .checks("one")
-                .retry_load(
-                    &args,
-                    &project,
-                    &mut before,
-                    &mut failure.clone(),
-                    Instant::now()
-                )
+                .retry_load(&args, &project, &mut before, &mut denied, Instant::now())
                 .await,
             Err("PERMISSION_REQUIRED")
         );
@@ -350,21 +349,22 @@ mod tests {
             .unwrap();
         }
         before = read(&project).await;
-        let mut restored = failure.clone();
         local
             .checks("one")
             .retry_load(&args, &project, &mut before, &mut restored, Instant::now())
             .await
             .unwrap();
+        let restored = restored.result.unwrap();
         assert_eq!(restored["readRetry"], true, "{restored}");
         assert_eq!(restored["ok"], true, "{restored}");
         assert!(before.is_ok());
         assert!(restored["sourceReadError"].is_null());
         local
             .checks("one")
-            .retry_load(&args, &project, &mut before, &mut failure, Instant::now())
+            .retry_load(&args, &project, &mut before, &mut failed, Instant::now())
             .await
             .unwrap();
+        let failure = failed.result.unwrap();
         assert!(failure["readRetry"].is_null());
         assert_eq!(failure["sourceReadError"], true);
         assert_eq!(

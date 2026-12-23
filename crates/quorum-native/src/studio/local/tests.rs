@@ -8,6 +8,11 @@ pub(crate) fn fixture() -> (tempfile::TempDir, Shared, PathBuf, Value) {
     fixture_in(tempfile::tempdir().unwrap())
 }
 
+/// Edit the first room of a fixture.
+pub(crate) fn change_room(app: &Shared, edit: impl FnOnce(&mut Value)) {
+    edit(&mut app.lock().unwrap().data["rooms"][0]);
+}
+
 fn fixture_in(tmp: tempfile::TempDir) -> (tempfile::TempDir, Shared, PathBuf, Value) {
     let root = tmp.path().canonicalize().unwrap();
     let project = root.join("project");

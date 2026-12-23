@@ -95,12 +95,16 @@ fn a_correction_still_needs_the_result_of_the_named_check() {
     );
 }
 
-#[test]
-fn results_are_kept_while_the_reviewer_answers_a_question() {
+#[tokio::test]
+async fn results_are_kept_while_the_reviewer_answers_a_question() {
     let mut run = run();
+    let folder = tempfile::tempdir().unwrap();
+    let checkout = SourceState::read(&folder.path().canonicalize().unwrap()).await;
     let proofs = ReviewProofs::new(&run, &run["steps"][2]);
     let receipt = tests(&proofs, None, tap_cases(&["합계"], &[], &[]));
-    proofs.hold(&run, &run["steps"][2]);
+    let view = proofs.view_at("rev1");
+    let checkout = Arc::new(checkout.unwrap());
+    proofs.cache.hold(&run, &run["steps"][2], checkout, view);
     let next = |run: &Value| {
         let mut next = ReviewProofs::new(run, &run["steps"][2]);
         next.cache = proofs.cache.clone();
@@ -111,5 +115,6 @@ fn results_are_kept_while_the_reviewer_answers_a_question() {
     assert!(!passes(&next(&run), &cited([&receipt, &receipt])));
     question::ask(&mut run, 2, json!({"problems":["ID"]}));
     assert!(passes(&next(&run), &cited([&receipt, &receipt])));
+    question::answered(&mut run, 2);
     assert!(!passes(&next(&run), &cited([&receipt, &receipt])));
 }

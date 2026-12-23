@@ -131,12 +131,24 @@ pub(crate) fn targeted_review(run: &Value, step: &Value) -> bool {
         )
 }
 
+/// This turn of a review builds on the report of the turn before.
+pub(crate) fn continues(run: &Value, step: &Value) -> bool {
+    step["role"] == "review"
+        && run["id"].is_string()
+        && (step["reviewCorrection"]["runId"] == run["id"] || question::open(run, step).is_some())
+}
+
+mod again;
+pub(crate) use again::{restart_review, review_can_restart};
 mod changes;
-pub(crate) use changes::{Moved, OwnFiles, SourceWatch};
+pub(crate) use changes::{Ground, Moved, SourceWatch, governs_checks, record_edits};
 mod proof;
 pub(crate) use proof::{outdate_proof, prove_project_check, prove_review};
 mod question;
-pub(crate) use question::{answered as question_answered, ask as ask_reviewer};
+pub(crate) use question::{
+    answered as question_answered, ask as ask_reviewer, open as open_question,
+};
+pub(crate) use report::claims_pass;
 mod receipts;
 pub(in crate::studio) use receipts::ProofView;
 pub(crate) use receipts::{ReviewCache, ReviewProofs, Stamp, Target};
@@ -147,7 +159,9 @@ pub(super) use verdict::has_marker;
 #[cfg(test)]
 pub(crate) use verdict::review_decision;
 pub(super) use verdict::review_ids;
-pub(crate) use verdict::{Judgement, ReviewOutcome, ReviewSpec, judge, review_prompt};
+pub(crate) use verdict::{
+    Judgement, ReviewOutcome, ReviewSpec, judge, project_check_passed, review_prompt,
+};
 #[cfg(test)]
 pub(crate) use verdict::{review_outcome, verified_outcome};
 mod review;
@@ -187,7 +201,12 @@ pub(crate) fn link_repair(
     review
         .as_object_mut()
         .ok_or("INVALID_PLAN")?
-        .retain(|key, _| !matches!(key.as_str(), "reviewCorrection" | "reportQuestion"));
+        .retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "reviewCorrection" | "reportQuestion" | "reviewAgain"
+            )
+        });
     review["status"] = json!("waiting");
     review["dependsOn"] = Value::Array(dependencies);
     Ok(())

@@ -1,7 +1,25 @@
 //! Verification evidence is captured against live grants, then published
 //! atomically with the corresponding agent output.
 use super::*;
+use crate::undo::SourceState;
+use drift::{Drift, Observed};
 use std::{collections::BTreeSet, time::Instant};
+use workflow::{ReviewCache, ReviewOutcome, ReviewProofs};
+mod drift;
+pub(super) mod gate;
+#[cfg(test)]
+mod tests;
+
+type Files = BTreeSet<String>;
+
+pub(super) fn review_cache(shared: &Shared, id: &str) -> Result<ReviewCache> {
+    let s = shared.lock().map_err(|_| "STATE")?;
+    Ok(s.review_caches.get(id).cloned().unwrap_or_default())
+}
+
+fn shown(files: Files) -> Value {
+    files.into_iter().take(8).collect()
+}
 
 // Persist the host decision separately from provider output. The wire error
 // remains REVIEW_BLOCKED, so existing retry and recovery routes still apply.
@@ -11,9 +29,16 @@ pub(super) fn advance_live(
     outcome: workflow::ReviewOutcome,
     enabled: &[String],
 ) -> Result<bool> {
-    if let workflow::ReviewOutcome::Ask(question) = outcome {
-        workflow::ask_reviewer(run, index, question);
-        return Ok(true);
+    match outcome {
+        ReviewOutcome::Ask(question) => {
+            workflow::ask_reviewer(run, index, question);
+            return Ok(true);
+        }
+        ReviewOutcome::Again(files) => {
+            workflow::restart_review(run, index, &files);
+            return Ok(true);
+        }
+        _ => {}
     }
     let Some(reason) = advance_review(run, index, outcome, enabled)? else {
         return Ok(true);
@@ -21,8 +46,8 @@ pub(super) fn advance_live(
     let stats = &run["steps"][index]["reviewStats"];
     let reason = if stats["changedFiles"].is_array() {
         "source_changed"
-    } else if matches!(reason, "pending" | "evidence" | "blocked")
-        && stats["sourceReadError"] == true
+    } else if stats["unreadable"].is_string()
+        || stats["sourceReadError"] == true && matches!(reason, "pending" | "evidence" | "blocked")
     {
         "source_unreadable"
     } else {
@@ -147,37 +172,134 @@ impl Attempt<'_> {
         Ok(samples)
     }
 
-    fn checks<'a>(&'a self, reports: &'a local::Reports) -> local::Checks<'a> {
+    /// The checkout before this attempt. Until a writer has ended, nobody knows
+    /// what it changed.
+    pub(super) async fn watch_source(&self) -> Result<workflow::SourceWatch> {
+        let earlier = review_cache(self.shared, self.id)?.continued(self.run, self.step);
+        let earlier = earlier.map(|turn| turn.state);
+        let source = workflow::SourceWatch::start(self.run, self.step, self.project, earlier).await;
+        if self.write {
+            update(self.shared, self.id, |room| {
+                source.begin(&mut room["nativeRun"]["steps"][self.index]);
+                Ok(())
+            })?;
+        }
+        Ok(source)
+    }
+
+    fn checks<'a>(&'a self, proofs: &'a ReviewProofs) -> local::Checks<'a> {
         local::Checks {
             app: self.shared,
             room: self.id,
             run_id: self.run["id"].as_str().unwrap_or_default(),
             index: self.index,
             project: self.project,
-            proofs: &reports.proofs,
+            proofs,
         }
     }
 
+    // The trace can only convict. A reviewer may also write in other ways.
     fn reviewer_edited(&self) -> Result<bool> {
         let run = run_record(self.shared, self.id)?;
         let trace = run["steps"][self.index]["trace"].as_array();
         Ok(trace.is_some_and(|rows| rows.iter().any(|row| row["kind"] == "editing")))
     }
 
-    // Files whose change takes away the ground of this review: those of the run
-    // itself, and any other file if the reviewer edited or a result depended on
-    // the change.
-    fn changed_files(
+    // The files that moved since a check passed, if there are any.
+    fn outdated(
         &self,
-        moved: workflow::Moved,
-        proofs: &workflow::ProofView,
-    ) -> Result<Option<BTreeSet<String>>> {
-        if !moved.own.is_empty() {
-            return Ok(Some(moved.own));
+        cache: &ReviewCache,
+        proofs: &ReviewProofs,
+        now: &SourceState,
+    ) -> Option<Files> {
+        let tests = proofs.outdated(now).into_iter().map(|(_, files)| files);
+        let project = self.unchecked(cache, proofs, now);
+        tests.chain(project).reduce(|all, files| &all | &files)
+    }
+
+    // A result from before a file moved says nothing about the project as it is
+    // now. Others may go on working, so there is a second round.
+    async fn measure_again(&self, cache: &ReviewCache, proofs: &ReviewProofs) -> Result<()> {
+        for _ in 0..2 {
+            let Ok(now) = SourceState::read(self.project).await else {
+                break;
+            };
+            if self.outdated(cache, proofs, &now).is_none() {
+                break;
+            }
+            self.checks(proofs).refresh(&now).await;
+            if let Some(files) = self.unchecked(cache, proofs, &now) {
+                self.repeat_project_check(cache, proofs, &files).await?;
+            }
         }
-        let suspicious =
-            proofs.unsettled() || !moved.elsewhere.is_empty() && self.reviewer_edited()?;
-        Ok(suspicious.then_some(moved.elsewhere))
+        Ok(())
+    }
+
+    // Compare the checkout with the one that the review began with, and let the
+    // result fall if it no longer has a ground. Returns the statistics of that.
+    async fn settle(
+        &self,
+        source: &workflow::SourceWatch,
+        (cache, results): (&ReviewCache, &ReviewProofs),
+        proofs: &workflow::ProofView,
+        browser: &Value,
+        outcome: &mut ReviewOutcome,
+    ) -> Result<Value> {
+        let Self { run, step, .. } = *self;
+        let mut stats = json!({});
+        let stands = drift::stands(outcome, proofs, workflow::continues(run, step));
+        let unseen = matches!(outcome, ReviewOutcome::Pass)
+            && step["browserRequired"] == true
+            && browser["status"] != "observed";
+        let ground = workflow::Ground::of(run);
+        let seen = source.look(&ground, self.project).await;
+        if let Err(entry) = &seen {
+            stats["unreadable"] = json!(entry.path);
+        }
+        let Ok(Some((moved, now))) = seen else {
+            if unseen || seen.is_err() && !stands {
+                *outcome = ReviewOutcome::Blocked;
+            }
+            return Ok(stats);
+        };
+        if !now.left_out().is_empty() {
+            stats["leftOut"] = now.left_out().iter().take(8).cloned().collect();
+        }
+        let passes = matches!(outcome, ReviewOutcome::Pass);
+        let late = passes.then(|| self.outdated(cache, results, &now));
+        let drift = Observed {
+            run,
+            moved: &moved,
+            proofs,
+            editing: self.reviewer_edited()?,
+            late: late.flatten(),
+        }
+        .drift();
+        let restart = workflow::review_can_restart(run, step);
+        match drift {
+            Drift::Elsewhere(files) if !stands && restart => {
+                *outcome = ReviewOutcome::Again(files);
+            }
+            Drift::Caught(files) => {
+                stats["changedFiles"] = shown(files);
+                *outcome = ReviewOutcome::Blocked;
+            }
+            Drift::Elsewhere(files) | Drift::Late(files) if !stands => {
+                stats["changedFiles"] = shown(files);
+                *outcome = ReviewOutcome::Blocked;
+            }
+            // The page may look different since the last file moved.
+            _ if unseen && restart && browser["reason"] == crate::browser::STALE_SCREEN => {
+                *outcome = ReviewOutcome::Again(moved.all());
+            }
+            _ if unseen => *outcome = ReviewOutcome::Blocked,
+            _ => {}
+        }
+        if let ReviewOutcome::Ask(detail) | ReviewOutcome::Correct(detail) = outcome {
+            detail["checkout"] = json!(now.revision());
+            cache.hold(run, step, now, proofs.clone());
+        }
+        Ok(stats)
     }
 
     pub(super) async fn verify(
@@ -190,13 +312,12 @@ impl Attempt<'_> {
         let Self {
             run, step, index, ..
         } = *self;
-        let own = workflow::OwnFiles::of(run);
-        let moved = source.moved(&own, self.project).await.unwrap_or_default();
-        if moved.only_elsewhere() {
-            self.checks(reports).refresh().await;
+        let cache = review_cache(self.shared, self.id)?;
+        let results = reports.proofs.grounded(run);
+        if workflow::claims_pass(result) {
+            self.measure_again(&cache, &results).await?;
         }
-        let proofs = reports
-            .proofs
+        let proofs = results
             .finish_review(self.project, result, &self.linked_roots(reports)?)
             .await?;
 
@@ -209,23 +330,13 @@ impl Attempt<'_> {
         let mut judgement = workflow::judge(result, run, index, &proofs);
         let verdict = &mut judgement.outcome;
         repair_progress::bind_recovery(run, index, verdict, &proofs);
-        if step["browserRequired"] == true
-            && browser_proof["status"] != "observed"
-            && matches!(verdict, workflow::ReviewOutcome::Pass)
-        {
-            *verdict = workflow::ReviewOutcome::Blocked;
-        }
-        let moved = source.moved(&own, self.project).await.unwrap_or_default();
-        let changed = self.changed_files(moved, &proofs)?;
-        if changed.is_some() {
-            *verdict = workflow::ReviewOutcome::Blocked;
-        }
-        if matches!(verdict, workflow::ReviewOutcome::Ask(_)) {
-            reports.proofs.hold(run, step);
-        }
+        let kept = (&cache, &results);
+        let source_stats = self
+            .settle(source, kept, &proofs, &browser_proof, verdict)
+            .await?;
         let mut review_stats = proofs.statistics(run, step, &judgement);
-        if let Some(files) = changed {
-            review_stats["changedFiles"] = files.into_iter().take(8).collect();
+        for (key, value) in source_stats.as_object().into_iter().flatten() {
+            review_stats[key] = value.clone();
         }
         let observed = proofs.observed_progress();
 
@@ -342,103 +453,5 @@ impl Evidence {
         workflow::prove_review(room, index, &judgement, &proofs);
 
         Ok((judgement.outcome, proofs))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A review of a run that changed cart.js. The reviewer may not run tests.
-    async fn review_while(change: impl FnOnce(&Shared, &Path)) -> (Value, Option<&'static str>) {
-        let (_tmp, app, project, mut run) = local::fixture();
-        std::fs::write(project.join("cart.js"), "one").unwrap();
-        std::fs::write(project.join("README.md"), "one").unwrap();
-        run["requiresEdit"] = json!(true);
-        run["steps"] = json!([
-            {"role":"work","write":true,"agent":"codex","stepId":"work","status":"done",
-                "changed":[{"path":"cart.js","status":"M"}]},
-            {"role":"review","write":false,"agent":"claude","stepId":"review","status":"running",
-                "dependsOn":["work"]}
-        ]);
-        app.lock().unwrap().data["rooms"][0]["nativeRun"] = run.clone();
-        let step = &run["steps"][1];
-        let source = workflow::SourceWatch::start(&run, step, &project).await;
-        change(&app, &project);
-        let rx = watch::channel(false).1;
-        let attempt = Attempt {
-            shared: &app,
-            id: "one",
-            project: &project,
-            index: 1,
-            rx: &rx,
-            run: &run,
-            step,
-            agent: "claude",
-            phase: "review",
-            text: "",
-            resumed: None,
-            write: false,
-            browser: false,
-            remote: false,
-            planning: false,
-            review: true,
-        };
-        let report = json!({"message":"확인했습니다.","verdict":"PASS","checks":[
-            {"id":"work","status":"passed","basis":"inspection","evidence":"cart.js:1"}]});
-        let evidence = attempt
-            .verify(&Default::default(), None, &source, &report.to_string())
-            .await
-            .unwrap();
-        let verdict = evidence.verdict();
-        let mut live = run.clone();
-        live["steps"][1]["reviewStats"] = evidence.review_stats;
-        advance_live(&mut live, 1, evidence.judgement.outcome, &[]).unwrap();
-        (live["steps"][1].clone(), verdict)
-    }
-
-    #[tokio::test]
-    async fn only_changes_that_concern_the_run_end_its_review() {
-        let (step, verdict) = review_while(|_, project| {
-            std::fs::write(project.join("README.md"), "two").unwrap();
-        })
-        .await;
-        assert_eq!(verdict, Some("PASS"));
-        assert!(step["reviewStats"]["changedFiles"].is_null());
-
-        let (step, verdict) = review_while(|_, project| {
-            std::fs::write(project.join("cart.js"), "two").unwrap();
-        })
-        .await;
-        assert_ne!(verdict, Some("PASS"));
-        assert_eq!(step["reviewStop"], "source_changed");
-        assert_eq!(step["reviewStats"]["changedFiles"], json!(["cart.js"]));
-    }
-
-    #[tokio::test]
-    async fn a_reviewer_that_edits_any_file_is_caught() {
-        let (step, verdict) = review_while(|app, project| {
-            std::fs::write(project.join("README.md"), "two").unwrap();
-            app.lock().unwrap().data["rooms"][0]["nativeRun"]["steps"][1]["trace"] =
-                json!([{"kind":"editing","label":"파일 수정","detail":"README.md"}]);
-        })
-        .await;
-        assert_ne!(verdict, Some("PASS"));
-        assert_eq!(step["reviewStop"], "source_changed");
-        assert_eq!(step["reviewStats"]["changedFiles"], json!(["README.md"]));
-    }
-
-    #[test]
-    fn failing_baseline_needs_matching_restricted_replay() {
-        let sample = json!({"scope":"suite","inventory":"cases","failed":["a"],"skipped":[],"revision":"old"});
-        let observed = json!([sample]);
-        let mut replay = sample;
-        replay["revision"] = json!("new");
-        assert!(consistent_replay(&observed, &replay));
-        for key in ["scope", "inventory", "failed", "skipped"] {
-            let mut mismatch = replay.clone();
-            mismatch[key] = Value::Null;
-            assert!(!consistent_replay(&observed, &mismatch));
-        }
     }
 }

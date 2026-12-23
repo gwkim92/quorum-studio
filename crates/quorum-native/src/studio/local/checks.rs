@@ -1,18 +1,27 @@
 //! A test that a review runs is evidence, also when the host runs it. Bind it
 //! to the files it ran on. If somebody else saved a file in the meantime, run
 //! it once more. If a file of this run changed, the result does not count.
+//! Whatever moves while a command runs belongs to that command.
 use super::*;
 use crate::{
     terminal::{checksum_digest, review_checksum},
     undo::{SourceState, Unreadable},
 };
 use std::{sync::Arc, time::Instant};
-use workflow::{ReviewProofs, Stamp, Target};
+use workflow::{Ground, Moved, ReviewProofs, Stamp, Target};
 
 pub(super) type Read = std::result::Result<Arc<SourceState>, Unreadable>;
 
 pub(super) async fn read(root: &Path) -> Read {
     SourceState::read(root).await.map(Arc::new)
+}
+
+/// One execution, the checkout that it left, and what moved in the meantime
+/// apart from files that are known to move by themselves.
+pub(super) struct Call {
+    pub(super) result: Result<Value>,
+    pub(super) after: Read,
+    pub(super) moved: Moved,
 }
 
 pub(crate) struct Checks<'a> {
@@ -51,21 +60,18 @@ impl Checks<'_> {
         outcome
     }
 
-    /// Repeat passed tests that ran before others saved a file.
-    pub(crate) async fn refresh(&self) {
-        let Ok(now) = read(self.project).await else {
-            return;
-        };
-        for (target, files) in self.proofs.outdated(&now) {
+    /// Repeat passed tests that ran before a file moved.
+    pub(crate) async fn refresh(&self, now: &SourceState) {
+        for (target, files) in self.proofs.outdated(now) {
             self.proofs.note_repeat(&files);
             let again = self.execute(&target, read(self.project).await).await;
-            if !again.is_ok_and(|again| passed(&again)) {
+            if !again.is_ok_and(|again| green(&again)) {
                 self.proofs.note_unsettled();
             }
         }
     }
 
-    async fn call(&self, args: &Value) -> Result<Value> {
+    async fn terminal(&self, args: &Value) -> Result<Value> {
         let terminal = self.app.lock().map_err(|_| "STATE")?.terminal.clone();
         let Self {
             app,
@@ -79,10 +85,46 @@ impl Checks<'_> {
             .await
     }
 
+    /// Run a command that may write. What moves in the project meanwhile
+    /// belongs to the reviewer, wherever the command ran.
+    pub(super) async fn call(&self, args: &Value, root: &Path, before: &Read) -> Call {
+        let linked = root != self.project;
+        let here = if linked {
+            read(self.project).await
+        } else {
+            before.clone()
+        };
+        let result = self.terminal(args).await;
+        let mut after = read(self.project).await;
+        let moved = both(&here, &after).map(|(before, now)| self.proofs.changes(before, now));
+        self.proofs.note_command(moved.as_ref());
+        let mut moved = moved.unwrap_or_default();
+        if linked {
+            after = read(root).await;
+            moved = both(before, &after)
+                .map(|(before, now)| Moved::between(&Ground::default(), before, now))
+                .unwrap_or_default();
+        }
+        Call {
+            result,
+            after,
+            moved,
+        }
+    }
+
     // Git reads and checks without an ID. Only a file digest is remembered, so
     // the review fails if that file changes before the verdict.
     async fn inspect(&self, args: &Value) -> Result<Value> {
-        let mut result = self.call(args).await?;
+        let command = args["command"].as_str().unwrap_or_default().trim();
+        // The host starts Git only to read. What moves meanwhile is the work of
+        // somebody else.
+        let reads = command.starts_with("git ") || review_checksum(command).is_some();
+        let mut result = if reads {
+            self.terminal(args).await?
+        } else {
+            let before = read(self.project).await;
+            self.call(args, self.project, &before).await.result?
+        };
         let report = take_report(&mut result);
         if let Some(hash) = report["sha256"].as_str() {
             let cwd = result["cwd"].as_str().ok_or("STATE")?;
@@ -127,56 +169,52 @@ impl Checks<'_> {
         self.execute(target, now).await
     }
 
+    // Nobody can say which version of a file a check has seen that moved while
+    // it ran. A file of this run is named. Any other one costs one repetition.
     async fn execute(&self, target: &Target, before: Read) -> Result<Value> {
-        let (result, middle) = self.once(target, before.clone()).await?;
-        let moved = self.moved(target, &before, &middle);
-        if !moved.only_elsewhere() {
+        let (result, moved, after) = self.once(target, before).await?;
+        if moved.is_empty() || !moved.own.is_empty() {
             return Ok(result);
         }
-        self.proofs.note_repeat(&moved.elsewhere);
-        let (again, after) = self.once(target, middle.clone()).await?;
-        let still = self.moved(target, &middle, &after).elsewhere;
-        self.proofs
-            .note_restless(still.intersection(&moved.elsewhere));
-        if passed(&result) != passed(&again) {
+        self.proofs.note_repeat(&moved.all());
+        let (again, ..) = self.once(target, after).await?;
+        if green(&result) != green(&again) {
             self.proofs.note_unsettled();
         }
         Ok(again)
     }
 
-    fn moved(&self, target: &Target, before: &Read, after: &Read) -> workflow::Moved {
-        match (before, after) {
-            (Ok(before), Ok(after)) => self.proofs.moved(target, before, after),
-            _ => Default::default(),
-        }
-    }
-
-    async fn once(&self, target: &Target, mut before: Read) -> Result<(Value, Read)> {
+    async fn once(&self, target: &Target, mut before: Read) -> Result<(Value, Moved, Read)> {
         let root = target.root(self.project);
         let mut args = target.args().clone();
         if args.get("caseCoverage").is_none() && self.proofs.needs_cases(target) {
             args["caseCoverage"] = json!(true);
         }
         let started = Instant::now();
-        let mut result = self.call(&args).await?;
-        self.retry_load(&args, root, &mut before, &mut result, started)
+        let mut call = self.call(&args, root, &before).await;
+        self.retry_load(&args, root, &mut before, &mut call, started)
             .await?;
+        let Call {
+            result,
+            after,
+            moved,
+        } = call;
+        let mut result = result?;
         self.check_result(root, &result)?;
         let mut report = take_report(&mut result);
         if report.is_null() {
             report = json!({"format":"command"});
         }
-        let after = read(root).await;
         let stamp = |state: &Read| Some(self.proofs.stamp(target, state.as_ref().ok()?));
-        self.proofs.record(
-            target.clone(),
-            stamp(&before),
-            stamp(&after),
-            &mut result,
-            report,
-        )?;
-        self.explain(target, &before, &after, &mut result["verification"]);
-        Ok((result, after))
+        let (start, mut end) = (stamp(&before), stamp(&after));
+        if !moved.saved().is_empty() {
+            // The test may have read a note before somebody saved it.
+            end = end.zip(start.as_ref()).map(|(e, s)| e.measured_on(s));
+        }
+        self.proofs
+            .record(target.clone(), start, end, &mut result, report)?;
+        explain(&before, &after, &moved, &mut result["verification"]);
+        Ok((result, moved, after))
     }
 
     fn check_result(&self, root: &Path, result: &Value) -> Result<()> {
@@ -187,23 +225,11 @@ impl Checks<'_> {
         Ok(())
     }
 
-    // Name the file that keeps a result from counting, so that the report and
-    // the user do not have to guess what happened.
-    fn explain(&self, target: &Target, before: &Read, after: &Read, verification: &mut Value) {
-        if let Some(entry) = before.as_ref().err().or(after.as_ref().err()) {
-            verification["reason"] = json!("SOURCE_UNAVAILABLE");
-            verification["path"] = json!(entry.path);
-        } else if verification["reason"] == "SOURCE_NOT_STABLE" {
-            let own = self.moved(target, before, after).own;
-            verification["changedFiles"] = own.into_iter().take(8).collect();
-        }
-    }
-
     // One file, which Git may ignore. Bind the exact bytes that the host read,
     // never the output of a provider process, to a fresh read of that path.
     async fn file_digest(&self, target: &Target, path: &str) -> Result<Value> {
         let root = target.root(self.project);
-        let mut result = self.call(target.args()).await?;
+        let mut result = self.terminal(target.args()).await?;
         self.check_result(root, &result)?;
         let report = take_report(&mut result);
         let before = report["sha256"].as_str().map(str::to_owned);
@@ -219,8 +245,25 @@ impl Checks<'_> {
     }
 }
 
-fn passed(result: &Value) -> bool {
-    result["verification"]["complete"] == true
+fn both<'a>(before: &'a Read, after: &'a Read) -> Option<(&'a SourceState, &'a SourceState)> {
+    Some((before.as_ref().ok()?, after.as_ref().ok()?))
+}
+
+// Name the file that keeps a result from counting, so that the report and the
+// user do not have to guess what happened.
+fn explain(before: &Read, after: &Read, moved: &Moved, verification: &mut Value) {
+    if let Some(entry) = before.as_ref().err().or(after.as_ref().err()) {
+        verification["reason"] = json!("SOURCE_UNAVAILABLE");
+        verification["path"] = json!(entry.path);
+    } else if verification["reason"] == "SOURCE_NOT_STABLE" {
+        let files = moved.own.iter().chain(&moved.others);
+        verification["changedFiles"] = files.take(8).cloned().collect();
+    }
+}
+
+// How the tests themselves ended, whatever moved in the meantime.
+fn green(result: &Value) -> bool {
+    result["ok"] == true
 }
 
 fn take_report(result: &mut Value) -> Value {
@@ -282,6 +325,11 @@ mod tests {
             .count()
     }
 
+    async fn refresh(local: &Local, project: &Path) {
+        let now = SourceState::read(project).await.unwrap();
+        local.checks("one").refresh(&now).await;
+    }
+
     // The evidence as the verdict sees it.
     async fn view(local: &Local, project: &Path) -> workflow::ProofView {
         let proofs = &local.reports.proofs;
@@ -331,10 +379,10 @@ mod tests {
         let args = test_file(&project, PASSES);
         let first = local.checks("one").run(&args).await.unwrap();
         let id = first["verification"]["id"].as_str().unwrap();
-        local.checks("one").refresh().await;
+        refresh(&local, &project).await;
         assert!(view(&local, &project).await.repeated_for().is_empty());
         fs::write(project.join("README.md"), "two").unwrap();
-        local.checks("one").refresh().await;
+        refresh(&local, &project).await;
         let again = view(&local, &project).await;
         assert!(again.confirms("work", id, false) && !again.unsettled());
         assert_eq!(
@@ -344,7 +392,7 @@ mod tests {
 
         // Nobody can blame the run for a test that others broke meanwhile.
         test_file(&project, "throw new Error('broken by somebody else');");
-        local.checks("one").refresh().await;
+        refresh(&local, &project).await;
         assert!(view(&local, &project).await.unsettled());
     }
 
@@ -357,10 +405,10 @@ mod tests {
         fs::write(project.join("server.log"), "").unwrap();
         local.checks("one").run(&args).await.unwrap();
         fs::write(project.join("server.log"), "run\nrun\nmore").unwrap();
-        local.checks("one").refresh().await;
+        refresh(&local, &project).await;
         assert_eq!(runs(&project, "server.log"), 2);
         fs::write(project.join("README.md"), "two").unwrap();
-        local.checks("one").refresh().await;
+        refresh(&local, &project).await;
         assert!(runs(&project, "server.log") > 2);
         assert!(!view(&local, &project).await.unsettled());
     }

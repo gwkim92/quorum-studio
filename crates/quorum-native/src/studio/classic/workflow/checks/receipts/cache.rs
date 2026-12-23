@@ -8,14 +8,22 @@ pub(crate) struct ReviewCache(Arc<Mutex<Entries>>);
 #[derive(Default)]
 struct Entries {
     passes: Vec<Pass>,
-    // The results of reviews whose report raised a question.
-    held: Vec<(Owner, ProofView)>,
+    turns: Vec<(Owner, Turn)>,
+    // What the last project check was measured on.
+    checked: Option<(Owner, Arc<SourceState>)>,
+}
+
+/// What a review knew at the end of a turn that another one continues.
+#[derive(Clone)]
+pub(crate) struct Turn {
+    pub(crate) state: Arc<SourceState>,
+    pub(super) view: ProofView,
 }
 
 /// The run and the step of a review.
 type Owner = [String; 2];
 
-pub(super) fn owner(run: &Value, step: &Value) -> Option<Owner> {
+fn owner(run: &Value, step: &Value) -> Option<Owner> {
     Some([
         run["id"].as_str()?.to_owned(),
         step["stepId"].as_str()?.to_owned(),
@@ -31,17 +39,44 @@ struct Pass {
 }
 
 impl ReviewCache {
-    pub(super) fn hold(&self, owner: Owner, view: ProofView) {
-        if let Ok(mut entries) = self.0.lock() {
-            entries.held.retain(|(held, _)| *held != owner);
-            entries.held.push((owner, view));
+    /// Keep what a review knows until its next turn.
+    pub(crate) fn hold(&self, run: &Value, step: &Value, state: Arc<SourceState>, view: ProofView) {
+        if let (Some(owner), Ok(mut entries)) = (owner(run, step), self.0.lock()) {
+            entries.turns.retain(|(held, _)| *held != owner);
+            entries.turns.push((owner, Turn { state, view }));
         }
     }
 
-    pub(super) fn take(&self, owner: Owner) -> Option<ProofView> {
-        let mut entries = self.0.lock().ok()?;
-        let at = entries.held.iter().position(|(held, _)| *held == owner)?;
-        Some(entries.held.remove(at).1)
+    /// The turn before this one, if this review continues it.
+    pub(crate) fn continued(&self, run: &Value, step: &Value) -> Option<Turn> {
+        if !continues(run, step) {
+            return None;
+        }
+        let owner = owner(run, step)?;
+        let entries = self.0.lock().ok()?;
+        let turn = entries.turns.iter().find(|(held, _)| *held == owner)?;
+        Some(turn.1.clone())
+    }
+
+    /// The checkout that the project check of this review ran on.
+    pub(crate) fn checked(&self, run: &Value, step: &Value) -> Option<Arc<SourceState>> {
+        let owner = owner(run, step)?;
+        let entries = self.0.lock().ok()?;
+        let (held, state) = entries.checked.as_ref()?;
+        (*held == owner).then(|| state.clone())
+    }
+
+    pub(crate) fn keep_checked(&self, run: &Value, step: &Value, state: Option<Arc<SourceState>>) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.checked = owner(run, step).zip(state);
+        }
+    }
+
+    /// A new project check may contradict a pass that is kept here.
+    pub(crate) fn forget_passes(&self) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.passes.clear();
+        }
     }
 
     pub(super) fn observe(
@@ -87,7 +122,7 @@ impl ReviewCache {
         let request = target.request?;
         let pass = entries.passes.iter().find(|p| {
             p.request == request
-                && p.suite.revision == stamp.own
+                && p.suite.revision == stamp.revision
                 && p.all == stamp.all
                 && p.recorded.elapsed().as_secs() < 900
         })?;

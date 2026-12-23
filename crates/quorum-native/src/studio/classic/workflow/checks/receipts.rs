@@ -28,14 +28,14 @@ pub(crate) struct ReviewProofs {
     correction: Option<Vec<Suite>>,
     track_cases: bool,
     pub(crate) linked_roots: Vec<PathBuf>,
-    pub(crate) own: OwnFiles,
+    ground: Ground,
 }
 
-/// What a result is bound to. The run's own files decide whether it still
-/// counts, the whole checkout whether it can stand in for another execution.
+/// What a result is bound to. All files that count decide whether it still
+/// holds, the whole checkout whether it can stand in for another execution.
 #[derive(Clone)]
 pub(crate) struct Stamp {
-    own: String,
+    revision: String,
     all: String,
     state: Option<Arc<SourceState>>,
 }
@@ -44,9 +44,18 @@ impl Stamp {
     /// Everything that was checked counts, for example one file.
     pub(crate) fn exact(revision: String) -> Self {
         Self {
-            own: revision.clone(),
-            all: revision,
+            all: revision.clone(),
+            revision,
             state: None,
+        }
+    }
+
+    /// The same files count, but the result speaks for an earlier checkout.
+    pub(crate) fn measured_on(self, earlier: &Self) -> Self {
+        Self {
+            all: earlier.all.clone(),
+            state: earlier.state.clone(),
+            ..self
         }
     }
 }
@@ -215,6 +224,11 @@ impl Execution {
     fn left(&self, all: &str) -> bool {
         self.after.as_ref().is_some_and(|after| after.all == all)
     }
+
+    fn left_same_files(&self, now: &Stamp) -> bool {
+        let after = self.after.as_ref();
+        after.is_some_and(|after| after.revision == now.revision)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -234,10 +248,15 @@ pub(crate) struct ProofView {
     primary: Workspace,
     linked: BTreeMap<String, Workspace>,
     executions: BTreeMap<[String; 3], Execution>,
-    // Files of others that moved while a check ran, and those among them that
-    // never rest, for example a log.
+    // Files that moved while or after a check ran, so it ran once more.
     repeated: BTreeSet<String>,
-    restless: BTreeSet<String>,
+    // Notes, logs and the like that may move on. A check has passed again after
+    // they moved, so they have no influence on it.
+    noise: BTreeSet<String>,
+    // Existing files that a command of the reviewer changed.
+    edited: BTreeSet<String>,
+    // The checkout around such a command could not be read.
+    blind: bool,
     unsettled: bool,
     // A correction asks for one result per check. Otherwise one result proves
     // every check that needs the same command.
@@ -349,12 +368,25 @@ impl ProofView {
         self.progress.indexed(self)
     }
 
-    /// Files that others saved while a check ran, so it ran once more.
+    /// Files that moved while or after a check ran, so it ran once more.
     pub(crate) fn repeated_for(&self) -> &BTreeSet<String> {
         &self.repeated
     }
 
-    /// The result of a check changed when others saved a file.
+    /// A command failed, and nothing has passed since.
+    pub(crate) fn failing(&self) -> bool {
+        self.executions.values().any(|last| last.failed)
+    }
+
+    /// The files among these that the reviewer changed through a command.
+    pub(crate) fn edited(&self, code: &BTreeSet<String>) -> BTreeSet<String> {
+        if self.blind {
+            return code.clone();
+        }
+        code.intersection(&self.edited).cloned().collect()
+    }
+
+    /// The result of a check changed together with a file.
     pub(crate) fn unsettled(&self) -> bool {
         self.unsettled
     }
@@ -781,60 +813,58 @@ impl ReviewProofs {
             track_cases: run["automatic"] == true && run["requiresEdit"] == true,
             state: Arc::new(Mutex::new(view)),
             linked_roots: Vec::new(),
-            own: OwnFiles::of(run),
+            ground: Ground::of(run),
         }
     }
 
-    /// Keep the results of this review while its reviewer answers a question
-    /// about the report. They live in memory only.
-    pub(crate) fn hold(&self, run: &Value, step: &Value) {
-        if let (Some(owner), Ok(view)) = (cache::owner(run, step), self.state.lock()) {
-            self.cache.hold(owner, view.clone());
+    /// The same results, also for a reviewer without a tool of the host.
+    pub(crate) fn grounded(&self, run: &Value) -> Self {
+        Self {
+            ground: Ground::of(run),
+            ..self.clone()
         }
     }
 
-    /// Continue with the results of the review that the question is about.
+    /// Continue the review of an earlier turn: with all of its results if it
+    /// only answers a question about its report, otherwise with what is known
+    /// about the files.
     pub(crate) fn resume(&mut self, run: &Value, step: &Value) {
-        if question::open(run, step).is_none() {
+        let Some(earlier) = self.cache.continued(run, step) else {
             return;
-        }
-        if let Some(view) = cache::owner(run, step).and_then(|owner| self.cache.take(owner)) {
-            self.state = Arc::new(Mutex::new(view));
+        };
+        if question::open(run, step).is_some() {
+            self.state = Arc::new(Mutex::new(earlier.view));
+        } else if let Ok(mut view) = self.state.lock() {
+            view.noise = earlier.view.noise;
         }
     }
 
     /// Edits in a linked repository are not recorded, so all of it counts.
     pub(crate) fn stamp(&self, target: &Target, state: &Arc<SourceState>) -> Stamp {
-        if target.cwd.is_empty() {
-            Stamp {
-                own: self.own.revision(state),
-                all: state.revision().to_owned(),
-                state: Some(state.clone()),
-            }
-        } else {
-            Stamp::exact(state.revision().to_owned())
+        if !target.cwd.is_empty() {
+            return Stamp::exact(state.revision().to_owned());
+        }
+        Stamp {
+            revision: self.ground.revision(state),
+            all: state.revision().to_owned(),
+            state: Some(state.clone()),
         }
     }
 
-    pub(crate) fn moved(
-        &self,
-        target: &Target,
-        before: &SourceState,
-        after: &SourceState,
-    ) -> Moved {
-        let every = OwnFiles::default();
-        let own = if target.cwd.is_empty() {
-            &self.own
-        } else {
-            &every
-        };
-        Moved::between(own, before, after)
+    /// What moved in the project between both moments, apart from files without
+    /// influence. Each of them has had its repetition.
+    pub(crate) fn changes(&self, before: &SourceState, now: &SourceState) -> Moved {
+        let mut moved = Moved::between(&self.ground, before, now);
+        if let Ok(view) = self.state.lock() {
+            moved.incidental.retain(|path| !view.noise.contains(path));
+        }
+        moved
     }
 
-    /// Passed checks that ran before somebody else saved a file, one for each
-    /// command, with the names of these files.
+    /// Passed checks that ran before a file moved, one for each command, with
+    /// the names of these files.
     pub(crate) fn outdated(&self, now: &SourceState) -> Vec<(Target, BTreeSet<String>)> {
-        let Ok(view) = self.state.lock() else {
+        let Ok(view) = self.state.lock().map(|view| view.clone()) else {
             return Vec::new();
         };
         let mut commands = BTreeSet::new();
@@ -846,8 +876,7 @@ impl ReviewProofs {
             let Some(state) = last.after.as_ref().and_then(|after| after.state.as_ref()) else {
                 continue;
             };
-            let mut files = Moved::between(&self.own, state, now).elsewhere;
-            files.retain(|path| !view.restless.contains(path));
+            let files = self.changes(state, now).all();
             if !files.is_empty() && commands.insert(&receipt.suite.command) {
                 let target = Target {
                     check: receipt.suite.check.clone(),
@@ -862,15 +891,33 @@ impl ReviewProofs {
         list
     }
 
+    /// A check runs once more because of these files.
     pub(crate) fn note_repeat(&self, files: &BTreeSet<String>) {
         if let Ok(mut view) = self.state.lock() {
             view.repeated.extend(files.iter().cloned());
+            view.noise.extend(files.iter().cloned());
         }
     }
 
-    pub(crate) fn note_restless<'a>(&self, files: impl Iterator<Item = &'a String>) {
+    /// Programs write some of these files again whenever they run.
+    pub(crate) fn note_noise(&self, files: &BTreeSet<String>) {
         if let Ok(mut view) = self.state.lock() {
-            view.restless.extend(files.cloned());
+            let noise = files.iter().filter(|path| changes::output(path));
+            view.noise.extend(noise.cloned());
+        }
+    }
+
+    /// What moved while the host ran a command for the reviewer. None if the
+    /// checkout around it could not be read.
+    pub(crate) fn note_command(&self, moved: Option<&Moved>) {
+        if let Ok(mut view) = self.state.lock() {
+            match moved {
+                Some(moved) => view.edited.extend(moved.code.iter().cloned()),
+                None => view.blind = true,
+            }
+        }
+        if let Some(moved) = moved {
+            self.note_noise(&moved.incidental);
         }
     }
 
@@ -1013,7 +1060,7 @@ impl ReviewProofs {
             (*key == request
                 && (!view.targeted || r.suite.check == target.check)
                 && r.suite.cwd == target.cwd
-                && r.suite.revision == stamp.own
+                && r.suite.revision == stamp.revision
                 && view
                     .executions
                     .get(&view.slot(&r.suite))
@@ -1106,7 +1153,10 @@ impl ReviewProofs {
             check: target.check,
             cwd: target.cwd,
             command,
-            revision: before.as_ref().map(|s| s.own.clone()).unwrap_or_default(),
+            revision: before
+                .as_ref()
+                .map(|s| s.revision.clone())
+                .unwrap_or_default(),
             names: coverage::fingerprint(&report).unwrap_or_else(|| labels.clone()),
         };
         let unavailable = result["sourceReadError"] == true;
@@ -1127,7 +1177,7 @@ impl ReviewProofs {
         let stable = before
             .as_ref()
             .zip(after.as_ref())
-            .is_some_and(|(before, after)| before.own == after.own);
+            .is_some_and(|(before, after)| before.revision == after.revision);
         let counts = &report["counts"];
         let summary = report["format"] == "summary";
         let count = |key: &str, entries: &[Value]| {
@@ -1251,7 +1301,7 @@ impl ReviewProofs {
         // this run. Whoever changed that file may have changed the test.
         let slot = view.slot(&suite);
         let flipped = view.executions.get(&slot).is_some_and(|last| {
-            last.failed && !before.as_ref().is_some_and(|now| last.left(&now.all))
+            last.failed && !before.as_ref().is_some_and(|now| last.left_same_files(now))
         });
         view.unsettled |= complete && flipped;
         let all = after.as_ref().map(|after| after.all.clone());
@@ -1383,7 +1433,7 @@ impl ReviewProofs {
                 || !view.still_allowed(live);
             if !view.invalid {
                 let now = SourceState::read(project).await.ok();
-                let now = now.map(|state| self.own.revision(&state));
+                let now = now.map(|state| self.ground.revision(&state));
                 view.invalid |= !view.primary.refresh(project, now).await?;
                 for (cwd, workspace) in &mut view.linked {
                     let root = Path::new(cwd);

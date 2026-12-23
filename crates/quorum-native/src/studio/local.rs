@@ -7,7 +7,7 @@ mod read_recovery;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::fixture;
+pub(crate) use tests::{change_room, fixture};
 mod tfvars;
 use crate::Result;
 use crate::studio::{

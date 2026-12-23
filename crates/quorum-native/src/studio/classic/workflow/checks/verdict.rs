@@ -5,6 +5,7 @@ use super::receipts::ProofView;
 use super::report::Reading;
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 const SCOPE_BLOCK: &str = "scope_block";
 
@@ -328,6 +329,7 @@ checks[].evidence에는 직접 관측한 값과 근거 위치를 기록하세요
     if step["pendingVerification"].is_array() && step["reviewCorrection"]["runId"] != run["id"] {
         prompt.push_str(&format!("\n이전 작업에서 남은 검사입니다. 각 항목의 check를 checkId로 지정하고 해당 command와 cwd(생략 시 주 프로젝트)를 사용하세요. expectations는 과거 결과와 대조할 기준입니다. 동일한 명령은 같은 환경에서 한 번만 실행하세요. 여러 기준이 있어도 기록 수만큼 반복하지 마세요. 프로젝트에서 별도 환경을 요구하면 해당 환경도 검사하고, 건너뛴 검사 파일은 같은 checkId로 필요한 환경에서 추가 검증하세요. 과거 목록 조회 명령도 그대로 다시 호출하세요. discovery=true인 결과는 목록 확인용이며 통과 증명이 필요 없습니다. 같은 검사와 저장소에서 실제 테스트까지 통과하면 호스트가 이전 목록 기록을 정리합니다.\n{}", super::receipts::prompt_obligations(&step["pendingVerification"], None)));
     }
+    again::prompt(run, step, &mut prompt);
     question::prompt(run, step, &mut prompt);
     let correction = &step["reviewCorrection"];
     if correction.is_object() && correction["runId"] == run["id"] {
@@ -388,6 +390,8 @@ pub(crate) enum ReviewOutcome {
     Correct(Value),
     // The report itself is the problem. The reviewer is asked once.
     Ask(Value),
+    // Others changed these files. The review starts over once.
+    Again(BTreeSet<String>),
     Invalid,
 }
 
@@ -397,7 +401,7 @@ impl ReviewOutcome {
             Self::Pass => Some("PASS"),
             Self::Fix(_) | Self::Partial(_) => Some("FIX"),
             Self::Blocked => Some("BLOCKED"),
-            Self::Correct(_) | Self::Ask(_) | Self::Invalid => None,
+            Self::Correct(_) | Self::Ask(_) | Self::Again(_) | Self::Invalid => None,
         }
     }
 }
@@ -637,22 +641,24 @@ pub(crate) fn verified_outcome(
     judge(text, run, index, proofs).outcome
 }
 
+/// The project check passed in this run and for this review.
+pub(crate) fn project_check_passed(run: &Value, step: &Value) -> bool {
+    let result = &run["verification"];
+    run["id"].is_string()
+        && step["stepId"].is_string()
+        && result["runId"] == run["id"]
+        && result["stepId"] == step["stepId"]
+        && result["command"] == run["verifyCommand"]
+        && verification_status(result) == Some("passed")
+}
+
 // The final post-edit review owns the host gate. Require a successful exit from
 // this run and step, even on replay or a recovered turn.
 fn project_check_open(run: &Value, index: usize) -> bool {
-    if run["classic"] != true || index + 1 != rows(&run["steps"]).len() {
-        return false;
-    }
-    let step = &run["steps"][index];
-    let result = &run["verification"];
-    run["quality"]["ok"] == false
-        || run["verifyCommand"].is_string()
-            && (!run["id"].is_string()
-                || !step["stepId"].is_string()
-                || result["runId"] != run["id"]
-                || result["stepId"] != step["stepId"]
-                || result["command"] != run["verifyCommand"]
-                || verification_status(result) != Some("passed"))
+    run["classic"] == true
+        && index + 1 == rows(&run["steps"]).len()
+        && (run["quality"]["ok"] == false
+            || run["verifyCommand"].is_string() && !project_check_passed(run, &run["steps"][index]))
 }
 
 fn decide(

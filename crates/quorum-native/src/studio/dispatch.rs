@@ -752,10 +752,7 @@ fn finish_peer_reviews(
 // Writers and project gates can change ignored build outputs without
 // changing the Git source stamp. End the previous cache generation first.
 fn clear_review_cache(shared: &Shared, id: &str) -> Result<()> {
-    let mut s = shared.lock().map_err(|_| "STATE")?;
-    if let Some(cache) = s.review_caches.get_mut(id) {
-        *cache = Default::default();
-    }
+    review::review_cache(shared, id)?.forget_passes();
     Ok(())
 }
 
@@ -966,8 +963,7 @@ async fn run_waves(
                         .any(|s| s["role"] == "work" && s["write"] == true && s["status"] == "done")
             })
         {
-            let prior = &run["steps"][first]["reviewCorrection"];
-            let rechecking = workflow::targeted_review(&run, &run["steps"][first]);
+            let rechecking = workflow::continues(&run, &run["steps"][first]);
             reused_tree = correction_tree(&run, first, async {
                 let main = shared.lock().map_err(|_| "STATE")?.project();
                 isolation::seal(&main, data, &run["worktree"]).await
@@ -988,46 +984,15 @@ async fn run_waves(
             }
             if run["verifyCommand"].is_string() {
                 let command = field(&run, "verifyCommand", 300)?;
-                {
-                    let s = shared.lock().map_err(|_| "STATE")?;
-                    let room = s.data["rooms"]
-                        .as_array()
-                        .and_then(|rows| rows.iter().find(|r| r["id"] == id))
-                        .ok_or("ROOM_NOT_FOUND")?;
-                    if !s.edits
-                        || s.remote_room(room)
-                        || run["automationId"].is_string()
-                        || run["followupId"].is_string()
-                        || classic::rooms::verification(room) != command
-                    {
-                        return Err("RETRY_GRANT");
-                    }
-                }
+                review::gate::allow(shared, id, &run, command)?;
                 // The independent project gate belongs to this exact run,
                 // step and tree. A read-only recheck cannot replay its hooks.
-                let previous = &run["verification"];
-                let own = workflow::OwnFiles::of(&run);
-                if rechecking && reused_tree.is_none() {
-                    let current = own.current(project).await.ok_or("REVIEW_BLOCKED")?;
-                    if previous["runId"] != run["id"]
-                        || previous["stepId"] != run["steps"][first]["stepId"]
-                        || previous["command"] != command
-                        || workflow::verification_status(previous) != Some("passed")
-                        || previous["revision"] != current
-                        || prior["revision"] != current
-                    {
-                        return Err("REVIEW_BLOCKED");
-                    }
-                } else if reused_tree.is_none() {
-                    clear_review_cache(shared, id)?;
-                    stage(shared, id, "verification")?;
-                    let mut result = workflow::verify_project(project, command, rx.clone()).await?;
-                    result["runId"] = run["id"].clone();
-                    result["stepId"] = run["steps"][first]["stepId"].clone();
+                let checked = match reused_tree {
+                    Some(_) => None,
+                    None => review::gate::check(shared, id, &run, first, project, rx).await?,
+                };
+                if let Some(result) = checked {
                     let ok = result["ok"] == true;
-                    if ok && run["isolated"] != true {
-                        result["revision"] = json!(own.current(project).await);
-                    }
                     update(shared, id, |room| {
                         let mut row = message(
                             "system",
@@ -1298,7 +1263,7 @@ impl Attempt<'_> {
             return Ok(!write);
         };
         let snapshot = undo::finish(before, project, store).await;
-        let changed = source.edits(self.step, project).await;
+        let changed = source.edits(self.run, self.step, project).await;
         let (unchanged, expired) = update(shared, id, |room| {
             room["nativeRun"]["steps"][index]["changed"] = changed;
             let mut unchanged = false;
@@ -1430,7 +1395,7 @@ async fn execute_attempt(
         .map(|_| attempt.confirmation_dir())
         .transpose()?;
     let mut setup = attempt.setup(empty.is_some())?;
-    let source = workflow::SourceWatch::start(&run, step, project).await;
+    let source = attempt.watch_source().await?;
     let (mut prompt, impact) = if confirmation.is_some() {
         (String::new(), Value::Null)
     } else {

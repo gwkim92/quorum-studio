@@ -49,10 +49,11 @@ pub(crate) use authored::direct_input;
 use automatic_turn::decision;
 pub(crate) use automatic_turn::{commit_decision, offered};
 pub(crate) use checks::{
-    Judgement, Moved, OwnFiles, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch,
-    Stamp, Target, ask_reviewer, hooks, judge, link_repair, outdate_proof, project_hooks,
-    prove_project_check, prove_review, quality_repair, question_answered, review_diff,
-    review_prompt, targeted_review,
+    Ground, Judgement, Moved, ReviewCache, ReviewOutcome, ReviewProofs, ReviewSpec, SourceWatch,
+    Stamp, Target, ask_reviewer, claims_pass, continues, governs_checks, hooks, judge, link_repair,
+    open_question, outdate_proof, project_check_passed, project_hooks, prove_project_check,
+    prove_review, quality_repair, question_answered, restart_review, review_can_restart,
+    review_diff, review_prompt, targeted_review,
 };
 #[cfg(test)]
 pub(crate) use checks::{review_decision, review_outcome, verified_outcome};
@@ -1404,6 +1405,9 @@ fn submit_draft(
     // owns these inputs. Bind it before any attempt can be interrupted.
     if !retry && n["planId"].is_null() && !rows(&n["attachments"]).is_empty() {
         n["attachmentRunId"] = n["id"].clone();
+    }
+    if !retry {
+        checks::record_edits(&mut n);
     }
     n["startedAt"] = json!(now());
     n["status"] = json!("running");

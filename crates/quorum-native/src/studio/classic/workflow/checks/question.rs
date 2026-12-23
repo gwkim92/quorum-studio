@@ -19,7 +19,7 @@ pub(super) fn possible(run: &Value, step: &Value) -> bool {
 }
 
 /// The question whose answer is still due.
-pub(super) fn open<'a>(run: &Value, step: &'a Value) -> Option<&'a Value> {
+pub(crate) fn open<'a>(run: &Value, step: &'a Value) -> Option<&'a Value> {
     asked(run, step).filter(|question| question["answered"] != true)
 }
 

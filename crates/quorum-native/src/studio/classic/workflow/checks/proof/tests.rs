@@ -190,7 +190,7 @@ fn moved_and_unreadable_files_are_named() {
         (
             json!({"changedFiles":["src/cart.js","package.json"]}),
             ("unverified", "source_changed"),
-            "검토하는 동안 바뀐 파일: src/cart.js, package.json",
+            "검토하는 동안 바뀐 파일: package.json, src/cart.js",
         ),
         (
             json!({"unreadable":"data/locked.json"}),
