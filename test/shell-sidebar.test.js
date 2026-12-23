@@ -14,13 +14,13 @@ function sidebar(rooms, { open = '', readOnly = [] } = {}) {
   const doc = fakeDocument();
   globalThis.document = doc;
   globalThis.CSS = { escape: value => value };
-  for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter'], ['section', 'needs-you-inbox']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
+  for (const [tag, id] of [['nav', 'rooms'], ['button', 'needs-you-filter']]) doc.body.append(Object.assign(doc.createElement(tag), { id }));
   const state = { rooms, open, opened: [] };
   const collapsed = new Set();
   const controller = createSidebarController({
     $: doc.getElementById, node: doc.node, button: doc.button, openModal: dialog => dialog.showModal(), t: key => key,
     pathBase: path => path.split('/').at(-1), relativeAge: at => (at ? '3시간 전' : ''), agentIds: ['codex', 'claude', 'anti'],
-    attentionLabels: {}, renderNeedsYouInbox() {}, collapsedProjects: collapsed, saveCollapsedProjects() {}, projectKeyForRoom: room => room.workspace || '__general__',
+    collapsedProjects: collapsed, saveCollapsedProjects() {}, projectKeyForRoom: room => room.workspace || '__general__',
     getRooms: () => state.rooms, getRoom: () => state.rooms.find(room => room.id === state.open), selectRoom: id => state.opened.push(id),
     isReadOnlyProject: workspace => readOnly.includes(workspace),
   });

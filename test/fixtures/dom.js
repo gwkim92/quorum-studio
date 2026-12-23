@@ -144,3 +144,10 @@ export function fakeDocument() {
   };
   return doc;
 }
+
+// app.js처럼 불러올 수 없는 파일에서 꺼낸 식 하나를 돌립니다. scope에 없는 이름은 아무 일도 하지 않습니다.
+export function runPart(source, scope) {
+  const nothing = new Proxy(() => nothing, { get: (_, name) => (typeof name === 'symbol' ? undefined : nothing) });
+  const names = new Proxy(scope, { has: () => true, get: (own, name) => (typeof name === 'symbol' ? undefined : name in own ? own[name] : globalThis[name] ?? nothing) });
+  return Function('names', 'with (names) { return ' + source + '; }')(names);
+}

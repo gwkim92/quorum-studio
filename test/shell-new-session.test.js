@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createSidebarController, defaultSessionName, detectTestCommand, sessionName } from '../public/sidebar-ui.js';
 import { sendControls } from '../public/composer-extras.js';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 
 const read = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8');
 const app = read('app.js');
@@ -137,12 +137,16 @@ test('세션이 하나도 없으면 첫 화면에 폴더 열기와 에이전트 
 });
 
 test('마지막 세션을 지우면 연결을 닫고 첫 화면으로 돌아간다', () => {
-  const leave = body(app, 'function leaveRoom(');
-  assert.match(leave, /stream\?\.close\(\)/);
-  assert.match(leave, /room = undefined/);
-  assert.match(leave, /render\(\)/);
-  const next = body(app, 'function openNextRoom(');
-  assert.match(next, /rooms\[0\] \? selectRoom\(rooms\[0\]\.id\) : leaveRoom\(\)/);
+  const steps = [];
+  const scope = { switched: 0, room: { id: 'a' }, rooms: [], stream: { close: () => steps.push('연결을 닫음') }, render: () => steps.push(scope.room ? '세션' : '첫 화면'), selectRoom: id => steps.push(id) };
+  scope.leaveRoom = runPart(body(app, 'function leaveRoom(', '\n}\n') + '\n}', scope);
+  const openNext = runPart(body(app, 'function openNextRoom(', '\n}\n') + '\n}', scope);
+  scope.rooms = [{ id: 'b' }, { id: 'c' }];
+  openNext();
+  assert.deepEqual(steps.splice(0), ['b'], '남은 세션이 있으면 그 세션을 연다');
+  scope.rooms = [];
+  openNext();
+  assert.deepEqual(steps, ['연결을 닫음', '첫 화면']);
   assert.match(body(app, "$('delete-room').onclick", '\n};'), /openNextRoom\(\)/);
   assert.match(body(app, "connection.addEventListener('room-deleted'", '\n  });'), /openNextRoom\(\)/);
 });

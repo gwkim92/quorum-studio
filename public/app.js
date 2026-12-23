@@ -4965,7 +4965,7 @@ function leaveRoom() {
   switched += 1;
   stream?.close();
   stream = undefined;
-  room = undefined;
+  room = null;
   gitInfo = null;
   composerTaskId = '';
   composerError = '';

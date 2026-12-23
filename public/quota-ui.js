@@ -73,37 +73,6 @@ export function renderQuota(link, person, { checking, node, quantity, shortDate 
   return panels;
 }
 
-export function playNotifyChime(kind = 'done') {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return false;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const tones = kind === 'error'
-      ? [[330, 0, 0.11], [261.63, 0.12, 0.16]]
-      : kind === 'approval' || kind === 'question'
-        ? [[440, 0, 0.1], [587.33, 0.11, 0.14]]
-        : [[523.25, 0, 0.1], [659.25, 0.11, 0.16]];
-    for (const [freq, offset, dur] of tones) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + offset);
-      gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.linearRampToValueAtTime(0.055, now + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + offset);
-      osc.stop(now + offset + dur + 0.01);
-    }
-    setTimeout(() => ctx.close().catch(() => {}), 420);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function sendDesktopNotification(title, body, notifyEnabled) {
   if (!document.hidden || !notifyEnabled || typeof Notification !== 'function' || Notification.permission !== 'granted') return;
   try {

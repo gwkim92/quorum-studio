@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fakeDocument } from './fixtures/dom.js';
+import { fakeDocument, runPart } from './fixtures/dom.js';
 import { createGitQuickbarController, pushBlocker, readGitInfo } from '../public/git-quickbar-ui.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
@@ -132,8 +132,19 @@ test('Git 상태를 한 번 못 읽어도 마지막 상태를 지키고, 끝내 
 });
 
 test('실행이 끝나면 실행 객체가 남아 있어도 변경 수를 다시 읽는다', () => {
-  const handler = app.slice(app.indexOf("connection.addEventListener('room',"), app.indexOf("connection.addEventListener('room-delta'"));
-  assert.match(handler, /const ended = live\(prevStatus\) && !live\(nextRoom\.run\?\.status\);/u);
-  assert.match(handler, /if \(ended\) \{\s*fetchReputation\(\);\s*fetchGitInfo\(room\.id\);\s*\}/u);
-  assert.doesNotMatch(handler, /wasRunning/u);
+  const from = "connection.addEventListener('room', ";
+  const handler = app.slice(app.indexOf(from) + from.length, app.indexOf(");\n  connection.addEventListener('room-delta'"));
+  const connection = {}, reads = [];
+  const scope = {
+    connection, stream: connection, room: { id: 'r', run: { id: 'a', status: 'running' } },
+    running: () => ['running', 'stopping'].includes(scope.room.run.status), fetchGitInfo: id => reads.push(id),
+  };
+  const receive = runPart(handler, scope);
+  const arrive = status => { receive({ data: JSON.stringify({ id: 'r', workspace: '/tmp/shop', run: { id: 'a', status } }) }); return reads.length; };
+  assert.equal(arrive('running'), 0);
+  assert.equal(arrive('stopping'), 0);
+  assert.equal(arrive('stopped'), 1);
+  assert.equal(arrive('stopped'), 1, '끝난 실행의 새 소식에는 다시 읽지 않는다');
+  arrive('running');
+  assert.equal(arrive('done'), 2);
 });

@@ -1,6 +1,6 @@
 // 모든 창이 한 껍데기를 쓰고, 설정이 한 창에 모여 있는지 확인한다.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { createSettingsHub } from '../public/sidebar-ui.js';
 import { fakeDocument } from './fixtures/dom.js';
@@ -143,19 +143,21 @@ test('사이드바 바닥은 한 줄이다: 에이전트 상태, 켜져 있을 �
 });
 
 test('알림음은 설정의 스위치 하나로만 켜고 끈다', async t => {
+  const screens = readdirSync(new URL('../public/', import.meta.url)).filter(name => name.endsWith('.js'));
+  const players = screens.filter(name => /AudioContext/.test(readFileSync(new URL('../public/' + name, import.meta.url), 'utf8')));
+  assert.deepEqual(players, ['sound-ui.js'], '소리를 내는 곳은 스위치를 따르는 하나뿐이다');
+
   let sounds = 0;
-  const { window: savedWindow, document: savedDocument } = globalThis;
+  const { window: savedWindow } = globalThis;
   globalThis.window = { AudioContext: class { constructor() { sounds += 1; throw new Error('소리를 내지 않는 시험'); } } };
-  globalThis.document = { hidden: false };
-  t.after(() => Object.assign(globalThis, { window: savedWindow, document: savedDocument }));
-  const { maybeNotify } = await import('../public/quota-ui.js');
-  const run = { id: 'r1', status: 'running', taskIds: [] };
-  const room = { id: 'a', name: '세션', tasks: [], run };
-  const toasts = [];
-  const onToast = toast => toasts.push(toast.kind);
-  maybeNotify(room, { ...room, run: { ...run, status: 'done' } }, true, { onToast });
-  maybeNotify(room, { ...room, run: { ...run, awaitingReply: true } }, true, { onToast });
-  maybeNotify(room, { ...room, run: { ...run, mcpPermissions: [{ id: 'p1', tool: 'x' }] } }, true, { onToast });
-  assert.deepEqual(toasts, ['done', 'question', 'approval']);
-  assert.equal(sounds, 0, '데스크톱 알림이 켜져 있어도 소리는 알림음 스위치가 정한다');
+  t.after(() => { globalThis.window = savedWindow; });
+  const { createSoundController } = await import('../public/sound-ui.js');
+  const sound = createSoundController();
+  sound.setEnabled(false);
+  sound.playCompletion();
+  sound.playAttention();
+  assert.equal(sounds, 0);
+  sound.setEnabled(true);
+  sound.playCompletion();
+  assert.equal(sounds, 1);
 });

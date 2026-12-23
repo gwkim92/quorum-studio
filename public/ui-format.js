@@ -34,17 +34,6 @@ export function relativeAge(iso, t, nowMs = Date.now()) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export function sessionDotClass(value) {
-  if (['running', 'stopping'].includes(value.status)) return 'is-running';
-  if (value.attention === 'approval') return 'is-approval';
-  if (value.attention === 'reply') return 'is-reply';
-  if (value.attention === 'failed') return 'is-failed';
-  if (value.attention === 'blocked') return 'is-review';
-  if (value.attention === 'review') return 'is-review';
-  if (value.pendingPlan) return 'is-plan';
-  return 'is-idle';
-}
-
 export function elapsedLabel(milliseconds) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   if (seconds < 60) return seconds + '초';
